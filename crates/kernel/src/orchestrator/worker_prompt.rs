@@ -35,6 +35,8 @@ pub struct Inputs<'a> {
     pub thread: &'a Value,
     pub level: Level,
     pub workspace: &'a str,
+    /// The folder skills are granted to and counted for (`Run::skill_folder`).
+    pub skill_folder: &'a str,
     /// `currentThreadGoal`.
     pub goal: &'a str,
     /// `currentThreadPrerequisitesDisabled`.
@@ -132,9 +134,9 @@ pub async fn build(state: &Shared, input: Inputs<'_>) -> Blocks {
     }
 
     if input.level != Level::Low && !input.prerequisites_disabled && !spec.contains("[前置工程纪律:") && !input.workspace.is_empty() {
-        let skills = skill_use::project_skills(state, input.workspace).await;
+        let skills = skill_use::project_skills(state, input.skill_folder).await;
         let prerequisites = skill_use::prerequisites(&skills, Role::Worker);
-        skill_use::record_use(state, session_id, input.workspace, &prerequisites).await;
+        skill_use::record_use(state, session_id, input.skill_folder, &prerequisites).await;
         blocks.prerequisite_hint = skill_use::worker_prerequisite_hint(&prerequisites);
     }
 

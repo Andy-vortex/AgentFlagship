@@ -2,6 +2,7 @@
 import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import type { OfficeMember } from '../logic/members.ts';
+import type { MemberPosition } from '../logic/positions.ts';
 import { nameWithTool, type MemberProfile } from '../logic/profile.ts';
 import { mention, openDeskAction, openProcess } from '../actions';
 import { Avatar } from './Avatar';
@@ -11,6 +12,8 @@ import { useEscape } from './useEscape';
 interface MemberCardProps {
   member: OfficeMember;
   profile: MemberProfile;
+  /** Title and badge colour; absent when the member has no position (no line is drawn). */
+  position?: MemberPosition;
   connected: boolean;
   onClose: () => void;
   /** Opens the profile editor; the button is hidden when nobody provides one. */
@@ -19,7 +22,7 @@ interface MemberCardProps {
   onWardrobe?: (memberId: string) => void;
 }
 
-export function MemberCard({ member, profile, connected, onClose, onEditProfile, onWardrobe }: MemberCardProps) {
+export function MemberCard({ member, profile, position, connected, onClose, onEditProfile, onWardrobe }: MemberCardProps) {
   const ref = useRef<HTMLDivElement>(null);
   const { name, tool } = nameWithTool(profile);
 
@@ -42,6 +45,11 @@ export function MemberCard({ member, profile, connected, onClose, onEditProfile,
         <Avatar profile={profile} large />
         <div>
           <div className="o3d-card__title">{name}</div>
+          {position && (
+            <div className="o3d-card__position" data-testid="office3d-card-position">
+              <span className="o3d-card__badge" aria-hidden="true" style={{ background: position.badgeColor }} />{position.title}
+            </div>
+          )}
           <div className="o3d-card__tool">{tool ?? (member.isSupervisor ? '负责拆分和验收' : '执行成员')}</div>
         </div>
         <button type="button" className="o3d-btn o3d-card__close" aria-label="关闭名片" onClick={onClose}>

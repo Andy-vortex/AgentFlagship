@@ -2,7 +2,7 @@
 // before they have been read (or when reading failed): a write then would wipe everything stored. A change
 // made shortly before the view goes away is sent, not dropped.
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import type { Office3DDiyConfig } from '@agent-office/shared';
 import { createArrangementSync } from '../../src/office3d/logic/arrangementSync.ts';
 import { PLACE_REFUSAL_TEXT, placeGridItem, readGridPlacements } from '../../src/office3d/logic/furnitureGrid.ts';
@@ -24,7 +24,15 @@ function io(load: () => Promise<unknown>) {
   return { saved, io: { load, save: async (c: Office3DDiyConfig) => { saved.push(c); } } };
 }
 
-const tick = () => new Promise(r => setTimeout(r, 0));
+// Every timer in this file runs on a clock that only the test moves, so a busy machine cannot change the order.
+mock.timers.enable({ apis: ['setTimeout'] });
+/** Lets everything that is ready run (setImmediate is real; it comes after all pending promise jobs). */
+const tick = () => new Promise(r => setImmediate(r));
+/** Moves the clock on by `ms`, one millisecond at a time, letting what each one started run before the next. */
+const wait = async (ms: number) => {
+  await tick();
+  for (let i = 0; i < ms; i++) { mock.timers.tick(1); await tick(); }
+};
 const lightsOff = (c: Office3DDiyConfig): Office3DDiyConfig => ({ ...c, lightingMode: 'off' });
 
 test('before the stored settings are read, a change is refused and nothing is sent', async () => {
@@ -34,14 +42,14 @@ test('before the stored settings are read, a change is refused and nothing is se
   sync.start();
   assert.equal(sync.state().phase, 'loading');
   assert.equal(sync.commit(lightsOff), false, 'refused while reading');
-  await new Promise(r => setTimeout(r, 20));
+  await wait(20);
   assert.equal(saved.length, 0);
   gate.resolve({ config: stored });
   await tick();
   assert.equal(sync.state().phase, 'ready');
   assert.equal(sync.state().config.items.length, 1, 'what is stored is on screen');
   assert.equal(sync.commit(lightsOff), true);
-  await new Promise(r => setTimeout(r, 20));
+  await wait(20);
   assert.equal(saved.length, 1);
   assert.equal(saved[0].items.length, 1, 'the stored items go back with the change');
   assert.equal(saved[0].lightingMode, 'off');
@@ -56,7 +64,7 @@ test('when reading fails, changes stay refused (no PUT) until a retry reads them
   await tick();
   assert.equal(sync.state().phase, 'failed');
   assert.equal(sync.commit(lightsOff), false);
-  await new Promise(r => setTimeout(r, 20));
+  await wait(20);
   assert.equal(saved.length, 0, 'nothing written over what is stored');
   fail = false;
   sync.retry();
@@ -80,7 +88,7 @@ test('the last change within the save delay is sent when the view goes away, not
   await tick(); // sent right away: read what is stored, then write (review round 3, N4)
   assert.equal(saved.length, 1, 'flushed when the view goes away');
   assert.equal(saved[0].lightingMode, 'auto', 'the latest change');
-  await new Promise(r => setTimeout(r, 450));
+  await wait(450);
   assert.equal(saved.length, 1, 'and only once');
 });
 
@@ -91,7 +99,7 @@ test('a save that fails is reported; listeners hear every change', async () => {
   sync.start();
   await tick();
   sync.commit(lightsOff);
-  await new Promise(r => setTimeout(r, 15));
+  await wait(15);
   assert.equal(sync.state().saveFailed, true);
   assert.ok(seen.includes('ready') && seen.includes('ready:saveFailed'), JSON.stringify(seen));
   stop();
@@ -131,12 +139,12 @@ test('N4 same page: a view opened while the closing view\'s save is on its way r
   await tick();
   assert.equal(sync.state().phase, 'loading', 'B waits for A\'s save before reading');
   assert.equal(sync.commit(piece('b')), false);
-  await new Promise(r => setTimeout(r, 60));
+  await wait(60);
   assert.equal(sync.state().phase, 'ready');
   assert.deepEqual(ids(sync.state().config), ['a']);
   sync.commit(c => ({ ...c, lightingMode: 'on' }));
   sync.dispose();
-  await new Promise(r => setTimeout(r, 60));
+  await wait(60);
   assert.deepEqual(ids(k.stored), ['a'], 'A\'s piece survives B\'s change');
   assert.equal(k.stored.lightingMode, 'on');
 });
@@ -147,9 +155,9 @@ test('N4 same page: two views share one state; a write never overtakes an earlie
   sync.start(); sync.start();   // two views mounted
   await tick();
   sync.commit(piece('a'));
-  await new Promise(r => setTimeout(r, 5));
+  await wait(5);
   sync.commit(piece('b'));      // while the first save is on its way
-  await new Promise(r => setTimeout(r, 80));
+  await wait(80);
   assert.deepEqual(ids(k.stored), ['a', 'b']);
   sync.dispose();
   assert.equal(sync.state().phase, 'ready', 'one view still open');
@@ -163,11 +171,11 @@ test('N4 two tabs: a stale tab replays its own change onto what is stored now in
   tabA.start(); tabB.start();
   await tick();
   tabA.commit(piece('a'));
-  await new Promise(r => setTimeout(r, 40));
+  await wait(40);
   assert.deepEqual(ids(k.stored), ['a']);
   assert.deepEqual(ids(tabB.state().config), [], 'tab B still shows what it read');
   tabB.commit(c => ({ ...c, lightingMode: 'off' }));
-  await new Promise(r => setTimeout(r, 40));
+  await wait(40);
   assert.deepEqual(ids(k.stored), ['a'], 'A\'s piece is kept');
   assert.equal(k.stored.lightingMode, 'off', 'B\'s change is there');
   assert.deepEqual(ids(tabB.state().config), ['a'], 'tab B now shows what is stored');
@@ -177,7 +185,6 @@ test('N4 two tabs: a stale tab replays its own change onto what is stored now in
 // ---- Review round 4 (P3a 12, 13): a change refused on replay is reported; failed saves retry, bounded ----
 
 const box = (id: string) => ({ id, name: 'x', shape: 'box' as const, x: 1, y: 0, z: 1, sx: 1, sy: 1, sz: 1, rotationY: 0, color: '#ffffff', material: 'matte' as const, animation: 'none' as const, visible: true });
-const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 function memoryKernel(start: Office3DDiyConfig, failFirst = 0) {
   let stored = start;
   let fails = failFirst;

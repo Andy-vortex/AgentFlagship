@@ -18,6 +18,7 @@ use super::managed::{
 };
 use super::planner::find_agent;
 use super::{routing, runs, worker};
+use crate::local::work;
 use crate::server::Shared;
 use crate::{repo, util};
 
@@ -65,13 +66,21 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         return Ok(());
     }
     let workspace_key = session["workspacePath"].as_str().unwrap_or_default().to_string();
-    let workspace = super::git_run::realpath(std::path::Path::new(&workspace_key))
+    let local = work::find(state, &workspace_key).await?;
+    let git_folder = local.as_ref().map_or_else(|| workspace_key.clone(), |p| p.mirror_path.to_string_lossy().into_owned());
+    let workspace = super::git_run::realpath(std::path::Path::new(&git_folder))
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| workspace_key.clone());
+        .unwrap_or_else(|_| git_folder.clone());
     let rid = opts.run_id.clone();
     let (snapshot, policy_now) =
         state.db.call(move |conn| Ok((runs::get_run(conn, &rid)?, super::store::read_policy(conn)?))).await.map_err(|e| e.message)?;
     let snapshot = snapshot.unwrap_or(Value::Null);
+    // A run nobody approved (a direct mention, the MCP tool) has no synced baseline yet; an approved
+    // one was synced by its approval, which still holds the project.
+    let held = if local.is_some() && snapshot.is_null() { work::hold(state, &workspace_key).await? } else { None };
+    if let Some(hold) = &held {
+        hold.sync(state).await?;
+    }
     let calls: Vec<Value> = snapshot["calls"]
         .as_array()
         .cloned()
@@ -98,6 +107,9 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         evidence.insert("feedbackId".into(), json!(""));
     } else {
         evidence.insert("attempts".into(), json!([]));
+    }
+    if local.is_some() {
+        evidence.insert("targetKind".into(), json!(work::LOCAL_FOLDER));
     }
     let (abort_tx, abort_rx) = watch::channel(false);
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude").to_string();

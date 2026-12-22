@@ -1,0 +1,606 @@
+//! Write-back journal format, Git blob SHA-1 hashing, and atomic journal persistence.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+
+use crate::{fsutil, util, workspace_files};
+
+pub(crate) const JOURNAL_VERSION: u32 = 1;
+pub(crate) const JOURNAL_FILE: &str = "journal.json";
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum OpKind {
+    Add,
+    Modify,
+    Delete,
+    Chmod,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum OpStatus {
+    Pending,
+    Done,
+    RolledBack,
+    Kept,
+}
+
+/// The last state reached in the per-op state machine of 乙.2 第 3 步 (M0–M7, D0–D3, A0–A4, C0–C1),
+/// serialized as the id itself: "M0", "M1", ...
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    M0,
+    M1,
+    M2,
+    M3,
+    M4,
+    M5,
+    M6,
+    M7,
+    D0,
+    D1,
+    D2,
+    D3,
+    A0,
+    A1,
+    A2,
+    A3,
+    A4,
+    C0,
+    C1,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Direction {
+    Forward,
+    Restore,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum JournalState {
+    Probing,
+    Prepared,
+    RollingBack,
+    Applied,
+    RolledBack,
+    Recovered,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JournalProbe {
+    pub dir: String,
+    pub src: String,
+    pub dst: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JournalOp {
+    pub path: String,
+    pub kind: OpKind,
+    pub old_hash: Option<String>,
+    pub new_hash: Option<String>,
+    pub old_mode: Option<u32>,
+    pub new_mode: Option<u32>,
+    pub tmp: String,
+    pub old: String,
+    pub rtmp: String,
+    pub pre: Option<String>,
+    pub post: Option<String>,
+    pub replaced: bool,
+    pub status: OpStatus,
+    pub phase: Phase,
+    pub dir: Direction,
+    pub rescued: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Journal {
+    pub version: u32,
+    pub id: String,
+    pub root: PathBuf,
+    pub algo: String,
+    pub state: JournalState,
+    pub created_at_ms: i64,
+    pub planned_dirs: Vec<String>,
+    pub created_dirs: Vec<String>,
+    #[serde(default)]
+    pub probes: Vec<JournalProbe>,
+    pub ops: Vec<JournalOp>,
+    pub outcome: Option<String>,
+}
+
+const STREAM_BUF_BYTES: usize = 64 * 1024;
+
+/// Git's object id of a blob (SHA-1): sha1("blob <len>\0" + bytes), lower-case hex.
+pub(crate) fn blob_id_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha1::new();
+    hasher.update(format!("blob {}\0", bytes.len()).as_bytes());
+    hasher.update(bytes);
+    util::hex(&hasher.finalize())
+}
+
+/// Same, streamed from an open file of `len` bytes; Err if fewer or more bytes than `len` are read
+/// (the file changed while it was read).
+pub(crate) fn blob_id_reader(file: &mut File, len: u64) -> io::Result<String> {
+    let mut hasher = Sha1::new();
+    hasher.update(format!("blob {len}\0").as_bytes());
+    let mut buf = [0u8; STREAM_BUF_BYTES];
+    let mut total: u64 = 0;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > len {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "file grew while hashing"));
+        }
+        hasher.update(&buf[..n]);
+    }
+    if total != len {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "file shrank while hashing"));
+    }
+    Ok(util::hex(&hasher.finalize()))
+}
+
+/// Nothing is at the path: no such name, or a folder on the way to it is a file. Linux and macOS
+/// tell the two apart (`ENOTDIR`), Windows does not; the write-back treats them alike everywhere.
+pub(crate) fn is_absent(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+}
+
+/// The blob id of the regular file at `path`, not following a final link:
+/// Ok(None) when nothing is there; Err(kind = InvalidInput) when it is a link, a directory or
+/// anything but a regular file.
+pub(crate) fn blob_id_file(path: &Path) -> io::Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Err(e) if is_absent(&e) => return Ok(None),
+        Err(e) => return Err(e),
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+            }
+        }
+    }
+    let Some((mut file, len)) = workspace_files::open_regular(path) else {
+        return match fs::symlink_metadata(path) {
+            Err(e) if is_absent(&e) => Ok(None),
+            Err(e) => Err(e),
+            Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")),
+        };
+    };
+    blob_id_reader(&mut file, len).map(Some)
+}
+
+/// Sync a directory on POSIX; no-op on Windows where opening a directory requires a
+/// Windows-specific flag and NTFS metadata journaling already makes renames durable.
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+    Ok(())
+}
+
+/// Atomically replace `<dir>/journal.json`: write `<dir>/journal.json.tmp` (0600 on POSIX via
+/// `fsutil::owner_only_create`), `sync_all`, rename over, then sync the directory on POSIX.
+pub(crate) fn write(dir: &Path, journal: &Journal) -> io::Result<()> {
+    fsutil::ensure_private_dir(dir)?;
+    let data = serde_json::to_vec_pretty(journal).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let tmp = dir.join(format!("{JOURNAL_FILE}.tmp"));
+    let target = dir.join(JOURNAL_FILE);
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    fsutil::owner_only_create(&mut opts);
+    {
+        let mut file = opts.open(&tmp)?;
+        file.write_all(&data)?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp, &target)?;
+    sync_dir(dir)?;
+    Ok(())
+}
+
+/// Read `<dir>/journal.json`; version != 1 returns `Err(InvalidData)`.
+pub(crate) fn read(dir: &Path) -> io::Result<Journal> {
+    let raw = fs::read(dir.join(JOURNAL_FILE))?;
+    let journal: Journal = serde_json::from_slice(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if journal.version != JOURNAL_VERSION {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unsupported journal version {}", journal.version)));
+    }
+    Ok(journal)
+}
+
+/// Sub-directories of `journal_root` whose journal is not in a final state
+/// (Prepared / RollingBack), sorted by name. Unreadable journals are returned too (as Err items)
+/// so the caller can report them; never deleted here.
+pub(crate) fn list_unfinished(journal_root: &Path) -> io::Result<Vec<(PathBuf, io::Result<Journal>)>> {
+    let rd = match fs::read_dir(journal_root) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+    for entry in rd {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            dirs.push((name, entry.path()));
+        }
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Vec::new();
+    for (_, path) in dirs {
+        match read(&path) {
+            Ok(j) if matches!(j.state, JournalState::Probing | JournalState::Prepared | JournalState::RollingBack) => {
+                out.push((path, Ok(j)));
+            }
+            Ok(_) => {}
+            Err(e) => out.push((path, Err(e))),
+        }
+    }
+    Ok(out)
+}
+
+/// Move `<journal_root>/<id>` to `<dest_root>/<id>` (same volume: rename; refuse when the
+/// journal is not in a final state).
+pub(crate) fn archive(journal_root: &Path, id: &str, dest_root: &Path) -> io::Result<PathBuf> {
+    let src = journal_root.join(id);
+    let journal = read(&src)?;
+    if matches!(journal.state, JournalState::Probing | JournalState::Prepared | JournalState::RollingBack) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "journal is not in a final state"));
+    }
+    fsutil::ensure_private_dir(dest_root)?;
+    let dst = dest_root.join(id);
+    fs::rename(&src, &dst)?;
+    Ok(dst)
+}
+
+/// Copy `src` to a new file `dst` (create_new, 0600 on POSIX), hashing what is written; sync_all.
+/// Returns the blob id of the bytes copied.
+pub(crate) fn copy_hashed(src: &mut File, len: u64, dst: &Path) -> io::Result<String> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    fsutil::owner_only_create(&mut opts);
+    let mut out = opts.open(dst)?;
+    let result = (|| -> io::Result<String> {
+        let mut hasher = Sha1::new();
+        hasher.update(format!("blob {len}\0").as_bytes());
+        let mut buf = [0u8; STREAM_BUF_BYTES];
+        let mut total: u64 = 0;
+        loop {
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n as u64);
+            if total > len {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "source grew while copying"));
+            }
+            hasher.update(&buf[..n]);
+            out.write_all(&buf[..n])?;
+        }
+        if total != len {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "source shrank while copying"));
+        }
+        out.sync_all()?;
+        Ok(util::hex(&hasher.finalize()))
+    })();
+    if result.is_err() {
+        drop(out);
+        let _ = fs::remove_file(dst);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::process::Command;
+
+    use crate::util::test_dir;
+
+    fn sample_journal(id: &str, state: JournalState) -> Journal {
+        Journal {
+            version: JOURNAL_VERSION,
+            id: id.to_string(),
+            root: PathBuf::from("root-placeholder"),
+            algo: "sha1".to_string(),
+            state,
+            created_at_ms: 1766217600000,
+            planned_dirs: vec![],
+            created_dirs: vec![],
+            probes: vec![],
+            ops: vec![],
+            outcome: None,
+        }
+    }
+
+    // L5 rule 9: known byte sequences produce exact Git blob SHA-1 ids.
+    #[test]
+    fn blob_ids_match_git_for_known_bytes() {
+        assert_eq!(blob_id_bytes(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+        assert_eq!(blob_id_bytes(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
+    }
+
+    // L5 rule 9: streaming blob hash matches `git hash-object --no-filters` on binary and CRLF files.
+    #[test]
+    fn blob_id_file_matches_git_hash_object_without_filters() {
+        let dir = test_dir("journal-j2");
+        let big = dir.join("big.bin");
+        let mut buf = Vec::with_capacity(3 * 1024 * 1024);
+        let mut state: u64 = 0x1234_5678_9abc_def0;
+        for i in 0..(3 * 1024 * 1024) {
+            if i % 1024 == 0 {
+                buf.push(b'\r');
+            } else if i % 1024 == 1 {
+                buf.push(b'\n');
+            } else if i % 1024 == 2 {
+                buf.push(0);
+            } else {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                buf.push((state >> 33) as u8);
+            }
+        }
+        fs::write(&big, &buf).unwrap();
+
+        let crlf = dir.join("crlf.txt");
+        fs::write(&crlf, b"a\r\nb\r\n").unwrap();
+
+        for file in [&big, &crlf] {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(&*dir).args(["hash-object", "--no-filters"]).arg(file);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            let out = cmd.output().expect("git hash-object must run");
+            assert!(out.status.success(), "git hash-object failed: {}", String::from_utf8_lossy(&out.stderr));
+            let expected = String::from_utf8(out.stdout).unwrap().trim().to_string();
+            let actual = blob_id_file(file).unwrap().expect("file exists");
+            assert_eq!(actual, expected, "mismatch for {}", file.display());
+        }
+    }
+
+    // L5 rule 9: missing file returns Ok(None), while directories and symlinks return InvalidInput.
+    #[test]
+    fn blob_id_file_absent_is_none_dir_or_link_is_error() {
+        let dir = test_dir("journal-j3");
+        assert_eq!(blob_id_file(&dir.join("missing.txt")).unwrap(), None);
+
+        let sub = dir.join("sub");
+        fs::create_dir(&sub).unwrap();
+        let err = blob_id_file(&sub).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        #[cfg(unix)]
+        {
+            let target = dir.join("real.txt");
+            fs::write(&target, b"hi").unwrap();
+            let link = dir.join("link.txt");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let err = blob_id_file(&link).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    // L5 rule 9: blob_id_reader rejects a file whose length does not match `len`.
+    #[test]
+    fn blob_id_reader_errors_when_the_length_is_wrong() {
+        let dir = test_dir("journal-j4");
+        let path = dir.join("five.bin");
+        fs::write(&path, b"12345").unwrap();
+
+        let mut f1 = File::open(&path).unwrap();
+        assert!(blob_id_reader(&mut f1, 6).is_err());
+
+        let mut f2 = File::open(&path).unwrap();
+        assert!(blob_id_reader(&mut f2, 4).is_err());
+    }
+
+    // L5 rule 1: documented journal JSON example parses and round-trips with identical key sets.
+    #[test]
+    fn journal_format_matches_the_documented_example() {
+        const EXAMPLE: &str = r#"{
+  "version": 1,
+  "id": "wb_3f2a9c01",
+  "root": "/home/u/项目 A",
+  "algo": "sha1",
+  "state": "prepared",
+  "createdAtMs": 1766217600000,
+  "plannedDirs": ["docs/新"],
+  "createdDirs": [],
+  "probes": [],
+  "ops": [
+    {"path": "src/a.txt", "kind": "modify", "oldHash": "ce013625030ba8dba906f756967f9e9ca394464a",
+     "newHash": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "oldMode": 33188, "newMode": 33188,
+     "tmp": ".agentoffice-0123456789abcdef0123456789abcdef.tmp",
+     "old": ".agentoffice-11111111111111111111111111111111.old",
+     "rtmp": ".agentoffice-fedcba9876543210fedcba9876543210.tmp",
+     "pre": "pre/0", "post": "new/0", "replaced": false, "status": "pending",
+     "phase": "M0", "dir": "forward", "rescued": []},
+    {"path": "docs/新/说明.md", "kind": "add", "oldHash": null,
+     "newHash": "ce013625030ba8dba906f756967f9e9ca394464a", "oldMode": null, "newMode": 33188,
+     "tmp": ".agentoffice-00000000000000000000000000000001.tmp",
+     "old": ".agentoffice-22222222222222222222222222222222.old",
+     "rtmp": ".agentoffice-00000000000000000000000000000002.tmp",
+     "pre": null, "post": "new/1", "replaced": false, "status": "pending",
+     "phase": "A0", "dir": "forward", "rescued": []},
+    {"path": "old.log", "kind": "delete", "oldHash": "ce013625030ba8dba906f756967f9e9ca394464a",
+     "newHash": null, "oldMode": 33188, "newMode": null,
+     "tmp": ".agentoffice-00000000000000000000000000000003.tmp",
+     "old": ".agentoffice-33333333333333333333333333333333.old",
+     "rtmp": ".agentoffice-00000000000000000000000000000004.tmp",
+     "pre": "pre/2", "post": null, "replaced": false, "status": "pending",
+     "phase": "D0", "dir": "forward", "rescued": []}
+  ],
+  "outcome": null
+}"#;
+        let orig_val: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        let parsed: Journal = serde_json::from_str(EXAMPLE).unwrap();
+        assert_eq!(parsed.version, 1);
+        assert_eq!(parsed.id, "wb_3f2a9c01");
+        assert_eq!(parsed.root, PathBuf::from("/home/u/项目 A"));
+        assert_eq!(parsed.algo, "sha1");
+        assert_eq!(parsed.state, JournalState::Prepared);
+        assert_eq!(parsed.created_at_ms, 1766217600000);
+        assert_eq!(parsed.planned_dirs, vec!["docs/新"]);
+        assert!(parsed.created_dirs.is_empty());
+        assert_eq!(parsed.ops.len(), 3);
+        assert_eq!(parsed.ops[0].kind, OpKind::Modify);
+        assert_eq!(parsed.ops[0].phase, Phase::M0);
+        assert_eq!(parsed.ops[0].dir, Direction::Forward);
+        assert!(parsed.probes.is_empty());
+        assert_eq!(parsed.ops[1].kind, OpKind::Add);
+        assert_eq!(parsed.ops[1].phase, Phase::A0);
+        assert_eq!(parsed.ops[2].kind, OpKind::Delete);
+        assert_eq!(parsed.ops[2].phase, Phase::D0);
+        assert_eq!(parsed.outcome, None);
+
+        let re_val = serde_json::to_value(&parsed).unwrap();
+        let keys = |v: &serde_json::Value| -> BTreeSet<String> { v.as_object().unwrap().keys().cloned().collect() };
+        assert_eq!(keys(&re_val), keys(&orig_val));
+        for (a, b) in re_val["ops"].as_array().unwrap().iter().zip(orig_val["ops"].as_array().unwrap()) {
+            assert_eq!(keys(a), keys(b));
+        }
+    }
+
+    // L5 rule 1: journal::write atomically replaces journal.json without leaving .tmp behind.
+    #[test]
+    fn write_replaces_atomically_and_round_trips() {
+        let dir = test_dir("journal-j6");
+        let j1 = sample_journal("wb1", JournalState::Prepared);
+        write(&dir, &j1).unwrap();
+        let mut j2 = j1.clone();
+        j2.state = JournalState::Applied;
+        j2.outcome = Some("forward".to_string());
+        write(&dir, &j2).unwrap();
+
+        let loaded = read(&dir).unwrap();
+        assert_eq!(loaded, j2);
+
+        let names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec![JOURNAL_FILE.to_string()]);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join(JOURNAL_FILE)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    // L5 rule 1: journal::read refuses any unknown journal version.
+    #[test]
+    fn read_refuses_an_unknown_version() {
+        let dir = test_dir("journal-j7");
+        let mut j = sample_journal("wb_v2", JournalState::Prepared);
+        j.version = 2;
+        fs::write(dir.join(JOURNAL_FILE), serde_json::to_vec(&j).unwrap()).unwrap();
+        let err = read(&dir).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    // L5 rule 7: list_unfinished returns only Prepared, RollingBack, and unreadable journals.
+    #[test]
+    fn list_unfinished_returns_only_prepared_and_rolling_back() {
+        let root = test_dir("journal-j8");
+        let states = [
+            ("01-prepared", JournalState::Prepared),
+            ("02-rolling", JournalState::RollingBack),
+            ("03-applied", JournalState::Applied),
+            ("04-rolledback", JournalState::RolledBack),
+            ("05-recovered", JournalState::Recovered),
+        ];
+        for (name, st) in states {
+            let sub = root.join(name);
+            write(&sub, &sample_journal(name, st)).unwrap();
+        }
+        let bad = root.join("06-corrupt");
+        fs::create_dir(&bad).unwrap();
+        fs::write(bad.join(JOURNAL_FILE), b"{not valid json").unwrap();
+
+        let items = list_unfinished(&root).unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].0.file_name().unwrap(), "01-prepared");
+        assert_eq!(items[0].1.as_ref().unwrap().state, JournalState::Prepared);
+        assert_eq!(items[1].0.file_name().unwrap(), "02-rolling");
+        assert_eq!(items[1].1.as_ref().unwrap().state, JournalState::RollingBack);
+        assert_eq!(items[2].0.file_name().unwrap(), "06-corrupt");
+        assert!(items[2].1.is_err());
+
+        // Nothing deleted.
+        for name in ["01-prepared", "02-rolling", "03-applied", "04-rolledback", "05-recovered", "06-corrupt"] {
+            assert!(root.join(name).is_dir(), "{name} should still exist");
+        }
+    }
+
+    // L5 rule 7: archive moves final journals and refuses non-final journals.
+    #[test]
+    fn archive_moves_final_journals_only() {
+        let root = test_dir("journal-j9-src");
+        let dest = test_dir("journal-j9-dst");
+
+        let applied = sample_journal("done1", JournalState::Applied);
+        write(&root.join("done1"), &applied).unwrap();
+        let prep = sample_journal("wip1", JournalState::Prepared);
+        write(&root.join("wip1"), &prep).unwrap();
+        let probing = sample_journal("probe1", JournalState::Probing);
+        write(&root.join("probe1"), &probing).unwrap();
+
+        let moved = archive(&root, "done1", &dest).unwrap();
+        assert_eq!(moved, dest.join("done1"));
+        assert!(!root.join("done1").exists());
+        assert_eq!(read(&moved).unwrap(), applied);
+
+        assert!(archive(&root, "wip1", &dest).is_err());
+        assert!(root.join("wip1").exists());
+        assert!(!dest.join("wip1").exists());
+        assert!(archive(&root, "probe1", &dest).is_err());
+        assert!(root.join("probe1").exists());
+        assert!(!dest.join("probe1").exists());
+    }
+
+    // L5-R2: Probing state and probes field round-trip and are treated as unfinished.
+    #[test]
+    fn probes_and_probing_state_round_trip() {
+        let root = test_dir("journal-j10");
+        let mut j = sample_journal("probe_run", JournalState::Probing);
+        j.probes = vec![
+            JournalProbe {
+                dir: String::new(),
+                src: ".agentoffice-0123456789abcdef0123456789abcdef.tmp".into(),
+                dst: ".agentoffice-fedcba9876543210fedcba9876543210.tmp".into(),
+            },
+            JournalProbe {
+                dir: "sub/dir".into(),
+                src: ".agentoffice-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tmp".into(),
+                dst: ".agentoffice-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.tmp".into(),
+            },
+        ];
+        write(&root.join("probe_run"), &j).unwrap();
+        let loaded = read(&root.join("probe_run")).unwrap();
+        assert_eq!(loaded, j);
+        let unfinished = list_unfinished(&root).unwrap();
+        assert_eq!(unfinished.len(), 1);
+        assert_eq!(unfinished[0].1.as_ref().unwrap().state, JournalState::Probing);
+    }
+}

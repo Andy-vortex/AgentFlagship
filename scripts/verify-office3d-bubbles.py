@@ -15,7 +15,7 @@ Usage: python3 scripts/verify-office3d-bubbles.py OUT
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
-from browser_session import connect
+from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
@@ -409,8 +409,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         port = sock.getsockname()[1]
     url = f'http://127.0.0.1:{port}/'
     proc = subprocess.Popen(
-        [shutil.which('node'), '--experimental-strip-types', 'scripts/delivery-fixture.mts', str(port), 'EMPTY'],
+        [shutil.which('node'), '--experimental-strip-types', 'scripts/delivery-fixture.mts', str(port), 'EMPTY', STOP_ON_STDIN],
         cwd=root,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
         env=fixture_env(tmp),
@@ -428,8 +429,4 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         run_page_c(browser, url, tmp)
     finally:
         browser.close()
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        stop_fixture(proc, tmp, timeout=5)  # hang guard only

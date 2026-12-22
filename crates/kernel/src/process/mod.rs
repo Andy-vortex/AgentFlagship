@@ -22,6 +22,7 @@
 
 pub mod cmdline;
 pub mod env;
+pub mod git;
 pub mod group;
 pub mod output;
 pub mod resolve;

@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
-import { checkWorldOperations, findOpaqueOpenApiMembers } from './checks.mts';
-import { contractDir, generate } from './generate.mts';
+import { pathToFileURL } from 'node:url';
+import { MILESTONES, checkWorldOperations, findOpaqueOpenApiMembers } from './checks.mts';
+import { contractDir, generate, repoRoot } from './generate.mts';
+import { gridFile, officeGridText } from './office-grid.mts';
 
 // Guards docs/kernel-contract against drift:
 // - ws/*.schema.json vs packages/shared/src/protocol.ts (generated)
 // - world-operations.json vs packages/shared/src/world.ts (WORLD_ROUTES / WORLD_ERROR_CODES) and self-consistency
+// - openapi.yaml vs packages/shared/src/local-projects.ts (LOCAL_PROJECT_ROUTES / LOCAL_PROJECT_ERROR_CODES)
 // - frozen openapi.yaml opaque-member check (routes themselves are guarded by crates/kernel/src/server.rs
-//   `contract_operation_list_matches_openapi` and packages/kernel-conformance/test/contract-coverage.test.ts).
+//   `contract_operation_list_matches_openapi` and packages/kernel-conformance/test/contract-coverage.test.ts)
+// - crates/kernel/assets/office-grid.json vs the interface's floor plan (generated)
+// - crates/kernel/assets/world-milestones.json vs MILESTONES in packages/shared/src/world.ts
 
 const generated = generate();
+const requireFrom = name => createRequire(path.join(repoRoot, 'packages', name, 'package.json'));
 
 test('WebSocket contract schemas are up to date with packages/shared/src/protocol.ts', () => {
   const stale = Object.entries(generated.files)
@@ -26,6 +33,14 @@ test('WebSocket contract schemas are up to date with packages/shared/src/protoco
   assert.deepEqual(stale, [], 'refresh with: node --experimental-strip-types scripts/contract/generate.mts --write');
 });
 
+test('the kernel\'s table of cells furniture may stand on is up to date with the interface\'s floor plan', () => {
+  assert.equal(readFileSync(gridFile, 'utf8'), officeGridText(), 'refresh with: node --experimental-strip-types scripts/contract/office-grid.mts --write');
+});
+
+test('the kernel\'s milestones are the ones of packages/shared/src/world.ts', () => {
+  assert.deepEqual(JSON.parse(readFileSync(path.join(repoRoot, 'crates', 'kernel', 'assets', 'world-milestones.json'), 'utf8')), MILESTONES);
+});
+
 test('WebSocket contract schemas have no opaque members', () => {
   assert.deepEqual(generated.opaque, []);
 });
@@ -33,6 +48,17 @@ test('WebSocket contract schemas have no opaque members', () => {
 test('openapi.yaml has no member whose type gives no information, except the listed ones', () => {
   const text = readFileSync(path.join(contractDir, 'openapi.yaml'), 'utf8');
   assert.deepEqual(findOpaqueOpenApiMembers(text), ['GET /api/workspace/tree 200.changedFiles[]']);
+});
+
+test('local-projects.ts lists the routes and error codes openapi.yaml declares', async () => {
+  const { LOCAL_PROJECT_ERROR_CODES, LOCAL_PROJECT_ROUTES } = await import(
+    pathToFileURL(requireFrom('ui').resolve('@agent-office/shared/local-projects')).href);
+  const paths = requireFrom('kernel-conformance')('yaml').parse(readFileSync(path.join(contractDir, 'openapi.yaml'), 'utf8')).paths;
+  const declared = Object.entries(paths).filter(([p]) => p.startsWith('/api/local-projects'))
+    .flatMap(([p, methods]) => Object.entries(methods).map(([method, op]) => ({ key: method.toUpperCase() + ' ' + p, op })));
+  assert.deepEqual(Object.values(LOCAL_PROJECT_ROUTES).map(r => r.method + ' ' + r.path).sort(), declared.map(d => d.key).sort());
+  const codes = declared.flatMap(d => Object.values(d.op.responses).flatMap(r => r.content?.['application/json'].schema['x-codes'] ?? []));
+  assert.deepEqual([...new Set(codes)].sort(), [...LOCAL_PROJECT_ERROR_CODES].sort());
 });
 
 test('world-operations.json is refused when it disagrees with world.ts or with itself', () => {

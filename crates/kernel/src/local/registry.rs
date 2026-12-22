@@ -262,6 +262,15 @@ pub fn set_status(conn: &Connection, id: &str, status: Status, detail: &str) -> 
     Ok(changed > 0)
 }
 
+/// Replaces the user's ignore rules and the `limits` object. `false` when the id is unknown.
+pub fn set_rules(conn: &Connection, id: &str, ignore_user: &[String], limits: &Value) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE local_projects SET ignore_user = ?, limits = ?, updated_at = ? WHERE id = ?",
+        params![Value::from(ignore_user.to_vec()).to_string(), limits.to_string(), util::now_ms(), id],
+    )?;
+    Ok(changed > 0)
+}
+
 /// Records the mirror commit of the last sync. `InvalidSha` unless `git_run::is_full_sha(sha)`.
 pub fn record_sync(conn: &Connection, id: &str, sha: &str, at: i64) -> Result<bool, RegistryError> {
     if !git_run::is_full_sha(sha) {

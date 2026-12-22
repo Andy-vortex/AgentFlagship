@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -14,6 +14,7 @@ import {
   fileTimeoutSeconds,
   listSuiteFiles,
   parseShard,
+  resolveFileTimeoutMs,
   runCommandWithTimeout,
   shardFiles,
   shardParts,
@@ -124,16 +125,41 @@ test('runCommandWithTimeout returns normal output when the command finishes befo
   assert.match(res.output, /hello-ok/);
 });
 
-test('runCommandWithTimeout terminates a hanging child process tree and resolves as timedOut', async () => {
-  // Spawn a parent that spawns a long-lived child holding stdout open, then both sleep.
+test('runCommandWithTimeout terminates a hanging child process tree and resolves as timedOut', async t => {
+  // The runner's clock stands still until the whole tree is up, then jumps past the limit: how long a busy
+  // machine takes to start two node processes does not matter.
+  const { setTimeout: realSetTimeout, clearTimeout: realClearTimeout } = globalThis;
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'af-kernel-rs-tree-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const upFile = path.join(dir, 'tree-is-up');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // Spawn a parent that spawns a long-lived child holding stdout open, then both sleep. The child itself says it
+  // runs, and only once the parent's line is in the pipe.
   const script = [
     "const { spawn } = require('node:child_process');",
-    "const ch = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });",
-    "console.log('CHILD_PID=' + ch.pid);",
+    "const ch = spawn(process.execPath, ['-e', 'process.send(1); setInterval(() => {}, 60000)'], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'], windowsHide: true });",
+    "ch.once('message', () => process.stdout.write('CHILD_PID=' + ch.pid + '\\n', () => require('node:fs').writeFileSync(process.argv[1], '')));",
     'setInterval(() => {}, 60000);',
   ].join(' ');
+  const running = runCommandWithTimeout(process.execPath, ['-e', script, upFile], { timeoutMs: 1_500 });
+  const hangGuard = Date.now() + 120_000; // only against a hang; starting takes well under a second
+  while (!existsSync(upFile)) {
+    assert.ok(Date.now() < hangGuard, 'the process tree never came up');
+    await new Promise(r => realSetTimeout(r, 20));
+  }
+  // The line reached the pipe before the file appeared; let the event loop hand it to the runner.
+  for (let i = 0; i < 2; i++) await new Promise(r => setImmediate(r));
+  t.mock.timers.tick(1_499);
+  // Half a second for a wrong early stop to show; a slow machine can only make this look longer, not fail.
+  const early = await Promise.race([running, new Promise(r => realSetTimeout(r, 500, 'still running'))]);
+  assert.equal(early, 'still running', 'nothing is stopped before the limit');
   const startedAt = Date.now();
-  const res = await runCommandWithTimeout(process.execPath, ['-e', script], { timeoutMs: 1_500 });
+  t.mock.timers.tick(1);
+  // The runner's own 5 s fallback, should the kill not end the parent, also runs on the stopped clock.
+  const fallback = realSetTimeout(() => t.mock.timers.tick(5_000), 5_000);
+  const res = await running;
+  realClearTimeout(fallback);
+  t.mock.timers.reset();
   const elapsedMs = Date.now() - startedAt;
   assert.equal(res.timedOut, true);
   assert.ok(elapsedMs < 15_000, `expected prompt cleanup after timeout, took ${elapsedMs}ms`);
@@ -173,10 +199,20 @@ test('runner reports TIMEOUT on a hanging test file, continues to the next passi
   delete childEnv.NODE_TEST_CONTEXT;
   const res = spawnSync(
     process.execPath,
-    [script, '--skip-build', '--bin', process.execPath, '--suite-dir', dir, '--timeout-ms', '1500'],
+    [script, '--skip-build', '--bin', process.execPath, '--suite-dir', dir, '--file-timeout-ms', '01-hang.test.ts=1500'],
     { encoding: 'utf8', env: childEnv, timeout: 30_000, windowsHide: true },
   );
   assert.equal(res.status, 1, `expected exit 1, got ${res.status}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   assert.match(res.stdout, /^TIMEOUT\s+01-hang\.test\.ts: timed out after/m);
   assert.match(res.stdout, /^ok\s+02-pass\.test\.ts \(tests 1, pass 1, fail 0, skipped 0, exit 0\)/m);
+});
+
+test('a per-file timeout applies to that file only; --timeout-ms to every file; otherwise the computed ceiling', () => {
+  const perFile = { '01-hang.test.ts': 1500 };
+  assert.equal(resolveFileTimeoutMs('01-hang.test.ts', { perFile }), 1500);
+  assert.equal(resolveFileTimeoutMs('02-pass.test.ts', { perFile }), fileTimeoutSeconds('02-pass.test.ts') * 1000);
+  assert.ok(resolveFileTimeoutMs('02-pass.test.ts', { perFile }) >= MIN_FILE_TIMEOUT_SECONDS * 1000);
+  assert.equal(resolveFileTimeoutMs('01-hang.test.ts', { perFile, all: 9000 }), 1500);
+  assert.equal(resolveFileTimeoutMs('02-pass.test.ts', { perFile, all: 9000 }), 9000);
+  assert.equal(resolveFileTimeoutMs('02-pass.test.ts'), fileTimeoutSeconds('02-pass.test.ts') * 1000);
 });

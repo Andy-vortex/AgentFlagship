@@ -1,5 +1,5 @@
 //! The small world (stages 2 and 3): the office's name, member profiles, the coin ledger with its
-//! balances, the built-in catalog, purchases and equipment. Data lives in the world tables of
+//! balances, the built-in catalog, purchases, equipment, the office layout and milestones. Data lives in the world tables of
 //! `history.db` (sql/007_world.sql and sql/009_world_*.sql); amounts are whole coins.
 //!
 //! Hook points outside this folder, all placed once by the skeleton:
@@ -7,7 +7,9 @@
 //!   its background retries), once the shared state exists and before anyone connects;
 //! - `routes.rs`: `world::routes::routes` in the route chain;
 //! - `db.rs`: `world::events::hand_off` after every job of the database thread;
-//! - `orchestrator/runs.rs`: `world::payroll::on_merged` in `save_run`.
+//! - `orchestrator/runs.rs`: `world::payroll::on_merged` in `save_run`;
+//! - `server.rs`: `Hub::broadcast` tells `world::events` how many members an `AGENTS_UPDATED` lists
+//!   as available (`Hub::watch_team`).
 //!
 //! Every other part of the world is changed only inside this folder.
 
@@ -26,8 +28,10 @@ pub mod catalog;
 #[allow(dead_code)]
 pub mod equip;
 pub mod events;
+pub mod layout;
 #[allow(dead_code)]
 pub mod ledger;
+pub mod milestones;
 pub mod payroll;
 #[allow(dead_code)]
 pub mod persona;
@@ -108,6 +112,10 @@ pub async fn check_at_start(state: &crate::server::Shared) {
     if state.db.call(|conn: &mut Connection| startup(conn)).await.is_err() {
         recheck::spawn(state);
     }
+    // Nothing announces the members that are there from the start.
+    if let Ok(agents) = state.agents(None).await {
+        state.hub.tell_team(&agents);
+    }
 }
 
 /// What `startup` found and did.
@@ -123,7 +131,8 @@ pub struct Startup {
 
 /// The start-up check, in one IMMEDIATE transaction on the database thread: the balances are
 /// checked against the ledger (and rebuilt from it when they differ), purchases are checked
-/// against the owned items, then salaries that a failed write left out are paid. The kernel runs
+/// against the owned items, then salaries that a failed write left out are paid and milestones not
+/// yet stored are recorded (`milestones`). The kernel runs
 /// it once after `runs::recover`, before anyone connects (`check_at_start`); when it returns an
 /// error it could not run to the end, money stays `Unchecked` and `recheck` calls it again in the
 /// background until one call runs to the end. A call that runs to the end sets `Sound` or
@@ -149,6 +158,9 @@ fn check_and_back_pay(conn: &mut Connection) -> ApiResult<Startup> {
         (false, Some(started)) => payroll::back_pay(&tx, started)?,
         _ => 0,
     };
+    if !corrupt {
+        milestones::settle(&tx, milestones::Moment::Startup);
+    }
     tx.commit()?;
     set_money(if corrupt { MoneyState::Corrupt } else { MoneyState::Sound });
     match &balances {
@@ -200,7 +212,8 @@ mod tests {
         conn.execute("UPDATE world_balances SET balance = 1 WHERE account = 'treasury'", []).unwrap();
         let rebuilt = startup(&mut conn).unwrap();
         assert_eq!(rebuilt.balances, ledger::Reconciled::Rebuilt { accounts: vec!["treasury".into()] });
-        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 20, "members": { "codex": 180 } }));
+        // 200 more: the first delivery's milestone, found by the same check.
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 20 + 200, "members": { "codex": 180 } }));
 
         // A hand-edited file whose ledger sums below zero: nothing changes, the world routes stop.
         conn.execute_batch("DROP TRIGGER world_ledger_post;").unwrap();
@@ -212,13 +225,13 @@ mod tests {
         .unwrap();
         let corrupt = startup(&mut conn).unwrap();
         assert_eq!(corrupt.balances, ledger::Reconciled::Corrupt { accounts: vec!["member:codex".into()] });
-        assert_eq!(corrupt.inventory, vec!["purchase 2 has 0 owned items".to_string()]);
+        assert_eq!(corrupt.inventory, vec!["purchase 3 has 0 owned items".to_string()]);
         assert!(ledger_corrupt());
         let error = ensure_ledger_ok().unwrap_err();
         assert_eq!((error.status, error.code), (StatusCode::SERVICE_UNAVAILABLE, Some("WORLD_LEDGER_CORRUPT")));
         assert!(error.message.contains("数据异常"), "{}", error.message);
         assert_eq!(money_state(), MoneyState::Corrupt);
-        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 20, "members": { "codex": 180 } }));
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 20 + 200, "members": { "codex": 180 } }));
 
         let mut healthy = util::test_conn("world-startup-healthy");
         startup(&mut healthy).unwrap();
@@ -233,6 +246,13 @@ mod tests {
         assert_eq!(orphan.balances, ledger::Reconciled::Consistent);
         assert_eq!(orphan.inventory, vec!["owned item own_00000000000000ff has no purchase or reward entry".to_string()]);
         assert!(ledger_corrupt());
+        // The same without an id (a TEXT PRIMARY KEY takes NULL): the check still runs to the end.
+        healthy.execute("UPDATE world_owned_items SET id = NULL", []).unwrap();
+        assert_eq!(
+            startup(&mut healthy).unwrap().inventory,
+            vec!["owned item with the id NULL has no purchase or reward entry".to_string()]
+        );
+        assert_eq!(money_state(), MoneyState::Corrupt);
         let mut fresh = util::test_conn("world-startup-fresh");
         startup(&mut fresh).unwrap();
         assert!(!ledger_corrupt());

@@ -28,6 +28,8 @@ export const C = {
   frame: '#ffffff',
   door: '#d9c4a6',
   doorKnob: '#b9a58e',
+  /** The opening behind the door leaf (block WU6b), seen while the leaf swings open. */
+  doorway: '#4a4038',
   fabric: '#cdd6cf',
   fabricDark: '#b9c4bc',
   wood: '#d8c3a5',
@@ -342,11 +344,11 @@ export function shellParts(plan: RoomPlan, footprint?: readonly Bounds[]): Part[
       box([0.7, 0.02, 0.05], times(g, T(0, -0.235, 0.02)), C.frame),
     );
   }
+  // The door frame and the dark opening behind the leaf; the leaf itself swings (doorLeafParts, block WU6b).
   const door = T(plan.door.x, 0, plan.door.z + WALL_T / 2 + 0.006);
   parts.push(
     shape(new THREE.PlaneGeometry(0.54, 1.0), times(door, T(0, 0.5, 0)), C.frame, { rough: 0.8 }),
-    shape(new THREE.PlaneGeometry(0.46, 0.94), times(door, T(0, 0.47, 0.003)), C.door, { rough: 0.8 }),
-    shape(new THREE.SphereGeometry(0.018, 12, 8), times(door, T(0.15, 0.46, 0.014)), C.doorKnob),
+    shape(new THREE.PlaneGeometry(0.46, 0.94), times(door, T(0, 0.47, 0.003)), C.doorway, { rough: 0.8 }),
   );
   const bw = plan.board.width;
   const board = T(plan.board.x, 0.74, plan.board.z + WALL_T / 2 + 0.006);
@@ -604,6 +606,38 @@ export function partsBatch(parts: readonly Part[], capacity: number): LookBatch 
       }
     },
   });
+}
+
+/** Width and height of the door leaf; it hangs on its left edge (towards the left wall, away from the board). */
+export const DOOR_LEAF = { width: 0.46, height: 0.94, thick: 0.02 } as const;
+/** Open: a quarter turn into the room, so the leaf stands along the left side of the doorway. */
+export const DOOR_OPEN_ANGLE = -Math.PI / 2;
+/** Radians per second the leaf turns (a full swing takes about half a second). */
+export const DOOR_SPEED = Math.PI;
+
+/**
+ * The door leaf in its own frame: the hinge line is the y axis, the leaf reaches along +x and its front face is
+ * at +z. One rough-0.8 group (leaf and knob), so one draw call and the trim tint of the old door plane.
+ */
+export function doorLeafParts(): Part[] {
+  const { width, height, thick } = DOOR_LEAF;
+  return [
+    box([width, height, thick], T(width / 2, height / 2 + 0.005, thick / 2), C.door, { rough: 0.8, receive: false }),
+    shape(new THREE.SphereGeometry(0.018, 12, 8), T(width - 0.08, 0.46, thick + 0.012), C.doorKnob, { rough: 0.8 }),
+  ];
+}
+
+/** Where the leaf hangs: its hinge at the left edge of the doorway, just in front of the wall. */
+export function doorLeafMatrix(plan: Pick<RoomPlan, 'door'>, angle: number): THREE.Matrix4 {
+  const hinge = T(plan.door.x - DOOR_LEAF.width / 2, 0, plan.door.z + WALL_T / 2 + 0.008);
+  return times(hinge, new THREE.Matrix4().makeRotationY(angle));
+}
+
+/** One step of the leaf towards `target` (radians) after `dt` seconds: at DOOR_SPEED, never past it. */
+export function stepDoorAngle(angle: number, target: number, dt: number): number {
+  const step = DOOR_SPEED * Math.min(Math.max(dt, 0), 0.1);
+  if (Math.abs(target - angle) <= step) return target;
+  return angle + Math.sign(target - angle) * step;
 }
 
 /** The single instance of a batch drawn where its parts were placed. */

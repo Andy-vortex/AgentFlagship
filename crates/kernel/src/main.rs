@@ -611,10 +611,15 @@ mod tests {
     }
 }
 
-// Local folder projects: the registry and the workspace mapping, wired in by later blocks (L4, L7).
+// Folders that are not Git repositories. The write-back (L5) and the orchestrator (L6, L7) use the
+// parts nothing uses yet; L7 removes the `allow`.
 #[allow(dead_code)]
 mod local;
 
 // Scheduled tasks: schedule shapes and due times only, wired in by later blocks (O4c-O4e).
 #[allow(dead_code)]
 mod schedule;
+
+// The organization: its tables, model and storage only, wired in by later blocks (R2 routes, R3 permissions).
+#[allow(dead_code)]
+mod org;

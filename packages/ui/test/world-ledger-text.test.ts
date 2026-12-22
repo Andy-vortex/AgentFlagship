@@ -49,6 +49,24 @@ function purchase(itemId: string, agentId: string | null, price: number): Ledger
   };
 }
 
+test('ledger text: a milestone bonus goes into the treasury, a reward item moves no money', () => {
+  const bonus: LedgerEntry = { id: 9, kind: 'bonus', createdAt: 0, agentId: null, gross: 200, memberDelta: 0, treasuryDelta: 200, bonus: { milestoneId: 'delivery-1' } };
+  for (const view of ['all', 'treasury'] as const) {
+    const line = describeLedgerEntry(bonus, ctx({ view }));
+    assert.deepEqual([line.title, line.kind, line.amount, line.amountLabel], ['达成里程碑「开张大吉」，金库得 200 金币', '里程碑奖金', '+200', '进金库'], view);
+  }
+  assert.match(describeLedgerEntry({ ...bonus, bonus: { milestoneId: 'from-a-newer-kernel' } }, ctx()).title, /^达成里程碑，金库得 200 金币$/);
+  const reward: LedgerEntry = {
+    id: 10, kind: 'reward', createdAt: 0, agentId: 'a', gross: 120, memberDelta: 0, treasuryDelta: 0,
+    reward: { milestoneId: 'delivery-100', itemId: 'apparel.head.cap-blue', ownedId: 'own_0000000000000002' },
+  };
+  for (const view of ['all', 'member'] as const) {
+    const line = describeLedgerEntry(reward, ctx({ view }));
+    assert.equal(line.title, `达成里程碑「百单老店」，小林 得到 ${catalog.get('apparel.head.cap-blue')!.name}`, view);
+    assert.deepEqual([line.kind, line.delta, line.money], ['里程碑奖励', 0, '不花钱'], view);
+  }
+});
+
 test('ledger text: salary at each tier, without rework', () => {
   for (const tier of [1, 2, 3] as const) {
     const line = describeLedgerEntry(salary(tier, 0), ctx());
@@ -121,7 +139,7 @@ test('ledger text: odd entries still read as sentences', () => {
   assert.equal(salarySentence('小林', { taskTitle: 'x' }, 5, 0), '小林 完成了《x》，得 5 金币', 'no treasury share: not mentioned');
   const noDetail: LedgerEntry = { ...salary(2, 0), salary: undefined };
   assert.equal(describeLedgerEntry(noDetail, ctx()).title, '小林 领到薪水 200 金币');
-  const future = { ...salary(2, 0), kind: 'bonus' } as unknown as LedgerEntry;
+  const future = { ...salary(2, 0), kind: 'gift' } as unknown as LedgerEntry;
   assert.equal(describeLedgerEntry(future, ctx()).title, '小林 的一笔账目');
   // Kernel text is plain text: markup stays as characters (React escapes it).
   assert.equal(describeLedgerEntry(salary(1, 0, 'a', '<b>x</b>'), ctx()).title.includes('《<b>x</b>》'), true);

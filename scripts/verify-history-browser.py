@@ -2,7 +2,7 @@
 import json
 import os
 from pathlib import Path
-from browser_session import connect
+from browser_session import STOP_ON_STDIN, connect, stop_fixture
 import re
 import shutil
 import socket
@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     if os.environ.get('AF_KERNEL_BIN'):
         env['AF_KERNEL_BIN'] = os.environ['AF_KERNEL_BIN']
     proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
-                             'scripts/delivery-fixture.mts', str(port), 'HISTORY'], cwd=root, env=env, stdin=subprocess.PIPE,
+                             'scripts/delivery-fixture.mts', str(port), 'HISTORY', STOP_ON_STDIN], cwd=root, env=env, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, text=True)
     try:
         assert any(line.startswith('AF_READY') for line in proc.stdout)
@@ -164,5 +164,4 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert not errors, errors
         browser.close()
     finally:
-        proc.terminate()
-        proc.wait(timeout=6)
+        stop_fixture(proc, tmp, timeout=6)  # hang guard only

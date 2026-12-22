@@ -214,15 +214,11 @@ fn prepare_env(home: &Path) -> Vec<(String, String)> {
     env
 }
 
-async fn step(program: &str, args: &[&str], cwd: &Path, env: &[(String, String)]) -> Result<(), String> {
-    let spec = Spec::new(program, args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
-        .cwd(cwd)
-        .env(Env::Exact(env.to_vec()))
-        .time_limit(STEP_LIMIT)
-        .output(Output::Capture(64 * 1024));
-    match process::run(spec).await {
+async fn step(spec: Spec, cwd: &Path) -> Result<(), String> {
+    let name = format!("{} {}", spec.program, spec.args.first().map_or("", String::as_str));
+    match process::run(spec.cwd(cwd).time_limit(STEP_LIMIT).output(Output::Capture(64 * 1024))).await {
         Ok(done) if done.success() => Ok(()),
-        Ok(done) => Err(format!("{program} {}: {}", args.first().unwrap_or(&""), done.stderr.trim())),
+        Ok(done) => Err(format!("{name}: {}", done.stderr.trim())),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -244,11 +240,11 @@ pub async fn prepared_checks(
     let result = async {
         let home = super::git_run::realpath(&home).map_err(|e| e.to_string())?;
         let copy = home.join("copy");
-        let env = prepare_env(&home);
+        let env = Env::Exact(prepare_env(&home));
         let source = cwd.to_string_lossy().to_string();
         let target = copy.to_string_lossy().to_string();
-        step("git", &["clone", "--no-local", "--no-checkout", "--", &source, &target], &home, &env).await?;
-        step("git", &["checkout", "--detach", candidate], &copy, &env).await?;
+        step(process::git::spec(["clone", "--no-local", "--no-checkout", "--", &source, &target], env.clone()), &home).await?;
+        step(process::git::spec(["checkout", "--detach", candidate], env.clone()), &copy).await?;
         let plan = preflight(&copy, base, candidate).await;
         if plan["eligible"] != true || plan["lockHash"] != lock_hash {
             return Err("清单或锁已变化".to_string());
@@ -262,7 +258,8 @@ pub async fn prepared_checks(
             .open(exclude.join("exclude"))
             .and_then(|mut f| f.write_all(b"\n/node_modules/\n"))
             .map_err(|e| e.to_string())?;
-        step("npm", &["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-workspaces"], &copy, &env).await?;
+        let install = ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-workspaces"];
+        step(Spec::new("npm", install).env(env), &copy).await?;
         Ok(review::run_trusted_checks(&copy, candidate, base, names, names, approved, limit).await)
     }
     .await;

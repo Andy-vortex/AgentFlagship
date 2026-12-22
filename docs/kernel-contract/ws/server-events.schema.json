@@ -59,6 +59,15 @@
     },
     {
       "$ref": "#/$defs/message.LEDGER_APPENDED"
+    },
+    {
+      "$ref": "#/$defs/message.WORLD_LAYOUT_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.WORLD_MILESTONE"
+    },
+    {
+      "$ref": "#/$defs/message.LOCAL_PROJECT_UPDATED"
     }
   ],
   "$defs": {
@@ -473,6 +482,42 @@
         "balances"
       ]
     },
+    "message.WORLD_LAYOUT_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "WORLD_LAYOUT_UPDATED"
+        },
+        "layout": {
+          "$ref": "#/$defs/WorldLayout"
+        }
+      },
+      "required": [
+        "type",
+        "layout"
+      ]
+    },
+    "message.WORLD_MILESTONE": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "WORLD_MILESTONE"
+        },
+        "milestones": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorldMilestone"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "milestones"
+      ]
+    },
+    "message.LOCAL_PROJECT_UPDATED": {
+      "$ref": "#/$defs/LocalProjectServerEvent"
+    },
     "AgentInfo": {
       "type": "object",
       "properties": {
@@ -657,6 +702,17 @@
         "localPath",
         "url",
         "createdAt"
+      ]
+    },
+    "BonusDetail": {
+      "type": "object",
+      "properties": {
+        "milestoneId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "milestoneId"
       ]
     },
     "CallEntry": {
@@ -1234,6 +1290,38 @@
         "diff"
       ]
     },
+    "FurniturePlacement": {
+      "type": "object",
+      "properties": {
+        "ownedId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "col": {
+          "type": "number"
+        },
+        "row": {
+          "type": "number"
+        },
+        "rotation": {
+          "enum": [
+            0,
+            180,
+            90,
+            270
+          ]
+        }
+      },
+      "required": [
+        "ownedId",
+        "itemId",
+        "col",
+        "row",
+        "rotation"
+      ]
+    },
     "LandedAssetRef": {
       "type": "object",
       "properties": {
@@ -1265,7 +1353,9 @@
         "kind": {
           "enum": [
             "salary",
-            "purchase"
+            "purchase",
+            "bonus",
+            "reward"
           ]
         },
         "createdAt": {
@@ -1295,6 +1385,12 @@
         },
         "purchase": {
           "$ref": "#/$defs/PurchaseDetail"
+        },
+        "bonus": {
+          "$ref": "#/$defs/BonusDetail"
+        },
+        "reward": {
+          "$ref": "#/$defs/RewardDetail"
         }
       },
       "required": [
@@ -1305,6 +1401,221 @@
         "gross",
         "memberDelta",
         "treasuryDelta"
+      ]
+    },
+    "LocalProject": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "FAILED",
+            "SCANNING",
+            "COPYING",
+            "RECORDING",
+            "DELETING",
+            "NEEDS_APPROVAL",
+            "READY",
+            "TOO_LARGE"
+          ]
+        },
+        "hasCopy": {
+          "type": "boolean"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "LOCAL_PROJECT_TOO_LARGE",
+                    "LOCAL_PROJECT_DISK_FULL",
+                    "LOCAL_PROJECT_CANCELLED",
+                    "LOCAL_PROJECT_INTERRUPTED",
+                    "LOCAL_PROJECT_CHANGED",
+                    "LOCAL_PROJECT_RULES_INVALID",
+                    "LOCAL_PROJECT_COPY_FAILED",
+                    "LOCAL_PROJECT_DELETE_FAILED",
+                    "LOCAL_FOLDER_MISSING",
+                    "LOCAL_FOLDER_IS_GIT",
+                    "LOCAL_FOLDER_UNREADABLE"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ]
+            }
+          ]
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/LocalProjectProgress"
+            }
+          ]
+        },
+        "ask": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/LocalProjectAsk"
+            }
+          ]
+        },
+        "ignore": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "include": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "disabledRules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "singleFileBytes": {
+          "type": "number"
+        },
+        "lastSyncAt": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "status",
+        "hasCopy",
+        "problem",
+        "progress",
+        "ask",
+        "ignore",
+        "include",
+        "disabledRules",
+        "singleFileBytes",
+        "lastSyncAt",
+        "createdAt"
+      ]
+    },
+    "LocalProjectAsk": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "files": {
+          "type": "number"
+        },
+        "bytes": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "files",
+        "bytes"
+      ]
+    },
+    "LocalProjectProgress": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "number"
+        },
+        "bytes": {
+          "type": "number"
+        },
+        "totalFiles": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "totalBytes": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "startedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "files",
+        "bytes",
+        "totalFiles",
+        "totalBytes",
+        "startedAt"
+      ]
+    },
+    "LocalProjectServerEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "LOCAL_PROJECT_UPDATED"
+        },
+        "id": {
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/LocalProject"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "project"
       ]
     },
     "ManualFallbackModel": {
@@ -1909,6 +2220,25 @@
         "itemId",
         "ownedId",
         "requestId"
+      ]
+    },
+    "RewardDetail": {
+      "type": "object",
+      "properties": {
+        "milestoneId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "ownedId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "milestoneId",
+        "itemId",
+        "ownedId"
       ]
     },
     "RoutingCandidate": {
@@ -2613,6 +2943,46 @@
         "members"
       ]
     },
+    "WorldLayout": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "number"
+        },
+        "placements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FurniturePlacement"
+          }
+        },
+        "decor": {
+          "type": "object",
+          "properties": {
+            "floor": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "wall": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "light": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "window": {
+              "$ref": "#/$defs/EquippedItem"
+            }
+          }
+        },
+        "revision": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "level",
+        "placements",
+        "decor",
+        "revision"
+      ]
+    },
     "WorldMemberProfile": {
       "type": "object",
       "properties": {
@@ -2673,6 +3043,18 @@
             },
             "desk": {
               "$ref": "#/$defs/EquippedItem"
+            },
+            "hand": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "chair": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "monitor": {
+              "$ref": "#/$defs/EquippedItem"
+            },
+            "deskset": {
+              "$ref": "#/$defs/EquippedItem"
             }
           }
         },
@@ -2704,6 +3086,40 @@
         "revision",
         "updatedAt",
         "known"
+      ]
+    },
+    "WorldMilestone": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "agentId": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "achievedAt": {
+          "type": "number"
+        },
+        "backfilled": {
+          "type": "boolean"
+        },
+        "bonus": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "agentId",
+        "achievedAt",
+        "backfilled",
+        "bonus"
       ]
     },
     "WorldProfile": {

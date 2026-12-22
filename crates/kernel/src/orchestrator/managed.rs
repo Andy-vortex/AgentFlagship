@@ -108,6 +108,16 @@ impl Run {
         self.threads.iter().find(|(t, _)| t == task).map(|(_, th)| th.as_str())
     }
 
+    /// The folder skills are granted to: the run's workspace, or the user's folder when that
+    /// workspace is the internal copy of a local folder project.
+    pub fn skill_folder(&self) -> &str {
+        if self.evidence.get("targetKind").is_some_and(|k| k == crate::local::work::LOCAL_FOLDER) {
+            &self.workspace_key
+        } else {
+            &self.workspace
+        }
+    }
+
     pub fn aborted(&self) -> bool {
         *self.abort.borrow()
     }

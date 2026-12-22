@@ -8,7 +8,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
 import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
 import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
-import { NO_SEAT_HINTS, levelOverride, officeWorldOf } from './logic/officeWorld.ts';
+import { levelOverride, officeWorldOf } from './logic/officeWorld.ts';
 import {
   TOOLBAR_COMPACT_ACTIONS_WIDTH,
   TOOLBAR_DEFAULT_METRICS,
@@ -30,6 +30,7 @@ import { demoTeam, teamOverride } from './logic/demoTeam.ts';
 import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
 import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
+import { useOfficePositions } from './hooks/useOfficePositions';
 import { useMemberProfiles } from './hooks/useMemberProfile';
 import { useWorldLooks } from './hooks/useWorldLooks';
 import { useArrangement } from './hooks/useArrangement';
@@ -51,6 +52,8 @@ import { ShopPanel } from '../components/world/ShopPanel';
 import { closeShop, openShop, useShopEntry, useShopHost } from '../components/world/shopEntry.ts';
 import { useWorldStore } from '../world/store.ts';
 import { useCompanyFurniture } from './hooks/useCompanyFurniture';
+import { useLayoutUpkeep } from './hooks/useLayoutUpkeep';
+import { LayoutNotice } from './ui/LayoutNotice';
 import { useWidth } from './hooks/useWidth';
 import { useIdleMotion } from './hooks/useIdleMotion';
 import { CoinFloat, type CoinFloatHandle } from './ui/CoinFloat';
@@ -151,7 +154,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }));
 
   // The office grows with the room expansions the treasury bought (logic/officeWorld.ts); the screenshot
-  // driver may fix the level with window.__AO_OFFICE3D_LEVEL__. Seats follow positions once block R15 brings them.
+  // driver may fix the level with window.__AO_OFFICE3D_LEVEL__. Seats follow positions (logic/positions.ts).
   const [levelSwitch] = useState(() => levelOverride(typeof window === 'undefined' ? undefined : window));
   const worldStatus = useWorldStore(s => s.status);
   const inventory = useWorldStore(s => s.inventory);
@@ -160,7 +163,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     [levelSwitch, worldStatus, inventory],
   );
   const [planner] = useState(() => createOfficePlanner<OfficeMember>(memberZoneOf));
-  const layout = useMemo(() => planner(officeWorld, members, NO_SEAT_HINTS), [planner, officeWorld, members]);
+  const { seats, positions } = useOfficePositions();
+  const layout = useMemo(() => planner(officeWorld, members, seats), [planner, officeWorld, members, seats]);
   const shown = useMemo(() => members.filter(m => layout.spots.has(m.id)), [members, layout]);
 
   const people = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
@@ -170,7 +174,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }), [shown, profiles, layout]);
 
   // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
-  const scenePeople = useIdleMotion(people, members, layout.plan, { enabled: !reducedMotion && visible && quality.shadowMapSize > 0 });
+  const { people: scenePeople, doorOpen } = useIdleMotion(people, members, layout.plan, { enabled: !reducedMotion && visible && quality.shadowMapSize > 0 });
+  // Who carries a folder over now (block WU6b): their name tag says so instead of 歇着, without the lunch Zz.
+  const carrying = useMemo(() => new Set(scenePeople.filter(p => p.carrying).map(p => p.id)), [scenePeople]);
 
   const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
     const m = members.find(x => x.id === d.memberId);
@@ -183,9 +189,11 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }), [layout, members, profiles]);
 
   const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
+  const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);
   const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
     .map(p => ({ id: p.piece.id, model: p.piece.model, at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
   const light = useMemo(() => lightAt(minutes, arrangement.config.lightingMode, dark ? 'dark' : 'light'), [minutes, arrangement.config.lightingMode, dark]);
+  const arrangeNow = useCallback(() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArranging(true); }, []);
   const waitingCount = members.filter(m => m.activity === 'waitingUser').length;
 
   // Any change of what people do, of the room or a touch of the user wakes the looping animations for a while.
@@ -359,6 +367,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     <MemberCard
       member={selected}
       profile={profiles.get(selected.id)!}
+      position={positions.get(selected.id)}
       connected={connected}
       onClose={closeCard}
       onEditProfile={onEditProfile ?? editProfile}
@@ -367,7 +376,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   ) : null;
 
   const fallback = (kind: Exclude<Broken, null>, onRetry?: () => void) => (
-    <FallbackList members={members.filter(m => m.activity !== 'absent')} profiles={profiles} onOpen={openCard}
+    <FallbackList members={members.filter(m => m.activity !== 'absent')} profiles={profiles} positions={positions} onOpen={openCard}
       note={BROKEN_NOTE[kind]} onRetry={onRetry} />
   );
 
@@ -400,6 +409,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
           <Suspense fallback={null}>
             <OfficeCanvas
               people={scenePeople}
+              doorOpen={doorOpen}
               plan={layout.plan}
               desks={desks}
               pieces={pieces}
@@ -427,6 +437,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
           <TagLayer
             ref={tagsRef}
             members={shown}
+            carrying={carrying}
             zones={layout.zoneOf}
             profiles={profiles}
             connected={connected}
@@ -438,7 +449,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             onOpen={id => openCard(id)}
           />
           <CoinFloat ref={coinsRef} reducedMotion={reducedMotion} />
-          <KeyboardList members={shown} profiles={profiles} onOpen={openCard} onFocusMember={setFocusedId} />
+          <KeyboardList members={shown} profiles={profiles} positions={positions} onOpen={openCard} onFocusMember={setFocusedId} />
         </SceneErrorBoundary>
       )}
 
@@ -542,10 +553,11 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         </div>
       )}
 
+      {worldReady && !broken && <LayoutNotice names={upkeep.putAway} onArrange={arrangeNow} onDismiss={upkeep.dismiss} />}
       {card}
       {arranging && !card && (
         <ArrangePanel arrangement={arrangement} onClose={() => setArranging(false)} plan={layout.plan} furniture={worldReady ? furniture.rows : null}
-          onOpenShop={() => openShop({ tab: 'furniture' })} />
+          onOpenShop={tab => openShop({ tab })} />
       )}
       {shopOpen && (
         <ShopPanel onClose={closeShop} returnTo={shopBtnRef} defaultMemberId={openId}

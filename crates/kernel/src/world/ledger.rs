@@ -45,12 +45,17 @@ pub enum Detail<'a> {
     /// A purchase (`entry_key` = `purchase:<requestId>`); `request_json` is the normalized
     /// request used to tell a retry from a reused key.
     Purchase { item_id: &'a str, request_json: &'a str },
+    /// A milestone's coins for the treasury (`entry_key` = `milestone:<id>`).
+    Bonus { milestone_id: &'a str },
+    /// An item a milestone gives (`entry_key` = `milestone:<id>:item`, for a member's own copy with
+    /// `:<agentId>` after it); `gross` is its catalog price and no money moves.
+    Reward { milestone_id: &'a str, item_id: &'a str },
 }
 
 /// One ledger entry to append. `member_delta` goes to `agent_id`'s wallet (no wallet when
 /// `agent_id` is `None`), `treasury_delta` to the treasury. The table's CHECKs hold the shape:
 /// a salary pays `member_delta + treasury_delta = gross`, both ≥ 0; a purchase takes `gross` from
-/// exactly one of the two.
+/// exactly one of the two; a bonus pays `gross` to the treasury; a reward moves nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEntry<'a> {
     pub entry_key: String,
@@ -88,7 +93,13 @@ pub fn append(conn: &Connection, entry: &NewEntry) -> ApiResult<Option<Appended>
             Detail::Purchase { item_id, request_json } => {
                 ("purchase", None, None, None, None, None, None, None, Some(*item_id), Some(*request_json), None)
             }
+            Detail::Bonus { .. } => ("bonus", None, None, None, None, None, None, None, None, None, None),
+            Detail::Reward { item_id, .. } => ("reward", None, None, None, None, None, None, None, Some(*item_id), None, None),
         };
+    let milestone_id = match &entry.detail {
+        Detail::Bonus { milestone_id } | Detail::Reward { milestone_id, .. } => Some(*milestone_id),
+        Detail::Salary { .. } | Detail::Purchase { .. } => None,
+    };
     if let Detail::Salary { treasury_pct, .. } = &entry.detail {
         let want = super::payroll::split(entry.gross, *treasury_pct);
         if (entry.member_delta, entry.treasury_delta) != (want.member, want.treasury) {
@@ -105,8 +116,8 @@ pub fn append(conn: &Connection, entry: &NewEntry) -> ApiResult<Option<Appended>
     }
     let written = conn.execute(
         "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, session_id, task_title,
-                                   base_tier, rework_count, final_tier, item_id, request_json, created_at, treasury_pct)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                   base_tier, rework_count, final_tier, item_id, request_json, created_at, treasury_pct, milestone_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             entry.entry_key,
             kind,
@@ -124,7 +135,8 @@ pub fn append(conn: &Connection, entry: &NewEntry) -> ApiResult<Option<Appended>
             item_id,
             request_json,
             entry.created_at,
-            treasury_pct
+            treasury_pct,
+            milestone_id
         ],
     )?;
     if written == 0 {
@@ -247,15 +259,15 @@ fn owned_json(row: &Row) -> rusqlite::Result<Value> {
     }))
 }
 
-/// Every owned item (`OwnedItem[]`, `WorldSnapshot.inventory`), oldest first. Purchases write
-/// these rows; this only reads them.
+/// Every owned item (`OwnedItem[]`, `WorldSnapshot.inventory`), oldest first. Purchases and
+/// milestones write these rows; this only reads them.
 pub fn inventory(conn: &Connection) -> ApiResult<Vec<Value>> {
     let mut stmt = conn.prepare("SELECT id, item_id, owner, acquired_at, ledger_id FROM world_owned_items ORDER BY ledger_id, id")?;
     let rows = stmt.query_map([], owned_json)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// The `OwnedItem` a purchase entry added, if any.
+/// The `OwnedItem` a purchase or reward entry added, if any.
 pub fn owned_by_entry(conn: &Connection, ledger_id: i64) -> ApiResult<Option<Value>> {
     Ok(conn
         .query_row("SELECT id, item_id, owner, acquired_at, ledger_id FROM world_owned_items WHERE ledger_id = ?", [ledger_id], owned_json)
@@ -297,7 +309,8 @@ pub fn check_inventory(conn: &Connection) -> ApiResult<Vec<String>> {
         }
     }
     let mut stmt = conn.prepare(
-        "SELECT o.id FROM world_owned_items o LEFT JOIN world_ledger l ON l.id = o.ledger_id
+        "SELECT CASE typeof(o.id) WHEN 'text' THEN o.id ELSE 'with the id ' || quote(o.id) END
+         FROM world_owned_items o LEFT JOIN world_ledger l ON l.id = o.ledger_id
          WHERE l.id IS NULL OR l.kind NOT IN ('purchase', 'reward') ORDER BY o.id",
     )?;
     for orphan in stmt.query_map([], |r| r.get::<_, String>(0))? {
@@ -319,7 +332,7 @@ pub fn snapshot_fields(conn: &Connection) -> ApiResult<Map<String, Value>> {
 
 /// Columns of `entry_json`.
 const ENTRY_COLUMNS: &str = "l.id, l.entry_key, l.kind, l.agent_id, l.gross, l.member_delta, l.treasury_delta, l.run_id, l.task_id,
-     l.session_id, l.task_title, l.base_tier, l.rework_count, l.final_tier, l.item_id, l.created_at, o.id AS owned_id";
+     l.session_id, l.task_title, l.base_tier, l.rework_count, l.final_tier, l.item_id, l.milestone_id, l.created_at, o.id AS owned_id";
 const ENTRY_FROM: &str = "world_ledger l LEFT JOIN world_owned_items o ON o.ledger_id = l.id";
 
 /// One `LedgerEntry` from a row selected with `ENTRY_COLUMNS`.
@@ -345,6 +358,10 @@ fn entry_json(row: &Row) -> rusqlite::Result<Value> {
             "reworkCount": row.get::<_, i64>("rework_count")?,
             "finalTier": row.get::<_, i64>("final_tier")?,
         });
+    } else if kind == "bonus" {
+        entry["bonus"] = json!({ "milestoneId": text("milestone_id")? });
+    } else if kind == "reward" {
+        entry["reward"] = json!({ "milestoneId": text("milestone_id")?, "itemId": text("item_id")?, "ownedId": text("owned_id")? });
     } else {
         let key = text("entry_key")?;
         entry["purchase"] = json!({
@@ -456,7 +473,7 @@ pub fn page(conn: &Connection, query: &LedgerQuery) -> ApiResult<Value> {
 
 /// The `LEDGER_APPENDED` event for entries the database thread handed over after a job: the rows
 /// that still exist with the same key (a rolled-back entry is skipped), oldest first, with the
-/// balances right after the newest of them and, for purchases, the items they added. `None` when
+/// balances right after the newest of them and, for purchases and rewards, the items they added. `None` when
 /// no row is left. Runs on the database thread, after the writing job ended.
 pub fn appended_event(conn: &Connection, appended: &[Appended]) -> ApiResult<Option<Value>> {
     let mut found: Vec<(i64, Value)> = Vec::new();

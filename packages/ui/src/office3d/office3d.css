@@ -282,6 +282,8 @@
 }
 .o3d-card__head { display: flex; align-items: center; gap: var(--o3d-space-3); }
 .o3d-card__title { font-size: var(--ao-fs-heading); font-weight: 600; line-height: 1.3; }
+.o3d-card__position { display: flex; align-items: center; gap: 6px; font-size: var(--ao-fs-body); color: var(--ao-text-secondary); }
+.o3d-card__badge { flex: none; width: 8px; height: 8px; border-radius: 50%; }
 .o3d-card__tool { font-size: var(--ao-fs-caption); color: var(--ao-text-muted); }
 .o3d-card__close { margin-left: auto; width: 28px; padding: 0; justify-content: center; border-color: transparent; box-shadow: none; }
 .o3d-chip {
@@ -626,3 +628,28 @@
 .o3d-bubble[data-hidden], .o3d-mood[data-hidden] { visibility: hidden; }
 @keyframes o3d-bubble-in { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .o3d-bubble { animation: none; } }
+
+/* 布置 (block U5): the search field, the decor choices, and the note about pieces the grown office put away. */
+.o3d-input { height: 28px; width: 100%; padding: 0 var(--o3d-space-2); border-radius: 6px; border: 1px solid var(--ao-border-strong); background: var(--ao-bg-surface); color: var(--ao-text-primary); font-size: var(--ao-fs-body); }
+.o3d-input:focus-visible { outline: 2px solid var(--ao-focus-ring); outline-offset: 1px; }
+.o3d-decor-choices { display: flex; flex-wrap: wrap; gap: var(--o3d-space-1); padding-top: var(--o3d-space-1); }
+.o3d-decor-choices .o3d-btn[aria-pressed='true'],
+.o3d-storage-zones .o3d-btn[aria-pressed='true'] { background: var(--ao-bg-active); border-color: var(--ao-border-accent); font-weight: 600; }
+.o3d-storage-zones { display: flex; flex-wrap: wrap; gap: var(--o3d-space-1); }
+.o3d-problem { color: var(--o3d-wait); }
+.o3d-notice {
+  position: absolute;
+  top: var(--o3d-top, 56px);
+  left: var(--o3d-space-3);
+  z-index: 15;
+  max-width: min(360px, calc(100% - 24px));
+  padding: var(--o3d-space-3);
+  border-radius: var(--o3d-radius);
+  background: var(--ao-bg-surface);
+  border: 1px solid var(--ao-border-accent);
+  box-shadow: var(--ao-modal-shadow);
+  font-size: var(--ao-fs-body);
+  line-height: 1.5;
+}
+/* Always there for screen readers to hear a change, seen only with something to say. */
+.o3d-notice:not(:has(button)) { visibility: hidden; padding: 0; border: 0; box-shadow: none; }

@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use super::catalog::{self, Catalog, Item, Payer};
 use super::events;
 use super::ledger::{self, Detail, NewEntry, TREASURY};
-use super::{profile, validate};
+use super::{milestones, profile, validate};
 use crate::error::{ApiError, ApiResult};
 use crate::util;
 
@@ -125,6 +125,15 @@ fn new_owned_id(conn: &Connection) -> ApiResult<String> {
     }
 }
 
+/// Stores the item the ledger entry `ledger_id` (a purchase or a reward) brought to `owner`.
+pub(super) fn store_owned(conn: &Connection, item_id: &str, owner: &str, ledger_id: i64, now: i64) -> ApiResult<()> {
+    conn.execute(
+        "INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at) VALUES (?, ?, ?, ?, ?)",
+        rusqlite::params![new_owned_id(conn)?, item_id, owner, ledger_id, now],
+    )?;
+    Ok(())
+}
+
 /// Steps 3–5: why `request` cannot be bought now, if it cannot.
 fn refusal(conn: &Connection, request: &Request, item: Option<&Item>, known: bool) -> ApiResult<Option<ApiError>> {
     let Some(item) = item else {
@@ -211,13 +220,10 @@ pub fn purchase_in(conn: &Connection, catalog: &Catalog, request: &Request, know
         // kernel could get here, and the ledger refused to write twice.
         return Err(ApiError::internal("purchase key appeared during the purchase"));
     };
-    let owned_id = new_owned_id(conn)?;
-    conn.execute(
-        "INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at) VALUES (?, ?, ?, ?, ?)",
-        rusqlite::params![owned_id, item.id, request.account(), appended.id, now],
-    )?;
+    store_owned(conn, &item.id, &request.account(), appended.id, now)?;
     let answer = response(conn, appended.id, false)?;
     events::note_appended(appended.id, &appended.entry_key);
+    milestones::settle(conn, milestones::Moment::Purchase);
     Ok(answer)
 }
 

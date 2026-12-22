@@ -25,6 +25,7 @@ import type {
   SkillItem,
 } from './store-types.js';
 import type { WorldServerEvent } from './world.js';
+import type { LocalProjectServerEvent } from './local-projects.js';
 
 export type { PlanStatus };
 
@@ -495,7 +496,9 @@ export type WsServerEvent =
   | { type: 'ROUTING_POLICY_UPDATED'; policy: ModelRoutingPolicy; pool: RoutingPoolSummary }
   | { type: 'ERROR'; message: string; sessionId?: string }
   /** Small-world events (world.ts); only the Rust kernel sends them. Clients ignore event types they do not know. */
-  | WorldServerEvent;
+  | WorldServerEvent
+  /** Local folder projects (local-projects.ts). */
+  | LocalProjectServerEvent;
 
 /**
  * 前端发送至服务端的 WebSocket 指令联合类型

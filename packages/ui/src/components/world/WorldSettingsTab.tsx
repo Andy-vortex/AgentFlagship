@@ -10,6 +10,7 @@ import {
   changedElsewhere,
   followStore,
   initialNameForm,
+  quarantinedText,
   nameDraft,
   reloadLatest,
   saveName,
@@ -31,6 +32,7 @@ export const WorldSettingsTab: React.FC = () => {
   const error = useWorldStore((s) => s.error);
   const syncing = useWorldStore((s) => s.syncing);
   const load = useWorldStore((s) => s.load);
+  const quarantined = useWorldStore((s) => s.quarantined);
 
   if (status === 'unavailable') {
     return <p className="text-ao-body text-ao-muted">当前本地服务没有小世界功能，这一页暂时用不了。</p>;
@@ -61,6 +63,9 @@ export const WorldSettingsTab: React.FC = () => {
   return (
     <>
       <WorldNameForm current={world.displayName} />
+      {quarantined > 0 && (
+        <p className="mt-4 max-w-[460px] text-ao-body text-ao-secondary" data-testid="world-settings-quarantined">{quarantinedText(quarantined)}</p>
+      )}
       <SoundSettingsSection />
     </>
   );

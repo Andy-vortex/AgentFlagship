@@ -17,7 +17,7 @@ Usage: python3 scripts/verify-world-browser.py OUT
 """
 import json, os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
-from browser_session import connect
+from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
@@ -766,6 +766,152 @@ def check_escape_layers(browser, url, tmp):
         page.close()
 
 
+def check_dialog_reopen_at_fade_end(browser, url, tmp):
+    """TI2: reopening a shared Dialog on the last frame of its exit fade must always show it (and never duplicate it)."""
+    page, errors = world_page(browser, url, tmp)
+    reopen_js = """async ([testId, key]) => {
+      const find = () => document.querySelector(`[data-testid="${testId}"]`);
+      const panel = find();
+      if (!panel) return { fired: false, reason: 'missing-before-close' };
+      const fire = () => window.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true }));
+      (document.activeElement || panel).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      return await new Promise((resolve) => {
+        let t0 = null;
+        let done = false;
+        let obs = null;
+        const finish = (res) => {
+          if (done) return;
+          done = true;
+          if (obs) obs.disconnect();
+          resolve(res);
+        };
+        const attach = (el) => {
+          const anims = el.getAnimations ? el.getAnimations() : [];
+          const transformAtEnd = () => {
+            const t = el.style.transform || '';
+            return t === 'none' || t.includes('-8px') || t.includes('0.98');
+          };
+          let waapiDone = anims.length === 0;
+          let fired = false;
+          const tryFire = (source) => {
+            if (fired || done || !waapiDone || !transformAtEnd()) return;
+            fired = true;
+            // Both WAAPI opacity animations and JS transform animation have finished;
+            // fire in a microtask after framer-motion's onExit() queued setRenderedChildren([]),
+            // and before React flushes that default-lane update in the next macrotask.
+            queueMicrotask(() => queueMicrotask(() => {
+              const inDom = !!find();
+              fire();
+              finish({ fired: true, mode: source, anims: anims.length, inDom, dt: Math.round(performance.now() - t0) });
+            }));
+          };
+          obs = new MutationObserver(() => {
+            if (!el.isConnected) {
+              if (!fired) {
+                fired = true;
+                fire();
+                finish({ fired: true, mode: 'mo-removed-fire', anims: anims.length, inDom: false, dt: Math.round(performance.now() - t0) });
+              }
+              return;
+            }
+            tryFire('mo-transform');
+          });
+          obs.observe(el, { attributes: true, attributeFilter: ['style'] });
+          if (anims.length > 0) {
+            let remaining = anims.length;
+            const onOne = () => {
+              remaining -= 1;
+              if (remaining > 0) return;
+              waapiDone = true;
+              tryFire('waapi-finish');
+            };
+            const onCancel = () => {
+              if (fired || done) return;
+              fired = true;
+              fire();
+              finish({ fired: true, mode: 'waapi-cancel-fire', anims: anims.length, inDom: !!find(), dt: Math.round(performance.now() - t0) });
+            };
+            for (const a of anims) {
+              if (a.playState === 'finished') {
+                onOne();
+              } else {
+                a.addEventListener('finish', onOne, { once: true });
+                a.addEventListener('cancel', onCancel, { once: true });
+              }
+            }
+            return;
+          }
+          tryFire('no-waapi');
+        };
+        const step = () => {
+          if (done) return;
+          const el = find();
+          if (!el || !el.isConnected) {
+            if (t0 !== null) {
+              fire();
+              finish({ fired: true, mode: 'removed-then-fire', dt: Math.round(performance.now() - t0) });
+            } else {
+              finish({ fired: false, reason: 'removed-before-inert', dt: -1 });
+            }
+            return;
+          }
+          if (t0 === null) {
+            if (el.inert) {
+              t0 = performance.now();
+              attach(el);
+            }
+            requestAnimationFrame(step);
+            return;
+          }
+          if (performance.now() - t0 > 1000) {
+            finish({ fired: false, reason: 'timeout', op: getComputedStyle(el).opacity, dt: Math.round(performance.now() - t0) });
+            return;
+          }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      });
+    }"""
+    try:
+        def run_series(name, test_id, shortcut, key, rounds):
+            panel = page.get_by_test_id(test_id)
+            missed = 0
+            samples = []
+            for i in range(rounds):
+                page.keyboard.press(shortcut)
+                expect(panel).to_be_visible()
+                page.wait_for_function(
+                    'id => { const el = document.querySelector(`[data-testid="${id}"]`); return !!el && !el.inert && parseFloat(getComputedStyle(el).opacity) >= 0.99; }',
+                    arg=test_id,
+                )
+                info = page.evaluate(reopen_js, [test_id, key])
+                try:
+                    expect(panel).to_be_visible(timeout=2000)
+                    expect(panel).to_have_count(1)
+                    samples.append((i, True, info))
+                    page.keyboard.press('Escape')
+                    expect(panel).to_have_count(0)
+                except AssertionError:
+                    missed += 1
+                    samples.append((i, False, info))
+                    print(f'  MISS {name} #{i} info={info}', flush=True)
+                    # Store still thinks open=true; toggle it back off so the next round starts clean.
+                    if panel.count() == 0:
+                        page.keyboard.press(shortcut)
+                    if panel.count() > 0:
+                        page.keyboard.press('Escape')
+                    expect(panel).to_have_count(0)
+            print(f'REOPEN_FADE_END {name}: rounds={rounds} missed={missed} first3={samples[:3]}', flush=True)
+            assert missed == 0, f'{name} missed {missed}/{rounds} at fade end: {samples}'
+
+        run_series('palette', 'global-command-palette', 'Control+K', 'k', 20)
+        run_series('settings', 'settings-modal', 'Control+,', ',', 5)
+        assert not errors, errors
+        print('PASS dialog reopen at fade end: palette 20/20, settings 5/5', flush=True)
+    finally:
+        page.close()
+
+
 def check_p3c_polish(browser, url, tmp, out):
     """P3c, at 1024×768 and 1440×900 with the page's own fake world. Screenshots: p3c-<scene>-<width>.png."""
     import re
@@ -838,7 +984,8 @@ def check_p3c_polish(browser, url, tmp, out):
             drawer = page.get_by_test_id('ledger-drawer')
             rows = page.get_by_test_id('ledger-row')
             expect(rows.first).to_be_visible()
-            first = rows.first
+            # The newest salary: the fake world also reaches milestones, whose bonus rows (金库得 …) are newer.
+            first = rows.filter(has_text='到手').first
             expect(first.get_by_test_id('ledger-row-money')).to_contain_text('到手')
             expect(first.get_by_test_id('ledger-row-money')).to_contain_text('进金库')
             expect(first.get_by_test_id('ledger-row-amount')).to_contain_text('共计')
@@ -987,7 +1134,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
     url = f'http://127.0.0.1:{port}/'
     proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
-                             'scripts/delivery-fixture.mts', str(port), 'EMPTY'], cwd=root, stdout=subprocess.PIPE, text=True,
+                             'scripts/delivery-fixture.mts', str(port), 'EMPTY', STOP_ON_STDIN], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                             env=fixture_env(tmp))
     browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking'])
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
@@ -1283,6 +1430,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_shop_escape_in_view(browser, url, tmp, out)
         check_world_dialogs(browser, url, tmp, out)
         check_escape_layers(browser, url, tmp)
+        check_dialog_reopen_at_fade_end(browser, url, tmp)
         check_p3c_polish(browser, url, tmp, out)
         check_world_sound(browser, url, tmp, out)
 
@@ -1293,5 +1441,4 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         raise
     finally:
         page.close(); browser.close()
-        if proc.poll() is None:
-            proc.terminate(); proc.wait(timeout=10)
+        stop_fixture(proc, tmp)

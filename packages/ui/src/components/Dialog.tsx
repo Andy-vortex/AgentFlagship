@@ -1,9 +1,9 @@
-import React, { useId, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import React, { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion, type MotionStyle } from 'framer-motion';
+import { motion, type MotionStyle } from 'framer-motion';
 import { MOTION_BASE } from '../utils/motion';
 import {
-  FOCUSABLE_SELECTOR, dialogStack, escapeBelongsToInner, outsideKeyPlan, pickReturnTarget, portalTarget, resolveReturnTargets, returnChain, tabWrapTarget,
+  FOCUSABLE_SELECTOR, dialogStack, escapeBelongsToInner, keepContentWhileClosing, keepLayerAfterExit, outsideKeyPlan, pickReturnTarget, portalTarget, resolveReturnTargets, returnChain, tabWrapTarget,
   type ReturnTarget,
 } from './dialogLogic.ts';
 
@@ -119,6 +119,10 @@ const LAYOUT: Record<DialogPlacement, string> = {
   anchored: '',
 };
 
+/** A dialog's content; not updated while the dialog closes (see `keepContentWhileClosing`). */
+const DialogContent = React.memo(({ children }: { open: boolean; children: ReactNode }) => <>{children}</>, keepContentWhileClosing);
+DialogContent.displayName = 'DialogContent';
+
 /**
  * The shared dialog and drawer shell: role=dialog with aria-modal and a name; focus moves in when it
  * opens, Tab and Shift+Tab stay inside, Escape closes only the dialog on top (and goes no further, so
@@ -149,10 +153,14 @@ export const Dialog: React.FC<DialogProps> = ({
   children,
 }) => {
   const id = useId();
+  const [present, setPresent] = useState(open);
+  if (open && !present) setPresent(true);
+  const openRef = useRef(open);
   const panelRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef(onClose);
   const returnFocusRef = useRef(returnFocus);
   useLayoutEffect(() => {
+    openRef.current = open;
     closeRef.current = onClose;
     returnFocusRef.current = returnFocus;
   });
@@ -257,47 +265,45 @@ export const Dialog: React.FC<DialogProps> = ({
   const transition = reduced ? { duration: 0 } : MOTION_BASE;
   const Panel = as === 'aside' ? motion.aside : motion.div;
 
-  const layer = (
-    <AnimatePresence>
-      {open && (
-        <div key="dialog-layer" data-handles-escape="" className={`fixed inset-0 flex ${LAYOUT[placement]} ${layerClassName}`}>
-          <motion.div
-            aria-hidden="true"
-            data-testid={testId ? `${testId}-backdrop` : undefined}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={transition}
-            onClick={closeOnBackdrop ? () => closeRef.current() : undefined}
-            className={`absolute inset-0 ${backdropClassName}`}
-          />
-          <Panel
-            ref={(el: HTMLElement | null) => {
-              panelRef.current = el;
-            }}
-            role="dialog"
-            aria-modal="true"
-            aria-label={labelledBy ? undefined : title}
-            aria-labelledby={labelledBy}
-            aria-describedby={describedBy}
-            tabIndex={-1}
-            {...panelData}
-            data-dialog-panel=""
-            data-testid={testId}
-            onKeyDown={onKeyDown}
-            initial={from}
-            animate={to}
-            exit={from}
-            transition={transition}
-            style={panelStyle}
-            className={`${placement === 'anchored' ? 'absolute' : 'relative'} outline-none ${className}`}
-          >
-            {children}
-          </Panel>
-        </div>
-      )}
-    </AnimatePresence>
-  );
+  const layer = present ? (
+    <div data-handles-escape="" className={`fixed inset-0 flex ${LAYOUT[placement]} ${layerClassName}`}>
+      <motion.div
+        aria-hidden="true"
+        data-testid={testId ? `${testId}-backdrop` : undefined}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: open ? 1 : 0 }}
+        transition={transition}
+        onClick={closeOnBackdrop ? () => { if (openRef.current) closeRef.current(); } : undefined}
+        className={`absolute inset-0 ${backdropClassName}`}
+      />
+      <Panel
+        ref={(el: HTMLElement | null) => {
+          panelRef.current = el;
+        }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={labelledBy ? undefined : title}
+        aria-labelledby={labelledBy}
+        aria-describedby={describedBy}
+        tabIndex={-1}
+        {...panelData}
+        data-dialog-panel=""
+        data-testid={testId}
+        onKeyDown={onKeyDown}
+        variants={{ closed: from, open: to }}
+        initial="closed"
+        animate={open ? 'open' : 'closed'}
+        transition={transition}
+        onAnimationComplete={(definition) => {
+          if (definition === 'closed' && !keepLayerAfterExit(openRef.current)) setPresent(false);
+        }}
+        style={panelStyle}
+        className={`${placement === 'anchored' ? 'absolute' : 'relative'} outline-none ${className}`}
+      >
+        <DialogContent open={open}>{children}</DialogContent>
+      </Panel>
+    </div>
+  ) : null;
   const host = portalTarget(portal, typeof document === 'undefined' ? undefined : document);
   return host ? createPortal(layer, host) : layer;
 };

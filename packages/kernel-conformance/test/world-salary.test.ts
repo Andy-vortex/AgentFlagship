@@ -35,8 +35,8 @@ const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not l
 
 interface SalaryDetail { runId: string; taskId: string; sessionId: string; taskTitle: string; baseTier: number; reworkCount: number; finalTier: number }
 interface LedgerEntry {
-  id: number; kind: 'salary' | 'purchase'; createdAt: number; agentId: string | null; gross: number; memberDelta: number; treasuryDelta: number;
-  salary?: SalaryDetail; purchase?: unknown;
+  id: number; kind: 'salary' | 'purchase' | 'bonus' | 'reward'; createdAt: number; agentId: string | null; gross: number; memberDelta: number; treasuryDelta: number;
+  salary?: SalaryDetail; purchase?: unknown; bonus?: { milestoneId: string };
 }
 interface LedgerPage { entries: LedgerEntry[]; nextBefore: number | null }
 interface Balances { treasury: number; members: Record<string, number> }
@@ -117,6 +117,10 @@ function assertSalaries(entries: LedgerEntry[], runId: string, sessionId: string
     assert.equal(entry.memberDelta + entry.treasuryDelta, entry.gross);
   }
 }
+
+/** What the first merged run's milestones pay into the treasury: the first delivery, the first of the hardest tier without a rework. */
+const FIRST_BONUSES = [['delivery-1', 200], ['tier3-clean-1', 300]] as const;
+const FIRST_BONUS_SUM = 500;
 
 /** Balances as the sums of the ledger's deltas (members without an entry are absent). */
 function sums(entries: LedgerEntry[]): Balances {
@@ -299,6 +303,7 @@ describe('salaries', { skip }, () => {
         }, 'the delivery check of the settled run', 60_000);
         r.extra.check = check;
         await close(f, r, from);
+        r.extra.worldEvents = f.events.events.slice(from).filter(e => e.type === 'LEDGER_APPENDED' || (e.type === 'WORLD_MILESTONE' && !e.milestones.every((m: any) => m.id.startsWith('team-'))));
         r.extra.afterCheck = await worldState(f.kernel);
       });
 
@@ -415,7 +420,10 @@ describe('salaries', { skip }, () => {
     assert.deepEqual(r.attempts, { high: 1, mid: 1, low: 1 }, 'no task was sent back');
     const entries = added(r);
     assertSalaries(entries, r.runId, sessionId, tiers, { high: { base: 3, rework: 0 }, mid: { base: 2, rework: 0 }, low: { base: 1, rework: 0 } });
-    assert.equal(entries.length, 3, 'nothing else entered the ledger');
+    const bonuses = entries.filter(e => e.kind !== 'salary').reverse();
+    assert.deepEqual(bonuses.map(e => [e.kind, e.agentId, e.gross, e.memberDelta, e.treasuryDelta, e.bonus?.milestoneId]),
+      FIRST_BONUSES.map(([id, coins]) => ['bonus', null, coins, 0, coins, id]), 'the milestones this run reached');
+    assert.equal(entries.length, 3 + 2, 'nothing else entered the ledger');
     assert.ok(entries.every(e => Number.isInteger(e.id) && e.id > 0 && Number.isInteger(e.createdAt)));
   });
 
@@ -427,11 +435,11 @@ describe('salaries', { skip }, () => {
     assert.deepEqual(r.after.ledger.filter(e => e.salary?.runId === consentRun), []);
   });
 
-  it('balances in GET /api/world are the ledger sums: the member 480, the treasury 120; ledgerHead is the newest id', () => {
+  it('balances in GET /api/world are the ledger sums: the member 480, the treasury 120 and the bonuses; ledgerHead is the newest id', () => {
     const r = recordOf('tiers');
     assert.deepEqual(r.after.world.balances, sums(r.after.ledger));
-    assert.deepEqual(difference(r.before.world.balances, r.after.world.balances), { treasury: 120, members: { [WORKER]: 480 } });
-    assert.deepEqual(r.after.world.balances, { treasury: 120, members: { [WORKER]: 480 } });
+    assert.deepEqual(difference(r.before.world.balances, r.after.world.balances), { treasury: 120 + FIRST_BONUS_SUM, members: { [WORKER]: 480 } });
+    assert.deepEqual(r.after.world.balances, { treasury: 120 + FIRST_BONUS_SUM, members: { [WORKER]: 480 } });
     assert.equal(r.after.world.ledgerHead, Math.max(...r.after.ledger.map(e => e.id)));
     assert.deepEqual(r.after.world.inventory, []);
   });
@@ -451,6 +459,24 @@ describe('salaries', { skip }, () => {
     assert.deepEqual(again.ledger, r.after.ledger);
     assert.deepEqual(again.world.balances, r.after.world.balances);
     assert.equal(again.world.ledgerHead, r.after.world.ledgerHead);
+  });
+
+  it('the milestones the first run reached are announced once, after its LEDGER_APPENDED, and are in the snapshot', async () => {
+    const r = recordOf('tiers');
+    const events = r.extra.worldEvents as any[];
+    assert.deepEqual(events.map(e => e.type), ['LEDGER_APPENDED', 'WORLD_MILESTONE']);
+    const { milestones } = events[1];
+    assert.deepEqual(milestones.map((m: any) => [m.id, m.agentId, m.bonus, m.backfilled]).sort(), [
+      ...FIRST_BONUSES.map(([id, coins]) => [id, null, coins, false]),
+      ['member-clean-1', WORKER, 0, false], ['member-delivery-1', WORKER, 0, false],
+    ].sort());
+    const world = r.after.world as any;
+    for (const m of milestones) assert.deepEqual(world.milestones.find((x: any) => x.id === m.id && x.agentId === m.agentId), m);
+    const paid = added(r).filter(e => e.kind === 'salary');
+    assert.deepEqual(world.memberStats[WORKER], {
+      deliveries: 3, cleanTier3: 1, reworkedDelivered: 0, firstPaidAt: Math.min(...paid.map(e => e.createdAt)), joinedAt: null,
+      badges: milestones.filter((m: any) => m.agentId === WORKER).map((m: any) => m.id),
+    });
   });
 
   it('a task whose own delivery check failed once (the worker wrote nothing) counts one rework', () => {
@@ -546,10 +572,11 @@ describe('salaries', { skip }, () => {
     assert.equal(exact.nextBefore, null, 'a full last page has no next page');
     assert.deepEqual((await ledgerPage(kernel, { before: String(ids[0]) })).entries.map(e => e.id), ids.slice(1, 51), 'before is exclusive');
     assert.deepEqual((await ledgerPage(kernel, { before: String(ids.at(-1)) })), { entries: [], nextBefore: null });
-    assert.deepEqual((await ledgerPage(kernel, { agentId: WORKER, limit: '200' })).entries.map(e => e.id), ids, 'every salary went to the worker');
+    assert.deepEqual((await ledgerPage(kernel, { agentId: WORKER, limit: '200' })).entries.map(e => e.id),
+      all.filter(e => e.kind === 'salary').map(e => e.id), 'every salary went to the worker');
     assert.deepEqual(await ledgerPage(kernel, { agentId: 'claude' }), { entries: [], nextBefore: null }, 'a member without entries');
     const treasury = await ledgerPage(kernel, { account: 'treasury', limit: '200' });
-    assert.deepEqual(treasury.entries.map(e => e.id), ids, 'every salary moves the treasury');
+    assert.deepEqual(treasury.entries.map(e => e.id), ids, 'every salary and bonus moves the treasury');
     assert.ok(treasury.entries.every(e => e.treasuryDelta !== 0));
     const limited = await ledgerPage(kernel, { account: 'treasury', limit: '1' });
     assert.deepEqual(limited.entries.map(e => e.id), ids.slice(0, 1));

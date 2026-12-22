@@ -4,7 +4,7 @@
     {
       "method": "GET",
       "path": "/api/world",
-      "description": "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version and ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client.",
+      "description": "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision), quarantined (damaged rows the upgrade to database version 9 set aside, normally 0), the milestones reached and memberStats (deliveries and badges per member). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client.",
       "responses": { "200": "WorldSnapshot" },
       "errors": { "503": ["WORLD_LEDGER_CORRUPT"] }
     },
@@ -36,8 +36,8 @@
     {
       "method": "PUT",
       "path": "/api/world/members/{agentId}/equipment/{slot}",
-      "description": "Equips an owned item in a slot, replacing what was there. The item must belong to this member (409 NOT_OWNER) and its catalog slot must be this slot (409 SLOT_MISMATCH). Retired items can still be equipped. Costs nothing and writes no ledger entry. When the equipment changes, the member revision goes up by one and MEMBER_PROFILE_UPDATED is sent; equipping the item already in the slot answers 200 with the revision unchanged and sends no event.",
-      "pathParameters": [{ "name": "agentId", "type": "string" }, { "name": "slot", "type": "ApparelSlot" }],
+      "description": "Equips an owned item in a slot, replacing what was there. The item must belong to this member (409 NOT_OWNER) and its catalog slot must be this slot (409 SLOT_MISMATCH): clothes and the hand-held item (category apparel) and the gear for the own desk (category gear: chair, monitor, deskset). Retired items can still be equipped. Costs nothing and writes no ledger entry. When the equipment changes, the member revision goes up by one and MEMBER_PROFILE_UPDATED is sent; equipping the item already in the slot answers 200 with the revision unchanged and sends no event.",
+      "pathParameters": [{ "name": "agentId", "type": "string" }, { "name": "slot", "type": "EquipmentSlot" }],
       "requestBody": "EquipRequest",
       "responses": { "200": "MemberProfileResponse" },
       "errors": { "400": ["INVALID_EQUIPMENT"], "404": ["MEMBER_NOT_FOUND", "OWNED_ITEM_NOT_FOUND"], "409": ["NOT_OWNER", "SLOT_MISMATCH"] },
@@ -47,7 +47,7 @@
       "method": "DELETE",
       "path": "/api/world/members/{agentId}/equipment/{slot}",
       "description": "Empties a slot. When the slot held an item, the member revision goes up by one and MEMBER_PROFILE_UPDATED is sent; an empty slot answers 200 with the revision unchanged and sends no event (idempotent).",
-      "pathParameters": [{ "name": "agentId", "type": "string" }, { "name": "slot", "type": "ApparelSlot" }],
+      "pathParameters": [{ "name": "agentId", "type": "string" }, { "name": "slot", "type": "EquipmentSlot" }],
       "responses": { "200": "MemberProfileResponse" },
       "errors": { "400": ["INVALID_EQUIPMENT"], "404": ["MEMBER_NOT_FOUND"] },
       "events": ["MEMBER_PROFILE_UPDATED"]
@@ -55,7 +55,7 @@
     {
       "method": "GET",
       "path": "/api/world/ledger",
-      "description": "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0. limit 1..200 (default 50); before is a positive ledger id. 503 WORLD_LEDGER_CORRUPT while the ledger sums to a negative balance (as GET /api/world).",
+      "description": "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0 (so milestone bonuses, not reward items). A kind bonus entry is coins a milestone paid into the treasury; a kind reward entry is an item a milestone gave: both deltas 0, gross its catalog price. limit 1..200 (default 50); before is a positive ledger id. 503 WORLD_LEDGER_CORRUPT while the ledger sums to a negative balance (as GET /api/world).",
       "query": "LedgerQuery",
       "responses": { "200": "LedgerPage" },
       "errors": { "400": ["INVALID_LEDGER_QUERY"], "503": ["WORLD_LEDGER_CORRUPT"] }
@@ -72,7 +72,45 @@
         "409": ["ITEM_RETIRED", "ITEM_NOT_FOR_SALE", "PAYER_MISMATCH", "ITEM_LOCKED", "ALREADY_OWNED", "OWNED_LIMIT", "INSUFFICIENT_FUNDS", "IDEMPOTENCY_KEY_REUSED"],
         "503": ["WORLD_LEDGER_CORRUPT"]
       },
-      "events": ["LEDGER_APPENDED"]
+      "events": ["LEDGER_APPENDED", "WORLD_MILESTONE"]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/world/layout/placements/{ownedId}",
+      "description": "Puts a piece of the company's furniture out of storage, or moves or turns one that stands. Checks in this order, each refusal changing nothing: the request shape (400 INVALID_LAYOUT: ownedId is own_ and 16 lower-case hex digits; col, row and revision whole numbers; rotation 0, 90, 180 or 270); the item (404 OWNED_ITEM_NOT_FOUND); furniture owned by the treasury (400 NOT_PLACEABLE; retired furniture can still be placed); a piece that already stands exactly there answers 200 whatever the revision, changing nothing and sending no event, so a retry after a lost answer succeeds; revision equal to the layout's (409 LAYOUT_CONFLICT); every cell of the footprint, sides swapped at 90 and 270, inside the room of the current office level and off its built-in furniture, seats, walkways and walls (409 PLACEMENT_OUT_OF_ROOM; crates/kernel/assets/office-grid.json; at level 0, whose room depends on how many people are in it, a cell is refused only when every room of that level refuses it); for a piece coming out of storage, at most 120 standing (409 PLACEMENT_LIMIT). Pieces overlapping each other are not refused. A change raises the layout revision by one and sends WORLD_LAYOUT_UPDATED. Moves no money.",
+      "pathParameters": [{ "name": "ownedId", "type": "string" }],
+      "requestBody": "PlaceFurnitureRequest",
+      "responses": { "200": "WorldLayoutResponse" },
+      "errors": { "400": ["INVALID_LAYOUT", "NOT_PLACEABLE"], "404": ["OWNED_ITEM_NOT_FOUND"], "409": ["LAYOUT_CONFLICT", "PLACEMENT_OUT_OF_ROOM", "PLACEMENT_LIMIT"] },
+      "events": ["WORLD_LAYOUT_UPDATED", "WORLD_MILESTONE"]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/world/layout/placements/{ownedId}",
+      "description": "Puts a piece of furniture back into storage. Without a revision: the last request wins. When it stood, the layout revision goes up by one and WORLD_LAYOUT_UPDATED is sent; a piece in storage or an id that is not owned answers 200 with the layout unchanged and sends no event (idempotent).",
+      "pathParameters": [{ "name": "ownedId", "type": "string" }],
+      "responses": { "200": "WorldLayoutResponse" },
+      "errors": { "400": ["INVALID_LAYOUT"] },
+      "events": ["WORLD_LAYOUT_UPDATED"]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/world/layout/decor/{slot}",
+      "description": "Uses an owned decor in one place of the office (floor, wall, light or window view), replacing what was there. The item must exist (404 OWNED_ITEM_NOT_FOUND) and be decor for this place owned by the treasury (400 DECOR_SLOT_MISMATCH); a malformed request is 400 INVALID_LAYOUT. Without a revision: the last request wins. A change raises the layout revision by one and sends WORLD_LAYOUT_UPDATED; choosing the decor already in use answers 200 with the layout unchanged and sends no event. Moves no money.",
+      "pathParameters": [{ "name": "slot", "type": "DecorSlot" }],
+      "requestBody": "EquipRequest",
+      "responses": { "200": "WorldLayoutResponse" },
+      "errors": { "400": ["INVALID_LAYOUT", "DECOR_SLOT_MISMATCH"], "404": ["OWNED_ITEM_NOT_FOUND"] },
+      "events": ["WORLD_LAYOUT_UPDATED", "WORLD_MILESTONE"]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/world/layout/decor/{slot}",
+      "description": "Goes back to the default look of one place. When a decor was in use there, the layout revision goes up by one and WORLD_LAYOUT_UPDATED is sent; otherwise 200 with the layout unchanged and no event (idempotent).",
+      "pathParameters": [{ "name": "slot", "type": "DecorSlot" }],
+      "responses": { "200": "WorldLayoutResponse" },
+      "errors": { "400": ["INVALID_LAYOUT"] },
+      "events": ["WORLD_LAYOUT_UPDATED"]
     }
   ]
 }

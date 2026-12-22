@@ -1,10 +1,22 @@
 //! Folders that are not Git repositories, opened as projects through an internal copy (a private
 //! Git repository under `<data>/local/<id>/mirror`). This module holds the registry
 //! (`local_projects`, schema version 8) and the one mapping from a user's folder to the folder
-//! Git commands run in. Nothing calls it yet: the orchestrator is wired in later blocks.
+//! Git commands run in, the `/api/local-projects` routes and the jobs behind them. The orchestrator
+//! reaches it through `work`.
 
+pub mod drift;
+mod files;
+pub mod jobs;
+pub(crate) mod journal;
+pub mod mirror;
 pub mod registry;
+pub mod routes;
+mod rules;
 pub mod scan;
+mod view;
+pub mod volume;
+pub mod work;
+pub(crate) mod writeback;
 
 #[cfg(test)]
 mod tests;
