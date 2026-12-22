@@ -23,7 +23,8 @@ import {
   zoneDisabledTipId,
   zoneGroupWidth,
 } from './scene/sceneContext.ts';
-import { lightAt } from './logic/lighting.ts';
+import { lightAt, skyAt } from './logic/lighting.ts';
+import { decorLight, decorOverride, officeDecorOf } from './logic/decor.ts';
 import { activePieces } from './logic/furniture.ts';
 import { memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
 import { demoTeam, teamOverride } from './logic/demoTeam.ts';
@@ -192,7 +193,12 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);
   const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
     .map(p => ({ id: p.piece.id, model: p.piece.model, at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
-  const light = useMemo(() => lightAt(minutes, arrangement.config.lightingMode, dark ? 'dark' : 'light'), [minutes, arrangement.config.lightingMode, dark]);
+  // What is put up in the room (block U3): nothing until the kernel keeps the choice (block U0 passes it to
+  // officeDecorOf); the screenshot driver may set window.__AO_OFFICE3D_DECOR__.
+  const [decor] = useState(() => officeDecorOf(decorOverride(typeof window === 'undefined' ? undefined : window)));
+  const lightingMode = arrangement.config.lightingMode;
+  const light = useMemo(() => decorLight(lightAt(minutes, lightingMode, dark ? 'dark' : 'light'), lightingMode, decor.light), [minutes, lightingMode, dark, decor]);
+  const sky = useMemo(() => skyAt(minutes), [minutes]);
   const arrangeNow = useCallback(() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArranging(true); }, []);
   const waitingCount = members.filter(m => m.activity === 'waitingUser').length;
 
@@ -414,6 +420,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               desks={desks}
               pieces={pieces}
               light={light}
+              decor={decor}
+              sky={sky}
               waitingCount={waitingCount}
               dark={dark}
               quality={quality}

@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type * as THREE from 'three';
 import type { DeskPlace, DeskSlot, RoomPlan } from '../logic/layout.ts';
-import { mixHex, type LightState } from '../logic/lighting.ts';
+import { mixHex, type LightState, type SkyState } from '../logic/lighting.ts';
 import type { Bounds } from '../logic/officePlan.ts';
 import { defaultView } from './CameraRig';
 import {
@@ -15,6 +15,9 @@ import {
   type InstanceBatch, type ModelBatchSpec, type PieceView, type ScreenLook,
 } from './instancing.ts';
 import { useLoadedModel } from './Model';
+import { useWindowView } from './DecorLayer';
+import { sharePanorama } from './decorParts.ts';
+import type { WindowScene } from '../logic/decor.ts';
 
 /** Places a batch, frees it when it is replaced or unmounted, and lets the far view hide small things. */
 export function useBatch(batch: InstanceBatch | null, matrices: readonly THREE.Matrix4[], small?: SmallThings): void {
@@ -140,13 +143,20 @@ export function DoorLeaf({ plan, open, still }: { plan: RoomPlan; open: boolean;
 }
 
 /** Window panes lit by the hour of the day. */
-export function WindowGlass({ plan, light }: { plan: RoomPlan; light: LightState }) {
-  const batch = useMemo(() => partsBatch(glassParts(plan), 1), [plan]);
+export function WindowGlass({ plan, light, sky, scene }: { plan: RoomPlan; light: LightState; sky: SkyState; scene: WindowScene }) {
+  const picture = useWindowView(plan.windows.length, scene, sky);
+  const batch = useMemo(() => {
+    const b = partsBatch(glassParts(plan), 1);
+    for (const g of b.owned.geometries) sharePanorama(g, plan.windows.length);
+    for (const m of b.owned.materials as THREE.MeshStandardMaterial[]) m.map = m.emissiveMap = picture;
+    return b;
+  }, [plan, picture]);
   useBatch(batch, IDENTITY);
   const invalidate = useThree(s => s.invalidate);
-  const glass = mixHex('#4a5672', '#e6f0f9', light.windows);
+  // The picture has the colours of the hour; the glass only makes it calmer when little daylight comes in.
+  const glass = mixHex('#b9c0d6', '#ffffff', light.windows);
   useLayoutEffect(() => {
-    batch.setLook({ color: glass, emissive: glass, emissiveIntensity: 0.25 + 0.45 * light.windows });
+    batch.setLook({ color: glass, emissive: glass, emissiveIntensity: 0.55 + 0.15 * light.windows });
     invalidate();
   }, [batch, glass, light.windows, invalidate]);
   return <primitive object={batch.object} />;

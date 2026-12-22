@@ -6,7 +6,8 @@ import { benchOverride } from '../logic/demoTeam.ts';
 import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
 import type { RoomPlan, Spot } from '../logic/layout.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
-import type { LightState } from '../logic/lighting.ts';
+import type { LightState, SkyState } from '../logic/lighting.ts';
+import type { OfficeDecor } from '../logic/decor.ts';
 import type { Placement } from '../logic/furniture.ts';
 import type { Quality } from '../logic/quality.ts';
 import type { Rect, TagInput } from '../logic/tags.ts';
@@ -35,6 +36,9 @@ export interface OfficeCanvasProps {
   desks: readonly DeskView[];
   pieces: ReadonlyArray<{ id: string; model: string; at: Placement; scale: number }>;
   light: LightState;
+  /** What is put up in the room, and the sky outside the windows (block U3). */
+  decor: OfficeDecor;
+  sky: SkyState;
   waitingCount: number;
   /** Dark app theme: the same daylight, shown a little softer so the room does not glare on a dark page. */
   dark: boolean;
@@ -423,8 +427,8 @@ function SceneRoot(props: OfficeCanvasProps) {
 
   return (
     <SceneContext.Provider value={runtime}>
-      <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} />
-      <Room plan={props.plan} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
+      <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} lampColor={props.decor.light?.lamp} />
+      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />

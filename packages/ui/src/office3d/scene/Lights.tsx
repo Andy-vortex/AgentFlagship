@@ -20,8 +20,10 @@ const BOUNCE_SHARE = 0.32;
 const LAMP_CANDELA = [3.2, 2.6, 1.8] as const;
 
 /** Sun, sky fill and the warm pendant lamps, placed for the current room. */
-export function Lights({ light, shadowMapSize, plan, theme = 'light' }: {
+export function Lights({ light, shadowMapSize, plan, theme = 'light', lampColor }: {
   light: LightState; shadowMapSize: number; plan: RoomPlan; theme?: LightingTheme;
+  /** Colour of the lamps when light decor is up (block U3); the theme's own otherwise. */
+  lampColor?: string;
 }) {
   const preset = lightingPreset(theme);
   const sun = useRef<THREE.DirectionalLight>(null);
@@ -75,7 +77,7 @@ export function Lights({ light, shadowMapSize, plan, theme = 'light' }: {
         shadow-camera-far={22}
       />
       {plan.lamps.map((l, i) => (
-        <pointLight key={i} position={[l.x, l.y, l.z]} color={preset.lampColor} intensity={(LAMP_CANDELA[i] ?? 1.8) * preset.lampScale * light.lamps} distance={5} decay={2} />
+        <pointLight key={i} position={[l.x, l.y, l.z]} color={lampColor ?? preset.lampColor} intensity={(LAMP_CANDELA[i] ?? 1.8) * preset.lampScale * light.lamps} distance={5} decay={2} />
       ))}
     </>
   );
