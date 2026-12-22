@@ -9,6 +9,7 @@ import { lookupAsset } from '../logic/appearance.ts';
 import { useMemberLook } from '../hooks/useMemberProfile';
 import { Accessories } from './Accessories';
 import { RUN_SPEED, type Act } from './acts.ts';
+import { eyelids } from './closedEyes.ts';
 import { keepHeld, makeFolder, type HeldItem } from './dress';
 import { GestureRig, onGesture } from './gestures.ts';
 import { useLoadedModel } from './Model';
@@ -68,6 +69,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     const root = cloneSkinned(loaded.gltf.scene);
     // Body and head share one skeleton (one bone texture per person instead of two).
     const skeletons = shareSkeletons(root);
+    const eyes = eyelids(root);
     const holder = new THREE.Group();
     root.position.copy(loaded.offset);
     holder.add(root);
@@ -78,7 +80,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
       if (clip) actions.set(name, mixer.clipAction(clip));
     }
     const bone = (name: string) => skeletons[0]?.bones.find(b => b.name === name) ?? null;
-    return { holder, mixer, actions, skeletons, arms: new TypingArms(bone('arm-left'), bone('arm-right')), holding: new HoldingArm(bone('arm-right')), gestures: new GestureRig(bone, loaded.gltf.animations), bone };
+    return { holder, mixer, actions, skeletons, eyes, arms: new TypingArms(bone('arm-left'), bone('arm-right')), holding: new HoldingArm(bone('arm-right')), gestures: new GestureRig(bone, loaded.gltf.animations), bone };
   }, [loaded]);
 
   /** What the person has in the right hand (look slot `hand`), set by Accessories. */
@@ -160,19 +162,6 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
       invalidate();
     };
   }, [rig, worried, invalidate]);
-
-  // Closed eyes: the body says when (personBody.ts), a still picture has them too.
-  const [asleep, setAsleep] = useState(false);
-  useLayoutEffect(() => {
-    const head = asleep ? rig?.holder.getObjectByName('head-mesh') as THREE.SkinnedMesh | undefined : undefined;
-    if (!head) return;
-    const undo = cutMesh(head, { asleep: true });
-    invalidate();
-    return () => {
-      undo();
-      invalidate();
-    };
-  }, [rig, asleep, invalidate]);
 
   const currentClip = useRef<ClipName | null>(null);
   const play = (name: ClipName) => {
@@ -318,7 +307,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     if (c.seconds < CHEER_SECONDS) rig.arms.apply(cheerSwing(c.seconds));
     else if (typing) rig.arms.apply(typingSwing(seconds, seed));
     const hands = body.frame(rig, g, camera, s, target, { dt, seconds, typing, emoting: !!e.action || e.pending !== null, handFull: !!held.current && !(target.kind === 'desk' && target.pose === 'sit') });
-    if (body.asleep !== asleep) setAsleep(body.asleep);
+    rig.eyes(body.asleep);
     // Something to hold: on the desk while sitting at it, otherwise in the hand (a gesture keeps the arm).
     const item = held.current;
     if (item) {

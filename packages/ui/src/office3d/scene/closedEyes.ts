@@ -1,18 +1,19 @@
 // The eyes of somebody asleep (block SW-F): two thin lines that hang down a little in the middle, unlike the arches of a
-// smile. The eyes are flat pieces of their own, the same eight corners in every character, so the same corners are laid
-// out anew here, on a copy of the head's geometry (scene/meshCuts.ts): no triangle, no draw call and no material more.
-// Covered by test/office3d/closedEyes.test.ts on the real models.
+// smile. Everybody of one model shows the same head geometry, so closed eyes are not a copy of it: each person's own
+// skeleton gets two bones more, and the eight corners of an eye go up or down with them. No triangle, draw call,
+// geometry, material or program more, whoever sleeps. Covered by test/office3d/closedEyes.test.ts on the real models.
 import * as THREE from 'three';
 
-/** Where the eyes are at bind pose. */
-const EYE = { from: 0.043, to: 0.119, low: 0.461, high: 0.512, front: 0.16 } as const;
+/** Where the eyes are at bind pose, the same in every character. */
+const EYE = { from: 0.043, to: 0.119, low: 0.461, high: 0.512, front: 0.16, middle: 0.072 } as const;
 const DARK_CELL = 3 / 8;
-/** The line: how far across from the middle of the eye, and the height there. */
-const LINE = [[-0.036, 0.49], [-0.014, 0.479], [0.014, 0.479], [0.036, 0.49]] as const;
-const MIDDLE = 0.074;
-const HALF_THICK = 0.0075;
-/** Triangles of one closed eye, as many as an open one has. */
-export const LID_TRIANGLES = 6;
+/** Heights of the closed eye: its two ends, the corners next to them, the middle. */
+const LINE = { end: 0.485, top: 0.488, low: 0.477, middleTop: 0.4885, middleLow: 0.472 } as const;
+/**
+ * How far the bones move when the eyes close; a corner follows by its weight. Twice as far as any corner has to go, so
+ * the head stays the bone that counts most and the far version of the model (scene/simplify.ts) is the same as ever.
+ */
+const REACH = 0.05;
 
 type Attribute = THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
 
@@ -28,31 +29,56 @@ export function eyeCorners(position: Attribute, uv: Attribute, side: 1 | -1): nu
   return out;
 }
 
-/** Closes the eyes of a head, in place. Only for a copy of the model's geometry; an eye that is not shown stays away. */
-export function closeEyes(head: THREE.BufferGeometry): void {
-  const { position, uv } = head.attributes;
-  if (!head.index) return;
-  let index = [...head.index.array];
+/** Where a corner of the open eye goes. */
+function closedHeight(x: number, y: number): number {
+  const across = Math.abs(x);
+  if (Math.abs(y - 0.483) < 0.005) return LINE.end;
+  if (Math.abs(across - EYE.middle) < 0.005) return y > 0.483 ? LINE.middleTop : LINE.middleLow;
+  return y < 0.483 ? LINE.low : LINE.top;
+}
+
+const bound = new WeakSet<THREE.BufferGeometry>();
+
+/** Ties the corners to the bones `up` and `down`, once per geometry. As long as those rest, nothing looks different. */
+function bind(head: THREE.BufferGeometry, up: number, down: number): void {
+  if (bound.has(head)) return;
+  bound.add(head);
+  const { position, uv, skinIndex, skinWeight } = head.attributes;
   for (const side of [1, -1] as const) {
     const eye = eyeCorners(position, uv, side);
-    if (eye.length !== LINE.length * 2) continue;
-    const own = new Set(eye);
-    const rest: number[] = [];
-    for (let t = 0; t < index.length; t += 3) if (!own.has(index[t])) rest.push(index[t], index[t + 1], index[t + 2]);
-    // Behind glasses that hide it (scene/hiddenPieces.ts).
-    if (rest.length === index.length) continue;
-    const [u, v] = [uv.getX(eye[0]), uv.getY(eye[0])];
-    LINE.forEach(([x, y], k) => {
-      position.setXY(eye[k * 2], side * MIDDLE + x, y + HALF_THICK);
-      position.setXY(eye[k * 2 + 1], side * MIDDLE + x, y - HALF_THICK);
-      uv.setXY(eye[k * 2], u, v);
-      uv.setXY(eye[k * 2 + 1], u, v);
-    });
-    for (let k = 0; k + 1 < LINE.length; k++) {
-      const [top, low, nextTop, nextLow] = [0, 1, 2, 3].map(n => eye[k * 2 + n]);
-      rest.push(top, low, nextLow, top, nextLow, nextTop);
+    if (eye.length !== 8) continue;
+    for (const i of eye) {
+      const move = closedHeight(position.getX(i), position.getY(i)) - position.getY(i);
+      const weight = Math.abs(move) / REACH;
+      skinIndex.setY(i, move > 0 ? up : down);
+      skinWeight.setXY(i, 1 - weight, weight);
     }
-    index = rest;
   }
-  head.setIndex(new THREE.BufferAttribute(Uint16Array.from(index), 1));
+  skinIndex.needsUpdate = true;
+  skinWeight.needsUpdate = true;
+}
+
+/** Gives a cloned character eyelids, before it is drawn for the first time. Returns what closes and opens them. */
+export function eyelids(root: THREE.Object3D): (closed: boolean) => void {
+  const mesh = root.getObjectByName('head-mesh') as THREE.SkinnedMesh | undefined;
+  const skeleton = mesh?.skeleton;
+  const at = skeleton?.bones.findIndex(b => b.name === 'head') ?? -1;
+  if (!mesh || !skeleton || at < 0) return () => {};
+  const lids = ['lids-up', 'lids-down'].map(name => {
+    const bone = new THREE.Bone();
+    bone.name = name;
+    skeleton.bones[at].add(bone);
+    return bone;
+  });
+  // A cloned skeleton has the model's own list of inverses: lists of its own, the model stays as it was loaded.
+  const rest = skeleton.boneInverses[at];
+  skeleton.bones = [...skeleton.bones, ...lids];
+  skeleton.boneInverses = [...skeleton.boneInverses, rest.clone(), rest.clone()];
+  // Room for the two in what is uploaded.
+  skeleton.init();
+  bind(mesh.geometry, skeleton.bones.length - 2, skeleton.bones.length - 1);
+  return closed => {
+    lids[0].position.y = closed ? REACH : 0;
+    lids[1].position.y = closed ? -REACH : 0;
+  };
 }
