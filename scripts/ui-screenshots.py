@@ -1097,7 +1097,9 @@ def scene_layout(s):
         panel = tid(s, 'office3d-arrange')
         expect(panel).to_be_visible()
         expect(panel.get_by_text('摆着的 2 件')).to_be_visible()
-        expect(panel.get_by_text('在仓库 5 件')).to_be_visible()
+        # Five of the seven bought, and the plaque the company was given for its 50th delivery.
+        expect(panel.get_by_text('在仓库 6 件')).to_be_visible()
+        expect(panel.get_by_text('开业纪念牌', exact=True)).to_have_count(1)
         row = lambda owned_id: panel.locator(f'[data-owned-id="{owned_id}"]')
         # Find it, put it out, move it, turn it.
         tid(s, 'office3d-arrange-search').fill('没有这件')
@@ -1118,7 +1120,7 @@ def scene_layout(s):
         each_theme(s, lambda theme: s.shot(scene, f'arrange-layout-{theme}-1440'))
         row(lamp).get_by_role('button', name='收回仓库').click()
         until(lambda: all(p['ownedId'] != lamp for p in layout()['placements']), 'the lamp is away')
-        expect(panel.get_by_text('在仓库 5 件')).to_be_visible()
+        expect(panel.get_by_text('在仓库 6 件')).to_be_visible()
 
         # The decor page.
         panel.get_by_role('tab', name='装修').click()
@@ -1175,7 +1177,7 @@ def scene_layout(s):
             assert [p['ownedId'] for p in layout()['placements']] == [plant], layout()
             buy(facility)
             s.pump()
-            expect(notice).to_contain_text('新设施占了这块地方，「小绿植」已经收回仓库。')
+            expect(notice).to_contain_text('新设施占了这块地方，「小盆栽」已经收回仓库。')
             until(lambda: layout()['placements'] == [], 'the plant is away')
             s.page.wait_for_timeout(1500)
             each_theme(s, lambda theme: s.shot(scene, f'arrange-facility-{n + 1}-{theme}-1440'))
