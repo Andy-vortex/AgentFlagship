@@ -10,6 +10,7 @@ import {
   FOCUSABLE_SELECTOR,
   createDialogStack,
   escapeBelongsToInner,
+  keepContentWhileClosing,
   keepLayerAfterExit,
   pickReturnTarget,
   rovingIndex,
@@ -219,4 +220,11 @@ test('focus ring: opaque, and at least 3:1 against every background it sits on, 
 test('keepLayerAfterExit: keeps the layer mounted when reopened, unmounts only when still closed', () => {
   assert.equal(keepLayerAfterExit(true), true);
   assert.equal(keepLayerAfterExit(false), false);
+});
+
+test('keepContentWhileClosing: content stays as shown during the fade-out and updates while open', () => {
+  assert.equal(keepContentWhileClosing({ open: true }, { open: false }), true);
+  assert.equal(keepContentWhileClosing({ open: false }, { open: false }), true);
+  assert.equal(keepContentWhileClosing({ open: true }, { open: true }), false);
+  assert.equal(keepContentWhileClosing({ open: false }, { open: true }), false);
 });

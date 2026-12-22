@@ -168,3 +168,12 @@ export function portalTarget<B>(portal: boolean, doc: { body: B | null } | undef
 export function keepLayerAfterExit(openNow: boolean): boolean {
   return openNow;
 }
+
+/**
+ * React.memo comparison for a dialog's content: while the dialog is closing (`open` false) the
+ * content on screen is kept as it was, so a dialog whose subject is cleared on close (an attachment
+ * preview) fades out with its picture instead of going blank first.
+ */
+export function keepContentWhileClosing(_shown: { open: boolean }, next: { open: boolean }): boolean {
+  return !next.open;
+}

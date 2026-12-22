@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { motion, type MotionStyle } from 'framer-motion';
 import { MOTION_BASE } from '../utils/motion';
 import {
-  FOCUSABLE_SELECTOR, dialogStack, escapeBelongsToInner, keepLayerAfterExit, outsideKeyPlan, pickReturnTarget, portalTarget, resolveReturnTargets, returnChain, tabWrapTarget,
+  FOCUSABLE_SELECTOR, dialogStack, escapeBelongsToInner, keepContentWhileClosing, keepLayerAfterExit, outsideKeyPlan, pickReturnTarget, portalTarget, resolveReturnTargets, returnChain, tabWrapTarget,
   type ReturnTarget,
 } from './dialogLogic.ts';
 
@@ -118,6 +118,10 @@ const LAYOUT: Record<DialogPlacement, string> = {
   right: 'items-stretch justify-end',
   anchored: '',
 };
+
+/** A dialog's content; not updated while the dialog closes (see `keepContentWhileClosing`). */
+const DialogContent = React.memo(({ children }: { open: boolean; children: ReactNode }) => <>{children}</>, keepContentWhileClosing);
+DialogContent.displayName = 'DialogContent';
 
 /**
  * The shared dialog and drawer shell: role=dialog with aria-modal and a name; focus moves in when it
@@ -296,7 +300,7 @@ export const Dialog: React.FC<DialogProps> = ({
         style={panelStyle}
         className={`${placement === 'anchored' ? 'absolute' : 'relative'} outline-none ${className}`}
       >
-        {children}
+        <DialogContent open={open}>{children}</DialogContent>
       </Panel>
     </div>
   ) : null;
