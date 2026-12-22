@@ -35,19 +35,21 @@ interface ArrangePanelProps {
   furniture?: readonly FurnitureRow[] | null;
   /** Opens the shop on a tab (furniture when the store room is empty, decor from the 装修 page). */
   onOpenShop?: (tab: 'furniture' | 'decor') => void;
+  /** The page it opens on (the shop's 「去布置」 for decor opens 装修). */
+  startPage?: Page;
 }
 
 const PAGES = [{ id: 'furniture', label: '家具' }, { id: 'decor', label: '装修' }] as const;
 type Page = (typeof PAGES)[number]['id'];
 
-export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop }: ArrangePanelProps) {
+export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop, startPage = 'furniture' }: ArrangePanelProps) {
   const { pieces, config, setPiece, setLighting, saveFailed, phase, retry, retrying, retrySave, notStored } = arrangement;
   // Nothing can change before the stored arrangement has been read: the kernel replaces it as a whole, so a
   // write made earlier would wipe it (B15 review fix 4). Every control that writes waits, and says why.
   const locked = phase !== 'ready';
   const [pieceNote, setPieceNote] = useState('');
   const pagesId = useId();
-  const [picked, setPage] = useState<Page>('furniture');
+  const [picked, setPage] = useState<Page>(startPage);
   const paged = !!(plan && furniture);
   const page = paged ? picked : 'furniture';
   const onPageKey = (e: KeyboardEvent<HTMLButtonElement>) => {

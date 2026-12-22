@@ -10,11 +10,13 @@ import { mixHex, type LightState, type SkyState } from '../logic/lighting.ts';
 import type { Bounds } from '../logic/officePlan.ts';
 import { defaultView } from './CameraRig';
 import {
-  boardFrameParts, bulbIntensity, bulbParts, C, chairParts, DOOR_OPEN_ANGLE, doorLeafMatrix, doorLeafParts, glassParts, IDENTITY, MAX_PINS,
+  bakeModel, bakedBatch, boardFrameParts, bulbIntensity, bulbParts, C, chairParts, DOOR_OPEN_ANGLE, doorLeafMatrix, doorLeafParts, glassParts, IDENTITY, MAX_PINS,
   modelBatch, mugParts, partsBatch, pinMatrices, pinParts, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings, stepDoorAngle,
   type InstanceBatch, type ModelBatchSpec, type PieceView, type ScreenLook,
 } from './instancing.ts';
-import { useLoadedModel } from './Model';
+import { useLoadedModel, useLoadedModels } from './Model';
+import type { LoadedModel } from './modelCache';
+import { mergePieces } from './placedFurniture.ts';
 import { useWindowView } from './DecorLayer';
 import { sharePanorama } from './decorParts.ts';
 import type { WindowScene } from '../logic/decor.ts';
@@ -74,6 +76,7 @@ export interface InstancedFurnitureProps {
   desks: readonly DeskPlace[];
   /** One screen look per desk, in the order of `desks` (followed by `emptyDesks`). */
   screens: readonly ScreenLook[];
+  /** Furniture that belongs to the room itself; what the user put out is PlacedFurniture's. */
   pieces: readonly PieceView[];
   /** Lamp level 0..1: how brightly the bulbs glow. */
   lamps: number;
@@ -106,6 +109,30 @@ export function InstancedFurniture({ plan, desks, screens, pieces, lamps, emptyD
       <ScreenInstances matrices={inst.screens} looks={screens} />
     </>
   );
+}
+
+const NO_MODELS: readonly string[] = [];
+/** Each model baked once; only copies of these geometries are ever drawn. */
+const baked = new WeakMap<LoadedModel, THREE.BufferGeometry>();
+function bakedOf(model: LoadedModel): THREE.BufferGeometry {
+  const hit = baked.get(model) ?? bakeModel(model.gltf.scene, model.offset);
+  baked.set(model, hit);
+  return hit;
+}
+
+/** The furniture and small things the user put out (scene/placedFurniture.ts), each as soon as its model is loaded. */
+export function PlacedFurniture({ pieces }: { pieces: readonly PieceView[] }) {
+  const kinds = [...new Set(pieces.map(p => p.model))].sort().join('\n');
+  const models = useLoadedModels(useMemo(() => (kinds ? kinds.split('\n') : NO_MODELS), [kinds]));
+  const geometries = useMemo(() => mergePieces(pieces, new Map([...models].map(([path, m]) => [path, bakedOf(m)]))), [pieces, models]);
+  return <>{geometries.map(g => <PlacedQuarter key={g.uuid} geometry={g} />)}</>;
+}
+
+/** One instance: a plain mesh would need shader programs of its own beside those of the instanced furniture. */
+function PlacedQuarter({ geometry }: { geometry: THREE.BufferGeometry }) {
+  const batch = useMemo(() => bakedBatch(geometry, 1, true), [geometry]);
+  useBatch(batch, IDENTITY);
+  return <primitive object={batch.object} />;
 }
 
 /** Slab, walls, window frames, door, board, sofa, low table, stools, coffee machine: a few merged meshes. */

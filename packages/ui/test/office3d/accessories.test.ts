@@ -247,9 +247,18 @@ test('people share one material and one geometry per look, the models stay as lo
   assert.deepEqual(source.geometry.getAttribute('position').array, sourcePositions);
 });
 
-test('a model that is not loaded, or an unknown key, is simply not worn', async () => {
+test('an unknown key is simply not worn; sunglasses whose file is not there are worn in their simple version', async () => {
   const { root } = person(modelOf('male-d'));
-  assert.equal(wearOnHead(root, null, 'face.sunglasses.black'), null);
+  const simple = () => {
+    const mesh = root.getObjectByName('ao-wearable') as THREE.Mesh;
+    return [...mesh.geometry.getAttribute('position').array];
+  };
+  const alone = wearOnHead(root, null, 'face.sunglasses.black', {}, { detail: 'far' })!;
+  const want = simple();
+  alone();
+  const near = wearOnHead(root, null, 'face.sunglasses.black')!;
+  assert.deepEqual(simple(), want);
+  near();
   assert.equal(wearOnHead(root, 'head.halo.gold', null), null);
   assert.equal(holdInHand(root, modelOf('male-d'), 'desk.duck.yellow'), null);
   assert.deepEqual(await loadAccessoryParts({ face: 'face.sunglasses.black' }, { load: () => Promise.reject(new Error('offline')) }), {});
@@ -295,10 +304,15 @@ test('when the model of what is worn has loaded the person is dressed anew, not 
   const full = head.geometry;
   let changes = 0;
   const undo = dressMounted(root, model, look, 'near', models, () => changes++);
-  const before = triangles(worn(root)[0].geometry);
+  // From the first frame on the simple sunglasses are there.
+  const first = worn(root)[0].geometry;
+  const other = person(model).root;
+  const beanie = wearOnHead(other, look.head, null)!;
+  assert.ok(triangles(first) > triangles(worn(other)[0].geometry), 'the sunglasses are there before their file is');
+  beanie();
   await new Promise(done => setTimeout(done, 5));
   assert.equal(worn(root).length, 1, 'one set of things on the head');
-  assert.ok(triangles(worn(root)[0].geometry) > before, 'now with the sunglasses');
+  assert.notEqual(worn(root)[0].geometry, first, 'now the full sunglasses');
   assert.equal(changes, 2);
   undo();
   assert.equal(worn(root).length, 0);

@@ -246,6 +246,7 @@ const layoutQueue = createLayoutQueue({
     }
   },
   revision: () => useWorldStore.getState().layout?.revision ?? 0,
+  stands: (ownedId) => !!useWorldStore.getState().layout?.placements.some((p) => p.ownedId === ownedId),
   publish: (layoutSave, layout) => useWorldStore.setState((s) => ({ ...(layout ? applyLayout(s, layout) : s), layoutSave })),
   reload: () => useWorldStore.getState().load(),
 });

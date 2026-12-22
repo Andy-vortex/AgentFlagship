@@ -4,7 +4,7 @@
 // (hooks/useMemberProfile.ts setLookPreview) and is never stored. Pure; test/office3d/wardrobe.test.ts.
 import type { EquipmentSlot, EquippedItem, OwnedItem, WorldCatalog, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
 import { EQUIPMENT_SLOTS, GEAR_SLOTS, isApparelSlot } from '@agent-office/shared/world';
-import { SLOTS, lookupAsset, type AppearanceEntry, type LookPlace } from './appearance.ts';
+import { LOOK_SLOTS, lookupAsset, type AppearanceEntry, type LookPlace } from './appearance.ts';
 
 /** A place 「换装」 changes: the base character or one of the nine equipment slots. */
 export type WardrobePlace = LookPlace | EquipmentSlot;
@@ -24,7 +24,7 @@ export const PLACE_LABEL: Record<WardrobePlace, string> = {
 
 /** How this build draws an item in a place; null when it cannot (yet): the default look shows then. */
 export function drawnLook(assetKey: string, place: WardrobePlace): AppearanceEntry | null {
-  return place === 'character' || (SLOTS as readonly string[]).includes(place) ? lookupAsset(assetKey, place as LookPlace) : null;
+  return place === 'character' || (LOOK_SLOTS as readonly string[]).includes(place) ? lookupAsset(assetKey, place as LookPlace) : null;
 }
 
 export interface WardrobeChoice {

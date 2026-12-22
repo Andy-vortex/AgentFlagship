@@ -1,5 +1,5 @@
 // Finding a piece in the store room of 「布置办公室」 (block U5): words, the kind of furniture, and the two groups
-// 摆着的 / 在仓库. Pure; test/office3d/storageFilter.test.ts.
+// 摆着的 / 在仓库. Pure; test/office3d/arrangePage.test.ts.
 import type { FurnitureZone } from '@agent-office/shared';
 import type { FurnitureRow } from './companyFurniture.ts';
 
