@@ -10,6 +10,7 @@ import {
   SHOP_TABS, TABS_WHEN_STOCKED, canStartPurchase, equipRoute, equipSoonText, itemsForTab, itemsInGroup, paidByMember, purchaseFailure, rewardText, shopGroups, shopItemStatus, shownShopTabs, shownTab,
   statusText,
 } from '../src/components/world/shopModel.ts';
+import { APPAREL_COUNTS, CATALOG_COUNTS } from './catalogCounts.ts';
 import { itemIcon } from '../src/components/world/itemIcons.ts';
 import { createHttpWorldAdapter, setWorldAdapter } from '../src/world/api.ts';
 import { createFixtureWorld, FIXTURE_CATALOG } from '../src/world/fixture.ts';
@@ -155,15 +156,15 @@ test('a milestone reward says how to get it: which milestone, for whom, and how 
 
 test('a long tab can be narrowed: clothes by slot, furniture by zone, decor by place, each group with its count', () => {
   const groups = (tab: 'apparel' | 'furniture' | 'decor' | 'room' | 'character') => shopGroups(itemsForTab(CATALOG, tab)).map(g => `${g.label} ${g.count}`);
-  assert.deepEqual(groups('apparel'), ['上衣 28', '下装 12', '头饰 22', '脸部饰品 13', '工位摆件 4', '手持 8']);
+  assert.deepEqual(groups('apparel'), [`上衣 ${APPAREL_COUNTS.top}`, `下装 ${APPAREL_COUNTS.bottom}`, `头饰 ${APPAREL_COUNTS.head}`, `脸部饰品 ${APPAREL_COUNTS.face}`, `工位摆件 ${APPAREL_COUNTS.desk}`, `手持 ${APPAREL_COUNTS.hand}`]);
   assert.deepEqual(groups('furniture'), ['办公 16', '休息 26', '茶水 12', '摆设 11']);
   assert.deepEqual(groups('decor'), ['地板 8', '墙面 10', '灯光 6', '窗景 6']);
   assert.deepEqual([groups('room'), groups('character')], [[], []], 'nothing to choose between');
   const furniture = itemsForTab(CATALOG, 'furniture');
   assert.ok(itemsInGroup(furniture, 'pantry').every(i => i.zone === 'pantry'));
   assert.equal(itemsInGroup(furniture, 'pantry').length, 12);
-  assert.equal(itemsInGroup(furniture, null).length, 65);
-  assert.equal(itemsInGroup(furniture, 'hand').length, 65, 'a group of another tab hides nothing');
+  assert.equal(itemsInGroup(furniture, null).length, CATALOG_COUNTS.furniture);
+  assert.equal(itemsInGroup(furniture, 'hand').length, CATALOG_COUNTS.furniture, 'a group of another tab hides nothing');
 });
 
 test('the small picture beside an item is its own kind: no clothes, no furniture without one, and a book is no cup', () => {

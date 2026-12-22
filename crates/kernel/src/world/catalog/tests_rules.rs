@@ -73,10 +73,10 @@ fn pet_item() -> Value {
 fn the_2027_3_items_use_the_new_fields_where_they_belong() {
     let loaded_catalog = load().unwrap();
     assert!(check(loaded_catalog).is_empty());
-    assert_eq!(loaded_catalog.items.len(), 204);
-    // Seven outfits (block U12b): each is made of things to wear in different places, so it can be worn as a whole.
+    assert_eq!(loaded_catalog.items.len(), EXPECTED_COUNTS.iter().map(|(_, n)| n).sum::<usize>());
+    // The outfits (block U12b): each is made of things to wear in different places, so it can be worn as a whole.
     let sets = loaded_catalog.sets.as_ref().unwrap();
-    assert_eq!(sets.len(), 7);
+    assert_eq!(sets.len(), EXPECTED_SETS);
     for set in sets {
         let pieces: Vec<_> = loaded_catalog.items.iter().filter(|i| i.sets.iter().flatten().any(|s| *s == set.id)).collect();
         assert!(pieces.len() >= 3, "{} has {} pieces", set.id, pieces.len());

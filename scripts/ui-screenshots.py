@@ -1076,12 +1076,16 @@ def scene_arrange(s):
     run_scene(s, 'arrange-panel', body, allow=[('PUT', '/api/world/layout/')])
 
 
+# Kinds of furniture in the catalog. 并入别的小世界块时由计划方重算, as in packages/ui/test/catalogCounts.ts.
+FURNITURE_KINDS = 65
+
+
 def scene_furniture(s):
     """WU4: every catalog furniture item bought with the treasury and put in the room with 「摆上」, and what the milestones
     gave; none waits in the store room for a model. All six rooms are bought first: that much needs the whole office."""
     def body(scene):
         items = [i['id'] for i in s.world.call('GET', '/api/world/catalog')['items'] if i['category'] == 'furniture']
-        assert len(items) == 65, items
+        assert len(items) == FURNITURE_KINDS, items
         rewards = [i['id'] for i in s.world.call('GET', '/api/world/catalog')['items'] if i.get('reward')]
         items = [i for i in items if i not in rewards]
         s.world.call('POST', '/__fixture/pay', {'runId': 'run-furniture', 'salaries': [
@@ -1099,7 +1103,7 @@ def scene_furniture(s):
         panel = tid(s, 'office3d-arrange')
         expect(panel).to_be_visible()
         expect(panel.get_by_text('还没有模型，先放在仓库')).to_have_count(0)
-        assert panel.get_by_test_id('office3d-arrange-piece').count() >= 65
+        assert panel.get_by_test_id('office3d-arrange-piece').count() >= FURNITURE_KINDS
         for _ in range(75):
             put = panel.get_by_role('button', name='摆上')
             if put.count() == 0:

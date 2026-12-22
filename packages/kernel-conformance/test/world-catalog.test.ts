@@ -34,6 +34,7 @@ interface CatalogItem {
 interface Catalog { version: string; currency: { name: string }; items: CatalogItem[]; sets?: Array<{ id: string; name: string; description?: string }> }
 
 /** Items per category: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, block K6; characters, patterns and hoodies: 2027.3); 0 for the categories nothing is drawn for yet. */
+/** 并入别的小世界块时由计划方重算; the only numbers of items in this file. */
 const COUNTS: Record<Category, number> = { character: 16, apparel: 87, gear: 0, furniture: 65, decor: 30, room: 6, facility: 0, pet: 0 };
 /** Who pays: apparel and gear the member; furniture, decor, rooms, facilities and pets the treasury; characters are free. */
 const PAYER: Record<Category, CatalogItem['payer']> = { character: 'free', apparel: 'member', gear: 'member', furniture: 'treasury', decor: 'treasury', room: 'treasury', facility: 'treasury', pet: 'treasury' };
@@ -67,11 +68,11 @@ describe('GET /api/world/catalog', { skip }, () => {
     assert.ok(catalog.items.every(i => typeof i.name === 'string' && i.name.trim().length > 0), 'every item has a name');
   });
 
-  it('holds 16 characters, 87 apparel items, 65 furniture items, 30 decor items, 6 rooms and nothing that is not drawn yet', async t => {
+  it('holds as many items of each category as COUNTS says, and nothing that is not drawn yet', async t => {
     const { catalog } = await catalogOf(t);
     const counts = Object.fromEntries(Object.keys(COUNTS).map(c => [c, catalog.items.filter(i => i.category === c).length]));
     assert.deepEqual(counts, COUNTS);
-    assert.equal(catalog.items.length, 204);
+    assert.equal(catalog.items.length, Object.values(COUNTS).reduce((sum, n) => sum + n, 0));
   });
 
   it('item ids and asset keys are unique; ids are `[a-z0-9]+(.[a-z0-9-]+)+`, asset keys `<slot or category>.<item>.<variant>`', async t => {

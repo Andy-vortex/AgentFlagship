@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { APPAREL_COUNTS, CATALOG_COUNTS } from '../catalogCounts.ts';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import type { EquippedItem, WorldMemberProfile } from '@agent-office/shared';
@@ -133,7 +134,7 @@ test('every registry key is well formed, its prefix names its place, and the lis
   }
   const count = (place: LookPlace) => entries.filter(([, e]) => e.place === place).length;
   assert.deepEqual(['character', ...LOOK_SLOTS].map(p => [p, count(p as LookPlace)]),
-    [['character', 16], ['top', 28], ['bottom', 12], ['head', 22], ['face', 13], ['desk', 4], ['hand', 8]]);
+    [['character', CATALOG_COUNTS.character], ...Object.entries(APPAREL_COUNTS)]);
   assert.deepEqual(LOOK_SLOTS, [...SLOTS, 'hand'], 'the hand comes on top of the apparel slots');
   assert.deepEqual(entries.filter(([, e]) => e.kind === 'model').map(([, e]) => e.kind === 'model' && e.model).sort(), [...CHARACTER_MODELS].sort());
   assert.equal(new Set(entries.map(([, e]) => e.label)).size, entries.length, 'labels are unique');

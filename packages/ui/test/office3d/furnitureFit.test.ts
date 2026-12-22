@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { CATALOG_COUNTS } from '../catalogCounts.ts';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { WorldCatalog } from '@agent-office/shared';
@@ -40,8 +41,8 @@ test('W1: the size table is each model file\'s bounding box at scale 1, for ever
   for (const model of Object.keys(FURNITURE_MODEL_SIZE)) assert.ok(isMadeModel(model) || Object.values(FURNITURE_MODELS).includes(model as never), 'not a drawable model: ' + model);
 });
 
-test('W2: all 65 catalog furniture items are drawn, inside their cells (plus the overhang), never larger than usual nor tiny', () => {
-  assert.equal(FURNITURE.length, 65);
+test('W2: all catalog furniture items are drawn, inside their cells (plus the overhang), never larger than usual nor tiny', () => {
+  assert.equal(FURNITURE.length, CATALOG_COUNTS.furniture);
   let smallest = Infinity;
   for (const item of FURNITURE) {
     const model = furnitureModelOf(item.assetKey);

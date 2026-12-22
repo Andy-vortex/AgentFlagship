@@ -35,7 +35,7 @@ fn the_built_in_catalog_passes_every_check() {
     for (category, expected) in EXPECTED_COUNTS {
         assert_eq!(catalog.items.iter().filter(|i| i.category == category).count(), expected, "{category:?}");
     }
-    assert_eq!(catalog.items.len(), 204);
+    assert_eq!(catalog.items.len(), EXPECTED_COUNTS.iter().map(|(_, n)| n).sum::<usize>());
 }
 
 #[test]
@@ -163,7 +163,8 @@ fn every_category_has_its_exact_count() {
         let items = v["items"].as_array_mut().unwrap();
         items.retain(|item| item["id"] != "apparel.desk.duck-yellow");
     });
-    assert_refused(&error, "86 items of category apparel, expected 87");
+    let apparel = EXPECTED_COUNTS.iter().find(|(c, _)| *c == Category::Apparel).unwrap().1;
+    assert_refused(&error, &format!("{} items of category apparel, expected {apparel}", apparel - 1));
     let error = broken(|v| {
         let mut extra = at(v, "furniture.radio").clone();
         extra["id"] = "furniture.radio-2".into();

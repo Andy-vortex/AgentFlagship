@@ -32,6 +32,7 @@ pub const CURRENCY_NAME: &str = "金币";
 const SOURCE: &str = include_str!("../../../assets/world-catalog.json");
 
 /// How many items each category has in this version of the catalog (retired ones included).
+/// 并入别的小世界块时由计划方重算, together with `EXPECTED_SETS`; the tests of the kernel take every number from here.
 pub const EXPECTED_COUNTS: [(Category, usize); 8] = [
     (Category::Character, 16),
     (Category::Apparel, 87),
@@ -42,6 +43,9 @@ pub const EXPECTED_COUNTS: [(Category, usize); 8] = [
     (Category::Facility, 0),
     (Category::Pet, 0),
 ];
+/// How many outfits it has.
+#[cfg(test)]
+const EXPECTED_SETS: usize = 7;
 
 /// Upper bound of every price (`WorldCatalogItem.price`).
 pub const MAX_PRICE: i64 = 100_000;

@@ -4,6 +4,7 @@ import test from 'node:test';
 import type { WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
 import { FURNITURE_BY_ASSET_KEY, catalogArt, furnitureModelOf, furnitureScale, isPlaceholder, placeholderAssetKeys, swatchBackground } from '../../src/office3d/logic/catalogArt.ts';
 import { APPEARANCE_REGISTRY, defaultAppearance, resolveAppearance } from '../../src/office3d/logic/appearance.ts';
+import { CATALOG_COUNTS, CATALOG_TOTAL } from '../catalogCounts.ts';
 import * as assets from '../../../../scripts/assets-notices.mjs';
 import { FURNITURE_MODELS, isAllowedModelPath, isMadeModel } from '../../src/office3d/logic/furniture.ts';
 
@@ -19,16 +20,16 @@ test('the copy of the catalog is the kernel\'s own file', () => {
   assert.deepEqual(CATALOG, JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')));
 });
 
-test('catalog 2027.3: 198 items have art, only the 6 room expansions are placeholders', () => {
-  assert.equal(CATALOG.items.length, 204);
+test('catalog 2027.3: everything has art, only the room expansions are placeholders', () => {
+  assert.equal(CATALOG.items.length, CATALOG_TOTAL);
   const keys = placeholderAssetKeys(CATALOG.items);
-  assert.equal(keys.length, 6);
+  assert.equal(keys.length, CATALOG_COUNTS.room);
   assert.deepEqual([...keys].sort(), [...PLACEHOLDERS].sort());
-  // Every character, every piece of clothing, all 65 furniture items and all 30 pieces of decor have art.
+  // Every character, every piece of clothing, every piece of furniture and of decor have art.
   for (const item of CATALOG.items) {
     if (item.category === 'character' || item.category === 'apparel' || item.category === 'furniture' || item.category === 'decor') assert.ok(!isPlaceholder(item), item.id);
   }
-  assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, 65);
+  assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, CATALOG_COUNTS.furniture);
 });
 
 test('furniture keys map to the licensed models (never the desk set), by the catalog naming', () => {
