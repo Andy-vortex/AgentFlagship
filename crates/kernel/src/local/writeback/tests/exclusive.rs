@@ -304,6 +304,20 @@ fn the_old_content_is_not_taken_for_a_copy_cut_short() {
     assert_eq!(case.content().unwrap(), b"line 1\nline 2\n");
 }
 
+/// The same while it is being rolled back, with nothing but the target left to lose.
+#[test]
+fn an_old_file_that_is_back_is_not_taken_away_again() {
+    let case = Case::new("grown2", Some(b"line 1\n"), b"line 1\nline 2\n");
+    case.crash(crash_at(CrashPoint::AfterHalfWritten(0)));
+    let mut j = case.journal();
+    j.state = JournalState::RollingBack;
+    journal::write(&case.data.join(&case.req.id), &j).unwrap();
+    fs::remove_file(case.root.join(&j.ops[0].old)).unwrap();
+    fs::write(case.target(), b"line 1\n").unwrap();
+    assert!(case.recover().kept_user.is_empty());
+    assert_eq!(case.content().unwrap(), b"line 1\n");
+}
+
 /// The disk fails half way: the old file is back, and nothing of the half one is left.
 #[test]
 fn an_error_half_way_puts_the_old_file_back() {
@@ -361,6 +375,25 @@ fn a_failure_after_the_last_byte_still_puts_the_users_version_back() {
     assert_no_tmp(&case.root);
 }
 
+/// The half file goes only at the third try, in the rollback: the old file is not given up for it.
+#[test]
+fn the_rollback_removes_a_half_file_before_anything_else() {
+    let case = Case::new("thirdtry", Some(b"old"), b"new content");
+    let calls = Arc::new(AtomicU32::new(0));
+    let (c, target) = (Arc::clone(&calls), case.target());
+    let fail = move |_, _| {
+        let half = fs::read(&target).is_ok_and(|t| t == b"new co");
+        (half && c.fetch_add(1, Ordering::SeqCst) < 3).then(|| io::Error::other("disk"))
+    };
+    let hooks = TestHooks { fail_attempt: Some(Arc::new(fail)), during_place: Some(Arc::new(|_, _| {})), ..no_links() };
+    let out = case.apply(hooks);
+    assert!(matches!(out, Err(WritebackError::Io { .. })), "{out:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(case.content().unwrap(), b"old");
+    assert_eq!(case.journal().state, JournalState::RolledBack);
+    assert_no_tmp(&case.root);
+}
+
 /// A journal that still has the claim is not finished, whatever else went well.
 #[test]
 fn a_half_file_that_cannot_be_removed_is_reported_until_it_is() {
@@ -375,6 +408,9 @@ fn a_half_file_that_cannot_be_removed_is_reported_until_it_is() {
     }
     assert_eq!(case.content().unwrap(), b"new co");
     assert_eq!(case.journal().state, JournalState::RollingBack);
+    let mut open = Vec::new();
+    collect_residual_temp_ops(&Journal { root: case.data.to_path_buf(), ..case.journal() }, &mut open);
+    assert_eq!(open, ["a.txt"], "the claim alone makes it unfinished");
     let recovered = case.recover();
     assert!(!recovered.forward);
     assert_eq!(case.content().unwrap(), b"old");
@@ -407,27 +443,37 @@ fn a_save_while_a_half_file_is_removed_is_not_lost() {
     assert_eq!(case.rescued(), [b"my content"]);
 }
 
-/// A program that still has the moved file open goes on writing into it after it was copied back.
+/// A program that still has the moved file open goes on writing into it, while it is copied back
+/// (the first call with all of it there) and right after (the second).
 #[test]
 fn a_late_write_into_the_moved_file_is_kept() {
-    let case = Case::new("latewrite", Some(b"old"), b"new content");
-    let root = case.root.to_path_buf();
-    let pieces = AtomicU32::new(0);
-    let hooks = TestHooks {
-        before_move_aside: Some(once(|t| fs::write(t, b"saved").unwrap())),
-        // Three calls for the new content; the fifth has the first half of the user's version.
-        during_place: Some(Arc::new(move |_, _| {
-            if pieces.fetch_add(1, Ordering::SeqCst) == 5 {
-                let old = fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "old"));
-                fs::write(old.unwrap(), b"saved, and more").unwrap();
+    for at in 1..=2u32 {
+        let case = Case::new(&format!("latewrite{at}"), Some(b"old"), b"new content");
+        let calls = Arc::new(AtomicU32::new(0));
+        let (c, root, target) = (Arc::clone(&calls), case.root.to_path_buf(), case.target());
+        let late = move |_, _| {
+            if fs::read(&target).is_ok_and(|t| t == b"saved") && c.fetch_add(1, Ordering::SeqCst) + 1 == at {
+                let mut names = fs::read_dir(&root).unwrap().map(|e| e.unwrap().path());
+                if let Some(old) = names.find(|p| p.extension().is_some_and(|e| e == "old")) {
+                    fs::write(old, b"saved, and more").unwrap();
+                }
             }
-        })),
-        ..no_links()
-    };
-    let out = case.apply(hooks);
-    let kept = case.rescued().into_iter().chain(case.content()).any(|c| c == b"saved, and more");
-    assert!(kept, "{out:?}");
-    assert_no_tmp(&case.root);
+            None
+        };
+        // The first call that sees "saved" at the target is the move aside itself.
+        let c = Arc::clone(&calls);
+        let hooks = TestHooks {
+            before_move_aside: Some(once(|t| fs::write(t, b"saved").unwrap())),
+            before_place: Some(Arc::new(move |_, _| c.store(0, Ordering::SeqCst))),
+            fail_attempt: Some(Arc::new(late)),
+            ..no_links()
+        };
+        let out = case.apply(hooks);
+        assert!(calls.load(Ordering::SeqCst) >= at);
+        let kept = case.rescued().into_iter().chain(case.content()).any(|c| c == b"saved, and more");
+        assert!(kept, "{at}: {out:?}");
+        assert_no_tmp(&case.root);
+    }
 }
 
 /// The user's version was copied back, and the app stopped before the moved file was removed.
