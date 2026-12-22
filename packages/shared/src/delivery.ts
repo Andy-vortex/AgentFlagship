@@ -25,6 +25,8 @@ export interface DeliveryReceipt {
   verified: string[];
   canCheck: boolean;
   attention: boolean;
+  /** Local folder projects: files of this delivery that the user has changed since the plan was approved. */
+  userChanged?: string[];
 }
 
 export interface VerificationPlan {

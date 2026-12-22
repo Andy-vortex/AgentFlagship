@@ -5444,6 +5444,10 @@ components:
           type: "boolean"
         attention:
           type: "boolean"
+        userChanged:
+          type: "array"
+          items:
+            type: "string"
       required:
         - "sessionId"
         - "runId"

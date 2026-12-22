@@ -261,7 +261,17 @@ pub async fn live(run: &Value) -> Value {
         if let Ok(head) = super::git_run::target_head(&base).await
             && (head == base.original_sha || head == candidate)
         {
-            return receipt;
+            // A local folder run counts only while the user left its files alone; for a Git run the
+            // answer is an empty list, without looking at anything.
+            return match crate::local::drift::user_changed(run).await {
+                Ok(files) if files.is_empty() => receipt,
+                Ok(files) => {
+                    let mut changed = target_changed(&receipt);
+                    changed["userChanged"] = json!(files);
+                    changed
+                }
+                Err(_) => target_changed(&receipt),
+            };
         }
     }
     target_changed(&receipt)

@@ -58,6 +58,8 @@ pub mod worker_prompt;
 pub mod worker_tap;
 
 #[cfg(test)]
+mod local_run_tests;
+#[cfg(test)]
 mod plan_approval_tests;
 #[cfg(test)]
 mod recovery_matrix_tests;
