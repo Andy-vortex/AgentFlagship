@@ -159,7 +159,7 @@ class Kernel:
         note(f'kernel {scenario} on {self.url}')
 
     def stop(self):
-        stop_fixture(self.proc, self.tmp, timeout=15)
+        stop_fixture(self.proc, self.tmp, timeout=15)  # hang guard only
 
     def close(self):
         self.stop()

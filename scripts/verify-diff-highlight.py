@@ -337,7 +337,7 @@ def main() -> None:
             print('PASS csp/wasm: 0 Content Security Policy or WebAssembly errors', flush=True)
         finally:
             browser.close()
-            stop_fixture(proc, tmp, timeout=5)
+            stop_fixture(proc, tmp, timeout=5)  # hang guard only
 
 
 if __name__ == '__main__':

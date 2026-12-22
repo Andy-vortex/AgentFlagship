@@ -17,6 +17,7 @@ import {
   resolveRustKernelBin,
   startRustFixtureKernel,
   syncCrowdStubs,
+  waitForSeed,
 } from './delivery-fixture-rust.mts';
 
 function freePort() {
@@ -348,4 +349,48 @@ test('Rust fixture RC control channel and STATES scenario self-test', async () =
       assert.ok(statuses.has(s), `missing status ${s}`);
     }
   });
+});
+
+/** A seeding kernel under the test's control. */
+const seedKernel = (over = {}) => ({ gone: () => undefined, errors: () => [], ...over });
+
+/** So that a wait that wrongly goes on fails its assertion instead of hanging; no passing run gets near it. */
+const GUARD = 30_000;
+
+/** Gives one state per look, then repeats the last. */
+const looks = (...states) => {
+  let i = 0;
+  return async () => states[Math.min(i++, states.length - 1)];
+};
+
+test('a seeding wait ends on the kernel\'s own success, however slow each look is', async () => {
+  const value = await waitForSeed(seedKernel(), 's', 'a step', looks({ state: 'A' }, { state: 'B' }, { done: 7 }), GUARD);
+  assert.equal(value, 7);
+});
+
+test('a seeding wait stops at once when the step can no longer succeed, naming the step and its states', async () => {
+  await assert.rejects(
+    waitForSeed(seedKernel(), 's', 'a step', looks({ state: 'A' }, { state: 'B' }, { failed: 'ended as REWORK' }), GUARD),
+    /step "a step": ended as REWORK\. States seen: A @\d+ms -> B @\d+ms$/,
+  );
+});
+
+test('a seeding wait stops on a kernel error of its own session and on a dead kernel, but a success wins', async () => {
+  const errors = (id) => (id === 'mine' ? ['no plan'] : []);
+  await assert.rejects(waitForSeed(seedKernel({ errors }), 'mine', 'x', looks({ state: 'A' }), GUARD), /the kernel reported: no plan/);
+  assert.equal(await waitForSeed(seedKernel({ errors }), 'other', 'x', looks({ state: 'A' }, { done: 1 }), GUARD), 1);
+  assert.equal(await waitForSeed(seedKernel({ errors }), 'mine', 'x', looks({ done: 1 }), GUARD), 1);
+  const gone = () => 'the kernel exited (code 3)';
+  await assert.rejects(waitForSeed(seedKernel({ gone }), 's', 'x', looks({ state: 'A' }), GUARD), /exited \(code 3\)/);
+  await assert.rejects(
+    waitForSeed(seedKernel({ gone }), 's', 'x', async () => { throw new Error('fetch failed'); }, GUARD),
+    /exited \(code 3\)/,
+  );
+});
+
+test('a seeding wait that never moves ends at the hang guard with the state it hung in', async () => {
+  await assert.rejects(
+    waitForSeed(seedKernel(), 's', 'stuck step', looks({ state: 'A' }), 0),
+    /step "stuck step": no result after 0 ms \(hang guard\)\. States seen: A @\d+ms/,
+  );
 });

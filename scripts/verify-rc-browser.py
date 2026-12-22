@@ -76,4 +76,4 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as temp, sync_
   print('PASS repeated subscription does not resend full timeline',flush=True)
   b.close()
  finally:
-  stop_fixture(proc, temp, timeout=6)
+  stop_fixture(proc, temp, timeout=6)  # hang guard only

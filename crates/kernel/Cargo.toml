@@ -47,5 +47,9 @@ subtle = "2.6.1"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "fs", "io-util", "io-std", "process"] }
 url = "2.5.9"
 
+[dev-dependencies]
+# Paused clock for tests of time limits; no new crate, and not part of the built kernel.
+tokio = { version = "1.54.2", features = ["test-util"] }
+
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.28", default-features = false, features = ["signal", "process", "fs"] }
