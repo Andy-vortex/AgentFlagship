@@ -109,8 +109,8 @@ export function newsCues(before: readonly Snapshot[] | null, after: readonly Sna
 
 // ---- Getting up from the desk for it, and the chair ----
 
-/** Sideways out of the desk, past the chair that was pushed back. */
-const STEP_ASIDE = 0.4;
+/** Sideways out of the desk: past the chair that was pushed back, and not into whoever sits at the next desk. */
+const STEP_ASIDE = 0.33;
 /** The chair is rolled in again this long after somebody got up and left: they are past it by then. */
 export const CHAIR_AFTER_MS = 900;
 

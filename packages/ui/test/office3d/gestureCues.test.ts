@@ -61,8 +61,11 @@ test('getting up at the desk: on the spot, facing the room, and off sideways pas
   assert.deepEqual([up.x, up.z, up.pose, up.rotationY], [seat.x, seat.z, 'stand', 0], 'no step, so nobody walks');
   const chair = { front: desks[1].z + CHAIR_AT.back - 0.075, side: 0.16 };
   const path = walkPath(up, { x: -1.5, z: 3, kind: 'lounge', rotationY: 0, pose: 'sit', way: [{ x: -1, z: 3 }] });
+  const next = deskSeat(desks[0], room);
   for (let d = 0; d < 1.2; d += 0.02) {
     const p = pointAlong(path, d);
+    // Two heads are 0.23 wide to each side of the neck; from the aisle on it is everybody's way.
+    assert.ok(p.x < up.way[0].x - 1e-3 || Math.hypot(p.x - next.x, p.z - next.z) >= 0.46, `into the neighbour at ${p.x.toFixed(2)}, ${p.z.toFixed(2)}`);
     assert.ok(p.z < chair.front || Math.abs(p.x - seat.x) > chair.side + 0.1, `through the chair at ${p.x.toFixed(2)}, ${p.z.toFixed(2)}`);
   }
   assert.equal(standingAtDesk({ ...seat, x: 5 }, desks), null, 'an office of its own');
