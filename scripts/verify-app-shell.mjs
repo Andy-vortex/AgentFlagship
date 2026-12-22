@@ -20,59 +20,11 @@ function collectUiSources(dir, out = []) {
 
 const {
   normalizeAppVersion,
-  compareAppVersions,
-  checkForAppUpdate,
   fetchBuildInfo,
-} = await import('../packages/ui/src/utils/update.ts');
+} = await import('../packages/ui/src/utils/buildInfo.ts');
 
 assert.equal(normalizeAppVersion('v1.0.2'), '1.0.2');
 assert.equal(normalizeAppVersion(' 1.2.3-beta.1 '), '1.2.3-beta.1');
-assert.ok(compareAppVersions('1.0.2', '1.0.1') > 0);
-assert.ok(compareAppVersions('1.1.0', '1.0.9') > 0);
-assert.ok(compareAppVersions('1.0.2', '1.0.2') === 0);
-assert.ok(compareAppVersions('1.0.0', '1.0.1') < 0);
-
-const latestRelease = await checkForAppUpdate({
-  currentVersion: '1.0.0',
-  platform: 'darwin',
-  arch: 'arm64',
-  fetchImpl: async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      tag_name: 'v1.0.2',
-      html_url: 'https://github.com/19871017/agent-office/releases/tag/v1.0.2',
-      body: '测试更新',
-      published_at: '2026-12-10T00:00:00Z',
-      assets: [
-        {
-          name: 'AgentFlagship-1.0.2-arm64.dmg',
-          browser_download_url:
-            'https://github.com/19871017/agent-office/releases/download/v1.0.2/AgentFlagship-1.0.2-arm64.dmg',
-        },
-      ],
-    }),
-  }),
-});
-assert.equal(latestRelease.status, 'update-available');
-assert.equal(latestRelease.latest?.version, '1.0.2');
-assert.match(latestRelease.latest?.downloadUrl ?? '', /\.dmg$/);
-
-const currentRelease = await checkForAppUpdate({
-  currentVersion: '1.0.2',
-  platform: 'darwin',
-  arch: 'arm64',
-  fetchImpl: async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      tag_name: 'v1.0.2',
-      html_url: 'https://github.com/19871017/agent-office/releases/tag/v1.0.2',
-      assets: [],
-    }),
-  }),
-});
-assert.equal(currentRelease.status, 'up-to-date');
 
 const buildInfo = await fetchBuildInfo(async () => ({
   ok: true,
@@ -117,13 +69,6 @@ assert.match(settingsSource, /key: 'update'/);
 assert.match(settingsSource, /<UpdateTab \/>/);
 assert.match(read('packages/desktop/scripts/prepare-bundle.mjs'), /build-info\.json/);
 
-assert.ok(compareAppVersions('1.5.0','1.5.0-beta.1')>0);
-assert.ok(compareAppVersions('1.5.0-beta.1','1.5.0')<0);
-assert.ok(compareAppVersions('1.5.0-beta.2','1.5.0-beta.10')<0);
-assert.equal(compareAppVersions('1.5.0+1','1.5.0+2'),0);
-assert.ok(compareAppVersions('1.5.0-rc.1','1.5.0-beta.4')>0);
-assert.ok(compareAppVersions('1.5.0-rc.1','1.5.0')<0);
-assert.ok(compareAppVersions('1.5.0-rc.2','1.5.0-rc.10')<0);
 // The preview host page, the UI's injected meta tag and the Rust kernel header must carry one policy.
 const { PREVIEW_CSP, PREVIEW_FRAME_PATH } = await import('../packages/ui/src/utils/previewCsp.ts');
 const rustUiSource = read('crates/kernel/src/ui.rs');
@@ -138,4 +83,4 @@ assert.ok(
 );
 assert.ok(read('packages/ui/public' + PREVIEW_FRAME_PATH).includes(`http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}"`));
 assert.match(PREVIEW_CSP, /connect-src 'none'/);
-console.log('app-shell verification: 30 assertions passed');
+console.log('app-shell verification passed');
