@@ -13,11 +13,12 @@ import { floorShades, type FloorDecor, type OfficeDecor } from '../logic/decor.t
 import { FURNITURE_MODELS, drawnModel } from '../logic/furniture.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import type { DeskGear } from '../logic/gear.ts';
-import { dressRoomShared, type RoomDressing } from '../logic/roomDressing.ts';
+import { dressRoomShared, withoutExecDesks } from '../logic/roomDressing.ts';
 import { BoardSigns, DoorLeaf, InstancedFurniture, PlacedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
 import { DeskOrnaments } from './DeskOrnaments';
 import { RoomWingsGlow, RoomWingsShell } from './RoomWings';
-import { SLAB_T, placeMatrix, screenLook, type OfficeGear, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
+import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
+import { gearInOffices } from './officeGear.ts';
 import { DecorLayer } from './DecorLayer';
 import { FLOOR_PX, paintFloor } from './decorPaint.ts';
 import { roomPalette, shellMeshTint, themedScreenLook, type RoomPalette, type RoomTheme } from './palette.ts';
@@ -28,22 +29,6 @@ export interface DeskView extends DeskPlace {
   screen: ScreenState;
   /** Brand colour of the member, used for the lit screen. */
   color: string;
-}
-
-/** The chair and the screens the members in the executive offices have bought, in the frame of the office's desk. */
-export function gearInOffices(plan: OfficePlan, dressing: RoomDressing, offices?: ReadonlyMap<string, number>, gear?: ReadonlyMap<string, DeskGear>): Array<OfficeGear & { office: number; screenId: string }> {
-  return [...(offices ?? [])].flatMap(([member, office]) => {
-    const own = gear?.get(member);
-    const at = plan.executive?.offices[office];
-    if (!at || !(own?.chair || own?.monitor)) return [];
-    const chair = dressing.items.find(it => it.kind === 'chair' && it.office === office);
-    const desks = dressing.items.filter(it => it.kind === 'execDesk');
-    return [{
-      office, gear: own, screenId: `wing:execDesk:${desks.findIndex(it => it.office === office)}`,
-      chair: chair ? placeMatrix(chair.x, 0, chair.z, chair.rotationY) : placeMatrix(at.seat.x, 0, at.seat.z, at.seat.rotationY),
-      desk: placeMatrix(at.desk.x, 0, at.desk.z + 0.05, at.seat.rotationY),
-    }];
-  });
 }
 
 interface RoomProps {
@@ -224,6 +209,7 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
     () => dressing.pieces.filter(p => !officeGear.some(o => o.gear.monitor && p.id === o.screenId)).map(p => ({ id: p.id, model: drawnModel(FURNITURE_MODELS[p.model]), at: p.at, scale: p.scale })),
     [dressing, officeGear],
   );
+  const furnished = useMemo(() => withoutExecDesks(dressing, new Set(officeGear.filter(o => o.gear.deskset).map(o => o.office))), [dressing, officeGear]);
   const palette = roomPalette(theme);
   const shellRef = useRef<THREE.Group>(null);
   const invalidate = useThree(s => s.invalidate);
@@ -245,7 +231,7 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
       }
     });
     invalidate();
-  }, [palette, plan, invalidate]);
+  }, [palette, plan, furnished, invalidate]);
   return (
     <group>
       <FloatShadow plan={plan} />
@@ -254,9 +240,9 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
       <group ref={shellRef}>
         <RoomShell plan={plan} footprint={dressing.footprint} />
         <DoorLeaf plan={plan} open={doorOpen} still={doorStill} />
-        <RoomWingsShell dressing={dressing} />
+        <RoomWingsShell dressing={furnished} />
       </group>
-      <RoomWingsGlow dressing={dressing} lamps={light.lamps} />
+      <RoomWingsGlow dressing={furnished} lamps={light.lamps} />
       <WindowGlass plan={plan} light={light} sky={sky} scene={decor.window?.scene ?? 'sky'} />
       <BoardSigns plan={plan} waitingCount={waitingCount} />
       <InstancedFurniture

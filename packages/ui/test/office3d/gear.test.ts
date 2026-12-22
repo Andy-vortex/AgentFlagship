@@ -7,10 +7,11 @@ import * as THREE from 'three';
 import type { WorldCatalog } from '@agent-office/shared';
 import { GEAR_REGISTRY, deskGearOf, gearOverride, lookupGear, type DeskGear, type GearShape } from '../../src/office3d/logic/gear.ts';
 import { FURNITURE_MODELS } from '../../src/office3d/logic/furniture.ts';
-import { dressRoom } from '../../src/office3d/logic/roomDressing.ts';
+import { dressRoom, withoutExecDesks } from '../../src/office3d/logic/roomDressing.ts';
 import { planOffice } from '../../src/office3d/logic/officePlan.ts';
 import { drawnLook } from '../../src/office3d/logic/wardrobe.ts';
 import { gearGeometry } from '../../src/office3d/scene/gearShapes.ts';
+import { gearInOffices } from '../../src/office3d/scene/officeGear.ts';
 import { TOP, screenFaces } from '../../src/office3d/scene/gearScreens.ts';
 import { DESK_TOP, gearRoomGeometry, placeMatrix, roomInstances, type RoomInstances } from '../../src/office3d/scene/instancing.ts';
 
@@ -109,6 +110,43 @@ test('a member in an executive office has their own chair and screens there', ()
   assert.deepEqual(own.gear.map(g => g.shape), ['chair-ergonomic', 'monitor-dual']);
   assert.deepEqual(own.screenOf, [0, 0]);
   assert.equal(dressRoom(l6.plan).items.filter(i => i.kind === 'chair' && i.area === 'executive').length, 2, 'the chairs that go away');
+});
+
+test('whatever a member in an executive office bought is drawn there: every chair, every screen and every desk, inside the room', () => {
+  const l6 = planOffice({ level: 6 }, [{ id: 'boss', activity: 'working' as const, isSupervisor: true }], { zoneOf: () => 'desks' });
+  const dressing = dressRoom(l6.plan);
+  for (const office of [0, 1]) for (const e of ENTRIES) {
+    const offices = new Map([['boss', office]]);
+    const gear = new Map<string, DeskGear>([['boss', { [e.place]: e.shape }]]);
+    const places = gearInOffices(l6.plan, dressing, offices, gear);
+    assert.equal(places.length, 1, `${e.shape} in office ${office}`);
+    const drawn = roomInstances(l6.plan, [], [], { offices: places }).gear;
+    assert.deepEqual(drawn.map(g => g.shape), [e.shape]);
+    // Inside the walls, and not into the bookcase behind the desk.
+    const b = gearGeometry(e.shape).applyMatrix4(drawn[0].matrix);
+    b.computeBoundingBox();
+    const room = l6.plan.executive!.offices[office].bounds;
+    const { min, max } = b.boundingBox!;
+    assert.ok(min.x >= room.minX && max.x <= room.maxX && min.z >= room.minZ && max.z <= room.maxZ, `${e.shape}: ${min.x} ${max.x} ${min.z} ${max.z}`);
+    const shelf = dressing.items.find(i => i.kind === 'bookcase' && i.office === office)!.footprint;
+    assert.ok(max.x <= shelf.minX || max.z <= shelf.minZ, e.shape);
+  }
+});
+
+test('the large desk and its lamp make room for the member\'s own; the other office, the screen and the shelf stay', () => {
+  const l6 = planOffice({ level: 6 }, [{ id: 'boss', activity: 'working' as const, isSupervisor: true }], { zoneOf: () => 'desks' });
+  const dressing = dressRoom(l6.plan);
+  const desks = (d: typeof dressing) => d.items.filter(i => i.kind === 'execDesk').map(i => i.office);
+  assert.deepEqual(desks(dressing), [0, 1]);
+  const less = withoutExecDesks(dressing, new Set([1]));
+  assert.deepEqual(desks(less), [0]);
+  assert.equal(less.items.length, dressing.items.length - 1);
+  assert.equal(less.glows.length, dressing.glows.length - 1);
+  assert.equal(less.pieces, dressing.pieces);
+  assert.equal(withoutExecDesks(dressing, new Set()), dressing, 'nothing made anew for nobody');
+  const room = readFileSync(new URL('../../src/office3d/scene/Room.tsx', import.meta.url), 'utf8');
+  assert.match(room, /withoutExecDesks\(dressing, new Set\(officeGear\.filter\(o => o\.gear\.deskset\)\.map\(o => o\.office\)\)\)/);
+  assert.match(room, /<RoomWingsShell dressing=\{furnished\} \/>/);
 });
 
 test('what a profile holds is read key by key; anything unknown keeps the usual thing; the test switch likewise', () => {

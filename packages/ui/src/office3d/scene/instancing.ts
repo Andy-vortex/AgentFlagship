@@ -134,7 +134,7 @@ export interface RoomInstances {
   gear: GearPlace[];
 }
 
-/** What a member with an office of their own (L6) has in it: chair and screens; the large desk belongs to the office. */
+/** What a member with an office of their own (L6) has in it: chair, screens and desk. */
 export interface OfficeGear { chair: THREE.Matrix4; desk: THREE.Matrix4; gear: DeskGear }
 
 /** One piece of a member's own desk equipment. */
@@ -219,6 +219,7 @@ export function roomInstances(
   });
   (extra.offices ?? []).forEach((o, i) => {
     if (o.gear.chair) out.gear.push({ shape: o.gear.chair, matrix: o.chair });
+    if (o.gear.deskset) out.gear.push({ shape: o.gear.deskset, matrix: o.desk });
     if (o.gear.monitor) ownScreens(o.gear.monitor, o.desk, desks.length + (extra.emptyDesks?.length ?? 0) + i);
   });
   if (extra.chairs && extra.chairs.length > 0) out.chairs.push(...extra.chairs);
