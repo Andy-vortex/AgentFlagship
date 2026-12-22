@@ -683,8 +683,9 @@ fn nothing_else_reads_the_organization_yet() {
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
     assert!(files.len() > 100, "{}", files.len());
     let word = regex::Regex::new(r"\borg::|\borg_(settings|positions|departments|members)\b").unwrap();
-    let readers: Vec<&str> =
+    let mut readers: Vec<&str> =
         files.iter().filter(|(name, text)| !name.starts_with("org/") && word.is_match(text)).map(|(name, _)| name.as_str()).collect();
+    readers.sort_unstable(); // a folder lists its files in no set order
     assert_eq!(readers, READERS);
 }
 
