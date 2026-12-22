@@ -25,7 +25,7 @@
 //
 // Then the worst cases, under the very same caps: everybody wears the heaviest thing in every place, the room has
 // its heaviest decor, and both at once, in the smallest and the largest offices; the same with every kind of furniture put
-// out, from a kernel world (layout.placements, layout.decor), on levels 0, 3, 5 and 6. Then closer, where the full versions
+// out, from a kernel world (layout.placements, layout.decor), on levels 0, 3, 5 and 6, and once more with a position's badge on every chest. Then closer, where the full versions
 // of people and things are drawn: from the usual view and from as far out as it goes, (with the furniture) also while a milestone is celebrated, and at every
 // place of the room, all the way in: the highest count of all frames on the way. After dressing everybody anew 30 times, and redecorating 30 times, the
 // counts must be exactly those of before. A third page is told that the kernel has no world (404), so the page
@@ -46,6 +46,7 @@ import { blockedCells, checkPlacement } from '../packages/ui/src/office3d/logic/
 import { memberZoneOf } from '../packages/ui/src/office3d/logic/members.ts';
 import { createOfficePlanner, zoneBounds } from '../packages/ui/src/office3d/logic/officePlan.ts';
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
+import { BADGE_SHAPES, badgeShape } from '../packages/ui/src/org/badgeShapes.ts';
 import { createFixtureOrgSnapshot } from '../packages/ui/src/org/fixture.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
@@ -454,11 +455,12 @@ async function furnishedWorld(level, looks) {
     },
   };
 }
-/** Everybody has a position, so everybody wears a badge on the chest (scene/chestBadge.ts). */
+/** Everybody has the position whose badge takes the most boxes (scene/chestBadge.ts). */
 function everybodyPlaced() {
   const org = createFixtureOrgSnapshot();
-  return { ...org, members: TEAM_IDS.map((agentId, i) => {
-    const p = org.positions[i % org.positions.length];
+  const bars = p => BADGE_SHAPES[badgeShape(p.id)].bars.length;
+  const p = org.positions.reduce((a, b) => (bars(b) > bars(a) ? b : a));
+  return { ...org, members: TEAM_IDS.map(agentId => {
     return { agentId, positionId: p.id, positionName: p.name, rank: p.rank, badge: p.badge, departmentId: null, departmentName: null, reportsTo: null, personalDuty: '', limits: {}, known: true, createdAt: 0, updatedAt: 0 };
   }) };
 }
@@ -651,21 +653,24 @@ try {
     await picture(third, `L${level}-close`);
   }
 
-  // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) and a badge on every chest ──
-  for (const level of [0, 3, 5, 6]) {
+  // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) ──
+  const furnishedCase = async (level, { org = null, more = '', shot = 'furnished' } = {}) => {
     const furnished = await furnishedWorld(level, allIn(worst.heaviest.near));
-    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};`, { world: furnished, org: everybodyPlaced() });
+    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};`, { world: furnished, org });
     await clickTab(p, '3d');
-    const name = `L${level} ${furnished.pieces} pieces, full dress and decor`;
+    const name = `L${level} ${furnished.pieces} pieces, full dress and decor${more}`;
     const at = await steady(p, TEAM, name);
     judge(name, measuredValues(at.frame, at.gpu));
-    await picture(p, `L${level}-furnished`);
+    await picture(p, `L${level}-${shot}`);
     await comeCloser(p, `${name}, coming closer`, { party: true });
-    await picture(p, `L${level}-furnished-close`);
-    if (p.errors.length) failures.push(`page errors (L${level} furnished): ` + p.errors.join(' | '));
-    if (p.blocked.length) failures.push(`requests outside 127.0.0.1 (L${level} furnished): ` + p.blocked.join(' '));
+    await picture(p, `L${level}-${shot}-close`);
+    if (p.errors.length) failures.push(`page errors (L${level} ${shot}): ` + p.errors.join(' | '));
+    if (p.blocked.length) failures.push(`requests outside 127.0.0.1 (L${level} ${shot}): ` + p.blocked.join(' '));
     await cdp.send('Target.closeTarget', { targetId: p.targetId });
-  }
+  };
+  for (const level of [0, 3, 5, 6]) await furnishedCase(level);
+  // ── And with a badge on every chest, each of the most boxes; to be merged into the office at its fullest (block SW-A) ──
+  for (const level of [0, 3, 5, 6]) await furnishedCase(level, { org: everybodyPlaced(), more: ', all with badges', shot: 'badges' });
 
   // ── Resource baseline 3: 30 new outfits for everybody, 30 new decors, then back to the first ──
   await put(allMixed(0), HEAVY_DECOR);
