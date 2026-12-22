@@ -193,12 +193,12 @@ def question_closed(s):
         'member': lambda: s.tid('shop-member-select').select_option('codex'),
     }
     # Typed letter by letter: the first one closes the question, and the search keeps the focus for the rest,
-    # with the item still in the list (its 买 is where the focus would go).
+    # with the item in the list and drawn all the while (its 买 is where the focus would go).
     ask()
     page.keyboard.press('/')
-    page.keyboard.type('蓝色')
+    page.keyboard.type('棒球')
     expect(s.item(CAP)).to_have_count(1)
-    assert (s.focused(), s.tid('shop-search').input_value()) == ('shop-search', '蓝色'), (s.focused(), s.tid('shop-search').input_value())
+    assert (s.focused(), s.tid('shop-search').input_value()) == ('shop-search', '棒球'), (s.focused(), s.tid('shop-search').input_value())
     expect(s.tid('shop-confirm')).to_have_count(0)
     for name, go in ways.items():
         ask()
