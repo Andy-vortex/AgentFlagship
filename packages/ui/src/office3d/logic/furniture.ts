@@ -7,22 +7,44 @@ import { KERNEL_MAX_ITEMS, type PlaceResult } from './furnitureGrid.ts';
 
 export type { Placement } from './layout.ts';
 
-/** The 16 small furniture models listed as Kenney CC0 in THIRD-PARTY-NOTICES.md section 2. */
+/**
+ * The 35 furniture models listed as Kenney CC0 in THIRD-PARTY-NOTICES.md section 2: the desk set, the room's
+ * own pieces and every model a catalog item is drawn with (block WU4 moved 19 of them out of staging).
+ */
 export const FURNITURE_MODELS = {
   bear: '/models/furniture/bear.glb',
+  bookcaseClosedWide: '/models/furniture/bookcaseClosedWide.glb',
+  bookcaseOpen: '/models/furniture/bookcaseOpen.glb',
   books: '/models/furniture/books.glb',
+  cabinetTelevision: '/models/furniture/cabinetTelevision.glb',
   coatRackStanding: '/models/furniture/coatRackStanding.glb',
   computerKeyboard: '/models/furniture/computerKeyboard.glb',
   computerMouse: '/models/furniture/computerMouse.glb',
   computerScreen: '/models/furniture/computerScreen.glb',
   desk: '/models/furniture/desk.glb',
   kitchenBar: '/models/furniture/kitchenBar.glb',
+  kitchenCabinet: '/models/furniture/kitchenCabinet.glb',
+  kitchenCoffeeMachine: '/models/furniture/kitchenCoffeeMachine.glb',
+  kitchenFridge: '/models/furniture/kitchenFridge.glb',
+  kitchenMicrowave: '/models/furniture/kitchenMicrowave.glb',
   lampRoundFloor: '/models/furniture/lampRoundFloor.glb',
   lampRoundTable: '/models/furniture/lampRoundTable.glb',
   laptop: '/models/furniture/laptop.glb',
+  loungeChair: '/models/furniture/loungeChair.glb',
+  loungeDesignChair: '/models/furniture/loungeDesignChair.glb',
+  loungeDesignSofa: '/models/furniture/loungeDesignSofa.glb',
+  loungeSofa: '/models/furniture/loungeSofa.glb',
+  plantSmall1: '/models/furniture/plantSmall1.glb',
   plantSmall2: '/models/furniture/plantSmall2.glb',
+  pottedPlant: '/models/furniture/pottedPlant.glb',
+  radio: '/models/furniture/radio.glb',
   rugRounded: '/models/furniture/rugRounded.glb',
+  sideTable: '/models/furniture/sideTable.glb',
   speaker: '/models/furniture/speaker.glb',
+  stoolBar: '/models/furniture/stoolBar.glb',
+  tableCoffee: '/models/furniture/tableCoffee.glb',
+  tableCross: '/models/furniture/tableCross.glb',
+  tableRound: '/models/furniture/tableRound.glb',
   televisionModern: '/models/furniture/televisionModern.glb',
   trashcan: '/models/furniture/trashcan.glb',
 } as const;
@@ -35,24 +57,7 @@ export type FurnitureModel = (typeof FURNITURE_MODELS)[keyof typeof FURNITURE_MO
  * them into FURNITURE_MODELS when it draws them. Must be empty by the final block (Z1).
  */
 export const STAGED_FURNITURE_MODELS = {
-  bookcaseOpen: '/models/furniture/bookcaseOpen.glb',
-  bookcaseClosedWide: '/models/furniture/bookcaseClosedWide.glb',
-  loungeSofa: '/models/furniture/loungeSofa.glb',
   loungeSofaLong: '/models/furniture/loungeSofaLong.glb',
-  loungeChair: '/models/furniture/loungeChair.glb',
-  loungeDesignChair: '/models/furniture/loungeDesignChair.glb',
-  tableCoffee: '/models/furniture/tableCoffee.glb',
-  tableRound: '/models/furniture/tableRound.glb',
-  tableCross: '/models/furniture/tableCross.glb',
-  sideTable: '/models/furniture/sideTable.glb',
-  stoolBar: '/models/furniture/stoolBar.glb',
-  kitchenCoffeeMachine: '/models/furniture/kitchenCoffeeMachine.glb',
-  kitchenFridge: '/models/furniture/kitchenFridge.glb',
-  kitchenMicrowave: '/models/furniture/kitchenMicrowave.glb',
-  pottedPlant: '/models/furniture/pottedPlant.glb',
-  plantSmall1: '/models/furniture/plantSmall1.glb',
-  radio: '/models/furniture/radio.glb',
-  cabinetTelevision: '/models/furniture/cabinetTelevision.glb',
   lampSquareTable: '/models/furniture/lampSquareTable.glb',
   lampSquareFloor: '/models/furniture/lampSquareFloor.glb',
   chairDesk: '/models/furniture/chairDesk.glb',
@@ -62,7 +67,6 @@ export const STAGED_FURNITURE_MODELS = {
   bookcaseClosed: '/models/furniture/bookcaseClosed.glb',
   loungeSofaCorner: '/models/furniture/loungeSofaCorner.glb',
   loungeSofaOttoman: '/models/furniture/loungeSofaOttoman.glb',
-  loungeDesignSofa: '/models/furniture/loungeDesignSofa.glb',
   loungeChairRelax: '/models/furniture/loungeChairRelax.glb',
   chairRounded: '/models/furniture/chairRounded.glb',
   tableCoffeeGlass: '/models/furniture/tableCoffeeGlass.glb',
@@ -75,7 +79,6 @@ export const STAGED_FURNITURE_MODELS = {
   speakerSmall: '/models/furniture/speakerSmall.glb',
   kitchenBlender: '/models/furniture/kitchenBlender.glb',
   toaster: '/models/furniture/toaster.glb',
-  kitchenCabinet: '/models/furniture/kitchenCabinet.glb',
   kitchenFridgeSmall: '/models/furniture/kitchenFridgeSmall.glb',
   stoolBarSquare: '/models/furniture/stoolBarSquare.glb',
   cardboardBoxOpen: '/models/furniture/cardboardBoxOpen.glb',

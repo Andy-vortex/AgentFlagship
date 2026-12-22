@@ -14,24 +14,7 @@ import * as assets from '../../../../scripts/assets-notices.mjs';
 const ORIGIN = 'http://127.0.0.1:3001';
 
 const EXPECTED_STAGED_FURNITURE = [
-  '/models/furniture/bookcaseOpen.glb',
-  '/models/furniture/bookcaseClosedWide.glb',
-  '/models/furniture/loungeSofa.glb',
   '/models/furniture/loungeSofaLong.glb',
-  '/models/furniture/loungeChair.glb',
-  '/models/furniture/loungeDesignChair.glb',
-  '/models/furniture/tableCoffee.glb',
-  '/models/furniture/tableRound.glb',
-  '/models/furniture/tableCross.glb',
-  '/models/furniture/sideTable.glb',
-  '/models/furniture/stoolBar.glb',
-  '/models/furniture/kitchenCoffeeMachine.glb',
-  '/models/furniture/kitchenFridge.glb',
-  '/models/furniture/kitchenMicrowave.glb',
-  '/models/furniture/pottedPlant.glb',
-  '/models/furniture/plantSmall1.glb',
-  '/models/furniture/radio.glb',
-  '/models/furniture/cabinetTelevision.glb',
   '/models/furniture/lampSquareTable.glb',
   '/models/furniture/lampSquareFloor.glb',
   '/models/furniture/chairDesk.glb',
@@ -41,7 +24,6 @@ const EXPECTED_STAGED_FURNITURE = [
   '/models/furniture/bookcaseClosed.glb',
   '/models/furniture/loungeSofaCorner.glb',
   '/models/furniture/loungeSofaOttoman.glb',
-  '/models/furniture/loungeDesignSofa.glb',
   '/models/furniture/loungeChairRelax.glb',
   '/models/furniture/chairRounded.glb',
   '/models/furniture/tableCoffeeGlass.glb',
@@ -54,7 +36,6 @@ const EXPECTED_STAGED_FURNITURE = [
   '/models/furniture/speakerSmall.glb',
   '/models/furniture/kitchenBlender.glb',
   '/models/furniture/toaster.glb',
-  '/models/furniture/kitchenCabinet.glb',
   '/models/furniture/kitchenFridgeSmall.glb',
   '/models/furniture/stoolBarSquare.glb',
   '/models/furniture/cardboardBoxOpen.glb',
@@ -117,12 +98,12 @@ const manifest = assets.readManifest() as { files: ManifestFileEntry[] };
 const actualAssets = assets.readAssetFacts();
 const readGlbJson = (assets as unknown as { glbJson(buf: Buffer): GlbJsonLike | null }).glbJson;
 
-test('S1: staged model lists match the 58 furniture, 8 characters and 2 accessories with no overlap and all allow-listed', () => {
+test('S1: staged model lists match the 39 furniture, 8 characters and 2 accessories with no overlap and all allow-listed', () => {
   const stagedFurniture = Object.values(STAGED_FURNITURE_MODELS);
   assert.deepEqual(stagedFurniture, [...EXPECTED_STAGED_FURNITURE]);
   assert.deepEqual([...STAGED_CHARACTER_MODELS], [...EXPECTED_STAGED_CHARACTERS]);
   assert.deepEqual([...STAGED_ACCESSORY_MODELS], [...EXPECTED_STAGED_ACCESSORIES]);
-  assert.equal(stagedFurniture.length, 58);
+  assert.equal(stagedFurniture.length, 39);
   assert.equal(STAGED_CHARACTER_MODELS.length, 8);
   assert.equal(STAGED_ACCESSORY_MODELS.length, 2);
 
@@ -148,14 +129,14 @@ test('S1: staged model lists match the 58 furniture, 8 characters and 2 accessor
 });
 
 test('S2: rendered views are unchanged (furniture keys, active characters and appearance registry untouched)', () => {
-  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 12);
+  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 32);
   assert.equal(CHARACTER_MODELS.length, 8);
   for (const modelPath of STAGED_CHARACTER_MODELS) {
     const name = modelPath.slice(modelPath.lastIndexOf('/') + 1).replace(/^character-/, '').replace(/\.glb$/, '');
     const key = `character.${name}.default`;
     assert.equal(Object.hasOwn(APPEARANCE_REGISTRY, key), false, `${key} must not be in APPEARANCE_REGISTRY`);
   }
-  assert.equal(furnitureModelOf('furniture.bookcase-open.default'), null);
+  assert.equal(furnitureModelOf('furniture.lounge-sofa-corner.default'), null);
 });
 
 test('S3: measured triangle counts stay within per-category limits', () => {
@@ -185,7 +166,7 @@ test('S3: measured triangle counts stay within per-category limits', () => {
   }
 });
 
-test('S4: total size of the 68 staged models is within the 2,800,000 byte budget', (t) => {
+test('S4: total size of the 49 staged models is within the 2,800,000 byte budget', (t) => {
   const STAGED_BUDGET_BYTES = 2_800_000;
   let totalBytes = 0;
   for (const p of STAGED_PATHS) {

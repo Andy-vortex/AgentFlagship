@@ -1,0 +1,116 @@
+// Block WU4: every catalog furniture item is drawn with a model that stands inside its cells, the counter
+// machines stand on a kitchen cabinet, and every model is baked into one geometry (one draw call per pass).
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { WorldCatalog } from '@agent-office/shared';
+import {
+  CABINET_MODEL, FIT_OVERHANG, FLAT_HEIGHT, FURNITURE_ALIASES, FURNITURE_BY_ASSET_KEY, FURNITURE_MODEL_SIZE, ON_CABINET,
+  fitScale, furnitureModelOf, furnitureScale,
+} from '../../src/office3d/logic/catalogArt.ts';
+import { gridPieces, type FurnitureRow } from '../../src/office3d/logic/companyFurniture.ts';
+import { FURNITURE_MODELS, STAGED_FURNITURE_MODELS } from '../../src/office3d/logic/furniture.ts';
+import { bakeModel, modelBatch } from '../../src/office3d/scene/instancing.ts';
+
+const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog-2027.1.json', import.meta.url), 'utf8')) as WorldCatalog;
+const FURNITURE = CATALOG.items.filter(i => i.category === 'furniture');
+const CELL = 0.4;
+
+async function load(path: string): Promise<THREE.Group> {
+  const buf = readFileSync(new URL('../../public' + path, import.meta.url));
+  const gltf = await new GLTFLoader().parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '');
+  return gltf.scene;
+}
+
+/** The models a catalog item or a grid piece is drawn with. */
+const DRAWN = [...new Set([...Object.values(FURNITURE_BY_ASSET_KEY), CABINET_MODEL])];
+
+test('W1: the size table is each model file\'s bounding box at scale 1, for every model a catalog item or grid piece uses', async () => {
+  for (const model of DRAWN) {
+    assert.ok(Object.hasOwn(FURNITURE_MODEL_SIZE, model), 'size missing for ' + model);
+    const size = new THREE.Box3().setFromObject(await load(model)).getSize(new THREE.Vector3());
+    const want = FURNITURE_MODEL_SIZE[model];
+    assert.ok(Math.abs(size.x - want.w) <= 0.001 && Math.abs(size.y - want.h) <= 0.001 && Math.abs(size.z - want.d) <= 0.001,
+      `${model}: file ${size.x.toFixed(3)} x ${size.y.toFixed(3)} x ${size.z.toFixed(3)}, table ${JSON.stringify(want)}`);
+  }
+  for (const model of Object.keys(FURNITURE_MODEL_SIZE)) assert.ok(Object.values(FURNITURE_MODELS).includes(model as never), 'not a drawable model: ' + model);
+});
+
+test('W2: all 30 catalog furniture items are drawn, inside their cells (plus the overhang), never larger than usual nor tiny', () => {
+  assert.equal(FURNITURE.length, 30);
+  let smallest = Infinity;
+  for (const item of FURNITURE) {
+    const model = furnitureModelOf(item.assetKey);
+    assert.ok(model, 'no model for ' + item.id);
+    const fp = item.footprint!;
+    const s = fitScale(model, fp, CELL);
+    const size = FURNITURE_MODEL_SIZE[model];
+    assert.ok(s <= furnitureScale(model) + 1e-12, `${item.id}: larger than usual`);
+    if (size.h * furnitureScale(model) < FLAT_HEIGHT) continue; // rugs lie over the cell edges
+    assert.ok(size.w * s <= fp.w * CELL + 2 * FIT_OVERHANG + 1e-9, `${item.id}: ${(size.w * s).toFixed(3)} wide in ${fp.w} cells`);
+    assert.ok(size.d * s <= fp.d * CELL + 2 * FIT_OVERHANG + 1e-9, `${item.id}: ${(size.d * s).toFixed(3)} deep in ${fp.d} cells`);
+    smallest = Math.min(smallest, s / furnitureScale(model));
+  }
+  assert.ok(smallest >= 0.6, 'a model was shrunk to ' + smallest.toFixed(3));
+  // The 12 pieces drawn before this block look exactly as before.
+  for (const id of ['furniture.plant-small', 'furniture.books', 'furniture.coat-rack', 'furniture.kitchen-bar', 'furniture.floor-lamp',
+    'furniture.table-lamp', 'furniture.laptop', 'furniture.rug-round', 'furniture.speaker', 'furniture.television', 'furniture.trashcan', 'furniture.teddy-bear']) {
+    const item = FURNITURE.find(i => i.id === id)!;
+    const model = furnitureModelOf(item.assetKey)!;
+    assert.equal(fitScale(model, item.footprint!, CELL), furnitureScale(model), id);
+  }
+});
+
+test('W3: the long sofa is the long design sofa; the corner sofa stays staged', () => {
+  assert.deepEqual(FURNITURE_ALIASES, { 'furniture.lounge-sofa-long.default': FURNITURE_MODELS.loungeDesignSofa });
+  assert.equal(furnitureModelOf('furniture.lounge-sofa-long.default'), FURNITURE_MODELS.loungeDesignSofa);
+  assert.ok(Object.values(STAGED_FURNITURE_MODELS).includes('/models/furniture/loungeSofaLong.glb' as never));
+  assert.equal(furnitureModelOf('furniture.lounge-sofa-corner.default'), null);
+});
+
+test('W4: a counter machine stands on a kitchen cabinet in the same cell; other pieces are one piece', () => {
+  const plan = { origin: { x: -3.6, z: -2.2 }, cell: CELL };
+  const row = (ownedId: string, itemId: string, turns: number): FurnitureRow => {
+    const item = FURNITURE.find(i => i.id === itemId)!;
+    return { ownedId, item, model: furnitureModelOf(item.assetKey), footprint: item.footprint!, placement: { ownedId, col: 3, row: 4, turns }, problem: null };
+  };
+  assert.deepEqual([...ON_CABINET].sort(), [FURNITURE_MODELS.kitchenCoffeeMachine, FURNITURE_MODELS.kitchenMicrowave, FURNITURE_MODELS.radio].sort());
+  for (const id of ['furniture.coffee-machine', 'furniture.microwave', 'furniture.radio']) {
+    const pieces = gridPieces([row('own_1', id, 1)], plan);
+    assert.equal(pieces.length, 2, id);
+    const [cabinet, machine] = pieces;
+    assert.equal(cabinet.model, CABINET_MODEL);
+    assert.equal(cabinet.id, 'grid:own_1:cabinet');
+    assert.equal(cabinet.at.y, 0);
+    assert.equal(machine.id, 'grid:own_1');
+    assert.equal(machine.at.x, cabinet.at.x);
+    assert.equal(machine.at.z, cabinet.at.z);
+    assert.equal(machine.at.rotationY, cabinet.at.rotationY);
+    assert.ok(Math.abs(machine.at.y - FURNITURE_MODEL_SIZE[CABINET_MODEL].h * cabinet.scale) <= 0.001, id + ' sits on the cabinet top');
+  }
+  const sofa = gridPieces([row('own_2', 'furniture.lounge-sofa', 0)], plan);
+  assert.equal(sofa.length, 1);
+  assert.equal(sofa[0].scale, fitScale(FURNITURE_MODELS.loungeSofa, { w: 2, d: 1 }, CELL));
+  assert.ok(sofa[0].scale < 1, 'the 0.98 wide sofa is made to fit two cells');
+});
+
+test('W5: every drawn model bakes into one geometry with the same triangles, standing on the floor, centred', async () => {
+  for (const model of DRAWN) {
+    const scene = await load(model);
+    const box = new THREE.Box3().setFromObject(scene);
+    const centre = box.getCenter(new THREE.Vector3());
+    const offset = new THREE.Vector3(-centre.x, -box.min.y, -centre.z);
+    let triangles = 0;
+    scene.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) triangles += m.geometry.index!.count / 3; });
+    const baked = bakeModel(scene, offset);
+    assert.equal(baked.index!.count / 3, triangles, model);
+    baked.computeBoundingBox();
+    const b = baked.boundingBox!;
+    assert.ok(Math.abs(b.min.y) <= 1e-4 && Math.abs(b.min.x + b.max.x) <= 1e-4 && Math.abs(b.min.z + b.max.z) <= 1e-4, model + ': ' + JSON.stringify(b));
+    const batch = modelBatch(scene, offset, 1, true);
+    assert.equal(batch.meshes.length, 1, model);
+    batch.dispose();
+  }
+});

@@ -2698,6 +2698,86 @@
     "furniture.trashcan.default": {
       "kind": "file",
       "file": "furniture/trashcan.glb"
+    },
+    "furniture.bookcase-open.default": {
+      "kind": "file",
+      "file": "furniture/bookcaseOpen.glb"
+    },
+    "furniture.bookcase-closed-wide.default": {
+      "kind": "file",
+      "file": "furniture/bookcaseClosedWide.glb"
+    },
+    "furniture.lounge-sofa.default": {
+      "kind": "file",
+      "file": "furniture/loungeSofa.glb"
+    },
+    "furniture.lounge-chair.default": {
+      "kind": "file",
+      "file": "furniture/loungeChair.glb"
+    },
+    "furniture.lounge-design-chair.default": {
+      "kind": "file",
+      "file": "furniture/loungeDesignChair.glb"
+    },
+    "furniture.table-coffee.default": {
+      "kind": "file",
+      "file": "furniture/tableCoffee.glb"
+    },
+    "furniture.table-round.default": {
+      "kind": "file",
+      "file": "furniture/tableRound.glb"
+    },
+    "furniture.table-cross.default": {
+      "kind": "file",
+      "file": "furniture/tableCross.glb"
+    },
+    "furniture.side-table.default": {
+      "kind": "file",
+      "file": "furniture/sideTable.glb"
+    },
+    "furniture.stool-bar.default": {
+      "kind": "file",
+      "file": "furniture/stoolBar.glb"
+    },
+    "furniture.kitchen-coffee-machine.default": {
+      "kind": "file",
+      "file": "furniture/kitchenCoffeeMachine.glb"
+    },
+    "furniture.kitchen-fridge.default": {
+      "kind": "file",
+      "file": "furniture/kitchenFridge.glb"
+    },
+    "furniture.kitchen-microwave.default": {
+      "kind": "file",
+      "file": "furniture/kitchenMicrowave.glb"
+    },
+    "furniture.potted-plant.default": {
+      "kind": "file",
+      "file": "furniture/pottedPlant.glb"
+    },
+    "furniture.plant-small-1.default": {
+      "kind": "file",
+      "file": "furniture/plantSmall1.glb"
+    },
+    "furniture.radio.default": {
+      "kind": "file",
+      "file": "furniture/radio.glb"
+    },
+    "furniture.cabinet-television.default": {
+      "kind": "file",
+      "file": "furniture/cabinetTelevision.glb"
+    },
+    "furniture.lounge-sofa-long.default": {
+      "kind": "file",
+      "file": "furniture/loungeDesignSofa.glb"
+    },
+    "furniture.lounge-design-sofa.default": {
+      "kind": "file",
+      "file": "furniture/loungeDesignSofa.glb"
+    },
+    "furniture.kitchen-cabinet.default": {
+      "kind": "file",
+      "file": "furniture/kitchenCabinet.glb"
     }
   }
 }

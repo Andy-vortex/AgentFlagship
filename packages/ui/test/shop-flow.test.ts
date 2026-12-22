@@ -215,5 +215,5 @@ test('with the kernel catalog 2027.1: expansions unlock in order; furniture goes
   assert.ok((await store().purchase('furniture.kitchen-bar', TREASURY)).ok);
   assert.ok((await store().purchase('furniture.radio', TREASURY)).ok);
   const rows = companyFurniture(store().inventory, store().catalog, [], planOfficeRoom(null, 2));
-  assert.deepEqual(rows.map(r => [r.item.id, r.model !== null, r.placement]), [['furniture.kitchen-bar', true, null], ['furniture.radio', false, null]]);
+  assert.deepEqual(rows.map(r => [r.item.id, r.model !== null, r.placement]), [['furniture.kitchen-bar', true, null], ['furniture.radio', true, null]]);
 });
