@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import test, { afterEach } from 'node:test';
 import type { WorldMemberProfile } from '@agent-office/shared';
 import { habitChoices, habitSource, setHabitSource, type HabitSource } from '../src/components/world/habitSeam.ts';
-import { canSave, changedElsewhere, draftFromProfile, profilePatch, submitProfile } from '../src/components/world/memberProfileForm.ts';
+import { canSave, draftFromProfile, profilePatch, submitProfile } from '../src/components/world/memberProfileForm.ts';
 
 const profile = (over: Partial<WorldMemberProfile> = {}): WorldMemberProfile => ({
   agentId: 'a', displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '',
