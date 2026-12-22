@@ -14,6 +14,8 @@
 //
 // Prints `AF_WORLD_READY <port>`. Besides the world routes (any /api/world... path) it answers two test routes:
 //   POST /__fixture/pay     {runId, salaries: FixtureSalary[]}  one payroll, as the kernel pays a merged run
+//   POST /__fixture/today   {day}  the day (`MM-DD`) the shop takes for today from now on; AGENTHUB_WORLD_TEST_DAY sets
+//                           the first one, as for the kernel; without either it is the computer's own
 //   GET  /__fixture/events  every world event emitted since start-up (the script hands them to the page's
 //                           WebSocket, which is where the kernel's events arrive)
 // Before it listens it pays 40 rounds of past salaries to the members, so the ledger has a few pages and the
@@ -21,6 +23,7 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import type { WorldCatalog, WorldCatalogItem } from '@agent-office/shared';
+import type { LocalDay } from '@agent-office/shared/world-season';
 import { createFixtureWorld, type FixtureSalary } from '../packages/ui/src/world/fixture.ts';
 
 const agents = (process.argv[2] ?? 'claude,codex,gemini').split(',').filter(Boolean);
@@ -31,7 +34,12 @@ const SAMPLE_STOCK: WorldCatalogItem[] = [
   { id: 'pet.cat-orange', category: 'pet', name: '橘猫（测试样品）', price: 800, payer: 'treasury', stackable: false, assetKey: 'pet.cat-orange.default' },
 ];
 const catalog: WorldCatalog = process.argv[3] === 'stocked' ? { ...builtIn, items: [...builtIn.items, ...SAMPLE_STOCK] } : builtIn;
-const world = createFixtureWorld({ agents, catalog, milestones: true });
+const dayOf = (text: unknown): LocalDay | null => {
+  const m = /^(\d\d)-(\d\d)$/.exec(String(text ?? ''));
+  return m && { month: Number(m[1]), day: Number(m[2]) };
+};
+let today = dayOf(process.env.AGENTHUB_WORLD_TEST_DAY);
+const world = createFixtureWorld({ agents, catalog, milestones: true, today: () => today });
 
 const TITLES = ['整理登录页', '修复导出按钮', '补充接口测试', '同步按钮状态', '检查重复预约', '编写帮助文档', '优化列表滚动', '处理并发写入'];
 for (let round = 0; round < 40; round++) {
@@ -63,6 +71,12 @@ const server = createServer((req, res) => {
     if (url.pathname === '/__fixture/pay' && req.method === 'POST') {
       const { runId, salaries } = JSON.parse(body) as { runId: string; salaries: FixtureSalary[] };
       return send(200, JSON.stringify({ entries: world.paySalaries(runId, salaries) }));
+    }
+    if (url.pathname === '/__fixture/today' && req.method === 'POST') {
+      const day = dayOf((JSON.parse(body) as { day?: unknown }).day);
+      if (!day) return send(400, JSON.stringify({ error: 'day is MM-DD' }));
+      today = day;
+      return send(200, JSON.stringify({ day }));
     }
     if (url.pathname === '/__fixture/events' && req.method === 'GET') {
       return send(200, JSON.stringify({ events: world.emitted.slice(firstEvent) }));
