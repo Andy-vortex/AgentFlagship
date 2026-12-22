@@ -744,3 +744,6 @@ fn small_rules() {
     assert_eq!((volume::enough(Some(5 * gib), Some(gib)), volume::enough(Some(5 * gib - 1), Some(gib))), (Some(true), Some(false)));
     assert_eq!((volume::enough(None, Some(1)), volume::enough(Some(1), None)), (None, None));
 }
+
+#[path = "refresh_tests.rs"]
+mod refresh;

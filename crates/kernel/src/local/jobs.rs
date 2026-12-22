@@ -289,6 +289,9 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
             Ok(registry::get(conn, &id)?)
         })
         .await;
+    if row.is_err() && problem.is_none() {
+        problem = Some(Problem::new("LOCAL_PROJECT_COPY_FAILED", "副本已更新，但结果没有保存下来，请再刷新一次"));
+    }
     if let Some(slot) = table().get_mut(&project.id) {
         // `turn` alone ends the operation: clearing `running` here too would let a next one start and
         // then lose its own mark to this turn's drop.
@@ -300,7 +303,11 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
     match row {
         Ok(Some(row)) => announce(state, &row),
         Ok(None) => {}
-        Err(e) => logging::error("LOCAL", "记录导入结果失败", json!({ "project": project.id, "error": e.message })),
+        Err(e) => {
+            logging::error("LOCAL", "记录导入结果失败", json!({ "project": project.id, "error": e.message }));
+            // The row as it was, no longer running: a window must not stay at "recording".
+            announce(state, &project);
+        }
     }
 }
 
@@ -351,15 +358,15 @@ async fn operate(
 
 fn note(id: &str, phase: Phase, files: u64, bytes: u64) {
     if let Some((running, _)) = table().get_mut(id).and_then(|s| s.running.as_mut()) {
+        if phase != Phase::Scanning && running.total_files.is_none() {
+            // The last scan report is the total of what follows.
+            (running.total_files, running.total_bytes) = (Some(running.files), Some(running.bytes));
+        }
         running.status = match phase {
             Phase::Scanning => "SCANNING",
             Phase::Copying => "COPYING",
             Phase::Recording => "RECORDING",
         };
-        if phase == Phase::Scanning {
-            // The last scan report is the total of what follows.
-            (running.total_files, running.total_bytes) = (Some(files), Some(bytes));
-        }
         (running.files, running.bytes) = (files, bytes);
     }
 }
@@ -379,6 +386,10 @@ fn explain(id: &str, error: MirrorError) -> Problem {
         }
         MirrorError::Scan(ScanError::RootUnreadable(_)) => Problem::new("LOCAL_FOLDER_UNREADABLE", "读不了这个文件夹，请检查权限"),
         MirrorError::Scan(_) => Problem::new("LOCAL_PROJECT_RULES_INVALID", error.to_string()),
+        MirrorError::Linked(_) => Problem {
+            message: "内部副本里有文件夹被换成了指向别处的链接，为免改到别的地方，这次没有更新。请删除内部副本后重新导入".into(),
+            ..internal(&error)
+        },
         _ => internal(&error),
     }
 }

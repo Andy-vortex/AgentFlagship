@@ -489,6 +489,7 @@ paths:
                   - "LOCAL_PROJECT_EXISTS"
                   - "LOCAL_FOLDER_IS_GIT"
                   - "GIT_MISSING"
+                  - "LOCAL_PROJECT_BUSY"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-projects/inspect":
@@ -726,6 +727,7 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "LOCAL_PROJECT_BUSY"
+                  - "GIT_MISSING"
                   - "LOCAL_PROJECT_ASK_GONE"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -808,6 +810,7 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "LOCAL_PROJECT_BUSY"
+                  - "GIT_MISSING"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-relays":
