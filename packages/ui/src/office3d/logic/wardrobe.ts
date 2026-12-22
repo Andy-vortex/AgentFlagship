@@ -14,7 +14,7 @@ export const PLACE_LABEL: Record<WardrobePlace, string> = {
   top: '上衣',
   bottom: '下装',
   head: '头饰',
-  face: '眼镜',
+  face: '脸部饰品',
   desk: '工位摆件',
   hand: '手持',
   chair: '椅子',

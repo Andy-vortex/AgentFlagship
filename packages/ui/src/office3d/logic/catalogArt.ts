@@ -116,7 +116,7 @@ export function furnitureModelOf(assetKey: string | null | undefined): Furniture
 export type CatalogArt =
   | { kind: 'character'; label: string }
   | { kind: 'color'; color: string }
-  | { kind: 'wearable'; color: string; place: 'head' | 'face' | 'desk' }
+  | { kind: 'wearable'; color: string; place: 'head' | 'face' | 'hand' | 'desk' }
   | { kind: 'furniture'; model: FurnitureModel }
   | { kind: 'placeholder' };
 
@@ -128,10 +128,10 @@ export function catalogArt(item: ArtItem): CatalogArt {
     const entry = lookupAsset(item.assetKey, 'character');
     return entry ? { kind: 'character', label: entry.label } : { kind: 'placeholder' };
   }
-  if (item.category === 'apparel' && isApparelSlot(item.slot)) {
+  if (item.category === 'apparel' && (item.slot === 'hand' || isApparelSlot(item.slot))) {
     const entry = lookupAsset(item.assetKey, item.slot);
     if (entry?.kind === 'palette') return { kind: 'color', color: entry.color };
-    if (entry?.kind === 'procedural') return { kind: 'wearable', color: entry.color, place: entry.place };
+    if (entry?.kind === 'procedural' || entry?.kind === 'accessory-model') return { kind: 'wearable', color: entry.color, place: entry.place };
     return { kind: 'placeholder' };
   }
   if (item.category === 'furniture') {
