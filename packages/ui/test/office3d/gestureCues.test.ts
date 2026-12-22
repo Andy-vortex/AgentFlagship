@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { AgentInfo, LedgerEntry, ThreadNode } from '@agent-office/shared';
 import { factsBetween, persistentMoods } from '../../src/office3d/logic/bubbles.ts';
 import {
-  AUDIENCE, AUDIENCE_REACH, CUE_SLOT_MS, DONE_HOLD_MS, DONE_STEP_MS, MAX_DONE, MAX_LOOKING, MAX_WAVING, audienceOf, cleanPaydays, cuesOverride, doneBetween, doneGesture, doneHolds, lastingCues, startedBetween,
+  AUDIENCE, AUDIENCE_REACH, CUE_SLOT_MS, DONE_HOLD_MS, DONE_STEP_MS, MAX_DONE, MAX_LOOKING, MAX_SWEATING, MAX_WAVING, audienceOf, cleanPaydays, cuesOverride, doneBetween, doneGesture, doneHolds, lastingCues, startedBetween, sweatingOf,
 } from '../../src/office3d/logic/gestureCues.ts';
 import { deriveMembers, type OfficeMember } from '../../src/office3d/logic/members.ts';
 import { GESTURE_SECONDS } from '../../src/office3d/scene/gestures.ts';
@@ -53,6 +53,13 @@ test('news: rework, failure and arrival once each, nothing on opening', () => {
   assert.deepEqual(startedBetween(b, failed).failed, ['codex']);
   const gone = b.map(m => (m.id === 'gemini' ? { ...m, activity: 'absent' as const } : m));
   assert.deepEqual(startedBetween(gone, b).arrived, ['gemini']);
+});
+
+test('sweat: whoever failed, never more than six drops at once', () => {
+  const failed = team([thread('t1', 'codex', 'FAILED'), thread('t2', 'gemini', 'RUNNING')]);
+  assert.deepEqual([...sweatingOf(failed, new Set())], ['codex']);
+  const crowd = Array.from({ length: 9 }, (_, i) => ({ ...failed.find(m => m.id === 'codex')!, id: 'm' + i }));
+  assert.equal(sweatingOf(crowd, new Set()).size, MAX_SWEATING);
 });
 
 test('payday: a hop only for difficulty 3 without a rework', () => {

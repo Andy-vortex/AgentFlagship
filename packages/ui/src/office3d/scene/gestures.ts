@@ -139,8 +139,8 @@ export function gesturePose(gesture: Gesture, t: number, out: GesturePose): Gest
     case 'wave': {
       const w = hold(t, end, 0.35, 0.35);
       // From the elbow a wave would be sideways; a straight arm swings between out and up.
-      const angle = 0.3 + 0.25 * Math.sin((t - 0.3) * 13) * hold(t, end, 0.5, 0.5);
-      aim(out.right, -Math.cos(angle), Math.sin(angle), 0.18, w);
+      const angle = 0.58 + 0.3 * Math.sin((t - 0.3) * 13) * hold(t, end, 0.5, 0.5);
+      aim(out.right, -Math.cos(angle), Math.sin(angle), 0.45, w);
       out.headRoll = 0.1 * w;
       out.look = hold(t, end, 0.4, 0.45);
       out.turn = hold(t, end, 0.45, 0.45);

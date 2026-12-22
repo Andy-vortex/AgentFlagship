@@ -76,6 +76,14 @@ export function cleanPaydays(entries: readonly LedgerEntry[]): string[] {
   return out;
 }
 
+/** Drops of sweat drawn at once: each is a draw call of its own (scripts/verify-office3d-perf.mjs caps them). */
+export const MAX_SWEATING = 6;
+
+/** Who sweats: those whose task went wrong, the first few; the name tag tells of all of them. */
+export function sweatingOf(members: readonly OfficeMember[], forced: ReadonlySet<string>): ReadonlySet<string> {
+  return new Set(members.filter(m => m.phase === 'failed' || forced.has(m.id)).slice(0, MAX_SWEATING).map(m => m.id));
+}
+
 export const MAX_HOPS = 3;
 
 // ---- Looking up at somebody's news ----

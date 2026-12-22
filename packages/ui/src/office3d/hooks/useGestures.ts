@@ -7,7 +7,7 @@ import type { IdleAction } from '../logic/idle.ts';
 import type { Spot } from '../logic/layout.ts';
 import type { OfficeMember } from '../logic/members.ts';
 import {
-  AUDIENCE_GAP_MS, CUE_SLOT_MS, DONE_STEP_MS, MAX_HOPS, audienceOf, cleanPaydays, cueSlot, cuesOverride, doneBetween, doneGesture, doneHolds, lastingCues, startedBetween,
+  AUDIENCE_GAP_MS, CUE_SLOT_MS, DONE_STEP_MS, MAX_HOPS, audienceOf, cleanPaydays, cueSlot, cuesOverride, doneBetween, doneGesture, doneHolds, lastingCues, startedBetween, sweatingOf,
 } from '../logic/gestureCues.ts';
 import type { ScenePerson } from '../scene/OfficeCanvas';
 import { playGesture } from '../scene/gestures.ts';
@@ -137,7 +137,7 @@ export function useGestures({ members, people, shown, inEpisode, visits, clock, 
   }, [forced]);
 
   return useMemo(() => {
-    const failed = new Set([...members.filter(m => m.phase === 'failed').map(m => m.id), ...forcedSweat]);
+    const failed = sweatingOf(members, forcedSweat);
     const held = (id: string) => (enabled && !inEpisode.has(id) ? track.holds.get(id) : undefined);
     if (!shown.some(p => failed.has(p.id) || held(p.id))) return shown;
     return shown.map(p => {
