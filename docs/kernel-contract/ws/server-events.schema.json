@@ -3551,6 +3551,16 @@
             }
           }
         },
+        "pinnedBadge": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
         "revision": {
           "type": "number"
         },

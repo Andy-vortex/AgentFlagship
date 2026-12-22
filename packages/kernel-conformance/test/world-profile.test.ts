@@ -150,7 +150,7 @@ describe('world profile', { skip }, () => {
     assert.deepEqual((snap.members as Array<{ agentId: string }>).map(m => m.agentId).sort(), ids, 'every current member, nobody else');
     for (const member of snap.members) {
       assert.deepEqual(member, {
-        agentId: member.agentId, displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '',
+        agentId: member.agentId, displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '', pinnedBadge: null,
         equipment: {}, revision: 0, updatedAt: null, known: true,
       }, member.agentId);
     }
@@ -158,6 +158,7 @@ describe('world profile', { skip }, () => {
     assert.deepEqual(snap.inventory, []);
     assert.equal(snap.ledgerHead, 0);
     assert.ok(snap.catalogVersion.length > 0);
+    assert.equal(snap.milestonesSeen, null, 'nobody has looked yet');
   });
 
   it('PATCH /api/world/profile renames the world: revision up by one, one WORLD_PROFILE_UPDATED equal to the answer, the snapshot agrees', async t => {
@@ -284,7 +285,8 @@ describe('world profile', { skip }, () => {
       ['tonePreset unknown', { tonePreset: 'loud' }], ['tonePreset null', { tonePreset: null }], ['tonePreset case', { tonePreset: 'Warm' }],
       ['toneText null', { toneText: null }], ['toneText number', { toneText: 1 }], ['catchphrase null', { catchphrase: null }],
       ['characterKey unknown', { characterKey: 'character.no-such-person.default' }], ['characterKey not a character', { characterKey: notCharacter.id }],
-      ['characterKey number', { characterKey: 3 }], ['revision not a number', { toneText: '新的', revision: 'x' }],
+      ['characterKey number', { characterKey: 3 }], ['pinnedBadge not reached', { pinnedBadge: 'member-delivery-1' }],
+      ['pinnedBadge of the company', { pinnedBadge: 'delivery-1' }], ['pinnedBadge unknown', { pinnedBadge: 'no-such-badge' }], ['pinnedBadge number', { pinnedBadge: 1 }], ['revision not a number', { toneText: '新的', revision: 'x' }],
     ];
     for (const field of ['displayName', 'toneText', 'catchphrase']) {
       for (const [label, char] of Object.entries(FORBIDDEN)) cases.push([`${field} with ${label}`, { [field]: '前' + char + '后' }]);

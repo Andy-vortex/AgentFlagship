@@ -8,34 +8,21 @@ import { useOfficeStore } from '../../store/useOfficeStore';
 import { useMemberNames } from '../../world/hooks';
 import { milestoneKey } from '../../world/model.ts';
 import { subscribeMilestones, useWorldStore } from '../../world/store.ts';
-import { useStoredJson } from '../../utils/storedJson.ts';
 import { Dialog } from '../Dialog';
 import { BadgeMedal } from './BadgeMedal';
 import { BadgeWall } from './BadgeWall';
+import { settleKept } from './browserKept.ts';
 import { badgeById } from './memberGrowth.ts';
 import {
-  closeMilestoneRecord, companyBadges, dayText, knownMilestones, missedMilestones, openMilestoneRecord, seenMilestones, useMilestoneRecord, withSeen,
+  closeMilestoneRecord, companyBadges, dayText, knownMilestones, missedMilestones, openMilestoneRecord, rememberShown, useMilestoneRecord,
 } from './milestoneRecord.ts';
 import { currencyName, formatCoinDelta } from './walletFormat.ts';
 
 /** Keeps the list of what the user was told: everything there is on the first look, and each banner on a visible page. */
 function useSeenMilestones(): void {
   const ready = useWorldStore((s) => s.status === 'ready');
-  useEffect(() => {
-    if (ready && seenMilestones.get() === null) seenMilestones.set(withSeen(null, useWorldStore.getState().milestones));
-  }, [ready]);
-  useEffect(() => {
-    // A hidden page keeps its banner until somebody can see it (payrollFeedback.ts whileVisible); so does this.
-    let waiting: WorldMilestone[] = [];
-    const told = () => {
-      if (document.hidden || !waiting.length) return;
-      seenMilestones.set(withSeen(seenMilestones.get(), waiting));
-      waiting = [];
-    };
-    const stop = subscribeMilestones((reached) => { waiting.push(...reached); told(); });
-    document.addEventListener('visibilitychange', told);
-    return () => { stop(); document.removeEventListener('visibilitychange', told); };
-  }, []);
+  useEffect(() => { if (ready) void settleKept(); }, [ready]);
+  useEffect(() => rememberShown(document, subscribeMilestones, (seen) => void useWorldStore.getState().markMilestonesSeen(seen)), []);
 }
 
 /** Mounted once, in the top bar; hidden without a world. */
@@ -43,7 +30,7 @@ export const MilestoneButton: React.FC = () => {
   useSeenMilestones();
   const ready = useWorldStore((s) => s.status === 'ready');
   const milestones = useWorldStore((s) => s.milestones);
-  const seen = useStoredJson(seenMilestones);
+  const seen = useWorldStore((s) => s.milestonesSeen);
   const open = useMilestoneRecord((s) => s.open);
   const missed = useMemo(() => missedMilestones(milestones, seen).length, [milestones, seen]);
   if (!ready) return null;

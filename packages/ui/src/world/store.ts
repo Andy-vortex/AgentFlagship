@@ -16,6 +16,7 @@ import type {
   WorldCatalogItem,
   WorldMemberProfile,
   WorldMilestone,
+  WorldMilestoneRef,
   WorldServerEvent,
 } from '@agent-office/shared';
 import { getWorldAdapter, newRequestId, worldErrorCode, type WorldAdapter, type WorldApiError } from './api.ts';
@@ -35,6 +36,7 @@ import {
   newestHeldLedgerId,
   mergeFirstPage,
   mergeOlderPage,
+  mergeSeen,
   milestoneKey,
   receiveWorldEvent,
   sameWorld,
@@ -121,6 +123,11 @@ export interface WorldStoreState extends WorldData {
 
   renameWorld(displayName: string): Promise<ProfileWriteOutcome<string>>;
   updateMemberProfile(agentId: string, patch: Omit<UpdateMemberProfileRequest, 'revision'>): Promise<ProfileWriteOutcome<Omit<UpdateMemberProfileRequest, 'revision'>>>;
+  /**
+   * The user has seen these (an empty list: looked, and there was nothing). Shown at once; what could not be stored
+   * goes out again with the next call or the next snapshot. Resolves to whether the kernel has it.
+   */
+  markMilestonesSeen(seen: readonly WorldMilestoneRef[]): Promise<boolean>;
   equip(agentId: string, slot: EquipmentSlot, ownedId: string): Promise<EquipOutcome>;
   unequip(agentId: string, slot: EquipmentSlot): Promise<EquipOutcome>;
   purchase(itemId: string, payer: PurchasePayer): Promise<PurchaseOutcome>;
@@ -214,6 +221,8 @@ const purchaseInFlight = new Map<string, Promise<PurchaseOutcome>>();
 let lastPurchaseSeq = 0;
 let lastConnection: 'connecting' | 'connected' | 'disconnected' | null = null;
 let everConnected = false;
+/** Seen, but not stored by the kernel yet; null: nothing is owed. */
+let unsentSeen: readonly WorldMilestoneRef[] | null = null;
 let adapterUnsubscribe: (() => void) | null = null;
 let subscribedAdapter: WorldAdapter | null = null;
 
@@ -282,9 +291,11 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
         if (get().world && !sameWorld(get(), result.value)) {
           layoutQueue.reset();
           toldMilestones.clear();
+          unsentSeen = null;
         }
         set((s) => applySnapshot(s, result.value));
         reapplyPendingSlots();
+        if (unsentSeen) void get().markMilestonesSeen([]);
         const catalog = get().catalog;
         if (catalog && catalog.version !== result.value.catalogVersion) void get().loadCatalog(true);
         return;
@@ -431,9 +442,12 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       if (clean.tonePreset !== undefined) optimistic.tonePreset = clean.tonePreset;
       if (clean.toneText !== undefined) optimistic.toneText = clean.toneText;
       if (clean.catchphrase !== undefined) optimistic.catchphrase = clean.catchphrase;
+      if (clean.pinnedBadge !== undefined) optimistic.pinnedBadge = clean.pinnedBadge;
       set((st) => ({ members: { ...st.members, [agentId]: optimistic as WorldMemberProfile } }));
     }
-    const body: UpdateMemberProfileRequest = { ...clean, ...(before ? { revision: before.revision } : {}) };
+    // The badge is one choice with nothing typed in it to lose: the last click wins, whatever else changed meanwhile.
+    const badgeOnly = Object.keys(clean).join() === 'pinnedBadge';
+    const body: UpdateMemberProfileRequest = { ...clean, ...(before && !badgeOnly ? { revision: before.revision } : {}) };
     const result = await adapter().updateMemberProfile(agentId, body);
     const restore = () => {
       if (optimistic && get().members[agentId] === optimistic) {
@@ -449,6 +463,20 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     const conflict = worldErrorCode(result.error) === 'REVISION_CONFLICT';
     if (conflict) await get().load();
     return { ok: false, error: result.error, conflict, draft: patch };
+  },
+
+  async markMilestonesSeen(seen) {
+    const s = get();
+    if (s.status !== 'ready') return false;
+    const all = mergeSeen(s.milestonesSeen, seen);
+    if (all === s.milestonesSeen && !unsentSeen) return true;
+    set({ milestonesSeen: all });
+    const sent = mergeSeen(unsentSeen, seen);
+    unsentSeen = sent;
+    const result = await adapter().markMilestonesSeen({ milestones: [...sent] });
+    // Something added while this was on its way is still owed.
+    if (result.ok && unsentSeen === sent) unsentSeen = null;
+    return result.ok;
   },
 
   async equip(agentId, slot, ownedId) {
@@ -595,6 +623,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     everConnected = false;
     announced.clear();
     toldMilestones.clear();
+    unsentSeen = null;
     adapterUnsubscribe?.();
     adapterUnsubscribe = null;
     subscribedAdapter = null;

@@ -58,8 +58,8 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   WORKSPACE_COMMANDS_CHANGED: { reason: '命令内容已经变化', hint: '刷新后重新查看，再决定是否执行。' },
   WORKSPACE_COMMAND_HIDDEN_CHARACTERS: { reason: '命令里包含隐藏控制字符，已拒绝执行', hint: '请检查项目里的命令脚本，去掉不可见字符后再试。' },
   // Positions (ruling Q9): which limit it was is in the service's own sentence; where to change it is here.
-  SUPERVISOR_NOT_PERMITTED: { reason: '被职位限制拦下：这位成员的职位不能当主控', withServer: true, hint: '换一位成员带队，或在「设置 → 组织架构」里改他的职位。' },
-  ORG_ASSIGNMENT_REFUSED: { reason: '被职位限制拦下：有任务派给了职位不允许的成员', withServer: true, hint: '换一位成员，或在「设置 → 组织架构」里改他的职位。' },
+  SUPERVISOR_NOT_PERMITTED: { reason: '这位成员的职位不允许当主控', withServer: true, hint: '换一位主控，或到“设置 → 团队 → 组织架构”里改。' },
+  ORG_ASSIGNMENT_REFUSED: { reason: '有任务不能派给选定的成员', withServer: true, hint: '换一位成员，或到“设置 → 团队 → 组织架构”里改。' },
   PAYLOAD_TOO_LARGE: { reason: '提交的内容太大', hint: '精简或拆分内容后再试。' },
   FILE_NOT_FOUND: { reason: '文件不存在或读不到', hint: '确认文件还在项目里。' },
   PATH_FORBIDDEN: { reason: '路径在项目目录之外，不允许访问', hint: '只能打开当前项目里的文件。' },
@@ -89,6 +89,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).
   WORLD_LEDGER_CORRUPT: { reason: '小世界的账本和余额对不上，暂时停用', hint: '其他功能不受影响；重启应用后再看，仍然这样的话展开详情反馈给我们。' },
   INVALID_WORLD_PROFILE: { reason: '办公室名字不符合要求', withServer: true, hint: '名字要 1 到 24 个字，不能换行。' },
+  INVALID_MILESTONES_SEEN: { reason: '看过的里程碑没有记下来', withServer: true, hint: '不影响徽章本身，过一会儿会再试。' },
   INVALID_MEMBER_PROFILE: { reason: '成员资料不符合要求', withServer: true, hint: '检查名字、语气和口头禅的长度，不能换行。' },
   INVALID_EQUIPMENT: { reason: '这件物品装不到这个位置', hint: '刷新后重新选择。' },
   INVALID_LEDGER_QUERY: { reason: '账本筛选条件无效', hint: '清除筛选后再试。' },

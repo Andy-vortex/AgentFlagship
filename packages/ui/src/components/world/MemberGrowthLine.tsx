@@ -2,15 +2,14 @@
 // profile can be opened (it opens on 「成长」). Nothing for a member the world does not know.
 import React from 'react';
 import { useWorldStore } from '../../world/store.ts';
-import { useMemberStats } from '../../world/hooks';
-import { useStoredJson } from '../../utils/storedJson.ts';
+import { useMemberProfile, useMemberStats } from '../../world/hooks';
 import { BadgeMedal } from './BadgeMedal';
-import { growthTitle, pinnedBadges, wornBadge } from './memberGrowth.ts';
+import { growthTitle, wornBadge } from './memberGrowth.ts';
 
 export const MemberGrowthLine: React.FC<{ agentId: string; onOpen?: () => void }> = ({ agentId, onOpen }) => {
   const known = useWorldStore((s) => s.status === 'ready' && s.members[agentId] !== undefined);
   const stats = useMemberStats(agentId);
-  const badge = wornBadge(useStoredJson(pinnedBadges), stats, agentId);
+  const badge = wornBadge(useMemberProfile(agentId), stats);
   if (!known) return null;
   const text = `${growthTitle(stats.deliveries).name} · 完成 ${stats.deliveries} 个任务`;
   const inside = (

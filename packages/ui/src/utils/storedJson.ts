@@ -1,11 +1,14 @@
 // One small value this browser remembers (localStorage), shared by every reader on the page and by other
 // windows of the app. For what belongs to the person looking and not to the data: nothing here is sent.
 // Without storage (or with a broken value in it) the value still works for as long as the page is open.
-import { useSyncExternalStore } from 'react';
 
 export interface StoredJson<T> {
   get(): T;
   set(next: T): void;
+  /** What is stored right now, not what this page holds. */
+  read(): T;
+  /** Forgets it, here and in the storage. */
+  remove(): void;
   subscribe(listener: () => void): () => void;
 }
 
@@ -46,6 +49,16 @@ export function storedJson<T>(key: string, normalize: (raw: unknown) => T): Stor
       }
       tell();
     },
+    read,
+    remove() {
+      held = null;
+      try {
+        storage()?.removeItem(key);
+      } catch {
+        // Forbidden: there was nothing to read either.
+      }
+      tell();
+    },
     subscribe(listener) {
       if (!listeners.size && typeof window !== 'undefined') window.addEventListener('storage', onStorage);
       listeners.add(listener);
@@ -55,8 +68,4 @@ export function storedJson<T>(key: string, normalize: (raw: unknown) => T): Stor
       };
     },
   };
-}
-
-export function useStoredJson<T>(stored: StoredJson<T>): T {
-  return useSyncExternalStore(stored.subscribe, stored.get, stored.get);
 }

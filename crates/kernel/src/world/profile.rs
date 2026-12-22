@@ -24,6 +24,8 @@ pub struct MemberFields {
     pub tone_preset: String,
     pub tone_text: String,
     pub catchphrase: String,
+    /// The badge worn next to the name: a member milestone this member has reached.
+    pub pinned_badge: Option<String>,
     /// 0 while never edited.
     pub revision: i64,
     /// `None` while never edited.
@@ -38,6 +40,7 @@ impl Default for MemberFields {
             tone_preset: "default".into(),
             tone_text: String::new(),
             catchphrase: String::new(),
+            pinned_badge: None,
             revision: 0,
             updated_at: None,
         }
@@ -52,6 +55,7 @@ impl MemberFields {
             && self.tone_preset == other.tone_preset
             && self.tone_text == other.tone_text
             && self.catchphrase == other.catchphrase
+            && self.pinned_badge == other.pinned_badge
     }
 }
 
@@ -60,7 +64,7 @@ impl MemberFields {
 pub fn stored_member(conn: &Connection, agent_id: &str) -> ApiResult<Option<MemberFields>> {
     Ok(conn
         .query_row(
-            "SELECT display_name, character_key, tone_preset, tone_text, catchphrase, revision, updated_at FROM member_profiles WHERE agent_id = ?",
+            "SELECT display_name, character_key, tone_preset, tone_text, catchphrase, pinned_badge, revision, updated_at FROM member_profiles WHERE agent_id = ?",
             [agent_id],
             |r| {
                 Ok(MemberFields {
@@ -69,8 +73,9 @@ pub fn stored_member(conn: &Connection, agent_id: &str) -> ApiResult<Option<Memb
                     tone_preset: r.get(2)?,
                     tone_text: r.get(3)?,
                     catchphrase: r.get(4)?,
-                    revision: r.get(5)?,
-                    updated_at: Some(r.get(6)?),
+                    pinned_badge: r.get(5)?,
+                    revision: r.get(6)?,
+                    updated_at: Some(r.get(7)?),
                 })
             },
         )
@@ -125,6 +130,7 @@ fn member_json(conn: &Connection, agent_id: &str, fields: &MemberFields, known: 
         "tonePreset": fields.tone_preset,
         "toneText": fields.tone_text,
         "catchphrase": fields.catchphrase,
+        "pinnedBadge": fields.pinned_badge,
         "equipment": equipment(conn, agent_id)?,
         "revision": fields.revision,
         "updatedAt": fields.updated_at,
@@ -240,11 +246,11 @@ pub fn update_world(conn: &mut Connection, body: &Value) -> ApiResult<(Value, bo
 
 /// `PATCH /api/world/members/{agentId}`: changes the fields present in `body` (the parsed
 /// `UpdateMemberProfileRequest`) of `agent_id`; `displayName` or `characterKey` null restores the
-/// default. `characterKey` must be the id of a character item of the built-in catalog. `known`: the
-/// member is in the current agent list. Returns the `WorldMemberProfile` and whether it changed.
+/// default. `characterKey` must be the id of a character item of the built-in catalog. `pinnedBadge`
+/// is a member milestone this member has reached, null takes it off. `known`: the member is in the current agent list. Returns the `WorldMemberProfile` and whether it changed.
 ///
 /// Order of the checks: the path id and every field (400), then whether the member exists (404),
-/// then the revision (409).
+/// then the revision (409), then whether the badge was reached (400).
 pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known: bool) -> ApiResult<(Value, bool)> {
     let invalid = |message: &str| ApiError::bad_request(message, INVALID_MEMBER);
     if !validate::is_agent_id(agent_id) {
@@ -271,6 +277,12 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
     };
     let tone_text = body.get("toneText").map(|v| text_field(v, "语气补充", 0, validate::TONE_TEXT_MAX, INVALID_MEMBER)).transpose()?;
     let catchphrase = body.get("catchphrase").map(|v| text_field(v, "口头禅", 0, validate::CATCHPHRASE_MAX, INVALID_MEMBER)).transpose()?;
+    let pinned_badge = match body.get("pinnedBadge") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(id)) if super::milestones::is_member_badge(id) => Some(Some(id.clone())),
+        Some(_) => return Err(invalid("没有这枚徽章")),
+    };
     let expected = requested_revision(body, INVALID_MEMBER)?;
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -298,6 +310,14 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
     if let Some(value) = catchphrase {
         next.catchphrase = value;
     }
+    if let Some(value) = pinned_badge {
+        if let Some(badge) = value.as_deref().filter(|_| value != current.pinned_badge)
+            && !super::milestones::reached(&tx, badge, agent_id)?
+        {
+            return Err(invalid("这枚徽章还没有拿到"));
+        }
+        next.pinned_badge = value;
+    }
     let changed = !next.same_content(&current);
     if changed {
         let now = util::now_ms();
@@ -310,19 +330,20 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
             next.tone_preset,
             next.tone_text,
             next.catchphrase,
+            next.pinned_badge,
             next.revision,
             now
         ];
         if stored.is_some() {
             tx.execute(
                 "UPDATE member_profiles SET display_name = ?2, character_key = ?3, tone_preset = ?4, tone_text = ?5, catchphrase = ?6,
-                 revision = ?7, updated_at = ?8 WHERE agent_id = ?1",
+                 pinned_badge = ?7, revision = ?8, updated_at = ?9 WHERE agent_id = ?1",
                 fields,
             )?;
         } else {
             tx.execute(
-                "INSERT INTO member_profiles (agent_id, display_name, character_key, tone_preset, tone_text, catchphrase, revision, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                "INSERT INTO member_profiles (agent_id, display_name, character_key, tone_preset, tone_text, catchphrase, pinned_badge, revision, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
                 fields,
             )?;
         }
@@ -497,6 +518,38 @@ mod tests {
         assert_eq!(member["revision"], 4);
         let stored = stored_member(&conn, "codex").unwrap().unwrap();
         assert!(stored.same_content(&MemberFields::default()) && stored.revision == 4);
+    }
+
+    #[test]
+    fn a_member_wears_only_a_badge_it_has_reached() {
+        let mut conn = util::test_conn("member-profile-badge");
+        let reach = |conn: &Connection, id: &str, agent: &str| {
+            conn.execute("INSERT INTO world_milestones (milestone_id, agent_id, achieved_at, backfilled) VALUES (?, ?, 1, 0)", [id, agent])
+                .unwrap();
+        };
+        reach(&conn, "member-delivery-1", "codex");
+        reach(&conn, "delivery-1", "");
+        reach(&conn, "member-clean-1", "claude");
+        // Not a badge of a member at all, not this member's, and values of the wrong kind.
+        for badge in [json!("delivery-1"), json!("member-clean-1"), json!("no-such-badge"), json!(""), json!(1)] {
+            assert_eq!(
+                refused(patch(&mut conn, "codex", json!({ "pinnedBadge": badge.clone() }), true)),
+                (400, "INVALID_MEMBER_PROFILE"),
+                "{badge}"
+            );
+        }
+        assert_eq!(stored_member(&conn, "codex").unwrap(), None, "a refusal writes nothing");
+
+        let (member, changed) = patch(&mut conn, "codex", json!({ "pinnedBadge": "member-delivery-1" }), true).unwrap();
+        assert!(changed);
+        assert_eq!((member["pinnedBadge"].as_str(), member["revision"].as_i64()), (Some("member-delivery-1"), Some(1)));
+        let (_, changed) = patch(&mut conn, "codex", json!({ "pinnedBadge": "member-delivery-1" }), true).unwrap();
+        assert!(!changed, "the same badge again");
+        let (member, _) = patch(&mut conn, "codex", json!({ "catchphrase": "好嘞" }), true).unwrap();
+        assert_eq!(member["pinnedBadge"], "member-delivery-1", "another edit keeps it");
+        assert_eq!(member_profile(&conn, "codex", true).unwrap().unwrap()["pinnedBadge"], "member-delivery-1", "read back from the file");
+        let (member, changed) = patch(&mut conn, "codex", json!({ "pinnedBadge": null }), true).unwrap();
+        assert!(changed && member["pinnedBadge"].is_null());
     }
 
     #[test]

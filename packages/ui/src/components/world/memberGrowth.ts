@@ -1,9 +1,8 @@
 // What a member has earned, for the profile panel and the 3D card (design 4.4): the title that comes with
 // deliveries, days since joining, and the badges, reached or not. Counted by the local service
 // (WorldSnapshot.memberStats, milestones); nothing here changes who gets work, or how it is reviewed.
-import type { MemberStats, MilestoneDefinition, MilestoneMetric, WorldMilestone } from '@agent-office/shared';
+import type { MemberStats, MilestoneDefinition, MilestoneMetric, WorldMemberProfile, WorldMilestone } from '@agent-office/shared';
 import { MILESTONES } from '@agent-office/shared/world';
-import { storedJson } from '../../utils/storedJson.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -62,19 +61,8 @@ export function badgeById(id: string): MilestoneDefinition | null {
 
 // ---- the badge worn on the card ---------------------------------------------------------------
 
-/** Which badge each member wears on the card. Remembered by this computer: the local service has no field for it. */
-export type PinnedBadges = Readonly<Record<string, string>>;
-
-export const pinnedBadges = storedJson<PinnedBadges>('ao.world.pinnedBadges', (raw) => (raw && typeof raw === 'object' && !Array.isArray(raw)
-  ? Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string')) : {}));
-
-export function togglePin(pins: PinnedBadges, agentId: string, badgeId: string): PinnedBadges {
-  const { [agentId]: worn, ...others } = pins;
-  return worn === badgeId ? others : { ...others, [agentId]: badgeId };
-}
-
-/** The badge on the card; only one the member really has. */
-export function wornBadge(pins: PinnedBadges, stats: Pick<MemberStats, 'badges'>, agentId: string): MilestoneDefinition | null {
-  const id = Object.prototype.hasOwnProperty.call(pins, agentId) ? pins[agentId] : null;
+/** The badge on the card (WorldMemberProfile.pinnedBadge); only one the member really has. */
+export function wornBadge(profile: Pick<WorldMemberProfile, 'pinnedBadge'> | null, stats: Pick<MemberStats, 'badges'>): MilestoneDefinition | null {
+  const id = profile?.pinnedBadge;
   return id && stats.badges.includes(id) ? badgeById(id) : null;
 }

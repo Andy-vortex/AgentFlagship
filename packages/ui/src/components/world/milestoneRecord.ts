@@ -1,19 +1,13 @@
 // The record of milestones: what was reached and when, and which of it nobody has been shown yet because the
 // app was closed (or not connected) at that moment. The banner (PayrollToasts) tells the live ones and then
-// they are gone; this is where all of them can be looked up later.
+// they are gone; this is where all of them can be looked up later. What was seen is kept by the local service
+// (WorldSnapshot.milestonesSeen), not by the browser.
 import { create } from 'zustand';
-import type { MemberStats, WorldMilestone } from '@agent-office/shared';
+import type { MemberStats, WorldMilestone, WorldMilestoneRef } from '@agent-office/shared';
 import { MILESTONES } from '@agent-office/shared/world';
 import { milestoneKey } from '../../world/model.ts';
-import { storedJson } from '../../utils/storedJson.ts';
+import { useWorldStore } from '../../world/store.ts';
 import type { BadgeView } from './memberGrowth.ts';
-
-/** Which milestone of whom, and when: in another world the same one is news again. */
-const seenKey = (m: WorldMilestone) => `${milestoneKey(m)}@${m.achievedAt}`;
-
-/** The milestones the user was told about (seenKey). null: this computer has not looked yet. */
-export const seenMilestones = storedJson<readonly string[] | null>('ao.world.milestonesSeen', (raw) => (
-  Array.isArray(raw) ? raw.filter((k): k is string => typeof k === 'string') : null));
 
 const DEFINED = new Map(MILESTONES.map((m) => [m.id, m]));
 
@@ -22,18 +16,38 @@ export function knownMilestones(milestones: readonly WorldMilestone[]): WorldMil
   return milestones.filter((m) => DEFINED.has(m.id));
 }
 
-/** Reached while nobody was looking, newest first. Nothing on the first look: those are history, not news. */
-export function missedMilestones(milestones: readonly WorldMilestone[], seen: readonly string[] | null): WorldMilestone[] {
+/** Reached while nobody was looking, newest first. Nothing on the first look (null): those are history, not news. */
+export function missedMilestones(milestones: readonly WorldMilestone[], seen: readonly WorldMilestoneRef[] | null): WorldMilestone[] {
   if (seen === null) return [];
-  const told = new Set(seen);
-  return knownMilestones(milestones).filter((m) => !told.has(seenKey(m))).reverse();
+  const told = new Set(seen.map(milestoneKey));
+  return knownMilestones(milestones).filter((m) => !told.has(milestoneKey(m))).reverse();
 }
 
-/** `seen` with `more` in it; the same array when they all were. */
-export function withSeen(seen: readonly string[] | null, more: readonly WorldMilestone[]): readonly string[] {
-  const told = new Set(seen ?? []);
-  const fresh = more.map(seenKey).filter((k) => !told.has(k));
-  return seen && !fresh.length ? seen : [...told, ...new Set(fresh)];
+/** What rememberShown needs of `document`. */
+export interface PageSight {
+  hidden: boolean;
+  addEventListener(type: 'visibilitychange', listener: () => void): void;
+  removeEventListener(type: 'visibilitychange', listener: () => void): void;
+}
+
+/**
+ * Counts the live banners as seen, each once somebody can see it: a hidden page keeps its banner until then
+ * (payrollFeedback.ts whileVisible), and a page closed before that leaves it for the record. Returns stop.
+ */
+export function rememberShown(
+  page: PageSight,
+  subscribe: (listener: (reached: WorldMilestone[]) => void) => () => void,
+  mark: (seen: readonly WorldMilestoneRef[]) => void,
+): () => void {
+  let waiting: WorldMilestone[] = [];
+  const told = () => {
+    if (page.hidden || !waiting.length) return;
+    mark(waiting);
+    waiting = [];
+  };
+  const stop = subscribe((reached) => { waiting.push(...reached); told(); });
+  page.addEventListener('visibilitychange', told);
+  return () => { stop(); page.removeEventListener('visibilitychange', told); };
 }
 
 /** The company's milestones, all of them in display order, with how far the office is. */
@@ -75,9 +89,9 @@ export const useMilestoneRecord = create<RecordState>(() => ({ open: false, miss
 
 /** Opens the record and counts everything in it as seen. */
 export function openMilestoneRecord(milestones: readonly WorldMilestone[], opener: HTMLElement | null = null): void {
-  const seen = seenMilestones.get();
-  useMilestoneRecord.setState({ open: true, missed: missedMilestones(milestones, seen), opener });
-  seenMilestones.set(milestones.map(seenKey));
+  const { milestonesSeen, markMilestonesSeen } = useWorldStore.getState();
+  useMilestoneRecord.setState({ open: true, missed: missedMilestones(milestones, milestonesSeen), opener });
+  void markMilestonesSeen(milestones);
 }
 
 export function closeMilestoneRecord(): void {

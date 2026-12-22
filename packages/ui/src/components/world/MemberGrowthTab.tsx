@@ -2,11 +2,11 @@
 // reached badge can be put on the member's card in the 3D office.
 import React from 'react';
 import { History } from 'lucide-react';
+import { describeWorldFailure } from '../../world/api.ts';
 import { useWorldStore } from '../../world/store.ts';
-import { useMemberStats } from '../../world/hooks';
-import { useStoredJson } from '../../utils/storedJson.ts';
+import { useMemberProfile, useMemberStats } from '../../world/hooks';
 import { BadgeWall } from './BadgeWall';
-import { daysJoined, growthTitle, memberBadges, pinnedBadges, togglePin, wornBadge } from './memberGrowth.ts';
+import { daysJoined, growthTitle, memberBadges, wornBadge } from './memberGrowth.ts';
 import { openMilestoneRecord } from './milestoneRecord.ts';
 
 /** Reads the clock when shown; days change once a day. */
@@ -15,12 +15,26 @@ const useNow = () => React.useState(() => Date.now())[0];
 export const MemberGrowthTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const stats = useMemberStats(agentId);
   const milestones = useWorldStore((s) => s.milestones);
-  const pins = useStoredJson(pinnedBadges);
+  const profile = useMemberProfile(agentId);
   const now = useNow();
   const title = growthTitle(stats.deliveries);
   const days = daysJoined(stats, now);
   const badges = memberBadges(stats, milestones, agentId, now);
   const got = badges.filter((b) => b.reached).length;
+  const worn = wornBadge(profile, stats)?.id ?? null;
+  const [failed, setFailed] = React.useState<string | null>(null);
+  const sending = React.useRef(false);
+  /** Puts it on, or takes the worn one off; a click while the last one is on its way does nothing. */
+  const wear = async (id: string) => {
+    if (sending.current) return;
+    sending.current = true;
+    setFailed(null);
+    const saved = await useWorldStore.getState().updateMemberProfile(agentId, { pinnedBadge: worn === id ? null : id });
+    sending.current = false;
+    if (saved.ok) return;
+    const { headline, hint } = describeWorldFailure('updateMemberProfile', saved.error);
+    setFailed(`${headline} ${hint}`);
+  };
   const facts: [string, string, string][] = [
     ['growth-deliveries', String(stats.deliveries), '完成的任务'],
     ['growth-clean', String(stats.cleanTier3), '难活一遍做成'],
@@ -58,9 +72,12 @@ export const MemberGrowthTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           </button>
         </div>
         <p className="text-ao-caption text-ao-muted">
-          {got ? '点一枚得到的徽章，把它别在名片上（只在这台电脑上记着）。' : '完成第一个任务，就能拿到第一枚徽章。'}
+          {got ? '点一枚得到的徽章，把它别在名片上，再点一下取下。' : '完成第一个任务，就能拿到第一枚徽章。'}
         </p>
-        <BadgeWall badges={badges} now={now} label="徽章墙" worn={wornBadge(pins, stats, agentId)?.id ?? null} onWear={(id) => pinnedBadges.set(togglePin(pins, agentId, id))} />
+        <BadgeWall badges={badges} now={now} label="徽章墙" worn={worn} onWear={(id) => void wear(id)} />
+        {failed && (
+          <p role="alert" data-testid="growth-wear-failed" className="text-ao-caption text-red-700 dark:text-red-300">{failed}</p>
+        )}
       </section>
     </div>
   );

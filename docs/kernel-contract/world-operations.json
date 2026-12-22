@@ -4,7 +4,7 @@
     {
       "method": "GET",
       "path": "/api/world",
-      "description": "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision), quarantined (damaged rows the upgrade to database version 9 set aside, normally 0), the milestones reached and memberStats (deliveries and badges per member). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client.",
+      "description": "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision), quarantined (damaged rows the upgrade to database version 9 set aside, normally 0), the milestones reached, memberStats (deliveries and badges per member) and milestonesSeen (those the user has seen, null while nobody has ever looked). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client.",
       "responses": { "200": "WorldSnapshot" },
       "errors": { "503": ["WORLD_LEDGER_CORRUPT"] }
     },
@@ -26,7 +26,7 @@
     {
       "method": "PATCH",
       "path": "/api/world/members/{agentId}",
-      "description": "Changes the fields present of a member's profile; displayName or characterKey null restores the default. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet.",
+      "description": "Changes the fields present of a member's profile; displayName or characterKey null restores the default, pinnedBadge null takes the badge off. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character; pinnedBadge null or a member milestone (MILESTONES with scope member) this member has reached, else 400 INVALID_MEMBER_PROFILE. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet.",
       "pathParameters": [{ "name": "agentId", "type": "string" }],
       "requestBody": "UpdateMemberProfileRequest",
       "responses": { "200": "MemberProfileResponse" },
@@ -73,6 +73,14 @@
         "503": ["WORLD_LEDGER_CORRUPT"]
       },
       "events": ["LEDGER_APPENDED", "WORLD_MILESTONE"]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/world/milestones/seen",
+      "description": "Adds milestones to the ones the user has seen, so that news is shown once however often the interface's own storage is emptied. A milestone that was not reached is left out, naming one twice changes nothing, and nothing is ever unseen; an empty list says that the user has looked and there was nothing. At most 5000 per request. Moves no money, works while the ledger is corrupt and sends no event: another open window learns of it with its next snapshot.",
+      "requestBody": "MarkMilestonesSeenRequest",
+      "responses": { "200": "MilestonesSeenResponse" },
+      "errors": { "400": ["INVALID_MILESTONES_SEEN"] }
     },
     {
       "method": "PUT",
