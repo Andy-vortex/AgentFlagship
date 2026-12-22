@@ -221,8 +221,10 @@ test('gym and music: arms stretched to both sides never reach the next person', 
 test('the reception desk: its coloured band stands out of the counter instead of lying in the same plane', () => {
   const [W, H, D] = [1, 0.45, 0.5];
   const { solid } = itemParts({ kind: 'reception', x: 0, z: 0, y: 0, rotationY: 0, width: W, height: H, depth: D } as never);
-  const front = solid.map(p => { p.geometry.computeBoundingBox(); return p.geometry.boundingBox!; }).filter(b => b.max.z > D / 2 - 0.004 && b.max.x - b.min.x > W * 0.8);
-  const band = front.filter(b => b.max.y - b.min.y < 0.08 && b.max.y < 0.4);
-  assert.equal(band.length, 1);
-  assert.ok(band[0].max.z >= D / 2 + 0.004 && band[0].min.z < D / 2 - 0.002, `${band[0].min.z}..${band[0].max.z}`);
+  const wide = solid.map(p => { p.geometry.computeBoundingBox(); return p.geometry.boundingBox!; }).filter(b => b.max.x - b.min.x > W * 0.8);
+  const counter = wide.filter(b => b.max.y - b.min.y > 0.3);
+  const band = wide.filter(b => b.max.y - b.min.y < 0.08 && b.max.y < 0.4);
+  assert.deepEqual([counter.length, band.length], [1, 1]);
+  assert.ok(band[0].max.z - counter[0].max.z >= 0.006 && band[0].min.z < counter[0].max.z, `${counter[0].max.z}, ${band[0].min.z}..${band[0].max.z}`);
+  assert.ok(band[0].max.z <= D / 2 + 1e-6, 'still inside its item');
 });
