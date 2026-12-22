@@ -431,6 +431,14 @@ fn only_the_users_approval_admits_a_large_folder() {
     assert_eq!(admit(&report, Some(&yes)), Admission::Import);
     assert_eq!(snapshot(&root, true), before1);
 
+    put(&root, "f2", b"xx");
+    let before_b = snapshot(&root, true);
+    let heavier = run(&root, &options).unwrap();
+    assert_eq!((heavier.total_files, heavier.total_bytes, heavier.tier), (3, report.total_bytes + 1, Tier::NeedsConfirmation));
+    assert_eq!(admit(&heavier, Some(&yes)), Admission::AskUser);
+    assert_eq!(snapshot(&root, true), before_b);
+    put(&root, "f2", b"x");
+
     put(&root, "f3", b"x");
     let before2 = snapshot(&root, true);
     let grown = run(&root, &options).unwrap();
@@ -481,7 +489,7 @@ fn only_the_user_route_builds_an_approval() {
 // L2: the scanner's own code has no call that creates, changes, moves or deletes anything.
 #[test]
 fn the_scanner_has_no_write_call() {
-    const BANNED: [&str; 18] = [
+    const BANNED: [&str; 26] = [
         "fs::write",
         "File::create",
         "OpenOptions",
@@ -500,6 +508,14 @@ fn the_scanner_has_no_write_call() {
         "set_times",
         "Command::new",
         "write_all",
+        "File::options",
+        ".write(",
+        ".append(",
+        ".create(",
+        ".truncate(true)",
+        "Command",
+        "process::",
+        "set_readonly",
     ];
     let code: String = include_str!("scan.rs").lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
     let found: Vec<&str> = BANNED.iter().copied().filter(|b| code.contains(b)).collect();
