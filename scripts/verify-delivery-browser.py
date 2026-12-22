@@ -241,12 +241,106 @@ def verify_relay(page, url, width):
     assert sum(t['title']=='实现预约接口' for t in rows)==1
     print('PASS relay browser → reassign only → confirm continuation → 1 reused / 1 new',width,flush=True)
 
+def picture_plan(page, name, width):
+    """The plan card in both themes, at the approve button."""
+    for theme in ('light','dark'):
+        page.emulate_media(color_scheme=theme)
+        page.wait_for_function('t=>document.documentElement.dataset.theme===t',arg=theme)
+        page.get_by_role('button',name='确认方案，立即派发').scroll_into_view_if_needed()
+        page.wait_for_timeout(300)
+        page.screenshot(path=str(out/f'local-plan-{name}-{theme}-{width}.png'))
+
+def verify_folder_states(page, url, temp, width):
+    """What the card says while the kernel is asked, when it cannot tell, for a disk that takes no changes, and after a change."""
+    confirm=page.get_by_role('button',name='确认方案，立即派发')
+    notice=page.get_by_test_id('local-folder-notice')
+    asking=page.get_by_test_id('local-folder-asking')
+    unknown=page.get_by_test_id('local-folder-unknown')
+    retry=page.get_by_role('button',name='重试',exact=True)
+    held=[]
+    approvals=[]
+    mode={'now':'hold'}
+    def inspect(route):
+        now=mode['now']
+        if now=='hold': held.append(route); return
+        if now=='fail': route.fulfill(status=500,json={'error':'fixture failure'}); return
+        body=route.fetch().json()
+        if now=='git': body.update(kind='git',project=None)
+        if now=='no': body['volume'].update(writeBack='no',fileSystem='exFAT')
+        route.fulfill(json=body)
+    def answer(now):
+        mode['now']=now
+        while held: inspect(held.pop())
+    def refuse(route):
+        approvals.append(1)
+        route.fulfill(status=409,json={'error':'fixture stop'})
+    page.route('**/api/local-projects/inspect',inspect)
+    page.route('**/plan/approve',refuse)
+    page.reload()
+    connect(page,temp)
+    expect(asking).to_have_text('正在确认这个项目的类型')
+    expect(page.get_by_role('status').filter(has_text='正在确认这个项目的类型')).to_have_count(1)
+    expect(confirm).to_be_disabled()
+    expect(notice).to_have_count(0)
+    confirm.click(force=True)
+    picture_plan(page,'asking',width)
+    # Enter is down while the button becomes available: it neither takes the focus nor is pressed.
+    page.evaluate('document.activeElement.blur()')
+    page.keyboard.down('Enter')
+    answer('fail')
+    expect(unknown).to_be_visible()
+    expect(confirm).to_be_enabled()
+    for _ in range(3): page.keyboard.down('Enter')
+    page.keyboard.up('Enter')
+    assert not confirm.evaluate('(b)=>b===document.activeElement'),'the approve button took the focus'
+    assert confirm.get_attribute('aria-describedby')==unknown.get_attribute('id')
+    expect(notice).to_have_count(0)
+    picture_plan(page,'unknown',width)
+    # Asked again by the keyboard: the place is kept while it runs, and never handed to the approve button.
+    mode['now']='hold'
+    retry.focus()
+    page.keyboard.press('Enter')
+    expect(asking).to_be_visible()
+    expect(confirm).to_be_disabled()
+    expect(retry).to_be_focused()
+    answer('no')
+    expect(notice).to_contain_text('（exFAT 格式）不支持安全写回')
+    expect(notice).not_to_contain_text('直接写进')
+    expect(retry).to_have_count(0)
+    expect(confirm).to_be_enabled()
+    assert not confirm.evaluate('(b)=>b===document.activeElement'),'the approve button took the focus'
+    picture_plan(page,'no',width)
+    # The kernel's own event (this call changes nothing) makes a card on screen ask again, also with the button focused.
+    project=page.kernel_get(url+'api/local-projects').json()['projects'][0]['id']
+    def changed():
+        assert page.kernel_post(url+f'api/local-projects/{project}/cancel').ok
+    confirm.focus()
+    mode['now']='hold'
+    changed()
+    expect(confirm).to_be_disabled()
+    answer('git')
+    expect(confirm).to_be_enabled()
+    expect(notice).to_have_count(0)
+    expect(asking).to_have_count(0)
+    page.keyboard.press('Enter')
+    assert not confirm.evaluate('(b)=>b===document.activeElement'),'the approve button took the focus back'
+    mode['now']='ok'
+    changed()
+    expect(notice).to_contain_text('直接写进你的文件夹')
+    page.wait_for_timeout(300)
+    assert approvals==[],approvals
+    page.unroute('**/plan/approve')
+    page.unroute('**/api/local-projects/inspect')
+    print('PASS local folder plan: asking, unknown, retry, no write-back, changed on screen',width,flush=True)
+
 def verify_local_plan(page, url, width):
     """The plan card of a local folder: what approving does is told above the button; no key pressed elsewhere approves."""
     notice=page.get_by_test_id('local-folder-notice')
     confirm=page.get_by_role('button',name='确认方案，立即派发')
-    expect(notice).to_be_visible()
-    for part in ['通过验收的改动会直接写进你的文件夹“读书笔记 & 草稿 (2026) NotesWithoutABreak','最近 20 次、30 天内','一个文件都不写，先停下来问你']:
+    # Before anything is scrolled: who types the approval into the box below has the whole notice in view.
+    expect(notice).to_be_in_viewport(ratio=1)
+    expect(page.get_by_test_id('composer-textarea')).to_be_in_viewport()
+    for part in ['通过验收的改动会直接写进你的文件夹“读书笔记 & 草稿 (2026) NotesWithoutABreak','最近 20 次、30 天内','一个文件都不写，先停下来问你','有不能写回的内容时','还不知道这个文件夹所在的磁盘支不支持安全写回']:
         expect(notice).to_contain_text(part)
     assert confirm.get_attribute('aria-describedby')==notice.get_attribute('id')
     description=' '.join(notice.inner_text().split())
@@ -254,13 +348,7 @@ def verify_local_plan(page, url, width):
     assert notice.evaluate('(n)=>n.scrollWidth<=n.clientWidth && n.getBoundingClientRect().right<=n.parentElement.getBoundingClientRect().right')
     assert notice.bounding_box()['y']+notice.bounding_box()['height']<=confirm.bounding_box()['y']
     assert not confirm.evaluate('(b)=>b===document.activeElement'),'the approve button has the focus by itself'
-    for theme in ('light','dark'):
-        page.emulate_media(color_scheme=theme)
-        page.wait_for_function('t=>document.documentElement.dataset.theme===t',arg=theme)
-        notice.scroll_into_view_if_needed()
-        page.wait_for_timeout(300)
-        page.screenshot(path=str(out/f'local-plan-{theme}-{width}.png'))
-        notice.locator('..').screenshot(path=str(out/f'local-plan-notice-{theme}-{width}.png'))
+    picture_plan(page,'ok',width)
     approvals=[]
     def stop(route):
         approvals.append(route.request.post_data_json)
@@ -308,8 +396,8 @@ def verify(browser, case):
         url=f'http://127.0.0.1:{port}/'
         try:
             assert any(line.startswith('AF_READY') for line in proc.stdout),'fixture did not start'
-            for width in ([1280] if case=='RELAY' else [1280,1440]):
-                page=browser.new_page(viewport={'width':width,'height':860},locale='zh-CN')
+            for width in ([1280] if case=='RELAY' else [1440,900,390] if case=='LOCAL_PLAN' else [1280,1440]):
+                page=browser.new_page(viewport={'width':width,'height':860},locale='zh-CN',color_scheme='light')
                 page.set_default_timeout(6000)
                 issues=[]
                 page.on('pageerror',lambda e:issues.append(str(e)))
@@ -329,6 +417,7 @@ def verify(browser, case):
                     continue
                 if case=='LOCAL_PLAN':
                     verify_local_plan(page,url,width)
+                    verify_folder_states(page,url,temp,width)
                     assert not issues,issues
                     page.close()
                     continue

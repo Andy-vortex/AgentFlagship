@@ -49,6 +49,7 @@ import { describeFailure, type ActionId, type UiError } from '../api/errors';
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 import { routeWorldEvent } from '../world/events';
 import { routeOrgEvent } from '../org/store';
+import { folderLookup } from './folderLookup';
 
 // The old 3D engine kept a scene theme and a quality level in localStorage. The new office has
 // neither setting; drop the two keys once, quietly, so nothing stale is left behind.
@@ -685,6 +686,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   handleWsEvent: (event) => {
     if (routeWorldEvent(event)) return;
     if (routeOrgEvent(event)) return;
+    if (event.type === 'LOCAL_PROJECT_UPDATED') folderLookup.projectChanged(event);
     const state = get();
     if (['SESSION_RESUMED','SESSION_UPDATED','THREAD_UPDATED','MESSAGE_ADDED','MESSAGE_UPDATED','BATCH_REVIEW_UPDATED'].includes(event.type)) {
       refreshBoardSoon();

@@ -265,8 +265,8 @@ export const apiClient = {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/deliveries/${encodeURIComponent(runId)}/undo`, { method: 'POST', body: JSON.stringify(body) });
   },
   /** What the kernel knows about this folder: a Git project, or a registered local folder project. Writes nothing. */
-  inspectLocalFolder(path: string): Promise<LocalFolderInspection> {
-    return requestJson('/api/local-projects/inspect', { method: 'POST', body: JSON.stringify({ path }) });
+  inspectLocalFolder(path: string, signal?: AbortSignal): Promise<LocalFolderInspection> {
+    return requestJson('/api/local-projects/inspect', { method: 'POST', body: JSON.stringify({ path }), signal });
   },
   checkDelivery({sessionId,runId,revision,candidate}: DeliveryReceipt): Promise<{ok:true;duplicate:boolean}> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/deliveries/${encodeURIComponent(runId)}/check`, {

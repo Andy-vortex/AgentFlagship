@@ -7,8 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { ChatMessage, LocalFolderInspection, LocalProject, PlanPayload } from '@agent-office/shared';
-import { createFolderLookup, folderName, registeredFolder } from '../src/utils/localFolderProject.ts';
+import type { ChatMessage, LocalFolderInspection, LocalProject, LocalWriteBack, PlanPayload } from '@agent-office/shared';
+import { createFolderLookup, folderName } from '../src/utils/localFolderProject.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const memory = new Map<string, string>();
@@ -24,27 +24,32 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { PlanApprovalCard } = await vite.ssrLoadModule('/src/components/PlanCards.tsx');
-const { ApproveButton, folderLookup } = await vite.ssrLoadModule('/src/components/PlanApproval.tsx');
+const { ApproveButton, FolderNotice } = await vite.ssrLoadModule('/src/components/PlanApproval.tsx');
+const { folderLookup } = await vite.ssrLoadModule('/src/store/folderLookup.ts');
 const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
 const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
 /** A server render reads the store's initial state, so that is the one to change. */
 const inStore = (state: object) => Object.assign(useOfficeStore.getInitialState(), state);
 
-const answer = (kind: LocalFolderInspection['kind'], path?: string) =>
-  ({ kind, reason: null, project: path ? { id: 'p', path } as LocalProject : null }) as LocalFolderInspection;
+const answer = (kind: LocalFolderInspection['kind'], path?: string, writeBack: LocalWriteBack = 'yes', fileSystem: string | null = null) =>
+  ({ kind, reason: null, project: path ? { id: 'p', path } as LocalProject : null, volume: { writeBack, fileSystem } }) as LocalFolderInspection;
 
 const plan = (over: Partial<PlanPayload> = {}) => ({
   planId: 'plan-1', planMarkdown: '', revisionCount: 0, status: 'PENDING',
   proposedTasks: [{ id: 'a', title: '改说明', agentId: 'codex', agentName: 'codex', targetFiles: ['说明.txt'], dependsOn: [] }], ...over,
 }) as unknown as PlanPayload;
 
-/** The card of a session in `workspace`, after the kernel said what that folder is. */
-async function card(workspace: string, inspection: LocalFolderInspection, over: Partial<PlanPayload> = {}): Promise<string> {
-  apiClient.inspectLocalFolder = async (path: string) => { assert.equal(path, workspace); return inspection; };
+/** The card of a session in `workspace` with what is known of that folder now. */
+function shown(workspace: string, over: Partial<PlanPayload> = {}): string {
   inStore({ activeSession: { id: 's', workspacePath: workspace } });
-  await folderLookup.refresh(workspace);
   const message = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
   return renderToStaticMarkup(React.createElement(PlanApprovalCard, { message, plan: plan(over) }));
+}
+/** The same, after the kernel said what that folder is. */
+async function card(workspace: string, inspection: LocalFolderInspection, over: Partial<PlanPayload> = {}): Promise<string> {
+  apiClient.inspectLocalFolder = async (path: string) => { assert.equal(path, workspace); return inspection; };
+  await folderLookup.ask(workspace);
+  return shown(workspace, over);
 }
 
 /** The notice's element, from its opening tag to the row of buttons, and its words. */
@@ -54,6 +59,8 @@ function notice(html: string) {
   const inner = html.slice(html.indexOf(tag) + tag.length, html.indexOf('<button', html.indexOf(tag)));
   return { id, inner, text: inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() };
 }
+const words = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+const UNKNOWN = '没能确认这个项目是不是本地文件夹。 如果是，确认后，成员做完并通过验收的改动会直接写进你的文件夹，不会再问你一次。';
 const approve = (html: string) => /<button[^>]*>(?:(?!<\/button>).)*确认方案，立即派发/.exec(html)?.[0].match(/<button[^>]*>/g)?.at(-1) ?? '';
 
 beforeEach(() => inStore({ activeSession: null, sessions: [] }));
@@ -64,8 +71,8 @@ test('a local folder: the card says what approving does, word for word, with the
     '确认后，成员做完并通过验收的改动会直接写进你的文件夹“读书笔记”，不会再问你一次。'
     + '被改掉或删掉的文件会先在这台电脑上存一份，写完后可以在交付回执里撤销（只保留最近 20 次、30 天内的）。 '
     + '你在这期间自己改过的文件不会被盖掉：成员也改了同一个时，这次一个文件都不写，先停下来问你。 '
+    + '成果里有不能写回的内容时（例如链接、名字像密钥的新文件），这一次整次不写。 '
     + '这一轮中途断过、你点了继续的，写之前也会再问你。');
-  assert.doesNotMatch(notice(html)!.text, /内部副本|内核|journal|\brun\b/i);
 });
 
 test('screen readers: the approve button is described by the notice, which stands before it', async () => {
@@ -75,12 +82,65 @@ test('screen readers: the approve button is described by the notice, which stand
   assert.ok(html.indexOf(`id="${id}"`) < html.indexOf('确认方案，立即派发'));
 });
 
-test('a Git project, a folder nobody registered and an unknown one: no notice, nothing to describe', async () => {
-  for (const [folder, inspection] of [['/git', answer('git')], ['/plain', answer('localFolder')], ['/gone', answer('unsupported')]] as const) {
+test('a disk that cannot be written back to: never says the changes go into the folder, says where they are', async () => {
+  const html = await card('/usb/notes', answer('localFolder', '/usb/notes', 'no', 'exFAT'));
+  assert.equal(notice(html)?.text,
+    '你的文件夹“notes”所在的磁盘（exFAT 格式）不支持安全写回：确认后成员照样会做，但改动写不回去，你的文件夹保持原样。'
+    + '成果留在本软件里：在成员交付的“看过程”里点“看改动”，可以逐个文件看改了什么（太长的只显示开头，图片等看不到内容），要用得自己抄过去。'
+    + '想让改动直接进文件夹，建议先换成电脑自带磁盘上的文件夹，再重新派工。');
+  assert.doesNotMatch(notice(await card('/usb/notes', answer('localFolder', '/usb/notes', 'no')))!.text, /格式|null/);
+  assert.doesNotMatch(approve(html), /disabled=""/);
+});
+
+test('a disk nobody knows about: the full notice and what happens when it cannot take the changes', async () => {
+  const known = notice(await card('/a/notes', answer('localFolder', '/a/notes', 'yes')))!.text;
+  const unknown = notice(await card('/a/notes', answer('localFolder', '/a/notes', 'unknown')))!.text;
+  const extra = '还不知道这个文件夹所在的磁盘支不支持安全写回。如果不支持，这一次整次不写，你的文件夹保持原样。'
+    + '成果留在本软件里：在成员交付的“看过程”里点“看改动”，可以逐个文件看改了什么（太长的只显示开头，图片等看不到内容），要用得自己抄过去。';
+  assert.equal(unknown.replace(extra, ''), known);
+  assert.notEqual(unknown, known);
+  // A kernel that says nothing about the disk is not a kernel that says yes.
+  assert.equal(notice(await card('/a/notes', { ...answer('localFolder', '/a/notes'), volume: undefined } as unknown as LocalFolderInspection))!.text, unknown);
+});
+
+test('no word of the program\'s inside in any of the texts', async () => {
+  for (const writeBack of ['yes', 'no', 'unknown'] as const) {
+    assert.doesNotMatch(notice(await card('/a/notes', answer('localFolder', '/a/notes', writeBack)))!.text, /内部副本|内核|journal|\brun\b/i);
+  }
+});
+
+test('while the kernel is asked: the approve button cannot be pressed and a status line says why', () => {
+  const html = shown('/never/asked');
+  assert.match(html, /<div role="status"><p id="([^"]+)"[^>]*>正在确认这个项目的类型<\/p><\/div>/);
+  const id = /<p id="([^"]+)" data-testid="local-folder-asking"/.exec(html)![1];
+  assert.match(approve(html), /disabled=""/);
+  assert.match(approve(html), new RegExp(`aria-describedby="${id}"`));
+  // Asking for another plan writes nothing and does not wait.
+  assert.doesNotMatch(shown('/never/asked', { proposedTasks: [] }), /正在确认这个项目的类型/);
+  assert.doesNotMatch(shown('/never/asked', { proposedTasks: [] }), /<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*重新想一次/);
+});
+
+test('when nobody could tell: the careful notice, another try, and the button can be pressed', async () => {
+  apiClient.inspectLocalFolder = () => Promise.reject(new Error('500'));
+  await folderLookup.ask('/fails');
+  for (const html of [shown('/fails'), await card('/unplugged', answer('unsupported')), shown('')]) {
+    assert.ok(words(html).includes(UNKNOWN), words(html));
+    const id = /<div id="([^"]+)" data-testid="local-folder-unknown"/.exec(html)![1];
+    assert.match(approve(html), new RegExp(`aria-describedby="${id}"`));
+    assert.doesNotMatch(approve(html), /disabled=""/);
+  }
+  assert.match(shown('/fails'), /<button[^>]*>重试<\/button>/);
+  // Without a workspace there is nothing to ask again.
+  assert.doesNotMatch(shown(''), />重试</);
+});
+
+test('a Git project and a folder nobody registered: no notice, nothing to describe, the button can be pressed', async () => {
+  for (const [folder, inspection] of [['/git', answer('git')], ['/plain', answer('localFolder')]] as const) {
     const html = await card(folder, inspection);
     assert.notEqual(approve(html), '', folder);
     assert.equal(notice(html), null, folder);
-    assert.doesNotMatch(approve(html), /aria-describedby/, folder);
+    assert.doesNotMatch(html, /没能确认|正在确认/, folder);
+    assert.doesNotMatch(approve(html), /aria-describedby|disabled=""/, folder);
   }
 });
 
@@ -109,21 +169,87 @@ test('the name is the last part of the path, by the rules of its own system', ()
   assert.equal(folderName('/'), '/');
 });
 
-test('the kernel\'s answer: a failed question keeps the last one, a changed one tells the cards', async () => {
-  assert.equal(registeredFolder({ ...answer('git'), project: { path: '/x' } as LocalProject }), null);
-  let reply: () => Promise<LocalFolderInspection> = async () => answer('localFolder', '/real/x');
-  const lookup = createFolderLookup(() => reply());
-  let told = 0;
-  const stop = lookup.subscribe(() => { told += 1; });
-  assert.equal(lookup.get('/x'), undefined);
-  await lookup.refresh('/x');
-  reply = () => Promise.reject(new Error('offline'));
-  await lookup.refresh('/x');
-  assert.deepEqual([lookup.get('/x'), told], ['/real/x', 1]);
-  reply = async () => answer('git');
-  await lookup.refresh('/x');
-  assert.deepEqual([lookup.get('/x'), told], [null, 2]);
-  stop();
+test('every question starts over: asking, then the latest answer only, told to the cards', async () => {
+  const replies: Array<(reply: LocalFolderInspection | Error) => void> = [];
+  const lookup = createFolderLookup(() => new Promise((resolve, reject) => {
+    replies.push(reply => (reply instanceof Error ? reject(reply) : resolve(reply)));
+  }));
+  const states: string[] = [];
+  lookup.subscribe(() => states.push(lookup.get('/x').state));
+  assert.equal(lookup.get('/x').state, 'asking');
+  const first = lookup.ask('/x');
+  const second = lookup.ask('/x');
+  replies[1](answer('localFolder', '/real/x', 'no', 'exFAT'));
+  await second;
+  replies[0](answer('git'));
+  await first;
+  assert.deepEqual(lookup.get('/x'), { state: 'local', id: 'p', path: '/real/x', writeBack: 'no', fileSystem: 'exFAT' });
+  const third = lookup.ask('/x');
+  assert.equal(lookup.get('/x').state, 'asking');
+  replies[2](new Error('offline'));
+  await third;
+  assert.deepEqual(states, ['asking', 'asking', 'local', 'asking', 'failed']);
+});
+
+test('a kernel that does not answer in time counts as failed', async () => {
+  const lookup = createFolderLookup((_path, signal) => new Promise((resolve, reject) => {
+    // Nobody waits for this one: without the limit the late answer would count, and the test would say so.
+    const late = setTimeout(() => resolve(answer('git')), 5_000);
+    signal.addEventListener('abort', () => { clearTimeout(late); reject(signal.reason); });
+  }), 1);
+  await lookup.ask('/x');
+  assert.equal(lookup.get('/x').state, 'failed');
+});
+
+test('a card on screen is asked again when a local folder project changes, through the office event', async () => {
+  const asked: string[] = [];
+  let reply = answer('localFolder');
+  apiClient.inspectLocalFolder = async (path: string) => { asked.push(path); return reply; };
+  const changed = async (id: string, path: string) => {
+    useOfficeStore.getState().handleWsEvent({ type: 'LOCAL_PROJECT_UPDATED', id, project: null });
+    const now = folderLookup.get(path).state;
+    await new Promise(setImmediate);
+    return now;
+  };
+  const leave = folderLookup.watch('/on/screen');
+  await folderLookup.ask('/on/screen');
+  assert.equal(folderLookup.get('/on/screen').state, 'other');
+  // Registered while the card is there: the button waits, then the notice is there.
+  reply = answer('localFolder', '/on/screen');
+  assert.equal(await changed('p', '/on/screen'), 'asking');
+  assert.match(notice(shown('/on/screen'))!.text, /直接写进你的文件夹“screen”/);
+  // Another project's news does not concern it; its own does.
+  assert.equal(await changed('another', '/on/screen'), 'local');
+  assert.equal(asked.length, 2);
+  reply = answer('localFolder');
+  await changed('p', '/on/screen');
+  assert.equal(folderLookup.get('/on/screen').state, 'other');
+  leave();
+  // Nobody looks any more: not asked, and the next card does not start from an old answer.
+  await changed('p', '/on/screen');
+  assert.deepEqual([asked.length, folderLookup.get('/on/screen').state], [3, 'asking']);
+});
+
+test('the retry button asks again', () => {
+  let asked = 0;
+  const button = (state: string) => {
+    let found: { props: { onClick: () => void } } | undefined;
+    const Probe = () => {
+      const tree = FolderNotice({ id: 'n', folder: { state }, onRetry: () => { asked += 1; } });
+      const walk = (node: any): void => {
+        if (Array.isArray(node)) return node.forEach(walk);
+        if (node?.type === 'button') found = node;
+        if (node?.props) walk(node.props.children);
+      };
+      walk(tree);
+      return tree;
+    };
+    renderToStaticMarkup(React.createElement(Probe));
+    return found;
+  };
+  button('failed')!.props.onClick();
+  assert.equal(asked, 1);
+  assert.deepEqual([button('asking'), button('other')], [undefined, undefined]);
 });
 
 test('the approve button never takes the focus by itself and ignores a key that is held down', () => {

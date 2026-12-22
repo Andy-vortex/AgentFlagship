@@ -13,7 +13,8 @@ import { sanitizePlanMarkdownForDisplay } from './ChatFormatting';
 import { useSmoothStreamText } from './ChatStreaming';
 import { MemberAvatar } from './MemberAvatar';
 import { PlanMember } from './PlanMember';
-import { ApproveButton, LocalFolderNotice, useLocalFolder } from './PlanApproval';
+import { ApproveButton, FolderNotice, useLocalFolder } from './PlanApproval';
+import { folderLookup } from '../store/folderLookup';
 import { MemberMessage, messageAction } from './MemberMessage';
 import { planLead } from '../utils/teamVoice';
 
@@ -90,7 +91,9 @@ export const PlanApprovalCard: React.FC<{
   const workspace = useOfficeStore((s) =>
     (s.activeSession?.id === message.sessionId ? s.activeSession : s.sessions.find((x) => x.id === message.sessionId))?.workspacePath);
   // Only a card that waits for the user's yes has something to tell.
-  const localFolder = useLocalFolder(isPending && count > 0 ? workspace : undefined);
+  const asksForYes = isPending && count > 0;
+  const folder = useLocalFolder(asksForYes ? workspace : undefined);
+  const askingFolder = asksForYes && folder.state === 'asking';
   const noticeId = useId();
   const lead = planLead(plan, hasDetails);
   const statusWord = isPending ? (
@@ -127,7 +130,7 @@ export const PlanApprovalCard: React.FC<{
   }
 
   const handlePlanAction = async () => {
-    if(overBudget || checkingTeam || editingTeam) return;
+    if(overBudget || checkingTeam || editingTeam || askingFolder) return;
     setSubmitting(true);
     try {
       if (plan.proposedTasks.length === 0) {
@@ -342,7 +345,7 @@ export const PlanApprovalCard: React.FC<{
             </form>
           ) : (
             <>
-            {localFolder && <LocalFolderNotice id={noticeId} path={localFolder} />}
+            {asksForYes && <FolderNotice id={noticeId} folder={folder} onRetry={workspace ? () => void folderLookup.ask(workspace) : undefined} />}
             <div className="flex flex-wrap items-center gap-2">
               {(selection || team) && <p className="w-full text-ao-body text-ao-primary">确认后生效：{choices.map(c=>c.taskId+' → '+(c.member ?? '默认调度')).join('；')}</p>}
               {editingTeam && <p role="status" className="w-full text-ao-body text-amber-700 dark:text-amber-300">请先校验并套用，或清除团队模板后按默认方案派发。</p>}
@@ -350,8 +353,8 @@ export const PlanApprovalCard: React.FC<{
               <ApproveButton
                 label={count ? '确认方案，立即派发' : '重新想一次'}
                 ready={count > 0}
-                disabled={submitting || overBudget || checkingTeam || editingTeam}
-                describedBy={localFolder ? noticeId : undefined}
+                disabled={submitting || overBudget || checkingTeam || editingTeam || askingFolder}
+                describedBy={asksForYes && folder.state !== 'other' ? noticeId : undefined}
                 onApprove={() => void handlePlanAction()}
               />
               <button
