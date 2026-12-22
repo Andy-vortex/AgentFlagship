@@ -17,7 +17,7 @@ import { BoardSigns, DoorLeaf, InstancedFurniture, PlacedFurniture, RoomShell, W
 import { DeskOrnaments } from './DeskOrnaments';
 import { RoomWingsGlow, RoomWingsShell } from './RoomWings';
 import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
-import { DecorLayer } from './DecorLayer';
+import { DecorLayer, LampGlow } from './DecorLayer';
 import { FLOOR_PX, paintFloor } from './decorPaint.ts';
 import { roomPalette, shellMeshTint, themedScreenLook, type RoomPalette, type RoomTheme } from './palette.ts';
 
@@ -245,6 +245,7 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
         extraChairs={extraChairs}
       />
       <PlacedFurniture pieces={pieces} />
+      <LampGlow pieces={pieces} lamps={light.lamps} theme={theme} />
       <DeskOrnaments desks={desks} />
     </group>
   );
