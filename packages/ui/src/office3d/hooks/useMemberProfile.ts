@@ -64,6 +64,12 @@ function baseLooks(): Looks {
   return demoLooks;
 }
 
+/** Benchmark mode only (BENCH_CHANGE_EVENT): reads the test/demo global again. */
+export function rereadDemoLooks(): void {
+  demoLooks = null;
+  for (const l of listeners) l();
+}
+
 // ---- Trying on (换装, block B15) ----------------------------------------------------------------
 
 /** One item tried on by one member: shown in the 3D office only, never stored or sent. */

@@ -108,7 +108,7 @@
 
 1. 只用能查到来源和 CC0 许可的模型。放进 `packages/ui/public/models/furniture/`。
 2. 在 `logic/furniture.ts` 的 `FURNITURE_MODELS` 里加一行；不在这里的文件不会被加载（`isAllowedModelPath`、`isAllowedResourceUrl`）。
-   已入库但还没画的模型放在 `STAGED_FURNITURE_MODELS`（家具）、`STAGED_CHARACTER_MODELS`（人物，`logic/profile.ts`）、`STAGED_ACCESSORY_MODELS`（配件）里：加载器允许，但商店、布置、换装都看不到。接进画面的块把它挪进 `FURNITURE_MODELS` / `CHARACTER_MODELS`，并在同一次改动里给 `ASSETS.json` 的 `assetKeys` 加键。
+   已入库但还没画的模型放在 `STAGED_FURNITURE_MODELS`（家具）、`STAGED_CHARACTER_MODELS`（人物，`logic/profile.ts`）里：加载器允许，但商店、布置、换装都看不到。接进画面的块把它挪进 `FURNITURE_MODELS` / `CHARACTER_MODELS`，并在同一次改动里给 `ASSETS.json` 的 `assetKeys` 加键。
 3. 要让用户在“布置办公室”里摆，就在 `OPTIONAL_PIECES` 里加一项，给中文名、存储用的预设坐标（`spots`）和对应的房间位置名（`anchors`，在 `logic/officePlan.ts` 的 `planOfficeRoom` 里按房间算）。
 4. 在 `ASSETS.json` 的 `files` 里登记（来源、sha256、包内路径），`node scripts/assets-notices.mjs --write` 重新生成 `THIRD-PARTY-NOTICES.md` 第 2 节，再在 `LICENSE-CC0.txt` 补文件名。
 5. 跑 `pnpm test`：`settings.test.ts` 会检查模型目录里的文件和白名单完全一致。
@@ -128,6 +128,8 @@
 ## 外观、换装和商店（`logic/appearance.ts`、`ui/WardrobePanel.tsx`、`components/world/ShopPanel.tsx`）
 
 - 每位成员的样子 = 人物底模 + 六个位置（上衣、下装、头饰、脸部、手持、工位摆件）。戴帽子时帽檐以上的头发收进帽子，戴眼镜或口罩时收起人物自带的眼镜或胡子（`scene/hiddenPieces.ts`）。手持的东西走动和站着时拿在右手，坐到自己工位上就放在鼠标右边。世界资料里没装备的位置、或装的东西界面还不认识（目录比界面新），都退回由成员 id 算出的默认样子，开发时在控制台提醒一次，不报错。工位摆件立在自己桌子靠前、远离鼠标的那个角上。
+- 每样东西有近、远两版（`logic/detail.ts`）。平时看全屋一律是远版：人物的三角形约减一半（`scene/simplify.ts` 只换索引，骨架、材质、顶点都是原模型的），配件是单独画的简版（`scene/farShapes.ts`，每人一整套最多 104 个三角形：头 48、脸 16、手 24、桌 16）。镜头推近后，画面里离镜头最近的几个人（6 个，三级起的大办公室 4 个）和工位摆件（12 件，大办公室 6 件）换成近版。加一件配件要两版都画，`test/office3d/farView.test.ts` 会查。
+- 两个模型包各自的 `colormap.png` 全局只留一份，按引用计数释放（`scene/sharedTextures.ts`）。气球每帧跟着手走，但始终朝上（`HeldItem.follow`）。
 - 世界资料加载好以后，`hooks/useWorldLooks.ts` 把所有成员资料和目录交给 `setWorldLooks`，之后每次变化都再交一次；换装是乐观更新，内核拒绝时人会换回原来的样子。
 - 换装（工具栏「换装」）：选一位成员，镜头推近到这个人（借 `CameraRig` 现有的 `focusId`，不改它）；点已拥有的就穿上，再点一次换回默认。没买的可以「试穿」：只改画面（`setLookPreview`），不写进任何数据，关掉面板就没了。
 - 内核收九个槽位：上面五个，加手持、椅子、显示器、桌面。后四个在换装里只有「有东西可换」（目录在卖，或成员已经有）时才出现；界面还画不出的件照样能换上，写明先显示默认样子。
@@ -138,4 +140,4 @@
 
 职位（`logic/positions.ts`）只决定坐哪张工位（职级 1–2 坐高管室或第一排，3–4 坐每排最左）、名片和列表里的头衔、工牌颜色；名牌仍是名字和状态两行，没有职位的人和以前一样。0 级办公室不会因为头衔多出工位排。测试时在页面打开前设 `window.__AO_ORG_FIXTURE__ = 'demo'`，用页面自带的假组织架构。
 
-截图脚本还可以在页面打开前设 `window.__AO_OFFICE3D_TEAM__ = 8`（0–20 的整数），让 3D 视图画一组替身成员，用来看 2、8、12、20 人的房间。性能脚本 `scripts/verify-office3d-perf.mjs` 另设 `window.__AO_OFFICE3D_BENCH__ = true`：画布每帧都渲染、不再自动降画质，并在 `window.__AO_OFFICE3D_STATS__.frame` 里写上一帧的 draw call（主通道、阴影通道分开）、三角形、几何体、贴图、program 数，在 `gpuBytesEstimate` 里写显存估算；上限见 `scripts/office3d-budget.json`。不设时这些都不运行。这只是页面上的一个变量：内核、存储、网址里的内容都进不来，也不会写回任何设置；不设时不起作用。
+截图脚本还可以在页面打开前设 `window.__AO_OFFICE3D_TEAM__ = 8`（0–20 的整数），让 3D 视图画一组替身成员，用来看 2、8、12、20 人的房间。性能脚本 `scripts/verify-office3d-perf.mjs` 另设 `window.__AO_OFFICE3D_BENCH__ = true`：画布每帧都渲染、不再自动降画质，并在 `window.__AO_OFFICE3D_STATS__.frame` 里写上一帧的 draw call（主通道、阴影通道分开）、三角形、几何体、贴图、program 数，在 `gpuBytesEstimate` 里写显存估算；上限见 `scripts/office3d-budget.json`。不设时这些都不运行。脚本还在同一套上限下量最坏情形（20 人各穿最重的一套、每人都不同、最重的装修、两者一起，L0、L3、L5、L6，外加推近），并在全员换装 30 次、换装修 30 次后核对资源数和原来完全一样；它改了上面两个变量后在 `window` 上发 `ao-office3d-bench-change`，视图就重新读一遍（只在性能模式下监听）。这只是页面上的一个变量：内核、存储、网址里的内容都进不来，也不会写回任何设置；不设时不起作用。
