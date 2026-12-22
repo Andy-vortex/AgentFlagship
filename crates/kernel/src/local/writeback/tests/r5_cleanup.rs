@@ -259,16 +259,26 @@ fn r5_a_replaced_directory_that_is_not_ours_is_kept() {
         let mut req = mk_req(&id, &root, vec![mk_modify("a.txt", blob_id_bytes(b"old0"), s0, n0)]);
         req.changes[0].keep_replaced = true;
         req.replaced_dir = Some(rep.to_path_buf());
-        make_dir_link(&rep.join(&id), &rep.join("gone"));
+        // Made by "another run" during the hard-link probe, after the check of the id.
+        let theirs = rep.join(&id);
+        let made = theirs.clone();
+        let hooks = TestHooks {
+            no_hard_links_for: Some(Arc::new(move |_: &str| {
+                fs::create_dir_all(&made).unwrap();
+                fs::write(made.join("a.txt"), b"theirs").unwrap();
+                false
+            })),
+            ..Default::default()
+        };
         let before = snapshot(&root);
-        let out = plain_writer().apply(&data, &req);
+        let out = writer(hooks).apply(&data, &req);
         if conflict {
             assert!(matches!(out, Ok(Outcome::Conflicts(_))), "{out:?}");
         } else {
             let said = matches!(&out, Ok(Outcome::Refused(r)) if matches!(&r[0].reason, RefusalReason::BadRequest(m) if m == "replaced id already exists"));
             assert!(said, "{out:?}");
         }
-        assert!(fs::symlink_metadata(rep.join(&id)).is_ok(), "{case}: deleted what is not ours");
+        assert_eq!(fs::read(theirs.join("a.txt")).unwrap(), b"theirs", "{case}: touched what is not ours");
         assert!(!data.join(&id).exists());
         assert_eq!(snapshot(&root), before);
     }
