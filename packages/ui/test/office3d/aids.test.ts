@@ -12,7 +12,7 @@ import { SEAT_Y, type Spot } from '../../src/office3d/logic/layout.ts';
 import { DEFAULT_OFFICE_WORLD, planOfficeRoom, type OfficeLevel } from '../../src/office3d/logic/officePlan.ts';
 import { CHARACTER_MODELS, statureOf } from '../../src/office3d/logic/profile.ts';
 import { AID_TURN, aidParts, type AidPlace } from '../../src/office3d/scene/aids.ts';
-import { accessoryResourceCount, dressPerson, giveAid } from '../../src/office3d/scene/dress.ts';
+import { accessoryResourceCount, dressPerson, giveAid, keepAid } from '../../src/office3d/scene/dress.ts';
 import { chairParts } from '../../src/office3d/scene/instancing.ts';
 import { CHEER_SECONDS, CLIPS, HoldingArm, aidSwing, baseClip, emoteClip, hopHeight, shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
 
@@ -161,6 +161,38 @@ test('a cane, a white cane and a crutch reach the floor from the left hand, and 
     }
   }
   assert.deepEqual(accessoryResourceCount(), { geometries: 0, materials: 0 });
+});
+
+test('sitting down puts the cane aside and frees the arm, getting up takes it again; the person on screen is drawn by this rule', () => {
+  const model = CHARACTER_MODELS[0];
+  const walking = { walking: true, swing: true, elapsed: 0.1 };
+  const still = { walking: false, swing: true, elapsed: 0 };
+  for (const aid of HELD) {
+    const p = person(model, SEAT_Y);
+    const worn = giveAid(p.root, model, aid)!;
+    const arm = new HoldingArm(p.bone('arm-left'), AID_TURN);
+    p.pose(CLIPS.sit);
+    const rest = p.bone('arm-left').quaternion.clone();
+    const frame = (spot: Pick<Spot, 'kind' | 'pose'>, how: typeof still) => {
+      arm.reset();
+      const places: AidPlace[] = [];
+      keepAid({ place: at => { places.push(at); worn.place(at); } }, aid, arm, spot, how);
+      return { places, stand: p.added().min.x, armFree: p.bone('arm-left').quaternion.angleTo(rest) < 1e-6 };
+    };
+    const inHand = p.added().min.x;
+    const seated = frame({ kind: 'desk', pose: 'sit' }, still);
+    assert.ok(seated.places.join() === 'desk' && seated.armFree && Math.abs(seated.stand - inHand) > 0.01, `${aid}: beside the desk`);
+    const sofa = frame({ kind: 'lounge', pose: 'sit' }, still);
+    assert.ok(sofa.places.join() === 'knees' && sofa.armFree, `${aid}: beside the knees`);
+    for (const [spot, how] of [[{ kind: 'desk', pose: 'sit' }, walking], [{ kind: 'waiting', pose: 'stand' }, still]] as const) {
+      const used = frame(spot, how);
+      assert.ok(used.places.join() === 'use' && !used.armFree, `${aid}: in the hand, the arm on it`);
+    }
+    arm.reset();
+    worn.remove();
+  }
+  const source = readFileSync(new URL('../../src/office3d/scene/Person.tsx', import.meta.url), 'utf8');
+  assert.match(source, /if \(isHandAid\(aid\)\) \{\s*keepAid\(wornAid\.current, aid, rig\.leaning, target, \{ walking: !!s\.walk,/);
 });
 
 test('an aid is part of the body: no mesh of its own, few triangles from far away, shared, and gone without a trace', () => {

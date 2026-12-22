@@ -6,7 +6,7 @@ import { DEFAULT_DIR } from '../../src/office3d/logic/cameraControl.ts';
 import { deskSeat } from '../../src/office3d/logic/layout.ts';
 import { planOfficeRoom } from '../../src/office3d/logic/officePlan.ts';
 import { restingAt, startWalk } from '../../src/office3d/scene/personMotion.ts';
-import { cellLabel, choiceLabel, DRESSING_WALK_SECONDS, dressingSpot, gridStep, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots } from '../../src/office3d/logic/wardrobe.ts';
+import { cellLabel, choiceLabel, DRESSING_WALK_SECONDS, dressingSpot, dressingWork, gridStep, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots, workCameText, type DressingWork } from '../../src/office3d/logic/wardrobe.ts';
 
 const builtIn = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 
@@ -103,7 +103,7 @@ test('a tile says name, price, whether it is theirs and what a click does', () =
   assert.match(cellLabel({ ...other, drawable: false }, 'top', '1 金币', false), /试不了$/);
 });
 
-test('an outfit: tried on whole, put on piece by piece from what is owned, never bought', () => {
+test('an outfit: tried on whole, put on from what is owned, never bought', () => {
   const pieces = builtIn.items.filter(i => i.sets?.includes('seaside'));
   assert.ok(pieces.length >= 3);
   const [first, second, ...rest] = pieces;
@@ -122,12 +122,51 @@ test('an outfit: tried on whole, put on piece by piece from what is owned, never
   assert.deepEqual(wardrobeSets({ items: builtIn.items }, []), []);
 });
 
-test('the result of an outfit is said piece by piece', () => {
-  const set = { name: '海边' };
-  assert.deepEqual(outfitResult(set, [{ name: '甲', failed: null }, { name: '乙', failed: null }], []), { text: '「海边」整套穿好了：「甲」「乙」。', failed: false });
-  assert.deepEqual(outfitResult(set, [{ name: '甲', failed: null }, { name: '乙', failed: '没连上' }], ['丙']),
-    { text: '穿上了「甲」。「乙」没换上：没连上。还差「丙」，买了才能穿。', failed: true });
-  assert.deepEqual(outfitResult(set, [], []), { text: '「海边」已经整套穿着了。', failed: false });
+test('the result of an outfit is one sentence about the whole: on, or as before and why, or what is stuck', () => {
+  const say = (end: Parameters<typeof outfitResult>[2], missing: string[] = []) => outfitResult('小林', { name: '海边' }, end, ['甲', '乙'], missing);
+  assert.deepEqual(say({ kind: 'worn' }), { text: '小林穿好了整套「海边」：「甲」「乙」。', failed: false });
+  assert.deepEqual(say({ kind: 'worn' }, ['丙']), { text: '小林穿上了「甲」「乙」。还差「丙」，买了才能穿。', failed: false });
+  assert.deepEqual(say({ kind: 'restored', piece: '乙', reason: '没连上' }, ['丙']), { text: '「乙」没换上：没连上。小林没换成整套「海边」，已换回原来的样子。', failed: true });
+  assert.deepEqual(say({ kind: 'restored', piece: null, reason: null }), { text: '小林没换成整套「海边」，已换回原来的样子。', failed: false });
+  assert.deepEqual(say({ kind: 'stuck', piece: '乙', reason: '没连上', left: ['甲'] }),
+    { text: '「乙」没换上：没连上。小林没换成整套「海边」，「甲」也没能换回去，可能还穿着；连上后再换一次就好。', failed: true });
+});
+
+test('the panel calls an outfit off when it closes or goes on to somebody else, and says how it ended wherever it can', () => {
+  const read = (file: string) => readFileSync(new URL('../../src/office3d/' + file, import.meta.url), 'utf8');
+  const panel = read('ui/WardrobePanel.tsx');
+  assert.match(panel, /useEffect\(\(\) => \(\) => cancelOutfit\(memberId\), \[memberId\]\);/);
+  assert.match(panel, /else onLateResult\?\.\(result\.text\);/);
+  const view = read('Office3DView.tsx');
+  assert.match(view, /onLateResult=\{setOutfitNote\}/);
+  assert.match(view, /<OutfitNotice text=\{outfitNote\}/);
+  assert.match(read('ui/OutfitNotice.tsx'), /role="status"/);
+});
+
+test('the words above the aids are plain; every small picture of the panel comes through one place, to be swapped in one line', () => {
+  const read = (file: string) => readFileSync(new URL('../../src/office3d/ui/' + file, import.meta.url), 'utf8');
+  const panel = read('WardrobePanel.tsx');
+  assert.ok(panel.includes('轮椅、手杖、助听器都在这里。免费，只改样子，不影响分工。'));
+  assert.ok(!panel.includes('想用就用'));
+  assert.ok(!/\bShopArt\b/.test(panel) && (panel.match(/<WardrobeArt item=/g) ?? []).length === 2, 'the tiles and the pieces of an outfit');
+  assert.match(read('WardrobeArt.tsx'), /return <ShopArt item=\{item\} \/>;/);
+});
+
+test('work that comes in while somebody is dressed is said, once it has come, and no longer when it is over', () => {
+  const nobody: DressingWork = { memberId: null, working: false, came: false };
+  const opened = dressingWork(nobody, 'a', false);
+  assert.deepEqual(opened, { memberId: 'a', working: false, came: false });
+  assert.equal(dressingWork(opened, 'a', false), opened, 'the same while nothing changes');
+  const came = dressingWork(opened, 'a', true);
+  assert.equal(came.came, true);
+  assert.equal(dressingWork(came, 'a', true), came);
+  assert.equal(dressingWork(came, 'a', false).came, false);
+  assert.equal(dressingWork(came, 'b', true).came, false, 'somebody else, who was working already');
+  assert.equal(dressingWork(dressingWork(nobody, 'a', true), 'a', true).came, false, 'no news: they were working when it opened');
+  assert.equal(dressingWork(came, null, false).came, false);
+  assert.equal(workCameText('小林'), '小林有新任务了，换好就回去。');
+  const panel = readFileSync(new URL('../../src/office3d/ui/WardrobePanel.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /<p className="o3d-wardrobe__work" role="status" data-testid="wardrobe-work-came">\{workCame \? workCameText\(name\) : ''\}<\/p>/);
 });
 
 test('arrow keys in the grid: along rows and columns, never out of it', () => {

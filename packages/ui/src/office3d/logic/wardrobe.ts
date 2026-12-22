@@ -6,6 +6,7 @@ import type { EquipmentSlot, EquippedItem, OwnedItem, WorldCatalog, WorldCatalog
 import { EQUIPMENT_SLOTS, GEAR_SLOTS, isApparelSlot } from '@agent-office/shared/world';
 import type { Spot } from './layout.ts';
 import type { OfficePlan } from './officePlan.ts';
+import type { OutfitEnd } from './outfitChange.ts';
 import { LOOK_SLOTS, lookupAsset, type AppearanceEntry, type LookPlace } from './appearance.ts';
 
 /** A place 「换装」 changes: the base character or one of the nine equipment slots. */
@@ -202,7 +203,7 @@ export function wardrobeSets(catalog: Pick<WorldCatalog, 'items' | 'sets'> | nul
   }).filter(s => s.pieces.length > 0);
 }
 
-/** What 「穿上整套」 does: the pieces to put on one by one, and those still to buy. Never buys anything. */
+/** What 「穿上整套」 does: the pieces to put on (all or none, logic/outfitChange.ts), and those still to buy. Never buys anything. */
 export function outfitSteps(set: WardrobeSet): { equip: Array<{ slot: EquipmentSlot; ownedId: string; name: string }>; missing: string[] } {
   return {
     equip: set.pieces.flatMap(({ slot, choice }) => (choice.ownedId && !choice.equipped ? [{ slot, ownedId: choice.ownedId, name: choice.name }] : [])),
@@ -217,17 +218,29 @@ export function outfitLook(set: WardrobeSet): Array<{ place: LookPlace; assetKey
 
 const quoted = (names: readonly string[]) => names.map(n => `「${n}」`).join('');
 
-/** The result of 「穿上整套」, piece by piece: some may have worked and others not. */
-export function outfitResult(set: Pick<WardrobeSet, 'name'>, results: ReadonlyArray<{ name: string; failed: string | null }>, missing: readonly string[]): { text: string; failed: boolean } {
-  const done = results.filter(r => !r.failed).map(r => r.name);
-  const bad = results.filter(r => r.failed);
-  const parts = [
-    done.length > 0 ? (bad.length === 0 && missing.length === 0 ? `「${set.name}」整套穿好了：${quoted(done)}。` : `穿上了${quoted(done)}。`) : '',
-    ...bad.map(r => `「${r.name}」没换上：${r.failed}。`),
-    missing.length > 0 ? `还差${quoted(missing)}，买了才能穿。` : '',
-  ];
-  return { text: parts.join('') || `「${set.name}」已经整套穿着了。`, failed: bad.length > 0 };
+/** What came of 「穿上整套」 for `who`: all of `pieces` are on, or none is. */
+export function outfitResult(who: string, set: Pick<WardrobeSet, 'name'>, end: OutfitEnd, pieces: readonly string[], missing: readonly string[]): { text: string; failed: boolean } {
+  if (end.kind === 'worn') {
+    return { text: missing.length === 0 ? `${who}穿好了整套「${set.name}」：${quoted(pieces)}。` : `${who}穿上了${quoted(pieces)}。还差${quoted(missing)}，买了才能穿。`, failed: false };
+  }
+  const why = end.piece ? `「${end.piece}」没换上：${end.reason}。` : '';
+  if (end.kind === 'stuck') return { text: `${why}${who}没换成整套「${set.name}」，${quoted(end.left)}也没能换回去，可能还穿着；连上后再换一次就好。`, failed: true };
+  return { text: `${why}${who}没换成整套「${set.name}」，已换回原来的样子。`, failed: end.piece !== null };
 }
+
+// ---- Work that comes in meanwhile -------------------------------------------------------------------
+
+/** Who is being dressed, whether they were working when that began, and whether work has come since. */
+export interface DressingWork { memberId: string | null; working: boolean; came: boolean }
+
+/** Somebody being dressed stays until the panel closes, so the panel says when work has come for them. */
+export function dressingWork(last: DressingWork, memberId: string | null, working: boolean): DressingWork {
+  if (memberId !== last.memberId) return { memberId, working, came: false };
+  if (!memberId || working === last.working) return last;
+  return { memberId, working, came: working };
+}
+
+export const workCameText = (name: string) => `${name}有新任务了，换好就回去。`;
 
 /** Where an arrow key goes in a grid of `count` cells in rows of `columns`; null: not a key of the grid. */
 export function gridStep(key: string, at: number, count: number, columns: number): number | null {

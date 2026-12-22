@@ -1,13 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { DEFAULT_DIR, zoneView, zoomRange } from '../../src/office3d/logic/cameraControl.ts';
+import { deskSeat } from '../../src/office3d/logic/layout.ts';
+import { dressingSpot } from '../../src/office3d/logic/wardrobe.ts';
 import { ZONE_IDS, planOfficeRoom, zoneBounds, type OfficeLevel } from '../../src/office3d/logic/officePlan.ts';
 import {
   MIN_PERSON_PX,
+  PERSON_BOX,
+  focusKey,
   frameCorners,
   frameView,
   homePose,
+  personPose,
   personPx,
   wholeRoom,
 } from '../../src/office3d/scene/cameraFit.ts';
@@ -133,6 +139,51 @@ test('zone views: a zone key frames the zone below the toolbar', () => {
         maxNdcY <= 1 - 2 * coverTop,
         `${z} coverTop=${coverTop}: maxNdcY=${maxNdcY} <= ${1 - 2 * coverTop}`,
       );
+    }
+  }
+});
+
+test('somebody whose card is open comes to be dressed: the same person, but the camera has to move; wandering about it does not', () => {
+  const card = { x: 1, z: 2, dressed: false };
+  const mirror = { x: -1.8, z: -2.5, dressed: true };
+  assert.notEqual(focusKey('a', card), focusKey('a', mirror));
+  assert.equal(focusKey('a', card), focusKey('a', { ...card, x: 3 }));
+  assert.notEqual(focusKey('a', mirror), focusKey('a', { ...mirror, x: 0 }));
+  assert.notEqual(focusKey('a', mirror), focusKey('b', mirror));
+  assert.equal(focusKey(null, null), '');
+  // The rig moves on this key, and looks where they are going to be.
+  const read = (file: string) => readFileSync(new URL('../../src/office3d/scene/' + file, import.meta.url), 'utf8');
+  const rig = read('CameraRig.tsx');
+  assert.match(rig, /const focus = focusKey\(focusId, focusAt\);/);
+  assert.match(rig, /personPose\(focusAt, \{[\s\S]{0,400}'person'\);\s*\/\/ eslint-disable-next-line[^\n]*\s*\}, \[focus\]\);/);
+  const canvas = read('OfficeCanvas.tsx');
+  assert.match(canvas, /const focusSpot = shown\?\.id === props\.selectedId \? shown\?\.spot : /);
+  assert.match(canvas, /focusAt=\{focusSpot \? \{ x: focusSpot\.x, z: focusSpot\.z, dressed: shown\?\.id === props\.selectedId \} : null\}/);
+});
+
+test('who is dressed is whole in the picture beside the panel and below the toolbar, at every level and size, from wherever the camera looked', () => {
+  for (const [W, H, top] of [...VIEWPORTS, [560, 640, 58], [420, 600, 104]] as const) {
+    const inset = W >= 900 ? 384 : Math.min(384, W / 2);
+    for (const plan of LEVELS) {
+      const spots = [dressingSpot(deskSeat(plan.desks[0], plan), plan), ...plan.waiting, ...plan.lounge.filter(s => dressingSpot(s, plan) === s)];
+      const home = homePose(plan, W, H, FOV, top);
+      for (const turn of [0, -0.5, 0.5]) {
+        const dir = DIR3.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), turn);
+        for (const spot of spots) {
+          const { target, distance } = personPose({ x: spot.x, z: spot.z, dressed: true }, {
+            dir, fovDeg: FOV, widthPx: W, heightPx: H, insetPx: inset, fullDistance: home.distance, minDistance: home.range.min, room: plan,
+          });
+          const cam = new THREE.PerspectiveCamera(FOV, W / H, 0.1, 200);
+          cam.position.copy(target).addScaledVector(dir, distance);
+          cam.lookAt(target);
+          cam.updateMatrixWorld();
+          for (const [dx, dz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) for (const y of [0, PERSON_BOX.height]) {
+            const p = new THREE.Vector3(spot.x + dx * PERSON_BOX.half, y, spot.z + dz * PERSON_BOX.half).project(cam);
+            const [px, py] = [((p.x + 1) / 2) * W, ((1 - p.y) / 2) * H];
+            assert.ok(px >= 0 && px <= W - inset && py >= top && py <= H, `L${plan.level} ${W}x${H} turned ${turn}, at ${spot.x}, ${spot.z}: corner at ${px.toFixed(0)}, ${py.toFixed(0)}`);
+          }
+        }
+      }
     }
   }
 });

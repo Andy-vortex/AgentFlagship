@@ -9,6 +9,7 @@ import { useOfficeStore } from '../../store/useOfficeStore';
 import {
   characterModelOf, looksOverride, resolveAppearance, resolveAppearances, type Appearance, type LookPlace, type LookProfile,
 } from '../logic/appearance.ts';
+import { bringsOwnSeat } from '../logic/aids.ts';
 import { buildProfile, type MemberProfile } from '../logic/profile.ts';
 
 type DrawnProfile = LookProfile & { aid?: MemberAid };
@@ -177,6 +178,13 @@ export function useMemberLook(agentId: string): Appearance {
 /** The aid a member uses, or null: what the drawn office shows now. logic/aids.ts says what that means for how they move. */
 export function memberAid(agentId: string): MemberAid | null {
   return currentLooks().profiles.get(agentId)?.aid ?? null;
+}
+
+/** Those of `ids` who sit in a wheelchair now; the same set while nobody changes. */
+export function useWheeled(ids: readonly string[]): ReadonlySet<string> {
+  const looks = useLooks();
+  const key = ids.filter(id => bringsOwnSeat(looks.profiles.get(id)?.aid)).join('\n');
+  return useMemo(() => new Set(key ? key.split('\n') : []), [key]);
 }
 
 /** memberAid for components. */

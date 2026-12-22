@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type * as THREE from 'three';
-import type { DeskPlace, DeskSlot, RoomPlan } from '../logic/layout.ts';
+import type { DeskPlace, DeskSlot, RoomPlan, Vec2 } from '../logic/layout.ts';
 import { mixHex, type LightState, type SkyState } from '../logic/lighting.ts';
 import type { Bounds } from '../logic/officePlan.ts';
 import { defaultView } from './CameraRig';
@@ -137,8 +137,8 @@ function PlacedQuarter({ geometry }: { geometry: THREE.BufferGeometry }) {
 }
 
 /** Slab, walls, window frames, door, board, sofa, low table, stools, coffee machine: a few merged meshes. */
-export function RoomShell({ plan, footprint }: { plan: RoomPlan; footprint?: readonly Bounds[] }) {
-  const batch = useMemo(() => partsBatch(shellParts(plan, footprint), 1), [plan, footprint]);
+export function RoomShell({ plan, footprint, taken }: { plan: RoomPlan; footprint?: readonly Bounds[]; taken?: readonly Vec2[] }) {
+  const batch = useMemo(() => partsBatch(shellParts(plan, footprint, taken), 1), [plan, footprint, taken]);
   useBatch(batch, IDENTITY);
   return <primitive object={batch.object} />;
 }

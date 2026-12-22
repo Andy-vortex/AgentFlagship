@@ -11,10 +11,10 @@ import { statureOf } from '../logic/profile.ts';
 import { useMemberAid } from '../hooks/useMemberProfile';
 import { Accessories } from './Accessories';
 import { AID_TURN } from './aids.ts';
-import { keepHeld, type HeldItem, type WornAid } from './dress';
+import { keepAid, keepHeld, type HeldItem, type WornAid } from './dress';
 import { useLoadedModel } from './Model';
 import {
-  CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, aidSwing, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
+  CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
   type ClipName, type Emote, type MotionState,
 } from './personMotion';
 import { useSceneRuntime } from './sceneContext';
@@ -245,9 +245,7 @@ export function Person({ id, model, spot: given, working, carrying = false, sele
     }
     // A cane or a crutch is in the left hand on the way and while standing, and put aside while sitting.
     if (isHandAid(aid)) {
-      const seated = !s.walk && target.pose === 'sit';
-      wornAid.current?.place(!seated ? 'use' : target.kind === 'desk' ? 'desk' : 'knees');
-      if (!seated) rig.leaning.apply(1, aidSwing(aid, !!s.walk && !runtime.reducedMotion, s.walk?.elapsed ?? 0));
+      keepAid(wornAid.current, aid, rig.leaning, target, { walking: !!s.walk, swing: !runtime.reducedMotion, elapsed: s.walk?.elapsed ?? 0 });
     }
     runtime.setMoving('grip:' + id, !!item && !e.action && grip.current < 1);
   });

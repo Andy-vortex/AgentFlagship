@@ -4,7 +4,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { benchOverride } from '../logic/demoTeam.ts';
 import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
-import type { RoomPlan, Spot } from '../logic/layout.ts';
+import type { RoomPlan, Spot, Vec2 } from '../logic/layout.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
 import type { OfficeDecor } from '../logic/decor.ts';
@@ -38,6 +38,8 @@ export interface OfficeCanvasProps {
   plan: OfficePlan;
   desks: readonly DeskView[];
   pieces: ReadonlyArray<{ id: string; model: string; at: Placement; scale: number }>;
+  /** Chairs and stools a wheelchair stands in the place of (logic/wheelRoom.ts). */
+  taken: readonly Vec2[];
   light: LightState;
   /** What is put up in the room, and the sky outside the windows (block U3). */
   decor: OfficeDecor;
@@ -257,6 +259,27 @@ function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
   return null;
 }
 
+/** The box in view pixels around everything drawn of a person: body in its pose, clothes, aid (not the ring on the floor). */
+function pictureBox(group: THREE.Object3D, camera: THREE.Camera, size: { width: number; height: number }): Rect {
+  const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  const v = new THREE.Vector3();
+  group.updateWorldMatrix(true, true);
+  camera.updateMatrixWorld();
+  group.traverseVisible(o => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || mesh.geometry.type === 'RingGeometry') return;
+    const drawn = mesh.geometry.index;
+    const count = drawn?.count ?? mesh.geometry.getAttribute('position').count;
+    for (let k = 0; k < count; k++) {
+      mesh.getVertexPosition(drawn ? drawn.getX(k) : k, v).applyMatrix4(mesh.matrixWorld).project(camera);
+      const [x, y] = [((v.x + 1) / 2) * size.width, ((1 - v.y) / 2) * size.height];
+      box.left = Math.min(box.left, x); box.right = Math.max(box.right, x);
+      box.top = Math.min(box.top, y); box.bottom = Math.max(box.bottom, y);
+    }
+  });
+  return box;
+}
+
 /** Projects each person's head to view pixels after every rendered frame, for the DOM name tags. */
 function TagProjector({
   plan,
@@ -369,6 +392,15 @@ function TagProjector({
     };
   }, [roomBoundsReaderRef]);
 
+  // For the browser checks: where a person is in the picture, to the pixel (scripts/world_wardrobe_checks.py).
+  useEffect(() => {
+    publishStats({ personBox: (id: string) => {
+      const group = runtime.people.get(id)?.group;
+      return group ? pictureBox(group, stateRef.current.camera, stateRef.current.size) : null;
+    } });
+    return () => publishStats({ personBox: undefined });
+  }, [runtime]);
+
   useFrame(({ camera, size }) => {
     stateRef.current.camera = camera;
     stateRef.current.size = size;
@@ -436,17 +468,18 @@ function SceneRoot(props: OfficeCanvasProps) {
   const { people, plan, shownId } = props;
   const shownSpot = people.find(p => p.id === shownId)?.spot;
   const shown = useMemo(() => (shownId && shownSpot ? { id: shownId, spot: dressingSpot(shownSpot, plan) } : null), [shownId, shownSpot, plan]);
+  const focusSpot = shown?.id === props.selectedId ? shown?.spot : people.find(p => p.id === props.selectedId)?.spot;
 
   return (
     <SceneContext.Provider value={runtime}>
       <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} lampColor={props.decor.light?.lamp} />
-      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
+      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} taken={props.taken} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.id === shown?.id ? shown.spot : p.spot} shown={p.id === shown?.id} working={p.working && p.id !== shown?.id} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
-      <CameraRig focusId={props.selectedId} focusAt={shown?.id === props.selectedId ? shown.spot : null} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
+      <CameraRig focusId={props.selectedId} focusAt={focusSpot ? { x: focusSpot.x, z: focusSpot.z, dressed: shown?.id === props.selectedId } : null} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
       <DetailDriver plan={props.plan} insetTop={props.insetTop ?? 0} />
       <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />

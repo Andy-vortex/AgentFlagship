@@ -2,7 +2,7 @@
 // view shows and the camera pose that fits it below the toolbar. Covered by test/office3d/cameraFit.test.ts;
 // scene/CameraRig.tsx applies the results.
 import * as THREE from 'three';
-import { DEFAULT_DIR as DIR, DEFAULT_TARGET, zoomRange, type DistanceRange } from '../logic/cameraControl.ts';
+import { DEFAULT_DIR as DIR, DEFAULT_TARGET, clampTarget, zoomRange, type DistanceRange } from '../logic/cameraControl.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 
 const DIR3 = new THREE.Vector3(DIR.x, DIR.y, DIR.z);
@@ -22,6 +22,49 @@ export interface FrameOptions {
   fill?: number;
   /** Share of the view's height (0–0.5) covered at the top (the toolbar); the frame sits below it. */
   coverTop?: number;
+}
+
+/** Somebody to look at: where they are, or are on their way to; `dressed`: being dressed, so from closer. */
+export interface PersonFocus { x: number; z: number; dressed: boolean }
+
+/**
+ * When the camera has to move to a person anew: somebody else, or the same one comes to be dressed, goes somewhere else
+ * while being dressed, or is done. Somebody whose card is open may wander about without the picture following.
+ */
+export function focusKey(id: string | null, at: PersonFocus | null): string {
+  return !id ? '' : at?.dressed ? `${id} dressed at ${at.x},${at.z}` : id;
+}
+
+/** Room a person takes with their arms a little out, a hat, or a wheelchair (room units). */
+export const PERSON_BOX = { half: 0.36, height: 1.05 } as const;
+/** Share of the usual distance the camera goes in to somebody whose card is open, or who is being dressed. */
+const PERSON_NEAR = { card: 0.6, dressed: 0.45 } as const;
+
+export interface PersonView {
+  /** From the target to the camera, length 1. */
+  dir: THREE.Vector3;
+  fovDeg: number;
+  widthPx: number;
+  heightPx: number;
+  /** Covered by a card or panel on the right. */
+  insetPx: number;
+  /** Distance that shows the whole room, and the closest allowed. */
+  fullDistance: number;
+  minDistance: number;
+  room: { halfW: number; halfD: number };
+}
+
+/** The pose that shows a whole person in the middle of what the card or panel leaves free. */
+export function personPose(at: PersonFocus, v: PersonView): { target: THREE.Vector3; distance: number } {
+  const perPx = (2 * Math.tan(THREE.MathUtils.degToRad(v.fovDeg) / 2)) / Math.max(1, v.heightPx);
+  const free = Math.max(1, v.widthPx - v.insetPx);
+  // In a narrow gap from farther away, so that nobody is cut off at its sides.
+  const wide = (2.6 * PERSON_BOX.half) / (free * perPx);
+  const distance = Math.max(v.minDistance, wide, v.fullDistance * (at.dressed ? PERSON_NEAR.dressed : PERSON_NEAR.card));
+  const right = new THREE.Vector3(v.dir.z, 0, -v.dir.x).normalize();
+  const aim = new THREE.Vector3(at.x, 0.45, at.z).addScaledVector(right, (v.insetPx / 2) * perPx * distance);
+  const t = clampTarget(aim, v.room);
+  return { target: new THREE.Vector3(t.x, t.y, t.z), distance };
 }
 
 /** The whole building as bounds in room coordinates. */

@@ -7,7 +7,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import type { DeskPlace, RoomPlan } from '../logic/layout.ts';
+import type { DeskPlace, RoomPlan, Vec2 } from '../logic/layout.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
 import { floorShades, type FloorDecor, type OfficeDecor } from '../logic/decor.ts';
 import { FURNITURE_MODELS, drawnModel } from '../logic/furniture.ts';
@@ -16,7 +16,7 @@ import { dressRoomShared } from '../logic/roomDressing.ts';
 import { BoardSigns, DoorLeaf, InstancedFurniture, PlacedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
 import { DeskOrnaments } from './DeskOrnaments';
 import { RoomWingsGlow, RoomWingsShell } from './RoomWings';
-import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
+import { SLAB_T, isTaken, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
 import { DecorLayer } from './DecorLayer';
 import { FLOOR_PX, paintFloor } from './decorPaint.ts';
 import { roomPalette, shellMeshTint, themedScreenLook, type RoomPalette, type RoomTheme } from './palette.ts';
@@ -41,6 +41,8 @@ interface RoomProps {
   /** How many people wait for the user: the board gets a soft accent and one pin each. */
   waitingCount: number;
   pieces: readonly PieceView[];
+  /** Chairs and stools that are not drawn: a wheelchair stands there (logic/wheelRoom.ts). Keep it stable. */
+  taken: readonly Vec2[];
   theme?: RoomTheme;
   /** The door leaf stands open (block WU6b: somebody comes in or goes out). */
   doorOpen?: boolean;
@@ -184,7 +186,7 @@ function Floor({ plan, footprint, palette, decor, theme }: { plan: OfficePlan; f
   );
 }
 
-export function Room({ plan, decor, sky, particles, desks, light, waitingCount, pieces, theme = 'light', doorOpen = false, doorStill = false }: RoomProps) {
+export function Room({ plan, decor, sky, particles, desks, light, waitingCount, pieces, taken, theme = 'light', doorOpen = false, doorStill = false }: RoomProps) {
   const dressing = useMemo(() => dressRoomShared(plan), [plan]);
   const screens = useMemo(() => {
     const active = deskScreens(desks, theme);
@@ -193,8 +195,8 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
     return [...active, ...plan.emptyDesks.map(() => offLook)];
   }, [desks, plan.emptyDesks, theme]);
   const extraChairs = useMemo(
-    () => dressing.items.filter(it => it.kind === 'chair').map(it => placeMatrix(it.x, 0, it.z, it.rotationY)),
-    [dressing],
+    () => dressing.items.filter(it => it.kind === 'chair' && !isTaken(it, taken)).map(it => placeMatrix(it.x, 0, it.z, it.rotationY)),
+    [dressing, taken],
   );
   const ownPieces = useMemo<PieceView[]>(
     () => dressing.pieces.map(p => ({ id: p.id, model: drawnModel(FURNITURE_MODELS[p.model]), at: p.at, scale: p.scale })),
@@ -221,14 +223,14 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
       }
     });
     invalidate();
-  }, [palette, plan, invalidate]);
+  }, [palette, plan, taken, invalidate]);
   return (
     <group>
       <FloatShadow plan={plan} />
       <Floor plan={plan} footprint={dressing.footprint} palette={palette} decor={decor.floor} theme={theme} />
       <DecorLayer plan={plan} footprint={dressing.footprint} dressing={dressing} decor={decor} lamps={light.lamps} theme={theme} particles={particles} />
       <group ref={shellRef}>
-        <RoomShell plan={plan} footprint={dressing.footprint} />
+        <RoomShell plan={plan} footprint={dressing.footprint} taken={taken} />
         <DoorLeaf plan={plan} open={doorOpen} still={doorStill} />
         <RoomWingsShell dressing={dressing} />
       </group>

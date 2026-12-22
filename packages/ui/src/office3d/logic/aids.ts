@@ -30,16 +30,36 @@ export function canHop(aid: MemberAid | null | undefined): boolean {
   return !isWheeled(aid) && !isHandAid(aid);
 }
 
+/**
+ * Whether somebody sits in a wheelchair of their own wherever they are, at their desk too: then no chair is drawn for
+ * them there. hooks/useMemberProfile.ts memberAid(id) / useWheeled(ids) say who that is.
+ */
+export function bringsOwnSeat(aid: MemberAid | null | undefined): boolean {
+  return isWheeled(aid);
+}
+
 /** At most this far in front of a sofa or an armchair. */
 const IN_FRONT = 0.5;
+/** Who leans on the coffee bar with their back stands closer to it than a wheelchair's handles allow. */
+const OFF_THE_BAR = 0.27;
 
 /**
  * Where a wheelchair stops for somebody who is to be at `spot`. At a desk or a table it takes the place of the chair;
  * at a sofa it stops in front of it, where others step up to sit down (the first point of the way out lies straight
- * ahead there). Everybody in a wheelchair sits, whatever the spot says.
+ * ahead there). Behind a colleague's chair it stays in the aisle and stands along it: across there is no room between
+ * the rows. Everybody in a wheelchair sits, whatever the spot says. Places of logic/wheelRoom.ts are taken as they are.
  */
 export function wheeledSpot(spot: Spot): Spot {
+  if (spot.parked) return spot;
   const front = spot.way[0];
+  if (spot.pose === 'stand' && spot.kind === 'coffee') {
+    return { ...spot, pose: 'sit', x: spot.x + OFF_THE_BAR * Math.sin(spot.rotationY), z: spot.z + OFF_THE_BAR * Math.cos(spot.rotationY) };
+  }
+  if (spot.pose === 'stand' && spot.kind === 'desk') {
+    // A visit stands beside the chair and leaves by the aisle; a hand-over is in the aisle already.
+    const z = front && Math.abs(front.x - spot.x) < 1e-6 ? front.z : spot.z;
+    return { ...spot, pose: 'sit', z, rotationY: Math.sin(spot.rotationY) <= 0 ? -Math.PI / 2 : Math.PI / 2 };
+  }
   if (spot.pose === 'sit' && spot.kind !== 'desk' && front) {
     const [dx, dz] = [front.x - spot.x, front.z - spot.z];
     const [sin, cos] = [Math.sin(spot.rotationY), Math.cos(spot.rotationY)];

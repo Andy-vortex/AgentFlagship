@@ -23,7 +23,7 @@ import { DESK_TOP } from './instancing.ts';
 import { cutMesh } from './meshCuts.ts';
 import type { ModelCache } from './modelCache.ts';
 import { dressBody } from './palette.ts';
-import { HOLD_TURN, type HoldingArm } from './personMotion.ts';
+import { HOLD_TURN, aidSwing, type HoldingArm } from './personMotion.ts';
 import { acquireGeometry, releaseGeometry, sharedGeometryCount } from './sharedGeometry.ts';
 
 // ---- Shared material and geometry, reference counted --------------------------------------------
@@ -235,6 +235,16 @@ export function keepHeld(item: HeldItem, arm: HoldingArm, owner: THREE.Object3D,
   item.place(atDesk ? owner : null);
   if (!atDesk) arm.apply(easeInOutSine(grip));
   item.follow(owner);
+}
+
+/**
+ * Each frame, for a cane or a crutch: in the left hand on the way and while standing, the arm on it and swinging along
+ * with the steps; sitting, it is put aside (against the desk, or beside the knees) and the arm is free.
+ */
+export function keepAid(worn: Pick<WornAid, 'place'> | null, aid: MemberAid, arm: Pick<HoldingArm, 'apply'>, spot: Pick<Spot, 'kind' | 'pose'>, { walking, swing, elapsed }: { walking: boolean; swing: boolean; elapsed: number }): void {
+  const seated = !walking && spot.pose === 'sit';
+  worn?.place(!seated ? 'use' : spot.kind === 'desk' ? 'desk' : 'knees');
+  if (!seated) arm.apply(1, aidSwing(aid, walking && swing, elapsed));
 }
 
 /** Gives a cloned character of `model` the thing `assetKey` to hold; null when it is not one or the model has no arm bone. */

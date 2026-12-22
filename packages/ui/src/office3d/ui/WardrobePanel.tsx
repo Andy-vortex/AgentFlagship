@@ -5,7 +5,7 @@
 // goes through the world data layer: the person changes at once (optimistic) and changes back if the kernel refuses.
 // Things not owned, and whole outfits, can be tried on: only the picture changes (setLookPreview), nothing is stored,
 // and closing the panel takes it off. Texts and rules are in logic/wardrobe.ts, the drawing in ui/WardrobeGrid.tsx.
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { EquipmentSlot, MemberAid } from '@agent-office/shared';
 import { MEMBER_AIDS } from '@agent-office/shared/world';
 import { CircleSlash2, Loader2, Search, ShoppingBag, X } from 'lucide-react';
@@ -15,18 +15,19 @@ import { describeWorldFailure, type WorldApiError } from '../../world/api.ts';
 import { memberNameText, selectMemberName } from '../../world/model.ts';
 import { useMemberName } from '../../world/hooks.ts';
 import { CharacterFace } from '../../components/world/CharacterFace';
-import { ShopArt } from '../../components/world/ShopItemRow';
 import { characterChoices } from '../../components/world/memberProfileForm.ts';
 import { shopMembers } from '../../components/world/shopModel.ts';
 import { useDialogFocus } from '../../components/world/useDialogFocus.ts';
 import { currencyName, formatCoinAmount } from '../../components/world/walletFormat.ts';
 import { AID_TEXT } from '../logic/aids.ts';
 import type { LookPlace } from '../logic/appearance.ts';
+import { cancelOutfit, onOutfitChange, outfitUnderway, startOutfit, type OutfitStore } from '../logic/outfitChange.ts';
 import {
-  PLACE_LABEL, cellLabel, drawnLook, isGearPlace, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots,
+  PLACE_LABEL, cellLabel, drawnLook, isGearPlace, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots, workCameText,
   type OwnedFilter, type PlacedChoice, type WardrobeChoice, type WardrobeSet,
 } from '../logic/wardrobe.ts';
 import { setLookPreview, type LookPreview } from '../hooks/useMemberProfile';
+import { WardrobeArt } from './WardrobeArt';
 import { AidPicture, WardrobeGrid, WardrobeTabs, type TabInfo, type Tile, type WardrobeTab } from './WardrobeGrid';
 
 export interface WardrobePanelProps {
@@ -38,7 +39,17 @@ export interface WardrobePanelProps {
   returnTo: RefObject<HTMLElement | null>;
   /** Opens the shop on the clothes tab for this member. */
   onOpenShop?: (memberId: string) => void;
+  /** Work has come for them since the panel opened (logic/wardrobe.ts dressingWork): said, nothing is closed. */
+  workCame?: boolean;
+  /** How a whole outfit ended after the panel had closed or gone on to somebody else. */
+  onLateResult?: (text: string) => void;
 }
+
+const OUTFIT_STORE: OutfitStore = {
+  equip: (agentId, slot, ownedId) => useWorldStore.getState().equip(agentId, slot, ownedId),
+  unequip: (agentId, slot) => useWorldStore.getState().unequip(agentId, slot),
+  worn: (agentId, slot) => useWorldStore.getState().members[agentId]?.equipment[slot]?.ownedId ?? null,
+};
 
 /** What is on its way: a place and what goes there, or a whole outfit. */
 type Busy = { place: WardrobeTab; key: string } | null;
@@ -56,7 +67,7 @@ function useOpener(panel: RefObject<HTMLElement | null>, returnTo: RefObject<HTM
   return useMemo(() => ({ get current() { return before.current?.isConnected ? before.current : returnTo.current; } }), [returnTo]);
 }
 
-export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, returnTo, onOpenShop }: WardrobePanelProps) {
+export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, returnTo, onOpenShop, workCame = false, onLateResult }: WardrobePanelProps) {
   const world = useWorldStore();
   const agents = useOfficeStore(s => s.agents);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -65,11 +76,16 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
   const [tab, setTab] = useState<WardrobeTab>('top');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<OwnedFilter>('all');
-  const [busy, setBusy] = useState<Busy>(null);
+  const [single, setBusy] = useState<Busy>(null);
+  // A whole outfit on its way, or on its way back, also one from before the panel was closed and opened again.
+  const outfit = useSyncExternalStore(onOutfitChange, () => outfitUnderway(memberId));
+  const busy = useMemo<Busy>(() => (outfit ? { place: 'sets', key: outfit } : single), [outfit, single]);
   const [message, setMessage] = useState<{ text: string; failed: boolean } | null>(null);
   const [trying, setTrying] = useState<Trying | null>(null);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  // Esc, the close button, another panel, another member: whatever ends this, an outfit half on goes back.
+  useEffect(() => () => cancelOutfit(memberId), [memberId]);
 
   const closeRef = useRef(onClose);
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
@@ -84,6 +100,8 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
   // The connection to the kernel dropped: a try-on goes (it belongs to the world on screen, review fix 10).
   const connected = useOfficeStore(s => s.wsStatus === 'connected');
   if (!connected && trying) setTrying(null);
+  const shownMember = useRef(memberId);
+  useEffect(() => { shownMember.current = memberId; }, [memberId]);
   const [shownFor, setShownFor] = useState(memberId);
   if (shownFor !== memberId) {
     setShownFor(memberId);
@@ -147,21 +165,18 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
     setTrying(trying?.key === set.id ? null : { key: set.id, name: set.name, look: { agentId: memberId, ...first, also }, missing: set.pieces.length - set.owned, set: true });
   };
 
-  // One piece after the other through the same route as a single one; what did not work is said piece by piece.
+  // All of it or nothing (logic/outfitChange.ts); the result is said here, or by the office when the panel is gone.
   const wearOutfit = async (set: WardrobeSet) => {
     if (busy) return;
     const { equip, missing } = outfitSteps(set);
+    const change = startOutfit(OUTFIT_STORE, memberId, set.id, equip, error => describeWorldFailure('equipItem', error).headline);
+    if (!change) return;
     setTrying(null);
     setMessage(null);
-    setBusy({ place: 'sets', key: set.id });
-    const results: Array<{ name: string; failed: string | null }> = [];
-    for (const piece of equip) {
-      const outcome = await useWorldStore.getState().equip(memberId, piece.slot, piece.ownedId);
-      if (!alive.current) return;
-      results.push({ name: piece.name, failed: outcome.ok ? null : describeWorldFailure('equipItem', outcome.error).headline });
-    }
-    setBusy(null);
-    setMessage(outfitResult(set, results, missing));
+    const end = await change.end;
+    const result = outfitResult(name, set, end, equip.map(p => p.name), missing);
+    if (alive.current && shownMember.current === memberId) setMessage(result);
+    else onLateResult?.(result.text);
   };
 
   const isBusy = (place: WardrobeTab, key: string) => busy?.place === place && busy.key === key;
@@ -176,7 +191,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
       name: c.name,
       label: cellLabel(c, slot, price, on),
       note: tagged && !c.ownedId && !on && !c.reward ? `${PLACE_LABEL[slot]} · ${c.price}` : (tagged ? PLACE_LABEL[slot] + ' · ' : '') + (c.ownedId ? (c.equipped ? (isGearPlace(slot) ? '用着' : '穿着') : '已有') : on ? '试穿中' : c.reward ? '奖励' : price),
-      picture: item ? <ShopArt item={item} /> : null,
+      picture: item ? <WardrobeArt item={item} /> : null,
       state: c.equipped ? 'worn' : c.ownedId ? 'owned' : on ? 'trying' : 'missing',
       busy: !!c.ownedId && isBusy(slot, c.ownedId),
       off: !!busy || (!c.ownedId && (!drawable || !connected)),
@@ -258,6 +273,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
           {members.map(m => <option key={m.agentId} value={m.agentId}>{m.name}</option>)}
         </select>
       </label>
+      <p className="o3d-wardrobe__work" role="status" data-testid="wardrobe-work-came">{workCame ? workCameText(name) : ''}</p>
       {!ready ? (
         <p className="o3d-panel__note o3d-row" data-testid="wardrobe-loading">
           <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />正在读取衣柜…
@@ -296,7 +312,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
               )}
               {!searching && tab === 'aid' && (
                 <>
-                  <p className="o3d-panel__note">轮椅、手杖这些，想用就用：免费，只改样子，不影响分工。</p>
+                  <p className="o3d-panel__note">轮椅、手杖、助听器都在这里。免费，只改样子，不影响分工。</p>
                   <WardrobeGrid label="辅具" tiles={aidTiles()} onPick={pickAid} />
                 </>
               )}
@@ -315,7 +331,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
                             const state = c.equipped ? '穿着' : c.ownedId ? '已有' : c.reward ? '里程碑奖励' : formatCoinAmount(c.price, currency);
                             return (
                               <li key={c.itemId} data-state={c.equipped ? 'worn' : c.ownedId ? 'owned' : 'missing'} title={`${c.name} · ${state}`}>
-                                <span className="o3d-wardrobe__art">{item && <ShopArt item={item} />}</span>
+                                <span className="o3d-wardrobe__art">{item && <WardrobeArt item={item} />}</span>
                                 <span className="o3d-wardrobe__sr">{`${PLACE_LABEL[place]}：${c.name}，${c.ownedId ? state : `还没有，${state}`}`}</span>
                               </li>
                             );
