@@ -639,12 +639,13 @@
 /* What is being looked at, and the end of it, always at the foot of the panel. */
 .o3d-shop-foot {
   position: sticky;
-  bottom: 0;
+  /* Over the padding of the panel too, or the list shows through below it. */
+  bottom: calc(-1 * var(--o3d-space-4));
   z-index: 3;
   display: flex;
   align-items: center;
   gap: var(--o3d-space-2);
-  margin: 0 calc(-1 * var(--o3d-space-4));
+  margin: 0 calc(-1 * var(--o3d-space-4)) calc(-1 * var(--o3d-space-4));
   padding: var(--o3d-space-2) var(--o3d-space-4);
   background: var(--ao-bg-surface);
   border-top: 1px solid var(--ao-border-accent);

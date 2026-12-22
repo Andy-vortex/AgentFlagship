@@ -342,6 +342,8 @@ def trying_on(s, out):
     expect(s.item(hat)).to_have_count(0)
     on()
     expect(s.tid('shop-looking')).to_contain_text('姜黄')
+    below = s.tid('shop-looking').evaluate("e => { const p = e.closest('.o3d-panel').getBoundingClientRect(); return p.bottom - e.getBoundingClientRect().bottom; }")
+    assert abs(below) <= 2, f'the list shows for {below}px below 不看了'
     s.tid('shop-looking-stop').focus(); page.keyboard.press('Enter')
     off('不看了')
     assert s.focused() == 'shop-search', s.focused()
