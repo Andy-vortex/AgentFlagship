@@ -6,8 +6,10 @@ use crate::util::test_dir;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
+#[cfg(windows)]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 /// The clean-up is cut short because pre/0 is held open. `recover` must be able to finish it later.
 #[cfg(windows)]
@@ -32,11 +34,14 @@ fn r5_cleanup_blocked_by_open_image_is_finished_by_recover() {
         ..Default::default()
     };
     let out = writer(hooks).apply(&data, &req);
+    // Still held: this `recover` is cut short as well, and must not lose the mark either.
+    let r0 = plain_writer().recover(&data);
     held.lock().unwrap().take();
     let r1 = plain_writer().recover(&data);
     let r2 = plain_writer().recover(&data);
     assert_eq!(snapshot(&root), before);
     assert!(matches!(out, Err(WritebackError::Unfinished { .. })), "{out:?}");
+    assert!(r0.is_err(), "{r0:?}");
     assert!(r1.is_ok() && r2.is_ok(), "recover is stuck on a discarded directory: {r1:?} {r2:?}");
     assert!(!jdir.exists());
 }
@@ -239,4 +244,44 @@ fn r5_a_refusal_with_a_failed_cleanup_says_why() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// `<replaced_dir>/<id>` that appears after the check of the id is not ours either: refused when it
+/// is needed, and left alone by every clean-up.
+#[test]
+fn r5_a_replaced_directory_that_is_not_ours_is_kept() {
+    for (case, conflict) in [("i", false), ("j", true)] {
+        let id = format!("r5x_{case}");
+        let (root, data) = (test_dir(&format!("r5x-{case}-r")), test_dir(&format!("r5x-{case}-d")));
+        let (src, rep) = (test_dir(&format!("r5x-{case}-s")), test_dir(&format!("r5x-{case}-p")));
+        write_file(&root, "a.txt", if conflict { b"changed since" } else { b"old0" });
+        let (s0, n0) = write_src(&src, "s0", b"new0");
+        let mut req = mk_req(&id, &root, vec![mk_modify("a.txt", blob_id_bytes(b"old0"), s0, n0)]);
+        req.changes[0].keep_replaced = true;
+        req.replaced_dir = Some(rep.to_path_buf());
+        make_dir_link(&rep.join(&id), &rep.join("gone"));
+        let before = snapshot(&root);
+        let out = plain_writer().apply(&data, &req);
+        if conflict {
+            assert!(matches!(out, Ok(Outcome::Conflicts(_))), "{out:?}");
+        } else {
+            let said = matches!(&out, Ok(Outcome::Refused(r)) if matches!(&r[0].reason, RefusalReason::BadRequest(m) if m == "replaced id already exists"));
+            assert!(said, "{out:?}");
+        }
+        assert!(fs::symlink_metadata(rep.join(&id)).is_ok(), "{case}: deleted what is not ours");
+        assert!(!data.join(&id).exists());
+        assert_eq!(snapshot(&root), before);
+    }
+}
+
+/// Both directories are for the user's eyes only, as everything in the data folder.
+#[cfg(unix)]
+#[test]
+fn r5_own_directories_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = test_dir("r5x-k");
+    let own = dir.join("a/b");
+    create_own_dir(&own).unwrap();
+    assert_eq!(fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(create_own_dir(&own).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
 }

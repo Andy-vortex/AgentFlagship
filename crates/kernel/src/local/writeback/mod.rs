@@ -26,8 +26,8 @@ use crate::{fsutil, util, workspace_files};
 
 pub(crate) use self::helpers::volume_ignores_case;
 use self::helpers::{
-    check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, dir_depth, fresh_probe_names, fresh_temp_names, io_err,
-    is_hard_linked, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels, probe_rel,
+    check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, create_own_dir, dir_depth, fresh_probe_names, fresh_temp_names,
+    io_err, is_hard_linked, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels, probe_rel,
     prune_empty_dirs, validate_journal_names,
 };
 
@@ -551,8 +551,7 @@ impl Writer {
         // The journal directory is made here, by this call alone: every clean-up below deletes it, and
         // must never delete the one another write-back with the same id is working with.
         let jdir = journal_root.join(&req.id);
-        fsutil::ensure_private_dir(journal_root).map_err(|e| io_err("create journal root", e))?;
-        match fs::create_dir(&jdir) {
+        match create_own_dir(&jdir) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let reason = RefusalReason::BadRequest("journal id already exists".into());
@@ -565,7 +564,8 @@ impl Writer {
         }
 
         // Step 1: Full comparison + capture pre-images (still do not touch user folder).
-        let replaced_run_dir = req.replaced_dir.as_ref().map(|d| d.join(&req.id));
+        // Set once this call has made `<replaced_dir>/<id>`: until then a clean-up must leave it alone.
+        let mut replaced_run_dir: Option<PathBuf> = None;
         let pre_dir = jdir.join("pre");
         let new_dir = jdir.join("new");
         if let Err(e) = fsutil::ensure_private_dir(&pre_dir) {
@@ -658,8 +658,19 @@ impl Writer {
                         continue;
                     }
                     if ch.keep_replaced {
-                        let base = replaced_run_dir.as_ref().expect("validated replaced_dir");
-                        let dst = join_rel(base, &ch.path);
+                        let base = req.replaced_dir.as_ref().expect("validated replaced_dir").join(&req.id);
+                        if replaced_run_dir.is_none() {
+                            match create_own_dir(&base) {
+                                Ok(()) => replaced_run_dir = Some(base.clone()),
+                                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                                    let reason = RefusalReason::BadRequest("replaced id already exists".into());
+                                    let refused = Outcome::Refused(vec![Refusal { path: String::new(), reason }]);
+                                    return self.finish_clean_outcome_before_prepared(&jdir, None, refused);
+                                }
+                                Err(e) => return Err(self.fail_before_prepared(&jdir, None, "create replaced dir", e)),
+                            }
+                        }
+                        let dst = join_rel(&base, &ch.path);
                         if let Some(parent) = dst.parent()
                             && let Err(e) = fsutil::ensure_private_dir(parent)
                         {

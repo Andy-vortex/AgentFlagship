@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::local::journal::OpStatus;
 use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, Phase, blob_id_file, sync_dir};
 use crate::orchestrator::git_run;
-use crate::{util, workspace_files};
+use crate::{fsutil, util, workspace_files};
 
 #[cfg(unix)]
 use super::MODE_EXEC;
@@ -470,6 +470,16 @@ pub(super) fn cleanup_stage_dirs(jdir: &Path, replaced_run_dir: Option<&Path>) -
         let _ = fs::remove_dir_all(rdir);
     }
     discard_dir(jdir)
+}
+
+/// Makes `dir` (private, like the folder around it) and fails with `AlreadyExists` when the name is
+/// taken: a caller that gets `Ok` is the only one who may delete it again.
+pub(super) fn create_own_dir(dir: &Path) -> io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        fsutil::ensure_private_dir(parent)?;
+    }
+    fs::create_dir(dir)?;
+    fsutil::ensure_private_dir(dir)
 }
 
 /// Deletes a journal directory that is known to hold nothing of the user's, its mark last: wherever
