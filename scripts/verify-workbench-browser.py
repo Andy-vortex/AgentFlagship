@@ -92,6 +92,6 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
                 print('PASS: new kernel process and port, same tabs/order, active session, both drafts, attachment and both pending items; 1280/820')
             page.close()
         finally:
-            stop_fixture(proc, tmp, timeout=15)
+            stop_fixture(proc, tmp, timeout=15)  # hang guard only
             (Path(tmp)/'fixture-session').unlink(missing_ok=True)
     browser.close()

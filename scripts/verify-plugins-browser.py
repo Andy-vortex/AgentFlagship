@@ -64,4 +64,4 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
         print('PASS Chrome: 11 MCP tools, cancel/enable/revoke on live SDK connection, history counts, redacted receipts, Skill grant/revoke 1280/820')
         browser.close()
     finally:
-        stop_fixture(proc, tmp, timeout=15)
+        stop_fixture(proc, tmp, timeout=15)  # hang guard only

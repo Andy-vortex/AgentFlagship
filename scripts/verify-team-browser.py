@@ -72,4 +72,4 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
             page.close()
         browser.close()
     finally:
-        stop_fixture(proc, tmp, timeout=15)
+        stop_fixture(proc, tmp, timeout=15)  # hang guard only

@@ -9,13 +9,15 @@ from urllib.parse import urlsplit
 # its input then stops the fixture kernel through its own shutdown, on every platform (stop_fixture).
 STOP_ON_STDIN = '--exit-when-stdin-closes'
 
+# Every `timeout` below, and every one the scripts pass, only guards against a hang: the verdict is the exit itself
+# (a normal stop takes well under a second), and running out of it is a failure, never a pass.
+
 
 def wait_kernel_gone(folder, timeout=10):
     """Returns once the fixture kernel recorded in <folder>/kernel.pid has exited (its files are then closed).
     Windows: waits on the process handle. Elsewhere: until the pid no longer exists."""
     pid_file = Path(folder) / 'kernel.pid'
-    if not pid_file.exists():
-        return
+    assert pid_file.exists(), f'{pid_file} is missing: cannot tell whether the fixture kernel is gone'
     pid = int(pid_file.read_text())
     if os.name == 'nt':
         import ctypes

@@ -395,7 +395,7 @@ def verify(browser, case):
                 page.screenshot(path=str(out/'failed.png'))
             raise
         finally:
-            stop_fixture(proc, temp, timeout=5)
+            stop_fixture(proc, temp, timeout=5)  # hang guard only
 
 with sync_playwright() as api:
     browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])

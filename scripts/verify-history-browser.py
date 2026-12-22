@@ -164,4 +164,4 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert not errors, errors
         browser.close()
     finally:
-        stop_fixture(proc, tmp, timeout=6)
+        stop_fixture(proc, tmp, timeout=6)  # hang guard only
