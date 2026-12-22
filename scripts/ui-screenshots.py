@@ -790,6 +790,12 @@ def scene_shop(s):
         # U14: the built-in catalog has no gear, facility or pet: those tabs stay away.
         for kind in ('gear', 'facility', 'pet'):
             expect(tid(s, 'shop-tab-' + kind)).to_have_count(0)
+        # The office draws all six expansions: none may be called unfinished or show the missing picture.
+        tid(s, 'shop-tab-room').click()
+        expect(tid(s, 'shop-item')).to_have_count(6)
+        expect(tid(s, 'shop-panel')).not_to_contain_text('制作中')
+        expect(tid(s, 'shop-panel').locator('.o3d-shop-art--placeholder')).to_have_count(0)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-rooms-{theme}-1440'))
         tid(s, 'shop-tab-furniture').click()
         item = s.page.locator('[data-testid=shop-item][data-item-id="furniture.plant-small"]')
         item.get_by_test_id('shop-buy').click()

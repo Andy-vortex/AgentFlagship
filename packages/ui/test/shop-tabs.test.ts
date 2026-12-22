@@ -166,11 +166,13 @@ test('a long tab can be narrowed: clothes by slot, furniture by zone, decor by p
   assert.equal(itemsInGroup(furniture, 'hand').length, 65, 'a group of another tab hides nothing');
 });
 
-test('the small picture beside an item is its own kind: no clothes, no furniture without one, and a book is no cup', () => {
-  const pictured = CATALOG.items.filter(i => i.category === 'apparel' || i.category === 'furniture');
+test('the small picture beside an item is its own kind: no clothes, no furniture, no room without one, and a book is no cup', () => {
+  const pictured = CATALOG.items.filter(i => i.category === 'apparel' || i.category === 'furniture' || i.category === 'room');
   assert.deepEqual(pictured.filter(i => !itemIcon(i)).map(i => i.id), []);
   const same = (a: string, b: string) => itemIcon({ id: a }) === itemIcon({ id: b });
   assert.ok(!same('apparel.hand.book-red', 'apparel.hand.mug-coffee') && !same('furniture.floor-lamp', 'furniture.lounge-sofa') && !same('furniture.fridge', 'furniture.coffee-table'));
   assert.ok(same('furniture.square-floor-lamp', 'furniture.floor-lamp') && same('furniture.corner-sofa', 'furniture.lounge-sofa'));
+  const rooms = CATALOG.items.filter(i => i.category === 'room');
+  assert.equal(new Set(rooms.map(itemIcon)).size, 6, 'each room its own');
   assert.equal(itemIcon({ id: 'pet.dragon' }), null, 'something newer than this build: the shop\'s general picture');
 });

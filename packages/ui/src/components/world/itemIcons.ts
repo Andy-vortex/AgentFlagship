@@ -1,6 +1,7 @@
 // The small picture beside an item in the shop: what kind of thing it is, by its id (block K6). Two items may share
 // one; the name beside it says which. test/shop-tabs.test.ts checks that no item to hold, wear or put up falls through.
 import {
+  BriefcaseBusiness, ConciergeBell, Grid2x2, Presentation, Trees,
   Archive, Armchair, Award, BedSingle, Bird, BookOpen, Box, Cat, ChefHat, Circle, Coffee, Crown, CupSoda, DoorOpen, Fan, Flower2, Glasses, HardHat, Headphones, Heart,
   Laptop, LampDesk, LampFloor, Leaf, Library, Microwave, Notebook, PackageOpen, PartyPopper, PawPrint, Rabbit, Radio, Refrigerator, Sandwich, Shirt, Signpost, Smile, Sofa,
   Speaker, Sprout, Star, Tablet, Table2, Trash2, Trophy, Tv, Wine, type LucideIcon,
@@ -25,6 +26,7 @@ const BY_ID: ReadonlyArray<readonly [RegExp, LucideIcon]> = [
   [/^apparel\.head\.cat/, Cat], [/^apparel\.head\.bunny/, Rabbit], [/^apparel\.head\.chef/, ChefHat], [/^apparel\.head\./, HardHat],
   [/^apparel\.face\.glasses-heart/, Heart], [/^apparel\.face\.(glasses|sunglasses|monocle)/, Glasses], [/^apparel\.face\.cat/, Cat], [/^apparel\.face\./, Smile],
   [/^apparel\.(top|bottom)\./, Shirt],
+  [/^room\.open-plan/, Grid2x2], [/^room\.lounge/, Sofa], [/^room\.meeting-room/, Presentation], [/^room\.rooftop/, Trees], [/^room\.lobby/, ConciergeBell], [/^room\.executive/, BriefcaseBusiness],
 ];
 
 /** null: nothing here knows this item (a catalog newer than the interface); the shop shows its general picture. */
