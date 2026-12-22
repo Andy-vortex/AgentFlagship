@@ -449,6 +449,15 @@ fn making_a_lost_file_anew_is_as_careful_as_the_rest() {
     assert_eq!(case.content().unwrap(), b"");
     assert_no_tmp(&case.root);
 
+    // Even if what they made is the same as the backup.
+    let case = Case::new("anewsame", Some(b"old"), b"new content");
+    case.crash(crash_at(CrashPoint::AfterMovedAside(0)));
+    lose(&case);
+    let hooks = TestHooks { before_place: Some(once(|t| fs::write(t, b"old").unwrap())), ..no_links() };
+    let recovered = writer(hooks).recover(&case.data).unwrap().remove(0);
+    assert!(recovered.from_backup.is_empty() && recovered.lost.is_empty(), "{recovered:?}");
+    assert_eq!(case.content().unwrap(), b"old");
+
     let case = Case::new("anewtwice", Some(b"old"), b"new content");
     case.crash(crash_at(CrashPoint::AfterMovedAside(0)));
     lose(&case);
@@ -592,6 +601,42 @@ fn a_volume_that_allows_neither_way_is_refused() {
         assert_eq!(fs::read_dir(&case.root).unwrap().count(), 1);
         assert!(!case.data.join(&case.req.id).exists());
     }
+}
+
+/// Any other failure of the link says nothing about the volume: an error, not the other way.
+#[test]
+fn a_link_that_fails_for_another_reason_is_an_error() {
+    let case = Case::new("otherlink", Some(b"old"), b"new content");
+    let out = case.apply(TestHooks { probe_link_error: Some(io::ErrorKind::Other), ..no_links() });
+    assert!(out.is_err(), "{out:?}");
+    assert_eq!(case.content().unwrap(), b"old");
+    assert_eq!(fs::read_dir(&case.root).unwrap().count(), 1);
+}
+
+/// A folder that becomes a link while the one before it is tried: nothing is made where it leads.
+#[test]
+fn a_folder_swapped_for_a_link_is_not_probed() {
+    let (root, data, src, outside) = (test_dir("l5b-swap-r"), test_dir("l5b-swap-d"), test_dir("l5b-swap-s"), test_dir("l5b-swap-o"));
+    let ha = write_file(&root, "a.txt", b"old a");
+    let hb = write_file(&root, "sub/b.txt", b"old b");
+    let (sa, na) = write_src(&src, "a", b"new a");
+    let (sb, nb) = write_src(&src, "b", b"new b");
+    let req = mk_req("l5b_swap", &root, vec![mk_modify("a.txt", ha, sa, na), mk_modify("sub/b.txt", hb, sb, nb)]);
+    let (sub, led_to) = (root.join("sub"), outside.to_path_buf());
+    let probed = Arc::new(Mutex::new(Vec::new()));
+    let p = Arc::clone(&probed);
+    let hook = move |dir: &str, _: &Path| {
+        p.lock().unwrap().push(dir.to_string());
+        if dir.is_empty() {
+            fs::remove_dir_all(&sub).unwrap();
+            make_dir_link(&sub, &led_to);
+        }
+    };
+    let out = writer(TestHooks { before_probe_link: Some(Arc::new(hook)), ..no_links() }).apply(&data, &req).unwrap();
+    assert_eq!(out, Outcome::Refused(vec![Refusal { path: "sub".into(), reason: RefusalReason::Link }]));
+    assert_eq!(*probed.lock().unwrap(), [""], "the link is not even tried");
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old a");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 }
 
 /// The name for the second probe file is taken: that file is not tried on.

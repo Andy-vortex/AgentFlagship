@@ -133,6 +133,7 @@ pub(crate) struct TestHooks {
     pub no_hard_links: bool,
     pub no_hard_links_for: Option<DirPredHook>,
     pub rename: TestRename,
+    pub probe_link_error: Option<io::ErrorKind>,
     pub fail_attempt: Option<FailAttemptHook>,
     pub fail_sync_dir: Option<PathErrHook>,
     pub fail_cleanup_stage: Option<PathErrHook>,
@@ -528,6 +529,8 @@ impl Writer {
             } else {
                 fs::hard_link(&src_path, &dst_path)
             };
+            #[cfg(test)]
+            let link_res = self.hooks.probe_link_error.map_or(link_res, |kind| Err(kind.into()));
             match link_res {
                 Ok(()) => {
                     #[cfg(test)]
