@@ -77,7 +77,7 @@ AO_KERNEL_CMD='["/path/to/kernel"]' pnpm --filter @agent-office/kernel-conforman
 
 被检查的内核必须支持 `--ready-file`。测试给每个文件一个全新的临时 HOME，并用假程序替换所有 AI CLI，不会运行真实 CLI，也不联网。覆盖情况和未覆盖的原因见 [契约 README 的 Coverage 一节](./kernel-contract/README.md#coverage) 和 [`uncovered.json`](./kernel-contract/uncovered.json)。
 
-`openapi.yaml` 手工维护，改了路由或返回类型要在同一个改动里更新它。`ws/` 下的结构从协议类型生成，不能手改；改了协议类型后按 [契约 README](./kernel-contract/README.md#files) 的命令重新生成。契约和代码不一致时，`pnpm test` 会失败。
+`openapi.yaml` 手工维护，改了路由或返回类型要在同一个改动里更新它。`ws/` 下的结构从协议类型生成，不能手改；改了协议类型后按 [契约 README](./kernel-contract/README.md#files) 的命令重新生成。`pnpm test` 只查契约里能和 TypeScript 源码对上的部分：`ws/` 的结构、`openapi.yaml` 里与 `packages/shared` 同名类型的字段及必填项，以及小世界、组织、本地文件夹的路由和错误码声明。它不核对内核实际有哪些路由、实际返回什么：路由清单由内核的 cargo 测试 `contract_operation_list_matches_openapi`（`crates/kernel/src/server.rs`）核对，真实响应由上面的 `pnpm test:kernel-rs` 核对。
 
 ## English
 

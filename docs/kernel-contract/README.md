@@ -158,7 +158,7 @@ The TypeScript kernel was removed in D1 and is not rebuilt; to bridge against th
 
 | Measure | TypeScript baseline (source) | Rust before (fc2fcb3, re-run) | Rust now (8614842) | Change | Regression? | Explanation |
 |---|---|---|---|---|---|---|
-| Cold start, ms | 1150.6 (p95 1307.13; `typescript-kernel-stage1-switch-windows-local-built.md`, `≈ 1461.3` on this day) | 2211.62 (p95 2802.27) | 351.63 (p95 421.82) | -84.1% | no (Rust vs Rust; TS bridge not judged, drift 1.27) | SP1: Windows CLI discovery no longer spawns `where.exe` (`crates/kernel/src/cli.rs:505`, commit `4b69be4`); TS measured at fc2fcb3 on the same machine |
+| Cold start, ms | 1150.6 (p95 1307.13; `typescript-kernel-stage1-switch-windows-local-built.md`, `≈ 1461.3` on this day) | 2211.62 (p95 2802.27) | 351.63 (p95 421.82) | -84.1% | no (Rust vs Rust; TS bridge not judged, drift 1.27) | SP1: Windows CLI discovery no longer spawns `where.exe` (`find_binary_windows`, `crates/kernel/src/cli.rs:505`, commit `4b69be4`); TS measured at fc2fcb3 on the same machine |
 | Resident memory after ready, MiB | 208 (p95 209.7; `typescript-kernel-stage1-switch-windows-local-built.md`) | 15.2 (p95 16.8) | 15.4 (p95 16.7) | +1.3% | no | TS measured at fc2fcb3 on the same machine |
 | First code index build, ms | 5837 (p95 6282; `typescript-kernel-stage1-switch-windows-local-built.md`, `≈ 7413` on this day) | 1024 (p95 1167) | 980 (p95 1036) | -4.3% | no (Rust vs Rust; TS bridge not judged, drift 1.27) | TS measured at fc2fcb3 on the same machine |
 | Forced re-index, ms | not measured (TS run used `--index-repeats 1`) | 1379 (p95 1560) | 1341 (p95 1576) | -2.8% | no | not investigated |

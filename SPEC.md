@@ -63,18 +63,18 @@ crates/
 
 ### 3.2 主控、MCP 工具与方案确认（`crates/kernel/src/mcp/`、`orchestrator/`）
 
-- **主控**：每个会话选一名成员当主控，可以是本机 CLI 或配置的 API 成员。规划调用参数在 `orchestrator/planner.rs`（无工具规划时传入 `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`，`:400-402`）；带工具直答调用参数在 `orchestrator/direct.rs:249`，当前只在 Claude Code 主控的调用里传入 `--mcp-config`，指向 `~/.agenthub/mcp/supervisor-mcp.json`，由它以 `--mcp-stdio` 启动内核的 MCP 服务。
-- **执行成员不挂主控工具**：派出去干活的 CLI 不带 MCP 配置，以 `AGENT_OFFICE_ROLE=worker` 启动，环境变量里去掉内核自己的变量（`process/env.rs:20`）。各 CLI 的非交互参数在 `orchestrator/receipt.rs` 的 `cli_args`（`:27-68`），例如 Claude Code 用 `--permission-mode acceptEdits`，Codex CLI 用 `exec ... --sandbox workspace-write`。
+- **主控**：每个会话选一名成员当主控，可以是本机 CLI 或配置的 API 成员。规划调用参数在 `orchestrator/planner.rs`（无工具规划时传入 `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`，`run_claude_metered`，`:394-396`）；带工具直答调用参数在 `cli_args`（`orchestrator/direct.rs:248`），当前只在 Claude Code 主控的调用里传入 `--mcp-config`，指向 `~/.agenthub/mcp/supervisor-mcp.json`，由它以 `--mcp-stdio` 启动内核的 MCP 服务。
+- **执行成员不挂主控工具**：派出去干活的 CLI 不带 MCP 配置，以 `AGENT_OFFICE_ROLE=worker` 启动，环境变量里去掉内核自己的变量（`KERNEL_ONLY_KEYS`，`process/env.rs:20`）。各 CLI 的非交互参数在 `orchestrator/receipt.rs` 的 `cli_args`（`orchestrator/receipt.rs:27`），例如 Claude Code 用 `--permission-mode acceptEdits`，Codex CLI 用 `exec ... --sandbox workspace-write`。
 - **尝试次数**：每个任务最多尝试 6 次，含第一次（`orchestrator/managed.rs:24` 的 `MAX_ATTEMPTS`）。
-- **方案确认**：会话开启“方案确认”（默认开启）时，主控提交方案后会话进入 `AWAITING_PLAN_APPROVAL`；用户确认（`POST /api/sessions/{id}/plan/approve`）、提出修改（`plan/revise`）或取消（`plan/cancel`）。关闭时方案整理完直接派发。每阶段最多 12 项任务（`orchestrator/plan_json.rs:104,120-121`、`orchestrator/graph.rs:129`），默认并行 3 项，可设 1–6 项（`orchestrator/routing.rs:109`、`orchestrator/managed.rs:306`）。
+- **方案确认**：会话开启“方案确认”（默认开启）时，主控提交方案后会话进入 `AWAITING_PLAN_APPROVAL`；用户确认（`POST /api/sessions/{id}/plan/approve`）、提出修改（`plan/revise`）或取消（`plan/cancel`）。关闭时方案整理完直接派发。每阶段最多 12 项任务（`parse`，`orchestrator/plan_json.rs:104,120-121`；`validate`，`orchestrator/graph.rs:129`），默认并行 3 项，可设 1–6 项（`read_policy`，`orchestrator/routing.rs:109`；`try_acquire`，`orchestrator/managed.rs:330`）。
 - **MCP 工具（11 个）**：`match_and_load_skill`、`propose_execution_plan`、`dispatch_worker`、`inspect_and_verify`、`search_conversation_history`、`read_history_message`、`get_repo_map`、`find_symbol`、`read_symbol_body`、`find_references`、`get_project_blueprint`。输入定义见 [`mcp-tools.json`](./docs/kernel-contract/mcp-tools.json)。每个项目初始全部关闭，按项目授权，每次调用都重新检查（[`docs/plugins.md`](./docs/plugins.md)）。其中 `propose_execution_plan` 只在清单里，Rust 内核在授权检查后回答错误、不做规划（方案请从主对话提交，见 [`open-questions.md`](./docs/kernel-contract/open-questions.md)）。
-- **验收与合入**：内核在工作树里回读改动、核对 Git 快照，运行检查。检查命令来自项目自己的文件（目前是可信基础提交里 `package.json` 的 `scripts`），每组命令按内容哈希单独征得用户同意，内容一变就重新询问；未同意时本轮停下、保留候选，原因记为 `CHECK_PERMISSION`（[`process.md` 的 User consent 一节](./docs/kernel-contract/process.md#user-consent)）。合入只做快进（`git merge --ff-only`，`orchestrator/git_run.rs:555,596`），并要求原仓库、分支、提交和授权都对得上。
+- **验收与合入**：内核在工作树里回读改动、核对 Git 快照，运行检查。检查命令来自项目自己的文件（目前是可信基础提交里 `package.json` 的 `scripts`），每组命令按内容哈希单独征得用户同意，内容一变就重新询问；未同意时本轮停下、保留候选，原因记为 `CHECK_PERMISSION`（[`process.md` 的 User consent 一节](./docs/kernel-contract/process.md#user-consent)）。合入只做快进（`git merge --ff-only`，`stage` 和 `publish`，`orchestrator/git_run.rs:555,596`），并要求原仓库、分支、提交和授权都对得上。
 - **`@` 点名**：消息里的 `@成员名` 跳过主控规划，直接派给该成员（`orchestrator/mention.rs:1`）。
 
 ### 3.3 CLI 扫描与安装（`crates/kernel/src/cli.rs`、`install.rs`、`sources.rs`）
 
-- **扫描**：在 `PATH` 和一组常见目录里找固定清单上的可执行文件，Windows 上直接扫 `PATH` 各目录和 `%APPDATA%\npm`，不起 `where.exe`（`cli.rs:501-542`）；找到后运行 `<程序> --version`（3 秒超时）。清单和目录见 [`process.md` 的 CLIs 一节](./docs/kernel-contract/process.md#clis-the-kernel-scans-and-runs)。
-- **安装**：内置安装命令先分类（`install.rs:84-85`、`cli.rs:339-370`）。只有普通的包管理器安装（`npm`、`pnpm`、`brew`、`pip`/`pip3`、`uv tool`）会在用户点“确认安装”后由内核不经 shell 运行，10 分钟超时；其余命令（含 `winget`、下载脚本再执行、需要 sudo 等）只显示出来，让用户自己在终端里运行后重新扫描。
+- **扫描**：在 `PATH` 和一组常见目录里找固定清单上的可执行文件，Windows 上直接扫 `PATH` 各目录和 `%APPDATA%\npm`，不起 `where.exe`（`find_binary_windows` 和 `find_binary`，`cli.rs:505,538`）；找到后运行 `<程序> --version`（3 秒超时）。清单和目录见 [`process.md` 的 CLIs 一节](./docs/kernel-contract/process.md#clis-the-kernel-scans-and-runs)。
+- **安装**：内置安装命令先分类（`plan_for`，`install.rs:84`；`manual_install_reason`，`cli.rs:339`）。只有普通的包管理器安装（`npm`、`pnpm`、`brew`、`pip`/`pip3`、`uv tool`）会在用户点“确认安装”后由内核不经 shell 运行，10 分钟超时；其余命令（含 `winget`、下载脚本再执行、需要 sudo 等）只显示出来，让用户自己在终端里运行后重新扫描。
 - **其他工具的配置**：读取其他 AI 工具的本机配置（用于本地中转、模型名探测）必须先在设置里按来源逐个同意；不同意时内核不打开这些文件。
 
 ### 3.4 界面（`packages/ui`）
