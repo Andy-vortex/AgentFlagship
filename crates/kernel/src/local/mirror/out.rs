@@ -2,7 +2,13 @@
 //! as files to write from, what the user changed elsewhere meanwhile, and the commit that takes a
 //! write-back back. The user's folder is only read here; every write goes through [`Area`] or git.
 
+use std::sync::{Arc, Mutex};
+
+use sha1::{Digest, Sha1};
+
 use super::*;
+use crate::process::ByteSink;
+use crate::util;
 
 const EXPORT_DIR: &str = "mirror.partial-out";
 
@@ -49,25 +55,106 @@ pub async fn folders(mirror: &Path, commit: &str) -> Result<BTreeSet<String>, Mi
     Ok(listed.split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect())
 }
 
-/// Puts the exact bytes of these blobs into files next to the copy. Never a checked out file: a filter
-/// or a line end setting could have changed that one. `drop_export` removes them.
+/// The output of `git cat-file --batch`, taken apart as it comes: every content goes into the file named
+/// after its blob, and must be what that name says.
+struct Unpacking {
+    area: Area,
+    dir: PathBuf,
+    /// The blobs still to come, the next one last.
+    left: Vec<String>,
+    header: Vec<u8>,
+    /// The content being read: its blob, its file, its hash so far and how much is missing.
+    open: Option<(String, File, Sha1, u64)>,
+    failed: Option<MirrorError>,
+}
+
+impl Unpacking {
+    fn take(&mut self, mut bytes: &[u8]) -> Result<(), MirrorError> {
+        while !bytes.is_empty() {
+            if let Some((_, file, hash, missing)) = &mut self.open
+                && *missing > 0
+            {
+                let (now, later) = bytes.split_at(usize::try_from(*missing).unwrap_or(usize::MAX).min(bytes.len()));
+                file.write_all(now).map_err(|e| io_error("写内部副本", e))?;
+                hash.update(now);
+                *missing -= now.len() as u64;
+                bytes = later;
+                continue;
+            }
+            let (byte, later) = (bytes[0], &bytes[1..]);
+            bytes = later;
+            if let Some((blob, _, hash, _)) = self.open.take() {
+                // One line end follows each content.
+                if byte != b'\n' || util::hex(&hash.finalize()) != blob {
+                    return Err(MirrorError::Git(format!("git cat-file: the content of {blob} is not what it says")));
+                }
+            } else if byte == b'\n' {
+                self.begin()?;
+            } else {
+                self.header.push(byte);
+                if self.header.len() > 200 {
+                    return Err(MirrorError::Git("git cat-file: unexpected output".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `<blob> blob <size>`; a content the copy does not have is `<blob> missing`.
+    fn begin(&mut self) -> Result<(), MirrorError> {
+        let header = String::from_utf8_lossy(&std::mem::take(&mut self.header)).into_owned();
+        let blob = self.left.pop();
+        let size = blob.as_ref().and_then(|blob| header.strip_prefix(blob.as_str())?.strip_prefix(" blob ")?.parse::<u64>().ok());
+        let (Some(blob), Some(size)) = (blob, size) else {
+            return Err(MirrorError::Git(format!("git cat-file: unexpected output {header:?}")));
+        };
+        let file = self.area.create(&self.dir.join(&blob))?;
+        let hash = Sha1::new().chain_update(format!("blob {size}\0"));
+        self.open = Some((blob, file, hash, size));
+        Ok(())
+    }
+}
+
+/// Puts the exact bytes of these blobs into files next to the copy, all with one git. Never a checked
+/// out file: a filter or a line end setting could have changed that one. `drop_export` removes them.
 pub async fn export(area: &Area, blobs: &BTreeSet<String>) -> Result<BTreeMap<String, PathBuf>, MirrorError> {
     drop_export(area)?;
     let dir = area.base().join(EXPORT_DIR);
     area.make_dir(&dir)?;
-    let git_dir = format!("--git-dir={}", area.mirror().join(".git").to_string_lossy());
-    let work_tree = format!("--work-tree={}", dir.to_string_lossy());
-    let mut out = BTreeMap::new();
-    for blob in blobs {
-        // `git cat-file blob` into a file of its own, whose name it prints.
-        let said = run_git(&dir, &[&git_dir, &work_tree, "unpack-file", blob], SYNC_GIT_LIMIT).await?;
-        let name = said.trim();
-        if !name.starts_with(".merge_file_") || name.contains(['/', '\\']) {
-            return Err(MirrorError::Git(format!("git unpack-file: unexpected output {name:?}")));
-        }
-        out.insert(blob.clone(), dir.join(name));
+    if blobs.is_empty() {
+        return Ok(BTreeMap::new());
     }
-    Ok(out)
+    let wanted = blobs.iter().fold(String::new(), |all, blob| all + blob + "\n");
+    let left = blobs.iter().rev().cloned().collect();
+    let unpacking =
+        Arc::new(Mutex::new(Unpacking { area: area.clone(), dir: dir.clone(), left, header: Vec::new(), open: None, failed: None }));
+    let to = unpacking.clone();
+    let sink = move |bytes: &[u8]| {
+        let mut to = to.lock().unwrap_or_else(|p| p.into_inner());
+        if to.failed.is_none() {
+            to.failed = to.take(bytes).err();
+        }
+    };
+    let done = git_fed(&area.mirror(), &["cat-file", "--batch"], wanted.as_bytes(), Some(Arc::new(sink))).await;
+    let mut unpacked = unpacking.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(error) = unpacked.failed.take() {
+        return Err(error);
+    }
+    done?;
+    if !unpacked.left.is_empty() || unpacked.open.is_some() {
+        return Err(MirrorError::Git("git cat-file: the output ended early".into()));
+    }
+    Ok(blobs.iter().map(|blob| (blob.clone(), dir.join(blob))).collect())
+}
+
+/// [`git`], with `input` to read. Its output goes to `sink` undecoded, or comes back as text.
+async fn git_fed(repo: &Path, args: &[&str], input: &[u8], sink: Option<ByteSink>) -> Result<String, MirrorError> {
+    let git_dir = format!("--git-dir={}", repo.join(".git").to_string_lossy());
+    let work_tree = format!("--work-tree={}", repo.to_string_lossy());
+    let mut argv: Vec<&str> = vec!["--no-replace-objects", &git_dir, &work_tree];
+    argv.extend_from_slice(args);
+    let out = worktree::git_fed(repo, &argv, SYNC_GIT_LIMIT, IDENTITY_ENV, input, sink).await;
+    if out.ok { Ok(out.stdout) } else { Err(MirrorError::Git(format!("git {}: {}", args[0], out.stderr.trim()))) }
 }
 
 pub fn drop_export(area: &Area) -> Result<(), MirrorError> {
@@ -131,22 +218,28 @@ pub async fn take_back(area: &Area, files: &[Back]) -> Result<bool, MirrorError>
         restore(area, &mirror, "HEAD").await?;
     }
     let recorded = async {
-        for file in files {
-            match &file.old {
-                None => unrecord(&mirror, &[&file.rel]).await?,
-                Some((mode, blob, bytes)) => {
-                    // Without bytes only the mode changed: git has this content already.
-                    if let Some(bytes) = bytes {
-                        let bytes = bytes.to_string_lossy();
-                        let made = git(&mirror, &["hash-object", "-w", "--no-filters", "--", &bytes], SYNC_GIT_LIMIT).await?;
-                        if made.trim() != blob {
-                            return Err(MirrorError::Unclean(format!("the kept content of {} is not the old one", file.rel)));
-                        }
-                    }
-                    let info = format!("{mode:o},{blob},{}", file.rel);
-                    git(&mirror, &["update-index", "--add", "--replace", "--cacheinfo", &info], SYNC_GIT_LIMIT).await?;
-                }
+        // Without bytes only the mode changed: git has this content already.
+        let kept: Vec<(&str, &str, &PathBuf)> = files
+            .iter()
+            .filter_map(|file| file.old.as_ref().and_then(|(_, blob, bytes)| Some((file.rel.as_str(), blob.as_str(), bytes.as_ref()?))))
+            .collect();
+        if !kept.is_empty() {
+            let paths = kept.iter().fold(String::new(), |all, (_, _, path)| all + &path.to_string_lossy() + "\n");
+            let made = git_fed(&mirror, &["hash-object", "-w", "--no-filters", "--stdin-paths"], paths.as_bytes(), None).await?;
+            let made: Vec<&str> = made.lines().collect();
+            if let Some(n) = (0..kept.len()).find(|n| made.get(*n) != Some(&kept[*n].1)) {
+                return Err(MirrorError::Unclean(format!("the kept content of {} is not the old one", kept[n].0)));
             }
+        }
+        // `<mode> <blob>` TAB path NUL; mode 0 takes the file out.
+        let none = "0".repeat(40);
+        let mut lines = String::new();
+        for file in files {
+            let (mode, blob) = file.old.as_ref().map_or((0, none.as_str()), |(mode, blob, _)| (*mode, blob.as_str()));
+            lines.push_str(&format!("{mode:o} {blob}\t{}\0", file.rel));
+        }
+        if !lines.is_empty() {
+            git_fed(&mirror, &["update-index", "-z", "--index-info"], lines.as_bytes(), None).await?;
         }
         let changed = !git(&mirror, &["diff", "--cached", "--name-only", "-z", "HEAD", "--"], SYNC_GIT_LIMIT).await?.is_empty();
         if changed {
@@ -158,3 +251,7 @@ pub async fn take_back(area: &Area, files: &[Back]) -> Result<bool, MirrorError>
     restore(area, &mirror, "HEAD").await?;
     recorded
 }
+
+#[cfg(test)]
+#[path = "out_tests.rs"]
+mod tests;

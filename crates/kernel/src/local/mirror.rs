@@ -348,6 +348,12 @@ impl Area {
         fs::write(path, bytes).map_err(|e| io_error("写文件", e))
     }
 
+    /// A new file in the project's data folder.
+    fn create(&self, path: &Path) -> Result<File, MirrorError> {
+        self.check(path)?;
+        File::create_new(path).map_err(|e| io_error("建临时文件", e))
+    }
+
     /// Copies `reader` into `tmp` and gives it `modified`. A failed read is returned as `Ok(Err)`
     /// (the user's file, not the disk); a failed write is an error.
     fn fill(&self, tmp: &Path, reader: &mut dyn Read, modified: Option<SystemTime>) -> Result<io::Result<u64>, MirrorError> {
