@@ -1,5 +1,5 @@
 // The 装修 page of 「布置办公室」 (block U5): for each decor place the default look and the decor the company owns
-// for it. Pure; test/office3d/decorChoices.test.ts.
+// for it. Pure; test/office3d/arrangePage.test.ts.
 import { DECOR_SLOTS, type DecorSlot, type OwnedItem, type WorldCatalog, type WorldCatalogItem, type WorldLayout } from '@agent-office/shared/world';
 import { isPlaceholder } from './catalogArt.ts';
 

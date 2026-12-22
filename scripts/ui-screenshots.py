@@ -876,6 +876,73 @@ def scene_shop_tabs(s):
     run_scene(s, 'shop-tabs', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/members/'), ('DELETE', '/api/world/members/')])
 
 
+def scene_shop_try(s):
+    """U3b: looking before buying. Decor and clothes show in the office at once and are stored nowhere; a brick wall is
+    bought, put up from the shop, still there after a reload, and taken down by another page; a hat is tried on by a member."""
+    def decor():
+        return s.world.call('GET', '/api/world')['layout']['decor']
+
+    def open_shop(tab):
+        tid(s, 'office3d-shop-btn').click()
+        expect(tid(s, 'shop-panel')).to_be_visible()
+        tid(s, 'shop-tab-' + tab).click()
+
+    def row(item_id):
+        r = s.page.locator(f'[data-testid=shop-item][data-item-id="{item_id}"]')
+        r.scroll_into_view_if_needed()
+        return r
+
+    def body(scene):
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-try', 'salaries': [
+            {'taskId': f'try-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-try'}
+            for n in range(120)]})
+        s.pump()
+        open_3d(s)
+        open_shop('decor')
+        wall = row('decor.wall.brick')
+        wall.get_by_test_id('shop-try').click()
+        expect(wall.get_by_test_id('shop-trying')).to_contain_text('只是看看')
+        s.page.wait_for_timeout(600)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-try-decor-{theme}-1440'))
+        assert decor() == {} and not s.writes, (decor(), s.writes)
+        wall.get_by_test_id('shop-buy').click()
+        wall.get_by_test_id('shop-confirm-buy').click()
+        expect(wall.get_by_test_id('shop-result')).to_be_visible()
+        s.pump()
+        wall.get_by_test_id('shop-equip-now').click()
+        expect(wall.get_by_test_id('shop-result')).to_contain_text('已经换上了')
+        expect(wall.get_by_test_id('shop-item-state')).to_have_text('已拥有 · 正在用')
+        assert decor()['wall']['itemId'] == 'decor.wall.brick', decor()
+        s.pump()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-decor-in-use-{theme}-1440'))
+        # Clothes: the view moves in on the member who tries them on.
+        tid(s, 'shop-tab-apparel').click()
+        tid(s, 'shop-member-select').select_option('claude')
+        hat = s.page.locator('[data-testid=shop-item][data-item-id^="apparel.head."]:has([data-testid=shop-try])').first
+        hat.scroll_into_view_if_needed()
+        hat.get_by_test_id('shop-try').click()
+        expect(hat.get_by_test_id('shop-trying')).to_contain_text('试穿')
+        s.page.wait_for_timeout(1500)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-try-hat-{theme}-1440'))
+        hat.get_by_test_id('shop-try').click()
+        expect(hat.get_by_test_id('shop-trying')).to_have_count(0)
+        s.page.get_by_role('button', name='关闭商店').click()
+        # The wall is the kernel's: a reload brings it back, another page takes it down here too.
+        s.page.reload()
+        connect(s.page, s.kernel.tmp)
+        open_3d(s)
+        tid(s, 'office3d-arrange-btn').click()
+        tid(s, 'office3d-arrange').get_by_role('tab', name='装修').click()
+        brick = tid(s, 'office3d-decor-wall').locator('[data-decor-item="decor.wall.brick"]')
+        expect(brick).to_have_attribute('aria-pressed', 'true')
+        s.shot(scene, 'decor-after-reload-light-1440')
+        s.world.call('DELETE', '/api/world/layout/decor/wall')
+        s.pump()
+        expect(brick).to_have_attribute('aria-pressed', 'false')
+        s.shot(scene, 'decor-taken-down-elsewhere-light-1440')
+    run_scene(s, 'shop-try', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/layout/')])
+
+
 def scene_wardrobe(s):
     def open_():
         tid(s, 'office3d-wardrobe-btn').click()
@@ -1076,7 +1143,11 @@ def scene_layout(s):
         s.page.wait_for_timeout(1500)
         each_theme(s, lambda theme: s.shot(scene, f'arrange-outgrown-{theme}-1440'))
         notice.get_by_role('button', name='知道了').click()
-        expect(notice).to_be_hidden()
+        # Nothing to see any more, but screen readers keep the region (visibility: hidden would take it away from them).
+        expect(notice).to_have_text('')
+        box = notice.bounding_box()
+        assert box['width'] <= 1 and box['height'] <= 1, box
+        assert notice.evaluate('e => getComputedStyle(e).visibility + getComputedStyle(e).display') == 'visibleblock'
         close_stage(s)
     run_scene(s, 'arrange-layout', body, allow=[('PUT', '/api/world/layout/'), ('DELETE', '/api/world/layout/'), ('PUT', '/api/office3d/diy-config')],
               console_ok=lambda c: '409' in c[1] and '/api/world/layout/placements/' in c[2])
@@ -1769,6 +1840,12 @@ with sync_playwright() as api:
             shelf = Shots(browser, advice, stocked, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-tabs'); pages.append(shelf)
             scene_shop_tabs(shelf)
             shelf.close()
+
+        if not only or 'shop-try' in only:
+            looking = World(); worlds.append(looking)
+            tried = Shots(browser, advice, looking, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-try'); pages.append(tried)
+            scene_shop_try(tried)
+            tried.close()
 
         if not only or 'settings-org-real' in only:
             bare = Shots(browser, advice, None, clock, 'org-real'); pages.append(bare)

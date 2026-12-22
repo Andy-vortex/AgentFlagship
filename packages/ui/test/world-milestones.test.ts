@@ -75,6 +75,23 @@ test('milestones: those found at kernel start are kept as badges and never told'
   assert.equal(heard.length, 1);
 });
 
+test('milestones: another world tells its own, also those the old one had told', async () => {
+  await install();
+  const heard: string[] = [];
+  const stop = subscribeMilestones((list) => heard.push(...list.map((m) => m.id)));
+  const tell = () => store().receiveEvent({ type: 'WORLD_MILESTONE', milestones: [reached('level-1')] });
+  tell();
+  await store().load();
+  tell();
+  assert.deepEqual(heard, ['level-1'], 'the same world read again: once');
+  const other = createFixtureWorld({ seed: false, agents: ['a'], now: () => 2000, milestones: true });
+  setWorldAdapter(createHttpWorldAdapter(other.fetch));
+  await store().load();
+  tell();
+  assert.deepEqual(heard, ['level-1', 'level-1']);
+  stop();
+});
+
 test('member statistics: each later salary counts once, in any order, also behind a newer balance', () => {
   let d = ready({ ledgerHead: 3, memberStats: { a: stats({ deliveries: 2, cleanTier3: 1, firstPaidAt: 5, joinedAt: 1, badges: ['member-delivery-1'] }) } });
   d = applyWorldEvent(d, appended([salary(6, 'a', 1)], 9));

@@ -21,6 +21,9 @@ import {
 import { useShopEntry } from './shopEntry.ts';
 import { useDialogFocus } from './useDialogFocus.ts';
 import ShopItemRow, { type PurchaseFlow } from './ShopItemRow';
+import { previewOf } from '../../office3d/logic/itemPreview.ts';
+import { setLookPreview } from '../../office3d/hooks/useMemberProfile';
+import { setDecorPreview } from '../../office3d/hooks/useRoomDecor';
 
 export interface ShopPanelProps {
   onClose: () => void;
@@ -29,10 +32,13 @@ export interface ShopPanelProps {
   /** The member selected in the office, the default 「给谁买」. */
   defaultMemberId?: string | null;
   onOpenWardrobe?: (memberId: string) => void;
-  onOpenArrange?: () => void;
+  /** Opens 「布置办公室」 on the page of what was bought. */
+  onOpenArrange?: (page: 'furniture' | 'decor') => void;
+  /** Members on screen in the office: only on them can something be tried on. Without it, everybody. */
+  visibleIds?: readonly string[];
 }
 
-export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange }: ShopPanelProps) {
+export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange, visibleIds }: ShopPanelProps) {
   const world = useWorldStore();
   const agents = useOfficeStore((s) => s.agents);
   const entry = useShopEntry();
@@ -92,6 +98,32 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   }, [flowKey]);
 
   const busy = busyNow;
+
+  // Looking at something before it is bought: only the picture of the office changes, for one item at a time. It goes
+  // with the tab, the member, the connection and the panel, and once the item is really in use.
+  const [trying, setTrying] = useState<string | null>(null);
+  const connected = useOfficeStore((s) => s.wsStatus === 'connected');
+  const [triedFor, setTriedFor] = useState(`${tab}|${memberId}`);
+  if (triedFor !== `${tab}|${memberId}`) {
+    setTriedFor(`${tab}|${memberId}`);
+    setTrying(null);
+  }
+  if (!connected && trying) setTrying(null);
+  const looking = useMemo(() => {
+    const item = trying ? world.catalog?.items.find((i) => i.id === trying) : undefined;
+    return item ? previewOf(item) : null;
+  }, [trying, world.catalog]);
+  useEffect(() => {
+    const look = looking?.kind === 'look' && memberId ? { agentId: memberId, place: looking.place, assetKey: looking.assetKey } : null;
+    setLookPreview(look);
+    setDecorPreview(looking?.kind === 'decor' ? { slot: looking.slot, assetKey: looking.assetKey } : null);
+    useShopEntry.setState({ tryMember: look?.agentId ?? null });
+  }, [looking, memberId]);
+  useEffect(() => () => {
+    setLookPreview(null);
+    setDecorPreview(null);
+    useShopEntry.setState({ tryMember: null });
+  }, []);
 
   const memberName = members.find((m) => m.agentId === memberId)?.name ?? memberId ?? '';
   const items = useMemo(() => itemsForTab(world.catalog, tab, world.inventory), [world.catalog, tab, world.inventory]);
@@ -156,14 +188,41 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     setFlow(flowFromOutcome(item, payer, outcome, text));
   };
 
+  /** 试穿 / 看看效果 of a row: for what this build can draw and nobody has yet (or while it is being looked at). */
+  const previewFor = (item: WorldCatalogItem, status: ShopItemStatus): React.ComponentProps<typeof ShopItemRow>['preview'] => {
+    const on = trying === item.id;
+    const what = previewOf(item);
+    if (!what || (!on && (status.kind === 'owned' || status.kind === 'equipped'))) return undefined;
+    const worn = what.kind === 'look';
+    return {
+      on,
+      label: worn ? '试穿' : '看看效果',
+      note: worn ? joinWithName(['正在给', memberName, '试穿：只是看看，不会保存。']) : '办公室里正在看这件：只是看看，不会保存。',
+      blocked: !connected ? '和本地服务断开了，连上后再看'
+        : worn && !memberId ? '先选给谁买'
+        : worn && visibleIds && !visibleIds.includes(memberId ?? '') ? '这位成员现在不在办公室里，看不到试穿的样子' : null,
+      toggle: () => setTrying(on ? null : item.id),
+    };
+  };
+
   const equipNow = async (item: WorldCatalogItem) => {
     const payer = flowPayer;
+    if (flow?.stage === 'done' && item.category === 'decor' && item.decorSlot && payer?.kind === 'treasury') {
+      setFlow({ ...flow, equip: 'busy' });
+      const outcome = await useWorldStore.getState().chooseDecor(item.decorSlot, flow.ownedId);
+      if (!alive.current) return;
+      setTrying(null);
+      const failed = outcome.ok ? null : outcome.reason === 'refused' ? describeWorldFailure('arrangeOffice', outcome.error).headline : '没换上：又选了别的装修。';
+      setFlow((f) => (f && f.stage === 'done' && f.itemId === item.id ? { ...f, equip: failed ? { failed } : 'done' } : f));
+      return;
+    }
     // Only slots the equipment routes take ('now'); a 'soon' item has no 「现在换上」 at all.
     if (!flow || flow.stage !== 'done' || equipRoute(item) !== 'now' || !isEquipmentSlot(item.slot) || payer?.kind !== 'member') return;
     const ownedId = flow.ownedId;
     setFlow({ ...flow, equip: 'busy' });
     const outcome = await useWorldStore.getState().equip(payer.agentId, item.slot, ownedId);
     if (!alive.current) return;
+    setTrying(null);
     setFlow((f) => (f && f.stage === 'done' && f.itemId === item.id
       ? { ...f, equip: outcome.ok ? 'done' : { failed: describeWorldFailure('equipItem', outcome.error).headline } } : f));
   };
@@ -270,13 +329,14 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
                         flow={own}
                         inFlight={inFlight}
                         waitNoteId={waits ? waitNoteId : null}
+                        preview={previewFor(item, status)}
                         onBuy={() => startBuy(item)}
                         onConfirm={() => void confirm(item)}
                         onCancel={() => setFlow(null)}
                         onEquip={equipRoute(item) === 'now' ? () => void equipNow(item) : undefined}
                         onWardrobe={equipRoute(item) === 'now' && onOpenWardrobe && flowPayer?.kind === 'member'
                           ? () => onOpenWardrobe((flowPayer as { agentId: string }).agentId) : undefined}
-                        onArrange={item.category === 'furniture' ? onOpenArrange : undefined}
+                        onArrange={onOpenArrange && (item.category === 'furniture' || item.category === 'decor') ? () => onOpenArrange(item.category as 'furniture' | 'decor') : undefined}
                       />
                     );
                   })}

@@ -3,10 +3,10 @@
 // Money is never decided here: prices and balances come from the kernel (the world store), the state is
 // only a hint for the button, and whether a purchase goes through is the kernel's answer
 // (data draft 4.6 item 7, ruling 24). "还差 N" subtracts the kernel's price and balance, for display only.
-import { EQUIPMENT_SLOTS, isEquipmentSlot, type CatalogCategory, type EquipmentSlot, type OwnedItem, type PurchaseResponse, type WorldCatalog, type WorldCatalogItem, type WorldMemberProfile } from '@agent-office/shared/world';
+import { DECOR_SLOTS, EQUIPMENT_SLOTS, isEquipmentSlot, type CatalogCategory, type EquipmentSlot, type OwnedItem, type PurchaseResponse, type WorldCatalog, type WorldCatalogItem, type WorldMemberProfile } from '@agent-office/shared/world';
 import type { UiError } from '../../api/errors.ts';
 import { describeWorldFailure, worldErrorCode, type WorldApiError } from '../../world/api.ts';
-import { memberNameText, selectMemberName, selectPurchaseHint, shortfall, type WorldData } from '../../world/model.ts';
+import { memberNameText, selectLayout, selectMemberName, selectPurchaseHint, shortfall, type WorldData } from '../../world/model.ts';
 import type { PurchasePayer } from '../../world/store.ts';
 import { joinWithName } from '../uiNames.ts';
 import { formatCoinAmount, formatCoins } from './walletFormat.ts';
@@ -23,7 +23,7 @@ export const SHOP_TABS: ReadonlyArray<{ id: ShopTab; label: string; note: string
   { id: 'apparel', label: '服装', note: '服装、头饰、脸部饰品和工位摆件由成员自己的钱包付，买了只归这个成员。' },
   { id: 'gear', label: '个人装备', note: '椅子、显示器和桌面摆设由成员自己的钱包付，买了只归这个成员，放在他自己的工位上。' },
   { id: 'furniture', label: '家具', note: '家具由公司金库付，买后进仓库，可在「布置办公室」里摆放。' },
-  { id: 'decor', label: '装修', note: '装修由公司金库付。' },
+  { id: 'decor', label: '装修', note: '装修由公司金库付，买后可以马上换上，也能在「布置办公室」里换回默认。' },
   { id: 'room', label: '扩建', note: '扩建由公司金库付，要按顺序一档一档解锁。' },
   { id: 'facility', label: '设施', note: '设施由公司金库付，是整个办公室一起用的。' },
   { id: 'pet', label: '宠物', note: '宠物由公司金库付，是整个办公室的。' },
@@ -89,13 +89,14 @@ export function paidByMember(tab: ShopTab): boolean {
 
 /**
  * Whether 「现在换上」 can work for an item: 'now' for every slot the equipment routes take (EquipmentSlot, all
- * nine since block K3); 'soon' for a slot this build does not know (a catalog newer than the interface), which
- * the routes would answer with 400 INVALID_EQUIPMENT; null for items that are not worn. The shop never
+ * nine since block K3) and every decor place of the room; 'soon' for a slot this build does not know (a catalog newer than the interface), which
+ * the routes would answer with 400 INVALID_EQUIPMENT; null for items that are neither worn nor put up. The shop never
  * pretends: a 'soon' item says so instead of a button that does nothing.
  */
 export type EquipRoute = 'now' | 'soon' | null;
 
-export function equipRoute(item: Pick<WorldCatalogItem, 'category' | 'slot'>): EquipRoute {
+export function equipRoute(item: Pick<WorldCatalogItem, 'category' | 'slot' | 'decorSlot'>): EquipRoute {
+  if (item.category === 'decor') return (DECOR_SLOTS as readonly unknown[]).includes(item.decorSlot) ? 'now' : null;
   if (item.category !== 'apparel' && item.category !== 'gear') return null;
   if (isEquipmentSlot(item.slot)) return 'now';
   return item.slot ? 'soon' : null;
@@ -122,7 +123,7 @@ export type ShopItemStatus =
   | { kind: 'needMember' }
   | { kind: 'retired' }
   | { kind: 'owned' }
-  /** gear: it stands on the member's desk, so it is in use, not worn. */
+  /** gear: it stands on the member's desk or is the room's decor, so it is in use, not worn. */
   | { kind: 'equipped'; gear?: true }
   | { kind: 'locked'; requires: string[] }
   | { kind: 'insufficient'; short: number }
@@ -130,7 +131,7 @@ export type ShopItemStatus =
   /** A milestone reward: never sold, handed out when the milestone is reached (the kernel answers 409 ITEM_NOT_FOR_SALE). */
   | { kind: 'reward' };
 
-type StatusData = Pick<WorldData, 'members' | 'inventory' | 'balances' | 'catalog'>;
+type StatusData = Pick<WorldData, 'members' | 'inventory' | 'balances' | 'catalog'> & Partial<Pick<WorldData, 'layout' | 'layoutSave'>>;
 
 function balanceOf(data: Pick<WorldData, 'balances'>, payer: PurchasePayer): number {
   return payer.kind === 'member' ? data.balances.members[payer.agentId] ?? 0 : data.balances.treasury;
@@ -157,6 +158,11 @@ export function shopItemStatus(data: StatusData, item: WorldCatalogItem, memberI
   const hint = selectPurchaseHint(data as WorldData, item.id, payer);
   if (hint === 'retired') return { kind: 'retired' };
   if (hint === 'owned') {
+    if (item.category === 'decor' && item.decorSlot && data.layout && data.layoutSave) {
+      // As shown: a choice on its way to the kernel counts already.
+      const used = selectLayout({ layout: data.layout, layoutSave: data.layoutSave })?.decor[item.decorSlot];
+      return used?.itemId === item.id ? { kind: 'equipped', gear: true } : { kind: 'owned' };
+    }
     const worn = payer.kind === 'member' && isEquipmentSlot(item.slot)
       ? data.members[payer.agentId]?.equipment[item.slot]?.itemId === item.id : false;
     if (!worn) return { kind: 'owned' };

@@ -1,11 +1,12 @@
 // What the UI can show for a catalog item (block B15): the character model, the colour of a top or
-// bottom, a procedural wearable or desk ornament, a furniture model, or nothing yet (a placeholder).
+// bottom, a procedural wearable or desk ornament, a furniture model, a piece of decor, or nothing yet (a placeholder).
 // The kernel's catalog is the only list of items and prices; this file only knows which appearance
 // keys this build can draw. A key it does not know is a placeholder: the shop still lists the item
 // (name, price, a placeholder tile) and the 3D office falls back to the default look, never an error.
 // Pure (no three, no React); covered by test/office3d/catalogArt.test.ts.
 import { isApparelSlot, type WorldCatalogItem } from '@agent-office/shared/world';
 import { lookupAsset } from './appearance.ts';
+import { lookupDecor, type DecorEntry } from './decor.ts';
 import { FURNITURE_MODELS, OPTIONAL_PIECES, type FurnitureModel } from './furniture.ts';
 
 /** Models that are part of every desk and never sold. */
@@ -118,9 +119,10 @@ export type CatalogArt =
   | { kind: 'color'; color: string }
   | { kind: 'wearable'; color: string; place: 'head' | 'face' | 'hand' | 'desk' }
   | { kind: 'furniture'; model: FurnitureModel }
+  | { kind: 'decor'; decor: DecorEntry }
   | { kind: 'placeholder' };
 
-type ArtItem = Pick<WorldCatalogItem, 'category' | 'assetKey' | 'slot'>;
+type ArtItem = Pick<WorldCatalogItem, 'category' | 'assetKey' | 'slot' | 'decorSlot'>;
 
 /** How to show an item: from the appearance registry or the furniture models; anything else is a placeholder. */
 export function catalogArt(item: ArtItem): CatalogArt {
@@ -138,7 +140,11 @@ export function catalogArt(item: ArtItem): CatalogArt {
     const model = furnitureModelOf(item.assetKey);
     return model ? { kind: 'furniture', model } : { kind: 'placeholder' };
   }
-  // Decor and room expansions are not drawn by this build yet.
+  if (item.category === 'decor' && item.decorSlot) {
+    const decor = lookupDecor(item.assetKey, item.decorSlot);
+    return decor ? { kind: 'decor', decor } : { kind: 'placeholder' };
+  }
+  // A room expansion has no picture of its own: the office itself grows.
   return { kind: 'placeholder' };
 }
 
