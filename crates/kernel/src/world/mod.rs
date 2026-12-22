@@ -1,5 +1,5 @@
 //! The small world (stages 2 and 3): the office's name, member profiles, the coin ledger with its
-//! balances, the built-in catalog, purchases and equipment. Data lives in the world tables of
+//! balances, the built-in catalog, purchases, equipment and the office layout. Data lives in the world tables of
 //! `history.db` (sql/007_world.sql and sql/009_world_*.sql); amounts are whole coins.
 //!
 //! Hook points outside this folder, all placed once by the skeleton:
@@ -26,6 +26,7 @@ pub mod catalog;
 #[allow(dead_code)]
 pub mod equip;
 pub mod events;
+pub mod layout;
 #[allow(dead_code)]
 pub mod ledger;
 pub mod payroll;

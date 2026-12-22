@@ -1,5 +1,4 @@
-//! The eight /api/world routes. One line per route below; each block of the world work replaces
-//! only the body of its own handler. Until then a handler answers 501 `NOT_IMPLEMENTED`.
+//! The twelve /api/world operations. One line per path below.
 
 use std::collections::HashMap;
 
@@ -23,6 +22,8 @@ pub fn routes(router: Router<Shared>) -> Router<Shared> {
         .route("/api/world/catalog", get(catalog))
         .route("/api/world/members/{agentId}", patch(update_member))
         .route("/api/world/members/{agentId}/equipment/{slot}", put(equip).delete(unequip))
+        .route("/api/world/layout/placements/{ownedId}", put(place).delete(put_away))
+        .route("/api/world/layout/decor/{slot}", put(choose_decor).delete(clear_decor))
         .route("/api/world/ledger", get(ledger))
         .route("/api/world/purchases", post(purchase))
 }
@@ -47,11 +48,15 @@ fn snapshot(conn: &mut Connection, known: &[String]) -> ApiResult<Value> {
     let members = profile::member_profiles(&tx, known)?;
     // `balances`, `inventory`, `catalogVersion`, `ledgerHead`, in this order.
     let ledger = super::ledger::snapshot_fields(&tx)?;
+    let layout = super::layout::layout(&tx)?;
+    let quarantined = super::layout::quarantined(&tx)?;
     tx.commit()?;
     let mut snapshot = serde_json::Map::new();
     snapshot.insert("world".into(), world);
     snapshot.insert("members".into(), Value::Array(members));
     snapshot.extend(ledger);
+    snapshot.insert("layout".into(), layout);
+    snapshot.insert("quarantined".into(), quarantined.into());
     Ok(Value::Object(snapshot))
 }
 
@@ -162,6 +167,50 @@ async fn purchase(State(state): State<Shared>, headers: HeaderMap, body: Body) -
     let known = known_agents(&state).await?;
     let answer = state.db.call(move |conn| super::purchase::purchase(conn, &request, &known)).await?;
     Ok(json_response(StatusCode::OK, answer))
+}
+
+/// Route 9: `PUT /api/world/layout/placements/{ownedId}` (`PlaceFurnitureRequest`) → `{ layout }`,
+/// `WORLD_LAYOUT_UPDATED`.
+async fn place(State(state): State<Shared>, Path(owned_id): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let request = layout_request(&headers, body).await?;
+    change_layout(&state, move |conn| super::layout::place(conn, &owned_id, &request)).await
+}
+
+/// Route 10: `DELETE /api/world/layout/placements/{ownedId}` → `{ layout }`, `WORLD_LAYOUT_UPDATED`
+/// when the piece stood.
+async fn put_away(State(state): State<Shared>, Path(owned_id): Path<String>) -> ApiResult<Response> {
+    change_layout(&state, move |conn| super::layout::put_away(conn, &owned_id)).await
+}
+
+/// Route 11: `PUT /api/world/layout/decor/{slot}` (`EquipRequest`) → `{ layout }`, `WORLD_LAYOUT_UPDATED`.
+async fn choose_decor(State(state): State<Shared>, Path(slot): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let request = layout_request(&headers, body).await?;
+    change_layout(&state, move |conn| super::layout::choose_decor(conn, &slot, &request)).await
+}
+
+/// Route 12: `DELETE /api/world/layout/decor/{slot}` → `{ layout }`, `WORLD_LAYOUT_UPDATED` when a
+/// decor was in use there.
+async fn clear_decor(State(state): State<Shared>, Path(slot): Path<String>) -> ApiResult<Response> {
+    change_layout(&state, move |conn| super::layout::clear_decor(conn, &slot)).await
+}
+
+async fn layout_request(headers: &HeaderMap, body: Body) -> ApiResult<Value> {
+    let bytes = read_body(headers, body, JSON_BODY_LIMIT).await?;
+    parse_json(&bytes, "布置参数无效", "INVALID_LAYOUT")
+}
+
+/// Runs one change of the layout and answers `{ layout }`; the event goes out only after a real
+/// change, once the transaction is committed. The layout moves no money, so these routes keep
+/// working while the ledger is marked corrupt.
+async fn change_layout<F>(state: &Shared, change: F) -> ApiResult<Response>
+where
+    F: FnOnce(&mut Connection) -> ApiResult<(Value, bool)> + Send + 'static,
+{
+    let (layout, changed) = state.db.call(change).await?;
+    if changed {
+        state.hub.broadcast(&super::layout::event(&layout));
+    }
+    Ok(json_response(StatusCode::OK, json!({ "layout": layout })))
 }
 
 #[cfg(test)]
@@ -284,6 +333,8 @@ mod tests {
         // gate, a process-wide flag; the handler itself, with that gate, is exercised under
         // `CORRUPT_FLAG_TEST_LOCK` by the ledger route test below. This test reads no flag.
         let snapshot = read_snapshot(&state).await;
+        assert_eq!(snapshot["layout"], json!({ "level": 0, "placements": [], "decor": {}, "revision": 0 }));
+        assert_eq!(snapshot["quarantined"], 0);
         assert_eq!(snapshot["world"]["displayName"], "我的办公室");
         assert_eq!(snapshot["world"]["revision"], 1);
         assert!(snapshot["world"]["economyStartedAt"].as_i64().unwrap() > 0);
@@ -299,7 +350,7 @@ mod tests {
         assert_eq!(snapshot["ledgerHead"], 0);
         assert!(snapshot["catalogVersion"].is_string());
         let keys: Vec<&String> = snapshot.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["world", "members", "balances", "inventory", "catalogVersion", "ledgerHead"]);
+        assert_eq!(keys, ["world", "members", "balances", "inventory", "catalogVersion", "ledgerHead", "layout", "quarantined"]);
 
         let (status, answer) =
             send(client.patch(format!("{base}/api/world/profile")).body(r#"{"displayName":" 新办公室 ","revision":1}"#)).await;
@@ -465,7 +516,7 @@ mod tests {
         let (status, snapshot) = fetch("/api/world".into()).await;
         assert_eq!(status, 200, "{snapshot}");
         let keys: Vec<&String> = snapshot.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["world", "members", "balances", "inventory", "catalogVersion", "ledgerHead"]);
+        assert_eq!(keys, ["world", "members", "balances", "inventory", "catalogVersion", "ledgerHead", "layout", "quarantined"]);
         assert_eq!(snapshot["balances"], json!({ "treasury": 30, "members": { "codex": 180, "claude": 90 } }));
         assert_eq!((snapshot["inventory"].clone(), snapshot["ledgerHead"].clone()), (json!([]), json!(3)));
         assert_eq!(snapshot["catalogVersion"], super::super::catalog::catalog()["version"]);
@@ -513,6 +564,70 @@ mod tests {
         let mut healthy = util::test_conn("world-routes-ledger-healthy");
         super::super::startup(&mut healthy).unwrap();
         assert!(!super::super::ledger_corrupt());
+        server.abort();
+        state.db.close();
+    }
+
+    /// Routes 9 to 12 over HTTP, with the events they send: one per real change, carrying the same
+    /// layout as the answer, none for a repeated or refused request.
+    #[tokio::test]
+    async fn layout_routes_answer_the_layout_and_send_one_event_per_change() {
+        let data = util::test_dir("world-routes-layout");
+        let state = profile_state(&data, vec![cli("codex", true)]);
+        state
+            .db
+            .call(|conn| {
+                conn.execute_batch(
+                    "DROP TRIGGER world_ledger_post;
+                     INSERT INTO world_ledger (id, entry_key, kind, gross, member_delta, treasury_delta, item_id, request_json, created_at)
+                     VALUES (1, 'purchase:a', 'purchase', 100, 0, -100, 'furniture.books', '{}', 1),
+                            (2, 'purchase:b', 'purchase', 100, 0, -100, 'decor.floor.wood', '{}', 1);
+                     INSERT INTO world_owned_items (id, item_id, owner, ledger_id, acquired_at)
+                     VALUES ('own_0000000000000001', 'furniture.books', 'treasury', 1, 1),
+                            ('own_0000000000000002', 'decor.floor.wood', 'treasury', 2, 1);",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let mut sent = state.hub.tap_for_test();
+        let app = routes(Router::new()).with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}/api/world/layout", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (piece, floor) = (format!("{base}/placements/own_0000000000000001"), format!("{base}/decor/floor"));
+        let there = r#"{"col":0,"row":10,"rotation":0,"revision":0}"#;
+        let oak = r#"{"ownedId":"own_0000000000000002"}"#;
+        // (request, status, code, revision of the event it sends)
+        let calls = [
+            (client.put(&piece).body(there), 200, None, Some(1)),
+            (client.put(&piece).body(there), 200, None, None),
+            (client.put(&piece).body(r#"{"col":1,"row":10,"rotation":0,"revision":0}"#), 409, Some("LAYOUT_CONFLICT"), None),
+            (client.put(&piece).body("{not json"), 400, Some("INVALID_LAYOUT"), None),
+            (client.put(&floor).body(oak), 200, None, Some(2)),
+            (client.put(&floor).body(oak), 200, None, None),
+            (client.put(&floor).body("{not json"), 400, Some("INVALID_LAYOUT"), None),
+            (client.delete(&floor), 200, None, Some(3)),
+            (client.delete(&floor), 200, None, None),
+            (client.delete(&piece), 200, None, Some(4)),
+            (client.delete(&piece), 200, None, None),
+        ];
+        for (i, (call, status, code, event)) in calls.into_iter().enumerate() {
+            let response = call.header("content-type", "application/json").send().await.unwrap();
+            assert_eq!(response.status().as_u16(), status, "call {i}");
+            let answer: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(answer["code"].as_str(), code, "call {i}");
+            // The handler broadcasts before it answers, so the queue is complete here.
+            let events: Vec<Value> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+            match event {
+                Some(revision) => {
+                    assert_eq!(answer["layout"]["revision"], revision, "call {i}");
+                    assert_eq!(events, [json!({ "type": "WORLD_LAYOUT_UPDATED", "layout": answer["layout"] })], "call {i}");
+                }
+                None => assert!(events.is_empty(), "call {i}: {events:?}"),
+            }
+        }
         server.abort();
         state.db.close();
     }

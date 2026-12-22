@@ -64,7 +64,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `install.rs` | `POST /api/cli-store/{id}/install`: install policy, progress events, rescan |
 | `consent.rs` | workspace command approvals (hash, records, routes, running approved package scripts) and the consent-gated local relay routes |
 | `worktree.rs`, `worktree_quarantine.rs` | git work trees per thread and the `worktree_quarantine:v1` quarantine list with start-up reclaim |
-| `world/` | small world (Rust-only): world and member profiles, append-only coin ledger, salaries, catalog, purchases, equipment, persona tone injection, background ledger recheck |
+| `world/` | small world (Rust-only): world and member profiles, append-only coin ledger, salaries, catalog, purchases, equipment, office layout (furniture placements and decor), persona tone injection, background ledger recheck |
 | `sources.rs` | the fixed catalog of other tools' config sources for `/api/external-sources` |
 | `ui.rs` | static UI files with the Content-Security-Policy and cache rules |
 | `fsutil.rs` | owner-only folders and files, private atomic writes |

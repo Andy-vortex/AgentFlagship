@@ -76,6 +76,7 @@ export const FILE_SECONDS = {
   'parity.test.ts': 123,
   'world-catalog.test.ts': 42,
   'world-economy.test.ts': 150,
+  'world-layout.test.ts': 60,
   'world-migration.test.ts': 46,
   'world-migration-layout.test.ts': 60,
   'world-persona.test.ts': 169,

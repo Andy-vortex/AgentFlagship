@@ -97,7 +97,7 @@ pub fn world_profile(conn: &Connection) -> ApiResult<Value> {
     .ok_or_else(|| ApiError::internal("world_profile row is missing"))
 }
 
-/// The equipped slots of `agent_id` as `Partial<Record<ApparelSlot, EquippedItem>>`. A slot whose
+/// The equipped slots of `agent_id` as `Partial<Record<EquipmentSlot, EquippedItem>>`. A slot whose
 /// item is not in the catalog (ids are never removed, so only a hand-edited file) is left out,
 /// which shows the default appearance.
 fn equipment(conn: &Connection, agent_id: &str) -> ApiResult<Map<String, Value>> {
