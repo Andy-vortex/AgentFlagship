@@ -10,6 +10,9 @@ import { PetHerd } from './petHerd.ts';
 import { GLAD_SECONDS } from './petPose.ts';
 import { useSceneRuntime } from './sceneContext';
 
+/** How far the heart (scene/petShapes.ts) reaches above a pet's head. */
+const HEART_ROOM = 0.2;
+
 export interface PetAnchor { id: string; x: number; y: number; visible: boolean }
 
 export interface PetsProps {
@@ -95,7 +98,8 @@ export function Pets({ pets, goals, homes, floor, still, onHover, onAnchors }: P
       if (place) Object.assign(place, { x: at.x, y: at.y, z: at.z });
       const h = headOf(p.kind);
       hits.current.get(p.id)?.position.set(at.x, at.y + h / 2, at.z);
-      spot.set(at.x, at.y + h, at.z).project(camera);
+      // The name goes above the heart that comes up when a pet is stroked.
+      spot.set(at.x, at.y + h + HEART_ROOM, at.z).project(camera);
       anchors.push({ id: p.id, x: ((spot.x + 1) / 2) * size.width, y: ((1 - spot.y) / 2) * size.height, visible: spot.z > -1 && spot.z < 1 && Math.abs(spot.x) < 1 && Math.abs(spot.y) < 1 });
     }
     onAnchors(anchors);
