@@ -867,9 +867,9 @@ def scene_shop_tabs(s):
         tid(s, 'office3d-wardrobe-btn').click()
         tid(s, 'wardrobe-member-select').select_option(member)
         for slot in ('hand', 'chair'):
+            tid(s, 'wardrobe-tab-' + slot).click()
             expect(tid(s, 'wardrobe-slot-' + slot).get_by_test_id('wardrobe-owned')).to_have_attribute('aria-pressed', 'true')
-        expect(tid(s, 'wardrobe-slot-monitor')).to_have_count(0)
-        tid(s, 'wardrobe-slot-chair').scroll_into_view_if_needed()
+        expect(tid(s, 'wardrobe-tab-monitor')).to_have_count(0)
         each_theme(s, lambda theme: s.shot(scene, f'wardrobe-hand-chair-{theme}-1440'))
         tid(s, 'wardrobe-slot-chair').get_by_test_id('wardrobe-owned').click()
         expect(tid(s, 'wardrobe-slot-chair').get_by_test_id('wardrobe-owned')).to_have_attribute('aria-pressed', 'false')
@@ -961,6 +961,76 @@ def scene_wardrobe(s):
         open_3d(s)
         panel_matrix(s, scene, 'wardrobe', open_, close)
     run_scene(s, 'wardrobe', body)
+
+
+def scene_wardrobe_grid(s):
+    """U15 and SW-C: the tabs and the grid by keyboard, search and filter, a whole outfit tried on and put on piece by
+    piece, a new character and a wheelchair; Esc gives the focus back to the button that opened it."""
+    def body(scene):
+        open_3d(s)
+        for i in range(12):
+            s.world.call('POST', '/__fixture/pay', {'runId': f'run-wardrobe-{i}', 'salaries': [
+                {'taskId': f'w{i}-{j}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理衣柜', 'sessionId': 'session-history'} for j in range(4)]})
+        catalog = s.world.call('GET', '/api/world/catalog')
+        pieces = [x['id'] for x in catalog['items'] if 'seaside' in x.get('sets', [])]
+        for i, item in enumerate(pieces[:-1] + ['apparel.top.hoodie-blue', 'apparel.top.dot-pink']):
+            s.world.call('POST', '/api/world/purchases', {'itemId': item, 'payer': {'kind': 'member', 'agentId': 'claude'}, 'requestId': f'wardrobe-buy-{i:04d}'})
+        s.pump()
+        opener = tid(s, 'office3d-wardrobe-btn')
+        opener.click()
+        panel = tid(s, 'wardrobe-panel')
+        expect(tid(s, 'wardrobe-member-select')).to_be_focused()
+        tid(s, 'wardrobe-member-select').select_option('claude')
+        tid(s, 'wardrobe-tab-top').click()
+        # The arrow keys: along the tabs, into the grid, across it. One tab stop each.
+        s.page.keyboard.press('ArrowDown')
+        expect(tid(s, 'wardrobe-tab-bottom')).to_have_attribute('aria-selected', 'true')
+        s.page.keyboard.press('ArrowUp')
+        s.page.keyboard.press('Tab')
+        expect(tid(s, 'wardrobe-default')).to_be_focused()
+        s.page.keyboard.press('ArrowRight')
+        expect(tid(s, 'wardrobe-owned').first).to_be_focused()
+        s.page.keyboard.press('Enter')
+        expect(tid(s, 'wardrobe-message')).to_contain_text('穿上了')
+        s.pump()
+        s.page.wait_for_timeout(700)
+        each_theme(s, lambda theme: s.shot(scene, f'wardrobe-top-{theme}-1440'))
+        s.size(1024, 700)
+        s.shot(scene, 'wardrobe-top-light-1024')
+        s.size(1440, 900)
+        tid(s, 'wardrobe-search').fill('条纹')
+        expect(tid(s, 'wardrobe-count')).to_contain_text('找到')
+        s.shot(scene, 'wardrobe-search-light-1440')
+        tid(s, 'wardrobe-filter-owned').click()
+        expect(panel.get_by_test_id('wardrobe-try')).to_have_count(0)
+        tid(s, 'wardrobe-filter-all').click()
+        tid(s, 'wardrobe-tab-sets').click()
+        outfit = s.page.locator('[data-testid=wardrobe-set][data-set-id=seaside]')
+        outfit.scroll_into_view_if_needed()
+        outfit.get_by_test_id('wardrobe-set-try').click()
+        expect(tid(s, 'wardrobe-trying')).to_contain_text('1 件还没买')
+        s.page.wait_for_timeout(700)
+        each_theme(s, lambda theme: s.shot(scene, f'wardrobe-set-trying-{theme}-1440'))
+        outfit.get_by_test_id('wardrobe-set-wear').click()
+        expect(tid(s, 'wardrobe-message')).to_contain_text('买了才能穿')
+        s.pump()
+        s.page.wait_for_timeout(700)
+        s.shot(scene, 'wardrobe-set-worn-light-1440')
+        tid(s, 'wardrobe-tab-character').click()
+        tid(s, 'wardrobe-character-character.female-e').click()
+        expect(tid(s, 'wardrobe-message')).to_contain_text('换成了')
+        s.page.wait_for_timeout(700)
+        each_theme(s, lambda theme: s.shot(scene, f'wardrobe-character-{theme}-1440'))
+        tid(s, 'wardrobe-tab-aid').click()
+        tid(s, 'wardrobe-aid-wheelchair-coral').click()
+        expect(tid(s, 'wardrobe-message')).to_contain_text('用上了')
+        s.page.wait_for_timeout(700)
+        each_theme(s, lambda theme: s.shot(scene, f'wardrobe-aid-{theme}-1440'))
+        s.page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(opener).to_be_focused()
+        assert not [w for w in s.writes if w.startswith('POST')], s.writes  # nothing is ever bought from here
+    run_scene(s, 'wardrobe-grid', body, allow=[('PUT', '/api/world/members/'), ('PATCH', '/api/world/members/')])
 
 
 def scene_arrange(s):
@@ -1808,6 +1878,55 @@ def scene_accessories(s, turn):
     run_scene(s, 'office3d-accessories', body, console_ok=world_404)
 
 
+def outfit_looks():
+    """Looks for the 20 stand-in people: every patterned top, every hoodie and every patterned bottom at least once."""
+    keys = json.loads((root / 'packages/ui/public/models/ASSETS.json').read_text(encoding='utf-8'))['assetKeys']
+    kinds = ('stripe', 'dot', 'plaid', 'gradient')
+    tops = [k for k in keys if k.split('.')[0] == 'top' and k.split('.')[1] in kinds]
+    hoodies = [k for k in keys if k.startswith('top.hoodie.')]
+    bottoms = [k for k in keys if k.split('.')[0] == 'bottom' and k.split('.')[1] in kinds]
+    # Neighbours wear different kinds: a hoodie in every fifth place, the patterned tops in between.
+    order = [hoodies[i // 5 % len(hoodies)] if i % 5 == 4 else tops[(i - i // 5) * 5 % len(tops)] for i in range(len(ACCESSORY_TEAM))]
+    return [{'agentId': who, 'equipment': {'top': order[i], 'bottom': bottoms[i % len(bottoms)]}} for i, who in enumerate(ACCESSORY_TEAM)]
+
+
+def crowd_looks():
+    """All sixteen characters, the eight newest in front, and every aid with somebody."""
+    names = ['female-e', 'male-e', 'female-f', 'male-f', 'worker', 'male-g', 'robot', 'alien', 'male-a', 'female-a', 'male-b', 'female-b', 'male-c', 'female-c', 'male-d', 'female-d']
+    aids = {'gemini': 'wheelchair-blue', 'claude': 'cane', 'codex': 'wheelchair-coral', 'cursor': 'white-cane', 'qwen': 'wheelchair-power', 'grok': 'crutch', 'kimi': 'hearing-aid'}
+    return [{'agentId': who, 'characterKey': f'character.{names[i % len(names)]}.default', **({'aid': aids[who]} if who in aids else {})} for i, who in enumerate(ACCESSORY_TEAM)]
+
+
+def scene_crowd(s):
+    """SW-C: every character and every aid in the office, from the usual view and close by."""
+    def body(scene):
+        wings_open(s, 2)
+        s.shot(scene, 'office3d-crowd-L2-light-1440')
+        for key, zone in (('2', 'board'), ('4', 'lounge'), ('1', 'desks')):
+            wings_key_shot(s, scene, key, zone, f'office3d-crowd-{zone}-light-1440')
+        s.set_theme('dark')
+        wings_key_shot(s, scene, '1', 'desks', 'office3d-crowd-desks-dark-1440')
+        s.set_theme('light')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
+    run_scene(s, 'office3d-crowd', body, console_ok=world_404)
+
+
+def scene_outfits(s):
+    """U12b: 20 stand-in people in patterned tops and bottoms and in hoodies (page switch __AO_OFFICE3D_LOOKS__)."""
+    def body(scene):
+        wings_open(s, 2)
+        s.shot(scene, 'office3d-outfits-L2-light-1440')
+        for key, zone in (('2', 'board'), ('4', 'lounge'), ('1', 'desks')):
+            wings_key_shot(s, scene, key, zone, f'office3d-outfits-{zone}-light-1440')
+        s.set_theme('dark')
+        wings_key_shot(s, scene, '1', 'desks', 'office3d-outfits-desks-dark-1440')
+        s.set_theme('light')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
+    run_scene(s, 'office3d-outfits', body, console_ok=world_404)
+
+
 # ── run ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 failed = False
@@ -1850,6 +1969,12 @@ with sync_playwright() as api:
             shelf = Shots(browser, advice, stocked, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-tabs'); pages.append(shelf)
             scene_shop_tabs(shelf)
             shelf.close()
+
+        if not only or 'wardrobe-grid' in only:
+            closet = World(); worlds.append(closet)
+            dressed = Shots(browser, advice, closet, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'wardrobe-grid'); pages.append(dressed)
+            scene_wardrobe_grid(dressed)
+            dressed.close()
 
         if not only or 'shop-try' in only:
             looking = World(); worlds.append(looking)
@@ -1926,6 +2051,14 @@ with sync_playwright() as api:
                 pages.append(ac)
                 scene_accessories(ac, turn)
                 ac.close()
+        if not only or 'office3d-outfits' in only:
+            of = Shots(browser, advice, 'off', clock + f'window.__AO_OFFICE3D_TEAM__ = 20;window.__AO_OFFICE3D_LOOKS__ = {json.dumps(outfit_looks())};', 'outfits'); pages.append(of)
+            scene_outfits(of)
+            of.close()
+        if not only or 'office3d-crowd' in only:
+            cr = Shots(browser, advice, 'off', clock + f'window.__AO_OFFICE3D_TEAM__ = 20;window.__AO_OFFICE3D_LOOKS__ = {json.dumps(crowd_looks())};', 'crowd'); pages.append(cr)
+            scene_crowd(cr)
+            cr.close()
         if not only or 'office3d-states' in only:
             states = Kernel('STATES'); kernels.append(states)
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)

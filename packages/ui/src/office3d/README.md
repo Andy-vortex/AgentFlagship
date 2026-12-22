@@ -22,7 +22,8 @@
 | `logic/furnitureGrid.ts`、`logic/companyFurniture.ts` | 「布置办公室」的格子版：公司家具按格子摆的校验、旧版存法的读和删、要画的件。 |
 | `logic/layoutShown.ts`、`logic/legacyPlacements.ts` | 内核里的摆放加上还没搬完的旧摆放、没存上时怎么说；把旧版存在 3D 设置里的摆放逐件搬进内核。 |
 | `logic/storageFilter.ts`、`logic/decorChoices.ts` | 布置面板的仓库搜索、分类和分组；装修页每个位置能选什么。 |
-| `logic/wardrobe.ts` | 换装：每个位置已拥有、正穿着、可试穿的东西。 |
+| `logic/wardrobe.ts` | 换装：每个位置已拥有、正穿着、可试穿的东西；查找和筛选、整套、方向键在格子里怎么走、读屏说什么。 |
+| `logic/aids.ts` | 辅具（轮椅、手杖、盲杖、肘拐、助听器）：名字，以及「用辅具的人怎么动」的判断：`isWheeled`、`isHandAid`、`canHop`、`wheeledSpot`。 |
 | `logic/demoTeam.ts` | 只给截图用的替身团队（见文末）。 |
 | `logic/legacy.ts` | 清掉旧版本留在本地存储里的 3D 主题和画质键。 |
 | `logic/quality.ts` | 自动画质：按设备选起点，帧慢了往下降一档。 |
@@ -139,11 +140,14 @@
 - 两个模型包各自的 `colormap.png` 全局只留一份，按引用计数释放（`scene/sharedTextures.ts`）。气球每帧跟着手走，但始终朝上（`HeldItem.follow`）。
 - 世界资料加载好以后，`hooks/useWorldLooks.ts` 把所有成员资料和目录交给 `setWorldLooks`，之后每次变化都再交一次；换装是乐观更新，内核拒绝时人会换回原来的样子。
 - 换装（工具栏「换装」）：选一位成员，镜头推近到这个人（借 `CameraRig` 现有的 `focusId`，不改它）；点已拥有的就穿上，再点一次换回默认。没买的可以「试穿」：只改画面（`setLookPreview`），不写进任何数据，关掉面板就没了。
+- 换装面板左边一列图标（人物、整套、各个槽位、辅具），右边三列格子（`ui/WardrobeGrid.tsx`）；每一列、每一块格子只占一个 Tab 位，里面用方向键走。输入文字时在所有槽位里找；「已有 / 还没有」筛选。已有的格子是实线，没买的是虚线加价格，点一下就试穿。整套（目录的 `sets`）可以一次试穿全部；「穿上整套」把已有的一件件换上，逐件报结果，缺的提示去买，不代买、不打折，也不记任何东西。Esc 或关闭后焦点回到打开它的地方。
+- 辅具是免费的外观，存在成员资料的 `aid`，只有这里能选；派工、规划、复核都不读它。别处要知道一个人用不用辅具，读 `memberAid(id)` / `useMemberAid(id)`（`hooks/useMemberProfile.ts`），怎么动问 `logic/aids.ts`。坐轮椅的人一直坐着：用模型自带的 `wheelchair-*` 动作，走路是推轮椅，庆祝是点头不跳，在工位和桌边占椅子的位置，在沙发前停下。轮椅、手杖和卫衣都并进身体的几何（`scene/bodyParts.ts`、`scene/aids.ts`、`scene/hoodie.ts`），不多一次绘制，也不多一个着色程序。
+- 花纹上衣和下装（条纹、波点、格子、渐变）和纯色共用一个着色程序，图案和颜色按人写参数（`scene/dress.ts`）。
 - 内核收九个槽位：上面五个，加手持、椅子、显示器、桌面。后四个在换装里只有「有东西可换」（目录在卖，或成员已经有）时才出现；界面还画不出的件照样能换上，写明先显示默认样子。
 - 商店（工具栏「商店」，或顶栏钱包里的「去商店」）是 3D 右侧 360 宽的面板；视图窄于 900 时盖在房间上，镜头不让位（换装、试穿时例外：人站在面板旁边露出来的地方）。没买的衣服可以「试穿」、装修可以「看看效果」（`logic/itemPreview.ts`、`hooks/useRoomDecor.ts`），只改画面；装修买到后能直接「现在换上」。价格、余额、能不能买都以内核为准。
 - 世界没准备好（内核没有世界接口，或还在加载、加载失败）时，商店和换装两个按钮都不出现，「布置办公室」也只有自带小物件和灯。
 
-测试和截图时可以在页面打开前设 `window.__AO_OFFICE3D_LOOKS__`：一个数组，每项 `{ agentId, characterKey?, equipment?: { top|bottom|head|face|hand|desk: 外观键 或 { assetKey } } }`，例如 `[{ agentId: 'claude', characterKey: 'character.female-b.default', equipment: { head: 'head.cap.blue', desk: 'desk.duck.yellow' } }]`。只在世界资料还没加载时生效（加载后以世界资料为准），最多读 64 项，别的内容忽略；不存、不发、不影响任何设置。
+测试和截图时可以在页面打开前设 `window.__AO_OFFICE3D_LOOKS__`：一个数组，每项 `{ agentId, characterKey?, aid?, equipment?: { top|bottom|head|face|hand|desk: 外观键 或 { assetKey } } }`，例如 `[{ agentId: 'claude', characterKey: 'character.female-b.default', equipment: { head: 'head.cap.blue', desk: 'desk.duck.yellow' } }]`。只在世界资料还没加载时生效（加载后以世界资料为准），最多读 64 项，别的内容忽略；不存、不发、不影响任何设置。
 
 职位（`logic/positions.ts`）只决定坐哪张工位（职级 1–2 坐高管室或第一排，3–4 坐每排最左）、名片和列表里的头衔、工牌颜色；名牌仍是名字和状态两行，没有职位的人和以前一样。0 级办公室不会因为头衔多出工位排。测试时在页面打开前设 `window.__AO_ORG_FIXTURE__ = 'demo'`，用页面自带的假组织架构。
 

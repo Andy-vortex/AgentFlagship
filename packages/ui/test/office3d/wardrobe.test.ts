@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import type { OwnedItem, WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
-import { choiceLabel, toggleStep, wardrobeSlots } from '../../src/office3d/logic/wardrobe.ts';
+import { cellLabel, choiceLabel, gridStep, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots } from '../../src/office3d/logic/wardrobe.ts';
+
+const builtIn = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 
 const catalog: Pick<WorldCatalog, 'items'> = { items: [
   { id: 'character.male-a', category: 'character', name: '男生 A', price: 0, payer: 'free', stackable: false, assetKey: 'character.male-a.default' },
@@ -67,4 +70,66 @@ test('wardrobe: 手持, 椅子, 显示器 and 桌面 show only while there is so
   const using = slotsOf([retired], [own('own_1', chair.id)], { equipment: { chair: { ownedId: 'own_1', itemId: chair.id, assetKey: chair.assetKey } } }).at(-1)!;
   assert.deepEqual([using.slot, using.label, using.owned[0].equipped], ['chair', '椅子', true]);
   assert.equal(choiceLabel(using.owned[0], 'chair'), '椅子：人体工学椅，正在用，点一下换回默认（这件还没有外观，用上后先显示默认样子）');
+});
+
+test('the grid lists one place, what the member has first; typing searches every place by name, description and place', () => {
+  const inventory = [own('own_1', 'apparel.top.stripe-navy')];
+  const slots = wardrobeSlots({ members: { a: member() }, inventory, catalog: builtIn }, 'a');
+  const top = slots.find(s => s.slot === 'top')!;
+  const all = wardrobeResults(slots, 'top', '', 'all');
+  assert.equal(all[0].choice.ownedId, 'own_1');
+  assert.equal(all.length, top.owned.length + top.tryOn.length);
+  assert.ok(all.every(r => r.slot === 'top'));
+  assert.deepEqual(wardrobeResults(slots, 'top', '', 'owned').map(r => r.choice.itemId), ['apparel.top.stripe-navy']);
+  assert.equal(wardrobeResults(slots, 'top', '  ', 'missing').length, all.length - 1);
+  const stripes = wardrobeResults(slots, 'head', '条纹', 'all');
+  assert.ok(stripes.length > 1 && stripes.some(r => r.slot === 'top'), 'another place than the one shown');
+  assert.deepEqual(wardrobeResults(slots, 'head', ' 上衣  海军 ', 'all').map(r => r.choice.itemId), ['apparel.top.stripe-navy'], 'every word has to fit');
+  assert.ok(wardrobeResults(slots, null, '头饰', 'all').every(r => r.slot === 'head'));
+  assert.deepEqual(wardrobeResults(slots, 'top', '没有这种东西', 'all'), []);
+});
+
+test('a tile says name, price, whether it is theirs and what a click does', () => {
+  const slots = wardrobeSlots({ members: { a: member() }, inventory: [own('own_1', 'apparel.top.stripe-navy')], catalog: builtIn }, 'a');
+  const [mine, other] = wardrobeResults(slots, 'top', '', 'all').map(r => r.choice);
+  assert.equal(cellLabel(mine, 'top', '180 金币', false), '上衣：海军条纹上衣，已有，点一下穿上');
+  assert.equal(cellLabel(other, 'top', '120 金币', false), `上衣：${other.name}，120 金币，还没有，点一下试试看，不会保存`);
+  assert.match(cellLabel(other, 'top', '120 金币', true), /正在试，点一下不试了$/);
+  assert.match(cellLabel({ ...other, reward: true }, 'top', '0 金币', false), /里程碑奖励，不出售/);
+  assert.match(cellLabel({ ...other, drawable: false }, 'top', '1 金币', false), /试不了$/);
+});
+
+test('an outfit: tried on whole, put on piece by piece from what is owned, never bought', () => {
+  const pieces = builtIn.items.filter(i => i.sets?.includes('seaside'));
+  assert.ok(pieces.length >= 3);
+  const [first, second, ...rest] = pieces;
+  const inventory = [own('own_1', first.id), own('own_2', second.id), own('own_3', first.id)];
+  const members = { a: member({ equipment: { [first.slot!]: { ownedId: 'own_3', itemId: first.id, assetKey: first.assetKey } } }) };
+  const sets = wardrobeSets(builtIn, wardrobeSlots({ members, inventory, catalog: builtIn }, 'a'));
+  assert.equal(sets.length, builtIn.sets!.length);
+  const set = sets.find(s => s.id === 'seaside')!;
+  assert.deepEqual([set.pieces.length, set.owned, set.worn], [pieces.length, 2, false], 'two copies of one thing are one piece');
+  assert.equal(set.pieces.find(p => p.slot === first.slot)!.choice.ownedId, 'own_3', 'the copy that is worn');
+  const steps = outfitSteps(set);
+  assert.deepEqual(steps.equip, [{ slot: second.slot, ownedId: 'own_2', name: second.name }], 'what is worn already is left alone');
+  assert.deepEqual([...steps.missing].sort(), rest.map(i => i.name).sort());
+  assert.deepEqual(outfitLook(set).map(p => p.assetKey).sort(), pieces.map(i => i.assetKey).sort());
+  for (const s of sets) assert.equal(outfitLook(s).length, s.pieces.length, `${s.name}: every piece can be drawn`);
+  assert.deepEqual(wardrobeSets({ items: builtIn.items }, []), []);
+});
+
+test('the result of an outfit is said piece by piece', () => {
+  const set = { name: '海边' };
+  assert.deepEqual(outfitResult(set, [{ name: '甲', failed: null }, { name: '乙', failed: null }], []), { text: '「海边」整套穿好了：「甲」「乙」。', failed: false });
+  assert.deepEqual(outfitResult(set, [{ name: '甲', failed: null }, { name: '乙', failed: '没连上' }], ['丙']),
+    { text: '穿上了「甲」。「乙」没换上：没连上。还差「丙」，买了才能穿。', failed: true });
+  assert.deepEqual(outfitResult(set, [], []), { text: '「海边」已经整套穿着了。', failed: false });
+});
+
+test('arrow keys in the grid: along rows and columns, never out of it', () => {
+  const go = (key: string, at: number) => gridStep(key, at, 8, 3); // rows of 3, 3 and 2
+  assert.deepEqual([go('ArrowRight', 0), go('ArrowLeft', 0), go('ArrowRight', 7), go('ArrowDown', 1), go('ArrowUp', 4), go('ArrowUp', 1)], [1, 0, 7, 4, 1, 1]);
+  assert.equal(go('ArrowDown', 5), 7, 'down into the short last row');
+  assert.equal(go('ArrowDown', 6), 6);
+  assert.deepEqual([go('Home', 5), go('End', 2), go('Enter', 2), gridStep('End', 0, 0, 3)], [0, 7, null, null]);
 });
