@@ -791,6 +791,9 @@ def scene_shop(s):
         for kind in ('gear', 'pet'):
             expect(tid(s, 'shop-tab-' + kind)).to_have_count(0)
         expect(tid(s, 'shop-tab-facility')).to_be_visible()
+        tid(s, 'shop-tab-facility').click()
+        expect(tid(s, 'shop-item')).to_have_count(10)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-facility-{theme}-1440'))
         tid(s, 'shop-tab-furniture').click()
         item = s.page.locator('[data-testid=shop-item][data-item-id="furniture.plant-small"]')
         item.get_by_test_id('shop-buy').click()
