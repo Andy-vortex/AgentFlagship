@@ -385,6 +385,8 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     const item = catalogById.get(itemId);
     if (!item) return fail(404, 'ITEM_NOT_FOUND', '目录里没有这件商品');
     if (item.retired) return fail(409, 'ITEM_RETIRED', '这件商品已下架');
+    // As the kernel (world/purchase.rs): a milestone reward is handed out, never sold; checked after 已下架, before the payer.
+    if (item.reward) return fail(409, 'ITEM_NOT_FOR_SALE', '这件是里程碑奖励，达成后自动发放，不能购买');
     if (item.payer === 'free') return invalid('免费商品不用买');
     if (item.payer !== payer.kind) return fail(409, 'PAYER_MISMATCH', '付款方和商品类别对不上');
     if (payer.kind === 'member' && !memberExists(payer.agentId)) return fail(404, 'MEMBER_NOT_FOUND', '没有这个成员');

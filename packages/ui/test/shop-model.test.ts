@@ -15,11 +15,11 @@ function member(agentId: string, over: Partial<WorldMemberProfile> = {}): WorldM
   return { agentId, displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '', equipment: {}, revision: 0, updatedAt: null, known: true, ...over };
 }
 
-test('tabs: one per catalog category, in the design order (人物、服装、家具、装修、扩建)', () => {
-  assert.deepEqual(SHOP_TABS.map(t => t.label), ['人物', '服装', '家具', '装修', '扩建']);
-  assert.deepEqual(SHOP_TABS.map(t => t.id), ['character', 'apparel', 'furniture', 'decor', 'room']);
+test('tabs: one per catalog category, in the order of CatalogCategory (人物、服装、个人装备、家具、装修、扩建、设施、宠物)', () => {
+  assert.deepEqual(SHOP_TABS.map(t => t.label), ['人物', '服装', '个人装备', '家具', '装修', '扩建', '设施', '宠物']);
+  assert.deepEqual(SHOP_TABS.map(t => t.id), ['character', 'apparel', 'gear', 'furniture', 'decor', 'room', 'facility', 'pet']);
   const counts = SHOP_TABS.map(t => itemsForTab(CATALOG, t.id).length);
-  assert.deepEqual(counts, [8, 20, 30, 10, 4]);
+  assert.deepEqual(counts, [8, 20, 0, 30, 10, 4, 0, 0]);
   assert.equal(itemsForTab(null, 'apparel').length, 0);
 });
 

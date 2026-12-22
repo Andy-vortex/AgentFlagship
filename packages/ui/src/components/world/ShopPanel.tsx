@@ -1,5 +1,5 @@
 // The shop (block B15, design 6.7): a side panel of the 3D office, 360 wide (an overlay in a narrow
-// view). Tabs by catalog category; each item shows its price, who pays (the catalog decides: clothes
+// view). Tabs by catalog category (block U14: 个人装备, 设施 and 宠物 only while stocked); each item shows its price, who pays (the catalog decides: clothes
 // from the member's wallet, the rest from the treasury), and its state for the chosen member. Buying
 // asks first (who pays, how much, what is left), then sends one purchase with an idempotency key; the
 // kernel's answer decides (prices, balances and "can buy" are never computed here). Failures use the
@@ -13,7 +13,8 @@ import { describeWorldFailure } from '../../world/api.ts';
 import { joinWithName } from '../uiNames.ts';
 import { currencyName, formatCoinAmount } from './walletFormat.ts';
 import {
-  CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, catalogOutdated, confirmText, itemsForTab, ownedCountForItem, payerFor, purchaseFailure, shopItemStatus, shopMembers,
+  CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, catalogOutdated, confirmText, equipRoute, itemsForTab, ownedCountForItem, paidByMember, payerFor, purchaseFailure, shopItemStatus,
+  shopMembers, shownShopTabs, shownTab,
   type ShopItemStatus,
   type ShopTab,
 } from './shopModel.ts';
@@ -39,7 +40,11 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   const panelRef = useRef<HTMLDivElement | null>(null);
   const titleId = useId();
   const tabsId = useId();
-  const [tab, setTab] = useState<ShopTab>(entry.tab);
+  const [wantedTab, setTab] = useState<ShopTab>(entry.tab);
+  // 个人装备, 设施 and 宠物 show only while the catalog has something in them; a tab asked for that is not
+  // shown (nothing to list yet) falls back to 服装.
+  const shownTabs = useMemo(() => shownShopTabs(world.catalog, world.inventory), [world.catalog, world.inventory]);
+  const tab = shownTab(wantedTab, shownTabs);
   const members = useMemo(() => shopMembers(world.members, agents), [world.members, agents]);
   const [chosen, setMemberId] = useState<string | null>(entry.memberId ?? defaultMemberId);
   // The chosen member, or the first one when nobody (or somebody who left) is chosen.
@@ -90,7 +95,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
 
   const memberName = members.find((m) => m.agentId === memberId)?.name ?? memberId ?? '';
   const items = useMemo(() => itemsForTab(world.catalog, tab, world.inventory), [world.catalog, tab, world.inventory]);
-  const tabInfo = SHOP_TABS.find((t) => t.id === tab) ?? SHOP_TABS[0];
+  const tabInfo = shownTabs.find((t) => t.id === tab) ?? SHOP_TABS[0];
 
   const pickTab = (next: ShopTab) => {
     if (busy) return;
@@ -98,11 +103,11 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     setTab(next);
   };
   const onTabKey = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-    const at = SHOP_TABS.findIndex((t) => t.id === tab);
-    const to = e.key === 'ArrowRight' ? at + 1 : e.key === 'ArrowLeft' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? SHOP_TABS.length - 1 : null;
+    const at = shownTabs.findIndex((t) => t.id === tab);
+    const to = e.key === 'ArrowRight' ? at + 1 : e.key === 'ArrowLeft' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? shownTabs.length - 1 : null;
     if (to === null) return;
     e.preventDefault();
-    const next = SHOP_TABS[(to + SHOP_TABS.length) % SHOP_TABS.length].id;
+    const next = shownTabs[(to + shownTabs.length) % shownTabs.length].id;
     pickTab(next);
     panelRef.current?.querySelector<HTMLButtonElement>(`[data-shop-tab="${next}"]`)?.focus();
   };
@@ -153,7 +158,8 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
 
   const equipNow = async (item: WorldCatalogItem) => {
     const payer = flowPayer;
-    if (!flow || flow.stage !== 'done' || !isApparelSlot(item.slot) || payer?.kind !== 'member') return;
+    // Only the five slots the equipment routes take ('now'); a 'soon' item has no 「现在换上」 at all.
+    if (!flow || flow.stage !== 'done' || equipRoute(item) !== 'now' || !isApparelSlot(item.slot) || payer?.kind !== 'member') return;
     const ownedId = flow.ownedId;
     setFlow({ ...flow, equip: 'busy' });
     const outcome = await useWorldStore.getState().equip(payer.agentId, item.slot, ownedId);
@@ -175,7 +181,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   }
   useEffect(() => { if (shownSeq) useWorldStore.getState().clearLastPurchase(shownSeq); }, [shownSeq]);
 
-  const header = tab === 'apparel'
+  const header = paidByMember(tab)
     ? (memberId ? `${joinWithName([memberName, '的钱包'])}：${formatCoinAmount(world.balances.members[memberId] ?? 0, currency)}` : '')
     : `公司金库：${formatCoinAmount(world.balances.treasury, currency)}`;
 
@@ -200,7 +206,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
         render={() => (
           <>
             <div className="o3d-shop-tabs" role="tablist" aria-label="商品分类">
-              {SHOP_TABS.map((t) => (
+              {shownTabs.map((t) => (
                 <button
                   key={t.id}
                   type="button"
@@ -220,7 +226,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
               ))}
             </div>
             <div role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-tab-${tab}`} className="o3d-shop-body">
-              {tab === 'apparel' && (
+              {paidByMember(tab) && (
                 <label className="o3d-row">
                   <span className="o3d-panel__note">给谁买</span>
                   <select
@@ -267,8 +273,8 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
                         onBuy={() => startBuy(item)}
                         onConfirm={() => void confirm(item)}
                         onCancel={() => setFlow(null)}
-                        onEquip={item.category === 'apparel' ? () => void equipNow(item) : undefined}
-                        onWardrobe={item.category === 'apparel' && onOpenWardrobe && flowPayer?.kind === 'member'
+                        onEquip={equipRoute(item) === 'now' ? () => void equipNow(item) : undefined}
+                        onWardrobe={equipRoute(item) === 'now' && onOpenWardrobe && flowPayer?.kind === 'member'
                           ? () => onOpenWardrobe((flowPayer as { agentId: string }).agentId) : undefined}
                         onArrange={item.category === 'furniture' ? onOpenArrange : undefined}
                       />

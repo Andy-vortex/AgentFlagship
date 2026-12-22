@@ -13,14 +13,24 @@ import { formatCoinAmount, formatCoins } from './walletFormat.ts';
 
 export type ShopTab = CatalogCategory;
 
-/** Tabs in order. One per catalog category; headwear, glasses and desk ornaments are clothes (apparel). */
+/**
+ * Tabs in order, the order of CatalogCategory (expansions, then facilities, then pets is also the order they
+ * unlock in). Headwear, glasses, desk ornaments and hand-held things are clothes (apparel). 个人装备, 设施 and
+ * 宠物 show only while the catalog has something in them (shownShopTabs); the other five always show.
+ */
 export const SHOP_TABS: ReadonlyArray<{ id: ShopTab; label: string; note: string }> = [
   { id: 'character', label: '人物', note: '人物都是免费的，在换装里直接选用。' },
   { id: 'apparel', label: '服装', note: '服装、头饰、眼镜和工位摆件由成员自己的钱包付，买了只归这个成员。' },
+  { id: 'gear', label: '个人装备', note: '椅子、显示器和桌面摆设由成员自己的钱包付，买了只归这个成员，放在他自己的工位上。' },
   { id: 'furniture', label: '家具', note: '家具由公司金库付，买后进仓库，可在「布置办公室」里摆放。' },
   { id: 'decor', label: '装修', note: '装修由公司金库付。' },
   { id: 'room', label: '扩建', note: '扩建由公司金库付，要按顺序一档一档解锁。' },
+  { id: 'facility', label: '设施', note: '设施由公司金库付，是整个办公室一起用的。' },
+  { id: 'pet', label: '宠物', note: '宠物由公司金库付，是整个办公室的。' },
 ];
+
+/** Tabs that show only while the catalog has something in them (ext-rulings: the shop adds them when stocked). */
+export const TABS_WHEN_STOCKED: ReadonlySet<ShopTab> = new Set<ShopTab>(['gear', 'facility', 'pet']);
 
 const SLOT_ORDER: readonly EquipmentSlot[] = EQUIPMENT_SLOTS;
 const SLOT_LABEL: Record<EquipmentSlot, string> = {
@@ -62,6 +72,40 @@ export function itemsForTab(catalog: Pick<WorldCatalog, 'items'> | null, tab: Sh
     .map(x => x.item);
 }
 
+/** The tabs to show, in SHOP_TABS order: the five old ones always, 个人装备 / 设施 / 宠物 only with something to list. */
+export function shownShopTabs(catalog: Pick<WorldCatalog, 'items'> | null, inventory: readonly Pick<OwnedItem, 'itemId'>[] = []): ReadonlyArray<{ id: ShopTab; label: string; note: string }> {
+  return SHOP_TABS.filter(t => !TABS_WHEN_STOCKED.has(t.id) || itemsForTab(catalog, t.id, inventory).length > 0);
+}
+
+/** The tab to show for the one asked for: itself while it is shown, else 服装 (the shop's usual first tab). */
+export function shownTab(tab: ShopTab, shown: ReadonlyArray<{ id: ShopTab }>): ShopTab {
+  return shown.some(t => t.id === tab) ? tab : 'apparel';
+}
+
+/** Tabs whose items a member pays for (the catalog's rule: apparel and gear); the shop asks 「给谁买」 there. */
+export function paidByMember(tab: ShopTab): boolean {
+  return tab === 'apparel' || tab === 'gear';
+}
+
+/**
+ * Whether 「现在换上」 can work for an item: 'now' for the five slots the equipment routes take today
+ * (ApparelSlot); 'soon' for hand-held things and the gear slots (chair, monitor, deskset), which the
+ * equipment routes do not take yet (they answer 400 INVALID_EQUIPMENT until block K3); null for items
+ * that are not worn. The shop never pretends: a 'soon' item says so instead of a button that does nothing.
+ */
+export type EquipRoute = 'now' | 'soon' | null;
+
+export function equipRoute(item: Pick<WorldCatalogItem, 'category' | 'slot'>): EquipRoute {
+  if (item.category !== 'apparel' && item.category !== 'gear') return null;
+  if (isApparelSlot(item.slot)) return 'now';
+  return item.slot ? 'soon' : null;
+}
+
+/** What a 'soon' item says after it is bought: 「「手持」的穿戴即将开放：买到的先收着，开放后就能换上。」 */
+export function equipSoonText(slot: EquipmentSlot | undefined): string {
+  return `「${slotLabel(slot) || '这个槽位'}」的穿戴即将开放：买到的先收着，开放后就能换上。`;
+}
+
 /** Who pays, by the catalog: the member's wallet, the treasury, or nobody (free). */
 export function payerFor(item: Pick<WorldCatalogItem, 'payer'>, memberId: string | null): PurchasePayer | null {
   if (item.payer === 'treasury') return { kind: 'treasury' };
@@ -81,7 +125,9 @@ export type ShopItemStatus =
   | { kind: 'equipped' }
   | { kind: 'locked'; requires: string[] }
   | { kind: 'insufficient'; short: number }
-  | { kind: 'buyable' };
+  | { kind: 'buyable' }
+  /** A milestone reward: never sold, handed out when the milestone is reached (the kernel answers 409 ITEM_NOT_FOR_SALE). */
+  | { kind: 'reward' };
 
 type StatusData = Pick<WorldData, 'members' | 'inventory' | 'balances' | 'catalog'>;
 
@@ -105,7 +151,7 @@ export function missingRequirements(data: Pick<WorldData, 'inventory' | 'catalog
 export function shopItemStatus(data: StatusData, item: WorldCatalogItem, memberId: string | null): ShopItemStatus {
   if (item.payer === 'free') return { kind: 'free' };
   const payer = payerFor(item, memberId);
-  if (!payer) return { kind: 'needMember' };
+  if (!payer) return item.reward ? { kind: 'reward' } : { kind: 'needMember' };
   // selectPurchaseHint reads only the catalog, the inventory and the balances.
   const hint = selectPurchaseHint(data as WorldData, item.id, payer);
   if (hint === 'retired') return { kind: 'retired' };
@@ -114,12 +160,14 @@ export function shopItemStatus(data: StatusData, item: WorldCatalogItem, memberI
       ? data.members[payer.agentId]?.equipment[item.slot]?.itemId === item.id : false;
     return { kind: worn ? 'equipped' : 'owned' };
   }
+  // A reward nobody here has yet: labelled, never offered for sale.
+  if (item.reward) return { kind: 'reward' };
   if (hint === 'locked') return { kind: 'locked', requires: missingRequirements(data, item) };
   if (hint === 'insufficient') return { kind: 'insufficient', short: shortfall(item.price, balanceOf(data, payer)) };
   return { kind: 'buyable' };
 }
 
-/** Whether 「买」 opens the confirmation: not for free, retired or already owned items, nor without a member. */
+/** Whether 「买」 opens the confirmation: not for free, retired, reward or already owned items, nor without a member. */
 export function canStartPurchase(status: ShopItemStatus): boolean {
   return status.kind === 'buyable' || status.kind === 'insufficient' || status.kind === 'locked';
 }
@@ -156,6 +204,7 @@ export function statusText(status: ShopItemStatus, currency: string): string {
     case 'locked': return status.requires.length ? `未解锁：先买「${status.requires.join('」「')}」` : '未解锁';
     case 'insufficient': return `余额不够，还差 ${formatCoinAmount(status.short, currency)}`;
     case 'buyable': return '可以买';
+    case 'reward': return '里程碑奖励：达成后自动发放，不能购买';
   }
 }
 

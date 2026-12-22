@@ -169,12 +169,12 @@ class Kernel:
 
 
 class World:
-    """scripts/ui-screenshots-world.mts: the fake world kernel over HTTP (see there)."""
+    """scripts/ui-screenshots-world.mts: the fake world kernel over HTTP (see there). stocked: with its sample items (U14)."""
 
-    def __init__(self):
+    def __init__(self, stocked=False):
         self.tmp = tempfile.mkdtemp(prefix='af-world-', dir='/tmp')
         self.proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
-                                      'scripts/ui-screenshots-world.mts', AGENTS], cwd=root, stdout=subprocess.PIPE, text=True,
+                                      'scripts/ui-screenshots-world.mts', AGENTS] + (['stocked'] if stocked else []), cwd=root, stdout=subprocess.PIPE, text=True,
                                      env=node_env(self.tmp))
         line = self.proc.stdout.readline()
         assert line.startswith('AF_WORLD_READY '), 'world fixture did not start: ' + line
@@ -553,6 +553,9 @@ def scene_shop(s):
         panel_matrix(s, scene, 'shop', open_, close)
         # Buy a small plant with the treasury (the fake world's purchase route): the confirmation, then the result.
         open_()
+        # U14: the built-in catalog has no gear, facility or pet: those tabs stay away.
+        for kind in ('gear', 'facility', 'pet'):
+            expect(tid(s, 'shop-tab-' + kind)).to_have_count(0)
         tid(s, 'shop-tab-furniture').click()
         item = s.page.locator('[data-testid=shop-item][data-item-id="furniture.plant-small"]')
         item.get_by_test_id('shop-buy').click()
@@ -565,6 +568,60 @@ def scene_shop(s):
         close()
         assert any(w.startswith('POST /api/world/purchases') for w in s.writes), s.writes
     run_scene(s, 'shop', body, allow=[('POST', '/api/world/purchases')])
+
+
+def scene_shop_tabs(s):
+    """U14: with the fake world's sample stock (World(stocked=True)) the 个人装备, 设施 and 宠物 tabs show; milestone
+    rewards say 里程碑奖励 instead of 买; a hand-held mug, once bought, says its wearing is not open yet instead of a
+    「现在换上」 that does nothing (and nothing is sent to the equipment route)."""
+    def body(scene):
+        open_3d(s)
+        tid(s, 'office3d-shop-btn').click()
+        panel = tid(s, 'shop-panel')
+        expect(panel).to_be_visible()
+        expect(panel.get_by_role('tab')).to_have_count(8)
+        for kind in ('gear', 'facility', 'pet'):
+            expect(tid(s, 'shop-tab-' + kind)).to_be_visible()
+        # Keyboard: End goes to the last shown tab (宠物), Home back to 人物.
+        tid(s, 'shop-tab-apparel').click()
+        tid(s, 'shop-tab-apparel').press('End')
+        expect(tid(s, 'shop-tab-pet')).to_be_focused()
+        expect(tid(s, 'shop-tab-pet')).to_have_attribute('aria-selected', 'true')
+        each_theme(s, lambda theme: s.shot(scene, f'shop-tabs-pet-{theme}-1440'))
+        tid(s, 'shop-tab-pet').press('Home')
+        expect(tid(s, 'shop-tab-character')).to_be_focused()
+        # A milestone reward: labelled, no 买.
+        tid(s, 'shop-tab-apparel').click()
+        crown = s.page.locator('[data-testid=shop-item][data-item-id="apparel.head.crown-gold"]')
+        expect(crown).to_have_attribute('data-status', 'reward')
+        expect(crown.get_by_test_id('shop-reward')).to_have_text('里程碑奖励')
+        expect(crown.get_by_test_id('shop-buy')).to_have_count(0)
+        crown.scroll_into_view_if_needed()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-tabs-reward-{theme}-1440'))
+        # The hand-held mug: bought from the member's wallet; wearing it is not open yet and says so.
+        mug = s.page.locator('[data-testid=shop-item][data-item-id="apparel.hand.mug-white"]')
+        expect(mug.get_by_test_id('shop-item-equip-soon')).to_be_visible()
+        mug.get_by_test_id('shop-buy').click()
+        mug.get_by_test_id('shop-confirm-buy').click()
+        expect(mug.get_by_test_id('shop-result')).to_be_visible()
+        s.pump()
+        soon = mug.get_by_test_id('shop-equip-soon')
+        expect(soon).to_be_disabled()
+        expect(soon).to_have_text('穿上（即将开放）')
+        expect(mug.get_by_test_id('shop-equip-now')).to_have_count(0)
+        expect(mug.get_by_test_id('shop-result')).to_contain_text('「手持」的穿戴即将开放')
+        mug.scroll_into_view_if_needed()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-tabs-hand-soon-{theme}-1440'))
+        mug.get_by_test_id('shop-result-ok').click()
+        # 个人装备 is paid from a member's wallet: 「给谁买」 and the wallet line show there.
+        tid(s, 'shop-tab-gear').click()
+        expect(tid(s, 'shop-member-select')).to_be_visible()
+        expect(tid(s, 'shop-balance')).to_contain_text('的钱包')
+        s.shot(scene, 'shop-tabs-gear-light-1440')
+        s.page.get_by_role('button', name='关闭商店').click()
+        expect(panel).to_have_count(0)
+        assert s.writes == ['POST /api/world/purchases'], s.writes
+    run_scene(s, 'shop-tabs', body, allow=[('POST', '/api/world/purchases')])
 
 
 def scene_wardrobe(s):
@@ -1083,7 +1140,7 @@ def scene_wings_night(s):
 # ── run ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 failed = False
-kernels, world, pages = [], None, []
+kernels, world, pages, worlds = [], None, [], []
 with sync_playwright() as api:
     browser = api.chromium.launch(channel='chrome', headless=True,
                                   args=['--disable-background-networking', '--enable-unsafe-swiftshader'])
@@ -1112,6 +1169,11 @@ with sync_playwright() as api:
             for scene in funded_world_scenes:
                 scene(funded)
             funded.close()
+        if not only or 'shop-tabs' in only:
+            stocked = World(stocked=True); worlds.append(stocked)
+            shelf = Shots(browser, advice, stocked, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-tabs'); pages.append(shelf)
+            scene_shop_tabs(shelf)
+            shelf.close()
 
         if not only or 'office3d-empty' in only:
             empty = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 0;', 'empty'); pages.append(empty)
@@ -1156,6 +1218,8 @@ with sync_playwright() as api:
             k.close()
         if world:
             world.close()
+        for w in worlds:
+            w.close()
 
 for p in pages:
     for kind, text, url in p.console:
