@@ -1020,6 +1020,30 @@ def scene_wardrobe_grid(s):
         expect(tid(s, 'wardrobe-trying')).to_contain_text('1 件还没买')
         s.page.wait_for_timeout(700)
         each_theme(s, lambda theme: s.shot(scene, f'wardrobe-set-trying-{theme}-1440'))
+        # Esc while the second piece is on its way: nothing of the outfit stays, and that is said outside the panel.
+        worn = lambda: next(m for m in s.world.call('GET', '/api/world')['members'] if m['agentId'] == 'claude')['equipment']
+        before, held = worn(), []
+        hold = lambda route: held.append(route) if route.request.method == 'PUT' and len(held) == 0 and worn() != before else route.fallback()
+        s.page.route('**/api/world/members/**', hold)
+        outfit.get_by_test_id('wardrobe-set-wear').click()
+        for _ in range(100):
+            if held:
+                break
+            s.page.wait_for_timeout(50)
+        assert held and worn() != before, 'one piece is on, the next is on its way'
+        s.page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        held[0].fallback()
+        expect(tid(s, 'office3d-outfit-notice')).to_contain_text('已换回原来的样子')
+        s.page.unroute('**/api/world/members/**', hold)
+        assert worn() == before, (before, worn())
+        s.pump()
+        s.page.wait_for_timeout(700)
+        s.shot(scene, 'wardrobe-set-called-off-light-1440')
+        opener.click()
+        tid(s, 'wardrobe-member-select').select_option('claude')
+        tid(s, 'wardrobe-tab-sets').click()
+        outfit.scroll_into_view_if_needed()
         outfit.get_by_test_id('wardrobe-set-wear').click()
         expect(tid(s, 'wardrobe-message')).to_contain_text('买了才能穿')
         s.pump()
@@ -1039,7 +1063,7 @@ def scene_wardrobe_grid(s):
         expect(panel).to_have_count(0)
         expect(opener).to_be_focused()
         assert not [w for w in s.writes if w.startswith('POST')], s.writes  # nothing is ever bought from here
-    run_scene(s, 'wardrobe-grid', body, allow=[('PUT', '/api/world/members/'), ('PATCH', '/api/world/members/')])
+    run_scene(s, 'wardrobe-grid', body, allow=[('PUT', '/api/world/members/'), ('PATCH', '/api/world/members/'), ('DELETE', '/api/world/members/')])
 
 
 def scene_arrange(s):
