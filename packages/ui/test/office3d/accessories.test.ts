@@ -50,7 +50,7 @@ function geometryOf(e: Worn): THREE.BufferGeometry {
 const triangles = (g: THREE.BufferGeometry) => (g.index?.count ?? g.getAttribute('position').count) / 3;
 
 test('everything worn or held is at most 300 triangles, coloured per vertex, without a texture, and fits a head or a hand', () => {
-  assert.equal(worn.length, 22 + 13 + 8);
+  assert.equal(worn.length, 25 + 14 + 16);
   for (const e of worn) {
     const g = geometryOf(e);
     assert.ok(triangles(g) >= 20 && triangles(g) <= 300, `${e.key}: ${triangles(g)} triangles`);

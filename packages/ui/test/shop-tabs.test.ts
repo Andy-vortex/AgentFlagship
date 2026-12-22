@@ -155,15 +155,15 @@ test('a milestone reward says how to get it: which milestone, for whom, and how 
 
 test('a long tab can be narrowed: clothes by slot, furniture by zone, decor by place, each group with its count', () => {
   const groups = (tab: 'apparel' | 'furniture' | 'decor' | 'room' | 'character') => shopGroups(itemsForTab(CATALOG, tab)).map(g => `${g.label} ${g.count}`);
-  assert.deepEqual(groups('apparel'), ['上衣 12', '下装 8', '头饰 22', '脸部饰品 13', '工位摆件 4', '手持 8']);
-  assert.deepEqual(groups('furniture'), ['办公 16', '休息 26', '茶水 12', '摆设 11']);
-  assert.deepEqual(groups('decor'), ['地板 8', '墙面 10', '灯光 6', '窗景 6']);
+  assert.deepEqual(groups('apparel'), ['上衣 14', '下装 9', '头饰 25', '脸部饰品 14', '工位摆件 9', '手持 16']);
+  assert.deepEqual(groups('furniture'), ['办公 16', '休息 33', '茶水 12', '摆设 17']);
+  assert.deepEqual(groups('decor'), ['地板 9', '墙面 11', '灯光 8', '窗景 9']);
   assert.deepEqual([groups('room'), groups('character')], [[], []], 'nothing to choose between');
   const furniture = itemsForTab(CATALOG, 'furniture');
   assert.ok(itemsInGroup(furniture, 'pantry').every(i => i.zone === 'pantry'));
   assert.equal(itemsInGroup(furniture, 'pantry').length, 12);
-  assert.equal(itemsInGroup(furniture, null).length, 65);
-  assert.equal(itemsInGroup(furniture, 'hand').length, 65, 'a group of another tab hides nothing');
+  assert.equal(itemsInGroup(furniture, null).length, 78);
+  assert.equal(itemsInGroup(furniture, 'hand').length, 78, 'a group of another tab hides nothing');
 });
 
 test('the small picture beside an item is its own kind: no clothes, no furniture without one, and a book is no cup', () => {

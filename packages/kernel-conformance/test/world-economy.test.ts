@@ -31,6 +31,7 @@ const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not l
 interface CatalogItem {
   id: string; category: string; price: number; payer: 'free' | 'member' | 'treasury'; slot?: string; stackable: boolean;
   maxOwned?: number; requires?: string[]; assetKey: string; retired?: boolean; reward?: boolean;
+  availability?: { from: string; to: string };
 }
 interface Catalog { version: string; items: CatalogItem[] }
 interface LedgerEntry {
@@ -75,13 +76,13 @@ function highTask(i: number, first: number): PlanTask {
 }
 const writes = (t: PlanTask): WorkerRule => ({ match: `[执行单] ${t.id} `, write: { [t.targetFiles[0]]: t.id + '\n' }, lines: ['已写入 ' + t.targetFiles[0]] });
 
-/** Items that can be bought from the start: not retired, nothing required, not free. */
+/** Items that can be bought from the start and on any day: not retired, nothing required, not free, not seasonal. */
 const buyable = (catalog: Catalog, payer: 'member' | 'treasury') =>
-  catalog.items.filter(i => i.payer === payer && !i.retired && !i.reward && !(i.requires ?? []).length).sort((a, b) => a.price - b.price || a.id.localeCompare(b.id));
+  catalog.items.filter(i => i.payer === payer && !i.retired && !i.reward && !i.availability && !(i.requires ?? []).length).sort((a, b) => a.price - b.price || a.id.localeCompare(b.id));
 
 /** The cheapest item with an owned limit, per payer, and what reaching the limit costs. */
 function ownedLimitItem(catalog: Catalog): { item: CatalogItem; cost: number } | undefined {
-  return catalog.items.filter(i => i.maxOwned !== undefined && i.payer !== 'free' && !i.retired && !(i.requires ?? []).length)
+  return catalog.items.filter(i => i.maxOwned !== undefined && i.payer !== 'free' && !i.retired && !i.availability && !(i.requires ?? []).length)
     .map(item => ({ item, cost: item.price * item.maxOwned! })).sort((a, b) => a.cost - b.cost)[0];
 }
 
@@ -125,8 +126,8 @@ describe('purchases and equipment', { skip }, () => {
   after(async () => { for (const fn of cleanups.reverse()) await fn(); });
 
   /** A kernel on a copy of the fixture's data, with a socket. */
-  async function world(t: TestContext): Promise<{ kernel: CopiedFlowKernel; events: EventSocket<any>; sessionId: string }> {
-    const kernel = await startFlowKernelOnCopy(t, seed);
+  async function world(t: TestContext, env: Record<string, string> = {}): Promise<{ kernel: CopiedFlowKernel; events: EventSocket<any>; sessionId: string }> {
+    const kernel = await startFlowKernelOnCopy(t, seed, { env });
     const events = await kernel.ws<any>();
     const sessionId = (await kernel.api<any>('GET /api/bootstrap')).body.activeSession.session.id as string;
     return { kernel, events, sessionId };
@@ -291,6 +292,30 @@ describe('purchases and equipment', { skip }, () => {
     await barrier(kernel, events, sessionId, 'rewards');
     assert.deepEqual(await state(kernel), before);
     assert.deepEqual(events.events.filter(e => e.type === 'LEDGER_APPENDED'), []);
+  });
+
+  it('a seasonal item is sold on the days of its season only, over the new year too; out of season it is ITEM_OUT_OF_SEASON and what was bought stays usable', { timeout: 180_000 }, async t => {
+    const seasonal = catalog.items.filter(i => i.availability && i.payer === 'member' && i.slot && SLOTS.includes(i.slot)).sort((a, b) => a.price - b.price);
+    const winter = seasonal.find(i => i.availability!.from > i.availability!.to);
+    assert.ok(winter?.slot, 'an item whose season goes over the new year');
+    // The day after the last one: refused, with the dates in the message, and nothing changes.
+    const [month, day] = winter.availability!.to.split('-').map(Number);
+    const late = await world(t, { AGENTHUB_WORLD_TEST_DAY: `${String(month).padStart(2, '0')}-${String(day + 1).padStart(2, '0')}` });
+    const before = await state(late.kernel);
+    const refused = await buy(late.kernel, winter.id, memberPayer());
+    assert.deepEqual({ status: refused.status, code: refused.body.code }, { status: 409, code: 'ITEM_OUT_OF_SEASON' }, JSON.stringify(refused.body));
+    assert.ok(refused.body.error.includes(`${month} 月 ${day} 日`), 'the last day in the message: ' + refused.body.error);
+    await barrier(late.kernel, late.events, late.sessionId, 'season');
+    assert.deepEqual(await state(late.kernel), before);
+    assert.deepEqual(late.events.events.filter(e => e.type === 'LEDGER_APPENDED'), []);
+    // On the last day it is sold. The same data a day later: it is still there to wear.
+    const last = await startFlowKernelOnCopy(t, seed, { env: { AGENTHUB_WORLD_TEST_DAY: winter.availability!.to } });
+    const paid = await bought(last, winter.id, memberPayer());
+    await last.stop();
+    const after = await startFlowKernelOnCopy(t, last, { env: { AGENTHUB_WORLD_TEST_DAY: '07-15' } });
+    const worn = await equip(after, winter.slot, paid.owned.id);
+    assert.equal(worn.status, 200, JSON.stringify(worn.body));
+    assert.equal(member(await snapshot(after)).equipment[winter.slot]?.itemId, winter.id);
   });
 
   it('a purchase request outside the contract is 400 INVALID_PURCHASE', { timeout: 120_000 }, async t => {

@@ -17,10 +17,12 @@ export const DECOR_SLOTS = ['floor', 'wall', 'light', 'window'] as const satisfi
 const SLOTS_COVER_ALL: Record<DecorSlot, true> = { floor: true, wall: true, light: true, window: true };
 void SLOTS_COVER_ALL;
 
-export type FloorPattern = 'planks' | 'carpet' | 'tiles' | 'checker' | 'herringbone' | 'terrazzo';
-export type WallPattern = 'dots' | 'leaves' | 'clouds' | 'petals' | 'stripes' | 'brick' | 'panel' | 'chalk' | 'books' | 'plants';
+export type FloorPattern = 'planks' | 'carpet' | 'tiles' | 'checker' | 'herringbone' | 'terrazzo' | 'sand';
+export type WallPattern = 'dots' | 'leaves' | 'clouds' | 'petals' | 'stripes' | 'brick' | 'panel' | 'chalk' | 'books' | 'plants' | 'snowflakes';
 export type LightFixture = 'none' | 'stars' | 'neon' | 'lanterns' | 'pendants';
-export type WindowScene = 'sky' | 'city' | 'sea' | 'forest' | 'rain' | 'snow' | 'stars';
+/** Views of a time of the year (scene/seasonPaint.ts). */
+export type SeasonWindowScene = 'fireworks' | 'full-moon' | 'blossom';
+export type WindowScene = 'sky' | 'city' | 'sea' | 'forest' | 'rain' | 'snow' | 'stars' | SeasonWindowScene;
 
 interface Entry<S extends DecorSlot> { key: string; slot: S; label: string }
 
@@ -70,6 +72,8 @@ const FLOORS: readonly FloorDecor[] = [
   { key: 'decor.floor-terrazzo.cream', slot: 'floor', label: '水磨石地板', pattern: 'terrazzo', tones: ['#f2ebe0', '#e8a598', '#8fb7a3', '#7f97b8', '#e6c178', '#b7aaa0'], line: '#ddd3c5', roughness: 0.5 },
   { key: 'decor.floor-carpet.slate', slot: 'floor', label: '灰蓝地毯', pattern: 'carpet', tones: ['#a9bacb', '#9fb1c4', '#b4c3d2'], line: '#8ea2b7', roughness: 1 },
   { key: 'decor.floor-carpet.grass', slot: 'floor', label: '草绿地毯', pattern: 'carpet', tones: ['#a8cf8e', '#9cc681', '#b6d99c'], line: '#85b26b', roughness: 1 },
+  // Block SW-E, here and at the end of each list: of a time of the year.
+  { key: 'decor.floor-sand.beach', slot: 'floor', label: '沙滩地板', pattern: 'sand', tones: ['#f3dfb4', '#ecd3a2', '#e3c58e'], line: '#c9a870', roughness: 1 },
 ];
 
 const WALLS: readonly WallDecor[] = [
@@ -83,6 +87,7 @@ const WALLS: readonly WallDecor[] = [
   { key: 'decor.wall-chalkboard.green', slot: 'wall', label: '黑板墙', pattern: 'chalk', tones: ['#3f6456', '#f4f1e6', '#f6c9d3', '#f7e19a', '#a9d8ef'] },
   { key: 'decor.wall-bookshelf.oak', slot: 'wall', label: '书墙', pattern: 'books', tones: ['#b98a5e', '#d8ab7a', '#8a6343'] },
   { key: 'decor.wall-plants.ivy', slot: 'wall', label: '绿植墙', pattern: 'plants', tones: ['#4f8a55', '#6fae6a', '#95c97f', '#3c6f47'] },
+  { key: 'decor.wall-snowflake.blue', slot: 'wall', label: '雪花墙面', pattern: 'snowflakes', tones: ['#b9d3ec', '#f7fbff', '#8fb4d8'] },
 ];
 
 const LIGHTS: readonly LightDecor[] = [
@@ -92,6 +97,8 @@ const LIGHTS: readonly LightDecor[] = [
   { key: 'decor.light-neon.edge', slot: 'light', label: '霓虹灯边', fixture: 'neon', lamp: '#f7a6e6', wash: 0.12, floor: 0.6, tones: ['#ff6fb5', '#57d5f2', '#a98bff'] },
   { key: 'decor.light-lantern.paper', slot: 'light', label: '纸灯笼', fixture: 'lanterns', lamp: '#ffc07a', wash: 0.12, floor: 0.5, tones: ['#ff8d6b', '#ffc56b', '#fff0cf', '#ff9fae'] },
   { key: 'decor.light-pendant.group', slot: 'light', label: '吊灯组', fixture: 'pendants', lamp: '#ffd29a', wash: 0.08, floor: 0.55, tones: ['#f4a58a', '#8fc7b4', '#f3cf73', '#93b4dc'] },
+  { key: 'decor.light-lantern.new-year', slot: 'light', label: '新春红灯笼', fixture: 'lanterns', lamp: '#ff9f6b', wash: 0.16, floor: 0.6, tones: ['#e0402f', '#f3c14f', '#d2352f', '#ef5a3c'] },
+  { key: 'decor.light-string.christmas', slot: 'light', label: '圣诞彩灯', fixture: 'stars', lamp: '#ffd9a0', wash: 0.1, floor: 0.6, tones: ['#ef4f45', '#4fbf74', '#ffd34d', '#fff6df'] },
 ];
 
 const WINDOWS: readonly WindowDecor[] = [
@@ -101,6 +108,9 @@ const WINDOWS: readonly WindowDecor[] = [
   { key: 'decor.window-view.rain', slot: 'window', label: '雨天', scene: 'rain', falling: 'rain' },
   { key: 'decor.window-view.snow', slot: 'window', label: '雪景', scene: 'snow', falling: 'snow' },
   { key: 'decor.window-view.stars', slot: 'window', label: '星空', scene: 'stars', falling: null },
+  { key: 'decor.window-view.fireworks', slot: 'window', label: '烟花夜', scene: 'fireworks', falling: null },
+  { key: 'decor.window-view.full-moon', slot: 'window', label: '中秋满月', scene: 'full-moon', falling: null },
+  { key: 'decor.window-view.blossom', slot: 'window', label: '樱花窗景', scene: 'blossom', falling: null },
 ];
 
 /** Every decor key this build can draw, by key. Catalog items of category 'decor' carry these as assetKey. */

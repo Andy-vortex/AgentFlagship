@@ -19,16 +19,16 @@ test('the copy of the catalog is the kernel\'s own file', () => {
   assert.deepEqual(CATALOG, JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')));
 });
 
-test('catalog 2027.2: 170 items have art, only the 6 room expansions are placeholders', () => {
-  assert.equal(CATALOG.items.length, 176);
+test('catalog 2027.2: 210 items have art, only the 6 room expansions are placeholders', () => {
+  assert.equal(CATALOG.items.length, 216);
   const keys = placeholderAssetKeys(CATALOG.items);
   assert.equal(keys.length, 6);
   assert.deepEqual([...keys].sort(), [...PLACEHOLDERS].sort());
-  // Every character, every piece of clothing, all 65 furniture items and all 30 pieces of decor have art.
+  // Every character, every piece of clothing, all 78 furniture items and all 37 pieces of decor have art.
   for (const item of CATALOG.items) {
     if (item.category === 'character' || item.category === 'apparel' || item.category === 'furniture' || item.category === 'decor') assert.ok(!isPlaceholder(item), item.id);
   }
-  assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, 65);
+  assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, 78);
 });
 
 test('furniture keys map to the licensed models (never the desk set), by the catalog naming', () => {
@@ -38,7 +38,7 @@ test('furniture keys map to the licensed models (never the desk set), by the cat
   assert.equal(furnitureModelOf('furniture.computer-screen.default'), null);
   assert.equal(furnitureModelOf('furniture.toString.default'), null);
   assert.equal(furnitureModelOf(null), null);
-  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 67);
+  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 80);
   for (const model of Object.values(FURNITURE_BY_ASSET_KEY)) assert.ok(isMadeModel(model) !== isAllowedModelPath(model), model);
   assert.equal(furnitureScale(FURNITURE_MODELS.plantSmall2), 2.6);
   assert.equal(furnitureScale(FURNITURE_MODELS.kitchenBar), 1);

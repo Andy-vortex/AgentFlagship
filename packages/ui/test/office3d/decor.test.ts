@@ -74,8 +74,8 @@ function shown(hex: string, tint: string): Rgb {
 
 const triangles = (g: THREE.BufferGeometry | null | undefined) => (g ? (g.index ? g.index.count : g.getAttribute('position').count) / 3 : 0);
 
-test('D1: 8 floors, 10 walls, 6 lights and 6 views, and every decor item of the kernel catalog has its picture', () => {
-  assert.deepEqual(DECOR_SLOTS.map(s => entries.filter(e => e.slot === s).length), [8, 10, 6, 6]);
+test('D1: 9 floors, 11 walls, 8 lights and 9 views, and every decor item of the kernel catalog has its picture', () => {
+  assert.deepEqual(DECOR_SLOTS.map(s => entries.filter(e => e.slot === s).length), [9, 11, 8, 9]);
   for (const [key, e] of Object.entries(DECOR_REGISTRY)) {
     assert.equal(e.key, key);
     assert.ok(isAssetKey(key), key);
@@ -160,9 +160,9 @@ test('D5: every floor and wall is painted in its own way, the same every time, w
     const colors = run(w.key, p => paintWall(p, WALL_PX.width, WALL_PX.height, w));
     assert.ok(colors.has(w.tones[0]), w.key);
   }
-  for (const scene of ['sky', 'city', 'sea', 'forest', 'rain', 'snow', 'stars'] satisfies WindowScene[]) {
-    // The starry view is a clear night whatever the hour; rain and snow get dark; the clear views have an evening too.
-    for (const minutes of scene === 'stars' ? [720] : scene === 'rain' || scene === 'snow' ? [720, 1290] : [720, 1080, 1290]) run(`${scene}@${minutes}`, p => paintView(p, 4 * PANE_PX.width, PANE_PX.height, 4, scene, skyAt(minutes)));
+  for (const scene of ['sky', 'city', 'sea', 'forest', 'rain', 'snow', 'stars', 'fireworks', 'full-moon', 'blossom'] satisfies WindowScene[]) {
+    // The starry view, the fireworks and the full moon are a night whatever the hour; rain and snow get dark; the clear views have an evening too.
+    for (const minutes of scene === 'stars' || scene === 'fireworks' || scene === 'full-moon' ? [720] : scene === 'rain' || scene === 'snow' ? [720, 1290] : [720, 1080, 1290]) run(`${scene}@${minutes}`, p => paintView(p, 4 * PANE_PX.width, PANE_PX.height, 4, scene, skyAt(minutes)));
   }
 });
 

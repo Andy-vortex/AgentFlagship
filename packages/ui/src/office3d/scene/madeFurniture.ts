@@ -4,8 +4,9 @@
 // units (FURNITURE_MODEL_SIZE in logic/catalogArt.ts). test/office3d/madeFurniture.test.ts.
 import * as THREE from 'three';
 import type { MadeModel } from '../logic/furniture.ts';
-import { MADE_MODELS } from '../logic/furniture.ts';
+import { MADE_MODELS, isSeasonModel, type SeasonModel } from '../logic/furniture.ts';
 import { lighten, mergeParts, part, shade, solidStar, type Part, type Vec3 } from './accessoryShapes.ts';
+import { seasonFurnitureParts } from './seasonFurniture.ts';
 import { roundedBox } from './wingParts.ts';
 
 const GOLD = '#e6b43a';
@@ -162,13 +163,13 @@ function meetingTable(): Part[] {
   ];
 }
 
-const BUILD: Record<MadeModel, () => Part[]> = {
+const BUILD: Record<Exclude<MadeModel, SeasonModel>, () => Part[]> = {
   [MADE_MODELS.teddy]: teddy, [MADE_MODELS.plaque]: plaque, [MADE_MODELS.goldenSign]: goldenSign, [MADE_MODELS.statue]: statue, [MADE_MODELS.meetingTable]: meetingTable,
 };
 
 /** The geometry of a piece drawn by code: position, normal, color and an index, like a file's. The caller owns it. */
 export function madeGeometry(model: MadeModel): THREE.BufferGeometry {
-  const g = mergeParts(BUILD[model]());
+  const g = mergeParts(isSeasonModel(model) ? seasonFurnitureParts(model) : BUILD[model]());
   if (!g.index) g.setIndex([...Array(g.getAttribute('position').count).keys()]);
   return g;
 }

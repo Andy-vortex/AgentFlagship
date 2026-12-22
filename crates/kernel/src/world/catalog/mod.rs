@@ -34,10 +34,10 @@ const SOURCE: &str = include_str!("../../../assets/world-catalog.json");
 /// How many items each category has in this version of the catalog (retired ones included).
 pub const EXPECTED_COUNTS: [(Category, usize); 8] = [
     (Category::Character, 8),
-    (Category::Apparel, 67),
+    (Category::Apparel, 87),
     (Category::Gear, 0),
-    (Category::Furniture, 65),
-    (Category::Decor, 30),
+    (Category::Furniture, 78),
+    (Category::Decor, 37),
     (Category::Room, 6),
     (Category::Facility, 0),
     (Category::Pet, 0),

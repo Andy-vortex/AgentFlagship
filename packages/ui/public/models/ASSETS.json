@@ -3094,6 +3094,130 @@
     },
     "furniture.statue.gold": {
       "kind": "procedural"
+    },
+    "top.shirt.new-year": {
+      "kind": "procedural"
+    },
+    "top.shirt.pine": {
+      "kind": "procedural"
+    },
+    "bottom.pants.coral": {
+      "kind": "procedural"
+    },
+    "head.tiger-hat.gold": {
+      "kind": "procedural"
+    },
+    "head.straw-hat.natural": {
+      "kind": "procedural"
+    },
+    "head.antlers.brown": {
+      "kind": "procedural"
+    },
+    "face.glasses.star": {
+      "kind": "procedural"
+    },
+    "hand.red-envelope.fortune": {
+      "kind": "procedural"
+    },
+    "hand.candied-haws.red": {
+      "kind": "procedural"
+    },
+    "hand.dango.tricolour": {
+      "kind": "procedural"
+    },
+    "hand.watermelon.red": {
+      "kind": "procedural"
+    },
+    "hand.popsicle.orange": {
+      "kind": "procedural"
+    },
+    "hand.mooncake.lotus": {
+      "kind": "procedural"
+    },
+    "hand.pumpkin-bucket.orange": {
+      "kind": "procedural"
+    },
+    "hand.candy-cane.red": {
+      "kind": "procedural"
+    },
+    "desk.ingot.gold": {
+      "kind": "procedural"
+    },
+    "desk.goldfish-bowl.glass": {
+      "kind": "procedural"
+    },
+    "desk.jade-rabbit.white": {
+      "kind": "procedural"
+    },
+    "desk.ghost.white": {
+      "kind": "procedural"
+    },
+    "desk.snowman.white": {
+      "kind": "procedural"
+    },
+    "furniture.pillow.default": {
+      "kind": "file",
+      "file": "furniture/pillow.glb"
+    },
+    "furniture.pillow-blue.default": {
+      "kind": "file",
+      "file": "furniture/pillowBlue.glb"
+    },
+    "furniture.pillow-long.default": {
+      "kind": "file",
+      "file": "furniture/pillowLong.glb"
+    },
+    "furniture.pillow-blue-long.default": {
+      "kind": "file",
+      "file": "furniture/pillowBlueLong.glb"
+    },
+    "furniture.lantern-stand.red": {
+      "kind": "procedural"
+    },
+    "furniture.kumquat.new-year": {
+      "kind": "procedural"
+    },
+    "furniture.cherry-tree.pink": {
+      "kind": "procedural"
+    },
+    "furniture.beach-set.coral": {
+      "kind": "procedural"
+    },
+    "furniture.pool.pink": {
+      "kind": "procedural"
+    },
+    "furniture.moon-lamp.rabbit": {
+      "kind": "procedural"
+    },
+    "furniture.pumpkins.carved": {
+      "kind": "procedural"
+    },
+    "furniture.christmas-tree.green": {
+      "kind": "procedural"
+    },
+    "furniture.gifts.pile": {
+      "kind": "procedural"
+    },
+    "decor.floor-sand.beach": {
+      "kind": "procedural"
+    },
+    "decor.wall-snowflake.blue": {
+      "kind": "procedural"
+    },
+    "decor.light-lantern.new-year": {
+      "kind": "procedural"
+    },
+    "decor.light-string.christmas": {
+      "kind": "procedural"
+    },
+    "decor.window-view.blossom": {
+      "kind": "procedural"
+    },
+    "decor.window-view.full-moon": {
+      "kind": "procedural"
+    },
+    "decor.window-view.fireworks": {
+      "kind": "procedural"
     }
   }
 }

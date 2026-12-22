@@ -5,6 +5,7 @@
 // recorder.
 import type { FloorDecor, FloorShades, WallDecor, WindowScene } from '../logic/decor.ts';
 import { mixHex, type SkyState } from '../logic/lighting.ts';
+import { paintSand, paintSeasonView, snowflakeWall } from './seasonPaint.ts';
 
 /** The part of a 2D canvas context the painters use. */
 export type Paint = CanvasRenderingContext2D;
@@ -29,19 +30,19 @@ export function seeded(seed: number): () => number {
   };
 }
 
-function rect(c: Paint, color: string, x: number, y: number, w: number, h: number): void {
+export function rect(c: Paint, color: string, x: number, y: number, w: number, h: number): void {
   c.fillStyle = color;
   c.fillRect(x, y, w, h);
 }
 
-function blob(c: Paint, color: string, x: number, y: number, rx: number, ry = rx, turn = 0): void {
+export function blob(c: Paint, color: string, x: number, y: number, rx: number, ry = rx, turn = 0): void {
   c.fillStyle = color;
   c.beginPath();
   c.ellipse(x, y, rx, ry, turn, 0, Math.PI * 2);
   c.fill();
 }
 
-function poly(c: Paint, color: string, points: ReadonlyArray<readonly [number, number]>): void {
+export function poly(c: Paint, color: string, points: ReadonlyArray<readonly [number, number]>): void {
   c.fillStyle = color;
   c.beginPath();
   points.forEach(([x, y], i) => (i === 0 ? c.moveTo(x, y) : c.lineTo(x, y)));
@@ -49,7 +50,7 @@ function poly(c: Paint, color: string, points: ReadonlyArray<readonly [number, n
   c.fill();
 }
 
-function line(c: Paint, color: string, width: number, points: ReadonlyArray<readonly [number, number]>): void {
+export function line(c: Paint, color: string, width: number, points: ReadonlyArray<readonly [number, number]>): void {
   c.strokeStyle = color;
   c.lineWidth = width;
   c.lineCap = 'round';
@@ -59,7 +60,7 @@ function line(c: Paint, color: string, width: number, points: ReadonlyArray<read
   c.stroke();
 }
 
-function roundRect(c: Paint, color: string, x: number, y: number, w: number, h: number, r: number): void {
+export function roundRect(c: Paint, color: string, x: number, y: number, w: number, h: number, r: number): void {
   c.fillStyle = color;
   c.beginPath();
   c.moveTo(x + r, y);
@@ -72,7 +73,7 @@ function roundRect(c: Paint, color: string, x: number, y: number, w: number, h: 
 }
 
 /** Draws a thing up to twice, so what sticks out on the right comes back in on the left (the picture repeats). */
-function wrapX(w: number, x: number, reach: number, draw: (x: number) => void): void {
+export function wrapX(w: number, x: number, reach: number, draw: (x: number) => void): void {
   draw(x);
   if (x + reach > w) draw(x - w);
   if (x - reach < 0) draw(x + w);
@@ -169,6 +170,9 @@ export function paintFloor(c: Paint, s: number, decor: FloorDecor, shades: Floor
       }
       break;
     }
+    case 'sand':
+      paintSand(c, s, d);
+      break;
     case 'terrazzo': {
       const chips = d.tones.slice(1);
       for (let i = 0; i < 190; i++) {
@@ -212,7 +216,7 @@ export function paintFloor(c: Paint, s: number, decor: FloorDecor, shades: Floor
 
 // ---- Walls ----------------------------------------------------------------------------------------------
 
-function flower(c: Paint, petal: string, heart: string, x: number, y: number, r: number, turn: number): void {
+export function flower(c: Paint, petal: string, heart: string, x: number, y: number, r: number, turn: number): void {
   for (let k = 0; k < 5; k++) {
     const t = turn + (k / 5) * Math.PI * 2;
     blob(c, petal, x + Math.cos(t) * r * 0.62, y + Math.sin(t) * r * 0.62, r * 0.52, r * 0.36, t);
@@ -220,13 +224,13 @@ function flower(c: Paint, petal: string, heart: string, x: number, y: number, r:
   blob(c, heart, x, y, r * 0.24);
 }
 
-function cloud(c: Paint, color: string, x: number, y: number, r: number): void {
+export function cloud(c: Paint, color: string, x: number, y: number, r: number): void {
   blob(c, color, x, y, r, r * 0.72);
   blob(c, color, x - r * 0.95, y + r * 0.22, r * 0.68, r * 0.5);
   blob(c, color, x + r * 0.95, y + r * 0.18, r * 0.75, r * 0.54);
 }
 
-function star(c: Paint, color: string, x: number, y: number, r: number, turn = -Math.PI / 2): void {
+export function star(c: Paint, color: string, x: number, y: number, r: number, turn = -Math.PI / 2): void {
   poly(c, color, Array.from({ length: 10 }, (_, k) => {
     const t = turn + (k / 10) * Math.PI * 2;
     const q = k % 2 === 0 ? r : r * 0.48;
@@ -235,7 +239,7 @@ function star(c: Paint, color: string, x: number, y: number, r: number, turn = -
 }
 
 /** Painted walls: the colour with a small pattern, and a lighter panelled lower part with a rail. */
-function paintedWall(c: Paint, w: number, h: number, d: WallDecor, motif: () => void): void {
+export function paintedWall(c: Paint, w: number, h: number, d: WallDecor, motif: () => void): void {
   const [base, light, accent] = d.tones;
   rect(c, base, 0, 0, w, h);
   motif();
@@ -533,17 +537,20 @@ export function paintWall(c: Paint, w: number, h: number, d: WallDecor): void {
     case 'plants':
       plantWall(c, w, h, d);
       break;
+    case 'snowflakes':
+      snowflakeWall(c, w, h, d);
+      break;
   }
 }
 
 // ---- The view out of the windows ----------------------------------------------------------------------------
 
 /** How dark it is outside, 0 by day to 1 at night, from the stars and the sky's own colour. */
-function night(sky: SkyState): number {
+export function night(sky: SkyState): number {
   return Math.min(1, sky.stars);
 }
 
-function skyFill(c: Paint, w: number, h: number, top: string, bottom: string): void {
+export function skyFill(c: Paint, w: number, h: number, top: string, bottom: string): void {
   const g = c.createLinearGradient(0, 0, 0, h);
   g.addColorStop(0, top);
   g.addColorStop(1, bottom);
@@ -551,7 +558,7 @@ function skyFill(c: Paint, w: number, h: number, top: string, bottom: string): v
   c.fillRect(0, 0, w, h);
 }
 
-function stars(c: Paint, w: number, h: number, amount: number, seed: number, n: number): void {
+export function stars(c: Paint, w: number, h: number, amount: number, seed: number, n: number): void {
   if (amount <= 0) return;
   const rnd = seeded(seed);
   for (let i = 0; i < n; i++) {
@@ -566,7 +573,7 @@ function stars(c: Paint, w: number, h: number, amount: number, seed: number, n: 
 }
 
 /** A crescent moon with a faint shine around it. */
-function moon(c: Paint, x: number, y: number, r: number): void {
+export function moon(c: Paint, x: number, y: number, r: number): void {
   for (const k of [2, 1.6, 1.25]) {
     c.globalAlpha = 0.09;
     blob(c, '#fff3c4', x, y, r * k);
@@ -584,7 +591,7 @@ function moon(c: Paint, x: number, y: number, r: number): void {
   ]);
 }
 
-function hills(c: Paint, w: number, h: number, color: string, y: number, high: number, waves: number, phase: number): void {
+export function hills(c: Paint, w: number, h: number, color: string, y: number, high: number, waves: number, phase: number): void {
   const pts: Array<readonly [number, number]> = [[0, h]];
   for (let i = 0; i <= 60; i++) {
     const x = (i / 60) * w;
@@ -604,6 +611,10 @@ function pine(c: Paint, color: string, x: number, y: number, s: number, snow: st
 
 /** Paints the view for all windows side by side; `n` panes, each `w / n` wide. */
 export function paintView(c: Paint, w: number, h: number, n: number, scene: WindowScene, sky: SkyState): void {
+  if (scene === 'fireworks' || scene === 'full-moon' || scene === 'blossom') {
+    paintSeasonView(c, w, h, n, scene, sky);
+    return;
+  }
   const dark = night(sky);
   const pane = w / n;
   const shade = (hex: string, to = '#1d2750', most = 0.72) => mixHex(hex, to, dark * most);

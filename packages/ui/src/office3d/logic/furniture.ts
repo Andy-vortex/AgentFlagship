@@ -8,8 +8,8 @@ import { KERNEL_MAX_ITEMS, type PlaceResult } from './furnitureGrid.ts';
 export type { Placement } from './layout.ts';
 
 /**
- * The 67 furniture models listed as Kenney CC0 in THIRD-PARTY-NOTICES.md section 2: the desk set, the room's
- * own pieces and every model a catalog item is drawn with (blocks WU4 and K6 moved 19 and 32 of them out of staging).
+ * The 71 furniture models listed as Kenney CC0 in THIRD-PARTY-NOTICES.md section 2: the desk set, the room's
+ * own pieces and every model a catalog item is drawn with (blocks WU4, K6 and SW-E moved 19, 32 and 4 of them out of staging).
  */
 export const FURNITURE_MODELS = {
   bear: '/models/furniture/bear.glb',
@@ -80,6 +80,11 @@ export const FURNITURE_MODELS = {
   plantSmall3: '/models/furniture/plantSmall3.glb',
   chairCushion: '/models/furniture/chairCushion.glb',
   chairModernCushion: '/models/furniture/chairModernCushion.glb',
+  // Block SW-E: cushions to sit on the floor.
+  pillow: '/models/furniture/pillow.glb',
+  pillowBlue: '/models/furniture/pillowBlue.glb',
+  pillowLong: '/models/furniture/pillowLong.glb',
+  pillowBlueLong: '/models/furniture/pillowBlueLong.glb',
 } as const;
 
 /** Pieces drawn by code (scene/madeFurniture.ts): these names are never fetched. */
@@ -90,10 +95,27 @@ export const MADE_MODELS = {
   statue: 'made:statue',
   meetingTable: 'made:meeting-table',
 } as const;
-export type MadeModel = (typeof MADE_MODELS)[keyof typeof MADE_MODELS];
+/** The same for a time of the year (scene/seasonFurniture.ts), with a triangle budget of their own. */
+export const SEASON_MODELS = {
+  lanternStand: 'made:lantern-stand',
+  kumquat: 'made:kumquat',
+  moonLamp: 'made:moon-lamp',
+  christmasTree: 'made:christmas-tree',
+  gifts: 'made:gifts',
+  beachSet: 'made:beach-set',
+  pool: 'made:pool',
+  cherryTree: 'made:cherry-tree',
+  pumpkins: 'made:pumpkins',
+} as const;
+export type SeasonModel = (typeof SEASON_MODELS)[keyof typeof SEASON_MODELS];
+export type MadeModel = (typeof MADE_MODELS)[keyof typeof MADE_MODELS] | SeasonModel;
+
+export function isSeasonModel(name: unknown): name is SeasonModel {
+  return (Object.values(SEASON_MODELS) as unknown[]).includes(name);
+}
 
 export function isMadeModel(name: unknown): name is MadeModel {
-  return (Object.values(MADE_MODELS) as unknown[]).includes(name);
+  return (Object.values(MADE_MODELS) as unknown[]).includes(name) || isSeasonModel(name);
 }
 
 /** The pack's "bear" is a hunting trophy on a wall plate: wherever a teddy bear is meant, the drawn one is shown. */
@@ -104,16 +126,12 @@ export function drawnModel(model: string): string {
 export type FurnitureModel = (typeof FURNITURE_MODELS)[keyof typeof FURNITURE_MODELS] | MadeModel;
 
 /**
- * Furniture models shipped (block WM1, Kenney Furniture Kit 2.0, CC0) that no view uses yet: cushions to lie on
- * something else, and chairs and desks for the personal gear. They are allow-listed for the loader but not offered
+ * Furniture models shipped (block WM1, Kenney Furniture Kit 2.0, CC0) that no view uses yet: chairs and desks
+ * for the personal gear. They are allow-listed for the loader but not offered
  * in the shop or room arrangement. Must be empty by the final block (Z1).
  */
 export const STAGED_FURNITURE_MODELS = {
   chairDesk: '/models/furniture/chairDesk.glb',
-  pillow: '/models/furniture/pillow.glb',
-  pillowBlue: '/models/furniture/pillowBlue.glb',
-  pillowLong: '/models/furniture/pillowLong.glb',
-  pillowBlueLong: '/models/furniture/pillowBlueLong.glb',
   chairModernFrameCushion: '/models/furniture/chairModernFrameCushion.glb',
   deskCorner: '/models/furniture/deskCorner.glb',
 } as const;

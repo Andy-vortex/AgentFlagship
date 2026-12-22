@@ -24,8 +24,8 @@ const legacyLocalUnknown: Office3DDiyItem = { ...legacyBox, id: 'diy_3', shape: 
 const oldConfig: Office3DDiyConfig = { lightingMode: 'on', items: [legacyBox, legacyRemote, legacyLocalUnknown],
   avatarGlbUrl: 'https://example.com/avatar.glb', updatedAt: 1 };
 
-test('only the 8 characters and the 67 Kenney furniture models can be loaded', () => {
-  assert.equal(Object.keys(FURNITURE_MODELS).length, 67);
+test('only the 8 characters and the 71 Kenney furniture models can be loaded', () => {
+  assert.equal(Object.keys(FURNITURE_MODELS).length, 71);
   for (const p of [...Object.values(FURNITURE_MODELS), ...CHARACTER_MODELS]) assert.ok(isAllowedModelPath(p), p);
   for (const bad of ['https://example.com/a.glb', '//example.com/models/furniture/desk.glb', '/models/furniture/pingPongTable.glb',
     '/models/furniture/../characters/x.glb', '/models/furniture/desk.glb?x=1', 'models/furniture/desk.glb', '', null, 42,
@@ -232,9 +232,9 @@ test('the model folder, ASSETS.json and the allow-list agree; every asset is ver
     assert.equal(e.licenseStatus, 'verified', e.file);
   }
   assert.deepEqual(provenanceProblems(manifest, MIRROR_EXCEPTIONS), []);
-  // Only the manifest itself and the human-readable licence note are not assets.
+  // Only the manifest itself, the human-readable licence note and the pictures made of the assets are not assets.
   const all = assets.listFiles(assets.MODELS_DIR);
-  assert.deepEqual(all.filter((f: string) => !actualAssets.has(f)), ['ASSETS.json', 'LICENSE-CC0.txt']);
+  assert.deepEqual(all.filter((f: string) => !actualAssets.has(f) && !/^thumbs\/[a-z0-9.-]+\.png$/.test(f)), ['ASSETS.json', 'LICENSE-CC0.txt']);
 });
 
 test('THIRD-PARTY-NOTICES.md section 2 is exactly what the script generates from ASSETS.json', async () => {

@@ -3,12 +3,19 @@
 import {
   Archive, Armchair, Award, BedSingle, Bird, BookOpen, Box, Cat, ChefHat, Circle, Coffee, Crown, CupSoda, DoorOpen, Fan, Flower2, Glasses, HardHat, Headphones, Heart,
   Laptop, LampDesk, LampFloor, Leaf, Library, Microwave, Notebook, PackageOpen, PartyPopper, Rabbit, Radio, Refrigerator, Sandwich, Shirt, Signpost, Smile, Sofa,
+  Candy, CandyCane, Cherry, Citrus, Coins, Cookie, Fish, Ghost, Gift, Lamp, Mail, Moon, Popsicle, Snowflake, Squircle, TreeDeciduous, TreePine, Umbrella, Waves,
   Speaker, Sprout, Star, Tablet, Table2, ToyBrick, Trash2, Trophy, Tv, Wine, type LucideIcon,
 } from 'lucide-react';
 import type { WorldCatalogItem } from '@agent-office/shared/world';
 
 /** First match wins: the more exact words stand first. */
 const BY_ID: ReadonlyArray<readonly [RegExp, LucideIcon]> = [
+  // Block SW-E: of a time of the year, and the cushions.
+  [/^furniture\.pillow/, Squircle], [/^furniture\.(lantern-stand|pumpkins)/, Lamp], [/^furniture\.kumquat/, Citrus], [/^furniture\.moon-lamp/, Moon], [/^furniture\.christmas-tree/, TreePine],
+  [/^furniture\.gifts/, Gift], [/^furniture\.beach-set/, Umbrella], [/^furniture\.pool/, Waves], [/^furniture\.cherry-tree/, TreeDeciduous],
+  [/^apparel\.hand\.red-envelope/, Mail], [/^apparel\.hand\.(candied-haws|dango)/, Candy], [/^apparel\.hand\.mooncake/, Cookie], [/^apparel\.hand\.candy-cane/, CandyCane],
+  [/^apparel\.hand\.popsicle/, Popsicle], [/^apparel\.hand\.watermelon/, Cherry], [/^apparel\.hand\.pumpkin-bucket/, Candy],
+  [/^apparel\.desk\.ingot/, Coins], [/^apparel\.desk\.jade-rabbit/, Rabbit], [/^apparel\.desk\.snowman/, Snowflake], [/^apparel\.desk\.goldfish/, Fish], [/^apparel\.desk\.ghost/, Ghost],
   [/^furniture\..*(floor-lamp)/, LampFloor], [/^furniture\..*(table-lamp)/, LampDesk],
   [/^furniture\.(opening-plaque)/, Award], [/^furniture\.(golden-sign)/, Signpost], [/^furniture\.(statue)/, Star],
   [/^furniture\..*(plant-small|sprout)/, Sprout], [/^furniture\..*plant/, Leaf],

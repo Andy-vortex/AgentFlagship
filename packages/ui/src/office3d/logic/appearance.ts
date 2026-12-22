@@ -9,6 +9,10 @@
 // is newer than the UI still renders. Pure (no three, no React); covered by test/office3d/appearance.test.ts.
 import type { ApparelSlot, EquippedItem, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
 import type { ACCESSORY_MODELS } from './furniture.ts';
+import {
+  SEASON_BOTTOMS, SEASON_FACEWEAR, SEASON_HANDHELD, SEASON_HEADWEAR, SEASON_ORNAMENTS, SEASON_TOPS,
+  type SeasonFaceShape, type SeasonHandShape, type SeasonHeadShape, type SeasonOrnamentShape,
+} from './seasonLooks.ts';
 import { CHARACTER_MODELS, assignCharacterModels, stableHash, type CharacterModel } from './profile.ts';
 
 /** The five equipment slots, in the order of ApparelSlot (packages/shared/src/world.ts). */
@@ -34,17 +38,17 @@ export function isAssetKey(key: unknown): key is string {
 
 /** Procedural headwear and things on the face: built in scene/accessoryShapes.ts, worn on the head bone. */
 export type HeadShape = 'cap' | 'beanie' | 'headphones' | 'party-hat' | 'bucket-hat' | 'beret' | 'flower-crown' | 'cat-ears'
-  | 'bunny-ears' | 'chef-hat' | 'santa-hat' | 'pumpkin-hat' | 'crown';
-export type FaceShape = 'glasses-round' | 'glasses-square' | 'glasses-heart' | 'monocle' | 'face-mask' | 'cat-muzzle' | 'blush' | 'freckles';
+  | 'bunny-ears' | 'chef-hat' | 'santa-hat' | 'pumpkin-hat' | 'crown' | SeasonHeadShape;
+export type FaceShape = 'glasses-round' | 'glasses-square' | 'glasses-heart' | 'monocle' | 'face-mask' | 'cat-muzzle' | 'blush' | 'freckles' | SeasonFaceShape;
 export type WearableShape = HeadShape | FaceShape;
 /** How dark a character's skin is; decides the colour of what is painted straight onto it. */
 export type SkinTone = 'light' | 'tan' | 'dark';
 /** Procedural things held in the right hand (put on the desk while sitting at it). */
-export type HandShape = 'mug' | 'thermos' | 'bubble-tea' | 'tablet' | 'notebook' | 'book' | 'fan' | 'balloon';
+export type HandShape = 'mug' | 'thermos' | 'bubble-tea' | 'tablet' | 'notebook' | 'book' | 'fan' | 'balloon' | SeasonHandShape;
 /** The models of the character pack worn on the face (logic/furniture.ts allow-lists them). */
 export type AccessoryModel = (typeof ACCESSORY_MODELS)[number];
 /** Procedural desk ornaments: built in scene/accessoryShapes.ts, stood on a desk at a place the layout gives. */
-export type OrnamentShape = 'cactus' | 'trophy' | 'duck' | 'cup-100';
+export type OrnamentShape = 'cactus' | 'trophy' | 'duck' | 'cup-100' | SeasonOrnamentShape;
 
 export type AppearanceEntry =
   | { key: string; place: 'character'; label: string; kind: 'model'; model: CharacterModel }
@@ -148,6 +152,13 @@ function buildRegistry(): Record<string, AppearanceEntry> {
     { key: 'desk.trophy.gold', place: 'desk', label: '金色奖杯', kind: 'procedural', shape: 'trophy', color: '#e2b23c' },
     { key: 'desk.trophy.hundred', place: 'desk', label: '百单奖杯', kind: 'procedural', shape: 'cup-100', color: '#e8b93a' },
     { key: 'desk.duck.yellow', place: 'desk', label: '小黄鸭', kind: 'procedural', shape: 'duck', color: '#f5d142' },
+    // Of a time of the year (logic/seasonLooks.ts).
+    ...SEASON_TOPS.map(([v, label, color]): AppearanceEntry => ({ key: `top.shirt.${v}`, place: 'top', label, kind: 'palette', color })),
+    ...SEASON_BOTTOMS.map(([v, label, color]): AppearanceEntry => ({ key: `bottom.pants.${v}`, place: 'bottom', label, kind: 'palette', color })),
+    ...SEASON_HEADWEAR.map(([k, label, shape, color, accent]): AppearanceEntry => ({ key: `head.${k}`, place: 'head', label, kind: 'procedural', shape, color, accent })),
+    ...SEASON_FACEWEAR.map(([k, label, shape, color, accent]): AppearanceEntry => ({ key: `face.${k}`, place: 'face', label, kind: 'procedural', shape, color, accent })),
+    ...SEASON_HANDHELD.map(([k, label, shape, color, accent]): AppearanceEntry => ({ key: `hand.${k}`, place: 'hand', label, kind: 'procedural', shape, color, accent })),
+    ...SEASON_ORNAMENTS.map(([k, label, shape, color]): AppearanceEntry => ({ key: `desk.${k}`, place: 'desk', label, kind: 'procedural', shape, color })),
   ];
   return Object.fromEntries(entries.map(e => [e.key, e]));
 }

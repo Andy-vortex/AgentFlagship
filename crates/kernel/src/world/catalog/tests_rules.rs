@@ -4,6 +4,14 @@ use super::check::check_with_counts;
 use super::tests::{assert_refused, at, broken, source_value};
 use super::*;
 
+/// The catalog without its own sets, for tests that define others.
+fn drop_sets(value: &mut Value) {
+    value.as_object_mut().unwrap().remove("sets");
+    for item in value["items"].as_array_mut().unwrap() {
+        item.as_object_mut().unwrap().remove("sets");
+    }
+}
+
 fn with_items(extra: Vec<Value>, sets: Option<Value>) -> Vec<String> {
     let mut value = source_value();
     let mut counts = EXPECTED_COUNTS;
@@ -73,10 +81,10 @@ fn pet_item() -> Value {
 fn the_2027_2_items_use_the_new_fields_where_they_belong() {
     let loaded_catalog = load().unwrap();
     assert!(check(loaded_catalog).is_empty());
-    assert_eq!(loaded_catalog.items.len(), 176);
-    assert!(loaded_catalog.sets.is_none());
+    assert_eq!(loaded_catalog.items.len(), 216);
+    assert_eq!(loaded_catalog.sets.as_ref().map(Vec::len), Some(18));
     for item in &loaded_catalog.items {
-        assert!(item.availability.is_none() && item.sets.is_none() && item.decorative.is_none());
+        assert!(item.decorative.is_none());
         assert_eq!(item.zone.is_some(), item.category == Category::Furniture, "{}", item.id);
     }
     for cat in [Category::Gear, Category::Facility, Category::Pet] {
@@ -86,6 +94,52 @@ fn the_2027_2_items_use_the_new_fields_where_they_belong() {
     assert_eq!(rewards, ["apparel.desk.trophy-100", "furniture.opening-plaque", "furniture.golden-sign", "furniture.statue-1000"]);
     assert_eq!(serde_json::to_value(builtin()).unwrap(), source_value());
     assert_eq!(serde_json::to_string(catalog()).unwrap(), serde_json::to_string(&source_value()).unwrap());
+}
+
+#[test]
+fn every_season_has_apparel_furniture_and_decor_and_a_set() {
+    let seasons = [
+        ("new-year", "01-10", "02-28"),
+        ("blossom", "03-10", "04-20"),
+        ("summer", "06-01", "08-31"),
+        ("mid-autumn", "09-01", "10-10"),
+        ("halloween", "10-10", "11-10"),
+        ("christmas", "12-01", "01-10"),
+    ];
+    let items = &load().unwrap().items;
+    let mut seasonal = 0;
+    for (set, from, to) in seasons {
+        let sold: Vec<&Item> = items.iter().filter(|i| i.availability.as_ref().is_some_and(|a| a.from == from && a.to == to)).collect();
+        seasonal += sold.len();
+        assert!(sold.len() >= 3, "{set}: {} items", sold.len());
+        for category in [Category::Apparel, Category::Furniture] {
+            assert!(sold.iter().any(|i| i.category == category), "{set}: {category:?}");
+        }
+        assert!(sold.iter().filter(|i| i.sets.iter().flatten().any(|s| s == set)).count() >= 2, "{set}");
+    }
+    assert_eq!(seasonal, items.iter().filter(|i| i.availability.is_some()).count(), "no item has dates of its own");
+    assert_eq!(seasonal, 38);
+}
+
+#[test]
+fn a_whole_set_can_be_worn_and_put_up_at_once() {
+    let catalog = load().unwrap();
+    for set in catalog.sets.iter().flatten() {
+        let members: Vec<&Item> = catalog.items.iter().filter(|i| i.sets.iter().flatten().any(|s| *s == set.id)).collect();
+        assert!(members.len() >= 4, "{}: {} items", set.id, members.len());
+        assert!(set.description.is_some(), "{}", set.id);
+        let mut places = std::collections::HashSet::new();
+        for item in &members {
+            let place = item.slot.clone().or(item.decor_slot.map(|slot| format!("{slot:?}")));
+            assert!(place.is_none_or(|place| places.insert(place)), "{}: two items for the place of {}", set.id, item.id);
+        }
+    }
+    // The twelve sets that do not depend on the time of the year can be completed on any day.
+    for set in catalog.sets.iter().flatten().take(12) {
+        let year_round = |i: &&Item| i.availability.is_none();
+        let mut members = catalog.items.iter().filter(|i| i.sets.iter().flatten().any(|s| *s == set.id));
+        assert!(members.all(|i| year_round(&i)), "{}", set.id);
+    }
 }
 
 #[test]
@@ -301,6 +355,7 @@ fn decorative_and_zone_belong_to_furniture() {
 #[test]
 fn sets_are_defined_once_and_hold_two_items() {
     let mut value = source_value();
+    drop_sets(&mut value);
     value["sets"] = serde_json::json!([{ "id": "cozy-lounge", "name": "温馨休息区", "description": "沙发、茶几和落地灯" }]);
     at(&mut value, "furniture.radio")["sets"] = serde_json::json!(["cozy-lounge"]);
     at(&mut value, "furniture.speaker")["sets"] = serde_json::json!(["cozy-lounge"]);
@@ -308,6 +363,7 @@ fn sets_are_defined_once_and_hold_two_items() {
 
     assert_refused(
         &broken(|v| {
+            drop_sets(v);
             v["sets"] = serde_json::json!([{ "id": "cozy-lounge", "name": "温馨休息区" }]);
             at(v, "furniture.radio")["sets"] = serde_json::json!(["cozy-lounge"]);
         }),

@@ -11,7 +11,7 @@ import {
   fitScale, furnitureModelOf, furnitureScale,
 } from '../../src/office3d/logic/catalogArt.ts';
 import { gridPieces, type FurnitureRow } from '../../src/office3d/logic/companyFurniture.ts';
-import { FURNITURE_MODELS, MADE_MODELS, isMadeModel } from '../../src/office3d/logic/furniture.ts';
+import { FURNITURE_MODELS, MADE_MODELS, SEASON_MODELS, isMadeModel } from '../../src/office3d/logic/furniture.ts';
 import { bakeModel, modelBatch } from '../../src/office3d/scene/instancing.ts';
 import { madeScene } from '../../src/office3d/scene/madeFurniture.ts';
 
@@ -40,8 +40,8 @@ test('W1: the size table is each model file\'s bounding box at scale 1, for ever
   for (const model of Object.keys(FURNITURE_MODEL_SIZE)) assert.ok(isMadeModel(model) || Object.values(FURNITURE_MODELS).includes(model as never), 'not a drawable model: ' + model);
 });
 
-test('W2: all 65 catalog furniture items are drawn, inside their cells (plus the overhang), never larger than usual nor tiny', () => {
-  assert.equal(FURNITURE.length, 65);
+test('W2: all 78 catalog furniture items are drawn, inside their cells (plus the overhang), never larger than usual nor tiny', () => {
+  assert.equal(FURNITURE.length, 78);
   let smallest = Infinity;
   for (const item of FURNITURE) {
     const model = furnitureModelOf(item.assetKey);
@@ -73,6 +73,15 @@ test('W3: the long sofa is the long design sofa; the corner sofa and the chaise 
     'furniture.plaque.gold': MADE_MODELS.plaque,
     'furniture.sign.gold': MADE_MODELS.goldenSign,
     'furniture.statue.gold': MADE_MODELS.statue,
+    'furniture.lantern-stand.red': SEASON_MODELS.lanternStand,
+    'furniture.kumquat.new-year': SEASON_MODELS.kumquat,
+    'furniture.moon-lamp.rabbit': SEASON_MODELS.moonLamp,
+    'furniture.christmas-tree.green': SEASON_MODELS.christmasTree,
+    'furniture.gifts.pile': SEASON_MODELS.gifts,
+    'furniture.beach-set.coral': SEASON_MODELS.beachSet,
+    'furniture.pool.pink': SEASON_MODELS.pool,
+    'furniture.cherry-tree.pink': SEASON_MODELS.cherryTree,
+    'furniture.pumpkins.carved': SEASON_MODELS.pumpkins,
   });
   assert.equal(furnitureModelOf('furniture.lounge-sofa-long.default'), FURNITURE_MODELS.loungeDesignSofa);
   for (const [id, file] of [['furniture.corner-sofa', 'loungeSofaCorner'], ['furniture.chaise-sofa', 'loungeSofaLong']]) {
