@@ -1026,7 +1026,7 @@ def scene_furniture(s):
             if put.count() == 0:
                 break
             put.first.click()
-            s.page.wait_for_timeout(250)
+            s.page.wait_for_timeout(400)
         expect(panel.get_by_role('button', name='摆上')).to_have_count(0)
         s.page.get_by_role('button', name='关闭布置').click()
         expect(panel).to_have_count(0)
@@ -1855,8 +1855,7 @@ def scene_pets(s):
         for (kind, label), act in zip(PET_KINDS, acts):
             pets_open(2, [{'kind': kind, 'x': -2.4, 'z': 0.9, 'heading': 0.5, 'act': act}])
             wings_key_shot(s, scene, '4', 'lounge', f'office3d-pets-{kind}-lounge-light-1440')
-            # The parrot sits high up; a step back shows all of it.
-            closer(s, 14 if kind == 'parrot' else 40)
+            closer(s, 40)
             s.shot(scene, f'office3d-pets-{kind}-close-light-1440')
             # Stroked by key: said in words for a screen reader, shown over the pet for everybody else.
             key = tid(s, 'office3d-pet-key')
@@ -1960,17 +1959,21 @@ def scene_pets_bought(s):
         roster.scroll_into_view_if_needed()
         each_theme(s, lambda theme: s.shot(scene, f'shop-pet-roster-{theme}-1440'))
         s.page.get_by_role('button', name='关闭商店').click()
-        tid(s, 'office3d').focus()
-        s.page.keyboard.press('1')
-        s.page.wait_for_timeout(900)
-        closer(s, 5)
-        s.world.call('POST', '/__fixture/pay', {'runId': 'run-lap', 'salaries': [
-            {'taskId': f'lap-{who}', 'agentId': who, 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-pets'}
-            for who in ('claude', 'codex')]})
-        s.pump()
-        for n in range(1, 11):
+        # A small team, so that the lap is plain to see: gemini stands at the board, claude sits at the desk.
+        close_stage(s)
+        s.page.evaluate('() => { window.__AO_OFFICE3D_TEAM__ = 3; }')
+        open_3d(s)
+        for who, zone in (('gemini', '2'), ('claude', '1')):
+            tid(s, 'office3d').focus()
+            s.page.keyboard.press(zone)
             s.page.wait_for_timeout(900)
-            s.shot(scene, f'office3d-pets-payday-{n}-light-1440')
+            closer(s, 4)
+            s.world.call('POST', '/__fixture/pay', {'runId': f'run-lap-{who}', 'salaries': [
+                {'taskId': f'lap-{who}', 'agentId': who, 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-pets'}]})
+            s.pump()
+            for n in range(1, 17):
+                s.page.wait_for_timeout(400)
+                s.shot(scene, f'office3d-pets-payday-{who}-{n:02}-light-1440')
         expect(tid(s, 'office3d-pet-key')).to_have_count(4)
         s.page.reload()
         connect(s.page, s.kernel.tmp)
