@@ -22,7 +22,7 @@ use super::scan::UserApproval;
 use super::view::Problem;
 use super::{ProjectKind, files, view, volume};
 use crate::error::{ApiError, ApiResult};
-use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body};
+use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body, to_the_end};
 use crate::{logging, util, worktree};
 
 const GIT_CHECK_LIMIT: Duration = Duration::from_secs(8);
@@ -202,6 +202,11 @@ async fn create(State(state): State<Shared>, headers: HeaderMap, body: Body) -> 
         return Err(invalid(reason));
     }
     need_git(&state).await?;
+    // Registered and started in one piece: a row without its import would block the folder's next try.
+    to_the_end(register(state, path, hash, rules)).await?
+}
+
+async fn register(state: Shared, path: PathBuf, hash: String, rules: Rules) -> ApiResult<Response> {
     let data_dir = state.data_dir.clone();
     let row = state
         .db
@@ -318,6 +323,10 @@ async fn answer(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
 /// `DELETE /api/local-projects/{id}` → `{ ok }`: deletes the internal copy, then the record. The
 /// user's folder is not touched. Refused while a run of the project works or one is being started.
 async fn remove(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
+    to_the_end(delete(state, id)).await?
+}
+
+async fn delete(state: Shared, id: String) -> ApiResult<Response> {
     let (row, turn) = take(&state, &id, "DELETING").await?;
     jobs::announce(&state, &row);
     let (data_dir, target, root) = (state.data_dir.clone(), id.clone(), row.root_path.clone());
