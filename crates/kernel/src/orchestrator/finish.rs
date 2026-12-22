@@ -152,6 +152,12 @@ fn set_finalizing(state: &Shared, run_id: &str, value: bool) {
     }
 }
 
+fn release(state: &Shared, run_id: &str) {
+    if let Some((_, ctl)) = state.orchestrator.registry().run(run_id) {
+        ctl.reported();
+    }
+}
+
 /// `finishManagedRun`.
 pub async fn finish(state: &Shared, run_ref: RunRef) {
     let mut run = run_ref.lock().await;
@@ -333,16 +339,16 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     let (mut message, planned) = match saved {
         Ok(Some((message, planned))) => {
             run.feedback_emitted = true;
-            if let Some((_, ctl)) = state.orchestrator.registry().run(&run.run_id) {
-                ctl.reported();
-            }
+            release(state, &run.run_id);
             run.evidence.insert("feedbackId".into(), message["id"].clone());
             (message, planned)
         }
-        Ok(None) => return,
+        // Nothing works for this run any more, whatever could be stored: it must not count as working
+        // until the next start.
+        Ok(None) => return release(state, &run.run_id),
         Err(e) => {
             logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
-            return;
+            return release(state, &run.run_id);
         }
     };
     let resumed = run.evidence.get("resumed") == Some(&json!(true));

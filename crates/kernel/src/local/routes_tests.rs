@@ -832,7 +832,7 @@ async fn a_deletion_ends_after_its_window_closed() {
     let project = w.import(&user, Value::Null).await;
     let id = project["id"].as_str().unwrap().to_string();
     {
-        let mut handler = std::pin::pin!(remove(State(w.state.clone()), UrlPath(id.clone())));
+        let mut handler = std::pin::pin!(remove(State(w.state.clone()), UrlPath(id.clone()), Query(HashMap::new())));
         loop {
             tokio::select! {
                 biased;

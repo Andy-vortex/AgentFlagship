@@ -207,6 +207,17 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
+/// A run whose dispatch failed before anything of it was started.
+pub fn mark_unstarted(conn: &Connection, run_id: &str) -> ApiResult<()> {
+    if let Some(mut run) = get_run(conn, run_id)? {
+        run["interruptedPhase"] = run["phase"].clone();
+        run["phase"] = json!("INTERRUPTED");
+        run["summary"] = json!("没有开始：保存任务时出错。");
+        save_run(conn, run_id, &run)?;
+    }
+    Ok(())
+}
+
 /// `recoverManagedRuns`, run once at start-up before any socket connects: runs that were preparing,
 /// running, reviewing or publishing when the kernel stopped are marked interrupted, their open
 /// threads failed, and the session told so. One transaction.

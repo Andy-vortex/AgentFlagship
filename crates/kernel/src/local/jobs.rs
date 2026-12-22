@@ -118,6 +118,8 @@ fn table() -> MutexGuard<'static, HashMap<String, Slot>> {
 pub struct Turn {
     id: String,
     cancel: Arc<AtomicBool>,
+    /// A deletion: runs that wait for the user do not keep it out (`work::claim`), its route asks.
+    deleting: bool,
     /// The question and the problem it took off the table, for `refuse`.
     before: Option<(Option<Ask>, Option<Problem>)>,
     /// The project's own lock, shared with everything the orchestrator does (`work::claim`).
@@ -128,7 +130,7 @@ impl Turn {
     /// Takes the project's lock too, or, when a run or a dispatch has the project, ends this turn as
     /// if it had never begun; `ask` is the question `take_ask` took for it.
     pub async fn claim(mut self, state: &Shared, project: &LocalProject, ask: Option<Ask>) -> ApiResult<(Turn, Option<Ask>)> {
-        match work::claim(state, project).await {
+        match work::claim(state, project, self.deleting).await {
             Ok(held) => {
                 self.held = Some(held);
                 self.before = None;
@@ -174,7 +176,7 @@ fn occupy(slot: &mut Slot, id: &str, status: &'static str) -> Turn {
     let running = Running { status, files: 0, bytes: 0, total_files: None, total_bytes: None, started_at: util::now_ms() };
     slot.running = Some((running, cancel.clone()));
     let before = Some((slot.ask.take(), slot.problem.take()));
-    Turn { id: id.to_string(), cancel, before, held: None }
+    Turn { id: id.to_string(), cancel, deleting: status == "DELETING", before, held: None }
 }
 
 /// Takes the project for one operation. An open question is dropped: it was about an older scan.
@@ -448,6 +450,17 @@ pub fn busy() -> ApiError {
 pub fn in_use() -> ApiError {
     ApiError::conflict(
         "这个文件夹正在派工或规划，或者还有一轮任务没结束。请等它结束或取消后再试，你的文件夹没有动过",
+        Some("LOCAL_PROJECT_IN_USE"),
+    )
+}
+
+/// A run waits for the user's decision (`work::undecided`): a refresh would make it impossible to merge.
+pub fn undecided(goals: &[String]) -> ApiError {
+    ApiError::conflict(
+        format!(
+            "这个文件夹还有一轮任务在等你决定（{}）：成果还没写回，或者中断后还没继续。请先在恢复区写回、继续或结束它，你的文件夹没有动过",
+            goals.join("、")
+        ),
         Some("LOCAL_PROJECT_IN_USE"),
     )
 }

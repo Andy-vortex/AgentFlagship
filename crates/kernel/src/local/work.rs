@@ -22,6 +22,7 @@ use super::scan::Native;
 use super::{ProjectKind, classify};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::managed::approval_workspace;
+use crate::orchestrator::recovery;
 use crate::repo;
 use crate::server::Shared;
 
@@ -108,12 +109,18 @@ async fn take(state: &Shared, project: &LocalProject) -> Result<Turn, String> {
 }
 
 /// The project's lock for a refresh or a deletion: refused at once (`jobs::in_use`) while someone
-/// else has it or a run of the project works, in this process or another.
-pub async fn claim(state: &Shared, project: &LocalProject) -> ApiResult<Turn> {
+/// else has it or a run of the project works, in this process or another. A run that waits for the
+/// user's decision keeps a refresh out too; a deletion asks the user about it first (`undecided`).
+pub async fn claim(state: &Shared, project: &LocalProject, deleting: bool) -> ApiResult<Turn> {
     let here = turn(&project.mirror_path).try_lock_owned().map_err(|_| jobs::in_use())?;
     let file = lock::project(&state.data_dir, &project.id).map_err(|e| ApiError::internal(no_lock(&e)))?;
     let turn = Turn { _file: file.ok_or_else(jobs::in_use)?, _here: here };
-    if working(state, project).await.map_err(ApiError::internal)? { Err(jobs::in_use()) } else { Ok(turn) }
+    match busy(state, project).await.map_err(ApiError::internal)? {
+        None => Ok(turn),
+        Some(Busy::Working) => Err(jobs::in_use()),
+        Some(Busy::Undecided(_)) if deleting => Ok(turn),
+        Some(Busy::Undecided(goals)) => Err(jobs::undecided(&goals)),
+    }
 }
 
 /// Marks a run as working on the project for every other process, until the lock is dropped.
@@ -241,10 +248,18 @@ impl Hold {
 
     /// Brings the mirror up to date with the user's folder and returns the facts an approval
     /// records: those of `approval_workspace` for the mirror, and what kind of target this is.
-    /// Refused while a run of this project still works, because its merge needs `main` unmoved.
+    /// Refused while a run of this project still works or waits for the user's decision, because its
+    /// merge needs `main` unmoved.
     pub async fn sync(&self, state: &Shared) -> Result<Map<String, Value>, String> {
-        if working(state, &self.project).await? {
-            return Err("这个文件夹还有一轮任务没结束，请等它结束或取消后再批准新的方案。".into());
+        match busy(state, &self.project).await? {
+            None => {}
+            Some(Busy::Working) => return Err("这个文件夹还有一轮任务没结束，请等它结束或取消后再批准新的方案。".into()),
+            Some(Busy::Undecided(goals)) => {
+                return Err(format!(
+                    "这个文件夹还有一轮任务在等你决定（{}）：成果还没写回，或者中断后还没继续。请先在恢复区写回、继续或结束它，再批准新的方案。",
+                    goals.join("、")
+                ));
+            }
         }
         let cancel = Arc::new(AtomicBool::new(false));
         tokio::spawn(cancel_on_shutdown(state.clone(), Arc::downgrade(&cancel)));
@@ -277,8 +292,49 @@ async fn cancel_on_shutdown(state: Shared, cancel: Weak<AtomicBool>) {
     }
 }
 
+/// Why `main` of a project's copy must stay where it is.
+enum Busy {
+    /// A run has not reported its result yet, here or in another process.
+    Working,
+    /// Nothing runs, but these runs (their goals) wait for the user: to be merged, or to go on.
+    Undecided(Vec<String>),
+}
+
+/// Only for the holder of the project's lock: a run starts under it.
+async fn busy(state: &Shared, project: &LocalProject) -> Result<Option<Busy>, String> {
+    if working(state, project).await? {
+        return Ok(Some(Busy::Working));
+    }
+    let goals = undecided(state, project).await?;
+    Ok((!goals.is_empty()).then_some(Busy::Undecided(goals)))
+}
+
+/// The goals of the runs on this copy that the user can still merge or continue. Only from where the
+/// copy is now: were it brought up to date, their results could never reach the folder. The user ends
+/// such a wait in the recovery list; a run whose approval no longer holds can only be looked at and
+/// keeps nothing.
+pub async fn undecided(state: &Shared, project: &LocalProject) -> Result<Vec<String>, String> {
+    let mirror = registry::normalize(&project.mirror_path);
+    state
+        .db
+        .call(move |conn| {
+            let mut goals = Vec::new();
+            for run in repo::list_managed_runs(conn, None)? {
+                let here = || run["workspace"].as_str().is_some_and(|w| registry::normalize(Path::new(w)) == mirror);
+                if run["targetKind"] == LOCAL_FOLDER && recovery::undecided(&run) && here() && recovery::assert_approved(conn, &run).is_ok()
+                {
+                    let goal = run["goal"].as_str().unwrap_or_default().trim();
+                    goals.push(crate::orchestrator::text::js_head(if goal.is_empty() { "任务批次" } else { goal }, 40).to_string());
+                }
+            }
+            Ok(goals)
+        })
+        .await
+        .map_err(|e| e.message)
+}
+
 /// Whether a run of any session on this folder has not reported its result yet, here or in another
-/// process. Only for the holder of the project's lock: a run starts under it.
+/// process.
 async fn working(state: &Shared, project: &LocalProject) -> Result<bool, String> {
     let runs = state.orchestrator.registry().all();
     let own: HashSet<String> = runs.iter().map(|(_, ctl)| lock::run_file(&project.id, &ctl.run_id)).collect();

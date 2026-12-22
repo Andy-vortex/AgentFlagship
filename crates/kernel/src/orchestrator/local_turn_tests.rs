@@ -176,17 +176,17 @@ async fn nothing_moves_the_copy_while_somebody_holds_the_project() {
     // Seen from this process, from another one, and by the two that do not wait.
     let other = other_process(&f);
     for state in [&f.state, &other] {
-        assert_eq!(work::claim(state, &project).await.unwrap_err().code, Some("LOCAL_PROJECT_IN_USE"));
+        assert_eq!(work::claim(state, &project, false).await.unwrap_err().code, Some("LOCAL_PROJECT_IN_USE"));
     }
     assert!(lock::project(&f.data, &project.id).unwrap().is_none(), "the file half");
     assert!(work::turn(&project.mirror_path).try_lock().is_err(), "the half in this process");
     assert!(tokio::time::timeout(Duration::from_secs(1), work::hold(&f.state, &folder)).await.is_err(), "a second hold beside the first");
     drop(held);
-    drop(work::claim(&other, &project).await.unwrap());
+    drop(work::claim(&other, &project, false).await.unwrap());
 
     // Held by a process this one knows nothing about.
     let foreign = lock::project(&f.data, &project.id).unwrap().unwrap();
-    assert!(work::claim(&f.state, &project).await.is_err());
+    assert!(work::claim(&f.state, &project, false).await.is_err());
     assert!(tokio::time::timeout(Duration::from_secs(1), work::hold(&f.state, &folder)).await.is_err());
     drop(foreign);
     assert!(work::hold(&f.state, &folder).await.unwrap().is_some());
@@ -209,7 +209,7 @@ async fn a_run_in_another_process_keeps_the_copy_where_it_is() {
     f.card("plan_a", json!({})).await;
     let refused = f.approve("plan_a").await.unwrap_err();
     assert!(refused.contains("还有一轮任务没结束"), "{refused}");
-    assert!(work::claim(&f.state, &project).await.is_err(), "refresh and delete");
+    assert!(work::claim(&f.state, &project, false).await.is_err(), "refresh and delete");
     assert_eq!(f.head().await, head);
 
     let (run, ctl) = other.orchestrator.registry().run("run_mcp").unwrap();

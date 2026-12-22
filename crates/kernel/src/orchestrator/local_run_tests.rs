@@ -22,24 +22,24 @@ use crate::repo;
 use crate::server::Shared;
 use crate::util::{TestDir, test_dir};
 
-pub(super) struct Fixture {
-    pub(super) data: TestDir,
-    pub(super) state: Shared,
-    pub(super) user: TestDir,
-    pub(super) session: String,
-    pub(super) mirror: PathBuf,
+pub(crate) struct Fixture {
+    pub(crate) data: TestDir,
+    pub(crate) state: Shared,
+    pub(crate) user: TestDir,
+    pub(crate) session: String,
+    pub(crate) mirror: PathBuf,
     /// Keeps the only installed member busy, so a dispatched task waits and starts no process.
     _busy: SlotGuard,
 }
 
-pub(super) async fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) async fn git(dir: &Path, args: &[&str]) -> String {
     let out = crate::worktree::git(dir, args).await;
     assert!(out.ok, "git {args:?}: {}", out.stderr);
     out.stdout.trim_end().to_string()
 }
 
 /// Every file under `dir`: path, bytes and modification time.
-pub(super) fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
+pub(crate) fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -57,12 +57,12 @@ pub(super) fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)
     out
 }
 
-pub(super) fn task() -> Value {
+pub(crate) fn task() -> Value {
     json!({"id": "t1", "agentId": "codex", "title": "改说明", "executionSpec": "改 说明.txt", "targetFiles": ["说明.txt"]})
 }
 
 impl Fixture {
-    pub(super) async fn new(label: &str) -> Fixture {
+    pub(crate) async fn new(label: &str) -> Fixture {
         let (data, state) = exit_confirm::test_state(&format!("{label}-data"));
         let user = test_dir(&format!("{label}-user"));
         std::fs::write(user.join("说明.txt"), "第一版\r\n").unwrap();
@@ -97,11 +97,11 @@ impl Fixture {
         Fixture { data, state, user, session, mirror: project.mirror_path, _busy: busy }
     }
 
-    pub(super) async fn head(&self) -> String {
+    pub(crate) async fn head(&self) -> String {
         git(&self.mirror, &["rev-parse", "HEAD"]).await
     }
 
-    pub(super) async fn card(&self, plan: &str, more: Value) {
+    pub(crate) async fn card(&self, plan: &str, more: Value) {
         let mut payload = json!({"planId": plan, "status": "PENDING", "revisionCount": 0, "originMessageId": "m_user", "originalGoal": "改说明",
             "attachmentIds": [], "disablePrerequisites": true, "planMarkdown": "方案", "proposedTasks": [task()]});
         for (k, v) in more.as_object().unwrap() {
@@ -122,22 +122,22 @@ impl Fixture {
             .unwrap();
     }
 
-    pub(super) async fn approve(&self, plan: &str) -> Result<(), String> {
+    pub(crate) async fn approve(&self, plan: &str) -> Result<(), String> {
         approve::approve(&self.state, &self.session, &json!({"planId": plan, "revisionCount": 0})).await
     }
 
-    pub(super) async fn plan(&self, plan: &str) -> Value {
+    pub(crate) async fn plan(&self, plan: &str) -> Value {
         let id = format!("msg_{plan}");
         self.state.db.call(move |conn| repo::get_message(conn, &id)).await.unwrap().unwrap()["planPayload"].clone()
     }
 
-    pub(super) async fn run(&self, run: &str) -> Option<Value> {
+    pub(crate) async fn run(&self, run: &str) -> Option<Value> {
         let run = run.to_string();
         self.state.db.call(move |conn| runs::get_run(conn, &run)).await.unwrap()
     }
 
     /// Forgets the runs and removes their candidates (they live in the temporary folder).
-    pub(super) async fn end(self) {
+    pub(crate) async fn end(self) {
         for (run, ctl) in self.state.orchestrator.registry().all() {
             let candidate = run.lock().await.integration.clone();
             if let Some(candidate) = candidate {
