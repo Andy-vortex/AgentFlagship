@@ -459,6 +459,9 @@ jobs:
       # Undoable delete and Chinese errors with the kernel gone; screenshots go with the desk ones on failure.
       - name: verify-errors-browser (Rust kernel)
         run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-errors-browser.py "$RUNNER_TEMP/verify-desk/errors-rust"'
+      # Speech bubbles, mood and lunch chips of the 3D office.
+      - name: verify-office3d-bubbles (Rust kernel)
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-office3d-bubbles.py "$RUNNER_TEMP/verify-desk/office3d-bubbles"'
       - name: Keep the desk screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -493,6 +496,9 @@ jobs:
         run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-workbench-browser.py "$RUNNER_TEMP/verify-flow/workbench"'
       - name: verify-plugins-browser (Rust kernel)
         run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-plugins-browser.py "$RUNNER_TEMP/verify-flow/plugins"'
+      # Coloured diffs in the inspector under the kernel's real Content Security Policy.
+      - name: verify-diff-highlight (Rust kernel)
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-diff-highlight.py "$RUNNER_TEMP/verify-flow/diff-highlight"'
       - name: Keep the flow screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
