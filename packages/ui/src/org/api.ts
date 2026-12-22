@@ -88,11 +88,12 @@ export function createUnservedOrgAdapter(): OrgAdapter {
 
 /**
  * The fake service, only when a test page sets `window.__AO_ORG_FIXTURE__` before the app loads (like
- * __AO_WORLD_FIXTURE__). Never read from the URL, storage or the kernel.
+ * __AO_WORLD_FIXTURE__). 'titles' is 'demo' with a kernel that saves positions but does not enforce them yet
+ * (between blocks R2 and R7). Never read from the URL, storage or the kernel.
  */
-export function orgFixtureMode(globalObject: unknown = globalThis): FakeOrgMode | null {
+export function orgFixtureMode(globalObject: unknown = globalThis): FakeOrgMode | 'titles' | null {
   const v = (globalObject as { __AO_ORG_FIXTURE__?: unknown } | undefined)?.__AO_ORG_FIXTURE__;
-  return v === 'fresh' || v === 'demo' ? v : null;
+  return v === 'fresh' || v === 'demo' || v === 'titles' ? v : null;
 }
 
 let current: OrgAdapter | null = null;
@@ -100,7 +101,7 @@ let current: OrgAdapter | null = null;
 export function getOrgAdapter(): OrgAdapter {
   if (!current) {
     const mode = orgFixtureMode();
-    current = mode ? createHttpOrgAdapter(createFakeOrg({ mode }).fetch, true)
+    current = mode ? createHttpOrgAdapter(createFakeOrg({ mode: mode === 'titles' ? 'demo' : mode }).fetch, mode !== 'titles')
       : ORG_SERVED ? createHttpOrgAdapter() : createUnservedOrgAdapter();
   }
   return current;

@@ -67,7 +67,11 @@ test('org: a save shows only after the answer, a conflict loads the newest, a fa
   assert.equal((await pending).ok, true);
   assert.equal(store().org!.rules.subtreeDispatch, true);
 
-  assert.deepEqual(await store().save(requestOf(before)), { ok: false, reason: 'conflict' });
+  // Somebody else saves behind this page's back.
+  const mine = store().org!;
+  await fake.fetch('/api/org', { method: 'PUT', body: JSON.stringify(requestOf(mine, { rules: { subtreeDispatch: true, reviewerOutranks: true } })) });
+  assert.deepEqual(await store().save(requestOf(mine)), { ok: false, reason: 'conflict' });
+  assert.equal(store().org!.rules.reviewerOutranks, true);
   assert.equal(store().org!.revision, fake.snapshot().revision);
 
   setOrgAdapter(createHttpOrgAdapter(() => Promise.reject(new TypeError('x')), true));
@@ -104,11 +108,14 @@ test('org: ORG_UPDATED replaces the snapshot, an older or malformed one does not
   assert.equal(store().org!.enforced, true, 'an older revision is dropped');
   assert.equal(routeOrgEvent({ type: 'ORG_UPDATED' }), true);
   assert.equal(routeOrgEvent({ type: 'AGENTS_UPDATED' }), false);
+  // The office store cannot be loaded under node (see world-events.test.ts): the hand-over is read from its source.
+  assert.match(readFileSync(new URL('../src/store/useOfficeStore.ts', import.meta.url), 'utf8'), /if \(routeOrgEvent\(event\)\) return;/);
 });
 
-test('org: the fake service only on the page switch, by its two exact words', () => {
+test('org: the fake service only on the page switch, by its exact words', () => {
   assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: 'demo' }), 'demo');
   assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: 'fresh' }), 'fresh');
+  assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: 'titles' }), 'titles');
   for (const v of [true, 1, 'yes', undefined]) assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: v }), null);
   assert.equal(orgFixtureMode(undefined), null);
 });

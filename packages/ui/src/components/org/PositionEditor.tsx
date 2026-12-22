@@ -1,0 +1,215 @@
+import React, { useId, useState } from 'react';
+import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
+import type { OrgGrantKey, OrgPositionInput } from '@agent-office/shared';
+import { ORG_BADGES, ORG_GRANT_INFO, ORG_LIMITS, ORG_TASK_ROLES } from '@agent-office/shared/org';
+import { ORG_BADGE_COLOR, ORG_BADGE_NAME } from '../../org/badges.ts';
+import {
+  holdersOf, movePosition, patchDuties, patchGrants, patchPosition, removePosition, toggleRole, type DraftProblem, type OrgDraft,
+} from './orgDraft.ts';
+import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT } from './orgText.ts';
+
+const inputClass =
+  'w-full h-7 px-2 rounded-md bg-ao-surface border outline-none text-ao-body text-ao-primary placeholder:text-ao-muted transition-colors';
+const edge = (bad: boolean) => (bad ? 'border-red-500/60' : 'border-ao-hairline focus:border-ao-strong');
+const iconButton = 'w-7 h-7 rounded-md flex items-center justify-center text-ao-secondary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
+
+interface PositionEditorProps {
+  draft: OrgDraft;
+  position: OrgPositionInput;
+  problems: readonly DraftProblem[];
+  /** Whether the limits are in effect; when not, each one says so. */
+  enforced: boolean;
+  nameOf: (agentId: string) => string;
+  onChange: (draft: OrgDraft) => void;
+}
+
+const NotInEffect: React.FC = () => (
+  <span className="shrink-0 px-1.5 rounded border border-ao-hairline text-ao-caption text-ao-muted" data-testid="org-grant-inactive">{ORG_TEXT.inactiveTag}</span>
+);
+
+const Problem: React.FC<{ id: string; text: string | undefined }> = ({ id, text }) =>
+  text ? <p id={id} className="mt-1 text-ao-caption text-red-600 dark:text-red-400">{text}</p> : null;
+
+export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position, problems, enforced, nameOf, onChange }) => {
+  const uid = useId();
+  const [removing, setRemoving] = useState(false);
+  const { id, grants, duties } = position;
+  const problem = (field: string) => problems.find((p) => p.positionId === id && p.field === field)?.text;
+  const index = draft.positions.findIndex((p) => p.id === id);
+  const holders = holdersOf(draft, id);
+  const only = draft.positions.length <= ORG_LIMITS.positions.min;
+  const remove = () => { setRemoving(false); onChange(removePosition(draft, id)); };
+
+  const grantRow = (key: OrgGrantKey) => {
+    const { label, note } = GRANT_TEXT[key];
+    const value = grants[key];
+    const inputId = `${uid}-${key}`;
+    const noteId = `${inputId}-note`;
+    const bad = problem(key);
+    const text = (
+      <span className="min-w-0 flex-1">
+        <span className="text-ao-body text-ao-primary">{label}</span>
+        {note && <span id={noteId} className="block text-ao-caption text-ao-muted">{note}</span>}
+      </span>
+    );
+    if (typeof value === 'boolean') {
+      return (
+        <label key={key} htmlFor={inputId} className="flex items-start gap-2 py-1.5 cursor-pointer">
+          <input
+            id={inputId} type="checkbox" data-testid={`org-grant-${key}`} checked={value} aria-describedby={note ? noteId : undefined}
+            onChange={(e) => onChange(patchGrants(draft, id, { [key]: e.target.checked }))}
+            className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0"
+          />
+          {text}{!enforced && <NotInEffect />}
+        </label>
+      );
+    }
+    if (key === 'roles') {
+      return (
+        <div key={key} role="group" aria-label={label} className="py-1.5">
+          <div className="flex items-start gap-2">{text}{!enforced && <NotInEffect />}</div>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {ORG_TASK_ROLES.map((role) => (
+              <button
+                key={role} type="button" aria-pressed={grants.roles.includes(role)} data-testid={`org-role-${role}`}
+                onClick={() => onChange(patchGrants(draft, id, { roles: toggleRole(grants.roles, role) }))}
+                className={`h-6 px-2.5 rounded-full border text-ao-caption cursor-pointer transition-colors ${grants.roles.includes(role)
+                  ? 'border-sky-500/60 bg-sky-500/10 text-ao-primary font-medium' : 'border-ao-hairline text-ao-muted hover:text-ao-primary'}`}
+              >
+                {ROLE_TEXT[role]}
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
+    if (key === 'writeScope') {
+      return (
+        <div key={key} className="py-1.5">
+          <label htmlFor={inputId} className="flex items-start gap-2">{text}{!enforced && <NotInEffect />}</label>
+          <textarea
+            id={inputId} data-testid="org-grant-writeScope" rows={Math.min(5, Math.max(2, grants.writeScope.length))} spellCheck={false}
+            value={grants.writeScope.join('\n')} placeholder="不限" aria-invalid={bad ? true : undefined}
+            aria-describedby={bad ? `${inputId}-bad` : noteId}
+            onChange={(e) => onChange(patchGrants(draft, id, { writeScope: e.target.value ? e.target.value.split('\n') : [] }))}
+            className={`mt-1.5 w-full px-2 py-1 rounded-md bg-ao-surface border outline-none resize-none font-mono text-ao-body text-ao-primary placeholder:text-ao-muted ${edge(!!bad)}`}
+          />
+          <Problem id={`${inputId}-bad`} text={bad} />
+        </div>
+      );
+    }
+    return (
+      <div key={key} className="py-1.5">
+        <div className="flex items-start gap-2">
+          <label htmlFor={inputId} className="min-w-0 flex-1">{text}</label>
+          <input
+            id={inputId} type="text" inputMode="numeric" data-testid={`org-grant-${key}`} placeholder="不限" value={value === null || Number.isNaN(value) ? '' : String(value)}
+            aria-invalid={bad ? true : undefined} aria-describedby={bad ? `${inputId}-bad` : noteId}
+            onChange={(e) => {
+              const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
+              onChange(patchGrants(draft, id, { [key]: digits ? Number(digits) : null }));
+            }}
+            className={`${inputClass} !w-20 text-right tabular-nums ${edge(!!bad)}`}
+          />
+          {!enforced && <NotInEffect />}
+        </div>
+        <Problem id={`${inputId}-bad`} text={bad} />
+      </div>
+    );
+  };
+
+  return (
+    <section aria-label={`职位：${position.name || '未命名'}`} data-testid="org-position-editor" className="min-w-0 space-y-4">
+      <div className="flex items-end gap-2">
+        <div className="min-w-0 flex-1">
+          <label htmlFor={`${uid}-name`} className="block mb-1 text-ao-body text-ao-secondary">职位名称</label>
+          <input
+            id={`${uid}-name`} data-testid="org-position-name" value={position.name} autoComplete="off" spellCheck={false}
+            aria-invalid={problem('name') ? true : undefined} aria-describedby={problem('name') ? `${uid}-name-bad` : undefined}
+            onChange={(e) => onChange(patchPosition(draft, id, { name: e.target.value }))}
+            className={`${inputClass} ${edge(!!problem('name'))}`}
+          />
+        </div>
+        <div className="w-28 shrink-0">
+          <label htmlFor={`${uid}-rank`} className="block mb-1 text-ao-body text-ao-secondary">职级</label>
+          <select
+            id={`${uid}-rank`} data-testid="org-position-rank" value={position.rank} onChange={(e) => onChange(patchPosition(draft, id, { rank: Number(e.target.value) }))}
+            className={`${inputClass} ${edge(false)}`}
+          >
+            {Array.from({ length: ORG_LIMITS.rank.max }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n === 1 ? '1（最高）' : n}</option>)}
+          </select>
+        </div>
+        <button type="button" className={iconButton} aria-label="上移" title="上移" disabled={index === 0} onClick={() => onChange(movePosition(draft, id, -1))}><ArrowUp className="w-3.5 h-3.5" aria-hidden="true" /></button>
+        <button type="button" className={iconButton} aria-label="下移" title="下移" disabled={index === draft.positions.length - 1} onClick={() => onChange(movePosition(draft, id, 1))}><ArrowDown className="w-3.5 h-3.5" aria-hidden="true" /></button>
+        <button
+          type="button" className={iconButton} aria-label="删除这个职位" title={only ? '至少保留一个职位' : '删除这个职位'} disabled={only} data-testid="org-position-remove"
+          onClick={() => (holders.length ? setRemoving(true) : remove())}
+        ><Trash2 className="w-3.5 h-3.5" aria-hidden="true" /></button>
+      </div>
+      <Problem id={`${uid}-name-bad`} text={problem('name')} />
+      {removing && holders.length > 0 && (
+        <div role="alert" data-testid="org-position-remove-confirm" className="p-3 rounded-lg border border-amber-500/60 bg-amber-500/10 space-y-2">
+          <p className="text-ao-body text-ao-primary">{holders.map(nameOf).join('、')} 正担任这个职位，删掉后会变成没有职位，也就不受职位限制。</p>
+          <div className="flex gap-2">
+            <button type="button" data-testid="org-position-remove-yes" onClick={remove} className="h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">仍然删除</button>
+            <button type="button" onClick={() => setRemoving(false)} className="h-7 px-3 rounded-md text-ao-body text-ao-secondary ao-btn-quiet cursor-pointer">不删了</button>
+          </div>
+        </div>
+      )}
+      <div role="group" aria-label="职位颜色" className="flex items-center gap-1.5">
+        <span className="mr-1 text-ao-body text-ao-secondary">颜色</span>
+        {ORG_BADGES.map((badge) => (
+          <button
+            key={badge} type="button" aria-label={ORG_BADGE_NAME[badge]} title={ORG_BADGE_NAME[badge]} aria-pressed={position.badge === badge}
+            onClick={() => onChange(patchPosition(draft, id, { badge }))}
+            className={`w-5 h-5 rounded-full border-2 flex items-center justify-center cursor-pointer ${position.badge === badge ? 'border-ao-strong' : 'border-transparent'}`}
+          >
+            <span aria-hidden="true" className="w-3 h-3 rounded-full" style={{ backgroundColor: ORG_BADGE_COLOR[badge] }} />
+          </button>
+        ))}
+      </div>
+
+      <div className="pt-3 border-t border-ao-hairline">
+        <h4 className="text-ao-body font-medium text-ao-primary">{ORG_TEXT.softTitle}</h4>
+        <p className="mb-2 text-ao-caption text-ao-muted">{ORG_TEXT.softBody}</p>
+        <label htmlFor={`${uid}-summary`} className="flex justify-between mb-1 text-ao-body text-ao-secondary">
+          <span>一句话说明</span><span aria-hidden="true" className="text-ao-caption text-ao-muted">{[...duties.summary.trim()].length}/{ORG_LIMITS.dutySummary.max}</span>
+        </label>
+        <input
+          id={`${uid}-summary`} data-testid="org-duty-summary" value={duties.summary} autoComplete="off" aria-invalid={problem('summary') ? true : undefined}
+          aria-describedby={problem('summary') ? `${uid}-summary-bad` : undefined}
+          onChange={(e) => onChange(patchDuties(draft, id, { summary: e.target.value }))} className={`${inputClass} ${edge(!!problem('summary'))}`}
+        />
+        <Problem id={`${uid}-summary-bad`} text={problem('summary')} />
+        <ul className="mt-2 space-y-1.5" aria-label="具体职责">
+          {duties.items.map((item, i) => (
+            <li key={i}>
+              <div className="flex items-center gap-1.5">
+                <input
+                  value={item} aria-label={`具体职责第 ${i + 1} 条`} data-testid={`org-duty-item-${i}`} placeholder="例如：完成后说明改了什么" aria-invalid={problem(`items.${i}`) ? true : undefined}
+                  onChange={(e) => onChange(patchDuties(draft, id, { items: duties.items.map((x, j) => (j === i ? e.target.value : x)) }))}
+                  className={`${inputClass} ${edge(!!problem(`items.${i}`))}`}
+                />
+                <button type="button" className={`${iconButton} shrink-0`} aria-label={`删除第 ${i + 1} 条职责`} onClick={() => onChange(patchDuties(draft, id, { items: duties.items.filter((_, j) => j !== i) }))}>
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              <Problem id={`${uid}-item-${i}-bad`} text={problem(`items.${i}`)} />
+            </li>
+          ))}
+        </ul>
+        {duties.items.length < ORG_LIMITS.dutyItems.maxCount && (
+          <button type="button" data-testid="org-duty-add" onClick={() => onChange(patchDuties(draft, id, { items: [...duties.items, ''] }))} className="mt-2 h-7 px-2 rounded-md flex items-center gap-1 text-ao-body text-ao-secondary ao-btn-quiet cursor-pointer">
+            <Plus className="w-3 h-3" aria-hidden="true" />加一条职责
+          </button>
+        )}
+      </div>
+
+      <div className="pt-3 border-t border-ao-hairline">
+        <h4 className="text-ao-body font-medium text-ao-primary">{ORG_TEXT.hardTitle}</h4>
+        <p className="text-ao-caption text-ao-muted">{enforced ? '只会比原来的规则更严，不会放宽。' : `${ORG_TEXT.inactiveBody}`}</p>
+        <div className="mt-1 divide-y divide-ao-hairline">{ORG_GRANT_INFO.map(({ key }) => grantRow(key))}</div>
+      </div>
+    </section>
+  );
+};

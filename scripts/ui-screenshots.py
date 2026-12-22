@@ -512,6 +512,109 @@ def scene_settings(s):
     run_scene(s, 'settings', body)
 
 
+def open_org(s):
+    s.page.keyboard.press('Control+,')
+    expect(s.page.get_by_role('dialog', name='设置中心')).to_be_visible()
+    tid(s, 'settings-tab-org').click()
+
+
+def close_org(s):
+    s.page.keyboard.press('Escape')
+    expect(tid(s, 'settings-tab-org')).to_have_count(0)
+
+
+def scene_org_unavailable(s):
+    """R12: the kernel does not serve /api/org yet: the page says so, offers nothing to save and asks nothing."""
+    asked = []
+    s.page.on('request', lambda r: asked.append(r.url) if '/api/org' in r.url else None)
+
+    def body(scene):
+        def open_():
+            open_org(s)
+            expect(tid(s, 'org-unavailable')).to_contain_text('暂不可用')
+            expect(tid(s, 'org-always-true')).to_contain_text('任何职位都不能替你点头')
+            for gone in ('org-page', 'org-save', 'org-enforce-toggle'):
+                expect(tid(s, gone)).to_have_count(0)
+        panel_matrix(s, scene, 'settings-org-unavailable', open_, lambda: close_org(s))
+        assert asked == [], asked
+    run_scene(s, 'settings-org-unavailable', body)
+
+
+def scene_org(s):
+    """R12: the organization page on the page's own fake service (page switch __AO_ORG_FIXTURE__ = 'demo')."""
+    def body(scene):
+        def open_():
+            open_org(s)
+            expect(tid(s, 'org-enforcement')).to_contain_text('职位限制：未生效')
+        panel_matrix(s, scene, 'settings-org', open_, lambda: close_org(s))
+        open_()
+        # Every limit says it is not in effect: 13 grants of the open position.
+        tid(s, 'org-position-pos.staff').click()
+        expect(tid(s, 'org-grant-inactive')).to_have_count(13)
+        tid(s, 'org-grant-canSupervise').scroll_into_view_if_needed()
+        each_theme(s, lambda theme: s.shot(scene, f'settings-org-grants-{theme}-1440'))
+
+        # Edit: a refused name stays unsaved, a good one is saved only after 「保存」.
+        tid(s, 'org-position-add').click()
+        tid(s, 'org-position-name').fill('')
+        tid(s, 'org-save').click()
+        expect(tid(s, 'org-save-bar')).to_contain_text('没有保存')
+        s.shot(scene, 'settings-org-problem-light-1440')
+        tid(s, 'org-position-name').fill('实习生')
+        tid(s, 'org-duty-add').click()
+        tid(s, 'org-duty-item-0').fill('先看懂再动手')
+        expect(tid(s, 'org-enforce-toggle')).to_be_disabled()
+        # The draft outlives the window.
+        close_org(s)
+        open_org(s)
+        expect(tid(s, 'org-position-name')).to_have_value('实习生')
+        # Nobody may supervise any more: enforcing then needs two ticks.
+        for agent in ('claude', 'codex', 'gemini'):
+            tid(s, 'org-member-' + agent).select_option(label='实习生')
+        tid(s, 'org-save').click()
+        expect(tid(s, 'org-save-bar')).to_contain_text('限制还没有生效')
+        expect(tid(s, 'org-enforcement')).to_have_attribute('data-enforced', 'false')
+        tid(s, 'org-ask-enforce').click()
+        expect(tid(s, 'org-enforce-confirm')).to_be_disabled()
+        tid(s, 'org-ack-NO_SUPERVISOR_ELIGIBLE').check()
+        expect(tid(s, 'org-enforce-confirm')).to_be_disabled()
+        each_theme(s, lambda theme: s.shot(scene, f'settings-org-enforce-{theme}-1440'))
+        tid(s, 'org-ack-NO_REVIEWER_PATH').check()
+        tid(s, 'org-enforce-confirm').click()
+        expect(tid(s, 'org-enforcement')).to_contain_text('职位限制：已生效')
+        expect(tid(s, 'org-grant-inactive')).to_have_count(0)
+        expect(tid(s, 'org-enforce-dialog')).to_have_count(0)
+        tid(s, 'org-enforcement').scroll_into_view_if_needed()
+        each_theme(s, lambda theme: s.shot(scene, f'settings-org-active-{theme}-1440'))
+
+        # Deleting a held position asks first; the people in it end up without one.
+        tid(s, 'org-position-remove').click()
+        expect(tid(s, 'org-position-remove-confirm')).to_be_visible()
+        s.shot(scene, 'settings-org-remove-light-1440')
+        tid(s, 'org-position-remove-yes').click()
+        expect(tid(s, 'org-member-claude')).to_have_value('')
+        tid(s, 'org-discard').click()
+        expect(tid(s, 'org-member-claude')).not_to_have_value('')
+        close_org(s)
+    run_scene(s, 'settings-org', body)
+
+
+def scene_org_titles(s):
+    """R12: a kernel that saves positions but does not enforce them yet: the switch stays off and saving never offers it."""
+    def body(scene):
+        open_org(s)
+        expect(tid(s, 'org-enforcement')).to_contain_text('这一版还不能让职位限制生效')
+        expect(tid(s, 'org-enforce-toggle')).to_be_disabled()
+        tid(s, 'org-grant-canReview').click()
+        tid(s, 'org-save').click()
+        expect(tid(s, 'org-save-bar')).to_contain_text('已保存')
+        expect(tid(s, 'org-ask-enforce')).to_have_count(0)
+        tid(s, 'org-enforcement').scroll_into_view_if_needed()
+        s.shot(scene, 'settings-org-titles-light-1440')
+        close_org(s)
+    run_scene(s, 'settings-org-titles', body)
+
+
 def scene_roster(s):
     def open_():
         open_view(s, 'list')
@@ -1175,6 +1278,18 @@ with sync_playwright() as api:
             scene_shop_tabs(shelf)
             shelf.close()
 
+        if not only or 'settings-org-unavailable' in only:
+            bare = Shots(browser, advice, None, clock, 'org-unavailable'); pages.append(bare)
+            scene_org_unavailable(bare)
+            bare.close()
+        if not only or 'settings-org' in only:
+            org = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'demo';", 'org'); pages.append(org)
+            scene_org(org)
+            org.close()
+        if not only or 'settings-org-titles' in only:
+            org = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'titles';", 'org-titles'); pages.append(org)
+            scene_org_titles(org)
+            org.close()
         if not only or 'office3d-empty' in only:
             empty = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 0;', 'empty'); pages.append(empty)
             scene_room(empty, 'office3d-empty', fallback=False)

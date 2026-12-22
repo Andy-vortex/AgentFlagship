@@ -56,7 +56,7 @@ function misplacedJoiner(text: string): boolean {
   return cps.some((cp, i) => cp === ZWJ && !((isEmojiLike(cps[i - 1]) || cps[i - 1] === VS16) && isEmojiLike(cps[i + 1])));
 }
 
-function hasForbidden(text: string): boolean {
+export function hasForbidden(text: string): boolean {
   return FORBIDDEN_TEXT.test(text) || misplacedJoiner(text);
 }
 

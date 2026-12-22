@@ -1,0 +1,335 @@
+import React, { useEffect, useState } from 'react';
+import { create } from 'zustand';
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, Plus, RefreshCw, ShieldCheck, UserRound } from 'lucide-react';
+import type { OrgDiagnostic, OrgDiagnosticCode, OrgSnapshot } from '@agent-office/shared';
+import { describeFailure } from '../../api/errors.ts';
+import { useOrgSync } from '../../org/hooks';
+import { useOrgStore, type OrgSaveOutcome } from '../../org/store.ts';
+import { useOfficeStore } from '../../store/useOfficeStore';
+import { useMemberNames } from '../../world/hooks';
+import { BadgeDot } from './BadgeDot';
+import { EnforceDialog } from './EnforceDialog';
+import { PositionEditor } from './PositionEditor';
+import {
+  addPosition, applyPreset, assignPosition, canAddPosition, draftOf, holdersOf, isDirty, limitsChanged, newPositionId, problemsOf, requestOf, restrictionCount,
+  type OrgDraft,
+} from './orgDraft.ts';
+import { ORG_TEXT } from './orgText.ts';
+
+/** The unsaved draft outlives the settings window: closing it by accident loses nothing. Never stored. */
+const useDraftStore = create<{ draft: OrgDraft | null; selectedId: string | null }>(() => ({ draft: null, selectedId: null }));
+const setDraft = (draft: OrgDraft | null) => useDraftStore.setState({ draft });
+
+const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
+
+/** 设置 → 团队 → 组织架构：职位、职责、权限、谁担任什么，以及要不要让限制生效。 */
+export const OrgSettingsTab: React.FC = () => {
+  useOrgSync();
+  const status = useOrgStore((s) => s.status);
+  const org = useOrgStore((s) => s.org);
+  const error = useOrgStore((s) => s.error);
+  const load = useOrgStore((s) => s.load);
+
+  if (status === 'unavailable') return <Unavailable />;
+  if (org) return <OrgPage org={org} />;
+  if (status === 'error' && error) {
+    const copy = describeFailure('loadOrg', error);
+    return (
+      <div role="alert" data-testid="org-error" className="rounded-lg border border-ao-hairline p-3 space-y-2">
+        <p className="flex items-center gap-1.5 text-ao-body font-medium text-ao-primary">
+          <AlertCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />{copy.headline}
+        </p>
+        <p className="text-ao-body text-ao-secondary">{copy.hint}</p>
+        <button type="button" onClick={() => void load()} className={button}>重新加载</button>
+      </div>
+    );
+  }
+  return (
+    <p role="status" className="flex items-center gap-2 text-ao-body text-ao-muted">
+      <RefreshCw className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />正在载入组织架构…
+    </p>
+  );
+};
+
+const Unavailable: React.FC = () => (
+  <div data-testid="org-unavailable" className="space-y-4">
+    <div className="rounded-xl border border-ao-hairline bg-ao-canvas p-4">
+      <p className="flex items-center gap-2 text-ao-title font-medium text-ao-primary">
+        <Info className="w-4 h-4 text-ao-muted shrink-0" aria-hidden="true" />{ORG_TEXT.unavailableTitle}
+      </p>
+      <p className="mt-1 text-ao-body text-ao-secondary">{ORG_TEXT.unavailableBody}</p>
+      <p className="mt-3 text-ao-body text-ao-secondary">{ORG_TEXT.unavailableLater}</p>
+      <ul className="mt-1 list-disc pl-5 space-y-0.5 text-ao-body text-ao-secondary">
+        {ORG_TEXT.unavailableList.map((line) => <li key={line}>{line}</li>)}
+      </ul>
+    </div>
+    <AlwaysTrue />
+  </div>
+);
+
+/** What no setting on this page changes. */
+const AlwaysTrue: React.FC = () => (
+  <div className="rounded-xl border border-ao-hairline p-3 space-y-2 text-ao-body text-ao-secondary" data-testid="org-always-true">
+    <p className="flex items-start gap-2"><ShieldCheck className="mt-0.5 w-3.5 h-3.5 text-ao-accent shrink-0" aria-hidden="true" />{ORG_TEXT.onlyYou}</p>
+    <p className="flex items-start gap-2"><UserRound className="mt-0.5 w-3.5 h-3.5 text-ao-accent shrink-0" aria-hidden="true" />{ORG_TEXT.oneLeader}</p>
+  </div>
+);
+
+type Notice = { tone: 'ok' | 'bad'; text: string; hint?: string } | null;
+
+const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
+  const save = useOrgStore((s) => s.save);
+  const presets = useOrgStore((s) => s.presets);
+  const loadPresets = useOrgStore((s) => s.loadPresets);
+  const enforceable = useOrgStore((s) => s.enforceable);
+  const agents = useOfficeStore((s) => s.agents);
+  const memberName = useMemberNames();
+  const held = useDraftStore((s) => s.draft);
+  const selectedId = useDraftStore((s) => s.selectedId);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [asking, setAsking] = useState(false);
+  /** null: closed; else what the dialog is about to do. */
+  const [turning, setTurning] = useState<'on' | 'off' | null>(null);
+  const [turnProblem, setTurnProblem] = useState<string | null>(null);
+  /** Findings a refusal came with; newer than the ones on the page. */
+  const [findings, setFindings] = useState<OrgDiagnostic[] | null>(null);
+
+  useEffect(() => { void loadPresets(); }, [loadPresets]);
+
+  // An untouched page follows the saved data; a touched one keeps the user's edits (see `elsewhere`).
+  const draft = held ?? draftOf(org);
+  const dirty = held !== null && isDirty(held, org);
+  const elsewhere = dirty && draft.revision !== org.revision;
+  const problems = problemsOf(draft);
+  const selected = draft.positions.find((p) => p.id === selectedId) ?? draft.positions[0];
+  const nameOf = (id: string) => memberName(id).name;
+  const select = (id: string) => useDraftStore.setState({ selectedId: id });
+  const edit = (next: OrgDraft) => { setNotice(null); setAsking(false); setDraft(next); };
+
+  const send = async (enforced: boolean, acknowledge?: OrgDiagnosticCode[]): Promise<OrgSaveOutcome> => {
+    setBusy(true);
+    try {
+      return await save(requestOf(draft, enforced, acknowledge));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const refusal = (o: Exclude<OrgSaveOutcome, { ok: true }>): { text: string; hint?: string } => {
+    if (o.reason === 'conflict') return { text: '没有保存：组织架构刚在别处被改过。', hint: '你的改动还在，请在页面上方选一个办法。' };
+    if (o.reason === 'notReady') return { text: '没有生效：体检发现了新的问题，请看过再确认。' };
+    if (o.reason === 'unavailable') return { text: '没有保存：本地服务现在没有组织架构功能。' };
+    const copy = describeFailure('saveOrg', o.error);
+    return { text: copy.headline, hint: copy.hint };
+  };
+
+  const onSave = async () => {
+    if (problems.length) {
+      select(problems[0].positionId);
+      setNotice({ tone: 'bad', text: '没有保存：有几处要先改好，已标红。' });
+      return;
+    }
+    const ask = !org.enforced && enforceable && limitsChanged(draft, org);
+    const outcome = await send(org.enforced);
+    if (!outcome.ok) return setNotice({ tone: 'bad', ...refusal(outcome) });
+    // Something typed while the save was on its way stays, on top of what was just saved.
+    const now = useDraftStore.getState().draft;
+    setDraft(now === null || now === held ? null : { ...now, revision: outcome.org.revision });
+    setNotice({ tone: 'ok', text: '已保存。' });
+    setAsking(ask);
+  };
+
+  const onTurn = async (acknowledge: OrgDiagnosticCode[]) => {
+    const on = turning === 'on';
+    const outcome = await send(on, acknowledge);
+    if (!outcome.ok) {
+      if (outcome.reason === 'notReady') setFindings(outcome.diagnostics);
+      return setTurnProblem(refusal(outcome).text);
+    }
+    setTurning(null);
+    setDraft(null);
+    setAsking(false);
+    setNotice({ tone: 'ok', text: on ? '职位限制已经生效。' : '职位限制已经关掉。' });
+  };
+  const openTurn = (to: 'on' | 'off') => { setTurnProblem(null); setFindings(null); setTurning(to); };
+
+  const people = [...agents.filter((a) => a.installed).map((a) => a.id)];
+  for (const m of draft.members) if (m.positionId && !people.includes(m.agentId)) people.push(m.agentId);
+  const inList = new Set(agents.filter((a) => a.installed).map((a) => a.id));
+
+  return (
+    <div data-testid="org-page" className="space-y-5">
+      <section
+        aria-label="职位限制" data-testid="org-enforcement" data-enforced={org.enforced}
+        className={`rounded-xl border p-3 flex items-start gap-3 ${org.enforced ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-ao-hairline bg-ao-canvas'}`}
+      >
+        <div className="min-w-0 flex-1">
+          <p className="text-ao-title font-medium text-ao-primary">{org.enforced ? ORG_TEXT.active : ORG_TEXT.inactive}</p>
+          <p className="mt-0.5 text-ao-body text-ao-secondary">{org.enforced ? ORG_TEXT.activeBody : ORG_TEXT.inactiveBody}</p>
+          {!enforceable && !org.enforced && <p className="mt-0.5 text-ao-body text-ao-secondary">{ORG_TEXT.notEnforceable}</p>}
+          {dirty && (enforceable || org.enforced) && <p className="mt-0.5 text-ao-caption text-ao-muted">先保存改动，再来开关。</p>}
+        </div>
+        <button
+          type="button" data-testid="org-enforce-toggle" disabled={dirty || busy || (!enforceable && !org.enforced)} onClick={() => openTurn(org.enforced ? 'off' : 'on')}
+          className={`${button} shrink-0`}
+        >
+          {org.enforced ? '关掉限制…' : '让限制生效…'}
+        </button>
+      </section>
+
+      {elsewhere && (
+        <div role="alert" data-testid="org-elsewhere" className="rounded-lg border border-amber-500/60 bg-amber-500/10 p-3 space-y-2">
+          <p className="text-ao-body text-ao-primary">组织架构刚在别处被改过，和你正在改的不是同一版。</p>
+          <div className="flex gap-2">
+            <button type="button" data-testid="org-take-latest" onClick={() => { setDraft(null); setNotice(null); }} className={button}>看最新的，放弃我的改动</button>
+            <button type="button" data-testid="org-keep-mine" onClick={() => { setDraft({ ...draft, revision: org.revision }); setNotice(null); }} className={button}>用我的改动盖掉它</button>
+          </div>
+        </div>
+      )}
+
+      {presets && (
+        <section aria-label="公司架构模板">
+          <h3 className="text-ao-body font-medium text-ao-primary">从模板开始</h3>
+          <p className="text-ao-caption text-ao-muted">会换掉现在的职位和规则；保存之前都可以放弃。</p>
+          <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {presets.map((p) => (
+              <button
+                key={p.key} type="button" data-testid={`org-preset-${p.key}`}
+                onClick={() => { edit(applyPreset(draft, p)); setNotice({ tone: 'ok', text: `已换成「${p.name}」模板，还没有保存。` }); }}
+                className="p-2.5 rounded-xl border border-ao-hairline bg-ao-canvas text-left cursor-pointer transition-colors hover:border-ao-strong"
+              >
+                <span className="block text-ao-body font-medium text-ao-primary">{p.name}</span>
+                <span className="block mt-0.5 text-ao-caption text-ao-secondary">{p.summary}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <section aria-label="职位" className="grid grid-cols-1 sm:grid-cols-[168px_minmax(0,1fr)] gap-4 items-start">
+        <div className="space-y-1">
+          <h3 className="mb-1 text-ao-body font-medium text-ao-primary">职位</h3>
+          <ul className="space-y-0.5">
+            {draft.positions.map((p) => {
+              const active = p.id === selected.id;
+              const count = holdersOf(draft, p.id).length;
+              const limits = restrictionCount(p.grants);
+              return (
+                <li key={p.id}>
+                  <button
+                    type="button" aria-current={active ? 'true' : undefined} data-testid={`org-position-${p.id}`} onClick={() => select(p.id)}
+                    className={`w-full px-2 py-1.5 rounded-md border text-left cursor-pointer transition-colors ${active ? 'bg-ao-elevated border-ao-hairline' : 'border-transparent hover:bg-ao-hover'}`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <BadgeDot badge={p.badge} />
+                      <span className={`min-w-0 flex-1 truncate text-ao-body ${active ? 'font-medium text-ao-primary' : 'text-ao-secondary'}`}>{p.name.trim() || '未命名'}</span>
+                      {problems.some((x) => x.positionId === p.id) && <AlertCircle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0" aria-label="有要改的地方" />}
+                    </span>
+                    <span className="block pl-4 text-ao-caption text-ao-muted">{count ? `${count} 人` : p.id === 'pos.chairman' ? '默认就是你' : '没人担任'}{limits ? ` · ${limits} 项限制` : ''}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <button
+            type="button" data-testid="org-position-add" disabled={!canAddPosition(draft)}
+            onClick={() => { const id = newPositionId(); edit(addPosition(draft, id)); select(id); }}
+            className="w-full h-7 px-2 rounded-md flex items-center gap-1.5 text-ao-body text-ao-secondary ao-btn-quiet cursor-pointer disabled:cursor-not-allowed"
+          >
+            <Plus className="w-3 h-3" aria-hidden="true" />新建职位
+          </button>
+        </div>
+        <PositionEditor key={selected.id} draft={draft} position={selected} problems={problems} enforced={org.enforced} nameOf={nameOf} onChange={edit} />
+      </section>
+
+      <section aria-label="谁担任什么职位" className="pt-4 border-t border-ao-hairline">
+        <h3 className="text-ao-body font-medium text-ao-primary">谁担任什么职位</h3>
+        <p className="text-ao-caption text-ao-muted">没有职位的成员和以前一样，不受限制。</p>
+        <ul className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-1.5">
+          {people.map((id) => {
+            const name = memberName(id);
+            return (
+              <li key={id} className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate text-ao-body text-ao-secondary">
+                  {name.name}{name.tool && <span className="text-ao-muted"> · {name.tool}</span>}{!inList.has(id) && <span className="text-ao-muted">（不在名单）</span>}
+                </span>
+                <select
+                  aria-label={`${name.name} 的职位`} data-testid={`org-member-${id}`} value={draft.members.find((m) => m.agentId === id)?.positionId ?? ''}
+                  onChange={(e) => edit(assignPosition(draft, id, e.target.value || null))}
+                  className="w-32 h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary"
+                >
+                  <option value="">没有职位</option>
+                  {draft.positions.map((p) => <option key={p.id} value={p.id}>{p.name.trim() || '未命名'}</option>)}
+                </select>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      <section aria-label="全公司规则" className="pt-4 border-t border-ao-hairline">
+        <h3 className="text-ao-body font-medium text-ao-primary">全公司规则</h3>
+        {([['subtreeDispatch', '主控只能把活派给自己的下属', '按“汇报给谁”往下算'], ['reviewerOutranks', '复核人的职级要高过所有干活的人', '不满足就停在“受阻，未合入”']] as const).map(([key, label, note]) => (
+          <label key={key} className="flex items-start gap-2 py-1.5 cursor-pointer">
+            <input
+              type="checkbox" data-testid={`org-rule-${key}`} checked={draft.rules[key]} onChange={(e) => edit({ ...draft, rules: { ...draft.rules, [key]: e.target.checked } })}
+              className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0"
+            />
+            <span className="min-w-0 flex-1 text-ao-body text-ao-primary">{label}<span className="block text-ao-caption text-ao-muted">{note}</span></span>
+            {!org.enforced && <span className="shrink-0 px-1.5 rounded border border-ao-hairline text-ao-caption text-ao-muted">{ORG_TEXT.inactiveTag}</span>}
+          </label>
+        ))}
+      </section>
+
+      <section aria-label="架构体检" data-testid="org-diagnostics" className="pt-4 border-t border-ao-hairline">
+        <h3 className="text-ao-body font-medium text-ao-primary">架构体检</h3>
+        <p className="text-ao-caption text-ao-muted">{dirty ? '下面是上次保存时的结果，保存后会重新检查。' : '假如让限制生效，会不会有活没人能做。'}</p>
+        {org.diagnostics.length === 0 ? (
+          <p className="mt-2 flex items-center gap-1.5 text-ao-body text-ao-secondary">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />没有发现问题。
+          </p>
+        ) : (
+          <ul className="mt-2 space-y-1.5">
+            {org.diagnostics.map((d, i) => (
+              <li key={`${d.code}-${i}`} data-severity={d.severity} className="flex items-start gap-1.5 text-ao-body text-ao-secondary">
+                {d.severity === 'error'
+                  ? <AlertTriangle className="mt-0.5 w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" aria-label="严重" />
+                  : <Info className="mt-0.5 w-3.5 h-3.5 text-ao-muted shrink-0" aria-label="提醒" />}
+                {d.message}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <AlwaysTrue />
+      <p className="text-ao-caption text-ao-muted"><span className="font-medium">{ORG_TEXT.cannotTitle}：</span>{ORG_TEXT.cannotBody}</p>
+
+      {(dirty || notice || asking) && (
+        <div className="sticky -bottom-4 -mx-5 -mb-4 px-5 py-3 border-t border-ao-hairline bg-ao-surface flex items-center gap-2" data-testid="org-save-bar">
+          <p role={notice?.tone === 'bad' ? 'alert' : 'status'} className={`min-w-0 flex-1 text-ao-body ${notice?.tone === 'bad' ? 'text-red-600 dark:text-red-400' : 'text-ao-secondary'}`}>
+            {asking ? '已保存，但限制还没有生效。要现在让它生效吗？' : notice ? `${notice.text}${notice.hint ?? ''}` : '有改动还没有保存。'}
+          </p>
+          {asking ? (
+            <>
+              <button type="button" onClick={() => { setAsking(false); setNotice(null); }} className={button}>先不用</button>
+              <button type="button" data-testid="org-ask-enforce" onClick={() => openTurn('on')} className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer">看体检并生效…</button>
+            </>
+          ) : dirty && (
+            <>
+              <button type="button" data-testid="org-discard" disabled={busy} onClick={() => { setDraft(null); setNotice(null); }} className={button}>放弃改动</button>
+              <button type="button" data-testid="org-save" disabled={busy || elsewhere} onClick={() => void onSave()} className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed">
+                {busy ? '正在保存…' : '保存'}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      <EnforceDialog
+        open={turning !== null} turnOn={turning !== 'off'} diagnostics={findings ?? org.diagnostics} busy={busy} problem={turnProblem}
+        onClose={() => setTurning(null)} onConfirm={(codes) => void onTurn(codes)}
+      />
+    </div>
+  );
+};
