@@ -246,6 +246,33 @@ fn a_program_with_the_file_open_writes_on_after_it_is_put_back() {
     }
 }
 
+/// A file the user saved while the one before it was written is not even moved aside for a moment.
+#[test]
+fn a_file_saved_before_its_turn_is_not_moved_at_all() {
+    for vol in [Vol::Links, Vol::NoLinks] {
+        let tag = format!("l5b-turn{vol:?}");
+        let (root, data, src) = (test_dir(&format!("{tag}-r")), test_dir(&format!("{tag}-d")), test_dir(&format!("{tag}-s")));
+        let ha = write_file(&root, "a.txt", b"old a");
+        let hb = write_file(&root, "b.txt", b"old b");
+        let (sa, na) = write_src(&src, "a", b"new a");
+        let (sb, nb) = write_src(&src, "b", b"new b");
+        let req = mk_req("l5b_turn", &root, vec![mk_modify("a.txt", ha, sa, na), mk_modify("b.txt", hb, sb, nb)]);
+        let (moved, b) = (Arc::new(Mutex::new(Vec::new())), root.join("b.txt"));
+        let m = Arc::clone(&moved);
+        let hooks = TestHooks {
+            before_place: Some(once(move |_| fs::write(&b, b"saved").unwrap())),
+            before_move_aside: Some(Arc::new(move |k, _| m.lock().unwrap().push(k))),
+            ..vol.hooks()
+        };
+        let out = writer(hooks).apply(&data, &req).unwrap();
+        assert!(matches!(out, Outcome::Conflicts(_)), "{out:?}");
+        assert!(!moved.lock().unwrap().contains(&1), "{vol:?}");
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old a");
+        assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"saved");
+        assert_no_tmp(&root);
+    }
+}
+
 /// Putting the user's file back does not touch it.
 #[test]
 fn a_file_put_back_keeps_its_time() {
