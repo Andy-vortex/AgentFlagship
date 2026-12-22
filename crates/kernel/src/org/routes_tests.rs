@@ -142,6 +142,9 @@ async fn a_switch_left_on_in_the_file_is_not_reported_as_in_force() {
 async fn switching_on_needs_each_finding_acknowledged_and_nothing_else_changed() {
     let (_dir, state) = test_state("org-enforce");
     let mut body = request(&state).await;
+    body["departments"] = json!([{ "id": "dept_0000000000000000", "name": "一部", "sortOrder": 0 }]);
+    assert_eq!(put(&state, &body, true).await.1["revision"], json!(2));
+    let mut body = request(&state).await;
     body["enforced"] = json!(true);
     // No CLI is installed here: nobody leads and nobody reviews.
     for acknowledge in [json!([]), json!(["NO_SUPERVISOR_ELIGIBLE"]), json!(["NO_REVIEWER_PATH", "NO_EXECUTOR_FOR_ROLE"])] {
@@ -169,9 +172,8 @@ async fn switching_on_needs_each_finding_acknowledged_and_nothing_else_changed()
             b["members"][0]["limits"] = json!({ "timeLimitSecs": 600 });
         },
         |b| {
-            b["departments"] = json!([{ "id": "dep.one", "name": "一部", "sortOrder": 0 }]);
             b["members"] = json!([member("claude", None, None)]);
-            b["members"][0]["departmentId"] = json!("dep.one");
+            b["members"][0]["departmentId"] = json!("dept_0000000000000000");
         },
     ];
     for (i, change) in changes.into_iter().enumerate() {
@@ -188,16 +190,16 @@ async fn switching_on_needs_each_finding_acknowledged_and_nothing_else_changed()
     }
     body["members"] = json!([member("codex", None, None)]);
     let (status, org, event) = put(&state, &body, true).await;
-    assert_eq!((status, &org["enforced"], &org["revision"]), (StatusCode::OK, &json!(true), &json!(2)), "{org}");
+    assert_eq!((status, &org["enforced"], &org["revision"]), (StatusCode::OK, &json!(true), &json!(3)), "{org}");
     assert_eq!(event.unwrap()["org"]["enforced"], json!(true));
     assert!(stored(&state).await.draft.enforced, "stored and read back");
 
     // Already on: an ordinary save asks for nothing again. Off needs nothing at all.
-    body["revision"] = json!(2);
+    body["revision"] = json!(3);
     body.as_object_mut().unwrap().remove("acknowledge");
     body["positions"][0]["name"] = json!("老板");
-    assert_eq!(put(&state, &body, true).await.1["revision"], json!(3));
-    body["revision"] = json!(3);
+    assert_eq!(put(&state, &body, true).await.1["revision"], json!(4));
+    body["revision"] = json!(4);
     body["enforced"] = json!(false);
     let (status, org, _) = put(&state, &body, true).await;
     assert_eq!((status, &org["enforced"]), (StatusCode::OK, &json!(false)));
