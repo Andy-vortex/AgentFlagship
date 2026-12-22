@@ -59,6 +59,9 @@
     },
     {
       "$ref": "#/$defs/message.LEDGER_APPENDED"
+    },
+    {
+      "$ref": "#/$defs/message.LOCAL_PROJECT_UPDATED"
     }
   ],
   "$defs": {
@@ -472,6 +475,9 @@
         "entries",
         "balances"
       ]
+    },
+    "message.LOCAL_PROJECT_UPDATED": {
+      "$ref": "#/$defs/LocalProjectServerEvent"
     },
     "AgentInfo": {
       "type": "object",
@@ -1305,6 +1311,221 @@
         "gross",
         "memberDelta",
         "treasuryDelta"
+      ]
+    },
+    "LocalProject": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "FAILED",
+            "SCANNING",
+            "COPYING",
+            "RECORDING",
+            "DELETING",
+            "NEEDS_APPROVAL",
+            "READY",
+            "TOO_LARGE"
+          ]
+        },
+        "hasCopy": {
+          "type": "boolean"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "LOCAL_PROJECT_TOO_LARGE",
+                    "LOCAL_PROJECT_DISK_FULL",
+                    "LOCAL_PROJECT_CANCELLED",
+                    "LOCAL_PROJECT_INTERRUPTED",
+                    "LOCAL_PROJECT_CHANGED",
+                    "LOCAL_PROJECT_RULES_INVALID",
+                    "LOCAL_PROJECT_COPY_FAILED",
+                    "LOCAL_PROJECT_DELETE_FAILED",
+                    "LOCAL_FOLDER_MISSING",
+                    "LOCAL_FOLDER_IS_GIT",
+                    "LOCAL_FOLDER_UNREADABLE"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ]
+            }
+          ]
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/LocalProjectProgress"
+            }
+          ]
+        },
+        "ask": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/LocalProjectAsk"
+            }
+          ]
+        },
+        "ignore": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "include": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "disabledRules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "singleFileBytes": {
+          "type": "number"
+        },
+        "lastSyncAt": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "status",
+        "hasCopy",
+        "problem",
+        "progress",
+        "ask",
+        "ignore",
+        "include",
+        "disabledRules",
+        "singleFileBytes",
+        "lastSyncAt",
+        "createdAt"
+      ]
+    },
+    "LocalProjectAsk": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "files": {
+          "type": "number"
+        },
+        "bytes": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "files",
+        "bytes"
+      ]
+    },
+    "LocalProjectProgress": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "number"
+        },
+        "bytes": {
+          "type": "number"
+        },
+        "totalFiles": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "totalBytes": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "startedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "files",
+        "bytes",
+        "totalFiles",
+        "totalBytes",
+        "startedAt"
+      ]
+    },
+    "LocalProjectServerEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "LOCAL_PROJECT_UPDATED"
+        },
+        "id": {
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/LocalProject"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "project"
       ]
     },
     "ManualFallbackModel": {

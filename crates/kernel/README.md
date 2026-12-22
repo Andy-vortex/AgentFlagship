@@ -41,7 +41,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `error.rs` | `ApiError` and the `{"error","code"}` body; 500 is generic, the detail goes to the log |
 | `logging.rs` | JSON-lines log in `<data>/logs`, rotation, redaction of secrets |
 | `db.rs` | opening `history.db`, pragmas, migrations 1–9 (`sql/*.sql`, v1–v6 inherited from the TypeScript kernel (removed in D1), v7 small world, v8 local folder registry, v9 world layout and ledger rebuild), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
-| `local/` | folders that are not Git repositories as projects: the `local_projects` registry, the Git / local folder / unregistered check and `git_workspace` (not wired yet) |
+| `local/` | folders that are not Git repositories as projects: the `local_projects` registry, the read-only scanner, the internal copy (`mirror.rs`), the `/api/local-projects` routes with their jobs and rules, and `git_workspace` (not used by the orchestrator yet) |
 | `repo/` | reads and writes of sessions, messages, timeline and managed runs (`mod.rs`), memories and consent (`memories.rs`), providers and API agents (`providers.rs`), transcripts, token telemetry and office settings (`telemetry.rs`), app settings, layout, drafts, attachments and context packs (`workbench.rs`); JSON built in the TypeScript field order |
 | `history.rs` | history search (tokens, date hints, FTS then LIKE, scoring, excerpts) and message detail |
 | `uploads.rs` | streamed multipart uploads with size/count limits, stored names, previews, download lookup |

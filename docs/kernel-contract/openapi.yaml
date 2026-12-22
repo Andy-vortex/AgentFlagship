@@ -426,6 +426,393 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/local-projects":
+    get:
+      operationId: "getApiLocalProjects"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      description: "Every local folder project, oldest first."
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalProjectsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: "postApiLocalProjects"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      x-events:
+        - "LOCAL_PROJECT_UPDATED"
+      description: "The user agreed to an internal copy of this folder (consent): registers it and starts the first import in the background. Nothing is written before the scan is admitted; a large folder stops at NEEDS_APPROVAL, one past the limits at TOO_LARGE. The user's folder is only read."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/CreateLocalProjectRequest"
+      responses:
+        "202":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalProjectResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_LOCAL_PROJECT"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_EXISTS"
+                  - "LOCAL_FOLDER_IS_GIT"
+                  - "GIT_MISSING"
+                  - "LOCAL_PROJECT_BUSY"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/local-projects/inspect":
+    post:
+      operationId: "postApiLocalProjectsInspect"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      description: "What opening this folder would mean. Writes nothing and does not scan the folder. A folder at or under a folder with .git is git, registered or not."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/InspectLocalFolderRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalFolderInspection"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_LOCAL_PROJECT"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/local-projects/{id}":
+    get:
+      operationId: "getApiLocalProjectsId"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      description: "The project with the report of its last scan."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalProjectDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: "patchApiLocalProjectsId"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      x-events:
+        - "LOCAL_PROJECT_UPDATED"
+      description: "Replaces the fields present. The copy changes at the next refresh. An open question is dropped: it was about a scan under the old rules."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/UpdateLocalProjectRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalProjectResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_LOCAL_PROJECT"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_BUSY"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: "deleteApiLocalProjectsId"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      x-events:
+        - "LOCAL_PROJECT_UPDATED"
+      description: "Deletes the internal copy and the record. The user's folder is not touched."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_BUSY"
+                  - "LOCAL_PROJECT_DELETE_FAILED"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/local-projects/{id}/answer":
+    post:
+      operationId: "postApiLocalProjectsIdAnswer"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      x-events:
+        - "LOCAL_PROJECT_UPDATED"
+      description: "The user's own yes to the open question (ask) of this project; only the UI sends it, on the user's click, and no MCP tool does. It is for this project and one import: the question is used up, a folder that has grown past what the user saw asks again, and a folder past the limits is refused whatever was answered."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/AnswerLocalProjectRequest"
+      responses:
+        "202":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalProjectResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_LOCAL_PROJECT"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_BUSY"
+                  - "GIT_MISSING"
+                  - "LOCAL_PROJECT_ASK_GONE"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/local-projects/{id}/cancel":
+    post:
+      operationId: "postApiLocalProjectsIdCancel"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      x-events:
+        - "LOCAL_PROJECT_UPDATED"
+      description: "Asks the running import or refresh to stop (between two files; once the copy is being recorded it goes through), or drops the open question. Nothing to cancel is not an error."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalProjectResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/local-projects/{id}/refresh":
+    post:
+      operationId: "postApiLocalProjectsIdRefresh"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      x-events:
+        - "LOCAL_PROJECT_UPDATED"
+      description: "Reads the folder again and brings the copy up to date, or imports it when there is no copy yet. A large folder asks again: an answer counts for one import."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "202":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalProjectResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_BUSY"
+                  - "GIT_MISSING"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/local-relays":
     get:
       operationId: "getApiLocalRelays"
@@ -4341,6 +4728,19 @@ components:
             x-codes:
               - "INTERNAL_ERROR"
   schemas:
+    AnswerLocalProjectRequest:
+      type: "object"
+      properties:
+        askId:
+          type: "string"
+        accepted:
+          const: true
+        textHash:
+          type: "string"
+      required:
+        - "askId"
+        - "accepted"
+        - "textHash"
     ApiErrorResponse:
       type: "object"
       required:
@@ -4773,6 +5173,40 @@ components:
         - "displayName"
         - "providerId"
         - "modelId"
+    CreateLocalProjectRequest:
+      type: "object"
+      properties:
+        path:
+          type: "string"
+        consent:
+          type: "object"
+          properties:
+            accepted:
+              const: true
+            textHash:
+              type: "string"
+          required:
+            - "accepted"
+            - "textHash"
+        ignore:
+          type: "array"
+          items:
+            type: "string"
+        include:
+          type: "array"
+          items:
+            type: "string"
+        disabledRules:
+          type: "array"
+          items:
+            type: "string"
+        singleFileBytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
+      required:
+        - "path"
+        - "consent"
     CreateSessionRequest:
       type: "object"
       properties:
@@ -5482,6 +5916,13 @@ components:
       required:
         - "filename"
         - "content"
+    InspectLocalFolderRequest:
+      type: "object"
+      properties:
+        path:
+          type: "string"
+      required:
+        - "path"
     InterveneThreadRequest:
       type: "object"
       properties:
@@ -5558,6 +5999,345 @@ components:
       required:
         - "entries"
         - "nextBefore"
+    LocalFolderInspection:
+      type: "object"
+      properties:
+        kind:
+          enum:
+            - "git"
+            - "localFolder"
+            - "unsupported"
+        reason:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        gitAvailable:
+          type: "boolean"
+        gitVersion:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        project:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/LocalProject"
+        dataDir:
+          type: "string"
+        volume:
+          $ref: "#/components/schemas/LocalProjectVolume"
+      required:
+        - "kind"
+        - "reason"
+        - "gitAvailable"
+        - "gitVersion"
+        - "project"
+        - "dataDir"
+        - "volume"
+    LocalLeftOutList:
+      type: "object"
+      properties:
+        total:
+          type: "number"
+        items:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+              bytes:
+                type: "number"
+              reason:
+                type: "string"
+            required:
+              - "path"
+        include:
+          enum:
+            - "no"
+            - "tick"
+            - "raiseLimit"
+      required:
+        - "total"
+        - "items"
+        - "include"
+    LocalProject:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        path:
+          type: "string"
+        status:
+          enum:
+            - "SCANNING"
+            - "COPYING"
+            - "RECORDING"
+            - "DELETING"
+            - "NEEDS_APPROVAL"
+            - "READY"
+            - "TOO_LARGE"
+            - "FAILED"
+        hasCopy:
+          type: "boolean"
+        problem:
+          anyOf:
+            - type: "null"
+            - type: "object"
+              properties:
+                code:
+                  enum:
+                    - "LOCAL_PROJECT_TOO_LARGE"
+                    - "LOCAL_PROJECT_DISK_FULL"
+                    - "LOCAL_PROJECT_CANCELLED"
+                    - "LOCAL_PROJECT_INTERRUPTED"
+                    - "LOCAL_PROJECT_CHANGED"
+                    - "LOCAL_PROJECT_RULES_INVALID"
+                    - "LOCAL_PROJECT_COPY_FAILED"
+                    - "LOCAL_PROJECT_DELETE_FAILED"
+                    - "LOCAL_FOLDER_MISSING"
+                    - "LOCAL_FOLDER_IS_GIT"
+                    - "LOCAL_FOLDER_UNREADABLE"
+                message:
+                  type: "string"
+              required:
+                - "code"
+                - "message"
+        progress:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/LocalProjectProgress"
+        ask:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/LocalProjectAsk"
+        ignore:
+          type: "array"
+          items:
+            type: "string"
+        include:
+          type: "array"
+          items:
+            type: "string"
+        disabledRules:
+          type: "array"
+          items:
+            type: "string"
+        singleFileBytes:
+          type: "number"
+        lastSyncAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        createdAt:
+          type: "number"
+      required:
+        - "id"
+        - "path"
+        - "status"
+        - "hasCopy"
+        - "problem"
+        - "progress"
+        - "ask"
+        - "ignore"
+        - "include"
+        - "disabledRules"
+        - "singleFileBytes"
+        - "lastSyncAt"
+        - "createdAt"
+    LocalProjectAsk:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        files:
+          type: "number"
+        bytes:
+          type: "number"
+      required:
+        - "id"
+        - "files"
+        - "bytes"
+    LocalProjectDetail:
+      type: "object"
+      properties:
+        project:
+          $ref: "#/components/schemas/LocalProject"
+        report:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/LocalProjectReport"
+        volume:
+          $ref: "#/components/schemas/LocalProjectVolume"
+        defaultRules:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              rule:
+                type: "string"
+              locked:
+                type: "boolean"
+            required:
+              - "rule"
+              - "locked"
+      required:
+        - "project"
+        - "report"
+        - "volume"
+        - "defaultRules"
+    LocalProjectProgress:
+      type: "object"
+      properties:
+        files:
+          type: "number"
+        bytes:
+          type: "number"
+        totalFiles:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        totalBytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        startedAt:
+          type: "number"
+      required:
+        - "files"
+        - "bytes"
+        - "totalFiles"
+        - "totalBytes"
+        - "startedAt"
+    LocalProjectReport:
+      type: "object"
+      properties:
+        scannedAt:
+          type: "number"
+        tier:
+          enum:
+            - "direct"
+            - "confirm"
+            - "refused"
+        totalFiles:
+          type: "number"
+        totalBytes:
+          type: "number"
+        truncated:
+          type: "boolean"
+        largestDirs:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+              files:
+                type: "number"
+              bytes:
+                type: "number"
+            required:
+              - "path"
+              - "files"
+              - "bytes"
+        ignored:
+          type: "number"
+        leftOut:
+          type: "object"
+          properties:
+            sensitive:
+              $ref: "#/components/schemas/LocalLeftOutList"
+            tooLarge:
+              $ref: "#/components/schemas/LocalLeftOutList"
+            cloudOnly:
+              $ref: "#/components/schemas/LocalLeftOutList"
+            unreadable:
+              $ref: "#/components/schemas/LocalLeftOutList"
+            links:
+              $ref: "#/components/schemas/LocalLeftOutList"
+            unsupportedNames:
+              $ref: "#/components/schemas/LocalLeftOutList"
+          required:
+            - "sensitive"
+            - "tooLarge"
+            - "cloudOnly"
+            - "unreadable"
+            - "links"
+            - "unsupportedNames"
+        notes:
+          type: "object"
+          properties:
+            nestedRepos:
+              $ref: "#/components/schemas/LocalLeftOutList"
+            readOnly:
+              $ref: "#/components/schemas/LocalLeftOutList"
+            hardLinks:
+              $ref: "#/components/schemas/LocalLeftOutList"
+            longPaths:
+              $ref: "#/components/schemas/LocalLeftOutList"
+            kept:
+              $ref: "#/components/schemas/LocalLeftOutList"
+          required:
+            - "nestedRepos"
+            - "readOnly"
+            - "hardLinks"
+            - "longPaths"
+            - "kept"
+      required:
+        - "scannedAt"
+        - "tier"
+        - "totalFiles"
+        - "totalBytes"
+        - "truncated"
+        - "largestDirs"
+        - "ignored"
+        - "leftOut"
+        - "notes"
+    LocalProjectResponse:
+      type: "object"
+      properties:
+        project:
+          $ref: "#/components/schemas/LocalProject"
+      required:
+        - "project"
+    LocalProjectsResponse:
+      type: "object"
+      properties:
+        projects:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalProject"
+      required:
+        - "projects"
+    LocalProjectVolume:
+      type: "object"
+      properties:
+        fileSystem:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        writeBack:
+          enum:
+            - "unknown"
+            - "yes"
+            - "no"
+        freeBytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        neededBytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        enough:
+          anyOf:
+            - type: "boolean"
+            - type: "null"
+      required:
+        - "fileSystem"
+        - "writeBack"
+        - "freeBytes"
+        - "neededBytes"
+        - "enough"
     LocalRelayChannelInfo:
       type: "object"
       properties:
@@ -7793,6 +8573,25 @@ components:
         - "currency"
         - "inputPerMillion"
         - "outputPerMillion"
+    UpdateLocalProjectRequest:
+      type: "object"
+      properties:
+        ignore:
+          type: "array"
+          items:
+            type: "string"
+        include:
+          type: "array"
+          items:
+            type: "string"
+        disabledRules:
+          type: "array"
+          items:
+            type: "string"
+        singleFileBytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
     UpdateMemberProfileRequest:
       type: "object"
       properties:

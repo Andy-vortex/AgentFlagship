@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, it, type TestContext } from 'node:test';
+import { startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
+
+// Folders that are not Git repositories, opened as projects through an internal copy
+// (docs/kernel-contract/README.md "Local folder projects"). Every response and event is checked
+// against openapi.yaml and ws/server-events.schema.json by the launcher.
+
+interface World { kernel: Kernel; events: EventSocket<any>; folder: string }
+
+const textHash = createHash('sha256').update('the text the user saw').digest('hex');
+const id = (project: { id: string }) => ({ params: { id: project.id } });
+
+async function open(t: TestContext, files: Record<string, string>, env: Record<string, string> = {}): Promise<World> {
+  const kernel = await startKernel(t, { env });
+  const folder = path.join(kernel.root, '我的 资料');
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(folder, rel)), { recursive: true });
+    writeFileSync(path.join(folder, rel), text);
+  }
+  return { kernel, events: await kernel.ws<any>(), folder };
+}
+
+/** Every entry of the folder with its size, modification time and content. */
+function snapshot(folder: string): string[] {
+  return (readdirSync(folder, { recursive: true }) as string[]).sort().map(rel => {
+    const file = path.join(folder, rel);
+    const stat = lstatSync(file);
+    return [rel, stat.mtimeMs, stat.isFile() ? readFileSync(file, 'base64') : 'dir'].join('|');
+  });
+}
+
+/** The next event that shows the project idle; call `w.events.clear()` before the request that starts the work. */
+async function settled(w: World, projectId: string): Promise<any> {
+  return (await w.events.waitFor('LOCAL_PROJECT_UPDATED', e => e.id === projectId && e.project?.progress === null, 60_000)).project;
+}
+
+async function importFolder(w: World): Promise<any> {
+  w.events.clear();
+  const created = await w.kernel.api<any>('POST /api/local-projects', { body: { path: w.folder, consent: { accepted: true, textHash } } });
+  assert.equal(created.status, 202, JSON.stringify(created.body));
+  return settled(w, created.body.project.id);
+}
+
+const copyOf = (w: World, project: { id: string }) => path.join(w.kernel.home, '.agenthub', 'local', project.id);
+
+describe('local folder projects', () => {
+  it('inspects, imports, ticks a sensitive file, refreshes and deletes without touching the folder', async t => {
+    const w = await open(t, { '说明.txt': 'hello\r\n', 'src/a.js': 'a', '.env': 'KEY=1', 'my-secret-notes.txt': 'note' });
+    const before = snapshot(w.folder);
+    const seen = await w.kernel.api<any>('POST /api/local-projects/inspect', { body: { path: w.folder } });
+    assert.deepEqual([seen.status, seen.body.kind, seen.body.gitAvailable, seen.body.project], [200, 'localFolder', true, null]);
+    assert.deepEqual([seen.body.volume.writeBack, seen.body.volume.freeBytes, seen.body.volume.enough], ['unknown', null, null]);
+    assert.ok(!existsSync(path.join(w.kernel.home, '.agenthub', 'local')), 'inspecting writes nothing');
+
+    const project = await importFolder(w);
+    assert.deepEqual([project.status, project.hasCopy, project.path], ['READY', true, realpathSync.native(w.folder)]);
+    const mirror = path.join(copyOf(w, project), 'mirror');
+    assert.equal(readFileSync(path.join(mirror, '说明.txt'), 'utf8'), 'hello\r\n');
+    assert.ok(!existsSync(path.join(mirror, '.env')) && !existsSync(path.join(mirror, 'my-secret-notes.txt')));
+    const detail = await w.kernel.api<any>('GET /api/local-projects/{id}', id(project));
+    assert.deepEqual(detail.body.report.leftOut.sensitive, { total: 2, items: [{ path: '.env' }, { path: 'my-secret-notes.txt' }], include: 'tick' });
+    const again = await w.kernel.api<any>('POST /api/local-projects/inspect', { body: { path: w.folder } });
+    assert.equal(again.body.project.id, project.id);
+
+    const patched = await w.kernel.api<any>('PATCH /api/local-projects/{id}', { ...id(project), body: { include: ['my-secret-notes.txt'] } });
+    assert.deepEqual([patched.status, patched.body.project.include], [200, ['my-secret-notes.txt']]);
+    // The PATCH announces the project once; wait for that, so the next idle event is the refresh's.
+    await w.events.waitFor('LOCAL_PROJECT_UPDATED', e => e.project?.include.length === 1);
+    w.events.clear();
+    assert.equal((await w.kernel.api('POST /api/local-projects/{id}/refresh', id(project))).status, 202);
+    assert.equal((await settled(w, project.id)).status, 'READY');
+    assert.equal(readFileSync(path.join(mirror, 'my-secret-notes.txt'), 'utf8'), 'note');
+    assert.ok(!existsSync(path.join(mirror, '.env')));
+
+    const listed = await w.kernel.api<any>('GET /api/local-projects');
+    assert.deepEqual(listed.body.projects.map((p: { id: string }) => p.id), [project.id]);
+    assert.equal((await w.kernel.api('POST /api/local-projects/{id}/cancel', id(project))).status, 200);
+    assert.equal((await w.kernel.api('DELETE /api/local-projects/{id}', id(project))).status, 200);
+    await w.events.waitFor('LOCAL_PROJECT_UPDATED', e => e.id === project.id && e.project === null);
+    assert.ok(!existsSync(copyOf(w, project)));
+    assert.equal((await w.kernel.api('GET /api/local-projects/{id}', id(project))).status, 404);
+    assert.deepEqual(snapshot(w.folder), before);
+  });
+
+  it('asks before a large folder, takes one answer for one import, and refuses one past the limits', async t => {
+    const w = await open(t, { 'a.txt': 'a', 'b.txt': 'b' }, { AGENTHUB_LOCAL_TEST_FILE_LIMITS: '1,3' });
+    const project = await importFolder(w);
+    assert.deepEqual([project.status, project.ask.files, existsSync(copyOf(w, project))], ['NEEDS_APPROVAL', 2, false]);
+    const answer = (ask: { id: string }) =>
+      w.kernel.api<any>('POST /api/local-projects/{id}/answer', { ...id(project), body: { askId: ask.id, accepted: true, textHash } });
+    assert.equal((await answer({ id: 'made-up' })).body.code, 'LOCAL_PROJECT_ASK_GONE');
+    w.events.clear();
+    assert.equal((await answer(project.ask)).status, 202);
+    assert.equal((await settled(w, project.id)).status, 'READY');
+    const used = await answer(project.ask);
+    assert.deepEqual([used.status, used.body.code], [409, 'LOCAL_PROJECT_ASK_GONE']);
+
+    writeFileSync(path.join(w.folder, 'c.txt'), 'c');
+    writeFileSync(path.join(w.folder, 'd.txt'), 'd');
+    w.events.clear();
+    await w.kernel.api('POST /api/local-projects/{id}/refresh', id(project));
+    const refused = await settled(w, project.id);
+    assert.deepEqual([refused.status, refused.ask, refused.problem.code], ['TOO_LARGE', null, 'LOCAL_PROJECT_TOO_LARGE']);
+  });
+
+  it('leaves Git projects alone', async t => {
+    const w = await open(t, { '.git/HEAD': 'ref: refs/heads/main\n', 'sub/a.txt': 'a' });
+    for (const folder of [w.folder, path.join(w.folder, 'sub')]) {
+      assert.equal((await w.kernel.api<any>('POST /api/local-projects/inspect', { body: { path: folder } })).body.kind, 'git');
+      const refused = await w.kernel.api<any>('POST /api/local-projects', { body: { path: folder, consent: { accepted: true, textHash } } });
+      assert.deepEqual([refused.status, refused.body.code], [409, 'LOCAL_FOLDER_IS_GIT']);
+    }
+    assert.ok(!existsSync(path.join(w.kernel.home, '.agenthub', 'local')));
+  });
+});

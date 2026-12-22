@@ -26,6 +26,11 @@
       "import": "./src/schedule.ts",
       "default": "./src/schedule.ts"
     },
+    "./local-projects": {
+      "types": "./src/local-projects.ts",
+      "import": "./src/local-projects.ts",
+      "default": "./src/local-projects.ts"
+    },
     "./protocol": {
       "types": "./src/protocol.ts",
       "import": "./src/protocol.ts",

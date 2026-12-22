@@ -521,7 +521,8 @@ fn sources() -> Vec<(String, String)> {
 // L2: no member, position, orchestrator or tool code can say yes for the user.
 #[test]
 fn only_the_user_route_builds_an_approval() {
-    const ALLOWED: [&str; 4] = ["local/scan.rs", "local/scan_tests.rs", "local/routes.rs", "local/mirror_tests.rs"];
+    const ALLOWED: [&str; 5] =
+        ["local/scan.rs", "local/scan_tests.rs", "local/routes.rs", "local/routes_tests.rs", "local/mirror_tests.rs"];
     let files = sources();
     assert!(files.len() > 100, "the source walk found only {} files", files.len());
     let offenders: Vec<&str> = files

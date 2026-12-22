@@ -248,7 +248,9 @@ fn only_this_module_names_the_git_program() {
             seen += 1;
             let text = std::fs::read_to_string(&path).unwrap();
             for (index, line) in product(&text).lines().enumerate() {
-                if line.contains("\"git\"") || line.contains("\"git.exe\"") {
+                // What the API calls a Git project, not the program.
+                let kind = rel == "local/routes.rs" && line.trim() == "ProjectKind::Git { .. } => \"git\",";
+                if !kind && (line.contains("\"git\"") || line.contains("\"git.exe\"")) {
                     offenders.push(format!("{rel}:{}: {}", index + 1, line.trim()));
                 }
             }

@@ -1,0 +1,212 @@
+// Local folder projects: a folder that is not a Git repository, opened as a project through an
+// internal copy the kernel keeps in its data folder. The user's folder is only read; members work
+// on the copy. Types and lists only, no imports. Contract: docs/kernel-contract/openapi.yaml
+// (`/api/local-projects`), the event in ws.md. Times are Unix epoch milliseconds, sizes are bytes,
+// paths inside the folder are relative with `/` and a folder ends in `/`.
+
+/** The routes. Only `answerLocalProject` carries the user's yes to a large folder. */
+export const LOCAL_PROJECT_ROUTES = {
+  listLocalProjects: { method: 'GET', path: '/api/local-projects' },
+  createLocalProject: { method: 'POST', path: '/api/local-projects' },
+  inspectLocalFolder: { method: 'POST', path: '/api/local-projects/inspect' },
+  getLocalProject: { method: 'GET', path: '/api/local-projects/{id}' },
+  updateLocalProject: { method: 'PATCH', path: '/api/local-projects/{id}' },
+  deleteLocalProject: { method: 'DELETE', path: '/api/local-projects/{id}' },
+  answerLocalProject: { method: 'POST', path: '/api/local-projects/{id}/answer' },
+  cancelLocalProject: { method: 'POST', path: '/api/local-projects/{id}/cancel' },
+  refreshLocalProject: { method: 'POST', path: '/api/local-projects/{id}/refresh' },
+} as const;
+
+/** `code` of a refused request. */
+export const LOCAL_PROJECT_ERROR_CODES = [
+  'INVALID_LOCAL_PROJECT',
+  'LOCAL_PROJECT_NOT_FOUND',
+  'LOCAL_PROJECT_EXISTS',
+  'LOCAL_PROJECT_BUSY',
+  /** The question was answered already, replaced by a newer scan, or belongs to another project. */
+  'LOCAL_PROJECT_ASK_GONE',
+  'LOCAL_PROJECT_DELETE_FAILED',
+  'LOCAL_FOLDER_IS_GIT',
+  'GIT_MISSING',
+] as const;
+export type LocalProjectErrorCode = (typeof LOCAL_PROJECT_ERROR_CODES)[number];
+
+/** `LocalProject.problem.code`: why the last import, refresh or delete did not end well. */
+export const LOCAL_PROJECT_PROBLEM_CODES = [
+  'LOCAL_PROJECT_TOO_LARGE',
+  'LOCAL_PROJECT_DISK_FULL',
+  'LOCAL_PROJECT_CANCELLED',
+  /** The kernel ended during the first import. */
+  'LOCAL_PROJECT_INTERRUPTED',
+  /** The rules changed while a question was open. */
+  'LOCAL_PROJECT_CHANGED',
+  'LOCAL_PROJECT_RULES_INVALID',
+  'LOCAL_PROJECT_COPY_FAILED',
+  'LOCAL_PROJECT_DELETE_FAILED',
+  'LOCAL_FOLDER_MISSING',
+  'LOCAL_FOLDER_IS_GIT',
+  'LOCAL_FOLDER_UNREADABLE',
+] as const;
+export type LocalProjectProblemCode = (typeof LOCAL_PROJECT_PROBLEM_CODES)[number];
+
+/**
+ * `NEEDS_APPROVAL`: the folder is large and `ask` waits for the user. `TOO_LARGE`: refused, no
+ * answer lets it in. `READY`: there is an internal copy; `problem` may still tell why the last
+ * refresh failed (the copy then keeps its last content).
+ */
+export type LocalProjectStatus =
+  | 'SCANNING'
+  | 'COPYING'
+  | 'RECORDING'
+  | 'DELETING'
+  | 'NEEDS_APPROVAL'
+  | 'READY'
+  | 'TOO_LARGE'
+  | 'FAILED';
+
+export interface LocalProjectProgress {
+  files: number;
+  bytes: number;
+  /** Known once the scan is done; `null` before. */
+  totalFiles: number | null;
+  totalBytes: number | null;
+  startedAt: number;
+}
+
+/** "This folder is large, import anyway?" for one scan of this project. */
+export interface LocalProjectAsk {
+  id: string;
+  files: number;
+  bytes: number;
+}
+
+export interface LocalProject {
+  id: string;
+  /** The user's folder: the `workspacePath` of its sessions. */
+  path: string;
+  status: LocalProjectStatus;
+  /** An import has gone through at least once. */
+  hasCopy: boolean;
+  problem: { code: LocalProjectProblemCode; message: string } | null;
+  /** Not null exactly while an import, refresh or delete runs. */
+  progress: LocalProjectProgress | null;
+  ask: LocalProjectAsk | null;
+  /** The user's own rules, `.gitignore` syntax; none starts with `!`. */
+  ignore: string[];
+  /** Left-out sensitive files and folders the user ticked to bring in, one by one. */
+  include: string[];
+  /** Default rules the user switched off. */
+  disabledRules: string[];
+  singleFileBytes: number;
+  lastSyncAt: number | null;
+  createdAt: number;
+}
+
+/** `unknown` until the kernel can tell; `no` for exFAT and FAT32: import works, writing back does not. */
+export type LocalWriteBack = 'unknown' | 'yes' | 'no';
+
+export interface LocalProjectVolume {
+  fileSystem: string | null;
+  writeBack: LocalWriteBack;
+  /** Free space on the disk of the data folder; `null` while unknown. */
+  freeBytes: number | null;
+  /** What an import of this content needs; `null` while the content is unknown. */
+  neededBytes: number | null;
+  /** `null` while either number is unknown. */
+  enough: boolean | null;
+}
+
+export interface LocalFolderInspection {
+  /** `git`: open it as before. `localFolder`: can be opened through an internal copy. */
+  kind: 'git' | 'localFolder' | 'unsupported';
+  /** Why it is unsupported, for the user. */
+  reason: string | null;
+  /** Git is installed and new enough (2.31). */
+  gitAvailable: boolean;
+  gitVersion: string | null;
+  /** The project already registered for exactly this folder. */
+  project: LocalProject | null;
+  dataDir: string;
+  volume: LocalProjectVolume;
+}
+
+/** `include`: `tick` = add the path to `LocalProject.include`; `raiseLimit` = raise `singleFileBytes`; `no` = cannot be brought in. */
+export interface LocalLeftOutList {
+  /** All of them; `items` holds at most 500. */
+  total: number;
+  items: Array<{ path: string; bytes?: number; reason?: string }>;
+  include: 'tick' | 'raiseLimit' | 'no';
+}
+
+export interface LocalProjectReport {
+  scannedAt: number;
+  tier: 'direct' | 'confirm' | 'refused';
+  totalFiles: number;
+  totalBytes: number;
+  /** The scan stopped early; the totals are a lower bound. */
+  truncated: boolean;
+  largestDirs: Array<{ path: string; files: number; bytes: number }>;
+  /** Entries left out by an ignore rule, not listed. */
+  ignored: number;
+  leftOut: {
+    sensitive: LocalLeftOutList;
+    tooLarge: LocalLeftOutList;
+    cloudOnly: LocalLeftOutList;
+    unreadable: LocalLeftOutList;
+    links: LocalLeftOutList;
+    unsupportedNames: LocalLeftOutList;
+  };
+  /** Imported, but worth knowing; `kept`: unreadable now, the copy keeps the last content. */
+  notes: {
+    nestedRepos: LocalLeftOutList;
+    readOnly: LocalLeftOutList;
+    hardLinks: LocalLeftOutList;
+    longPaths: LocalLeftOutList;
+    kept: LocalLeftOutList;
+  };
+}
+
+export interface LocalProjectResponse {
+  project: LocalProject;
+}
+
+export interface LocalProjectsResponse {
+  projects: LocalProject[];
+}
+
+export interface LocalProjectDetail {
+  project: LocalProject;
+  /** The last scan; `null` before the first and, for a project without a copy, after a restart. */
+  report: LocalProjectReport | null;
+  volume: LocalProjectVolume;
+  /** The default ignore list; `locked` rules cannot be switched off. */
+  defaultRules: Array<{ rule: string; locked: boolean }>;
+}
+
+export interface InspectLocalFolderRequest {
+  path: string;
+}
+
+/** Each field present replaces the stored one as a whole; `singleFileBytes: null` restores 50 MiB. */
+export interface UpdateLocalProjectRequest {
+  ignore?: string[];
+  include?: string[];
+  disabledRules?: string[];
+  /** 1 … 209715200 (200 MiB). */
+  singleFileBytes?: number | null;
+}
+
+/** `textHash`: SHA-256 (64 lower-case hexadecimal characters) of the text the user saw. */
+export interface CreateLocalProjectRequest extends UpdateLocalProjectRequest {
+  path: string;
+  consent: { accepted: true; textHash: string };
+}
+
+export interface AnswerLocalProjectRequest {
+  askId: string;
+  accepted: true;
+  textHash: string;
+}
+
+/** Sent to every socket. `project` is `null` once the project was removed. */
+export type LocalProjectServerEvent = { type: 'LOCAL_PROJECT_UPDATED'; id: string; project: LocalProject | null };
