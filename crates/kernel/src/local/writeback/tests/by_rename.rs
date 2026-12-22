@@ -581,7 +581,7 @@ fn a_damaged_image_is_not_placed() {
 /// Neither way holds: refused before anything of the user's is touched, and nothing is left behind.
 #[test]
 fn a_volume_that_allows_neither_way_is_refused() {
-    for rename in [TestRename::Unsupported, TestRename::Replaces, TestRename::OnlyRefuses] {
+    for rename in [TestRename::Unsupported, TestRename::Replaces, TestRename::OnlyRefuses, TestRename::RefusesVaguely] {
         let case = Case::new(&format!("neither{rename:?}"), Some(b"old"), b"new content");
         let before = snapshot(&case.root);
         let out = case.apply(TestHooks { rename, ..no_links() }).unwrap();

@@ -117,6 +117,8 @@ pub(crate) enum TestRename {
     Replaces,
     /// Refuses a name that is taken, and a free one too.
     OnlyRefuses,
+    /// Refuses a name that is taken, but with an error that does not say so.
+    RefusesVaguely,
 }
 
 #[cfg(test)]
@@ -340,6 +342,8 @@ impl Writer {
             TestRename::Unsupported => return Err(io::ErrorKind::Unsupported.into()),
             TestRename::Replaces => return fs::rename(from, to),
             TestRename::OnlyRefuses if to.exists() => return Err(io::ErrorKind::AlreadyExists.into()),
+            TestRename::RefusesVaguely if to.exists() => return Err(io::Error::other("no")),
+            TestRename::RefusesVaguely => {}
             TestRename::OnlyRefuses => return Err(io::ErrorKind::Unsupported.into()),
         }
         contain::volume::rename_no_replace(from, to)
