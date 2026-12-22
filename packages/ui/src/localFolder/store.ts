@@ -2,7 +2,7 @@
 // (LOCAL_PROJECT_UPDATED) are the source of truth; an answer to a request is used only when no event
 // about that project arrived while it was under way, because the two travel on different connections.
 import { create } from 'zustand';
-import type { LocalFolderInspection, LocalProject, LocalProjectReport, LocalProjectServerEvent, UpdateLocalProjectRequest } from '@agent-office/shared';
+import type { LocalFolderInspection, LocalProject, LocalProjectReport, LocalProjectServerEvent, LocalProjectVolume, UpdateLocalProjectRequest } from '@agent-office/shared';
 import type { LocalFolderApi } from './api.ts';
 import { ASK_TITLE, CONSENT_TITLE, askLines, consentLines, textHash } from './model.ts';
 
@@ -12,6 +12,8 @@ export interface FolderFlow {
   inspection: LocalFolderInspection | null;
   projectId: string | null;
   report: LocalProjectReport | null;
+  /** The disks, read together with the report. */
+  volume: LocalProjectVolume | null;
   /** Put away while the import goes on; it comes back when the import ends. */
   hidden: boolean;
   /** A request is under way. */
@@ -21,6 +23,8 @@ export interface FolderFlow {
 
 export interface LocalFolderState {
   projects: Record<string, LocalProject>;
+  /** When a project was last heard of, for the time left of an import. */
+  heardAt: number;
   flow: FolderFlow | null;
   load(): Promise<void>;
   receive(event: LocalProjectServerEvent): void;
@@ -49,7 +53,7 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
 
   return create<LocalFolderState>((set, get) => {
     const patch = (change: Partial<FolderFlow>) => set(s => (s.flow ? { flow: { ...s.flow, ...change } } : {}));
-    const put = (project: LocalProject) => set(s => ({ projects: { ...s.projects, [project.id]: project } }));
+    const put = (project: LocalProject) => set(s => ({ projects: { ...s.projects, [project.id]: project }, heardAt: Date.now() }));
     const drop = (id: string) => set(s => {
       const projects = { ...s.projects };
       delete projects[id];
@@ -77,7 +81,7 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       const before = count(id);
       const detail = await api.detail(id);
       if (count(id) === before) put(detail.project);
-      if (get().flow?.projectId === id) patch({ report: detail.report });
+      if (get().flow?.projectId === id) patch({ report: detail.report, volume: detail.volume });
     };
     const inspect = async (path: string) => {
       const inspection = await api.inspect(path);
@@ -93,7 +97,7 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       if (inspection.project) await loadReport(inspection.project.id);
     };
     const fresh = (path: string): FolderFlow =>
-      ({ path, inspection: null, projectId: null, report: null, hidden: false, busy: false, error: null });
+      ({ path, inspection: null, projectId: null, report: null, volume: null, hidden: false, busy: false, error: null });
     const current = () => {
       const id = get().flow?.projectId;
       return id ? get().projects[id] : undefined;
@@ -101,6 +105,7 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
 
     return {
       projects: {},
+      heardAt: 0,
       flow: null,
       load: async () => {
         const before = new Map(seen);
@@ -146,7 +151,7 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       agree: () => step(async flow => {
         const { path, inspection } = flow;
         if (!inspection) return;
-        const hash = await textHash(CONSENT_TITLE, consentLines(path, inspection.dataDir));
+        const hash = await textHash(CONSENT_TITLE, consentLines(path, inspection.dataDir, inspection.volume));
         const { project } = await api.create({ path, consent: { accepted: true, textHash: hash } });
         if (!count(project.id)) put(project);
         patch({ projectId: project.id });

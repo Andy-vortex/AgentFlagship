@@ -1,5 +1,6 @@
 """Build first. Opening folders through the real kernel in Chrome: Git at once, a plain folder after consent, import
-progress, the report and its ticks, a large folder's question, one past the limits, and the tab icons. No models."""
+progress, the report and its ticks, a large folder's question, one past the limits, and the tab icons. Then every state
+of the panel, answered by the script, in both themes at 1024 and 1440 wide. No models."""
 from pathlib import Path
 import hashlib
 import os
@@ -85,7 +86,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         pick(small)
         step('consent')
-        expect(body).to_contain_text('内部副本')
+        expect(body).to_contain_text('另存一份')
         assert not (Path(tmp) / '.agenthub' / 'local').exists(), 'nothing is written before the user agrees'
         shot('consent')
         page.get_by_test_id('local-folder-close').click()
@@ -105,7 +106,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.get_by_test_id('local-folder-open').click()
         expect(dialog).to_have_count(0)
         expect(tab(small).locator('[data-project-kind=local]')).to_have_count(1)
-        expect(tab(small)).to_have_attribute('title', re.compile('本地文件夹（内部副本）'))
+        expect(tab(small)).to_have_attribute('title', re.compile('普通文件夹，成员在另存的一份上改'))
+        # In the conversation of the folder, named after it, ready to type.
+        expect(tab(small)).to_have_attribute('aria-pressed', 'true')
+        expect(page.get_by_test_id('composer-textarea')).to_be_enabled()
+        assert [x['workspacePath'] for x in page.kernel_get(url + 'api/sessions').json()['sessions'] if x['title'] == small.name + ' · 协同会话'] == [str(small)]
         print('PASS: consent, import, report, one ticked file, project tab with the folder icon')
 
         pick(large)
@@ -116,24 +121,35 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         shot('ask')
         page.get_by_test_id('local-folder-answer').click()
         step('report')
+        # The yes holds up to that size; one file more asks again.
+        page.get_by_test_id('local-folder-refresh').click()
+        step('running')
+        step('report')
+        (large / '6.txt').write_bytes(b'6')
+        before[large] = snapshot(large)
         page.get_by_test_id('local-folder-refresh').click()
         step('ask')
+        expect(body).to_contain_text('6 个文件')
         page.get_by_role('button', name='先不刷新').click()
         step('report')
         page.get_by_test_id('local-folder-close').click()
-        print('PASS: a large folder asks, and asks again at the next refresh')
+        print('PASS: a large folder asks, and asks again only once it is larger')
 
         pick(huge)
         step('consent')
         page.get_by_test_id('local-folder-agree').click()
         step('tooLarge')
         expect(page.get_by_test_id('local-folder-answer')).to_have_count(0)
-        expect(page.get_by_test_id('local-folder-again')).to_be_disabled()
-        shot('too-large')
+        expect(body).to_contain_text('这个文件夹有 9 个文件')
         page.get_by_label('旧素材/').check()
+        expect(page.get_by_test_id('local-folder-left-after')).to_have_text(re.compile('还剩 1 个文件'))
+        shot('too-large')
         page.get_by_test_id('local-folder-again').click()
         step('report')
         expect(body).to_contain_text('已纳入 1 个文件')
+        # A folder left out by mistake is still listed, by its own name.
+        page.get_by_test_id('local-ignored').locator('summary').click()
+        expect(page.get_by_test_id('local-ignored').get_by_label('旧素材/')).to_be_checked()
         page.get_by_test_id('local-folder-close').click()
         print('PASS: past the limits there is no "import anyway"; leaving out the largest folder lets it in')
 
@@ -156,6 +172,133 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert {p: snapshot(p) for p in before} == before, 'the folders of the user changed'
         assert not errors, errors
         print('PASS: reopened without asking; report from the overview; every folder untouched')
+
+        # Every state of the panel. The kernel's answers are made up here: no Git, a dying disk or a scan cut short
+        # cannot be had on demand. The shapes are LocalFolderInspection and LocalProjectDetail in packages/shared.
+        gib = 1 << 30
+        where = 'D:\\我的资料\\2026 年活动策划与素材整理（含历年照片、合同扫描件和往来邮件备份）'
+        volume = dict(fileSystem='NTFS', writeBack='yes', freeBytes=120 * gib, neededBytes=None, enough=None)
+        look = dict(kind='localFolder', reason=None, gitAvailable=True, gitVersion='2.47.0', project=None,
+                    dataDir='C:\\Users\\me\\.agenthub', volume=volume)
+        base = dict(id='0123456789ab', path=where, status='READY', hasCopy=True, problem=None, progress=None, ask=None, ignore=[], include=[],
+                    disabledRules=[], singleFileBytes=50 << 20, lastSyncAt=1, createdAt=1)
+        none = dict(total=0, items=[], include='no')
+
+        def listed(*items, include='no', total=None):
+            return dict(total=total or len(items), items=[i if isinstance(i, dict) else dict(path=i) for i in items], include=include)
+        dirs = [dict(path=f'{n}/', files=f, bytes=b) for n, f, b in (
+            ('历年照片', 31200, 9 * gib), ('视频素材（原始文件，未压缩）', 420, 4 * gib), ('合同扫描件', 6100, gib), ('邮件备份', 4100, gib // 3), ('网站旧版', 2950, gib // 9))]
+        plain = dict(scannedAt=1, tier='direct', totalFiles=1284, totalBytes=812 << 20, truncated=False, largestDirs=dirs, ignored=5310,
+                     leftOut={k: none for k in ('sensitive', 'tooLarge', 'cloudOnly', 'unreadable', 'links', 'unsupportedNames')},
+                     notes={k: none for k in ('nestedRepos', 'readOnly', 'hardLinks', 'longPaths', 'kept')})
+        full = {**plain, 'leftOut': dict(
+            sensitive=listed('.env', '网站旧版/config/credentials.json', '策划/客户 secret 清单（第三版，含各地分公司联系人的完整名单）.xlsx', include='tick'),
+            tooLarge=listed(dict(path='视频素材/开场.mp4', bytes=180 << 20), dict(path='视频素材/全程.mp4', bytes=3 * gib), include='raiseLimit'),
+            cloudOnly=listed('历年照片/2019/'), unreadable=listed(dict(path='预算.xlsx', reason='正被别的程序占用')),
+            links=listed('桌面.lnk'), unsupportedNames=none),
+            'notes': {**plain['notes'], 'nestedRepos': listed('网站旧版/'), 'kept': listed('预算.xlsx'), 'longPaths': listed('a/b')}}
+        going = dict(files=8450, bytes=430 << 20, totalFiles=18200, totalBytes=820 << 20, startedAt=0)
+        huge_report = {**plain, 'tier': 'refused', 'totalFiles': 44770, 'totalBytes': 15 * gib}
+        project = lambda **over: {**base, **over}
+        first = lambda **over: project(hasCopy=False, lastSyncAt=None, **over)
+        trouble = lambda code, message='': dict(code=code, message=message)
+        # name: (step, inspection, project, report, volume)
+        states = {
+            'no-git': ('noGit', dict(gitAvailable=False, gitVersion=None), None, None, None),
+            'old-git': ('noGit', dict(gitAvailable=False, gitVersion='2.17.1'), None, None, None),
+            'unsupported': ('unsupported', dict(kind='unsupported', reason='不能把本程序的数据目录（或包含它的文件夹）当作项目'), None, None, None),
+            'consent': ('consent', {}, None, None, None),
+            'consent-usb': ('consent', dict(volume={**volume, 'fileSystem': 'exFAT', 'writeBack': 'no', 'freeBytes': 3 * gib}), None, None, None),
+            'reading': ('running', {}, first(status='SCANNING', progress={**going, 'totalFiles': None, 'totalBytes': None}), None, None),
+            'copying': ('running', {}, first(status='COPYING', progress=going), None, None),
+            'ask': ('ask', {}, first(status='NEEDS_APPROVAL', ask=dict(id='q', files=15200, bytes=gib + (300 << 20))), {**plain, 'tier': 'confirm'}, None),
+            'too-large': ('tooLarge', {}, first(status='TOO_LARGE', problem=trouble('LOCAL_PROJECT_TOO_LARGE')), huge_report, None),
+            'too-large-flat': ('tooLarge', {}, first(status='TOO_LARGE', problem=trouble('LOCAL_PROJECT_TOO_LARGE')),
+                               {**huge_report, 'largestDirs': [], 'truncated': True}, None),
+            'failed-disk': ('failed', {}, first(status='FAILED', problem=trouble('LOCAL_PROJECT_DISK_FULL')), plain,
+                            {**volume, 'freeBytes': gib, 'neededBytes': 4 * gib, 'enough': False}),
+            'failed-moved': ('failed', {}, first(status='FAILED', problem=trouble('LOCAL_FOLDER_MISSING')), None, None),
+            'now-git': ('failed', {}, first(status='FAILED', problem=trouble('LOCAL_FOLDER_IS_GIT')), None, None),
+            'report-clean': ('report', {}, project(), plain, None),
+            'report-full': ('report', {}, project(include=['网站旧版/keys.pem'], ignore=['/历年照片/']), full, None),
+            'report-stale': ('report', {}, project(problem=trouble('LOCAL_FOLDER_UNREADABLE')), full, {**volume, 'writeBack': 'no', 'fileSystem': 'exFAT'}),
+            'offline': ('checking', None, None, None, None),
+        }
+        now = {}
+
+        def answer(route):
+            step_, inspection, shown, shown_report, disk = now['state']
+            if route.request.url.endswith('/inspect'):
+                if inspection is None:
+                    return route.abort()
+                # A folder with a copy opens at once; its report is asked for from the overview instead.
+                return route.fulfill(json={**look, **inspection, 'project': shown if shown and not shown['hasCopy'] else None})
+            if route.request.url.endswith('/api/local-projects') and route.request.method == 'POST':
+                return route.fulfill(status=202, json=dict(project=shown))
+            return route.fulfill(json=dict(project=shown, report=shown_report, volume=disk or volume, defaultRules=[]))
+
+        page.route(re.compile(r'/api/local-projects(/inspect|/0123456789ab)?$'), answer)
+        LUMA = """el => {
+          const parse = c => { const m = c.match(/[\\d.]+/g).map(Number); return [m[0], m[1], m[2], m[3] ?? 1]; };
+          const over = (a, b) => a.slice(0, 3).map((v, i) => v * a[3] + b[i] * (1 - a[3]));
+          const lum = c => { const f = c.map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * f[0] + .7152 * f[1] + .0722 * f[2]; };
+          const bad = [];
+          const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) {
+            const host = walk.currentNode.parentElement;
+            if (!walk.currentNode.data.trim() || !host.getClientRects().length || host.closest('.sr-only, :disabled')) continue;
+            const chain = []; for (let n = host; n; n = n.parentElement) chain.unshift(parse(getComputedStyle(n).backgroundColor));
+            const back = chain.reduce((b, c) => over(c, b), [255, 255, 255]);
+            const text = over(parse(getComputedStyle(host).color), back);
+            const [hi, lo] = [lum(text), lum(back)].sort((a, b) => b - a);
+            const ratio = (hi + .05) / (lo + .05);
+            if (ratio < 4.5) bad.push(walk.currentNode.data.trim().slice(0, 20) + ' ' + ratio.toFixed(2));
+          }
+          return bad;
+        }"""
+        for width, height in ((1024, 720), (1440, 900)):
+            page.set_viewport_size({'width': width, 'height': height})
+            for theme in ('light', 'dark'):
+                page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
+                for name, state in states.items():
+                    now['state'] = state
+                    shown = state[2]
+                    going['startedAt'] = int(page.evaluate('Date.now()')) - 95000
+                    if shown and shown['hasCopy']:
+                        # The report of a folder already imported, for the first folder of the overview.
+                        real = next(p for p in page.kernel_get(url + 'api/local-projects').json()['projects'] if p['path'] == str(small))
+                        now['state'] = (*state[:2], {**shown, 'id': real['id'], 'path': real['path']}, *state[3:])
+                        page.route('**/api/local-projects/' + real['id'], answer)
+                        page.get_by_test_id('project-overview').click()
+                        overview.get_by_test_id('project-card').filter(has_text=small.name).get_by_test_id('open-local-report').click()
+                    else:
+                        pick(where)
+                        if state[0] == 'running':
+                            step('running')
+                    step(state[0])
+                    if state[0] == 'checking':
+                        expect(page.get_by_test_id('local-folder-error')).to_be_visible()
+                    if name == 'too-large':
+                        page.get_by_label('历年照片/').check()
+                    if name == 'report-full':
+                        page.get_by_label('.env', exact=True).check()
+                    dialog.evaluate('e => Promise.all(e.getAnimations({ subtree: true }).filter(a => a.effect.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})))')
+                    page.wait_for_timeout(200)
+                    label = f'{name}-{theme}-{width}'
+                    assert body.evaluate('e => e.scrollWidth <= e.clientWidth + 1'), label + ' scrolls sideways'
+                    box = dialog.bounding_box()
+                    assert box['x'] >= 0 and box['y'] >= 0 and box['x'] + box['width'] <= width and box['y'] + box['height'] <= height, label + ' leaves the window'
+                    low = dialog.evaluate(LUMA)
+                    assert not low, f'{label}: contrast below 4.5: {low}'
+                    unnamed = dialog.evaluate("e => [...e.querySelectorAll('button, input')].filter(b => !(b.labels?.length || b.textContent.trim() || b.ariaLabel)).length")
+                    assert not unnamed, label + ' has a control without a name'
+                    page.screenshot(path=out / f'state-{label}.png')
+                    # Reached by the keyboard alone, and closed by it.
+                    assert dialog.evaluate('e => e.contains(document.activeElement)'), label + ': focus is outside the panel'
+                    page.keyboard.press('Escape')
+                    expect(dialog).to_have_count(0)
+        assert not errors, errors
+        print(f'PASS: {len(states)} states of the panel in both themes at 1024 and 1440: no overflow, contrast, names, focus, Escape')
         page.close()
     finally:
         proc.stdin.close()

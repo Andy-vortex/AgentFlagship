@@ -1,5 +1,6 @@
 import { useOfficeStore } from './useOfficeStore';
 import { useWorkbench } from './workbench';
+import { folderName } from '../localFolder/model.ts';
 
 /** Goes to the project's last conversation, or starts its first one. */
 export async function openProject(path: string) {
@@ -9,6 +10,6 @@ export async function openProject(path: string) {
   if (found) {
     if (found !== store.activeSession?.id) await store.switchSession(found);
   } else {
-    await store.createSession({ workspacePath: path, title: (path.split(/[/]/).filter(Boolean).pop() || path) + ' · 协同会话' });
+    await store.createSession({ workspacePath: path, title: folderName(path) + ' · 协同会话' });
   }
 }

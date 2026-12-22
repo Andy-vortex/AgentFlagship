@@ -4,23 +4,33 @@ import type { LocalProject, LocalProjectReport, UpdateLocalProjectRequest } from
 import { explainAny } from '../api/errors.ts';
 import { useLocalFolders } from '../localFolder';
 import {
-  ASK_TITLE, CONSENT_TITLE, askLines, canRaiseLimit, consentLines, countText, folderName, folderStep, ignoreRuleFor, leftOutSections, noteLines,
-  progressShare, progressText, reportChange, sizeText, summaryText, type FolderStep,
+  ASK_TITLE, CONSENT_TITLE, askLines, canRaiseLimit, consentLines, countText, folderName, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections,
+  noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, sizeText, summaryText, tooLargeText, volumeWarnings,
+  type FolderStep, type GitPlatform,
 } from '../localFolder/model.ts';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { openExternalUrl } from '../utils/desktop';
+import { getDesktopPlatform, isMacPlatform, openExternalUrl } from '../utils/desktop';
 import { Dialog } from './Dialog';
 
 const PRIMARY = 'h-8 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 const PLAIN = 'h-8 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 const GIT_DOWNLOAD = 'https://git-scm.com/downloads';
+const WARNING = 'text-ao-body text-amber-700 dark:text-amber-300';
+const ROW = 'flex items-start gap-2 py-0.5 text-ao-body text-ao-secondary cursor-pointer';
+const BOX = 'mt-[3px] h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--ao-accent)]';
+
+function gitPlatform(): GitPlatform {
+  const desktop = getDesktopPlatform();
+  if (desktop !== 'web') return desktop;
+  return isMacPlatform() ? 'macos' : /Win/i.test(navigator.platform) ? 'windows' : 'linux';
+}
 
 const TITLES: Record<FolderStep, string> = {
   checking: '正在看这个文件夹…',
   unsupported: '这个文件夹不能当项目',
   noGit: '还需要一个小工具：Git',
   consent: CONSENT_TITLE,
-  running: '正在准备内部副本',
+  running: '正在读取这个文件夹',
   ask: ASK_TITLE,
   tooLarge: '这个文件夹太大了',
   failed: '导入没有完成',
@@ -31,23 +41,25 @@ const toggled = (list: readonly string[], item: string) => (list.includes(item) 
 
 /** The largest folders of the last scan, to leave out before importing again. */
 function LargestFolders({ report, picked, onPick }: { report: LocalProjectReport; picked: string[]; onPick: (path: string) => void }) {
-  if (!report.largestDirs.length) return null;
+  if (!report.largestDirs.length) return <p className="text-ao-body text-ao-secondary">文件都直接放在最外层，没有可以单独去掉的子文件夹。把用不着的文件移到别处，再重新读取。</p>;
   return (
     <fieldset className="space-y-1" data-testid="local-folder-largest">
-      <legend className="text-ao-body font-medium text-ao-primary">最占地方的文件夹（勾选后不再导入）</legend>
+      <legend className="text-ao-body font-medium text-ao-primary">最占地方的文件夹：勾一下就加入忽略，不再导入</legend>
       {report.largestDirs.map(dir => (
-        <label key={dir.path} className="flex items-center gap-2 text-ao-body text-ao-secondary cursor-pointer">
-          <input type="checkbox" checked={picked.includes(dir.path)} onChange={() => onPick(dir.path)} />
+        <label key={dir.path} className={ROW}>
+          <input type="checkbox" className={BOX} checked={picked.includes(dir.path)} onChange={() => onPick(dir.path)} />
           <span className="min-w-0 flex-1 break-all">{dir.path}</span>
           <span className="shrink-0 font-mono-tabular text-ao-muted">{countText(dir.files)} 个文件 · {sizeText(dir.bytes)}</span>
         </label>
       ))}
+      <p role="status" data-testid="local-folder-left-after" className="text-ao-body text-ao-primary">{leftAfter(report, picked)}</p>
     </fieldset>
   );
 }
 
-function ReportBody({ project, report, ticked, onTick, raise, onRaise }: {
+function ReportBody({ project, report, ticked, onTick, raise, onRaise, restored, onRestore }: {
   project: LocalProject; report: LocalProjectReport; ticked: string[]; onTick: (path: string) => void; raise: boolean; onRaise: () => void;
+  restored: string[]; onRestore: (rule: string) => void;
 }) {
   return (
     <div className="space-y-3" data-testid="local-folder-report">
@@ -61,8 +73,8 @@ function ReportBody({ project, report, ticked, onTick, raise, onRaise }: {
             <summary className="cursor-pointer text-ao-body text-ao-primary">{title}：{countText(list.total)} 个未纳入</summary>
             <p className="mt-1 text-ao-caption text-ao-muted">{hint}</p>
             {key === 'tooLarge' && canRaiseLimit(project, report) && (
-              <label className="mt-1 flex items-center gap-2 text-ao-body text-ao-secondary cursor-pointer">
-                <input type="checkbox" data-testid="local-raise-limit" checked={raise} onChange={onRaise} />
+              <label className={'mt-1 ' + ROW}>
+                <input type="checkbox" className={BOX} data-testid="local-raise-limit" checked={raise} onChange={onRaise} />
                 把单个文件上限从 {sizeText(project.singleFileBytes)} 放宽到 200 MB
               </label>
             )}
@@ -70,8 +82,8 @@ function ReportBody({ project, report, ticked, onTick, raise, onRaise }: {
               {items.map(item => (
                 <li key={item.path} className="text-ao-body text-ao-secondary">
                   {list.include === 'tick' ? (
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input type="checkbox" checked={ticked.includes(item.path)} onChange={() => onTick(item.path)} />
+                    <label className={ROW}>
+                      <input type="checkbox" className={BOX} checked={ticked.includes(item.path)} onChange={() => onTick(item.path)} />
                       <span className="break-all">{item.path}</span>
                     </label>
                   ) : (
@@ -84,6 +96,22 @@ function ReportBody({ project, report, ticked, onTick, raise, onRaise }: {
           </details>
         );
       })}
+      {project.ignore.length > 0 && (
+        <details data-testid="local-ignored" className="rounded-md border border-ao-hairline p-2">
+          <summary className="cursor-pointer text-ao-body text-ao-primary">你加入忽略的：{countText(project.ignore.length)} 项</summary>
+          <p className="mt-1 text-ao-caption text-ao-muted">取消勾选，下次读取时就会重新导入。</p>
+          <ul className="mt-1 max-h-44 overflow-y-auto">
+            {project.ignore.map(rule => (
+              <li key={rule}>
+                <label className={ROW}>
+                  <input type="checkbox" className={BOX} checked={!restored.includes(rule)} onChange={() => onRestore(rule)} />
+                  <span className="break-all">{ruleText(rule)}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {noteLines(report).map(note => (
         <details key={note.key} className="text-ao-body text-ao-secondary">
           <summary className="cursor-pointer">{note.text}</summary>
@@ -103,10 +131,12 @@ const Lines = ({ lines }: { lines: string[] }) => (
 function FolderPanel({ titleId }: { titleId: string }) {
   const flow = useLocalFolders(s => s.flow);
   const project = useLocalFolders(s => (s.flow?.projectId ? s.projects[s.flow.projectId] : undefined)) ?? null;
+  const heardAt = useLocalFolders(s => s.heardAt);
   const act = useLocalFolders.getState;
   const [ticked, setTicked] = useState<string[]>(project?.include ?? []);
   const [raise, setRaise] = useState(false);
   const [skip, setSkip] = useState<string[]>([]);
+  const [restored, setRestored] = useState<string[]>([]);
   if (!flow) return null;
   const step = folderStep(flow.inspection, project);
   const report = flow.report;
@@ -114,49 +144,64 @@ function FolderPanel({ titleId }: { titleId: string }) {
   const busy = flow.busy;
   const skipChange: UpdateLocalProjectRequest | null =
     project && skip.length ? { ignore: [...new Set([...project.ignore, ...skip.map(ignoreRuleFor)])] } : null;
-  const change = project && step === 'report' ? reportChange(project, ticked, raise) : null;
+  const change = project && step === 'report' ? reportChange(project, ticked, raise, restored) : null;
   const pickDir = (path: string) => setSkip(list => toggled(list, path));
   const failure = flow.error ? explainAny(flow.error) : null;
+  const warnings = ['ask', 'tooLarge', 'failed', 'report'].includes(step) ? volumeWarnings(flow.volume) : [];
+  // The folder became a Git project meanwhile: checked again, it opens as one.
+  const nowGit = project?.problem?.code === 'LOCAL_FOLDER_IS_GIT';
+  const deleting = project?.status === 'DELETING';
 
   return (
     <>
       <header className="px-4 py-3 border-b border-ao-hairline flex items-center gap-2">
         <Folder className="w-4 h-4 shrink-0 text-ao-muted" aria-hidden="true" />
-        <h2 id={titleId} className="min-w-0 truncate text-ao-title font-semibold text-ao-primary">{TITLES[step]}</h2>
+        <h2 id={titleId} className="min-w-0 truncate text-ao-title font-semibold text-ao-primary">{deleting ? '正在删除' : step === 'checking' && failure ? '没能读取这个文件夹' : TITLES[step]}</h2>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3" data-step={step} data-testid="local-folder-body">
         {step !== 'consent' && step !== 'ask' && <p className="text-ao-body text-ao-muted break-all">{project?.path ?? flow.path}</p>}
         {step === 'checking' && !failure && <Loader2 className="w-4 h-4 animate-spin text-ao-muted" aria-label="正在读取" />}
         {step === 'unsupported' && <p className="text-ao-body text-ao-secondary">{flow.inspection?.reason}</p>}
         {step === 'noGit' && (
+          <>
           <p className="text-ao-body text-ao-secondary">
             {flow.inspection?.gitVersion
-              ? `这台电脑上的 Git 是 ${flow.inspection.gitVersion}，版本太旧，需要 2.31 或更新的版本。`
-              : '成员的改动靠 Git 来记录和核对，这台电脑上还没有找到它。它是免费的，装好后回来点「再检查一次」。'}
+              ? `这台电脑上的 Git 是 ${flow.inspection.gitVersion}，版本太旧，需要 2.31 或更新的版本。它是免费的，照下面的步骤装一次新的就行。`
+              : '成员的改动靠 Git 来记录和核对，这台电脑上还没有找到它。它是免费的，装一次就行，以后不用管它。'}
           </p>
+          <ol data-testid="local-git-steps" className="list-decimal pl-5 space-y-1 text-ao-body text-ao-secondary">
+            {gitSteps(gitPlatform()).map(line => <li key={line}>{line}</li>)}
+          </ol>
+          </>
         )}
-        {step === 'consent' && flow.inspection && <Lines lines={consentLines(flow.path, flow.inspection.dataDir)} />}
+        {step === 'consent' && flow.inspection && <Lines lines={consentLines(flow.path, flow.inspection.dataDir, flow.inspection.volume)} />}
         {step === 'running' && project && (
           <div className="space-y-2">
-            <p role="status" data-testid="local-folder-progress" className="text-ao-body text-ao-secondary">{progressText(project)}</p>
-            <div role="progressbar" aria-label="导入进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={share === null ? undefined : Math.round(share * 100)}
+            <p role="status" className="sr-only">{phaseText(project)}</p>
+            <p data-testid="local-folder-progress" className="text-ao-body text-ao-secondary">{[progressText(project), remainingText(project, heardAt)].filter(Boolean).join(' · ')}</p>
+            <div role="progressbar" aria-label="进度" aria-valuetext={progressText(project)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={share === null ? undefined : Math.round(share * 100)}
               className="h-1.5 rounded-full bg-ao-hover overflow-hidden">
               <div className={'h-full rounded-full bg-ao-accent-dot ' + (share === null ? 'w-1/3 ao-breathe' : '')} style={share === null ? undefined : { width: `${share * 100}%` }} />
             </div>
-            <p className="text-ao-caption text-ao-muted">可以先收起这个窗口，做完会再告诉你。你的文件夹只会被读取。</p>
+            <p className="text-ao-caption text-ao-muted">可以先收起这个窗口，做完会再告诉你。你的文件夹只会被读取，不会改动。</p>
           </div>
         )}
         {step === 'ask' && project && <Lines lines={askLines(project)} />}
-        {step === 'tooLarge' && <p className="text-ao-body text-ao-secondary">最多能导入 2 万个文件、共 2 GB。把用不着的大文件夹勾选出来，再重新导入。</p>}
-        {step === 'failed' && <p className="text-ao-body text-ao-secondary">{project?.problem?.message}</p>}
+        {step === 'tooLarge' && <>
+          <p className="text-ao-body text-ao-secondary">{tooLargeText(report)}</p>
+          {project?.hasCopy && <p className="text-ao-body text-ao-secondary">之前导入的内容还在，成员看到的是上一次的。</p>}
+        </>}
+        {step === 'failed' && project?.problem && <p className="text-ao-body text-ao-secondary">{problemText(project.problem)}</p>}
         {step === 'report' && project?.problem && (
-          <p role="alert" className="text-ao-body text-amber-700 dark:text-amber-300">上次刷新没有成功：{project.problem.message}。副本里还是之前的内容。</p>
+          <p role="alert" className={WARNING}>{problemText(project.problem)}成员看到的还是之前的内容。</p>
         )}
+        {warnings.map(line => <p key={line} role="alert" className={WARNING}>{line}</p>)}
         {(step === 'ask' || step === 'tooLarge') && report && <LargestFolders report={report} picked={skip} onPick={pickDir} />}
         {step === 'report' && project && report && (
-          <ReportBody project={project} report={report} ticked={ticked} onTick={path => setTicked(list => toggled(list, path))} raise={raise} onRaise={() => setRaise(on => !on)} />
+          <ReportBody project={project} report={report} ticked={ticked} onTick={path => setTicked(list => toggled(list, path))} raise={raise} onRaise={() => setRaise(on => !on)}
+            restored={restored} onRestore={rule => setRestored(list => toggled(list, rule))} />
         )}
-        {step === 'report' && !report && !busy && <p className="text-ao-body text-ao-muted">还没有导入记录，点「刷新副本」会重新读取。</p>}
+        {step === 'report' && !report && !busy && <p className="text-ao-body text-ao-muted">没有上次的导入记录，点「重新读取文件夹」会再读一次。</p>}
         {failure && <p role="alert" data-testid="local-folder-error" className="text-ao-body text-red-600 dark:text-red-400">{failure.reason}。{failure.hint}</p>}
       </div>
       <footer className="px-4 py-3 border-t border-ao-hairline flex flex-wrap items-center justify-end gap-2">
@@ -166,18 +211,19 @@ function FolderPanel({ titleId }: { titleId: string }) {
           <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>再检查一次</button>
         </>}
         {step === 'consent' && <button type="button" data-testid="local-folder-agree" className={PRIMARY} disabled={busy} onClick={() => void act().agree()}>开始导入</button>}
-        {step === 'running' && <button type="button" data-testid="local-folder-cancel" className={PLAIN} disabled={busy} onClick={() => void act().cancel()}>取消导入</button>}
+        {step === 'running' && !deleting && <button type="button" data-testid="local-folder-cancel" className={PLAIN} disabled={busy} onClick={() => void act().cancel()}>{project?.hasCopy ? '取消这次读取' : '取消导入'}</button>}
         {step === 'ask' && (skipChange
           ? <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().again(skipChange)}>去掉勾选的，重新导入</button>
           : <button type="button" data-testid="local-folder-answer" className={PRIMARY} disabled={busy} onClick={() => void act().answer()}>仍然导入</button>)}
-        {step === 'tooLarge' && <button type="button" data-testid="local-folder-again" className={PRIMARY} disabled={busy || !skipChange} onClick={() => void act().again(skipChange)}>重新导入</button>}
-        {step === 'failed' && <button type="button" data-testid="local-folder-again" className={PRIMARY} disabled={busy} onClick={() => void act().again()}>重新导入</button>}
+        {step === 'tooLarge' && <button type="button" data-testid="local-folder-again" className={PRIMARY} disabled={busy} onClick={() => void act().again(skipChange)}>{skipChange ? '去掉勾选的，重新导入' : '重新读取'}</button>}
+        {nowGit && (step === 'failed' || step === 'report') && <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>按 Git 项目打开</button>}
+        {step === 'failed' && !nowGit && <button type="button" data-testid="local-folder-again" className={PRIMARY} disabled={busy} onClick={() => void act().again()}>重新导入</button>}
         {project && !project.hasCopy && ['ask', 'tooLarge', 'failed'].includes(step) &&
           <button type="button" data-testid="local-folder-give-up" className={PLAIN} disabled={busy} onClick={() => void act().giveUp()}>先不导入</button>}
         {project?.hasCopy && step === 'ask' && <button type="button" className={PLAIN} disabled={busy} onClick={() => void act().keepOld()}>先不刷新</button>}
         {step === 'report' && <>
           <button type="button" data-testid="local-folder-refresh" className={change ? PRIMARY : PLAIN} disabled={busy} onClick={() => void act().again(change)}>
-            {change ? '按勾选更新副本' : '刷新副本'}
+            {change ? '按勾选重新导入' : '重新读取文件夹'}
           </button>
           <button type="button" data-testid="local-folder-open" className={change ? PLAIN : PRIMARY} disabled={busy} onClick={() => void act().open()}>打开项目</button>
         </>}

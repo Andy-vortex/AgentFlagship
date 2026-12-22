@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import type { LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectReport } from '@agent-office/shared';
+import type { LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectReport, LocalProjectVolume } from '@agent-office/shared';
+import { LOCAL_PROJECT_PROBLEM_CODES } from '@agent-office/shared/local-projects';
 import type { LocalFolderApi } from '../src/localFolder/api.ts';
 import {
-  ASK_TITLE, CONSENT_TITLE, askLines, canRaiseLimit, consentLines, folderStep, ignoreRuleFor, leftOutSections, noteLines, progressShare, progressText,
-  projectAt, reportChange, sizeText, summaryText, textHash,
+  ASK_TITLE, CONSENT_TITLE, askLines, canRaiseLimit, consentLines, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, noteLines, phaseText,
+  problemText, progressShare, progressText, projectAt, remainingText, reportChange, ruleText, sizeText, summaryText, textHash, tooLargeText, volumeWarnings,
 } from '../src/localFolder/model.ts';
 import { createLocalFolderStore } from '../src/localFolder/store.ts';
+import { plainGitStart } from '../src/utils/gitStartText.ts';
 
 const MIB = 1024 * 1024;
 
@@ -48,12 +50,15 @@ test('every state of a folder has its own step', () => {
 test('the consent says what happens to the folder, and the hash is of exactly that text', async () => {
   const lines = consentLines('D:\\资料', 'C:\\data');
   const text = lines.join('\n');
-  for (const part of ['D:\\资料', 'C:\\data', '内部副本', '写回', '临时文件', '.env', '50 MB', '只在云端', 'exFAT', '重新导入']) assert.ok(text.includes(part), part);
+  for (const part of ['D:\\资料', 'C:\\data', '另存一份', '写回你的文件夹', '以点开头的隐藏临时文件', '.env', '50 MB', '只在云端', 'exFAT',
+    '这是一个新位置，需要重新导入', '旧对话没有丢']) assert.ok(text.includes(part), part);
   const { createHash } = await import('node:crypto');
   assert.equal(await textHash(CONSENT_TITLE, lines), createHash('sha256').update([CONSENT_TITLE, ...lines].join('\n')).digest('hex'));
   const ask = askLines(project({ ask: { id: 'q', files: 12345, bytes: 1.5 * 1024 * MIB } })).join('\n');
   assert.match(ask, /12,345 个文件，共 1\.5 GB/);
-  assert.match(ask, /只对这一次导入有效/);
+  assert.match(ask, /大约要占用 6\.5 GB 的空间/);
+  assert.match(ask, /以后变得更大时会再问你一次/);
+  assert.doesNotMatch(ask, /只对这一次|仍然这么大/, 'the yes is kept: only a larger folder asks again');
 });
 
 test('sizes, progress and the summary read naturally', () => {
@@ -80,7 +85,7 @@ test('each reason a file was left out has its own section; only sensitive files 
   assert.ok(!canRaiseLimit(project(), report({ tooLarge: list([{ path: 'huge', bytes: 201 * MIB }], 'raiseLimit') })), 'no limit lets this one in');
   const noted = report();
   noted.notes.kept = list([{ path: 'x' }, { path: 'y' }]);
-  assert.deepEqual(noteLines(noted), [{ key: 'kept', text: '2 个文件这次读不到，副本里保留的是上次的内容', paths: ['x', 'y'] }]);
+  assert.deepEqual(noteLines(noted), [{ key: 'kept', text: '2 个文件这次读不到，成员看到的还是上次的内容', paths: ['x', 'y'] }]);
 });
 
 test('the ticks become the smallest change', () => {
@@ -90,6 +95,81 @@ test('the ticks become the smallest change', () => {
   assert.deepEqual(reportChange(p, ['a', 'c'], true), { include: ['a', 'c'], singleFileBytes: 200 * MIB });
   assert.equal(reportChange(project({ singleFileBytes: 200 * MIB }), [], true), null);
   assert.equal(ignoreRuleFor('素材 [旧]/'), '/素材\\ \\[旧\\]/');
+});
+
+const volume = (over: Partial<LocalProjectVolume> = {}): LocalProjectVolume => ({ ...inspection().volume, ...over });
+
+test('a disk that cannot be written back to, or is too full, is said plainly; an unknown one is not guessed about', () => {
+  const plain = consentLines('E:\\x', 'C:\\data', volume()).join('\n');
+  assert.match(plain, /如果文件夹在 exFAT 或 FAT32/);
+  assert.doesNotMatch(plain, /还剩/);
+  const usb = consentLines('E:\\x', 'C:\\data', volume({ writeBack: 'no', fileSystem: 'exFAT', freeBytes: 5 * 1024 * MIB })).join('\n');
+  assert.match(usb, /是 exFAT 格式，不支持安全写回：可以导入，但成员的改动写不回去/);
+  assert.match(usb, /现在还剩 5 GB/);
+  assert.deepEqual([volumeWarnings(null), volumeWarnings(volume()), volumeWarnings(volume({ writeBack: 'yes', enough: true }))], [[], [], []]);
+  assert.deepEqual(volumeWarnings(volume({ writeBack: 'no', enough: false, freeBytes: 1024 * MIB, neededBytes: 5 * 1024 * MIB })), [
+    '磁盘空间不够：大约需要 5 GB，现在只剩 1 GB。', '这个文件夹所在的磁盘不支持安全写回，成员的改动写不回去。',
+  ]);
+});
+
+test('past the limits: how large it is, what is left without the picked folders, and no guess after a scan cut short', () => {
+  const big = { ...report(), totalFiles: 48000, totalBytes: 3 * 1024 * MIB, largestDirs: [{ path: '素材/', files: 40000, bytes: 2 * 1024 * MIB }, { path: '旧/', files: 10, bytes: MIB }] };
+  assert.equal(tooLargeText(big), '最多能导入 20,000 个文件、共 2 GB。这个文件夹有 48,000 个文件、共 3 GB（已经去掉默认不另存的内容）。');
+  assert.match(tooLargeText({ ...big, truncated: true }), /这个文件夹至少有 48,000 个文件/);
+  assert.match(tooLargeText(null), /^最多能导入/);
+  assert.equal(leftAfter(big, []), '');
+  assert.equal(leftAfter(big, ['素材/']), '去掉勾选的，还剩 8,000 个文件、共 1 GB。');
+  assert.equal(leftAfter(big, ['旧/']), '去掉勾选的，还剩 47,990 个文件、共 3.0 GB，仍然超过上限，还要再去掉一些。');
+  assert.doesNotMatch(leftAfter({ ...big, truncated: true }, ['素材/']), /还剩/);
+  // The limits shown are the ones the kernel applies.
+  const scan = readFileSync(new URL('../../../crates/kernel/src/local/scan.rs', import.meta.url), 'utf8');
+  assert.match(scan, /V1: Thresholds = Thresholds \{[^}]*confirm_files: 20_000, confirm_bytes: 2 \* GIB \}/);
+});
+
+test('a folder left out by mistake can be brought back', () => {
+  const rule = ignoreRuleFor('素材 [旧]/');
+  assert.deepEqual([ruleText(rule), ruleText('*.psd'), ruleText('/a.txt')], ['素材 [旧]/', '*.psd', '/a.txt']);
+  const p = project({ ignore: [rule, '*.psd'] });
+  assert.equal(reportChange(p, [], false, []), null);
+  assert.deepEqual(reportChange(p, [], false, [rule]), { ignore: ['*.psd'] });
+});
+
+test('progress: the time left only once there is enough to go by, and a phase that is announced once', () => {
+  const at = (files: number, bytes: number) => running({ status: 'COPYING', progress: { files, bytes, totalFiles: 1000, totalBytes: 1000, startedAt: 0 } });
+  assert.equal(remainingText(running(), 60000), '');
+  assert.equal(remainingText(at(10, 10), 60000), '', 'hardly begun');
+  assert.equal(remainingText(at(500, 500), 3000), '', 'too early');
+  assert.equal(remainingText(at(500, 500), 20000), '不到 1 分钟就好');
+  assert.equal(remainingText(at(900, 250), 60000), '大约还要 3 分钟', 'the slower of files and bytes counts');
+  assert.deepEqual([running(), at(1, 1), running({ status: 'RECORDING' }), running({ status: 'DELETING' })].map(phaseText), ['正在读取文件夹', '正在复制文件', '正在整理', '正在删除']);
+});
+
+test('no Git: steps for the system at hand, each ending with what to do when it is still not found', () => {
+  assert.match(gitSteps('windows').join('\n'), /下载安装程序[\s\S]*Next[\s\S]*Install/);
+  assert.match(gitSteps('macos').join('\n'), /xcode-select --install/);
+  assert.match(gitSteps('linux').join('\n'), /apt install git/);
+  for (const p of ['windows', 'macos', 'linux'] as const) assert.match(gitSteps(p).at(-1)!, /再检查一次[\s\S]*完全退出再打开/);
+});
+
+test('every problem has words of its own, and no text shows an internal word', () => {
+  const server = '服务端原文';
+  for (const code of LOCAL_PROJECT_PROBLEM_CODES) {
+    const text = problemText({ code, message: server });
+    // Only a refused rule is told in the server's words: they name the rule.
+    assert.equal(text === server, code === 'LOCAL_PROJECT_RULES_INVALID', code);
+  }
+  assert.match(problemText({ code: 'LOCAL_FOLDER_MISSING', message: '' }), /这?是一个新位置，需要重新导入；旧对话没有丢/);
+  for (const file of ['localFolder/model.ts', 'components/LocalFolderDialog.tsx', 'components/ProjectWorkbench.tsx', 'api/errors.ts']) {
+    assert.doesNotMatch(readFileSync(new URL('../src/' + file, import.meta.url), 'utf8'), /副本|内核/, file);
+  }
+});
+
+test('a Git project that cannot be started on says so in plain words; everything else is untouched', () => {
+  const failed = (why: string) => plainGitStart(`未启动：无法建立隔离 Git 工作树（${why}）`);
+  assert.equal(failed('Cannot start on a detached Git HEAD: git symbolic-ref failed'), '未启动：项目没有停在分支上，先切回一个分支再派工');
+  assert.equal(failed('fatal: Needed a single revision'), '未启动：项目还没有任何提交，先提交一次再派工');
+  assert.equal(failed('disk full'), '未启动：无法建立隔离 Git 工作树（disk full）');
+  assert.equal(plainGitStart('我在讲 Needed a single revision'), '我在讲 Needed a single revision');
 });
 
 test('a project is found by its folder whatever the separator, and on Windows whatever the case', () => {
@@ -136,12 +216,14 @@ test('a Git folder and a folder with a copy open at once; nothing is asked and n
 });
 
 test('nothing is created before the user agrees, and the request carries the hash of the shown text', async () => {
-  const h = harness();
+  // The free space is part of the text the user sees, so it is part of the hash.
+  const disk = volume({ writeBack: 'no', fileSystem: 'exFAT', freeBytes: 5 * 1024 * MIB });
+  const h = harness({ inspect: async () => inspection({ volume: disk }) });
   await h.store.getState().pick('D:\\资料');
   assert.equal(folderStep(h.store.getState().flow!.inspection, null), 'consent');
   assert.deepEqual([h.names(), h.opened], [['inspect'], []]);
   await h.store.getState().agree();
-  const hash = await textHash(CONSENT_TITLE, consentLines('D:\\资料', 'C:\\data'));
+  const hash = await textHash(CONSENT_TITLE, consentLines('D:\\资料', 'C:\\data', disk));
   assert.deepEqual(h.calls[1], ['create', { path: 'D:\\资料', consent: { accepted: true, textHash: hash } }]);
   assert.equal(h.store.getState().flow!.projectId, '0123456789ab');
   assert.ok(h.store.getState().projects['0123456789ab'].progress);

@@ -26,12 +26,12 @@ function label(path: string, paths: string[]) {
   return path;
 }
 
-/** A Git project, or a folder worked on through an internal copy; the words are for the pointer and screen readers. */
+/** A Git project, or an ordinary folder whose members work on a copy of it; the words are for the pointer and screen readers. */
 function ProjectIcon({ local, className }: { local: boolean; className: string }) {
   const Icon = local ? Folder : FolderGit2;
   return <Icon className={className} data-project-kind={local ? 'local' : 'git'} aria-hidden="true"/>;
 }
-const LOCAL_HINT = '本地文件夹（内部副本）';
+const LOCAL_HINT = '普通文件夹，成员在另存的一份上改';
 
 export function ProjectWorkbench() {
   const dialog = useRef<HTMLDialogElement>(null);

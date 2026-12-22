@@ -1,11 +1,17 @@
 // Opening a folder that is not a Git repository: what each step shows, and the texts the user agrees
 // to. Pure; the state lives in store.ts, the panel in components/LocalFolderDialog.tsx.
 import type {
-  LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectReport, UpdateLocalProjectRequest,
+  LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectReport, LocalProjectVolume, UpdateLocalProjectRequest,
 } from '@agent-office/shared';
 
 const MIB = 1024 * 1024;
+const GIB = 1024 * MIB;
 export const SINGLE_FILE_CEILING = 200 * MIB;
+/** Past either, nothing lets a folder in (`Thresholds::V1` in crates/kernel/src/local/scan.rs). */
+export const MOST_FILES = 20_000;
+export const MOST_BYTES = 2 * GIB;
+/** Room an import needs, as the kernel counts it (`needed_bytes` in crates/kernel/src/local/volume.rs). */
+export const neededBytes = (content: number) => content * 3 + 2 * GIB;
 
 export type FolderStep = 'checking' | 'unsupported' | 'noGit' | 'consent' | 'running' | 'ask' | 'tooLarge' | 'failed' | 'report';
 
@@ -44,15 +50,18 @@ export function folderName(path: string): string {
 export const CONSENT_TITLE = '把这个文件夹交给成员？';
 
 /** Everything the user agrees to before the internal copy is made; the panel shows exactly these lines. */
-export function consentLines(path: string, dataDir: string): string[] {
+export function consentLines(path: string, dataDir: string, volume?: LocalProjectVolume): string[] {
   return [
     `文件夹：${path}`,
-    `我们会在这台电脑上给它存一份内部副本（放在 ${dataDir}）。请留出大约文件夹大小 3 倍再加 2 GB 的空间。`,
-    '成员只改副本。检查和复核都通过后，才把改动写回你的文件夹；你自己改过的内容不会被直接覆盖。',
-    '写回的那一瞬间，文件旁边会短暂出现一个以点开头的临时文件，写完就没有了。除此之外，不会往你的文件夹里放别的东西。',
-    '默认不复制：依赖和构建产物（例如 node_modules）、.env 等可能含密码的文件、超过 50 MB 的文件、只在云端的文件和快捷方式。导入后会分类列给你看，疑似敏感的可以逐个勾选纳入。',
-    '如果文件夹在 exFAT 或 FAT32 的 U 盘、移动硬盘上，可以导入，但改动写不回去。',
-    '如果这是搬过家或改过名的旧项目：这里算一个新位置，需要重新导入；旧对话没有丢，还在原来的路径下。',
+    `我们会把里面的文件另存一份到本软件自己的文件夹（${dataDir}），成员只在这一份上改。请留出大约文件夹大小 3 倍再加 2 GB 的空间${
+      typeof volume?.freeBytes === 'number' ? `，那块磁盘现在还剩 ${sizeText(volume.freeBytes)}` : ''}。`,
+    '检查和复核都通过后，才把改动写回你的文件夹；你自己改过的内容不会被直接覆盖。',
+    '写回的那一瞬间，文件旁边会短暂出现一个以点开头的隐藏临时文件，写完就没有了。除此之外，不会往你的文件夹里放别的东西。',
+    '默认不会另存：依赖和构建产物（例如 node_modules）、.env 等可能含密码的文件、超过 50 MB 的文件、只在云端的文件和快捷方式。导入后会分类列给你看，疑似敏感的可以逐个勾选纳入。',
+    volume?.writeBack === 'no'
+      ? `这个文件夹所在的磁盘${volume.fileSystem ? `是 ${volume.fileSystem} 格式，` : ''}不支持安全写回：可以导入，但成员的改动写不回去。`
+      : '如果文件夹在 exFAT 或 FAT32 的 U 盘、移动硬盘上，可以导入，但改动写不回去。',
+    '如果这是搬过家或改过名的旧项目：这是一个新位置，需要重新导入。旧对话没有丢，还在原来的路径下。',
   ];
 }
 
@@ -65,8 +74,8 @@ export function askLines(project: LocalProject): string[] {
   return [
     `文件夹：${project.path}`,
     `它有 ${countText(ask.files)} 个文件，共 ${sizeText(ask.bytes)}（已经去掉不复制的内容）。`,
-    '首次导入会比较久，成员每次开工也会慢一些，可能因为准备太久而失败。',
-    '这次确认只对这一次导入有效；以后刷新时如果仍然这么大，会再问你一次。',
+    `导入会比较久，大约要占用 ${sizeText(neededBytes(ask.bytes))} 的空间；成员每次开工也会慢一些，可能因为准备太久而失败。`,
+    '你同意后，以后刷新只要不超过现在这个大小就不再问；以后变得更大时会再问你一次。',
   ];
 }
 
@@ -83,9 +92,9 @@ export function progressText(project: LocalProject): string {
     case 'COPYING':
       return `正在复制：${countText(p.files)} / ${countText(p.totalFiles ?? 0)} 个文件 · ${sizeText(p.bytes)}`;
     case 'RECORDING':
-      return '正在整理副本，文件多时要等一会儿…';
+      return '文件已经复制完，正在整理，文件多时要等一会儿…';
     case 'DELETING':
-      return '正在删除内部副本…';
+      return '正在删除给成员用的那一份…';
     default:
       return p.files > 0 ? `正在读取文件夹：${countText(p.files)} 个文件 · ${sizeText(p.bytes)}` : '正在读取文件夹…';
   }
@@ -98,9 +107,96 @@ export function progressShare(project: LocalProject): number | null {
   return Math.min(1, p.files / p.totalFiles);
 }
 
+/** The phase alone, for screen readers: the counting line changes every second and is not announced. */
+export function phaseText(project: LocalProject): string {
+  switch (project.status) {
+    case 'COPYING': return '正在复制文件';
+    case 'RECORDING': return '正在整理';
+    case 'DELETING': return '正在删除';
+    default: return '正在读取文件夹';
+  }
+}
+
+/** Rough time left while files are copied, once there is enough to go by; '' otherwise. */
+export function remainingText(project: LocalProject, now: number): string {
+  const share = progressShare(project);
+  const p = project.progress;
+  if (!p || share === null) return '';
+  const done = Math.min(share, p.totalBytes ? p.bytes / p.totalBytes : 1);
+  const spent = now - p.startedAt;
+  if (done < 0.05 || spent < 5000) return '';
+  const minutes = Math.ceil((spent * (1 - done)) / done / 60000);
+  return minutes <= 1 ? '不到 1 分钟就好' : `大约还要 ${countText(minutes)} 分钟`;
+}
+
+/** Why the last import, refresh or delete did not end well, in the panel's own words. */
+export function problemText(problem: NonNullable<LocalProject['problem']>): string {
+  switch (problem.code) {
+    case 'LOCAL_PROJECT_TOO_LARGE': return '这个文件夹太大，不能导入。';
+    case 'LOCAL_PROJECT_DISK_FULL': return '磁盘空间不够，这次已经撤销。清理出一些空间后再试。';
+    case 'LOCAL_PROJECT_CANCELLED': return '你取消了这次读取。';
+    case 'LOCAL_PROJECT_INTERRUPTED': return '上次导入没有做完就停下了，需要重新导入。';
+    case 'LOCAL_PROJECT_CHANGED': return '你改了要导入的内容，需要重新读取一次。';
+    case 'LOCAL_PROJECT_COPY_FAILED': return '文件没有另存成功。请再试一次；如果总是这样，重启本软件后再试。';
+    case 'LOCAL_PROJECT_DELETE_FAILED': return '给成员用的那一份没有删干净。关掉可能正在用它的程序，再试一次。';
+    case 'LOCAL_FOLDER_MISSING': return '文件夹找不到了，可能被移动、改名或删除。如果是搬走了，请打开新位置：那是一个新位置，需要重新导入；旧对话没有丢，还在原来的路径下。';
+    case 'LOCAL_FOLDER_IS_GIT': return '这个文件夹现在在一个 Git 仓库里，不再按普通文件夹读取。';
+    case 'LOCAL_FOLDER_UNREADABLE': return '读不了这个文件夹，请检查权限。';
+    default: return problem.message;
+  }
+}
+
+/** What the kernel measured about the disk, when it means trouble; nothing while it is unknown. */
+export function volumeWarnings(volume: LocalProjectVolume | null): string[] {
+  if (!volume) return [];
+  const out: string[] = [];
+  if (volume.enough === false && volume.freeBytes !== null && volume.neededBytes !== null) {
+    out.push(`磁盘空间不够：大约需要 ${sizeText(volume.neededBytes)}，现在只剩 ${sizeText(volume.freeBytes)}。`);
+  }
+  if (volume.writeBack === 'no') out.push(`这个文件夹所在的磁盘${volume.fileSystem ? `（${volume.fileSystem} 格式）` : ''}不支持安全写回，成员的改动写不回去。`);
+  return out;
+}
+
+/** How large the refused folder is, and the limits. */
+export function tooLargeText(report: LocalProjectReport | null): string {
+  const limit = `最多能导入 ${countText(MOST_FILES)} 个文件、共 ${sizeText(MOST_BYTES)}`;
+  if (!report) return `${limit}。把用不着的大文件夹去掉，再重新导入。`;
+  return `${limit}。这个文件夹${report.truncated ? '至少' : ''}有 ${countText(report.totalFiles)} 个文件、共 ${sizeText(report.totalBytes)}（已经去掉默认不另存的内容）。`;
+}
+
+/** What would be left without the picked folders. */
+export function leftAfter(report: LocalProjectReport, picked: readonly string[]): string {
+  const gone = report.largestDirs.filter(d => picked.includes(d.path));
+  if (!gone.length) return '';
+  if (report.truncated) return '文件太多，没有全部数完；去掉勾选的之后再数一次。';
+  const files = report.totalFiles - gone.reduce((n, d) => n + d.files, 0);
+  const bytes = report.totalBytes - gone.reduce((n, d) => n + d.bytes, 0);
+  return `去掉勾选的，还剩 ${countText(files)} 个文件、共 ${sizeText(bytes)}${files > MOST_FILES || bytes > MOST_BYTES ? '，仍然超过上限，还要再去掉一些' : ''}。`;
+}
+
+export type GitPlatform = 'windows' | 'macos' | 'linux';
+
+/** How to install Git, step by step, for someone who never heard of it. */
+export function gitSteps(platform: GitPlatform): string[] {
+  const last = '装好后回到这里，点「再检查一次」。如果还是说没有，把本软件完全退出再打开。';
+  switch (platform) {
+    case 'windows':
+      return ['点「去下载 Git」，在打开的网页里选 Windows，下载安装程序。', '双击下载好的安装程序，每一步都用默认选项，一直点 Next，最后点 Install。', last];
+    case 'macos':
+      return ['打开「终端」（在启动台里搜“终端”），输入 xcode-select --install，按回车。', '在弹出的窗口里点「安装」，等它装完。', last];
+    default:
+      return ['打开终端，用系统自带的方式安装，例如 Ubuntu / Debian 输入 sudo apt install git，Fedora 输入 sudo dnf install git。', last];
+  }
+}
+
 /** A rule that leaves out exactly this folder of the project (special characters escaped). */
 export function ignoreRuleFor(path: string): string {
   return '/' + path.replace(/[\\*?[\]{} ]/g, '\\$&');
+}
+
+/** A stored rule as the user knows it: the folder's own path when `ignoreRuleFor` made it. */
+export function ruleText(rule: string): string {
+  return rule.startsWith('/') && rule.endsWith('/') ? rule.slice(1).replace(/\\([\\*?[\]{} ])/g, '$1') : rule;
 }
 
 export interface LeftOutSection {
@@ -111,12 +207,12 @@ export interface LeftOutSection {
 }
 
 const LEFT_OUT: Array<Pick<LeftOutSection, 'key' | 'title' | 'hint'>> = [
-  { key: 'sensitive', title: '疑似敏感的文件', hint: '名字看起来像密码或密钥，成员看不到。确认没问题的可以逐个勾选纳入；勾选文件夹会纳入里面的文件，其中名字敏感的仍会单独列出。' },
+  { key: 'sensitive', title: '疑似敏感的文件', hint: '名字看起来像密码或密钥，所以没有交给成员。确认没问题的可以逐个勾选纳入，纳入后成员和它们用的模型服务都能看到内容。勾选文件夹会纳入里面的文件，其中名字敏感的仍会单独列出。' },
   { key: 'tooLarge', title: '太大的文件', hint: '超过单个文件上限，成员看不到。' },
-  { key: 'cloudOnly', title: '只在云端的文件', hint: '读取会触发下载，所以没有碰。先在网盘里把它们下载到本机，再刷新。' },
-  { key: 'unreadable', title: '读不到的文件', hint: '正被别的程序占用或没有权限。处理好之后再刷新。' },
+  { key: 'cloudOnly', title: '只在云端的文件', hint: '读取会触发下载，所以没有碰。先在网盘里把它们下载到本机，再重新读取。' },
+  { key: 'unreadable', title: '读不到的文件', hint: '正被别的程序占用或没有权限。处理好之后再重新读取。' },
   { key: 'links', title: '快捷方式和链接', hint: '不会跟着链接去别的地方，也不能纳入。' },
-  { key: 'unsupportedNames', title: '名字无法识别的文件', hint: '改成普通的名字后再刷新。' },
+  { key: 'unsupportedNames', title: '名字无法识别的文件', hint: '改成普通的名字后再重新读取。' },
 ];
 
 /** The kinds of left-out files that occur, in a fixed order. Files already ticked are listed first. */
@@ -126,7 +222,7 @@ export function leftOutSections(report: LocalProjectReport, include: readonly st
 }
 
 const NOTES: Array<{ key: keyof LocalProjectReport['notes']; text: (n: string) => string }> = [
-  { key: 'kept', text: n => `${n} 个文件这次读不到，副本里保留的是上次的内容` },
+  { key: 'kept', text: n => `${n} 个文件这次读不到，成员看到的还是上次的内容` },
   { key: 'nestedRepos', text: n => `${n} 个子文件夹自己带版本记录，写回时会改到它们的文件` },
   { key: 'readOnly', text: n => `${n} 个文件是只读的，写回时不会改它们` },
   { key: 'hardLinks', text: n => `${n} 个文件和别处共用同一份内容，写回时不会改它们` },
@@ -151,8 +247,11 @@ export function canRaiseLimit(project: LocalProject, report: LocalProjectReport)
 }
 
 /** What the ticks change, or `null` when they change nothing. */
-export function reportChange(project: LocalProject, ticked: readonly string[], raiseLimit: boolean): UpdateLocalProjectRequest | null {
+export function reportChange(
+  project: LocalProject, ticked: readonly string[], raiseLimit: boolean, restored: readonly string[] = [],
+): UpdateLocalProjectRequest | null {
   const change: UpdateLocalProjectRequest = {};
+  if (project.ignore.some(rule => restored.includes(rule))) change.ignore = project.ignore.filter(rule => !restored.includes(rule));
   if (ticked.length !== project.include.length || ticked.some(p => !project.include.includes(p))) change.include = [...ticked];
   if (raiseLimit && project.singleFileBytes < SINGLE_FILE_CEILING) change.singleFileBytes = SINGLE_FILE_CEILING;
   return Object.keys(change).length ? change : null;
