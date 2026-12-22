@@ -101,9 +101,10 @@ test('over an hour in every office: at most two walk, on the floor all the way, 
 
 test('off the floor a pet only lies on a free seat of the sofa, or a cat sits on an empty desk; nobody is sat on', () => {
   const seen = new Set<string>();
-  for (const level of LEVELS) {
-    const s = scene(level);
-    for (let slot = 0; slot < 150; slot++) for (const [id, g] of petGoals(input(s, T0 + slot * IDLE_SLOT_MS))) {
+  // A full lounge and an almost empty one.
+  for (const level of LEVELS) for (const n of [12, 4]) {
+    const s = scene(level, n);
+    for (let slot = 0; slot < 100; slot++) for (const [id, g] of petGoals(input(s, T0 + slot * IDLE_SLOT_MS))) {
       if (g.why === 'home') continue;
       for (const p of s.people) assert.ok(Math.hypot(p.spot.x - g.x, p.spot.z - g.z) > 0.28, `L${level}: ${g.name} on ${p.id}`);
       if (g.y === 0) {

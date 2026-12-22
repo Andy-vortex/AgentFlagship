@@ -362,7 +362,6 @@ export function petGoals(input: PetInput): Map<string, PetGoal> {
         return { x: seat.x, y: SOFA_Y, z: plan.sofa.z + 0.03, heading: 0.5, act: idleHash(pet.id, turn, 'asleep') % 2 ? 'nap' : 'lie', why, name: `sofa:${seat.x},${seat.z}` };
       }
       if (why === 'desk') {
-        if (!isCat(pet.kind)) return null;
         const desk = shuffled(plan.emptyDesks, d => `${d.row},${d.col}`).find(d => freeOf(d) && nearestCell(floor, floor.open, d.x, d.z, DESK_REACH) >= 0);
         if (!desk) return null;
         return { x: desk.x - 0.12, y: DESK_Y, z: desk.z + 0.1, heading: 0.25, act: 'sit', why, name: `desk:${desk.row},${desk.col}` };

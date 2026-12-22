@@ -1808,6 +1808,92 @@ def scene_accessories(s, turn):
     run_scene(s, 'office3d-accessories', body, console_ok=world_404)
 
 
+PET_KINDS = (('orange-cat', '橘猫'), ('tuxedo-cat', '黑白猫'), ('shiba', '柴犬'), ('corgi', '柯基'), ('goldfish', '金鱼缸'), ('parrot', '鹦鹉'))
+GEAR = [('chair.cushion.coral', 'monitor.dual.white', 'deskset.drawers.mint'), ('chair.modern.blue', 'monitor.dual-arm.silver', 'deskset.corner.oak'),
+        ('chair.ergonomic.teal', 'monitor.ultrawide.black', 'deskset.solid-wood.walnut'), ('chair.gaming.red', 'monitor.triple.black', 'deskset.standing.white')]
+
+
+def gear_looks():
+    """The 20 stand-in people, each with one of the four sets of chair, screens and desk."""
+    return [{'agentId': who, 'equipment': dict(zip(('chair', 'monitor', 'deskset'), GEAR[i % 4]))} for i, who in enumerate(sorted(ACCESSORY_TEAM))]
+
+
+def scene_pets(s):
+    """SW-B: the six pets close by, stroked by key, and everybody's own desk (page switches __AO_OFFICE3D_PETS__ and
+    __AO_OFFICE3D_LOOKS__; pets given a place stay there)."""
+    def pets_open(level, pets):
+        close_stage(s)
+        s.page.evaluate('pets => { window.__AO_OFFICE3D_PETS__ = pets; }', pets)
+        wings_open(s, level)
+        expect(tid(s, 'office3d-pet-key')).to_have_count(len(pets))
+
+    def closer(turns):
+        box = tid(s, 'office3d').locator('canvas').bounding_box()
+        for _ in range(turns):
+            s.page.evaluate("""([x, y]) => document.querySelector('[data-testid=office3d] canvas').dispatchEvent(
+              new WheelEvent('wheel', { deltaY: -120, clientX: x, clientY: y, bubbles: true, cancelable: true }))""",
+              [box['x'] + box['width'] / 2, box['y'] + box['height'] / 2])
+        s.page.wait_for_timeout(900)
+
+    def body(scene):
+        acts = ('stand', 'sit', 'lie', 'sit', 'stand', 'stand')
+        for (kind, label), act in zip(PET_KINDS, acts):
+            pets_open(2, [{'kind': kind, 'x': -2.4, 'z': 0.9, 'heading': 0.5, 'act': act}])
+            wings_key_shot(s, scene, '4', 'lounge', f'office3d-pets-{kind}-lounge-light-1440')
+            closer(40)
+            s.shot(scene, f'office3d-pets-{kind}-close-light-1440')
+            # Stroked by key: said in words for a screen reader, shown over the pet for everybody else.
+            key = tid(s, 'office3d-pet-key')
+            expect(key).to_have_text('摸摸' + label)
+            key.focus()
+            expect(tid(s, 'office3d-pet-tag')).to_contain_text(label)
+            s.page.keyboard.press('Enter')
+            expect(tid(s, 'office3d-pet-said')).not_to_be_empty()
+            s.page.wait_for_timeout(500)
+            s.shot(scene, f'office3d-pets-{kind}-stroked-light-1440')
+            expect(tid(s, 'office3d-pet-said')).to_be_empty(timeout=5000)
+        # Four that go where they like, and everybody's own desk.
+        pets_open(2, ['orange-cat', 'shiba', 'goldfish', 'parrot'])
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-pets-gear-{theme}-1440'))
+        wings_key_shot(s, scene, '1', 'desks', 'office3d-gear-desks-light-1440')
+        closer(14)
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-gear-desks-close-{theme}-1440'))
+        wings_key_shot(s, scene, '4', 'lounge', 'office3d-pets-home-light-1440')
+        pets_open(6, ['orange-cat', 'tuxedo-cat', 'shiba', 'corgi'])
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-pets-gear-L6-{theme}-1440'))
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; delete window.__AO_OFFICE3D_PETS__; }')
+    run_scene(s, 'office3d-pets', body, console_ok=world_404)
+
+
+def scene_pets_bought(s):
+    """SW-B: a pet bought with the treasury in the shop is in the office at once, and there again after a reload."""
+    def body(scene):
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-pets', 'salaries': [
+            {'taskId': f'pets-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-pets'}
+            for n in range(1200)]})
+        s.pump()
+        open_3d(s)
+        expect(tid(s, 'office3d-pet-key')).to_have_count(0)
+        tid(s, 'office3d-shop-btn').click()
+        for tab, item in (('room', 'room.open-plan'), ('room', 'room.lounge'), ('facility', 'facility.pet-corner'), ('pet', 'pet.corgi')):
+            tid(s, 'shop-tab-' + tab).click()
+            row = s.page.locator(f'[data-testid=shop-item][data-item-id="{item}"]')
+            row.get_by_test_id('shop-buy').click()
+            row.get_by_test_id('shop-confirm-buy').click()
+            expect(row.get_by_test_id('shop-result')).to_be_visible()
+            s.pump()
+        s.page.wait_for_timeout(1500)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-pet-bought-{theme}-1440'))
+        s.page.get_by_role('button', name='关闭商店').click()
+        expect(tid(s, 'office3d-pet-key')).to_have_text('摸摸柯基')
+        s.page.reload()
+        connect(s.page, s.kernel.tmp)
+        open_3d(s)
+        expect(tid(s, 'office3d-pet-key')).to_have_text('摸摸柯基')
+    run_scene(s, 'pets-bought', body, allow=[('POST', '/api/world/purchases')])
+
+
 # ── run ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 failed = False
@@ -1926,6 +2012,16 @@ with sync_playwright() as api:
                 pages.append(ac)
                 scene_accessories(ac, turn)
                 ac.close()
+        if not only or 'office3d-pets' in only:
+            pt = Shots(browser, advice, 'off', clock + f'window.__AO_OFFICE3D_TEAM__ = 20;window.__AO_OFFICE3D_LOOKS__ = {json.dumps(gear_looks())};', 'pets')
+            pages.append(pt)
+            scene_pets(pt)
+            pt.close()
+        if not only or 'pets-bought' in only:
+            keeper = World(); worlds.append(keeper)
+            kept = Shots(browser, advice, keeper, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'pets-bought'); pages.append(kept)
+            scene_pets_bought(kept)
+            kept.close()
         if not only or 'office3d-states' in only:
             states = Kernel('STATES'); kernels.append(states)
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)
