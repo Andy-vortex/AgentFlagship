@@ -2,12 +2,13 @@
 // draws each one, the default look picked from the member id, and how a world profile from the kernel
 // (which may be missing, partial or name keys this build does not know) becomes the final look.
 //
-// Six places make up a look: the base character (WorldMemberProfile.characterKey, a catalog item of
-// category 'character') and five equipment slots: top colour, bottom colour, headwear, glasses and a
-// desk ornament. The kernel stores keys as opaque strings; only this file gives them a meaning. A key
+// Seven places make up a look: the base character (WorldMemberProfile.characterKey, a catalog item of
+// category 'character') and six equipment slots: top colour, bottom colour, headwear, face (glasses, a
+// mask, a blush), something held in the hand and a desk ornament. The kernel stores keys as opaque strings; only this file gives them a meaning. A key
 // the registry does not know falls back to the default for its place, never an error, so a catalog that
 // is newer than the UI still renders. Pure (no three, no React); covered by test/office3d/appearance.test.ts.
-import type { ApparelSlot, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import type { ApparelSlot, EquippedItem, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import type { ACCESSORY_MODELS } from './furniture.ts';
 import { CHARACTER_MODELS, assignCharacterModels, stableHash, type CharacterModel } from './profile.ts';
 
 /** The five equipment slots, in the order of ApparelSlot (packages/shared/src/world.ts). */
@@ -16,8 +17,12 @@ export const SLOTS = ['top', 'bottom', 'head', 'face', 'desk'] as const satisfie
 const SLOTS_COVER_ALL: Record<ApparelSlot, true> = { top: true, bottom: true, head: true, face: true, desk: true };
 void SLOTS_COVER_ALL;
 
-/** A place in a look: the base character or one of the equipment slots. */
-export type LookPlace = 'character' | ApparelSlot;
+/** The slots a look reads: the apparel slots and the hand (an EquipmentSlot that is not an ApparelSlot). */
+export type LookSlot = ApparelSlot | 'hand';
+export const LOOK_SLOTS: readonly LookSlot[] = [...SLOTS, 'hand'];
+
+/** A place in a look: the base character or one of the slots. */
+export type LookPlace = 'character' | LookSlot;
 
 /** `<a>.<b>.<c>`: lower-case letters, digits and '-', at most 64 characters. */
 export const ASSET_KEY_PATTERN = /^[a-z0-9-]+\.[a-z0-9-]+\.[a-z0-9-]+$/;
@@ -27,15 +32,26 @@ export function isAssetKey(key: unknown): key is string {
   return typeof key === 'string' && key.length <= ASSET_KEY_MAX && ASSET_KEY_PATTERN.test(key);
 }
 
-/** Procedural headwear and glasses: built in scene/Accessories.tsx, worn on the head bone. */
-export type WearableShape = 'cap' | 'beanie' | 'headphones' | 'party-hat' | 'glasses-round' | 'glasses-square';
-/** Procedural desk ornaments: built in scene/Accessories.tsx, stood on a desk at a place the layout gives. */
+/** Procedural headwear and things on the face: built in scene/accessoryShapes.ts, worn on the head bone. */
+export type HeadShape = 'cap' | 'beanie' | 'headphones' | 'party-hat' | 'bucket-hat' | 'beret' | 'flower-crown' | 'cat-ears'
+  | 'bunny-ears' | 'chef-hat' | 'santa-hat' | 'pumpkin-hat' | 'crown';
+export type FaceShape = 'glasses-round' | 'glasses-square' | 'glasses-heart' | 'monocle' | 'face-mask' | 'cat-muzzle' | 'blush' | 'freckles';
+export type WearableShape = HeadShape | FaceShape;
+/** How dark a character's skin is; decides the colour of what is painted straight onto it. */
+export type SkinTone = 'light' | 'tan' | 'dark';
+/** Procedural things held in the right hand (put on the desk while sitting at it). */
+export type HandShape = 'mug' | 'thermos' | 'bubble-tea' | 'tablet' | 'notebook' | 'book' | 'fan' | 'balloon';
+/** The models of the character pack worn on the face (logic/furniture.ts allow-lists them). */
+export type AccessoryModel = (typeof ACCESSORY_MODELS)[number];
+/** Procedural desk ornaments: built in scene/accessoryShapes.ts, stood on a desk at a place the layout gives. */
 export type OrnamentShape = 'cactus' | 'trophy' | 'duck';
 
 export type AppearanceEntry =
   | { key: string; place: 'character'; label: string; kind: 'model'; model: CharacterModel }
   | { key: string; place: 'top' | 'bottom'; label: string; kind: 'palette'; color: string }
-  | { key: string; place: 'head' | 'face'; label: string; kind: 'procedural'; shape: WearableShape; color: string }
+  | { key: string; place: 'head' | 'face'; label: string; kind: 'procedural'; shape: WearableShape; color: string; accent: string }
+  | { key: string; place: 'face'; label: string; kind: 'accessory-model'; model: AccessoryModel; color: string; accent: string }
+  | { key: string; place: 'hand'; label: string; kind: 'procedural'; shape: HandShape; color: string; accent: string }
   | { key: string; place: 'desk'; label: string; kind: 'procedural'; shape: OrnamentShape; color: string };
 
 /**
@@ -50,6 +66,13 @@ const CHARACTER_LABELS: Record<string, string> = {
   'female-a': '女生 A', 'female-b': '女生 B', 'female-c': '女生 C', 'female-d': '女生 D',
   'male-a': '男生 A', 'male-b': '男生 B', 'male-c': '男生 C', 'male-d': '男生 D',
 };
+
+/** Skin of the characters, by file name; everybody else is light. */
+const SKIN: Readonly<Record<string, SkinTone>> = { 'female-a': 'dark', 'male-a': 'dark', 'female-c': 'tan' };
+
+export function skinToneOf(model: string): SkinTone {
+  return SKIN[model.slice(model.lastIndexOf('/') + 1).replace(/^character-|\.glb$/g, '')] ?? 'light';
+}
 
 /** Character key of a model path, e.g. /models/characters/character-female-a.glb → character.female-a.default. */
 export function characterKeyOf(model: CharacterModel): string {
@@ -72,6 +95,43 @@ export const BOTTOM_COLORS: ReadonlyArray<[variant: string, label: string, hex: 
   ['olive', '橄榄绿下装', '#6b7a46'], ['burgundy', '酒红下装', '#7d3a4a'],
 ];
 
+type Worn<S> = readonly [key: string, label: string, shape: S, color: string, accent: string];
+
+/** Headwear: key without its place, label, shape, colour and second colour. */
+const HEADWEAR: readonly Worn<HeadShape>[] = [
+  ['cap.blue', '蓝色棒球帽', 'cap', '#3f6fd1', '#2b4f9e'], ['cap.red', '红色棒球帽', 'cap', '#d9534f', '#fbf4e6'],
+  ['cap.mint', '薄荷绿棒球帽', 'cap', '#74cfae', '#f6fbf7'], ['cap.black', '黑色棒球帽', 'cap', '#33363d', '#f2b63c'],
+  ['beanie.red', '红色毛线帽', 'beanie', '#d9534f', '#b93f3e'], ['beanie.mustard', '姜黄毛线帽', 'beanie', '#e6ae3c', '#c98f24'],
+  ['beanie.navy', '藏青毛线帽', 'beanie', '#3f5590', '#e8e4da'], ['beanie.lilac', '香芋紫毛线帽', 'beanie', '#b79ae0', '#f3ecfb'],
+  ['headphones.black', '黑色耳机', 'headphones', '#2f3238', '#d9534f'], ['headphones.white', '白色耳机', 'headphones', '#eef0f4', '#6cb6e4'],
+  ['headphones.pink', '粉色耳机', 'headphones', '#f49ab8', '#fff1f5'],
+  ['party-hat.yellow', '黄色派对帽', 'party-hat', '#f2c84b', '#e2533f'], ['party-hat.rainbow', '蓝粉派对帽', 'party-hat', '#58b7e6', '#f58fb4'],
+  ['bucket-hat.sand', '米色渔夫帽', 'bucket-hat', '#dcc59a', '#8a6b45'], ['beret.wine', '酒红贝雷帽', 'beret', '#a83a4c', '#7c2836'],
+  ['flower-crown.spring', '春日花环', 'flower-crown', '#f58fb4', '#ffb25c'], ['cat-ears.black', '猫耳发箍', 'cat-ears', '#3a3a44', '#ff9fb6'],
+  ['bunny-ears.white', '兔耳发箍', 'bunny-ears', '#fdfaf6', '#ffb3c6'], ['chef-hat.white', '厨师帽', 'chef-hat', '#ffffff', '#e2533f'],
+  ['santa-hat.red', '圣诞帽', 'santa-hat', '#d8403f', '#ffffff'], ['pumpkin-hat.orange', '南瓜帽', 'pumpkin-hat', '#ee8a35', '#5f7d3c'],
+  ['crown.jewel', '宝石皇冠', 'crown', '#f0bb3a', '#a5324e'],
+];
+
+/** Things on the face, drawn by code. */
+const FACEWEAR: readonly Worn<FaceShape>[] = [
+  ['glasses.round', '圆框眼镜', 'glasses-round', '#3a3027', '#3a3027'], ['glasses.round-gold', '金色圆框眼镜', 'glasses-round', '#d9a33a', '#d9a33a'],
+  ['glasses.round-rose', '玫红圆框眼镜', 'glasses-round', '#d8527c', '#d8527c'],
+  ['glasses.square', '方框眼镜', 'glasses-square', '#1f2228', '#1f2228'], ['glasses.square-blue', '蓝色方框眼镜', 'glasses-square', '#3f74d6', '#3f74d6'],
+  ['glasses.square-tortoise', '玳瑁方框眼镜', 'glasses-square', '#9c5a2a', '#9c5a2a'],
+  ['glasses.heart', '爱心眼镜', 'glasses-heart', '#e8436f', '#ff9dbb'], ['monocle.gold', '单片眼镜', 'monocle', '#dba638', '#fff0c2'],
+  ['mask.blue', '口罩', 'face-mask', '#a9d6ee', '#ffffff'], ['cat-muzzle.cream', '小猫口鼻贴', 'cat-muzzle', '#fff4e2', '#f58fa6'],
+  ['blush.pink', '腮红贴', 'blush', '#ff8fa3', '#ff7088'], ['freckles.brown', '雀斑贴', 'freckles', '#a5562f', '#a5562f'],
+];
+
+/** Things held in the hand. */
+const HANDHELD: readonly Worn<HandShape>[] = [
+  ['mug.coffee', '咖啡杯', 'mug', '#f6efe2', '#e2533f'], ['thermos.green', '保温杯', 'thermos', '#4f9a86', '#e8e4da'],
+  ['bubble-tea.milk', '奶茶', 'bubble-tea', '#e3bd8f', '#f27d9b'], ['tablet.silver', '平板', 'tablet', '#c9d0dc', '#5b8def'],
+  ['notebook.teal', '笔记本', 'notebook', '#3da08f', '#f2b63c'], ['book.red', '书', 'book', '#c8504a', '#f2c84b'],
+  ['fan.sky', '手持小风扇', 'fan', '#7cc4ea', '#f58fb4'], ['balloon.red', '气球', 'balloon', '#f0524f', '#f2c84b'],
+];
+
 function buildRegistry(): Record<string, AppearanceEntry> {
   const entries: AppearanceEntry[] = [
     ...CHARACTER_MODELS.map((model): AppearanceEntry => {
@@ -80,12 +140,10 @@ function buildRegistry(): Record<string, AppearanceEntry> {
     }),
     ...TOP_COLORS.map(([v, label, color]): AppearanceEntry => ({ key: `top.shirt.${v}`, place: 'top', label, kind: 'palette', color })),
     ...BOTTOM_COLORS.map(([v, label, color]): AppearanceEntry => ({ key: `bottom.pants.${v}`, place: 'bottom', label, kind: 'palette', color })),
-    { key: 'head.cap.blue', place: 'head', label: '蓝色棒球帽', kind: 'procedural', shape: 'cap', color: '#3f6fd1' },
-    { key: 'head.beanie.red', place: 'head', label: '红色毛线帽', kind: 'procedural', shape: 'beanie', color: '#d9534f' },
-    { key: 'head.headphones.black', place: 'head', label: '黑色耳机', kind: 'procedural', shape: 'headphones', color: '#2f3238' },
-    { key: 'head.party-hat.yellow', place: 'head', label: '黄色派对帽', kind: 'procedural', shape: 'party-hat', color: '#f2c84b' },
-    { key: 'face.glasses.round', place: 'face', label: '圆框眼镜', kind: 'procedural', shape: 'glasses-round', color: '#3a3027' },
-    { key: 'face.glasses.square', place: 'face', label: '方框眼镜', kind: 'procedural', shape: 'glasses-square', color: '#1f2228' },
+    ...HEADWEAR.map(([k, label, shape, color, accent]): AppearanceEntry => ({ key: `head.${k}`, place: 'head', label, kind: 'procedural', shape, color, accent })),
+    ...FACEWEAR.map(([k, label, shape, color, accent]): AppearanceEntry => ({ key: `face.${k}`, place: 'face', label, kind: 'procedural', shape, color, accent })),
+    { key: 'face.sunglasses.black', place: 'face', label: '墨镜', kind: 'accessory-model', model: '/models/characters/aid-sunglasses.glb', color: '#22252c', accent: '#3c4a63' },
+    ...HANDHELD.map(([k, label, shape, color, accent]): AppearanceEntry => ({ key: `hand.${k}`, place: 'hand', label, kind: 'procedural', shape, color, accent })),
     { key: 'desk.cactus.green', place: 'desk', label: '小仙人掌', kind: 'procedural', shape: 'cactus', color: '#4f9a5a' },
     { key: 'desk.trophy.gold', place: 'desk', label: '金色奖杯', kind: 'procedural', shape: 'trophy', color: '#e2b23c' },
     { key: 'desk.duck.yellow', place: 'desk', label: '小黄鸭', kind: 'procedural', shape: 'duck', color: '#f5d142' },
@@ -101,7 +159,7 @@ export function placeOfKey(key: string): LookPlace | null {
   if (!isAssetKey(key)) return null;
   const head = key.slice(0, key.indexOf('.'));
   if (head === 'character') return 'character';
-  return (SLOTS as readonly string[]).includes(head) ? (head as ApparelSlot) : null;
+  return (LOOK_SLOTS as readonly string[]).includes(head) ? (head as LookSlot) : null;
 }
 
 /** The registry entry of `key` when it exists and belongs to `place`; otherwise null. */
@@ -118,6 +176,7 @@ export interface Appearance {
   bottom: string;
   head: string | null;
   face: string | null;
+  hand: string | null;
   /** null: the desk shows the things picked by deskProps(memberId) in logic/layout.ts. */
   desk: string | null;
 }
@@ -130,8 +189,8 @@ function pick<T>(list: readonly T[], hash: number, shift: number): T {
 /**
  * Default look of one member, from its id alone: the same on every machine and in every session.
  * The character is the one the id prefers (stableHash % 8), which is what assignCharacterModels gives a
- * member whose preferred model is free; use defaultAppearances for a whole team. Headwear, glasses and
- * desk ornament are not worn by default.
+ * member whose preferred model is free; use defaultAppearances for a whole team. Headwear, face, hand and
+ * desk stay empty by default.
  */
 export function defaultAppearance(agentId: string): Appearance {
   const h = stableHash(agentId);
@@ -141,6 +200,7 @@ export function defaultAppearance(agentId: string): Appearance {
     bottom: `bottom.pants.${pick(BOTTOM_COLORS, h, 16)[0]}`,
     head: null,
     face: null,
+    hand: null,
     desk: null,
   };
 }
@@ -158,7 +218,10 @@ export function defaultAppearances(ids: readonly string[]): Map<string, Appearan
 }
 
 /** The part of a world profile that decides the look; extra fields are ignored. */
-export type LookProfile = Pick<WorldMemberProfile, 'characterKey' | 'equipment'>;
+export interface LookProfile {
+  characterKey: WorldMemberProfile['characterKey'];
+  equipment: Partial<Record<LookSlot, EquippedItem>>;
+}
 
 export interface ResolveOptions {
   /** The default look to fill in from; defaultAppearance(agentId) when absent. */
@@ -185,7 +248,7 @@ export function resolveAppearance(profile: LookProfile | undefined | null, agent
     else options.onUnknown?.(key, 'character');
   }
   const equipment = profile.equipment && typeof profile.equipment === 'object' ? profile.equipment : {};
-  for (const slot of SLOTS) {
+  for (const slot of LOOK_SLOTS) {
     const item = equipment[slot];
     if (!item) continue;
     const key = typeof item.assetKey === 'string' ? item.assetKey : '';
@@ -221,23 +284,25 @@ export function paletteColor(key: string | null, slot: 'top' | 'bottom'): string
 
 // ---- Test and demo data -------------------------------------------------------------------------
 
+type DemoProfile = Omit<WorldMemberProfile, 'equipment'> & LookProfile;
+
 /**
  * Test and demo only: looks set on `window.__AO_OFFICE3D_LOOKS__` before the view opens (the same kind
  * of page global as `__AO_OFFICE3D_TEAM__`). Accepts an array of
  * `{ agentId, characterKey?, equipment?: { <slot>: assetKey | { assetKey } } }`; anything else is
  * ignored. Nothing is stored or sent; without the global this returns null.
  */
-export function looksOverride(globalObject: unknown): WorldMemberProfile[] | null {
+export function looksOverride(globalObject: unknown): DemoProfile[] | null {
   const raw = (globalObject as { __AO_OFFICE3D_LOOKS__?: unknown } | undefined)?.__AO_OFFICE3D_LOOKS__;
   if (!Array.isArray(raw)) return null;
-  const out: WorldMemberProfile[] = [];
+  const out: DemoProfile[] = [];
   for (const row of raw.slice(0, 64)) {
     if (!row || typeof row !== 'object') continue;
     const r = row as Record<string, unknown>;
     if (typeof r.agentId !== 'string' || !r.agentId) continue;
-    const equipment: WorldMemberProfile['equipment'] = {};
+    const equipment: LookProfile['equipment'] = {};
     const eq = r.equipment && typeof r.equipment === 'object' ? (r.equipment as Record<string, unknown>) : {};
-    for (const slot of SLOTS) {
+    for (const slot of LOOK_SLOTS) {
       const v = eq[slot];
       const assetKey = typeof v === 'string' ? v : v && typeof v === 'object' && typeof (v as { assetKey?: unknown }).assetKey === 'string'
         ? (v as { assetKey: string }).assetKey : null;

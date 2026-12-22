@@ -22,13 +22,25 @@
 // Tolerance 0: for the same scene and viewport these counts are the same on every frame once steady (the
 // budget check above relies on that too), so any difference is something kept or lost across the change.
 // The numbers go to office3d-perf.json under "baseline" and to the log.
+//
+// Then the worst cases, under the very same caps: everybody wears the heaviest thing in every place, the room has
+// its heaviest decor, and both at once, in the smallest and the largest offices, plus a close view, where the full
+// versions of people and things are drawn. After dressing everybody anew 30 times, and redecorating 30 times, the
+// counts must be exactly those of before. A third page is told that the kernel has no world (404), so the page
+// switches __AO_OFFICE3D_LOOKS__ and __AO_OFFICE3D_DECOR__ decide; BENCH_CHANGE_EVENT makes the view read them again.
+// The numbers go to office3d-perf.json under "worst".
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { APPEARANCE_REGISTRY } from '../packages/ui/src/office3d/logic/appearance.ts';
+import { DECOR_REGISTRY } from '../packages/ui/src/office3d/logic/decor.ts';
+import { BENCH_CHANGE_EVENT, demoTeam } from '../packages/ui/src/office3d/logic/demoTeam.ts';
 import { checkBudget, measuredValues, settled } from '../packages/ui/src/office3d/logic/frameStats.ts';
+import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
+import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const TEAM = 20;
@@ -37,6 +49,7 @@ const CLOCK = 720;
 const VIEW = { width: 1440, height: 900 };
 const SETTLE_SAMPLES = 6;
 const SAMPLE_MS = 500;
+const PEAK_SAMPLES = 10;
 const TIMEOUT_MS = 120000;
 
 const out = path.resolve(process.argv[2] ?? '');
@@ -219,9 +232,10 @@ const chromeArgs = [
 /**
  * A new tab on `kernel` with `init` run before the page's own scripts: page errors are collected, every
  * request that does not go to that kernel is failed and listed, the viewport is VIEW. Connects with the
- * fixture's session token and returns once the kernel connection is up.
+ * fixture's session token and returns once the kernel connection is up. `world: false`: every /api/world request is
+ * answered with 404, as by a kernel without the world.
  */
-async function openPage(cdp, k, init) {
+async function openPage(cdp, k, init, { world = true } = {}) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const page = (method, params) => cdp.send(method, params, sessionId);
@@ -232,7 +246,9 @@ async function openPage(cdp, k, init) {
     if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails?.exception?.description ?? msg.params.exceptionDetails?.text);
     if (msg.method === 'Fetch.requestPaused') {
       const { requestId, request } = msg.params;
-      if (request.url.startsWith(k.url)) void page('Fetch.continueRequest', { requestId }).catch(() => {});
+      if (!world && request.url.startsWith(k.url + 'api/world')) {
+        void page('Fetch.fulfillRequest', { requestId, responseCode: 404, body: '' }).catch(() => {});
+      } else if (request.url.startsWith(k.url)) void page('Fetch.continueRequest', { requestId }).catch(() => {});
       else {
         blocked.push(request.url);
         void page('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
@@ -331,6 +347,35 @@ function differs(base, now) {
   for (const r of [base, now]) if (r.glPrograms !== r.programs) problems.push(`program census ${r.glPrograms} does not match renderer.info ${r.programs}`);
   return [...new Set(problems)];
 }
+const triangleCount = parts => parts.reduce((n, g) => n + (g.index?.count ?? g.getAttribute('position').count) / 3, 0);
+/** The heaviest thing of every place in one version, by its key. Sunglasses are a model file and lighter than glasses. */
+function heaviestLook(detail) {
+  const make = {
+    head: detail === 'far' ? farWearableParts : wearableParts, face: detail === 'far' ? farWearableParts : wearableParts,
+    hand: detail === 'far' ? farHandParts : handParts, desk: detail === 'far' ? farOrnamentParts : ornamentParts,
+  };
+  const best = {};
+  for (const e of Object.values(APPEARANCE_REGISTRY)) {
+    if (e.kind !== 'procedural' || !make[e.place]) continue;
+    const triangles = triangleCount(make[e.place](e.shape, e.color, e.accent));
+    if (!best[e.place] || triangles > best[e.place].triangles) best[e.place] = { key: e.key, triangles };
+  }
+  return best;
+}
+const TEAM_IDS = demoTeam(TEAM).map(m => m.id);
+const keysOf = place => Object.values(APPEARANCE_REGISTRY).filter(e => e.place === place).map(e => e.key);
+/** Everybody in the same things. */
+const allIn = best => TEAM_IDS.map(agentId => ({ agentId, equipment: Object.fromEntries(Object.entries(best).map(([place, { key }]) => [place, key])) }));
+/** Everybody in something else, everything a different thing from last time as `turn` goes up. */
+const allMixed = turn => TEAM_IDS.map((agentId, i) => ({ agentId, equipment: Object.fromEntries(['head', 'face', 'hand', 'desk', 'top', 'bottom'].map((place, p) => {
+  const keys = keysOf(place);
+  return [place, keys[(i + turn * (p + 1)) % keys.length]];
+})) }));
+const decorKeys = slot => Object.values(DECOR_REGISTRY).filter(e => e.slot === slot).map(e => e.key);
+/** One picture for each surface, the lamps with the most parts, and something falling outside. */
+const HEAVY_DECOR = { floor: 'decor.floor-herringbone.honey', wall: 'decor.wall-bookshelf.oak', light: 'decor.light-lantern.paper', window: 'decor.window-view.snow' };
+const decorOf = turn => Object.fromEntries(['floor', 'wall', 'light', 'window'].map((slot, p) => [slot, decorKeys(slot)[(turn * (p + 1)) % decorKeys(slot).length]]));
+
 const pick = frame => Object.fromEntries(RESOURCE_KEYS.map(k => [k, frame[k]]));
 
 let chrome;
@@ -413,9 +458,98 @@ try {
   if (second.errors.length) failures.push('page errors (CROWD): ' + second.errors.join(' | '));
   if (second.blocked.length) failures.push('requests outside 127.0.0.1 (CROWD): ' + second.blocked.join(' '));
 
+  // ── Worst cases: the heaviest outfits and decor, the same caps (EMPTY kernel without a world) ──
+  const third = await openPage(cdp, kernel, `${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;`, { world: false });
+  const worst = { heaviest: { far: heaviestLook('far'), near: heaviestLook('near') }, cases: [], changes: [] };
+  /** Sets both page switches and lets the open view (if any) read them; resolves after two drawn frames. */
+  const put = (looks, decor) => third.evaluate(`new Promise(done => {
+    window.__AO_OFFICE3D_LOOKS__ = ${JSON.stringify(looks)}; window.__AO_OFFICE3D_DECOR__ = ${JSON.stringify(decor)};
+    window.dispatchEvent(new Event(${JSON.stringify(BENCH_CHANGE_EVENT)}));
+    requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+  })`);
+  const openLevel = async level => {
+    if (await third.evaluate(`!!document.querySelector('[data-testid=office3d]')`)) {
+      await clickTab(third, 'list');
+      await waitFor('the 3D view to close', () => third.evaluate(`!document.querySelector('[data-testid=office3d]')`), 30000);
+    }
+    await third.evaluate(`window.__AO_OFFICE3D_STATS__ = {}; window.__AO_OFFICE3D_LEVEL__ = ${level}; true`);
+    await clickTab(third, '3d');
+  };
+  /**
+   * Close by, somebody at the edge of the picture may be drawn in one frame and not in the next (people breathe and
+   * type), so a close view need not come to rest: the highest value of every count over PEAK_SAMPLES samples.
+   */
+  const peak = async name => {
+    await sleep(2000);
+    let most = null;
+    for (let i = 0; i < PEAK_SAMPLES; i++) {
+      const at = await third.evaluate('(() => { const s = window.__AO_OFFICE3D_STATS__; return { frame: s.frame, gpu: s.gpuBytesEstimate }; })()');
+      if (at.frame.people !== TEAM) throw new Error(`${name}: ${at.frame.people} people`);
+      const values = measuredValues(at.frame, at.gpu);
+      most = most ? Object.fromEntries(Object.entries(values).map(([k, v]) => [k, Math.max(v, most[k])])) : values;
+      await sleep(SAMPLE_MS);
+    }
+    return most;
+  };
+  const weigh = async (name, close = false) => {
+    let values;
+    if (close) values = await peak(name);
+    else {
+      const at = await steady(third, TEAM, name);
+      values = measuredValues(at.frame, at.gpu);
+    }
+    const over = checkBudget(values, budget).failures;
+    worst.cases.push({ name, values, failures: over });
+    for (const f of over) failures.push(`${name}: ${f}`);
+  };
+  const heavy = allIn(worst.heaviest.far);
+  for (const level of [0, 3, 5, 6]) {
+    await put(null, null);
+    await openLevel(level);
+    await weigh(`L${level} as built`);
+    await put(heavy, null);
+    await weigh(`L${level} full dress`);
+    await put(allMixed(0), null);
+    await weigh(`L${level} everybody different`);
+    await put(null, HEAVY_DECOR);
+    await weigh(`L${level} decor`);
+    await put(allMixed(0), HEAVY_DECOR);
+    await weigh(`L${level} everybody different and decor`);
+    await put(heavy, HEAVY_DECOR);
+    await weigh(`L${level} full dress and decor`);
+    if (level !== 0 && level !== 6) continue;
+    // Close by: the full versions of the nearest people and things.
+    await put(allIn(worst.heaviest.near), HEAVY_DECOR);
+    const box = await third.evaluate(`(() => { const r = document.querySelector('[data-testid=office3d] canvas').getBoundingClientRect(); return { x: r.x + r.width * 0.12, y: r.y + r.height * 0.9 }; })()`);
+    for (const [steps, name] of [[4, 'closer'], [30, 'as close as it goes']]) {
+      for (let i = 0; i < steps; i++) await third.page('Input.dispatchMouseEvent', { type: 'mouseWheel', ...box, deltaX: 0, deltaY: -120 });
+      await weigh(`L${level} full dress and decor, ${name}`, true);
+      const picture = await third.page('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(path.join(out, `office3d-worst-L${level}-${steps}.png`), Buffer.from(picture.data, 'base64'));
+    }
+  }
+
+  // ── Resource baseline 3: 30 new outfits for everybody, 30 new decors, then back to the first ──
+  await put(allMixed(0), HEAVY_DECOR);
+  await openLevel(0);
+  for (const [what, change] of [['outfits', turn => put(allMixed(turn), HEAVY_DECOR)], ['decors', turn => put(allMixed(0), decorOf(turn))]]) {
+    const before = await resources(third, (await steady(third, TEAM, `steady before changing ${what}`)).frame);
+    const bytes = (await third.evaluate('window.__AO_OFFICE3D_STATS__.gpuBytesEstimate.textures'));
+    for (let turn = 1; turn <= 30; turn++) await change(turn);
+    await put(allMixed(0), HEAVY_DECOR);
+    const after = await resources(third, (await steady(third, TEAM, `steady after 30 ${what}`)).frame);
+    const bytesAfter = (await third.evaluate('window.__AO_OFFICE3D_STATS__.gpuBytesEstimate.textures'));
+    const problems = differs(before, after);
+    if (bytes !== bytesAfter) problems.push(`texture bytes ${bytes} -> ${bytesAfter}`);
+    worst.changes.push({ what, before, after, problems });
+    for (const p of problems) failures.push(`baseline after 30 ${what}: ${p}`);
+  }
+  if (third.errors.length) failures.push('page errors (worst cases): ' + third.errors.join(' | '));
+  if (third.blocked.length) failures.push('requests outside 127.0.0.1 (worst cases): ' + third.blocked.join(' '));
+
   if (errors.length) failures.push('page errors: ' + errors.join(' | '));
   if (blocked.length) failures.push('requests outside 127.0.0.1: ' + blocked.join(' '));
-  const report = { team: TEAM, clock: CLOCK, viewport: VIEW, renderer: frame.renderer, settledAfterSeconds: Number(seconds), frame, gpuBytesEstimate: gpu, rows, baseline, failures };
+  const report = { team: TEAM, clock: CLOCK, viewport: VIEW, renderer: frame.renderer, settledAfterSeconds: Number(seconds), frame, gpuBytesEstimate: gpu, rows, baseline, worst, failures };
   writeFileSync(path.join(out, 'office3d-perf.json'), JSON.stringify(report, null, 2) + '\n');
 
   const pad = (v, n) => String(v).padStart(n);
@@ -434,6 +568,12 @@ try {
   for (const s of baseline.people.steps) {
     console.log(`    cycle ${s.cycle}, ${String(s.people).padStart(2)} people: ${fmt(s.counts)}${s.problems.length ? '  DIFFERS' : ''}`);
   }
+  console.log(`  worst cases (main draw calls, main triangles, geometries, textures, programs, texture bytes)`);
+  for (const c of worst.cases) {
+    const v = c.values;
+    console.log(`    ${c.name.padEnd(48)}${pad(v.mainCalls, 5)}${pad(v.mainTriangles, 8)}${pad(v.geometries, 5)}${pad(v.textures, 4)}${pad(v.programs, 4)}${pad(v.textureBytes, 10)}${c.failures.length ? '  OVER' : ''}`);
+  }
+  for (const c of worst.changes) console.log(`  resource baseline (tolerance 0), 30 ${c.what}: ${fmt(c.before)}; after: ${fmt(c.after)}${c.problems.length ? '  DIFFERS' : ''}`);
   if (failures.length) {
     console.error('office3d perf: FAIL\n  ' + failures.join('\n  '));
   } else {

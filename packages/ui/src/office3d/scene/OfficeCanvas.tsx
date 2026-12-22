@@ -6,13 +6,15 @@ import { benchOverride } from '../logic/demoTeam.ts';
 import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
 import type { RoomPlan, Spot } from '../logic/layout.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
-import type { LightState } from '../logic/lighting.ts';
+import type { LightState, SkyState } from '../logic/lighting.ts';
+import type { OfficeDecor } from '../logic/decor.ts';
 import type { Placement } from '../logic/furniture.ts';
 import type { Quality } from '../logic/quality.ts';
 import type { Rect, TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
 import { Confetti } from './Confetti';
+import { DetailDriver } from './DetailDriver';
 import { Lights } from './Lights';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
@@ -36,6 +38,9 @@ export interface OfficeCanvasProps {
   desks: readonly DeskView[];
   pieces: ReadonlyArray<{ id: string; model: string; at: Placement; scale: number }>;
   light: LightState;
+  /** What is put up in the room, and the sky outside the windows (block U3). */
+  decor: OfficeDecor;
+  sky: SkyState;
   waitingCount: number;
   /** Dark app theme: the same daylight, shown a little softer so the room does not glare on a dark page. */
   dark: boolean;
@@ -427,8 +432,8 @@ function SceneRoot(props: OfficeCanvasProps) {
 
   return (
     <SceneContext.Provider value={runtime}>
-      <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} />
-      <Room plan={props.plan} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
+      <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} lampColor={props.decor.light?.lamp} />
+      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
@@ -436,6 +441,7 @@ function SceneRoot(props: OfficeCanvasProps) {
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
+      <DetailDriver plan={props.plan} insetTop={props.insetTop ?? 0} />
       <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
       <TagProjector plan={props.plan} onAnchors={props.onAnchors} roomBoundsReaderRef={props.roomBoundsReaderRef} />
       {bench && <FrameProbe />}

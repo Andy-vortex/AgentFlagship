@@ -20,7 +20,7 @@ export type ShopTab = CatalogCategory;
  */
 export const SHOP_TABS: ReadonlyArray<{ id: ShopTab; label: string; note: string }> = [
   { id: 'character', label: '人物', note: '人物都是免费的，在换装里直接选用。' },
-  { id: 'apparel', label: '服装', note: '服装、头饰、眼镜和工位摆件由成员自己的钱包付，买了只归这个成员。' },
+  { id: 'apparel', label: '服装', note: '服装、头饰、脸部饰品和工位摆件由成员自己的钱包付，买了只归这个成员。' },
   { id: 'gear', label: '个人装备', note: '椅子、显示器和桌面摆设由成员自己的钱包付，买了只归这个成员，放在他自己的工位上。' },
   { id: 'furniture', label: '家具', note: '家具由公司金库付，买后进仓库，可在「布置办公室」里摆放。' },
   { id: 'decor', label: '装修', note: '装修由公司金库付。' },
@@ -34,7 +34,7 @@ export const TABS_WHEN_STOCKED: ReadonlySet<ShopTab> = new Set<ShopTab>(['gear',
 
 const SLOT_ORDER: readonly EquipmentSlot[] = EQUIPMENT_SLOTS;
 const SLOT_LABEL: Record<EquipmentSlot, string> = {
-  top: '上衣', bottom: '下装', head: '头饰', face: '眼镜', desk: '工位摆件',
+  top: '上衣', bottom: '下装', head: '头饰', face: '脸部饰品', desk: '工位摆件',
   hand: '手持', chair: '椅子', monitor: '显示器', deskset: '桌面',
 };
 

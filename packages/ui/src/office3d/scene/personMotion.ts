@@ -249,6 +249,38 @@ export class TypingArms {
   }
 }
 
+/**
+ * Turn of the right arm while something is held: forward and a little out, the hand at chest height. The arm
+ * points along -x at bind pose; the held thing is turned back by the same amount (scene/dress.ts), so
+ * a cup stays level whatever the legs do.
+ */
+export const HOLD_TURN = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.12)
+  .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 1.05));
+
+/** Holds the right arm still in HOLD_TURN on top of whatever clip plays; used like TypingArms. */
+export class HoldingArm {
+  private readonly arm: THREE.Object3D | null;
+  private readonly saved = new THREE.Quaternion();
+  private held = false;
+
+  constructor(arm: THREE.Object3D | null) {
+    this.arm = arm;
+  }
+
+  /** Puts the arm back where the clip left it (before the mixer moves on). */
+  reset(): void {
+    if (this.held) this.arm?.quaternion.copy(this.saved);
+    this.held = false;
+  }
+
+  apply(): void {
+    if (!this.arm || this.held) return;
+    this.saved.copy(this.arm.quaternion);
+    this.arm.quaternion.copy(HOLD_TURN);
+    this.held = true;
+  }
+}
+
 // ---- One-shot emotes: the entry point for the rest of the view ----
 
 type EmoteListener = (emote: Emote) => boolean;

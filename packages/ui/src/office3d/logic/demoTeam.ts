@@ -45,6 +45,13 @@ export function benchOverride(globalObject: unknown): boolean {
   return (globalObject as { __AO_OFFICE3D_BENCH__?: unknown } | undefined)?.__AO_OFFICE3D_BENCH__ === true;
 }
 
+/**
+ * Benchmark mode only: the driver dispatches this event on `window` after it has changed `__AO_OFFICE3D_LOOKS__`
+ * or `__AO_OFFICE3D_DECOR__`, and the open view reads both again. That is how scripts/verify-office3d-perf.mjs
+ * dresses everybody and redecorates the room without a new page. Outside benchmark mode nobody listens.
+ */
+export const BENCH_CHANGE_EVENT = 'ao-office3d-bench-change';
+
 export function demoTeam(count: number): OfficeMember[] {
   return TOOLS.slice(0, Math.max(0, Math.min(TOOLS.length, count))).map(([id, toolName], i) => {
     const activity = PATTERN[i];

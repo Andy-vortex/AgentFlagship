@@ -6,12 +6,13 @@ import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import type { EquippedItem, WorldMemberProfile } from '@agent-office/shared';
 import {
-  APPEARANCE_REGISTRY, ASSET_KEY_MAX, BOTTOM_COLORS, SLOTS, TOP_COLORS, characterKeyOf, characterModelOf, defaultAppearance,
+  APPEARANCE_REGISTRY, ASSET_KEY_MAX, BOTTOM_COLORS, LOOK_SLOTS, SLOTS, TOP_COLORS, characterKeyOf, characterModelOf, defaultAppearance,
   defaultAppearances, isAssetKey, lookupAsset, looksOverride, paletteColor, placeOfKey, resolveAppearance, resolveAppearances,
   type LookPlace, type LookProfile,
 } from '../../src/office3d/logic/appearance.ts';
 import { CHARACTER_MODELS, assignCharacterModels } from '../../src/office3d/logic/profile.ts';
 import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
+import { DECOR_REGISTRY } from '../../src/office3d/logic/decor.ts';
 import { OUTFIT_REGIONS, SHOE_TOP, outfitRegionsOf } from '../../src/office3d/scene/palette.ts';
 
 const TEAM = ['claude', 'codex', 'gemini', 'qwen', 'cursor', 'kimi', 'copilot', 'opencode', 'aider', 'goose', 'grok', 'codebuddy'];
@@ -27,13 +28,13 @@ function profile(over: Partial<LookProfile> = {}): LookProfile {
 test('the default look of an id is locked: the same on every machine and in every session', () => {
   // If this changes, every member's clothes change on screen; change it only on purpose.
   assert.deepEqual(defaultAppearance('claude'), {
-    character: 'character.female-d.default', top: 'top.shirt.orange', bottom: 'bottom.pants.khaki', head: null, face: null, desk: null,
+    character: 'character.female-d.default', top: 'top.shirt.orange', bottom: 'bottom.pants.khaki', head: null, face: null, hand: null, desk: null,
   });
   assert.deepEqual(defaultAppearance('codex'), {
-    character: 'character.male-c.default', top: 'top.shirt.purple', bottom: 'bottom.pants.brown', head: null, face: null, desk: null,
+    character: 'character.male-c.default', top: 'top.shirt.purple', bottom: 'bottom.pants.brown', head: null, face: null, hand: null, desk: null,
   });
   assert.deepEqual(defaultAppearance('opencode'), {
-    character: 'character.male-a.default', top: 'top.shirt.red', bottom: 'bottom.pants.denim', head: null, face: null, desk: null,
+    character: 'character.male-a.default', top: 'top.shirt.red', bottom: 'bottom.pants.denim', head: null, face: null, hand: null, desk: null,
   });
   for (const id of TEAM) assert.deepEqual(defaultAppearance(id), defaultAppearance(id));
 });
@@ -73,10 +74,10 @@ test('a profile with only some slots changes those and keeps the default for the
   const full = resolveAppearance(profile({
     characterKey: 'character.female-b.default',
     equipment: { top: equip('top.shirt.teal'), bottom: equip('bottom.pants.black'), head: equip('head.headphones.black'),
-      face: equip('face.glasses.round'), desk: equip('desk.duck.yellow') },
+      face: equip('face.glasses.round'), hand: equip('hand.mug.coffee'), desk: equip('desk.duck.yellow') },
   }), 'codex');
   assert.deepEqual(full, { character: 'character.female-b.default', top: 'top.shirt.teal', bottom: 'bottom.pants.black',
-    head: 'head.headphones.black', face: 'face.glasses.round', desk: 'desk.duck.yellow' });
+    head: 'head.headphones.black', face: 'face.glasses.round', hand: 'hand.mug.coffee', desk: 'desk.duck.yellow' });
 });
 
 test('keys the registry does not know, or that belong to another place, fall back to the default without an error', () => {
@@ -130,8 +131,9 @@ test('every registry key is well formed, its prefix names its place, and the lis
     if (entry.kind !== 'model') assert.match(entry.color, /^#[0-9a-f]{6}$/, key);
   }
   const count = (place: LookPlace) => entries.filter(([, e]) => e.place === place).length;
-  assert.deepEqual(['character', ...SLOTS].map(p => [p, count(p as LookPlace)]),
-    [['character', 8], ['top', 12], ['bottom', 8], ['head', 4], ['face', 2], ['desk', 3]]);
+  assert.deepEqual(['character', ...LOOK_SLOTS].map(p => [p, count(p as LookPlace)]),
+    [['character', 8], ['top', 12], ['bottom', 8], ['head', 22], ['face', 13], ['desk', 3], ['hand', 8]]);
+  assert.deepEqual(LOOK_SLOTS, [...SLOTS, 'hand'], 'the hand comes on top of the apparel slots');
   assert.deepEqual(entries.filter(([, e]) => e.kind === 'model').map(([, e]) => e.kind === 'model' && e.model).sort(), [...CHARACTER_MODELS].sort());
   assert.equal(new Set(entries.map(([, e]) => e.label)).size, entries.length, 'labels are unique');
   assert.equal(TOP_COLORS.length, 12);
@@ -150,16 +152,16 @@ test('test looks from the page global are read defensively and only as looks', (
   assert.equal(looksOverride({}), null);
   assert.equal(looksOverride({ __AO_OFFICE3D_LOOKS__: 'x' }), null);
   const parsed = looksOverride({ __AO_OFFICE3D_LOOKS__: [
-    { agentId: 'claude', characterKey: 'character.male-a.default', equipment: { head: 'head.cap.blue', face: { assetKey: 'face.glasses.round' }, top: 3 } },
+    { agentId: 'claude', characterKey: 'character.male-a.default', equipment: { head: 'head.cap.blue', face: { assetKey: 'face.glasses.round' }, hand: 'hand.book.red', top: 3 } },
     { agentId: '' }, null, 'x', { agentId: 'codex', equipment: 'nope' },
   ] })!;
   assert.equal(parsed.length, 2);
   const [claude, codex] = parsed as [WorldMemberProfile, WorldMemberProfile];
   assert.equal(claude.characterKey, 'character.male-a.default');
-  assert.deepEqual(Object.keys(claude.equipment).sort(), ['face', 'head']);
+  assert.deepEqual(Object.keys(claude.equipment).sort(), ['face', 'hand', 'head']);
   assert.equal(claude.equipment.face!.assetKey, 'face.glasses.round');
   assert.deepEqual(resolveAppearance(claude, 'claude'), { ...defaultAppearance('claude'), character: 'character.male-a.default',
-    head: 'head.cap.blue', face: 'face.glasses.round' });
+    head: 'head.cap.blue', face: 'face.glasses.round', hand: 'hand.book.red' });
   assert.deepEqual(codex.equipment, {});
 });
 
@@ -254,7 +256,8 @@ test('every model has a top and a bottom region on the right bones, and shoes ke
 test('the registries and the asset manifest list exactly the same keys: characters and furniture are files on disk, the rest is drawn by code', () => {
   const modelsDir = join(charactersDir, '..');
   const manifest = JSON.parse(readFileSync(join(modelsDir, 'ASSETS.json'), 'utf8')) as { assetKeys: Record<string, { kind: string; file?: string }> };
-  assert.deepEqual(Object.keys(manifest.assetKeys).sort(), [...Object.keys(APPEARANCE_REGISTRY), ...Object.keys(FURNITURE_BY_ASSET_KEY)].sort());
+  assert.deepEqual(Object.keys(manifest.assetKeys).sort(), [...Object.keys(APPEARANCE_REGISTRY), ...Object.keys(FURNITURE_BY_ASSET_KEY), ...Object.keys(DECOR_REGISTRY)].sort());
+  for (const key of Object.keys(DECOR_REGISTRY)) assert.deepEqual(manifest.assetKeys[key], { kind: 'procedural' }, key);
   // Furniture the shop sells (logic/catalogArt.ts): each key points at its model file.
   for (const [key, model] of Object.entries(FURNITURE_BY_ASSET_KEY)) {
     assert.deepEqual(manifest.assetKeys[key], { kind: 'file', file: model.slice('/models/'.length) }, key);
@@ -262,7 +265,7 @@ test('the registries and the asset manifest list exactly the same keys: characte
   }
   for (const [key, entry] of Object.entries(APPEARANCE_REGISTRY)) {
     const listed = manifest.assetKeys[key];
-    if (entry.kind === 'model') {
+    if (entry.kind === 'model' || entry.kind === 'accessory-model') {
       assert.equal(listed.kind, 'file', key);
       assert.equal('/models/' + listed.file, entry.model, key);
       assert.ok(existsSync(join(modelsDir, listed.file ?? '')), key);
