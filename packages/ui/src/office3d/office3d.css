@@ -639,13 +639,13 @@
 /* What is being looked at, and the end of it, always at the foot of the panel. */
 .o3d-shop-foot {
   position: sticky;
-  /* Over the padding of the panel too, or the list shows through below it. */
-  bottom: calc(-1 * var(--o3d-space-4));
+  /* Over the padding below the list too (24px, .ao-panel-scroll), or the list shows through there. */
+  bottom: -24px;
   z-index: 3;
   display: flex;
   align-items: center;
   gap: var(--o3d-space-2);
-  margin: 0 calc(-1 * var(--o3d-space-4)) calc(-1 * var(--o3d-space-4));
+  margin: 0 calc(-1 * var(--o3d-space-4)) -24px;
   padding: var(--o3d-space-2) var(--o3d-space-4);
   background: var(--ao-bg-surface);
   border-top: 1px solid var(--ao-border-accent);
@@ -653,6 +653,7 @@
   color: var(--ao-text-primary);
 }
 .o3d-panel.o3d-shop:has(> .o3d-shop-foot) { scroll-padding-bottom: 56px; }
+.o3d-panel.o3d-shop:has(> .o3d-shop-foot)::after { display: none; }
 .o3d-shop-pictured { display: flex; align-items: flex-start; gap: var(--o3d-space-3); }
 .o3d-shop-pictured > .o3d-shop-art { width: 56px; height: 56px; border-radius: 14px; }
 .o3d-shop-pictured > .o3d-shop-flow { flex: 1; min-width: 0; }

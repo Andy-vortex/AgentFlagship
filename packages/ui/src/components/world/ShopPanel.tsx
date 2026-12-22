@@ -169,10 +169,14 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   // connection and the panel, and once the item is really in use.
   const [trying, setTrying] = useState<string | null>(null);
   const connected = useOfficeStore((s) => s.wsStatus === 'connected');
-  const triedIn = `${bySet}|${tab}|${memberId}`;
-  const [triedFor, setTriedFor] = useState(triedIn);
-  if (triedFor !== triedIn) {
-    setTriedFor(triedIn);
+  const [triedFor, setTriedFor] = useState(`${tab}|${memberId}`);
+  if (triedFor !== `${tab}|${memberId}`) {
+    setTriedFor(`${tab}|${memberId}`);
+    setTrying(null);
+  }
+  const [triedBySet, setTriedBySet] = useState(bySet);
+  if (triedBySet !== bySet) {
+    setTriedBySet(bySet);
     setTrying(null);
   }
   if (!connected && trying) setTrying(null);
