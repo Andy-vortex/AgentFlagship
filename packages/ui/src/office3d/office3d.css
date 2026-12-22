@@ -582,7 +582,7 @@
 .o3d-wardrobe__tabs { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; scrollbar-width: none; padding: 2px; }
 .o3d-wardrobe__tab {
   position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; flex: 0 0 44px; border: 1px solid transparent; border-radius: 10px;
-  background: transparent; color: var(--ao-text-muted); font-size: 11px; line-height: 1.2; cursor: pointer;
+  background: transparent; color: var(--ao-text-muted); font-size: var(--ao-fs-caption); line-height: 1.2; cursor: pointer;
 }
 .o3d-wardrobe__tab:hover { background: var(--ao-bg-hover); color: var(--ao-text-primary); }
 .o3d-wardrobe__tab[aria-selected='true'] { background: var(--ao-accent-soft); border-color: var(--ao-border-accent); color: var(--ao-text-primary); font-weight: 600; }
@@ -608,7 +608,7 @@
 .o3d-wardrobe__art .o3d-shop-art > svg { width: 21px; height: 21px; }
 .o3d-wardrobe__mark { position: absolute; right: -4px; top: -3px; display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: #2f9e6e; color: #ffffff; }
 .o3d-wardrobe__name { width: 100%; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; text-align: center; font-size: var(--ao-fs-caption); line-height: 1.3; overflow-wrap: anywhere; }
-.o3d-wardrobe__note { margin-top: auto; font-size: 11px; line-height: 1.3; color: var(--ao-text-muted); text-align: center; }
+.o3d-wardrobe__note { margin-top: auto; font-size: var(--ao-fs-caption); line-height: 1.3; color: var(--ao-text-muted); text-align: center; }
 .o3d-wardrobe__cell[data-state='worn'] .o3d-wardrobe__note { color: var(--ao-text-primary); font-weight: 600; }
 .o3d-wardrobe__sets, .o3d-wardrobe__pieces { list-style: none; margin: 0; padding: 0; }
 .o3d-wardrobe__sets { display: flex; flex-direction: column; gap: var(--o3d-space-2); }
