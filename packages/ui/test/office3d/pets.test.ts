@@ -152,6 +152,7 @@ test('the goldfish and the parrot stay where they are', () => {
   const s = scene(2);
   const pets: Pet[] = [{ id: 'f', kind: 'goldfish' }, { id: 'b', kind: 'parrot' }, { id: 'c', kind: 'corgi' }];
   const first = petGoals(input(s, T0, { pets }));
+  for (const id of ['f', 'b']) assert.equal(first.get(id)?.why, 'home', id);
   for (let slot = 1; slot < 60; slot++) {
     const now = petGoals(input(s, T0 + slot * IDLE_SLOT_MS, { pets, paid: ['m1'] }));
     for (const id of ['f', 'b']) assert.deepEqual(now.get(id), first.get(id));

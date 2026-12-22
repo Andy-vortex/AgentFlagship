@@ -95,7 +95,11 @@ test('all of it is one geometry, whoever has what; nobody has any: nothing is dr
   assert.equal(gearRoomGeometry([], s => shapes.get(s)!), null);
   // The kept shapes are only copied.
   g.computeBoundingBox();
-  assert.ok(g.boundingBox!.max.x > 10 && box('chair-modern').max.x < 0.4);
+  assert.ok(g.boundingBox!.max.x > 10);
+  for (const [shape, kept] of shapes) {
+    kept.computeBoundingBox();
+    assert.ok(Math.abs(kept.boundingBox!.max.x) < 0.5, shape);
+  }
 });
 
 test('a member in an executive office has their own chair and screens there', () => {
