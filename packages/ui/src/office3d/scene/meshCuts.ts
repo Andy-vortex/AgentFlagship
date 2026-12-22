@@ -14,7 +14,7 @@ import { simplifiedIndex } from './simplify.ts';
 /** Share of a character's triangles kept in the simple version: a little more of the head, where the face is. */
 export const FAR_KEEP = { head: 0.55, body: 0.5 } as const;
 /** And at most about this many: characters made with more detail than the others do not cost more from far away. */
-export const FAR_MOST = { head: 180, body: 250 } as const;
+export const FAR_MOST = { head: 180, body: 225 } as const;
 
 export interface Cuts {
   /** A head under something worn. */

@@ -32,7 +32,7 @@ function wrapped(outlines: readonly Outline[], corners = true): THREE.BufferGeom
 }
 
 const HEM: readonly Outline[] = [
-  { x: 0.155, front: 0.11, back: -0.168, y: 0.166, corner: 0.025 }, { x: 0.16, front: 0.115, back: -0.173, y: 0.178, corner: 0.026 },
+  { x: 0.155, front: 0.11, back: -0.168, y: 0.166, corner: 0.025 }, { x: 0.16, front: 0.115, back: -0.173, y: 0.17, corner: 0.026 },
   { x: 0.16, front: 0.115, back: -0.173, y: 0.221, corner: 0.026 }, { x: 0.145, front: 0.106, back: -0.158, y: 0.23, corner: 0.02 },
 ];
 const BODY: readonly Outline[] = [
@@ -56,7 +56,7 @@ export function hoodieShell(detail: Detail): Array<Pick<BodyPart, 'geometry' | '
   }
   const parts: Array<Pick<BodyPart, 'geometry' | 'region'>> = [
     { geometry: wrapped(BODY), region: REGION.top },
-    { geometry: wrapped(HEM), region: REGION.rib },
+    { geometry: wrapped(HEM.slice(1)), region: REGION.rib },
     { geometry: hood(HALF_HOOD, 5), region: REGION.top },
     { geometry: new THREE.CylinderGeometry(0.056, 0.088, 0.05, 4, 1).rotateY(Math.PI / 4).scale(0.92, 0.9, 0.3).translate(0, 0.252, 0.098), region: REGION.rib },
   ];
