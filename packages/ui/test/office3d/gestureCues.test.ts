@@ -56,7 +56,7 @@ test('news: rework, failure and arrival once each, nothing on opening', () => {
 });
 
 test('sweat: whoever failed, never more than six drops at once', () => {
-  const failed = team([thread('t1', 'codex', 'FAILED'), thread('t2', 'gemini', 'RUNNING')]);
+  const failed = team([thread('t2', 'gemini', 'RUNNING')]).map(m => (m.id === 'codex' ? { ...m, activity: 'waitingUser' as const, phase: 'failed' as const } : m));
   assert.deepEqual([...sweatingOf(failed, new Set())], ['codex']);
   const crowd = Array.from({ length: 9 }, (_, i) => ({ ...failed.find(m => m.id === 'codex')!, id: 'm' + i }));
   assert.equal(sweatingOf(crowd, new Set()).size, MAX_SWEATING);
