@@ -113,3 +113,10 @@ test('something held: a gesture takes the arm over and gives it back in small st
     assert.ok(arm.quaternion.angleTo(gesturing ? rest : HOLD_TURN) < 1e-6);
   }
 });
+
+test('confetti: no shader program of its own (the worst dressed office uses all the budget allows)', () => {
+  const source = readFileSync(new URL('../../src/office3d/scene/Confetti.tsx', import.meta.url), 'utf8');
+  assert.match(source, /useMemo\(\(\) => screenMaterial\(\), \[\]\)/);
+  assert.doesNotMatch(source, /<mesh\w*Material|DoubleSide/);
+  assert.doesNotMatch(source, /attach=/, 'an attribute put on by JSX comes off as undefined and closes the view');
+});
