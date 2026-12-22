@@ -47,6 +47,11 @@ export function ShopArt({ item }: { item: WorldCatalogItem }) {
   );
 }
 
+/** The note under a row at the end of the list would stand below the edge of the panel. */
+function showWhole(note: HTMLElement | null): void {
+  note?.scrollIntoView({ block: 'nearest' });
+}
+
 interface RowProps {
   item: WorldCatalogItem;
   status: ShopItemStatus;
@@ -130,7 +135,7 @@ export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFl
         )}
         </div>
       </div>
-      {preview?.on && <p className="o3d-panel__note o3d-shop-item__trying" role="status" data-testid="shop-trying">{preview.note}</p>}
+      {preview?.on && <p className="o3d-panel__note o3d-shop-item__trying" role="status" data-testid="shop-trying" ref={showWhole}>{preview.note}</p>}
       {flow && <FlowBox item={item} flow={flow} onConfirm={onConfirm} onCancel={onCancel} onEquip={onEquip} onArrange={onArrange} onWardrobe={onWardrobe} />}
     </li>
   );

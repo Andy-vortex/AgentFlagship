@@ -929,6 +929,7 @@ def scene_shop_try(s):
         s.page.get_by_role('button', name='关闭商店').click()
         # The wall is the kernel's: a reload brings it back, another page takes it down here too.
         s.page.reload()
+        connect(s.page, s.kernel.tmp)
         open_3d(s)
         tid(s, 'office3d-arrange-btn').click()
         tid(s, 'office3d-arrange').get_by_role('tab', name='装修').click()
