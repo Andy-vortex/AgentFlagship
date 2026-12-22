@@ -7,7 +7,8 @@ import {
   CONFETTI_COUNT, CONFETTI_SECONDS, LEVEL_ZONE, celebrationOf, confettiPieces, confettiPose, showOf, tourStart, type ConfettiPose,
 } from '../../src/office3d/logic/celebration.ts';
 import { ZONE_IDS, planOfficeRoom, type OfficeLevel } from '../../src/office3d/logic/officePlan.ts';
-import { CHEER_RAISE, CHEER_SECONDS, CLIPS, EMOTE_REPEATS, HOP_HEIGHT, HOP_SECONDS, cheerSwing, emoteClip, emoteRepeats, hopHeight } from '../../src/office3d/scene/personMotion.ts';
+import * as THREE from 'three';
+import { CHEER_RAISE, CHEER_SECONDS, CLIPS, EMOTE_REPEATS, HOP_HEIGHT, HOP_SECONDS, GRIP_SECONDS, HOLD_TURN, HoldingArm, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip } from '../../src/office3d/scene/personMotion.ts';
 
 const reached = (id: string, agentId: string | null = null, backfilled = false): WorldMilestone => ({ id, agentId, achievedAt: 1, backfilled, bonus: 0 });
 const LEVELS = [1, 2, 3, 4, 5, 6] as const;
@@ -91,4 +92,24 @@ test('cheer: both arms go up and come down again; a person on the way cheers at 
   }
   const person = readFileSync(new URL('../../src/office3d/scene/Person.tsx', import.meta.url), 'utf8');
   assert.match(person, /e\.pending && \(!s\.walk \|\| e\.pending === CLIPS\.jump\)/);
+});
+
+test('something held: a gesture takes the arm over and gives it back in small steps, never at once', () => {
+  const arm = new THREE.Object3D();
+  const holding = new HoldingArm(arm);
+  const rest = arm.quaternion.clone();
+  const step = 1 / 60;
+  let grip = 1;
+  let last: THREE.Quaternion = HOLD_TURN;
+  for (const gesturing of [true, false]) {
+    for (let t = 0; t < GRIP_SECONDS + step; t += step) {
+      grip = nextGrip(grip, gesturing, step);
+      holding.reset();
+      assert.ok(arm.quaternion.angleTo(rest) < 1e-6, 'undone');
+      holding.apply(grip);
+      assert.ok(arm.quaternion.angleTo(last) < 0.2, 'at most a small turn per frame');
+      last = arm.quaternion.clone();
+    }
+    assert.ok(arm.quaternion.angleTo(gesturing ? rest : HOLD_TURN) < 1e-6);
+  }
 });

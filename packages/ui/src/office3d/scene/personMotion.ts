@@ -257,6 +257,14 @@ export class TypingArms {
 export const HOLD_TURN = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.12)
   .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 1.05));
 
+/** Seconds the arm takes from holding something to a gesture and back. */
+export const GRIP_SECONDS = 0.18;
+
+/** The next grip (HoldingArm.apply): towards 0 while a gesture uses the arm, otherwise back to 1. */
+export function nextGrip(grip: number, gesturing: boolean, dt: number): number {
+  return Math.min(1, Math.max(0, grip + (gesturing ? -dt : dt) / GRIP_SECONDS));
+}
+
 /** Holds the right arm still in HOLD_TURN on top of whatever clip plays; used like TypingArms. */
 export class HoldingArm {
   private readonly arm: THREE.Object3D | null;
@@ -273,10 +281,12 @@ export class HoldingArm {
     this.held = false;
   }
 
-  apply(): void {
-    if (!this.arm || this.held) return;
+  /** `grip` 0..1: how much of the holding pose, so a gesture takes the arm over and gives it back without a jump. */
+  apply(grip = 1): void {
+    if (!this.arm || this.held || grip <= 0) return;
     this.saved.copy(this.arm.quaternion);
-    this.arm.quaternion.copy(HOLD_TURN);
+    if (grip >= 1) this.arm.quaternion.copy(HOLD_TURN);
+    else this.arm.quaternion.slerp(HOLD_TURN, grip);
     this.held = true;
   }
 }

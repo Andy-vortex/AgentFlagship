@@ -9,7 +9,7 @@ import { Accessories } from './Accessories';
 import { keepHeld, type HeldItem } from './dress';
 import { useLoadedModel } from './Model';
 import {
-  CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
+  CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
   type ClipName, type Emote, type MotionState,
 } from './personMotion';
 import { useSceneRuntime } from './sceneContext';
@@ -66,6 +66,8 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
   /** What the person has in the right hand (look slot `hand`), set by Accessories. */
   const held = useRef<HeldItem | null>(null);
   const hold = useCallback((item: HeldItem | null) => { held.current = item; }, []);
+  /** How much of the holding pose the right arm has (personMotion.ts nextGrip): a gesture takes it over smoothly. */
+  const grip = useRef(1);
 
   const workingRef = useRef(working);
   useEffect(() => {
@@ -146,6 +148,7 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
     return () => {
       runtime.people.delete(id);
       runtime.setMoving('walk:' + id, false);
+      runtime.setMoving('grip:' + id, false);
     };
   }, [id, runtime]);
 
@@ -204,8 +207,9 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
     const seconds = performance.now() / 1000;
     rig.holder.rotation.set(typing ? workLean(seconds) : 0, 0, 0);
     // With reduced motion the pose is applied but looping clips do not advance.
-    rig.arms.reset();
+    // Last applied, first undone: during a cheer both turn the right arm.
     rig.holding.reset();
+    rig.arms.reset();
     rig.mixer.update(runtime.animate || s.walk || e.action ? dt : 0);
     // The typing dip goes on top of the clip's arms (and is undone before the next mixer update).
     if (c.seconds < CHEER_SECONDS) rig.arms.apply(cheerSwing(c.seconds));
@@ -213,8 +217,10 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
     // Something to hold: on the desk while sitting at it, otherwise in the hand (a gesture keeps the arm).
     const item = held.current;
     if (item) {
-      keepHeld(item, rig.holding, g, target, { walking: !!s.walk, gesturing: !!e.action });
+      grip.current = runtime.reducedMotion ? 1 : nextGrip(grip.current, !!e.action, dt);
+      keepHeld(item, rig.holding, g, target, { walking: !!s.walk, gesturing: !!e.action, grip: grip.current });
     }
+    runtime.setMoving('grip:' + id, !!item && !e.action && grip.current < 1);
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {

@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { lookupAsset, paletteColor, skinToneOf, type AccessoryModel, type Appearance, type AppearanceEntry, type HandShape, type SkinTone, type WearableShape } from '../logic/appearance.ts';
 import type { Detail } from '../logic/detail.ts';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
+import { easeInOutSine } from '../logic/motion.ts';
 import { CHARACTER_MODELS, type CharacterModel } from '../logic/profile.ts';
 import { handParts, mergeParts, modelPart, ornamentParts, wearableParts, type Part } from './accessoryShapes.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from './farShapes.ts';
@@ -218,12 +219,12 @@ const scratch = { at: new THREE.Vector3(), turn: new THREE.Quaternion(), scale: 
 
 /**
  * Once per frame, after the clips: somebody sitting at a desk has put the thing down on it; everybody else holds it,
- * with the arm up unless a gesture uses it. `owner` is the person's own group.
+ * with the arm up as far as `grip` says (0: a gesture uses it). `owner` is the person's own group.
  */
-export function keepHeld(item: HeldItem, arm: HoldingArm, owner: THREE.Object3D, spot: Pick<Spot, 'kind' | 'pose'>, { walking, gesturing }: { walking: boolean; gesturing: boolean }): void {
+export function keepHeld(item: HeldItem, arm: HoldingArm, owner: THREE.Object3D, spot: Pick<Spot, 'kind' | 'pose'>, { walking, gesturing, grip = gesturing ? 0 : 1 }: { walking: boolean; gesturing: boolean; grip?: number }): void {
   const atDesk = spot.kind === 'desk' && spot.pose === 'sit' && !walking;
   item.place(atDesk ? owner : null);
-  if (!atDesk && !gesturing) arm.apply();
+  if (!atDesk) arm.apply(easeInOutSine(grip));
   item.follow(owner);
 }
 
