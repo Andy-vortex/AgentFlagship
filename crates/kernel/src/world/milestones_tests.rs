@@ -76,7 +76,7 @@ fn bonus(id: &str, coins: i64) -> Paid {
     (format!("milestone:{id}"), "bonus".into(), None, coins, 0, coins)
 }
 
-/// The built-in catalog with the reward items of the list, which it does not have yet.
+/// The built-in catalog with two reward items of known prices in place of its own.
 fn catalog_with_rewards() -> Catalog {
     let mut catalog = catalog::builtin().clone();
     catalog.items.retain(|item| !item.is_reward());
@@ -218,6 +218,63 @@ fn an_item_the_catalog_gets_later_is_given_then() {
     deliver(&other, "codex", 50, 1, 0);
     settle_from(&other, &sold, Moment::Payroll, NOW);
     assert!(ledger::inventory(&other).unwrap().is_empty());
+}
+
+#[test]
+fn every_item_a_milestone_gives_is_a_reward_of_the_catalog_and_the_other_way_round() {
+    let given: BTreeSet<(&str, Scope)> =
+        definitions().iter().filter_map(|d| d.reward.as_ref()).map(|r| (r.item_id.as_str(), r.to)).collect();
+    let listed: BTreeSet<(&str, Scope)> = catalog::builtin()
+        .items
+        .iter()
+        .filter(|item| item.is_reward())
+        .map(|item| (item.id.as_str(), if item.payer == catalog::Payer::Member { Scope::Member } else { Scope::Company }))
+        .collect();
+    assert_eq!(given, listed);
+    assert_eq!(given.len(), 4);
+}
+
+/// A save from before the catalog had reward items (2027.1): milestones reached and coins paid, no
+/// items. The start of this version gives what is owed; the next start, and later work, not again.
+#[test]
+fn an_old_save_gets_the_four_built_in_items_at_the_next_start_and_only_once() {
+    let _flag = crate::world::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    for (deliveries, gifts) in [(49, 0), (50, 1), (100, 1 + 2), (500, 2 + 2), (1000, 3 + 2)] {
+        let mut conn = util::test_conn(&format!("milestones-old-save-{deliveries}"));
+        let mut old = catalog::builtin().clone();
+        old.items.retain(|item| !item.is_reward());
+        deliver(&conn, "codex", deliveries - 20, 1, 0);
+        deliver(&conn, "claude", 20, 1, 0);
+        settle_from(&conn, &old, Moment::Payroll, NOW);
+        assert!(ledger::inventory(&conn).unwrap().is_empty());
+        let (balances, bonuses, badges) = (ledger::balances(&conn).unwrap(), paid(&conn), stored(&conn));
+
+        crate::world::startup(&mut conn).unwrap();
+        let owned: BTreeSet<(String, String)> = ledger::inventory(&conn)
+            .unwrap()
+            .iter()
+            .map(|o| (o["itemId"].as_str().unwrap().to_string(), o["owner"].as_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(ledger::inventory(&conn).unwrap().len(), gifts, "after {deliveries} deliveries");
+        assert_eq!(owned.len(), gifts, "nobody has one twice");
+        for (step, item, owner) in [
+            (50, PLAQUE, "treasury"),
+            (100, TROPHY, "member:codex"),
+            (100, TROPHY, "member:claude"),
+            (500, "furniture.golden-sign", "treasury"),
+            (1000, "furniture.statue-1000", "treasury"),
+        ] {
+            assert_eq!(owned.contains(&(item.to_string(), owner.to_string())), deliveries >= step, "{item} after {deliveries}");
+        }
+        assert_eq!(ledger::balances(&conn).unwrap(), balances, "a gift moves no money");
+        assert_eq!((paid(&conn)[..bonuses.len()].to_vec(), stored(&conn)), (bonuses, badges), "coins and badges stay as they were");
+
+        let entries = ledger::head(&conn).unwrap();
+        crate::world::startup(&mut conn).unwrap();
+        settle(&conn, Moment::Payroll);
+        assert_eq!(ledger::head(&conn).unwrap(), entries, "a second start and the next payroll give nothing more");
+        sound(&conn);
+    }
 }
 
 #[test]

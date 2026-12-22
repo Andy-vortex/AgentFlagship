@@ -156,7 +156,7 @@ fn every_category_has_its_exact_count() {
         let items = v["items"].as_array_mut().unwrap();
         items.retain(|item| item["id"] != "apparel.desk.duck-yellow");
     });
-    assert_refused(&error, "19 items of category apparel, expected 20");
+    assert_refused(&error, "66 items of category apparel, expected 67");
     let error = broken(|v| {
         let mut extra = at(v, "furniture.radio").clone();
         extra["id"] = "furniture.radio-2".into();
@@ -164,7 +164,7 @@ fn every_category_has_its_exact_count() {
         extra["assetKey"] = "furniture.radio.two".into();
         v["items"].as_array_mut().unwrap().push(extra);
     });
-    assert_refused(&error, "31 items of category furniture, expected 30");
+    assert_refused(&error, "66 items of category furniture, expected 65");
 }
 
 #[test]
