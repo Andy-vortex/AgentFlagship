@@ -3519,6 +3519,9 @@
         "catchphrase": {
           "type": "string"
         },
+        "habit": {
+          "type": "string"
+        },
         "equipment": {
           "type": "object",
           "properties": {
