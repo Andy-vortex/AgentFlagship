@@ -3,6 +3,7 @@
 import React from 'react';
 import type { WorldCatalogItem } from '@agent-office/shared';
 import { Award, Check, Coffee, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
+import { itemIcon } from './itemIcons.ts';
 import { catalogArt } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
 import { DecorThumb } from '../../office3d/ui/DecorThumb';
@@ -32,13 +33,13 @@ function inkOn(color: string): string {
 /** The picture of an item: its colour, a piece of the decor, an icon of its kind, or a dashed placeholder when this build has none. */
 export function ShopArt({ item }: { item: WorldCatalogItem }) {
   const art = catalogArt(item);
-  const icon = { size: 14, 'aria-hidden': true } as const;
+  const icon = { size: 16, 'aria-hidden': true } as const;
   if (art.kind === 'placeholder') {
     return <span className="o3d-shop-art o3d-shop-art--placeholder" title="外观制作中，暂以默认样式显示"><ImageOff {...icon} /></span>;
   }
   if (art.kind === 'decor') return <DecorThumb decor={art.decor} className="o3d-shop-art" />;
-  const Icon = art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa
-    : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat;
+  const Icon = itemIcon(item) ?? (art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa
+    : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat);
   const tinted = art.kind === 'color' || art.kind === 'wearable';
   return (
     <span className="o3d-shop-art" aria-hidden="true" style={tinted ? { background: art.color, borderColor: 'transparent', color: inkOn(art.color) } : undefined}>
