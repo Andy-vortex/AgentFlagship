@@ -1,6 +1,6 @@
 // The React side of what a person wears, holds and keeps on the desk: reads the member's look and dresses
 // the cloned character (scene/dress.ts does the work and owns the shared resources).
-import { useEffect, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useMemberLook } from '../hooks/useMemberProfile';
@@ -19,8 +19,9 @@ export function Accessories({ id, model, root, onHold }: { id: string; model: st
   const detail = useDetail(id);
   const invalidate = useThree(s => s.invalidate);
   const { top, bottom, head, face, hand } = look;
-  useEffect(() => dressMounted(root, model, { top, bottom, head, face }, detail, models, invalidate), [root, model, top, bottom, head, face, detail, models, invalidate]);
-  useEffect(() => {
+  // Before the next frame: a character drawn once as it came would leave its full geometry on the graphics card.
+  useLayoutEffect(() => dressMounted(root, model, { top, bottom, head, face }, detail, models, invalidate), [root, model, top, bottom, head, face, detail, models, invalidate]);
+  useLayoutEffect(() => {
     const holding = holdInHand(root, model, hand, detail);
     onHold(holding?.item ?? null);
     invalidate();
