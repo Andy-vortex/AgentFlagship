@@ -13,7 +13,7 @@ import { floorShades, type FloorDecor, type OfficeDecor } from '../logic/decor.t
 import { FURNITURE_MODELS } from '../logic/furniture.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import { dressRoomShared } from '../logic/roomDressing.ts';
-import { BoardSigns, DoorLeaf, InstancedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
+import { BoardSigns, DoorLeaf, InstancedFurniture, PlacedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
 import { DeskOrnaments } from './DeskOrnaments';
 import { RoomWingsGlow, RoomWingsShell } from './RoomWings';
 import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
@@ -196,12 +196,9 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
     () => dressing.items.filter(it => it.kind === 'chair').map(it => placeMatrix(it.x, 0, it.z, it.rotationY)),
     [dressing],
   );
-  const allPieces = useMemo<PieceView[]>(
-    () => [
-      ...pieces,
-      ...dressing.pieces.map(p => ({ id: p.id, model: FURNITURE_MODELS[p.model], at: p.at, scale: p.scale })),
-    ],
-    [pieces, dressing],
+  const ownPieces = useMemo<PieceView[]>(
+    () => dressing.pieces.map(p => ({ id: p.id, model: FURNITURE_MODELS[p.model], at: p.at, scale: p.scale })),
+    [dressing],
   );
   const palette = roomPalette(theme);
   const shellRef = useRef<THREE.Group>(null);
@@ -242,11 +239,12 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
         plan={plan}
         desks={desks}
         screens={screens}
-        pieces={allPieces}
+        pieces={ownPieces}
         lamps={light.lamps}
         emptyDesks={plan.emptyDesks}
         extraChairs={extraChairs}
       />
+      <PlacedFurniture pieces={pieces} />
       <DeskOrnaments desks={desks} />
     </group>
   );

@@ -2,7 +2,6 @@
 // list into vertex-coloured Part arrays merged by material (body, trim, board, glass, glow).
 // No lights, no React, no new external assets.
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mixHex } from '../logic/lighting.ts';
 import { DESK_TOP, SEAT_TOP, type DressItem, type RoomDressing } from '../logic/roomDressing.ts';
@@ -55,12 +54,58 @@ export const rugCoreColor = (base: string): string => mixHex(base, C.wallCap, RU
 
 export const WING_DARK_EXEMPT = [WING.soil, WING.deckSeam, C.machine] as const;
 
-function roundedBox(w: number, h: number, d: number, radius: number): THREE.BufferGeometry {
+/**
+ * A box with bevelled edges and corners, 44 triangles. Every corner has the normals of the three sides it joins, so
+ * the light runs round the bevel as if it were round: at these sizes (radius 0.002 to 0.02) it cannot be told from
+ * three's RoundedBoxGeometry, which has 108 triangles for the same outline.
+ */
+export function roundedBox(w: number, h: number, d: number, radius: number): THREE.BufferGeometry {
   const r = Math.max(0.001, Math.min(radius, w / 2 - 0.001, h / 2 - 0.001, d / 2 - 0.001));
-  const raw = new RoundedBoxGeometry(w, h, d, 1, r);
-  const indexed = mergeVertices(raw);
-  raw.dispose();
-  return indexed;
+  const half = [w / 2, h / 2, d / 2];
+  const position: number[] = [];
+  const normal: number[] = [];
+  /** The corner with these signs (-1 or 1 along x, y, z) as it lies on the side across `axis`. */
+  const at = (signs: readonly number[], axis: number) => (((signs[0] + 1) * 2 + (signs[1] + 1) + (signs[2] + 1) / 2) * 3) + axis;
+  const all: number[][] = [];
+  for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) all.push([x, y, z]);
+  for (const signs of all) {
+    for (let axis = 0; axis < 3; axis++) {
+      for (let k = 0; k < 3; k++) {
+        position.push(signs[k] * (half[k] - (k === axis ? 0 : r)));
+        normal.push(k === axis ? signs[k] : 0);
+      }
+    }
+  }
+  const index: number[] = [];
+  /** A flat piece, turned so that it faces away from the middle of the box. */
+  const add = (...corners: number[]) => {
+    const p = corners.slice(0, 3).map(i => new THREE.Vector3().fromArray(position, i * 3));
+    const out = p[1].clone().sub(p[0]).cross(p[2].clone().sub(p[0])).dot(p[0].clone().add(p[1]).add(p[2])) > 0;
+    const c = out ? corners : [...corners].reverse();
+    for (let i = 2; i < c.length; i++) index.push(c[0], c[i - 1], c[i]);
+  };
+  const signsWith = (values: Array<[number, number]>) => {
+    const s = [0, 0, 0];
+    for (const [axis, v] of values) s[axis] = v;
+    return s;
+  };
+  for (let axis = 0; axis < 3; axis++) {
+    const [u, v] = [(axis + 1) % 3, (axis + 2) % 3];
+    for (const s of [-1, 1]) add(...[[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => at(signsWith([[axis, s], [u, a], [v, b]]), axis)));
+    // The edges along `axis`, between the sides across u and across v.
+    for (const a of [-1, 1]) for (const b of [-1, 1]) {
+      const [low, high] = [-1, 1].map(s => signsWith([[axis, s], [u, a], [v, b]]));
+      add(at(low, u), at(high, u), at(high, v), at(low, v));
+    }
+  }
+  for (const signs of all) add(at(signs, 0), at(signs, 1), at(signs, 2));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
+  // Never textured; merged with parts that have it.
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(position.length / 3 * 2), 2));
+  g.setIndex(index);
+  return g;
 }
 
 function ico(radius: number, detail = 0): THREE.BufferGeometry {

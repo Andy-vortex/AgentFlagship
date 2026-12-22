@@ -74,7 +74,7 @@ function headEntries(head: string | null, face: string | null): HeadEntry[] {
 
 /**
  * Loads the accessory model `face` is drawn from, through the scene's own cache. Resolves to nothing for
- * things drawn by code, and when the file cannot be loaded (the person then simply goes without it).
+ * things drawn by code, and when the file cannot be loaded (the person then keeps the simple version).
  */
 export async function loadAccessoryParts({ face }: Pick<Appearance, 'face'>, models: Pick<ModelCache, 'load'>): Promise<AccessoryParts> {
   const entry = lookupAsset(face, 'face');
@@ -94,11 +94,16 @@ export async function loadAccessoryParts({ face }: Pick<Appearance, 'face'>, mod
 function wearableGeometry(entries: readonly HeadEntry[], loaded: AccessoryParts, skin: SkinTone, detail: Detail): THREE.BufferGeometry {
   const parts: Part[] = [];
   for (const e of entries) {
-    if (detail === 'far') parts.push(...farWearableParts(e.kind === 'procedural' ? e.shape : 'sunglasses', e.color, e.accent, skin));
+    if (detail === 'far' || !ready(e, loaded)) parts.push(...farWearableParts(e.kind === 'procedural' ? e.shape : 'sunglasses', e.color, e.accent, skin));
     else if (e.kind === 'procedural') parts.push(...wearableParts(e.shape, e.color, e.accent, skin));
     else parts.push(modelPart(e.model, loaded[e.model]!, e.color, e.accent));
   }
   return mergeParts(parts);
+}
+
+/** False for something drawn from a file that is not there (yet). */
+function ready(e: HeadEntry, loaded: AccessoryParts): boolean {
+  return e.kind === 'procedural' || !!loaded[e.model];
 }
 
 function skinnedMesh(root: THREE.Object3D, name: RegExp): THREE.SkinnedMesh | null {
@@ -125,19 +130,20 @@ function accessoryMesh(name: string, geometry: THREE.BufferGeometry, material: T
  * boneInverse turns a bind-pose place into the head bone's own space, so a child of the bone with that
  * matrix follows the head through every animation. Returns the undo (takes them off, puts the model's own
  * head back and releases what was shared); null when nothing is worn or the model has no head bone. A model
- * that is not in `loaded` (yet) is left out; its simple version needs no file. `model` is who wears it.
+ * that is not in `loaded` (yet) is drawn in its simple version, which needs no file, so nobody stands there without
+ * their sunglasses while the file comes. `model` is who wears it.
  */
 export function wearOnHead(
   root: THREE.Object3D, head: string | null, face: string | null, loaded: AccessoryParts = {}, { model = '', detail = 'near' }: { model?: string; detail?: Detail } = {},
 ): (() => void) | null {
-  const entries = headEntries(head, face).filter(e => e.kind === 'procedural' || detail === 'far' || loaded[e.model]);
+  const entries = headEntries(head, face);
   const own = skinnedMesh(root, /head/i);
   const bone = own?.skeleton.bones.findIndex(b => b.name === 'head') ?? -1;
   if (entries.length === 0 || !own || bone < 0) return null;
 
   // Only freckles depend on the skin they are on.
   const skin = entries.some(e => e.kind === 'procedural' && e.shape === 'freckles') ? skinToneOf(model) : 'light';
-  const key = ['wear:' + entries.map(e => e.key).join('+'), skin, detail].join('|');
+  const key = ['wear:' + entries.map(e => e.key + (detail === 'near' && !ready(e, loaded) ? ' (simple)' : '')).join('+'), skin, detail].join('|');
   const mesh = accessoryMesh('ao-wearable', acquireGeometry(key, () => wearableGeometry(entries, loaded, skin, detail)), acquireMaterial());
   mesh.matrix.copy(own.skeleton.boneInverses[bone]).multiply(new THREE.Matrix4().makeTranslation(0, SKULL_Y, 0));
   const parent = own.skeleton.bones[bone];
