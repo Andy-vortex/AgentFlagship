@@ -69,9 +69,11 @@ test('wearing an item this build cannot draw falls back to the default look, wit
   assert.deepEqual(unknown, ['character.robot', 'head.crown.gold']);
 });
 
-test('the asset manifest covers every drawable key of catalog 2027.1; only the 14 placeholders are missing', () => {
+test('the asset manifest covers every drawable key of catalog 2027.1; only the 4 rooms are missing', () => {
   const manifest = JSON.parse(readFileSync(new URL('../../public/models/ASSETS.json', import.meta.url), 'utf8'));
   const problems: string[] = assets.checkCatalogAssetKeys(CATALOG, manifest, Object.keys(APPEARANCE_REGISTRY));
-  assert.equal(problems.length, 14);
-  for (const key of PLACEHOLDERS) assert.ok(problems.some(p => p.includes(key)), key);
+  // The decor is drawn in the room (logic/decor.ts) and so in the manifest; the shop still shows a placeholder for it.
+  const rooms = PLACEHOLDERS.filter(key => key.startsWith('room.'));
+  assert.equal(problems.length, rooms.length);
+  for (const key of rooms) assert.ok(problems.some(p => p.includes(key)), key);
 });

@@ -2,20 +2,25 @@
 // hand, top and bottom colours (scene/palette.ts), and the desk ornament. The shapes are small low-poly
 // geometry coloured per vertex, flat shaded (scene/accessoryShapes.ts). Everything is shared: one material
 // for all of them, one merged geometry per headwear+face combination (so the head adds at most one draw call
-// and the hand one, none to the shadow pass), one geometry per held thing and desk ornament, and one trimmed
-// copy of a head per character model and kind of cover (scene/hiddenPieces.ts). Shared resources are
-// reference counted and disposed when the last wearer goes, so an unmounted scene keeps nothing behind.
+// and the hand one, none to the shadow pass), one geometry per held thing and desk ornament, and one cut copy
+// of a head or body per character model and kind of cut (scene/meshCuts.ts). Everything comes in two versions:
+// the full one for a person near the camera, and a simple one (scene/farShapes.ts) for the usual view. Shared
+// resources are reference counted and disposed when the last wearer goes, so an unmounted scene keeps nothing.
 // No React here (scene/Accessories.tsx has the components); test/office3d/accessories.test.ts.
 import * as THREE from 'three';
-import { lookupAsset, paletteColor, type AccessoryModel, type Appearance, type AppearanceEntry, type HandShape, type WearableShape } from '../logic/appearance.ts';
-import { SEAT_Y } from '../logic/layout.ts';
+import { lookupAsset, paletteColor, skinToneOf, type AccessoryModel, type Appearance, type AppearanceEntry, type HandShape, type SkinTone, type WearableShape } from '../logic/appearance.ts';
+import type { Detail } from '../logic/detail.ts';
+import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { CHARACTER_MODELS, type CharacterModel } from '../logic/profile.ts';
 import { handParts, mergeParts, modelPart, ornamentParts, wearableParts, type Part } from './accessoryShapes.ts';
-import { SKULL_Y, freeRightHandIndex, tuckHair, visibleHeadIndex, type HeadCover } from './hiddenPieces.ts';
+import { farHandParts, farOrnamentParts, farWearableParts } from './farShapes.ts';
+import { SKULL_Y, type HeadCover } from './hiddenPieces.ts';
 import { DESK_TOP } from './instancing.ts';
+import { cutMesh } from './meshCuts.ts';
 import type { ModelCache } from './modelCache.ts';
 import { dressBody } from './palette.ts';
-import { HOLD_TURN } from './personMotion.ts';
+import { HOLD_TURN, type HoldingArm } from './personMotion.ts';
+import { acquireGeometry, releaseGeometry, sharedGeometryCount } from './sharedGeometry.ts';
 
 // ---- Shared material and geometry, reference counted --------------------------------------------
 
@@ -39,31 +44,9 @@ function releaseMaterial(): void {
   }
 }
 
-const geometries = new Map<string, { geometry: THREE.BufferGeometry; users: number }>();
-
-function acquireGeometry(key: string, build: () => THREE.BufferGeometry): THREE.BufferGeometry {
-  let entry = geometries.get(key);
-  if (!entry) {
-    entry = { geometry: build(), users: 0 };
-    geometries.set(key, entry);
-  }
-  entry.users += 1;
-  return entry.geometry;
-}
-
-function releaseGeometry(key: string): void {
-  const entry = geometries.get(key);
-  if (!entry) return;
-  entry.users -= 1;
-  if (entry.users <= 0) {
-    entry.geometry.dispose();
-    geometries.delete(key);
-  }
-}
-
 /** Test and leak checks: how many shared accessory resources are alive right now. */
 export function accessoryResourceCount(): { geometries: number; materials: number } {
-  return { geometries: geometries.size, materials: sharedMaterial ? 1 : 0 };
+  return { geometries: sharedGeometryCount(), materials: sharedMaterial ? 1 : 0 };
 }
 
 // ---- On the head ----------------------------------------------------------------------------------
@@ -76,11 +59,10 @@ const COVER: Record<WearableShape, HeadCover> = {
   'santa-hat': { hat: true }, 'pumpkin-hat': { hat: true }, crown: { hat: true },
   headphones: { band: true }, 'party-hat': { band: true }, 'flower-crown': { band: true }, 'cat-ears': { band: true }, 'bunny-ears': { band: true },
   'glasses-round': { eyes: true }, 'glasses-square': { eyes: true }, 'glasses-heart': { eyes: true }, monocle: { eyes: true },
-  'face-mask': { mouth: true }, blush: {}, freckles: {},
+  'face-mask': { mouth: true }, 'cat-muzzle': { mouth: true }, blush: {}, freckles: {},
 };
 const MODEL_COVER: Record<AccessoryModel, HeadCover> = {
   '/models/characters/aid-sunglasses.glb': { eyes: true },
-  '/models/characters/aid-mask.glb': { mouth: true },
 };
 
 /** The geometries of the accessory models a look needs, once loaded. */
@@ -109,10 +91,11 @@ export async function loadAccessoryParts({ face }: Pick<Appearance, 'face'>, mod
   }
 }
 
-function wearableGeometry(entries: readonly HeadEntry[], loaded: AccessoryParts): THREE.BufferGeometry {
+function wearableGeometry(entries: readonly HeadEntry[], loaded: AccessoryParts, skin: SkinTone, detail: Detail): THREE.BufferGeometry {
   const parts: Part[] = [];
   for (const e of entries) {
-    if (e.kind === 'procedural') parts.push(...wearableParts(e.shape, e.color, e.accent));
+    if (detail === 'far') parts.push(...farWearableParts(e.kind === 'procedural' ? e.shape : 'sunglasses', e.color, e.accent, skin));
+    else if (e.kind === 'procedural') parts.push(...wearableParts(e.shape, e.color, e.accent, skin));
     else parts.push(modelPart(e.model, loaded[e.model]!, e.color, e.accent));
   }
   return mergeParts(parts);
@@ -125,34 +108,6 @@ function skinnedMesh(root: THREE.Object3D, name: RegExp): THREE.SkinnedMesh | nu
     if (!found && m.isSkinnedMesh && name.test(m.name)) found = m;
   });
   return found;
-}
-
-/**
- * Gives a mesh of a cloned character a copy of its geometry with fewer triangles, shared by everyone of the
- * same model and `kind`. Returns the undo; null when nothing is left out.
- */
-function trimMesh(
-  mesh: THREE.SkinnedMesh, kind: string,
-  keep: (attrs: { position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute; uv: THREE.BufferAttribute | THREE.InterleavedBufferAttribute; index: THREE.BufferAttribute | null }) => Uint16Array | null,
-  shape?: (position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute) => void,
-): (() => void) | null {
-  const full = mesh.geometry;
-  const { position, uv } = full.attributes;
-  const index = position && uv ? keep({ position, uv, index: full.index }) : null;
-  if (!index) return null;
-  // The model's geometry is one object per loaded file, so its uuid names the model.
-  const key = `trim:${full.uuid}:${kind}`;
-  mesh.geometry = acquireGeometry(key, () => {
-    // Its own copy of the attributes: disposing it must not take the model's buffers with it.
-    const trimmed = full.clone();
-    trimmed.setIndex(new THREE.BufferAttribute(index, 1));
-    shape?.(trimmed.getAttribute('position'));
-    return trimmed;
-  });
-  return () => {
-    mesh.geometry = full;
-    releaseGeometry(key);
-  };
 }
 
 /** A small mesh with shared geometry and material; none of them casts a shadow. */
@@ -170,28 +125,31 @@ function accessoryMesh(name: string, geometry: THREE.BufferGeometry, material: T
  * boneInverse turns a bind-pose place into the head bone's own space, so a child of the bone with that
  * matrix follows the head through every animation. Returns the undo (takes them off, puts the model's own
  * head back and releases what was shared); null when nothing is worn or the model has no head bone. A model
- * that is not in `loaded` (yet) is left out.
+ * that is not in `loaded` (yet) is left out; its simple version needs no file. `model` is who wears it.
  */
-export function wearOnHead(root: THREE.Object3D, head: string | null, face: string | null, loaded: AccessoryParts = {}): (() => void) | null {
-  const entries = headEntries(head, face).filter(e => e.kind === 'procedural' || loaded[e.model]);
+export function wearOnHead(
+  root: THREE.Object3D, head: string | null, face: string | null, loaded: AccessoryParts = {}, { model = '', detail = 'near' }: { model?: string; detail?: Detail } = {},
+): (() => void) | null {
+  const entries = headEntries(head, face).filter(e => e.kind === 'procedural' || detail === 'far' || loaded[e.model]);
   const own = skinnedMesh(root, /head/i);
   const bone = own?.skeleton.bones.findIndex(b => b.name === 'head') ?? -1;
   if (entries.length === 0 || !own || bone < 0) return null;
 
-  const key = 'wear:' + entries.map(e => e.key).join('+');
-  const mesh = accessoryMesh('ao-wearable', acquireGeometry(key, () => wearableGeometry(entries, loaded)), acquireMaterial());
+  // Only freckles depend on the skin they are on.
+  const skin = entries.some(e => e.kind === 'procedural' && e.shape === 'freckles') ? skinToneOf(model) : 'light';
+  const key = ['wear:' + entries.map(e => e.key).join('+'), skin, detail].join('|');
+  const mesh = accessoryMesh('ao-wearable', acquireGeometry(key, () => wearableGeometry(entries, loaded, skin, detail)), acquireMaterial());
   mesh.matrix.copy(own.skeleton.boneInverses[bone]).multiply(new THREE.Matrix4().makeTranslation(0, SKULL_Y, 0));
   const parent = own.skeleton.bones[bone];
   parent.add(mesh);
 
   const cover: HeadCover = Object.assign({}, ...entries.map(e => (e.kind === 'procedural' ? COVER[e.shape] : MODEL_COVER[e.model])));
-  const kind = Object.keys(cover).sort().join('+');
-  const untrim = trimMesh(own, kind, attrs => visibleHeadIndex(attrs, cover), cover.hat ? tuckHair : undefined);
+  const uncover = cutMesh(own, { cover });
   return () => {
     parent.remove(mesh);
     releaseGeometry(key);
     releaseMaterial();
-    untrim?.();
+    uncover();
   };
 }
 
@@ -215,10 +173,13 @@ export class HeldItem {
   private readonly arm: THREE.Bone;
   private readonly inHand = new THREE.Matrix4();
   private readonly onDesk = new THREE.Matrix4();
+  /** Hangs in the air on a string: stands straight up whatever the hand does. */
+  private readonly floats: boolean;
 
   constructor(mesh: THREE.Mesh, arm: THREE.Bone, armInverse: THREE.Matrix4, shape: HandShape) {
     this.mesh = mesh;
     this.arm = arm;
+    this.floats = shape === 'balloon';
     // Upright once the arm is turned to HOLD_TURN.
     this.inHand.copy(armInverse).multiply(new THREE.Matrix4().compose(GRIP, HOLD_TURN.clone().invert(), new THREE.Vector3(1, 1, 1)));
     const laid = LAID[shape];
@@ -240,24 +201,49 @@ export class HeldItem {
     this.mesh.matrix.copy(desk ? this.onDesk : this.inHand);
     this.mesh.matrixWorldNeedsUpdate = true;
   }
+
+  /** Once per frame, after the arm has moved: a balloon goes where the hand goes but never tips over. `owner` is the person's own group. */
+  follow(owner: THREE.Object3D): void {
+    if (!this.floats || this.mesh.parent !== this.arm) return;
+    this.arm.updateWorldMatrix(true, false);
+    owner.matrixWorld.decompose(scratch.at, scratch.turn, scratch.scale);
+    scratch.at.setFromMatrixPosition(scratch.matrix.multiplyMatrices(this.arm.matrixWorld, this.inHand));
+    scratch.matrix.compose(scratch.at, scratch.turn, scratch.scale);
+    this.mesh.matrix.copy(this.arm.matrixWorld).invert().multiply(scratch.matrix);
+    this.mesh.matrixWorldNeedsUpdate = true;
+  }
+}
+
+const scratch = { at: new THREE.Vector3(), turn: new THREE.Quaternion(), scale: new THREE.Vector3(), matrix: new THREE.Matrix4() };
+
+/**
+ * Once per frame, after the clips: somebody sitting at a desk has put the thing down on it; everybody else holds it,
+ * with the arm up unless a gesture uses it. `owner` is the person's own group.
+ */
+export function keepHeld(item: HeldItem, arm: HoldingArm, owner: THREE.Object3D, spot: Pick<Spot, 'kind' | 'pose'>, { walking, gesturing }: { walking: boolean; gesturing: boolean }): void {
+  const atDesk = spot.kind === 'desk' && spot.pose === 'sit' && !walking;
+  item.place(atDesk ? owner : null);
+  if (!atDesk && !gesturing) arm.apply();
+  item.follow(owner);
 }
 
 /** Gives a cloned character of `model` the thing `assetKey` to hold; null when it is not one or the model has no arm bone. */
-export function holdInHand(root: THREE.Object3D, model: string, assetKey: string | null): { item: HeldItem; undo: () => void } | null {
+export function holdInHand(root: THREE.Object3D, model: string, assetKey: string | null, detail: Detail = 'near'): { item: HeldItem; undo: () => void } | null {
   const entry = lookupAsset(assetKey, 'hand');
   const body = skinnedMesh(root, /body/i);
   const bone = body?.skeleton.bones.findIndex(b => b.name === 'arm-right') ?? -1;
   if (entry?.kind !== 'procedural' || entry.place !== 'hand' || !body || bone < 0) return null;
-  const key = 'hand:' + entry.key;
-  const mesh = accessoryMesh('ao-held', acquireGeometry(key, () => mergeParts(handParts(entry.shape, entry.color, entry.accent))), acquireMaterial());
+  const key = `hand:${entry.key}|${detail}`;
+  const partsOf = detail === 'far' ? farHandParts : handParts;
+  const mesh = accessoryMesh('ao-held', acquireGeometry(key, () => mergeParts(partsOf(entry.shape, entry.color, entry.accent))), acquireMaterial());
   const item = new HeldItem(mesh, body.skeleton.bones[bone], body.skeleton.boneInverses[bone], entry.shape);
   item.place(null);
-  const untrim = trimMesh(body, 'right-hand', attrs => freeRightHandIndex(attrs, model));
+  const uncut = cutMesh(body, { freeHand: model });
   return {
     item,
     undo: () => {
       mesh.removeFromParent();
-      untrim?.();
+      uncut();
       releaseGeometry(key);
       releaseMaterial();
     },
@@ -270,15 +256,45 @@ function isCharacterModel(model: string): model is CharacterModel {
   return (CHARACTER_MODELS as readonly string[]).includes(model);
 }
 
-/** Dresses a cloned character: outfit colours, and what is worn on the head. Returns the undo of both. */
-export function dressPerson(root: THREE.Object3D, model: string, look: Pick<Appearance, 'top' | 'bottom' | 'head' | 'face'>, loaded: AccessoryParts = {}): () => void {
+/**
+ * Dresses a cloned character: outfit colours, what is worn on the head, and with `detail` far the simple version
+ * of the character itself. Returns the undo of all of it.
+ */
+export function dressPerson(
+  root: THREE.Object3D, model: string, look: Pick<Appearance, 'top' | 'bottom' | 'head' | 'face'>, loaded: AccessoryParts = {}, detail: Detail = 'near',
+): () => void {
   const top = paletteColor(look.top, 'top');
   const bottom = paletteColor(look.bottom, 'bottom');
   const outfit = isCharacterModel(model) && top && bottom ? dressBody(root, model, top, bottom) : null;
-  const worn = wearOnHead(root, look.head, look.face, loaded);
+  const simple = detail === 'far' ? [/head/i, /body/i].map(name => skinnedMesh(root, name)).map(mesh => (mesh ? cutMesh(mesh, { far: true }) : null)) : [];
+  const worn = wearOnHead(root, look.head, look.face, loaded, { model, detail });
   return () => {
     worn?.();
+    for (const undo of simple) undo?.();
     outfit?.undo();
+  };
+}
+
+/**
+ * dressPerson for a mounted person: dresses at once, and again when a model file the look needs has loaded (only the
+ * full version needs one). `changed` is called after every change. Returns the undo, which also stops the waiting.
+ */
+export function dressMounted(
+  root: THREE.Object3D, model: string, look: Pick<Appearance, 'top' | 'bottom' | 'head' | 'face'>, detail: Detail, models: Pick<ModelCache, 'load'>, changed: () => void,
+): () => void {
+  let undo = dressPerson(root, model, look, {}, detail);
+  let alive = true;
+  if (detail === 'near') void loadAccessoryParts(look, models).then(loaded => {
+    if (!alive || Object.keys(loaded).length === 0) return;
+    undo();
+    undo = dressPerson(root, model, look, loaded, detail);
+    changed();
+  });
+  changed();
+  return () => {
+    alive = false;
+    undo();
+    changed();
   };
 }
 
@@ -288,11 +304,11 @@ export function dressPerson(root: THREE.Object3D, model: string, look: Pick<Appe
  * Fills `mesh` with the shared geometry and material of desk ornament `assetKey`. Returns the release;
  * null (and the mesh untouched) when the key is not a desk ornament.
  */
-export function holdOrnament(mesh: THREE.Mesh, assetKey: string | null): (() => void) | null {
+export function holdOrnament(mesh: THREE.Mesh, assetKey: string | null, detail: Detail = 'near'): (() => void) | null {
   const entry = lookupAsset(assetKey, 'desk');
   if (entry?.kind !== 'procedural' || entry.place !== 'desk') return null;
-  const key = 'desk:' + entry.key;
-  mesh.geometry = acquireGeometry(key, () => mergeParts(ornamentParts(entry.shape, entry.color)));
+  const key = `desk:${entry.key}|${detail}`;
+  mesh.geometry = acquireGeometry(key, () => mergeParts((detail === 'far' ? farOrnamentParts : ornamentParts)(entry.shape, entry.color)));
   mesh.material = acquireMaterial();
   mesh.visible = true;
   return () => {

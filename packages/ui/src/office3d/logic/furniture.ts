@@ -100,11 +100,10 @@ export const STAGED_FURNITURE_MODELS = {
 
 /**
  * Accessory models of the character pack (Kenney Mini Characters 2.0, CC0) worn on the face: `face.sunglasses.*`
- * and `face.breathing-mask.*` in logic/appearance.ts. Loaded only when somebody wears them.
+ * in logic/appearance.ts. Loaded only when somebody wears them.
  */
 export const ACCESSORY_MODELS = [
   '/models/characters/aid-sunglasses.glb',
-  '/models/characters/aid-mask.glb',
 ] as const;
 
 const ALLOWED_MODELS: ReadonlySet<string> = new Set<string>([

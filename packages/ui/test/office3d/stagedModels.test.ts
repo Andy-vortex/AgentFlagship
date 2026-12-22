@@ -68,7 +68,6 @@ const EXPECTED_STAGED_CHARACTERS = [
 
 const EXPECTED_ACCESSORIES = [
   '/models/characters/aid-sunglasses.glb',
-  '/models/characters/aid-mask.glb',
 ] as const;
 
 const STAGED_PATHS = [
@@ -99,14 +98,14 @@ const manifest = assets.readManifest() as { files: ManifestFileEntry[] };
 const actualAssets = assets.readAssetFacts();
 const readGlbJson = (assets as unknown as { glbJson(buf: Buffer): GlbJsonLike | null }).glbJson;
 
-test('S1: staged model lists match the 39 furniture and 8 characters, the 2 accessories are in use, with no overlap and all allow-listed', () => {
+test('S1: staged model lists match the 39 furniture and 8 characters, the 1 accessory is in use, with no overlap and all allow-listed', () => {
   const stagedFurniture = Object.values(STAGED_FURNITURE_MODELS);
   assert.deepEqual(stagedFurniture, [...EXPECTED_STAGED_FURNITURE]);
   assert.deepEqual([...STAGED_CHARACTER_MODELS], [...EXPECTED_STAGED_CHARACTERS]);
   assert.deepEqual([...ACCESSORY_MODELS], [...EXPECTED_ACCESSORIES]);
   assert.equal(stagedFurniture.length, 39);
   assert.equal(STAGED_CHARACTER_MODELS.length, 8);
-  assert.equal(ACCESSORY_MODELS.length, 2);
+  assert.equal(ACCESSORY_MODELS.length, 1);
 
   const allGroups: ReadonlyArray<readonly string[]> = [
     Object.values(FURNITURE_MODELS),

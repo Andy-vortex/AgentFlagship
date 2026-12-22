@@ -6,12 +6,13 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import * as assets from '../../../../scripts/assets-notices.mjs';
-import { APPEARANCE_REGISTRY, type AppearanceEntry } from '../../src/office3d/logic/appearance.ts';
+import { APPEARANCE_REGISTRY, skinToneOf, type AppearanceEntry, type SkinTone } from '../../src/office3d/logic/appearance.ts';
+import { contrastRatio, hexToRgb } from '../../src/office3d/logic/contrast.ts';
 import { ACCESSORY_MODELS } from '../../src/office3d/logic/furniture.ts';
 import { SEAT_Y } from '../../src/office3d/logic/layout.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { handParts, mergeParts, modelPart, wearableParts } from '../../src/office3d/scene/accessoryShapes.ts';
-import { accessoryResourceCount, dressPerson, holdInHand, loadAccessoryParts, wearOnHead, type AccessoryParts } from '../../src/office3d/scene/dress.ts';
+import { accessoryResourceCount, dressMounted, dressPerson, holdInHand, keepHeld, loadAccessoryParts, wearOnHead, type AccessoryParts } from '../../src/office3d/scene/dress.ts';
 import { SKULL_Y } from '../../src/office3d/scene/hiddenPieces.ts';
 import { DESK_TOP } from '../../src/office3d/scene/instancing.ts';
 import { HOLD_TURN, HoldingArm, shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
@@ -72,14 +73,13 @@ test('everything worn or held is at most 300 triangles, coloured per vertex, wit
   }
 });
 
-test('the two models of the character pack are coloured by their parts: dark lenses in a darker frame, a mask with straps and hose', () => {
+test('the model of the character pack is coloured by its parts: dark lenses in a darker frame', () => {
   const colours = (key: string) => {
     const e = worn.find(w => w.key === key)!;
     const c = geometryOf(e).getAttribute('color');
     return new Set(Array.from({ length: c.count }, (_, i) => new THREE.Color().fromBufferAttribute(c, i).getHexString()));
   };
   assert.deepEqual([...colours('face.sunglasses.black')].sort(), ['22252c', '3c4a63']);
-  assert.equal(colours('face.breathing-mask.mint').size, 3);
 });
 
 /** Bounding box of the triangles a mesh draws, at bind pose. */
@@ -257,4 +257,130 @@ test('a model that is not loaded, or an unknown key, is simply not worn', async 
   assert.deepEqual(await loadAccessoryParts({ face: 'face.glasses.round' }, { load: () => { asked++; return Promise.reject(new Error('no')); } }), {});
   assert.equal(asked, 0, 'things drawn by code load nothing');
   assert.deepEqual(accessoryResourceCount(), { geometries: 0, materials: 0 });
+});
+
+test('somebody sitting at a desk has put the thing down; walking or elsewhere it is in the hand, and a gesture keeps the arm', () => {
+  const model = modelOf('male-b');
+  const { root, body } = person(model);
+  const owner = new THREE.Group().add(root);
+  const bone = body.skeleton.bones.find(b => b.name === 'arm-right')!;
+  const { item, undo } = holdInHand(root, model, 'hand.mug.coffee')!;
+  const parentFor = (spot: { kind: 'desk' | 'lounge'; pose: 'sit' | 'stand' }, walking = false, gesturing = false) => {
+    const arm = new HoldingArm(bone);
+    const clip = bone.quaternion.clone();
+    keepHeld(item, arm, owner, spot, { walking, gesturing });
+    const raised = bone.quaternion.angleTo(HOLD_TURN) < 1e-6;
+    arm.reset();
+    assert.ok(bone.quaternion.angleTo(clip) < 1e-6);
+    return [item.mesh.parent === owner ? 'desk' : item.mesh.parent === bone ? 'hand' : 'lost', raised];
+  };
+  assert.deepEqual(parentFor({ kind: 'desk', pose: 'sit' }), ['desk', false]);
+  assert.deepEqual(parentFor({ kind: 'desk', pose: 'sit' }, true), ['hand', true]);
+  assert.deepEqual(parentFor({ kind: 'desk', pose: 'stand' }), ['hand', true]);
+  assert.deepEqual(parentFor({ kind: 'lounge', pose: 'sit' }), ['hand', true]);
+  assert.deepEqual(parentFor({ kind: 'lounge', pose: 'sit' }, false, true), ['hand', false]);
+  undo();
+});
+
+test('when the model of what is worn has loaded the person is dressed anew, not twice; nobody is dressed after leaving', async () => {
+  const model = modelOf('female-b');
+  const look = { top: 'top.shirt.red', bottom: 'bottom.pants.navy', head: 'head.beanie.red', face: 'face.sunglasses.black' };
+  const models = { load: async (p: string) => ({ gltf: { scene: new THREE.Group().add(new THREE.Mesh(loaded[p as (typeof ACCESSORY_MODELS)[number]])) } }) as never };
+  const worn = (root: THREE.Object3D) => {
+    const out: THREE.Mesh[] = [];
+    root.traverse(o => { if (o.name === 'ao-wearable') out.push(o as THREE.Mesh); });
+    return out;
+  };
+  const { root, head } = person(model);
+  const full = head.geometry;
+  let changes = 0;
+  const undo = dressMounted(root, model, look, 'near', models, () => changes++);
+  const before = triangles(worn(root)[0].geometry);
+  await new Promise(done => setTimeout(done, 5));
+  assert.equal(worn(root).length, 1, 'one set of things on the head');
+  assert.ok(triangles(worn(root)[0].geometry) > before, 'now with the sunglasses');
+  assert.equal(changes, 2);
+  undo();
+  assert.equal(worn(root).length, 0);
+  assert.equal(head.geometry, full);
+  assert.deepEqual(accessoryResourceCount(), { geometries: 0, materials: 0 });
+  // Gone before the file is there.
+  dressMounted(root, model, look, 'near', models, () => {})();
+  await new Promise(done => setTimeout(done, 5));
+  assert.equal(worn(root).length, 0);
+  assert.deepEqual(accessoryResourceCount(), { geometries: 0, materials: 0 });
+});
+
+test('a balloon stands straight up over its owner whatever the arm does, and stays out of the face', () => {
+  for (const model of CHARACTER_MODELS) {
+    for (const detail of ['near', 'far'] as const) {
+      const { root, body } = person(model);
+      const owner = new THREE.Group().add(root);
+      owner.rotation.y = 0.7;
+      const bone = body.skeleton.bones.find(b => b.name === 'arm-right')!;
+      const { item, undo } = holdInHand(root, model, 'hand.balloon.red', detail)!;
+      const arm = new HoldingArm(bone);
+      for (const swing of [0, 0.5, -0.9]) {
+        const clip = bone.quaternion.clone();
+        bone.rotateY(swing);
+        bone.rotateX(swing);
+        keepHeld(item, arm, owner, { kind: 'lounge', pose: 'stand' }, { walking: false, gesturing: true });
+        owner.updateMatrixWorld(true);
+        const up = new THREE.Vector3(0, 1, 0).transformDirection(item.mesh.matrixWorld);
+        assert.ok(up.y > 0.9999, `${nameOf(model)} ${detail}: ${up.toArray()}`);
+        bone.quaternion.copy(clip);
+      }
+      // Standing with the arm up: the round part is higher than the eyes (0.47) and beside the head (0.2 wide).
+      keepHeld(item, arm, owner, { kind: 'lounge', pose: 'stand' }, { walking: false, gesturing: false });
+      owner.updateMatrixWorld(true);
+      const toOwner = owner.matrixWorld.clone().invert().multiply(item.mesh.matrixWorld);
+      const position = item.mesh.geometry.getAttribute('position');
+      const round = new THREE.Box3();
+      for (let i = 0; i < position.count; i++) {
+        const v = new THREE.Vector3().fromBufferAttribute(position, i);
+        if (Math.abs(v.x) > 0.03) round.expandByPoint(v.applyMatrix4(toOwner));
+      }
+      assert.ok(round.min.y > 0.72, `${nameOf(model)} ${detail}: the round part starts at ${round.min.y}`);
+      undo();
+    }
+  }
+});
+
+test('a mask goes round the outside of every face and hair, and its loops end at the ears', () => {
+  const mask = mergeParts(wearableParts('face-mask', '#a9d3df', '#ffffff'));
+  const at = mask.getAttribute('position');
+  for (const model of CHARACTER_MODELS) {
+    const { root, head } = person(model);
+    const off = wearOnHead(root, null, 'face.mask.blue')!;
+    const { position } = head.geometry.attributes;
+    const index = head.geometry.index!;
+    // How far head and hair stick out at the height of the mask, at its front and at its sides.
+    let [front, side] = [0, 0];
+    for (let i = 0; i < index.count; i++) {
+      const [x, y, z] = [position.getX(index.getX(i)), position.getY(index.getX(i)) - SKULL_Y, position.getZ(index.getX(i))];
+      if (y < -0.13 || y > -0.05) continue;
+      if (Math.abs(x) < 0.08) front = Math.max(front, z);
+      if (z > 0.06 && z < 0.12) side = Math.max(side, Math.abs(x));
+    }
+    let [maskFront, maskSide, back] = [0, 0, 1];
+    for (let i = 0; i < at.count; i++) {
+      maskFront = Math.max(maskFront, at.getZ(i));
+      if (at.getZ(i) > 0.06 && at.getZ(i) < 0.12) maskSide = Math.max(maskSide, Math.abs(at.getX(i)));
+      back = Math.min(back, at.getZ(i));
+    }
+    assert.ok(maskFront > front && maskSide > side, `${nameOf(model)}: face ${front} and ${side}, mask ${maskFront} and ${maskSide}`);
+    assert.ok(back < 0, 'the loops go back to the ears (z -0.04..0.04)');
+    off();
+  }
+});
+
+test('freckles are told from the skin they are on, dark and light', () => {
+  const skin: Record<SkinTone, string> = { light: '#e8a878', tan: '#c86a32', dark: '#8f4318' };
+  for (const model of CHARACTER_MODELS) {
+    const tone = skinToneOf(model);
+    const color = mergeParts(wearableParts('freckles', '#a8541f', '#a8541f', tone)).getAttribute('color');
+    const freckle = new THREE.Color().fromBufferAttribute(color, 0).getHexString();
+    const ratio = contrastRatio(hexToRgb('#' + freckle), hexToRgb(skin[tone]));
+    assert.ok(ratio >= 1.8, `${nameOf(model)} (${tone}): ${ratio.toFixed(2)}`);
+  }
 });

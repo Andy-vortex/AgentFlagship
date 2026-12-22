@@ -14,6 +14,11 @@ export interface PersonHandle {
 
 export class SceneRuntime {
   readonly people = new Map<string, PersonHandle>();
+  /** Where the desk ornaments stand, by the id they are known by in `near`. */
+  readonly ornaments = new Map<string, { x: number; y: number; z: number }>();
+  /** Who and what is drawn in full right now (logic/detail.ts); everything else shows its simple version. */
+  private near: ReadonlySet<string> = new Set();
+  private readonly nearListeners = new Set<() => void>();
   /** Ids of things that move right now (walking people, camera moves, damping). */
   private readonly moving = new Set<string>();
   /** True while looping animations (idle breathing, sitting) should advance. */
@@ -38,6 +43,21 @@ export class SceneRuntime {
     if (on) this.moving.add(id);
     else this.moving.delete(id);
   }
+
+  isNear(id: string): boolean {
+    return this.near.has(id);
+  }
+
+  setNear(next: ReadonlySet<string>): void {
+    if (next.size === this.near.size && [...next].every(id => this.near.has(id))) return;
+    this.near = next;
+    for (const l of [...this.nearListeners]) l();
+  }
+
+  readonly onNear = (listener: () => void): (() => void) => {
+    this.nearListeners.add(listener);
+    return () => this.nearListeners.delete(listener);
+  };
 
   get busy(): boolean {
     return this.moving.size > 0;

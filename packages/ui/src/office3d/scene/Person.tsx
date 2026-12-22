@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { Accessories } from './Accessories';
-import type { HeldItem } from './dress';
+import { keepHeld, type HeldItem } from './dress';
 import { useLoadedModel } from './Model';
 import {
   CLIPS, EMOTE_REPEATS, HoldingArm, TypingArms, baseClip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
@@ -197,9 +197,7 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
     // Something to hold: on the desk while sitting at it, otherwise in the hand (a gesture keeps the arm).
     const item = held.current;
     if (item) {
-      const atDesk = target.kind === 'desk' && target.pose === 'sit' && !s.walk;
-      item.place(atDesk ? g : null);
-      if (!atDesk && !e.action) rig.holding.apply();
+      keepHeld(item, rig.holding, g, target, { walking: !!s.walk, gesturing: !!e.action });
     }
   });
 

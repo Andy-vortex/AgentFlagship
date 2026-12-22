@@ -13,6 +13,7 @@ import type { Quality } from '../logic/quality.ts';
 import type { Rect, TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
+import { DetailDriver } from './DetailDriver';
 import { Lights } from './Lights';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
@@ -435,6 +436,7 @@ function SceneRoot(props: OfficeCanvasProps) {
       ))}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
+      <DetailDriver plan={props.plan} insetTop={props.insetTop ?? 0} />
       <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
       <TagProjector plan={props.plan} onAnchors={props.onAnchors} roomBoundsReaderRef={props.roomBoundsReaderRef} />
       {bench && <FrameProbe />}

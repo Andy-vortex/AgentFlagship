@@ -301,10 +301,10 @@ test('official files must point at a recorded kenney.nl download; mirror files m
   const red = (m: unknown): string => assets.checkAssets(m, actualAssets, registry).join('\n');
   const pick = (m: { files: ManifestEntry[] }, f: string) => m.files.find(e => e.file === f) as Record<string, any>;
 
-  // The exact set of mirror files is pinned: none. All 93 files (74 furniture, 16 characters, 2 face accessories, 1 colour map) are official.
+  // The exact set of mirror files is pinned: none. All 92 files (74 furniture, 16 characters, 1 face accessory, 1 colour map) are official.
   assert.deepEqual(manifest.files.filter((e: ManifestEntry) => e.provenance === 'mirror').map((e: ManifestEntry) => e.file).sort(),
     Object.keys(MIRROR_EXCEPTIONS).sort());
-  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 93);
+  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 92);
   const B9B_REPLACED = new Set([
     'characters/Textures/colormap.png',
     'characters/character-female-a.glb',

@@ -35,11 +35,13 @@ export function isAssetKey(key: unknown): key is string {
 /** Procedural headwear and things on the face: built in scene/accessoryShapes.ts, worn on the head bone. */
 export type HeadShape = 'cap' | 'beanie' | 'headphones' | 'party-hat' | 'bucket-hat' | 'beret' | 'flower-crown' | 'cat-ears'
   | 'bunny-ears' | 'chef-hat' | 'santa-hat' | 'pumpkin-hat' | 'crown';
-export type FaceShape = 'glasses-round' | 'glasses-square' | 'glasses-heart' | 'monocle' | 'face-mask' | 'blush' | 'freckles';
+export type FaceShape = 'glasses-round' | 'glasses-square' | 'glasses-heart' | 'monocle' | 'face-mask' | 'cat-muzzle' | 'blush' | 'freckles';
 export type WearableShape = HeadShape | FaceShape;
+/** How dark a character's skin is; decides the colour of what is painted straight onto it. */
+export type SkinTone = 'light' | 'tan' | 'dark';
 /** Procedural things held in the right hand (put on the desk while sitting at it). */
 export type HandShape = 'mug' | 'thermos' | 'bubble-tea' | 'tablet' | 'notebook' | 'book' | 'fan' | 'balloon';
-/** Models of the character pack worn on the face (logic/furniture.ts allow-lists them). */
+/** The models of the character pack worn on the face (logic/furniture.ts allow-lists them). */
 export type AccessoryModel = (typeof ACCESSORY_MODELS)[number];
 /** Procedural desk ornaments: built in scene/accessoryShapes.ts, stood on a desk at a place the layout gives. */
 export type OrnamentShape = 'cactus' | 'trophy' | 'duck';
@@ -64,6 +66,13 @@ const CHARACTER_LABELS: Record<string, string> = {
   'female-a': '女生 A', 'female-b': '女生 B', 'female-c': '女生 C', 'female-d': '女生 D',
   'male-a': '男生 A', 'male-b': '男生 B', 'male-c': '男生 C', 'male-d': '男生 D',
 };
+
+/** Skin of the characters, by file name; everybody else is light. */
+const SKIN: Readonly<Record<string, SkinTone>> = { 'female-a': 'dark', 'male-a': 'dark', 'female-c': 'tan' };
+
+export function skinToneOf(model: string): SkinTone {
+  return SKIN[model.slice(model.lastIndexOf('/') + 1).replace(/^character-|\.glb$/g, '')] ?? 'light';
+}
 
 /** Character key of a model path, e.g. /models/characters/character-female-a.glb → character.female-a.default. */
 export function characterKeyOf(model: CharacterModel): string {
@@ -111,7 +120,7 @@ const FACEWEAR: readonly Worn<FaceShape>[] = [
   ['glasses.square', '方框眼镜', 'glasses-square', '#1f2228', '#1f2228'], ['glasses.square-blue', '蓝色方框眼镜', 'glasses-square', '#3f74d6', '#3f74d6'],
   ['glasses.square-tortoise', '玳瑁方框眼镜', 'glasses-square', '#9c5a2a', '#9c5a2a'],
   ['glasses.heart', '爱心眼镜', 'glasses-heart', '#e8436f', '#ff9dbb'], ['monocle.gold', '单片眼镜', 'monocle', '#dba638', '#fff0c2'],
-  ['mask.blue', '口罩', 'face-mask', '#a9d6ee', '#ffffff'],
+  ['mask.blue', '口罩', 'face-mask', '#a9d6ee', '#ffffff'], ['cat-muzzle.cream', '小猫口鼻贴', 'cat-muzzle', '#fff4e2', '#f58fa6'],
   ['blush.pink', '腮红贴', 'blush', '#ff8fa3', '#ff7088'], ['freckles.brown', '雀斑贴', 'freckles', '#a5562f', '#a5562f'],
 ];
 
@@ -134,7 +143,6 @@ function buildRegistry(): Record<string, AppearanceEntry> {
     ...HEADWEAR.map(([k, label, shape, color, accent]): AppearanceEntry => ({ key: `head.${k}`, place: 'head', label, kind: 'procedural', shape, color, accent })),
     ...FACEWEAR.map(([k, label, shape, color, accent]): AppearanceEntry => ({ key: `face.${k}`, place: 'face', label, kind: 'procedural', shape, color, accent })),
     { key: 'face.sunglasses.black', place: 'face', label: '墨镜', kind: 'accessory-model', model: '/models/characters/aid-sunglasses.glb', color: '#22252c', accent: '#3c4a63' },
-    { key: 'face.breathing-mask.mint', place: 'face', label: '供氧面罩', kind: 'accessory-model', model: '/models/characters/aid-mask.glb', color: '#b9e3d6', accent: '#f7fbfa' },
     ...HANDHELD.map(([k, label, shape, color, accent]): AppearanceEntry => ({ key: `hand.${k}`, place: 'hand', label, kind: 'procedural', shape, color, accent })),
     { key: 'desk.cactus.green', place: 'desk', label: '小仙人掌', kind: 'procedural', shape: 'cactus', color: '#4f9a5a' },
     { key: 'desk.trophy.gold', place: 'desk', label: '金色奖杯', kind: 'procedural', shape: 'trophy', color: '#e2b23c' },

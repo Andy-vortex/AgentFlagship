@@ -4,7 +4,9 @@ import { useEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useMemberLook } from '../hooks/useMemberProfile';
-import { EMPTY_GEOMETRY, dressPerson, holdInHand, holdOrnament, loadAccessoryParts, type HeldItem } from './dress';
+import type { Detail } from '../logic/detail.ts';
+import { EMPTY_GEOMETRY, dressMounted, holdInHand, holdOrnament, type HeldItem } from './dress';
+import { useDetail } from './DetailDriver';
 import { useSceneRuntime } from './sceneContext';
 
 /**
@@ -14,26 +16,12 @@ import { useSceneRuntime } from './sceneContext';
 export function Accessories({ id, model, root, onHold }: { id: string; model: string; root: THREE.Object3D; onHold: (item: HeldItem | null) => void }) {
   const look = useMemberLook(id);
   const { models } = useSceneRuntime();
+  const detail = useDetail(id);
   const invalidate = useThree(s => s.invalidate);
   const { top, bottom, head, face, hand } = look;
+  useEffect(() => dressMounted(root, model, { top, bottom, head, face }, detail, models, invalidate), [root, model, top, bottom, head, face, detail, models, invalidate]);
   useEffect(() => {
-    let undo = dressPerson(root, model, { top, bottom, head, face });
-    invalidate();
-    let alive = true;
-    void loadAccessoryParts({ face }, models).then(loaded => {
-      if (!alive || Object.keys(loaded).length === 0) return;
-      undo();
-      undo = dressPerson(root, model, { top, bottom, head, face }, loaded);
-      invalidate();
-    });
-    return () => {
-      alive = false;
-      undo();
-      invalidate();
-    };
-  }, [root, model, top, bottom, head, face, models, invalidate]);
-  useEffect(() => {
-    const holding = holdInHand(root, model, hand);
+    const holding = holdInHand(root, model, hand, detail);
     onHold(holding?.item ?? null);
     invalidate();
     return () => {
@@ -41,7 +29,7 @@ export function Accessories({ id, model, root, onHold }: { id: string; model: st
       holding?.undo();
       invalidate();
     };
-  }, [root, model, hand, onHold, invalidate]);
+  }, [root, model, hand, detail, onHold, invalidate]);
   return null;
 }
 
@@ -49,7 +37,7 @@ export function Accessories({ id, model, root, onHold }: { id: string; model: st
  * A desk ornament, standing at `position` (on the desk top) and turned by `rotationY`. Where it stands is
  * the layout's decision; a key that is not a desk ornament draws nothing.
  */
-export function DeskOrnament({ assetKey, position, rotationY = 0 }: { assetKey: string | null; position: [number, number, number]; rotationY?: number }) {
+export function DeskOrnament({ assetKey, position, rotationY = 0, detail }: { assetKey: string | null; position: [number, number, number]; rotationY?: number; detail: Detail }) {
   const invalidate = useThree(s => s.invalidate);
   // A plain holder; the shared geometry and material are put in and taken out by the effect.
   const mesh = useMemo(() => {
@@ -61,13 +49,13 @@ export function DeskOrnament({ assetKey, position, rotationY = 0 }: { assetKey: 
     return m;
   }, []);
   useEffect(() => {
-    const release = holdOrnament(mesh, assetKey);
+    const release = holdOrnament(mesh, assetKey, detail);
     invalidate();
     return () => {
       release?.();
       invalidate();
     };
-  }, [mesh, assetKey, invalidate]);
+  }, [mesh, assetKey, detail, invalidate]);
   // dispose={null}: what the mesh holds is shared and released above, never by React Three Fiber.
   return <primitive object={mesh} position={position} rotation={[0, rotationY, 0]} dispose={null} />;
 }

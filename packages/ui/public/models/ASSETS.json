@@ -99,30 +99,6 @@
       "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
     },
     {
-      "file": "characters/aid-mask.glb",
-      "kind": "model",
-      "sha256": "494ec612fe07c85de7409bbcb849a286cec49e0046480fbf0661c945015d6c78",
-      "bytes": 15804,
-      "triangles": 176,
-      "pack": "Mini Characters",
-      "author": "Kenney",
-      "sourceUrl": "https://kenney.nl/assets/mini-characters",
-      "provenance": "official",
-      "official": {
-        "evidence": "kenney-mini-characters-official-zip",
-        "pathInZip": "Models/GLB format/aid-mask.glb"
-      },
-      "license": "CC0-1.0",
-      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "licenseStatus": "verified",
-      "checkedAt": "2026-12-21",
-      "evidence": [
-        "kenney-mini-characters-page",
-        "kenney-mini-characters-official-zip"
-      ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
-    },
-    {
       "file": "characters/aid-sunglasses.glb",
       "kind": "model",
       "sha256": "991687dd158f7380b7cff367bcccb5396dd7e584242ed8c7d24081bee43359d9",
@@ -2727,9 +2703,8 @@
       "kind": "file",
       "file": "characters/aid-sunglasses.glb"
     },
-    "face.breathing-mask.mint": {
-      "kind": "file",
-      "file": "characters/aid-mask.glb"
+    "face.cat-muzzle.cream": {
+      "kind": "procedural"
     },
     "hand.mug.coffee": {
       "kind": "procedural"
@@ -2891,6 +2866,96 @@
     "furniture.kitchen-cabinet.default": {
       "kind": "file",
       "file": "furniture/kitchenCabinet.glb"
+    },
+    "decor.floor-wood.oak": {
+      "kind": "procedural"
+    },
+    "decor.floor-wood.ash": {
+      "kind": "procedural"
+    },
+    "decor.floor-herringbone.honey": {
+      "kind": "procedural"
+    },
+    "decor.floor-tile.white": {
+      "kind": "procedural"
+    },
+    "decor.floor-checker.mono": {
+      "kind": "procedural"
+    },
+    "decor.floor-terrazzo.cream": {
+      "kind": "procedural"
+    },
+    "decor.floor-carpet.slate": {
+      "kind": "procedural"
+    },
+    "decor.floor-carpet.grass": {
+      "kind": "procedural"
+    },
+    "decor.wall-paint.cream": {
+      "kind": "procedural"
+    },
+    "decor.wall-paint.mint": {
+      "kind": "procedural"
+    },
+    "decor.wall-paint.sky": {
+      "kind": "procedural"
+    },
+    "decor.wall-paint.sakura": {
+      "kind": "procedural"
+    },
+    "decor.wall-paint.fog": {
+      "kind": "procedural"
+    },
+    "decor.wall-brick.red": {
+      "kind": "procedural"
+    },
+    "decor.wall-panel.walnut": {
+      "kind": "procedural"
+    },
+    "decor.wall-chalkboard.green": {
+      "kind": "procedural"
+    },
+    "decor.wall-bookshelf.oak": {
+      "kind": "procedural"
+    },
+    "decor.wall-plants.ivy": {
+      "kind": "procedural"
+    },
+    "decor.light-ambient.warm": {
+      "kind": "procedural"
+    },
+    "decor.light-ambient.cool": {
+      "kind": "procedural"
+    },
+    "decor.light-string.star": {
+      "kind": "procedural"
+    },
+    "decor.light-neon.edge": {
+      "kind": "procedural"
+    },
+    "decor.light-lantern.paper": {
+      "kind": "procedural"
+    },
+    "decor.light-pendant.group": {
+      "kind": "procedural"
+    },
+    "decor.window-view.city": {
+      "kind": "procedural"
+    },
+    "decor.window-view.sea": {
+      "kind": "procedural"
+    },
+    "decor.window-view.forest": {
+      "kind": "procedural"
+    },
+    "decor.window-view.rain": {
+      "kind": "procedural"
+    },
+    "decor.window-view.snow": {
+      "kind": "procedural"
+    },
+    "decor.window-view.stars": {
+      "kind": "procedural"
     }
   }
 }
