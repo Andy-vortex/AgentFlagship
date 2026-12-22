@@ -55,6 +55,8 @@ function showWhole(note: HTMLElement | null): void {
 interface RowProps {
   item: WorldCatalogItem;
   status: ShopItemStatus;
+  /** How to get it, for a milestone reward. */
+  how?: string;
   ownedCount?: number;
   currency: string;
   flow: PurchaseFlow | null;
@@ -72,8 +74,8 @@ interface RowProps {
   onWardrobe?: () => void;
 }
 
-export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
-  const state = statusText(status, currency);
+export function ShopItemRow({ item, status, how, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
+  const state = status.kind === 'reward' && how ? how : statusText(status, currency);
   const ownedLabel = ownedCountText(ownedCount);
   const kind = item.category === 'apparel' || item.category === 'gear' ? slotLabel(item.slot) : null;
   const soon = equipRoute(item) === 'soon';
@@ -89,6 +91,7 @@ export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFl
             {item.name}
             {kind && <span className="o3d-shop-item__kind"> · {kind}</span>}
           </div>
+          {item.description && <div className="o3d-panel__note" data-testid="shop-item-about">{item.description}</div>}
           <div className="o3d-panel__note">
             {item.reward ? '不出售' : item.payer === 'free' ? '免费' : `${formatCoinAmount(item.price, currency)} · ${payerKindText(item)}`}
             {placeholder && ' · 外观制作中，暂以默认样式摆放'}

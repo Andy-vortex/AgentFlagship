@@ -343,11 +343,11 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   // Milestones: jump, confetti, a short visit to a new part of the office (block U17).
   const goHome = useCallback(() => setResetToken(t => t + 1), []);
   const { party, partyOver } = useCelebration({
-    live: visible && !broken, reducedMotion, confetti: quality.shadowMapSize > 0, peopleIds: scenePeople.map(p => p.id), plan: layout.plan, focus: cameraReport?.focus,
+    live: visible && !broken, reducedMotion, confetti: quality.shadowMapSize > 0, peopleIds: scenePeople.map(p => p.id), places: scenePeople.map(p => p.spot), plan: layout.plan, focus: cameraReport?.focus,
     touches: pokes + resetToken, commandSeq: cameraCommand?.seq ?? 0, goToZone, goHome,
   });
   const confetti = useMemo(() => {
-    const area = party && !reducedMotion && quality.shadowMapSize > 0 ? zoneBounds(layout.plan, party.zone) ?? zoneBounds(layout.plan, 'desks') : null;
+    const area = party && !reducedMotion && quality.shadowMapSize > 0 ? party.crowd ?? zoneBounds(layout.plan, party.zone) ?? zoneBounds(layout.plan, 'desks') : null;
     return party && area ? { seed: party.seed, area } : null;
   }, [party, reducedMotion, quality.shadowMapSize, layout.plan]);
 
