@@ -197,7 +197,9 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     return {
       on,
       label: worn ? '试穿' : '看看效果',
-      note: worn ? joinWithName(['正在给', memberName, '试穿：只是看看，不会保存。']) : '办公室里正在看这件：只是看看，不会保存。',
+      // Bought while it is being looked at: it is theirs now, but what the office shows is still only the look.
+      note: status.kind === 'owned' ? `已经买到，还没${worn ? '穿' : '换'}上；现在看到的还是试看。`
+        : worn ? joinWithName(['正在给', memberName, '试穿：只是看看，不会保存。']) : '办公室里正在看这件：只是看看，不会保存。',
       blocked: !connected ? '和本地服务断开了，连上后再看'
         : worn && !memberId ? '先选给谁买'
         : worn && visibleIds && !visibleIds.includes(memberId ?? '') ? '这位成员现在不在办公室里，看不到试穿的样子' : null,
