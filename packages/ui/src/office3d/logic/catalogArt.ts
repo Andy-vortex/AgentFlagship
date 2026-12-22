@@ -147,7 +147,7 @@ export const FURNITURE_MODEL_SIZE: Readonly<Record<string, { w: number; h: numbe
   [SEASON_MODELS.beachSet]: { w: 0.744, h: 0.844, d: 0.72 },
   [SEASON_MODELS.pool]: { w: 0.81, h: 0.252, d: 0.81 },
   [SEASON_MODELS.cherryTree]: { w: 0.506, h: 0.909, d: 0.445 },
-  [SEASON_MODELS.pumpkins]: { w: 0.45, h: 0.312, d: 0.365 },
+  [SEASON_MODELS.pumpkins]: { w: 0.444, h: 0.312, d: 0.394 },
 });
 
 /** A standing model may reach this far past its cells on each side (half a chair's width of slack). */
