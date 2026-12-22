@@ -126,3 +126,22 @@ test('the room shows the four of today and no other, the same as the shop says; 
   assert.deepEqual([...pets.goals.keys()].sort(), ids(pets.pets).sort());
   assert.ok([...run(false).pets.goals.values()].every(g => g.why === 'home' && (g.act === 'lie' || g.act === 'stand')));
 });
+
+test('「去看看」 is on the row of a pet that is out and in the thanks after buying one; no name tag hangs before the fish tank', async () => {
+  const { layoutTags } = await import('../../src/office3d/logic/tags.ts');
+  const read = (file: string) => readFileSync(new URL('../../src/' + file, import.meta.url), 'utf8');
+  const row = read('components/world/ShopItemRow.tsx');
+  assert.match(row, /\{onSee && !flow && \(\s*<button[^>]*data-testid="shop-see"[^>]*onClick=\{onSee\}>去看看</);
+  assert.match(row, /\{onSee && <button[^>]*data-testid="shop-result-see" onClick=\{onSee\}>去看看</);
+  assert.match(read('components/world/ShopPanel.tsx'), /onSee=\{item\.category === 'pet' && seePet\?\.can\(item\.assetKey\) \? \(\) => seePet\.go\(item\.assetKey\) : undefined\}/);
+  const view = read('office3d/Office3DView.tsx');
+  assert.match(view, /seePet=\{seePet\}/);
+  assert.match(view, /const at = pet && petsNow\.goals\.get\(pet\.id\);[\s\S]{0,400}moveCamera\(\{ kind: 'zone', zone: 'lounge', focus: 'free', bounds: \{ minX: at\.x/);
+  // The tank is one of the things tags make room for, and they do.
+  assert.match(read('office3d/scene/Pets.tsx'), /if \(p\.kind === 'goldfish' && anchor\.visible\) \{[\s\S]{0,400}anchor\.keepClear = \{/);
+  assert.match(view, /for \(const a of petAnchorsRef\.current\) if \(a\.keepClear\) out\.push\(a\.keepClear\);/);
+  assert.match(view, /getObstacles=\{getTagObstacles\}/);
+  const tank = { left: 380, right: 430, top: 250, bottom: 310 };
+  const [tag] = layoutTags([{ id: 'a', x: 400, y: 300, width: 120, height: 36, visible: true }], { viewWidth: 800, viewHeight: 600, obstacles: [tank] });
+  assert.ok(tag.left >= tank.right || tag.left + 120 <= tank.left || tag.top >= tank.bottom || tag.top + 36 <= tank.top, JSON.stringify(tag));
+});
