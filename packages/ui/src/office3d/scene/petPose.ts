@@ -83,7 +83,6 @@ function furry(input: PoseInput, t: Record<PartId, Turn>): void {
     });
     t[PART.head].t = nap ? [0, -0.05, 0.022] : [0, -0.008, 0.01];
     t[PART.head].r = nap ? [0.24, 0, 0.14] : t[PART.head].r;
-    if (nap) t[PART.eyes].s[1] = 0.1;
     if (dog) t[PART.tail].r[2] *= nap ? 0.1 : 0.6;
     // The cat lays its tail round itself.
     else {
@@ -132,7 +131,7 @@ function bird(input: PoseInput, t: Record<PartId, Turn>): void {
   // It tilts its head to look at you with one eye, then with the other.
   const look = Math.sin(time * 0.55 + seed);
   t[PART.head].r = asleep ? [0.3, 0.7, 0] : [0, Math.max(-0.5, Math.min(0.5, look * 1.4)), Math.sign(look) * ease(clamp(Math.abs(look) * 1.6 - 0.5)) * 0.35];
-  t[PART.eyes].s[1] = asleep ? 0.12 : openEyes(time, seed);
+  t[PART.eyes].s[1] = openEyes(time, seed);
   t[PART.tail].r = [Math.sin(time * 1.6 + seed) * 0.06, 0, 0];
   if (glad > 0) {
     const flap = (Math.sin(input.glad * 26) * 0.5 + 0.75) * glad;
@@ -161,8 +160,8 @@ export function petPose(input: PoseInput, pivots: PetBuild['pivots'], out: THREE
   else furry(input, turns);
   // The heart rises over it and is gone; hidden, it has no size at all.
   const glad = gladness(input.glad);
-  // The open eyes make room for the smile at once: half of each would be neither.
-  const smiles = glad > 0.35 && input.kind !== 'goldfish';
+  // The open eyes make room for the smile at once: half of each would be neither. Asleep, they are shut the same way.
+  const smiles = (glad > 0.35 || input.act === 'nap') && input.kind !== 'goldfish';
   turns[PART.smile].s = smiles ? [1, 1, 1] : [0, 0, 0];
   if (smiles) turns[PART.eyes].s = [0, 0, 0];
   turns[PART.heart] = { r: [0, Math.sin(input.glad * 3) * 0.5, 0], t: [0, glad > 0 ? input.glad * 0.045 : 0, 0], s: glad > 0 ? [glad, glad, glad] : [0, 0, 0] };

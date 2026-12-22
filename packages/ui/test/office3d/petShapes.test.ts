@@ -126,6 +126,8 @@ test('stroked, every pet is plainly glad: open eyes become two bows, round side 
     const size = (part: number, glad: number) => { const b = bounds(kind, { act: 'sit', glad }, [part]); return b.isEmpty() ? 0 : b.max.x - b.min.x; };
     assert.ok(size(PART.eyes, GLAD_SECONDS) > 0.06 && size(PART.smile, GLAD_SECONDS) < 1e-6, `${kind}: open eyes at rest`);
     assert.ok(size(PART.eyes, 1) < 1e-6 && size(PART.smile, 1) > 0.06, `${kind}: smiling while stroked`);
+    const asleep = (part: number) => bounds(kind, { act: 'nap' }, [part]).getSize(new THREE.Vector3()).x;
+    assert.ok(asleep(PART.eyes) < 1e-6 && asleep(PART.smile) > 0.06, `${kind}: eyes shut, content, while asleep`);
     for (const detail of ['near', 'far'] as const) {
       // One bow: its middle is higher than its ends.
       const { geometry, parts } = petGeometry(kind, detail);
