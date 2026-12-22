@@ -1,5 +1,5 @@
 // Block U14: the shop's tabs for 个人装备 / 设施 / 宠物 show only while the catalog has something in them; hand-held
-// things and gear say that wearing them is not open yet instead of a 「现在换上」 that does nothing; milestone rewards
+// things and gear can be put on since block K3 (U0), a slot this build does not know says 即将开放; milestone rewards
 // are labelled, never offered for sale (and the fake kernel refuses them as the kernel does).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -53,19 +53,21 @@ test('U2: a tab asked for that is not shown falls back to 服装; gear is paid b
   ]);
 });
 
-test('U3: 「现在换上」 only for the five slots the equipment routes take; hand-held and gear say 即将开放', async () => {
+test('U3: 「现在换上」 for all nine slots the equipment routes take; a slot this build does not know says 即将开放', async () => {
   for (const slot of APPAREL_SLOTS) assert.equal(equipRoute({ category: 'apparel', slot }), 'now', slot);
   assert.deepEqual(EQUIPMENT_SLOTS.filter(slot => !(APPAREL_SLOTS as readonly string[]).includes(slot)), ['hand', 'chair', 'monitor', 'deskset']);
-  assert.equal(equipRoute(MUG), 'soon');
-  for (const slot of ['chair', 'monitor', 'deskset'] as const) assert.equal(equipRoute({ category: 'gear', slot }), 'soon', slot);
+  assert.equal(equipRoute(MUG), 'now');
+  for (const slot of ['chair', 'monitor', 'deskset'] as const) assert.equal(equipRoute({ category: 'gear', slot }), 'now', slot);
+  assert.equal(equipRoute({ category: 'gear', slot: 'lamp' as never }), 'soon', 'from a catalog newer than this build');
   assert.equal(equipRoute({ category: 'furniture' }), null);
   assert.equal(equipRoute({ category: 'apparel' }), null, 'no slot: nothing to wear it in');
   assert.equal(equipSoonText('hand'), '「手持」的穿戴即将开放：买到的先收着，开放后就能换上。');
-  assert.equal(equipSoonText('chair'), '「椅子」的穿戴即将开放：买到的先收着，开放后就能换上。');
-  // Why 'soon': the equipment route answers 400 INVALID_EQUIPMENT for a hand slot (the fake kernel as the kernel,
-  // world/equip.rs check_path). When block K3 opens the slot, this line and equipRoute change together.
+  assert.equal(equipSoonText('lamp' as never), '「这个位置」的穿戴即将开放：买到的先收着，开放后就能换上。');
+  // Why: the equipment routes take exactly these slots (block K3; the fake kernel as the kernel, world/equip.rs check_path).
   const fx = createFixtureWorld({ now: () => 1000 });
-  const answer = await fx.fetch('/api/world/members/claude/equipment/hand', { method: 'PUT', body: JSON.stringify({ ownedId: 'own_0000000000000001' }) });
+  const put = (slot: string) => fx.fetch('/api/world/members/claude/equipment/' + slot, { method: 'PUT', body: JSON.stringify({ ownedId: 'own_0000000000000001' }) });
+  for (const slot of EQUIPMENT_SLOTS) assert.equal((await (await put(slot)).json() as { code: string }).code, 'OWNED_ITEM_NOT_FOUND', slot);
+  const answer = await put('lamp');
   assert.equal(answer.status, 400);
   assert.equal((await answer.json() as { code: string }).code, 'INVALID_EQUIPMENT');
 });
@@ -89,6 +91,18 @@ test('U4: a milestone reward is labelled 里程碑奖励 and never offered for s
   assert.deepEqual(shopItemStatus(worn, CROWN, 'a'), { kind: 'equipped' });
   // Not a reward: unchanged.
   assert.deepEqual(shopItemStatus(data, { ...CROWN, reward: undefined }, 'a'), { kind: 'buyable' });
+});
+
+test('U4b: gear in use says 正在用, clothes 正穿着; each only while it is in its slot', () => {
+  const data = {
+    catalog: withItems(CHAIR, MUG),
+    members: { a: member('a', { equipment: { chair: { ownedId: 'own_1', itemId: CHAIR.id, assetKey: CHAIR.assetKey }, hand: { ownedId: 'own_2', itemId: MUG.id, assetKey: MUG.assetKey } } }) },
+    inventory: [own('own_1', CHAIR.id, 'member:a'), own('own_2', MUG.id, 'member:a'), own('own_3', CHAIR.id, 'member:b')],
+    balances: { treasury: 0, members: {} },
+  };
+  assert.equal(statusText(shopItemStatus(data, CHAIR, 'a'), '金币'), '已拥有 · 正在用');
+  assert.equal(statusText(shopItemStatus(data, MUG, 'a'), '金币'), '已拥有 · 正穿着');
+  assert.equal(statusText(shopItemStatus(data, CHAIR, 'b'), '金币'), '已拥有');
 });
 
 test('U5: the panel and the row use the U14 rules (tabs shown, equip only when the route takes it, reward badge, 即将开放 button)', () => {

@@ -51,6 +51,8 @@ import { ShopPanel } from '../components/world/ShopPanel';
 import { closeShop, openShop, useShopEntry, useShopHost } from '../components/world/shopEntry.ts';
 import { useWorldStore } from '../world/store.ts';
 import { useCompanyFurniture } from './hooks/useCompanyFurniture';
+import { useLayoutUpkeep } from './hooks/useLayoutUpkeep';
+import { LayoutNotice } from './ui/LayoutNotice';
 import { useWidth } from './hooks/useWidth';
 import { useIdleMotion } from './hooks/useIdleMotion';
 import { CoinFloat, type CoinFloatHandle } from './ui/CoinFloat';
@@ -185,9 +187,11 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }), [layout, members, profiles]);
 
   const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
+  const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);
   const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
     .map(p => ({ id: p.piece.id, model: p.piece.model, at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
   const light = useMemo(() => lightAt(minutes, arrangement.config.lightingMode, dark ? 'dark' : 'light'), [minutes, arrangement.config.lightingMode, dark]);
+  const arrangeNow = useCallback(() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArranging(true); }, []);
   const waitingCount = members.filter(m => m.activity === 'waitingUser').length;
 
   // Any change of what people do, of the room or a touch of the user wakes the looping animations for a while.
@@ -546,10 +550,11 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         </div>
       )}
 
+      {worldReady && !broken && <LayoutNotice names={upkeep.putAway} onArrange={arrangeNow} onDismiss={upkeep.dismiss} />}
       {card}
       {arranging && !card && (
         <ArrangePanel arrangement={arrangement} onClose={() => setArranging(false)} plan={layout.plan} furniture={worldReady ? furniture.rows : null}
-          onOpenShop={() => openShop({ tab: 'furniture' })} />
+          onOpenShop={tab => openShop({ tab })} />
       )}
       {shopOpen && (
         <ShopPanel onClose={closeShop} returnTo={shopBtnRef} defaultMemberId={openId}

@@ -22,7 +22,7 @@ test('events: other event types are not world events and are left to the office 
   assert.equal(useWorldStore.getState().world?.displayName, '原名');
 });
 
-test('events: the three world events are taken and applied', () => {
+test('events: the world events are taken and applied', () => {
   readyStore();
   assert.equal(routeWorldEvent({ type: 'WORLD_PROFILE_UPDATED', world: { displayName: '新名', revision: 2, updatedAt: 1, economyStartedAt: 0 } } as never), true);
   assert.equal(useWorldStore.getState().world?.displayName, '新名');
@@ -31,6 +31,10 @@ test('events: the three world events are taken and applied', () => {
   } } as never), true);
   assert.equal(useWorldStore.getState().members.a.displayName, '小林');
   assert.equal(routeWorldEvent({ type: 'LEDGER_APPENDED', entries: [], balances: { treasury: 5, members: {} } } as never), true);
+  assert.equal(routeWorldEvent({ type: 'WORLD_LAYOUT_UPDATED', layout: { level: 0, placements: [], decor: {}, revision: 3 } } as never), true);
+  assert.equal(useWorldStore.getState().layout?.revision, 3);
+  assert.equal(routeWorldEvent({ type: 'WORLD_MILESTONE', milestones: [{ id: 'delivery-1', agentId: null, achievedAt: 1, backfilled: false, bonus: 200 }] } as never), true);
+  assert.deepEqual(useWorldStore.getState().milestones.map((m) => m.id), ['delivery-1']);
 });
 
 test('events: a malformed world frame is swallowed without touching the store or throwing', () => {
@@ -42,11 +46,18 @@ test('events: a malformed world frame is swallowed without touching the store or
     { type: 'MEMBER_PROFILE_UPDATED', member: null },
     { type: 'LEDGER_APPENDED', entries: 'no', balances: {} },
     { type: 'LEDGER_APPENDED', entries: [], balances: {}, acquired: 3 },
+    { type: 'WORLD_LAYOUT_UPDATED' },
+    { type: 'WORLD_LAYOUT_UPDATED', layout: { revision: 9, placements: {}, decor: {} } },
+    { type: 'WORLD_LAYOUT_UPDATED', layout: { placements: [], decor: {} } },
+    { type: 'WORLD_MILESTONE', milestones: 'no' },
+    { type: 'WORLD_MILESTONE', milestones: [{ id: 'delivery-1' }] },
   ]) {
     assert.equal(routeWorldEvent(frame), true);
     assert.equal(isWorldServerEvent(frame), false, JSON.stringify(frame));
   }
   assert.equal(useWorldStore.getState().world, before.world);
+  assert.equal(useWorldStore.getState().layout, before.layout);
+  assert.deepEqual(useWorldStore.getState().milestones, []);
   assert.equal(routeWorldEvent(null as never), false);
 });
 

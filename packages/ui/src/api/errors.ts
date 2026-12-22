@@ -226,6 +226,7 @@ export const ACTION_LABELS = {
   equipItem: '换装',
   unequipItem: '换回默认装扮',
   purchaseItem: '购买',
+  arrangeOffice: '改办公室布置',
   loadLedger: '加载账本',
   loadCatalog: '加载商店',
 } as const;

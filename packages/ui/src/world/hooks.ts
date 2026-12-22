@@ -1,17 +1,19 @@
 // React hooks over the world store, for the world UI blocks (profile panel, world name, wallet,
 // ledger, shop, payroll). The logic lives in model.ts and store.ts; these only pick and combine.
 import { useEffect, useMemo } from 'react';
-import type { ApparelSlot } from '@agent-office/shared';
+import type { EquipmentSlot } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import {
   ledgerFeedKey,
   selectEquipped,
   selectIsOwned,
+  selectLayout,
   selectMemberBalance,
   memberToolName,
   selectMemberDisplayName,
   selectMemberName,
   selectMemberProfile,
+  selectMemberStats,
   selectOwnersOf,
   selectPurchaseHint,
   selectTreasuryBalance,
@@ -91,12 +93,22 @@ export function useMemberBalance(agentId: string): number {
   return useWorldStore((s) => selectMemberBalance(s, agentId));
 }
 
+/** Deliveries, badges and dates of a member, kept current by the store. */
+export function useMemberStats(agentId: string) {
+  return useWorldStore((s) => selectMemberStats(s, agentId));
+}
+
 export function useTreasuryBalance(): number {
   return useWorldStore(selectTreasuryBalance);
 }
 
-export function useEquipped(agentId: string, slot: ApparelSlot) {
+export function useEquipped(agentId: string, slot: EquipmentSlot) {
   return useWorldStore((s) => selectEquipped(s, agentId, slot));
+}
+
+/** The office's layout as it is shown (placements, decor in use), or null while the kernel has none. */
+export function useWorldLayout() {
+  return useWorldStore(selectLayout);
 }
 
 export function useIsOwned(itemId: string, owner?: OwnerKey): boolean {

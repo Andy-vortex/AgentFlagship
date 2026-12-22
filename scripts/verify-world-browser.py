@@ -984,7 +984,8 @@ def check_p3c_polish(browser, url, tmp, out):
             drawer = page.get_by_test_id('ledger-drawer')
             rows = page.get_by_test_id('ledger-row')
             expect(rows.first).to_be_visible()
-            first = rows.first
+            # The newest salary: the fake world also reaches milestones, whose bonus rows (金库得 …) are newer.
+            first = rows.filter(has_text='到手').first
             expect(first.get_by_test_id('ledger-row-money')).to_contain_text('到手')
             expect(first.get_by_test_id('ledger-row-money')).to_contain_text('进金库')
             expect(first.get_by_test_id('ledger-row-amount')).to_contain_text('共计')

@@ -3,7 +3,7 @@
 // Money is never decided here: prices and balances come from the kernel (the world store), the state is
 // only a hint for the button, and whether a purchase goes through is the kernel's answer
 // (data draft 4.6 item 7, ruling 24). "还差 N" subtracts the kernel's price and balance, for display only.
-import { EQUIPMENT_SLOTS, isApparelSlot, type CatalogCategory, type EquipmentSlot, type OwnedItem, type PurchaseResponse, type WorldCatalog, type WorldCatalogItem, type WorldMemberProfile } from '@agent-office/shared/world';
+import { EQUIPMENT_SLOTS, isEquipmentSlot, type CatalogCategory, type EquipmentSlot, type OwnedItem, type PurchaseResponse, type WorldCatalog, type WorldCatalogItem, type WorldMemberProfile } from '@agent-office/shared/world';
 import type { UiError } from '../../api/errors.ts';
 import { describeWorldFailure, worldErrorCode, type WorldApiError } from '../../world/api.ts';
 import { memberNameText, selectMemberName, selectPurchaseHint, shortfall, type WorldData } from '../../world/model.ts';
@@ -88,22 +88,22 @@ export function paidByMember(tab: ShopTab): boolean {
 }
 
 /**
- * Whether 「现在换上」 can work for an item: 'now' for the five slots the equipment routes take today
- * (ApparelSlot); 'soon' for hand-held things and the gear slots (chair, monitor, deskset), which the
- * equipment routes do not take yet (they answer 400 INVALID_EQUIPMENT until block K3); null for items
- * that are not worn. The shop never pretends: a 'soon' item says so instead of a button that does nothing.
+ * Whether 「现在换上」 can work for an item: 'now' for every slot the equipment routes take (EquipmentSlot, all
+ * nine since block K3); 'soon' for a slot this build does not know (a catalog newer than the interface), which
+ * the routes would answer with 400 INVALID_EQUIPMENT; null for items that are not worn. The shop never
+ * pretends: a 'soon' item says so instead of a button that does nothing.
  */
 export type EquipRoute = 'now' | 'soon' | null;
 
 export function equipRoute(item: Pick<WorldCatalogItem, 'category' | 'slot'>): EquipRoute {
   if (item.category !== 'apparel' && item.category !== 'gear') return null;
-  if (isApparelSlot(item.slot)) return 'now';
+  if (isEquipmentSlot(item.slot)) return 'now';
   return item.slot ? 'soon' : null;
 }
 
 /** What a 'soon' item says after it is bought: 「「手持」的穿戴即将开放：买到的先收着，开放后就能换上。」 */
 export function equipSoonText(slot: EquipmentSlot | undefined): string {
-  return `「${slotLabel(slot) || '这个槽位'}」的穿戴即将开放：买到的先收着，开放后就能换上。`;
+  return `「${slotLabel(slot) || '这个位置'}」的穿戴即将开放：买到的先收着，开放后就能换上。`;
 }
 
 /** Who pays, by the catalog: the member's wallet, the treasury, or nobody (free). */
@@ -122,7 +122,8 @@ export type ShopItemStatus =
   | { kind: 'needMember' }
   | { kind: 'retired' }
   | { kind: 'owned' }
-  | { kind: 'equipped' }
+  /** gear: it stands on the member's desk, so it is in use, not worn. */
+  | { kind: 'equipped'; gear?: true }
   | { kind: 'locked'; requires: string[] }
   | { kind: 'insufficient'; short: number }
   | { kind: 'buyable' }
@@ -156,9 +157,10 @@ export function shopItemStatus(data: StatusData, item: WorldCatalogItem, memberI
   const hint = selectPurchaseHint(data as WorldData, item.id, payer);
   if (hint === 'retired') return { kind: 'retired' };
   if (hint === 'owned') {
-    const worn = payer.kind === 'member' && isApparelSlot(item.slot)
+    const worn = payer.kind === 'member' && isEquipmentSlot(item.slot)
       ? data.members[payer.agentId]?.equipment[item.slot]?.itemId === item.id : false;
-    return { kind: worn ? 'equipped' : 'owned' };
+    if (!worn) return { kind: 'owned' };
+    return item.category === 'gear' ? { kind: 'equipped', gear: true } : { kind: 'equipped' };
   }
   // A reward nobody here has yet: labelled, never offered for sale.
   if (item.reward) return { kind: 'reward' };
@@ -200,7 +202,7 @@ export function statusText(status: ShopItemStatus, currency: string): string {
     case 'needMember': return '先选给谁买';
     case 'retired': return '已下架，不能再买';
     case 'owned': return '已拥有';
-    case 'equipped': return '已拥有 · 正穿着';
+    case 'equipped': return status.gear ? '已拥有 · 正在用' : '已拥有 · 正穿着';
     case 'locked': return status.requires.length ? `未解锁：先买「${status.requires.join('」「')}」` : '未解锁';
     case 'insufficient': return `余额不够，还差 ${formatCoinAmount(status.short, currency)}`;
     case 'buyable': return '可以买';

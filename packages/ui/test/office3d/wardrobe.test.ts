@@ -53,3 +53,18 @@ test('labels say the state in words, and warn when an item has no look yet', () 
   assert.match(choiceLabel(crown, 'head'), /还没有外观，穿上后先显示默认样子/);
   assert.match(choiceLabel({ ...cap, equipped: true }, 'head'), /正在穿，点一下换回默认/);
 });
+
+test('wardrobe: 手持, 椅子, 显示器 and 桌面 show only while there is something for them; gear is used, not worn', () => {
+  const chair = { id: 'gear.chair.ergo', category: 'gear' as const, name: '人体工学椅', price: 300, payer: 'member' as const, slot: 'chair' as const, stackable: false, assetKey: 'chair.ergo.default' };
+  const mug = { ...chair, id: 'apparel.hand.mug', category: 'apparel' as const, name: '马克杯', slot: 'hand' as const, assetKey: 'hand.mug.white' };
+  const slotsOf = (items: WorldCatalog['items'], inventory: OwnedItem[] = [], over: Partial<WorldMemberProfile> = {}) =>
+    wardrobeSlots({ members: { a: member(over) }, inventory, catalog: { items: [...catalog.items, ...items] } }, 'a');
+  assert.deepEqual(slotsOf([chair, mug]).map(s => s.slot), ['top', 'bottom', 'head', 'face', 'desk', 'hand', 'chair']);
+  assert.deepEqual(slotsOf([chair]).at(-1)!.tryOn.map(c => [c.itemId, c.drawable]), [[chair.id, false]]);
+  // Retired: only for who has one, and it can still be taken off.
+  const retired = { ...chair, retired: true };
+  assert.deepEqual(slotsOf([retired]).map(s => s.slot), ['top', 'bottom', 'head', 'face', 'desk']);
+  const using = slotsOf([retired], [own('own_1', chair.id)], { equipment: { chair: { ownedId: 'own_1', itemId: chair.id, assetKey: chair.assetKey } } }).at(-1)!;
+  assert.deepEqual([using.slot, using.label, using.owned[0].equipped], ['chair', '椅子', true]);
+  assert.equal(choiceLabel(using.owned[0], 'chair'), '椅子：人体工学椅，正在用，点一下换回默认（这件还没有外观，用上后先显示默认样子）');
+});

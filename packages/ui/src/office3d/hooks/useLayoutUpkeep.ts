@@ -1,0 +1,71 @@
+// What the 3D view does for the office's layout by itself, while it is open (block U5):
+// - moves furniture an older version arranged into the kernel's layout, once (logic/legacyPlacements.ts);
+// - after the office grew, puts pieces away that no longer fit where they stood, and says so once
+//   (logic/layoutShown.ts outgrownPieces; the kernel leaves them for the interface to put away).
+// Neither runs for a picture that is not the company's own office (the screenshot driver's level switch).
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useWorldStore } from '../../world/store.ts';
+import type { FurnitureRow } from '../logic/companyFurniture.ts';
+import { outgrownPieces, rotationOf } from '../logic/layoutShown.ts';
+import { createLegacyMover } from '../logic/legacyPlacements.ts';
+import { officeLevelOf } from '../logic/officeWorld.ts';
+import type { OfficePlan } from '../logic/officePlan.ts';
+import type { Arrangement } from './useArrangement';
+
+export interface LayoutUpkeep {
+  /** Names of the pieces put away because the room grew, until dismissed. */
+  putAway: readonly string[];
+  dismiss: () => void;
+}
+
+export function useLayoutUpkeep(arrangement: Arrangement, rows: readonly FurnitureRow[], plan: Pick<OfficePlan, 'level'>): LayoutUpkeep {
+  const { legacy, forgetLegacy, loaded } = arrangement;
+  const layout = useWorldStore(s => s.layout);
+  const changes = useWorldStore(s => s.layoutSave.changes);
+  const settled = useWorldStore(s => s.status === 'ready' && !s.syncing && s.catalog !== null);
+  const level = useWorldStore(s => officeLevelOf(s.inventory));
+  const ready = settled && plan.level === level;
+  const [putAway, setPutAway] = useState<readonly string[]>([]);
+
+  const now = useRef({ legacy, rows, ready, loaded, open: true });
+  useEffect(() => { now.current = { legacy, rows, ready, loaded, open: true }; });
+  useEffect(() => () => { now.current = { ...now.current, open: false }; }, []);
+
+  // One per opening of the view: a piece that did not go through is tried again the next time.
+  const mover = useRef<ReturnType<typeof createLegacyMover> | null>(null);
+  useEffect(() => {
+    if (!ready || !loaded || !legacy.length) return;
+    mover.current ??= createLegacyMover({
+      read: () => {
+        const { legacy, rows, ready, loaded, open } = now.current;
+        const { layout, layoutSave } = useWorldStore.getState();
+        if (!open || !ready || !loaded || !layout) return null;
+        return { legacy, rows, stored: layout, pending: new Set(layoutSave.changes.flatMap(c => ('ownedId' in c ? [c.ownedId] : []))) };
+      },
+      place: p => useWorldStore.getState().placeFurniture(p.ownedId, { col: p.col, row: p.row, rotation: rotationOf(p.turns) }, { quiet: true }),
+      forget: ownedId => {
+        // Not again before the page has shown it gone.
+        now.current = { ...now.current, legacy: now.current.legacy.filter(p => p.ownedId !== ownedId) };
+        return forgetLegacy(ownedId);
+      },
+    });
+    void mover.current.run();
+  }, [ready, loaded, legacy, rows, layout, changes, forgetLegacy]);
+
+  // Each piece once per level: a refusal is not tried in a circle.
+  const tried = useRef(new Set<string>());
+  useEffect(() => {
+    if (!ready || !layout || plan.level < 1) return;
+    const moving = new Set(changes.flatMap(c => ('ownedId' in c ? [c.ownedId] : [])));
+    const gone = outgrownPieces(rows, layout).filter(r => !tried.current.has(plan.level + ':' + r.ownedId) && !moving.has(r.ownedId));
+    if (!gone.length) return;
+    for (const r of gone) tried.current.add(plan.level + ':' + r.ownedId);
+    void Promise.all(gone.map(r => useWorldStore.getState().putAwayFurniture(r.ownedId, { quiet: true })))
+      .then(done => {
+        const names = gone.filter((_, i) => done[i].ok).map(r => r.item.name);
+        if (names.length) setPutAway(before => [...before, ...names]);
+      });
+  }, [ready, layout, changes, rows, plan.level]);
+
+  return { putAway, dismiss: useCallback(() => setPutAway([]), []) };
+}

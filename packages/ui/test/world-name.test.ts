@@ -15,6 +15,7 @@ import {
   WORLD_NAME_MAX,
   canSave,
   nameDraft,
+  quarantinedText,
   renameFeedback,
   shownWorldName,
   welcomeHeading,
@@ -203,4 +204,10 @@ test('useWorldSync is mounted in exactly one place: App.tsx', () => {
   assert.deepEqual(callers.filter((f) => f !== 'world/hooks.ts'), ['App.tsx']);
   const app = readFileSync(new URL('App.tsx', src), 'utf8');
   assert.equal(app.match(/^\s*useWorldSync\(\);/gm)?.length, 1);
+});
+
+test('settings: records an upgrade set aside are told in words, and only when there are some', () => {
+  assert.equal(quarantinedText(3), '升级存档时，有 3 条对不上账的物品或装备记录被单独收了起来：没有删除，也不影响钱包和别的东西。');
+  const tab = readFileSync(new URL('../src/components/world/WorldSettingsTab.tsx', import.meta.url), 'utf8');
+  assert.match(tab, /\{quarantined > 0 && \(\s*<p [^>]*data-testid="world-settings-quarantined">\{quarantinedText\(quarantined\)\}<\/p>/);
 });

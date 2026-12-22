@@ -1,12 +1,18 @@
 // A fake kernel for the world routes, so the world UI can be built and tested before the Rust
-// kernel serves them. It answers the same eight routes over a fake `fetch` (so the real client in
-// api.ts, its URLs and its error mapping are exercised too) and emits the same three events.
+// kernel serves them. It answers the same twelve routes over a fake `fetch` (so the real client in
+// api.ts, its URLs and its error mapping are exercised too) and emits the same five events. The layout
+// routes follow crates/kernel/src/world/layout.rs, in the same order of checks.
 // Rules follow stage2-3-world-data.md sections 3.3-3.6, 4.2 and 6.3; simplifications are listed
 // next to the code that makes them.
 import type {
-  ApparelSlot,
+  DecorSlot,
+  EquipmentSlot,
+  EquippedItem,
+  FurniturePlacement,
+  FurnitureRotation,
   LedgerEntry,
   LedgerPage,
+  MemberStats,
   OwnedItem,
   PurchaseRequest,
   PurchaseResponse,
@@ -15,13 +21,15 @@ import type {
   WorldCatalog,
   WorldCatalogItem,
   WorldErrorCode,
+  WorldLayout,
   WorldMemberProfile,
+  WorldMilestone,
   WorldProfile,
   WorldServerEvent,
   WorldSnapshot,
 } from '@agent-office/shared';
 // world.ts has no imports of its own, so node can load `@agent-office/shared/world` directly.
-import { APPAREL_SLOTS as SLOTS, TONE_PRESETS as TONES, WORLD_ROUTES } from '@agent-office/shared/world';
+import { DECOR_SLOTS, EQUIPMENT_SLOTS as SLOTS, MAX_FURNITURE_PLACEMENTS, MILESTONES, TONE_PRESETS as TONES, WORLD_ROUTES } from '@agent-office/shared/world';
 import { cleanText } from './model.ts';
 
 export const FIXTURE_CATALOG: WorldCatalog = {
@@ -42,6 +50,10 @@ export const FIXTURE_CATALOG: WorldCatalog = {
     { id: 'apparel.head.beanie', category: 'apparel', name: '毛线帽', price: 80, payer: 'member', slot: 'head', stackable: false, assetKey: 'head.beanie.grey', retired: true },
     { id: 'apparel.face.glasses-round', category: 'apparel', name: '圆框眼镜', price: 90, payer: 'member', slot: 'face', stackable: false, assetKey: 'face.glasses.round' },
     { id: 'apparel.desk.cactus', category: 'apparel', name: '仙人掌盆栽', price: 70, payer: 'member', slot: 'desk', stackable: false, assetKey: 'desk.cactus.green' },
+    { id: 'apparel.hand.mug-white', category: 'apparel', name: '白色马克杯', price: 80, payer: 'member', slot: 'hand', stackable: false, assetKey: 'hand.mug.white' },
+    { id: 'gear.chair.ergonomic', category: 'gear', name: '人体工学椅', price: 300, payer: 'member', slot: 'chair', stackable: false, assetKey: 'chair.ergonomic.default' },
+    { id: 'gear.monitor.wide', category: 'gear', name: '带鱼屏', price: 300, payer: 'member', slot: 'monitor', stackable: false, assetKey: 'monitor.wide.default' },
+    { id: 'gear.deskset.walnut', category: 'gear', name: '胡桃木桌面', price: 200, payer: 'member', slot: 'deskset', stackable: false, assetKey: 'deskset.walnut.default' },
     { id: 'furniture.sofa', category: 'furniture', name: '双人沙发', price: 600, payer: 'treasury', footprint: { w: 2, d: 1 }, stackable: true, maxOwned: 2, assetKey: 'furniture.sofa.grey' },
     { id: 'furniture.plant', category: 'furniture', name: '大盆栽', price: 100, payer: 'treasury', footprint: { w: 1, d: 1 }, stackable: true, assetKey: 'furniture.plant.green' },
     { id: 'decor.floor-wood', category: 'decor', name: '木地板', price: 300, payer: 'treasury', decorSlot: 'floor', stackable: false, assetKey: 'decor.floor.wood' },
@@ -76,7 +88,20 @@ export interface FixtureWorldOptions {
   eventDelivery?: 'sync' | 'manual';
   /** The catalog to sell from (default FIXTURE_CATALOG), e.g. a copy of the kernel's built-in one. */
   catalog?: WorldCatalog;
+  /** Rows an upgrade set aside (WorldSnapshot.quarantined). Default 0. */
+  quarantined?: number;
+  /**
+   * Reach milestones as the kernel does (their coins and items included). Off by default: a test that counts
+   * coins says so itself; the offline page and the screenshots turn it on.
+   */
+  milestones?: boolean;
 }
+
+/**
+ * The expansions the office's level is counted from, in their order (the kernel's ROOM_CHAIN, and the
+ * interface's in office3d/logic/officeWorld.ts; a test compares the two).
+ */
+export const FIXTURE_ROOM_CHAIN = ['room.open-plan', 'room.lounge', 'room.meeting-room', 'room.rooftop', 'room.lobby', 'room.executive'] as const;
 
 export interface FixtureWorld {
   /** Fake fetch for createHttpWorldAdapter. */
@@ -149,6 +174,11 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
   const balances = new Map<string, number>(); // 'treasury' | 'member:<id>'
   const purchases = new Map<string, { request: string; response: PurchaseResponse }>();
   let ownedCounter = 0;
+  let placements: FurniturePlacement[] = []; // in the order the pieces were put out
+  const decor = new Map<DecorSlot, EquippedItem>();
+  let layoutRevision = 0;
+  const milestones: WorldMilestone[] = [];
+  const joinedAt = new Map<string, number>(); // when a member's profile was first stored
 
   const catalog = options.catalog ?? FIXTURE_CATALOG;
   const catalogById = new Map(catalog.items.map((item) => [item.id, item]));
@@ -191,6 +221,15 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     return { ...clone(stored), known: isCurrent(agentId) };
   }
 
+  function officeLevel(): 0 | 1 | 2 | 3 | 4 | 5 | 6 {
+    const missing = FIXTURE_ROOM_CHAIN.findIndex((id) => !owned.some((o) => o.owner === 'treasury' && o.itemId === id));
+    return (missing < 0 ? FIXTURE_ROOM_CHAIN.length : missing) as ReturnType<typeof officeLevel>;
+  }
+
+  function layout(): WorldLayout {
+    return { level: officeLevel(), placements: clone(placements), decor: Object.fromEntries(clone([...decor])), revision: layoutRevision };
+  }
+
   function snapshot(): WorldSnapshot {
     const ids = new Set<string>(agents ?? []);
     for (const id of profiles.keys()) ids.add(id);
@@ -202,11 +241,9 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       inventory: clone(owned),
       catalogVersion: catalog.version,
       ledgerHead: ledger.length ? ledger[ledger.length - 1].id : 0,
-      // The offline world has no layout routes yet: nothing stands, every place looks default.
-      layout: { level: owned.filter(o => o.itemId.startsWith('room.')).length, placements: [], decor: {}, revision: 0 },
-      quarantined: 0,
-      // Nor does it reach milestones yet.
-      milestones: [], memberStats: {},
+      layout: layout(),
+      quarantined: options.quarantined ?? 0,
+      milestones: clone(milestones), memberStats: memberStats(),
     };
   }
 
@@ -219,6 +256,78 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       balances.set(key, (balances.get(key) ?? 0) + full.memberDelta);
     }
     return full;
+  }
+
+  // ---- milestones (block K4): counted from the ledger, reached once, coins and items as ledger entries ----
+
+  function statsOf(agentId: string): MemberStats {
+    const paid = ledger.filter((e) => e.kind === 'salary' && e.agentId === agentId);
+    return {
+      deliveries: paid.length,
+      cleanTier3: paid.filter((e) => e.salary?.baseTier === 3 && e.salary.reworkCount === 0).length,
+      reworkedDelivered: paid.filter((e) => (e.salary?.reworkCount ?? 0) > 0).length,
+      firstPaidAt: paid[0]?.createdAt ?? null,
+      joinedAt: joinedAt.get(agentId) ?? null,
+      badges: milestones.filter((m) => m.agentId === agentId).map((m) => m.id),
+    };
+  }
+
+  function memberStats(): Record<string, MemberStats> {
+    const ids = new Set([...joinedAt.keys(), ...ledger.flatMap((e) => (e.kind === 'salary' && e.agentId ? [e.agentId] : []))]);
+    return Object.fromEntries([...ids].sort().map((id) => [id, statsOf(id)]));
+  }
+
+  /** Records every milestone reached by now that was not before; the entries it writes and the items it gives. */
+  function reachMilestones(): { reached: WorldMilestone[]; entries: LedgerEntry[]; acquired: OwnedItem[] } {
+    const reached: WorldMilestone[] = [];
+    const entries: LedgerEntry[] = [];
+    const acquired: OwnedItem[] = [];
+    if (!options.milestones) return { reached, entries, acquired };
+    const stats = memberStats();
+    const sum = (key: 'deliveries' | 'cleanTier3' | 'reworkedDelivered') => Object.values(stats).reduce((n, m) => n + m[key], 0);
+    const company: Record<string, number> = {
+      deliveries: sum('deliveries'), cleanTier3: sum('cleanTier3'), reworkedDelivered: sum('reworkedDelivered'),
+      purchases: ledger.filter((e) => e.kind === 'purchase').length, placements: placements.length, decor: decor.size,
+      level: officeLevel(), team: agents?.length ?? 0, days: 0,
+    };
+    const give = (milestoneId: string, itemId: string, agentId: string | null) => {
+      const item = catalogById.get(itemId);
+      const owner: OwnedItem['owner'] = agentId === null ? 'treasury' : `member:${agentId}`;
+      if (!item || ledger.some((e) => e.reward?.milestoneId === milestoneId && e.agentId === agentId)) return;
+      ownedCounter += 1;
+      const ownedId = 'own_' + ownedCounter.toString(16).padStart(16, '0');
+      const entry = post({ kind: 'reward', createdAt: now(), agentId, gross: item.price, memberDelta: 0, treasuryDelta: 0, reward: { milestoneId, itemId, ownedId } });
+      const piece: OwnedItem = { id: ownedId, itemId, owner, acquiredAt: entry.createdAt, ledgerId: entry.id };
+      owned.push(piece);
+      entries.push(entry);
+      acquired.push(piece);
+    };
+    for (const m of MILESTONES) {
+      for (const agentId of m.scope === 'company' ? [null] : Object.keys(stats)) {
+        const mine = agentId === null ? company : { ...stats[agentId], days: Math.floor((now() - (stats[agentId].joinedAt ?? now())) / 86_400_000) } as unknown as Record<string, number>;
+        if (mine[m.metric] < m.target || milestones.some((x) => x.id === m.id && x.agentId === agentId)) continue;
+        const done: WorldMilestone = { id: m.id, agentId, achievedAt: now(), backfilled: false, bonus: m.bonus ?? 0 };
+        milestones.push(done);
+        reached.push(done);
+        if (m.bonus) entries.push(post({ kind: 'bonus', createdAt: now(), agentId: null, gross: m.bonus, memberDelta: 0, treasuryDelta: m.bonus, bonus: { milestoneId: m.id } }));
+      }
+      // A member whose first delivery comes later still gets the item of a milestone reached before.
+      if (m.reward && milestones.some((x) => x.id === m.id)) {
+        for (const agentId of m.reward.to === 'company' ? [null] : Object.keys(stats).filter((id) => stats[id].deliveries > 0)) give(m.id, m.reward.itemId, agentId);
+      }
+    }
+    return { reached, entries, acquired };
+  }
+
+  function emitMilestones(reached: WorldMilestone[]) {
+    if (reached.length) emit({ type: 'WORLD_MILESTONE', milestones: clone(reached) });
+  }
+
+  /** After a change that is not a payroll: coins and items first, then what was reached. */
+  function milestonesAfterChange() {
+    const { reached, entries, acquired } = reachMilestones();
+    if (entries.length) emit({ type: 'LEDGER_APPENDED', entries: clone(entries), balances: wallet(), ...(acquired.length ? { acquired: clone(acquired) } : {}) });
+    emitMilestones(reached);
   }
 
   function paySalaries(runId: string, salaries: FixtureSalary[]): LedgerEntry[] {
@@ -239,7 +348,12 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
         },
       }));
     }
-    if (entries.length) emit({ type: 'LEDGER_APPENDED', entries: clone(entries), balances: wallet() });
+    if (entries.length) {
+      const extra = reachMilestones();
+      const acquired = extra.acquired.length ? { acquired: clone(extra.acquired) } : {};
+      emit({ type: 'LEDGER_APPENDED', entries: clone([...entries, ...extra.entries]), balances: wallet(), ...acquired });
+      emitMilestones(extra.reached);
+    }
     return clone(entries);
   }
 
@@ -309,6 +423,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     }
     next.revision = stored.revision + 1;
     next.updatedAt = now();
+    if (!joinedAt.has(agentId)) joinedAt.set(agentId, next.updatedAt);
     profiles.set(agentId, clone(next));
     const member = profileOf(agentId);
     emit({ type: 'MEMBER_PROFILE_UPDATED', member: clone(member) });
@@ -319,7 +434,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
   // equipping the item already there, or emptying an empty slot, changes nothing and sends no event.
   // updatedAt moves with the revision (an assumption: world.ts only says null while never edited).
   function equip(agentId: string, slot: string, body: Record<string, unknown>): Answer {
-    if (!SLOTS.includes(slot as ApparelSlot)) return fail(400, 'INVALID_EQUIPMENT', '槽位不合法');
+    if (!SLOTS.includes(slot as EquipmentSlot)) return fail(400, 'INVALID_EQUIPMENT', '槽位不合法');
     const ownedId = body.ownedId;
     if (typeof ownedId !== 'string' || !OWNED_ID.test(ownedId)) return fail(400, 'INVALID_EQUIPMENT', '物品 id 不合法');
     if (!AGENT_ID.test(agentId) || !memberExists(agentId)) return fail(404, 'MEMBER_NOT_FOUND', '没有这个成员');
@@ -329,12 +444,13 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     const entry = catalogById.get(item.itemId);
     if (!entry || entry.slot !== slot) return fail(409, 'SLOT_MISMATCH', '物品和槽位对不上');
     const stored = profiles.get(agentId) ?? defaultProfile(agentId);
-    const current = stored.equipment[slot as ApparelSlot];
+    const current = stored.equipment[slot as EquipmentSlot];
     // An item sits in one slot of one member at a time (owned_id is UNIQUE in member_equipment).
     if (current?.ownedId !== ownedId) {
-      stored.equipment[slot as ApparelSlot] = { ownedId, itemId: item.itemId, assetKey: entry.assetKey };
+      stored.equipment[slot as EquipmentSlot] = { ownedId, itemId: item.itemId, assetKey: entry.assetKey };
       stored.revision += 1;
       stored.updatedAt = now();
+      if (!joinedAt.has(agentId)) joinedAt.set(agentId, stored.updatedAt);
       profiles.set(agentId, stored);
       emit({ type: 'MEMBER_PROFILE_UPDATED', member: profileOf(agentId) });
     }
@@ -342,11 +458,11 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
   }
 
   function unequip(agentId: string, slot: string): Answer {
-    if (!SLOTS.includes(slot as ApparelSlot)) return fail(400, 'INVALID_EQUIPMENT', '槽位不合法');
+    if (!SLOTS.includes(slot as EquipmentSlot)) return fail(400, 'INVALID_EQUIPMENT', '槽位不合法');
     if (!AGENT_ID.test(agentId) || !memberExists(agentId)) return fail(404, 'MEMBER_NOT_FOUND', '没有这个成员');
     const stored = profiles.get(agentId);
-    if (stored && stored.equipment[slot as ApparelSlot]) {
-      delete stored.equipment[slot as ApparelSlot];
+    if (stored && stored.equipment[slot as EquipmentSlot]) {
+      delete stored.equipment[slot as EquipmentSlot];
       stored.revision += 1;
       stored.updatedAt = now();
       emit({ type: 'MEMBER_PROFILE_UPDATED', member: profileOf(agentId) });
@@ -424,16 +540,82 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     const response: PurchaseResponse = { entry: clone(entry), owned: clone(item2), balances: wallet(), duplicate: false };
     purchases.set(requestId, { request: normalised, response: clone(response) });
     emit({ type: 'LEDGER_APPENDED', entries: [clone(entry)], balances: wallet(), acquired: [clone(item2)] });
+    milestonesAfterChange();
     return { status: 200, body: response };
   }
 
+  // ---- the office's layout (world/layout.rs): looks only, no money, one event per real change ----
+
+  function layoutAnswer(changed: boolean): Answer {
+    if (changed) {
+      layoutRevision += 1;
+      emit({ type: 'WORLD_LAYOUT_UPDATED', layout: layout() });
+      milestonesAfterChange();
+    }
+    return { status: 200, body: { layout: layout() } };
+  }
+
+  /** Takes: whether the room has free cells for the piece (fixtureGrid.ts roomTakes). */
+  function place(ownedId: string, body: Record<string, unknown>, takes: typeof import('./fixtureGrid.ts')['roomTakes']): Answer {
+    if (!OWNED_ID.test(ownedId)) return fail(400, 'INVALID_LAYOUT', '物品 id 不合法');
+    const { col, row, rotation, revision } = body as Record<string, number>;
+    if (![col, row, rotation, revision].every(Number.isInteger)) return fail(400, 'INVALID_LAYOUT', 'col、row、rotation、revision 应为整数');
+    if (![0, 90, 180, 270].includes(rotation)) return fail(400, 'INVALID_LAYOUT', 'rotation 只能是 0、90、180、270');
+    if (revision < 0) return fail(400, 'INVALID_LAYOUT', 'revision 不能是负数');
+    const piece = owned.find((o) => o.id === ownedId);
+    if (!piece) return fail(404, 'OWNED_ITEM_NOT_FOUND', '物品不存在');
+    const item = catalogById.get(piece.itemId);
+    if (piece.owner !== 'treasury' || item?.category !== 'furniture') return fail(400, 'NOT_PLACEABLE', '只有公司买下的家具能摆进办公室');
+    const at = placements.findIndex((p) => p.ownedId === ownedId);
+    const current = placements[at];
+    if (current && current.col === col && current.row === row && current.rotation === rotation) return layoutAnswer(false);
+    if (revision !== layoutRevision) return fail(409, 'LAYOUT_CONFLICT', '办公室的布置刚在别处改过，请看过最新的样子再摆');
+    const { w, d } = item.footprint ?? { w: 1, d: 1 };
+    if (!(rotation % 180 === 0 ? takes(officeLevel(), col, row, w, d) : takes(officeLevel(), col, row, d, w))) {
+      return fail(409, 'PLACEMENT_OUT_OF_ROOM', '这里放不下：超出房间，或者压到了固定的桌椅、墙和走道');
+    }
+    const next: FurniturePlacement = { ownedId, itemId: piece.itemId, col, row, rotation: rotation as FurnitureRotation };
+    if (current) placements[at] = next;
+    else if (placements.length >= MAX_FURNITURE_PLACEMENTS) return fail(409, 'PLACEMENT_LIMIT', `办公室最多摆 ${MAX_FURNITURE_PLACEMENTS} 件家具，先收起别的`);
+    else placements.push(next);
+    return layoutAnswer(true);
+  }
+
+  function putAway(ownedId: string): Answer {
+    if (!OWNED_ID.test(ownedId)) return fail(400, 'INVALID_LAYOUT', '物品 id 不合法');
+    const left = placements.filter((p) => p.ownedId !== ownedId);
+    const changed = left.length !== placements.length;
+    placements = left;
+    return layoutAnswer(changed);
+  }
+
+  function chooseDecor(slot: string, body: Record<string, unknown>): Answer {
+    if (!DECOR_SLOTS.includes(slot as DecorSlot)) return fail(400, 'INVALID_LAYOUT', '装修位置只能是 floor、wall、light、window');
+    const ownedId = body.ownedId;
+    if (typeof ownedId !== 'string' || !OWNED_ID.test(ownedId)) return fail(400, 'INVALID_LAYOUT', '物品 id 不合法');
+    const piece = owned.find((o) => o.id === ownedId);
+    if (!piece) return fail(404, 'OWNED_ITEM_NOT_FOUND', '物品不存在');
+    const item = catalogById.get(piece.itemId);
+    if (piece.owner !== 'treasury' || item?.category !== 'decor' || item.decorSlot !== slot) {
+      return fail(400, 'DECOR_SLOT_MISMATCH', '这件不是公司买下的、能用在这个位置的装修');
+    }
+    if (decor.get(slot as DecorSlot)?.ownedId === ownedId) return layoutAnswer(false);
+    decor.set(slot as DecorSlot, { ownedId, itemId: item.id, assetKey: item.assetKey });
+    return layoutAnswer(true);
+  }
+
+  function clearDecor(slot: string): Answer {
+    if (!DECOR_SLOTS.includes(slot as DecorSlot)) return fail(400, 'INVALID_LAYOUT', '装修位置只能是 floor、wall、light、window');
+    return layoutAnswer(decor.delete(slot as DecorSlot));
+  }
+
   /** Which world route a request is, read off WORLD_ROUTES (method and path template). */
-  function route(method: string, url: URL, body: Record<string, unknown>): { name: FixtureRoute; run: () => Answer } | null {
+  function route(method: string, url: URL, body: Record<string, unknown>): { name: FixtureRoute; run: () => Answer | Promise<Answer> } | null {
     for (const [name, spec] of Object.entries(WORLD_ROUTES) as Array<[FixtureRoute, { method: string; path: string }]>) {
       if (spec.method !== method) continue;
       const params = matchTemplate(spec.path, url.pathname);
       if (!params) continue;
-      const run = (): Answer => {
+      const run = (): Answer | Promise<Answer> => {
         switch (name) {
           case 'getWorld': return corrupt ? fail(503, 'WORLD_LEDGER_CORRUPT', '账本和余额对不上') : { status: 200, body: snapshot() };
           case 'updateWorldProfile': return updateWorld(body);
@@ -443,11 +625,10 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
           case 'equip': return equip(params.agentId, params.slot, body);
           case 'unequip': return unequip(params.agentId, params.slot);
           case 'updateMemberProfile': return updateMember(params.agentId, body);
-          // The offline world does not play the layout routes yet; nothing in the interface calls them.
-          case 'placeFurniture':
-          case 'putAwayFurniture':
-          case 'chooseDecor':
-          case 'clearDecor': return { status: 501, body: { error: '离线演示还不能布置办公室', code: 'NOT_IMPLEMENTED' } };
+          case 'placeFurniture': return import('./fixtureGrid.ts').then(({ roomTakes }) => place(params.ownedId, body, roomTakes));
+          case 'putAwayFurniture': return putAway(params.ownedId);
+          case 'chooseDecor': return chooseDecor(params.slot, body);
+          case 'clearDecor': return clearDecor(params.slot);
         }
       };
       return { name, run };
@@ -476,7 +657,8 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     const index = failures.findIndex((f) => f.route === found.name);
     const failure = index >= 0 ? failures.splice(index, 1)[0] : null;
     if (failure?.when === 'before') throw new TypeError('Failed to fetch');
-    const answer = found.run();
+    const result = found.run();
+    const answer = result instanceof Promise ? await result : result;
     if (failure?.when === 'after') throw new TypeError('Failed to fetch');
     return json(answer.status, answer.body);
   }
@@ -501,7 +683,10 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     failNext(route, when) { failures.push({ route, when }); },
     setUnavailable(status) { unavailable = status; },
     setCorrupt(value) { corrupt = value; },
-    setAgents(next) { agents = next; },
+    setAgents(next) {
+      agents = next;
+      milestonesAfterChange();
+    },
     snapshot,
     requests,
   };
