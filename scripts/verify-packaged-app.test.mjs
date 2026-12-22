@@ -224,6 +224,29 @@ test('findDescendantProcesses 与 isKernelProcessEntry: 仅按父子关系找内
   assert.equal(isKernelProcessEntry({ name: 'chrome-sandbox', executablePath: '/opt/app/chrome-sandbox' }, 'linux'), false);
 });
 
+test('isKernelProcessEntry: 有可执行文件路径时只看它的文件名，读不到时才看命令行和进程名', () => {
+  const file = 'agentflagship-kernel';
+  for (const [platform, entry, expected] of [
+    // The name changed or cut, the file right.
+    ['linux', { name: 'MainThread', executablePath: `/opt/app/${file}`, command: 'x' }, true],
+    ['linux', { name: 'agentflagship-k', executablePath: `/opt/Agent Flagship/${file}`, command: `/opt/Agent Flagship/${file}` }, true],
+    ['linux', { name: 'agentflagship-k', executablePath: `/opt/app/${file} (deleted)` }, true],
+    ['win32', { name: 'x', executablePath: `C:\\Program Files\\app\\${file}.exe` }, true],
+    ['darwin', { name: file, executablePath: `/Volumes/My Disk/A.app/Contents/Resources/kernel/${file}` }, true],
+    // The name or the command line right, the file another one.
+    ['linux', { name: file, executablePath: '/usr/bin/sleep', command: 'sleep 9' }, false],
+    ['linux', { name: 'sleep', executablePath: '/usr/bin/sleep', command: `${file} 9` }, false],
+    ['linux', { name: 'sleep', executablePath: `/opt/${file} old/sleep` }, false],
+    ['win32', { name: `${file}.exe`, executablePath: 'C:\\x\\other.exe' }, false],
+    // The file not readable.
+    ['linux', { name: 'agentflagship-k', executablePath: '', command: `/opt/app/${file} --port 0` }, true],
+    ['win32', { name: `${file}.exe`, executablePath: '', command: `${file}.exe` }, true],
+    ['linux', { name: 'agentflagship-k', executablePath: '', command: '' }, false],
+  ]) {
+    assert.equal(isKernelProcessEntry(entry, platform), expected, JSON.stringify([platform, entry]));
+  }
+});
+
 test('parseCliArgs: 支持 --log-dir 与 --timeout-ms', () => {
   const parsed = parseCliArgs(['packages/desktop/release/win-unpacked', '--log-dir', '/tmp/logs', '--timeout-ms', '90000']);
   assert.equal(parsed.targetDir, 'packages/desktop/release/win-unpacked');
@@ -695,11 +718,41 @@ test('listSystemProcesses: 读不成就抛出并说明原因，绝不返回空�
   }
 });
 
+test('listSystemProcesses: Linux 从 /proc 读出每个进程；读不成或一个也认不出时抛出', () => {
+  const kernel = '/opt/Agent Flagship/resources/kernel/agentflagship-kernel';
+  const gone = (file) => { throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' }); };
+  const procOf = (files) => {
+    const read = (file) => files[file] ?? gone(file);
+    return { readdirSync: (dir) => { assert.equal(dir, '/proc'); return ['1', '20', '21', '22', '23', 'self', 'meminfo']; }, readFileSync: read, readlinkSync: read };
+  };
+  const list = listSystemProcesses('linux', { proc: procOf({
+    '/proc/1/status': 'Name:\tsystemd\nPid:\t1\nPPid:\t0\n', // Somebody else's: exe and cmdline are refused.
+    '/proc/20/status': 'Name:\tMainThread\nPid:\t20\nPPid:\t1\n',
+    '/proc/20/exe': '/opt/node/bin/node',
+    '/proc/20/cmdline': 'node\0a.mjs\0',
+    '/proc/21/status': 'Name:\tagentflagship-k\nPid:\t21\nPPid:\t20\n',
+    '/proc/21/exe': kernel,
+    '/proc/21/cmdline': `${kernel}\0--port=0\0`,
+    '/proc/22/status': 'Name:\tno-parent-line\n',
+    // 23 ended while the list was read.
+  }) });
+  assert.deepEqual(list, [
+    { pid: 1, ppid: 0, name: 'systemd', executablePath: '', command: '' },
+    { pid: 20, ppid: 1, name: 'MainThread', executablePath: '/opt/node/bin/node', command: 'node a.mjs' },
+    { pid: 21, ppid: 20, name: 'agentflagship-k', executablePath: kernel, command: `${kernel} --port=0` },
+  ]);
+  assert.deepEqual(findDescendantProcesses(20, list).filter((proc) => isKernelProcessEntry(proc, 'linux')).map((proc) => proc.pid), [21]);
+  assert.throws(() => listSystemProcesses('linux', { proc: { readdirSync: gone } }), { message: 'ENOENT: /proc' });
+  assert.throws(() => listSystemProcesses('linux', { proc: procOf({}) }), { message: '/proc 里认不出任何进程' });
+});
+
 test('listSystemProcesses: 在 CI 的每个平台上真读一次，列表里有本进程和它的父进程', () => {
   // Whether the command and its output are right, not how fast the machine starts it: the limit only ends a hang.
   const self = listSystemProcesses(process.platform, { timeoutMs: 120_000 }).find((proc) => proc.pid === process.pid);
   assert.equal(self?.ppid, process.ppid);
-  assert.match(self.name, /node/i);
+  // The file, by which the kernel is recognised too: /proc/<pid>/exe, ExecutablePath, and the command of
+  // `ps`. Not the name: on Linux that is the main thread's, and node 24 calls it MainThread.
+  assert.equal(path.basename(self.executablePath).toLowerCase(), path.basename(process.execPath).toLowerCase());
 });
 
 test('killProcessTree: 读不到进程列表时仍结束根进程，不抛出，并说明后代可能还在', async (t) => {
@@ -802,7 +855,7 @@ test('verifyPackagedApp: 读进程列表的时限不超过剩余总时限；空�
     listFrom: (processes) => (_platform, { timeoutMs }) => {
       given.push(timeoutMs);
       if (given.length === 2) throw new Error('powershell 的输出为空');
-      return processes().map((proc) => ({ ...proc, name: proc.pid === 99999995 ? 'agentflagship-kernel.exe' : proc.name }));
+      return processes().map((proc) => (proc.pid === 99999995 ? { ...proc, name: 'agentflagship-kernel.exe', executablePath: '' } : proc));
     },
     readMemory: () => assert.fail('没有进程列表就不该去读内存'),
   });
