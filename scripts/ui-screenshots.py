@@ -990,6 +990,15 @@ def scene_wardrobe_grid(s):
         expect(tid(s, 'wardrobe-default')).to_be_focused()
         s.page.keyboard.press('ArrowRight')
         expect(tid(s, 'wardrobe-owned').first).to_be_focused()
+        # The grid is the last stop here: Tab goes round to the top of the panel, Shift+Tab back into the grid.
+        while s.page.evaluate("document.activeElement.getAttribute('aria-label') !== '关闭换装'"):
+            assert s.page.evaluate("!!document.activeElement.closest('[data-testid=wardrobe-panel]')"), 'Tab left the panel'
+            s.page.keyboard.press('Tab')
+        for _ in range(3):
+            s.page.keyboard.press('Shift+Tab')
+            if s.page.evaluate("document.activeElement.dataset.testid === 'wardrobe-owned'"):
+                break
+        expect(tid(s, 'wardrobe-owned').first).to_be_focused()
         s.page.keyboard.press('Enter')
         expect(tid(s, 'wardrobe-message')).to_contain_text('穿上了')
         s.pump()

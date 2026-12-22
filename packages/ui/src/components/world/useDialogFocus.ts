@@ -60,7 +60,8 @@ export function useDialogFocus(
     const root = container.current;
     if (!root) return;
     const opener = returnTo;
-    const items = () => [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.getClientRects().length > 0);
+    // Where Tab stops: of a row of tabs or a grid walked with the arrow keys only the one place that takes Tab.
+    const items = () => [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0 && el.getClientRects().length > 0);
     const first = root.querySelector<HTMLElement>('[data-autofocus]') ?? items()[0] ?? root;
     first.focus({ preventScroll: true });
     const place = (): FocusPlace => {
