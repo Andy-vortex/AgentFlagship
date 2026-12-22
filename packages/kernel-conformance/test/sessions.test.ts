@@ -163,6 +163,10 @@ describe('sessions, messages and uploads', () => {
     const search = await kernel.api<any>('GET /api/sessions/{id}/history/search', { params: { id: sessionId }, query: { q: '契约', limit: '5' } });
     assert.equal(search.status, 200);
     assert.equal((await kernel.api<any>('GET /api/sessions/{id}/history/search', { params: { id: 'no-such-session' } })).status, 404);
+    const longQ = 'ab'.repeat(26_000);
+    const long = await kernel.api<any>('GET /api/sessions/{id}/history/search', { params: { id: sessionId }, query: { q: longQ, limit: '5' } });
+    assert.equal(long.status, 200);
+    assert.equal(typeof long.body.total, 'number');
     const detail = await kernel.api<any>('GET /api/messages/{id}/detail', { params: { id: messageId }, query: { radius: '1' } });
     assert.equal(detail.status, 200);
     const unknown = await kernel.api<any>('GET /api/messages/{id}/detail', { params: { id: 'no-such-message' } });
