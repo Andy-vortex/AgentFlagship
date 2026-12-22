@@ -71,6 +71,16 @@ test('Git too old: says which version was found and which is needed, and how to 
   assert.match(commands('linux', '2.25.1').join('\n'), /dnf upgrade git/);
 });
 
+test('wording: true on old and new systems, and an update is called an update', () => {
+  // The Launchpad (启动台) is gone from recent macOS; Spotlight is on all of them.
+  for (const { system, found } of CASES) assert.doesNotMatch(JSON.stringify(gitInstallGuide(system, found)), /启动台|开机密码/);
+  assert.match(gitInstallGuide('macos', null).ways[0].steps[0], /Command＋空格，输入「终端」/);
+  assert.match(gitInstallGuide('macos', '2.25.1').ways[0].steps[0], /没有列出的话，用下面的办法/);
+  for (const way of gitInstallGuide('windows', '2.25.1').ways) assert.doesNotMatch(way.title, /用命令安装|^下载安装程序/);
+  assert.match(gitInstallGuide('windows', '2.25.1').ways[1].title, /更新/);
+  assert.match(gitInstallGuide('windows', null).ways[1].title, /安装/);
+});
+
 test('the version asked for is the one the kernel checks', () => {
   const routes = readFileSync(new URL('../../../crates/kernel/src/local/routes.rs', import.meta.url), 'utf8');
   const [, major, minor] = routes.match(/const MIN_GIT: \(u32, u32\) = \((\d+), (\d+)\)/) ?? [];

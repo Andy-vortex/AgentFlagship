@@ -40,7 +40,7 @@ export function gitGuideSystem(desktop: string, browserPlatform: string): GitGui
 }
 
 const installer = (old: boolean): GitGuideWay => ({
-  title: '下载安装程序',
+  title: old ? '下载新版安装程序' : '下载安装程序',
   steps: [
     '打开 Git 官网的 Windows 下载页，下载安装程序（Setup）。',
     `双击下载好的文件，每一步都用默认选项，一直点 Next，最后点 Install。${old ? '它会直接替换旧版本。' : ''}`,
@@ -55,7 +55,7 @@ function ways(system: GitGuideSystem, old: boolean): GitGuideWay[] {
       return [
         installer(old),
         {
-          title: '或者用命令安装',
+          title: `或者用命令${old ? '更新' : '安装'}`,
           steps: ['在开始菜单里搜「终端」或「PowerShell」并打开，粘贴下面的命令，按回车。'],
           commands: [{ label: 'winget', command: `winget ${old ? 'upgrade' : 'install'} --id Git.Git -e --source winget` }],
         },
@@ -69,14 +69,14 @@ function ways(system: GitGuideSystem, old: boolean): GitGuideWay[] {
       };
       if (old) {
         return [
-          { title: '更新系统自带的那份', steps: ['打开「系统设置」→「通用」→「软件更新」，把列出的「Command Line Tools」更新装上。'], commands: [] },
+          { title: '更新系统自带的那份', steps: ['打开「系统设置」→「通用」→「软件更新」，把列出的「Command Line Tools」更新装上。没有列出的话，用下面的办法。'], commands: [] },
           brew,
         ];
       }
       return [
         {
           title: '用系统自带的方式安装',
-          steps: ['打开「终端」（在启动台里搜「终端」），粘贴下面的命令，按回车。', '在弹出的窗口里点「安装」，等它装完。'],
+          steps: ['按 Command＋空格，输入「终端」，按回车打开它；粘贴下面的命令，再按回车。', '在弹出的窗口里点「安装」，等它装完。'],
           commands: [{ label: '苹果命令行工具', command: 'xcode-select --install' }],
         },
         brew,
@@ -86,7 +86,7 @@ function ways(system: GitGuideSystem, old: boolean): GitGuideWay[] {
       return [
         {
           title: old ? '用系统的软件包管理器更新' : '用系统的软件包管理器安装',
-          steps: ['打开终端，运行和你的系统对应的那一条，按提示输入开机密码。'],
+          steps: ['打开终端，运行和你的系统对应的那一条，按提示输入登录密码（输入时屏幕上不会显示）。'],
           commands: [
             { label: 'Ubuntu / Debian', command: 'sudo apt update && sudo apt install git' },
             { label: 'Fedora', command: `sudo dnf ${old ? 'upgrade' : 'install'} git` },
@@ -96,7 +96,7 @@ function ways(system: GitGuideSystem, old: boolean): GitGuideWay[] {
         },
         {
           title: old ? '更新完还是太旧' : '装好的版本太旧，或者是别的系统',
-          steps: ['较老的系统自带的 Git 可能达不到要求，官网写了各个系统怎样装到新版本。'],
+          steps: ['较老的系统自带的 Git 可能达不到要求。官网的说明里有更多系统的命令，Ubuntu 还有装到较新版本的办法。'],
           commands: [],
           link: { label: '打开 Git 官网的 Linux 说明', url: 'https://git-scm.com/install/linux' },
         },
