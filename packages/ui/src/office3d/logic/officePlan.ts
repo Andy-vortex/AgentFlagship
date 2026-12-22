@@ -14,6 +14,7 @@
 //  └──────────────────┴──────────────────┴──────────────────┘
 //  The corridor runs down along the left edge of the desks and turns along the main aisle (an L).
 //  Every way out of a place ends on the corridor's long leg, so a walk never cuts across the desks.
+import type { OrgSeatHint } from '@agent-office/shared';
 import type { Activity } from './members.ts';
 import {
   MAX_ON_SCREEN, PLAN, deskSeat,
@@ -40,11 +41,8 @@ export interface OfficeWorld {
 }
 export const DEFAULT_OFFICE_WORLD: OfficeWorld = Object.freeze({ level: 0 });
 
-/**
- * Seat hint from the member's position (ext-roles 5.5). Defined here until packages/shared/src/org.ts
- * exists (block R15); then import it from there instead. A member without an entry is 'staff'.
- */
-export type SeatHint = 'exec' | 'lead' | 'staff';
+/** Seat hint from the member's position (logic/positions.ts). A member without an entry is 'staff'. */
+export type SeatHint = OrgSeatHint;
 export interface SeatInfo { hint: SeatHint; rank: number | null }
 
 /** A rectangle of whole grid cells; col and row count from the back-left corner of the room. */
@@ -535,7 +533,8 @@ const SCREEN_PRIORITY: Record<Activity, number> = {
  *   - `'exec'` takes the L6 executive offices (supervisor first, then rank asc, then id); before L6 or
  *     once full, they take the first row (0–4), then the lowest free desk.
  *   - `'lead'` takes the leftmost column of each row (0, 5, 10, 15), by rank asc then id, then the
- *     lowest free desk.
+ *     lowest free desk. At level 0, where the room is only as deep as its people need, only the rows
+ *     it has anyway count: a title never makes the small office deeper.
  *   - People in `previous` keep their desk only when their hint did not change and the desk is still
  *     valid (an `'exec'` moves into an executive office when the room reaches L6).
  * - `zoneOf` says where each person should be. Board, lounge, meeting, terrace and lobby have fixed
@@ -631,7 +630,8 @@ export function planOffice<M extends PlanMember>(
   }
 
   // (e) Leads into leftmost column (0, 5, 10, 15), else lowest free desk.
-  const leftCol = Array.from({ length: DESK_ROWS }, (_, r) => r * DESK_COLS);
+  const leadRows = w.level >= 1 ? DESK_ROWS : deskRowsFor(w, shown.length - 1);
+  const leftCol = Array.from({ length: leadRows }, (_, r) => r * DESK_COLS);
   const remainingLead = shown.filter(m => !deskOf.has(m.id) && hintOf(m) === 'lead').sort(byLead);
   for (const m of remainingLead) {
     take(m.id, pickFrom(leftCol) ?? firstFreeHall());

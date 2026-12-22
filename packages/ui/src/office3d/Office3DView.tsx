@@ -8,7 +8,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
 import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
 import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
-import { NO_SEAT_HINTS, levelOverride, officeWorldOf } from './logic/officeWorld.ts';
+import { levelOverride, officeWorldOf } from './logic/officeWorld.ts';
 import {
   TOOLBAR_COMPACT_ACTIONS_WIDTH,
   TOOLBAR_DEFAULT_METRICS,
@@ -30,6 +30,7 @@ import { demoTeam, teamOverride } from './logic/demoTeam.ts';
 import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
 import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
+import { useOfficePositions } from './hooks/useOfficePositions';
 import { useMemberProfiles } from './hooks/useMemberProfile';
 import { useWorldLooks } from './hooks/useWorldLooks';
 import { useArrangement } from './hooks/useArrangement';
@@ -153,7 +154,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }));
 
   // The office grows with the room expansions the treasury bought (logic/officeWorld.ts); the screenshot
-  // driver may fix the level with window.__AO_OFFICE3D_LEVEL__. Seats follow positions once block R15 brings them.
+  // driver may fix the level with window.__AO_OFFICE3D_LEVEL__. Seats follow positions (logic/positions.ts).
   const [levelSwitch] = useState(() => levelOverride(typeof window === 'undefined' ? undefined : window));
   const worldStatus = useWorldStore(s => s.status);
   const inventory = useWorldStore(s => s.inventory);
@@ -162,7 +163,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     [levelSwitch, worldStatus, inventory],
   );
   const [planner] = useState(() => createOfficePlanner<OfficeMember>(memberZoneOf));
-  const layout = useMemo(() => planner(officeWorld, members, NO_SEAT_HINTS), [planner, officeWorld, members]);
+  const { seats, positions } = useOfficePositions();
+  const layout = useMemo(() => planner(officeWorld, members, seats), [planner, officeWorld, members, seats]);
   const shown = useMemo(() => members.filter(m => layout.spots.has(m.id)), [members, layout]);
 
   const people = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
@@ -365,6 +367,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     <MemberCard
       member={selected}
       profile={profiles.get(selected.id)!}
+      position={positions.get(selected.id)}
       connected={connected}
       onClose={closeCard}
       onEditProfile={onEditProfile ?? editProfile}
@@ -373,7 +376,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   ) : null;
 
   const fallback = (kind: Exclude<Broken, null>, onRetry?: () => void) => (
-    <FallbackList members={members.filter(m => m.activity !== 'absent')} profiles={profiles} onOpen={openCard}
+    <FallbackList members={members.filter(m => m.activity !== 'absent')} profiles={profiles} positions={positions} onOpen={openCard}
       note={BROKEN_NOTE[kind]} onRetry={onRetry} />
   );
 
@@ -446,7 +449,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             onOpen={id => openCard(id)}
           />
           <CoinFloat ref={coinsRef} reducedMotion={reducedMotion} />
-          <KeyboardList members={shown} profiles={profiles} onOpen={openCard} onFocusMember={setFocusedId} />
+          <KeyboardList members={shown} profiles={profiles} positions={positions} onOpen={openCard} onFocusMember={setFocusedId} />
         </SceneErrorBoundary>
       )}
 
