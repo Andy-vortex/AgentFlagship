@@ -5,6 +5,7 @@
 import type { EquipmentSlot, EquippedItem, OwnedItem, WorldCatalog, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
 import { EQUIPMENT_SLOTS, GEAR_SLOTS, isApparelSlot } from '@agent-office/shared/world';
 import type { Spot } from './layout.ts';
+import type { OfficePlan } from './officePlan.ts';
 import { LOOK_SLOTS, lookupAsset, type AppearanceEntry, type LookPlace } from './appearance.ts';
 
 /** A place 「换装」 changes: the base character or one of the nine equipment slots. */
@@ -104,15 +105,20 @@ function choice(item: WorldCatalogItem, place: WardrobePlace, equipped: boolean,
 
 /** Towards the camera's usual side, like the people at the board (logic/layout.ts). */
 const FACE_VIEWER = 0.45;
+/** From the back wall to the free floor between the board and the lounge, and from there to the corridor. */
+const MIRROR = { z: 1.85, toCorridor: 0.6 };
+/** Nobody waits longer than this for somebody to come and be dressed, however far away their desk is. */
+export const DRESSING_WALK_SECONDS = 2;
 
 /**
- * Where somebody stands while they are being dressed: who sits at a desk with their back to the viewer gets up, steps
- * into the aisle behind the chair and turns round, so the clothes can be seen. Everybody else stays as they are.
+ * Where somebody stands while they are being dressed. At a desk only their back is seen, and the desks in front hide
+ * the clothes, so they come to the free floor beside the corridor and turn to the viewer. Who can be seen from the
+ * front already (at the board, at the coffee bar, on the sofa) stays there.
  */
-export function dressingSpot(spot: Spot): Spot {
-  const [aisle] = spot.way;
-  if (spot.kind !== 'desk' || spot.pose !== 'sit' || Math.cos(spot.rotationY) >= 0 || !aisle) return spot;
-  return { ...spot, x: aisle.x, z: aisle.z, rotationY: FACE_VIEWER, pose: 'stand' };
+export function dressingSpot(spot: Spot, plan: Pick<OfficePlan, 'origin' | 'corridorX'>): Spot {
+  if (spot.kind !== 'desk' && Math.cos(spot.rotationY) > 0.3) return spot;
+  const z = plan.origin.z + MIRROR.z;
+  return { x: plan.corridorX - MIRROR.toCorridor, z, kind: 'waiting', rotationY: FACE_VIEWER, pose: 'stand', way: [{ x: plan.corridorX, z }] };
 }
 
 export type EquipStep = { kind: 'equip'; slot: EquipmentSlot; ownedId: string } | { kind: 'unequip'; slot: EquipmentSlot };

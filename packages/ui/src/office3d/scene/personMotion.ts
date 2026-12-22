@@ -87,14 +87,12 @@ export function restingAt(spot: Spot): MotionState {
  * A walk from where the person is to `to`. `at` is the place the person was going to or sitting at: from a
  * place the walk leaves along its way; mid-walk it heads straight for the corridor (walkPath).
  */
-export function startWalk(state: MotionState, at: Spot, to: Spot): Walk {
+/** `longest`: they hurry when the way would take more seconds than this. */
+export function startWalk(state: MotionState, at: Spot, to: Spot, longest = Infinity): Walk {
   const from = state.walk ? { x: state.pos.x, z: state.pos.z } : { x: state.pos.x, z: state.pos.z, way: at.way };
-  // A step at one and the same place (up from the chair into the aisle behind it, back again) goes straight there, not
-  // by way of the corridor. Both spots of a place have the same `way` array.
-  const step = at.way === to.way && Math.hypot(from.x - to.x, from.z - to.z) < 1;
-  const path = step ? walkPath({ ...from, way: [] }, { ...to, way: [] }) : walkPath(from, to);
+  const path = walkPath(from, to);
   const length = pathLength(path);
-  return { path, length, duration: walkDuration(length), elapsed: 0 };
+  return { path, length, duration: Math.min(walkDuration(length), longest), elapsed: 0 };
 }
 
 export interface MotionStep {

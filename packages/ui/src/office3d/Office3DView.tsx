@@ -455,6 +455,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               visible={visible}
               reducedMotion={reducedMotion}
               selectedId={openId ?? wardrobeMember ?? tryMember}
+              shownId={wardrobeMember ?? tryMember}
               resetToken={resetToken}
               insetRight={selected || arranging ? PANEL_INSET : sidePanel && viewWidth >= WIDE_MIN ? WIDE_INSET
                 // Too narrow for the whole room beside the panel, but whoever is being dressed stands in what is left.

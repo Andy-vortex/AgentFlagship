@@ -1,5 +1,5 @@
 // The WebGL part of the office: a transparent canvas, rendered on demand, only while the view is visible.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { benchOverride } from '../logic/demoTeam.ts';
@@ -14,6 +14,7 @@ import type { Rect, TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
 import { Confetti } from './Confetti';
+import { dressingSpot } from '../logic/wardrobe.ts';
 import { DetailDriver } from './DetailDriver';
 import { Lights } from './Lights';
 import { ModelCache, disposeObject } from './modelCache';
@@ -48,6 +49,8 @@ export interface OfficeCanvasProps {
   visible: boolean;
   reducedMotion: boolean;
   selectedId: string | null;
+  /** Who is being dressed or tries something on: they come to where they can be seen (logic/wardrobe.ts dressingSpot). */
+  shownId?: string | null;
   resetToken: number;
   /** Width covered by the card or panel on the right, in CSS pixels. */
   insetRight: number;
@@ -430,16 +433,20 @@ function SceneRoot(props: OfficeCanvasProps) {
     }
   });
 
+  const { people, plan, shownId } = props;
+  const shownSpot = people.find(p => p.id === shownId)?.spot;
+  const shown = useMemo(() => (shownId && shownSpot ? { id: shownId, spot: dressingSpot(shownSpot, plan) } : null), [shownId, shownSpot, plan]);
+
   return (
     <SceneContext.Provider value={runtime}>
       <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} lampColor={props.decor.light?.lamp} />
       <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
-        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
+        <Person key={p.id} id={p.id} model={p.model} spot={p.id === shown?.id ? shown.spot : p.spot} shown={p.id === shown?.id} working={p.working && p.id !== shown?.id} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
-      <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
+      <CameraRig focusId={props.selectedId} focusAt={shown?.id === props.selectedId ? shown.spot : null} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
       <DetailDriver plan={props.plan} insetTop={props.insetTop ?? 0} />
       <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />

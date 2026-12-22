@@ -102,6 +102,8 @@ export interface CameraReport {
 interface CameraRigProps {
   /** Id of the person to look at (card open), or null for the default view. */
   focusId: string | null;
+  /** Where that person is going to be shown while they are dressed: the camera looks there, from closer. */
+  focusAt?: { x: number; z: number } | null;
   /** Incremented to go back to the default view. */
   resetToken: number;
   /**
@@ -120,7 +122,7 @@ interface CameraRigProps {
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
-export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room, command, onReport }: CameraRigProps) {
+export function CameraRig({ focusId, focusAt = null, resetToken, insetRight, insetTop = 0, room, command, onReport }: CameraRigProps) {
   const runtime = useSceneRuntime();
   const camera = useThree(s => s.camera) as THREE.PerspectiveCamera;
   const gl = useThree(s => s.gl);
@@ -259,9 +261,9 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
     if (!focusId || !controls) return;
     const person = runtime.people.get(focusId);
     if (!person) return;
-    const p = person.group.position;
+    const p = focusAt ?? person.group.position;
     const dir = camera.position.clone().sub(controls.target).normalize();
-    const distance = Math.max(controls.minDistance, defaultPose(controls).fullDistance * 0.6);
+    const distance = Math.max(controls.minDistance, defaultPose(controls).fullDistance * (focusAt ? 0.45 : 0.6));
     const right = new THREE.Vector3().crossVectors(Y_AXIS, dir).normalize();
     const worldPerPx = (2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / Math.max(1, size.height);
     const target = inRoom(new THREE.Vector3(p.x, 0.45, p.z).addScaledVector(right, (inset / 2) * worldPerPx));

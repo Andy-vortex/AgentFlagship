@@ -164,7 +164,7 @@ function rectArea(r: Rect): number {
  * is seen as large as the camera makes a person it looks at, and no tag may cover them.
  */
 export function figureRect(head: { x: number; y: number }): Rect {
-  return { left: head.x - 48, top: head.y, right: head.x + 48, bottom: head.y + 130 };
+  return { left: head.x - 60, top: head.y, right: head.x + 60, bottom: head.y + 150 };
 }
 
 /** Fraction of `roomRect` area covered by visible placements (exact when placements are disjoint). */

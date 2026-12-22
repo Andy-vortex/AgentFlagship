@@ -81,21 +81,6 @@ const everyPiece = (p: LookPreview) => [{ place: p.place, assetKey: p.assetKey }
 const samePreview = (a: LookPreview, b: LookPreview) => a.agentId === b.agentId
   && everyPiece(a).map(x => x.place + ' ' + x.assetKey).join() === everyPiece(b).map(x => x.place + ' ' + x.assetKey).join();
 
-/** The member 「换装」 is open for: they show themselves from the front (logic/wardrobe.ts dressingSpot). */
-let dressing: string | null = null;
-
-export function setDressing(agentId: string | null): void {
-  if (dressing === agentId) return;
-  dressing = agentId;
-  for (const l of listeners) l();
-}
-
-/** Whether this member is being dressed: 「换装」 is open for them, or they try something on from the shop. */
-export function useDressing(agentId: string): boolean {
-  const read = () => dressing === agentId || preview?.agentId === agentId;
-  return useSyncExternalStore(subscribe, read, read);
-}
-
 let preview: LookPreview | null = null;
 let previewed: { base: Looks; preview: LookPreview; looks: Looks } | null = null;
 

@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import type { OwnedItem, WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
-import type { Spot } from '../../src/office3d/logic/layout.ts';
+import { DEFAULT_DIR } from '../../src/office3d/logic/cameraControl.ts';
+import { deskSeat } from '../../src/office3d/logic/layout.ts';
+import { planOfficeRoom } from '../../src/office3d/logic/officePlan.ts';
 import { restingAt, startWalk } from '../../src/office3d/scene/personMotion.ts';
-import { cellLabel, choiceLabel, dressingSpot, gridStep, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots } from '../../src/office3d/logic/wardrobe.ts';
+import { cellLabel, choiceLabel, DRESSING_WALK_SECONDS, dressingSpot, gridStep, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots } from '../../src/office3d/logic/wardrobe.ts';
 
 const builtIn = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 
@@ -136,14 +138,36 @@ test('arrow keys in the grid: along rows and columns, never out of it', () => {
   assert.deepEqual([go('Home', 5), go('End', 2), go('Enter', 2), gridStep('End', 0, 0, 3)], [0, 7, null, null]);
 });
 
-test('who is dressed at a desk steps into the aisle and turns round; everybody else stays where they are', () => {
-  const desk: Spot = { x: 1, z: 2, kind: 'desk', rotationY: Math.PI, pose: 'sit', way: [{ x: 1, z: 2.4 }, { x: -1.2, z: 2.4 }] };
-  const shown = dressingSpot(desk);
-  assert.deepEqual([shown.x, shown.z, shown.pose, shown.way], [1, 2.4, 'stand', desk.way]);
-  assert.ok(Math.cos(shown.rotationY) > 0.8, 'towards the viewer');
-  assert.deepEqual(startWalk(restingAt(desk), desk, shown).path, [{ x: 1, z: 2 }, { x: 1, z: 2.4 }], 'one step, not round by the corridor');
-  assert.deepEqual(startWalk(restingAt(shown), shown, desk).path, [{ x: 1, z: 2.4 }, { x: 1, z: 2 }]);
-  // Still on the way from somewhere else: along the corridor as always.
-  assert.ok(startWalk({ ...restingAt(desk), pos: { x: -3, z: 0 } }, desk, shown).path.length > 2);
-  for (const other of [{ ...desk, rotationY: 0 }, { ...desk, kind: 'lounge' as const }, { ...desk, way: [] }, { ...desk, pose: 'stand' as const }]) assert.equal(dressingSpot(other), other);
+const ROOMS = ([0, 1, 2, 3, 4, 5, 6] as const).map(level => planOfficeRoom({ level }, 20));
+
+test('who is dressed at a desk comes to the free floor by the corridor and faces the viewer, at every level; who is seen from the front stays', () => {
+  for (const plan of ROOMS) {
+    const desk = deskSeat(plan.desks[0], plan);
+    const shown = dressingSpot(desk, plan);
+    assert.deepEqual([shown.pose, shown.kind], ['stand', 'waiting']);
+    assert.ok(Math.cos(shown.rotationY) > 0.8, 'towards the viewer');
+    // Room for a person with their arms out, and for the wheelchair.
+    for (const o of [...plan.obstacles, ...plan.fixtures]) {
+      const [dx, dz] = [Math.max(o.minX - shown.x, shown.x - o.maxX, 0), Math.max(o.minZ - shown.z, shown.z - o.maxZ, 0)];
+      assert.ok(Math.hypot(dx, dz) > 0.35, `L${plan.level}: ${o.what}`);
+    }
+    for (const other of [...plan.waiting, ...plan.lounge]) assert.ok(Math.hypot(other.x - shown.x, other.z - shown.z) > 0.5, `L${plan.level}: somebody at ${other.x}, ${other.z}`);
+    // Nothing as high as a desk with its monitor (0.75) is between the camera and their knees.
+    const flat = Math.hypot(DEFAULT_DIR.x, DEFAULT_DIR.z);
+    for (let far = 0.1; far < 1.5; far += 0.05) {
+      const [x, z, y] = [shown.x + (DEFAULT_DIR.x / flat) * far, shown.z + (DEFAULT_DIR.z / flat) * far, 0.15 + (DEFAULT_DIR.y / flat) * far];
+      if (y < 0.75) for (const o of plan.obstacles) assert.ok(!(x > o.minX && x < o.maxX && z > o.minZ && z < o.maxZ), `L${plan.level}: ${o.what} hides them`);
+    }
+    assert.deepEqual(dressingSpot({ ...desk, rotationY: 0 }, plan), shown, 'also from behind a desk that faces the viewer');
+    for (const seen of plan.waiting) assert.equal(dressingSpot(seen, plan), seen);
+  }
+});
+
+test('they do not take longer than two seconds to come, from the farthest desk too', () => {
+  const plan = ROOMS[0];
+  const desk = deskSeat(plan.desks.at(-1)!, plan);
+  const [usual, hurried] = [startWalk(restingAt(desk), desk, dressingSpot(desk, plan)), startWalk(restingAt(desk), desk, dressingSpot(desk, plan), DRESSING_WALK_SECONDS)];
+  assert.ok(usual.duration > 2, `${usual.duration}`);
+  assert.equal(hurried.duration, 2);
+  assert.deepEqual(hurried.path, usual.path);
 });

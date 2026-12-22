@@ -5,10 +5,10 @@ import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { isHandAid, isWheeled, WHEELED_Y, wheeledSpot } from '../logic/aids.ts';
-import { dressingSpot } from '../logic/wardrobe.ts';
+import { DRESSING_WALK_SECONDS } from '../logic/wardrobe.ts';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { statureOf } from '../logic/profile.ts';
-import { useDressing, useMemberAid } from '../hooks/useMemberProfile';
+import { useMemberAid } from '../hooks/useMemberProfile';
 import { Accessories } from './Accessories';
 import { AID_TURN } from './aids.ts';
 import { keepHeld, type HeldItem, type WornAid } from './dress';
@@ -35,6 +35,8 @@ interface PersonProps {
   /** Carries a folder (a hand-over, logic/handoff.ts): a small card held at the right hand, no shadow. */
   carrying?: boolean;
   selected: boolean;
+  /** Being dressed: they hurry to the place they are shown at. */
+  shown?: boolean;
   onPick: (id: string) => void;
 }
 
@@ -42,15 +44,11 @@ interface PersonProps {
 const FOLDER_AT: [number, number, number] = [0.14, 0.3, 0.1];
 const FOLDER_COLOR = '#f2b84b';
 
-export function Person({ id, model, spot: given, working, carrying = false, selected, onPick }: PersonProps) {
+export function Person({ id, model, spot: given, working, carrying = false, selected, shown = false, onPick }: PersonProps) {
   // What aid they use decides where they stop and how they move (logic/aids.ts).
   const aid = useMemberAid(id);
   const wheeled = isWheeled(aid);
-  const dressing = useDressing(id);
-  const spot = useMemo(() => {
-    const place = dressing ? dressingSpot(given) : given;
-    return wheeled ? wheeledSpot(place) : place;
-  }, [given, wheeled, dressing]);
+  const spot = useMemo(() => (wheeled ? wheeledSpot(given) : given), [given, wheeled]);
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
   const loaded = useLoadedModel(model);
@@ -137,12 +135,12 @@ export function Person({ id, model, spot: given, working, carrying = false, sele
     if (!s.at || runtime.reducedMotion) {
       Object.assign(s, restingAt(spot));
     } else if (Math.hypot(s.at.x - spot.x, s.at.z - spot.z) > 1e-3) {
-      s.walk = startWalk(s, s.at, spot);
+      s.walk = startWalk(s, s.at, spot, shown ? DRESSING_WALK_SECONDS : undefined);
       runtime.setMoving('walk:' + id, true);
     }
     s.at = spot;
     invalidate();
-  }, [spot, id, runtime, invalidate]);
+  }, [spot, shown, id, runtime, invalidate]);
 
   useEffect(() => {
     if (!rig) return;
