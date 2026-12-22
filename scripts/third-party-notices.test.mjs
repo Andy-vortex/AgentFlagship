@@ -23,6 +23,8 @@ function collectFiles(dir, out = []) {
 function findOrcaAdaptedFiles() {
   const roots = [
     path.join(repoRoot, 'packages', 'ui', 'src'),
+    path.join(repoRoot, 'packages', 'shared', 'src'),
+    path.join(repoRoot, 'crates', 'kernel', 'src'),
     path.join(repoRoot, 'scripts'),
   ];
   const matched = [];
@@ -62,7 +64,7 @@ test('THIRD-PARTY-NOTICES.md Orca section matches adapted source file headers an
   assert.deepEqual(
     headerFiles,
     listed,
-    'Orca-adapted file headers under packages/ui/src and scripts must match THIRD-PARTY-NOTICES.md section 7',
+    'Orca-adapted file headers under packages/ui/src, packages/shared/src, crates/kernel/src and scripts must match THIRD-PARTY-NOTICES.md section 7',
   );
 
   assert.ok(

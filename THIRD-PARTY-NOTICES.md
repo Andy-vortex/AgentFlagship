@@ -174,6 +174,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `packages/ui/src/components/diff/HighlightedDiff.tsx` | `src/renderer/src/components/native-chat/tools/diffs/NativeChatDiffCardBody.tsx` | `3381ac987814ed90151d3d78507d46ec6431559c` | MIT | `Copyright (c) 2026 Lovecast Inc.` | 适配 React 18、改用纯 JS 的 `shiki-js` 与 `jsdiff` 引擎、接入本项目配色变量和错误边界退回纯文本 |
 | `packages/ui/src/components/diff/diffHighlighter.ts` | `src/renderer/src/components/native-chat/tools/diffs/native-chat-diff-worker-pool.ts` | `3381ac987814ed90151d3d78507d46ec6431559c` | MIT | `Copyright (c) 2026 Lovecast Inc.` | 移除 WASM `highlights` 与 Worker 池，改为纯 JS 的 `shiki-js` 引擎、5 秒超时永久退回和只读一次的测试失败开关 |
+| `crates/kernel/src/schedule/occurrence.rs` | `src/shared/automations/scheduling/automation-schedule-spread.ts`、`src/shared/automations/scheduling/automation-schedule-calendar.ts`、`src/shared/automations/scheduling/automation-schedule-occurrences.ts` | `3381ac987814ed90151d3d78507d46ec6431559c` | MIT | `Copyright (c) 2026 Lovecast Inc.` | 错峰（`idFraction`、`automationScheduleSpreadMs`）与墙上时间换算（`instantOf`）逐行转写成 Rust；按天找槽位与夏令时规则（`scanDayCandidates`）按 Orca 的规则在 Rust 里重写，只支持四种时间表，时区由调用方注入 |
 
 Orca 仓库根目录 `LICENSE` 原文：
 
@@ -224,4 +225,5 @@ This file lists the non-npm items in the repository whose licence or origin need
 - **CLI names and icons** (`packages/ui/src/utils/cliTheme.tsx`): trademarks of their owners, not covered by MIT; the origin of the SVG path data is not recorded.
 - **Own images** (`docs/media`, app icons): added by upstream commits; the committed desktop icon does not match the current output of its generator script.
 - **Adapted Orca diff view source** (`packages/ui/src/components/diff/HighlightedDiff.tsx`, `packages/ui/src/components/diff/diffHighlighter.ts`): adapted from Orca (`https://github.com/stablyai/orca`, commit `3381ac987814ed90151d3d78507d46ec6431559c`, MIT, `Copyright (c) 2026 Lovecast Inc.`, full license text in section 7 above) for React 18 and pure-JS `shiki-js` / `jsdiff` highlighting without WebAssembly; npm dependencies carry their own licences.
+- **Adapted Orca scheduling source** (`crates/kernel/src/schedule/occurrence.rs`): the run spread (`idFraction`, `automationScheduleSpreadMs`) and the wall-time resolution (`instantOf`) translated line for line into Rust, and the day scan and daylight-saving rule (`scanDayCandidates`) rewritten in Rust for four schedule shapes, from Orca (`https://github.com/stablyai/orca`, commit `3381ac987814ed90151d3d78507d46ec6431559c`, MIT, `Copyright (c) 2026 Lovecast Inc.`, full license text in section 7 above).
 - No fonts or sounds are bundled. Open items are listed under 待处理 above.
