@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +20,7 @@ import {
   verifyPackagedApp,
   resultLines,
 } from './verify-packaged-app.mjs';
-import { directorySize, kernelStartMs, measurementLines, parsePidRss, treeMemory } from './app-measure.mjs';
+import { directorySize, kernelStartMs, measurementLines, parsePidRss, readTreeMemory, treeMemory } from './app-measure.mjs';
 
 function makeTempDir(prefix = 'af-app-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -791,8 +792,30 @@ test('treeMemory: sums the tree, names the kernel apart, and is null when a proc
   assert.equal(treeMemory([1], [], 'linux', () => { throw new Error('no ps'); }), null);
 });
 
-test('treeMemory: reads this very process on every platform CI runs on', () => {
-  const memory = treeMemory([process.pid], [process.pid]);
+test('readTreeMemory: says why there is no value; the command is given 10 seconds unless a caller says otherwise', () => {
+  const ask = (exec, timeoutMs, platform = 'win32') => readTreeMemory([7], [], { platform, limits: { exec, timeoutMs } });
+  const timeouts = [];
+  const answer = (text) => (_command, _args, options) => {
+    timeouts.push(options.timeout);
+    return text;
+  };
+  assert.deepEqual(ask(answer('7 2048\r\n')), { memory: { processes: 1, totalBytes: 2048, kernelBytes: 0 }, reason: null });
+  assert.deepEqual(ask(answer(' 7 2\n'), 60_000, 'darwin'), { memory: { processes: 1, totalBytes: 2048, kernelBytes: 0 }, reason: null });
+  assert.deepEqual(timeouts, [10_000, 60_000]);
+  assert.deepEqual(ask(answer('')), { memory: null, reason: 'no size for pid 7 (ended, or not visible); sizes read for: none' });
+  assert.deepEqual(ask(answer('8 2048\n')), { memory: null, reason: 'no size for pid 7 (ended, or not visible); sizes read for: 8' });
+  assert.deepEqual(ask(answer('Id WS\n')), { memory: null, reason: 'powershell printed no pid and size: "Id WS\\n"' });
+  // A real child that never answers, stopped by the limit it was given.
+  const silent = (_command, _args, options) => execFileSync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
+  assert.deepEqual(ask(silent, 200), { memory: null, reason: 'powershell did not answer within 200 ms' });
+  assert.deepEqual(readTreeMemory([], []), { memory: null, reason: 'no process to read' });
+});
+
+test('readTreeMemory: reads this very process on every platform CI runs on', () => {
+  // Whether the command and its output are right, not how fast the machine starts PowerShell: that took
+  // 1.7 to 3.1 s on windows-2025 and once more than the 10 s a measurement waits. The limit here only ends a hang.
+  const { memory, reason } = readTreeMemory([process.pid], [process.pid], { limits: { timeoutMs: 120_000 } });
+  assert.equal(reason, null, `memory of this process could not be read: ${reason}`);
   assert.equal(memory.processes, 1);
   assert.equal(memory.totalBytes, memory.kernelBytes);
   assert.ok(memory.totalBytes > 1024 * 1024, String(memory.totalBytes));
