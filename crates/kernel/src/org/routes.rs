@@ -35,9 +35,13 @@ pub fn routes(router: Router<Shared>) -> Router<Shared> {
 
 /// `GET /api/org` → `OrgSnapshot`.
 async fn read(State(state): State<Shared>) -> ApiResult<Response> {
-    let agents = agents(&state).await?;
-    let org = state.db.call(move |conn| Ok(snapshot(&store::load(conn)?, &agents, &supervised(conn)?))).await?;
-    Ok(json_response(StatusCode::OK, org))
+    Ok(json_response(StatusCode::OK, current(&state, ENFORCEABLE).await?))
+}
+
+/// The stored organization as `OrgSnapshot`.
+pub(super) async fn current(state: &Shared, enforceable: bool) -> ApiResult<Value> {
+    let agents = agents(state).await?;
+    state.db.call(move |conn| Ok(snapshot(&store::load(conn)?, &agents, &supervised(conn)?, enforceable))).await
 }
 
 /// `PUT /api/org` (`PutOrgRequest`) → `OrgSnapshot`, `ORG_UPDATED` after a real change.
@@ -70,7 +74,8 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
             let Request { revision, acknowledge, draft } = request;
             let allow =
                 |old: &Draft, new: &Draft| may_enforce(old, new, &acknowledge, enforceable, || diagnose::diagnose(new, &agents, &sessions));
-            Ok(store::replace(conn, revision, draft, allow).map(|(org, changed)| (snapshot(&org, &agents, &sessions), changed)))
+            Ok(store::replace(conn, revision, draft, allow)
+                .map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
         })
         .await?;
     match outcome {
@@ -210,8 +215,9 @@ fn timed(row: impl serde::Serialize, times: &Times) -> Value {
     value
 }
 
-/// `OrgSnapshot`.
-fn snapshot(org: &Org, agents: &[Agent], sessions: &[Supervised]) -> Value {
+/// `OrgSnapshot`. `enforced` says whether limits hold now: a file that has it on (from a kernel that
+/// applies positions, or edited by hand) reads as off here, and the next save stores that.
+fn snapshot(org: &Org, agents: &[Agent], sessions: &[Supervised], enforceable: bool) -> Value {
     let draft = &org.draft;
     let positions: Vec<Value> = draft
         .positions
@@ -239,7 +245,7 @@ fn snapshot(org: &Org, agents: &[Agent], sessions: &[Supervised]) -> Value {
         })
         .collect();
     json!({
-        "enforced": draft.enforced,
+        "enforced": draft.enforced && enforceable,
         "rules": draft.rules,
         "revision": org.revision,
         "updatedAt": org.updated_at,

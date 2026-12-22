@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::diagnose::{Agent, Supervised, diagnose, error_codes};
 use super::model::Draft;
-use super::routes::{ENFORCEABLE, edit};
+use super::routes::{ENFORCEABLE, current, edit};
 use super::store::{self, OrgError};
 use crate::orchestrator::exit_confirm::test_state;
 use crate::server::Shared;
@@ -117,6 +117,25 @@ async fn enforcement_cannot_be_switched_on_while_nothing_applies_it() {
     assert!(!org.draft.enforced && org.revision == 1);
 }
 
+// R2 acceptance M1: a file whose switch is on, while nothing applies positions, reads as off, can be
+// saved as usual, and that save turns it off.
+#[tokio::test]
+async fn a_switch_left_on_in_the_file_is_not_reported_as_in_force() {
+    let (_dir, state) = test_state("org-left-on");
+    state.db.call(|conn| Ok(conn.execute("UPDATE org_settings SET enforced = 1", [])?)).await.unwrap();
+    assert!(stored(&state).await.draft.enforced);
+    assert_eq!(current(&state, false).await.unwrap()["enforced"], json!(false));
+    assert_eq!(current(&state, true).await.unwrap()["enforced"], json!(true));
+
+    let mut body = request(&state).await;
+    body["enforced"] = json!(false);
+    body["positions"][0]["name"] = json!("老板");
+    let (status, org, event) = put(&state, &body, false).await;
+    assert_eq!((status, &org["enforced"]), (StatusCode::OK, &json!(false)), "{org}");
+    assert_eq!(event.unwrap()["org"]["enforced"], json!(false));
+    assert!(!stored(&state).await.draft.enforced);
+}
+
 // R2, ruling Q4: once something applies positions, switching on needs every error-level finding
 // by name, brings no other change along (a template or an import cannot carry it), and is kept.
 #[tokio::test]
@@ -134,11 +153,26 @@ async fn switching_on_needs_each_finding_acknowledged_and_nothing_else_changed()
     body["acknowledge"] = json!(["NO_SUPERVISOR_ELIGIBLE", "NO_REVIEWER_PATH"]);
 
     type Change = fn(&mut Value);
-    let changes: [Change; 4] = [
+    let changes: [Change; 8] = [
         |b| b["positions"][4]["grants"]["canReview"] = json!(true),
         |b| b["rules"]["subtreeDispatch"] = json!(true),
         |b| drop(b["positions"].as_array_mut().unwrap().remove(0)),
         |b| b["members"] = json!([member("claude", Some("pos.gm"), None)]),
+        // Rows that say one thing only.
+        |b| b["members"] = json!([member("claude", None, Some("~user"))]),
+        |b| {
+            b["members"] = json!([member("claude", None, None)]);
+            b["members"][0]["personalDuty"] = json!("看管接口");
+        },
+        |b| {
+            b["members"] = json!([member("claude", None, None)]);
+            b["members"][0]["limits"] = json!({ "timeLimitSecs": 600 });
+        },
+        |b| {
+            b["departments"] = json!([{ "id": "dep.one", "name": "一部", "sortOrder": 0 }]);
+            b["members"] = json!([member("claude", None, None)]);
+            b["members"][0]["departmentId"] = json!("dep.one");
+        },
     ];
     for (i, change) in changes.into_iter().enumerate() {
         let mut both = body.clone();
