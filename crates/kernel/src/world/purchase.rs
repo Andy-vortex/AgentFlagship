@@ -522,6 +522,40 @@ mod tests {
         assert_eq!(world_state(&conn), owned_before);
     }
 
+    /// Six seasons a year: whatever day this runs, most of these are out of season by the computer's own date.
+    #[test]
+    fn whatever_was_bought_in_season_costs_its_price_and_is_there_and_worn_all_year() {
+        let mut conn = funded("world-purchase-all-year");
+        for i in 0..120 {
+            paid(&conn, WORKER, &format!("year{i}"), 3);
+        }
+        let catalog = catalog::builtin();
+        let seasonal: Vec<&Item> = catalog.items.iter().filter(|i| i.availability.is_some()).collect();
+        let mut starts: Vec<&str> = seasonal.iter().map(|i| i.availability.as_ref().unwrap().from.as_str()).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        assert_eq!(starts.len(), 6);
+        let mut bought = Vec::new();
+        for (i, item) in seasonal.iter().filter(|i| i.slot.is_some()).enumerate() {
+            let day = catalog::month_day(&item.availability.as_ref().unwrap().from).unwrap();
+            let before = ledger::balances(&conn).unwrap()["members"][WORKER].as_i64().unwrap();
+            let answer = buy_on(&mut conn, catalog, &request(&item.id, Some(WORKER), &format!("req-year-{i:04}")), true, day).unwrap();
+            let after = ledger::balances(&conn).unwrap()["members"][WORKER].as_i64().unwrap();
+            assert_eq!(before - after, item.price, "{}", item.id);
+            bought.push((*item, answer["owned"]["id"].as_str().unwrap().to_string()));
+        }
+        assert!(bought.len() > 20, "{}", bought.len());
+        let listed = ledger::inventory(&conn).unwrap();
+        assert_eq!(
+            listed.iter().map(|o| (o["itemId"].as_str().unwrap(), o["id"].as_str().unwrap())).collect::<Vec<_>>(),
+            bought.iter().map(|(item, id)| (item.id.as_str(), id.as_str())).collect::<Vec<_>>()
+        );
+        for (item, id) in &bought {
+            let worn = crate::world::equip::equip(&mut conn, WORKER, item.slot.as_deref().unwrap(), &json!({ "ownedId": id }), true);
+            assert!(worn.is_ok(), "{}: {worn:?}", item.id);
+        }
+    }
+
     #[test]
     fn owned_items_are_counted_per_owner_against_stacking_and_the_limit() {
         let mut conn = funded("world-purchase-owned");

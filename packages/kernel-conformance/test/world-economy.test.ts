@@ -310,9 +310,18 @@ describe('purchases and equipment', { skip }, () => {
     assert.deepEqual(late.events.events.filter(e => e.type === 'LEDGER_APPENDED'), []);
     // On the last day it is sold. The same data a day later: it is still there to wear.
     const last = await startFlowKernelOnCopy(t, seed, { env: { AGENTHUB_WORLD_TEST_DAY: winter.availability!.to } });
+    const money = (await snapshot(last)).balances;
     const paid = await bought(last, winter.id, memberPayer());
+    // The day for tests opens the season and nothing else: the price is the catalog's.
+    const left = (await snapshot(last)).balances;
+    assert.deepEqual({ treasury: left.treasury, member: left.members[WORKER] }, { treasury: money.treasury, member: money.members[WORKER] - winter.price });
     await last.stop();
     const after = await startFlowKernelOnCopy(t, last, { env: { AGENTHUB_WORLD_TEST_DAY: '07-15' } });
+    assert.deepEqual((await snapshot(after)).inventory.filter((o: { id: string }) => o.id === paid.owned.id).map((o: { itemId: string }) => o.itemId), [winter.id], 'still in the inventory out of season');
+    const everyday = cheapest('treasury', i => i.category === 'furniture' && !i.availability);
+    const purse = (await snapshot(after)).balances.treasury;
+    await bought(after, everyday.id, TREASURY);
+    assert.equal((await snapshot(after)).balances.treasury, purse - everyday.price, 'nor does it change what other things cost');
     const worn = await equip(after, winter.slot, paid.owned.id);
     assert.equal(worn.status, 200, JSON.stringify(worn.body));
     assert.equal(member(await snapshot(after)).equipment[winter.slot]?.itemId, winter.id);

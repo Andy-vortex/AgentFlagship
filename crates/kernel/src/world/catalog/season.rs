@@ -33,7 +33,11 @@ const TEST_DAY_ENV: &str = "AGENTHUB_WORLD_TEST_DAY";
 
 /// Today on this computer's own clock, at the instant `now`.
 pub fn today(now: i64) -> Day {
-    chosen_day(std::env::var(TEST_DAY_ENV).ok().as_deref()).unwrap_or_else(|| local_day(&HostZone, now))
+    day_in(&HostZone, std::env::var(TEST_DAY_ENV).ok().as_deref(), now)
+}
+
+fn day_in(zone: &dyn Zone, chosen: Option<&str>, now: i64) -> Day {
+    chosen_day(chosen).unwrap_or_else(|| local_day(zone, now))
 }
 
 fn chosen_day(text: Option<&str>) -> Option<Day> {
@@ -193,6 +197,40 @@ mod tests {
         assert_eq!(local_day(&back, utc(2026, 11, 1, 3, 59)), (10, 31));
         assert_eq!(local_day(&back, utc(2026, 11, 1, 4, 0)), (10, 31));
         assert_eq!(local_day(&back, utc(2026, 11, 1, 5, 0)), (11, 1));
+    }
+
+    #[test]
+    fn today_is_the_date_on_this_computers_clock_all_year_round() {
+        use chrono::TimeZone;
+        if std::env::var_os(TEST_DAY_ENV).is_some() {
+            return;
+        }
+        // Every five hours and a bit for three years, a leap year among them, and both sides of every midnight: month
+        // ends, new years and the days the clock changes, against the calendar of the clock library.
+        let start = utc(2026, 12, 1, 0, 0);
+        let days = (0..3 * 366 * DAY_MS / (5 * HOUR_MS + 7 * MINUTE_MS)).map(|i| start + i * (5 * HOUR_MS + 7 * MINUTE_MS));
+        let midnights = (0..3 * 366).filter_map(|d| {
+            let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap() + chrono::Duration::days(d);
+            Some(chrono::Local.from_local_datetime(&day.and_hms_opt(0, 0, 0)?).earliest()?.timestamp_millis())
+        });
+        for at in days.chain(midnights.flat_map(|at| [at - 1, at])) {
+            let shown = chrono::Local.timestamp_millis_opt(at).unwrap().date_naive();
+            assert_eq!(today(at), (shown.month(), shown.day()), "at {at}");
+        }
+    }
+
+    #[test]
+    fn a_chosen_day_goes_before_the_clock_and_without_one_the_zone_decides() {
+        // Midnight of the new year in Shanghai, still the last afternoon of the old one in London.
+        let new_year = utc(2026, 12, 31, 16, 0);
+        for (zone, text, day) in
+            [(8 * 60, None, (1, 1)), (0, None, (12, 31)), (8 * 60, Some("07-15"), (7, 15)), (0, Some("nonsense"), (12, 31))]
+        {
+            assert_eq!(day_in(&Fixed(zone), text, new_year), day, "{zone} {text:?}");
+        }
+        assert_eq!(day_in(&Fixed(8 * 60), None, new_year - 1), (12, 31));
+        assert_eq!(day_in(&Fixed(8 * 60), None, utc(2027, 2, 28, 16, 0)), (3, 1), "no leap day in 2027");
+        assert_eq!(day_in(&Fixed(8 * 60), None, utc(2028, 2, 28, 16, 0)), (2, 29));
     }
 
     #[test]
