@@ -117,7 +117,8 @@ test('a hat hides the hair above its rim on every character, buns and the police
         const at = [0, 1, 2].map(k => index.getX(t + k));
         if (at.every(i => Math.abs(position.getZ(i) - 0.16) < 0.002 && position.getY(i) > 0.4 && position.getY(i) < 0.515 && Math.abs(position.getX(i)) < 0.12)) face++;
       }
-      assert.ok(face >= 20, `${hat.key} on ${nameOf(model)}: ${face} triangles of the face`);
+      // male-f came with simpler eyes and a mouth that reaches lower: 15 is all this counts of his.
+      assert.ok(face >= (nameOf(model) === 'male-f' ? 15 : 20), `${hat.key} on ${nameOf(model)}: ${face} triangles of the face`);
       off();
       assert.equal(head.geometry, full);
     }
@@ -134,14 +135,14 @@ test('hair bands and headphones take off the police cap and the hair band but le
     return hidden;
   };
   const band: [string, null] = ['head.headphones.black', null];
-  // Police cap 28 + 16 + 10, hair band 14; everybody else keeps everything, the buns and pigtails too.
-  assert.deepEqual(CHARACTER_MODELS.map(m => [nameOf(m), left(nameOf(m), band)]).filter(([, n]) => n !== 0).sort(), [['female-b', 14], ['female-c', 14], ['male-c', 54]]);
+  // Police cap 28 + 16 + 10, hair band 14, helmet 58 + 48 + 26, aerial 120 + 16; everybody else keeps everything, the buns and pigtails too.
+  assert.deepEqual(CHARACTER_MODELS.map(m => [nameOf(m), left(nameOf(m), band)]).filter(([, n]) => n !== 0).sort(), [['female-b', 14], ['female-c', 14], ['male-c', 54], ['robot', 136], ['worker', 132]]);
   const glasses: [null, string] = [null, 'face.glasses.round'];
-  // His own glasses: two lenses of 9, two arms of 14, the bridge of 6.
-  assert.deepEqual(CHARACTER_MODELS.map(m => [nameOf(m), left(nameOf(m), glasses)]).filter(([, n]) => n !== 0), [['male-a', 52]]);
+  // Their own glasses: two lenses of 9, two arms of 14, the bridge of 6. The eye patch 16 + 7, its band 6 + 6.
+  assert.deepEqual(CHARACTER_MODELS.map(m => [nameOf(m), left(nameOf(m), glasses)]).filter(([, n]) => n !== 0), [['male-a', 52], ['male-e', 52], ['male-g', 35]]);
   const mask: [null, string] = [null, 'face.mask.blue'];
-  // Beard 50 + 14 and moustache 28; the other moustache is 24.
-  assert.deepEqual(CHARACTER_MODELS.map(m => [nameOf(m), left(nameOf(m), mask)]).filter(([, n]) => n !== 0).sort(), [['male-b', 92], ['male-c', 24]]);
+  // Beard 50 + 14 and moustache 28; the other moustache is 24; the slate beard is 64 and its moustache 28.
+  assert.deepEqual(CHARACTER_MODELS.map(m => [nameOf(m), left(nameOf(m), mask)]).filter(([, n]) => n !== 0).sort(), [['male-b', 92], ['male-c', 24], ['male-g', 92]]);
   assert.equal(left('male-a', [null, 'face.blush.pink']), 0, 'a blush hides nothing');
 });
 

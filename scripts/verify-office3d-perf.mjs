@@ -47,6 +47,7 @@ import { memberZoneOf } from '../packages/ui/src/office3d/logic/members.ts';
 import { createOfficePlanner, zoneBounds } from '../packages/ui/src/office3d/logic/officePlan.ts';
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
+import { hoodieShell } from '../packages/ui/src/office3d/scene/hoodie.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -374,13 +375,13 @@ function differs(base, now) {
   return [...new Set(problems)];
 }
 const triangleCount = parts => parts.reduce((n, g) => n + (g.index?.count ?? g.getAttribute('position').count) / 3, 0);
-/** The heaviest thing of every place in one version, by its key. Sunglasses are a model file and lighter than glasses. */
+/** The heaviest thing of every place in one version, by its key. Sunglasses are a model file and lighter than glasses. Of the tops only a hoodie has a shape of its own. */
 function heaviestLook(detail) {
   const make = {
     head: detail === 'far' ? farWearableParts : wearableParts, face: detail === 'far' ? farWearableParts : wearableParts,
     hand: detail === 'far' ? farHandParts : handParts, desk: detail === 'far' ? farOrnamentParts : ornamentParts,
   };
-  const best = {};
+  const best = { top: { key: 'top.hoodie.blue', triangles: triangleCount(hoodieShell(detail).map(p => p.geometry)) } };
   for (const e of Object.values(APPEARANCE_REGISTRY)) {
     if (e.kind !== 'procedural' || !make[e.place]) continue;
     const triangles = triangleCount(make[e.place](e.shape, e.color, e.accent));
@@ -638,6 +639,12 @@ try {
     await steady(third, TEAM, `L${level} before coming closer`);
     await comeCloser(third, `L${level} full dress and decor, coming closer`);
     await picture(third, `L${level}-close`);
+    // Everybody in the wheelchair with the most parts, in hoodies, and nothing else: an aid is part of the body, so no draw call more.
+    const wheels = TEAM_IDS.map(agentId => ({ agentId, aid: 'wheelchair-power', equipment: { top: 'top.hoodie.blue' } }));
+    await put(wheels, null);
+    await weigh(`L${level} everybody in a wheelchair`);
+    await comeCloser(third, `L${level} everybody in a wheelchair, coming closer`);
+    await picture(third, `L${level}-wheelchairs`);
   }
 
   // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) ──

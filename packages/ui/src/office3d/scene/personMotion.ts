@@ -3,12 +3,15 @@
 // other parts of the view can ask for, and one shared skeleton per person.
 // The step and the swing functions are pure and covered by test/office3d/personMotion.test.ts.
 import * as THREE from 'three';
+import type { MemberAid } from '@agent-office/shared';
 import { SEAT_Y, pathLength, pointAlong, walkPath, type Spot, type Vec2 } from '../logic/layout.ts';
+import { canHop, isWheeled } from '../logic/aids.ts';
 import { angleDelta, approach, easeInOutSine, walkDuration } from '../logic/motion.ts';
 
 /** Animation clips of the Kenney mini characters used here (each model has 32). */
 export const CLIPS = {
   idle: 'idle', walk: 'walk', sit: 'sit', yes: 'emote-yes', no: 'emote-no', wave: 'interact-right', pickUp: 'pick-up', jump: 'jump',
+  wheelSit: 'wheelchair-sit', wheelMove: 'wheelchair-move-forward',
 } as const;
 export type ClipName = (typeof CLIPS)[keyof typeof CLIPS];
 
@@ -22,9 +25,12 @@ export const EMOTES: readonly Emote[] = [CLIPS.yes, CLIPS.no, CLIPS.wave, CLIPS.
 /** An emote plays its clip this many times, then the person goes back to sitting or standing. */
 export const EMOTE_REPEATS = 2;
 
-/** The clip an emote plays: a seated person nods instead (the jump's legs would go through the chair) and raises the arms (cheerSwing). */
-export function emoteClip(emote: Emote, pose: Spot['pose']): Emote {
-  return emote === CLIPS.jump && pose === 'sit' ? CLIPS.yes : emote;
+/**
+ * The clip an emote plays: a seated person nods instead (the jump's legs would go through the chair) and raises the arms
+ * (cheerSwing), and so does somebody whose aid makes jumping wrong (logic/aids.ts canHop).
+ */
+export function emoteClip(emote: Emote, pose: Spot['pose'], aid?: MemberAid | null): Emote {
+  return emote === CLIPS.jump && (pose === 'sit' || !canHop(aid)) ? CLIPS.yes : emote;
 }
 
 /** How often an emote's clip runs: a jump once, the others EMOTE_REPEATS times. */
@@ -37,9 +43,9 @@ export const HOP_HEIGHT = 0.16;
 export const HOP_SEATED = 0.05;
 export const HOP_SECONDS = 0.5;
 
-/** Height above the resting place `seconds` into a hop; 0 before, after and at both ends. */
-export function hopHeight(seconds: number, pose: Spot['pose']): number {
-  if (!(seconds > 0) || seconds >= HOP_SECONDS) return 0;
+/** Height above the resting place `seconds` into a hop; 0 before, after and at both ends, and for whom no jump suits. */
+export function hopHeight(seconds: number, pose: Spot['pose'], aid?: MemberAid | null): number {
+  if (!canHop(aid) || !(seconds > 0) || seconds >= HOP_SECONDS) return 0;
   return (pose === 'sit' ? HOP_SEATED : HOP_HEIGHT) * Math.sin((seconds / HOP_SECONDS) * Math.PI);
 }
 
@@ -165,8 +171,9 @@ export function advanceMotion(state: MotionState, target: Spot, rawDt: number): 
   return ADVANCE_RESULT;
 }
 
-/** The looping clip for a pose. */
-export function baseClip(walking: boolean, pose: Spot['pose'] | undefined): ClipName {
+/** The looping clip for a pose. In a wheelchair one always sits: a manual one is pushed on the way, a powered one drives. */
+export function baseClip(walking: boolean, pose: Spot['pose'] | undefined, aid?: MemberAid | null): ClipName {
+  if (isWheeled(aid)) return walking && aid !== 'wheelchair-power' ? CLIPS.wheelMove : CLIPS.wheelSit;
   return walking ? CLIPS.walk : pose === 'sit' ? CLIPS.sit : CLIPS.idle;
 }
 
@@ -265,14 +272,29 @@ export function nextGrip(grip: number, gesturing: boolean, dt: number): number {
   return Math.min(1, Math.max(0, grip + (gesturing ? -dt : dt) / GRIP_SECONDS));
 }
 
-/** Holds the right arm still in HOLD_TURN on top of whatever clip plays; used like TypingArms. */
+/** On the way the hand with a cane or a crutch swings this far to and fro, and a white cane from side to side. */
+const AID_SWING = 0.2;
+const AID_SWEEP = 0.34;
+
+/** How the arm with a held aid moves `seconds` into a walk, on top of its resting turn; still while standing. */
+export function aidSwing(aid: MemberAid, walking: boolean, seconds: number): { forward: number; aside: number } {
+  if (!walking) return { forward: 0, aside: 0 };
+  const swing = Math.sin(seconds * 2 * Math.PI * 1.5);
+  return aid === 'white-cane' ? { forward: 0, aside: AID_SWEEP * Math.sin(seconds * 2 * Math.PI) } : { forward: AID_SWING * swing, aside: 0 };
+}
+
+const swingScratch = { turn: new THREE.Quaternion(), axis: { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0) } };
+
+/** Holds an arm still in `turn` (HOLD_TURN of the right arm) on top of whatever clip plays; used like TypingArms. */
 export class HoldingArm {
   private readonly arm: THREE.Object3D | null;
+  private readonly turn: THREE.Quaternion;
   private readonly saved = new THREE.Quaternion();
   private held = false;
 
-  constructor(arm: THREE.Object3D | null) {
+  constructor(arm: THREE.Object3D | null, turn: THREE.Quaternion = HOLD_TURN) {
     this.arm = arm;
+    this.turn = turn;
   }
 
   /** Puts the arm back where the clip left it (before the mixer moves on). */
@@ -281,12 +303,17 @@ export class HoldingArm {
     this.held = false;
   }
 
-  /** `grip` 0..1: how much of the holding pose, so a gesture takes the arm over and gives it back without a jump. */
-  apply(grip = 1): void {
+  /**
+   * `grip` 0..1: how much of the holding pose, so a gesture takes the arm over and gives it back without a jump.
+   * `swing` moves the arm on from there (aidSwing).
+   */
+  apply(grip = 1, swing?: { forward: number; aside: number }): void {
     if (!this.arm || this.held || grip <= 0) return;
     this.saved.copy(this.arm.quaternion);
-    if (grip >= 1) this.arm.quaternion.copy(HOLD_TURN);
-    else this.arm.quaternion.slerp(HOLD_TURN, grip);
+    if (grip >= 1) this.arm.quaternion.copy(this.turn);
+    else this.arm.quaternion.slerp(this.turn, grip);
+    if (swing?.forward) this.arm.quaternion.premultiply(swingScratch.turn.setFromAxisAngle(swingScratch.axis.x, swing.forward));
+    if (swing?.aside) this.arm.quaternion.premultiply(swingScratch.turn.setFromAxisAngle(swingScratch.axis.y, swing.aside));
     this.held = true;
   }
 }

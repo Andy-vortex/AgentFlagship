@@ -3,7 +3,7 @@
 // (setWorldLooks) and otherwise from the member id, so it stays the same across sessions; by default
 // members on screen share a character model only when all 8 are in use.
 import { useMemo, useSyncExternalStore } from 'react';
-import type { WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import type { MemberAid, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
 import { getCliTheme } from '../../utils/cliTheme';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import {
@@ -11,8 +11,10 @@ import {
 } from '../logic/appearance.ts';
 import { buildProfile, type MemberProfile } from '../logic/profile.ts';
 
+type DrawnProfile = LookProfile & { aid?: MemberAid };
+
 interface Looks {
-  profiles: ReadonlyMap<string, LookProfile>;
+  profiles: ReadonlyMap<string, DrawnProfile>;
   catalog?: ReadonlyMap<string, Pick<WorldCatalogItem, 'id' | 'assetKey'>>;
 }
 
@@ -72,8 +74,12 @@ export function rereadDemoLooks(): void {
 
 // ---- Trying on (换装, block B15) ----------------------------------------------------------------
 
-/** One item tried on by one member: shown in the 3D office only, never stored or sent. */
-export interface LookPreview { agentId: string; place: LookPlace; assetKey: string }
+/** Something tried on by one member: shown in the 3D office only, never stored or sent. One item, or with `also` a whole outfit. */
+export interface LookPreview { agentId: string; place: LookPlace; assetKey: string; also?: ReadonlyArray<{ place: LookPlace; assetKey: string }> }
+
+const everyPiece = (p: LookPreview) => [{ place: p.place, assetKey: p.assetKey }, ...(p.also ?? [])];
+const samePreview = (a: LookPreview, b: LookPreview) => a.agentId === b.agentId
+  && everyPiece(a).map(x => x.place + ' ' + x.assetKey).join() === everyPiece(b).map(x => x.place + ' ' + x.assetKey).join();
 
 let preview: LookPreview | null = null;
 let previewed: { base: Looks; preview: LookPreview; looks: Looks } | null = null;
@@ -83,19 +89,22 @@ let previewed: { base: Looks; preview: LookPreview; looks: Looks } | null = null
  * says; the world data is not touched. One preview at a time; a new one replaces the last.
  */
 export function setLookPreview(next: LookPreview | null): void {
-  if (next === preview || (next && preview && next.agentId === preview.agentId && next.place === preview.place && next.assetKey === preview.assetKey)) return;
+  if (next === preview || (next && preview && samePreview(next, preview))) return;
   preview = next;
   for (const l of listeners) l();
 }
 
 function withPreview(base: Looks, p: LookPreview): Looks {
   const before = base.profiles.get(p.agentId);
-  const look: LookProfile = {
+  const look: DrawnProfile = {
+    ...(before?.aid ? { aid: before.aid } : {}),
     characterKey: before?.characterKey ?? null,
     equipment: { ...(before?.equipment ?? {}) },
   };
-  if (p.place === 'character') look.characterKey = p.assetKey;
-  else look.equipment[p.place] = { ownedId: 'preview', itemId: p.assetKey, assetKey: p.assetKey };
+  for (const { place, assetKey } of everyPiece(p)) {
+    if (place === 'character') look.characterKey = assetKey;
+    else look.equipment[place] = { ownedId: 'preview', itemId: assetKey, assetKey };
+  }
   const profiles = new Map(base.profiles);
   profiles.set(p.agentId, look);
   return { ...base, profiles };
@@ -163,4 +172,14 @@ export function useMemberProfile(cliId: string): MemberProfile | undefined {
 export function useMemberLook(agentId: string): Appearance {
   const looks = useLooks();
   return useMemo(() => resolveAppearance(looks.profiles.get(agentId), agentId, { catalog: looks.catalog, onUnknown: warnUnknown }), [looks, agentId]);
+}
+
+/** The aid a member uses, or null: what the drawn office shows now. logic/aids.ts says what that means for how they move. */
+export function memberAid(agentId: string): MemberAid | null {
+  return currentLooks().profiles.get(agentId)?.aid ?? null;
+}
+
+/** memberAid for components. */
+export function useMemberAid(agentId: string): MemberAid | null {
+  return useLooks().profiles.get(agentId)?.aid ?? null;
 }

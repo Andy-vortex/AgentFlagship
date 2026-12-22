@@ -108,8 +108,9 @@ test('every character is drawn with at most 56% of its triangles from far away, 
       }
       return n;
     };
-    // male-a wears glasses of his own, male-b and male-c a moustache: what is wholly behind them is left out until they are taken off.
-    assert.ok(face(head.geometry) >= (model.endsWith('-male-a.glb') ? 8 : /-male-[bc]\.glb$/.test(model) ? 18 : 20), `${model}: ${face(head.geometry)} triangles of eyes and mouth`);
+    // male-a and male-e wear glasses of their own, male-g an eye patch, male-b, male-c and male-g a moustache: what is wholly behind
+    // them is left out until they are taken off. male-f has simpler eyes (15 is all of his).
+    assert.ok(face(head.geometry) >= (/-male-[ae]\.glb$/.test(model) ? 8 : /-male-g\.glb$/.test(model) ? 12 : /-male-f\.glb$/.test(model) ? 15 : /-male-[bc]\.glb$/.test(model) ? 18 : 20), `${model}: ${face(head.geometry)} triangles of eyes and mouth`);
     undo();
   }
   assert.ok(left <= all * 0.54, `${all} -> ${left}`);
@@ -140,6 +141,26 @@ test('no skin shows through the hair from far away: nothing under the hair stick
       }
     }
     assert.ok(same / seen > 0.93, `${model}: ${(100 * same / seen).toFixed(1)}% as before`);
+  }
+});
+
+test('from the front the simple head of every character has the same colour in the same place: beard, fringe and eye patch are still there', () => {
+  const ahead = new THREE.Vector3(0, 0, -1);
+  for (const model of CHARACTER_MODELS) {
+    const full = (scenes.get(model)!.getObjectByName('head-mesh') as THREE.SkinnedMesh).geometry;
+    const simple = full.clone().setIndex(new THREE.BufferAttribute(simplifiedIndex(full, 0.55), 1));
+    const heads = [full, simple].map(g => new THREE.Mesh(g, new THREE.MeshBasicMaterial()));
+    let [seen, same] = [0, 0];
+    for (let x = -0.16; x <= 0.16; x += 0.01) {
+      for (let y = 0.34; y <= 0.66; y += 0.01) {
+        const ray = new THREE.Raycaster(new THREE.Vector3(x, y, 2), ahead);
+        const [a, b] = heads.map(h => ray.intersectObject(h)[0]?.uv).map(uv => uv && Math.floor(uv.x * 8) + 8 * Math.floor(uv.y * 4));
+        if (a === undefined) continue;
+        seen++;
+        if (a === b) same++;
+      }
+    }
+    assert.ok(seen > 300 && same / seen >= 0.9, `${model}: ${same} of ${seen}`);
   }
 });
 

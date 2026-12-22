@@ -76,7 +76,7 @@ export function ridged(geometry: THREE.BufferGeometry, steps: number, inner: num
 const boxyArch = (geometry: THREE.BufferGeometry) => boxy(geometry.rotateX(-Math.PI / 2)).rotateX(Math.PI / 2);
 
 /** A bent tube through `path` (x, y, z, radius); closed at an end whose radius is 0. `level`: it starts on a level ring. */
-function bent(path: readonly (readonly [number, number, number, number])[], sides: number, level = false): THREE.BufferGeometry {
+export function bent(path: readonly (readonly [number, number, number, number])[], sides: number, level = false): THREE.BufferGeometry {
   const at = path.map(p => new THREE.Vector3(p[0], p[1], p[2]));
   const rings = at.map((p, i) => {
     const along = new THREE.Vector3().subVectors(at[Math.min(i + 1, at.length - 1)], at[Math.max(i - 1, 0)]).normalize();

@@ -1,9 +1,12 @@
 // What is left out of a cloned character's own head and body: what a hat, glasses or a cup covers
 // (scene/hiddenPieces.ts), and the finer corners while the person is seen from far away (scene/simplify.ts).
+// Some also bring something: a hoodie (scene/hoodie.ts) and an aid (scene/aids.ts) become part of the body mesh
+// itself (scene/bodyParts.ts), so they cost no draw call of their own.
 // Several of these can hold for one mesh at a time and end in any order; the mesh always shows exactly those
 // that hold now. People of one model with the same cuts share the geometry; the model's own is never changed.
 // Covered by test/office3d/accessories.test.ts and test/office3d/farView.test.ts.
 import * as THREE from 'three';
+import { extendBody, type Additions } from './bodyParts.ts';
 import { freeRightHandIndex, tuckHair, visibleHeadIndex, type HeadCover } from './hiddenPieces.ts';
 import { acquireGeometry, releaseGeometry } from './sharedGeometry.ts';
 import { simplifiedIndex } from './simplify.ts';
@@ -16,6 +19,10 @@ export interface Cuts {
   cover?: HeadCover;
   /** A body whose right hand holds something: the model it is of. */
   freeHand?: string;
+  /** A body in a hoodie; its geometry must have the outfit's attributes (scene/palette.ts dressBody). */
+  hoodie?: boolean;
+  /** A body with an aid: which one, where it is, and the model it is of (with its build, the same for everybody of that model). */
+  aid?: Required<Pick<Additions, 'aid' | 'aidPlace' | 'aidFit' | 'model'>>;
   /** Seen from far away. */
   far?: boolean;
 }
@@ -55,11 +62,16 @@ function indexFor(full: THREE.BufferGeometry, name: string, cuts: Cuts, keep: nu
 function apply(mesh: THREE.SkinnedMesh, state: State): void {
   const { full, cuts } = state;
   const name = [cuts.cover && coverName(cuts.cover), cuts.freeHand && 'right-hand', cuts.far && 'far'].filter(Boolean).join('|');
+  const more = [cuts.hoodie && 'hoodie', cuts.aid && `${cuts.aid.aid} ${cuts.aid.aidPlace}`].filter(Boolean).join('|');
   const index = name && full.index && full.attributes.position && full.attributes.uv ? indexFor(full, name, cuts, /head/i.test(mesh.name) ? FAR_KEEP.head : FAR_KEEP.body) : null;
   const old = state.key;
   // The model's geometry is one object per loaded file, so its uuid names the model.
-  state.key = index ? `cut:${full.uuid}:${name}` : null;
-  mesh.geometry = index && state.key ? acquireGeometry(state.key, () => copyWith(full, index, cuts.cover)) : full;
+  const key = index || more ? `cut:${full.uuid}:${index ? name : ''}+${more}${more && cuts.far ? ' far' : ''}` : null;
+  state.key = key;
+  mesh.geometry = key === null ? full : acquireGeometry(key, () => {
+    if (more) return extendBody(full, index, mesh.skeleton.bones.map(b => b.name), { hoodie: cuts.hoodie, ...cuts.aid }, cuts.far ? 'far' : 'near');
+    return copyWith(full, index!, cuts.cover);
+  });
   if (old) releaseGeometry(old);
 }
 

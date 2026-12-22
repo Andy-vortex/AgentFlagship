@@ -431,6 +431,8 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       if (clean.tonePreset !== undefined) optimistic.tonePreset = clean.tonePreset;
       if (clean.toneText !== undefined) optimistic.toneText = clean.toneText;
       if (clean.catchphrase !== undefined) optimistic.catchphrase = clean.catchphrase;
+      if (clean.aid) optimistic.aid = clean.aid;
+      else if (clean.aid === null) delete optimistic.aid;
       set((st) => ({ members: { ...st.members, [agentId]: optimistic as WorldMemberProfile } }));
     }
     const body: UpdateMemberProfileRequest = { ...clean, ...(before ? { revision: before.revision } : {}) };

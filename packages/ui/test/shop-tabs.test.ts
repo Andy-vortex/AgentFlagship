@@ -155,7 +155,7 @@ test('a milestone reward says how to get it: which milestone, for whom, and how 
 
 test('a long tab can be narrowed: clothes by slot, furniture by zone, decor by place, each group with its count', () => {
   const groups = (tab: 'apparel' | 'furniture' | 'decor' | 'room' | 'character') => shopGroups(itemsForTab(CATALOG, tab)).map(g => `${g.label} ${g.count}`);
-  assert.deepEqual(groups('apparel'), ['上衣 12', '下装 8', '头饰 22', '脸部饰品 13', '工位摆件 4', '手持 8']);
+  assert.deepEqual(groups('apparel'), ['上衣 28', '下装 12', '头饰 22', '脸部饰品 13', '工位摆件 4', '手持 8']);
   assert.deepEqual(groups('furniture'), ['办公 16', '休息 26', '茶水 12', '摆设 11']);
   assert.deepEqual(groups('decor'), ['地板 8', '墙面 10', '灯光 6', '窗景 6']);
   assert.deepEqual([groups('room'), groups('character')], [[], []], 'nothing to choose between');

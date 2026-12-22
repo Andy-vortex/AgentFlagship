@@ -4,7 +4,7 @@ import React from 'react';
 import type { WorldCatalogItem } from '@agent-office/shared';
 import { Award, Check, Coffee, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
 import { itemIcon } from './itemIcons.ts';
-import { catalogArt } from '../../office3d/logic/catalogArt.ts';
+import { catalogArt, swatchBackground } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
 import { DecorThumb } from '../../office3d/ui/DecorThumb';
 import { formatCoinAmount } from './walletFormat.ts';
@@ -43,8 +43,9 @@ export function ShopArt({ item }: { item: WorldCatalogItem }) {
     : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat);
   const tinted = art.kind === 'color' || art.kind === 'wearable';
   return (
-    <span className="o3d-shop-art" aria-hidden="true" style={tinted ? { background: art.color, borderColor: 'transparent', color: inkOn(art.color) } : undefined}>
-      {React.createElement(picture, icon)}
+    <span className="o3d-shop-art" aria-hidden="true" style={tinted ? { background: swatchBackground(art), borderColor: 'transparent', color: inkOn(art.color) } : undefined}>
+      {/* A pattern speaks for itself; an icon on top of it would only be hard to make out. */}
+      {!(art.kind === 'color' && art.pattern) && React.createElement(picture, icon)}
     </span>
   );
 }

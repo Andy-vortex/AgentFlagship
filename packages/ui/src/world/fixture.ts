@@ -29,7 +29,7 @@ import type {
   WorldSnapshot,
 } from '@agent-office/shared';
 // world.ts has no imports of its own, so node can load `@agent-office/shared/world` directly.
-import { DECOR_SLOTS, EQUIPMENT_SLOTS as SLOTS, MAX_FURNITURE_PLACEMENTS, MILESTONES, TONE_PRESETS as TONES, WORLD_ROUTES } from '@agent-office/shared/world';
+import { DECOR_SLOTS, EQUIPMENT_SLOTS as SLOTS, isMemberAid, MAX_FURNITURE_PLACEMENTS, MILESTONES, TONE_PRESETS as TONES, WORLD_ROUTES } from '@agent-office/shared/world';
 import { cleanText } from './model.ts';
 
 export const FIXTURE_CATALOG: WorldCatalog = {
@@ -415,6 +415,11 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       const text = cleanText(body.catchphrase, 'catchphrase');
       if (text === null) return fail(400, 'INVALID_MEMBER_PROFILE', '口头禅最多 20 字，单行');
       next.catchphrase = text;
+    }
+    if (body.aid !== undefined) {
+      if (body.aid !== null && !isMemberAid(body.aid)) return fail(400, 'INVALID_MEMBER_PROFILE', '辅具选项无效');
+      if (body.aid) next.aid = body.aid;
+      else delete next.aid;
     }
     if (!memberExists(agentId)) return fail(404, 'MEMBER_NOT_FOUND', '没有这个成员');
     const stored = profiles.get(agentId) ?? defaultProfile(agentId);

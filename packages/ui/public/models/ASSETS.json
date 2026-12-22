@@ -2540,6 +2540,38 @@
       "kind": "file",
       "file": "characters/character-female-d.glb"
     },
+    "character.female-e.default": {
+      "kind": "file",
+      "file": "characters/character-female-e.glb"
+    },
+    "character.male-e.default": {
+      "kind": "file",
+      "file": "characters/character-male-e.glb"
+    },
+    "character.female-f.default": {
+      "kind": "file",
+      "file": "characters/character-female-f.glb"
+    },
+    "character.male-f.default": {
+      "kind": "file",
+      "file": "characters/character-male-f.glb"
+    },
+    "character.worker.default": {
+      "kind": "file",
+      "file": "characters/character-worker.glb"
+    },
+    "character.male-g.default": {
+      "kind": "file",
+      "file": "characters/character-male-g.glb"
+    },
+    "character.robot.default": {
+      "kind": "file",
+      "file": "characters/character-robot.glb"
+    },
+    "character.alien.default": {
+      "kind": "file",
+      "file": "characters/character-alien.glb"
+    },
     "top.shirt.red": {
       "kind": "procedural"
     },
@@ -2576,6 +2608,54 @@
     "top.shirt.charcoal": {
       "kind": "procedural"
     },
+    "top.stripe.navy": {
+      "kind": "procedural"
+    },
+    "top.stripe.red": {
+      "kind": "procedural"
+    },
+    "top.stripe.honey": {
+      "kind": "procedural"
+    },
+    "top.dot.pink": {
+      "kind": "procedural"
+    },
+    "top.dot.navy": {
+      "kind": "procedural"
+    },
+    "top.dot.lemon": {
+      "kind": "procedural"
+    },
+    "top.plaid.red": {
+      "kind": "procedural"
+    },
+    "top.plaid.green": {
+      "kind": "procedural"
+    },
+    "top.plaid.blue": {
+      "kind": "procedural"
+    },
+    "top.gradient.sunset": {
+      "kind": "procedural"
+    },
+    "top.gradient.ocean": {
+      "kind": "procedural"
+    },
+    "top.gradient.aurora": {
+      "kind": "procedural"
+    },
+    "top.hoodie.blue": {
+      "kind": "procedural"
+    },
+    "top.hoodie.oat": {
+      "kind": "procedural"
+    },
+    "top.hoodie.pink": {
+      "kind": "procedural"
+    },
+    "top.hoodie.forest": {
+      "kind": "procedural"
+    },
     "bottom.pants.navy": {
       "kind": "procedural"
     },
@@ -2598,6 +2678,18 @@
       "kind": "procedural"
     },
     "bottom.pants.burgundy": {
+      "kind": "procedural"
+    },
+    "bottom.stripe.navy": {
+      "kind": "procedural"
+    },
+    "bottom.dot.berry": {
+      "kind": "procedural"
+    },
+    "bottom.plaid.khaki": {
+      "kind": "procedural"
+    },
+    "bottom.gradient.denim": {
       "kind": "procedural"
     },
     "head.cap.blue": {

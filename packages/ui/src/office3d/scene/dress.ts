@@ -8,12 +8,15 @@
 // resources are reference counted and disposed when the last wearer goes, so an unmounted scene keeps nothing.
 // No React here (scene/Accessories.tsx has the components); test/office3d/accessories.test.ts.
 import * as THREE from 'three';
-import { lookupAsset, paletteColor, skinToneOf, type AccessoryModel, type Appearance, type AppearanceEntry, type HandShape, type SkinTone, type WearableShape } from '../logic/appearance.ts';
+import type { MemberAid } from '@agent-office/shared';
+import { clothOf, lookupAsset, skinToneOf, type AccessoryModel, type Appearance, type AppearanceEntry, type HandShape, type SkinTone, type WearableShape } from '../logic/appearance.ts';
+import { isHandAid } from '../logic/aids.ts';
 import type { Detail } from '../logic/detail.ts';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { easeInOutSine } from '../logic/motion.ts';
 import { CHARACTER_MODELS, type CharacterModel } from '../logic/profile.ts';
 import { handParts, mergeParts, modelPart, ornamentParts, wearableParts, type Part } from './accessoryShapes.ts';
+import type { AidFit, AidPlace } from './aids.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from './farShapes.ts';
 import { SKULL_Y, type HeadCover } from './hiddenPieces.ts';
 import { DESK_TOP } from './instancing.ts';
@@ -257,6 +260,47 @@ export function holdInHand(root: THREE.Object3D, model: string, assetKey: string
   };
 }
 
+// ---- An aid ---------------------------------------------------------------------------------------
+
+/** The aid of one person, part of the body mesh (scene/bodyParts.ts). A held one can be put aside and taken up again. */
+export class WornAid {
+  readonly aid: MemberAid;
+  private readonly body: THREE.SkinnedMesh;
+  private readonly model: string;
+  private readonly fit: AidFit;
+  private at: AidPlace;
+  private undo: () => void;
+
+  constructor(body: THREE.SkinnedMesh, model: string, aid: MemberAid, at: AidPlace, fit: AidFit) {
+    this.body = body;
+    this.fit = fit;
+    this.model = model;
+    this.aid = aid;
+    this.at = at;
+    this.undo = cutMesh(body, { aid: { aid, aidPlace: at, aidFit: fit, model } });
+  }
+
+  /** Cheap when nothing changes. */
+  place(at: AidPlace): void {
+    if (at === this.at || !isHandAid(this.aid)) return;
+    this.at = at;
+    // Takes the place of the cut before it: one mesh has one aid.
+    this.undo = cutMesh(this.body, { aid: { aid: this.aid, aidPlace: at, aidFit: this.fit, model: this.model } });
+  }
+
+  remove(): void {
+    this.undo();
+  }
+}
+
+/** Gives a cloned character of `model` its aid; null without one. After dressPerson, so the body has what the outfit adds. */
+export function giveAid(root: THREE.Object3D, model: string, aid: MemberAid | null, at: AidPlace = 'use'): WornAid | null {
+  const body = aid ? skinnedMesh(root, /body/i) : null;
+  const { position, scale } = root;
+  const fit: AidFit = { scale: [scale.x, scale.y, scale.z], x: position.x, z: position.z };
+  return body && aid ? new WornAid(body, model, aid, isHandAid(aid) ? at : 'use', fit) : null;
+}
+
 // ---- One person -----------------------------------------------------------------------------------
 
 function isCharacterModel(model: string): model is CharacterModel {
@@ -270,13 +314,17 @@ function isCharacterModel(model: string): model is CharacterModel {
 export function dressPerson(
   root: THREE.Object3D, model: string, look: Pick<Appearance, 'top' | 'bottom' | 'head' | 'face'>, loaded: AccessoryParts = {}, detail: Detail = 'near',
 ): () => void {
-  const top = paletteColor(look.top, 'top');
-  const bottom = paletteColor(look.bottom, 'bottom');
+  const top = clothOf(look.top, 'top');
+  const bottom = clothOf(look.bottom, 'bottom');
   const outfit = isCharacterModel(model) && top && bottom ? dressBody(root, model, top, bottom) : null;
   const simple = detail === 'far' ? [/head/i, /body/i].map(name => skinnedMesh(root, name)).map(mesh => (mesh ? cutMesh(mesh, { far: true }) : null)) : [];
+  const shirt = lookupAsset(look.top, 'top');
+  const body = outfit && shirt?.kind === 'palette' && shirt.cut === 'hoodie' ? skinnedMesh(root, /body/i) : null;
+  const hoodie = body ? cutMesh(body, { hoodie: true }) : null;
   const worn = wearOnHead(root, look.head, look.face, loaded, { model, detail });
   return () => {
     worn?.();
+    hoodie?.();
     for (const undo of simple) undo?.();
     outfit?.undo();
   };

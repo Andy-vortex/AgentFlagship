@@ -3,18 +3,21 @@
 import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { useMemberLook } from '../hooks/useMemberProfile';
+import { useMemberAid, useMemberLook } from '../hooks/useMemberProfile';
 import type { Detail } from '../logic/detail.ts';
-import { EMPTY_GEOMETRY, dressMounted, holdInHand, holdOrnament, type HeldItem } from './dress';
+import { EMPTY_GEOMETRY, dressMounted, giveAid, holdInHand, holdOrnament, type HeldItem, type WornAid } from './dress';
 import { useDetail } from './DetailDriver';
 import { useSceneRuntime } from './sceneContext';
 
 /**
  * The look of member `id` on its cloned character `root` (rendered inside Person). `onHold` (keep it
- * stable) is told what the person has in the hand, for the frame loop to place.
+ * stable) is told what the person has in the hand, and `onAid` what aid they use, for the frame loop to place.
  */
-export function Accessories({ id, model, root, onHold }: { id: string; model: string; root: THREE.Object3D; onHold: (item: HeldItem | null) => void }) {
+export function Accessories({ id, model, root, onHold, onAid }: {
+  id: string; model: string; root: THREE.Object3D; onHold: (item: HeldItem | null) => void; onAid: (aid: WornAid | null) => void;
+}) {
   const look = useMemberLook(id);
+  const aid = useMemberAid(id);
   const { models } = useSceneRuntime();
   const detail = useDetail(id);
   const invalidate = useThree(s => s.invalidate);
@@ -31,6 +34,17 @@ export function Accessories({ id, model, root, onHold }: { id: string; model: st
       invalidate();
     };
   }, [root, model, hand, detail, onHold, invalidate]);
+  // After the outfit (it adds what the body's material reads); on again whenever the outfit is.
+  useLayoutEffect(() => {
+    const worn = giveAid(root, model, aid);
+    onAid(worn);
+    invalidate();
+    return () => {
+      onAid(null);
+      worn?.remove();
+      invalidate();
+    };
+  }, [root, model, aid, onAid, invalidate]);
   return null;
 }
 

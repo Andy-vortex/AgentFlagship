@@ -19,7 +19,7 @@ test('tabs: one per catalog category, in the order of CatalogCategory (人物、
   assert.deepEqual(SHOP_TABS.map(t => t.label), ['人物', '服装', '个人装备', '家具', '装修', '扩建', '设施', '宠物']);
   assert.deepEqual(SHOP_TABS.map(t => t.id), ['character', 'apparel', 'gear', 'furniture', 'decor', 'room', 'facility', 'pet']);
   const counts = SHOP_TABS.map(t => itemsForTab(CATALOG, t.id).length);
-  assert.deepEqual(counts, [8, 67, 0, 65, 30, 6, 0, 0]);
+  assert.deepEqual(counts, [16, 87, 0, 65, 30, 6, 0, 0]);
   assert.equal(itemsForTab(null, 'apparel').length, 0);
 });
 
@@ -112,9 +112,9 @@ test('words: state text, the confirmation line, never ¥ or $', () => {
 });
 
 test('catalog version changed: the snapshot names another version than the catalog on screen', () => {
-  assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.2' }), false);
-  assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.3' }), true);
-  assert.equal(catalogOutdated({ catalog: null, catalogVersion: '2027.2' }), false);
+  assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.3' }), false);
+  assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.4' }), true);
+  assert.equal(catalogOutdated({ catalog: null, catalogVersion: '2027.3' }), false);
   assert.match(CATALOG_OUTDATED_TEXT, /目录刚更新/);
 });
 
