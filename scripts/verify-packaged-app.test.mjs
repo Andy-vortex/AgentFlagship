@@ -17,6 +17,7 @@ import {
   resolvePackagedAppExecutable,
   sanitizeLogText,
   verifyPackagedApp,
+  resultLines,
   waitForDocumentLoad,
 } from './verify-packaged-app.mjs';
 import { directorySize, kernelStartMs, measurementLines, parsePidRss, treeMemory } from './app-measure.mjs';
@@ -751,7 +752,13 @@ test('verifyPackagedApp: 页面加载完之前不向它问话；一直加载不�
           return cdp;
         },
       });
-      if (loads) assert.equal((await run).exitCode, 0);
+      if (loads) {
+        // No log folder is needed to see it: the line goes to standard output with the result.
+        const result = await run;
+        assert.equal(result.exitCode, 0);
+        assert.deepEqual(resultLines(result).filter((l) => l.includes('page load:')), [`  - page load:      ${result.startup.loadMs} ms after spawn`]);
+        assert.deepEqual(resultLines(result).slice(-3), measurementLines(result));
+      }
       else await assert.rejects(run, /没有加载完/);
       const summary = JSON.parse(fs.readFileSync(path.join(logDir, 'smoke-summary.json'), 'utf8'));
       assert.equal(summary.step, loads ? 'done' : 'wait-page-load');

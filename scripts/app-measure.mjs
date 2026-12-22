@@ -94,6 +94,11 @@ export function directorySize(dir) {
 const show = (value, unit) => (value === null || value === undefined ? 'n/a' : `${value} ${unit}`);
 const mib = (bytes) => (bytes === null || bytes === undefined ? null : (bytes / 1048576).toFixed(1));
 
+/** When the page's document had loaded, printed on a line of its own to follow from run to run in the CI log. */
+export function pageLoadLine(m) {
+  return `  - page load:      ${show(m.startup?.loadMs, 'ms')} after spawn`;
+}
+
 /** The lines the smoke test prints after its result. */
 export function measurementLines(m) {
   const s = m.startup ?? {};

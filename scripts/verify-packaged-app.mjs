@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { directorySize, kernelStartMs, measurementLines, treeMemory } from './app-measure.mjs';
+import { directorySize, kernelStartMs, measurementLines, pageLoadLine, treeMemory } from './app-measure.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -1347,6 +1347,24 @@ export function parseCliArgs(argv) {
   return { help: false, targetDir, logDir, totalTimeoutMs, idleMs };
 }
 
+/** What a passed run prints. */
+export function resultLines(result) {
+  return [
+    '[verify-packaged-app] 通过:',
+    `  - executable:     ${result.executable} (${result.executableResolution})`,
+    `  - pageUrl:        ${result.pageUrl}`,
+    `  - kernelPids:     ${result.kernelPids.join(', ')}`,
+    `  - shutdownMethod: ${result.shutdownMethod}`,
+    `  - stopRecord:     ${result.stopRecord}`,
+    `  - kernelShutdown: ${result.kernelShutdown}`,
+    `  - stopMs:         ${result.stopMs} ms`,
+    `  - totalMs:        ${result.totalMs} ms`,
+    `  - exitCode:       ${result.exitCode}`,
+    pageLoadLine(result),
+    ...measurementLines(result),
+  ];
+}
+
 async function main() {
   let parsed;
   try {
@@ -1365,17 +1383,7 @@ async function main() {
       totalTimeoutMs: parsed.totalTimeoutMs,
       idleMs: parsed.idleMs,
     });
-    console.log('[verify-packaged-app] 通过:');
-    console.log(`  - executable:     ${result.executable} (${result.executableResolution})`);
-    console.log(`  - pageUrl:        ${result.pageUrl}`);
-    console.log(`  - kernelPids:     ${result.kernelPids.join(', ')}`);
-    console.log(`  - shutdownMethod: ${result.shutdownMethod}`);
-    console.log(`  - stopRecord:     ${result.stopRecord}`);
-    console.log(`  - kernelShutdown: ${result.kernelShutdown}`);
-    console.log(`  - stopMs:         ${result.stopMs} ms`);
-    console.log(`  - totalMs:        ${result.totalMs} ms`);
-    console.log(`  - exitCode:       ${result.exitCode}`);
-    for (const line of measurementLines(result)) console.log(line);
+    for (const line of resultLines(result)) console.log(line);
     return 0;
   } catch (error) {
     const msg = sanitizeLogText(error instanceof Error ? error.message : String(error));
