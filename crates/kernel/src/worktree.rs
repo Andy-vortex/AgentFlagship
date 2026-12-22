@@ -47,6 +47,7 @@ pub async fn git_limited(cwd: &Path, args: &[&str], limit: Duration) -> Git {
 }
 
 /// [`git_limited`] with these variables set, whatever the kernel's own environment has.
+/// The variables of `process::git::LOCAL_VARS` cannot be set this way; they are always removed.
 pub async fn git_with_env(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Git {
     if !matches!(args.first(), Some(&"worktree") | Some(&"branch") | Some(&"update-ref")) {
         return run_git(cwd, args, limit, vars).await;
@@ -64,7 +65,7 @@ async fn run_git(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str
     argv.extend_from_slice(args);
     let mut env = vec![("GIT_TERMINAL_PROMPT".to_string(), Some("0".to_string()))];
     env.extend(vars.iter().map(|(name, value)| (name.to_string(), Some(value.to_string()))));
-    let spec = Spec::new("git", argv).cwd(cwd).env(Env::Worker(env)).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES));
+    let spec = process::git::spec(argv, Env::Worker(env)).cwd(cwd).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES));
     match process::run(spec).await {
         Ok(done) => Git { ok: done.success() && !done.truncated, stdout: done.stdout.clone(), stderr: done.stderr.clone() },
         Err(error) => Git { ok: false, stdout: String::new(), stderr: error.to_string() },
@@ -607,7 +608,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// `runSetupCommands`, without a shell: one note per command.
-async fn run_setup_commands(dir: &Path, commands: &[Command]) -> Vec<String> {
+pub(crate) async fn run_setup_commands(dir: &Path, commands: &[Command]) -> Vec<String> {
     let mut notes = Vec::new();
     for Command { command, .. } in commands {
         let argv = match setup_argv(command) {
@@ -617,8 +618,10 @@ async fn run_setup_commands(dir: &Path, commands: &[Command]) -> Vec<String> {
                 continue;
             }
         };
+        // A setup command may be git itself or start it (`git submodule update`, an npm script).
         let spec = Spec::new(argv[0].clone(), argv[1..].iter().cloned())
             .cwd(dir)
+            .env(process::git::without_local_vars(Env::Worker(Vec::new())))
             .time_limit(SETUP_TIME_LIMIT)
             .output(Output::Capture(1024 * 1024));
         let note = match process::run(spec).await {
