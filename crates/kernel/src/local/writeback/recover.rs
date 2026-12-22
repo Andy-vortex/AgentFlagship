@@ -8,7 +8,8 @@ use crate::orchestrator::git_run;
 #[cfg(test)]
 use super::CrashPoint;
 use super::helpers::{
-    classify_target, collect_residual_temp_ops, io_err, is_initial_phase, join_rel, prune_empty_dirs, rel_beside, validate_journal_names,
+    classify_target, collect_residual_temp_ops, io_err, is_initial_phase, is_leftover_journal_dir, join_rel, prune_empty_dirs, rel_beside,
+    validate_journal_names,
 };
 use super::{JournalCtx, RecoverLists, Recovered, StepResult, TargetClass, WritebackError, Writer};
 
@@ -33,7 +34,7 @@ impl Writer {
         }
         ctx.journal.state = JournalState::RollingBack;
         ctx.journal.outcome = Some(reason.to_string());
-        journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write RollingBack", e))?;
+        self.write_journal_checked(ctx.jdir, ctx.journal).map_err(|e| io_err("write RollingBack", e))?;
 
         // Normalize any in-flight operation (e.g. M3..M4, D1..D2, A2..A3) before restoring.
         let mut norm_state = RecoverLists::default();
@@ -53,13 +54,13 @@ impl Writer {
                 TargetClass::Old => {
                     if ctx.journal.ops[k].status == OpStatus::Done {
                         ctx.journal.ops[k].status = OpStatus::Kept;
-                        journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write Kept in rollback", e))?;
+                        self.write_journal_checked(ctx.jdir, ctx.journal).map_err(|e| io_err("write Kept in rollback", e))?;
                     }
                     continue;
                 }
                 TargetClass::Other => {
                     ctx.journal.ops[k].status = OpStatus::Kept;
-                    journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write Kept in rollback", e))?;
+                    self.write_journal_checked(ctx.jdir, ctx.journal).map_err(|e| io_err("write Kept in rollback", e))?;
                     continue;
                 }
                 TargetClass::New => {}
@@ -71,7 +72,7 @@ impl Writer {
                 }
                 Ok(StepResult::Conflict) => {
                     ctx.journal.ops[k].status = OpStatus::Kept;
-                    journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write Kept after conflict", e))?;
+                    self.write_journal_checked(ctx.jdir, ctx.journal).map_err(|e| io_err("write Kept after conflict", e))?;
                 }
                 Ok(StepResult::Busy { .. }) | Err(WritebackError::Io { .. }) => {
                     if !not_restored.contains(&rel) {
@@ -93,7 +94,7 @@ impl Writer {
             prune_empty_dirs(&ctx.journal.root, &created);
             ctx.journal.state = JournalState::RolledBack;
             ctx.journal.outcome = Some(reason.to_string());
-            journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write RolledBack", e))?;
+            self.write_journal_checked(ctx.jdir, ctx.journal).map_err(|e| io_err("write RolledBack", e))?;
         }
         Ok(())
     }
@@ -166,6 +167,10 @@ impl Writer {
                     results.push(rec);
                 }
                 Err(_) => {
+                    if is_leftover_journal_dir(&jdir) && fs::remove_dir_all(&jdir).is_ok() {
+                        crate::logging::info("LOCAL", "清掉一个没开始写回的日志目录", serde_json::json!({ "dir": jdir.to_string_lossy() }));
+                        continue;
+                    }
                     let name = jdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     unreadable.push(name);
                 }

@@ -458,7 +458,7 @@ fn busy_on_m3_and_putback_keeps_old_file_for_recover() {
     match err {
         WritebackError::Unfinished { conflicts, cause, not_restored } => {
             assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
-            assert!(cause.is_some(), "expected busy cause");
+            assert!(cause.as_deref().is_some_and(|c| c.contains("busy: b.txt")), "expected busy: b.txt in cause, got {cause:?}");
             assert_eq!(not_restored, vec!["b.txt".to_string()]);
         }
         other => panic!("expected Unfinished, got {other:?}"),

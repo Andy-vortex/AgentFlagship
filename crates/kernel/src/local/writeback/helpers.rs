@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 #[cfg(not(unix))]
 use crate::local::journal::OpStatus;
-use crate::local::journal::{Journal, JournalOp, OpKind, Phase, blob_id_file};
+use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, Phase, blob_id_file};
 use crate::orchestrator::git_run;
 use crate::{util, workspace_files};
 
@@ -450,9 +450,66 @@ pub(super) fn prune_empty_dirs(root: &Path, dirs: &[String]) {
     }
 }
 
-pub(super) fn cleanup_stage_dirs(jdir: &Path, replaced_run_dir: Option<&Path>) {
-    let _ = fs::remove_dir_all(jdir);
+pub(super) fn probe_rel(dir: &str, name: &str) -> String {
+    if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") }
+}
+
+/// `journal.json` is renamed to this before a journal directory is thrown away.
+pub(super) const DISCARDED_FILE: &str = "journal.discarded";
+
+/// Drops a write-back that never reached `Prepared`. The journal is renamed first, in one step: a
+/// clean-up cut short (a crash, a file in use) must not leave a readable journal next to
+/// half-deleted images, which `recover` would act on; `recover` finishes the clean-up instead.
+pub(super) fn cleanup_stage_dirs(jdir: &Path, replaced_run_dir: Option<&Path>) -> io::Result<()> {
+    match fs::rename(jdir.join(JOURNAL_FILE), jdir.join(DISCARDED_FILE)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
     if let Some(rdir) = replaced_run_dir {
         let _ = fs::remove_dir_all(rdir);
     }
+    match fs::remove_dir_all(jdir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether a journal directory without a `journal.json` can be deleted: `cleanup_stage_dirs` was
+/// cut short (its mark is there), or a crash came before the first journal was written (nothing in
+/// it but empty `pre/` and `new/`). Anything else may hold the only copy of the user's old files.
+pub(super) fn is_leftover_journal_dir(jdir: &Path) -> bool {
+    match fs::symlink_metadata(jdir.join(JOURNAL_FILE)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        _ => return false,
+    }
+    if fs::symlink_metadata(jdir.join(DISCARDED_FILE)).is_ok_and(|m| m.is_file()) {
+        return true;
+    }
+    let Ok(rd) = fs::read_dir(jdir) else {
+        return false;
+    };
+    for entry in rd {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let Ok(ft) = entry.file_type() else {
+            return false;
+        };
+        if ft.is_symlink() || !ft.is_dir() {
+            return false;
+        }
+        let name = entry.file_name();
+        if name != "pre" && name != "new" {
+            return false;
+        }
+        let Ok(mut sub_rd) = fs::read_dir(entry.path()) else {
+            return false;
+        };
+        if sub_rd.next().is_some() {
+            return false;
+        }
+    }
+    true
 }

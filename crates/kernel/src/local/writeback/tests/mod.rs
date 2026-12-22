@@ -2,6 +2,7 @@ mod accept_and_r2;
 mod accept_matrix;
 mod r3_io_matrix;
 mod r3_tamper_and_fixes;
+mod r4_regressions;
 mod recovery;
 mod safety_and_busy;
 mod state_machine;

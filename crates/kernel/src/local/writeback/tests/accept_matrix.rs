@@ -266,6 +266,27 @@ fn crash_kind_tag(cp: CrashPoint) -> &'static str {
     }
 }
 
+fn crash_op_index(cp: CrashPoint) -> Option<usize> {
+    match cp {
+        CrashPoint::AfterStaged(i)
+        | CrashPoint::AfterMovedAside(i)
+        | CrashPoint::AfterPlaced(i)
+        | CrashPoint::InRevert(i)
+        | CrashPoint::AfterOp(i)
+        | CrashPoint::InRollbackAfter(i) => Some(i),
+        CrashPoint::AfterProbeLinked(_) | CrashPoint::AfterJournal | CrashPoint::BeforeFinish => None,
+    }
+}
+
+fn op_kind_tag(kind: OpKind) -> &'static str {
+    match kind {
+        OpKind::Add => "Add",
+        OpKind::Modify => "Modify",
+        OpKind::Delete => "Delete",
+        OpKind::Chmod => "Chmod",
+    }
+}
+
 fn scen_tag(s: Scen) -> &'static str {
     match s {
         Scen::None => "None",
@@ -275,14 +296,15 @@ fn scen_tag(s: Scen) -> &'static str {
     }
 }
 
-fn run_matrix_sampled(
-    scens: &[Scen],
-    name: &str,
-    rng: &mut SplitMix64,
-    seen_cp: &mut BTreeSet<&'static str>,
-    seen_scen: &mut BTreeSet<&'static str>,
-    seen_fault: &mut BTreeSet<&'static str>,
-) -> usize {
+#[derive(Default)]
+struct SampledCoverage {
+    cp: BTreeSet<&'static str>,
+    scen: BTreeSet<&'static str>,
+    fault: BTreeSet<&'static str>,
+    crash_kinds: BTreeSet<&'static str>,
+}
+
+fn run_matrix_sampled(scens: &[Scen], name: &str, rng: &mut SplitMix64, fx_kinds: &[OpKind], cov: &mut SampledCoverage) -> usize {
     let n = 6;
     let all_c2 = crash_points(n);
     let mut ran = 0usize;
@@ -295,23 +317,29 @@ fn run_matrix_sampled(
                 continue;
             }
             ran += 1;
-            seen_scen.insert(scen_tag(scen));
+            cov.scen.insert(scen_tag(scen));
             let Some(cp_val) = cp else {
                 continue;
             };
-            seen_cp.insert(crash_kind_tag(cp_val));
-            seen_fault.insert("crash");
+            cov.cp.insert(crash_kind_tag(cp_val));
+            if let Some(op_idx) = crash_op_index(cp_val) {
+                cov.crash_kinds.insert(op_kind_tag(fx_kinds[op_idx]));
+            }
+            cov.fault.insert("crash");
 
             // Deterministically sample 1 post-crash user write and 1 double-crash recovery point.
             let j = rng.pick_index(n);
             if run_combo(&format!("{tag}p{j}"), scen, cp, Some(j), None) {
                 ran += 1;
-                seen_fault.insert("post_write");
+                cov.fault.insert("post_write");
             }
             let c2i = rng.pick_index(all_c2.len());
             if run_combo(&format!("{tag}x{c2i}"), scen, cp, None, Some(all_c2[c2i])) {
                 ran += 1;
-                seen_fault.insert("recover_crash");
+                cov.fault.insert("recover_crash");
+                if let Some(op_idx) = crash_op_index(all_c2[c2i]) {
+                    cov.crash_kinds.insert(op_kind_tag(fx_kinds[op_idx]));
+                }
             }
         }
     }
@@ -321,19 +349,16 @@ fn run_matrix_sampled(
 #[test]
 fn acc_matrix_sampled() {
     let mut rng = SplitMix64::new(MATRIX_SAMPLE_SEED);
-    let mut seen_cp = BTreeSet::new();
-    let mut seen_scen = BTreeSet::new();
-    let mut seen_fault = BTreeSet::new();
+    let mut cov = SampledCoverage::default();
     let fx_probe = fixture("cov");
 
-    let plain_count = run_matrix_sampled(&[Scen::None], "pl", &mut rng, &mut seen_cp, &mut seen_scen, &mut seen_fault);
+    let plain_count = run_matrix_sampled(&[Scen::None], "pl", &mut rng, &fx_probe.kinds, &mut cov);
     let ma_count = run_matrix_sampled(
         &[Scen::MoveAsideWrite(0), Scen::MoveAsideWrite(1), Scen::MoveAsideWrite(4)],
         "ma",
         &mut rng,
-        &mut seen_cp,
-        &mut seen_scen,
-        &mut seen_fault,
+        &fx_probe.kinds,
+        &mut cov,
     );
     assert!(plain_count > 0 && ma_count > 0);
 
@@ -341,19 +366,19 @@ fn acc_matrix_sampled() {
     for expected in
         ["AfterJournal", "BeforeFinish", "AfterStaged", "AfterMovedAside", "AfterPlaced", "InRevert", "AfterOp", "InRollbackAfter"]
     {
-        assert!(seen_cp.contains(expected), "sampled matrix missed crash point {expected}; seen={seen_cp:?}");
+        assert!(cov.cp.contains(expected), "sampled matrix missed crash point {expected}; seen={:?}", cov.cp);
     }
     // Coverage guard 2: every user-action scenario hit at least once.
     for expected in ["None", "MoveAsideWrite(0)", "MoveAsideWrite(1)", "MoveAsideWrite(4)"] {
-        assert!(seen_scen.contains(expected), "sampled matrix missed scenario {expected}; seen={seen_scen:?}");
+        assert!(cov.scen.contains(expected), "sampled matrix missed scenario {expected}; seen={:?}", cov.scen);
     }
-    // Coverage guard 3: every operation kind in the fixture covered.
-    for expected in [OpKind::Add, OpKind::Modify, OpKind::Delete, OpKind::Chmod] {
-        assert!(fx_probe.kinds.contains(&expected), "sampled matrix missed op kind {expected:?}");
+    // Coverage guard 3: every operation kind actually hit by a crash in the sampled run.
+    for expected in ["Add", "Modify", "Delete", "Chmod"] {
+        assert!(cov.crash_kinds.contains(expected), "sampled matrix missed crashed op kind {expected}; seen={:?}", cov.crash_kinds);
     }
     // Coverage guard 4: every fault class in this matrix covered.
     for expected in ["crash", "post_write", "recover_crash"] {
-        assert!(seen_fault.contains(expected), "sampled matrix missed fault type {expected}; seen={seen_fault:?}");
+        assert!(cov.fault.contains(expected), "sampled matrix missed fault type {expected}; seen={:?}", cov.fault);
     }
 }
 

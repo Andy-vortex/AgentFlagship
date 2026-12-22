@@ -149,7 +149,7 @@ fn busy_during_rollback_leaves_the_journal_for_recover() {
     match err {
         WritebackError::Unfinished { conflicts, cause, not_restored } => {
             assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
-            assert!(cause.is_some(), "expected busy cause");
+            assert!(cause.as_deref().is_some_and(|c| c.contains("busy: c.txt")), "expected busy: c.txt in cause, got {cause:?}");
             assert_eq!(not_restored, vec!["a.txt".to_string()]);
         }
         other => panic!("expected Unfinished, got {other:?}"),

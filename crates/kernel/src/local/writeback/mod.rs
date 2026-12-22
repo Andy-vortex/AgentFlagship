@@ -27,8 +27,8 @@ use crate::{fsutil, util, workspace_files};
 pub(crate) use self::helpers::volume_ignores_case;
 use self::helpers::{
     check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, dir_depth, fresh_probe_names, fresh_temp_names, io_err,
-    is_hard_linked, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels, prune_empty_dirs,
-    validate_journal_names,
+    is_hard_linked, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels, probe_rel,
+    prune_empty_dirs, validate_journal_names,
 };
 
 pub(crate) const TMP_PREFIX: &str = ".agentoffice-";
@@ -101,6 +101,12 @@ pub(crate) type DirPredHook = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub(crate) type ProbeLinkHook = Arc<dyn Fn(&str, &Path) + Send + Sync>;
 
 #[cfg(test)]
+pub(crate) type PathErrHook = Arc<dyn Fn(&Path) -> Option<io::Error> + Send + Sync>;
+
+#[cfg(test)]
+pub(crate) type JournalWriteErrHook = Arc<dyn Fn(&Journal) -> Option<io::Error> + Send + Sync>;
+
+#[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct TestHooks {
     pub crash: Option<CrashPoint>,
@@ -112,6 +118,10 @@ pub(crate) struct TestHooks {
     pub no_hard_links: bool,
     pub no_hard_links_for: Option<DirPredHook>,
     pub fail_attempt: Option<FailAttemptHook>,
+    pub fail_sync_dir: Option<PathErrHook>,
+    pub fail_cleanup_stage: Option<PathErrHook>,
+    pub fail_probe_remove: Option<PathErrHook>,
+    pub fail_journal_write: Option<JournalWriteErrHook>,
 }
 
 pub(crate) struct Writer {
@@ -198,6 +208,8 @@ pub(crate) enum WritebackError {
     Unfinished {
         conflicts: Vec<Conflict>,
         cause: Option<String>,
+        /// Paths not guaranteed to be back at their pre-write state, including any temporary
+        /// files created by the write-back engine that remain in the user's folder.
         not_restored: Vec<String>,
     },
     #[cfg(test)]
@@ -328,6 +340,84 @@ impl Writer {
         false
     }
 
+    pub(super) fn sync_dir_checked(&self, dir: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(ref f) = self.hooks.fail_sync_dir
+            && let Some(err) = f(dir)
+        {
+            return Err(err);
+        }
+        sync_dir(dir)
+    }
+
+    fn cleanup_stage_dirs_checked(&self, jdir: &Path, replaced_run_dir: Option<&Path>) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(ref f) = self.hooks.fail_cleanup_stage
+            && let Some(err) = f(jdir)
+        {
+            return Err(err);
+        }
+        cleanup_stage_dirs(jdir, replaced_run_dir)
+    }
+
+    fn remove_probe_path(&self, path: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(ref f) = self.hooks.fail_probe_remove
+            && let Some(err) = f(path)
+        {
+            return Err(err);
+        }
+        self.retry_io_raw(|| fs::remove_file(path))
+    }
+
+    pub(super) fn write_journal_checked(&self, jdir: &Path, journal: &Journal) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(ref f) = self.hooks.fail_journal_write
+            && let Some(err) = f(journal)
+        {
+            return Err(err);
+        }
+        journal::write(jdir, journal)
+    }
+
+    /// Clean up staging directories after a pre-Prepared error. Returns plain `Err(Io)` only when
+    /// `jdir` is successfully removed; otherwise returns `Err(Unfinished)` because a non-final
+    /// journal (`Probing` or `Prepared`) may remain on disk.
+    fn fail_before_prepared(&self, jdir: &Path, replaced_run_dir: Option<&Path>, context: &str, err: io::Error) -> WritebackError {
+        match self.cleanup_stage_dirs_checked(jdir, replaced_run_dir) {
+            Ok(()) => io_err(context, err),
+            Err(clean_err) => WritebackError::Unfinished {
+                conflicts: Vec::new(),
+                cause: Some(format!("{context}: {err}; cleanup journal dir failed: {clean_err}")),
+                not_restored: Vec::new(),
+            },
+        }
+    }
+
+    /// Clean up staging directories before returning a pre-Prepared `Refused` / `Conflicts` outcome.
+    /// If `jdir` cannot be removed, a `Probing` journal remains on disk, so return `Err(Unfinished)`.
+    fn finish_clean_outcome_before_prepared(
+        &self,
+        jdir: &Path,
+        replaced_run_dir: Option<&Path>,
+        outcome: Outcome,
+    ) -> Result<Outcome, WritebackError> {
+        match self.cleanup_stage_dirs_checked(jdir, replaced_run_dir) {
+            Ok(()) => Ok(outcome),
+            Err(clean_err) => {
+                let conflicts = match outcome {
+                    Outcome::Conflicts(c) => c,
+                    _ => Vec::new(),
+                };
+                Err(WritebackError::Unfinished {
+                    conflicts,
+                    cause: Some(format!("cleanup journal dir failed: {clean_err}")),
+                    not_restored: Vec::new(),
+                })
+            }
+        }
+    }
+
     /// Probe hard-link support in every target directory (deduplicated, using the nearest
     /// existing ancestor for planned new directories) before touching any user file.
     /// Probe names are registered in a `Probing` journal so crash recovery cleans them up.
@@ -357,23 +447,32 @@ impl Writer {
             ops: Vec::new(),
             outcome: None,
         };
-        journal::write(jdir, &probe_journal).map_err(|e| io_err("write probing journal", e))?;
+        if let Err(e) = self.write_journal_checked(jdir, &probe_journal) {
+            return Err(self.fail_before_prepared(jdir, None, "write probing journal", e));
+        }
 
         for (idx, probe) in probes.iter().enumerate() {
             let pdir = if probe.dir.is_empty() {
                 req.root.clone()
             } else {
                 if let Err(reason) = check_parents_live(&req.root, real_root, &format!("{}/x", probe.dir)) {
-                    cleanup_stage_dirs(jdir, None);
+                    if let Err(clean_err) = self.cleanup_stage_dirs_checked(jdir, None) {
+                        return Err(WritebackError::Unfinished {
+                            conflicts: Vec::new(),
+                            cause: Some(format!("cleanup journal dir failed: {clean_err}")),
+                            not_restored: Vec::new(),
+                        });
+                    }
                     return Ok(Some(Refusal { path: probe.dir.clone(), reason }));
                 }
                 join_rel(&req.root, &probe.dir)
             };
             let src_path = pdir.join(&probe.src);
             let dst_path = pdir.join(&probe.dst);
+            let src_rel = probe_rel(&probe.dir, &probe.src);
+            let dst_rel = probe_rel(&probe.dir, &probe.dst);
             if let Err(e) = OpenOptions::new().write(true).create_new(true).open(&src_path) {
-                cleanup_stage_dirs(jdir, None);
-                return Err(io_err("create hard-link probe", e));
+                return Err(self.fail_before_prepared(jdir, None, "create hard-link probe", e));
             }
             self.fire_probe_link(&probe.dir, &dst_path);
             let link_res = if self.force_no_hard_links(&probe.dir) {
@@ -387,22 +486,43 @@ impl Writer {
                     self.maybe_crash(CrashPoint::AfterProbeLinked(idx))?;
                     #[cfg(not(test))]
                     let _ = idx;
-                    if let Err(e) = self.retry_io_raw(|| fs::remove_file(&dst_path)) {
-                        let _ = self.retry_io_raw(|| fs::remove_file(&src_path));
-                        return Err(io_err("remove hard-link probe dst", e));
+                    if let Err(dst_err) = self.remove_probe_path(&dst_path) {
+                        let mut not_restored = vec![dst_rel.clone()];
+                        let cause = match self.remove_probe_path(&src_path) {
+                            Ok(()) => format!("remove hard-link probe {dst_rel}: {dst_err}"),
+                            Err(src_err) => {
+                                not_restored.push(src_rel.clone());
+                                format!("remove hard-link probe {dst_rel}: {dst_err}; remove hard-link probe {src_rel}: {src_err}")
+                            }
+                        };
+                        return Err(WritebackError::Unfinished { conflicts: Vec::new(), cause: Some(cause), not_restored });
                     }
-                    if let Err(e) = self.retry_io_raw(|| fs::remove_file(&src_path)) {
-                        return Err(io_err("remove hard-link probe src", e));
+                    if let Err(src_err) = self.remove_probe_path(&src_path) {
+                        return Err(WritebackError::Unfinished {
+                            conflicts: Vec::new(),
+                            cause: Some(format!("remove hard-link probe {src_rel}: {src_err}")),
+                            not_restored: vec![src_rel],
+                        });
                     }
                 }
                 Err(err) => {
                     // Only remove `src` which we created via create_new; never remove `dst`
                     // because hard_link failed (e.g. AlreadyExists means another file owns `dst`).
-                    if let Err(rm_err) = self.retry_io_raw(|| fs::remove_file(&src_path)) {
-                        return Err(io_err("remove hard-link probe src", rm_err));
+                    if let Err(rm_err) = self.remove_probe_path(&src_path) {
+                        return Err(WritebackError::Unfinished {
+                            conflicts: Vec::new(),
+                            cause: Some(format!("probe hard link failed ({err}); remove hard-link probe {src_rel}: {rm_err}")),
+                            not_restored: vec![src_rel],
+                        });
                     }
-                    cleanup_stage_dirs(jdir, None);
                     if links_unsupported(&err) {
+                        if let Err(clean_err) = self.cleanup_stage_dirs_checked(jdir, None) {
+                            return Err(WritebackError::Unfinished {
+                                conflicts: Vec::new(),
+                                cause: Some(format!("cleanup journal dir failed: {clean_err}")),
+                                not_restored: Vec::new(),
+                            });
+                        }
                         return Ok(Some(Refusal {
                             path: probe.dir.clone(),
                             reason: RefusalReason::HardLinksUnsupported {
@@ -411,7 +531,7 @@ impl Writer {
                             },
                         }));
                     }
-                    return Err(io_err("probe hard link", err));
+                    return Err(self.fail_before_prepared(jdir, None, "probe hard link", err));
                 }
             }
         }
@@ -433,12 +553,16 @@ impl Writer {
         }
 
         // Step 1: Full comparison + capture pre-images (still do not touch user folder).
+        let replaced_run_dir = req.replaced_dir.as_ref().map(|d| d.join(&req.id));
         let pre_dir = jdir.join("pre");
         let new_dir = jdir.join("new");
-        fsutil::ensure_private_dir(&pre_dir).map_err(|e| io_err("create pre dir", e))?;
-        fsutil::ensure_private_dir(&new_dir).map_err(|e| io_err("create new dir", e))?;
+        if let Err(e) = fsutil::ensure_private_dir(&pre_dir) {
+            return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "create pre dir", e));
+        }
+        if let Err(e) = fsutil::ensure_private_dir(&new_dir) {
+            return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "create new dir", e));
+        }
 
-        let replaced_run_dir = req.replaced_dir.as_ref().map(|d| d.join(&req.id));
         let mut conflicts: Vec<Conflict> = Vec::new();
         let mut planned_set: BTreeSet<String> = BTreeSet::new();
         let mut journal_ops: Vec<JournalOp> = Vec::with_capacity(req.changes.len());
@@ -458,8 +582,7 @@ impl Writer {
                         }
                     }
                     Err(e) => {
-                        cleanup_stage_dirs(&jdir, replaced_run_dir.as_deref());
-                        return Err(io_err("stat parent", e));
+                        return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "stat parent", e));
                     }
                     Ok(meta) => {
                         if !meta.is_dir() {
@@ -478,8 +601,7 @@ impl Writer {
             let meta_opt = match fs::symlink_metadata(&target) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                 Err(e) => {
-                    cleanup_stage_dirs(&jdir, replaced_run_dir.as_deref());
-                    return Err(io_err("stat target", e));
+                    return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "stat target", e));
                 }
                 Ok(m) => Some(m),
             };
@@ -516,8 +638,7 @@ impl Writer {
                     let actual_hash = match copy_hashed(&mut file, len, &pre_path) {
                         Ok(h) => h,
                         Err(e) => {
-                            cleanup_stage_dirs(&jdir, replaced_run_dir.as_deref());
-                            return Err(io_err("capture pre-image", e));
+                            return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "capture pre-image", e));
                         }
                     };
                     if Some(actual_hash) != ch.old_hash {
@@ -530,14 +651,22 @@ impl Writer {
                         if let Some(parent) = dst.parent()
                             && let Err(e) = fsutil::ensure_private_dir(parent)
                         {
-                            cleanup_stage_dirs(&jdir, replaced_run_dir.as_deref());
-                            return Err(io_err("create replaced parent", e));
+                            return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "create replaced parent", e));
                         }
-                        let mut pre_file = File::open(&pre_path).map_err(|e| io_err("open pre for replaced", e))?;
-                        let pre_len = pre_file.metadata().map_err(|e| io_err("stat pre for replaced", e))?.len();
+                        let mut pre_file = match File::open(&pre_path) {
+                            Ok(f) => f,
+                            Err(e) => {
+                                return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "open pre for replaced", e));
+                            }
+                        };
+                        let pre_len = match pre_file.metadata() {
+                            Ok(m) => m.len(),
+                            Err(e) => {
+                                return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "stat pre for replaced", e));
+                            }
+                        };
                         if let Err(e) = copy_hashed(&mut pre_file, pre_len, &dst) {
-                            cleanup_stage_dirs(&jdir, replaced_run_dir.as_deref());
-                            return Err(io_err("copy replaced version", e));
+                            return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "copy replaced version", e));
                         }
                         replaced = true;
                     }
@@ -573,8 +702,7 @@ impl Writer {
         }
 
         if !conflicts.is_empty() {
-            cleanup_stage_dirs(&jdir, replaced_run_dir.as_deref());
-            return Ok(Outcome::Conflicts(conflicts));
+            return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), Outcome::Conflicts(conflicts));
         }
 
         // Copy post-images for Add/Modify and re-verify hashes.
@@ -582,21 +710,26 @@ impl Writer {
             if matches!(ch.kind, OpKind::Add | OpKind::Modify) {
                 let src_path = ch.new_source.as_ref().expect("validated new_source");
                 let Some((mut src_file, len)) = workspace_files::open_regular(src_path) else {
-                    cleanup_stage_dirs(&jdir, replaced_run_dir.as_deref());
-                    return Ok(Outcome::Refused(vec![Refusal { path: ch.path.clone(), reason: RefusalReason::SourceMismatch }]));
+                    return self.finish_clean_outcome_before_prepared(
+                        &jdir,
+                        replaced_run_dir.as_deref(),
+                        Outcome::Refused(vec![Refusal { path: ch.path.clone(), reason: RefusalReason::SourceMismatch }]),
+                    );
                 };
                 let post_name = format!("new/{idx}");
                 let post_path = jdir.join(&post_name);
                 let hash = match copy_hashed(&mut src_file, len, &post_path) {
                     Ok(h) => h,
                     Err(e) => {
-                        cleanup_stage_dirs(&jdir, replaced_run_dir.as_deref());
-                        return Err(io_err("copy post-image", e));
+                        return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "copy post-image", e));
                     }
                 };
                 if Some(hash) != ch.new_hash {
-                    cleanup_stage_dirs(&jdir, replaced_run_dir.as_deref());
-                    return Ok(Outcome::Refused(vec![Refusal { path: ch.path.clone(), reason: RefusalReason::SourceMismatch }]));
+                    return self.finish_clean_outcome_before_prepared(
+                        &jdir,
+                        replaced_run_dir.as_deref(),
+                        Outcome::Refused(vec![Refusal { path: ch.path.clone(), reason: RefusalReason::SourceMismatch }]),
+                    );
                 }
                 journal_ops[idx].post = Some(post_name);
             }
@@ -605,7 +738,15 @@ impl Writer {
         let mut planned_dirs: Vec<String> = planned_set.into_iter().collect();
         planned_dirs.sort_by(|a, b| dir_depth(a).cmp(&dir_depth(b)).then_with(|| a.cmp(b)));
 
-        // Step 2: Persist journal (Prepared) and sync pre/new directories.
+        // Step 2: Sync pre/new directories first, then persist journal (Prepared).
+        // Nothing fallible may run between persisting Prepared and entering Step 3.
+        if let Err(e) = self.sync_dir_checked(&pre_dir) {
+            return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "sync pre dir", e));
+        }
+        if let Err(e) = self.sync_dir_checked(&new_dir) {
+            return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "sync new dir", e));
+        }
+
         let mut journal = Journal {
             version: JOURNAL_VERSION,
             id: req.id.clone(),
@@ -619,9 +760,9 @@ impl Writer {
             ops: journal_ops,
             outcome: None,
         };
-        journal::write(&jdir, &journal).map_err(|e| io_err("write prepared journal", e))?;
-        sync_dir(&pre_dir).map_err(|e| io_err("sync pre dir", e))?;
-        sync_dir(&new_dir).map_err(|e| io_err("sync new dir", e))?;
+        if let Err(e) = self.write_journal_checked(&jdir, &journal) {
+            return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "write prepared journal", e));
+        }
 
         #[cfg(test)]
         self.maybe_crash(CrashPoint::AfterJournal)?;
@@ -689,7 +830,7 @@ impl Writer {
 
         // Step 4: Finalize.
         for parent in &touched_parents {
-            if let Err(e) = sync_dir(parent) {
+            if let Err(e) = self.sync_dir_checked(parent) {
                 let not_restored = ctx.journal.ops.iter().map(|o| o.path.clone()).collect();
                 return Err(WritebackError::Unfinished {
                     conflicts: Vec::new(),
@@ -703,7 +844,7 @@ impl Writer {
 
         ctx.journal.state = JournalState::Applied;
         ctx.journal.outcome = Some("forward".to_string());
-        if let Err(e) = journal::write(ctx.jdir, ctx.journal) {
+        if let Err(e) = self.write_journal_checked(ctx.jdir, ctx.journal) {
             let not_restored = ctx.journal.ops.iter().map(|o| o.path.clone()).collect();
             return Err(WritebackError::Unfinished {
                 conflicts: Vec::new(),
