@@ -674,7 +674,7 @@
   border: 1px solid var(--ao-border-hairline);
   background: var(--ao-bg-surface);
   color: var(--ao-text-primary);
-  font-size: var(--ao-fs-caption, 11px);
+  font-size: var(--ao-fs-caption);
   white-space: nowrap;
   pointer-events: none;
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
