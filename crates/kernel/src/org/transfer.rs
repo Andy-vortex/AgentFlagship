@@ -23,6 +23,8 @@ pub const FORMAT: &str = "agentflagship-org-v1";
 const FORMAT_FAMILY: &str = "agentflagship-org-v";
 /// The document itself nests five deep (`positions[0].grants.roles`).
 const MAX_DEPTH: usize = 8;
+/// The fields of the document that hold others: what the place of a refusal is made of.
+const PARTS: [&str; 7] = ["rules", "positions", "departments", "members", "grants", "duties", "limits"];
 
 /// An export file after its shape was checked; the rules of a whole organization come with `check`.
 pub struct Document {
@@ -114,7 +116,7 @@ impl<'de> Visitor<'de> for Strict<'_> {
                 return Err(self.refuse(&self.path, "同一项写了两遍"));
             }
             // A field nobody knows is refused later; its name does not get into the answer.
-            let known = key.len() <= 20 && key.bytes().all(|b| b.is_ascii_alphabetic());
+            let known = PARTS.contains(&key.as_str());
             let path = match (known, self.path.is_empty()) {
                 (false, _) => self.path.clone(),
                 (true, true) => key.clone(),

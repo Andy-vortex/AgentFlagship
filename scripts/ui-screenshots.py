@@ -626,8 +626,8 @@ def scene_org_transfer(s):
         open_()
         changes = tid(s, 'org-import-changes')
         s.page.keyboard.press('End')
-        s.page.wait_for_function("document.querySelector('[data-testid=org-import-changes]').scrollTop > 0")
-        s.page.wait_for_timeout(400)
+        s.page.wait_for_timeout(600)
+        assert changes.evaluate('e => e.scrollTop') > 0
         each_theme(s, lambda theme: s.shot(scene, f'settings-org-transfer-end-{theme}-1440'))
         expect(changes.get_by_role('article', name='删除：总监')).to_have_count(1)
         expect(changes.get_by_role('article', name='新增：复核员')).to_have_count(1)
@@ -1946,13 +1946,14 @@ with sync_playwright() as api:
             scene_shop_try(tried)
             tried.close()
 
-        if not only or 'settings-org-real' in only:
-            bare = Shots(browser, advice, None, clock, 'org-real'); pages.append(bare)
-            scene_org_real(bare)
-            bare.close()
+        # First: it wants the organization as after an upgrade, and leaves it so.
         if not only or 'settings-org-transfer' in only:
             bare = Shots(browser, advice, None, clock, 'org-transfer'); pages.append(bare)
             scene_org_transfer(bare)
+            bare.close()
+        if not only or 'settings-org-real' in only:
+            bare = Shots(browser, advice, None, clock, 'org-real'); pages.append(bare)
+            scene_org_real(bare)
             bare.close()
         if not only or 'settings-org' in only:
             org = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'demo';", 'org'); pages.append(org)

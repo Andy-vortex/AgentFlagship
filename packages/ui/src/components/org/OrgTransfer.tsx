@@ -196,7 +196,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
       </div>
       <div className="px-5 py-4 space-y-2">
         {ask.duties && tick('duties', '职责文字我都看过了（它们会写进成员收到的说明里）')}
-        {ask.permissions && tick('permissions', `权限和人员安排我都看过了${ask.wider ? `，包括标出的 ${ask.wider} 处放宽` : ''}`)}
+        {ask.permissions && tick('permissions', `权限和人员安排我都看过了${ask.wider ? `，包括标出的 ${ask.wider} 处（放宽了或要留意的）` : ''}`)}
         <div className="flex justify-end gap-2">
           <button type="button" data-testid="org-import-cancel" disabled={busy} onClick={onClose} className={button}>不导入</button>
           <button
