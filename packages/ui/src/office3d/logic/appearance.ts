@@ -88,7 +88,7 @@ export function characterKeyOf(model: CharacterModel): string {
 export const TOP_COLORS: ReadonlyArray<[variant: string, label: string, hex: string]> = [
   ['red', '红色上衣', '#d9534f'], ['orange', '橙色上衣', '#ee8a3c'], ['yellow', '黄色上衣', '#efc54a'],
   ['green', '绿色上衣', '#58ad68'], ['teal', '青色上衣', '#2fa197'], ['sky', '天蓝上衣', '#6cb6e4'],
-  ['blue', '蓝色上衣', '#4a76cf'], ['indigo', '靛蓝上衣', '#5b5bb6'], ['purple', '紫色上衣', '#9a6ad4'],
+  ['blue', '蓝色卫衣', '#4a76cf'], ['indigo', '靛蓝上衣', '#5b5bb6'], ['purple', '紫色上衣', '#9a6ad4'],
   ['pink', '粉色上衣', '#e98db3'], ['white', '白色上衣', '#e9ecf2'], ['charcoal', '炭灰上衣', '#4b505c'],
 ];
 

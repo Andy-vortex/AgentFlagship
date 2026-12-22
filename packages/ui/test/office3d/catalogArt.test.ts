@@ -19,17 +19,21 @@ test('the copy of the catalog is the kernel\'s own file', () => {
   assert.deepEqual(CATALOG, JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')));
 });
 
-test('catalog 2027.2: all 216 items have art, the 6 room expansions too: the office draws those rooms', () => {
-  assert.equal(CATALOG.items.length, 216);
+test('catalog 2027.2: all 217 items have art, the 6 room expansions too: the office draws those rooms', () => {
+  assert.equal(CATALOG.items.length, 217);
   const keys = placeholderAssetKeys(CATALOG.items);
   assert.deepEqual(keys, []);
   assert.deepEqual(CATALOG.items.filter(i => catalogArt(i).kind === 'room').map(i => i.assetKey), ROOMS);
   assert.equal(catalogArt({ category: 'room', assetKey: 'room.basement.default' }).kind, 'placeholder', 'a room this build does not draw');
-  // Every character, every piece of clothing, all 78 furniture items and all 37 pieces of decor have art.
+  // Every character, every piece of clothing, all 78 furniture items and all 38 pieces of decor have art.
   for (const item of CATALOG.items) {
     if (item.category === 'character' || item.category === 'apparel' || item.category === 'furniture' || item.category === 'decor') assert.ok(!isPlaceholder(item), item.id);
   }
   assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, 78);
+});
+
+test('a piece of clothing has one name: the catalog\'s, in the appearance registry too', () => {
+  for (const item of CATALOG.items.filter(i => i.category === 'apparel')) assert.equal(APPEARANCE_REGISTRY[item.assetKey]?.label, item.name, item.id);
 });
 
 test('furniture keys map to the licensed models (never the desk set), by the catalog naming', () => {

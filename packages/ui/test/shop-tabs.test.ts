@@ -157,7 +157,7 @@ test('a long tab can be narrowed: clothes by slot, furniture by zone, decor by p
   const groups = (tab: 'apparel' | 'furniture' | 'decor' | 'room' | 'character') => shopGroups(itemsForTab(CATALOG, tab)).map(g => `${g.label} ${g.count}`);
   assert.deepEqual(groups('apparel'), ['上衣 14', '下装 9', '头饰 25', '脸部饰品 14', '工位摆件 9', '手持 16']);
   assert.deepEqual(groups('furniture'), ['办公 16', '休息 33', '茶水 12', '摆设 17']);
-  assert.deepEqual(groups('decor'), ['地板 9', '墙面 11', '灯光 8', '窗景 9']);
+  assert.deepEqual(groups('decor'), ['地板 9', '墙面 12', '灯光 8', '窗景 9']);
   assert.deepEqual([groups('room'), groups('character')], [[], []], 'nothing to choose between');
   const furniture = itemsForTab(CATALOG, 'furniture');
   assert.ok(itemsInGroup(furniture, 'pantry').every(i => i.zone === 'pantry'));

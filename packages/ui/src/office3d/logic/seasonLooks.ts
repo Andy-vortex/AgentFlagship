@@ -12,10 +12,10 @@ type Row<S> = readonly [key: string, label: string, shape: S, color: string, acc
 
 /** Colours of tops and bottoms only seasonal items have: a default look is never picked from these. */
 export const SEASON_TOPS: ReadonlyArray<readonly [variant: string, label: string, hex: string]> = [
-  ['new-year', '新年红上衣', '#c62f36'], ['pine', '圣诞绿上衣', '#2f7d54'],
+  ['new-year', '新春红上衣', '#c62f36'], ['pine', '松绿上衣', '#2f7d54'],
 ];
 export const SEASON_BOTTOMS: ReadonlyArray<readonly [variant: string, label: string, hex: string]> = [
-  ['coral', '珊瑚粉下装', '#e08a7c'],
+  ['coral', '珊瑚色短裤', '#e08a7c'],
 ];
 
 export const SEASON_HEADWEAR: readonly Row<SeasonHeadShape>[] = [
@@ -24,14 +24,14 @@ export const SEASON_HEADWEAR: readonly Row<SeasonHeadShape>[] = [
   ['straw-hat.natural', '草帽', 'straw-hat', '#ecc97c', '#3f8fd1'],
 ];
 export const SEASON_FACEWEAR: readonly Row<SeasonFaceShape>[] = [
-  ['glasses.star', '星星眼镜', 'glasses-star', '#f5b928', '#3e5fae'],
+  ['glasses.star', '星星墨镜', 'glasses-star', '#f5b928', '#3e5fae'],
 ];
 export const SEASON_HANDHELD: readonly Row<SeasonHandShape>[] = [
   ['red-envelope.fortune', '红包', 'red-envelope', '#d8322f', '#f4c14b'],
-  ['candied-haws.red', '冰糖葫芦', 'candied-haws', '#d42f2f', '#d9b27c'],
-  ['mooncake.lotus', '月饼', 'mooncake', '#d9964a', '#f6c65b'],
+  ['candied-haws.red', '糖葫芦', 'candied-haws', '#d42f2f', '#d9b27c'],
+  ['mooncake.lotus', '莲蓉月饼', 'mooncake', '#d9964a', '#f6c65b'],
   ['candy-cane.red', '拐杖糖', 'candy-cane', '#fbf7f2', '#d8383c'],
-  ['popsicle.orange', '冰棍', 'popsicle', '#ff9d5c', '#fff0dc'],
+  ['popsicle.orange', '橙子冰棍', 'popsicle', '#ff9d5c', '#fff0dc'],
   ['watermelon.red', '西瓜', 'watermelon', '#ee5253', '#3f9b58'],
   ['dango.tricolour', '三色团子', 'dango', '#f7a8bd', '#9ccb84'],
   ['pumpkin-bucket.orange', '南瓜糖桶', 'pumpkin-bucket', '#ef8a30', '#3c2a24'],

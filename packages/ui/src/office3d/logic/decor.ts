@@ -18,7 +18,7 @@ const SLOTS_COVER_ALL: Record<DecorSlot, true> = { floor: true, wall: true, ligh
 void SLOTS_COVER_ALL;
 
 export type FloorPattern = 'planks' | 'carpet' | 'tiles' | 'checker' | 'herringbone' | 'terrazzo' | 'sand';
-export type WallPattern = 'dots' | 'leaves' | 'clouds' | 'petals' | 'stripes' | 'brick' | 'panel' | 'chalk' | 'books' | 'plants' | 'snowflakes';
+export type WallPattern = 'dots' | 'leaves' | 'clouds' | 'petals' | 'stripes' | 'brick' | 'panel' | 'chalk' | 'books' | 'plants' | 'snowflakes' | 'halloween';
 export type LightFixture = 'none' | 'stars' | 'neon' | 'lanterns' | 'pendants';
 /** Views of a time of the year (scene/seasonPaint.ts). */
 export type SeasonWindowScene = 'fireworks' | 'full-moon' | 'blossom';
@@ -88,6 +88,7 @@ const WALLS: readonly WallDecor[] = [
   { key: 'decor.wall-bookshelf.oak', slot: 'wall', label: '书墙', pattern: 'books', tones: ['#b98a5e', '#d8ab7a', '#8a6343'] },
   { key: 'decor.wall-plants.ivy', slot: 'wall', label: '绿植墙', pattern: 'plants', tones: ['#4f8a55', '#6fae6a', '#95c97f', '#3c6f47'] },
   { key: 'decor.wall-snowflake.blue', slot: 'wall', label: '雪花墙面', pattern: 'snowflakes', tones: ['#b9d3ec', '#f7fbff', '#8fb4d8'] },
+  { key: 'decor.wall-halloween.lavender', slot: 'wall', label: '万圣夜墙面', pattern: 'halloween', tones: ['#c9b8e6', '#faf6ff', '#8d74bd', '#54407f', '#f2913a', '#ffe08a'] },
 ];
 
 const LIGHTS: readonly LightDecor[] = [

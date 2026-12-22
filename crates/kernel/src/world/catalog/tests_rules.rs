@@ -81,7 +81,7 @@ fn pet_item() -> Value {
 fn the_2027_2_items_use_the_new_fields_where_they_belong() {
     let loaded_catalog = load().unwrap();
     assert!(check(loaded_catalog).is_empty());
-    assert_eq!(loaded_catalog.items.len(), 216);
+    assert_eq!(loaded_catalog.items.len(), 217);
     assert_eq!(loaded_catalog.sets.as_ref().map(Vec::len), Some(18));
     for item in &loaded_catalog.items {
         assert!(item.decorative.is_none());
@@ -112,13 +112,13 @@ fn every_season_has_apparel_furniture_and_decor_and_a_set() {
         let sold: Vec<&Item> = items.iter().filter(|i| i.availability.as_ref().is_some_and(|a| a.from == from && a.to == to)).collect();
         seasonal += sold.len();
         assert!(sold.len() >= 3, "{set}: {} items", sold.len());
-        for category in [Category::Apparel, Category::Furniture] {
+        for category in [Category::Apparel, Category::Furniture, Category::Decor] {
             assert!(sold.iter().any(|i| i.category == category), "{set}: {category:?}");
         }
         assert!(sold.iter().filter(|i| i.sets.iter().flatten().any(|s| s == set)).count() >= 2, "{set}");
     }
     assert_eq!(seasonal, items.iter().filter(|i| i.availability.is_some()).count(), "no item has dates of its own");
-    assert_eq!(seasonal, 38);
+    assert_eq!(seasonal, 39);
 }
 
 #[test]

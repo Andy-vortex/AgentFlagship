@@ -5,7 +5,7 @@
 // recorder.
 import type { FloorDecor, FloorShades, WallDecor, WindowScene } from '../logic/decor.ts';
 import { mixHex, type SkyState } from '../logic/lighting.ts';
-import { paintSand, paintSeasonView, snowflakeWall } from './seasonPaint.ts';
+import { halloweenWall, paintSand, paintSeasonView, snowflakeWall } from './seasonPaint.ts';
 
 /** The part of a 2D canvas context the painters use. */
 export type Paint = CanvasRenderingContext2D;
@@ -539,6 +539,9 @@ export function paintWall(c: Paint, w: number, h: number, d: WallDecor): void {
       break;
     case 'snowflakes':
       snowflakeWall(c, w, h, d);
+      break;
+    case 'halloween':
+      halloweenWall(c, w, h, d);
       break;
   }
 }

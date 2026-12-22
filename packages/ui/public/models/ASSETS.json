@@ -3218,6 +3218,9 @@
     },
     "decor.window-view.fireworks": {
       "kind": "procedural"
+    },
+    "decor.wall-halloween.lavender": {
+      "kind": "procedural"
     }
   }
 }

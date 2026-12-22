@@ -1,4 +1,4 @@
-// Decor of a time of the year (block SW-E): a beach for a floor, a wall of snowflakes and three views out of the
+// Decor of a time of the year (block SW-E): a beach for a floor, walls of snowflakes and of small ghosts, and three views out of the
 // windows. scene/decorPaint.ts hands these on to here and lends its brushes; the same rules hold (a fixed seed, no
 // words, no files). Covered by test/office3d/decor.test.ts.
 import { hexToRgb, luminance } from '../logic/contrast.ts';
@@ -83,6 +83,85 @@ export function snowflakeWall(c: Paint, w: number, h: number, d: WallDecor): voi
         for (const k of [0, 0.3, 0.58]) poly(c, accent, [[px - s * (0.36 - k * 0.32), y - s * k], [px + s * (0.36 - k * 0.32), y - s * k], [px, y - s * (k + 0.42)]]);
         poly(c, light, [[px - s * 0.1, y - s * 0.8], [px + s * 0.1, y - s * 0.8], [px, y - s]]);
       });
+    }
+  });
+}
+
+/** A bat with its wings spread, `r` from the middle to a wing tip, seen from the front with two bright eyes. */
+function bat(c: Paint, color: string, eyes: string, x: number, y: number, r: number, turn: number): void {
+  const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+  const at = (px: number, py: number) => [x + (px * cos - py * sin) * r, y + (px * sin + py * cos) * r] as const;
+  poly(c, color, [
+    at(0, -0.08), at(-0.3, -0.2), at(-0.62, -0.46), at(-1, -0.3), at(-0.82, -0.02), at(-0.66, 0.2), at(-0.5, 0.06), at(-0.32, 0.3), at(-0.18, 0.14),
+    at(0, 0.42), at(0.18, 0.14), at(0.32, 0.3), at(0.5, 0.06), at(0.66, 0.2), at(0.82, -0.02), at(1, -0.3), at(0.62, -0.46), at(0.3, -0.2),
+  ]);
+  blob(c, color, ...at(0, -0.12), r * 0.21, r * 0.23, turn);
+  for (const s of [-1, 1]) {
+    poly(c, color, [at(s * 0.03, -0.26), at(s * 0.2, -0.2), at(s * 0.17, -0.5)]);
+    blob(c, eyes, ...at(s * 0.085, -0.14), r * 0.05);
+  }
+}
+
+/** A round little ghost with a wavy hem, short arms and pink cheeks; it holds nothing and frightens nobody. */
+function ghost(c: Paint, color: string, ink: string, x: number, y: number, r: number, lean: number): void {
+  const at = (px: number, py: number) => [x + (px + (py + 0.3) * lean) * r, y + py * r] as const;
+  const top = Array.from({ length: 13 }, (_, k) => at(-Math.cos((k / 12) * Math.PI) * 0.78, -0.3 - Math.sin((k / 12) * Math.PI) * 0.8));
+  const hem = Array.from({ length: 25 }, (_, k) => at(0.86 - (k / 24) * 1.72, 1.02 + Math.cos((k / 24) * Math.PI * 6) * 0.14));
+  poly(c, color, [...top, ...hem]);
+  for (const s of [-1, 1]) {
+    blob(c, color, ...at(s * 0.92, 0.16), r * 0.27, r * 0.17, s * -0.6);
+    blob(c, ink, ...at(s * 0.27, -0.34), r * 0.105, r * 0.16);
+    blob(c, '#ffffff', ...at(s * 0.27 + 0.035, -0.4), r * 0.038);
+    blob(c, '#ff9db0', ...at(s * 0.5, -0.08), r * 0.13, r * 0.08);
+  }
+  blob(c, ink, ...at(0, -0.05), r * 0.09, r * 0.115);
+}
+
+/** A pumpkin in five lobes with a carved, laughing face; `r` is half its width and it stands on `y`. */
+function jackOLantern(c: Paint, color: string, light: string, x: number, y: number, r: number, face: boolean): void {
+  const [dark, mid] = [mixHex(color, '#8a3b12', 0.35), y - r * 0.72];
+  line(c, '#5f7d3c', r * 0.2, [[x, mid - r * 0.6], [x + r * 0.05, mid - r * 0.86], [x + r * 0.22, mid - r * 0.98]]);
+  for (const [dx, rx, tone] of [[-0.66, 0.36, dark], [0.66, 0.36, dark], [-0.36, 0.4, color], [0.36, 0.4, color]] as const) blob(c, tone, x + dx * r, mid, rx * r, r * 0.66);
+  blob(c, mixHex(color, '#ffd9a0', 0.22), x, mid, r * 0.36, r * 0.72);
+  if (!face) return;
+  for (const s of [-1, 1]) poly(c, light, [[x + s * r * 0.5, mid - r * 0.04], [x + s * r * 0.14, mid - r * 0.04], [x + s * r * 0.34, mid - r * 0.38]]);
+  poly(c, light, ([[-0.62, 0.12], [-0.3, 0.24], [-0.18, 0.16], [-0.06, 0.27], [0.1, 0.27], [0.2, 0.18], [0.32, 0.24], [0.62, 0.12], [0.36, 0.46], [0.12, 0.54], [0.06, 0.42], [-0.08, 0.42], [-0.14, 0.54], [-0.36, 0.46]] as const)
+    .map(([px, py]) => [x + px * r, mid + py * r] as const));
+}
+
+/** Bats and small ghosts under a paper chain of pumpkins, and a row of pumpkins laughing on the rail. */
+export function halloweenWall(c: Paint, w: number, h: number, d: WallDecor): void {
+  const [base, light, accent, night, orange, glow] = d.tones;
+  const rnd = seeded(1031);
+  paintedWall(c, w, h, d, () => {
+    // Soft clouds and stars behind everything.
+    c.globalAlpha = 0.35;
+    for (let i = 0; i < 7; i++) {
+      const x = (i + 0.2 + rnd() * 0.5) * (w / 7);
+      wrapX(w, x, 80, px => cloud(c, mixHex(base, light, 0.6), px, h * (0.3 + (i % 3) * 0.12), 36 + (i % 2) * 8));
+    }
+    c.globalAlpha = 1;
+    for (let i = 0; i < 26; i++) {
+      const [x, y] = [rnd() * w, h * (0.17 + rnd() * 0.42)];
+      wrapX(w, x, 8, px => star(c, i % 3 ? light : glow, px, y, 3.4 + (i % 4)));
+    }
+    // The chain: a cord in four swags, a small pumpkin at each low point and flags between them.
+    const swag = (x: number) => 26 + Math.sin(((x % (w / 4)) / (w / 4)) * Math.PI) * 34;
+    line(c, night, 3, Array.from({ length: 65 }, (_, k) => [(k / 64) * w, swag((k / 64) * w)] as const));
+    for (let i = 0; i < 4; i++) {
+      for (const f of [0.14, 0.3, 0.7, 0.86]) {
+        const x = (i + f) * (w / 4);
+        poly(c, f === 0.3 || f === 0.86 ? accent : orange, [[x - 14, swag(x - 14)], [x + 14, swag(x + 14)], [x, swag(x) + 32]]);
+      }
+      jackOLantern(c, orange, glow, (i + 0.5) * (w / 4), swag((i + 0.5) * (w / 4)) + 40, 21, false);
+    }
+    for (const [x, y, r, turn] of [[0.07, 0.36, 44, -0.16], [0.35, 0.29, 34, 0.14], [0.57, 0.43, 46, 0.1], [0.86, 0.31, 38, -0.12]] as const) wrapX(w, x * w, r, px => bat(c, night, glow, px, y * h, r, turn));
+    for (const [x, y, r, lean] of [[0.215, 0.415, 38, 0.14], [0.455, 0.345, 28, -0.16], [0.72, 0.41, 40, -0.12], [0.975, 0.44, 30, 0.16]] as const) wrapX(w, x * w, r * 1.3, px => ghost(c, light, night, px, y * h, r, lean));
+    // Two big ones that laugh and a small one beside each, on the rail.
+    for (let i = 0; i < 4; i++) {
+      const x = (i + 0.5) * (w / 4);
+      jackOLantern(c, orange, glow, x, h * 0.704, 40, true);
+      jackOLantern(c, mixHex(orange, '#ffd9a0', 0.35), glow, x + (i % 2 ? -62 : 62), h * 0.704, 23, false);
     }
   });
 }

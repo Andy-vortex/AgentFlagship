@@ -130,6 +130,30 @@ mod tests {
         assert_eq!(winter.text(), "12 月 1 日—2 月 15 日");
     }
 
+    /// The day for tests decides about sales and nothing else, so it is read in this one file.
+    #[test]
+    fn the_day_for_tests_is_read_in_one_place() {
+        let mut found = Vec::new();
+        let mut folders = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    // Not written out here, or this test would count itself.
+                    let uses = text.matches(TEST_DAY_ENV).count() + text.matches("var(TEST_DAY_ENV)").count();
+                    if uses > 0 {
+                        found.push((path.file_name().unwrap().to_string_lossy().into_owned(), uses));
+                    }
+                }
+            }
+        }
+        // Its name once, and reading it once (this line and the search above name the constant only).
+        assert_eq!(found, [("season.rs".to_string(), 3)]);
+    }
+
     #[test]
     fn the_day_is_the_wall_clocks_not_utcs() {
         // 2026-11-30 16:00 UTC is midnight of 1 December in Shanghai and still November in London and New York.
