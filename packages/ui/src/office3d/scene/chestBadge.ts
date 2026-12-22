@@ -1,6 +1,6 @@
 // The position badge on a person's chest (block U16): a card in the position's colour with the position's shape in
 // white (org/badgeShapes.ts), on a lanyard. The shape tells the position, the colour only helps; from afar the card
-// is larger and the lanyard goes. All badges are one InstancedMesh of one box, so they cost one draw call however many
+// is larger and the lanyard goes. All badges are one InstancedMesh of one flat square, so they cost one draw call however many
 // people wear one, none to the shadow pass, and nothing at all when nobody has a position. Drawn with the shader
 // program of the desk screens, like the confetti: no program of its own. Cosmetic: what is worn comes from
 // logic/positions.ts and says nothing about what a member may do. test/office3d/chestBadge.test.ts.
@@ -44,15 +44,11 @@ function piecesOf(shape: BadgeShape): readonly Piece[] {
 }
 const STRAPS = 2;
 
-/** A unit box without its back, which is never seen. */
+/** The front of a unit box: a badge is too thin for its sides to show, and nobody sees its back. */
 export function badgeGeometry(): THREE.BufferGeometry {
-  const box = new THREE.BoxGeometry(1, 1, 1);
-  const normal = box.getAttribute('normal');
-  const index = [...box.index!.array].filter((_, i, all) => normal.getZ(all[i - (i % 3)]) > -0.5);
-  box.setIndex(index);
-  box.clearGroups();
-  box.deleteAttribute('uv');
-  return box;
+  const front = new THREE.PlaneGeometry(1, 1).translate(0, 0, 0.5);
+  front.deleteAttribute('uv');
+  return front;
 }
 
 /** The chest of one person: the bone the badge follows and where its front is in that bone's space. */
@@ -112,7 +108,7 @@ const DRAWINGS = Object.fromEntries((Object.keys(BADGE_SHAPES) as BadgeShape[]).
   const near = pieces.map(place);
   return [shape, { near, far: near.slice(0, -STRAPS).map((m) => AFAR.clone().multiply(m)), colors: pieces.map((p) => p.color) }];
 })) as unknown as Readonly<Record<BadgeShape, Drawing>>;
-/** The most boxes one badge takes: the budget of a full office counts on it (scripts/verify-office3d-perf.mjs). */
+/** The most squares one badge takes: the budget of a full office counts on it (scripts/verify-office3d-perf.mjs). */
 export const MOST_PIECES = Math.max(...Object.values(DRAWINGS).map((d) => d.near.length));
 
 export interface Worn { color: string; shape: BadgeShape }

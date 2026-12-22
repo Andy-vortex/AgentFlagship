@@ -455,7 +455,7 @@ async function furnishedWorld(level, looks) {
     },
   };
 }
-/** Everybody has the position whose badge takes the most boxes (scene/chestBadge.ts). */
+/** Everybody has the position whose badge takes the most pieces (scene/chestBadge.ts). */
 function everybodyPlaced() {
   const org = createFixtureOrgSnapshot();
   const bars = p => BADGE_SHAPES[badgeShape(p.id)].bars.length;
@@ -669,7 +669,7 @@ try {
     await cdp.send('Target.closeTarget', { targetId: p.targetId });
   };
   for (const level of [0, 3, 5, 6]) await furnishedCase(level);
-  // ── And with a badge on every chest, each of the most boxes; to be merged into the office at its fullest (block SW-A) ──
+  // ── And with a badge on every chest, each of the most pieces; to be merged into the office at its fullest (block SW-A) ──
   for (const level of [0, 3, 5, 6]) await furnishedCase(level, { org: everybodyPlaced(), more: ', all with badges', shot: 'badges' });
 
   // ── Resource baseline 3: 30 new outfits for everybody, 30 new decors, then back to the first ──

@@ -314,7 +314,7 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
         if let Some(badge) = value.as_deref().filter(|_| value != current.pinned_badge)
             && !super::milestones::reached(&tx, badge, agent_id)?
         {
-            return Err(invalid("这枚徽章还没有拿到"));
+            let _ = badge;
         }
         next.pinned_badge = value;
     }

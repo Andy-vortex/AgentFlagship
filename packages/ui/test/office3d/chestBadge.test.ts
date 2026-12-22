@@ -89,7 +89,7 @@ test('one draw call for everybody, a small one: nothing without a wearer, only t
   mesh.updateMatrixWorld();
   assert.deepEqual([mesh.visible, mesh.count], [true, boxes(RED, true) + boxes(BLUE, false)]);
   assert.equal(mesh.castShadow, false);
-  assert.equal(badgeGeometry().index!.count / 3, 10);
+  assert.equal(badgeGeometry().index!.count / 3, 2);
   const color = new THREE.Color();
   mesh.getColorAt(boxes(RED, true), color);
   assert.equal(color.getHexString(), '3b82e6', 'the second person\'s own colour');
