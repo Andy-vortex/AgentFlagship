@@ -26,8 +26,8 @@
 // Then the worst cases, under the very same caps: everybody wears the heaviest thing in every place, the room has
 // its heaviest decor, and both at once, in the smallest and the largest offices; the same with every kind of furniture put
 // out, from a kernel world (layout.placements, layout.decor), on levels 0, 3, 5 and 6. Then closer, where the full versions
-// of people and things are drawn: from the usual view to the closest at every place of the room, the highest count of all
-// frames on the way. After dressing everybody anew 30 times, and redecorating 30 times, the
+// of people and things are drawn: from the usual view and from as far out as it goes, (with the furniture) also while a milestone is celebrated, and at every
+// place of the room, all the way in: the highest count of all frames on the way. After dressing everybody anew 30 times, and redecorating 30 times, the
 // counts must be exactly those of before. A third page is told that the kernel has no world (404), so the page
 // switches __AO_OFFICE3D_LOOKS__ and __AO_OFFICE3D_DECOR__ decide; BENCH_CHANGE_EVENT makes the view read them again.
 // The numbers go to office3d-perf.json under "worst".
@@ -47,6 +47,7 @@ import { createOfficePlanner, zoneBounds } from '../packages/ui/src/office3d/log
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
+import { MILESTONES } from '../packages/shared/src/world.ts';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const TEAM = 20;
@@ -55,9 +56,10 @@ const CLOCK = 720;
 const VIEW = { width: 1440, height: 900 };
 const SETTLE_SAMPLES = 6;
 const SAMPLE_MS = 500;
-/** Coming closer: this many turns of the wheel (from the usual view to as close as it goes), and every count is read on this many frames after each. */
-const ZOOM_TICKS = 15;
-const ZOOM_FRAMES = 3;
+/** Coming closer: this many turns of the wheel (from the usual view, and from as far out as it goes, to as close as it goes), and every count is read on this many frames after each. */
+const ZOOM_TICKS = 30;
+const FAR_TICKS = 40;
+const ZOOM_FRAMES = 2;
 const TIMEOUT_MS = 120000;
 
 const out = path.resolve(process.argv[2] ?? '');
@@ -338,6 +340,16 @@ const PROGRAM_PROBE = `(() => {
   };
 })();`;
 
+/** Page script: hands the page a milestone as the kernel's own event, a new one every time (each is celebrated once). */
+const CELEBRATE = `(() => {
+  const Native = window.WebSocket, sockets = [], ids = ${JSON.stringify(MILESTONES.filter(m => m.scope === 'company' && m.metric !== 'level').map(m => m.id))};
+  window.WebSocket = class extends Native { constructor(...args) { super(...args); sockets.push(this); } };
+  window.__AO_PERF_CELEBRATE__ = () => {
+    const milestones = [{ id: ids.shift(), agentId: null, achievedAt: 1, backfilled: false, bonus: 0 }];
+    sockets.filter(s => s.readyState === Native.OPEN).at(-1).dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'WORLD_MILESTONE', milestones }) }));
+  };
+})();`;
+
 const RESOURCE_KEYS = ['geometries', 'textures', 'programs'];
 /** renderer.info counts of a steady frame plus the program census taken right after it. */
 async function resources(p, frame) {
@@ -549,13 +561,13 @@ try {
     writeFileSync(path.join(out, `office3d-worst-${name}.png`), Buffer.from(shot.data, 'base64'));
   };
   /**
-   * All the way in: from the usual view as close as it goes, back again, and the same at every place of the room
-   * (keys 1 to 8). The highest value of every count over the frames of the camera's move and over ZOOM_FRAMES frames
+   * All the way in: from the usual view and from as far out as the camera goes, both also while a milestone is
+   * celebrated (confetti, everybody jumps; `party`: only a page with a world is told of one), and from every place of the room (keys 1 to 8). The highest value of every count over the frames of the camera's move and over ZOOM_FRAMES frames
    * after each turn of the wheel: what is drawn is not the most at either end, since on the way the nearest people are
    * drawn in full while the room still fills the picture. The wheel goes to the canvas itself: a name tag under the
    * pointer would keep it.
    */
-  const comeCloser = async (p, name) => {
+  const comeCloser = async (p, name, { party = false } = {}) => {
     const seen = await p.evaluate(`(async () => {
       const view = document.querySelector('[data-testid=office3d]'), canvas = view.querySelector('canvas'), r = canvas.getBoundingClientRect(), seen = [];
       const frames = async (where, tick, n) => {
@@ -566,16 +578,25 @@ try {
         }
       };
       const tiles = [...view.querySelectorAll('[data-testid^=office3d-zone-]')].filter(b => b.getAttribute('aria-disabled') !== 'true');
-      for (const where of ['room', ...tiles.map(b => b.textContent)]) {
-        if (where !== 'room') {
-          tiles.find(b => b.textContent === where).click();
-          const end = performance.now() + 1100;
-          while (performance.now() < end) await frames(where, 0, 1);
+      const wheel = deltaY => canvas.dispatchEvent(new WheelEvent('wheel', { deltaY, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, bubbles: true, cancelable: true }));
+      const move = async (where, ms) => { for (const end = performance.now() + ms; performance.now() < end;) await frames(where, 0, 1); };
+      const celebrating = () => !!document.querySelector('[data-celebrating]');
+      const all = [['room'], ['far out', true], ...(${party} ? [['room, celebrating', false, true], ['far out, celebrating', true, true]] : []), ...tiles.map(b => [b.textContent, false, false, b])];
+      for (const [where, far, party, tile] of all) {
+        if (tile) tile.click();
+        else view.querySelector('[data-testid=office3d-reset-view]').click();
+        await move(where, 1100);
+        if (far) for (let i = 0; i < 20; i++) { wheel(240); await frames(where, 0, 1); }
+        if (party) {
+          window.__AO_PERF_CELEBRATE__();
+          for (let i = 0; i < 60 && !celebrating(); i++) await frames(where, 0, 1);
+          if (!celebrating()) throw new Error('no celebration: ' + where);
         }
-        for (let tick = 0; tick <= ${ZOOM_TICKS}; tick++) {
-          if (tick) canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -240, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, bubbles: true, cancelable: true }));
+        for (let tick = 0; tick <= (far ? ${FAR_TICKS} : ${ZOOM_TICKS}); tick++) {
+          if (tick) wheel(-120);
           await frames(where, tick, ${ZOOM_FRAMES});
         }
+        if (party) while (celebrating()) await frames(where, 'last', 1);
       }
       return seen;
     })()`);
@@ -613,13 +634,13 @@ try {
   // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) ──
   for (const level of [0, 3, 5, 6]) {
     const furnished = await furnishedWorld(level, allIn(worst.heaviest.near));
-    const p = await openPage(cdp, kernel, `${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};`, { world: furnished });
+    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};`, { world: furnished });
     await clickTab(p, '3d');
     const name = `L${level} ${furnished.pieces} pieces, full dress and decor`;
     const at = await steady(p, TEAM, name);
     judge(name, measuredValues(at.frame, at.gpu));
     await picture(p, `L${level}-furnished`);
-    await comeCloser(p, `${name}, coming closer`);
+    await comeCloser(p, `${name}, coming closer`, { party: true });
     await picture(p, `L${level}-furnished-close`);
     if (p.errors.length) failures.push(`page errors (L${level} furnished): ` + p.errors.join(' | '));
     if (p.blocked.length) failures.push(`requests outside 127.0.0.1 (L${level} furnished): ` + p.blocked.join(' '));
@@ -668,7 +689,7 @@ try {
   console.log(`  worst cases (main draw calls, main triangles, geometries, textures, programs, texture bytes)`);
   for (const c of worst.cases) {
     const v = c.values;
-    console.log(`    ${c.name.padEnd(56)}${pad(v.mainCalls, 5)}${pad(v.mainTriangles, 8)}${pad(v.geometries, 5)}${pad(v.textures, 4)}${pad(v.programs, 4)}${pad(v.textureBytes, 10)}${c.failures.length ? '  OVER' : ''}`);
+    console.log(`    ${c.name.padEnd(56)}${pad(v.mainCalls, 5)}${pad(v.mainTriangles, 8)}${pad(v.geometries, 5)}${pad(v.textures, 4)}${pad(v.programs, 4)}${pad(v.textureBytes, 10)}${c.at ? '  most triangles: ' + c.at.mainTriangles : ''}${c.failures.length ? '  OVER' : ''}`);
   }
   for (const c of worst.changes) console.log(`  resource baseline (tolerance 0), 30 ${c.what}: ${fmt(c.before)}; after: ${fmt(c.after)}${c.problems.length ? '  DIFFERS' : ''}`);
   if (failures.length) {
