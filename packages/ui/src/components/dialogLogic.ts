@@ -159,3 +159,12 @@ export function outsideKeyPlan(key: string, insidePanel: boolean, composing: boo
 export function portalTarget<B>(portal: boolean, doc: { body: B | null } | undefined): B | null {
   return portal && doc ? doc.body : null;
 }
+
+/**
+ * Whether the shared dialog layer should stay mounted when its exit animation finishes:
+ * keep it whenever `openNow` is true (reopened on or before the last frame of the fade-out),
+ * and unmount only when it is still closed.
+ */
+export function keepLayerAfterExit(openNow: boolean): boolean {
+  return openNow;
+}

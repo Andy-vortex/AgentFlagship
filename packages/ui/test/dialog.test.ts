@@ -10,6 +10,7 @@ import {
   FOCUSABLE_SELECTOR,
   createDialogStack,
   escapeBelongsToInner,
+  keepLayerAfterExit,
   pickReturnTarget,
   rovingIndex,
   tabWrapTarget,
@@ -211,4 +212,11 @@ test('focus ring: opaque, and at least 3:1 against every background it sits on, 
   }
   // Every focus outline uses the ring.
   assert.equal((css.match(/outline: 2px solid var\(--ao-focus-ring\)/g) ?? []).length, 2);
+});
+
+// ── Layer unmount after exit animation ──
+
+test('keepLayerAfterExit: keeps the layer mounted when reopened, unmounts only when still closed', () => {
+  assert.equal(keepLayerAfterExit(true), true);
+  assert.equal(keepLayerAfterExit(false), false);
 });
