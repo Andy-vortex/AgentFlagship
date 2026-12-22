@@ -41,6 +41,10 @@ export class SceneRuntime {
     this.animate = on;
   }
 
+  setSwing(turn: ((angle: number) => void) | null): void {
+    this.swingTo = turn;
+  }
+
   setMoving(id: string, on: boolean): void {
     if (on) this.moving.add(id);
     else this.moving.delete(id);

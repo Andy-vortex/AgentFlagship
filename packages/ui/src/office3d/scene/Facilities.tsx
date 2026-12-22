@@ -27,12 +27,12 @@ export function Facilities({ places }: { places: readonly FacilityPlace[] }) {
     const { bench, beam } = made;
     if (!bench || !beam) return;
     let last = 0;
-    runtime.swingTo = angle => {
+    runtime.setSwing(angle => {
       if (angle === last) return;
       last = angle;
       bench.setMatrices([swungBench(beam, angle)]);
-    };
-    return () => { runtime.swingTo = null; };
+    });
+    return () => runtime.setSwing(null);
   }, [made, runtime]);
   return (
     <>
