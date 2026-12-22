@@ -237,6 +237,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
     if (input === lastInput.current) return;
     lastInput.current = input;
 
+    const viewKey = `${Math.round(view.width)}x${Math.round(view.height)}`;
     const placements = layoutTags(sized, {
       viewWidth: view.width,
       viewHeight: view.height,
@@ -250,6 +251,10 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
         .join('|'),
       activeBubbleKeys.join(','),
       chipKeys.join(','),
+      // Bubbles and chips keep clear of these as well, also when no tag has to move for them.
+      viewKey,
+      JSON.stringify(obstacles),
+      [...(reserved ?? [])].join(','),
     ].join('#');
     if (key === last.current) return;
     last.current = key;
@@ -362,11 +367,14 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
         el.removeAttribute('data-tier');
       }
     }
+    // The size all this was placed for: after a resize the tags follow with the next frame (scripts/verify-office3d-bubbles.py).
+    layer.current?.setAttribute('data-view', viewKey);
   }, []);
 
   const triggerRelayout = useCallback(() => {
     const call = lastCall.current;
     lastInput.current = '';
+    last.current = '';
     if (call) place(call.anchors, call.view, call.reserved);
   }, [place]);
 

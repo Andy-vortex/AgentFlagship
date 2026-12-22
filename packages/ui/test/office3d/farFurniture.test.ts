@@ -13,10 +13,10 @@ import { madeScene } from '../../src/office3d/scene/madeFurniture.ts';
 import { farViewOf, mergePieces } from '../../src/office3d/scene/placedFurniture.ts';
 
 async function lean(model: string): Promise<THREE.BufferGeometry> {
-  if (isMadeModel(model)) return leanGeometry(bakeModel(madeScene(model), new THREE.Vector3()));
+  if (isMadeModel(model)) return leanGeometry(bakeModel(madeScene(model), new THREE.Vector3()), model);
   const file = readFileSync(new URL('../../public' + model, import.meta.url));
   const { scene } = await new GLTFLoader().parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), '');
-  return leanGeometry(bakeModel(scene, new THREE.Vector3()));
+  return leanGeometry(bakeModel(scene, new THREE.Vector3()), model);
 }
 
 const boxOf = (g: THREE.BufferGeometry, corners: Iterable<number>) => {
@@ -50,9 +50,11 @@ test('from far away every piece keeps its size and all its colours, and all of t
   let [before, after] = [0, 0];
   for (const model of new Set(Object.values(FURNITURE_BY_ASSET_KEY))) {
     const g = await lean(model);
-    const own = [...g.index!.array];
+    // What it draws; what nobody can see (scene/unseen.ts) stands behind that and is there for the shadow.
+    const own = [...g.index!.array].slice(0, Math.min(g.index!.count, g.drawRange.count));
+    const whole = [...g.index!.array];
     const far = farIndex(g);
-    assert.deepEqual([...g.index!.array], own, `${model}: the piece itself is not changed`);
+    assert.deepEqual([...g.index!.array], whole, `${model}: the piece itself is not changed`);
     assert.ok(far.length > 0 && far.length <= own.length && far.length % 3 === 0, `${model}: ${own.length / 3} -> ${far.length / 3}`);
     const [a, b] = [boxOf(g, own), boxOf(g, far)];
     const size = a.min.distanceTo(a.max);

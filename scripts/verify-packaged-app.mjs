@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { directorySize, kernelStartMs, measurementLines, treeMemory } from './app-measure.mjs';
+import { directorySize, kernelStartMs, measurementLines, pageDocumentLine, treeMemory } from './app-measure.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -986,6 +986,39 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       undefined,
       Math.min(5000, remainingMs()),
     );
+
+    // The target carries the app's address as soon as the navigation starts, but a question asked then is
+    // answered only once the new document has taken the old one's place, however long that takes. So wait
+    // for that first. The navigation history names the document that is in place, and the browser process
+    // answers for it: a page whose own thread is stuck cannot hold this step up, it gets past here and
+    // then has to answer within 5 s like any other. This wait and the root marker share one deadline.
+    currentStep = 'wait-app-document';
+    const rootDeadline = Math.min(overallDeadline, Date.now() + uiTimeoutMs);
+    let documentUrl = '';
+    let documentReady = false;
+    while (Date.now() < rootDeadline) {
+      ensureNotTimedOut();
+      ensureAppAlive();
+      const { entries = [], currentIndex = -1 } = await cdp
+        .send('Page.getNavigationHistory', {}, sessionId, Math.min(5000, remainingMs()))
+        .catch((err) => {
+          // The browser's answer while the new document is just taking its place.
+          if (err?.message === 'Not attached to an active page') return {};
+          throw err;
+        });
+      documentUrl = entries[currentIndex]?.url ?? '';
+      documentReady = APP_URL_PATTERN.test(documentUrl);
+      if (documentReady) break;
+      await sleep(50);
+    }
+    if (!documentReady) {
+      ensureNotTimedOut();
+      throw new Error(`步骤 [${currentStep}] 窗口一直没有切换到应用界面的文档（当前文档: ${JSON.stringify(sanitizeLogText(documentUrl))}）${tailText()}`);
+    }
+    startup.documentMs = Date.now() - spawnedAt;
+
+    // Assertion (b): Stable root marker [data-testid="app-shell"] + preload bridge present
+    currentStep = 'assert-ui-root-marker';
     await cdp.send('Runtime.enable', {}, sessionId, Math.min(5000, remainingMs()));
 
     const evaluate = async (expression) => {
@@ -1002,9 +1035,6 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       return res?.result?.value;
     };
 
-    // Assertion (b): Stable root marker [data-testid="app-shell"] + preload bridge present
-    currentStep = 'assert-ui-root-marker';
-    const rootDeadline = Math.min(overallDeadline, Date.now() + uiTimeoutMs);
     let rootSnapshot = null;
     while (Date.now() < rootDeadline) {
       ensureNotTimedOut();
@@ -1238,6 +1268,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
         stopRecord: stopRecord?.summary ?? null,
         kernelShutdown: kernelShutdown?.summary ?? null,
         elapsedMs: Date.now() - startedAt,
+        startup,
         exitInfo,
         error: failedError ? sanitizeLogText(failedError instanceof Error ? failedError.message : String(failedError)) : null,
       };
@@ -1283,6 +1314,24 @@ export function parseCliArgs(argv) {
   return { help: false, targetDir, logDir, totalTimeoutMs, idleMs };
 }
 
+/** What a passed run prints. */
+export function resultLines(result) {
+  return [
+    '[verify-packaged-app] 通过:',
+    `  - executable:     ${result.executable} (${result.executableResolution})`,
+    `  - pageUrl:        ${result.pageUrl}`,
+    `  - kernelPids:     ${result.kernelPids.join(', ')}`,
+    `  - shutdownMethod: ${result.shutdownMethod}`,
+    `  - stopRecord:     ${result.stopRecord}`,
+    `  - kernelShutdown: ${result.kernelShutdown}`,
+    `  - stopMs:         ${result.stopMs} ms`,
+    `  - totalMs:        ${result.totalMs} ms`,
+    `  - exitCode:       ${result.exitCode}`,
+    pageDocumentLine(result),
+    ...measurementLines(result),
+  ];
+}
+
 async function main() {
   let parsed;
   try {
@@ -1301,17 +1350,7 @@ async function main() {
       totalTimeoutMs: parsed.totalTimeoutMs,
       idleMs: parsed.idleMs,
     });
-    console.log('[verify-packaged-app] 通过:');
-    console.log(`  - executable:     ${result.executable} (${result.executableResolution})`);
-    console.log(`  - pageUrl:        ${result.pageUrl}`);
-    console.log(`  - kernelPids:     ${result.kernelPids.join(', ')}`);
-    console.log(`  - shutdownMethod: ${result.shutdownMethod}`);
-    console.log(`  - stopRecord:     ${result.stopRecord}`);
-    console.log(`  - kernelShutdown: ${result.kernelShutdown}`);
-    console.log(`  - stopMs:         ${result.stopMs} ms`);
-    console.log(`  - totalMs:        ${result.totalMs} ms`);
-    console.log(`  - exitCode:       ${result.exitCode}`);
-    for (const line of measurementLines(result)) console.log(line);
+    for (const line of resultLines(result)) console.log(line);
     return 0;
   } catch (error) {
     const msg = sanitizeLogText(error instanceof Error ? error.message : String(error));

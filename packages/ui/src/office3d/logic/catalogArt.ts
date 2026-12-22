@@ -7,6 +7,7 @@
 import { isApparelSlot, type WorldCatalogItem } from '@agent-office/shared/world';
 import { lookupAsset } from './appearance.ts';
 import { lookupDecor, type DecorEntry } from './decor.ts';
+import { ROOM_CHAIN } from './officeWorld.ts';
 import { FURNITURE_MODELS, MADE_MODELS, OPTIONAL_PIECES, SEASON_MODELS, type FurnitureModel } from './furniture.ts';
 
 /** Models that are part of every desk and never sold. */
@@ -188,7 +189,11 @@ export type CatalogArt =
   | { kind: 'wearable'; color: string; place: 'head' | 'face' | 'hand' | 'desk' }
   | { kind: 'furniture'; model: FurnitureModel }
   | { kind: 'decor'; decor: DecorEntry }
+  /** A room expansion this build draws: the office itself grows. */
+  | { kind: 'room' }
   | { kind: 'placeholder' };
+
+const DRAWN_ROOMS: ReadonlySet<string> = new Set(ROOM_CHAIN.map(id => `${id}.default`));
 
 type ArtItem = Pick<WorldCatalogItem, 'category' | 'assetKey' | 'slot' | 'decorSlot'>;
 
@@ -212,7 +217,7 @@ export function catalogArt(item: ArtItem): CatalogArt {
     const decor = lookupDecor(item.assetKey, item.decorSlot);
     return decor ? { kind: 'decor', decor } : { kind: 'placeholder' };
   }
-  // A room expansion has no picture of its own: the office itself grows.
+  if (item.category === 'room' && DRAWN_ROOMS.has(item.assetKey)) return { kind: 'room' };
   return { kind: 'placeholder' };
 }
 

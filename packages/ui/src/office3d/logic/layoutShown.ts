@@ -5,7 +5,8 @@
 import type { FurniturePlacement, FurnitureRotation, WorldLayout } from '@agent-office/shared';
 import type { LayoutRefusal } from '../../world/layoutQueue.ts';
 import type { FurnitureRow } from './companyFurniture.ts';
-import type { GridPlacement } from './furnitureGrid.ts';
+import { checkPlacement, type Blocked, type Footprint, type GridPlacement } from './furnitureGrid.ts';
+import type { OfficePlan } from './officePlan.ts';
 
 export function rotationOf(turns: number): FurnitureRotation {
   return ((((turns % 4) + 4) % 4) * 90) as FurnitureRotation;
@@ -32,6 +33,15 @@ export function outgrownPieces(rows: readonly FurnitureRow[], stored: Pick<World
   return rows.filter(r => kernelHas.has(r.ownedId) && (r.problem === 'outside' || r.problem === 'blocked'));
 }
 
+/** Pieces that were sold with a smaller footprint before (catalog 2027.1), by item id. */
+const SMALLER_BEFORE: Readonly<Record<string, Footprint>> = { 'furniture.design-chair': { w: 1, d: 1 } };
+
+/** Whether an outgrown piece would still stand where it is with the size it had before: then its new size is why it does not, not the room. */
+export function outgrownBySize(row: FurnitureRow, plan: OfficePlan, blocked: Blocked): boolean {
+  const before = Object.prototype.hasOwnProperty.call(SMALLER_BEFORE, row.item.id) ? SMALLER_BEFORE[row.item.id] : null;
+  return !!before && !!row.placement && checkPlacement(plan, blocked, [], { placement: row.placement, footprint: before }) === null;
+}
+
 /** 「绿植」「沙发」等 5 件 */
 export function piecesText(names: readonly string[], shown = 3): string {
   const listed = names.slice(0, shown).map(n => `「${n}」`).join('');
@@ -40,6 +50,18 @@ export function piecesText(names: readonly string[], shown = 3): string {
 
 export function outgrownText(names: readonly string[]): string {
   return `办公室扩建后，${piecesText(names)}原来的位置放不下了，已经收回仓库。`;
+}
+
+/** A piece put away by itself, and whether its own new size is the reason (outgrownBySize). */
+export interface PutAway { name: string; resized: boolean }
+
+export function putAwayText(pieces: readonly PutAway[]): string {
+  const resized = pieces.filter(p => p.resized).map(p => p.name);
+  const others = pieces.filter(p => !p.resized).map(p => p.name);
+  return [
+    others.length ? outgrownText(others) : '',
+    resized.length ? `${piecesText(resized)}的尺寸调整过，原来的位置放不下了，已经先收进仓库。` : '',
+  ].join('');
 }
 
 /** What to say about refused changes: one line for those overtaken by another page, one for each other reason. */

@@ -119,6 +119,31 @@ test('W4: a counter machine stands on a kitchen cabinet in the same cell; other 
   assert.ok(sofa[0].scale < 1, 'the 0.98 wide sofa is made to fit two cells');
 });
 
+test('W6: a rug at the edge of the office lies on the floor whole, elsewhere just where it was put; other pieces do not move', () => {
+  const plan = { origin: { x: -3.6, z: -2.2 }, cell: CELL, gridCols: 18, gridRows: 14 };
+  const put = (id: string, col: number, row: number, turns: number, grid: Parameters<typeof gridPieces>[1] = plan) => {
+    const item = FURNITURE.find(i => i.id === id)!;
+    return gridPieces([{ ownedId: 'own_1', item, model: furnitureModelOf(item.assetKey), footprint: item.footprint!, placement: { ownedId: 'own_1', col, row, turns }, problem: null }], grid)[0];
+  };
+  const { origin, cell } = plan;
+  for (const id of ['furniture.rug-round', 'furniture.rug-rectangle', 'furniture.rug-circle', 'furniture.rug-square', 'furniture.doormat']) {
+    const { w: cols } = FURNITURE.find(i => i.id === id)!.footprint!;
+    for (const turns of [0, 1, 2, 3]) for (const [col, row] of [[0, 0], [18 - cols, 14 - cols], [0, 14 - cols], [18 - cols, 0], [8, 6]]) {
+      const p = put(id, col, row, turns);
+      const size = FURNITURE_MODEL_SIZE[p.model];
+      const [w, d] = (turns % 2 ? [size.d, size.w] : [size.w, size.d]).map(v => (v * p.scale) / 2);
+      const at = `${id} at ${col}, ${row}, turned ${turns}`;
+      assert.ok(p.at.x - w >= origin.x - 1e-9 && p.at.x + w <= origin.x + 18 * cell + 1e-9, at);
+      assert.ok(p.at.z - d >= origin.z - 1e-9 && p.at.z + d <= origin.z + 14 * cell + 1e-9, at);
+      const free = put(id, col, row, turns, { origin, cell }).at;
+      if (col === 8) assert.deepEqual(p.at, free, at);
+      // It still covers the cells it was put on.
+      assert.ok(Math.abs(p.at.x - free.x) <= w && Math.abs(p.at.z - free.z) <= d, at);
+    }
+  }
+  assert.deepEqual(put('furniture.lounge-sofa', 16, 13, 0), put('furniture.lounge-sofa', 16, 13, 0, { origin, cell }));
+});
+
 test('W5: every drawn model bakes into one geometry with the same triangles, standing on the floor, centred', async () => {
   for (const model of DRAWN) {
     const scene = await load(model);

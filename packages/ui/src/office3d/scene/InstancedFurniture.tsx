@@ -38,7 +38,7 @@ export function useBatch(batch: InstanceBatch | null, matrices: readonly THREE.M
 function ModelInstances({ spec, small }: { spec: ModelBatchSpec; small: SmallThings }) {
   const model = useLoadedModel(spec.model);
   const count = spec.matrices.length;
-  const batch = useMemo(() => (model ? modelBatch(model.gltf.scene, model.offset, count, spec.cast) : null), [model, count, spec.cast]);
+  const batch = useMemo(() => (model ? modelBatch(model.gltf.scene, model.offset, count, spec.cast, spec.model) : null), [model, count, spec.cast, spec.model]);
   useBatch(batch, spec.matrices, spec.small ? small : undefined);
   return batch ? <primitive object={batch.object} /> : null;
 }
@@ -116,8 +116,8 @@ export function InstancedFurniture({ plan, desks, screens, pieces, lamps, emptyD
 const NO_MODELS: readonly string[] = [];
 /** Each model baked once; only copies of these geometries are ever drawn. */
 const baked = new WeakMap<LoadedModel, THREE.BufferGeometry>();
-function bakedOf(model: LoadedModel): THREE.BufferGeometry {
-  const hit = baked.get(model) ?? leanGeometry(bakeModel(model.gltf.scene, model.offset));
+function bakedOf(path: string, model: LoadedModel): THREE.BufferGeometry {
+  const hit = baked.get(model) ?? leanGeometry(bakeModel(model.gltf.scene, model.offset), path);
   baked.set(model, hit);
   return hit;
 }
@@ -126,7 +126,7 @@ function bakedOf(model: LoadedModel): THREE.BufferGeometry {
 export function PlacedFurniture({ pieces }: { pieces: readonly PieceView[] }) {
   const kinds = [...new Set(pieces.map(p => p.model))].sort().join('\n');
   const models = useLoadedModels(useMemo(() => (kinds ? kinds.split('\n') : NO_MODELS), [kinds]));
-  const geometries = useMemo(() => mergePieces(pieces, new Map([...models].map(([path, m]) => [path, bakedOf(m)]))), [pieces, models]);
+  const geometries = useMemo(() => mergePieces(pieces, new Map([...models].map(([path, m]) => [path, bakedOf(path, m)]))), [pieces, models]);
   return <>{geometries.map(g => <PlacedQuarter key={g.uuid} geometry={g} />)}</>;
 }
 

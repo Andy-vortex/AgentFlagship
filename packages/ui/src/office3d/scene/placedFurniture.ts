@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { farIndex, type FarView } from './farFurniture.ts';
 import { placeMatrix, type PieceView } from './instancing.ts';
+import { mergeUnseen } from './unseen.ts';
 
 /** What the simple version of each quarter is made of (farFurniture.ts), in the order of its pieces. */
 export function farViewOf(merged: THREE.BufferGeometry): FarView {
@@ -37,6 +38,7 @@ export function mergePieces(pieces: readonly PieceView[], baked: ReadonlyMap<str
     if (q.length === 0) return [];
     const merged = mergeGeometries(q, false);
     if (!merged) throw new Error('office3d: furniture could not be merged');
+    mergeUnseen(merged, q);
     merged.computeBoundingSphere();
     merged.userData.far = { index: far[k].index, places: far[k].places } satisfies FarView;
     return [merged];
