@@ -127,6 +127,10 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     }
     if local.is_some() {
         evidence.insert("targetKind".into(), json!(work::LOCAL_FOLDER));
+        // A resumed run is written back by a click of its own (`allow_auto_publish` is off).
+        if snapshot["userApproved"] == true && opts.recovery.is_none() {
+            evidence.insert("userApproved".into(), json!(true));
+        }
     }
     let (abort_tx, abort_rx) = watch::channel(false);
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude").to_string();

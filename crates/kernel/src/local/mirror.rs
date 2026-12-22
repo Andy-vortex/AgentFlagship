@@ -979,6 +979,8 @@ async fn update(
     })
 }
 
+pub mod out;
+
 #[cfg(test)]
 #[path = "mirror_tests.rs"]
 mod tests;

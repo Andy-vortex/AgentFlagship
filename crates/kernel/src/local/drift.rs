@@ -42,7 +42,7 @@ fn parse(raw: &str) -> Option<Vec<Change>> {
 /// The blob id git gives the file's bytes (sha1 without filters, as every mirror records them).
 /// `None` when nothing is there; an error when it is not a plain file, is only in the cloud, or
 /// cannot be read.
-fn blob_of(path: &Path, source: &dyn Source) -> io::Result<Option<String>> {
+pub(super) fn blob_of(path: &Path, source: &dyn Source) -> io::Result<Option<String>> {
     let stamp = match source.stamp(path) {
         Ok(stamp) => stamp,
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
@@ -139,7 +139,7 @@ fn known_blob(path: &Path, source: &dyn Source, known: &Mutex<Known>, now: Insta
 
 /// Whether a folder on the way from `folder` to `rel` is a link now: what is behind it is not the
 /// user's folder (the scan never follows one), so nothing there is read.
-fn behind_a_link(folder: &Path, rel: &str) -> bool {
+pub(super) fn behind_a_link(folder: &Path, rel: &str) -> bool {
     let mut path = folder.to_path_buf();
     let Some((parents, _)) = rel.rsplit_once('/') else { return false };
     parents.split('/').any(|part| {

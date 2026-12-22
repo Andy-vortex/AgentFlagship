@@ -13,6 +13,9 @@ use super::helpers::{
 };
 use super::{JournalCtx, RecoverLists, Recovered, StepResult, TargetClass, WritebackError, Writer};
 
+/// What [`Writer::recover_each`] says of a journal nobody can read.
+pub(crate) const UNREADABLE: &str = "unreadable journal";
+
 impl Writer {
     /// Explicit rollback (never called from Drop). Populates `not_restored` with any path that
     /// could not be restored or still has residual temp files (if non-empty, journal stays
@@ -150,35 +153,44 @@ impl Writer {
         }
     }
 
+    /// [`Self::recover_each`] with the first problem in place of what the other journals came to.
+    #[cfg(test)]
     pub(crate) fn recover(&self, journal_root: &Path) -> Result<Vec<Recovered>, WritebackError> {
-        let items = journal::list_unfinished(journal_root).map_err(|e| io_err("list unfinished journals", e))?;
         let mut results = Vec::new();
         let mut unreadable = Vec::new();
+        for (id, result) in self.recover_each(journal_root)? {
+            match result {
+                Ok(done) => results.push(done),
+                Err(WritebackError::Journal(why)) if why == UNREADABLE => unreadable.push(id),
+                Err(error) => return Err(error),
+            }
+        }
+        if !unreadable.is_empty() {
+            return Err(WritebackError::Journal(format!("unreadable journals: {}", unreadable.join(", "))));
+        }
+        Ok(results)
+    }
+
+    /// Ends every unfinished write-back under `journal_root`, each on its own: one that cannot be read
+    /// or ended says so under its id and keeps none of the others from being told.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn recover_each(&self, journal_root: &Path) -> Result<Vec<(String, Result<Recovered, WritebackError>)>, WritebackError> {
+        let items = journal::list_unfinished(journal_root).map_err(|e| io_err("list unfinished journals", e))?;
+        let mut results = Vec::new();
 
         for (jdir, loaded) in items {
+            let id = jdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             match loaded {
-                Ok(mut journal) => {
-                    if !validate_journal_names(&journal) {
-                        let name = jdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        unreadable.push(name);
-                        continue;
-                    }
-                    let rec = self.recover_one(&jdir, &mut journal)?;
-                    results.push(rec);
-                }
+                Ok(journal) if !validate_journal_names(&journal) => results.push((id, Err(WritebackError::Journal(UNREADABLE.into())))),
+                Ok(mut journal) => results.push((id, self.recover_one(&jdir, &mut journal))),
                 Err(_) => {
                     if is_leftover_journal_dir(&jdir) && discard_dir(&jdir).is_ok() {
                         crate::logging::info("LOCAL", "清掉一个没开始写回的日志目录", serde_json::json!({ "dir": jdir.to_string_lossy() }));
                         continue;
                     }
-                    let name = jdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    unreadable.push(name);
+                    results.push((id, Err(WritebackError::Journal(UNREADABLE.into()))));
                 }
             }
-        }
-
-        if !unreadable.is_empty() {
-            return Err(WritebackError::Journal(format!("unreadable journals: {}", unreadable.join(", "))));
         }
         Ok(results)
     }

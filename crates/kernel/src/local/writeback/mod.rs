@@ -30,6 +30,7 @@ use self::helpers::{
     io_err, is_hard_linked, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels, probe_rel,
     prune_empty_dirs, validate_journal_names,
 };
+pub(crate) use self::recover::UNREADABLE;
 
 pub(crate) const TMP_PREFIX: &str = ".agentoffice-";
 pub(crate) const HARD_LINKS_UNSUPPORTED_MSG: &str =

@@ -363,6 +363,26 @@ fn same_place(root: &Path) -> bool {
         || (cfg!(any(windows, target_os = "macos")) && real.to_string_lossy().to_lowercase() == root.to_string_lossy().to_lowercase())
 }
 
+fn scan_options<'a>(data_dir: &Path, project: &LocalProject, rules: &'a Rules, user_rules: &'a [String]) -> ScanOptions<'a> {
+    ScanOptions {
+        thresholds: thresholds(&project.root_path),
+        single_file_bytes: rules.single_file_bytes,
+        disabled_rules: &rules.disabled,
+        user_rules,
+        path_prefix_units: data_dir.to_string_lossy().encode_utf16().count() + WORKTREE_UNITS,
+        stop_after_files: scan::WALK_STOP_FILES,
+    }
+}
+
+/// The user's files that are not what the copy has now. Only reads (`publish`, before a write-back).
+pub async fn drifted(data_dir: &Path, project: &LocalProject, cancel: &AtomicBool) -> Result<Vec<String>, MirrorError> {
+    let base = files::base(data_dir, &project.id).ok_or_else(|| MirrorError::Io("not a project id".into()))?;
+    let area = Area::new(&base, &project.root_path)?;
+    let rules = Rules::of(project);
+    let user_rules = rules.scan_rules();
+    mirror::out::drifted(&area, &scan_options(data_dir, project, &rules, &user_rules), &super::scan::Native, cancel).await
+}
+
 /// Brings the copy up to date with the user's folder by the project's own rules, or imports it when
 /// there is no copy yet; for the routes and, on an existing copy, for `work::Hold::sync`. A large
 /// folder goes in with `approval`, or with the size the user agreed to earlier for this folder.
@@ -389,14 +409,7 @@ pub async fn operate(
     let area = Area::new(&base, &project.root_path)?;
     let rules = Rules::of(project);
     let user_rules = rules.scan_rules();
-    let options = ScanOptions {
-        thresholds: thresholds(&project.root_path),
-        single_file_bytes: rules.single_file_bytes,
-        disabled_rules: &rules.disabled,
-        user_rules: &user_rules,
-        path_prefix_units: state.data_dir.to_string_lossy().encode_utf16().count() + WORKTREE_UNITS,
-        stop_after_files: scan::WALK_STOP_FILES,
-    };
+    let options = scan_options(&state.data_dir, project, &rules, &user_rules);
     if area.mirror().join(".git").is_dir() {
         mirror::sync(&area, &options, source, approval.as_ref(), cancel, progress).await
     } else {

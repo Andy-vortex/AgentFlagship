@@ -215,6 +215,21 @@ pub async fn approve_now(state: &Shared, folder: &str) -> Result<Option<(Hold, M
 }
 
 impl Hold {
+    pub fn project(&self) -> &LocalProject {
+        &self.project
+    }
+
+    /// Refused while a run needs the copy where it is.
+    pub async fn free(&self, state: &Shared, what: &str) -> Result<(), String> {
+        match busy(state, &self.project).await? {
+            None => Ok(()),
+            Some(Busy::Working) => Err(format!("这个文件夹还有一轮任务没结束，请等它结束或取消后再{what}。")),
+            Some(Busy::Undecided(goals)) => {
+                Err(format!("这个文件夹还有一轮任务在等你决定（{}）。请先在恢复区处理完它，再{what}。", goals.join("、")))
+            }
+        }
+    }
+
     /// The mirror as text: what the callers use where a Git project uses its own folder.
     pub fn git_folder(&self) -> String {
         self.project.mirror_path.to_string_lossy().into_owned()

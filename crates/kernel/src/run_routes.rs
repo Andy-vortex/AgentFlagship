@@ -22,6 +22,7 @@ pub fn routes(router: Router<Shared>) -> Router<Shared> {
         .route("/api/sessions/{id}/recoveries", get(recoveries))
         .route("/api/sessions/{id}/recoveries/{run_id}", post(confirm_recovery))
         .route("/api/sessions/{id}/deliveries/{run_id}/check", post(check_delivery))
+        .route("/api/sessions/{id}/deliveries/{run_id}/undo", post(undo_write_back))
         .route("/api/sessions/{id}/project-insights", get(project_insights))
         .route("/api/deliveries/pending", get(pending_deliveries))
 }
@@ -175,6 +176,18 @@ async fn check_delivery(
     let conflict = |m: String| ApiError::conflict(m, Some("DELIVERY_CONFLICT"));
     let input: Value = serde_json::from_slice(&bytes).map_err(|e| conflict(json_error(&e)))?;
     ok(to_the_end(async move { recovery_ops::check_delivery(&state, &id, &run_id, &input).await }).await?.map_err(conflict)?)
+}
+
+/// Takes a write-back into a local folder back out. The user's click only: nothing in the kernel calls it.
+async fn undo_write_back(
+    State(state): State<Shared>,
+    Path((id, run_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let input = body_json(&headers, body).await?;
+    let conflict = |m: String| ApiError::conflict(m, Some("WRITEBACK_UNDO_FAILED"));
+    ok(to_the_end(async move { recovery_ops::undo_write_back(&state, &id, &run_id, &input).await }).await?.map_err(conflict)?)
 }
 
 async fn project_insights(State(state): State<Shared>, Path(id): Path<String>) -> Response {

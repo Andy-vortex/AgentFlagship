@@ -284,7 +284,9 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             )
         }
     };
-    if !candidate_label.is_empty() && keep {
+    // The branch lives in the internal copy, where the user has no business.
+    let local = run.evidence.get("targetKind") == Some(&json!(crate::local::work::LOCAL_FOLDER));
+    if !candidate_label.is_empty() && keep && !local {
         result.push_str(&format!("\n\n{candidate_label}"));
     }
     let mut receipt_lines = Vec::new();
@@ -352,10 +354,12 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         }
     };
     let resumed = run.evidence.get("resumed") == Some(&json!(true));
+    let local = run.evidence.get("targetKind") == Some(&json!(crate::local::work::LOCAL_FOLDER));
     if let Some(c) = &candidate
         && !(relay && phase == "INTERRUPTED" && !run.cancelled)
         && !retain_for_checks(phase, &run.evidence, planned)
-        && !(resumed && phase == "REVIEWED")
+        // The user's click goes on with it.
+        && !((resumed || local && run.allow_auto_publish) && phase == "REVIEWED")
         && let Err(e) = c.close(keep).await
     {
         logging::warn("REVIEW", "候选工作树未清理", json!({"error": e.to_string()}));

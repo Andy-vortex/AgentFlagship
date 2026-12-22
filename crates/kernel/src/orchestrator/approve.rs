@@ -137,7 +137,10 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
     let approval = match &hold {
         None => approval_workspace(&workspace).await,
         Some(hold) => {
-            let facts = hold.sync(state).await?;
+            let mut facts = hold.sync(state).await?;
+            // This function runs for the user's own approval only; a plan that starts without one goes
+            // through `plans.rs` and never gets this mark. `batch_review` writes back only with it.
+            facts.insert("userApproved".into(), json!(true));
             // The stage starts from what was delivered plus the user's own edits since; a recovery
             // compares this with the run's baseline.
             if next["previousStageSha"].is_string() {

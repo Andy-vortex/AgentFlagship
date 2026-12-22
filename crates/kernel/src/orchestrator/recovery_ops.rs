@@ -1,6 +1,7 @@
 //! Recovery actions (`confirmRecovery`, `settleRecoveredRun`, `reconcileRuns` of ops-recovery.ts,
 //! `checkDelivery` of orchestrator.ts). Each stored transition is written in one transaction.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -14,6 +15,9 @@ use super::managed::{TaskState, emit};
 use super::recovery::{agents, assert_approved, assert_policy, inspect, verify_landed, visible};
 use super::runs;
 use crate::error::ApiError;
+use crate::local::publish::{self, Landing};
+use crate::local::undo;
+use crate::local::work::LOCAL_FOLDER;
 use crate::repo;
 use crate::server::Shared;
 
@@ -46,7 +50,7 @@ pub fn read_request(value: &Value) -> Result<Value, String> {
     });
     // `Number.isSafeInteger(revision) && revision >= 0`.
     let revision_ok = value["revision"].as_f64().is_some_and(|r| r.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&r));
-    if !["end", "prepare", "resume", "publish", "reassign", "dismiss"].contains(&action)
+    if !["end", "prepare", "resume", "publish", "overwrite", "reassign", "dismiss"].contains(&action)
         || !revision_ok
         || !key_ok(&value["idempotencyKey"])
         || !sha_ok
@@ -120,10 +124,11 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
             candidate.assert_ready().await.map_err(|e| conflict(e.to_string()))?;
         }
     }
-    if action == "publish" && !has_review(&run) {
+    let publishing = action == "publish" || action == "overwrite";
+    if publishing && !has_review(&run) {
         return Err(conflict("验收依据不完整，请重新核对"));
     }
-    if matches!(action.as_str(), "prepare" | "resume" | "publish")
+    if (publishing || matches!(action.as_str(), "prepare" | "resume"))
         && let Some(i) = &integration
     {
         i.assert_ready().await.map_err(|e| conflict(e.to_string()))?;
@@ -175,7 +180,9 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
             return Err(conflict(e));
         }
     }
-    if action == "publish" {
+    if publishing && run["targetKind"] == LOCAL_FOLDER {
+        write_back(state, run_id, &run, integration.as_deref(), action == "overwrite").await?;
+    } else if publishing {
         let Some(integration) = integration else { return Err(conflict("未合入，请重新核对目标工作区")) };
         let expected = s(&request, "expectedSha").to_string();
         let (merged, note) = integration.publish(&expected).await;
@@ -207,6 +214,118 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
         emit(state, "SESSION_UPDATED", "session", updated);
     }
     Ok(json!({"ok": true, "duplicate": false}))
+}
+
+/// The user's click on "write back" (or "use the member's version") for a claimed run on a local folder.
+async fn write_back(
+    state: &Shared,
+    run_id: &str,
+    run: &Value,
+    integration: Option<&git_run::RunIntegration>,
+    overwrite: bool,
+) -> Result<(), ApiError> {
+    let landing = match integration {
+        Some(integration) => publish::land(state, integration, run, overwrite, || false).await,
+        None => Landing::Waiting(
+            json!({"state": "failed", "message": "没有写回，你的文件夹保持原样。候选已经不在了，请结束这一轮，重新派工。"}),
+        ),
+    };
+    let (record, done) = match landing {
+        Landing::Done(record) => (record, true),
+        Landing::Waiting(record) => (record, false),
+    };
+    let (rid, stored, intent) = (run_id.to_string(), record.clone(), run["candidateSha"].clone());
+    let saved = state
+        .db
+        .call(move |conn| {
+            let mut current = runs::get_run(conn, &rid)?.unwrap_or(Value::Null);
+            current["phase"] = json!(if done { "PUBLISHED" } else { "REVIEWED" });
+            current["writeBack"] = stored;
+            if !done {
+                current["publishIntent"] = intent;
+                current["settled"] = json!(true);
+            }
+            runs::save_run(conn, &rid, &current)
+        })
+        .await;
+    let message = s(&record, "message");
+    if !done {
+        let code = match s(&record, "state") {
+            "conflict" => "WRITEBACK_CONFLICT",
+            "busy" => "WRITEBACK_FILE_BUSY",
+            _ => "WRITEBACK_FAILED",
+        };
+        return Err(ApiError::conflict(message, Some(code)));
+    }
+    settle(state, &saved.map_err(|e| conflict(e.message))?, message).await;
+    if let Some(integration) = integration
+        && let Err(e) = integration.close(false).await
+    {
+        crate::logging::warn("REVIEW", "候选工作树未清理", serde_json::json!({"error": e.to_string()}));
+    }
+    Ok(())
+}
+
+/// After a restart: a result that is in the user's folder is brought into the copy and told, and so is an
+/// undo. Nothing is written into the folder here.
+async fn reconcile_local(state: &Shared, run: &Value) -> Result<(), String> {
+    let record = &run["writeBack"];
+    if record["undo"]["copyBehind"] == true {
+        return undo::record_after_restart(state, run).await;
+    }
+    let landing = ["REVIEWED", "INTERRUPTED"].contains(&s(run, "phase"));
+    if record["state"] != "written" || !(landing || run["phase"] == "PUBLISHED") || run["settled"] == true && !landing {
+        return Ok(());
+    }
+    if verify_landed(state, run).await.is_err() {
+        let base = Base {
+            workspace: s(run, "workspace").into(),
+            repository: s(run, "repository").into(),
+            original_branch: s(run, "originalBranch").into(),
+            original_sha: s(run, "originalSha").into(),
+        };
+        let (path, branch, sha) = (Path::new(s(run, "candidatePath")), s(run, "candidateBranch"), s(run, "candidateSha"));
+        let integration = git_run::RunIntegration::reconnect(&base, path, branch, sha).await.map_err(|e| e.to_string())?;
+        // `land` finds the filed journal and only moves the copy.
+        if let Landing::Waiting(record) = publish::land(state, &integration, run, false, || false).await {
+            return Err(s(&record, "message").into());
+        }
+        let rid = s(run, "runId").to_string();
+        let now = state.db.call(move |conn| runs::get_run(conn, &rid)).await.map_err(|e| e.message)?.unwrap_or(Value::Null);
+        verify_landed(state, &now).await?;
+        settle(state, &now, s(record, "message")).await;
+        let _ = integration.close(false).await;
+        return Ok(());
+    }
+    settle(state, run, s(record, "message")).await;
+    Ok(())
+}
+
+/// `POST /api/sessions/{id}/deliveries/{runId}/undo`: the user takes a write-back back.
+pub async fn undo_write_back(state: &Shared, session_id: &str, run_id: &str, input: &Value) -> Result<Value, String> {
+    let fields = input.as_object();
+    if !fields.is_some_and(|m| m.len() == 2 && m.contains_key("revision") && m.contains_key("writeBackId")) {
+        return Err("撤销参数不完整".into());
+    }
+    let rid = run_id.to_string();
+    let run = state.db.call(move |conn| runs::get_run(conn, &rid)).await.map_err(|e| e.message)?;
+    let Some(run) = run.filter(|r| r["sessionId"] == session_id && r["targetKind"] == LOCAL_FOLDER && !state.orchestrator.shutting_down())
+    else {
+        return Err("没有可以撤销的写回，请刷新".into());
+    };
+    let record = &run["writeBack"];
+    if !input["writeBackId"].is_string() || record["id"] != input["writeBackId"] || record["state"] != "written" {
+        return Err("没有可以撤销的写回，请刷新".into());
+    }
+    if record["undo"]["state"] == "undone" {
+        return Ok(json!({"ok": true, "duplicate": true, "writeBack": publish::shown(record)}));
+    }
+    if run["revision"] != input["revision"] || run["phase"] != "PUBLISHED" {
+        return Err("状态已变化，请刷新".into());
+    }
+    let record = undo::undo(state, &run).await?;
+    undo::tell(state, &run, &record).await;
+    Ok(json!({"ok": true, "duplicate": false, "writeBack": publish::shown(&record)}))
 }
 
 /// The stored change a claimed recovery makes, checked again inside the claim's transaction.
@@ -272,7 +391,7 @@ fn claim_change(
             next["summary"] = json!("已结束，保留原现场");
         }
         "dismiss" => next["dismissed"] = json!(true),
-        "publish" => {
+        "publish" | "overwrite" => {
             next["phase"] = json!("PUBLISHING");
             next["publishIntent"] = json!(expected);
             next["feedbackId"] = json!("");
@@ -420,7 +539,7 @@ pub async fn reconcile(state: &Shared) {
     let Ok(all) = state.db.call(|conn| repo::list_managed_runs(conn, None)).await else { return };
     for run in all {
         if run["cancelled"] == true
-            || (run["settled"] == true && run["phase"] != "REVIEWED")
+            || (run["settled"] == true && run["phase"] != "REVIEWED" && run["writeBack"]["undo"]["copyBehind"] != true)
             || !runs::truthy(&run["planId"])
             || !runs::truthy(&run["runId"])
             || run["schemaVersion"] != 1
@@ -428,6 +547,12 @@ pub async fn reconcile(state: &Shared) {
             continue;
         }
         let phase = s(&run, "phase");
+        if run["targetKind"] == LOCAL_FOLDER && phase != "NO_CHANGES" {
+            if let Err(e) = reconcile_local(state, &run).await {
+                crate::logging::warn("LOCAL", "重启后写回的收尾没有完成，保留原现场", serde_json::json!({"run": run["runId"], "error": e}));
+            }
+            continue;
+        }
         let result: Result<(), String> = async {
             if phase == "NO_CHANGES" {
                 let r = run.clone();

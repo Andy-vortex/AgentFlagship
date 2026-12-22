@@ -15,6 +15,7 @@ use super::graph::{self, GraphOptions};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::runs;
 use crate::error::ApiResult;
+use crate::local::publish;
 use crate::local::work::LOCAL_FOLDER;
 use crate::repo;
 use crate::server::Shared;
@@ -243,6 +244,13 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
         "workspace": if run["workspaceKey"].is_string() { &run["workspaceKey"] } else { &run["workspace"] },
         "goal": run["goal"], "phase": run["phase"], "revision": run["revision"].as_i64().unwrap_or(0), "expectedSha": expected,
         "candidateBranch": run["candidateBranch"], "tasks": [], "reason": "缺少完整审批或执行记录，仅可查看", "actions": []});
+    let local = run["targetKind"] == LOCAL_FOLDER;
+    if local {
+        preview["targetKind"] = json!(LOCAL_FOLDER);
+        if run["writeBack"].is_object() {
+            preview["writeBack"] = publish::shown(&run["writeBack"]);
+        }
+    }
     if preview["candidateBranch"].is_null() {
         preview.as_object_mut().map(|m| m.remove("candidateBranch"));
     }
@@ -262,7 +270,7 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
     let phase = s(run, "phase");
     let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";
     // A run on a local folder can always be ended: until then it keeps the copy where it is.
-    if !active && (!reviewing || run["targetKind"] == LOCAL_FOLDER) {
+    if !active && (!reviewing || local) {
         actions.push("end");
     }
     let mut invalidated: Vec<String> = vec![];
@@ -485,6 +493,14 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
                 }
                 actions.push("publish");
                 preview["reason"] = json!("已通过复核，等待确认合入");
+                if local {
+                    let record = &run["writeBack"];
+                    preview["reason"] =
+                        json!(record["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("已通过复核，等你确认写回文件夹"));
+                    if record["state"] == "conflict" && record["canOverwrite"] == true {
+                        actions.push("overwrite");
+                    }
+                }
             } else {
                 actions.push("resume");
                 preview["reason"] = json!(if all_reuse {

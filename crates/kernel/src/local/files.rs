@@ -36,7 +36,7 @@ pub fn is_link(path: &Path) -> io::Result<bool> {
 
 /// `base` is a real folder (not a link or junction) sitting exactly where its name says, and has
 /// nothing to do with the user's folder `root`. `Ok(false)` when there is no such folder.
-fn is_ours(base: &Path, root: &Path) -> io::Result<bool> {
+pub(super) fn is_ours(base: &Path, root: &Path) -> io::Result<bool> {
     let meta = match fs::symlink_metadata(base) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
