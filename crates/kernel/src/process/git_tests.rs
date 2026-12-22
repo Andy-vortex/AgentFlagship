@@ -309,6 +309,8 @@ fn every_child_gets_its_environment_from_child_env() {
 }
 
 const HOOK_DIR: &str = "AF_KERNEL_TEST_IN_GIT_HOOK";
+/// What the hook of [`in_git_hook`] sets.
+const HOOK_VARS: [&str; 4] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"];
 
 /// A stand-in for a CLI. It notes the git variables it was given and the repository git finds from
 /// its working folder.
@@ -332,11 +334,7 @@ pub(crate) async fn in_git_hook(name: &str) -> Option<Probe> {
 
     let inside = outer.join(".git");
     // Windows takes a variable name in any case.
-    let names = if cfg!(windows) {
-        ["Git_Dir", "git_work_tree", "Git_Index_File", "GIT_PREFIX"]
-    } else {
-        ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]
-    };
+    let names = if cfg!(windows) { ["Git_Dir", "git_work_tree", "Git_Index_File", "GIT_PREFIX"] } else { HOOK_VARS };
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
         .args([name.split_once("::").unwrap().1, "--exact", "--test-threads=1"])
@@ -393,13 +391,13 @@ impl Probe {
         }
     }
 
-    /// The probe ran, in the repository `repo`, and had none of [`LOCAL_VARS`]. `inherits`: it was
+    /// The probe ran, in the repository `repo`, and had none of the hook's variables. `inherits`: it was
     /// to have the user's other git variables.
     pub(crate) fn check(&self, repo: &Path, inherits: bool) {
         let text = std::fs::read_to_string(self.report()).expect("the probe was started");
         let report: serde_json::Value = serde_json::from_str(&text).unwrap();
         let names: Vec<&str> = report["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
-        let leaked: Vec<_> = names.iter().filter(|name| LOCAL_VARS.contains(name)).collect();
+        let leaked: Vec<_> = names.iter().filter(|name| HOOK_VARS.contains(name) || LOCAL_VARS.contains(name)).collect();
         assert!(leaked.is_empty(), "the child inherited {leaked:?}");
         assert_eq!(names.contains(&"GIT_SSH_COMMAND"), inherits, "{names:?}");
         let expected = repo.join(".git").canonicalize().unwrap();
