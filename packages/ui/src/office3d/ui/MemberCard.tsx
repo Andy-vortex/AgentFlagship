@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import type { OfficeMember } from '../logic/members.ts';
 import type { MemberPosition } from '../logic/positions.ts';
+import { BadgeMark } from '../../components/org/BadgeMark';
 import { nameWithTool, type MemberProfile } from '../logic/profile.ts';
 import { mention, openDeskAction, openProcess } from '../actions';
 import { MemberGrowthLine } from '../../components/world/MemberGrowthLine';
@@ -48,7 +49,7 @@ export function MemberCard({ member, profile, position, connected, onClose, onEd
           <div className="o3d-card__title">{name}</div>
           {position && (
             <div className="o3d-card__position" data-testid="office3d-card-position">
-              <span className="o3d-card__badge" aria-hidden="true" style={{ background: position.badgeColor }} />{position.title}
+              <BadgeMark shape={position.badgeShape} color={position.badgeColor} />{position.title}
             </div>
           )}
           <div className="o3d-card__tool">{tool ?? (member.isSupervisor ? '负责拆分和验收' : '执行成员')}</div>

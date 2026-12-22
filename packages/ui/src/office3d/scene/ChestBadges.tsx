@@ -2,16 +2,13 @@
 import { useEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
 import type { MemberPosition } from '../logic/positions.ts';
-import { BadgeMesh } from './chestBadge';
+import { BadgeMesh, wornBy } from './chestBadge';
 import { useSceneRuntime } from './sceneContext';
 
 export function ChestBadges({ people, positions }: { people: readonly { id: string }[]; positions: ReadonlyMap<string, MemberPosition> }) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
-  const wearers = useMemo(() => new Map(people.flatMap(p => {
-    const color = positions.get(p.id)?.badgeColor;
-    return color ? [[p.id, color] as const] : [];
-  })), [people, positions]);
+  const wearers = useMemo(() => wornBy(people, positions), [people, positions]);
   const { size } = wearers;
   const mesh = useMemo(() => (size ? new BadgeMesh(runtime, size) : null), [runtime, size]);
   useEffect(() => () => { mesh?.free(); }, [mesh]);

@@ -1,20 +1,20 @@
 // What the 3D office reads of the organization (packages/shared/src/org.ts): where people sit, the title
 // on the card and in the lists, and the badge colour. THE one place that turns organization data into
 // office data. A position moves a desk and shows a title here, nothing else: it says nothing about what
-// the member may do, and the name tag keeps its two lines (name, state).
+// the member may do, and the name tag keeps its two lines (name, state) with the badge's mark before them.
 import type { OrgMemberView } from '@agent-office/shared';
 import { seatHint } from '@agent-office/shared/org';
 import { ORG_BADGE_COLOR } from '../../org/badges.ts';
+import { badgeShape, type BadgeShape } from '../../org/badgeShapes.ts';
 import type { SeatInfo } from './officePlan.ts';
 
 export interface MemberPosition {
   /** 「总经理 · 研发部」, or just the position without a department. */
   title: string;
-  /**
-   * The badge's colour (#rrggbb). The card's dot uses it; the badge a person wears on the chest (block U16)
-   * takes it from here too.
-   */
+  /** The badge's colour (#rrggbb): on the chest (block U16), over the head, and on the card. */
   badgeColor: string;
+  /** Its shape, drawn wherever the colour is: a position is never told by colour alone. */
+  badgeShape: BadgeShape;
 }
 
 export interface OfficePositions {
@@ -38,6 +38,7 @@ export function officePositionsOf(members: readonly OrgMemberView[] | null | und
       positions.set(m.agentId, {
         title: m.departmentName ? `${m.positionName} · ${m.departmentName}` : m.positionName,
         badgeColor: ORG_BADGE_COLOR[m.badge ?? 'gray'],
+        badgeShape: badgeShape(m.positionId ?? ''),
       });
     }
   }

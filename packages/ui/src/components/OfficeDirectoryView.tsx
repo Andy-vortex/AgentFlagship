@@ -34,7 +34,7 @@ import {
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { EditProfileButton } from './world/EditProfileButton';
 import { MemberTitle } from './org/MemberTitle';
-import { ORG_TEXT } from './org/orgText.ts';
+import { orgText } from './org/orgText.ts';
 import { useMemberOrgs } from '../org/hooks';
 import { supervisorRefusal } from '../org/refusal.ts';
 import { useOrgStore } from '../org/store.ts';
@@ -301,7 +301,7 @@ export const OfficeDirectoryView: React.FC = () => {
         )}
         {org && (
           <p data-testid="directory-org-note" className="flex flex-wrap items-center gap-x-2 text-ao-caption text-ao-muted">
-            <span>{org.enforced ? ORG_TEXT.active : `${ORG_TEXT.inactive}。职位现在只是头衔和分工说明，派工照旧。`}</span>
+            <span>{orgText(org.enforced).roster}</span>
             <button type="button" data-testid="directory-open-org" onClick={() => openSettings('org')} className="h-6 px-1.5 -ml-1 rounded-md text-ao-secondary hover:text-ao-primary underline underline-offset-2 cursor-pointer">安排职位</button>
           </p>
         )}

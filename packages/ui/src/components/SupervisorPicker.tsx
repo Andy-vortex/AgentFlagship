@@ -5,7 +5,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { MOTION_FAST } from '../utils/motion';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberTitle } from './org/MemberTitle';
-import { ORG_TEXT } from './org/orgText.ts';
+import { orgText } from './org/orgText.ts';
 import { useMemberOrgs } from '../org/hooks';
 import { supervisorRefusal } from '../org/refusal.ts';
 import { useOrgStore } from '../org/store.ts';
@@ -94,7 +94,7 @@ export const SupervisorPicker: React.FC<{ className?: string }> = ({ className =
               带队的人先读懂你的话，再拆成几件事分给大家。
             </p>
             {org && options.some((a) => orgOf(a.id)?.position) && (
-              <p data-testid="supervisor-org-note" className="px-2 pb-2 text-ao-caption text-ao-muted">{org.enforced ? ORG_TEXT.active : `${ORG_TEXT.inactive}，谁都可以带队`}。拆任务的只有带队这一位，经理不会自己再往下拆。</p>
+              <p data-testid="supervisor-org-note" className="px-2 pb-2 text-ao-caption text-ao-muted">{orgText(org.enforced).leading}。拆任务的只有带队这一位，经理不会自己再往下拆。</p>
             )}
             {options.length === 0 && <p className="px-2 py-3 text-ao-body text-ao-muted">还没有能带队的成员</p>}
             {options.map((agent, idx) => {
@@ -124,7 +124,7 @@ export const SupervisorPicker: React.FC<{ className?: string }> = ({ className =
                       <span className="truncate shrink-0 max-w-[60%]">{agent.displayName}</span>
                       <MemberTitle agentId={agent.id} />
                     </span>
-                    {(refusal || duty) && <span className={`block text-ao-caption text-ao-muted ${refusal ? '' : 'truncate'}`}>{refusal ?? duty}</span>}
+                    {(refusal || duty) && <span className={`block text-ao-caption text-ao-secondary ${refusal ? '' : 'truncate'}`}>{refusal ?? duty}</span>}
                   </span>
                   {!agent.installed && <span className="text-ao-caption">还没装好</span>}
                   {selected && <Check className="w-3.5 h-3.5 text-ao-accent shrink-0" aria-hidden="true" />}

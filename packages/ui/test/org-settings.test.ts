@@ -8,7 +8,7 @@ import {
   movePosition, newPositionId, patchDuties, patchGrants, patchPosition, placeOf, presetLosses, problemsOf, removePosition, requestOf, restrictionCount,
   scopeProblem, toggleRole,
 } from '../src/components/org/orgDraft.ts';
-import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT, presetWarning } from '../src/components/org/orgText.ts';
+import { GRANT_TEXT, ORG_TEXT, orgText, ROLE_TEXT, presetWarning } from '../src/components/org/orgText.ts';
 import { createHttpOrgAdapter, createUnservedOrgAdapter, setOrgAdapter } from '../src/org/api.ts';
 import { FAKE_REFUSAL, createFakeOrg } from '../src/org/fakeServer.ts';
 import { useOrgStore } from '../src/org/store.ts';
@@ -190,11 +190,12 @@ test('enforcing: every serious finding needs its own tick, warnings do not', () 
 
 test('wording: honest about what is not in effect, who approves and who splits work', () => {
   assert.match(ORG_TEXT.inactive, /未生效/);
-  assert.match(ORG_TEXT.inactiveBody, /只是头衔/);
   assert.match(ORG_TEXT.unavailableBody, /不能新建或保存/);
-  assert.match(ORG_TEXT.onlyYou, /任何职位都不能替你点头.*批准方案.*授权命令和插件.*合并.*花钱.*写回你的文件夹.*董事长/);
+  assert.match(ORG_TEXT.onlyYou, /任何职位都不能替你点头.*董事长.*方案.*命令和插件的授权.*只认你自己的操作/);
+  // Merging and starting without asking are the user's own settings, not a promise the page can make.
+  assert.doesNotMatch(ORG_TEXT.onlyYou, /合并|花钱|写回|始终只有你/);
+  assert.match(ORG_TEXT.yourSwitches, /「先给我看方案」.*关着就会直接分派.*自动合并.*「设置 → 模型调度」.*一项检查都没勾，就不会自动合并.*不再问你.*哪个职位都改不了/);
   assert.match(ORG_TEXT.oneLeader, /只有主控一位.*部门经理.*不会自己再往下拆活/);
-  assert.match(ORG_TEXT.softTitle, /仅作为提示/);
   for (const { key } of ORG_GRANT_INFO) assert.ok(GRANT_TEXT[key].label, key);
   assert.deepEqual(Object.keys(ROLE_TEXT), [...ORG_TASK_ROLES]);
   // Nothing on the page offers a position the user's own decisions.
@@ -205,6 +206,32 @@ test('wording: honest about what is not in effect, who approves and who splits w
     const words = [p.summary, ...p.document.positions.flatMap((x) => (x.id === 'pos.manager' ? [x.duties.summary, ...x.duties.items, ...x.duties.tags] : []))].join('|');
     assert.doesNotMatch(words, /带队|带领|拆/, p.key);
   }
+});
+
+test('wording: what the limits and the duties do is said for the state they are in, not for the other one', () => {
+  const off = orgText(false);
+  const on = orgText(true);
+  const claims = /由程序强制执行|不受职位限制|不受限制|(?<!不)会拦|请用下面的权限|做不到就拒绝|写给成员看|作为提示/;
+  for (const [key, text] of Object.entries(off)) assert.doesNotMatch(text, claims, `off: ${key}`);
+  assert.match(off.body, /只是头衔.*还不会拦住任何事.*不会影响成员怎么干活/);
+  assert.match(off.softBody, /还不会告诉成员/);
+  assert.match(off.hardTitle, /还不生效/);
+  assert.match(off.noPosition, /有没有都一样/);
+  for (const [key, text] of Object.entries(on)) assert.doesNotMatch(text, /只是头衔|未生效|还不会|不生效|有没有职位，/, `on: ${key}`);
+  assert.match(on.body, /由程序强制执行.*没有职位的成员不受限制/);
+  assert.match(on.hardTitle, /由程序强制执行/);
+  assert.match(on.softTitle, /仅作为提示/);
+  assert.match(on.softBody, /要拦住的事请用下面的权限/);
+  assert.deepEqual([off.state, on.state], [ORG_TEXT.inactive, ORG_TEXT.active]);
+  // Every page takes them from the state it was given, and a section is named by the heading people see.
+  const read = (p: string) => readFileSync(new URL(`../src/components/${p}`, import.meta.url), 'utf8');
+  for (const [file, state] of [['org/PositionEditor.tsx', 'enforced'], ['org/OrgSettingsTab.tsx', 'org.enforced'], ['world/MemberPositionTab.tsx', 'enforced']]) {
+    assert.ok(read(file).includes(`const words = orgText(${state});`), file);
+  }
+  const page = read('world/MemberPositionTab.tsx');
+  assert.match(page, /aria-labelledby=\{`\$\{uid\}-grants`\}/);
+  assert.match(page, /id=\{`\$\{uid\}-grants`\}>\{words\.hardTitle\}/);
+  assert.match(page, /id=\{`\$\{uid\}-duties`\}[^>]*>\{words\.softTitle\}/);
 });
 
 test('wording: the page always shows the state and the two standing facts, also when unavailable', () => {

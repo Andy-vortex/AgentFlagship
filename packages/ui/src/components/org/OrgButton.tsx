@@ -5,16 +5,15 @@ import React from 'react';
 import { IdCard } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { useOrgSync } from '../../org/hooks';
-import { orgAlerts } from '../../org/refusal.ts';
+import { orgAlerts, orgButtonState } from '../../org/refusal.ts';
 import { useOrgStore } from '../../org/store.ts';
-import { ORG_TEXT } from './orgText.ts';
 
 export const OrgButton: React.FC = () => {
   useOrgSync();
   const org = useOrgStore((s) => s.org);
   if (!org) return null;
   const alerts = orgAlerts(org);
-  const state = alerts.length ? `${alerts.length} 处要处理：${alerts[0].message}` : org.enforced ? ORG_TEXT.active : ORG_TEXT.inactive;
+  const state = orgButtonState(org);
   return (
     <button
       type="button"

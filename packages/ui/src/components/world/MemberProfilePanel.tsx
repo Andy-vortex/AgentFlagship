@@ -35,6 +35,8 @@ import { MemberPositionTab } from './MemberPositionTab';
 import { MemberProfileHead } from './MemberProfileHead';
 import { goToShop } from './shopEntry.ts';
 import { CharacterPicker } from './CharacterPicker';
+import { HabitPicker } from './HabitPicker';
+import { habitChoices, habitSource } from './habitSeam.ts';
 
 /** Mounted once in App: renders the panel for whichever member an entry point opened. */
 export const MemberProfileHost: React.FC = () => {
@@ -109,6 +111,7 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
 
   // 「人物」: catalog characters plus 「默认」; no field at all while the catalog has none (or is not loaded).
   const characters = useMemo(() => characterChoices(catalogItems, base?.characterKey ?? null), [catalogItems, base?.characterKey]);
+  const habits = habitSource();
   const form = base ? { base, draft, saving } : null;
   const saveable = form ? canSave(form) : false;
   const elsewhere = base ? changedElsewhere(base, current, saving) : false;
@@ -304,6 +307,9 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
 
               {characters.length > 0 && (
                 <CharacterPicker choices={characters} value={draft.characterKey} onChange={(characterKey) => edit({ characterKey })} />
+              )}
+              {habits && base && (
+                <HabitPicker choices={habitChoices(habits, agentId, habits.textOf(base))} value={draft.habit ?? ''} onChange={(habit) => edit({ habit })} />
               )}
               <DeskThings profile={current ?? base} onChange={() => leaveFor(() => goToShop('gear', agentId))} />
               </div>

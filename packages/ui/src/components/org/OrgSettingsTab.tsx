@@ -7,7 +7,7 @@ import { useOrgSync } from '../../org/hooks';
 import { useOrgStore, type OrgSaveOutcome } from '../../org/store.ts';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { useMemberNames } from '../../world/hooks';
-import { BadgeDot } from './BadgeDot';
+import { PositionMark } from './BadgeMark';
 import { EnforceDialog } from './EnforceDialog';
 import { OrgChart } from './OrgChart';
 import { PositionEditor } from './PositionEditor';
@@ -15,7 +15,7 @@ import {
   addPosition, applyPreset, assignPosition, canAddPosition, draftAfterSave, draftOf, holdersOf, isDirty, limitsChanged, newPositionId, placeOf, presetLosses,
   problemsOf, requestOf, restrictionCount, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
-import { ORG_TEXT, presetWarning } from './orgText.ts';
+import { ORG_TEXT, orgText, presetWarning } from './orgText.ts';
 
 /** The unsaved draft outlives the settings window: closing it by accident loses nothing. Never stored. */
 const useDraftStore = create<{ draft: OrgDraft | null; selectedId: string | null }>(() => ({ draft: null, selectedId: null }));
@@ -71,7 +71,7 @@ const Unavailable: React.FC = () => (
 /** What no setting on this page changes. */
 const AlwaysTrue: React.FC = () => (
   <div className="rounded-xl border border-ao-hairline p-3 space-y-2 text-ao-body text-ao-secondary" data-testid="org-always-true">
-    <p className="flex items-start gap-2"><ShieldCheck className="mt-0.5 w-3.5 h-3.5 text-ao-accent shrink-0" aria-hidden="true" />{ORG_TEXT.onlyYou}</p>
+    <p className="flex items-start gap-2"><ShieldCheck className="mt-0.5 w-3.5 h-3.5 text-ao-accent shrink-0" aria-hidden="true" />{ORG_TEXT.onlyYou}{ORG_TEXT.yourSwitches}</p>
     <p className="flex items-start gap-2"><UserRound className="mt-0.5 w-3.5 h-3.5 text-ao-accent shrink-0" aria-hidden="true" />{ORG_TEXT.oneLeader}</p>
   </div>
 );
@@ -168,6 +168,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   };
   const openTurn = (to: 'on' | 'off') => { setTurnProblem(null); setFindings(null); setTurning(to); };
 
+  const words = orgText(org.enforced);
   const people = [...agents.filter((a) => a.installed).map((a) => a.id)];
   for (const m of draft.members) if ((m.positionId || m.departmentId || m.reportsTo) && !people.includes(m.agentId)) people.push(m.agentId);
   const inList = new Set(agents.filter((a) => a.installed).map((a) => a.id));
@@ -180,7 +181,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
       >
         <div className="min-w-0 flex-1">
           <p className="text-ao-title font-medium text-ao-primary">{org.enforced ? ORG_TEXT.active : ORG_TEXT.inactive}</p>
-          <p className="mt-0.5 text-ao-body text-ao-secondary">{org.enforced ? ORG_TEXT.activeBody : ORG_TEXT.inactiveBody}</p>
+          <p className="mt-0.5 text-ao-body text-ao-secondary">{words.body}</p>
           {!enforceable && !org.enforced && <p className="mt-0.5 text-ao-body text-ao-secondary">{ORG_TEXT.notEnforceable}</p>}
           {dirty && (enforceable || org.enforced) && <p className="mt-0.5 text-ao-caption text-ao-muted">先保存改动，再来开关。</p>}
         </div>
@@ -245,11 +246,11 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
                     className={`w-full px-2 py-1.5 rounded-md border text-left cursor-pointer transition-colors ${active ? 'bg-ao-elevated border-ao-hairline' : 'border-transparent hover:bg-ao-hover'}`}
                   >
                     <span className="flex items-center gap-2">
-                      <BadgeDot badge={p.badge} />
+                      <PositionMark position={p} />
                       <span className={`min-w-0 flex-1 truncate text-ao-body ${active ? 'font-medium text-ao-primary' : 'text-ao-secondary'}`}>{p.name.trim() || '未命名'}</span>
                       {shown.some((x) => x.positionId === p.id) && <AlertCircle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0" aria-label="有要改的地方" />}
                     </span>
-                    <span className="block pl-4 text-ao-caption text-ao-muted">{count ? `${count} 人` : p.id === 'pos.chairman' ? '默认就是你' : '没人担任'}{limits ? ` · ${limits} 项限制` : ''}</span>
+                    <span className="block pl-[22px] text-ao-caption text-ao-muted">{count ? `${count} 人` : p.id === 'pos.chairman' ? '默认就是你' : '没人担任'}{limits ? ` · ${limits} 项限制` : ''}</span>
                   </button>
                 </li>
               );
@@ -268,7 +269,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
 
       <section aria-label="谁担任什么职位" className="pt-4 border-t border-ao-hairline">
         <h3 className="text-ao-body font-medium text-ao-primary">谁担任什么职位</h3>
-        <p className="text-ao-caption text-ao-muted">没有职位的成员和以前一样，不受限制。</p>
+        <p className="text-ao-caption text-ao-muted">{words.withoutPosition}</p>
         <ul className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-1.5">
           {people.map((id) => {
             const name = memberName(id);
@@ -291,7 +292,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
         </ul>
       </section>
 
-      <OrgChart draft={draft} people={people} agents={agents} nameOf={nameOf} onChange={edit} />
+      <OrgChart enforced={org.enforced} draft={draft} people={people} agents={agents} nameOf={nameOf} onChange={edit} />
 
       <section aria-label="全公司规则" className="pt-4 border-t border-ao-hairline">
         <h3 className="text-ao-body font-medium text-ao-primary">全公司规则</h3>
@@ -329,7 +330,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
       </section>
 
       <AlwaysTrue />
-      <p className="text-ao-caption text-ao-muted"><span className="font-medium">{ORG_TEXT.cannotTitle}：</span>{ORG_TEXT.cannotBody}</p>
+      <p className="text-ao-caption text-ao-muted"><span className="font-medium">{ORG_TEXT.cannotTitle}：</span>{words.cannotBody}</p>
 
       {(dirty || notice || asking) && (
         <div className="sticky -bottom-4 -mx-5 -mb-4 px-5 py-3 border-t border-ao-hairline bg-ao-surface flex items-center gap-2" data-testid="org-save-bar">

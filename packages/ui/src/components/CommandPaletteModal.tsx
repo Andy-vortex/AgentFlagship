@@ -28,7 +28,7 @@ import { positionTitle } from '../org/memberOrg.ts';
 import { supervisorRefusal } from '../org/refusal.ts';
 import { useOrgStore } from '../org/store.ts';
 import { openMilestoneRecord } from './world/milestoneRecord.ts';
-import { ORG_TEXT } from './org/orgText.ts';
+import { orgText } from './org/orgText.ts';
 import { paletteMemberName, paletteMemberSubtitle } from './commandPaletteNames.ts';
 import { openMemberProfile, useProfileCommands } from './world/memberProfileEntry.ts';
 import { goToShop } from './world/shopEntry.ts';
@@ -307,7 +307,7 @@ export const CommandPaletteModal: React.FC = () => {
         id: 'open-org',
         group: '成员资料',
         title: '打开组织架构',
-        subtitle: `安排职位和职责 · ${org.enforced ? ORG_TEXT.active : ORG_TEXT.inactive}`,
+        subtitle: `安排职位和职责 · ${orgText(org.enforced).state}`,
         hint: '',
         icon: <IdCard className="w-3 h-3 text-ao-muted" />,
         run: () => {

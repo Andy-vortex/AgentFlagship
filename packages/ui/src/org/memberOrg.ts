@@ -2,7 +2,7 @@
 // Shown only: while the restrictions are not in effect (OrgSnapshot.enforced, false until the local service
 // really applies them) nothing here may keep the user from choosing somebody (org/refusal.ts).
 import type { OrgGrantKey, OrgGrants, OrgMember, OrgPosition, OrgSnapshot } from '@agent-office/shared';
-import { ORG_UNRESTRICTED_GRANTS, ORG_USER_NODE } from '@agent-office/shared/org';
+import { ORG_LIMITS, ORG_UNRESTRICTED_GRANTS, ORG_USER_NODE } from '@agent-office/shared/org';
 import { GRANT_TEXT, ROLE_TEXT } from '../components/org/orgText.ts';
 
 export interface MemberOrg {
@@ -39,14 +39,24 @@ export function superiorName(of: MemberOrg | null, nameOf: (agentId: string) => 
   return to === null ? null : to === ORG_USER_NODE ? '你' : nameOf(to);
 }
 
-/** What a permission of a position is set to, in words. */
-export function grantValue(key: OrgGrantKey, grants: OrgGrants): string {
+const seconds = (n: number) => `${n} 秒`;
+
+/**
+ * What a permission of a position comes to, in words; a field left empty shows what really holds then.
+ * `workerTimeout`: the general limit of a task (设置 → 模型调度), 0 for none, undefined while it is not known.
+ */
+export function grantValue(key: OrgGrantKey, grants: OrgGrants, workerTimeout?: number): string {
   const value = grants[key];
   if (typeof value === 'boolean') return value ? '可以' : '不可以';
   if (key === 'roles') return grants.roles.length ? grants.roles.map((r) => ROLE_TEXT[r]).join('、') : '都不接';
   if (key === 'writeScope') return grants.writeScope.length ? grants.writeScope.join('、') : '不限';
+  if (key === 'timeLimitSecs') {
+    if (value === null) return `跟随通用设置${workerTimeout === undefined ? '' : `：${workerTimeout ? seconds(workerTimeout) : '没有设上限'}`}`;
+    return workerTimeout && workerTimeout < Number(value) ? `${seconds(Number(value))}；通用设置更短，按 ${seconds(workerTimeout)}` : seconds(Number(value));
+  }
+  if (key === 'maxAttempts' && value === null) return `${ORG_LIMITS.maxAttempts.max} 次（默认）`;
   if (typeof value !== 'number') return '不限';
-  return key === 'timeLimitSecs' ? `${value} 秒` : key === 'maxAttempts' ? `${value} 次` : `${value} 个`;
+  return key === 'maxAttempts' ? `${value} 次` : `${value} 个`;
 }
 
 /** The limits set for this member alone (they can only be stricter than the position's), in words. */

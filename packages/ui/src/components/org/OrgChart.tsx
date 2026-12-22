@@ -3,14 +3,16 @@ import { Ban, Check, Plus, UserRound, X } from 'lucide-react';
 import type { AgentInfo } from '@agent-office/shared';
 import { ORG_USER_NODE } from '@agent-office/shared/org';
 import { MemberAvatar } from '../MemberAvatar';
-import { BadgeDot } from './BadgeDot';
+import { PositionMark } from './BadgeMark';
 import type { OrgDraft } from './orgDraft.ts';
-import { ORG_TEXT } from './orgText.ts';
+import { ORG_TEXT, orgText } from './orgText.ts';
 import {
   CARD, addDepartment, cardAt, departmentProblem, dropHint, layoutTree, moveRefusal, newDepartmentId, removeDepartment, setDepartment, setSuperior, treeOf,
 } from './orgTree.ts';
 
 interface OrgChartProps {
+  /** Whether the restrictions are in effect: what the lines do depends on it. */
+  enforced: boolean;
   draft: OrgDraft;
   /** Everyone the page lists, in display order. */
   people: readonly string[];
@@ -42,7 +44,7 @@ interface Drag { id: string; startX: number; startY: number; dx: number; dy: num
  * Who reports to whom. Dragging a card onto another moves it there; the two lists under the chart do the
  * same from the keyboard. Edits the page's draft only.
  */
-export const OrgChart: React.FC<OrgChartProps> = ({ draft, people, agents, nameOf, onChange }) => {
+export const OrgChart: React.FC<OrgChartProps> = ({ enforced, draft, people, agents, nameOf, onChange }) => {
   const uid = useId();
   const canvas = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -121,7 +123,7 @@ export const OrgChart: React.FC<OrgChartProps> = ({ draft, people, agents, nameO
         <span className="min-w-0 flex-1">
           <span className="block truncate text-ao-body font-medium text-ao-primary">{label(id)}</span>
           <span className="flex items-center gap-1 text-ao-caption text-ao-secondary">
-            {position && <BadgeDot badge={position.badge} />}
+            {position && <PositionMark position={position} size={12} />}
             <span className="truncate">{position ? position.name.trim() || '未命名' : '没有职位'}{unit ? ` · ${unit.name}` : ''}</span>
           </span>
         </span>
@@ -143,7 +145,7 @@ export const OrgChart: React.FC<OrgChartProps> = ({ draft, people, agents, nameO
   return (
     <section aria-label="架构图" data-testid="org-chart" className="pt-4 border-t border-ao-hairline">
       <h3 className="text-ao-body font-medium text-ao-primary">架构图</h3>
-      <p className="text-ao-caption text-ao-muted">{ORG_TEXT.chartNote}</p>
+      <p className="text-ao-caption text-ao-muted">{orgText(enforced).chartNote}</p>
       <div className="mt-2 rounded-xl border border-ao-hairline bg-ao-canvas p-3 overflow-x-auto">
         <div ref={canvas} className="relative mx-auto" style={{ width: layout.width, height: layout.height }}>
           <svg aria-hidden="true" className="absolute inset-0 pointer-events-none" width={layout.width} height={layout.height}>

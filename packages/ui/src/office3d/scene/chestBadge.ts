@@ -1,19 +1,24 @@
-// The position badge on a person's chest (block U16): a card in the position's colour with a photo and a name
-// line, on a lanyard. All badges are one InstancedMesh of one box, so they cost one draw call however many people
-// wear one, none to the shadow pass, and nothing at all when nobody has a position. Drawn with the shader program
-// of the desk screens, like the confetti: no program of its own. Cosmetic: the colour comes from logic/positions.ts
-// and says nothing about what a member may do. test/office3d/chestBadge.test.ts.
+// The position badge on a person's chest (block U16): a card in the position's colour with the position's shape in
+// white (org/badgeShapes.ts), on a lanyard. The shape tells the position, the colour only helps; from afar the card
+// is larger and the lanyard goes. All badges are one InstancedMesh of one box, so they cost one draw call however many
+// people wear one, none to the shadow pass, and nothing at all when nobody has a position. Drawn with the shader
+// program of the desk screens, like the confetti: no program of its own. Cosmetic: what is worn comes from
+// logic/positions.ts and says nothing about what a member may do. test/office3d/chestBadge.test.ts.
 import * as THREE from 'three';
+import { BADGE_SHAPES, type BadgeShape } from '../../org/badgeShapes.ts';
 import { GLOW_ATTRIBUTE, screenMaterial } from './instancing.ts';
 
 /** Where the card hangs at bind pose, the same height on every character (they share one skeleton). */
-export const CARD = { x: 0, y: 0.226, width: 0.074, height: 0.088, depth: 0.008 } as const;
+export const CARD = { x: 0, y: 0.226, width: 0.094, height: 0.088, depth: 0.008 } as const;
+/** The shape's square on the card. */
+const SHAPE = 0.072;
+/** How much larger the card is from afar, where it is a few pixels. */
+const FAR_SCALE = 1.35;
 /** The lanyard's ends on the shoulders, under the chin. */
 const SHOULDER = { x: 0.05, y: 0.335 };
 /** How far in front of the clothes the card's middle is. */
 const GAP = 0.005;
 const WHITE = '#fbfbf8';
-const INK = '#4a5264';
 /** Bright enough by itself to tell the colours apart at night. */
 const GLOW = 0.12;
 
@@ -26,18 +31,18 @@ const strap = (side: 1 | -1): Piece => {
   return { at: [side * (0.006 + dx / 2), bottom + dy / 2, -0.001], size: [0.011, Math.hypot(dx, dy), 0.004], turn: side * -Math.atan2(dx, dy), color: null };
 };
 
-/** Relative to the chest's front (z = 0 there). `color` null: the position's own. */
-const PIECES: readonly Piece[] = [
-  { at: [CARD.x, CARD.y, GAP], size: [CARD.width, CARD.height, CARD.depth], color: null },
-  { at: [CARD.x, CARD.y - 0.009, GAP + 0.003], size: [CARD.width - 0.014, CARD.height - 0.03, CARD.depth], color: WHITE },
-  { at: [CARD.x, CARD.y + 0.002, GAP + 0.0055], size: [0.026, 0.026, CARD.depth], color: null },
-  { at: [CARD.x, CARD.y - 0.025, GAP + 0.0055], size: [0.04, 0.008, CARD.depth], color: INK },
-  strap(1),
-  strap(-1),
-];
-/** From afar: the card and its white label. */
-const FAR_PIECES = 2;
-export const PIECES_PER_BADGE = PIECES.length;
+/** Relative to the chest's front (z = 0 there). `color` null: the position's own. The shape and the card first: they are all of it from afar. */
+function piecesOf(shape: BadgeShape): readonly Piece[] {
+  return [
+    { at: [CARD.x, CARD.y, GAP], size: [CARD.width, CARD.height, CARD.depth], color: null },
+    ...BADGE_SHAPES[shape].bars.map(({ x, y, w, h, turn }): Piece => ({
+      at: [CARD.x + x * SHAPE, CARD.y + y * SHAPE, GAP + 0.003], size: [w * SHAPE, h * SHAPE, CARD.depth], turn, color: WHITE,
+    })),
+    strap(1),
+    strap(-1),
+  ];
+}
+const STRAPS = 2;
 
 /** A unit box without its back, which is never seen. */
 export function badgeGeometry(): THREE.BufferGeometry {
@@ -94,9 +99,31 @@ export function chestOf(root: THREE.Object3D): Chest | null {
   return found;
 }
 
-const PLACED = PIECES.map(({ at, size, turn = 0 }) => new THREE.Matrix4().compose(
+const place = ({ at, size, turn = 0 }: Piece) => new THREE.Matrix4().compose(
   new THREE.Vector3(...at), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), turn), new THREE.Vector3(...size),
-));
+);
+/** Larger about the card's middle, and no further in front. */
+const AFAR = new THREE.Matrix4().makeTranslation(CARD.x, CARD.y, 0)
+  .scale(new THREE.Vector3(FAR_SCALE, FAR_SCALE, 1)).multiply(new THREE.Matrix4().makeTranslation(-CARD.x, -CARD.y, 0));
+
+interface Drawing { near: readonly THREE.Matrix4[]; far: readonly THREE.Matrix4[]; colors: readonly (string | null)[] }
+const DRAWINGS = Object.fromEntries((Object.keys(BADGE_SHAPES) as BadgeShape[]).map((shape) => {
+  const pieces = piecesOf(shape);
+  const near = pieces.map(place);
+  return [shape, { near, far: near.slice(0, -STRAPS).map((m) => AFAR.clone().multiply(m)), colors: pieces.map((p) => p.color) }];
+})) as unknown as Readonly<Record<BadgeShape, Drawing>>;
+/** The most boxes one badge takes: the budget of a full office counts on it (scripts/verify-office3d-perf.mjs). */
+export const MOST_PIECES = Math.max(...Object.values(DRAWINGS).map((d) => d.near.length));
+
+export interface Worn { color: string; shape: BadgeShape }
+
+/** What everyone on screen wears: the badge of their own position; nobody without one is in it. */
+export function wornBy(people: readonly { id: string }[], positions: ReadonlyMap<string, { badgeColor: string; badgeShape: BadgeShape }>): Map<string, Worn> {
+  return new Map(people.flatMap(({ id }) => {
+    const position = positions.get(id);
+    return position ? [[id, { color: position.badgeColor, shape: position.badgeShape }] as const] : [];
+  }));
+}
 
 export interface BadgeRoom {
   chests: ReadonlyMap<string, Chest>;
@@ -108,7 +135,7 @@ export interface BadgeRoom {
  * animation of the frame has been applied, so a badge never trails behind its wearer.
  */
 export class BadgeMesh extends THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> {
-  private wearers: ReadonlyMap<string, string> = new Map();
+  private wearers: ReadonlyMap<string, Worn> = new Map();
   private readonly room: BadgeRoom;
   private readonly m = new THREE.Matrix4();
   private readonly c = new THREE.Color();
@@ -116,7 +143,7 @@ export class BadgeMesh extends THREE.InstancedMesh<THREE.BufferGeometry, THREE.M
   private written = '';
 
   constructor(room: BadgeRoom, people: number) {
-    const capacity = people * PIECES_PER_BADGE;
+    const capacity = people * MOST_PIECES;
     const geometry = badgeGeometry();
     geometry.setAttribute(GLOW_ATTRIBUTE, new THREE.InstancedBufferAttribute(new Float32Array(capacity).fill(GLOW), 1));
     const material = screenMaterial();
@@ -132,8 +159,8 @@ export class BadgeMesh extends THREE.InstancedMesh<THREE.BufferGeometry, THREE.M
     this.setColorAt(0, this.c.set('#ffffff'));
   }
 
-  /** Badge colour by member id. */
-  setWearers(wearers: ReadonlyMap<string, string>): void {
+  /** What each member wears, by member id. */
+  setWearers(wearers: ReadonlyMap<string, Worn>): void {
     this.wearers = wearers;
     this.written = '';
   }
@@ -147,17 +174,18 @@ export class BadgeMesh extends THREE.InstancedMesh<THREE.BufferGeometry, THREE.M
     let n = 0;
     let who = '';
     const drawn: string[] = [];
-    for (const [id, color] of this.wearers) {
+    for (const [id, { color, shape }] of this.wearers) {
       const chest = this.room.chests.get(id);
-      if (!chest || n + PIECES_PER_BADGE > this.instanceMatrix.count) continue;
-      const pieces = this.room.isNear(id) ? PIECES_PER_BADGE : FAR_PIECES;
+      if (!chest || n + MOST_PIECES > this.instanceMatrix.count) continue;
+      const { near, far, colors } = DRAWINGS[shape];
+      const pieces = this.room.isNear(id) ? near : far;
       chest.bone.updateWorldMatrix(true, false);
-      for (let i = 0; i < pieces; i++) {
-        this.setMatrixAt(n + i, this.m.multiplyMatrices(chest.bone.matrixWorld, chest.front).multiply(PLACED[i]));
-        drawn.push(PIECES[i].color ?? color);
-      }
-      who += `${id}:${pieces};`;
-      n += pieces;
+      pieces.forEach((piece, i) => {
+        this.setMatrixAt(n + i, this.m.multiplyMatrices(chest.bone.matrixWorld, chest.front).multiply(piece));
+        drawn.push(colors[i] ?? color);
+      });
+      who += `${id}:${pieces.length};`;
+      n += pieces.length;
     }
     this.count = n;
     this.visible = n > 0;

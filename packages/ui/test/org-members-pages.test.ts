@@ -5,12 +5,12 @@ import test from 'node:test';
 import type { OrgSnapshot } from '@agent-office/shared';
 import { ORG_GRANT_INFO } from '@agent-office/shared/org';
 import { ERROR_COPY, describeFailure, kernelHttpError } from '../src/api/errors.ts';
-import { GRANT_TEXT, ORG_TEXT } from '../src/components/org/orgText.ts';
+import { GRANT_TEXT, ORG_TEXT, orgText } from '../src/components/org/orgText.ts';
 import { cleanName, draftOf, problemsOf, requestOf } from '../src/components/org/orgDraft.ts';
 import { addDepartment, departmentProblem } from '../src/components/org/orgTree.ts';
 import { FIXTURE_ORG_DEMO } from '../src/org/fixture.ts';
 import { memberOrgOf, memberRefText } from '../src/org/memberOrg.ts';
-import { assignmentRefusalText, orgAlerts, supervisorRefusal } from '../src/org/refusal.ts';
+import { assignmentRefusalText, orgAlerts, orgButtonState, supervisorRefusal } from '../src/org/refusal.ts';
 
 const on: OrgSnapshot = { ...FIXTURE_ORG_DEMO, enforced: true };
 const off: OrgSnapshot = { ...FIXTURE_ORG_DEMO, enforced: false };
@@ -27,18 +27,22 @@ test('ruling Q4: while the restrictions are not in effect nobody is kept from le
 });
 
 test('ruling Q9: a refusal names the position, the limit, its value, and where it is changed', () => {
-  assert.equal(supervisorRefusal(on, 'gemini'), '被「员工」的职位限制拦下：可以当主控（现在：不可以）。要放开，在「设置 → 组织架构」里改。');
+  assert.equal(supervisorRefusal(on, 'gemini'), '「员工」这个职位不能当主控。要让他带队，在“设置 → 团队 → 组织架构”里改。');
   assert.equal(supervisorRefusal(on, 'claude'), null);
   assert.equal(supervisorRefusal(on, 'without-a-position'), null, 'no position, no restriction');
   for (const { key, code } of ORG_GRANT_INFO) {
-    const text = assignmentRefusalText({ rule: code, positionId: 'pos.staff', message: 'x' }, on);
-    assert.ok(text.includes('「员工」') && text.includes(GRANT_TEXT[key].label) && text.includes('设置 → 组织架构'), text);
+    const text = assignmentRefusalText({ rule: code, positionId: 'pos.staff', message: ' ' }, on);
+    assert.ok(text.includes('「员工」') && text.includes(GRANT_TEXT[key].label) && text.includes('设置 → 团队 → 组织架构'), text);
+    assert.doesNotMatch(text, /拦下：可以/, 'no 「stopped: may」');
   }
-  assert.match(assignmentRefusalText({ rule: 'G1', positionId: null, message: 'x' }, on), /主控只能把活派给自己的下属.*设置 → 组织架构/);
-  assert.match(assignmentRefusalText({ rule: 'G2', positionId: null, message: 'x' }, on), /复核人的职级.*设置 → 组织架构/);
-  assert.equal(assignmentRefusalText({ rule: 'P3', positionId: 'pos.gone', message: '不能写文件。' }, on), '不能写文件。要放开，在「设置 → 组织架构」里改。', 'a position deleted since: the service\'s own words');
+  assert.match(assignmentRefusalText({ rule: 'G1', positionId: null, message: '' }, on), /主控只能把活派给自己的下属.*设置 → 团队 → 组织架构/);
+  assert.match(assignmentRefusalText({ rule: 'G2', positionId: null, message: '' }, on), /复核人的职级.*设置 → 团队 → 组织架构/);
+  assert.equal(assignmentRefusalText({ rule: 'P3', positionId: 'pos.gone', message: '' }, on), '职位限制不让这样派。要放开，在“设置 → 团队 → 组织架构”里改。', 'a position deleted since');
+  // The service's own sentence is shown as it is, whatever the page thinks the position allows.
+  const own = '「员工」不接「文档」类的任务，这项任务没有派出去。可以在“设置 → 团队 → 组织架构”里改。';
+  for (const rule of ['P2', 'G1', 'G2'] as const) assert.equal(assignmentRefusalText({ rule, positionId: 'pos.staff', message: own }, on), own, rule);
   for (const code of ['SUPERVISOR_NOT_PERMITTED', 'ORG_ASSIGNMENT_REFUSED']) {
-    assert.match(ERROR_COPY[code].hint!, /设置 → 组织架构/, code);
+    assert.match(ERROR_COPY[code].hint!, /设置 → 团队 → 组织架构/, code);
     const shown = describeFailure('updateSession', kernelHttpError(409, { error: '「员工」不能当主控', code }, '/x'));
     assert.match(JSON.stringify(shown), /「员工」不能当主控/, 'the service says which limit');
   }
@@ -61,6 +65,10 @@ test('names that only differ in how a character is spelled are one name (R2 revi
   const more = addDepartment(draft, 'dept_00000000000000aa', decomposed);
   assert.equal(more.departments.at(-1)!.name, composed);
   assert.equal(departmentProblem(more, composed), '已经有这个部门了');
+  // Also when the stored one came from somewhere that did not clean it.
+  const stored = { ...draft, departments: [{ id: 'dept_00000000000000ab', name: decomposed, sortOrder: 0 }] };
+  assert.equal(departmentProblem(stored, composed), '已经有这个部门了');
+  assert.equal(departmentProblem(more, decomposed), '已经有这个部门了');
   // Counted as people see it: 12 letters with accents are 12 characters, not 24.
   assert.equal(problemsOf({ ...draft, positions: draft.positions.map((p, i) => (i ? p : { ...p, name: 'e\u0301'.repeat(12) })) }).filter((p) => p.field === 'name').length, 0);
 });
@@ -77,8 +85,18 @@ test('every page that names members shows the title; greying out goes through su
 
 test('rulings Q2, Q8: the words next to the titles promise nothing a position does not do', () => {
   assert.match(read('components/SupervisorPicker.tsx'), /拆任务的只有带队这一位，经理不会自己再往下拆/);
-  assert.match(read('components/SupervisorPicker.tsx'), /`\$\{ORG_TEXT\.inactive\}，谁都可以带队`/);
-  assert.match(read('components/OfficeDirectoryView.tsx'), /org\.enforced \? ORG_TEXT\.active : `\$\{ORG_TEXT\.inactive\}/);
+  assert.match(read('components/SupervisorPicker.tsx'), /\{orgText\(org\.enforced\)\.leading\}/);
+  assert.match(read('components/OfficeDirectoryView.tsx'), /\{orgText\(org\.enforced\)\.roster\}/);
+  assert.match(read('components/CommandPaletteModal.tsx'), /subtitle: `安排职位和职责 · \$\{orgText\(org\.enforced\)\.state\}`/);
+  assert.match(read('components/org/OrgButton.tsx'), /= orgButtonState\(org\);/);
+  const none = { diagnostics: [] };
+  const error = { code: 'NO_REVIEWER_PATH', severity: 'error', message: '没人能复核' } as const;
+  assert.equal(orgButtonState({ enforced: false, diagnostics: [error] }), ORG_TEXT.inactive);
+  assert.equal(orgButtonState({ enforced: true, ...none }), ORG_TEXT.active);
+  assert.equal(orgButtonState({ enforced: true, diagnostics: [error] }), '1 处要处理：没人能复核');
+  assert.match(orgText(false).roster, /未生效.*派工照旧/);
+  assert.match(orgText(false).leading, /未生效，谁都可以带队/);
+  for (const text of [orgText(true).roster, orgText(true).leading]) assert.equal(text, ORG_TEXT.active);
   assert.match(read('components/TeamTemplates.tsx'), /不带职位：导入或导出模板都不会改动组织架构/);
   assert.match(ORG_TEXT.inactive, /未生效/);
   // Exporting sends the template itself; no organization data goes into it.

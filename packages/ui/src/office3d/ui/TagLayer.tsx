@@ -22,6 +22,8 @@ import type { MemberProfile } from '../logic/profile.ts';
 import type { ZoneId } from '../logic/officePlan.ts';
 import { nameWithTool } from '../logic/profile.ts';
 import { useBubbles } from '../hooks/useBubbles.ts';
+import type { BadgeShape } from '../../org/badgeShapes.ts';
+import { BadgeMark } from '../../components/org/BadgeMark';
 import { Avatar } from './Avatar';
 import { Bubbles } from './Bubbles';
 import { StatusBadge } from './Lists';
@@ -33,6 +35,8 @@ export interface TagLayerHandle {
 
 interface TagLayerProps {
   members: readonly OfficeMember[];
+  /** The mark of the position each member has; nobody listed, nothing drawn. The title itself is on the card. */
+  marks?: ReadonlyMap<string, TagMark>;
   /** Members carrying a folder over now (block WU6b): the tag says 送文件夹 instead of their state, no mood chip. */
   carrying?: ReadonlySet<string>;
   /** Zone each person is in now (the layout's `zoneOf`), exposed as `data-zone` for the browser checks. */
@@ -49,11 +53,14 @@ interface TagLayerProps {
   onOpen: (id: string) => void;
 }
 
+export interface TagMark { title: string; badgeColor: string; badgeShape: BadgeShape }
+
 /** Caption size (class) like the line; the waiting colour comes from the badge itself. */
 const TAG_STATUS = { flex: 'none', fontWeight: 600, color: 'var(--ao-text-secondary)' } as const;
 /** The 送文件夹 word, laid out as StatusBadge lays out a state. */
 const TAG_ERRAND: CSSProperties = { ...TAG_STATUS, display: 'inline-flex', alignItems: 'center', gap: 3, whiteSpace: 'nowrap' };
 const NOBODY: ReadonlySet<string> = new Set();
+const NO_MARKS: ReadonlyMap<string, TagMark> = new Map();
 
 /** Gap between the head point and the bottom of the tag (lifted high enough that badges clear hair/faces). */
 const HEAD_GAP = 14;
@@ -107,14 +114,14 @@ function measure(el: HTMLElement): Omit<Size, 'key'> {
   return { width, height, compactWidth, compactHeight, minimalWidth, minimalHeight, nameHeight };
 }
 
-function accessibleTagLabel(m: OfficeMember, profile: MemberProfile): string {
+function accessibleTagLabel(m: OfficeMember, profile: MemberProfile, mark: TagMark | undefined): string {
   const { name, tool } = nameWithTool(profile);
   const line = lineBesideStatus(m);
-  return `${name}${tool ? `（${tool}）` : ''}，${memberStatus(m).label}${line ? `：${line}` : ''}`;
+  return `${name}${tool ? `（${tool}）` : ''}${mark ? `，${mark.title}` : ''}，${memberStatus(m).label}${line ? `：${line}` : ''}`;
 }
 
 export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLayer(
-  { members, carrying = NOBODY, zones, profiles, connected, selectedId, focusedId, impacted, getObstacles, getRoomRect, onOpen }, ref,
+  { members, marks = NO_MARKS, carrying = NOBODY, zones, profiles, connected, selectedId, focusedId, impacted, getObstacles, getRoomRect, onOpen }, ref,
 ) {
   const bubbles = useBubbles(members, carrying);
   const carryKey = [...carrying].sort().join(',');
@@ -436,6 +443,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
         const { name, tool } = nameWithTool(profile);
         const line = lineBesideStatus(m);
         const errand = carrying.has(m.id);
+        const mark = marks.get(m.id);
         const brandColor = getCliTheme(profile.avatar.brand, profile.avatar.kind).brandColor;
         return (
           <button
@@ -449,7 +457,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
             }}
             type="button"
             tabIndex={-1}
-            aria-label={accessibleTagLabel(m, profile)}
+            aria-label={accessibleTagLabel(m, profile, mark)}
             data-testid="desk-tag"
             data-member={m.id}
             data-desk-action={m.action?.type}
@@ -459,7 +467,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
             data-selected={selectedId === m.id || undefined}
             data-focused={focusedId === m.id || undefined}
             data-errand={errand ? 'handoff' : undefined}
-            data-size-key={`${name}|${tool ?? ''}|${errand ? HANDOFF_TAG_LABEL : memberStatus(m).label}|${line ?? ''}`}
+            data-size-key={`${mark ? 1 : 0}|${name}|${tool ?? ''}|${errand ? HANDOFF_TAG_LABEL : memberStatus(m).label}|${line ?? ''}`}
             data-hidden=""
             disabled={!connected}
             className="o3d-tag"
@@ -469,6 +477,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
             onClick={() => onOpen(m.id)}
           >
             <Avatar profile={profile} />
+            {mark && <BadgeMark shape={mark.badgeShape} color={mark.badgeColor} className="o3d-tag__badge" />}
             <span className="o3d-tag__text">
               <span className="o3d-tag__name">{name}{tool && <span className="o3d-card__tool"> · {tool}</span>}</span>
               {/* State as icon + word (same word as the card and the lists), then the line the person says.

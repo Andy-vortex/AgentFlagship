@@ -3,29 +3,28 @@
 import React from 'react';
 import { Settings2 } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
-import { useMemberNames, useMemberStats } from '../../world/hooks';
+import { useMemberNames, useMemberProfile, useMemberStats } from '../../world/hooks';
 import { useOrgStore } from '../../org/store.ts';
 import { useMemberOrg } from '../../org/hooks';
 import { positionTitle, superiorName } from '../../org/memberOrg.ts';
-import { useStoredJson } from '../../utils/storedJson.ts';
 import { MemberAvatar } from '../MemberAvatar';
-import { BadgeDot } from '../org/BadgeDot';
+import { PositionMark } from '../org/BadgeMark';
 import { ORG_TEXT } from '../org/orgText.ts';
 import { joinWithName } from '../uiNames.ts';
 import { BadgeMedal } from './BadgeMedal';
-import { daysJoined, growthTitle, pinnedBadges, wornBadge } from './memberGrowth.ts';
+import { daysJoined, growthTitle, wornBadge } from './memberGrowth.ts';
 
 export const MemberProfileHead: React.FC<{ agentId: string; onOpenOrg: () => void }> = ({ agentId, onOpenOrg }) => {
   const agent = useOfficeStore((s) => s.agents.find((a) => a.id === agentId));
   const stats = useMemberStats(agentId);
-  const pins = useStoredJson(pinnedBadges);
+  const profile = useMemberProfile(agentId);
   const org = useOrgStore((s) => s.org);
   const place = useMemberOrg(agentId);
   const nameOf = useMemberNames();
   const [now] = React.useState(() => Date.now());
   const title = positionTitle(place);
   const superior = superiorName(place, (id) => nameOf(id).name);
-  const badge = wornBadge(pins, stats, agentId);
+  const badge = wornBadge(profile, stats);
   const days = daysJoined(stats, now);
   return (
     <div className="shrink-0 px-4 py-3 border-b border-ao-hairline flex items-start gap-3" data-testid="member-profile-head">
@@ -36,7 +35,7 @@ export const MemberProfileHead: React.FC<{ agentId: string; onOpenOrg: () => voi
       <div className="min-w-0 flex-1 space-y-0.5">
         {org && (
           <p className="flex items-center gap-1.5 text-ao-body text-ao-primary" data-testid="member-profile-position">
-            {place?.position && <BadgeDot badge={place.position.badge} />}
+            {place?.position && <PositionMark position={place.position} />}
             <span className="min-w-0 truncate font-medium">{title ?? '还没有职位'}</span>
             <button
               type="button" onClick={onOpenOrg} data-testid="member-profile-open-org" aria-label="去组织架构里改职位" title="去组织架构里改职位"

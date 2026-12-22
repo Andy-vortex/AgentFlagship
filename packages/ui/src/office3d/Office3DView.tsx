@@ -477,6 +477,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
           <TagLayer
             ref={tagsRef}
             members={shown}
+            marks={positions}
             carrying={carrying}
             zones={layout.zoneOf}
             profiles={profiles}
