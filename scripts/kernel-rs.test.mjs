@@ -107,6 +107,15 @@ test('the script refuses a bad --shard and --shard with --only before building a
   assert.match(both.stderr, /do not go together/);
 });
 
+test('--only with a name that is no file of the suite fails instead of running nothing', () => {
+  const script = path.join(root, 'scripts', 'kernel-rs.mjs');
+  for (const name of ['access', 'nothing.test.ts']) {
+    const run = spawnSync(process.execPath, [script, '--skip-build', '--only', name], { encoding: 'utf8' });
+    assert.equal(run.status, 1, name);
+    assert.match(run.stderr, /there is no/);
+  }
+});
+
 test('fileTimeoutSeconds applies floor, multiplier, fallback, and ceiling', () => {
   assert.equal(fileTimeoutSeconds('shutdown-idle-connection.test.ts'), MIN_FILE_TIMEOUT_SECONDS);
   assert.equal(fileTimeoutSeconds('flow-checkpoint.test.ts'), FILE_SECONDS['flow-checkpoint.test.ts'] * FILE_TIMEOUT_MULTIPLIER);

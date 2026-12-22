@@ -292,6 +292,10 @@ async function main() {
     console.error('no conformance test files found in ' + path.join(suiteDir, 'test'));
     process.exit(1);
   }
+  if (args.includes('--only') && !allFiles.includes(only)) {
+    console.error(`--only wants a whole file name such as access.test.ts, and there is no ${only}`);
+    process.exit(1);
+  }
 
   let selected = allFiles;
   if (shard) {
