@@ -86,7 +86,7 @@ fn fixture(tag: &str) -> Fixture {
     }
 }
 
-fn crash_points(n: usize) -> Vec<CrashPoint> {
+fn crash_points(vol: Vol, n: usize) -> Vec<CrashPoint> {
     let mut v = vec![CrashPoint::AfterJournal, CrashPoint::BeforeFinish];
     for k in 0..n {
         v.extend([
@@ -97,6 +97,7 @@ fn crash_points(n: usize) -> Vec<CrashPoint> {
             CrashPoint::AfterOp(k),
             CrashPoint::InRollbackAfter(k),
         ]);
+        v.extend(vol.own_crash_points(k));
     }
     v
 }
@@ -105,12 +106,12 @@ type WriteLog = Arc<Mutex<Vec<(usize, Vec<u8>)>>>;
 
 /// One combination. `post` = after the crash the user writes "post-…" to the target of op j.
 /// `crash2` = the first recover itself crashes at that point; a final clean recover follows.
-fn run_combo(tag: &str, scen: Scen, crash: Option<CrashPoint>, post: Option<usize>, crash2: Option<CrashPoint>) -> bool {
+fn run_combo(vol: Vol, tag: &str, scen: Scen, crash: Option<CrashPoint>, post: Option<usize>, crash2: Option<CrashPoint>) -> bool {
     let fx = fixture(tag);
     let root: &Path = &fx.root;
     let data: &Path = &fx.data;
     let writes: WriteLog = Arc::new(Mutex::new(Vec::new()));
-    let mut hooks = TestHooks { crash, ..Default::default() };
+    let mut hooks = TestHooks { crash, ..vol.hooks() };
     match scen {
         Scen::None => {}
         Scen::MoveAsideWrite(j) => {
@@ -207,24 +208,24 @@ fn run_combo(tag: &str, scen: Scen, crash: Option<CrashPoint>, post: Option<usiz
     true
 }
 
-fn run_matrix(scens: &[Scen], name: &str) {
+fn run_matrix(vol: Vol, scens: &[Scen], name: &str) {
     let n = 6;
     for (si, &scen) in scens.iter().enumerate() {
         let mut cps: Vec<Option<CrashPoint>> = vec![None];
-        cps.extend(crash_points(n).into_iter().map(Some));
+        cps.extend(crash_points(vol, n).into_iter().map(Some));
         for (ci, &cp) in cps.iter().enumerate() {
             let tag = format!("{name}{si}c{ci}");
-            if !run_combo(&tag, scen, cp, None, None) {
+            if !run_combo(vol, &tag, scen, cp, None, None) {
                 continue;
             }
             if cp.is_none() {
                 continue;
             }
             for j in 0..n {
-                run_combo(&format!("{tag}p{j}"), scen, cp, Some(j), None);
+                run_combo(vol, &format!("{tag}p{j}"), scen, cp, Some(j), None);
             }
-            for (c2i, c2) in crash_points(n).into_iter().enumerate() {
-                run_combo(&format!("{tag}x{c2i}"), scen, cp, None, Some(c2));
+            for (c2i, c2) in crash_points(vol, n).into_iter().enumerate() {
+                run_combo(vol, &format!("{tag}x{c2i}"), scen, cp, None, Some(c2));
             }
         }
     }
@@ -263,6 +264,10 @@ fn crash_kind_tag(cp: CrashPoint) -> &'static str {
         CrashPoint::AfterOp(_) => "AfterOp",
         CrashPoint::BeforeFinish => "BeforeFinish",
         CrashPoint::InRollbackAfter(_) => "InRollbackAfter",
+        CrashPoint::AfterClaimed(_) => "AfterClaimed",
+        CrashPoint::AfterHalfWritten(_) => "AfterHalfWritten",
+        CrashPoint::AfterWritten(_) => "AfterWritten",
+        CrashPoint::InUnclaim(_) => "InUnclaim",
     }
 }
 
@@ -273,6 +278,10 @@ fn crash_op_index(cp: CrashPoint) -> Option<usize> {
         | CrashPoint::AfterPlaced(i)
         | CrashPoint::InRevert(i)
         | CrashPoint::AfterOp(i)
+        | CrashPoint::AfterClaimed(i)
+        | CrashPoint::AfterHalfWritten(i)
+        | CrashPoint::AfterWritten(i)
+        | CrashPoint::InUnclaim(i)
         | CrashPoint::InRollbackAfter(i) => Some(i),
         CrashPoint::AfterProbeLinked(_) | CrashPoint::AfterJournal | CrashPoint::BeforeFinish => None,
     }
@@ -304,16 +313,16 @@ struct SampledCoverage {
     crash_kinds: BTreeSet<&'static str>,
 }
 
-fn run_matrix_sampled(scens: &[Scen], name: &str, rng: &mut SplitMix64, fx_kinds: &[OpKind], cov: &mut SampledCoverage) -> usize {
+fn run_matrix_sampled(vol: Vol, scens: &[Scen], name: &str, rng: &mut SplitMix64, fx_kinds: &[OpKind], cov: &mut SampledCoverage) -> usize {
     let n = 6;
-    let all_c2 = crash_points(n);
+    let all_c2 = crash_points(vol, n);
     let mut ran = 0usize;
     for (si, &scen) in scens.iter().enumerate() {
         let mut cps: Vec<Option<CrashPoint>> = vec![None];
-        cps.extend(crash_points(n).into_iter().map(Some));
+        cps.extend(crash_points(vol, n).into_iter().map(Some));
         for (ci, &cp) in cps.iter().enumerate() {
             let tag = format!("{name}s{si}c{ci}");
-            if !run_combo(&tag, scen, cp, None, None) {
+            if !run_combo(vol, &tag, scen, cp, None, None) {
                 continue;
             }
             ran += 1;
@@ -329,12 +338,12 @@ fn run_matrix_sampled(scens: &[Scen], name: &str, rng: &mut SplitMix64, fx_kinds
 
             // Deterministically sample 1 post-crash user write and 1 double-crash recovery point.
             let j = rng.pick_index(n);
-            if run_combo(&format!("{tag}p{j}"), scen, cp, Some(j), None) {
+            if run_combo(vol, &format!("{tag}p{j}"), scen, cp, Some(j), None) {
                 ran += 1;
                 cov.fault.insert("post_write");
             }
             let c2i = rng.pick_index(all_c2.len());
-            if run_combo(&format!("{tag}x{c2i}"), scen, cp, None, Some(all_c2[c2i])) {
+            if run_combo(vol, &format!("{tag}x{c2i}"), scen, cp, None, Some(all_c2[c2i])) {
                 ran += 1;
                 cov.fault.insert("recover_crash");
                 if let Some(op_idx) = crash_op_index(all_c2[c2i]) {
@@ -348,14 +357,25 @@ fn run_matrix_sampled(scens: &[Scen], name: &str, rng: &mut SplitMix64, fx_kinds
 
 #[test]
 fn acc_matrix_sampled() {
+    matrix_sampled(Vol::Links, "");
+}
+
+/// The same matrix, and its own crash points, on a volume without hard links.
+#[test]
+fn acc_matrix_sampled_without_hard_links() {
+    matrix_sampled(Vol::NoLinks, "x");
+}
+
+fn matrix_sampled(vol: Vol, x: &str) {
     let mut rng = SplitMix64::new(MATRIX_SAMPLE_SEED);
     let mut cov = SampledCoverage::default();
     let fx_probe = fixture("cov");
 
-    let plain_count = run_matrix_sampled(&[Scen::None], "pl", &mut rng, &fx_probe.kinds, &mut cov);
+    let plain_count = run_matrix_sampled(vol, &[Scen::None], &format!("{x}pl"), &mut rng, &fx_probe.kinds, &mut cov);
     let ma_count = run_matrix_sampled(
+        vol,
         &[Scen::MoveAsideWrite(0), Scen::MoveAsideWrite(1), Scen::MoveAsideWrite(4)],
-        "ma",
+        &format!("{x}ma"),
         &mut rng,
         &fx_probe.kinds,
         &mut cov,
@@ -367,6 +387,12 @@ fn acc_matrix_sampled() {
         ["AfterJournal", "BeforeFinish", "AfterStaged", "AfterMovedAside", "AfterPlaced", "InRevert", "AfterOp", "InRollbackAfter"]
     {
         assert!(cov.cp.contains(expected), "sampled matrix missed crash point {expected}; seen={:?}", cov.cp);
+    }
+    if vol == Vol::NoLinks {
+        // `InUnclaim` needs a first interruption: see the second crash below and `exclusive.rs`.
+        for expected in ["AfterClaimed", "AfterHalfWritten", "AfterWritten"] {
+            assert!(cov.cp.contains(expected), "sampled matrix missed crash point {expected}; seen={:?}", cov.cp);
+        }
     }
     // Coverage guard 2: every user-action scenario hit at least once.
     for expected in ["None", "MoveAsideWrite(0)", "MoveAsideWrite(1)", "MoveAsideWrite(4)"] {
@@ -385,11 +411,23 @@ fn acc_matrix_sampled() {
 #[test]
 #[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::accept_matrix:: -- --ignored"]
 fn acc_matrix_plain() {
-    run_matrix(&[Scen::None], "pl");
+    run_matrix(Vol::Links, &[Scen::None], "pl");
 }
 
 #[test]
 #[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::accept_matrix:: -- --ignored"]
 fn acc_matrix_move_aside_write() {
-    run_matrix(&[Scen::MoveAsideWrite(0), Scen::MoveAsideWrite(1), Scen::MoveAsideWrite(4)], "ma");
+    run_matrix(Vol::Links, &[Scen::MoveAsideWrite(0), Scen::MoveAsideWrite(1), Scen::MoveAsideWrite(4)], "ma");
+}
+
+#[test]
+#[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::accept_matrix:: -- --ignored"]
+fn acc_matrix_plain_without_hard_links() {
+    run_matrix(Vol::NoLinks, &[Scen::None], "xpl");
+}
+
+#[test]
+#[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::accept_matrix:: -- --ignored"]
+fn acc_matrix_move_aside_write_without_hard_links() {
+    run_matrix(Vol::NoLinks, &[Scen::MoveAsideWrite(0), Scen::MoveAsideWrite(1), Scen::MoveAsideWrite(4)], "xma");
 }

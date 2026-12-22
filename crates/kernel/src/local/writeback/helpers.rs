@@ -135,7 +135,27 @@ pub(super) fn apply_exec_bit(orig_mode: u32, target_mode: u32) -> u32 {
     if target_mode == MODE_EXEC { orig_mode | 0o111 } else { orig_mode & !0o111 }
 }
 
-pub(super) fn stage_file(src_img: &Path, dst: &Path, orig_mode: Option<u32>, target_mode: u32) -> Result<(), WritebackError> {
+/// The permissions a file written for an op gets: those of the file it replaces, with the
+/// executable bits the new version asks for.
+pub(super) fn staged_mode(orig_mode: Option<u32>, target_mode: u32) -> u32 {
+    #[cfg(unix)]
+    {
+        apply_exec_bit(orig_mode.unwrap_or(0o644), target_mode)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = orig_mode;
+        target_mode & 0o777
+    }
+}
+
+/// The largest of the images of an op, which are in `jdir`.
+pub(super) fn larger_image<'a>(jdir: &Path, images: [Option<&'a str>; 2]) -> Option<&'a str> {
+    images.into_iter().flatten().max_by_key(|rel| fs::metadata(jdir.join(rel)).map(|m| m.len()).unwrap_or(0))
+}
+
+/// `mode` is `None` for a file that is never shown to the user, on a volume that may refuse it.
+pub(super) fn stage_file(src_img: &Path, dst: &Path, mode: Option<u32>) -> Result<(), WritebackError> {
     let mut src = File::open(src_img).map_err(|e| io_err("open staged source image", e))?;
     let mut out = OpenOptions::new().write(true).create_new(true).open(dst).map_err(|e| io_err("create staged file", e))?;
     let res = (|| -> io::Result<()> {
@@ -150,24 +170,12 @@ pub(super) fn stage_file(src_img: &Path, dst: &Path, orig_mode: Option<u32>, tar
     }
     drop(out);
     #[cfg(unix)]
-    {
+    if let Some(mode) = mode {
         use std::os::unix::fs::PermissionsExt;
-        let mode = match orig_mode {
-            Some(m) => apply_exec_bit(m, target_mode),
-            None => {
-                if target_mode == MODE_EXEC {
-                    0o755
-                } else {
-                    0o644
-                }
-            }
-        };
         fs::set_permissions(dst, fs::Permissions::from_mode(mode)).map_err(|e| io_err("set staged perms", e))?;
     }
     #[cfg(not(unix))]
-    {
-        let _ = (orig_mode, target_mode);
-    }
+    let _ = mode;
     Ok(())
 }
 
@@ -405,6 +413,13 @@ pub(super) fn validate_journal_names(journal: &Journal) -> bool {
         {
             return false;
         }
+        if let Some(claim) = &op.claim {
+            let image = |name: &str| claim.source == format!("{name}/{idx}");
+            let beside = [&op.tmp, &op.rtmp, &op.old].contains(&&claim.source);
+            if !(op.exclusive && (image("pre") || image("new") || beside) && is_valid_tmp_name(&claim.part, ".tmp")) {
+                return false;
+            }
+        }
         for pr in parent_rels(&op.path) {
             op_parents.insert(pr);
         }
@@ -423,7 +438,8 @@ pub(super) fn collect_residual_temp_ops(journal: &Journal, not_restored: &mut Ve
         let parent = target.parent().unwrap_or(&journal.root);
         let has_residual = fs::symlink_metadata(parent.join(&op.tmp)).is_ok()
             || fs::symlink_metadata(parent.join(&op.rtmp)).is_ok()
-            || fs::symlink_metadata(parent.join(&op.old)).is_ok();
+            || fs::symlink_metadata(parent.join(&op.old)).is_ok()
+            || op.claim.is_some();
         if has_residual && !not_restored.contains(&op.path) {
             not_restored.push(op.path.clone());
         }

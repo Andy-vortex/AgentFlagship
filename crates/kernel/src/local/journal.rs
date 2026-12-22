@@ -81,6 +81,21 @@ pub(crate) struct JournalProbe {
     pub dst: String,
 }
 
+/// A copy being written straight to the target name, on a volume without hard links.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JournalClaim {
+    /// What is copied: an image in the journal directory (`pre/<k>`, `new/<k>`) or one of the op's
+    /// temporary names beside the target.
+    pub source: String,
+    /// The blob id of a complete copy.
+    pub hash: String,
+    /// The name an unfinished copy is moved to before it is deleted.
+    pub part: String,
+    /// The target was created by us. Until this is on disk nothing is written into it.
+    pub made: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct JournalOp {
@@ -100,6 +115,11 @@ pub(crate) struct JournalOp {
     pub phase: Phase,
     pub dir: Direction,
     pub rescued: Vec<String>,
+    /// The volume has no hard links: files are placed as `writeback/claim.rs` says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclusive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<JournalClaim>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

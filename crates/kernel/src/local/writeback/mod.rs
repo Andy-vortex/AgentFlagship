@@ -1,6 +1,7 @@
 //! Safe local-folder write-back engine with pre-write journaling, move-aside-and-verify
-//! protocol, no-clobber hard-link placement, full rollback, crash recovery, and undo support.
+//! protocol, no-clobber placement (a hard link, or an exclusive create where there are none), full rollback, crash recovery, and undo support.
 
+mod claim;
 mod exec;
 mod helpers;
 mod place;
@@ -32,8 +33,7 @@ use self::helpers::{
 };
 
 pub(crate) const TMP_PREFIX: &str = ".agentoffice-";
-pub(crate) const HARD_LINKS_UNSUPPORTED_MSG: &str =
-    "这个文件夹所在的磁盘不支持安全写回（例如 exFAT 或 FAT32 的 U 盘）。请把文件夹放到本机硬盘上再试。";
+pub(crate) const HARD_LINKS_UNSUPPORTED_MSG: &str = "这个文件夹所在的磁盘没法保证不盖掉你刚放进去的同名文件（个别网络盘会这样），所以没有写回，你的文件一个都没动。请把文件夹放到本机硬盘或 U 盘上再试。";
 pub(crate) const MODE_FILE: u32 = 0o100644;
 pub(crate) const MODE_EXEC: u32 = 0o100755;
 pub(crate) const MODE_LINK: u32 = 0o120000;
@@ -81,6 +81,12 @@ pub(crate) enum CrashPoint {
     AfterJournal,
     AfterStaged(usize),
     AfterMovedAside(usize),
+    /// The target was created, empty, on a volume without hard links.
+    AfterClaimed(usize),
+    AfterHalfWritten(usize),
+    AfterWritten(usize),
+    /// An unfinished copy was moved away from the target, and not deleted yet.
+    InUnclaim(usize),
     AfterPlaced(usize),
     InRevert(usize),
     AfterOp(usize),
@@ -114,9 +120,14 @@ pub(crate) struct TestHooks {
     pub before_revert_move: Option<PathHook>,
     pub before_verify: Option<PathHook>,
     pub before_place: Option<PathHook>,
+    /// Before each piece written into a claimed target, and before the check at the end.
+    pub during_place: Option<PathHook>,
+    pub before_unclaim: Option<PathHook>,
     pub before_probe_link: Option<ProbeLinkHook>,
     pub no_hard_links: bool,
     pub no_hard_links_for: Option<DirPredHook>,
+    /// An exclusive create that does not fail on a name that is taken.
+    pub no_exclusive_create: bool,
     pub fail_attempt: Option<FailAttemptHook>,
     pub fail_sync_dir: Option<PathErrHook>,
     pub fail_cleanup_stage: Option<PathErrHook>,
@@ -229,6 +240,14 @@ enum StepResult {
     Busy { putback_failed: bool },
 }
 
+/// What became of putting a file at a target.
+enum Placed {
+    Done,
+    /// Something else is there; it was not touched.
+    Taken,
+    Failed(io::Error),
+}
+
 struct JournalCtx<'a> {
     jdir: &'a Path,
     real_root: &'a Path,
@@ -306,6 +325,49 @@ impl Writer {
 
     #[cfg(not(test))]
     fn fire_place(&self, _op: usize, _target: &Path) {}
+
+    #[cfg(test)]
+    fn fire_during_place(&self, op: usize, target: &Path) {
+        if let Some(ref f) = self.hooks.during_place {
+            f(op, target);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn fire_during_place(&self, _op: usize, _target: &Path) {}
+
+    #[cfg(test)]
+    fn fire_unclaim(&self, op: usize, target: &Path) {
+        if let Some(ref f) = self.hooks.before_unclaim {
+            f(op, target);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn fire_unclaim(&self, _op: usize, _target: &Path) {}
+
+    /// Bytes to copy at once; tests that stop or interfere in between get two pieces.
+    #[cfg(test)]
+    fn copy_step(&self, op: usize, len: u64) -> usize {
+        if self.hooks.during_place.is_some() || self.hooks.crash == Some(CrashPoint::AfterHalfWritten(op)) {
+            return len.div_ceil(2).clamp(1, 64 * 1024) as usize;
+        }
+        64 * 1024
+    }
+
+    #[cfg(not(test))]
+    fn copy_step(&self, _op: usize, _len: u64) -> usize {
+        64 * 1024
+    }
+
+    /// Whether an exclusive create refuses `taken`, a file that is there.
+    fn exclusive_create_holds(&self, taken: &Path) -> bool {
+        #[cfg(test)]
+        if self.hooks.no_exclusive_create {
+            return false;
+        }
+        matches!(claim::create_exclusive(taken), Err(e) if e.kind() == io::ErrorKind::AlreadyExists)
+    }
 
     #[cfg(test)]
     fn fire_probe_link(&self, rel_dir: &str, dst_path: &Path) {
@@ -422,14 +484,19 @@ impl Writer {
     /// Probe hard-link support in every target directory (deduplicated, using the nearest
     /// existing ancestor for planned new directories) before touching any user file.
     /// Probe names are registered in a `Probing` journal so crash recovery cleans them up.
-    fn probe_hard_links(&self, jdir: &Path, real_root: &Path, req: &Request) -> Result<Option<Refusal>, WritebackError> {
+    /// Says for each change whether its folder has no hard links and it is to be placed with an
+    /// exclusive create; a folder where that cannot be relied on either is refused.
+    fn probe_hard_links(&self, jdir: &Path, real_root: &Path, req: &Request) -> Result<Result<Vec<bool>, Refusal>, WritebackError> {
         if req.changes.is_empty() {
-            return Ok(None);
+            return Ok(Ok(Vec::new()));
         }
+        let mut exclusive_dirs = BTreeSet::new();
+        let mut dirs = Vec::with_capacity(req.changes.len());
         let mut seen = BTreeSet::new();
         let mut probes = Vec::new();
         for ch in &req.changes {
             let dir = nearest_existing_parent_rel(&req.root, &ch.path);
+            dirs.push(dir.clone());
             if seen.insert(dir.clone()) {
                 let (src, dst) = fresh_probe_names();
                 probes.push(JournalProbe { dir, src, dst });
@@ -464,7 +531,7 @@ impl Writer {
                             not_restored: Vec::new(),
                         });
                     }
-                    return Ok(Some(Refusal { path: probe.dir.clone(), reason }));
+                    return Ok(Err(Refusal { path: probe.dir.clone(), reason }));
                 }
                 join_rel(&req.root, &probe.dir)
             };
@@ -507,6 +574,11 @@ impl Writer {
                     }
                 }
                 Err(err) => {
+                    let exclusive = links_unsupported(&err) && self.exclusive_create_holds(&src_path);
+                    #[cfg(test)]
+                    if exclusive {
+                        self.maybe_crash(CrashPoint::AfterProbeLinked(idx))?;
+                    }
                     // Only remove `src` which we created via create_new; never remove `dst`
                     // because hard_link failed (e.g. AlreadyExists means another file owns `dst`).
                     if let Err(rm_err) = self.remove_probe_path(&src_path) {
@@ -516,6 +588,10 @@ impl Writer {
                             not_restored: vec![src_rel],
                         });
                     }
+                    if exclusive {
+                        exclusive_dirs.insert(probe.dir.clone());
+                        continue;
+                    }
                     if links_unsupported(&err) {
                         if let Err(clean_err) = self.cleanup_stage_dirs_checked(jdir, None) {
                             return Err(WritebackError::Unfinished {
@@ -524,7 +600,7 @@ impl Writer {
                                 not_restored: Vec::new(),
                             });
                         }
-                        return Ok(Some(Refusal {
+                        return Ok(Err(Refusal {
                             path: probe.dir.clone(),
                             reason: RefusalReason::HardLinksUnsupported {
                                 dir: probe.dir.clone(),
@@ -536,7 +612,7 @@ impl Writer {
                 }
             }
         }
-        Ok(None)
+        Ok(Ok(dirs.iter().map(|dir| exclusive_dirs.contains(dir)).collect()))
     }
 
     pub(crate) fn apply(&self, journal_root: &Path, req: &Request) -> Result<Outcome, WritebackError> {
@@ -547,7 +623,7 @@ impl Writer {
         }
         let real_root = real_root.expect("real_root present when refusals is empty");
 
-        // Step 0.5: Probe hard-link support in every target directory before touching user files.
+        // Step 0.5: Probe in every target directory how files can be placed there, before touching user files.
         // The journal directory is made here, by this call alone: every clean-up below deletes it, and
         // must never delete the one another write-back with the same id is working with.
         let jdir = journal_root.join(&req.id);
@@ -559,9 +635,10 @@ impl Writer {
             }
             Err(e) => return Err(io_err("create journal dir", e)),
         }
-        if let Some(refusal) = self.probe_hard_links(&jdir, &real_root, req)? {
-            return Ok(Outcome::Refused(vec![refusal]));
-        }
+        let exclusive = match self.probe_hard_links(&jdir, &real_root, req)? {
+            Ok(exclusive) => exclusive,
+            Err(refusal) => return Ok(Outcome::Refused(vec![refusal])),
+        };
 
         // Step 1: Full comparison + capture pre-images (still do not touch user folder).
         // Set once this call has made `<replaced_dir>/<id>`: until then a clean-up must leave it alone.
@@ -721,6 +798,8 @@ impl Writer {
                 phase: init_phase,
                 dir: Direction::Forward,
                 rescued: Vec::new(),
+                exclusive: exclusive[idx],
+                claim: None,
             });
         }
 

@@ -803,7 +803,7 @@ fn without_hard_links_place_falls_back_to_rename_and_says_so() {
     let req = mk_req("wb_w15h_1", &root, vec![mk_add("a.txt", sa, nha), mk_modify("m.txt", hm, sm, nhm)]);
     let before = snapshot(&root);
 
-    let hooks = TestHooks { no_hard_links: true, ..Default::default() };
+    let hooks = TestHooks { no_hard_links: true, no_exclusive_create: true, ..Default::default() };
     let out = writer(hooks).apply(&data, &req).unwrap();
     assert_eq!(
         out,

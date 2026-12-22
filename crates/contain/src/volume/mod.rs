@@ -1,10 +1,10 @@
 //! Free space and file system type of the volume a folder is on, and whether files on such a
 //! volume can have hard links.
 //!
-//! For the local folder import: a copy needs room on the data volume, and writing back needs hard
-//! links, which FAT32 and exFAT (most USB sticks) do not have. The hard-link answer comes from the
-//! type name alone: nothing is written and no command is started. It is for telling the user
-//! early; the write-back itself still tries a real link before it touches a file.
+//! For the local folder import: a copy needs room on the data volume, and writing back places files with
+//! hard links, or, where there are none (FAT32 and exFAT, most USB sticks), by creating them
+//! exclusively. The hard-link answer comes from the type name alone: nothing is written and no
+//! command is started. The write-back itself still tries a real link before it touches a file.
 
 use std::io;
 use std::path::Path;

@@ -60,6 +60,8 @@ enum Scen {
     MoveAsideWrite(usize),
     PlaceCreate(usize),
     VerifyAppend(usize),
+    /// The user saves over the target while it is being written (no hard links only).
+    DuringPlace(usize),
 }
 
 fn scen_kind_tag(s: Scen) -> &'static str {
@@ -68,6 +70,7 @@ fn scen_kind_tag(s: Scen) -> &'static str {
         Scen::MoveAsideWrite(_) => "MoveAsideWrite",
         Scen::PlaceCreate(_) => "PlaceCreate",
         Scen::VerifyAppend(_) => "VerifyAppend",
+        Scen::DuringPlace(_) => "DuringPlace",
     }
 }
 
@@ -165,7 +168,7 @@ fn fixture(tag: &str) -> Fixture {
     }
 }
 
-fn crash_points(n: usize) -> Vec<CrashPoint> {
+fn crash_points(vol: Vol, n: usize) -> Vec<CrashPoint> {
     let mut v = vec![CrashPoint::AfterProbeLinked(0), CrashPoint::AfterJournal, CrashPoint::BeforeFinish];
     for k in 0..n {
         v.extend([
@@ -176,6 +179,7 @@ fn crash_points(n: usize) -> Vec<CrashPoint> {
             CrashPoint::AfterOp(k),
             CrashPoint::InRollbackAfter(k),
         ]);
+        v.extend(vol.own_crash_points(k));
     }
     v
 }
@@ -191,6 +195,10 @@ fn crash_kind_tag(cp: CrashPoint) -> &'static str {
         CrashPoint::AfterOp(_) => "AfterOp",
         CrashPoint::BeforeFinish => "BeforeFinish",
         CrashPoint::InRollbackAfter(_) => "InRollbackAfter",
+        CrashPoint::AfterClaimed(_) => "AfterClaimed",
+        CrashPoint::AfterHalfWritten(_) => "AfterHalfWritten",
+        CrashPoint::AfterWritten(_) => "AfterWritten",
+        CrashPoint::InUnclaim(_) => "InUnclaim",
     }
 }
 
@@ -221,6 +229,7 @@ fn scen_hooks(hooks: &mut TestHooks, scen: Scen, tag: &str, writes: &WriteLog) {
                 }
             }));
         }
+        Scen::DuringPlace(j) => hooks.during_place = Some(during_place_hook(j, format!("user-dp-{tag}").into_bytes(), writes)),
         Scen::VerifyAppend(j) => {
             let w = Arc::clone(writes);
             let fired = Arc::new(AtomicBool::new(false));
@@ -236,6 +245,22 @@ fn scen_hooks(hooks: &mut TestHooks, scen: Scen, tag: &str, writes: &WriteLog) {
     }
 }
 
+/// `Scen::DuringPlace`: at the second piece, when half of the file is there.
+fn during_place_hook(j: usize, bytes: Vec<u8>, writes: &WriteLog) -> PathHook {
+    let w = Arc::clone(writes);
+    let calls = Arc::new(AtomicU32::new(0));
+    Arc::new(move |k, t: &Path| {
+        if k == j && calls.fetch_add(1, Ordering::SeqCst) == 1 {
+            let saved = fs::write(t, &bytes);
+            // Windows does not let anybody write to it before it is complete.
+            assert_eq!(saved.is_ok(), cfg!(unix), "{saved:?}");
+            if saved.is_ok() {
+                w.lock().unwrap().push((j, bytes.clone()));
+            }
+        }
+    })
+}
+
 fn last_writes(fx: &Fixture, writes: &[(usize, Vec<u8>)]) -> Vec<Option<Vec<u8>>> {
     let mut last: Vec<Option<Vec<u8>>> = vec![None; fx.paths.len()];
     for (j, b) in writes {
@@ -244,7 +269,12 @@ fn last_writes(fx: &Fixture, writes: &[(usize, Vec<u8>)]) -> Vec<Option<Vec<u8>>
     last
 }
 
-/// Classify untouched ops: returns (k, 'O'|'N'|'-') ; '-' = target absent where old/new both exist.
+fn has_open_claim(fx: &Fixture, k: usize) -> bool {
+    journal::read(&fx.data.join(&fx.req.id)).is_ok_and(|j| !is_final(j.state) && j.ops[k].claim.is_some())
+}
+
+/// Classify untouched ops: returns (k, 'O'|'N'|'-'|'P') ; '-' = target absent where old/new both exist,
+/// 'P' = a copy cut short, which only an open claim in the journal excuses.
 fn classes(fx: &Fixture, last: &[Option<Vec<u8>>], tag: &str) -> Vec<(usize, char)> {
     let mut out = Vec::new();
     for (k, kind) in fx.kinds.iter().enumerate() {
@@ -265,6 +295,7 @@ fn classes(fx: &Fixture, last: &[Option<Vec<u8>>], tag: &str) -> Vec<(usize, cha
             _ if h == fx.new[k] => 'N',
             _ if h == fx.old[k] => 'O',
             _ if h.is_none() => '-',
+            _ if has_open_claim(fx, k) => 'P',
             _ => panic!("[{tag}] op {k} target is neither old nor new nor a user write: {h:?}"),
         };
         out.push((k, c));
@@ -349,7 +380,7 @@ fn check_final(fx: &Fixture, writes: &WriteLog, tag: &str) {
         }
     }
     let cls = classes(fx, &last, tag);
-    assert!(cls.iter().all(|c| c.1 != '-'), "[{tag}] a target vanished: {cls:?}");
+    assert!(cls.iter().all(|c| c.1 != '-' && c.1 != 'P'), "[{tag}] a target vanished or is half written: {cls:?}");
     let first = cls.first().map(|x| x.1);
     assert!(cls.iter().all(|x| Some(x.1) == first), "[{tag}] mixed old/new among untouched ops: {cls:?}");
     if first == Some('O') && last[2].is_none() {
@@ -365,10 +396,10 @@ fn state_of(fx: &Fixture) -> SnapPair {
 }
 
 /// Returns false if the combination is a duplicate (an injected failure or crash never fired).
-fn run_combo(tag: &str, scen: Scen, crash: Option<CrashPoint>, apply_fail: Option<FailSpec>, rec_fail: Option<FailSpec>) -> bool {
+fn run_combo(vol: Vol, tag: &str, scen: Scen, crash: Option<CrashPoint>, apply_fail: Option<FailSpec>, rec_fail: Option<FailSpec>) -> bool {
     let fx = fixture(tag);
     let writes: WriteLog = Arc::new(Mutex::new(Vec::new()));
-    let mut hooks = TestHooks { crash, ..Default::default() };
+    let mut hooks = TestHooks { crash, ..vol.hooks() };
     scen_hooks(&mut hooks, scen, tag, &writes);
     let a_fired = Arc::new(AtomicBool::new(false));
     if let Some(spec) = apply_fail {
@@ -416,13 +447,13 @@ fn run_combo(tag: &str, scen: Scen, crash: Option<CrashPoint>, apply_fail: Optio
                     assert_no_tmp(&fx.root);
                     let first = cls.first().map(|x| x.1);
                     assert!(
-                        cls.iter().all(|x| Some(x.1) == first && x.1 != '-'),
+                        cls.iter().all(|x| Some(x.1) == first && x.1 != '-' && x.1 != 'P'),
                         "[{tag}] failing recover left final {:?} but {cls:?}",
                         j.state
                     );
                 } else if let Ok(v) = &r {
                     let nr: Vec<String> = v.iter().flat_map(|x| x.not_restored.clone()).collect();
-                    for c in cls.iter().filter(|c| c.1 == '-') {
+                    for c in cls.iter().filter(|c| c.1 == '-' || c.1 == 'P') {
                         assert!(nr.contains(&fx.paths[c.0]), "[{tag}] {} vanished but not listed: {nr:?}", fx.paths[c.0]);
                     }
                 }
@@ -462,12 +493,12 @@ const SCENS: [Scen; 7] = [
     Scen::VerifyAppend(1),
 ];
 
-fn io_matrix(mode: Fail, name: &str, scens: &[Scen]) {
+fn io_matrix(vol: Vol, mode: Fail, name: &str, scens: &[Scen]) {
     for (si, &scen) in scens.iter().enumerate() {
         for op in 0..6 {
             for from in 0..24u32 {
                 let tag = format!("{name}{si}o{op}f{from}");
-                if !run_combo(&tag, scen, None, Some(FailSpec { op, from, mode }), None) {
+                if !run_combo(vol, &tag, scen, None, Some(FailSpec { op, from, mode }), None) {
                     break;
                 }
             }
@@ -475,13 +506,13 @@ fn io_matrix(mode: Fail, name: &str, scens: &[Scen]) {
     }
 }
 
-fn recover_fail_matrix(mode: Fail, name: &str) {
+fn recover_fail_matrix(vol: Vol, mode: Fail, name: &str) {
     for (si, &scen) in [Scen::None, Scen::MoveAsideWrite(0), Scen::VerifyAppend(1)].iter().enumerate() {
-        for (ci, cp) in crash_points(6).into_iter().enumerate() {
+        for (ci, cp) in crash_points(vol, 6).into_iter().enumerate() {
             for op in 0..6 {
                 for from in 0..10u32 {
                     let tag = format!("{name}{si}c{ci}o{op}f{from}");
-                    if !run_combo(&tag, scen, Some(cp), None, Some(FailSpec { op, from, mode })) {
+                    if !run_combo(vol, &tag, scen, Some(cp), None, Some(FailSpec { op, from, mode })) {
                         break;
                     }
                 }
@@ -496,10 +527,10 @@ fn two_fail_hook(a: FailSpec, b: FailSpec, fa: Arc<AtomicBool>, fb: Arc<AtomicBo
     Arc::new(move |k, att| ha(k, att).or_else(|| hb(k, att)))
 }
 
-fn run_two(tag: &str, scen: Scen, a: FailSpec, b: FailSpec) -> bool {
+fn run_two(vol: Vol, tag: &str, scen: Scen, a: FailSpec, b: FailSpec) -> bool {
     let fx = fixture(tag);
     let writes: WriteLog = Arc::new(Mutex::new(Vec::new()));
-    let mut hooks = TestHooks::default();
+    let mut hooks = vol.hooks();
     scen_hooks(&mut hooks, scen, tag, &writes);
     let fa = Arc::new(AtomicBool::new(false));
     let fb = Arc::new(AtomicBool::new(false));
@@ -532,6 +563,10 @@ fn crash_op_index(cp: CrashPoint) -> Option<usize> {
         | CrashPoint::AfterPlaced(i)
         | CrashPoint::InRevert(i)
         | CrashPoint::AfterOp(i)
+        | CrashPoint::AfterClaimed(i)
+        | CrashPoint::AfterHalfWritten(i)
+        | CrashPoint::AfterWritten(i)
+        | CrashPoint::InUnclaim(i)
         | CrashPoint::InRollbackAfter(i) => Some(i),
         CrashPoint::AfterProbeLinked(_) | CrashPoint::AfterJournal | CrashPoint::BeforeFinish => None,
     }
@@ -548,35 +583,51 @@ fn op_kind_tag(kind: OpKind) -> &'static str {
 
 #[test]
 fn x2_io_and_recover_matrices_sampled() {
+    io_and_recover_matrices_sampled(Vol::Links, "");
+}
+
+/// The same faults, plus a user saving into a half-written file, without hard links.
+#[test]
+fn x2_io_and_recover_matrices_sampled_without_hard_links() {
+    io_and_recover_matrices_sampled(Vol::NoLinks, "x");
+}
+
+fn io_and_recover_matrices_sampled(vol: Vol, x: &str) {
     let mut rng = SplitMix64::new(IO_MATRIX_SAMPLE_SEED);
     let mut seen_cp = BTreeSet::new();
     let mut seen_scen = BTreeSet::new();
     let mut seen_fault = BTreeSet::new();
     let mut seen_io_kinds = BTreeSet::new();
     let mut seen_crash_kinds = BTreeSet::new();
-    let fx_probe = fixture("iocov");
+    let fx_probe = fixture(&format!("{x}iocov"));
 
     // 1. Sampled apply-time IO matrices (io_once, io_persist, busy_persist, unsupported_persist).
     // Include deterministic coverage across all 7 scenarios and all 4 fault modes, plus op 0/1/2/4
     // from 0..4 so N13 (rollback first-pass normalization) and Item 2 (Unfinished) are always hit.
     // Note: Chmod (op 3) has no injectable IO because `exec_chmod` does not go through `retry_io`.
+    let scens: Vec<Scen> = match vol {
+        Vol::Links => SCENS.to_vec(),
+        Vol::NoLinks => SCENS.into_iter().chain([Scen::DuringPlace(0), Scen::DuringPlace(2)]).collect(),
+    };
+    // One placement has more steps there: create, two or more pieces, sync, and undoing them.
+    let last_from = if vol == Vol::NoLinks { 9u32 } else { 5 };
     let io_modes = [
-        (Fail::Once, "sio1", &SCENS[..]),
-        (Fail::Persist, "siop", &SCENS[..]),
-        (Fail::PersistBusy, "sbsp", &SCENS[..]),
+        (Fail::Once, "sio1", &scens[..]),
+        (Fail::Persist, "siop", &scens[..]),
+        (Fail::PersistBusy, "sbsp", &scens[..]),
         (Fail::PersistUnsupported, "susp", &[Scen::None, Scen::MoveAsideWrite(0), Scen::VerifyAppend(0)][..]),
     ];
     for (mode, name, scens) in io_modes {
         for (si, &scen) in scens.iter().enumerate() {
             for op in [0usize, 1, 2, 4] {
-                for from in 0..5u32 {
+                for from in 0..last_from {
                     // Always run critical fault points (from <= 2 on op 0/1/4), sample the rest.
                     let must_run = from <= 2 && matches!(op, 0 | 1 | 4) && si <= 2;
                     if !must_run && !rng.next_u64().is_multiple_of(3) {
                         continue;
                     }
-                    let tag = format!("{name}{si}o{op}f{from}");
-                    if run_combo(&tag, scen, None, Some(FailSpec { op, from, mode }), None) {
+                    let tag = format!("{x}{name}{si}o{op}f{from}");
+                    if run_combo(vol, &tag, scen, None, Some(FailSpec { op, from, mode }), None) {
                         seen_scen.insert(scen_kind_tag(scen));
                         seen_fault.insert(fail_kind_tag(mode));
                         seen_io_kinds.insert(op_kind_tag(fx_probe.kinds[op]));
@@ -588,7 +639,7 @@ fn x2_io_and_recover_matrices_sampled() {
 
     // 2. Sampled recover-failure combinations across every CrashPoint kind, every OpKind, and Fail mode.
     // Ops in fixture: 0=Modify, 1=Delete, 2=Add, 3=Chmod, 4=Modify, 5=Add.
-    let rep_cps = [
+    let mut rep_cps = vec![
         CrashPoint::AfterProbeLinked(0),
         CrashPoint::AfterJournal,
         CrashPoint::AfterStaged(0),
@@ -602,6 +653,8 @@ fn x2_io_and_recover_matrices_sampled() {
         CrashPoint::BeforeFinish,
         CrashPoint::InRollbackAfter(0),
     ];
+    // Modify, Add, and (after the user's save) putting a file back.
+    rep_cps.extend([0usize, 2].into_iter().flat_map(|k| vol.own_crash_points(k)));
     for (ci, &cp) in rep_cps.iter().enumerate() {
         let scen = match cp {
             CrashPoint::InRollbackAfter(_) => Scen::MoveAsideWrite(1),
@@ -609,7 +662,7 @@ fn x2_io_and_recover_matrices_sampled() {
             _ => Scen::None,
         };
         // First ensure the crash point itself triggers cleanly with a recover pass.
-        if run_combo(&format!("srcp{ci}"), scen, Some(cp), None, None) {
+        if run_combo(vol, &format!("{x}srcp{ci}"), scen, Some(cp), None, None) {
             seen_cp.insert(crash_kind_tag(cp));
             seen_scen.insert(scen_kind_tag(scen));
             if let Some(op_idx) = crash_op_index(cp) {
@@ -619,8 +672,8 @@ fn x2_io_and_recover_matrices_sampled() {
         // Inject recover failures at op 0 (from 0..=1) across Once / Persist / PersistBusy.
         for (mi, mode) in [Fail::Once, Fail::Persist, Fail::PersistBusy].iter().enumerate() {
             for from in 0..=1u32 {
-                let tag = format!("srf{ci}m{mi}f{from}");
-                if run_combo(&tag, scen, Some(cp), None, Some(FailSpec { op: 0, from, mode: *mode })) {
+                let tag = format!("{x}srf{ci}m{mi}f{from}");
+                if run_combo(vol, &tag, scen, Some(cp), None, Some(FailSpec { op: 0, from, mode: *mode })) {
                     seen_cp.insert(crash_kind_tag(cp));
                     seen_fault.insert(fail_kind_tag(*mode));
                     if let Some(op_idx) = crash_op_index(cp) {
@@ -645,6 +698,12 @@ fn x2_io_and_recover_matrices_sampled() {
     ] {
         assert!(seen_cp.contains(expected), "sampled IO/recover matrix missed crash point {expected}; seen={seen_cp:?}");
     }
+    if vol == Vol::NoLinks {
+        for expected in ["AfterClaimed", "AfterHalfWritten", "AfterWritten"] {
+            assert!(seen_cp.contains(expected), "sampled IO/recover matrix missed crash point {expected}; seen={seen_cp:?}");
+        }
+        assert!(seen_scen.contains("DuringPlace"), "seen={seen_scen:?}");
+    }
     // Coverage guard 2: every user-action hook kind hit at least once.
     for expected in ["None", "MoveAsideWrite", "PlaceCreate", "VerifyAppend"] {
         assert!(seen_scen.contains(expected), "sampled IO/recover matrix missed user hook {expected}; seen={seen_scen:?}");
@@ -668,30 +727,34 @@ fn x2_io_and_recover_matrices_sampled() {
 #[test]
 #[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::r3_io_matrix:: -- --ignored"]
 fn x2_io_once_matrix() {
-    io_matrix(Fail::Once, "io1", &SCENS);
+    io_matrix(Vol::Links, Fail::Once, "io1", &SCENS);
 }
 
 #[test]
 #[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::r3_io_matrix:: -- --ignored"]
 fn x2_io_persist_matrix() {
-    io_matrix(Fail::Persist, "iop", &SCENS);
+    io_matrix(Vol::Links, Fail::Persist, "iop", &SCENS);
 }
 
 #[test]
 #[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::r3_io_matrix:: -- --ignored"]
 fn x2_busy_persist_matrix() {
-    io_matrix(Fail::PersistBusy, "bsp", &SCENS);
+    io_matrix(Vol::Links, Fail::PersistBusy, "bsp", &SCENS);
 }
 
 #[test]
 #[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::r3_io_matrix:: -- --ignored"]
 fn x2_unsupported_persist_matrix() {
-    io_matrix(Fail::PersistUnsupported, "usp", &[Scen::None, Scen::MoveAsideWrite(0), Scen::VerifyAppend(0)]);
+    io_matrix(Vol::Links, Fail::PersistUnsupported, "usp", &[Scen::None, Scen::MoveAsideWrite(0), Scen::VerifyAppend(0)]);
 }
 
 #[test]
 #[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::r3_io_matrix:: -- --ignored"]
 fn x2_two_failures_matrix() {
+    two_failures_matrix(Vol::Links, "tw");
+}
+
+fn two_failures_matrix(vol: Vol, name: &str) {
     for (si, &scen) in [Scen::None, Scen::MoveAsideWrite(0), Scen::VerifyAppend(4)].iter().enumerate() {
         for k in 0..6usize {
             for ca in 0..4u32 {
@@ -701,8 +764,14 @@ fn x2_two_failures_matrix() {
                     }
                     for mode in [Fail::Persist, Fail::PersistBusy] {
                         for cb in 0..8u32 {
-                            let tag = format!("tw{si}k{k}a{ca}j{j}m{}b{cb}", mode as u8);
-                            let _ = run_two(&tag, scen, FailSpec { op: k, from: ca, mode: Fail::Once }, FailSpec { op: j, from: cb, mode });
+                            let tag = format!("{name}{si}k{k}a{ca}j{j}m{}b{cb}", mode as u8);
+                            let _ = run_two(
+                                vol,
+                                &tag,
+                                scen,
+                                FailSpec { op: k, from: ca, mode: Fail::Once },
+                                FailSpec { op: j, from: cb, mode },
+                            );
                         }
                     }
                 }
@@ -714,17 +783,40 @@ fn x2_two_failures_matrix() {
 #[test]
 #[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::r3_io_matrix:: -- --ignored"]
 fn x2_recover_io_persist_matrix() {
-    recover_fail_matrix(Fail::Persist, "rp");
+    recover_fail_matrix(Vol::Links, Fail::Persist, "rp");
 }
 
 #[test]
 #[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::r3_io_matrix:: -- --ignored"]
 fn x2_recover_busy_persist_matrix() {
-    recover_fail_matrix(Fail::PersistBusy, "rb");
+    recover_fail_matrix(Vol::Links, Fail::PersistBusy, "rb");
 }
 
 #[test]
 #[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::r3_io_matrix:: -- --ignored"]
 fn x2_recover_io_once_matrix() {
-    recover_fail_matrix(Fail::Once, "ro");
+    recover_fail_matrix(Vol::Links, Fail::Once, "ro");
+}
+
+#[test]
+#[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::r3_io_matrix:: -- --ignored"]
+fn x2_io_matrices_without_hard_links() {
+    let scens: Vec<Scen> = SCENS.into_iter().chain([Scen::DuringPlace(0), Scen::DuringPlace(2)]).collect();
+    io_matrix(Vol::NoLinks, Fail::Once, "xio1", &scens);
+    io_matrix(Vol::NoLinks, Fail::Persist, "xiop", &scens);
+    io_matrix(Vol::NoLinks, Fail::PersistBusy, "xbsp", &scens);
+}
+
+#[test]
+#[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::r3_io_matrix:: -- --ignored"]
+fn x2_two_failures_matrix_without_hard_links() {
+    two_failures_matrix(Vol::NoLinks, "xtw");
+}
+
+#[test]
+#[ignore = "full matrix; run by hand: cargo test --locked -p agentflagship-kernel --bins local::writeback::tests::r3_io_matrix:: -- --ignored"]
+fn x2_recover_matrices_without_hard_links() {
+    recover_fail_matrix(Vol::NoLinks, Fail::Persist, "xrp");
+    recover_fail_matrix(Vol::NoLinks, Fail::PersistBusy, "xrb");
+    recover_fail_matrix(Vol::NoLinks, Fail::Once, "xro");
 }

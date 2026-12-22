@@ -1,5 +1,6 @@
 //! What is known about the disks an import touches: free space for the internal copy, and whether
-//! the user's folder can be written back to (exFAT and FAT32 can be imported, not written back).
+//! the user's folder can be written back to. exFAT and FAT32 can: the write-back does without hard
+//! links there. `No` is for a disk known to allow neither way; the write-back itself finds out.
 //! The numbers come from block L13a; until then everything is "unknown" and nothing is refused.
 //! L13a changes only the body of [`look`].
 

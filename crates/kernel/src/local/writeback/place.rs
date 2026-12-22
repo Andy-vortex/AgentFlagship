@@ -6,7 +6,16 @@ use crate::local::journal::{self, blob_id_bytes, blob_id_file, copy_hashed, is_a
 use crate::{fsutil, workspace_files};
 
 use super::helpers::{io_err, is_busy_error, links_unsupported};
-use super::{JournalCtx, WritebackError, Writer};
+use super::{JournalCtx, Placed, WritebackError, Writer};
+
+/// Where the content of a staged file came from.
+pub(super) struct StagedImage<'a> {
+    pub rel_dir: &'a str,
+    /// In the journal directory.
+    pub rel: &'a str,
+    pub hash: Option<&'a str>,
+    pub mode: u32,
+}
 
 impl Writer {
     pub(super) fn retry_io_raw<F>(&self, mut action: F) -> io::Result<()>
@@ -53,20 +62,52 @@ impl Writer {
 
     /// Put `src` at `dst` without replacing anything already at `dst`: `hard_link(src, dst)`
     /// (atomic; fails with AlreadyExists when `dst` exists). `src` remains in place until the
-    /// caller removes it. Never falls back to `fs::rename`; if hard links are unsupported,
-    /// returns `Err(io::ErrorKind::Unsupported)`.
-    pub(super) fn place_no_clobber(&self, op_idx: usize, rel_dir: &str, src: &Path, dst: &Path) -> Result<(), io::Error> {
+    /// caller removes it. Never falls back to `fs::rename`; if hard links turn out unsupported,
+    /// fails with `io::ErrorKind::Unsupported`. An op whose folder was found to have no hard links
+    /// before the write-back began takes `place_exclusive` instead.
+    pub(super) fn place_no_clobber(
+        &self,
+        ctx: &mut JournalCtx<'_>,
+        op_idx: usize,
+        rel_dir: &str,
+        src: &Path,
+        dst: &Path,
+    ) -> Result<Placed, WritebackError> {
+        if ctx.journal.ops[op_idx].exclusive {
+            let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            return self.place_exclusive(ctx, op_idx, &name, None, None);
+        }
         let link_res = if self.force_no_hard_links(rel_dir) {
             Err(io::Error::new(io::ErrorKind::Unsupported, "hard links disabled"))
         } else {
             self.retry_io(op_idx, || fs::hard_link(src, dst))
         };
-        match link_res {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(err),
-            Err(err) if links_unsupported(&err) => Err(io::Error::new(io::ErrorKind::Unsupported, err)),
-            Err(err) => Err(err),
+        Ok(match link_res {
+            Ok(()) => Placed::Done,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Placed::Taken,
+            Err(err) if links_unsupported(&err) => Placed::Failed(io::Error::new(io::ErrorKind::Unsupported, err)),
+            Err(err) => Placed::Failed(err),
+        })
+    }
+
+    /// Put the new content of an op at its target: the staged file, or without hard links a copy of
+    /// the image `img_rel` it was staged from. The staged file goes first then, which leaves room
+    /// on a full volume for the copy, or for putting the old file back.
+    pub(super) fn place_staged(
+        &self,
+        ctx: &mut JournalCtx<'_>,
+        op_idx: usize,
+        staged: &Path,
+        target: &Path,
+        image: &StagedImage<'_>,
+    ) -> Result<Placed, WritebackError> {
+        if !ctx.journal.ops[op_idx].exclusive {
+            return self.place_no_clobber(ctx, op_idx, image.rel_dir, staged, target);
         }
+        if let Err(e) = self.retry_io(op_idx, || fs::remove_file(staged)) {
+            return Ok(Placed::Failed(e));
+        }
+        self.place_exclusive(ctx, op_idx, image.rel, Some(image.mode), image.hash)
     }
 
     /// Remove a registered probe file (created empty during the pre-write hard-link probe).
