@@ -8,6 +8,7 @@ import { ENTER_DOOR_MS, PICK_MS, PRINT_MS, doorOpenAt, doorOverride, doorSpot, e
 import type { HabitId } from '../logic/habits.ts';
 import type { Spot } from '../logic/layout.ts';
 import { clockOverride } from '../logic/lighting.ts';
+import { benchOverride } from '../logic/demoTeam.ts';
 import { routineAt, type RoutineInput, type RoutineMember, type RoutineView } from '../logic/routine.ts';
 import type { OfficeMember } from '../logic/members.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
@@ -38,8 +39,12 @@ class IdleClock {
   /** Light fixed to an hour of the day by the page switch: the day began this long before the clock's start. */
   private readonly fixedDay: number | null;
 
-  constructor(base: number | null, minutes: number | null) {
+  /** Benchmark mode (__AO_OFFICE3D_BENCH__): the clock stands still, so every frame has the same people in the same places. */
+  readonly still: boolean;
+
+  constructor(base: number | null, minutes: number | null, still = false) {
     this.base = base;
+    this.still = still;
     this.fixed = base !== null;
     this.t0 = performance.now();
     this.fixedDay = minutes === null ? null : this.now() - minutes * 60_000;
@@ -51,7 +56,7 @@ class IdleClock {
   }
 
   now(): number {
-    return this.base === null ? Date.now() : this.base + Math.round(performance.now() - this.t0);
+    return this.base === null ? Date.now() : this.still ? this.base : this.base + Math.round(performance.now() - this.t0);
   }
 
   /** Records first sightings of resting members, forgets the others; returns the warm-up start per id. */
@@ -111,7 +116,7 @@ export function useIdleMotion(
   plan: OfficePlan,
   { enabled, habits, desks }: IdleOptions,
 ): IdleMotion {
-  const [clock] = useState(() => (typeof window === 'undefined' ? new IdleClock(null, null) : new IdleClock(idleClockOverride(window), clockOverride(window))));
+  const [clock] = useState(() => (typeof window === 'undefined' ? new IdleClock(null, null) : new IdleClock(idleClockOverride(window), clockOverride(window), benchOverride(window))));
   const [now, setNow] = useState(() => clock.now());
 
   const idleMembers = useMemo<RoutineMember[]>(() => {
@@ -159,7 +164,7 @@ export function useIdleMotion(
   const views = shownEpisodeViews(enabled, track.episodes, now, track.places, plan);
   const doorOpen = enabled && doorOpenAt(track.episodes, now, track.places, plan);
 
-  const routine = useCallback((t: number): RoutineInput => ({ now: t, plan, members: idleMembers, enabled, dayStart: clock.dayStart(t) }), [plan, idleMembers, enabled, clock]);
+  const routine = useCallback((t: number): RoutineInput => ({ now: t, plan, members: idleMembers, enabled: enabled && (clock.fixed || !clock.still), dayStart: clock.dayStart(t) }), [plan, idleMembers, enabled, clock]);
   const schedule = useMemo(() => routineAt(routine(now)), [routine, now]);
   const { spots: targets, acts, props } = schedule;
   const key = routineKey(schedule);

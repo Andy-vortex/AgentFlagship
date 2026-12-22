@@ -506,7 +506,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         </SceneErrorBoundary>
       )}
 
-      <OfficeSounds visible={visible} typing={broken ? 0 : people.filter(p => p.working).length} reducedMotion={reducedMotion} />
+      <OfficeSounds visible={visible} typing={broken ? 0 : people.filter(p => p.working).length} reducedMotion={reducedMotion} music={!broken && scenePeople.some(p => p.act === 'sway')} />
       <div className="o3d-toolbar" ref={toolbarRef} data-compact-actions={compactActions ? '' : undefined} data-short-actions={shortActions ? '' : undefined}>
         <div className="o3d-toolbar__main">
           <div className="o3d-toolbar__group">

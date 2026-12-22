@@ -92,6 +92,15 @@ test('only resting people take part; at most three walk; nobody is in two places
   }
 });
 
+test('somebody who waits is not sent anywhere, even from a seat in the lounge; no place is offered in two slots in a row', () => {
+  const input = office(15);
+  const calm = input.members.filter(m => m.activity === 'resting').map(m => ({ ...m, activity: 'waitingUser' as const }));
+  for (let slot = 0; slot < 200; slot++) assert.equal(errandsOf({ ...input, members: calm }, slot).actions.length + staysOf({ ...input, members: calm }, slot).length, 0);
+  const m = input.members[1];
+  const places = (slot: number) => errandChoices(m, input.plan, slot, input.dayStart).filter(c => c.spots && c.kind !== 'tidy').flatMap(c => c.spots!.map(s => `${s.x},${s.z}`));
+  for (let slot = 0; slot < 4; slot++) for (const at of places(slot)) assert.ok(!places(slot + 1).includes(at), at);
+});
+
 test('next: nothing changes in between, whatever happens', () => {
   const input = office(12.5);
   const seen = (t: number) => {

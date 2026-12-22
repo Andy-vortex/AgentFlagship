@@ -79,9 +79,13 @@ fn the_2027_2_items_use_the_new_fields_where_they_belong() {
         assert!(item.availability.is_none() && item.sets.is_none() && item.decorative.is_none());
         assert_eq!(item.zone.is_some(), item.category == Category::Furniture, "{}", item.id);
     }
-    for cat in [Category::Gear, Category::Facility, Category::Pet] {
+    for cat in [Category::Gear, Category::Pet] {
         assert_eq!(loaded_catalog.items.iter().filter(|i| i.category == cat).count(), 0);
     }
+    // The ten facilities (block U10): each needs the expansion whose floor it stands on.
+    let facilities: Vec<_> = loaded_catalog.items.iter().filter(|i| i.category == Category::Facility).collect();
+    assert_eq!(facilities.len(), 10);
+    assert!(facilities.iter().all(|i| i.requires.len() == 1 && i.requires[0].starts_with("room.") && !i.stackable));
     let rewards: Vec<&str> = loaded_catalog.items.iter().filter(|i| i.is_reward()).map(|i| i.id.as_str()).collect();
     assert_eq!(rewards, ["apparel.desk.trophy-100", "furniture.opening-plaque", "furniture.golden-sign", "furniture.statue-1000"]);
     assert_eq!(serde_json::to_value(builtin()).unwrap(), source_value());
