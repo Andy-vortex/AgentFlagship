@@ -623,6 +623,9 @@ def scene_org_chart(s):
         superior = tid(s, 'org-chart-superior')
         # Down onto someone below: refused, nothing to save.
         hold('claude', 'codex')
+        drop = tid(s, 'org-chart-drop')
+        expect(drop).to_have_text('不能放：会绕成一圈')
+        expect(tid(s, 'org-chart-codex')).to_have_css('border-top-style', 'dashed')
         s.shot(scene, 'settings-org-chart-refused-light-1440')
         s.page.mouse.up()
         expect(tid(s, 'org-chart-note')).to_contain_text('会绕成一圈')
@@ -635,6 +638,9 @@ def scene_org_chart(s):
         expect(tid(s, 'org-chart')).to_be_visible()
         # A real move.
         hold('codex', 'opencode')
+        expect(drop).to_have_text('放到这里')
+        expect(tid(s, 'org-chart-opencode')).to_have_css('border-top-style', 'solid')
+        expect(tid(s, 'org-chart-opencode')).to_have_css('border-top-width', '2px')
         each_theme(s, lambda theme: s.shot(scene, f'settings-org-chart-drag-{theme}-1440'))
         s.page.mouse.up()
         expect(tid(s, 'org-chart-note')).to_contain_text('现在汇报给')

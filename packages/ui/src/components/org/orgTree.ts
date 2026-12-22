@@ -49,6 +49,11 @@ export function moveRefusal(draft: OrgDraft, id: string, to: string | null): Mov
   return to !== null && to !== ORG_USER_NODE && subordinatesOf(draft, id).has(to) ? 'circle' : null;
 }
 
+/** What the card under a held one says: letting go moves it there, or why it does not. */
+export function dropHint(draft: OrgDraft, id: string, to: string): { ok: boolean; text: string } {
+  return moveRefusal(draft, id, to) === null ? { ok: true, text: '放到这里' } : { ok: false, text: '不能放：会绕成一圈' };
+}
+
 function patchMember(draft: OrgDraft, id: string, patch: Partial<Omit<OrgMemberInput, 'agentId'>>): OrgDraft {
   if (draft.members.some((m) => m.agentId === id)) {
     return { ...draft, members: draft.members.map((m) => (m.agentId === id ? { ...m, ...patch } : m)) };

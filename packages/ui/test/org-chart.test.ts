@@ -6,7 +6,7 @@ import { ORG_DEPARTMENT_ID_PATTERN, ORG_LIMITS, ORG_USER_NODE } from '@agent-off
 import { draftOf, isDirty, type OrgDraft } from '../src/components/org/orgDraft.ts';
 import { ORG_TEXT } from '../src/components/org/orgText.ts';
 import {
-  CARD, addDepartment, cardAt, departmentProblem, layoutTree, moveRefusal, newDepartmentId, removeDepartment, setDepartment, setSuperior, subordinatesOf, treeOf,
+  CARD, addDepartment, cardAt, departmentProblem, dropHint, layoutTree, moveRefusal, newDepartmentId, removeDepartment, setDepartment, setSuperior, subordinatesOf, treeOf,
   type OrgTreeNode,
 } from '../src/components/org/orgTree.ts';
 import { FIXTURE_ORG_DEMO } from '../src/org/fixture.ts';
@@ -19,6 +19,15 @@ function chain(pairs: Record<string, string | null>): OrgDraft {
     ...d, members: [...d.members, { agentId, positionId: null, departmentId: null, reportsTo, personalDuty: '', limits: {} }],
   }), { ...demo, members: [] } as OrgDraft);
 }
+
+test('chart: a drop target says in words and by its line, not only by colour, whether the card may land', () => {
+  assert.deepEqual(dropHint(demo, 'codex', 'opencode'), { ok: true, text: '放到这里' });
+  assert.deepEqual(dropHint(demo, 'codex', ORG_USER_NODE), { ok: true, text: '放到这里' });
+  assert.deepEqual(dropHint(demo, 'claude', 'gemini'), { ok: false, text: '不能放：会绕成一圈' });
+  const chart = readFileSync(new URL('../src/components/org/OrgChart.tsx', import.meta.url), 'utf8');
+  assert.match(chart, /ok \? 'border-2 border-solid [^']*' : 'border-2 border-dashed [^']*'/);
+  assert.equal(chart.match(/<DropLabel /g)?.length, 2);
+});
 
 test('chart: everyone under the user in display order, people without a superior wait outside', () => {
   const tree = treeOf(demo, people);

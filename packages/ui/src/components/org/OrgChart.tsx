@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Plus, UserRound, X } from 'lucide-react';
+import { Ban, Check, Plus, UserRound, X } from 'lucide-react';
 import type { AgentInfo } from '@agent-office/shared';
 import { ORG_USER_NODE } from '@agent-office/shared/org';
 import { MemberAvatar } from '../MemberAvatar';
@@ -7,7 +7,7 @@ import { BadgeDot } from './BadgeDot';
 import type { OrgDraft } from './orgDraft.ts';
 import { ORG_TEXT } from './orgText.ts';
 import {
-  CARD, addDepartment, cardAt, departmentProblem, layoutTree, moveRefusal, newDepartmentId, removeDepartment, setDepartment, setSuperior, treeOf,
+  CARD, addDepartment, cardAt, departmentProblem, dropHint, layoutTree, moveRefusal, newDepartmentId, removeDepartment, setDepartment, setSuperior, treeOf,
 } from './orgTree.ts';
 
 interface OrgChartProps {
@@ -22,6 +22,19 @@ interface OrgChartProps {
 /** A pointer that moves less than this is a click, not a drag. */
 const DRAG_FROM = 5;
 const fieldClass = 'w-full h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted';
+
+/** A drop target is told apart by line and words, not by colour: solid and 「放到这里」, or dashed and why not. */
+const dropEdge = (ok: boolean) => (ok ? 'border-2 border-solid border-sky-500 bg-sky-500/10' : 'border-2 border-dashed border-red-500');
+
+/** Above the held card (z-10), which covers the target; under it in the top row, where there is no room above. */
+const DropLabel: React.FC<{ ok: boolean; text: string; below: boolean }> = ({ ok, text, below }) => (
+  <span
+    data-testid="org-chart-drop" data-ok={ok}
+    className={`absolute z-20 left-1/2 -translate-x-1/2 ${below ? 'top-full mt-1' : 'bottom-full mb-1'} px-1.5 rounded border border-ao-strong bg-ao-surface flex items-center gap-1 whitespace-nowrap pointer-events-none text-ao-caption font-medium text-ao-primary`}
+  >
+    {ok ? <Check className="w-3 h-3" aria-hidden="true" /> : <Ban className="w-3 h-3" aria-hidden="true" />}{text}
+  </span>
+);
 
 interface Drag { id: string; startX: number; startY: number; dx: number; dy: number; moved: boolean; over: string | null }
 
@@ -78,8 +91,7 @@ export const OrgChart: React.FC<OrgChartProps> = ({ draft, people, agents, nameO
     const position = draft.positions.find((p) => p.id === member?.positionId);
     const unit = draft.departments.find((d) => d.id === member?.departmentId);
     const mine = drag?.id === id && drag.moved ? drag : null;
-    const target = drag?.moved && drag.over === id;
-    const refused = target && moveRefusal(draft, drag.id, id) !== null;
+    const drop = drag?.moved && drag.over === id ? dropHint(draft, drag.id, id) : null;
     return (
       <button
         key={id} type="button" data-testid={`org-chart-${id}`} aria-pressed={selected === id}
@@ -101,8 +113,8 @@ export const OrgChart: React.FC<OrgChartProps> = ({ draft, people, agents, nameO
           setDrag(null);
         }}
         onPointerCancel={() => setDrag(null)}
-        className={`${at ? 'absolute' : 'relative'} px-2 flex items-center gap-2 rounded-xl border bg-ao-surface text-left touch-none select-none ${mine ? 'z-10 cursor-grabbing shadow-ao-modal opacity-90' : 'cursor-grab transition-colors'} ${
-          refused ? 'border-red-500' : target ? 'border-sky-500 bg-sky-500/10' : selected === id ? 'border-sky-500/70' : 'border-ao-hairline hover:border-ao-strong'}`}
+        className={`${at ? 'absolute' : 'relative'} px-2 flex items-center gap-2 rounded-xl ${drop ? '' : 'border'} bg-ao-surface text-left touch-none select-none ${mine ? 'z-10 cursor-grabbing shadow-ao-modal opacity-90' : 'cursor-grab transition-colors'} ${
+          drop ? dropEdge(drop.ok) : selected === id ? 'border-sky-500/70' : 'border-ao-hairline hover:border-ao-strong'}`}
         style={{ width: CARD.width, height: CARD.height, ...(at ? { left: at.x, top: at.y } : {}), ...(mine ? { transform: `translate(${mine.dx}px, ${mine.dy}px)`, pointerEvents: 'none' } : {}) }}
       >
         <MemberAvatar agent={agents.find((a) => a.id === id)} fallbackName={id} />
@@ -113,6 +125,7 @@ export const OrgChart: React.FC<OrgChartProps> = ({ draft, people, agents, nameO
             <span className="truncate">{position ? position.name.trim() || '未命名' : '没有职位'}{unit ? ` · ${unit.name}` : ''}</span>
           </span>
         </span>
+        {drop && <DropLabel {...drop} below={false} />}
       </button>
     );
   };
@@ -139,11 +152,12 @@ export const OrgChart: React.FC<OrgChartProps> = ({ draft, people, agents, nameO
           {layout.cards.map((c) => (c.id === ORG_USER_NODE ? (
             <div
               key={c.id} data-testid="org-chart-user" title={ORG_TEXT.onlyYou}
-              className={`absolute px-2 flex items-center gap-2 rounded-xl border ${over === ORG_USER_NODE ? 'border-sky-500 bg-sky-500/10' : 'border-ao-strong bg-ao-elevated'}`}
+              className={`absolute px-2 flex items-center gap-2 rounded-xl ${over === ORG_USER_NODE ? dropEdge(true) : 'border border-ao-strong bg-ao-elevated'}`}
               style={{ width: CARD.width, height: CARD.height, left: c.x, top: c.y }}
             >
               <span aria-hidden="true" className="w-7 h-7 shrink-0 rounded-full flex items-center justify-center bg-ao-surface border border-ao-hairline"><UserRound className="w-3.5 h-3.5 text-ao-accent" /></span>
               <span className="min-w-0"><span className="block text-ao-body font-medium text-ao-primary">你</span><span className="block text-ao-caption text-ao-secondary">只有你能点头</span></span>
+              {drag && over === ORG_USER_NODE && <DropLabel {...dropHint(draft, drag.id, ORG_USER_NODE)} below />}
             </div>
           ) : card(c.id, c)))}
         </div>
@@ -154,7 +168,7 @@ export const OrgChart: React.FC<OrgChartProps> = ({ draft, people, agents, nameO
           </div>
         )}
       </div>
-      <p role="status" data-testid="org-chart-note" className="min-h-[1.25rem] mt-1 text-ao-caption text-ao-secondary">{note}</p>
+      <p role="status" data-testid="org-chart-note" className="min-h-[1.25rem] mt-1 text-ao-caption text-ao-secondary">{drag?.moved ? '' : note}</p>
 
       {current ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="org-chart-fields">
