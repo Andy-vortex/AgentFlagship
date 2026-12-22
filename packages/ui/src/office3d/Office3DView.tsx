@@ -592,7 +592,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         </div>
       )}
 
-      {worldReady && !broken && <LayoutNotice names={upkeep.putAway} onArrange={arrangeNow} onDismiss={upkeep.dismiss} />}
+      {worldReady && !broken && <LayoutNotice pieces={upkeep.putAway} onArrange={arrangeNow} onDismiss={upkeep.dismiss} />}
       {card}
       {arranging && !card && (
         <ArrangePanel arrangement={arrangement} onClose={() => setArranging(false)} plan={layout.plan} furniture={worldReady ? furniture.rows : null} startPage={arrangePage}
