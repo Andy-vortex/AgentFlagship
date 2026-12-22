@@ -1,0 +1,112 @@
+// Client for the organization routes (packages/shared/src/org.ts ORG_ROUTES). The only place that
+// decides between the real local service, "not served yet" and the fake one in fakeServer.ts.
+import type { ApiErrorResponse, OrgDiagnostic, OrgPresetCatalog, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
+import { ORG_ROUTES } from '@agent-office/shared/org';
+import { kernelHttpError, kernelTransportError, type KernelError } from '../api/errors.ts';
+import { kernelFetch } from '../api/session.ts';
+import { createFakeOrg, type FakeOrgMode } from './fakeServer.ts';
+
+/**
+ * Whether the kernel this UI ships with serves ORG_ROUTES. While false the page sends no request at all
+ * and says 「暂不可用」. Block R2 (the routes) sets it to true; test/org-store.test.ts compares it with
+ * docs/kernel-contract/openapi.yaml, so it can be neither forgotten nor switched on early.
+ */
+export const ORG_SERVED: boolean = false;
+
+/**
+ * Whether the kernel really applies positions to dispatch and review (blocks R3–R7). While false the page
+ * keeps the switch 「让限制生效」 disabled and says why: a switch that changes nothing must not say 「已生效」.
+ * The last of those blocks sets it to true.
+ */
+export const ORG_ENFORCEABLE: boolean = false;
+
+export type OrgApiError =
+  /** No organization routes: ORG_SERVED is false, or a kernel without them (404 without a code, 501). */
+  | { kind: 'unavailable' }
+  /** Anything else, ready for describeFailure(). `code` is the kernel's, when it sent one. */
+  | { kind: 'failed'; code: string | null; error: KernelError; diagnostics?: OrgDiagnostic[] };
+
+export type OrgResult<T> = { ok: true; value: T } | { ok: false; error: OrgApiError };
+
+export interface OrgAdapter {
+  getOrg(): Promise<OrgResult<OrgSnapshot>>;
+  putOrg(body: PutOrgRequest): Promise<OrgResult<OrgSnapshot>>;
+  getPresets(): Promise<OrgResult<OrgPresetCatalog>>;
+  /** Whether turning enforcement on would do anything. */
+  enforceable: boolean;
+}
+
+export type OrgFetch = (path: string, init?: RequestInit) => Promise<Response>;
+
+const failed = (error: KernelError, diagnostics?: OrgDiagnostic[]): OrgApiError =>
+  ({ kind: 'failed', code: error.code ?? null, error, ...(diagnostics ? { diagnostics } : {}) });
+
+async function readError(res: Response): Promise<OrgApiError> {
+  let body: (Partial<ApiErrorResponse> & { diagnostics?: unknown }) | undefined;
+  try {
+    body = (await res.json()) as Partial<ApiErrorResponse> & { diagnostics?: unknown };
+  } catch {
+    body = undefined;
+  }
+  // 404 NOT_FOUND is the kernel's answer for a path it does not know at all.
+  const code = body?.code;
+  if (res.status === 501 || (res.status === 404 && (code === undefined || code === 'NOT_FOUND'))) return { kind: 'unavailable' };
+  return failed(kernelHttpError(res.status, body, ''), Array.isArray(body?.diagnostics) ? (body.diagnostics as OrgDiagnostic[]) : undefined);
+}
+
+export function createHttpOrgAdapter(fetchImpl: OrgFetch = kernelFetch, enforceable: boolean = ORG_ENFORCEABLE): OrgAdapter {
+  async function call<T>(route: { method: string; path: string }, body?: unknown): Promise<OrgResult<T>> {
+    let res: Response;
+    try {
+      res = await fetchImpl(route.path, {
+        method: route.method,
+        ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
+      });
+    } catch (err) {
+      return { ok: false, error: failed(kernelTransportError(err)) };
+    }
+    if (!res.ok) return { ok: false, error: await readError(res) };
+    try {
+      return { ok: true, value: (await res.json()) as T };
+    } catch {
+      return { ok: false, error: failed(kernelHttpError(res.status, { error: '本地服务返回的内容无法解析' }, '')) };
+    }
+  }
+  return {
+    getOrg: () => call(ORG_ROUTES.getOrg),
+    putOrg: (body) => call(ORG_ROUTES.putOrg, body),
+    getPresets: () => call(ORG_ROUTES.getPresets),
+    enforceable,
+  };
+}
+
+/** Before block R2: answers without sending anything. */
+export function createUnservedOrgAdapter(): OrgAdapter {
+  const no = () => Promise.resolve({ ok: false as const, error: { kind: 'unavailable' as const } });
+  return { getOrg: no, putOrg: no, getPresets: no, enforceable: false };
+}
+
+/**
+ * The fake service, only when a test page sets `window.__AO_ORG_FIXTURE__` before the app loads (like
+ * __AO_WORLD_FIXTURE__). Never read from the URL, storage or the kernel.
+ */
+export function orgFixtureMode(globalObject: unknown = globalThis): FakeOrgMode | null {
+  const v = (globalObject as { __AO_ORG_FIXTURE__?: unknown } | undefined)?.__AO_ORG_FIXTURE__;
+  return v === 'fresh' || v === 'demo' ? v : null;
+}
+
+let current: OrgAdapter | null = null;
+
+export function getOrgAdapter(): OrgAdapter {
+  if (!current) {
+    const mode = orgFixtureMode();
+    current = mode ? createHttpOrgAdapter(createFakeOrg({ mode }).fetch, true)
+      : ORG_SERVED ? createHttpOrgAdapter() : createUnservedOrgAdapter();
+  }
+  return current;
+}
+
+/** Tests swap the adapter here; null chooses again on the next call. */
+export function setOrgAdapter(adapter: OrgAdapter | null): void {
+  current = adapter;
+}
