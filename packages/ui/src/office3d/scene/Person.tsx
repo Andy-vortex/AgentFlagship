@@ -8,7 +8,7 @@ import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { Accessories } from './Accessories';
 import { useLoadedModel } from './Model';
 import {
-  CLIPS, EMOTE_REPEATS, TypingArms, baseClip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
+  CLIPS, HOP_SECONDS, TypingArms, baseClip, emoteClip, emoteRepeats, hopHeight, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
   type ClipName, type Emote, type MotionState,
 } from './personMotion';
 import { useSceneRuntime } from './sceneContext';
@@ -83,6 +83,8 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
   // One-shot emotes (personMotion.ts playEmote). The base clip keeps running underneath, so a seated person
   // nods while staying seated. A walking person plays it on arrival. Never with reduced motion.
   const emote = useRef<{ pending: Emote | null; action: THREE.AnimationAction | null; left: number }>({ pending: null, action: null, left: 0 });
+  /** Seconds into a jump (personMotion.ts hopHeight); past HOP_SECONDS: on the floor. */
+  const hop = useRef(HOP_SECONDS);
   useEffect(() => {
     const key = 'emote:' + id;
     const off = onEmote(id, name => {
@@ -158,22 +160,32 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
     // Emote: start once standing still, stop after its repeats.
     const e = emote.current;
     if (e.pending && !s.walk) {
-      const action = rig.actions.get(e.pending);
+      const clip = emoteClip(e.pending, target.pose);
+      const action = rig.actions.get(clip);
+      const jumps = e.pending === CLIPS.jump;
       e.pending = null;
       if (action && !runtime.reducedMotion) {
+        hop.current = jumps ? 0 : HOP_SECONDS;
         e.action?.stop();
-        action.reset().setLoop(THREE.LoopRepeat, EMOTE_REPEATS);
+        action.reset().setLoop(THREE.LoopRepeat, emoteRepeats(clip));
         action.clampWhenFinished = false;
         action.fadeIn(EMOTE_FADE).play();
         e.action = action;
-        e.left = action.getClip().duration * EMOTE_REPEATS;
+        e.left = action.getClip().duration * emoteRepeats(clip);
       } else runtime.setMoving('emote:' + id, false);
+    }
+    if (hop.current < HOP_SECONDS) {
+      hop.current = runtime.reducedMotion ? HOP_SECONDS : hop.current + dt;
+      g.position.y = s.y + hopHeight(hop.current, target.pose);
     }
     if (e.action) {
       e.left -= dt;
       if (e.left <= 0 || runtime.reducedMotion) {
         e.action.stop();
         e.action = null;
+        // On the floor before the frames may stop.
+        hop.current = HOP_SECONDS;
+        g.position.y = s.y;
         runtime.setMoving('emote:' + id, false);
       }
     }

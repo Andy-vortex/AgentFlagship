@@ -760,8 +760,15 @@ def scene_payroll(s):
 
 
 def scene_milestone(s):
-    """The first expansion: bought in the shop with the treasury; the purchase event brings the banner. It goes by
-    itself after 10 s unless the pointer is on it (P3b), so the pictures are taken with the pointer resting on it."""
+    """Block U17. The first expansion, bought in the shop with the treasury, is a milestone: the banner, everybody
+    jumps, confetti, and the camera shows the new meeting area for two seconds and comes back. The banner goes by
+    itself after 10 s unless the pointer is on it (P3b), so its pictures are taken with the pointer resting on it.
+    Then events handed to the page: a member's badge, one found on an upgrade (nothing shows), and a company
+    milestone with reduced motion (the banner, no confetti)."""
+    def tell(milestone_id, agent_id=None, backfilled=False):
+        event = {'type': 'WORLD_MILESTONE', 'milestones': [{'id': milestone_id, 'agentId': agent_id, 'achievedAt': CLOCK, 'backfilled': backfilled, 'bonus': 0}]}
+        assert s.page.evaluate('e => window.__AO_SHOT_WS__(e)', event), 'no open office WebSocket to hand the event to'
+
     def body(scene):
         open_3d(s)
         tid(s, 'office3d-shop-btn').click()
@@ -771,14 +778,23 @@ def scene_milestone(s):
         item.get_by_test_id('shop-buy').click()
         item.get_by_test_id('shop-confirm-buy').click()
         expect(item.get_by_test_id('shop-result')).to_be_visible()
-        s.pump()
         s.page.get_by_role('button', name='关闭商店').click()
+        office = tid(s, 'office3d')
+        expect(office).to_have_attribute('data-camera-zone', 'home')
+        s.pump()
         banner = tid(s, 'milestone-banner')
         expect(banner).to_be_visible()
-        # It says the expansion was bought, not that the room already looks bigger (the room is not drawn yet).
-        expect(banner).to_contain_text('买下')
-        expect(banner).not_to_contain_text('完成了')
-        expect(tid(s, 'milestone-live')).to_contain_text('买下')
+        expect(office).to_have_attribute('data-celebrating', '')
+        s.page.wait_for_timeout(700)
+        s.shot(scene, 'milestone-celebration-light-1440')
+        banner.hover()
+        # There, and back by itself; the confetti is gone.
+        expect(office).to_have_attribute('data-camera-zone', 'meeting')
+        s.shot(scene, 'milestone-new-area-light-1440')
+        expect(office).to_have_attribute('data-camera-zone', 'home')
+        expect(office).not_to_have_attribute('data-celebrating', '')
+        expect(banner).to_contain_text('办公室扩建成大开间，会议区已开放')
+        expect(tid(s, 'milestone-live')).to_contain_text('会议区已开放')
         for width, height in PANEL_WIDTHS:
             s.size(width, height)
             banner.hover()  # the stack may have moved with the new size; keep the pointer on it
@@ -786,6 +802,26 @@ def scene_milestone(s):
         banner.get_by_role('button', name='知道了').click()
         expect(banner).to_have_count(0)
         s.size(1440, 900)
+        badge = tid(s, 'badge-toast')
+        tell('delivery-1000', backfilled=True)
+        tell('member-delivery-100', 'claude', backfilled=True)
+        s.page.wait_for_timeout(500)
+        expect(banner).to_have_count(0)
+        expect(badge).to_have_count(0)
+        tell('member-days-30', 'claude')
+        expect(badge).to_contain_text('拿到徽章')
+        s.shot(scene, 'milestone-badge-light-1440')
+        badge.get_by_role('button').click()
+        expect(badge).to_have_count(0)
+        s.page.emulate_media(reduced_motion='reduce')
+        tell('team-12')
+        expect(banner).to_be_visible()
+        s.page.wait_for_timeout(500)
+        expect(office).not_to_have_attribute('data-celebrating', '')
+        expect(office).to_have_attribute('data-camera-zone', 'home')
+        s.shot(scene, 'milestone-reduced-motion-light-1440')
+        banner.get_by_role('button', name='知道了').click()
+        s.page.emulate_media(reduced_motion='no-preference')
     run_scene(s, 'milestone-banner', body, allow=[('POST', '/api/world/purchases')])
 
 

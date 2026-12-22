@@ -34,7 +34,7 @@ const SAMPLE_STOCK: WorldCatalogItem[] = [
   { id: 'furniture.trophy-100', category: 'furniture', name: '百单奖杯（测试样品）', price: 1500, payer: 'treasury', stackable: false, footprint: { w: 1, d: 1 }, assetKey: 'furniture.trophy-100.default', reward: true },
 ];
 const catalog: WorldCatalog = process.argv[3] === 'stocked' ? { ...builtIn, items: [...builtIn.items, ...SAMPLE_STOCK] } : builtIn;
-const world = createFixtureWorld({ agents, catalog });
+const world = createFixtureWorld({ agents, catalog, milestones: true });
 
 const TITLES = ['整理登录页', '修复导出按钮', '补充接口测试', '同步按钮状态', '检查重复预约', '编写帮助文档', '优化列表滚动', '处理并发写入'];
 for (let round = 0; round < 40; round++) {

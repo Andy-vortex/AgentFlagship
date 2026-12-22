@@ -114,7 +114,7 @@ test('emotes: playEmote reaches the listeners of that member only and says wheth
   offRefused();
   assert.equal(playEmote('codex', CLIPS.no), false, 'unsubscribed');
   assert.deepEqual(got, ['codex:emote-yes']);
-  assert.deepEqual([...EMOTES], ['emote-yes', 'emote-no', 'interact-right', 'pick-up']);
+  assert.deepEqual([...EMOTES], ['emote-yes', 'emote-no', 'interact-right', 'pick-up', 'jump']);
 });
 
 test('a head shake when a member enters rework or fails, nothing otherwise', () => {
