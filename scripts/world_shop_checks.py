@@ -192,6 +192,12 @@ def question_closed(s):
         'sets': lambda: s.tid('shop-view-sets').click(),
         'member': lambda: s.tid('shop-member-select').select_option('codex'),
     }
+    # Typed letter by letter: the first one closes the question, and the search keeps the focus for the rest.
+    ask()
+    page.keyboard.press('/')
+    page.keyboard.type('红色 棒球')
+    assert (s.focused(), s.tid('shop-search').input_value()) == ('shop-search', '红色 棒球'), (s.focused(), s.tid('shop-search').input_value())
+    expect(s.tid('shop-confirm')).to_have_count(0)
     for name, go in ways.items():
         ask()
         go()

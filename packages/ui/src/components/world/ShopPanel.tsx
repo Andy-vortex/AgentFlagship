@@ -129,14 +129,17 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     const panel = panelRef.current;
     if (!panel) return;
     const active = document.activeElement;
-    if (active && active !== document.body && active !== panel && !panel.contains(active)) return;
+    const somewhere = active && active !== document.body && active !== panel ? active : null;
+    if (somewhere && !panel.contains(somewhere)) return;
+    // Closed by something else (a letter typed in the search, a filter, another tab): the focus is that one's.
+    if (!flowKey && somewhere && !somewhere.closest(`[data-item-id="${lastItem.current}"]`)) return;
     const target = panel.querySelector<HTMLElement>('[data-flow-focus]')
       ?? (lastItem.current ? panel.querySelector<HTMLElement>(`[data-item-id="${lastItem.current}"] [data-testid=shop-buy]:not([disabled])`)
         // Bought, so there is no 买 any more: the item itself.
         ?? panel.querySelector<HTMLElement>(`[data-testid=shop-item][data-item-id="${lastItem.current}"]`) : null);
     if (target && target !== active) target.focus({ preventScroll: true });
     // The last one the filters showed was bought (else ShopList went on to the item beside it): to what hides it.
-    if (!target && lastItem.current && (!active || active === document.body || active === panel)) {
+    if (!target && lastItem.current && !somewhere) {
       (panel.querySelector<HTMLElement>('[data-testid=shop-filters] [aria-pressed="true"]:not([disabled])')
         ?? panel.querySelector<HTMLElement>('[data-testid=shop-filters-toggle]') ?? searchRef.current)?.focus();
     }
