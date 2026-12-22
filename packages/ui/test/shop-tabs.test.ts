@@ -32,15 +32,15 @@ const withItems = (...items: WorldCatalogItem[]): WorldCatalog => ({ ...CATALOG,
 test('U1: 个人装备、设施、宠物 show only while the catalog lists something in them; the other five always show', () => {
   const ids = (c: WorldCatalog | null, inv: OwnedItem[] = []) => shownShopTabs(c, inv).map(t => t.id);
   assert.deepEqual([...TABS_WHEN_STOCKED].sort(), ['facility', 'gear', 'pet']);
-  assert.deepEqual(ids(CATALOG), ['character', 'apparel', 'furniture', 'decor', 'room'], 'today\'s catalog: the five tabs as before');
+  assert.deepEqual(ids(CATALOG), ['character', 'apparel', 'furniture', 'decor', 'room', 'facility'], 'today\'s catalog: the five and the facilities (block U10)');
   assert.deepEqual(ids(null), ['character', 'apparel', 'furniture', 'decor', 'room'], 'no catalog yet: still the five');
-  assert.deepEqual(ids(withItems(CHAIR)), ['character', 'apparel', 'gear', 'furniture', 'decor', 'room']);
+  assert.deepEqual(ids(withItems(CHAIR)), ['character', 'apparel', 'gear', 'furniture', 'decor', 'room', 'facility']);
   assert.deepEqual(ids(withItems(TEA, CAT)), ['character', 'apparel', 'furniture', 'decor', 'room', 'facility', 'pet']);
   assert.deepEqual(ids(withItems(CHAIR, TEA, CAT)), SHOP_TABS.map(t => t.id), 'all eight in SHOP_TABS order');
   // A retired pet nobody owns lists nothing, so its tab stays away; owned, it lists and the tab shows.
   const retiredCat = withItems({ ...CAT, retired: true });
-  assert.deepEqual(ids(retiredCat), ['character', 'apparel', 'furniture', 'decor', 'room']);
-  assert.deepEqual(ids(retiredCat, [own('own_1', CAT.id, 'treasury')]), ['character', 'apparel', 'furniture', 'decor', 'room', 'pet']);
+  assert.deepEqual(ids(retiredCat), ['character', 'apparel', 'furniture', 'decor', 'room', 'facility']);
+  assert.deepEqual(ids(retiredCat, [own('own_1', CAT.id, 'treasury')]), ['character', 'apparel', 'furniture', 'decor', 'room', 'facility', 'pet']);
 });
 
 test('U2: a tab asked for that is not shown falls back to 服装; gear is paid by the member like clothes', () => {
@@ -167,7 +167,7 @@ test('a long tab can be narrowed: clothes by slot, furniture by zone, decor by p
 });
 
 test('the small picture beside an item is its own kind: no clothes, no furniture without one, and a book is no cup', () => {
-  const pictured = CATALOG.items.filter(i => i.category === 'apparel' || i.category === 'furniture');
+  const pictured = CATALOG.items.filter(i => i.category === 'apparel' || i.category === 'furniture' || i.category === 'facility');
   assert.deepEqual(pictured.filter(i => !itemIcon(i)).map(i => i.id), []);
   const same = (a: string, b: string) => itemIcon({ id: a }) === itemIcon({ id: b });
   assert.ok(!same('apparel.hand.book-red', 'apparel.hand.mug-coffee') && !same('furniture.floor-lamp', 'furniture.lounge-sofa') && !same('furniture.fridge', 'furniture.coffee-table'));

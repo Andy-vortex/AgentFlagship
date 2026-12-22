@@ -14,6 +14,7 @@ import { CHARACTER_MODELS, assignCharacterModels } from '../../src/office3d/logi
 import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
 import { isMadeModel } from '../../src/office3d/logic/furniture.ts';
 import { DECOR_REGISTRY } from '../../src/office3d/logic/decor.ts';
+import { FACILITY_IDS } from '../../src/office3d/logic/facilities.ts';
 import { OUTFIT_REGIONS, SHOE_TOP, outfitRegionsOf } from '../../src/office3d/scene/palette.ts';
 
 const TEAM = ['claude', 'codex', 'gemini', 'qwen', 'cursor', 'kimi', 'copilot', 'opencode', 'aider', 'goose', 'grok', 'codebuddy'];
@@ -257,8 +258,9 @@ test('every model has a top and a bottom region on the right bones, and shoes ke
 test('the registries and the asset manifest list exactly the same keys: characters and furniture are files on disk, the rest (a few pieces of furniture too) is drawn by code', () => {
   const modelsDir = join(charactersDir, '..');
   const manifest = JSON.parse(readFileSync(join(modelsDir, 'ASSETS.json'), 'utf8')) as { assetKeys: Record<string, { kind: string; file?: string }> };
-  assert.deepEqual(Object.keys(manifest.assetKeys).sort(), [...Object.keys(APPEARANCE_REGISTRY), ...Object.keys(FURNITURE_BY_ASSET_KEY), ...Object.keys(DECOR_REGISTRY)].sort());
-  for (const key of Object.keys(DECOR_REGISTRY)) assert.deepEqual(manifest.assetKeys[key], { kind: 'procedural' }, key);
+  const facilities = FACILITY_IDS.map(id => id + '.default');
+  assert.deepEqual(Object.keys(manifest.assetKeys).sort(), [...Object.keys(APPEARANCE_REGISTRY), ...Object.keys(FURNITURE_BY_ASSET_KEY), ...Object.keys(DECOR_REGISTRY), ...facilities].sort());
+  for (const key of [...Object.keys(DECOR_REGISTRY), ...facilities]) assert.deepEqual(manifest.assetKeys[key], { kind: 'procedural' }, key);
   // Furniture the shop sells (logic/catalogArt.ts): each key points at its model file, or is drawn by code (scene/madeFurniture.ts).
   for (const [key, model] of Object.entries(FURNITURE_BY_ASSET_KEY)) {
     if (isMadeModel(model)) {

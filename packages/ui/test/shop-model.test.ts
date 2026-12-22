@@ -19,7 +19,7 @@ test('tabs: one per catalog category, in the order of CatalogCategory (人物、
   assert.deepEqual(SHOP_TABS.map(t => t.label), ['人物', '服装', '个人装备', '家具', '装修', '扩建', '设施', '宠物']);
   assert.deepEqual(SHOP_TABS.map(t => t.id), ['character', 'apparel', 'gear', 'furniture', 'decor', 'room', 'facility', 'pet']);
   const counts = SHOP_TABS.map(t => itemsForTab(CATALOG, t.id).length);
-  assert.deepEqual(counts, [8, 67, 0, 65, 30, 6, 0, 0]);
+  assert.deepEqual(counts, [8, 67, 0, 65, 30, 6, 10, 0]);
   assert.equal(itemsForTab(null, 'apparel').length, 0);
 });
 

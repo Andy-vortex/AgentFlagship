@@ -307,6 +307,28 @@
   text-overflow: ellipsis;
 }
 .o3d-card__actions { display: flex; flex-wrap: wrap; gap: var(--o3d-space-2); }
+/* The little habit on the card (block U8). */
+.o3d-habit { display: flex; flex-direction: column; gap: 6px; font-size: var(--ao-fs-body); }
+.o3d-habit p { margin: 0; }
+.o3d-habit__line { display: flex; align-items: center; justify-content: space-between; gap: var(--o3d-space-2); }
+.o3d-habit__line strong { font-weight: 600; }
+.o3d-habit__about, .o3d-habit__own label { font-size: var(--ao-fs-caption); color: var(--ao-text-muted); line-height: 1.5; }
+.o3d-habit__choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.o3d-habit__choices .o3d-btn[aria-pressed='true'] { border-color: var(--ao-accent, #0284c7); font-weight: 600; }
+.o3d-habit__own { display: flex; flex-direction: column; gap: 4px; }
+.o3d-habit__own input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--o3d-space-2);
+  border-radius: 6px;
+  border: 1px solid var(--ao-border-strong);
+  background: var(--ao-bg-surface);
+  color: var(--ao-text-primary);
+  font-size: var(--ao-fs-body);
+}
+.o3d-habit__note { font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); }
+.o3d-habit__note[data-bad] { color: var(--o3d-wait); }
 
 /* ---------- arrange panel and fallback list (solid surfaces) ---------- */
 .o3d-panel {

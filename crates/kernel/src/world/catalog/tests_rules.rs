@@ -73,7 +73,7 @@ fn pet_item() -> Value {
 fn the_2027_2_items_use_the_new_fields_where_they_belong() {
     let loaded_catalog = load().unwrap();
     assert!(check(loaded_catalog).is_empty());
-    assert_eq!(loaded_catalog.items.len(), 176);
+    assert_eq!(loaded_catalog.items.len(), 186);
     assert!(loaded_catalog.sets.is_none());
     for item in &loaded_catalog.items {
         assert!(item.availability.is_none() && item.sets.is_none() && item.decorative.is_none());

@@ -19,14 +19,14 @@ test('the copy of the catalog is the kernel\'s own file', () => {
   assert.deepEqual(CATALOG, JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')));
 });
 
-test('catalog 2027.2: 170 items have art, only the 6 room expansions are placeholders', () => {
-  assert.equal(CATALOG.items.length, 176);
+test('catalog 2027.2: 180 items have art, only the 6 room expansions are placeholders', () => {
+  assert.equal(CATALOG.items.length, 186);
   const keys = placeholderAssetKeys(CATALOG.items);
   assert.equal(keys.length, 6);
   assert.deepEqual([...keys].sort(), [...PLACEHOLDERS].sort());
-  // Every character, every piece of clothing, all 65 furniture items and all 30 pieces of decor have art.
+  // Every character, every piece of clothing, all 65 furniture items, all 30 pieces of decor and the 10 facilities have art.
   for (const item of CATALOG.items) {
-    if (item.category === 'character' || item.category === 'apparel' || item.category === 'furniture' || item.category === 'decor') assert.ok(!isPlaceholder(item), item.id);
+    if (item.category === 'character' || item.category === 'apparel' || item.category === 'furniture' || item.category === 'decor' || item.category === 'facility') assert.ok(!isPlaceholder(item), item.id);
   }
   assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, 65);
 });

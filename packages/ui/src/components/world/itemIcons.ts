@@ -4,6 +4,7 @@ import {
   Archive, Armchair, Award, BedSingle, Bird, BookOpen, Box, Cat, ChefHat, Circle, Coffee, Crown, CupSoda, DoorOpen, Fan, Flower2, Glasses, HardHat, Headphones, Heart,
   Laptop, LampDesk, LampFloor, Leaf, Library, Microwave, Notebook, PackageOpen, PartyPopper, Rabbit, Radio, Refrigerator, Sandwich, Shirt, Signpost, Smile, Sofa,
   Speaker, Sprout, Star, Tablet, Table2, ToyBrick, Trash2, Trophy, Tv, Wine, type LucideIcon,
+  ConciergeBell, Dumbbell, Gamepad2, Moon, Music, PawPrint, Printer,
 } from 'lucide-react';
 import type { WorldCatalogItem } from '@agent-office/shared/world';
 
@@ -25,6 +26,8 @@ const BY_ID: ReadonlyArray<readonly [RegExp, LucideIcon]> = [
   [/^apparel\.head\.cat/, Cat], [/^apparel\.head\.bunny/, Rabbit], [/^apparel\.head\.chef/, ChefHat], [/^apparel\.head\./, HardHat],
   [/^apparel\.face\.glasses-heart/, Heart], [/^apparel\.face\.(glasses|sunglasses|monocle)/, Glasses], [/^apparel\.face\.cat/, Cat], [/^apparel\.face\./, Smile],
   [/^apparel\.(top|bottom)\./, Shirt],
+  [/^facility\.print/, Printer], [/^facility\.pet/, PawPrint], [/^facility\.reading/, Library], [/^facility\.tea/, Coffee], [/^facility\.nap/, Moon],
+  [/^facility\.music/, Music], [/^facility\.game/, Gamepad2], [/^facility\.gym/, Dumbbell], [/^facility\.rooftop/, Flower2], [/^facility\.front/, ConciergeBell],
 ];
 
 /** null: nothing here knows this item (a catalog newer than the interface); the shop shows its general picture. */
