@@ -179,3 +179,16 @@ test('profile drawer and 3D overlays: shared scroll padding and light/dark scrol
     assert.ok(alpha >= 0.24, `${name} scrollbar thumb alpha ${alpha} too faint`);
   }
 });
+
+test('the duty line of the row in hand, choosing who leads: contrast >= 4.5:1 in both themes', (t) => {
+  const picker = readFileSync(new URL('../src/components/SupervisorPicker.tsx', import.meta.url), 'utf8');
+  const colour = picker.match(/\(refusal \|\| duty\) && <span className=\{`block text-ao-caption text-ao-(\w+) /)?.[1];
+  assert.ok(colour, 'the line and its colour');
+  assert.match(picker, /idx === highlight \? 'bg-ao-hover'/);
+  for (const [name, block] of Object.entries(themes)) {
+    const row = rgbaOver(token(block, 'ao-bg-hover'), hexToRgb(token(block, 'ao-bg-surface')));
+    const ratio = contrastRatio(hexToRgb(token(block, `ao-text-${colour}`)), row);
+    t.diagnostic(`${name} ${ratio.toFixed(2)}`);
+    assert.ok(ratio >= 4.5, `${name}: ${ratio.toFixed(2)}:1 < 4.5:1`);
+  }
+});
