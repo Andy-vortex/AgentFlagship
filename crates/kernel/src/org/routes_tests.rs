@@ -1,0 +1,307 @@
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+
+use super::diagnose::{Agent, Supervised, diagnose, error_codes};
+use super::model::Draft;
+use super::routes::{ENFORCEABLE, edit};
+use super::store::{self, OrgError};
+use crate::orchestrator::exit_confirm::test_state;
+use crate::server::Shared;
+
+fn agent(id: &str) -> Agent {
+    Agent { id: id.into(), installed: true, workspace: true, can_run_review: true }
+}
+
+async fn stored(state: &Shared) -> store::Org {
+    state.db.call(|conn| Ok(store::load(conn)?)).await.unwrap()
+}
+
+/// The stored organization as a request, with `revision`.
+async fn request(state: &Shared) -> Value {
+    let org = stored(state).await;
+    let mut body = serde_json::to_value(&org.draft).unwrap();
+    body["revision"] = json!(org.revision);
+    body
+}
+
+async fn put(state: &Shared, body: &Value, enforceable: bool) -> (StatusCode, Value, Option<Value>) {
+    edit(state, body.to_string().as_bytes(), enforceable).await.unwrap()
+}
+
+fn draft(state: &Value) -> Draft {
+    let mut value = state.clone();
+    value.as_object_mut().unwrap().remove("revision");
+    serde_json::from_value(value).unwrap()
+}
+
+fn member(id: &str, position: Option<&str>, to: Option<&str>) -> Value {
+    json!({ "agentId": id, "positionId": position, "departmentId": null, "reportsTo": to, "personalDuty": "", "limits": {} })
+}
+
+// R2: a write answers with the whole organization, sends it once, and a write that changes nothing
+// sends nothing.
+#[tokio::test]
+async fn a_write_answers_and_announces_the_whole_organization() {
+    let (_dir, state) = test_state("org-write");
+    let mut body = request(&state).await;
+    body["members"] = json!([member("claude", Some("pos.gm"), Some("~user")), member("codex", None, Some("claude"))]);
+    let (status, org, event) = put(&state, &body, ENFORCEABLE).await;
+    assert_eq!((status, &org["revision"], &org["enforced"]), (StatusCode::OK, &json!(2), &json!(false)), "{org}");
+    assert_eq!(event, Some(json!({ "type": "ORG_UPDATED", "org": org })));
+    let claude = &org["members"][0];
+    assert_eq!(
+        (&claude["positionName"], &claude["rank"], &claude["badge"], &claude["known"]),
+        (&json!("总经理"), &json!(2), &json!("purple"), &json!(false))
+    );
+    assert_eq!((&org["members"][1]["positionName"], &org["members"][1]["rank"]), (&Value::Null, &Value::Null));
+    assert_eq!(org["positions"][0]["isPreset"], json!(true));
+
+    body["revision"] = json!(2);
+    let (status, same, event) = put(&state, &body, ENFORCEABLE).await;
+    assert_eq!((status, same["revision"].clone(), event), (StatusCode::OK, json!(2), None));
+
+    body["revision"] = json!(1);
+    let error = edit(&state, body.to_string().as_bytes(), ENFORCEABLE).await.unwrap_err();
+    assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("REVISION_CONFLICT")));
+}
+
+// R2: a refusal is 400 INVALID_ORG with `path` next to `error` and `code`, also when a part has the
+// wrong shape; it changes nothing.
+#[tokio::test]
+async fn a_refusal_names_the_field_at_the_top_level() {
+    let (_dir, state) = test_state("org-refused");
+    let good = request(&state).await;
+    let before = stored(&state).await;
+    type Change = fn(&mut Value);
+    let cases: [(&str, Change); 14] = [
+        ("revision", |b| b["revision"] = json!("1")),
+        ("revision", |b| drop(b.as_object_mut().unwrap().remove("revision"))),
+        ("enforced", |b| drop(b.as_object_mut().unwrap().remove("enforced"))),
+        ("rules", |b| b["rules"]["extra"] = json!(true)),
+        ("positions", |b| b["positions"] = json!({})),
+        ("positions[1]", |b| b["positions"][1]["grants"]["canApprovePlans"] = json!(true)),
+        ("positions[2].name", |b| b["positions"][2]["name"] = json!("")),
+        ("positions[3].name", |b| b["positions"][3]["name"] = json!(" 总经理 ")),
+        ("members[0]", |b| b["members"] = json!([{ "agentId": "claude" }])),
+        ("members[0].positionId", |b| b["members"] = json!([member("claude", Some("pos_0000000000000000"), None)])),
+        ("acknowledge", |b| b["acknowledge"] = json!(null)),
+        ("acknowledge[1]", |b| b["acknowledge"] = json!(["SUBTREE_EMPTY", "ALL"])),
+        ("", |b| b["approve"] = json!(true)),
+        ("", |b| *b = json!([1])),
+    ];
+    for (path, change) in cases {
+        let mut body = good.clone();
+        change(&mut body);
+        let (status, answer, event) = put(&state, &body, ENFORCEABLE).await;
+        assert_eq!((status, &answer["code"], &answer["path"]), (StatusCode::BAD_REQUEST, &json!("INVALID_ORG"), &json!(path)), "{answer}");
+        assert!(answer["error"].as_str().is_some_and(|text| !text.is_empty()) && event.is_none(), "{path}");
+    }
+    let (status, answer, _) = edit(&state, b"{", ENFORCEABLE).await.unwrap();
+    assert_eq!((status, &answer["path"]), (StatusCode::BAD_REQUEST, &json!("")));
+    assert_eq!(stored(&state).await, before);
+}
+
+// R2: while nothing applies positions, the switch stays off, whatever is acknowledged. The block
+// that wires the last of R3–R7 changes ENFORCEABLE and this test with it.
+#[tokio::test]
+async fn enforcement_cannot_be_switched_on_while_nothing_applies_it() {
+    const { assert!(!ENFORCEABLE) };
+    let (_dir, state) = test_state("org-not-enforceable");
+    let mut body = request(&state).await;
+    body["enforced"] = json!(true);
+    body["acknowledge"] = json!(super::diagnose::SEVERITY.map(|(code, _)| code));
+    let (status, answer, event) = put(&state, &body, ENFORCEABLE).await;
+    assert_eq!((status, &answer["code"]), (StatusCode::CONFLICT, &json!("ORG_NOT_READY")));
+    assert!(answer["diagnostics"].is_array() && event.is_none());
+    let org = stored(&state).await;
+    assert!(!org.draft.enforced && org.revision == 1);
+}
+
+// R2, ruling Q4: once something applies positions, switching on needs every error-level finding
+// by name, brings no other change along (a template or an import cannot carry it), and is kept.
+#[tokio::test]
+async fn switching_on_needs_each_finding_acknowledged_and_nothing_else_changed() {
+    let (_dir, state) = test_state("org-enforce");
+    let mut body = request(&state).await;
+    body["enforced"] = json!(true);
+    // No CLI is installed here: nobody leads and nobody reviews.
+    for acknowledge in [json!([]), json!(["NO_SUPERVISOR_ELIGIBLE"]), json!(["NO_REVIEWER_PATH", "NO_EXECUTOR_FOR_ROLE"])] {
+        body["acknowledge"] = acknowledge.clone();
+        let (status, answer, event) = put(&state, &body, true).await;
+        assert_eq!((status, &answer["code"], event), (StatusCode::CONFLICT, &json!("ORG_NOT_READY"), None), "{acknowledge}");
+        assert_eq!(error_codes(answer["diagnostics"].as_array().unwrap()), ["NO_SUPERVISOR_ELIGIBLE", "NO_REVIEWER_PATH"]);
+    }
+    body["acknowledge"] = json!(["NO_SUPERVISOR_ELIGIBLE", "NO_REVIEWER_PATH"]);
+
+    type Change = fn(&mut Value);
+    let changes: [Change; 4] = [
+        |b| b["positions"][4]["grants"]["canReview"] = json!(true),
+        |b| b["rules"]["subtreeDispatch"] = json!(true),
+        |b| drop(b["positions"].as_array_mut().unwrap().remove(0)),
+        |b| b["members"] = json!([member("claude", Some("pos.gm"), None)]),
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut both = body.clone();
+        change(&mut both);
+        let (status, answer, _) = put(&state, &both, true).await;
+        assert_eq!((status, &answer["path"]), (StatusCode::BAD_REQUEST, &json!("enforced")), "{i}: {answer}");
+    }
+    assert!(!stored(&state).await.draft.enforced);
+
+    // The page numbers the positions anew and leaves empty rows out; that is no other change.
+    for position in body["positions"].as_array_mut().unwrap() {
+        position["sortOrder"] = json!(position["sortOrder"].as_i64().unwrap() * 10);
+    }
+    body["members"] = json!([member("codex", None, None)]);
+    let (status, org, event) = put(&state, &body, true).await;
+    assert_eq!((status, &org["enforced"], &org["revision"]), (StatusCode::OK, &json!(true), &json!(2)), "{org}");
+    assert_eq!(event.unwrap()["org"]["enforced"], json!(true));
+    assert!(stored(&state).await.draft.enforced, "stored and read back");
+
+    // Already on: an ordinary save asks for nothing again. Off needs nothing at all.
+    body["revision"] = json!(2);
+    body.as_object_mut().unwrap().remove("acknowledge");
+    body["positions"][0]["name"] = json!("老板");
+    assert_eq!(put(&state, &body, true).await.1["revision"], json!(3));
+    body["revision"] = json!(3);
+    body["enforced"] = json!(false);
+    let (status, org, _) = put(&state, &body, true).await;
+    assert_eq!((status, &org["enforced"]), (StatusCode::OK, &json!(false)));
+    assert!(!stored(&state).await.draft.enforced);
+}
+
+// R1 acceptance: `enforced: true` survives storing and reading; `allow` refusing changes nothing.
+#[tokio::test]
+async fn enforced_is_stored_as_given_and_a_refusal_of_allow_stores_nothing() {
+    let (_dir, state) = test_state("org-enforced-stored");
+    let mut body = request(&state).await;
+    body["enforced"] = json!(true);
+    let on = draft(&body);
+    let refused = on.clone();
+    let result = state.db.call(move |conn| Ok(store::replace(conn, 1, refused, |_, _| Err(OrgError::RevisionConflict)))).await.unwrap();
+    assert!(matches!(result, Err(OrgError::RevisionConflict)));
+    assert!(!stored(&state).await.draft.enforced);
+    let (org, changed) = state.db.call(move |conn| Ok(store::replace(conn, 1, on, |_, _| Ok(())).ok())).await.unwrap().unwrap();
+    assert!(changed && org.draft.enforced);
+    assert_eq!(stored(&state).await, org);
+}
+
+// R2: the three templates pass the same checks as a request, and carry neither assignments nor the switch.
+#[test]
+fn the_templates_are_valid_and_carry_no_switch() {
+    let catalog: Value = serde_json::from_str(include_str!("../../assets/org-presets.json")).unwrap();
+    let presets = catalog["presets"].as_array().unwrap();
+    assert_eq!(presets.iter().map(|p| p["key"].as_str().unwrap()).collect::<Vec<_>>(), ["small", "standard", "strict"]);
+    for preset in presets {
+        let mut document = preset["document"].clone();
+        let fields = document.as_object_mut().unwrap();
+        assert_eq!(fields.remove("format"), Some(json!("agentflagship-org-v1")));
+        assert!(!fields.contains_key("enforced") && !fields.contains_key("members"), "{}", preset["key"]);
+        document["enforced"] = json!(false);
+        document["members"] = json!([]);
+        let mut draft: Draft = serde_json::from_value(document).unwrap();
+        draft.check().unwrap();
+    }
+}
+
+/// The presets' positions with these members and rules.
+fn company(rules: Value, members: Value) -> Draft {
+    let catalog: Value = serde_json::from_str(include_str!("../../assets/org-presets.json")).unwrap();
+    let positions = catalog["presets"][1]["document"]["positions"].clone();
+    serde_json::from_value(json!({ "enforced": false, "rules": rules, "positions": positions, "departments": [], "members": members }))
+        .unwrap()
+}
+
+// R2: every finding, with a case that has it and the nearest one that does not.
+#[test]
+fn each_finding_has_its_case() {
+    let off = json!({ "subtreeDispatch": false, "reviewerOutranks": false });
+    let codes = |found: &[Value]| found.iter().map(|d| d["code"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let two = [agent("claude"), agent("codex")];
+    let staffed = |gm: &str, staff: &str| json!([member(gm, Some("pos.gm"), None), member(staff, Some("pos.manager"), Some(gm))]);
+    let fine = company(off.clone(), staffed("claude", "codex"));
+    assert_eq!(diagnose(&fine, &two, &[]), Vec::<Value>::new());
+    assert_eq!(diagnose(&company(off.clone(), json!([])), &two, &[]), Vec::<Value>::new(), "nobody has a position, nobody is restricted");
+
+    // Nobody may lead; then nobody reviews either. Staff take no design and no verify tasks.
+    let all_staff = company(off.clone(), json!([member("claude", Some("pos.staff"), None), member("codex", Some("pos.staff"), None)]));
+    let found = diagnose(&all_staff, &two, &[]);
+    assert_eq!(codes(&found), ["NO_SUPERVISOR_ELIGIBLE", "NO_REVIEWER_PATH", "NO_EXECUTOR_FOR_ROLE", "NO_EXECUTOR_FOR_ROLE"]);
+    assert_eq!((&found[2]["role"], &found[3]["role"], &found[2]["severity"]), (&json!("design"), &json!("verify"), &json!("warn")));
+
+    // A session whose supervisor may not lead.
+    let sessions =
+        [("s1", "codex"), ("s2", "claude"), ("s3", "codex")].map(|(s, a)| Supervised { session_id: s.into(), agent_id: a.into() });
+    let found = diagnose(&fine, &two, &sessions);
+    assert_eq!(codes(&found), ["CURRENT_SUPERVISOR_NOT_ELIGIBLE"]);
+    assert_eq!((&found[0]["sessionIds"], &found[0]["agentIds"]), (&json!(["s1", "s3"]), &json!(["codex"])));
+    assert_eq!(found[0]["severity"], json!("error"));
+
+    // The only one allowed to review cannot run a review today.
+    let mut idle = two.clone();
+    idle[0].can_run_review = false;
+    assert_eq!(codes(&diagnose(&fine, &idle, &[])), ["NO_REVIEWER_PATH"]);
+
+    // The one who may write is not installed, or no workspace member: the general manager writes nothing.
+    for change in [|a: &mut Agent| a.installed = false, |a: &mut Agent| a.workspace = false] {
+        let mut without = two.clone();
+        change(&mut without[1]);
+        let found = diagnose(&fine, &without, &[]);
+        assert_eq!(found.iter().map(|d| d["role"].as_str().unwrap()).collect::<Vec<_>>(), ["implement", "docs"]);
+    }
+
+    // The reviewer must outrank whoever works: a member without a position counts as the lowest rank.
+    let outranks = json!({ "subtreeDispatch": false, "reviewerOutranks": true });
+    assert_eq!(codes(&diagnose(&company(outranks.clone(), staffed("claude", "codex")), &two, &[])), Vec::<String>::new());
+    let mut level = company(outranks, staffed("claude", "codex"));
+    level.positions.iter_mut().find(|p| p.id == "pos.manager").unwrap().rank = 2;
+    assert_eq!(codes(&diagnose(&level, &two, &[])), ["REVIEWER_RANK_UNSATISFIABLE"]);
+    level.rules.reviewer_outranks = false;
+    assert_eq!(codes(&diagnose(&level, &two, &[])), Vec::<String>::new());
+
+    // Dispatch only downwards: a leader without anybody below.
+    let downwards = json!({ "subtreeDispatch": true, "reviewerOutranks": false });
+    assert_eq!(codes(&diagnose(&company(downwards.clone(), staffed("claude", "codex")), &two, &[])), Vec::<String>::new());
+    let lone = company(downwards, json!([member("claude", Some("pos.gm"), None), member("codex", Some("pos.manager"), None)]));
+    let found = diagnose(&lone, &two, &[]);
+    assert_eq!((codes(&found), &found[0]["agentIds"]), (vec!["SUBTREE_EMPTY".to_string()], &json!(["claude"])));
+
+    // A row or a superior nobody knows any more; the user is no member.
+    let gone = company(off, json!([member("claude", Some("pos.gm"), Some("~user")), member("old", None, Some("older"))]));
+    let found = diagnose(&gone, &two, &[]);
+    assert_eq!((codes(&found), &found[0]["agentIds"]), (vec!["UNKNOWN_MEMBER".to_string()], &json!(["old", "older"])));
+}
+
+// R2: positions and departments are told apart by name, compared as stored (trimmed); as many
+// members as the limit pass, one more does not; a long chain and a circle at its end are found in
+// one pass, and the circle's first member is named.
+#[test]
+fn names_differ_and_members_are_limited() {
+    let company = || company(json!({ "subtreeDispatch": false, "reviewerOutranks": false }), json!([]));
+    let path = |mut draft: Draft| draft.check().map_err(|p| p.path);
+    let mut twice = company();
+    twice.positions[4].name = " 总监 ".into();
+    assert_eq!(path(twice), Err("positions[4].name".into()));
+    let department =
+        |id: u8, name: &str| serde_json::from_value(json!({ "id": format!("dept_{id:016x}"), "name": name, "sortOrder": 0 })).unwrap();
+    let mut twice = company();
+    twice.departments = vec![department(1, "前端部"), department(2, "前端部 ")];
+    assert_eq!(path(twice), Err("departments[1].name".into()));
+
+    let line = |count: usize, last: Option<&str>| {
+        let mut draft = company();
+        draft.members = (0..count)
+            .map(|i| {
+                let to = (i + 1 < count).then(|| format!("m{}", i + 1)).or(last.map(str::to_string));
+                serde_json::from_value(member(&format!("m{i}"), None, to.as_deref())).unwrap()
+            })
+            .collect();
+        draft
+    };
+    let max = super::model::MEMBERS_MAX;
+    assert_eq!(path(line(max, None)), Ok(()));
+    assert_eq!(path(line(max + 1, None)), Err("members".into()));
+    let onto = format!("m{}", max - 3);
+    assert_eq!(path(line(max, Some(&onto))), Err(format!("members[{}].reportsTo", max - 3)));
+    assert_eq!(path(line(max, Some("m0"))), Err("members[0].reportsTo".into()));
+}

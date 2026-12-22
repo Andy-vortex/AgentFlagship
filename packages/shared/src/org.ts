@@ -3,8 +3,9 @@
 // Types, limits and a few pure helpers only. No imports, so node can load
 // `@agent-office/shared/org` directly (as world.ts). String lengths count Unicode code points
 // of the trimmed value; text follows the member-profile rules (one line, no control or
-// zero-width characters). The kernel does not serve ORG_ROUTES yet (blocks R1–R2); until then
-// the UI works from packages/ui/src/org/fixture.ts.
+// zero-width characters). The kernel serves GET and PUT /api/org and GET
+// /api/org/presets (docs/kernel-contract/openapi.yaml); nothing applies positions to dispatch or
+// review yet, so it refuses to switch `enforced` on.
 
 /** Task roles a position may take (P4) and is good at (duties.focusRoles); the same values as a plan task's role. */
 export type OrgTaskRole = 'design' | 'implement' | 'verify' | 'docs';
@@ -26,7 +27,7 @@ export const ORG_DEPARTMENT_ID_PATTERN = /^dept_[0-9a-f]{16}$/;
  */
 export const ORG_USER_NODE = '~user';
 
-/** Limits the kernel enforces on PUT /api/org and on import (R1); the UI uses them for counters. */
+/** Limits the kernel enforces on PUT /api/org (and on import, once there is one); the UI uses them for counters. */
 export const ORG_LIMITS = {
   positionName: { min: 1, max: 12 },          // ext-roles.md 5.2
   departmentName: { min: 1, max: 16 },        // set in R0
@@ -43,6 +44,7 @@ export const ORG_LIMITS = {
   maxAttempts: { min: 1, max: 6 },            // P13; the kernel's own cap is 6
   positions: { min: 1, max: 32 },             // ruling: presets may be deleted, but one position must remain
   departments: { max: 32 },
+  members: { max: 500 },                      // rows of the assignment table; far more than anybody has, and keeps a write quick
   exportBytes: 32768,                         // ext-roles.md 5.6
 } as const;
 
@@ -280,7 +282,11 @@ export interface PutOrgRequest {
   positions: OrgPositionInput[];
   departments: OrgDepartmentInput[];
   members: OrgMemberInput[];
-  /** Turning enforcement on with error-level diagnostics needs each of their codes here; otherwise 409 ORG_NOT_READY. */
+  /**
+   * Turning enforcement on with error-level diagnostics needs each of their codes here; otherwise 409
+   * ORG_NOT_READY. It must be the only change of its request (400 INVALID_ORG, path `enforced`), so a
+   * template or an import never brings it along. While nothing applies positions it is always 409 ORG_NOT_READY.
+   */
   acknowledge?: OrgDiagnosticCode[];
 }
 
@@ -345,7 +351,7 @@ export interface OrgPresetCatalog { presets: OrgPreset[] }
 /** Sent to every socket after a write that changed something; not replayed. Clients ignore event types they do not know. */
 export type OrgServerEvent = { type: 'ORG_UPDATED'; org: OrgSnapshot };
 
-/** The organization routes, OpenAPI-style templates. Not served before block R2. */
+/** The organization routes, OpenAPI-style templates. Served so far: getOrg, putOrg and getPresets (openapi.yaml lists what is served). */
 export const ORG_ROUTES = {
   getOrg: { method: 'GET', path: '/api/org' },
   putOrg: { method: 'PUT', path: '/api/org' },

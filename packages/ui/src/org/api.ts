@@ -7,16 +7,17 @@ import { kernelFetch } from '../api/session.ts';
 import { createFakeOrg, type FakeOrgMode } from './fakeServer.ts';
 
 /**
- * Whether the kernel this UI ships with serves ORG_ROUTES. While false the page sends no request at all
- * and says 「暂不可用」. Block R2 (the routes) sets it to true; test/org-store.test.ts compares it with
- * docs/kernel-contract/openapi.yaml, so it can be neither forgotten nor switched on early.
+ * Whether the kernel this UI ships with serves GET and PUT /api/org and GET /api/org/presets. While false
+ * the page sends no request at all and says 「暂不可用」. test/org-store.test.ts compares it with
+ * docs/kernel-contract/openapi.yaml.
  */
-export const ORG_SERVED: boolean = false;
+export const ORG_SERVED: boolean = true;
 
 /**
  * Whether the kernel really applies positions to dispatch and review (blocks R3–R7). While false the page
  * keeps the switch 「让限制生效」 disabled and says why: a switch that changes nothing must not say 「已生效」.
- * The last of those blocks sets it to true.
+ * The last of those blocks sets it to true, together with ENFORCEABLE in crates/kernel/src/org/routes.rs
+ * (test/org-migration.test.ts compares the two): until then the kernel refuses to switch it on as well.
  */
 export const ORG_ENFORCEABLE: boolean = false;
 
@@ -83,7 +84,7 @@ export function createHttpOrgAdapter(fetchImpl: OrgFetch = kernelFetch, enforcea
   };
 }
 
-/** Before block R2: answers without sending anything. */
+/** For a kernel without the routes: answers without sending anything. */
 export function createUnservedOrgAdapter(): OrgAdapter {
   const no = () => Promise.resolve({ ok: false as const, error: { kind: 'unavailable' as const } });
   return { getOrg: no, putOrg: no, getPresets: no, enforceable: false };

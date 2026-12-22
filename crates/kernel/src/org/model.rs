@@ -27,6 +27,7 @@ pub const MAX_ATTEMPTS: (i64, i64) = (1, 6);
 pub const POSITIONS: (usize, usize) = (1, 32);
 // How many at most.
 pub const DEPARTMENTS_MAX: usize = 32;
+pub const MEMBERS_MAX: usize = 500;
 pub const DUTY_ITEMS_MAX: usize = 5;
 pub const DUTY_TAGS_MAX: usize = 8;
 pub const WRITE_SCOPES_MAX: usize = 20;
@@ -228,11 +229,11 @@ pub fn is_preset(position_id: &str) -> bool {
     PRESET_IDS.contains(&position_id)
 }
 
-fn unique<'a>(path: &str, field: &str, ids: impl Iterator<Item = &'a str>) -> Checked {
+fn unique<'a>(path: &str, field: &str, values: impl Iterator<Item = &'a str>, message: &str) -> Checked {
     let mut seen = HashSet::new();
-    for (i, id) in ids.enumerate() {
-        if !seen.insert(id) {
-            return Err(problem(&format!("{path}[{i}].{field}"), "重复了"));
+    for (i, value) in values.enumerate() {
+        if !seen.insert(value) {
+            return Err(problem(&format!("{path}[{i}].{field}"), message));
         }
     }
     Ok(())
@@ -296,22 +297,32 @@ impl Member {
     }
 }
 
-/// The first member (in list order) whose chain of superiors comes back to itself.
+/// The first member (in list order) whose chain of superiors comes back to itself. Every member is
+/// walked over once: a chain stops where an earlier one has been.
 fn reporting_cycle(members: &[Member]) -> Option<usize> {
-    let superior: HashMap<&str, &str> =
-        members.iter().filter_map(|m| m.reports_to.as_deref().map(|to| (m.agent_id.as_str(), to))).collect();
-    members.iter().position(|member| {
-        let mut at = member.agent_id.as_str();
-        // A chain longer than the list has run into somebody else's cycle.
-        for _ in 0..members.len() {
-            match superior.get(at) {
-                Some(&next) if next == member.agent_id => return true,
-                Some(&next) => at = next,
-                None => return false,
+    let row: HashMap<&str, usize> = members.iter().enumerate().map(|(i, m)| (m.agent_id.as_str(), i)).collect();
+    // The walk that reached a member first.
+    let mut reached: Vec<Option<usize>> = vec![None; members.len()];
+    let mut first: Option<usize> = None;
+    for start in 0..members.len() {
+        let mut next = Some(start);
+        while let Some(at) = next.filter(|&at| reached[at].is_none()) {
+            reached[at] = Some(start);
+            next = members[at].reports_to.as_deref().and_then(|to| row.get(to).copied());
+        }
+        // It ended on a member of its own walk: that member and its superiors are the circle.
+        if let Some(meeting) = next.filter(|&at| reached[at] == Some(start)) {
+            let mut at = meeting;
+            loop {
+                first = Some(first.map_or(at, |found| found.min(at)));
+                at = members[at].reports_to.as_deref().and_then(|to| row.get(to).copied()).expect("on a circle");
+                if at == meeting {
+                    break;
+                }
             }
         }
-        false
-    })
+    }
+    first
 }
 
 impl Draft {
@@ -325,7 +336,8 @@ impl Draft {
         for (i, position) in self.positions.iter_mut().enumerate() {
             position.check(&format!("positions[{i}]"))?;
         }
-        unique("positions", "id", self.positions.iter().map(|p| p.id.as_str()))?;
+        unique("positions", "id", self.positions.iter().map(|p| p.id.as_str()), "重复了")?;
+        unique("positions", "name", self.positions.iter().map(|p| p.name.as_str()), "和别的职位重名了")?;
         at_most("departments", self.departments.len(), DEPARTMENTS_MAX)?;
         for (i, department) in self.departments.iter_mut().enumerate() {
             let at = |field: &str| format!("departments[{i}].{field}");
@@ -335,7 +347,9 @@ impl Draft {
             text(&at("name"), &mut department.name, DEPARTMENT_NAME)?;
             number(&at("sortOrder"), department.sort_order, (-MAX_SAFE_INTEGER, MAX_SAFE_INTEGER))?;
         }
-        unique("departments", "id", self.departments.iter().map(|d| d.id.as_str()))?;
+        unique("departments", "id", self.departments.iter().map(|d| d.id.as_str()), "重复了")?;
+        unique("departments", "name", self.departments.iter().map(|d| d.name.as_str()), "和别的部门重名了")?;
+        at_most("members", self.members.len(), MEMBERS_MAX)?;
         for (i, member) in self.members.iter_mut().enumerate() {
             member.check(&format!("members[{i}]"))?;
             if member.position_id.as_ref().is_some_and(|id| !self.positions.iter().any(|p| p.id == *id)) {
@@ -345,7 +359,7 @@ impl Draft {
                 return Err(problem(&format!("members[{i}].departmentId"), "没有这个部门"));
             }
         }
-        unique("members", "agentId", self.members.iter().map(|m| m.agent_id.as_str()))?;
+        unique("members", "agentId", self.members.iter().map(|m| m.agent_id.as_str()), "重复了")?;
         if let Some(i) = reporting_cycle(&self.members) {
             return Err(problem(&format!("members[{i}].reportsTo"), "汇报关系绕成了一圈"));
         }

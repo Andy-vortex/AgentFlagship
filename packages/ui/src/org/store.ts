@@ -103,7 +103,7 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
 
 /**
  * Hands ORG_UPDATED from the office WebSocket to the store. True when the event is that type (a malformed
- * one is dropped), false for every other event. The type joins the shared event union with block R2.
+ * one is dropped), false for every other event.
  */
 export function routeOrgEvent(event: { type: string }): boolean {
   if (event.type !== 'ORG_UPDATED') return false;

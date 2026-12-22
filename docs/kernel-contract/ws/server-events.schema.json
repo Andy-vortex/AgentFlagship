@@ -68,6 +68,9 @@
     },
     {
       "$ref": "#/$defs/message.LOCAL_PROJECT_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.ORG_UPDATED"
     }
   ],
   "$defs": {
@@ -517,6 +520,9 @@
     },
     "message.LOCAL_PROJECT_UPDATED": {
       "$ref": "#/$defs/LocalProjectServerEvent"
+    },
+    "message.ORG_UPDATED": {
+      "$ref": "#/$defs/OrgServerEvent"
     },
     "AgentInfo": {
       "type": "object",
@@ -1809,6 +1815,493 @@
         "workerCliOnly",
         "workerTimeoutSeconds",
         "updatedAt"
+      ]
+    },
+    "OrgDepartment": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrgDiagnostic": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "NO_SUPERVISOR_ELIGIBLE",
+            "CURRENT_SUPERVISOR_NOT_ELIGIBLE",
+            "NO_REVIEWER_PATH",
+            "NO_EXECUTOR_FOR_ROLE",
+            "REVIEWER_RANK_UNSATISFIABLE",
+            "SUBTREE_EMPTY",
+            "REPORTS_CYCLE",
+            "UNKNOWN_MEMBER"
+          ]
+        },
+        "severity": {
+          "enum": [
+            "error",
+            "warn"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "agentIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sessionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "role": {
+          "enum": [
+            "design",
+            "implement",
+            "verify",
+            "docs"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "message"
+      ]
+    },
+    "OrgDuties": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "focusRoles": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "design",
+              "implement",
+              "verify",
+              "docs"
+            ]
+          }
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "summary",
+        "items",
+        "focusRoles",
+        "tags"
+      ]
+    },
+    "OrgGrants": {
+      "type": "object",
+      "properties": {
+        "canSupervise": {
+          "type": "boolean"
+        },
+        "canReview": {
+          "type": "boolean"
+        },
+        "canWrite": {
+          "type": "boolean"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "design",
+              "implement",
+              "verify",
+              "docs"
+            ]
+          }
+        },
+        "autoDispatch": {
+          "type": "boolean"
+        },
+        "advisable": {
+          "type": "boolean"
+        },
+        "mentionable": {
+          "type": "boolean"
+        },
+        "mcpDispatchable": {
+          "type": "boolean"
+        },
+        "recoveryPickable": {
+          "type": "boolean"
+        },
+        "writeScope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeLimitSecs": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "maxTasksPerRun": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "maxAttempts": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "required": [
+        "canSupervise",
+        "canReview",
+        "canWrite",
+        "roles",
+        "autoDispatch",
+        "advisable",
+        "mentionable",
+        "mcpDispatchable",
+        "recoveryPickable",
+        "writeScope",
+        "timeLimitSecs",
+        "maxTasksPerRun",
+        "maxAttempts"
+      ]
+    },
+    "OrgMember": {
+      "type": "object",
+      "properties": {
+        "departmentId": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "personalDuty": {
+          "type": "string"
+        },
+        "limits": {
+          "$ref": "#/$defs/OrgMemberLimits"
+        },
+        "known": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "positionId": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "positionName": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "rank": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "badge": {
+          "anyOf": [
+            {
+              "enum": [
+                "gray",
+                "red",
+                "orange",
+                "amber",
+                "green",
+                "teal",
+                "blue",
+                "indigo",
+                "purple",
+                "pink",
+                "gold"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "departmentName": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "reportsTo": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "departmentId",
+        "personalDuty",
+        "limits",
+        "known",
+        "createdAt",
+        "updatedAt",
+        "agentId",
+        "positionId",
+        "positionName",
+        "rank",
+        "badge",
+        "departmentName",
+        "reportsTo"
+      ]
+    },
+    "OrgMemberLimits": {
+      "type": "object",
+      "properties": {
+        "writeScope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeLimitSecs": {
+          "type": "number"
+        },
+        "maxTasksPerRun": {
+          "type": "number"
+        }
+      }
+    },
+    "OrgPosition": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rank": {
+          "type": "number"
+        },
+        "badge": {
+          "enum": [
+            "gray",
+            "red",
+            "orange",
+            "amber",
+            "green",
+            "teal",
+            "blue",
+            "indigo",
+            "purple",
+            "pink",
+            "gold"
+          ]
+        },
+        "grants": {
+          "$ref": "#/$defs/OrgGrants"
+        },
+        "duties": {
+          "$ref": "#/$defs/OrgDuties"
+        },
+        "payMultiplierPct": {
+          "type": "number"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "isPreset": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "rank",
+        "badge",
+        "grants",
+        "duties",
+        "payMultiplierPct",
+        "sortOrder",
+        "isPreset",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrgRules": {
+      "type": "object",
+      "properties": {
+        "subtreeDispatch": {
+          "type": "boolean"
+        },
+        "reviewerOutranks": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "subtreeDispatch",
+        "reviewerOutranks"
+      ]
+    },
+    "OrgServerEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ORG_UPDATED"
+        },
+        "org": {
+          "$ref": "#/$defs/OrgSnapshot"
+        }
+      },
+      "required": [
+        "type",
+        "org"
+      ]
+    },
+    "OrgSnapshot": {
+      "type": "object",
+      "properties": {
+        "enforced": {
+          "type": "boolean"
+        },
+        "rules": {
+          "$ref": "#/$defs/OrgRules"
+        },
+        "revision": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        },
+        "positions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrgPosition"
+          }
+        },
+        "departments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrgDepartment"
+          }
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrgMember"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrgDiagnostic"
+          }
+        }
+      },
+      "required": [
+        "enforced",
+        "rules",
+        "revision",
+        "updatedAt",
+        "positions",
+        "departments",
+        "members",
+        "diagnostics"
       ]
     },
     "OwnedItem": {

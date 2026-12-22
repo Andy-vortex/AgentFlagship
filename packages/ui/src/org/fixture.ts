@@ -1,5 +1,5 @@
-// Organization data for building and testing the organization UI before the kernel serves
-// /api/org (blocks R1–R2). Data only: the API client and a fake fetch come with block R12.
+// Organization data for building and testing the organization UI. The kernel serves the same templates
+// (crates/kernel/assets/org-presets.json, compared by test/org-migration.test.ts).
 // The three templates follow ext-roles.md 3.2; grants a template does not mention are unrestricted.
 import type {
   OrgDuties,

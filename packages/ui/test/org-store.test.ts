@@ -25,9 +25,9 @@ async function ready(mode: 'fresh' | 'demo' = 'fresh') {
   return fake;
 }
 
-test('org: ORG_SERVED says exactly what the contract says (block R2 adds the route and flips it)', () => {
+test('org: ORG_SERVED says exactly what the contract says and the kernel serves', () => {
   const contract = readFileSync(new URL('../../../docs/kernel-contract/openapi.yaml', import.meta.url), 'utf8');
-  assert.equal(ORG_SERVED, /^ {2}\/api\/org:/m.test(contract));
+  assert.equal(ORG_SERVED, /^ {2}"\/api\/org":/m.test(contract));
 });
 
 test('org: not served means no request, status unavailable, and a save that says so', async () => {

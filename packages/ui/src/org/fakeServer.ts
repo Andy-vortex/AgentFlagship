@@ -1,5 +1,5 @@
-// A stand-in for GET/PUT /api/org and GET /api/org/presets, for tests and screenshots before the real
-// routes exist (blocks R1–R2). It keeps the rules the UI depends on: revision conflicts, refusing to
+// A stand-in for GET/PUT /api/org and GET /api/org/presets, for tests and for screenshots of what the real
+// kernel does not do yet (enforcing). It keeps the rules the UI depends on: revision conflicts, refusing to
 // enforce while an error-level finding is not acknowledged, member views joined from positions, and the
 // findings that follow from positions alone. Everything lives in memory.
 import type { OrgDiagnostic, OrgGrants, OrgMember, OrgPosition, OrgSnapshot, OrgTaskRole, PutOrgRequest } from '@agent-office/shared';
