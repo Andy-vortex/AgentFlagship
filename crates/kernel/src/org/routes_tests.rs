@@ -341,3 +341,46 @@ fn names_differ_and_members_are_limited() {
     assert_eq!(path(line(max, Some(&onto))), Err(format!("members[{}].reportsTo", max - 3)));
     assert_eq!(path(line(max, Some("m0"))), Err("members[0].reportsTo".into()));
 }
+
+// R2 acceptance, suggestion 3: the answer gives each row's own two times, not one of them twice.
+#[tokio::test]
+async fn a_row_is_answered_with_both_its_times() {
+    let (_dir, state) = test_state("org-times");
+    let mut body = request(&state).await;
+    body["departments"] = json!([{ "id": "dept_0000000000000000", "name": "一部", "sortOrder": 0 }]);
+    body["members"] = json!([member("claude", None, Some("~user"))]);
+    put(&state, &body, ENFORCEABLE).await;
+    state
+        .db
+        .call(|conn| {
+            conn.execute("UPDATE org_settings SET updated_at = 9", [])?;
+            for (i, table) in ["org_positions", "org_departments", "org_members"].iter().enumerate() {
+                conn.execute(&format!("UPDATE {table} SET created_at = ?1, updated_at = ?2"), [i as i64 + 1, i as i64 + 11])?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let org = current(&state, ENFORCEABLE).await.unwrap();
+    let times = |row: &Value| (row["createdAt"].as_i64().unwrap(), row["updatedAt"].as_i64().unwrap());
+    assert_eq!((times(&org["positions"][0]), times(&org["departments"][0]), times(&org["members"][0])), ((1, 11), (2, 12), (3, 13)));
+    assert_eq!(org["updatedAt"], json!(9));
+}
+
+// R2 acceptance, suggestion 3: whether the Claude CLI counts as a reviewer follows the user's
+// permission for a project.
+#[tokio::test]
+async fn the_cli_review_permission_counts_in_the_findings() {
+    let (_dir, state) = test_state("org-cli-review");
+    *state.cli_store.write().unwrap() =
+        vec![json!({ "id": "claude", "name": "claude", "displayName": "Claude", "installed": true, "executablePath": "/fixture/claude" })];
+    for (allowed, blocked) in [(None, true), (Some(false), true), (Some(true), false)] {
+        if let Some(allowed) = allowed {
+            let patch = json!({ "cliReviewByWorkspace": { state.workspace.clone(): allowed } });
+            state.db.call(move |conn| crate::orchestrator::store::save_policy(conn, &patch)).await.unwrap();
+        }
+        let org = current(&state, ENFORCEABLE).await.unwrap();
+        let found = error_codes(org["diagnostics"].as_array().unwrap()).contains(&"NO_REVIEWER_PATH");
+        assert_eq!(found, blocked, "{allowed:?}: {}", org["diagnostics"]);
+    }
+}
