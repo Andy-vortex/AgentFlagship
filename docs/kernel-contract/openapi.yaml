@@ -1314,6 +1314,101 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/org":
+    get:
+      operationId: "getApiOrg"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "The whole organization: positions with their permissions and duties, departments, who holds which position, and the findings of the check. diagnostics are worked out on every read (they also depend on the installed members, the sessions' supervisors and who can review), so the same revision can come with different ones. Members without a row are absent and have no position. Nothing applies positions to dispatch or review yet."
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/OrgSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      operationId: "putApiOrg"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "Replaces the whole organization in one transaction, or changes nothing. Checks in this order: the request (400 INVALID_ORG with path, the refused field; unknown and missing fields are refused, and position and department names must differ after trimming); the revision (409 REVISION_CONFLICT, also when nothing would change); then enforced: true. While the kernel does not apply positions that is always 409 ORG_NOT_READY, and enforced reads false whatever the file says. Once it does, switching it on must be the only change of the request (400 INVALID_ORG, path enforced), so a template or an import never brings it along, and every error-level finding must be named in acknowledge (otherwise 409 ORG_NOT_READY with diagnostics). A write that changes nothing keeps the revision and sends no event. Only the user edits the organization: no MCP tool does, and members never get the session token."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/PutOrgRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/OrgSnapshot"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      path:
+                        type: "string"
+                    required:
+                      - "path"
+                x-codes:
+                  - "INVALID_ORG"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      diagnostics:
+                        type: "array"
+                        items:
+                          $ref: "#/components/schemas/OrgDiagnostic"
+                x-codes:
+                  - "ORG_NOT_READY"
+                  - "REVISION_CONFLICT"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      x-events:
+        - "ORG_UPDATED"
+  "/api/org/presets":
+    get:
+      operationId: "getApiOrgPresets"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "The three organization templates (small team, standard company, strict review). A template has positions, departments and rules; it carries neither assignments nor enforced. Applying one is a PUT /api/org by the client."
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/OrgPresetCatalog"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/providers":
     get:
       operationId: "getApiProviders"
@@ -7030,6 +7125,450 @@ components:
         - "color"
         - "material"
         - "animation"
+    OrgDepartment:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        sortOrder:
+          type: "number"
+        createdAt:
+          type: "number"
+        updatedAt:
+          type: "number"
+      required:
+        - "id"
+        - "name"
+        - "sortOrder"
+        - "createdAt"
+        - "updatedAt"
+    OrgDepartmentInput:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        sortOrder:
+          type: "number"
+      required:
+        - "id"
+        - "name"
+        - "sortOrder"
+    OrgDiagnostic:
+      type: "object"
+      properties:
+        code:
+          enum:
+            - "NO_SUPERVISOR_ELIGIBLE"
+            - "CURRENT_SUPERVISOR_NOT_ELIGIBLE"
+            - "NO_REVIEWER_PATH"
+            - "NO_EXECUTOR_FOR_ROLE"
+            - "REVIEWER_RANK_UNSATISFIABLE"
+            - "SUBTREE_EMPTY"
+            - "REPORTS_CYCLE"
+            - "UNKNOWN_MEMBER"
+        severity:
+          enum:
+            - "error"
+            - "warn"
+        message:
+          type: "string"
+        agentIds:
+          type: "array"
+          items:
+            type: "string"
+        sessionIds:
+          type: "array"
+          items:
+            type: "string"
+        role:
+          enum:
+            - "design"
+            - "implement"
+            - "verify"
+            - "docs"
+      required:
+        - "code"
+        - "severity"
+        - "message"
+    OrgDuties:
+      type: "object"
+      properties:
+        summary:
+          type: "string"
+        items:
+          type: "array"
+          items:
+            type: "string"
+        focusRoles:
+          type: "array"
+          items:
+            enum:
+              - "design"
+              - "implement"
+              - "verify"
+              - "docs"
+        tags:
+          type: "array"
+          items:
+            type: "string"
+      required:
+        - "summary"
+        - "items"
+        - "focusRoles"
+        - "tags"
+    OrgExportDocument:
+      type: "object"
+      properties:
+        format:
+          const: "agentflagship-org-v1"
+        rules:
+          $ref: "#/components/schemas/OrgRules"
+        positions:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPositionInput"
+        departments:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgDepartmentInput"
+        members:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgMemberInput"
+      required:
+        - "format"
+        - "rules"
+        - "positions"
+        - "departments"
+    OrgGrants:
+      type: "object"
+      properties:
+        canSupervise:
+          type: "boolean"
+        canReview:
+          type: "boolean"
+        canWrite:
+          type: "boolean"
+        roles:
+          type: "array"
+          items:
+            enum:
+              - "design"
+              - "implement"
+              - "verify"
+              - "docs"
+        autoDispatch:
+          type: "boolean"
+        advisable:
+          type: "boolean"
+        mentionable:
+          type: "boolean"
+        mcpDispatchable:
+          type: "boolean"
+        recoveryPickable:
+          type: "boolean"
+        writeScope:
+          type: "array"
+          items:
+            type: "string"
+        timeLimitSecs:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        maxTasksPerRun:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        maxAttempts:
+          anyOf:
+            - type: "null"
+            - type: "number"
+      required:
+        - "canSupervise"
+        - "canReview"
+        - "canWrite"
+        - "roles"
+        - "autoDispatch"
+        - "advisable"
+        - "mentionable"
+        - "mcpDispatchable"
+        - "recoveryPickable"
+        - "writeScope"
+        - "timeLimitSecs"
+        - "maxTasksPerRun"
+        - "maxAttempts"
+    OrgMember:
+      type: "object"
+      properties:
+        departmentId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        personalDuty:
+          type: "string"
+        limits:
+          $ref: "#/components/schemas/OrgMemberLimits"
+        known:
+          type: "boolean"
+        createdAt:
+          type: "number"
+        updatedAt:
+          type: "number"
+        agentId:
+          type: "string"
+        positionId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        positionName:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        rank:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        badge:
+          anyOf:
+            - enum:
+                - "gray"
+                - "red"
+                - "orange"
+                - "amber"
+                - "green"
+                - "teal"
+                - "blue"
+                - "indigo"
+                - "purple"
+                - "pink"
+                - "gold"
+            - type: "null"
+        departmentName:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        reportsTo:
+          anyOf:
+            - type: "null"
+            - type: "string"
+      required:
+        - "departmentId"
+        - "personalDuty"
+        - "limits"
+        - "known"
+        - "createdAt"
+        - "updatedAt"
+        - "agentId"
+        - "positionId"
+        - "positionName"
+        - "rank"
+        - "badge"
+        - "departmentName"
+        - "reportsTo"
+    OrgMemberInput:
+      type: "object"
+      properties:
+        agentId:
+          type: "string"
+        positionId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        departmentId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        reportsTo:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        personalDuty:
+          type: "string"
+        limits:
+          $ref: "#/components/schemas/OrgMemberLimits"
+      required:
+        - "agentId"
+        - "positionId"
+        - "departmentId"
+        - "reportsTo"
+        - "personalDuty"
+        - "limits"
+    OrgMemberLimits:
+      type: "object"
+      properties:
+        writeScope:
+          type: "array"
+          items:
+            type: "string"
+        timeLimitSecs:
+          type: "number"
+        maxTasksPerRun:
+          type: "number"
+    OrgPosition:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        rank:
+          type: "number"
+        badge:
+          enum:
+            - "gray"
+            - "red"
+            - "orange"
+            - "amber"
+            - "green"
+            - "teal"
+            - "blue"
+            - "indigo"
+            - "purple"
+            - "pink"
+            - "gold"
+        grants:
+          $ref: "#/components/schemas/OrgGrants"
+        duties:
+          $ref: "#/components/schemas/OrgDuties"
+        payMultiplierPct:
+          type: "number"
+        sortOrder:
+          type: "number"
+        isPreset:
+          type: "boolean"
+        createdAt:
+          type: "number"
+        updatedAt:
+          type: "number"
+      required:
+        - "id"
+        - "name"
+        - "rank"
+        - "badge"
+        - "grants"
+        - "duties"
+        - "payMultiplierPct"
+        - "sortOrder"
+        - "isPreset"
+        - "createdAt"
+        - "updatedAt"
+    OrgPositionInput:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        rank:
+          type: "number"
+        badge:
+          enum:
+            - "gray"
+            - "red"
+            - "orange"
+            - "amber"
+            - "green"
+            - "teal"
+            - "blue"
+            - "indigo"
+            - "purple"
+            - "pink"
+            - "gold"
+        grants:
+          $ref: "#/components/schemas/OrgGrants"
+        duties:
+          $ref: "#/components/schemas/OrgDuties"
+        payMultiplierPct:
+          type: "number"
+        sortOrder:
+          type: "number"
+      required:
+        - "id"
+        - "name"
+        - "rank"
+        - "badge"
+        - "grants"
+        - "duties"
+        - "payMultiplierPct"
+        - "sortOrder"
+    OrgPreset:
+      type: "object"
+      properties:
+        key:
+          enum:
+            - "small"
+            - "standard"
+            - "strict"
+        name:
+          type: "string"
+        summary:
+          type: "string"
+        document:
+          $ref: "#/components/schemas/OrgExportDocument"
+      required:
+        - "key"
+        - "name"
+        - "summary"
+        - "document"
+    OrgPresetCatalog:
+      type: "object"
+      properties:
+        presets:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPreset"
+      required:
+        - "presets"
+    OrgRules:
+      type: "object"
+      properties:
+        subtreeDispatch:
+          type: "boolean"
+        reviewerOutranks:
+          type: "boolean"
+      required:
+        - "subtreeDispatch"
+        - "reviewerOutranks"
+    OrgSnapshot:
+      type: "object"
+      properties:
+        enforced:
+          type: "boolean"
+        rules:
+          $ref: "#/components/schemas/OrgRules"
+        revision:
+          type: "number"
+        updatedAt:
+          type: "number"
+        positions:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPosition"
+        departments:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgDepartment"
+        members:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgMember"
+        diagnostics:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgDiagnostic"
+      required:
+        - "enforced"
+        - "rules"
+        - "revision"
+        - "updatedAt"
+        - "positions"
+        - "departments"
+        - "members"
+        - "diagnostics"
     OwnedItem:
       type: "object"
       properties:
@@ -7736,6 +8275,46 @@ components:
         - "owned"
         - "balances"
         - "duplicate"
+    PutOrgRequest:
+      type: "object"
+      properties:
+        revision:
+          type: "number"
+        enforced:
+          type: "boolean"
+        rules:
+          $ref: "#/components/schemas/OrgRules"
+        positions:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPositionInput"
+        departments:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgDepartmentInput"
+        members:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgMemberInput"
+        acknowledge:
+          type: "array"
+          items:
+            enum:
+              - "NO_SUPERVISOR_ELIGIBLE"
+              - "CURRENT_SUPERVISOR_NOT_ELIGIBLE"
+              - "NO_REVIEWER_PATH"
+              - "NO_EXECUTOR_FOR_ROLE"
+              - "REVIEWER_RANK_UNSATISFIABLE"
+              - "SUBTREE_EMPTY"
+              - "REPORTS_CYCLE"
+              - "UNKNOWN_MEMBER"
+      required:
+        - "revision"
+        - "enforced"
+        - "rules"
+        - "positions"
+        - "departments"
+        - "members"
     QualityReport:
       type: "object"
       properties:

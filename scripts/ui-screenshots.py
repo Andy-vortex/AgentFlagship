@@ -521,21 +521,52 @@ def close_org(s):
     expect(tid(s, 'settings-tab-org')).to_have_count(0)
 
 
-def scene_org_unavailable(s):
-    """R12: the kernel does not serve /api/org yet: the page says so, offers nothing to save and asks nothing."""
-    asked = []
-    s.page.on('request', lambda r: asked.append(r.url) if '/api/org' in r.url else None)
-
+def scene_org_real(s):
+    """R2: the organization page on the real kernel, no stand-in: a refusal at its field, a save that is still there
+    after a reload, a template, and the switch that stays off because nothing applies positions yet."""
     def body(scene):
         def open_():
             open_org(s)
-            expect(tid(s, 'org-unavailable')).to_contain_text('暂不可用')
+            expect(tid(s, 'org-unavailable')).to_have_count(0)
+            expect(tid(s, 'org-enforcement')).to_contain_text('职位限制：未生效')
+            expect(tid(s, 'org-enforcement')).to_contain_text('这一版还不能让职位限制生效')
+            expect(tid(s, 'org-enforce-toggle')).to_be_disabled()
             expect(tid(s, 'org-always-true')).to_contain_text('任何职位都不能替你点头')
-            for gone in ('org-page', 'org-save', 'org-enforce-toggle'):
-                expect(tid(s, gone)).to_have_count(0)
-        panel_matrix(s, scene, 'settings-org-unavailable', open_, lambda: close_org(s))
-        assert asked == [], asked
-    run_scene(s, 'settings-org-unavailable', body)
+        panel_matrix(s, scene, 'settings-org-real', open_, lambda: close_org(s))
+
+        open_()
+        tid(s, 'org-position-pos.staff').click()
+        tid(s, 'org-position-name').fill('组员')
+        tid(s, 'org-member-codex').select_option(label='组员')
+        with s.page.expect_response(lambda r: r.url.endswith('/api/org') and r.request.method == 'PUT') as saved:
+            tid(s, 'org-save').click()
+        assert saved.value.status == 200, saved.value.text()
+        org = saved.value.json()
+        assert org['enforced'] is False and [(m['agentId'], m['positionName']) for m in org['members']] == [('codex', '组员')], org
+        expect(tid(s, 'org-save-bar')).to_contain_text('已保存')
+        expect(tid(s, 'org-ask-enforce')).to_have_count(0)
+        close_org(s)
+        s.page.reload()
+        connect(s.page, s.kernel.tmp)
+        open_()
+        expect(tid(s, 'org-position-pos.staff')).to_contain_text('组员')
+        expect(tid(s, 'org-member-codex')).to_have_value('pos.staff')
+        s.shot(scene, 'settings-org-real-saved-light-1440')
+
+        # The small-team template keeps the staff position, so nobody loses one and nothing is asked.
+        tid(s, 'org-preset-small').click()
+        tid(s, 'org-save').click()
+        expect(tid(s, 'org-save-bar')).to_contain_text('已保存')
+        expect(tid(s, 'org-position-pos.director')).to_have_count(0)
+        expect(tid(s, 'org-enforcement')).to_have_attribute('data-enforced', 'false')
+
+        # Nobody holds a position again: the scenes after this one use the same kernel.
+        tid(s, 'org-member-codex').select_option('')
+        tid(s, 'org-save').click()
+        expect(tid(s, 'org-save')).to_have_count(0)
+        expect(tid(s, 'org-member-codex')).to_have_value('')
+        close_org(s)
+    run_scene(s, 'settings-org-real', body, allow=[('PUT', '/api/org')])
 
 
 def scene_org(s):
@@ -1615,9 +1646,9 @@ with sync_playwright() as api:
             scene_shop_tabs(shelf)
             shelf.close()
 
-        if not only or 'settings-org-unavailable' in only:
-            bare = Shots(browser, advice, None, clock, 'org-unavailable'); pages.append(bare)
-            scene_org_unavailable(bare)
+        if not only or 'settings-org-real' in only:
+            bare = Shots(browser, advice, None, clock, 'org-real'); pages.append(bare)
+            scene_org_real(bare)
             bare.close()
         if not only or 'settings-org' in only:
             org = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'demo';", 'org'); pages.append(org)

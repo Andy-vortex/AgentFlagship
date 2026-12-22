@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, Row, TransactionBehavior, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use super::model::{self, Department, Draft, Member, Position, Problem, Rules};
 use crate::util;
@@ -51,6 +52,11 @@ pub enum OrgError {
     Invalid(Problem),
     /// Somebody else changed it since `revision` was read (409 `REVISION_CONFLICT`).
     RevisionConflict,
+    /// Positions cannot be enforced now (409 `ORG_NOT_READY` with the findings).
+    NotReady {
+        message: &'static str,
+        diagnostics: Vec<Value>,
+    },
     Sql(rusqlite::Error),
 }
 
@@ -141,15 +147,22 @@ fn times(known: Option<&Times>, same: bool, now: i64) -> Times {
 /// Replaces the whole organization with `draft`, which must have been read at `revision`. Returns
 /// what is stored now and whether anything changed.
 ///
-/// It stores `enforced` as given: whether it may be switched on (diagnostics, the user's
-/// confirmation, ruling Q4) is for the route to decide before calling this.
-pub fn replace(conn: &mut Connection, revision: i64, mut draft: Draft) -> Result<(Org, bool), OrgError> {
+/// `allow` sees what is stored and what would replace it, both checked and in stored order, in the
+/// same transaction; its refusal changes nothing. Whether `enforced` may be switched on (ruling Q4)
+/// is decided there.
+pub fn replace(
+    conn: &mut Connection,
+    revision: i64,
+    mut draft: Draft,
+    allow: impl FnOnce(&Draft, &Draft) -> Result<(), OrgError>,
+) -> Result<(Org, bool), OrgError> {
     draft.check().map_err(OrgError::Invalid)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let old = load(&tx)?;
     if old.revision != revision {
         return Err(OrgError::RevisionConflict);
     }
+    allow(&old.draft, &draft)?;
     if old.draft == draft {
         return Ok((old, false));
     }

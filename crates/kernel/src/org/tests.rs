@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::model::{self, Draft, Problem};
-use super::store::{self, Org, OrgError, load, replace};
+use super::store::{self, Org, OrgError, load};
 use crate::{db, util};
 
 const SCHEMA: &str = include_str!("../../sql/010_org.sql");
@@ -14,6 +14,11 @@ const TABLES: [&str; 4] = ["org_departments", "org_members", "org_positions", "o
 fn steps_through(version: i64) -> &'static [db::Migration] {
     let count = db::MIGRATIONS.iter().filter(|m| m.version <= version).count();
     &db::MIGRATIONS[..count]
+}
+
+/// `store::replace` with nothing to object.
+fn replace(conn: &mut Connection, revision: i64, draft: Draft) -> Result<(Org, bool), OrgError> {
+    store::replace(conn, revision, draft, |_, _| Ok(()))
 }
 
 /// A database with the steps through version 10.
@@ -523,6 +528,7 @@ fn counts_and_repeated_ids() {
             .map(|i| {
                 let mut entry = first.clone();
                 entry["id"] = json!(format!("{prefix}{i:016x}"));
+                entry["name"] = json!(format!("第{i}"));
                 entry
             })
             .collect();
@@ -667,12 +673,12 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
     }
 }
 
-// R1: T17 - nothing outside this folder reads the organization except the migration list, so with
-// or without positions, enforced or not, the kernel does what it did. A block that wires a caller
-// (R2, R3, R8 …) adds its file here and brings the test that "not enforced" still changes nothing.
+// R1: T17 - nothing outside this folder reads the organization except the migration list and the
+// route table (R2), so with or without positions, enforced or not, the kernel does what it did: no
+// orchestration, no MCP tool, no scheduled task. A block that wires a caller (R3, R8 …) adds its file here and brings the test that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 1] = ["db.rs"];
+    const READERS: [&str; 2] = ["db.rs", "routes.rs"];
     let mut files = Vec::new();
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
     assert!(files.len() > 100, "{}", files.len());
@@ -683,14 +689,15 @@ fn nothing_else_reads_the_organization_yet() {
 }
 
 // R1: T18 - the organization knows nothing of money: not one world table, and of `world::` only the
-// text rules. It writes no log either (names and duties are the user's own words).
+// text rules. It writes no log either (names and duties are the user's own words) and formats
+// nothing with `{:?}`, which would put them into an error's text.
 #[test]
 fn the_organization_reads_no_wallet_and_logs_nothing() {
     let mut files = Vec::new();
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/org"), &mut files);
-    files.retain(|(name, _)| name != "org/tests.rs");
-    assert!(files.len() >= 3, "{}", files.len());
-    let banned = regex::Regex::new(r"world_[a-z]+|member_(equipment|profiles)|logging|println|dbg!").unwrap();
+    files.retain(|(name, _)| !name.ends_with("tests.rs"));
+    assert!(files.len() >= 5, "{}", files.len());
+    let banned = regex::Regex::new(r"world_[a-z]+|member_(equipment|profiles)|logging|println|dbg!|:#?\?\}").unwrap();
     for (name, text) in &files {
         assert!(!banned.is_match(text), "{name}: {:?}", banned.find(text));
         for (at, _) in text.match_indices("world::") {

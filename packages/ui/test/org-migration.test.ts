@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { ORG_BADGES, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_PRESET_POSITION_IDS, ORG_USER_NODE } from '@agent-office/shared/org';
-import { createFixtureOrgSnapshot } from '../src/org/fixture.ts';
+import { ORG_BADGES, ORG_DIAGNOSTIC_SEVERITY, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_PRESET_POSITION_IDS, ORG_USER_NODE } from '@agent-office/shared/org';
+import { ORG_ENFORCEABLE } from '../src/org/api.ts';
+import { FIXTURE_ORG_PRESETS, createFixtureOrgSnapshot } from '../src/org/fixture.ts';
 
 const kernel = (file: string) => readFileSync(new URL(`../../../crates/kernel/${file}`, import.meta.url), 'utf8');
 const NOW = 1_700_000_000_000;
@@ -68,6 +69,7 @@ test('the kernel checks the shared limits', () => {
   assert.deepEqual(range('MAX_ATTEMPTS'), bounds(L.maxAttempts));
   assert.deepEqual(range('POSITIONS'), bounds(L.positions));
   assert.equal(max('DEPARTMENTS_MAX'), L.departments.max);
+  assert.equal(max('MEMBERS_MAX'), L.members.max);
   assert.equal(max('DUTY_ITEMS_MAX'), L.dutyItems.maxCount);
   assert.equal(max('DUTY_TAGS_MAX'), L.dutyTags.maxCount);
   assert.equal(max('WRITE_SCOPES_MAX'), L.writeScope.maxCount);
@@ -79,4 +81,20 @@ test('the kernel checks the shared limits', () => {
   assert.deepEqual(strings('BADGES'), [...ORG_BADGES]);
   assert.deepEqual(strings('PRESET_IDS'), [...ORG_PRESET_POSITION_IDS]);
   assert.deepEqual(strings('USER_NODE'), [ORG_USER_NODE]);
+});
+
+test('the kernel serves the templates of the fixture', () => {
+  assert.deepEqual(JSON.parse(kernel('assets/org-presets.json')), FIXTURE_ORG_PRESETS);
+});
+
+test('the kernel knows the shared findings, in their order and with their severity', () => {
+  const list = /^pub const SEVERITY: [^=]+ = \[([^\]]*)\];$/m.exec(kernel('src/org/diagnose.rs'));
+  assert.ok(list);
+  assert.deepEqual([...list[1].matchAll(/\("([A-Z_]+)", "([a-z]+)"\)/g)].map((m) => [m[1], m[2]]), Object.entries(ORG_DIAGNOSTIC_SEVERITY));
+});
+
+test('the page offers the switch exactly when the kernel applies positions', () => {
+  const found = /^pub const ENFORCEABLE: bool = (true|false);$/m.exec(kernel('src/org/routes.rs'));
+  assert.ok(found);
+  assert.equal(ORG_ENFORCEABLE, found[1] === 'true');
 });

@@ -107,6 +107,7 @@ test('S7: ORG_LIMITS matches the exact contract limits', () => {
     maxAttempts: { min: 1, max: 6 },
     positions: { min: 1, max: 32 },
     departments: { max: 32 },
+    members: { max: 500 },
     exportBytes: 32768,
   });
 });
