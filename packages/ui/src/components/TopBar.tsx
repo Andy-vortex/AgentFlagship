@@ -6,6 +6,7 @@ import { keyLabel } from '../utils/shortcutLabel.ts';
 import { openProject, ProjectWorkbench } from './ProjectWorkbench';
 import { useShownWorldName } from './world/useShownWorldName';
 import { WORLD_NAME_FALLBACK } from './world/worldName';
+import { OrgButton } from './org/OrgButton';
 import { MilestoneButton } from './world/MilestoneBook';
 import { WalletChip } from './world/WalletChip';
 
@@ -41,6 +42,7 @@ export const TopBar: React.FC = () => {
       <img src="/agentflagship-icon.png" alt="AgentFlagship" className="w-5 h-5 rounded-md object-cover shrink-0" />
       <WorldNameLabel />
       <div className="ao-no-drag min-w-0 flex-1 flex items-center">{bootstrapped && <ProjectWorkbench />}</div>
+      <OrgButton />
       <MilestoneButton />
       <WalletChip />
       {inElectron && (

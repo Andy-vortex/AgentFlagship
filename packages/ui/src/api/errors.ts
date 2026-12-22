@@ -57,6 +57,9 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   WORKSPACE_COMMANDS_NOT_FOUND: { reason: '这条命令记录已经不存在', hint: REFRESH },
   WORKSPACE_COMMANDS_CHANGED: { reason: '命令内容已经变化', hint: '刷新后重新查看，再决定是否执行。' },
   WORKSPACE_COMMAND_HIDDEN_CHARACTERS: { reason: '命令里包含隐藏控制字符，已拒绝执行', hint: '请检查项目里的命令脚本，去掉不可见字符后再试。' },
+  // Positions (ruling Q9): which limit it was is in the service's own sentence; where to change it is here.
+  SUPERVISOR_NOT_PERMITTED: { reason: '被职位限制拦下：这位成员的职位不能当主控', withServer: true, hint: '换一位成员带队，或在「设置 → 组织架构」里改他的职位。' },
+  ORG_ASSIGNMENT_REFUSED: { reason: '被职位限制拦下：有任务派给了职位不允许的成员', withServer: true, hint: '换一位成员，或在「设置 → 组织架构」里改他的职位。' },
   PAYLOAD_TOO_LARGE: { reason: '提交的内容太大', hint: '精简或拆分内容后再试。' },
   FILE_NOT_FOUND: { reason: '文件不存在或读不到', hint: '确认文件还在项目里。' },
   PATH_FORBIDDEN: { reason: '路径在项目目录之外，不允许访问', hint: '只能打开当前项目里的文件。' },

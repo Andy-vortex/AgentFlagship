@@ -1672,6 +1672,66 @@ def scene_growth(s):
     run_scene(s, 'member-growth', body)
 
 
+def scene_org_members(s):
+    """R14: titles and duties where members are named (organization stand-in 'demo'), first as today, with nothing in
+    effect, then with the restrictions on: who may not lead is greyed out and the reason says where to change it."""
+    def body(scene):
+        def list_():
+            open_view(s, 'list')
+            expect(tid(s, 'directory-agent-position-codex')).to_contain_text('部门经理 · 前端部')
+        def picker():
+            tid(s, 'topbar-supervisor-trigger').first.click()
+            expect(tid(s, 'supervisor-org-note')).to_be_visible()
+        def palette():
+            s.page.keyboard.press('Control+K')
+            expect(tid(s, 'command-item-sup-codex')).to_contain_text('部门经理 · 前端部')
+        escape = lambda: s.page.keyboard.press('Escape')
+        expect(tid(s, 'topbar-org')).to_have_attribute('aria-label', '组织架构，职位限制：未生效')
+        panel_matrix(s, scene, 'org-members-roster', lambda: (list_(), expect(tid(s, 'directory-org-note')).to_contain_text('职位限制：未生效')), lambda: close_stage(s))
+        picker()
+        each_theme(s, lambda theme: s.shot(scene, f'org-members-picker-{theme}-1440'))
+        expect(tid(s, 'supervisor-org-note')).to_contain_text('职位限制：未生效')
+        for member in ('claude', 'codex', 'gemini'):
+            expect(tid(s, 'supervisor-option-' + member)).not_to_have_attribute('aria-disabled', 'true')
+        escape()
+        panel_matrix(s, scene, 'org-members-palette', palette, escape)
+        # The plan waiting for a yes: who does what, the advice and the templates.
+        advice, team = tid(s, 'dispatch-advice'), tid(s, 'team-templates')
+        advice.locator('summary').click()
+        expect(advice).to_contain_text('codex（部门经理 · 前端部）')
+        advice.scroll_into_view_if_needed()
+        panel_matrix(s, scene, 'org-members-advice', lambda: advice.scroll_into_view_if_needed(), lambda: None)
+        advice.locator('summary').click()
+        team.locator('summary').click()
+        expect(tid(s, 'team-no-positions')).to_be_visible()
+        expect(team).to_contain_text('当前主控：')
+        panel_matrix(s, scene, 'org-members-team', lambda: team.scroll_into_view_if_needed(), lambda: None)
+        team.locator('summary').click()
+
+        # In effect (only the stand-in service can): the staff member may not lead.
+        tid(s, 'topbar-org').click()
+        tid(s, 'org-enforce-toggle').click()
+        expect(tid(s, 'org-enforce-confirm')).to_be_visible()
+        for tick in s.page.locator('[data-testid^=org-ack-]').all():
+            tick.check()
+        tid(s, 'org-enforce-confirm').click()
+        expect(tid(s, 'org-enforcement')).to_contain_text('职位限制：已生效')
+        close_org(s)
+        picker()
+        refused = tid(s, 'supervisor-option-gemini')
+        expect(refused).to_have_attribute('aria-disabled', 'true')
+        expect(refused).to_contain_text('被「员工」的职位限制拦下')
+        refused.click()
+        expect(refused).to_be_visible()
+        each_theme(s, lambda theme: s.shot(scene, f'org-members-picker-active-{theme}-1440'))
+        escape()
+        list_()
+        expect(tid(s, 'directory-agent-card-gemini').get_by_role('button', name='设为主控')).to_have_attribute('aria-disabled', 'true')
+        s.shot(scene, 'org-members-roster-active-light-1440')
+        close_stage(s)
+    run_scene(s, 'org-members', body)
+
+
 def toolbar_rows(s):
     """Rows the 3D toolbar's two groups take: 1 when they sit side by side (tops within 4 px), else 2."""
     return s.page.evaluate("""() => {
@@ -2003,6 +2063,10 @@ with sync_playwright() as api:
                 pages.append(pos)
                 scene_positions(pos, broken=bool(extra))
                 pos.close()
+        if not only or 'org-members' in only:
+            om = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'demo';", 'org-members'); pages.append(om)
+            scene_org_members(om)
+            om.close()
         if not only or 'member-growth' in only:
             grown = World(); worlds.append(grown)
             gr = Shots(browser, advice, grown, clock + "window.__AO_ORG_FIXTURE__ = 'titles';", 'member-growth'); pages.append(gr)
