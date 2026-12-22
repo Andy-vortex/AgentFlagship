@@ -8,7 +8,6 @@ import { dressingSpot } from '../../src/office3d/logic/wardrobe.ts';
 import { ZONE_IDS, planOfficeRoom, zoneBounds, type OfficeLevel } from '../../src/office3d/logic/officePlan.ts';
 import {
   MIN_PERSON_PX,
-  PERSON_BOX,
   focusKey,
   frameCorners,
   frameView,
@@ -161,6 +160,9 @@ test('somebody whose card is open comes to be dressed: the same person, but the 
   assert.match(canvas, /focusAt=\{focusSpot \? \{ x: focusSpot\.x, z: focusSpot\.z, dressed: shown\?\.id === props\.selectedId \} : null\}/);
 });
 
+/** Room a person takes with their arms a little out, a hat, or a wheelchair. */
+const PERSON_BOX = { half: 0.36, height: 1.05 };
+
 test('who is dressed is whole in the picture beside the panel and below the toolbar, at every level and size, from wherever the camera looked', () => {
   for (const [W, H, top] of [...VIEWPORTS, [560, 640, 58], [420, 600, 104]] as const) {
     const inset = W >= 900 ? 384 : Math.min(384, W / 2);
@@ -171,7 +173,7 @@ test('who is dressed is whole in the picture beside the panel and below the tool
         const dir = DIR3.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), turn);
         for (const spot of spots) {
           const { target, distance } = personPose({ x: spot.x, z: spot.z, dressed: true }, {
-            dir, fovDeg: FOV, widthPx: W, heightPx: H, insetPx: inset, fullDistance: home.distance, minDistance: home.range.min, room: plan,
+            dir, fovDeg: FOV, heightPx: H, insetPx: inset, fullDistance: home.distance, minDistance: home.range.min, room: plan,
           });
           const cam = new THREE.PerspectiveCamera(FOV, W / H, 0.1, 200);
           cam.position.copy(target).addScaledVector(dir, distance);

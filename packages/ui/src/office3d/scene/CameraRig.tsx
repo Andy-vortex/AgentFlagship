@@ -264,7 +264,7 @@ export function CameraRig({ focusId, focusAt = null, resetToken, insetRight, ins
     const dir = camera.position.clone().sub(controls.target).normalize();
     const fullDistance = defaultPose(controls).fullDistance;
     const { target, distance } = personPose(focusAt, {
-      dir, fovDeg: camera.fov, widthPx: size.width, heightPx: size.height, insetPx: inset, fullDistance, minDistance: controls.minDistance, room,
+      dir, fovDeg: camera.fov, heightPx: size.height, insetPx: inset, fullDistance, minDistance: controls.minDistance, room,
     });
     userMoved.current = true;
     moveTo(controls, target, target.clone().addScaledVector(dir, distance), 'person');
