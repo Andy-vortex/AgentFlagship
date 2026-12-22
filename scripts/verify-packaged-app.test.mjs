@@ -18,7 +18,6 @@ import {
   sanitizeLogText,
   verifyPackagedApp,
   resultLines,
-  waitForDocumentLoad,
 } from './verify-packaged-app.mjs';
 import { directorySize, kernelStartMs, measurementLines, parsePidRss, treeMemory } from './app-measure.mjs';
 
@@ -499,12 +498,8 @@ function buildFakeAppHarness(root, { fakeKernelPid, stopBehavior = 'clean' }) {
 function createMockCdp(onCloseTarget) {
   return () => ({
     async open() {},
-    async send(method, params, sessionId) {
-      if (method === 'Page.setLifecycleEventsEnabled') {
-        this.onEvent({ sessionId, method: 'Page.lifecycleEvent', params: { name: 'load', loaderId: 'app' } });
-        return {};
-      }
-      if (method === 'Page.getFrameTree') return { frameTree: { frame: { url: 'http://127.0.0.1:3001/', loaderId: 'app' } } };
+    async send(method, params) {
+      if (method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ url: 'http://127.0.0.1:3001/' }] };
       if (method === 'Target.getTargets') {
         return { targetInfos: [{ targetId: 't-1', type: 'page', url: 'http://127.0.0.1:3001/' }] };
       }
@@ -664,109 +659,111 @@ test('verifyPackagedApp: 退出痕迹缺失或内核被强杀时在 assert-shutd
   }
 });
 
-/** A page that is still opening: `script` maps a CDP method to the events that arrive with its answer. */
-function openingPage(script, first = { url: '', loaderId: 'empty' }) {
-  const sent = [];
-  return {
-    sent,
-    onEvent: null,
-    event(method, params, sessionId = 's-1') {
-      this.onEvent?.({ sessionId, method, params });
-    },
-    async send(method) {
-      sent.push(method);
-      script[method]?.(this);
-      return method === 'Page.getFrameTree' ? { frameTree: { frame: first } } : {};
-    },
-  };
+/**
+ * Runs the whole check against a fake app whose page answers through `answer(method, params, timeoutMs, next)`;
+ * `next` gives the answer of a page that is fine. Returns the result or error, and what the summary says.
+ */
+async function runWithPage(answer, options = {}) {
+  const root = makeTempDir('af-app-page-');
+  const logDir = path.join(root, 'logs');
+  const harness = buildFakeAppHarness(root, { fakeKernelPid: 99999995, stopBehavior: 'clean' });
+  const quit = () => fs.writeFileSync(harness.quitFlagFile, '1');
+  try {
+    const outcome = await verifyPackagedApp(root, {
+      totalTimeoutMs: 10_000,
+      logDir,
+      spawnPlan: (plan) => {
+        const launch = harness.spawnPlan(plan);
+        return { ...launch, args: [launch.args[0], `console.error('fake app line');${launch.args[1]}`, ...launch.args.slice(2)] };
+      },
+      listProcesses: harness.listProcesses,
+      sendSignal: quit,
+      createCdp: () => {
+        const cdp = createMockCdp(quit)();
+        const fine = cdp.send;
+        cdp.send = async (method, params, sessionId, timeoutMs) => {
+          if (/^(Page|Runtime)\./.test(method)) assert.equal(sessionId, 's-1', method);
+          return answer(method, params, timeoutMs, () => fine(method, params));
+        };
+        return cdp;
+      },
+      ...options,
+    }).then((result) => ({ result }), (error) => ({ error }));
+    return { ...outcome, summary: JSON.parse(fs.readFileSync(path.join(logDir, 'smoke-summary.json'), 'utf8')) };
+  } finally {
+    cleanupDir(root);
+  }
 }
-const APP_ORIGIN = 'http://127.0.0.1:3001';
-const navigated = (page, url, loaderId, extra = {}) => page.event('Page.frameNavigated', { frame: { url, loaderId, ...extra } });
-const load = (page, loaderId, sessionId) => page.event('Page.lifecycleEvent', { name: 'load', loaderId }, sessionId);
-const stateOf = (promise) => Promise.race([promise.then(() => 'done'), new Promise((r) => setImmediate(() => setImmediate(() => r('waiting'))))]);
+const historyOf = (currentIndex, ...urls) => ({ currentIndex, entries: urls.map((url) => ({ url })) });
 
-test('waitForDocumentLoad: 只认应用界面那份文档的 load，空白首文档、子框架、别的会话和别的事件都不算', async () => {
-  const page = openingPage({ 'Page.setLifecycleEventsEnabled': (p) => load(p, 'empty') });
-  const waiting = waitForDocumentLoad(page, 's-1', APP_ORIGIN, 60_000);
-  assert.equal(await stateOf(waiting), 'waiting', '空白首文档');
-  navigated(page, `${APP_ORIGIN}/`, 'app');
-  assert.equal(await stateOf(waiting), 'waiting', '刚切换到应用界面');
-  page.event('Page.lifecycleEvent', { name: 'DOMContentLoaded', loaderId: 'app' });
-  load(page, 'app', 's-2');
-  navigated(page, `${APP_ORIGIN}/frame`, 'sub', { parentId: 'main' });
-  load(page, 'sub');
-  assert.equal(await stateOf(waiting), 'waiting', '别的事件');
-  load(page, 'app');
-  assert.equal(await stateOf(waiting), 'done');
-  assert.equal(page.onEvent, null);
-  assert.ok(!page.sent.includes('Runtime.evaluate'));
-});
-
-test('waitForDocumentLoad: 接上时已经加载完的页面立即放行；名字相近的别的地址不算', async () => {
-  const ready = () => ({ 'Page.setLifecycleEventsEnabled': (p) => load(p, 'app') });
-  await waitForDocumentLoad(openingPage(ready(), { url: `${APP_ORIGIN}/`, loaderId: 'app' }), 's-1', APP_ORIGIN, 60_000);
-  await assert.rejects(
-    waitForDocumentLoad(openingPage(ready(), { url: `${APP_ORIGIN}0/`, loaderId: 'app' }), 's-1', APP_ORIGIN, 50),
-    /没有加载完（还没有切换到应用界面的文档）/,
-  );
-  await assert.rejects(
-    waitForDocumentLoad(openingPage({}, { url: `${APP_ORIGIN}/`, loaderId: 'app' }), 's-1', APP_ORIGIN, 50),
-    /没有加载完（应用界面的文档已打开，load 事件没有到）/,
-  );
-});
-
-test('verifyPackagedApp: 页面加载完之前不向它问话；一直加载不完就在 wait-page-load 失败', async () => {
-  for (const loads of [true, false]) {
-    const root = makeTempDir('af-app-opening-');
-    const logDir = path.join(root, 'logs');
-    const harness = buildFakeAppHarness(root, { fakeKernelPid: 99999995, stopBehavior: 'clean' });
-    const quit = () => fs.writeFileSync(harness.quitFlagFile, '1');
-    let loaded = false;
-    try {
-      const run = verifyPackagedApp(root, {
-        totalTimeoutMs: 10_000,
-        uiTimeoutMs: loads ? undefined : 100,
-        logDir,
-        spawnPlan: harness.spawnPlan,
-        listProcesses: harness.listProcesses,
-        sendSignal: quit,
-        createCdp: () => {
-          const cdp = createMockCdp(quit)();
-          const answer = cdp.send;
-          cdp.send = async function send(method, params, sessionId) {
-            // The answer that never came in the failed CI run.
-            if (method.startsWith('Runtime.') && !loaded) throw new Error(`CDP 调用 ${method} 超时（页面还没加载完）`);
-            if (method === 'Page.setLifecycleEventsEnabled') return {};
-            if (method === 'Page.getFrameTree') {
-              if (loads) {
-                setImmediate(() => {
-                  loaded = true;
-                  this.onEvent({ sessionId, method: 'Page.frameNavigated', params: { frame: { url: `${APP_ORIGIN}/`, loaderId: 'app' } } });
-                  this.onEvent({ sessionId, method: 'Page.lifecycleEvent', params: { name: 'load', loaderId: 'app' } });
-                });
-              }
-              return { frameTree: { frame: { url: '', loaderId: 'empty' } } };
-            }
-            return answer.call(this, method, params, sessionId);
-          };
-          return cdp;
-        },
-      });
-      if (loads) {
-        // No log folder is needed to see it: the line goes to standard output with the result.
-        const result = await run;
-        assert.equal(result.exitCode, 0);
-        assert.deepEqual(resultLines(result).filter((l) => l.includes('page load:')), [`  - page load:      ${result.startup.loadMs} ms after spawn`]);
-        assert.deepEqual(resultLines(result).slice(-3), measurementLines(result));
-      }
-      else await assert.rejects(run, /没有加载完/);
-      const summary = JSON.parse(fs.readFileSync(path.join(logDir, 'smoke-summary.json'), 'utf8'));
-      assert.equal(summary.step, loads ? 'done' : 'wait-page-load');
-      assert.equal(typeof summary.startup.pageMs, 'number');
-      assert.equal(typeof summary.startup.loadMs, loads ? 'number' : 'undefined');
-    } finally {
-      cleanupDir(root);
+test('verifyPackagedApp: 应用界面的文档就位之前不向页面问话，就位用时打印在结果里', async () => {
+  const steps = [historyOf(-1), new Error('Not attached to an active page'), historyOf(0, ''), historyOf(0, 'http://127.0.0.1:3001.example/'), historyOf(0, 'about:blank', 'http://127.0.0.1:3001/')];
+  let inPlace = false;
+  const { result, error, summary } = await runWithPage(async (method, _params, timeoutMs, next) => {
+    if (method === 'Page.getNavigationHistory') {
+      const step = steps.shift();
+      if (step instanceof Error) throw step;
+      if (step) return step;
+      inPlace = true;
+    } else if (/^(Page|Runtime)\./.test(method) && !inPlace) {
+      // The answer that never came in the failed CI run.
+      throw new Error(`CDP 调用 ${method} 超时（${timeoutMs} ms）`);
     }
+    return next();
+  });
+  assert.equal(error, undefined);
+  assert.equal(steps.length, 0);
+  assert.equal(result.exitCode, 0);
+  assert.equal(summary.startup.documentMs, result.startup.documentMs);
+  // No log folder is needed to see it: the line goes to standard output with the result.
+  assert.deepEqual(resultLines(result).filter((l) => l.includes('page document:')), [`  - page document:  ${result.startup.documentMs} ms after spawn`]);
+  assert.deepEqual(resultLines(result).slice(-3), measurementLines(result));
+});
+
+test('verifyPackagedApp: 文档一直不就位，在 wait-app-document 失败，写明当前文档并带上应用输出', async () => {
+  const { error, summary } = await runWithPage(
+    async (method, _params, _timeoutMs, next) => (method === 'Page.getNavigationHistory' ? historyOf(0, 'about:blank') : next()),
+    { uiTimeoutMs: 1000 },
+  );
+  assert.match(error?.message ?? '通过了', /步骤 \[wait-app-document\].*没有切换到应用界面的文档.*about:blank[\s\S]*fake app line/);
+  assert.equal(summary.step, 'wait-app-document');
+  assert.equal(summary.startup.documentMs, undefined);
+});
+
+test('verifyPackagedApp: 等文档时浏览器自己不回答，立即失败而不是接着等', async () => {
+  const { error, summary } = await runWithPage(async (method, _params, timeoutMs, next) => {
+    if (method === 'Page.getNavigationHistory') throw new Error(`CDP 调用 ${method} 超时（${timeoutMs} ms）`);
+    return next();
+  });
+  assert.match(error?.message ?? '通过了', /Page\.getNavigationHistory 超时（5000 ms）/);
+  assert.equal(summary.step, 'wait-app-document');
+});
+
+test('verifyPackagedApp: 文档就位后界面卡住 5.5 秒必须失败，不算在等文档上', async () => {
+  // The page's own clock: whatever its thread has to answer waits until the thread is free again. The
+  // navigation history is not among it, the browser process answers that.
+  let busyMs = 5500;
+  const { error, summary } = await runWithPage(async (method, _params, timeoutMs, next) => {
+    if (/^(Page|Runtime)\./.test(method) && method !== 'Page.getNavigationHistory') {
+      if (timeoutMs < busyMs) throw new Error(`CDP 调用 ${method} 超时（${timeoutMs} ms）`);
+      busyMs = 0;
+    }
+    return next();
+  });
+  assert.match(error?.message ?? '通过了', /CDP 调用 Runtime\.\w+ 超时（5000 ms）/);
+  assert.equal(summary.step, 'assert-ui-root-marker');
+  assert.equal(typeof summary.startup.documentMs, 'number');
+});
+
+test('verifyPackagedApp: 文档就位但没有 app-shell 或 preload 桥接，在 assert-ui-root-marker 失败', async () => {
+  for (const [hasAppShell, bridgeReady] of [[false, true], [true, false]]) {
+    const { error, summary } = await runWithPage(
+      async (_method, params, _timeoutMs, next) =>
+        String(params.expression).includes('hasAppShell') ? { result: { value: { hasAppShell, bridgeReady, rootText: '白屏' } } } : next(),
+      { uiTimeoutMs: 1000 },
+    );
+    assert.match(error?.message ?? '通过了', /步骤 \[assert-ui-root-marker\] 页面未出现/);
+    assert.equal(summary.step, 'assert-ui-root-marker');
   }
 });
 
