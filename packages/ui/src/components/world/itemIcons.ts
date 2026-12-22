@@ -3,9 +3,14 @@
 import {
   Archive, Armchair, Award, BedSingle, Bird, BookOpen, Box, Cat, ChefHat, Circle, Coffee, Crown, CupSoda, DoorOpen, Fan, Flower2, Glasses, HardHat, Headphones, Heart,
   Laptop, LampDesk, LampFloor, Leaf, Library, Microwave, Notebook, PackageOpen, PartyPopper, Rabbit, Radio, Refrigerator, Sandwich, Shirt, Signpost, Smile, Sofa,
-  Speaker, Sprout, Star, Tablet, Table2, ToyBrick, Trash2, Trophy, Tv, Wine, type LucideIcon,
+  Speaker, Sprout, Star, Tablet, Table2, ToyBrick, Trash2, Trophy, Tv, Wine, createLucideIcon, type LucideIcon,
 } from 'lucide-react';
 import type { WorldCatalogItem } from '@agent-office/shared/world';
+
+/** Lucide has no trousers. */
+const Trousers = createLucideIcon('trousers', [
+  ['path', { d: 'M6.5 3h11L20 21h-5.5L12 10 9.5 21H4L6.5 3Z', key: 'legs' }], ['path', { d: 'M6 7h12', key: 'belt' }],
+]);
 
 /** First match wins: the more exact words stand first. */
 const BY_ID: ReadonlyArray<readonly [RegExp, LucideIcon]> = [
@@ -24,7 +29,7 @@ const BY_ID: ReadonlyArray<readonly [RegExp, LucideIcon]> = [
   [/^apparel\.head\.headphones/, Headphones], [/^apparel\.head\.crown/, Crown], [/^apparel\.head\.flower/, Flower2], [/^apparel\.head\.party/, PartyPopper],
   [/^apparel\.head\.cat/, Cat], [/^apparel\.head\.bunny/, Rabbit], [/^apparel\.head\.chef/, ChefHat], [/^apparel\.head\./, HardHat],
   [/^apparel\.face\.glasses-heart/, Heart], [/^apparel\.face\.(glasses|sunglasses|monocle)/, Glasses], [/^apparel\.face\.cat/, Cat], [/^apparel\.face\./, Smile],
-  [/^apparel\.(top|bottom)\./, Shirt],
+  [/^apparel\.bottom\./, Trousers], [/^apparel\.top\./, Shirt],
 ];
 
 /** null: nothing here knows this item (a catalog newer than the interface); the shop shows its general picture. */

@@ -4,28 +4,16 @@
 // (ShopItemDetail) opens below the whole line of tiles.
 import React from 'react';
 import type { WorldCatalogItem } from '@agent-office/shared';
-import { Award, CalendarDays, Check, Coffee, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
+import { Award, CalendarDays, Check, Coffee, Glasses, HardHat, ImageOff, Layers, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
 import { itemIcon } from './itemIcons.ts';
 import { catalogArt } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
 import { DecorThumb } from '../../office3d/ui/DecorThumb';
+import { enterAsksToBuy, type PurchaseFlow } from './shopFlow.ts';
 import { seasonText } from './shopSeason.ts';
+import { ShopThumb } from './shopThumb.ts';
 import { formatCoinAmount } from './walletFormat.ts';
-import { canStartPurchase, equipRoute, equipSoonText, ownedCountText, payerKindText, slotLabel, spokenItem, statusText, type PurchaseFailureText, type ShopItemStatus } from './shopModel.ts';
-
-export type PurchaseFlow =
-  | { itemId: string; stage: 'confirm'; text: string }
-  | { itemId: string; stage: 'busy'; text: string }
-  | {
-      itemId: string; stage: 'done'; ownedId: string; duplicate: boolean; balanceText: string | null; equip: 'idle' | 'busy' | 'done' | { failed: string };
-      /** Set when the answer was lost and the reread world shows the item owned. */
-      note?: string;
-    }
-  | {
-      itemId: string; stage: 'failed'; failure: PurchaseFailureText; retryable: boolean; text: string;
-      /** Nobody knows yet whether it was charged (no clear answer): 「再试一次」 sends the same request again. */
-      unknown?: boolean;
-    };
+import { canStartPurchase, equipRoute, equipSoonText, ownedCountText, payerKindText, slotLabel, spokenItem, statusText, type ShopItemStatus } from './shopModel.ts';
 
 /** Dark or light ink for an icon on a coloured tile, whichever stands out more. */
 function inkOn(color: string): string {
@@ -33,10 +21,13 @@ function inkOn(color: string): string {
   return contrastRatio(bg, [31, 34, 40]) >= contrastRatio(bg, [255, 255, 255]) ? '#1f2228' : '#ffffff';
 }
 
-/** The picture of an item: its colour, a piece of the decor, an icon of its kind, or a dashed placeholder when this build has none. */
+/**
+ * The picture of an item, everywhere in the shop: the item itself (shopThumb.ts), a piece of the decor, else its colour with an
+ * icon of its kind, or a dashed placeholder when this build has none.
+ */
 export function ShopArt({ item }: { item: WorldCatalogItem }) {
   const art = catalogArt(item);
-  const icon = { size: 16, 'aria-hidden': true } as const;
+  const icon = { size: 20, 'aria-hidden': true } as const;
   if (art.kind === 'placeholder') {
     return <span className="o3d-shop-art o3d-shop-art--placeholder" title="外观制作中，暂以默认样式显示"><ImageOff {...icon} /></span>;
   }
@@ -45,11 +36,12 @@ export function ShopArt({ item }: { item: WorldCatalogItem }) {
   const picture = itemIcon(item) ?? (art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa
     : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat);
   const tinted = art.kind === 'color' || art.kind === 'wearable';
-  return (
+  const drawn = (
     <span className="o3d-shop-art" aria-hidden="true" style={tinted ? { background: art.color, borderColor: 'transparent', color: inkOn(art.color) } : undefined}>
       {React.createElement(picture, icon)}
     </span>
   );
+  return <ShopThumb item={item} className="o3d-shop-art" fallback={drawn} />;
 }
 
 /** The note under a row at the end of the list would stand below the edge of the panel. */
@@ -86,6 +78,9 @@ interface RowProps {
   waitNoteId?: string | null;
   /** Showing it in the office without buying (试穿 / 看看效果); absent for what cannot be shown that way. */
   preview?: ItemPreviewControl;
+  /** The sets it belongs to; one of them opens it among the sets. */
+  sets?: ReadonlyArray<{ id: string; name: string }>;
+  onSet?: (id: string) => void;
   onBuy: () => void;
   onConfirm: () => void;
   onCancel: () => void;
@@ -94,7 +89,7 @@ interface RowProps {
   onWardrobe?: () => void;
 }
 
-export function ShopItemRow({ item, index, current, tile, status, how, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
+export function ShopItemRow({ item, index, current, tile, status, how, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, sets = [], onSet, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
   const state = status.kind === 'reward' && how ? how : statusText(status, currency);
   const ownedLabel = ownedCountText(ownedCount);
   const kind = item.category === 'apparel' || item.category === 'gear' ? slotLabel(item.slot) : null;
@@ -104,9 +99,8 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
   const placeholder = catalogArt(item).kind === 'placeholder';
   const season = seasonText(item);
   const stop = current ? 0 : -1;
-  // Enter on the item itself asks to buy it; on one of its buttons it is that button's.
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key !== 'Enter' || e.target !== e.currentTarget || !startable) return;
+    if (!enterAsksToBuy(e.key, e.target === e.currentTarget, startable)) return;
     e.preventDefault();
     onBuy();
   };
@@ -127,6 +121,16 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
             {soon && <span data-testid="shop-item-equip-soon"> · 穿戴即将开放</span>}
           </div>
           {season && <div className="o3d-shop-item__season" data-testid="shop-item-season"><CalendarDays size={11} aria-hidden="true" />{season}</div>}
+          {sets.length > 0 && onSet && (
+            <div className="o3d-shop-item__sets">
+              {sets.map((s) => (
+                <button key={s.id} type="button" className="o3d-shop-item__set" data-testid="shop-item-set" data-in-set={s.id} tabIndex={stop} disabled={busy}
+                  title="看看这一套" aria-label={`套装 · ${s.name}，看看这一套`} onClick={() => onSet(s.id)}>
+                  <Layers size={11} aria-hidden="true" />套装 · {s.name}
+                </button>
+              ))}
+            </div>
+          )}
           <div className={`o3d-shop-item__state o3d-shop-item__state--${status.kind}`} data-testid="shop-item-state">
             {state}
             {ownedLabel && status.kind !== 'owned' && status.kind !== 'equipped' && (
@@ -175,20 +179,30 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
   );
 }
 
-/** What goes on with an item: that it is being tried on, and the steps of buying it. */
-export function ShopItemDetail({ item, preview, flow, ...actions }: Pick<RowProps, 'item' | 'preview' | 'flow' | 'onConfirm' | 'onCancel' | 'onEquip' | 'onArrange' | 'onWardrobe'>) {
+/**
+ * What goes on with an item: that it is being tried on, and the steps of buying it. `pictured`: with its picture, for where
+ * this does not stand right under the item itself (the wide shop).
+ */
+export function ShopItemDetail({ item, preview, flow, pictured = false, ...actions }: { pictured?: boolean } & Pick<RowProps, 'item' | 'preview' | 'flow' | 'onConfirm' | 'onCancel' | 'onEquip' | 'onArrange' | 'onWardrobe'>) {
   return (
     <>
       {preview?.on && <p className="o3d-panel__note o3d-shop-item__trying" role="status" data-testid="shop-trying" ref={showWhole}>{preview.note}</p>}
-      {flow && <FlowBox item={item} flow={flow} {...actions} />}
+      {flow && <FlowBox item={item} flow={flow} pictured={pictured} {...actions} />}
     </>
   );
 }
 
-function FlowBox({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: {
+function FlowBox({ pictured, ...props }: FlowProps & { pictured: boolean }) {
+  if (!pictured) return <FlowSteps {...props} />;
+  return <div className="o3d-shop-pictured"><ShopArt item={props.item} /><FlowSteps {...props} /></div>;
+}
+
+interface FlowProps {
   item: WorldCatalogItem; flow: PurchaseFlow; onConfirm: () => void; onCancel: () => void;
   onEquip?: () => void; onArrange?: () => void; onWardrobe?: () => void;
-}) {
+}
+
+function FlowSteps({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: FlowProps) {
   if (flow.stage === 'confirm' || flow.stage === 'busy') {
     const busy = flow.stage === 'busy';
     return (

@@ -6,7 +6,7 @@
 // shared world copy (describeWorldFailure) plus the design's extra line ("还差 18", "先买「大开间」").
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { isEquipmentSlot, type WorldCatalogItem } from '@agent-office/shared/world';
-import { Loader2, Maximize2, Minimize2, X } from 'lucide-react';
+import { Eye, Loader2, Maximize2, Minimize2, X } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { purchaseIntentKey, useWorldStore, type PurchaseOutcome, type PurchasePayer } from '../../world/store.ts';
 import { describeWorldFailure } from '../../world/api.ts';
@@ -18,12 +18,14 @@ import {
   type ShopItemStatus,
   type ShopTab,
 } from './shopModel.ts';
-import { NO_FILTER, filterShelf, hitsElsewhere, isFiltering, pastLeftOut, setMatches, shopSpread, type ShelfRow, type ShopFilter } from './shopFilter.ts';
+import { NO_FILTER, filterShelf, filterWords, hitsElsewhere, isFiltering, pastLeftOut, priceBandsOf, setMatches, shopSpread, type ShelfRow, type ShopFilter } from './shopFilter.ts';
 import { localDay, type LocalDay } from './shopSeason.ts';
 import { useShopEntry } from './shopEntry.ts';
+import { boughtText, mayConfirm, mayMove, type PurchaseFlow } from './shopFlow.ts';
+import { usePressGate } from './usePressGate.ts';
 import { useDialogFocus } from './useDialogFocus.ts';
 import { ShopFilters, ShopSearch } from './ShopFilters';
-import ShopItemRow, { ShopItemDetail, type ItemPreviewControl, type PurchaseFlow } from './ShopItemRow';
+import ShopItemRow, { ShopItemDetail, type ItemPreviewControl } from './ShopItemRow';
 import { ShopList } from './ShopList';
 import { ShopSets } from './ShopSets';
 import { previewOf, type ItemPreview } from '../../office3d/logic/itemPreview.ts';
@@ -103,6 +105,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   const [seenSeq, setSeenSeq] = useState(entry.seq);
   if (seenSeq !== entry.seq && !busyNow && !buying) {
     setSeenSeq(entry.seq);
+    setFlow(null);
     setTab(entry.tab);
     setFilter(NO_FILTER);
     setBySet(false);
@@ -115,6 +118,8 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   const stableClose = useCallback(() => closeRef.current(), []);
   // '.o3d': a click on the office's toolbar or picture leaves Esc to this panel (review fix 3).
   useDialogFocus(panelRef, true, stableClose, returnTo, '.o3d');
+  // A key held down does one step of buying, not all of them.
+  usePressGate(panelRef);
   // 买 turns into the confirmation and back: focus follows each step of the flow (the confirmation, the
   // result or the failure, then the item's 买 again). Focus that falls to nowhere in between is taken back
   // to the panel by useDialogFocus, so Esc keeps closing the shop and nothing else.
@@ -130,6 +135,11 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
         // Bought, so there is no 买 any more: the item itself.
         ?? panel.querySelector<HTMLElement>(`[data-testid=shop-item][data-item-id="${lastItem.current}"]`) : null);
     if (target && target !== active) target.focus({ preventScroll: true });
+    // The last one the filters showed was bought (else ShopList went on to the item beside it): to what hides it.
+    if (!target && lastItem.current && (!active || active === document.body || active === panel)) {
+      (panel.querySelector<HTMLElement>('[data-testid=shop-filters] [aria-pressed="true"]:not([disabled])')
+        ?? panel.querySelector<HTMLElement>('[data-testid=shop-filters-toggle]') ?? searchRef.current)?.focus();
+    }
     (target?.closest('.o3d-shop-flow') ?? target)?.scrollIntoView({ block: 'nearest' });
   }, [flowKey]);
   // 现在换上 goes away once it is done, and the focus on it with it: on to 「好的」 (or to trying again). Somebody who
@@ -143,14 +153,23 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   }, [equipStep]);
 
   const busy = busyNow;
+  /** The way to every other filter, tab, set and member: closes an open 「确认购买」 first, and waits for a purchase. */
+  const move = (go: () => void) => {
+    if (!mayMove(flow)) return;
+    setFlow(null);
+    go();
+  };
+  const [said, setSaid] = useState('');
 
-  // Looking at something before it is bought: only the picture of the office changes, for one item at a time. It goes
-  // with the tab, the member, the connection and the panel, and once the item is really in use.
+  // Looking at something before it is bought: only the picture of the office changes, for one item at a time. It stays
+  // through searching and filtering, with 「不看了」 always at the foot of the panel, and goes with the tab, the member, the
+  // connection and the panel, and once the item is really in use.
   const [trying, setTrying] = useState<string | null>(null);
   const connected = useOfficeStore((s) => s.wsStatus === 'connected');
-  const [triedFor, setTriedFor] = useState(`${tab}|${memberId}`);
-  if (triedFor !== `${tab}|${memberId}`) {
-    setTriedFor(`${tab}|${memberId}`);
+  const triedIn = `${bySet}|${tab}|${memberId}`;
+  const [triedFor, setTriedFor] = useState(triedIn);
+  if (triedFor !== triedIn) {
+    setTriedFor(triedIn);
     setTrying(null);
   }
   if (!connected && trying) setTrying(null);
@@ -174,6 +193,20 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     useShopEntry.setState({ tryMember: null });
   }, []);
 
+  // 「不看了」 at the foot goes away with what it ends: back to 试穿 of the item, where that is drawn, else to the search.
+  const looked = useRef<string | null>(null);
+  const stopLooking = () => {
+    looked.current = trying;
+    setTrying(null);
+  };
+  useEffect(() => {
+    const was = looked.current;
+    const panel = panelRef.current;
+    if (trying || !was || !panel) return;
+    looked.current = null;
+    (panel.querySelector<HTMLElement>(was.startsWith(WHOLE_SET) ? '[data-testid=shop-set-try]' : `[data-item-id="${was}"] [data-testid=shop-try]`) ?? searchRef.current)?.focus();
+  }, [trying]);
+
   const memberName = members.find((m) => m.agentId === memberId)?.name ?? memberId ?? '';
   const allItems = useMemo(() => itemsForTab(world.catalog, tab, world.inventory), [world.catalog, tab, world.inventory]);
   const shelf = useMemo((): ShelfRow[] => allItems.map((item) => ({
@@ -184,13 +217,15 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     return { now: shelf.filter((r) => r.item.availability).length - past, past };
   }, [shelf]);
   const tabSets = useMemo(() => (world.catalog?.sets ?? []).filter((x) => allItems.some((i) => i.sets?.includes(x.id))), [world.catalog, allItems]);
+  const prices = useMemo(() => priceBandsOf(allItems), [allItems]);
   const sold = tab !== 'character';
   // The filters are kept from tab to tab; one this tab has nothing for (and shows no button for) does not count here.
   const active = useMemo((): ShopFilter => (sold ? {
     ...filter,
     season: filter.season === 'now' && !seasonal.now ? 'all' : filter.season === 'past' && !seasonal.past ? 'all' : filter.season,
     set: tabSets.some((x) => x.id === filter.set) ? filter.set : null,
-  } : { ...NO_FILTER, query: filter.query }), [filter, sold, seasonal, tabSets]);
+    price: prices.some((x) => x.id === filter.price) ? filter.price : null,
+  } : { ...NO_FILTER, query: filter.query }), [filter, sold, seasonal, tabSets, prices]);
   const flowItem = flow?.itemId ?? null;
   const items = useMemo(() => filterShelf(shelf, active, flowItem), [shelf, active, flowItem]);
   const groups = useMemo(() => {
@@ -206,28 +241,36 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   const openedSet = setsShown ? shownSets.find((x) => x.id === openSet) ?? null : null;
   const tabInfo = shownTabs.find((t) => t.id === tab) ?? SHOP_TABS[0];
 
-  const spread = shopSpread(entry.wide, viewWidth, trying !== null);
-  const changeFilter = (next: Partial<ShopFilter>) => {
-    if (busy) return;
-    setFlow(null);
-    setFilter((f) => ({ ...f, ...next }));
-  };
+  const spread = shopSpread(entry.wide, viewWidth, looking.length > 0);
+  const changeFilter = (next: Partial<ShopFilter>) => move(() => setFilter((f) => ({ ...f, ...next })));
   const clearFilter = () => {
     changeFilter({ ...NO_FILTER, sort: filter.sort });
     searchRef.current?.focus();
   };
-  const pickTab = (next: ShopTab) => {
-    if (busy) return;
-    setFlow(null);
+  const pickTab = (next: ShopTab) => move(() => {
     setTab(next);
     if (next !== tab) setFilter((f) => ({ ...f, group: null }));
-  };
-  const pickView = (next: boolean) => {
-    if (busy) return;
-    setFlow(null);
+  });
+  const pickView = (next: boolean) => move(() => setBySet(next));
+  const pickMember = (next: string | null) => move(() => setMemberId(next));
+  const pickSet = (id: string | null) => move(() => {
     setTrying(null);
-    setBySet(next);
-  };
+    setOpenSet(id);
+  });
+  /** The set an item is of, from the item: open among the sets, with the focus on it. What is searched for stays (the item is found by it). */
+  const toSet = useRef<string | null>(null);
+  const showSet = (id: string) => move(() => {
+    toSet.current = id;
+    setBySet(true);
+    setOpenSet(id);
+  });
+  useEffect(() => {
+    const head = toSet.current && bySet ? panelRef.current?.querySelector<HTMLElement>(`[data-set-id="${toSet.current}"] [data-testid=shop-set-open]`) : null;
+    if (!head) return;
+    toSet.current = null;
+    head.focus({ preventScroll: true });
+    head.scrollIntoView({ block: 'start' });
+  }, [bySet, openSet]);
 
   // 「/」 anywhere in the shop goes to the search; ↓ in the search goes to the goods.
   const searchRef = useRef<HTMLInputElement>(null);
@@ -281,6 +324,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     if (!payer || busy) return;
     setFlowPayer(payer);
     lastItem.current = item.id;
+    setSaid('');
     setFlow({ itemId: item.id, stage: 'confirm', text: confirmText(item, payer, nameFor(payer), balanceFor(payer), currency) });
   };
 
@@ -306,7 +350,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
 
   const confirm = async (item: WorldCatalogItem) => {
     const payer = flowPayer;
-    if (!payer || !flow || flow.itemId !== item.id || flow.stage === 'busy' || flow.stage === 'done') return;
+    if (!payer || !mayConfirm(flow, item.id)) return;
     const text = flow.text;
     setFlow({ itemId: item.id, stage: 'busy', text });
     const outcome = await useWorldStore.getState().purchase(item.id, payer);
@@ -397,18 +441,28 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   const treasuryText = `公司金库：${formatCoinAmount(world.balances.treasury, currency)}`;
   const header = paidByMember(tab) ? walletText : treasuryText;
 
-  const itemProps = ({ item, status, ownedCount }: ShelfRow) => {
+  /** 取消, 知道了 and 好的; what was bought is said again, as the focus moves on. */
+  const closeFlow = (item: WorldCatalogItem, bought: boolean) => {
+    setFlow(null);
+    if (bought) setSaid(boughtText(item.name, setsShown || filterShelf(shelf, active).some((r) => r.item.id === item.id)));
+  };
+
+  const itemProps = (row: ShelfRow) => {
+    const { item, status, ownedCount } = row;
     const payer = payerFor(item, memberId);
+    const shownFlow = flow && flow.itemId === item.id ? withOwnership(flow, status, item) : null;
     return {
       item, status, ownedCount, currency,
       how: item.reward ? rewardText(item, world.memberStats) : undefined,
-      flow: flow && flow.itemId === item.id ? withOwnership(flow, status, item) : null,
+      flow: shownFlow,
+      sets: (world.catalog?.sets ?? []).filter((x) => item.sets?.includes(x.id) && x.id !== openedSet?.id),
+      onSet: showSet,
       inFlight: payer ? !!world.purchases[purchaseIntentKey(item.id, payer)]?.inFlight : false,
       waitNoteId: buying && buying.itemId !== item.id ? waitNoteId : null,
       preview: previewFor(item, status),
       onBuy: () => startBuy(item),
       onConfirm: () => void confirm(item),
-      onCancel: () => setFlow(null),
+      onCancel: () => closeFlow(item, shownFlow?.stage === 'done'),
       onWardrobe: equipRoute(item) === 'now' && onOpenWardrobe && flowPayer?.kind === 'member'
         ? () => onOpenWardrobe((flowPayer as { agentId: string }).agentId) : undefined,
       onArrange: onOpenArrange && (item.category === 'furniture' || item.category === 'decor') ? () => onOpenArrange(item.category as 'furniture' | 'decor') : undefined,
@@ -431,7 +485,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
         const { item } = row;
         const props = itemProps(row);
         return props.flow || props.preview?.on
-          ? <ShopItemDetail {...props} onEquip={equipRoute(item) === 'now' ? () => void equipNow(item) : undefined} /> : null;
+          ? <ShopItemDetail {...props} pictured onEquip={equipRoute(item) === 'now' ? () => void equipNow(item) : undefined} /> : null;
       }}
     />
   );
@@ -443,7 +497,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
         data-testid="shop-member-select"
         value={memberId ?? ''}
         disabled={busy || members.length === 0}
-        onChange={(e) => { setFlow(null); setMemberId(e.target.value || null); }}
+        onChange={(e) => pickMember(e.target.value || null)}
       >
         {members.length === 0 && <option value="">还没有成员</option>}
         {members.map((m) => <option key={m.agentId} value={m.agentId}>{m.name}</option>)}
@@ -461,6 +515,10 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
       <span id={keysId} className="sr-only">上下左右键选商品，回车购买，Tab 到这件商品的按钮，斜杠键回到搜索。</span>
     </>
   );
+  const why = filterWords(active, groups.find((g) => g.id === active.group)?.label, tabSets.find((x) => x.id === active.set)?.name);
+  const lookedAt = !trying || looking.length === 0 ? null
+    : trying.startsWith(WHOLE_SET) ? `整套「${sets.find((x) => WHOLE_SET + x.id === trying)?.name ?? ''}」`
+    : `「${world.catalog?.items.find((i) => i.id === trying)?.name ?? ''}」`;
   const search = (
     <ShopSearch filter={filter} onChange={changeFilter} inputRef={searchRef} filtersId={filtersId} open={filtersOpen}
       onToggle={spread.wide || setsShown || !sold ? undefined : () => setFiltersOpen((v) => !v)} />
@@ -534,7 +592,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
             {notes}
             {shownSets.length === 0 && <p className="o3d-panel__note" data-testid="shop-empty">没有找到这样的套装。</p>}
             <ShopSets sets={shownSets} open={openedSet?.id ?? null} today={today} disabled={busy} preview={previewOfSet()}
-              onOpen={(id) => { setFlow(null); setTrying(null); setOpenSet(id); }}>
+              onOpen={pickSet}>
               {openedSet && goods(openedSet.items.map((item) => ({
                 item, status: shopItemStatus(world, item, memberId, today), ownedCount: ownedCountForItem(world, item, memberId),
               })), `「${openedSet.name}」里的商品`, openedSet.id)}
@@ -546,7 +604,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
               {paidByMember(tab) && memberPicker}
               <div className="o3d-panel__note" data-testid="shop-balance">{header}</div>
               {sold && (spread.wide || filtersOpen) && (
-                <ShopFilters id={filtersId} filter={active} offer={{ sold, seasonal, sets: tabSets }} disabled={busy} onChange={changeFilter} />
+                <ShopFilters id={filtersId} filter={active} offer={{ sold, prices, seasonal, sets: tabSets }} disabled={busy} onChange={changeFilter} />
               )}
             </div>
             <div className="o3d-shop-body">
@@ -584,7 +642,10 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
                 </div>
               )}
               {items.length === 0 ? (
-                <p className="o3d-panel__note" data-testid="shop-empty">{isFiltering(active) ? '没有符合条件的商品。' : past.length > 0 ? '这一类现在都过季了。' : '这一类还没有商品。'}</p>
+                <>
+                  <p className="o3d-panel__note" data-testid="shop-empty">{isFiltering(active) ? '没有符合条件的商品。' : past.length > 0 ? '这一类现在都过季了。' : '这一类还没有商品。'}</p>
+                  {why && <p className="o3d-panel__note" data-testid="shop-empty-why">现在开着的条件：{why}。去掉一个，或者点「清除条件」再看。</p>}
+                </>
               ) : goods(items, `${tabInfo.label}商品`, JSON.stringify([tab, active]))}
               {past.length > 0 && (
                 <button type="button" className="o3d-linkish o3d-shop-link" data-testid="shop-past-more" disabled={busy} onClick={() => { changeFilter({ season: 'past' }); searchRef.current?.focus(); }}>
@@ -595,6 +656,14 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
           </div>
         ))}
       />
+      {lookedAt && (
+        <div className="o3d-shop-foot" data-testid="shop-looking">
+          <Eye size={14} aria-hidden="true" />
+          <span className="o3d-row__label">{looking.some((p) => p.kind === 'look') ? '正在试穿' : '正在看'}{lookedAt}</span>
+          <button type="button" className="o3d-btn" data-testid="shop-looking-stop" onClick={stopLooking}>不看了</button>
+        </div>
+      )}
+      <p className="sr-only" role="status" data-testid="shop-said">{said}</p>
     </div>
   );
 }

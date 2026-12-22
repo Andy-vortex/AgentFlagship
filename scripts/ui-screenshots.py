@@ -28,6 +28,7 @@ import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time,
 from pathlib import Path
 from urllib.request import Request, urlopen
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from world_shop_checks import COUNTS, fixed_day
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
@@ -996,13 +997,13 @@ def scene_shop_find(s):
         tid(s, 'shop-tab-apparel').click()
         tid(s, 'shop-member-select').select_option('claude')
         page.wait_for_timeout(200)
-        scroll_through(scene, 60)
+        scroll_through(scene, COUNTS['longList'])
         # Search: 「/」 goes to the field; name, kind or description; what other tabs have; nothing found.
         tid(s, 'shop-tab-apparel').press('/')
         expect(tid(s, 'shop-search')).to_be_focused()
         page.keyboard.type('棒球帽')
-        expect(tid(s, 'shop-found')).to_have_text('找到 4 件')
-        assert set(ids()) == {'apparel.head.cap-blue', 'apparel.head.cap-red', 'apparel.head.cap-mint', 'apparel.head.cap-black'}, ids()
+        expect(tid(s, 'shop-found')).to_have_text(f"找到 {len(COUNTS['searchCaps'])} 件")
+        assert set(ids()) == set(COUNTS['searchCaps']), ids()
         tid(s, 'shop-search').fill('咖啡')
         expect(tid(s, 'shop-elsewhere-furniture')).to_be_visible()
         each_theme(s, lambda theme: s.shot(scene, f'shop-search-{theme}-1440'))
@@ -1044,7 +1045,7 @@ def scene_shop_find(s):
         assert panel.bounding_box()['width'] == 720, panel.bounding_box()
         expect(tid(s, 'shop-filters')).to_be_visible()
         page.wait_for_timeout(1200)
-        scroll_through(scene, 60)
+        scroll_through(scene, COUNTS['longList'])
         page.wait_for_timeout(200)
         each_theme(s, lambda theme: s.shot(scene, f'shop-wide-{theme}-1440'))
         # A whole purchase by keyboard, from the search on.
@@ -2034,7 +2035,7 @@ with sync_playwright() as api:
 
         if not only or 'shop-find' in only:
             shelves = World(sets=True); worlds.append(shelves)
-            found = Shots(browser, advice, shelves, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-find'); pages.append(found)
+            found = Shots(browser, advice, shelves, clock + fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-find'); pages.append(found)
             scene_shop_find(found)
             found.close()
 

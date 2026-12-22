@@ -3,7 +3,7 @@
 // has something for is offered (no 「应季限定」 where nothing is seasonal). What each of them does: shopFilter.ts.
 import React from 'react';
 import { Search, SlidersHorizontal } from 'lucide-react';
-import { SHOP_SORTS, filterCount, type ShopFilter, type ShopSort } from './shopFilter.ts';
+import { SHOP_SORTS, filterCount, type PRICE_BANDS, type ShopFilter, type ShopSort } from './shopFilter.ts';
 
 export function ShopSearch({ filter, onChange, inputRef, filtersId, open, onToggle }: {
   filter: ShopFilter;
@@ -44,6 +44,7 @@ export function ShopSearch({ filter, onChange, inputRef, filtersId, open, onTogg
 interface FilterOffer {
   /** Whether somebody pays here at all (not on the free 人物 tab). */
   sold: boolean;
+  prices: ReadonlyArray<(typeof PRICE_BANDS)[number]>;
   seasonal: { now: number; past: number };
   sets: ReadonlyArray<{ id: string; name: string }>;
 }
@@ -65,6 +66,13 @@ export function ShopFilters({ id, filter, offer, disabled, onChange }: {
           {toggle('shop-filter-affordable', '买得起', filter.affordable, { affordable: !filter.affordable })}
           {toggle('shop-filter-missing', '还没有的', filter.own === 'missing', { own: filter.own === 'missing' ? 'all' : 'missing' })}
           {toggle('shop-filter-owned', '已拥有', filter.own === 'owned', { own: filter.own === 'owned' ? 'all' : 'owned' })}
+        </div>
+      )}
+      {offer.prices.length > 0 && (
+        <div className="o3d-shop-groups" role="group" aria-label="按价格">
+          {offer.prices.map((b) => (
+            <React.Fragment key={b.id}>{toggle(`shop-filter-price-${b.id}`, b.label, filter.price === b.id, { price: filter.price === b.id ? null : b.id })}</React.Fragment>
+          ))}
         </div>
       )}
       {(offer.seasonal.now > 0 || offer.seasonal.past > 0) && (

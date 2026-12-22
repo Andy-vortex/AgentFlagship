@@ -8,7 +8,7 @@ import { setProgressText, type ShopSet } from './shopModel.ts';
 import { seasonReturnText, type LocalDay } from './shopSeason.ts';
 
 /** Little pictures on the card of a set. */
-const SHOWN = 7;
+const SHOWN = 6;
 
 export function ShopSets({ sets, open, onOpen, today, disabled, preview, children }: {
   sets: readonly ShopSet[];
@@ -42,7 +42,12 @@ export function ShopSets({ sets, open, onOpen, today, disabled, preview, childre
               <span className="o3d-shop-set__bar" aria-hidden="true"><span style={{ width: `${share * 100}%` }} /></span>
               {!isOpen && (
                 <span className="o3d-shop-set__art" aria-hidden="true">
-                  {set.items.slice(0, SHOWN).map((i) => <span key={i.id} data-missing={missing.has(i.id) || undefined}><ShopArt item={i} /></span>)}
+                  {set.items.slice(0, SHOWN).map((i) => (
+                    <span key={i.id} className="o3d-shop-set__one" data-testid="shop-set-one" data-missing={missing.has(i.id) || undefined}>
+                      <ShopArt item={i} />
+                      <span>{missing.has(i.id) ? '未拥有' : <><Check size={10} />已有</>}</span>
+                    </span>
+                  ))}
                   {set.items.length > SHOWN && <span className="o3d-panel__note">+{set.items.length - SHOWN}</span>}
                 </span>
               )}

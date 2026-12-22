@@ -3,7 +3,8 @@
 // what stands in them, so each is measured. The scroll is the panel's. Keyboard: Tab stops at one item and its buttons,
 // the arrow keys, Home, End and PageUp / PageDown go from item to item.
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { shelfKeyTarget, shelfOffsets, shelfRows, shelfWindow, type ShelfRow } from './shopFilter.ts';
+import { shelfKeyTarget, shelfPlan, type ShelfRow } from './shopFilter.ts';
+import { neighbourOf } from './shopFlow.ts';
 
 export interface ShopListProps {
   rows: readonly ShelfRow[];
@@ -45,16 +46,15 @@ export function ShopList({ rows, cols, label, describedBy, scroller, startKey, p
   // By id, so the place is kept when the list around it changes.
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState(0);
-  const found = rows.findIndex((r) => r.item.id === currentId);
-  const current = Math.max(0, found);
-
-  const lines = useMemo(() => shelfRows(rows, cols), [rows, cols]);
-  const keys = useMemo(() => lines.map((line) => cols + ':' + line.map((r) => r.item.id).join('|')), [lines, cols]);
-  const offsets = useMemo(() => shelfOffsets(keys.map((k) => heights.get(k)), cols === 1 ? GUESS_LINE : GUESS_TILE), [keys, heights, cols]);
-  const lineOf = (index: number) => Math.floor(index / cols);
-  const drawn = shelfWindow(offsets, view.top, view.height, [
-    lineOf(current), ...pinned.map((id) => (id ? rows.findIndex((r) => r.item.id === id) : -1)).filter((i) => i >= 0).map(lineOf),
-  ]);
+  // Gone from the list (bought, while only what is missing is shown): the one after it is the current one now.
+  const ids = useMemo(() => rows.map((r) => r.item.id), [rows]);
+  const [before, setBefore] = useState(ids);
+  if (before !== ids) {
+    setBefore(ids);
+    if (currentId && !ids.includes(currentId)) setCurrentId(neighbourOf(before, ids, currentId));
+  }
+  const current = Math.max(0, currentId ? ids.indexOf(currentId) : 0);
+  const plan = shelfPlan({ rows, cols, heights, guess: cols === 1 ? GUESS_LINE : GUESS_TILE, view, current, pinned });
 
   const measure = useCallback((key: string, height: number) => {
     setHeights((m) => (Math.abs((m.get(key) ?? -1) - height) < 0.5 ? m : new Map(m).set(key, height)));
@@ -92,6 +92,8 @@ export function ShopList({ rows, cols, label, describedBy, scroller, startKey, p
   const keyState = useRef({ rows, cols, current });
   // In a layout effect and before the one that moves the focus, which reads where the current item is now.
   useLayoutEffect(() => { keyState.current = { rows, cols, current }; });
+  /** What of the list has the focus: its item and which control of it (its test id; the item itself has one too). */
+  const focused = useRef<{ el: HTMLElement; id: string; control: string | undefined } | null>(null);
   useEffect(() => {
     const list = listRef.current;
     if (!list) return;
@@ -107,14 +109,16 @@ export function ShopList({ rows, cols, label, describedBy, scroller, startKey, p
       setFocusRequest((n) => n + 1);
     };
     const onFocusIn = (e: FocusEvent) => {
-      const id = (e.target as HTMLElement).closest<HTMLElement>('[data-item-id]')?.dataset.itemId;
+      const el = e.target as HTMLElement;
+      const id = list.contains(el) ? el.closest<HTMLElement>('[data-item-id]')?.dataset.itemId : undefined;
+      focused.current = id ? { el, id, control: el.dataset.testid } : null;
       if (id) setCurrentId(id);
     };
     list.addEventListener('keydown', onKeyDown);
-    list.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusin', onFocusIn);
     return () => {
       list.removeEventListener('keydown', onKeyDown);
-      list.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusin', onFocusIn);
     };
   }, []);
   useLayoutEffect(() => {
@@ -123,6 +127,22 @@ export function ShopList({ rows, cols, label, describedBy, scroller, startKey, p
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: 'nearest' });
   }, [focusRequest]);
+  // The line with the focus was drawn anew (the shop draws back from three columns to one, the item left the list): the
+  // focus goes to the same control of the same item, else to the next step of buying it, else to the item, or to the one
+  // that took its place. Before useDialogFocus takes the lost focus back to the panel, and so without any deps.
+  useLayoutEffect(() => {
+    const was = focused.current;
+    const list = listRef.current;
+    if (!was || !list || was.el.isConnected || (document.activeElement && document.activeElement !== document.body)) return;
+    const own = (what: string) => list.querySelector<HTMLElement>(`[data-item-id="${was.id}"] ${what}`);
+    const target = (was.control ? own(`[data-testid="${was.control}"]:not([disabled])`) : null) ?? own('[data-flow-focus]')
+      ?? list.querySelector<HTMLElement>(`[data-cell-index="${keyState.current.current}"]`);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    const show = () => target.scrollIntoView({ block: 'nearest' });
+    show();
+    requestAnimationFrame(show); // once more when the new lines have been measured
+  });
 
   return (
     <div
@@ -131,21 +151,21 @@ export function ShopList({ rows, cols, label, describedBy, scroller, startKey, p
       className="o3d-shop-grid"
       aria-label={label}
       aria-describedby={describedBy}
-      aria-rowcount={lines.length}
+      aria-rowcount={plan.count}
       aria-colcount={cols}
       data-testid="shop-list"
       data-cols={cols}
       data-count={rows.length}
-      style={{ height: offsets[offsets.length - 1] }}
+      style={{ height: plan.height }}
     >
-      {drawn.map((n) => (
-        <Line key={keys[n]} id={keys[n]} top={offsets[n]} onHeight={measure}>
-          <div role="row" aria-rowindex={n + 1} className="o3d-shop-line">
-            {lines[n].map((row, i) => (
-              <React.Fragment key={row.item.id}>{cell(row, { index: n * cols + i, current: n * cols + i === current, tile: cols > 1 })}</React.Fragment>
+      {plan.lines.map((line) => (
+        <Line key={line.key} id={line.key} top={line.top} onHeight={measure}>
+          <div role="row" aria-rowindex={line.at + 1} className="o3d-shop-line">
+            {line.cells.map(({ row, ...place }) => (
+              <React.Fragment key={row.item.id}>{cell(row, { ...place, tile: cols > 1 })}</React.Fragment>
             ))}
           </div>
-          {cols > 1 && lines[n].map((row, i) => {
+          {cols > 1 && line.cells.map(({ row }, i) => {
             const more = detail(row);
             return more && (
               <div key={row.item.id} role="row" className="o3d-shop-more" data-item-id={row.item.id} data-testid="shop-item-detail" data-col={i}>

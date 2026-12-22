@@ -427,6 +427,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       ref={rootRef}
       className="o3d"
       data-testid="office3d"
+      data-trying={tryMember ?? undefined}
       data-handles-escape={selected || arranging || sidePanel ? '' : undefined}
       tabIndex={-1}
       data-camera-zone={cameraReport?.focus ?? 'home'}

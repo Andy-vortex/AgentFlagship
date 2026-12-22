@@ -12,7 +12,7 @@
 // so the pictures can show the tabs that appear only when stocked. Shaped by the kernel's catalog rules; never
 // shipped, never read by the app.
 // With `sets` (block SW-G, scene shop-find only) some of the built-in items belong to sets, two are in season today and
-// three are not, whatever day it is: the seasons are laid around the day of the run.
+// three are not: on the day of packages/ui/test/fixtures/shop-counts.json (`today`), which the page is told is today.
 //
 // Prints `AF_WORLD_READY <port>`. Besides the world routes (any /api/world... path) it answers two test routes:
 //   POST /__fixture/pay     {runId, salaries: FixtureSalary[]}  one payroll, as the kernel pays a merged run
@@ -32,9 +32,10 @@ const SAMPLE_STOCK: WorldCatalogItem[] = [
   { id: 'facility.tea-room', category: 'facility', name: '茶水间（测试样品）', price: 1500, payer: 'treasury', stackable: false, assetKey: 'facility.tea-room.default' },
   { id: 'pet.cat-orange', category: 'pet', name: '橘猫（测试样品）', price: 800, payer: 'treasury', stackable: false, assetKey: 'pet.cat-orange.default' },
 ];
+const TODAY = new Date(JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/shop-counts.json', import.meta.url), 'utf8')).today + 'T12:00:00');
 const day = (from: number, to: number) => {
   const text = (offset: number) => {
-    const d = new Date(Date.now() + offset * 86_400_000);
+    const d = new Date(TODAY.getTime() + offset * 86_400_000);
     // A season never names 29 February.
     return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(Math.min(d.getDate(), 28)).padStart(2, '0')}`;
   };

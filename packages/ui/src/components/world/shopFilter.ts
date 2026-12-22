@@ -13,19 +13,46 @@ export const SHOP_SORTS: ReadonlyArray<{ id: ShopSort; label: string }> = [
   { id: 'name', label: '按名字' },
 ];
 
+/**
+ * Prices in four steps. Where they lie comes from the catalog itself: of the 164 things on sale (block K6) 63 cost at
+ * most 200, 54 up to 500, 25 up to 1,000 and 22 more than that; with the 204 of SW-E it is 80, 65, 33 and 26. So each
+ * step holds a fair part, small clothes stand apart from furniture, and decor and rooms from both.
+ */
+export const PRICE_BANDS = [
+  { id: 'to-200', label: '200 以内', over: 0, upTo: 200 },
+  { id: 'to-500', label: '201–500', over: 200, upTo: 500 },
+  { id: 'to-1000', label: '501–1,000', over: 500, upTo: 1000 },
+  { id: 'above', label: '1,000 以上', over: 1000, upTo: Infinity },
+] as const;
+export type PriceBand = (typeof PRICE_BANDS)[number]['id'];
+
+/** The step an item's price is in; null for what has no price to pay (free, or a reward). */
+export function priceBandOf(item: Pick<WorldCatalogItem, 'price' | 'payer' | 'reward'>): PriceBand | null {
+  if (item.payer === 'free' || item.reward) return null;
+  return PRICE_BANDS.find(b => item.price <= b.upTo)!.id;
+}
+
+/** The steps to offer for these items: those with something in them, and none when all are in one. */
+export function priceBandsOf(items: readonly WorldCatalogItem[]): Array<(typeof PRICE_BANDS)[number]> {
+  const there = new Set(items.map(priceBandOf));
+  const bands = PRICE_BANDS.filter(b => there.has(b.id));
+  return bands.length > 1 ? bands : [];
+}
+
 export interface ShopFilter {
   query: string;
   /** A slot, a furniture zone or a place of decor (shopModel.ts shopGroups); null: the whole tab. */
   group: string | null;
   own: 'all' | 'missing' | 'owned';
   affordable: boolean;
+  price: PriceBand | null;
   /** 'all' leaves what is out of season to 「往季」, unless somebody looks for it by name or by set. */
   season: 'all' | 'now' | 'past';
   set: string | null;
   sort: ShopSort;
 }
 
-export const NO_FILTER: ShopFilter = Object.freeze({ query: '', group: null, own: 'all', affordable: false, season: 'all', set: null, sort: 'default' });
+export const NO_FILTER: ShopFilter = Object.freeze({ query: '', group: null, own: 'all', affordable: false, price: null, season: 'all', set: null, sort: 'default' });
 
 /** One item on the shelf, with its state for the chosen member. */
 export interface ShelfRow {
@@ -51,12 +78,20 @@ const isPast = (row: ShelfRow) => row.status.kind === 'outOfSeason';
 
 /** How many of the filters behind the 「筛选」 button are on (the order is not a filter). */
 export function filterCount(f: ShopFilter): number {
-  return Number(f.own !== 'all') + Number(f.affordable) + Number(f.season !== 'all') + Number(f.set !== null);
+  return Number(f.own !== 'all') + Number(f.affordable) + Number(f.price !== null) + Number(f.season !== 'all') + Number(f.set !== null);
 }
 
 /** Whether anything hides items now. */
 export function isFiltering(f: ShopFilter): boolean {
   return filterCount(f) > 0 || f.group !== null || searchWords(f.query).length > 0;
+}
+
+/** The filters that are on, in words, for when they leave nothing: 「200 以内、买得起」. The search is not one of them. */
+export function filterWords(f: ShopFilter, groupLabel = '', setName = ''): string {
+  return [
+    f.group && groupLabel, f.set && setName && `套装「${setName}」`, PRICE_BANDS.find(b => b.id === f.price)?.label, f.affordable && '买得起',
+    f.own === 'missing' && '还没有的', f.own === 'owned' && '已拥有', f.season === 'now' && '应季限定', f.season === 'past' && '往季',
+  ].filter(Boolean).join('、');
 }
 
 const byName = new Intl.Collator('zh-Hans-CN', { numeric: true });
@@ -85,6 +120,7 @@ export function filterShelf(rows: readonly ShelfRow[], f: ShopFilter, keepId: st
     if (f.own === 'owned' && ownedCount === 0) return false;
     if (f.own === 'missing' && ownedCount > 0) return false;
     if (f.affordable && status.kind !== 'buyable') return false;
+    if (f.price && priceBandOf(item) !== f.price) return false;
     if (f.season === 'now' && (!item.availability || isPast(row))) return false;
     if (f.season === 'past' && !isPast(row)) return false;
     if (f.season === 'all' && isPast(row) && words.length === 0 && !f.set && f.own !== 'owned') return false;
@@ -145,6 +181,37 @@ export function shelfWindow(offsets: readonly number[], top: number, height: num
   const shown = new Set(keep.filter(i => i >= 0 && i < count));
   for (let i = from; i <= to; i++) shown.add(i);
   return [...shown].sort((a, b) => a - b);
+}
+
+export interface ShelfLine {
+  /** Of these very items in this many columns: a line of others is another line, measured and drawn anew. */
+  key: string;
+  top: number;
+  /** Its place among the lines, and its items with their place in the whole list. */
+  at: number;
+  cells: Array<{ row: ShelfRow; index: number; current: boolean }>;
+}
+
+/**
+ * The lines of the list to draw now, and how tall all of it is. Always among them: the line of the current item (the one
+ * with the keyboard) and those of the `pinned` ones (being bought, being tried on), wherever the scroll is.
+ */
+export function shelfPlan({ rows, cols, heights, guess, view, current, pinned }: {
+  rows: readonly ShelfRow[]; cols: number; heights: ReadonlyMap<string, number>; guess: number;
+  view: { top: number; height: number }; current: number; pinned: ReadonlyArray<string | null>;
+}): { lines: ShelfLine[]; count: number; height: number } {
+  const all = shelfRows(rows, cols);
+  const keys = all.map(line => cols + ':' + line.map(r => r.item.id).join('|'));
+  const offsets = shelfOffsets(keys.map(k => heights.get(k)), guess);
+  const keep = [current, ...pinned.map(id => (id ? rows.findIndex(r => r.item.id === id) : -1))].filter(i => i >= 0).map(i => Math.floor(i / cols));
+  return {
+    count: all.length,
+    height: offsets[offsets.length - 1],
+    lines: shelfWindow(offsets, view.top, view.height, keep).map(at => ({
+      key: keys[at], top: offsets[at], at,
+      cells: all[at].map((row, i) => ({ row, index: at * cols + i, current: at * cols + i === current })),
+    })),
+  };
 }
 
 /** The item an arrow key moves to in a list of `cols` columns; null for a key that is not the list's. */

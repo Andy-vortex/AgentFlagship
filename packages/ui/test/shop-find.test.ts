@@ -15,6 +15,7 @@ import { seasonReturnText, seasonState, seasonText, setProgress } from '../src/c
 import { decorChoiceOf } from '../src/office3d/logic/itemPreview.ts';
 
 const BUILT_IN = JSON.parse(readFileSync(new URL('./fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const COUNTS = JSON.parse(readFileSync(new URL('./fixtures/shop-counts.json', import.meta.url), 'utf8')) as typeof import('./fixtures/shop-counts.json');
 const SEASONS: Record<string, WorldCatalogItem['availability']> = {
   'apparel.head.santa-hat-red': { from: '12-01', to: '01-10' }, 'apparel.head.pumpkin-hat-orange': { from: '10-15', to: '11-02' },
   'apparel.head.flower-crown-spring': { from: '03-01', to: '05-31' },
@@ -41,10 +42,10 @@ const ids = (rows: readonly ShelfRow[]) => rows.map(r => r.item.id);
 
 test('search: name, description, tag or kind; every word, any order, full-width and spaces do not matter', () => {
   const apparel = shelf('apparel');
-  assert.deepEqual(ids(filterShelf(apparel, f({ query: '棒球帽' }))).sort(), ['black', 'blue', 'mint', 'red'].map(c => 'apparel.head.cap-' + c));
+  assert.deepEqual(ids(filterShelf(apparel, f({ query: '棒球帽' }))).sort(), COUNTS.searchCaps);
   assert.deepEqual(ids(filterShelf(apparel, f({ query: ' 帽 蓝色 棒球' }))), ['apparel.head.cap-blue']);
   const heads = filterShelf(apparel, f({ query: '头饰' }));
-  assert.equal(heads.length, 22, 'by kind, and what is out of season is found too');
+  assert.equal(heads.length, COUNTS.heads, 'by kind, and what is out of season is found too');
   const described = apparel.find(r => r.item.description)!;
   assert.ok(ids(filterShelf(apparel, f({ query: described.item.description!.slice(0, 4) }))).includes(described.item.id));
   const tagged = shelf('apparel', { catalog: { ...CATALOG, items: CATALOG.items.map(i => (i.id === 'apparel.head.cap-red' ? { ...i, tags: ['Ｆｅｓｔｉｖｅ'] } : i)) } });
@@ -138,9 +139,9 @@ test('hits in the other tabs, by tab, only while searching', () => {
 
 test('how many filters are on: not the order, not the search', () => {
   assert.equal(filterCount(f({ sort: 'name', query: '帽', group: 'head' })), 0);
-  assert.equal(filterCount(f({ affordable: true, own: 'missing', season: 'now', set: 'coder' })), 4);
+  assert.equal(filterCount(f({ affordable: true, own: 'missing', season: 'now', set: 'coder', price: 'to-200' })), 5);
   assert.equal(isFiltering(f({ sort: 'name' })), false);
-  for (const one of [{ query: '帽' }, { group: 'head' }, { affordable: true }] as const) assert.equal(isFiltering(f(one)), true);
+  for (const one of [{ query: '帽' }, { group: 'head' }, { affordable: true }, { price: 'to-200' }] as const) assert.equal(isFiltering(f(one)), true);
 });
 
 test('sets: whose things count by who pays; a set without items is not shown; retired only for who has it; no price for the whole', () => {
@@ -155,7 +156,7 @@ test('sets: whose things count by who pays; a set without items is not shown; re
   const retired = { ...CATALOG, items: CATALOG.items.map(i => (i.id === 'apparel.top.hoodie-blue' ? { ...i, retired: true } : i)) };
   assert.equal(shopSets(retired, inventory, 'a')[0].items.length, 2);
   assert.equal(shopSets(retired, inventory, 'b')[0].items.length, 3);
-  assert.deepEqual(shopSets(BUILT_IN, inventory, 'a'), [], 'today\'s catalog has none: no 套装 at all');
+  assert.deepEqual(shopSets({ ...CATALOG, sets: undefined }, inventory, 'a'), [], 'a catalog without sets: no 套装 at all');
   assert.ok(setMatches(sets[0], '忘了') && setMatches(sets[0], '耳机') && !setMatches(sets[0], '咖啡机'));
 });
 
