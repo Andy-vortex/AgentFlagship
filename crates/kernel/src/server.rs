@@ -143,6 +143,8 @@ pub struct Hub {
     next: AtomicU64,
     /// Where `world::events` hears how many members are available (`watch_team`).
     team: Mutex<Option<mpsc::UnboundedSender<i64>>>,
+    /// Held while a scheduled task hands its message over; shutdown waits for it (`schedule::tick`).
+    pub posting: tokio::sync::Mutex<()>,
     #[cfg(test)]
     taps: Mutex<Vec<mpsc::UnboundedSender<Value>>>,
 }

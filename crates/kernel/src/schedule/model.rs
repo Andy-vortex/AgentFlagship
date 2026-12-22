@@ -66,6 +66,7 @@ pub enum Reason {
 }
 
 impl Reason {
+    #[cfg(test)]
     pub const ALL: [Reason; 13] = [
         Reason::ApprovalOff,
         Reason::ApprovalPhrase,

@@ -417,8 +417,22 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
             Ok((message, attachments))
         })
         .await?;
+    begin_turn(&state, session_id, directive, attachments, &message, !parsed.plan_only && !parsed.confirm_plan);
+    Ok(json_response(StatusCode::CREATED, json!({ "message": message })))
+}
+
+/// Announces a stored user message and plans it in the background: the one way in for a message the
+/// user typed and for one a scheduled task says for them (`schedule::tick`).
+pub(crate) fn begin_turn(
+    state: &Shared,
+    session_id: String,
+    directive: crate::orchestrator::plans::UserRequest,
+    attachments: Vec<Value>,
+    message: &Value,
+    refresh_summary: bool,
+) {
     state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
-    if !parsed.plan_only && !parsed.confirm_plan {
+    if refresh_summary {
         // `maybeRefreshSessionRollingSummary`: a background checkpoint refresh.
         let (state, sid) = (state.clone(), session_id.clone());
         tokio::spawn(async move {
@@ -427,7 +441,6 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
     }
     let message_id = message["id"].as_str().unwrap_or_default().to_string();
     crate::orchestrator::plans::spawn_directive(state.clone(), session_id, directive, attachments, message_id);
-    Ok(json_response(StatusCode::CREATED, json!({ "message": message })))
 }
 
 /// `Number(text ?? fallback)` of a query parameter: an absent parameter is the fallback, an
