@@ -12,6 +12,7 @@ import { mixHex } from '../logic/lighting.ts';
 import type { ScreenTone } from '../logic/members.ts';
 import type { Bounds } from '../logic/officePlan.ts';
 import { leanGeometry } from './leanMesh.ts';
+import { hideDownFaces, wholeShadow } from './unseen.ts';
 
 export const WALL_H = 1.25;
 export const WALL_T = 0.08;
@@ -441,8 +442,8 @@ export function chairParts(): Part[] {
     box([0.32, 0.28, CHAIR_BACK.thick], T(0, SEAT + 0.16, -CHAIR_BACK.at), C.chairSeat, { cast: true }),
     // No faces where nobody can see any (up to 36 chairs stand in the largest office): the ends of the pole are in
     // the seat and the foot, the foot stands on the floor.
-    shape(new THREE.CylinderGeometry(0.022, 0.022, SEAT, 8, 1, true), T(0, SEAT / 2, 0), C.chair, { rough: 0.6, cast: true }),
-    shape(openBottom(0.14, 0.14, 0.024, 16), T(0, 0.012, 0), C.chair, { rough: 0.6, receive: true }),
+    shape(new THREE.CylinderGeometry(0.022, 0.022, SEAT, 6, 1, true), T(0, SEAT / 2, 0), C.chair, { rough: 0.6, cast: true }),
+    shape(openBottom(0.14, 0.14, 0.024, 12), T(0, 0.012, 0), C.chair, { rough: 0.6, receive: true }),
   ];
 }
 
@@ -450,13 +451,13 @@ export function chairParts(): Part[] {
 export function mugParts(): Part[] {
   return [
     shape(openBottom(0.022, 0.02, 0.06, 12), T(0, 0.03, 0), C.mug, { rough: 0.5 }),
-    shape(new THREE.TorusGeometry(0.012, 0.004, 4, 8), times(T(0.026, 0.032, 0), new THREE.Matrix4().makeRotationX(Math.PI / 2)), C.mug, { rough: 0.5 }),
+    shape(new THREE.TorusGeometry(0.012, 0.004, 3, 6), times(T(0.026, 0.032, 0), new THREE.Matrix4().makeRotationX(Math.PI / 2)), C.mug, { rough: 0.5 }),
   ];
 }
 
 /** A lamp bulb of radius 1 (instances are scaled to their radius); its glow follows the lamp level. */
 export function bulbParts(): Part[] {
-  return [shape(new THREE.SphereGeometry(1, 10, 6), new THREE.Matrix4(), C.bulb, { rough: 0.4, emissive: C.bulb, emissiveIntensity: 0.15 })];
+  return [shape(new THREE.SphereGeometry(1, 8, 4), new THREE.Matrix4(), C.bulb, { rough: 0.4, emissive: C.bulb, emissiveIntensity: 0.15 })];
 }
 
 export function bulbIntensity(lampLevel: number): number {
@@ -506,11 +507,14 @@ class Batch implements InstanceBatch {
     this.capacity = capacity;
     this.owned = owned;
     this.object.name = 'office3d-instances';
+    // Everything here stands upright (instances only turn round the y axis).
+    for (const g of owned.geometries) hideDownFaces(g);
     this.meshes = pieces.map(p => {
       const mesh = new THREE.InstancedMesh(p.geometry, p.material, Math.max(1, capacity));
       mesh.count = 0;
       mesh.castShadow = p.cast;
       mesh.receiveShadow = p.receive;
+      wholeShadow(mesh);
       mesh.matrixAutoUpdate = false;
       this.object.add(mesh);
       return mesh;
