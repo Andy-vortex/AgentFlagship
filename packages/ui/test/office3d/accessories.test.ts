@@ -11,8 +11,10 @@ import { contrastRatio, hexToRgb } from '../../src/office3d/logic/contrast.ts';
 import { ACCESSORY_MODELS } from '../../src/office3d/logic/furniture.ts';
 import { SEAT_Y } from '../../src/office3d/logic/layout.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
-import { handParts, mergeParts, modelPart, wearableParts } from '../../src/office3d/scene/accessoryShapes.ts';
+import { DEFAULT_POLAR } from '../../src/office3d/logic/cameraControl.ts';
+import { EYE_X, EYE_Y, FACE_Z, handParts, mergeParts, modelPart, wearableParts } from '../../src/office3d/scene/accessoryShapes.ts';
 import { accessoryResourceCount, dressMounted, dressPerson, holdInHand, keepHeld, loadAccessoryParts, wearOnHead, type AccessoryParts } from '../../src/office3d/scene/dress.ts';
+import { farWearableParts } from '../../src/office3d/scene/farShapes.ts';
 import { SKULL_Y } from '../../src/office3d/scene/hiddenPieces.ts';
 import { DESK_TOP } from '../../src/office3d/scene/instancing.ts';
 import { HOLD_TURN, HoldingArm, shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
@@ -97,8 +99,8 @@ test('a hat hides the hair above its rim on every character, buns and the police
     const { root, head } = person(model);
     const before = drawnBox(head);
     const full = head.geometry;
-    const hats = entries.filter(e => e.kind === 'procedural' && e.place === 'head' && ['cap', 'beanie', 'bucket-hat', 'beret', 'chef-hat', 'santa-hat', 'pumpkin-hat', 'crown'].includes(e.shape));
-    assert.equal(hats.length, 14);
+    const hats = entries.filter(e => e.kind === 'procedural' && e.place === 'head' && ['cap', 'beanie', 'bucket-hat', 'beret', 'chef-hat', 'santa-hat', 'pumpkin-hat', 'crown', 'tiger-hat', 'straw-hat'].includes(e.shape));
+    assert.equal(hats.length, 16);
     for (const hat of hats) {
       const off = wearOnHead(root, hat.key, null)!;
       const after = drawnBox(head);
@@ -143,6 +145,26 @@ test('hair bands and headphones take off the police cap and the hair band but le
   // Beard 50 + 14 and moustache 28; the other moustache is 24.
   assert.deepEqual(CHARACTER_MODELS.map(m => [nameOf(m), left(nameOf(m), mask)]).filter(([, n]) => n !== 0).sort(), [['male-b', 92], ['male-c', 24]]);
   assert.equal(left('male-a', [null, 'face.blush.pink']), 0, 'a blush hides nothing');
+});
+
+test('from the usual view the eyes, and the star glasses of the same set, look out from under the straw hat', () => {
+  const { shape, color, accent } = worn.find(e => e.key.startsWith('head.straw-hat')) as Extract<Worn, { place: 'head' }>;
+  const glasses = geometryOf(worn.find(e => e.key === 'face.glasses.star')!);
+  const spots = [-1, 1].flatMap(s => [-0.03, 0, 0.03].map(dy => new THREE.Vector3(s * EYE_X, EYE_Y + dy, FACE_Z + 0.002)));
+  const at = glasses.getAttribute('position');
+  for (let i = 0; i < at.count; i += 3) {
+    const p = new THREE.Vector3().fromBufferAttribute(at, i);
+    if (p.z > FACE_Z) spots.push(p);
+  }
+  for (const parts of [wearableParts(shape, color, accent), farWearableParts(shape, color, accent, 'light')]) {
+    const hat = new THREE.Mesh(mergeParts(parts), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    // Whoever faces the front of the room, or half to either side, is seen like this.
+    for (const turn of [-0.65, -0.3, 0, 0.3, 0.65]) {
+      const towards = new THREE.Vector3().setFromSphericalCoords(1, DEFAULT_POLAR, turn);
+      const hidden = spots.filter(p => new THREE.Raycaster(p, towards).intersectObject(hat).length > 0);
+      assert.equal(hidden.length, 0, `${hidden.length} of ${spots.length} spots behind the brim, turned by ${turn}`);
+    }
+  }
 });
 
 test('what is worn sits on the head: the head frame follows the head bone through a nod', () => {

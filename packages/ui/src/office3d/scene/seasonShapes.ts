@@ -17,6 +17,13 @@ const tile = (width: number, height: number) => new THREE.PlaneGeometry(width, h
 /** A flat disc facing +z. */
 const spot = (radius: number, sides: number) => new THREE.CircleGeometry(radius, sides);
 
+/** A hat with a wide brim, tipped to the back of the head. */
+export function pushedBack(parts: Part[]): Part[] {
+  const tip = new THREE.Matrix4().makeRotationX(-0.44).setPosition(0, 0.012, -0.02);
+  for (const p of parts) p.applyMatrix4(tip);
+  return parts;
+}
+
 export function seasonWearableParts(shape: SeasonWearableShape, color: string, accent: string): Part[] {
   switch (shape) {
     case 'tiger-hat': {
@@ -65,7 +72,8 @@ export function seasonWearableParts(shape: SeasonWearableShape, color: string, a
       return parts;
     }
     case 'straw-hat':
-      return [
+      // Worn pushed back: from above, too, the face and what is on it look out from under the brim.
+      return pushedBack([
         part(boxy(tube(0.86, 1, 1, 14)), color, [0, 0.12, 0.01], [0, 0, 0], [0.194, 0.13, 0.208]),
         part(boxy(new THREE.SphereGeometry(1, 14, 2, 0, Math.PI * 2, 0, Math.PI / 2)), color, [0, 0.182, 0.01], [0, 0, 0], [0.167, 0.034, 0.179]),
         part(boxy(tube(1.02, 1.04, 1, 14, true)), accent, [0, 0.083, 0.01], [0, 0, 0], [0.194, 0.034, 0.208]),
@@ -75,7 +83,7 @@ export function seasonWearableParts(shape: SeasonWearableShape, color: string, a
         part(new THREE.ConeGeometry(0.03, 0.055, 4).rotateZ(Math.PI / 2), accent, [0.222, 0.085, 0.045], [0, Math.PI / 2, 0.2], [1, 1, 0.5]),
         part(new THREE.ConeGeometry(0.03, 0.055, 4).rotateZ(-Math.PI / 2), accent, [0.222, 0.085, 0.0], [0, Math.PI / 2, -0.2], [1, 1, 0.5]),
         part(ball(0.014), lighten(accent, 0.3), [0.226, 0.085, 0.022]),
-      ];
+      ]);
     case 'glasses-star': {
       const y = EYE_Y;
       const z = FACE_Z + 0.004;
