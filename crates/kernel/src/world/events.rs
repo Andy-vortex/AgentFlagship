@@ -179,6 +179,7 @@ mod tests {
                 base_tier: 1,
                 rework_count: 0,
                 final_tier: 1,
+                treasury_pct: 10,
             },
             created_at: 1,
         };
