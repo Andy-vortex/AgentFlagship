@@ -96,6 +96,9 @@ export function isMadeModel(name: unknown): name is MadeModel {
   return (Object.values(MADE_MODELS) as unknown[]).includes(name);
 }
 
+/** Models with narrow gaps between their parts: a sliver of what is inside shows here and there, so all of it is drawn. */
+export const SEEN_INTO: ReadonlySet<string> = new Set([MADE_MODELS.teddy, FURNITURE_MODELS.kitchenBlender]);
+
 /** The pack's "bear" is a hunting trophy on a wall plate: wherever a teddy bear is meant, the drawn one is shown. */
 export function drawnModel(model: string): string {
   return model === FURNITURE_MODELS.bear ? MADE_MODELS.teddy : model;
