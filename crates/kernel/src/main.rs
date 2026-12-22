@@ -614,3 +614,7 @@ mod tests {
 // Local folder projects: the registry and the workspace mapping, wired in by later blocks (L4, L7).
 #[allow(dead_code)]
 mod local;
+
+// Scheduled tasks: schedule shapes and due times only, wired in by later blocks (O4c-O4e).
+#[allow(dead_code)]
+mod schedule;
