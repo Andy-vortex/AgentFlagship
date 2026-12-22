@@ -496,6 +496,74 @@ fn only_what_allows_more_is_marked() {
     assert_eq!(changes(&org("/positions/1/grants/writeScope", &json!(["src/ui/"])), &inner)[0]["fields"][0]["wider"], json!(false));
 }
 
+/// The one field that differs when `edit` is made to `base`: its name, and whether it is marked.
+fn marked(base: &Value, edit: &dyn Fn(&mut Value)) -> (String, bool) {
+    let mut next = base.clone();
+    edit(&mut next);
+    let found = changes(&draft(base), &draft(&next));
+    let fields: Vec<&Value> = found.iter().flat_map(|c| c["fields"].as_array().unwrap()).collect();
+    assert_eq!(fields.len(), 1, "{found:?}");
+    (fields[0]["field"].as_str().unwrap().into(), fields[0]["wider"] == true)
+}
+
+// R2b's acceptance, must 3: ranks, salaries and reporting lines give somebody more too, some of them
+// only while the rule that reads them is on.
+#[test]
+fn ranks_pay_and_reporting_lines_are_marked() {
+    let rules = |file: &mut Value, on: bool| file["rules"] = json!({ "subtreeDispatch": on, "reviewerOutranks": on });
+    let put = |pointer: &'static str, value: Value| move |file: &mut Value| *file.pointer_mut(pointer).unwrap() = value.clone();
+    // Three positions that allow the same: the usual one, a higher one and a better paid one.
+    let mut base = file();
+    base["positions"][0]["grants"] = grants(false);
+    for (id, name, rank, pay) in [("pos_00000000000000b1", "高级", 2, 100), ("pos_00000000000000b2", "高薪", 5, 300)] {
+        let mut more = position(id, name, 5, false);
+        (more["rank"], more["payMultiplierPct"]) = (json!(rank), json!(pay));
+        base["positions"].as_array_mut().unwrap().push(more);
+    }
+    base["members"].as_array_mut().unwrap().push(
+        json!({ "agentId": "gemini", "positionId": null, "departmentId": null, "reportsTo": null, "personalDuty": "", "limits": {} }),
+    );
+    let mut senior = base.clone();
+    senior["members"][1]["positionId"] = json!("pos_00000000000000b1");
+    let mut paid = base.clone();
+    paid["members"][1]["positionId"] = json!("pos_00000000000000b2");
+    let (plain, high, rich) = (json!("pos_0123456789abcdef"), json!("pos_00000000000000b1"), json!("pos_00000000000000b2"));
+    let (rank, codex, gemini) = ("/positions/1/rank", "/members/1/positionId", "/members/2/positionId");
+    let (codex_to, gemini_to) = ("/members/1/reportsTo", "/members/2/reportsTo");
+    // what, before, the edit, marked with both rules off, marked with both on
+    let cases: Vec<(&str, &Value, Box<dyn Fn(&mut Value)>, bool, bool)> = vec![
+        ("a higher rank", &base, Box::new(put(rank, json!(2))), true, true),
+        ("a lower rank", &base, Box::new(put(rank, json!(8))), false, true),
+        ("to a higher position", &base, Box::new(put(codex, high)), true, true),
+        ("to a lower position", &senior, Box::new(put(codex, plain.clone())), false, true),
+        ("to a better paid position", &base, Box::new(put(codex, rich.clone())), true, true),
+        ("to a worse paid position", &paid, Box::new(put(codex, plain.clone())), false, false),
+        ("a first position", &base, Box::new(put(gemini, plain)), false, true),
+        ("a first position, better paid", &base, Box::new(put(gemini, rich)), true, true),
+        ("below somebody", &base, Box::new(put(gemini_to, json!("codex"))), false, true),
+        ("below the user", &base, Box::new(put(gemini_to, json!("~user"))), false, false),
+        ("below nobody any more", &base, Box::new(put(codex_to, Value::Null)), false, false),
+    ];
+    for (what, from, edit, off, on) in cases {
+        for (both, wider) in [(false, off), (true, on)] {
+            let mut from = from.clone();
+            rules(&mut from, both);
+            assert_eq!(marked(&from, &*edit).1, wider, "{what}, rules {both}");
+        }
+    }
+    // Below the same people as before, only nearer: nobody may send it more.
+    rules(&mut base, true);
+    base["members"][2]["reportsTo"] = json!("codex");
+    assert_eq!(marked(&base, &put(gemini_to, json!("claude"))), ("reportsTo".into(), false));
+    // A rule that comes with the file restricted nobody before it.
+    let mut off = base.clone();
+    rules(&mut off, false);
+    let mut next = base.clone();
+    next["positions"][1]["rank"] = json!(8);
+    let (_, position) = fields(&changes(&draft(&off), &draft(&next)), "position", Some("pos_0123456789abcdef"));
+    assert_eq!(position, [("rank".into(), json!(5), json!(8), false)]);
+}
+
 // R2b (R2's acceptance, suggestion 1): names are stored composed, and other text as it was typed.
 #[test]
 fn names_are_composed() {

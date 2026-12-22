@@ -32,8 +32,8 @@ pub const MEMBERS_MAX: usize = 500;
 pub const DUTY_ITEMS_MAX: usize = 5;
 pub const DUTY_TAGS_MAX: usize = 8;
 pub const WRITE_SCOPES_MAX: usize = 20;
-/// `exportBytes`: the largest file an import reads. As much as a request may carry, so whatever
-/// could be stored can be exported and imported again.
+/// `exportBytes`: the largest file an import reads. As much as a request may carry: only
+/// an organization stored right at that size can come out a little longer and be refused again.
 pub const EXPORT_BYTES: usize = 2_097_152;
 
 /// `ORG_BADGES`.

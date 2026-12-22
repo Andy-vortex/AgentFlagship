@@ -46,7 +46,7 @@ export const ORG_LIMITS = {
   positions: { min: 1, max: 32 },             // ruling: presets may be deleted, but one position must remain
   departments: { max: 32 },
   members: { max: 500 },                      // rows of the assignment table; far more than anybody has, and keeps a write quick
-  exportBytes: 2097152,                       // as much as a request may carry, so every stored organization can be exported and imported again
+  exportBytes: 2097152,                       // as much as a request may carry; only an organization stored right at that size can be a little longer as a file, which an import then refuses
 } as const;
 
 /** What a position is for (P16). Only text and focusRoles reach prompts; tags are shown only. */
@@ -318,8 +318,11 @@ export interface OrgImportField {
   after: OrgImportValue;
   /**
    * Allows more than before: a permission, role, folder or larger limit is added, a rule is switched off, the salary
-   * multiplier rises, or a member's position allows something its last one did not. In an added position: it
-   * may lead, review or be dispatched through MCP, may write anywhere, or earns more than 100 %.
+   * multiplier or the rank rises, or a member's position allows something its last one did not, ranks higher or
+   * earns more. While 'rules.reviewerOutranks' is on before and after, also a rank that falls (more members
+   * outrank it) and a first position (it outranks more); while 'rules.subtreeDispatch' is, also a 'reportsTo' that
+   * puts the member below someone it was not below. In an added position: it may lead, review or be dispatched
+   * through MCP, may write anywhere, or earns more than 100 %.
    */
   wider: boolean;
 }

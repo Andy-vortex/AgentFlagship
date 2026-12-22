@@ -9,18 +9,21 @@
 //! with every change, and the import itself once the user has seen them.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::Serialize;
 use serde::de::{DeserializeOwned, DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
 
-use super::model::{self, Department, Draft, Member, Position, Problem, Rules};
+use super::model::{self, Department, Draft, Member, Position, Problem, Rules, USER_NODE};
 
 /// `ORG_EXPORT_FORMAT`.
 pub const FORMAT: &str = "agentflagship-org-v1";
 /// What every version of the format starts with.
 const FORMAT_FAMILY: &str = "agentflagship-org-v";
+/// The rank of a member without a position, as in `diagnose`: nobody is lower.
+const LOWEST_RANK: i64 = 9;
 /// The document itself nests five deep (`positions[0].grants.roles`).
 const MAX_DEPTH: usize = 8;
 /// The fields of the document that hold others: what the place of a refusal is made of.
@@ -225,7 +228,7 @@ fn strings(value: &Value) -> Vec<&str> {
     value.as_array().into_iter().flatten().filter_map(Value::as_str).collect()
 }
 
-/// Whether `after` allows more than `before` in one field. Text and order never do.
+/// Whether `after` allows more than `before` in one field. Text and order never do; a rank is `rank_gives`.
 fn allows_more(field: &str, before: &Value, after: &Value) -> bool {
     match field.rsplit('.').next().unwrap_or(field) {
         "roles" => strings(after).iter().any(|role| !strings(before).contains(role)),
@@ -322,8 +325,13 @@ pub fn changes(old: &Draft, new: &Draft) -> Vec<Value> {
         change("rules", None, Some(flat(&Wrapped { rules: old.rules })), Some(flat(&Wrapped { rules: new.rules })), allows_more)
             .into_iter()
             .collect();
-    let position = |name: &str, before: &Value, after: &Value, added: bool| {
-        if added { stands_out(name, after) } else { allows_more(name, before, after) }
+    // A rule that is off now restricts nobody, and one that goes is marked itself.
+    let outranks = old.rules.reviewer_outranks && new.rules.reviewer_outranks;
+    let subtree = old.rules.subtree_dispatch && new.rules.subtree_dispatch;
+    let position = |name: &str, before: &Value, after: &Value, added: bool| match (added, before.as_i64(), after.as_i64()) {
+        (true, ..) => stands_out(name, after),
+        (false, Some(before), Some(after)) if name == "rank" => rank_gives(before, after, outranks),
+        _ => allows_more(name, before, after),
     };
     found.extend(rows(
         "position",
@@ -342,13 +350,16 @@ pub fn changes(old: &Draft, new: &Draft) -> Vec<Value> {
         fields["departmentId"] = json!({ "id": m.department_id, "name": department });
         fields
     };
+    let (above_old, above_new) = (superiors(old), superiors(new));
     let mut members = rows(
         "member",
         (&old.members, &new.members),
         |m| &m.agent_id,
         member,
-        |id, name, before, after| {
-            if name == "positionId" { gives_more(old, new, id) } else { allows_more(name, before, after) }
+        |id, name, before, after| match name {
+            "positionId" => gives_more(old, new, id, outranks),
+            "reportsTo" => subtree && !chain(&above_new, id).is_subset(&chain(&above_old, id)),
+            _ => allows_more(name, before, after),
         },
     );
     // Compared by id, told by name.
@@ -368,15 +379,47 @@ struct Wrapped {
     rules: Rules,
 }
 
-/// Whether member `id` may do more with its new position than with its old one. Without a position
-/// nothing is restricted.
-fn gives_more(old: &Draft, new: &Draft, id: &str) -> bool {
-    let grants = |org: &Draft| -> Option<Map<String, Value>> {
+/// Whether a rank that changes gives anybody more: a higher one (a smaller number) does, and while a
+/// reviewer has to outrank those who worked (G2), so does a lower one, as more members outrank it.
+fn rank_gives(before: i64, after: i64, outranks: bool) -> bool {
+    after < before || (outranks && after != before)
+}
+
+/// Who each member reports to.
+fn superiors(org: &Draft) -> HashMap<&str, &str> {
+    org.members.iter().filter_map(|m| Some((m.agent_id.as_str(), m.reports_to.as_deref()?))).collect()
+}
+
+/// Everybody `id` is below, who as supervisor may send it tasks under G1. There is no circle: `Draft::check`.
+fn chain<'a>(above: &HashMap<&'a str, &'a str>, id: &str) -> HashSet<&'a str> {
+    let mut found = HashSet::new();
+    let mut at = above.get(id);
+    while let Some(to) = at.filter(|to| **to != USER_NODE) {
+        if !found.insert(*to) {
+            break;
+        }
+        at = above.get(to);
+    }
+    found
+}
+
+/// Whether member `id` gets more from its new position than from its old one: a permission, a higher
+/// rank or a higher salary. Without a position nothing is restricted, the salary is the usual one and
+/// the rank the lowest, which matters only while G2 is on (`outranks`).
+fn gives_more(old: &Draft, new: &Draft, id: &str, outranks: bool) -> bool {
+    let held = |org: &Draft| -> Option<Position> {
         let held = org.members.iter().find(|m| m.agent_id == id)?.position_id.as_ref()?;
-        org.positions.iter().find(|p| p.id == *held).map(flat)
+        org.positions.iter().find(|p| p.id == *held).cloned()
     };
-    let Some(before) = grants(old) else { return false };
-    let after = grants(new);
+    let (before, after) = (held(old), held(new));
+    let pay = |position: &Option<Position>| position.as_ref().map_or(100, |p| p.pay_multiplier_pct);
+    let rank = |position: &Option<Position>| position.as_ref().map_or(LOWEST_RANK, |p| p.rank);
+    let ranked = outranks || (before.is_some() && after.is_some());
+    if pay(&after) > pay(&before) || (ranked && rank_gives(rank(&before), rank(&after), outranks)) {
+        return true;
+    }
+    let Some(before) = before.as_ref().map(flat) else { return false };
+    let after = after.as_ref().map(flat);
     let nothing = json!({
         "grants.canSupervise": true, "grants.canReview": true, "grants.canWrite": true, "grants.roles": ["design", "implement", "verify", "docs"],
         "grants.autoDispatch": true, "grants.advisable": true, "grants.mentionable": true, "grants.mcpDispatchable": true,
