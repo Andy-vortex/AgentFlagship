@@ -122,7 +122,7 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
           </div>
           {item.description && <div className="o3d-panel__note" data-testid="shop-item-about">{item.description}</div>}
           <div className="o3d-panel__note">
-            {item.reward ? '不出售' : item.payer === 'free' ? '免费' : `${formatCoinAmount(item.price, currency)} · ${payerKindText(item)}`}
+            {item.reward ? '不出售' : item.payer === 'free' ? '免费' : <><span className="o3d-shop-item__price">{formatCoinAmount(item.price, currency)}</span> · {payerKindText(item)}</>}
             {placeholder && ' · 外观制作中，暂以默认样式摆放'}
             {soon && <span data-testid="shop-item-equip-soon"> · 穿戴即将开放</span>}
           </div>

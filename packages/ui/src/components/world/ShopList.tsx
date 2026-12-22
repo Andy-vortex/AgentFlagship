@@ -90,7 +90,8 @@ export function ShopList({ rows, cols, label, describedBy, scroller, startKey, p
 
   // Native listeners, like the ledger's list: the keys move the current item, focus anywhere in an item makes it that.
   const keyState = useRef({ rows, cols, current });
-  useEffect(() => { keyState.current = { rows, cols, current }; });
+  // In a layout effect and before the one that moves the focus, which reads where the current item is now.
+  useLayoutEffect(() => { keyState.current = { rows, cols, current }; });
   useEffect(() => {
     const list = listRef.current;
     if (!list) return;

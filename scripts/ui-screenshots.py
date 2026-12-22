@@ -1050,8 +1050,10 @@ def scene_shop_find(s):
         page.keyboard.press('/')
         page.keyboard.type('耳机')
         page.keyboard.press('ArrowDown')
-        assert focused('data-item-id') == 'apparel.head.headphones-black', focused('data-item-id')
+        assert focused('data-item-id') == 'apparel.head.headphones-white', focused('data-item-id')
         page.keyboard.press('ArrowRight')
+        assert focused('data-item-id') == 'apparel.head.headphones-black', focused('data-item-id')
+        page.keyboard.press('ArrowLeft')
         assert focused('data-item-id') == 'apparel.head.headphones-white', focused('data-item-id')
         spoken = focused('aria-label')
         assert '白色耳机' in spoken and '头饰' in spoken and '300 金币' in spoken and '可以买' in spoken, spoken
