@@ -2,8 +2,8 @@
 // one; the name beside it says which. test/shop-tabs.test.ts checks that no item to hold, wear or put up falls through.
 import {
   Archive, Armchair, Award, BedSingle, Bird, BookOpen, Box, Cat, ChefHat, Circle, Coffee, Crown, CupSoda, DoorOpen, Fan, Flower2, Glasses, HardHat, Headphones, Heart,
-  Laptop, LampDesk, LampFloor, Leaf, Library, Microwave, Notebook, PackageOpen, PartyPopper, Rabbit, Radio, Refrigerator, Sandwich, Shirt, Signpost, Smile, Sofa,
-  Speaker, Sprout, Star, Tablet, Table2, ToyBrick, Trash2, Trophy, Tv, Wine, type LucideIcon,
+  Laptop, LampDesk, LampFloor, Leaf, Library, Microwave, Notebook, PackageOpen, PartyPopper, PawPrint, Rabbit, Radio, Refrigerator, Sandwich, Shirt, Signpost, Smile, Sofa,
+  Speaker, Sprout, Star, Tablet, Table2, Trash2, Trophy, Tv, Wine, type LucideIcon,
 } from 'lucide-react';
 import type { WorldCatalogItem } from '@agent-office/shared/world';
 
@@ -17,7 +17,7 @@ const BY_ID: ReadonlyArray<readonly [RegExp, LucideIcon]> = [
   [/^furniture\..*sofa/, Sofa], [/^furniture\.(recliner)/, BedSingle], [/^furniture\..*(chair|stool|bench|ottoman)/, Armchair],
   [/^furniture\.(kitchen-bar|blender)/, Wine], [/^furniture\.coffee-machine/, Coffee], [/^furniture\..*table/, Table2],
   [/^furniture\..*fridge/, Refrigerator], [/^furniture\.microwave/, Microwave], [/^furniture\.toaster/, Sandwich], [/^furniture\.laptop/, Laptop],
-  [/^furniture\.trashcan/, Trash2], [/^furniture\.teddy/, ToyBrick], [/^furniture\.coat-rack/, Shirt], [/^furniture\.box-open/, PackageOpen], [/^furniture\.box/, Box],
+  [/^furniture\.trashcan/, Trash2], [/^furniture\.teddy/, PawPrint], [/^furniture\.coat-rack/, Shirt], [/^furniture\.box-open/, PackageOpen], [/^furniture\.box/, Box],
   [/^apparel\.hand\.(mug|thermos)/, Coffee], [/^apparel\.hand\.bubble/, CupSoda], [/^apparel\.hand\.tablet/, Tablet], [/^apparel\.hand\.notebook/, Notebook],
   [/^apparel\.hand\.book/, BookOpen], [/^apparel\.hand\.fan/, Fan], [/^apparel\.hand\.balloon/, PartyPopper],
   [/^apparel\.desk\.trophy/, Trophy], [/^apparel\.desk\.duck/, Bird], [/^apparel\.desk\./, Sprout],
