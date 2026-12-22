@@ -433,7 +433,8 @@ describe('windows long worker prompt pre-flight and refusal (O3-F1)', { skip: sk
     ];
     const { kernel, events, promptLog, kernelBin } = await setupCaseKernel(t, reworkWorkers);
     const cal = await calibrate(kernel, events, promptLog, kernelBin, SUPERVISOR, 'ascii', 'cal-aa');
-    const { payloadLen, predictedUnits } = cal.solvePayloadLen(BUDGET - 600, 'run-zz');
+    // The prediction leaves out what naming a file adds to every attempt (the target list and the delivery hint, about 770).
+    const { payloadLen, predictedUnits } = cal.solvePayloadLen(BUDGET - 1250, 'run-zz');
     // The rework reason, the last receipt and its checks each quote the missing path, so a long one makes attempt 2 grow.
     const wanted = ` packages/${'d'.repeat(220)}.md`;
     const full = makePayload('ascii', payloadLen, 'run-zz');
