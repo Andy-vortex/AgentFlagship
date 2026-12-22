@@ -17,17 +17,17 @@ FREE = """id => {
 
 
 def settled(page, member):
-    """The box once neither the person nor the camera is on the way any more (breathing moves it by a pixel or two)."""
-    last, still = None, 0
+    """The box once neither the person nor the camera is on the way any more: for a second nothing goes anywhere, though
+    whoever stands there still breathes, looks about and moves their arms a little."""
+    seen = []
     for _ in range(80):
         page.wait_for_timeout(150)
         now = page.evaluate(FREE, member)
-        same = last and now and all(abs(now['at'][k] - last['at'][k]) < 2.5 for k in now['at'])
-        still = still + 1 if same else 0
-        if still >= 6:
+        seen = [*seen[-7:], now] if now else []
+        spread = [max(s['at'][k] for s in seen) - min(s['at'][k] for s in seen) for k in ('left', 'top', 'right', 'bottom')] if seen else []
+        if len(seen) == 8 and max(spread) < 14:
             return now
-        last = now
-    raise AssertionError(f'{member} never came to rest: {last}')
+    raise AssertionError(f'{member} never came to rest: {[s["at"] for s in seen]}')
 
 
 def check_wardrobe_in_view(browser, url, tmp, out, world_page):
