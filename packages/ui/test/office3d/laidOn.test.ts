@@ -78,7 +78,7 @@ test('the carved face lies on the big pumpkin and is in the picture both from th
   const big = triangles(parts[0]);
   for (const p of face) {
     const [low, high] = gaps(triangles(p), big);
-    assert.ok(low > 0 && high <= LIFT + 1e-6, `${low} .. ${high}`);
+    assert.ok(low > 0 && high < 0.003, `${low} .. ${high}`);
   }
   // Looked at from the front, and from the front right and above (the usual view): nothing in the way, no part turned away.
   const solid = parts.filter(p => !face.includes(p)).flatMap(triangles);
