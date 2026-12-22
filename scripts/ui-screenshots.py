@@ -1002,7 +1002,10 @@ def scene_furniture(s):
         s.world.call('POST', '/__fixture/pay', {'runId': 'run-furniture', 'salaries': [
             {'taskId': f'furniture-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-furniture'}
             for n in range(600)]})
-        for n, item_id in enumerate(['room.open-plan', 'room.lounge', 'room.meeting-room'] + items):
+        # The scenes before this one share the world: the milestone banner's has bought the first room already.
+        owned = {o['itemId'] for o in s.world.call('GET', '/api/world')['inventory']}
+        rooms = [r for r in ('room.open-plan', 'room.lounge', 'room.meeting-room') if r not in owned]
+        for n, item_id in enumerate(rooms + items):
             s.world.call('POST', '/api/world/purchases', {'itemId': item_id, 'payer': {'kind': 'treasury'}, 'requestId': f'furniture-buy-{n:03d}'})
         s.pump()
         open_3d(s)
