@@ -1,0 +1,203 @@
+// Local folder projects as the UI knows them, and the folder being opened. Events
+// (LOCAL_PROJECT_UPDATED) are the source of truth; an answer to a request is used only when no event
+// about that project arrived while it was under way, because the two travel on different connections.
+import { create } from 'zustand';
+import type { LocalFolderInspection, LocalProject, LocalProjectReport, LocalProjectServerEvent, UpdateLocalProjectRequest } from '@agent-office/shared';
+import type { LocalFolderApi } from './api.ts';
+import { ASK_TITLE, CONSENT_TITLE, askLines, consentLines, textHash } from './model.ts';
+
+/** The panel: opened for a picked folder (`openAfter`) or for the report of an existing project. */
+export interface FolderFlow {
+  path: string;
+  inspection: LocalFolderInspection | null;
+  projectId: string | null;
+  report: LocalProjectReport | null;
+  /** Put away while the import goes on; it comes back when the import ends. */
+  hidden: boolean;
+  /** A request is under way. */
+  busy: boolean;
+  error: unknown;
+}
+
+export interface LocalFolderState {
+  projects: Record<string, LocalProject>;
+  flow: FolderFlow | null;
+  load(): Promise<void>;
+  receive(event: LocalProjectServerEvent): void;
+  /** A folder the user picked. Calls `openProject` at once for Git projects and folders already imported. */
+  pick(path: string): Promise<void>;
+  recheck(): Promise<void>;
+  agree(): Promise<void>;
+  answer(): Promise<void>;
+  /** Import or refresh again, after changing the rules when `change` is given. */
+  again(change?: UpdateLocalProjectRequest | null): Promise<void>;
+  cancel(): Promise<void>;
+  /** The user does not want the folder after all: removes the record (there is no copy yet) and closes. */
+  giveUp(): Promise<void>;
+  /** Drops the open question of a project that already has a copy. */
+  keepOld(): Promise<void>;
+  open(): Promise<void>;
+  showReport(project: LocalProject): Promise<void>;
+  show(): void;
+  close(): void;
+}
+
+export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: string) => Promise<void>) {
+  /** Events seen per project; a request compares before and after. */
+  const seen = new Map<string, number>();
+  const count = (id: string) => seen.get(id) ?? 0;
+
+  return create<LocalFolderState>((set, get) => {
+    const patch = (change: Partial<FolderFlow>) => set(s => (s.flow ? { flow: { ...s.flow, ...change } } : {}));
+    const put = (project: LocalProject) => set(s => ({ projects: { ...s.projects, [project.id]: project } }));
+    const drop = (id: string) => set(s => {
+      const projects = { ...s.projects };
+      delete projects[id];
+      return { projects };
+    });
+    /** One request of the panel: `busy` while it runs, its error shown there. Ignored once the panel moved on. */
+    const step = async (work: (flow: FolderFlow) => Promise<void>) => {
+      const flow = get().flow;
+      if (!flow || flow.busy) return;
+      patch({ busy: true, error: null });
+      const path = flow.path;
+      try {
+        await work(flow);
+        if (get().flow?.path === path) patch({ busy: false });
+      } catch (error) {
+        if (get().flow?.path === path) patch({ busy: false, error });
+      }
+    };
+    const accept = async (id: string, request: () => Promise<{ project: LocalProject }>) => {
+      const before = count(id);
+      const { project } = await request();
+      if (count(id) === before) put(project);
+    };
+    const loadReport = async (id: string) => {
+      const before = count(id);
+      const detail = await api.detail(id);
+      if (count(id) === before) put(detail.project);
+      if (get().flow?.projectId === id) patch({ report: detail.report });
+    };
+    const inspect = async (path: string) => {
+      const inspection = await api.inspect(path);
+      if (get().flow?.path !== path) return;
+      if (inspection.kind === 'git' || inspection.project?.hasCopy) {
+        if (inspection.project) put(inspection.project);
+        set({ flow: null });
+        await openProject(inspection.project?.path ?? path);
+        return;
+      }
+      if (inspection.project) put(inspection.project);
+      patch({ inspection, projectId: inspection.project?.id ?? null });
+      if (inspection.project) await loadReport(inspection.project.id);
+    };
+    const fresh = (path: string): FolderFlow =>
+      ({ path, inspection: null, projectId: null, report: null, hidden: false, busy: false, error: null });
+    const current = () => {
+      const id = get().flow?.projectId;
+      return id ? get().projects[id] : undefined;
+    };
+
+    return {
+      projects: {},
+      flow: null,
+      load: async () => {
+        const before = new Map(seen);
+        const { projects } = await api.list();
+        set(s => {
+          const next: Record<string, LocalProject> = {};
+          for (const p of projects) next[p.id] = p;
+          // Projects an event spoke about meanwhile keep what the event said, gone ones included.
+          for (const [id, n] of seen) {
+            if (n === (before.get(id) ?? 0)) continue;
+            if (s.projects[id]) next[id] = s.projects[id];
+            else delete next[id];
+          }
+          return { projects: next };
+        });
+        const project = current();
+        const flow = get().flow;
+        // The import ended while the connection was down.
+        if (flow?.projectId && project && !project.progress && (flow.hidden || !flow.report)) {
+          patch({ hidden: false });
+          await loadReport(project.id);
+        }
+      },
+      receive: ({ id, project }) => {
+        seen.set(id, count(id) + 1);
+        const was = get().projects[id];
+        if (!project) {
+          drop(id);
+          if (get().flow?.projectId === id && !get().flow?.busy) set({ flow: null });
+          return;
+        }
+        put(project);
+        if (get().flow?.projectId === id && !project.progress && was?.progress) {
+          patch({ hidden: false });
+          void loadReport(id).catch(error => patch({ error }));
+        }
+      },
+      pick: async path => {
+        set({ flow: fresh(path) });
+        await step(() => inspect(path));
+      },
+      recheck: () => step(flow => inspect(flow.path)),
+      agree: () => step(async flow => {
+        const { path, inspection } = flow;
+        if (!inspection) return;
+        const hash = await textHash(CONSENT_TITLE, consentLines(path, inspection.dataDir));
+        const { project } = await api.create({ path, consent: { accepted: true, textHash: hash } });
+        if (!count(project.id)) put(project);
+        patch({ projectId: project.id });
+        // It may have ended before the answer came.
+        if (!get().projects[project.id]?.progress) await loadReport(project.id);
+      }),
+      answer: () => step(async () => {
+        const project = current();
+        if (!project?.ask) return;
+        const ask = project.ask;
+        const hash = await textHash(ASK_TITLE, askLines(project));
+        await accept(project.id, () => api.answer(project.id, { askId: ask.id, accepted: true, textHash: hash }));
+      }),
+      again: change => step(async () => {
+        const project = current();
+        if (!project) return;
+        if (change) await accept(project.id, () => api.update(project.id, change));
+        await accept(project.id, () => api.refresh(project.id));
+      }),
+      cancel: () => step(async () => {
+        const project = current();
+        if (project) await accept(project.id, () => api.cancel(project.id));
+      }),
+      giveUp: () => step(async () => {
+        const project = current();
+        if (project && !project.hasCopy) {
+          await api.remove(project.id);
+          drop(project.id);
+        }
+        set({ flow: null });
+      }),
+      keepOld: () => step(async () => {
+        const project = current();
+        if (!project) return;
+        await accept(project.id, () => api.cancel(project.id));
+        await loadReport(project.id);
+      }),
+      open: () => step(async flow => {
+        await openProject(current()?.path ?? flow.path);
+        set({ flow: null });
+      }),
+      showReport: async project => {
+        set({ flow: { ...fresh(project.path), projectId: project.id } });
+        await step(() => loadReport(project.id));
+      },
+      show: () => patch({ hidden: false }),
+      close: () => {
+        // While something runs, closing only puts the panel away.
+        if (current()?.progress) patch({ hidden: true });
+        else set({ flow: null });
+      },
+    };
+  });
+}

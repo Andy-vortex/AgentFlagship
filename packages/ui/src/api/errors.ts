@@ -74,6 +74,15 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   DELIVERY_CONFLICT: { hint: '交付的现场已经变化，刷新后重新核对。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
   INTERNAL_ERROR: { reason: '本地服务处理时出错了', withServer: true, hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' },
+  // Local folder projects (packages/shared/src/local-projects.ts LOCAL_PROJECT_ERROR_CODES).
+  INVALID_LOCAL_PROJECT: { reason: '这个文件夹或设置用不了', withServer: true, hint: '按提示改一下再试。' },
+  LOCAL_PROJECT_NOT_FOUND: { reason: '这个本地文件夹项目已经不存在', hint: '重新打开这个文件夹。' },
+  LOCAL_PROJECT_EXISTS: { reason: '这个文件夹已经导入过了', hint: '关掉这个窗口，再打开一次这个文件夹。' },
+  LOCAL_PROJECT_BUSY: { reason: '这个文件夹正在导入或刷新', hint: '等它做完，或先取消。' },
+  LOCAL_PROJECT_ASK_GONE: { reason: '这次确认已经用过或过期了', hint: '重新导入，再看一次最新的大小。' },
+  LOCAL_PROJECT_DELETE_FAILED: { reason: '内部副本没有删干净', hint: '关掉可能占用它的程序，再删一次。你的文件夹没有动过。' },
+  LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '重新打开它，会按 Git 项目处理。' },
+  GIT_MISSING: { reason: '这台电脑还没有装 Git，或版本太旧', hint: '装好 2.31 或更新的 Git 后再试。' },
   // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).
   WORLD_LEDGER_CORRUPT: { reason: '小世界的账本和余额对不上，暂时停用', hint: '其他功能不受影响；重启应用后再看，仍然这样的话展开详情反馈给我们。' },
   INVALID_WORLD_PROFILE: { reason: '办公室名字不符合要求', withServer: true, hint: '名字要 1 到 24 个字，不能换行。' },

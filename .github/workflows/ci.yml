@@ -491,6 +491,8 @@ jobs:
         run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-rc-browser.py "$RUNNER_TEMP/verify-flow/rc"'
       - name: verify-workbench-browser (Rust kernel)
         run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-workbench-browser.py "$RUNNER_TEMP/verify-flow/workbench"'
+      - name: verify-local-folder-browser (Rust kernel)
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-local-folder-browser.py "$RUNNER_TEMP/verify-flow/local-folder"'
       - name: verify-plugins-browser (Rust kernel)
         run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-plugins-browser.py "$RUNNER_TEMP/verify-flow/plugins"'
       - name: Keep the flow screenshots of a failed run

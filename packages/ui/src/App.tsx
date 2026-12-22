@@ -1,4 +1,3 @@
-import { openProject } from './components/ProjectWorkbench';
 import React, { useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { AttachmentPreviewModal } from './components/AttachmentPreviewModal';
@@ -32,6 +31,8 @@ import {
   shouldAutoCollapseLeftRail as computeAutoCollapseLeftRail,
 } from './utils/layoutBounds.ts';
 import { useWorldSync } from './world/hooks';
+import { useLocalFolders } from './localFolder';
+import { LocalFolderDialog } from './components/LocalFolderDialog';
 
 const InspectorPane = deferredPanel('监视栏', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
 const SettingsModal = deferredPanel('设置', () => import('./components/SettingsModal').then(m=>m.SettingsModal));
@@ -126,7 +127,7 @@ export const App: React.FC = () => {
         void (async () => {
           const dir = await pickWorkspaceDirectory();
           if (!dir) return;
-          await openProject(dir);
+          await useLocalFolders.getState().pick(dir);
         })();
       } else if (action === 'open-settings') {
         openSettings('cli');
@@ -391,6 +392,7 @@ export const App: React.FC = () => {
       {/* 全局指令面板、抽屉与精密模态框 */}
       <CommandPaletteModal />
       <HistoryDrawer />
+      <LocalFolderDialog />
       <MemberProfileHost />
       <OnDemandSettings />
       <AttachmentPreviewModal />
