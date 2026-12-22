@@ -451,11 +451,6 @@ jobs:
           google-chrome --version
       - name: verify-desk-browser (Rust kernel)
         run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-desk-browser.py "$RUNNER_TEMP/verify-desk/rust"'
-      # 20 people in the 3D office: draw calls, triangles, geometries, textures, programs and texture
-      # bytes against the caps in scripts/office3d-budget.json (counts only, no frame rate). Node drives
-      # the same Google Chrome over the DevTools protocol; the report is printed in this step's log.
-      - name: verify-office3d-perf (Rust kernel)
-        run: node scripts/verify-office3d-perf.mjs "$RUNNER_TEMP/verify-desk/office3d-perf-rust"
       # Undoable delete and Chinese errors with the kernel gone; screenshots go with the desk ones on failure.
       - name: verify-errors-browser (Rust kernel)
         run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-errors-browser.py "$RUNNER_TEMP/verify-desk/errors-rust"'
@@ -502,8 +497,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The office's speech bubbles and the inspector's coloured diffs, set up like verify-desk-browser. A job
-  # of its own because verify-desk-browser already runs close to its time limit.
+  # The office's speech bubbles and the inspector's coloured diffs, set up like verify-desk-browser and
+  # run beside it.
   verify-view-browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -566,5 +561,65 @@ jobs:
         with:
           name: verify-view-browser
           path: ${{ runner.temp }}/verify-view
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The 3D office's drawing counts, set up like verify-desk-browser (no Playwright: Node drives Chrome itself).
+  # Time limit: 1171 s for the script (run 51030094585) and about 150 s of setup make 22 minutes; doubled
+  # for slow runners and for scenes still to come.
+  verify-office3d-perf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GIT_AUTHOR_NAME: AgentFlagship CI
+      GIT_AUTHOR_EMAIL: ci@example.invalid
+      GIT_COMMITTER_NAME: AgentFlagship CI
+      GIT_COMMITTER_EMAIL: ci@example.invalid
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Build the Rust kernel (release)
+        run: cargo build --release --locked -p agentflagship-kernel
+      - name: Build the UI
+        run: pnpm --filter "@agent-office/ui..." build
+      - name: Install CJK fonts (the UI is Chinese; the Ubuntu image has none)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk
+          fc-list :lang=zh family | sort -u | head -5
+      # 20 people in the 3D office: draw calls, triangles, geometries, textures, programs and texture
+      # bytes against the caps in scripts/office3d-budget.json (counts only, no frame rate). Node drives
+      # the runner's Google Chrome over the DevTools protocol; the report is printed in this step's log.
+      - name: verify-office3d-perf (Rust kernel)
+        run: node scripts/verify-office3d-perf.mjs "$RUNNER_TEMP/verify-office3d-perf"
+      - name: Keep the report and pictures of a failed run
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verify-office3d-perf
+          path: ${{ runner.temp }}/verify-office3d-perf
           if-no-files-found: ignore
           retention-days: 14
