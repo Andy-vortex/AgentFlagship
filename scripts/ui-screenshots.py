@@ -572,8 +572,8 @@ def scene_shop(s):
 
 def scene_shop_tabs(s):
     """U14: with the fake world's sample stock (World(stocked=True)) the 个人装备, 设施 and 宠物 tabs show; milestone
-    rewards say 里程碑奖励 instead of 买; a hand-held mug, once bought, says its wearing is not open yet instead of a
-    「现在换上」 that does nothing (and nothing is sent to the equipment route)."""
+    rewards say 里程碑奖励 instead of 买; a hand-held mug and a chair, once bought, go on with 「现在换上」 and come off
+    again in 换装 (U0: the equipment routes take all nine slots)."""
     def body(scene):
         open_3d(s)
         tid(s, 'office3d-shop-btn').click()
@@ -598,30 +598,48 @@ def scene_shop_tabs(s):
         expect(crown.get_by_test_id('shop-buy')).to_have_count(0)
         crown.scroll_into_view_if_needed()
         each_theme(s, lambda theme: s.shot(scene, f'shop-tabs-reward-{theme}-1440'))
-        # The hand-held mug: bought from the member's wallet; wearing it is not open yet and says so.
+        # The hand-held mug: bought from the member's wallet and put on at once.
+        def buy_and_use(row, done):
+            expect(row.get_by_test_id('shop-item-equip-soon')).to_have_count(0)
+            row.get_by_test_id('shop-buy').click()
+            row.get_by_test_id('shop-confirm-buy').click()
+            expect(row.get_by_test_id('shop-result')).to_be_visible()
+            s.pump()
+            row.get_by_test_id('shop-equip-now').click()
+            expect(row.get_by_test_id('shop-result')).to_contain_text(done)
+            s.pump()
+            row.scroll_into_view_if_needed()
         mug = s.page.locator('[data-testid=shop-item][data-item-id="apparel.hand.mug-white"]')
-        expect(mug.get_by_test_id('shop-item-equip-soon')).to_be_visible()
-        mug.get_by_test_id('shop-buy').click()
-        mug.get_by_test_id('shop-confirm-buy').click()
-        expect(mug.get_by_test_id('shop-result')).to_be_visible()
-        s.pump()
-        soon = mug.get_by_test_id('shop-equip-soon')
-        expect(soon).to_be_disabled()
-        expect(soon).to_have_text('穿上（即将开放）')
-        expect(mug.get_by_test_id('shop-equip-now')).to_have_count(0)
-        expect(mug.get_by_test_id('shop-result')).to_contain_text('「手持」的穿戴即将开放')
-        mug.scroll_into_view_if_needed()
-        each_theme(s, lambda theme: s.shot(scene, f'shop-tabs-hand-soon-{theme}-1440'))
+        buy_and_use(mug, '已经穿上了')
+        expect(mug.get_by_test_id('shop-item-state')).to_have_text('已拥有 · 正穿着')
+        each_theme(s, lambda theme: s.shot(scene, f'shop-tabs-hand-on-{theme}-1440'))
         mug.get_by_test_id('shop-result-ok').click()
         # 个人装备 is paid from a member's wallet: 「给谁买」 and the wallet line show there.
         tid(s, 'shop-tab-gear').click()
         expect(tid(s, 'shop-member-select')).to_be_visible()
         expect(tid(s, 'shop-balance')).to_contain_text('的钱包')
         s.shot(scene, 'shop-tabs-gear-light-1440')
+        chair = s.page.locator('[data-testid=shop-item][data-item-id="gear.chair.ergonomic"]')
+        buy_and_use(chair, '已经用上了')
+        expect(chair.get_by_test_id('shop-item-state')).to_have_text('已拥有 · 正在用')
+        member = tid(s, 'shop-member-select').input_value()
         s.page.get_by_role('button', name='关闭商店').click()
         expect(panel).to_have_count(0)
-        assert s.writes == ['POST /api/world/purchases'], s.writes
-    run_scene(s, 'shop-tabs', body, allow=[('POST', '/api/world/purchases')])
+        # 换装 lists the two places now that there is something for them, and takes the chair off again.
+        tid(s, 'office3d-wardrobe-btn').click()
+        tid(s, 'wardrobe-member-select').select_option(member)
+        for slot in ('hand', 'chair'):
+            expect(tid(s, 'wardrobe-slot-' + slot).get_by_test_id('wardrobe-owned')).to_have_attribute('aria-pressed', 'true')
+        expect(tid(s, 'wardrobe-slot-monitor')).to_have_count(0)
+        tid(s, 'wardrobe-slot-chair').scroll_into_view_if_needed()
+        each_theme(s, lambda theme: s.shot(scene, f'wardrobe-hand-chair-{theme}-1440'))
+        tid(s, 'wardrobe-slot-chair').get_by_test_id('wardrobe-owned').click()
+        expect(tid(s, 'wardrobe-slot-chair').get_by_test_id('wardrobe-owned')).to_have_attribute('aria-pressed', 'false')
+        s.pump()
+        s.page.get_by_role('button', name='关闭换装').click()
+        equipment = f'/api/world/members/{member}/equipment/'
+        assert s.writes == ['POST /api/world/purchases', f'PUT {equipment}hand', 'POST /api/world/purchases', f'PUT {equipment}chair', f'DELETE {equipment}chair'], s.writes
+    run_scene(s, 'shop-tabs', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/members/'), ('DELETE', '/api/world/members/')])
 
 
 def scene_wardrobe(s):

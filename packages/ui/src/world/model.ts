@@ -14,24 +14,36 @@
 //   order and through the same rules, after the snapshot lands; whatever the snapshot already
 //   holds (revision not higher, entry id <= its ledgerHead) changes nothing.
 // - A duplicate purchase answer carries the balances of the first purchase: never applied.
+// - The office's layout (furniture placements, the decor in use) carries `revision` too: the higher one
+//   wins. Changes still on their way to the kernel are kept apart (`layoutSave`, layoutQueue.ts) and only
+//   laid on top for the picture (selectLayout).
+// - Milestones are reached once and never taken back: a union by milestone and member, oldest first. Their
+//   event (WORLD_MILESTONE) says only what was reached. The coins and items come with LEDGER_APPENDED, which is
+//   sent first, so nothing here adds `bonus` to a balance.
+// - Member statistics belong to a ledger position too: the snapshot's counts, plus every later salary entry
+//   once (by entry id, whatever order events arrive in).
 // - Text fields are stored trimmed and their limits apply to the trimmed text (cleanText below
 //   is the same rule as the kernel's, data draft 6.3).
 import type {
   AgentInfo,
-  ApparelSlot,
+  EquipmentSlot,
   LedgerEntry,
   LedgerPage,
   LedgerQuery,
+  MemberStats,
   OwnedItem,
   WorldBalances,
   WorldCatalog,
   WorldCatalogItem,
+  WorldLayout,
   WorldMemberProfile,
+  WorldMilestone,
   WorldProfile,
   WorldServerEvent,
   WorldSnapshot,
 } from '@agent-office/shared';
 import type { WorldApiError } from './api.ts';
+import { NO_LAYOUT_CHANGES, replayLayout, type LayoutSaveState } from './layoutQueue.ts';
 
 // ---- text rules (data draft 6.3; shared with the fake kernel) ---------------------------------
 
@@ -141,6 +153,22 @@ export interface WorldData {
   /** By ledgerFeedKey(). */
   ledgers: Record<string, LedgerFeed>;
   pending: WorldServerEvent[];
+  /**
+   * The kernel's layout; null before a snapshot, or from a kernel without the layout routes. Its `level` is the
+   * one of that answer only: the office's level is counted from the inventory (office3d/logic/officeWorld.ts).
+   * Show selectLayout(), which has the changes on their way on top.
+   */
+  layout: WorldLayout | null;
+  /** Layout changes not stored yet, and those refused (layoutQueue.ts). */
+  layoutSave: LayoutSaveState;
+  /** Damaged rows an upgrade set aside instead of deleting (WorldSnapshot.quarantined). */
+  quarantined: number;
+  /** Every milestone reached, oldest first; the company's (agentId null) and the members'. */
+  milestones: WorldMilestone[];
+  /** By agentId, current; read it through selectMemberStats (a member who did nothing yet is absent). */
+  memberStats: Record<string, MemberStats>;
+  /** What memberStats is counted from: the snapshot's numbers, its ledger position, and the salaries since. */
+  statsBase: { head: number; stats: Record<string, MemberStats>; since: LedgerEntry[] };
 }
 
 export function initialWorldData(): WorldData {
@@ -149,6 +177,8 @@ export function initialWorldData(): WorldData {
     world: null, members: {}, balances: { treasury: 0, members: {} }, inventory: [], catalogVersion: null,
     catalog: null, catalogStatus: 'idle', catalogError: null,
     ledgerHead: null, ledgers: {}, pending: [],
+    layout: null, layoutSave: NO_LAYOUT_CHANGES, quarantined: 0,
+    milestones: [], memberStats: {}, statsBase: { head: 0, stats: {}, since: [] },
   };
 }
 
@@ -163,6 +193,61 @@ export function applyMember(data: WorldData, member: WorldMemberProfile): WorldD
   const stored = data.members[member.agentId];
   if (stored && member.revision <= stored.revision) return data;
   return { ...data, members: { ...data.members, [member.agentId]: member } };
+}
+
+/** Which milestone of whom: each is reached once. */
+export function milestoneKey(m: Pick<WorldMilestone, 'id' | 'agentId'>): string {
+  return m.id + '|' + (m.agentId ?? '');
+}
+
+export function mergeMilestones(held: WorldMilestone[], more: readonly WorldMilestone[]): WorldMilestone[] {
+  const known = new Set(held.map(milestoneKey));
+  const fresh = more.filter((m) => !known.has(milestoneKey(m)));
+  return fresh.length ? [...held, ...fresh].sort((a, b) => a.achievedAt - b.achievedAt) : held;
+}
+
+const NO_STATS: MemberStats = { deliveries: 0, cleanTier3: 0, reworkedDelivered: 0, firstPaidAt: null, joinedAt: null, badges: [] };
+
+/** The base's numbers, the salaries after it, and the badges among the milestones held. */
+function countStats(base: WorldData['statsBase'], milestones: readonly WorldMilestone[]): Record<string, MemberStats> {
+  const out: Record<string, MemberStats> = { ...base.stats };
+  for (const e of base.since) {
+    if (!e.agentId) continue;
+    const s = out[e.agentId] ?? NO_STATS;
+    const reworks = e.salary?.reworkCount ?? 0;
+    out[e.agentId] = {
+      ...s,
+      deliveries: s.deliveries + 1,
+      cleanTier3: s.cleanTier3 + (e.salary?.baseTier === 3 && reworks === 0 ? 1 : 0),
+      reworkedDelivered: s.reworkedDelivered + (reworks > 0 ? 1 : 0),
+      firstPaidAt: s.firstPaidAt ?? e.createdAt,
+    };
+  }
+  for (const m of milestones) {
+    if (m.agentId === null) continue;
+    const s = out[m.agentId] ?? NO_STATS;
+    if (!s.badges.includes(m.id)) out[m.agentId] = { ...s, badges: [...s.badges, m.id] };
+  }
+  return out;
+}
+
+export function applyMilestones(data: WorldData, reached: readonly WorldMilestone[]): WorldData {
+  const milestones = mergeMilestones(data.milestones, reached);
+  return milestones === data.milestones ? data : { ...data, milestones, memberStats: countStats(data.statsBase, milestones) };
+}
+
+/** Salaries after the statistics' position, each once. */
+function applySalaries(data: WorldData, entries: readonly LedgerEntry[]): WorldData {
+  const { head, since } = data.statsBase;
+  const fresh = entries.filter((e) => e.kind === 'salary' && e.id > head && !since.some((x) => x.id === e.id));
+  if (!fresh.length) return data;
+  const statsBase = { ...data.statsBase, since: [...since, ...fresh].sort((a, b) => a.id - b.id) };
+  return { ...data, statsBase, memberStats: countStats(statsBase, data.milestones) };
+}
+
+export function applyLayout(data: WorldData, layout: WorldLayout): WorldData {
+  if (data.layout && layout.revision <= data.layout.revision) return data;
+  return { ...data, layout };
 }
 
 export function applyBalances(data: WorldData, balances: WorldBalances, position: number): WorldData {
@@ -220,7 +305,7 @@ export function applyLedgerAppended(
   const inventory = mergeInventory(next.inventory, acquired);
   const ledgers = mergeIntoFeeds(next.ledgers, entries);
   if (inventory !== next.inventory || ledgers !== next.ledgers) next = { ...next, inventory, ledgers };
-  return next;
+  return applySalaries(next, entries);
 }
 
 /** Apply one event to ready data. Unknown types (a newer kernel) change nothing. */
@@ -232,6 +317,10 @@ export function applyWorldEvent(data: WorldData, event: WorldServerEvent): World
       return applyMember(data, event.member);
     case 'LEDGER_APPENDED':
       return applyLedgerAppended(data, event.entries, event.balances, event.acquired ?? []);
+    case 'WORLD_LAYOUT_UPDATED':
+      return applyLayout(data, event.layout);
+    case 'WORLD_MILESTONE':
+      return applyMilestones(data, event.milestones);
     default:
       return data;
   }
@@ -253,7 +342,7 @@ export function receiveWorldEvent(data: WorldData, event: WorldServerEvent): Wor
  * kernel whose world was reset (or another kernel) has another one, and its revisions and ledger ids start
  * over, so nothing held is compared with it.
  */
-function sameWorld(data: WorldData, snapshot: WorldSnapshot): boolean {
+export function sameWorld(data: Pick<WorldData, 'world'>, snapshot: Pick<WorldSnapshot, 'world'>): boolean {
   return !!data.world && data.world.economyStartedAt === snapshot.world.economyStartedAt;
 }
 
@@ -273,6 +362,11 @@ export function applySnapshot(data: WorldData, snapshot: WorldSnapshot): WorldDa
     // Items acquired after the snapshot's position (a purchase answer or event already applied here).
     for (const o of data.inventory) if (o.ledgerId > snapshot.ledgerHead && !inventory.some((i) => i.id === o.id)) inventory.push(o);
   }
+  const milestones = mergeMilestones([...(snapshot.milestones ?? [])], same ? data.milestones : []);
+  const statsBase = same && data.statsBase.head > snapshot.ledgerHead ? data.statsBase : {
+    head: snapshot.ledgerHead, stats: snapshot.memberStats ?? {},
+    since: same ? data.statsBase.since.filter((e) => e.id > snapshot.ledgerHead) : [],
+  };
   let next: WorldData = {
     ...data,
     status: 'ready', error: null, syncing: false,
@@ -283,6 +377,12 @@ export function applySnapshot(data: WorldData, snapshot: WorldSnapshot): WorldDa
     catalogVersion: snapshot.catalogVersion,
     ledgerHead: behind ? data.ledgerHead : snapshot.ledgerHead,
     pending: [],
+    // A kernel older than the layout routes sends no layout: then nothing can be arranged (selectLayout is null).
+    layout: same && data.layout && data.layout.revision > (snapshot.layout?.revision ?? -1) ? data.layout : snapshot.layout ?? null,
+    quarantined: snapshot.quarantined ?? 0,
+    milestones,
+    statsBase,
+    memberStats: countStats(statsBase, milestones),
   };
   for (const event of data.pending) next = applyWorldEvent(next, event);
   return next;
@@ -379,6 +479,11 @@ export function selectMemberBalance(data: WorldData, agentId: string): number {
   return data.balances.members[agentId] ?? 0;
 }
 
+/** What a member has done; zeros for one without a delivery, a profile or a badge. */
+export function selectMemberStats(data: Pick<WorldData, 'memberStats'>, agentId: string): MemberStats {
+  return data.memberStats[agentId] ?? NO_STATS;
+}
+
 export function selectTreasuryBalance(data: WorldData): number {
   return data.balances.treasury;
 }
@@ -409,19 +514,31 @@ export function selectIsOwned(data: Pick<WorldData, 'inventory'>, itemId: string
   return data.inventory.some((o) => o.itemId === itemId && (owner === undefined || o.owner === owner));
 }
 
-export function selectEquipped(data: WorldData, agentId: string, slot: ApparelSlot) {
+export function selectEquipped(data: WorldData, agentId: string, slot: EquipmentSlot) {
   return data.members[agentId]?.equipment[slot] ?? null;
 }
 
 /** Whether an owned item is equipped by anyone, and where. */
-export function selectEquippedOwned(data: WorldData, ownedId: string): { agentId: string; slot: ApparelSlot } | null {
+export function selectEquippedOwned(data: WorldData, ownedId: string): { agentId: string; slot: EquipmentSlot } | null {
   for (const member of Object.values(data.members)) {
     for (const [slot, item] of Object.entries(member.equipment)) {
-      if (item?.ownedId === ownedId) return { agentId: member.agentId, slot: slot as ApparelSlot };
+      if (item?.ownedId === ownedId) return { agentId: member.agentId, slot: slot as EquipmentSlot };
     }
   }
   return null;
 }
+
+/** The layout to show: the kernel's with this page's changes on top. The same object while neither changes. */
+export function selectLayout(data: Pick<WorldData, 'layout' | 'layoutSave'>): WorldLayout | null {
+  const { layout, layoutSave } = data;
+  if (!layout || !layoutSave.changes.length) return layout;
+  const known = shownLayouts.get(layout);
+  if (known && known.changes === layoutSave.changes) return known.shown;
+  const shown = replayLayout(layout, layoutSave.changes);
+  shownLayouts.set(layout, { changes: layoutSave.changes, shown });
+  return shown;
+}
+const shownLayouts = new WeakMap<WorldLayout, { changes: LayoutSaveState['changes']; shown: WorldLayout }>();
 
 export function selectCatalogItem(data: WorldData, itemId: string): WorldCatalogItem | null {
   return data.catalog?.items.find((i) => i.id === itemId) ?? null;

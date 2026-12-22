@@ -5,7 +5,7 @@
 // refuses. Items not owned can be tried on: only the picture changes (setLookPreview), nothing is
 // stored, and closing the panel takes it off.
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
-import type { ApparelSlot } from '@agent-office/shared';
+import type { EquipmentSlot } from '@agent-office/shared';
 import { Loader2, X } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { useWorldStore } from '../../world/store.ts';
@@ -15,8 +15,8 @@ import { useMemberName } from '../../world/hooks.ts';
 import { characterChoices } from '../../components/world/memberProfileForm.ts';
 import { shopMembers } from '../../components/world/shopModel.ts';
 import { useDialogFocus } from '../../components/world/useDialogFocus.ts';
-import { lookupAsset, type LookPlace } from '../logic/appearance.ts';
-import { PLACE_LABEL, choiceLabel, toggleStep, wardrobeSlots, type WardrobeChoice } from '../logic/wardrobe.ts';
+import type { LookPlace } from '../logic/appearance.ts';
+import { PLACE_LABEL, choiceLabel, drawnLook, isGearPlace, toggleStep, wardrobeSlots, type WardrobeChoice, type WardrobePlace } from '../logic/wardrobe.ts';
 import { setLookPreview, type LookPreview } from '../hooks/useMemberProfile';
 
 export interface WardrobePanelProps {
@@ -30,7 +30,7 @@ export interface WardrobePanelProps {
   onOpenShop?: (memberId: string) => void;
 }
 
-type Busy = { place: LookPlace; key: string } | null;
+type Busy = { place: WardrobePlace; key: string } | null;
 
 export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, returnTo, onOpenShop }: WardrobePanelProps) {
   const world = useWorldStore();
@@ -79,7 +79,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
   const characters = useMemo(() => characterChoices(world.catalog?.items, current), [world.catalog, current]);
   const ready = world.status === 'ready' && !!world.catalog;
 
-  const run = async (place: LookPlace, key: string, done: string, act: () => Promise<{ ok: true } | { ok: false; error: WorldApiError }>, action: 'equipItem' | 'unequipItem' | 'updateMemberProfile') => {
+  const run = async (place: WardrobePlace, key: string, done: string, act: () => Promise<{ ok: true } | { ok: false; error: WorldApiError }>, action: 'equipItem' | 'unequipItem' | 'updateMemberProfile') => {
     if (busy) return;
     setTrying(null);
     setBusy({ place, key });
@@ -90,18 +90,18 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
     setMessage(outcome.ok ? { text: done, failed: false } : { text: describeWorldFailure(action, outcome.error).headline + '。已换回原来的样子。', failed: true });
   };
 
-  const clickOwned = (slot: ApparelSlot, c: WardrobeChoice) => {
+  const clickOwned = (slot: EquipmentSlot, c: WardrobeChoice) => {
     const s = slots.find(x => x.slot === slot);
     if (!c.ownedId || !s) return;
     const step = toggleStep(slot, s.equipped, c.ownedId);
     if (step.kind === 'equip') {
-      void run(slot, c.itemId, `${name}穿上了${c.name}。`, () => useWorldStore.getState().equip(memberId, slot, step.ownedId), 'equipItem');
+      void run(slot, c.itemId, `${name}${isGearPlace(slot) ? '用' : '穿'}上了${c.name}。`, () => useWorldStore.getState().equip(memberId, slot, step.ownedId), 'equipItem');
     } else {
       void run(slot, c.itemId, `${name}的${PLACE_LABEL[slot]}换回默认了。`, () => useWorldStore.getState().unequip(memberId, slot), 'unequipItem');
     }
   };
 
-  const clearSlot = (slot: ApparelSlot) => {
+  const clearSlot = (slot: EquipmentSlot) => {
     void run(slot, 'default', `${name}的${PLACE_LABEL[slot]}换回默认了。`, () => useWorldStore.getState().unequip(memberId, slot), 'unequipItem');
   };
 
@@ -110,15 +110,17 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
       () => useWorldStore.getState().updateMemberProfile(memberId, { characterKey: itemId }), 'updateMemberProfile');
   };
 
-  const tryOn = (place: LookPlace, c: WardrobeChoice) => {
-    if (busy || !connected || !lookupAsset(c.assetKey, place)) return;
+  const tryOn = (slot: EquipmentSlot, c: WardrobeChoice) => {
+    // Something this build can draw is in a place of the look (drawnLook), so the preview can show it.
+    if (busy || !connected || !drawnLook(c.assetKey, slot)) return;
+    const place = slot as LookPlace;
     const same = trying && trying.place === place && trying.assetKey === c.assetKey;
     setMessage(null);
     setTrying(same ? null : { agentId: memberId, place, assetKey: c.assetKey });
   };
 
   const triedItem = trying ? slots.flatMap(s => s.tryOn).find(c => c.assetKey === trying.assetKey) : undefined;
-  const spinner = (place: LookPlace, key: string) => busy && busy.place === place && busy.key === key
+  const spinner = (place: WardrobePlace, key: string) => busy && busy.place === place && busy.key === key
     ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null;
 
   return (
@@ -190,7 +192,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
                   <span className="o3d-panel__note">试穿</span>
                   {s.tryOn.map(c => {
                     const on = !!trying && trying.place === s.slot && trying.assetKey === c.assetKey;
-                    const drawable = !!lookupAsset(c.assetKey, s.slot);
+                    const drawable = !!drawnLook(c.assetKey, s.slot);
                     // Without a look the button stays reachable and says so in words (review fix 12).
                     return (
                       <button key={c.itemId} type="button" className="o3d-btn o3d-btn--quiet" data-testid="wardrobe-try" data-item-id={c.itemId}
@@ -208,7 +210,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
           ))}
         </>
       )}
-      {slots.some(s => s.tryOn.some(c => !lookupAsset(c.assetKey, s.slot))) && (
+      {slots.some(s => s.tryOn.some(c => !drawnLook(c.assetKey, s.slot))) && (
         <p className="o3d-panel__note" id={noLookId} style={{ margin: 0 }}>标「暂无外观」的还画不出来，试穿看不出变化；买了以后先显示默认样子。</p>
       )}
       {!connected && <p className="o3d-panel__note" role="status" style={{ margin: 0 }}>和本地服务断开了，暂时不能试穿；连上后再试。</p>}
