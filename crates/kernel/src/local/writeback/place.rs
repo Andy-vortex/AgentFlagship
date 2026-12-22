@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::local::journal::{self, blob_id_bytes, blob_id_file, copy_hashed, sync_dir};
+use crate::local::journal::{self, blob_id_bytes, blob_id_file, copy_hashed, is_absent, sync_dir};
 use crate::{fsutil, workspace_files};
 
 use super::helpers::{io_err, is_busy_error, links_unsupported};
@@ -73,7 +73,7 @@ impl Writer {
     /// If its content is unexpectedly non-empty, rescue it into `rescued/` before removing.
     pub(super) fn remove_probe_file(&self, jdir: &Path, path: &Path) -> Result<bool, WritebackError> {
         let meta = match fs::symlink_metadata(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if is_absent(&e) => return Ok(false),
             Err(e) => return Err(io_err("stat probe file", e)),
             Ok(m) => m,
         };
@@ -109,7 +109,7 @@ impl Writer {
     /// Returns `Ok(true)` if a file was removed.
     pub(super) fn remove_registered_file(&self, ctx: &mut JournalCtx<'_>, op_idx: usize, path: &Path) -> Result<bool, WritebackError> {
         let meta = match fs::symlink_metadata(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if is_absent(&e) => return Ok(false),
             Err(e) => return Err(io_err("stat registered file", e)),
             Ok(m) => m,
         };

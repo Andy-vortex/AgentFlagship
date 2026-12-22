@@ -153,12 +153,18 @@ pub(crate) fn blob_id_reader(file: &mut File, len: u64) -> io::Result<String> {
     Ok(util::hex(&hasher.finalize()))
 }
 
+/// Nothing is at the path: no such name, or a folder on the way to it is a file. Linux and macOS
+/// tell the two apart (`ENOTDIR`), Windows does not; the write-back treats them alike everywhere.
+pub(crate) fn is_absent(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+}
+
 /// The blob id of the regular file at `path`, not following a final link:
 /// Ok(None) when nothing is there; Err(kind = InvalidInput) when it is a link, a directory or
 /// anything but a regular file.
 pub(crate) fn blob_id_file(path: &Path) -> io::Result<Option<String>> {
     match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if is_absent(&e) => return Ok(None),
         Err(e) => return Err(e),
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.is_file() {
@@ -168,7 +174,7 @@ pub(crate) fn blob_id_file(path: &Path) -> io::Result<Option<String>> {
     }
     let Some((mut file, len)) = workspace_files::open_regular(path) else {
         return match fs::symlink_metadata(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) if is_absent(&e) => Ok(None),
             Err(e) => Err(e),
             Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")),
         };
