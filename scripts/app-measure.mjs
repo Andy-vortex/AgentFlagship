@@ -30,8 +30,24 @@ export function parsePidRss(text, unit) {
   return out;
 }
 
-function readResident(pids, platform) {
-  const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10_000 };
+/** How long `ps` or PowerShell may take to answer. A measurement does without the value after that. */
+const READ_TIMEOUT_MS = 10_000;
+
+/** The pairs `command` prints; throws, saying which it was, when it is too slow or prints something else. */
+function runForPidRss(command, args, unit, { timeoutMs = READ_TIMEOUT_MS, exec = execFileSync } = {}) {
+  let text;
+  try {
+    text = exec(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: timeoutMs });
+  } catch (error) {
+    if (error?.code === 'ETIMEDOUT') throw new Error(`${command} did not answer within ${timeoutMs} ms`, { cause: error });
+    throw error;
+  }
+  const pairs = parsePidRss(text, unit);
+  if (pairs.size === 0 && text.trim() !== '') throw new Error(`${command} printed no pid and size: ${JSON.stringify(text.slice(0, 200))}`);
+  return pairs;
+}
+
+function readResident(pids, platform, limits) {
   if (platform === 'linux') {
     const out = new Map();
     for (const pid of pids) {
@@ -44,29 +60,41 @@ function readResident(pids, platform) {
     }
     return out;
   }
-  if (platform === 'darwin') return parsePidRss(execFileSync('ps', ['-axo', 'pid=,rss='], options), 1024);
+  if (platform === 'darwin') return runForPidRss('ps', ['-axo', 'pid=,rss='], 1024, limits);
   if (platform === 'win32') {
     const script = `Get-Process -Id ${pids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id) $($_.WorkingSet64)" }`;
-    return parsePidRss(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], options), 1);
+    return runForPidRss('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], 1, limits);
   }
   return new Map();
 }
 
 /**
  * Resident memory of the desktop app: `kernelPids` apart from every other process of the tree.
- * The sum counts pages shared between processes once per process. Null when a process is missing.
+ * The sum counts pages shared between processes once per process. `memory` is null when a process
+ * is missing or the reader fails, and `reason` then says why. `limits` is for tests: `timeoutMs`
+ * and `exec` of the command that is asked.
  */
-export function treeMemory(pids, kernelPids, platform = process.platform, read = readResident) {
+export function readTreeMemory(pids, kernelPids, { platform = process.platform, read = readResident, limits } = {}) {
+  const none = (reason) => ({ memory: null, reason });
   try {
     const wanted = [...new Set(pids)].filter((pid) => Number.isInteger(pid) && pid > 0);
-    const bytes = read(wanted, platform);
-    if (wanted.length === 0 || wanted.some((pid) => !bytes.has(pid))) return null;
+    if (wanted.length === 0) return none('no process to read');
+    const bytes = read(wanted, platform, limits);
+    const missing = wanted.filter((pid) => !bytes.has(pid));
+    if (missing.length > 0) {
+      return none(`no size for pid ${missing.join(', ')} (ended, or not visible); sizes read for: ${[...bytes.keys()].slice(0, 20).join(', ') || 'none'}`);
+    }
     const sum = (list) => list.reduce((total, pid) => total + bytes.get(pid), 0);
     const kernel = wanted.filter((pid) => kernelPids.includes(pid));
-    return { processes: wanted.length, totalBytes: sum(wanted), kernelBytes: sum(kernel) };
-  } catch {
-    return null;
+    return { memory: { processes: wanted.length, totalBytes: sum(wanted), kernelBytes: sum(kernel) }, reason: null };
+  } catch (error) {
+    return none(error instanceof Error ? error.message : String(error));
   }
+}
+
+/** `readTreeMemory` for a caller that goes on without the value: null when it cannot be read. */
+export function treeMemory(pids, kernelPids, platform = process.platform, read = readResident) {
+  return readTreeMemory(pids, kernelPids, { platform, read }).memory;
 }
 
 /** Bytes and number of the regular files under `dir`; links are not followed and not counted. */
