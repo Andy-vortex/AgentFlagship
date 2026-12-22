@@ -11,7 +11,7 @@ Checks, in this order (P3 of the small-world UI line):
 """
 import json, os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
-from browser_session import connect
+from browser_session import STOP_ON_STDIN, connect, kill_fixture, stop_fixture
 from playwright.sync_api import expect, sync_playwright
 
 UNDO_SECONDS = 5  # store/deleteUndo.ts UNDO_DELETE_MS
@@ -28,8 +28,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     if os.environ.get('AF_KERNEL_BIN'):
         env['AF_KERNEL_BIN'] = os.environ['AF_KERNEL_BIN']
     proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
-                             'scripts/delivery-fixture.mts', str(port), 'EMPTY'], cwd=root, env=env,
-                            stdout=subprocess.PIPE, text=True)
+                             'scripts/delivery-fixture.mts', str(port), 'EMPTY', STOP_ON_STDIN], cwd=root, env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking'])
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(12000)
@@ -130,7 +130,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         # and Chrome keeps such spare connections in its pool after a page load. With this page still open the
         # fixture then never exits (seen in about 1 run in 5 on CI; a kernel issue, reported separately). This
         # step is about what the page does when the kernel disappears, so take it away outright.
-        proc.kill(); proc.wait(timeout=10)
+        kill_fixture(proc, tmp)
         banner = page.get_by_test_id('error-banner')
         expect(banner).to_have_attribute('role', 'alert', timeout=(UNDO_SECONDS + 8) * 1000)
         expect(page.get_by_test_id('error-banner-text')).to_have_text('删除对话失败：连不上本地服务')
@@ -151,5 +151,4 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     finally:
         page.close()
         browser.close()
-        if proc.poll() is None:
-            proc.terminate(); proc.wait(timeout=10)
+        stop_fixture(proc, tmp)

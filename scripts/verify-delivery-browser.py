@@ -1,7 +1,7 @@
 """先 pnpm build；使用 Python Playwright 和本机 Chrome 在临时目录验证合成数据。"""
 import os, sys, shutil, json, subprocess, tempfile, socket
 from pathlib import Path
-from browser_session import connect
+from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import sync_playwright, expect
 
 root=Path(__file__).resolve().parents[1]
@@ -255,7 +255,7 @@ def verify(browser, case):
                 (bindir/tool).symlink_to(shutil.which(tool))
             env['PATH']=str(bindir)+os.pathsep+env['PATH']
         proc=subprocess.Popen([shutil.which('node'),'--experimental-strip-types',
-            'scripts/delivery-fixture.mts',str(port),case],cwd=root,env=env,stdout=subprocess.PIPE,text=True)
+            'scripts/delivery-fixture.mts',str(port),case,STOP_ON_STDIN],cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         url=f'http://127.0.0.1:{port}/'
         try:
             assert any(line.startswith('AF_READY') for line in proc.stdout),'fixture did not start'
@@ -395,9 +395,7 @@ def verify(browser, case):
                 page.screenshot(path=str(out/'failed.png'))
             raise
         finally:
-            if proc.poll() is None: proc.terminate()
-            try:proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:proc.kill();proc.wait()
+            stop_fixture(proc, temp, timeout=5)
 
 with sync_playwright() as api:
     browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])

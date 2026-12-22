@@ -304,6 +304,8 @@ export async function startRustFixtureKernel(opts: {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });
+  // The browser scripts wait on this process before they delete the isolated home (browser_session.py).
+  if (child.pid) writeFileSync(path.join(opts.homeDir, 'kernel.pid'), String(child.pid));
 
   let outputBuf = '';
   child.stdout?.on('data', (chunk: Buffer) => {

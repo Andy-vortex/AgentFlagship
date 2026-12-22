@@ -1,7 +1,7 @@
 """Real Chrome, production renderer and local kernel; no model calls. Only generated projects."""
 import os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
-from browser_session import connect
+from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import expect, sync_playwright
 
 def fixture_env(tmp):
@@ -109,7 +109,7 @@ def check_idle_motion(browser,root,out):
             sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
         url=f'http://127.0.0.1:{port}/'
         proc=subprocess.Popen([shutil.which('node'),'--experimental-strip-types',
-            'scripts/delivery-fixture.mts',str(port),'EMPTY'],cwd=root,stdout=subprocess.PIPE,text=True,
+            'scripts/delivery-fixture.mts',str(port),'EMPTY',STOP_ON_STDIN],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
             env=fixture_env(tmp))
         try:
             assert any(line.startswith('AF_READY') for line in proc.stdout)
@@ -162,8 +162,7 @@ def check_idle_motion(browser,root,out):
                 finally:
                     ctx.close()
         finally:
-            if proc.poll() is None:
-                proc.terminate(); proc.wait(timeout=10)
+            stop_fixture(proc,tmp)
 
 root=Path(__file__).resolve().parents[1]
 out=Path(sys.argv[1]).resolve()
@@ -183,7 +182,8 @@ with sync_playwright() as api:
                 sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
             url=f'http://127.0.0.1:{port}/'
             proc=subprocess.Popen([shutil.which('node'),'--experimental-strip-types',
-                'scripts/delivery-fixture.mts',str(port),'AWAITING_MERGE' if case=='TARGET_CHANGED' else case],cwd=root,stdout=subprocess.PIPE,text=True,
+                'scripts/delivery-fixture.mts',str(port),'AWAITING_MERGE' if case=='TARGET_CHANGED' else case,STOP_ON_STDIN],cwd=root,
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
                 env=fixture_env(tmp))
             page=browser.new_page(viewport={'width':1440,'height':960},locale='zh-CN')
             page.set_default_timeout(12000)
@@ -261,7 +261,7 @@ with sync_playwright() as api:
                         # Navigating to the receipt closes the dock. Reopen before severing the real socket.
                         page.get_by_test_id('view-tab-3d').click()
                         expect(tag).to_be_visible(timeout=20000)
-                        proc.terminate(); proc.wait(timeout=10)
+                        stop_fixture(proc,tmp)
                         expect(inbox).to_contain_text('离线快照')
                         expect(inbox.locator('button')).to_have_count(0)
                         expect(tags.first).to_be_disabled()
@@ -273,7 +273,6 @@ with sync_playwright() as api:
                 raise
             finally:
                 page.close()
-                if proc.poll() is None:
-                    proc.terminate(); proc.wait(timeout=10)
+                stop_fixture(proc,tmp)
     check_idle_motion(browser,root,out)
     browser.close()
