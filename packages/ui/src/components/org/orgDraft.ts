@@ -32,6 +32,9 @@ export function draftOf(org: OrgSnapshot): OrgDraft {
   });
 }
 
+/** A name as the kernel stores it: composed (NFC), so two that look the same are the same (crates/kernel/src/org/model.rs). */
+export const cleanName = (name: string) => name.normalize('NFC').trim();
+
 const trimDuties = (d: OrgDuties): OrgDuties => ({
   summary: d.summary.trim(), items: d.items.map((s) => s.trim()).filter(Boolean), focusRoles: d.focusRoles, tags: d.tags,
 });
@@ -43,10 +46,10 @@ export function requestOf(draft: OrgDraft, enforced: boolean, acknowledge?: OrgD
     enforced,
     rules: draft.rules,
     positions: draft.positions.map((p, i) => ({
-      ...p, name: p.name.trim(), sortOrder: i, duties: trimDuties(p.duties),
+      ...p, name: cleanName(p.name), sortOrder: i, duties: trimDuties(p.duties),
       grants: { ...p.grants, writeScope: p.grants.writeScope.map((s) => s.trim()).filter(Boolean) },
     })),
-    departments: draft.departments,
+    departments: draft.departments.map((d) => ({ ...d, name: cleanName(d.name) })),
     members: draft.members.filter((m) => m.positionId || m.departmentId || m.reportsTo || m.personalDuty || Object.keys(m.limits).length > 0),
     ...(acknowledge?.length ? { acknowledge } : {}),
   };
@@ -199,11 +202,11 @@ function numberProblem(value: number | null, min: number, max: number): string |
 export function problemsOf(draft: OrgDraft): DraftProblem[] {
   const out: DraftProblem[] = [];
   const names = new Map<string, number>();
-  for (const p of draft.positions) names.set(p.name.trim(), (names.get(p.name.trim()) ?? 0) + 1);
+  for (const p of draft.positions) names.set(cleanName(p.name), (names.get(cleanName(p.name)) ?? 0) + 1);
   for (const p of draft.positions) {
     const add = (field: string, text: string | null) => { if (text) out.push({ positionId: p.id, field, text }); };
     const L = ORG_LIMITS;
-    add('name', textProblem(p.name, L.positionName.min, L.positionName.max) ?? ((names.get(p.name.trim()) ?? 0) > 1 ? '和别的职位重名了' : null));
+    add('name', textProblem(cleanName(p.name), L.positionName.min, L.positionName.max) ?? ((names.get(cleanName(p.name)) ?? 0) > 1 ? '和别的职位重名了' : null));
     add('summary', textProblem(p.duties.summary, L.dutySummary.min, L.dutySummary.max));
     p.duties.items.forEach((item, i) => add(`items.${i}`, item.trim() ? textProblem(item, L.dutyItems.min, L.dutyItems.max) : null));
     const scopes = p.grants.writeScope.filter((s) => s.trim());
