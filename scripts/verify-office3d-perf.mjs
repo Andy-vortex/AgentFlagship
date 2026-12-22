@@ -398,15 +398,15 @@ const allMixed = turn => TEAM_IDS.map((agentId, i) => ({ agentId, equipment: Obj
   return [place, keys[(i + turn * (p + 1)) % keys.length]];
 })) }));
 /**
- * A world whose company owns every piece of furniture in the catalog, all of them standing in the room of `level` as
+ * A world whose company owns every piece of furniture in the catalog (the milestones' gifts too), all of them standing in the room of `level` as
  * near to the desks as they fit (large pieces first; what does not fit in a small room stays away), so a close view of
  * the people has the furniture in it too, and whose members wear `looks`. The page's own stand-in kernel (world/fixture.ts) sells and answers; places and clothes are written into
- * its snapshot, since the rooms of the higher levels are not on sale yet.
+ * its snapshot, so the scene does not depend on what a level costs.
  */
 async function furnishedWorld(level, looks) {
   const catalog = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
-  const world = createFixtureWorld({ agents: TEAM_IDS, catalog });
-  world.paySalaries('run-perf', Array.from({ length: 600 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
+  const world = createFixtureWorld({ agents: TEAM_IDS, catalog, milestones: true });
+  world.paySalaries('run-perf', Array.from({ length: 1000 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
   const pieces = catalog.items.filter(i => i.category === 'furniture');
   const buy = async (itemId, i) => {
     const r = await world.fetch('/api/world/purchases', { method: 'POST', body: JSON.stringify({ itemId, payer: { kind: 'treasury' }, requestId: `perf-buy-${String(i).padStart(3, '0')}` }) });
@@ -414,6 +414,13 @@ async function furnishedWorld(level, looks) {
     return (await r.json()).owned.id;
   };
   for (const [i, room] of ['room.open-plan', 'room.lounge', 'room.meeting-room'].entries()) await buy(room, i);
+  // A milestone's gift cannot be bought: a thousand deliveries brought all of them.
+  const { inventory } = await (await world.fetch('/api/world', { method: 'GET' })).json();
+  const given = itemId => {
+    const owned = inventory.find(o => o.itemId === itemId && o.owner === 'treasury');
+    if (!owned) throw new Error(`no milestone gave ${itemId}`);
+    return owned.id;
+  };
   const { plan } = createOfficePlanner(memberZoneOf)({ level }, demoTeam(TEAM), new Map());
   const blocked = blockedCells(plan);
   const placed = [];
@@ -425,7 +432,7 @@ async function furnishedWorld(level, looks) {
   cells.sort((a, b) => a.away - b.away);
   const area = i => (i.footprint?.w ?? 1) * (i.footprint?.d ?? 1);
   for (const [i, item] of [...pieces].sort((a, b) => area(b) - area(a) || (a.id < b.id ? -1 : 1)).entries()) {
-    const ownedId = await buy(item.id, 100 + i);
+    const ownedId = item.reward ? given(item.id) : await buy(item.id, 100 + i);
     const placement = cells.flatMap(({ col, row }) => [0, 1].map(turns => ({ ownedId, col, row, turns })))
       .find(at => !checkPlacement(plan, blocked, placed, { placement: at, footprint: item.footprint }));
     if (placement) placed.push({ placement, footprint: item.footprint, item });

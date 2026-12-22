@@ -7,8 +7,8 @@
 //
 //   node --experimental-strip-types scripts/ui-screenshots-world.mts claude,codex,gemini [stocked]
 //
-// With `stocked` (block U14, scene shop-tabs only) the catalog also lists the six sample items below, of the kinds
-// the kernel's catalog does not have yet (a hand-held mug, a gear chair, a facility, a pet, two milestone rewards),
+// With `stocked` (block U14, scene shop-tabs only) the catalog also lists the three sample items below, of the kinds
+// the kernel's catalog does not have yet (a gear chair, a facility, a pet),
 // so the pictures can show the tabs that appear only when stocked. Shaped by the kernel's catalog rules; never
 // shipped, never read by the app.
 //
@@ -26,12 +26,9 @@ import { createFixtureWorld, type FixtureSalary } from '../packages/ui/src/world
 const agents = (process.argv[2] ?? 'claude,codex,gemini').split(',').filter(Boolean);
 const builtIn = JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const SAMPLE_STOCK: WorldCatalogItem[] = [
-  { id: 'apparel.hand.mug-white', category: 'apparel', name: '白色马克杯（测试样品）', price: 80, payer: 'member', slot: 'hand', stackable: false, assetKey: 'hand.mug.white' },
   { id: 'gear.chair.ergonomic', category: 'gear', name: '人体工学椅（测试样品）', price: 300, payer: 'member', slot: 'chair', stackable: false, assetKey: 'chair.ergonomic.default' },
   { id: 'facility.tea-room', category: 'facility', name: '茶水间（测试样品）', price: 1500, payer: 'treasury', stackable: false, assetKey: 'facility.tea-room.default' },
   { id: 'pet.cat-orange', category: 'pet', name: '橘猫（测试样品）', price: 800, payer: 'treasury', stackable: false, assetKey: 'pet.cat-orange.default' },
-  { id: 'apparel.head.crown-gold', category: 'apparel', name: '金色皇冠（测试样品）', price: 400, payer: 'member', slot: 'head', stackable: false, assetKey: 'head.crown.gold', reward: true },
-  { id: 'furniture.trophy-100', category: 'furniture', name: '百单奖杯（测试样品）', price: 1500, payer: 'treasury', stackable: false, footprint: { w: 1, d: 1 }, assetKey: 'furniture.trophy-100.default', reward: true },
 ];
 const catalog: WorldCatalog = process.argv[3] === 'stocked' ? { ...builtIn, items: [...builtIn.items, ...SAMPLE_STOCK] } : builtIn;
 const world = createFixtureWorld({ agents, catalog, milestones: true });
