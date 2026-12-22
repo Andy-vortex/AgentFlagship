@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use super::MoneyState;
 use super::events::{self, Appended};
 use super::ledger::{self, Detail, NewEntry};
+use super::milestones;
 use crate::error::ApiResult;
 use crate::orchestrator::complexity::{self, Level};
 use crate::orchestrator::delivery;
@@ -85,12 +86,16 @@ pub fn rework_count(run: &Value, task_id: &str) -> i64 {
 /// idempotent. Runs inside the caller's transaction (`conn` may be a `Transaction`). Never fails
 /// the save: errors are rolled back to its own savepoint and logged, and `startup` pays later.
 /// Until a start-up check has found the ledger sound (`super::money_state`) nothing is paid; the
-/// check that finds it sound pays it.
+/// check that finds it sound pays it. Salaries written here may reach milestones, which are
+/// recorded in the same transaction.
 pub fn on_merged(conn: &Connection, run_id: &str, snapshot: &Value, receipt: &Value) {
     if receipt["reason"] != "MERGED" {
         return;
     }
-    pay_merged(conn, run_id, snapshot, super::money_state());
+    let payroll = pay_merged(conn, run_id, snapshot, super::money_state());
+    if !payroll.written.is_empty() {
+        milestones::settle(conn, milestones::Moment::Payroll);
+    }
 }
 
 /// Why a task of a merged run was not paid.
@@ -380,11 +385,16 @@ mod tests {
         run
     }
 
-    /// Ledger rows as (key, agent, gross, member, treasury, base, reworks, final).
+    /// The milestone bonuses these tests meet: the first delivery, and the first of the hardest tier
+    /// without a rework (`milestones.rs` has their own tests).
+    const FIRST: i64 = 200;
+    const FIRST_CLEAN: i64 = 300;
+
+    /// Salary rows as (key, agent, gross, member, treasury, base, reworks, final).
     #[allow(clippy::type_complexity)]
     fn rows(conn: &Connection) -> Vec<(String, String, i64, i64, i64, i64, i64, i64)> {
         let mut stmt = conn
-            .prepare("SELECT entry_key, agent_id, gross, member_delta, treasury_delta, base_tier, rework_count, final_tier FROM world_ledger ORDER BY id")
+            .prepare("SELECT entry_key, agent_id, gross, member_delta, treasury_delta, base_tier, rework_count, final_tier FROM world_ledger WHERE kind = 'salary' ORDER BY id")
             .unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))
             .unwrap()
@@ -392,8 +402,9 @@ mod tests {
             .unwrap()
     }
 
+    /// How many salaries the ledger has.
     fn count(conn: &Connection) -> i64 {
-        conn.query_row("SELECT count(*) FROM world_ledger", [], |r| r.get(0)).unwrap()
+        conn.query_row("SELECT count(*) FROM world_ledger WHERE kind = 'salary'", [], |r| r.get(0)).unwrap()
     }
 
     /// Saves through `runs::save_run`, the way every merging path does. Holds the corrupt-flag
@@ -491,9 +502,12 @@ mod tests {
         ];
         let run = merged(&session, tasks, attempts);
         save(&conn, "run_three", &run);
-        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 120, "members": { "codex": 240, "gemini": 160, "claude": 80 } }));
+        assert_eq!(
+            ledger::balances(&conn).unwrap(),
+            json!({ "treasury": 120 + FIRST + FIRST_CLEAN, "members": { "codex": 240, "gemini": 160, "claude": 80 } })
+        );
         let entries = ledger::page(&conn, &ledger::LedgerQuery::default()).unwrap();
-        let salary = &entries["entries"][0]["salary"];
+        let salary = &entries["entries"].as_array().unwrap().iter().find(|e| e["kind"] == "salary").unwrap()["salary"];
         assert_eq!(salary["sessionId"], session.as_str());
         assert_eq!((salary["taskId"].as_str(), salary["taskTitle"].as_str()), (Some("low"), Some(LOW.0)));
         let sum: i64 = rows(&conn).iter().map(|r| r.2).sum();
@@ -675,7 +689,7 @@ mod tests {
         assert_eq!(rows(&conn).into_iter().map(|r| r.0).collect::<Vec<_>>(), vec!["salary:run_bad:a".to_string()]);
         assert_eq!(
             ledger::balances(&conn).unwrap(),
-            json!({ "treasury": 60, "members": { "codex": 240 } }),
+            json!({ "treasury": 60 + FIRST + FIRST_CLEAN, "members": { "codex": 240 } }),
             "no member share, no treasury share"
         );
         // The payroll's own result names the task and why (and so does the log).
@@ -720,7 +734,7 @@ mod tests {
         let tx = conn.transaction().unwrap();
         save(&tx, "run_ev", &run);
         let notes = events::take_pending();
-        assert_eq!(notes.len(), 2);
+        assert_eq!(notes.len(), 2 + 2, "two salaries, two bonuses");
         tx.rollback().unwrap();
         assert_eq!(ledger::appended_event(&conn, &notes).unwrap(), None);
 
@@ -731,10 +745,11 @@ mod tests {
         tx.commit().unwrap();
         let event = ledger::appended_event(&conn, &notes).unwrap().unwrap();
         assert_eq!(event["type"], "LEDGER_APPENDED");
-        let keys: Vec<&str> = event["entries"].as_array().unwrap().iter().map(|e| e["salary"]["taskId"].as_str().unwrap()).collect();
+        let keys: Vec<&str> = event["entries"].as_array().unwrap().iter().filter_map(|e| e["salary"]["taskId"].as_str()).collect();
         assert_eq!(keys, vec!["a", "b"]);
+        assert_eq!(event["entries"].as_array().unwrap().len(), 4);
         assert_eq!(event["entries"][0]["salary"]["finalTier"], 3);
-        assert_eq!(event["balances"], json!({ "treasury": 80, "members": { "codex": 240, "claude": 80 } }));
+        assert_eq!(event["balances"], json!({ "treasury": 80 + FIRST + FIRST_CLEAN, "members": { "codex": 240, "claude": 80 } }));
         assert!(event.get("acquired").is_none());
 
         // Saved again: nothing written, nothing noted.
@@ -801,7 +816,7 @@ mod tests {
         let mut conn = crate::db::open_database(&dir).unwrap().conn;
         assert_eq!(back_pay_now(&mut conn), 0);
         assert_eq!(count(&conn), 1);
-        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 60, "members": { "codex": 240 } }));
+        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 60 + FIRST + FIRST_CLEAN, "members": { "codex": 240 } }));
     }
 
     #[test]
@@ -813,12 +828,13 @@ mod tests {
             session = self::session(&conn);
             let tx = conn.transaction().unwrap();
             save(&tx, "run_m", &with_session(one_task(LOW, &["passed"], "codex"), &session));
-            assert_eq!(tx.query_row("SELECT count(*) FROM world_ledger", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+            assert_eq!(tx.query_row("SELECT count(*) FROM world_ledger", [], |r| r.get::<_, i64>(0)).unwrap(), 1 + 1);
             // Dropped without commit: what a kill before COMMIT leaves.
             std::mem::forget(tx);
         }
         let mut conn = crate::db::open_database(&dir).unwrap().conn;
         assert!(runs::get_run(&conn, "run_m").unwrap().is_none());
+        assert_eq!(conn.query_row("SELECT count(*) FROM world_ledger", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "no bonus either");
         assert_eq!(count(&conn), 0);
         assert_eq!(back_pay_now(&mut conn), 0);
         // Merging it again pays it once.
@@ -858,6 +874,8 @@ mod tests {
             let mut model: std::collections::BTreeMap<String, (String, i64)> = Default::default();
             let mut saved_runs: Vec<(String, Value)> = Vec::new();
             let mut lost: Vec<(String, Value)> = Vec::new();
+            // What the milestones reached so far paid: looked at whenever a save paid salaries.
+            let mut bonuses = 0;
             let mut last_ids: Vec<i64> = Vec::new();
             let mut last_rows = Vec::new();
             for step in 0..400 {
@@ -893,6 +911,11 @@ mod tests {
                         } else {
                             save(&conn, &run_id, &run);
                             saved_runs.push((run_id, run));
+                            let paid = self::rows(&conn);
+                            let clean = paid.iter().filter(|r| r.5 == 3 && r.6 == 0).count();
+                            let steps = [(1, 200), (10, 400), (50, 800), (100, 1500), (250, 2500), (500, 4000)];
+                            bonuses = steps.iter().filter(|(n, _)| paid.len() >= *n).map(|(_, coins)| coins).sum::<i64>()
+                                + [(1, 300), (25, 1000)].iter().filter(|(n, _)| clean >= *n).map(|(_, coins)| coins).sum::<i64>();
                         }
                         model.extend(owed);
                     }
@@ -948,7 +971,7 @@ mod tests {
                 assert_eq!(stored, ledger::ledger_balances(&conn).unwrap(), "{at}");
                 assert!(stored.values().all(|b| *b >= 0), "{at}: no negative balance");
                 let mut by_agent: std::collections::BTreeMap<String, i64> = Default::default();
-                let mut treasury = 0;
+                let mut treasury = bonuses;
                 for row in &rows {
                     *by_agent.entry(format!("member:{}", row.1)).or_default() += row.3;
                     treasury += row.4;
@@ -1046,7 +1069,10 @@ mod tests {
         let new_pct: i64 =
             conn.query_row("SELECT treasury_pct FROM world_ledger WHERE entry_key = 'salary:run_new_20:core'", [], |r| r.get(0)).unwrap();
         assert_eq!(new_pct, 20);
-        assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 30 + 60, "members": { "codex": 270 + 240 } }));
+        assert_eq!(
+            ledger::balances(&conn).unwrap(),
+            json!({ "treasury": 30 + 60 + FIRST + FIRST_CLEAN, "members": { "codex": 270 + 240 } })
+        );
     }
 
     #[test]

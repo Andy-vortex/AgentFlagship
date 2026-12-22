@@ -141,6 +141,8 @@ struct Client {
 pub struct Hub {
     clients: Mutex<HashMap<u64, Client>>,
     next: AtomicU64,
+    /// Where `world::events` hears how many members are available (`watch_team`).
+    team: Mutex<Option<mpsc::UnboundedSender<i64>>>,
     #[cfg(test)]
     taps: Mutex<Vec<mpsc::UnboundedSender<Value>>>,
 }
@@ -176,6 +178,9 @@ impl Hub {
         {
             self.taps.lock().unwrap_or_else(|p| p.into_inner()).retain(|tx| tx.send(event.clone()).is_ok());
         }
+        if event["type"] == "AGENTS_UPDATED" {
+            self.tell_team(event["agents"].as_array().map(Vec::as_slice).unwrap_or_default());
+        }
         let text: Arc<str> = Arc::from(event.to_string());
         let only = session_filtered(event);
         for client in self.clients.lock().unwrap_or_else(|p| p.into_inner()).values() {
@@ -185,6 +190,20 @@ impl Hub {
                 continue;
             }
             let _ = client.sender.send(Outgoing::Text(text.clone()));
+        }
+    }
+
+    /// The number of available members, each time the member list is announced.
+    pub fn watch_team(&self) -> mpsc::UnboundedReceiver<i64> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        *self.team.lock().unwrap_or_else(|p| p.into_inner()) = Some(sender);
+        receiver
+    }
+
+    /// Passes on how many of `agents` (an `AgentInfo[]`) are available: installed, or ready to call.
+    pub fn tell_team(&self, agents: &[Value]) {
+        if let Some(sender) = self.team.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+            let _ = sender.send(agents.iter().filter(|agent| agent["installed"] == true).count() as i64);
         }
     }
 

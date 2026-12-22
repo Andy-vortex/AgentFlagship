@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 
 use super::catalog::{self, Category, DecorSlot, Item};
 use super::ledger::TREASURY;
-use super::validate;
+use super::{milestones, validate};
 use crate::error::{ApiError, ApiResult};
 use crate::util;
 
@@ -276,9 +276,10 @@ pub fn clear_decor(conn: &mut Connection, slot: &str) -> ApiResult<(Value, bool)
     finish(tx)
 }
 
-/// Raises the revision, reads the new layout and commits.
+/// Raises the revision, records a milestone this reached, reads the new layout and commits.
 fn finish(tx: rusqlite::Transaction<'_>) -> ApiResult<(Value, bool)> {
     bump_revision(&tx)?;
+    milestones::settle(&tx, milestones::Moment::Layout);
     let answer = layout(&tx)?;
     tx.commit()?;
     Ok((answer, true))

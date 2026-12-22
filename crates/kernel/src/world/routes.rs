@@ -50,6 +50,8 @@ fn snapshot(conn: &mut Connection, known: &[String]) -> ApiResult<Value> {
     let ledger = super::ledger::snapshot_fields(&tx)?;
     let layout = super::layout::layout(&tx)?;
     let quarantined = super::layout::quarantined(&tx)?;
+    // `milestones` and `memberStats`.
+    let milestones = super::milestones::snapshot_fields(&tx)?;
     tx.commit()?;
     let mut snapshot = serde_json::Map::new();
     snapshot.insert("world".into(), world);
@@ -57,6 +59,7 @@ fn snapshot(conn: &mut Connection, known: &[String]) -> ApiResult<Value> {
     snapshot.extend(ledger);
     snapshot.insert("layout".into(), layout);
     snapshot.insert("quarantined".into(), quarantined.into());
+    snapshot.extend(milestones);
     Ok(Value::Object(snapshot))
 }
 
@@ -335,6 +338,7 @@ mod tests {
         let snapshot = read_snapshot(&state).await;
         assert_eq!(snapshot["layout"], json!({ "level": 0, "placements": [], "decor": {}, "revision": 0 }));
         assert_eq!(snapshot["quarantined"], 0);
+        assert_eq!((snapshot["milestones"].clone(), snapshot["memberStats"].clone()), (json!([]), json!({})));
         assert_eq!(snapshot["world"]["displayName"], "我的办公室");
         assert_eq!(snapshot["world"]["revision"], 1);
         assert!(snapshot["world"]["economyStartedAt"].as_i64().unwrap() > 0);
@@ -350,7 +354,21 @@ mod tests {
         assert_eq!(snapshot["ledgerHead"], 0);
         assert!(snapshot["catalogVersion"].is_string());
         let keys: Vec<&String> = snapshot.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["world", "members", "balances", "inventory", "catalogVersion", "ledgerHead", "layout", "quarantined"]);
+        assert_eq!(
+            keys,
+            [
+                "world",
+                "members",
+                "balances",
+                "inventory",
+                "catalogVersion",
+                "ledgerHead",
+                "layout",
+                "quarantined",
+                "milestones",
+                "memberStats"
+            ]
+        );
 
         let (status, answer) =
             send(client.patch(format!("{base}/api/world/profile")).body(r#"{"displayName":" 新办公室 ","revision":1}"#)).await;
@@ -516,7 +534,21 @@ mod tests {
         let (status, snapshot) = fetch("/api/world".into()).await;
         assert_eq!(status, 200, "{snapshot}");
         let keys: Vec<&String> = snapshot.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["world", "members", "balances", "inventory", "catalogVersion", "ledgerHead", "layout", "quarantined"]);
+        assert_eq!(
+            keys,
+            [
+                "world",
+                "members",
+                "balances",
+                "inventory",
+                "catalogVersion",
+                "ledgerHead",
+                "layout",
+                "quarantined",
+                "milestones",
+                "memberStats"
+            ]
+        );
         assert_eq!(snapshot["balances"], json!({ "treasury": 30, "members": { "codex": 180, "claude": 90 } }));
         assert_eq!((snapshot["inventory"].clone(), snapshot["ledgerHead"].clone()), (json!([]), json!(3)));
         assert_eq!(snapshot["catalogVersion"], super::super::catalog::catalog()["version"]);
@@ -565,6 +597,42 @@ mod tests {
         super::super::startup(&mut healthy).unwrap();
         assert!(!super::super::ledger_corrupt());
         server.abort();
+        state.db.close();
+    }
+
+    /// A member list goes out: the available members in it are counted, and the milestone is stored
+    /// by the watch without anyone asking. Members that are not installed do not count.
+    #[tokio::test]
+    async fn an_announced_member_list_reaches_the_team_milestones() {
+        let hub = server::Hub::default();
+        let mut sizes = hub.watch_team();
+        hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": [{ "installed": true }, { "installed": false }, {}] }));
+        hub.broadcast(&json!({ "type": "SKILLS_UPDATED", "agents": [{ "installed": true }] }));
+        assert_eq!((sizes.try_recv().ok(), sizes.try_recv().ok()), (Some(1), None));
+
+        let data = util::test_dir("world-routes-team");
+        let state = profile_state(&data, vec![]);
+        super::super::events::watch_team(&state);
+        let announce = |available: usize, missing: usize| {
+            let agent = |i: usize| json!({ "id": format!("a{i}"), "installed": i < available });
+            let agents: Vec<Value> = (0..available + missing).map(agent).collect();
+            state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": [] }));
+        };
+        let stored = || async {
+            let read = |conn: &mut Connection| Ok(super::super::milestones::snapshot_fields(conn)?["milestones"].clone());
+            let milestones = state.db.call(read).await.unwrap();
+            milestones.as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        // Lists are handled in order, so once the last one's milestone is stored the others were seen too.
+        announce(4, 9);
+        announce(5, 9);
+        let wait = async {
+            while stored().await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), wait).await.expect("five available members are a team");
+        assert_eq!(stored().await, ["team-5"], "and not twelve: the others are not installed");
         state.db.close();
     }
 
