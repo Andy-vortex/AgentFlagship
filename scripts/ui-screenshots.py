@@ -125,6 +125,10 @@ HEADER_GEOMETRY = """(() => {
 })()"""
 
 
+# A question asked with POST because it carries a path; the kernel writes nothing (openapi.yaml). A plan card asks it.
+READS = {('POST', '/api/local-projects/inspect')}
+
+
 def free_port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -220,7 +224,7 @@ class Shots:
             self.blocked.append('outside 127.0.0.1: ' + req.method + ' ' + req.url)
             return route.abort()
         path = req.url[len(self.kernel.url) - 1:]
-        if req.method not in ('GET', 'HEAD', 'OPTIONS'):
+        if req.method not in ('GET', 'HEAD', 'OPTIONS') and (req.method, path) not in READS:
             if any(req.method == m and path.split('?')[0].startswith(p) for m, p in self.allow):
                 self.writes.append(req.method + ' ' + path)
             else:

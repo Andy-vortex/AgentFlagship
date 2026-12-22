@@ -3,6 +3,7 @@
 // seeds scenarios primarily via HTTP + scripted CLI stubs (reusing packages/kernel-conformance),
 // and falls back to direct SQLite writes (node:sqlite) only for states unreachable via HTTP + stubs.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -837,6 +838,50 @@ async function seedScenario(
     });
     if (sent.status < 200 || sent.status >= 300) throw new Error(`ADVICE message failed (${sent.status}): ${JSON.stringify(sent.body)}`);
     await waitForPlanCard(kernel, seed, sessionId, 2, `${scenario} plan card`);
+    return;
+  }
+
+  if (scenario === 'LOCAL_PLAN') {
+    // A folder without .git, opened as a local folder project, with a plan that waits for approval; HTTP + stub only.
+    // Its name is long and has no place to break, so the card has to wrap it.
+    const folder = path.join(homeDir, `读书笔记 & 草稿 (2026) ${'NotesWithoutABreak'.repeat(5)}`);
+    mkdirSync(folder);
+    writeFileSync(path.join(folder, '说明.txt'), '第一版\n');
+    const textHash = createHash('sha256').update('the text the user saw').digest('hex');
+    const created = await kernel.api<{ project: { id: string } }>('POST', '/api/local-projects', {
+      path: folder, consent: { accepted: true, textHash },
+    });
+    if (created.status !== 202) throw new Error(`LOCAL_PLAN import failed (${created.status}): ${JSON.stringify(created.body)}`);
+    await waitForSeed(seed, sessionId, 'LOCAL_PLAN import', async () => {
+      const { body } = await kernel.api<{ project: { status: string; progress: unknown } }>('GET', `/api/local-projects/${created.body.project.id}`);
+      if (body.project.progress) return { state: body.project.status };
+      return body.project.status === 'READY' ? { done: true } : { failed: JSON.stringify(body.project) };
+    });
+    const opened = await kernel.api<{ session: { session: { id: string } } }>('POST', '/api/sessions', { title: '整理读书笔记', workspacePath: folder });
+    if (opened.status < 200 || opened.status >= 300) throw new Error(`LOCAL_PLAN session failed (${opened.status}): ${JSON.stringify(opened.body)}`);
+    const localSession = opened.body.session.session.id;
+    writeScript(homeDir, {
+      plan: {
+        markdown: '把说明改成第二版',
+        tasks: [
+          {
+            id: 'notes',
+            agentId: 'codex',
+            title: '改写说明',
+            executionSpec: '按照方案交付',
+            role: 'implement',
+            writeScope: ['说明.txt'],
+            targetFiles: ['说明.txt'],
+            dependsOn: [],
+            acceptanceCriteria: ['交付 说明.txt'],
+          },
+        ],
+        delayMs: 1,
+      },
+    });
+    const sent = await kernel.api('POST', `/api/sessions/${localSession}/messages`, { content: '/plan 请把 说明.txt 改写成第二版' });
+    if (sent.status < 200 || sent.status >= 300) throw new Error(`LOCAL_PLAN message failed (${sent.status}): ${JSON.stringify(sent.body)}`);
+    await waitForPlanCard(kernel, seed, localSession, 1, 'LOCAL_PLAN plan card');
     return;
   }
 
