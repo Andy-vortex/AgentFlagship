@@ -1,0 +1,121 @@
+// Block U14: the shop's tabs for 个人装备 / 设施 / 宠物 show only while the catalog has something in them; hand-held
+// things and gear say that wearing them is not open yet instead of a 「现在换上」 that does nothing; milestone rewards
+// are labelled, never offered for sale (and the fake kernel refuses them as the kernel does).
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import type { OwnedItem, WorldCatalog, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import { APPAREL_SLOTS, EQUIPMENT_SLOTS } from '@agent-office/shared/world';
+import {
+  SHOP_TABS, TABS_WHEN_STOCKED, canStartPurchase, equipRoute, equipSoonText, paidByMember, purchaseFailure, shopItemStatus, shownShopTabs, shownTab,
+  statusText,
+} from '../src/components/world/shopModel.ts';
+import { createHttpWorldAdapter, setWorldAdapter } from '../src/world/api.ts';
+import { createFixtureWorld, FIXTURE_CATALOG } from '../src/world/fixture.ts';
+import { useWorldStore } from '../src/world/store.ts';
+
+const CATALOG = JSON.parse(readFileSync(new URL('./fixtures/world-catalog-2027.1.json', import.meta.url), 'utf8')) as WorldCatalog;
+const own = (id: string, itemId: string, owner: OwnedItem['owner']): OwnedItem => ({ id, itemId, owner, acquiredAt: 1, ledgerId: 1 });
+const member = (agentId: string, over: Partial<WorldMemberProfile> = {}): WorldMemberProfile => (
+  { agentId, displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '', equipment: {}, revision: 0, updatedAt: null, known: true, ...over });
+
+// Items of the new kinds, shaped as the kernel's catalog rules want them (category decides the payer).
+const CHAIR: WorldCatalogItem = { id: 'gear.chair.ergonomic', category: 'gear', name: '人体工学椅', price: 300, payer: 'member', slot: 'chair', stackable: false, assetKey: 'chair.ergonomic.default' };
+const MUG: WorldCatalogItem = { id: 'apparel.hand.mug-white', category: 'apparel', name: '白色马克杯', price: 80, payer: 'member', slot: 'hand', stackable: false, assetKey: 'hand.mug.white' };
+const TEA: WorldCatalogItem = { id: 'facility.tea-room', category: 'facility', name: '茶水间', price: 1500, payer: 'treasury', stackable: false, assetKey: 'facility.tea-room.default' };
+const CAT: WorldCatalogItem = { id: 'pet.cat-orange', category: 'pet', name: '橘猫', price: 800, payer: 'treasury', stackable: false, assetKey: 'pet.cat-orange.default' };
+const CROWN: WorldCatalogItem = { id: 'apparel.head.crown-gold', category: 'apparel', name: '金色皇冠', price: 400, payer: 'member', slot: 'head', stackable: false, assetKey: 'head.crown.gold', reward: true };
+const TROPHY: WorldCatalogItem = { id: 'furniture.trophy-100', category: 'furniture', name: '百单奖杯', price: 1500, payer: 'treasury', stackable: false, footprint: { w: 1, d: 1 }, assetKey: 'furniture.trophy-100.default', reward: true };
+const withItems = (...items: WorldCatalogItem[]): WorldCatalog => ({ ...CATALOG, items: [...CATALOG.items, ...items] });
+
+test('U1: 个人装备、设施、宠物 show only while the catalog lists something in them; the other five always show', () => {
+  const ids = (c: WorldCatalog | null, inv: OwnedItem[] = []) => shownShopTabs(c, inv).map(t => t.id);
+  assert.deepEqual([...TABS_WHEN_STOCKED].sort(), ['facility', 'gear', 'pet']);
+  assert.deepEqual(ids(CATALOG), ['character', 'apparel', 'furniture', 'decor', 'room'], 'today\'s catalog: the five tabs as before');
+  assert.deepEqual(ids(null), ['character', 'apparel', 'furniture', 'decor', 'room'], 'no catalog yet: still the five');
+  assert.deepEqual(ids(withItems(CHAIR)), ['character', 'apparel', 'gear', 'furniture', 'decor', 'room']);
+  assert.deepEqual(ids(withItems(TEA, CAT)), ['character', 'apparel', 'furniture', 'decor', 'room', 'facility', 'pet']);
+  assert.deepEqual(ids(withItems(CHAIR, TEA, CAT)), SHOP_TABS.map(t => t.id), 'all eight in SHOP_TABS order');
+  // A retired pet nobody owns lists nothing, so its tab stays away; owned, it lists and the tab shows.
+  const retiredCat = withItems({ ...CAT, retired: true });
+  assert.deepEqual(ids(retiredCat), ['character', 'apparel', 'furniture', 'decor', 'room']);
+  assert.deepEqual(ids(retiredCat, [own('own_1', CAT.id, 'treasury')]), ['character', 'apparel', 'furniture', 'decor', 'room', 'pet']);
+});
+
+test('U2: a tab asked for that is not shown falls back to 服装; gear is paid by the member like clothes', () => {
+  const five = shownShopTabs(CATALOG);
+  assert.equal(shownTab('pet', five), 'apparel');
+  assert.equal(shownTab('gear', five), 'apparel');
+  assert.equal(shownTab('room', five), 'room');
+  assert.equal(shownTab('pet', shownShopTabs(withItems(CAT))), 'pet');
+  assert.deepEqual(SHOP_TABS.map(t => [t.id, paidByMember(t.id)]), [
+    ['character', false], ['apparel', true], ['gear', true], ['furniture', false], ['decor', false], ['room', false], ['facility', false], ['pet', false],
+  ]);
+});
+
+test('U3: 「现在换上」 only for the five slots the equipment routes take; hand-held and gear say 即将开放', async () => {
+  for (const slot of APPAREL_SLOTS) assert.equal(equipRoute({ category: 'apparel', slot }), 'now', slot);
+  assert.deepEqual(EQUIPMENT_SLOTS.filter(slot => !(APPAREL_SLOTS as readonly string[]).includes(slot)), ['hand', 'chair', 'monitor', 'deskset']);
+  assert.equal(equipRoute(MUG), 'soon');
+  for (const slot of ['chair', 'monitor', 'deskset'] as const) assert.equal(equipRoute({ category: 'gear', slot }), 'soon', slot);
+  assert.equal(equipRoute({ category: 'furniture' }), null);
+  assert.equal(equipRoute({ category: 'apparel' }), null, 'no slot: nothing to wear it in');
+  assert.equal(equipSoonText('hand'), '「手持」的穿戴即将开放：买到的先收着，开放后就能换上。');
+  assert.equal(equipSoonText('chair'), '「椅子」的穿戴即将开放：买到的先收着，开放后就能换上。');
+  // Why 'soon': the equipment route answers 400 INVALID_EQUIPMENT for a hand slot (the fake kernel as the kernel,
+  // world/equip.rs check_path). When block K3 opens the slot, this line and equipRoute change together.
+  const fx = createFixtureWorld({ now: () => 1000 });
+  const answer = await fx.fetch('/api/world/members/claude/equipment/hand', { method: 'PUT', body: JSON.stringify({ ownedId: 'own_0000000000000001' }) });
+  assert.equal(answer.status, 400);
+  assert.equal((await answer.json() as { code: string }).code, 'INVALID_EQUIPMENT');
+});
+
+test('U4: a milestone reward is labelled 里程碑奖励 and never offered for sale; once owned it shows as owned', () => {
+  const data = {
+    catalog: withItems(CROWN, TROPHY),
+    members: { a: member('a') },
+    inventory: [] as OwnedItem[],
+    balances: { treasury: 99_999, members: { a: 99_999 } },
+  };
+  assert.deepEqual(shopItemStatus(data, CROWN, 'a'), { kind: 'reward' }, 'rich enough, still not for sale');
+  assert.deepEqual(shopItemStatus(data, CROWN, null), { kind: 'reward' }, 'nobody chosen: still a reward, not 先选给谁买');
+  assert.deepEqual(shopItemStatus(data, TROPHY, 'a'), { kind: 'reward' });
+  assert.equal(canStartPurchase({ kind: 'reward' }), false);
+  assert.equal(statusText({ kind: 'reward' }, '金币'), '里程碑奖励：达成后自动发放，不能购买');
+  const won = { ...data, inventory: [own('own_1', CROWN.id, 'member:a'), own('own_2', TROPHY.id, 'treasury')] };
+  assert.deepEqual(shopItemStatus(won, CROWN, 'a'), { kind: 'owned' });
+  assert.deepEqual(shopItemStatus(won, TROPHY, 'a'), { kind: 'owned' });
+  const worn = { ...won, members: { a: member('a', { equipment: { head: { ownedId: 'own_1', itemId: CROWN.id, assetKey: CROWN.assetKey } } }) } };
+  assert.deepEqual(shopItemStatus(worn, CROWN, 'a'), { kind: 'equipped' });
+  // Not a reward: unchanged.
+  assert.deepEqual(shopItemStatus(data, { ...CROWN, reward: undefined }, 'a'), { kind: 'buyable' });
+});
+
+test('U5: the panel and the row use the U14 rules (tabs shown, equip only when the route takes it, reward badge, 即将开放 button)', () => {
+  const panel = readFileSync(new URL('../src/components/world/ShopPanel.tsx', import.meta.url), 'utf8');
+  const row = readFileSync(new URL('../src/components/world/ShopItemRow.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /shownShopTabs\(world\.catalog, world\.inventory\)/);
+  assert.doesNotMatch(panel, /SHOP_TABS\.map\(/, 'the tab strip lists the shown tabs, not all eight');
+  assert.match(panel, /onEquip=\{equipRoute\(item\) === 'now' \?/);
+  assert.doesNotMatch(panel, /onEquip=\{item\.category === 'apparel'/);
+  assert.match(panel, /const header = paidByMember\(tab\)/);
+  assert.match(row, /status\.kind === 'reward' \? \(\s*<span className="o3d-shop-item__badge" data-testid="shop-reward">/);
+  assert.match(row, /data-testid="shop-equip-soon" disabled/);
+  assert.match(row, /穿上（即将开放）/);
+});
+
+test('U6: the fake kernel refuses a reward with ITEM_NOT_FOR_SALE (as the kernel), and the shop words it', async () => {
+  useWorldStore.getState().reset();
+  const fx = createFixtureWorld({ now: () => 1000, catalog: { ...FIXTURE_CATALOG, items: [...FIXTURE_CATALOG.items, { ...CROWN, price: 60 }] } });
+  setWorldAdapter({ ...createHttpWorldAdapter(fx.fetch), subscribe: fx.subscribe });
+  await useWorldStore.getState().load();
+  await useWorldStore.getState().loadCatalog();
+  const payer = { kind: 'member' as const, agentId: 'claude' };
+  const outcome = await useWorldStore.getState().purchase(CROWN.id, payer);
+  assert.equal(outcome.ok, false);
+  if (outcome.ok) return;
+  assert.equal(outcome.error.kind === 'world' ? outcome.error.code : outcome.error.kind, 'ITEM_NOT_FOR_SALE');
+  const shown = purchaseFailure(outcome.error, { item: CROWN, data: useWorldStore.getState(), payer, currency: '金币' });
+  assert.match(shown.headline, /里程碑奖励/);
+  assert.equal(useWorldStore.getState().inventory.some(o => o.itemId === CROWN.id), false, 'nothing bought');
+});

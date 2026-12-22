@@ -2,11 +2,11 @@
 // item (confirm, buying, bought, failed). The flow state lives in ShopPanel; this only draws it.
 import React from 'react';
 import type { WorldCatalogItem } from '@agent-office/shared';
-import { Check, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
+import { Award, Check, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
 import { catalogArt } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
 import { formatCoinAmount } from './walletFormat.ts';
-import { canStartPurchase, ownedCountText, payerKindText, slotLabel, statusText, type PurchaseFailureText, type ShopItemStatus } from './shopModel.ts';
+import { canStartPurchase, equipRoute, equipSoonText, ownedCountText, payerKindText, slotLabel, statusText, type PurchaseFailureText, type ShopItemStatus } from './shopModel.ts';
 
 export type PurchaseFlow =
   | { itemId: string; stage: 'confirm'; text: string }
@@ -66,7 +66,8 @@ interface RowProps {
 export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFlight, waitNoteId, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
   const state = statusText(status, currency);
   const ownedLabel = ownedCountText(ownedCount);
-  const kind = item.category === 'apparel' ? slotLabel(item.slot) : null;
+  const kind = item.category === 'apparel' || item.category === 'gear' ? slotLabel(item.slot) : null;
+  const soon = equipRoute(item) === 'soon';
   const busy = inFlight || flow?.stage === 'busy';
   const startable = canStartPurchase(status) && !busy && !flow && !waitNoteId;
   const placeholder = catalogArt(item).kind === 'placeholder';
@@ -80,8 +81,9 @@ export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFl
             {kind && <span className="o3d-shop-item__kind"> · {kind}</span>}
           </div>
           <div className="o3d-panel__note">
-            {item.payer === 'free' ? '免费' : `${formatCoinAmount(item.price, currency)} · ${payerKindText(item)}`}
+            {item.reward ? '不出售' : item.payer === 'free' ? '免费' : `${formatCoinAmount(item.price, currency)} · ${payerKindText(item)}`}
             {placeholder && ' · 外观制作中，暂以默认样式摆放'}
+            {soon && <span data-testid="shop-item-equip-soon"> · 穿戴即将开放</span>}
           </div>
           <div className={`o3d-shop-item__state o3d-shop-item__state--${status.kind}`} data-testid="shop-item-state">
             {state}
@@ -92,6 +94,8 @@ export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFl
         </div>
         {(status.kind === 'owned' || status.kind === 'equipped') ? (
           <span className="o3d-shop-item__badge"><Check size={12} aria-hidden="true" />{ownedLabel ?? '已拥有'}</span>
+        ) : status.kind === 'reward' ? (
+          <span className="o3d-shop-item__badge" data-testid="shop-reward"><Award size={12} aria-hidden="true" />里程碑奖励</span>
         ) : item.payer !== 'free' && (
           <button
             type="button"
@@ -145,25 +149,32 @@ function FlowBox({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardro
     );
   }
   const equip = flow.equip;
+  const soon = equipRoute(item) === 'soon' && !!flow.ownedId;
   return (
     <div className="o3d-shop-flow o3d-shop-flow--done" role="status" data-testid="shop-result">
       <p className="o3d-shop-flow__head">{flow.duplicate ? `「${item.name}」之前已经买到了，这次没有再扣钱。` : `已买到「${item.name}」。`}</p>
       {flow.note && <p className="o3d-shop-flow__text">{flow.note}</p>}
       {flow.balanceText && <p className="o3d-shop-flow__text" data-testid="shop-result-balance">{flow.balanceText}</p>}
-      {item.category === 'apparel' && onEquip && flow.ownedId && (
+      {soon && <p className="o3d-shop-flow__text" id={`${item.id}-equip-soon`}>{equipSoonText(item.slot)}</p>}
+      {onEquip && flow.ownedId && (
         equip === 'done' ? <p className="o3d-shop-flow__text">已经穿上了。</p>
           : typeof equip === 'object' ? <p className="o3d-shop-flow__text">{equip.failed}</p>
           : <p className="o3d-shop-flow__text">现在换上？</p>
       )}
       <div className="o3d-row">
-        {item.category === 'apparel' && onEquip && flow.ownedId && equip !== 'done' && (
+        {soon && (
+          <button type="button" className="o3d-btn o3d-shop-buy" data-testid="shop-equip-soon" disabled aria-describedby={`${item.id}-equip-soon`}>
+            穿上（即将开放）
+          </button>
+        )}
+        {onEquip && flow.ownedId && equip !== 'done' && (
           <button type="button" className="o3d-btn o3d-btn--primary" data-testid="shop-equip-now" data-flow-focus aria-disabled={equip === 'busy' || undefined} onClick={equip === 'busy' ? undefined : onEquip}>
             {equip === 'busy' ? '正在换…' : '现在换上'}
           </button>
         )}
-        {item.category === 'apparel' && onWardrobe && <button type="button" className="o3d-btn" onClick={onWardrobe}>去换装</button>}
+        {onWardrobe && <button type="button" className="o3d-btn" onClick={onWardrobe}>去换装</button>}
         {item.category === 'furniture' && onArrange && <button type="button" className="o3d-btn" onClick={onArrange}>去布置</button>}
-        <button type="button" className="o3d-btn" data-testid="shop-result-ok" data-flow-focus={item.category === 'apparel' && onEquip && flow.ownedId && equip !== 'done' ? undefined : true} onClick={onCancel}>好的</button>
+        <button type="button" className="o3d-btn" data-testid="shop-result-ok" data-flow-focus={onEquip && flow.ownedId && equip !== 'done' ? undefined : true} onClick={onCancel}>好的</button>
       </div>
     </div>
   );
