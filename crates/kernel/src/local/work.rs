@@ -29,9 +29,9 @@ use crate::server::Shared;
 /// `targetKind` of a run on a local folder project; a Git run has no such key.
 pub const LOCAL_FOLDER: &str = "localFolder";
 
-/// Closed until the write-back is wired (L6): the merge of today would only move the mirror and
-/// still tell the user their folder has the change. L6 removes this gate.
-pub const WRITE_BACK_READY: bool = cfg!(test);
+/// Whether members may work on local folder projects. With `false` nothing is dispatched on them any
+/// more, for the case that the write-back (`publish`) has to be taken out of use.
+pub const WRITE_BACK_READY: bool = true;
 
 /// How long a planning waits for someone else who has the project before it plans on the copy as it is.
 const PLANNING_WAIT: Duration = Duration::from_secs(20);

@@ -355,12 +355,6 @@ async fn the_approval_itself_names_the_target() {
     f.end().await;
 }
 
-// L6 opens this gate together with the write-back; until then a real kernel refuses the project.
-#[test]
-fn dispatch_stays_closed_until_the_write_back_is_wired() {
-    assert!(include_str!("../local/work.rs").contains("pub const WRITE_BACK_READY: bool = cfg!(test);"));
-}
-
 // L7b: a receipt that waits for the merge counts only while the user left the run's files alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_waiting_receipt_names_the_files_the_user_changed_since() {

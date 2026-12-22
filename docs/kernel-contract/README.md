@@ -114,7 +114,7 @@ Stages 2 and 3 add world and member profiles, a ledger with salaries and purchas
 
 ## Local folder projects (Rust kernel only)
 
-A folder that is not a Git repository can be opened as a project through an internal copy (a private Git repository under `<data>/local/<id>/mirror`). The user's folder is only read, except by a write-back. Dispatching to such a project is still closed (`WRITE_BACK_READY` in `crates/kernel/src/local/work.rs`).
+A folder that is not a Git repository can be opened as a project through an internal copy (a private Git repository under `<data>/local/<id>/mirror`). The user's folder is only read, except by a write-back. `WRITE_BACK_READY` in `crates/kernel/src/local/work.rs` switches dispatching to such projects off as a whole.
 
 - Types, routes and codes: `packages/shared/src/local-projects.ts`. `LOCAL_PROJECT_ROUTES` and `LOCAL_PROJECT_ERROR_CODES` must match `openapi.yaml` (`scripts/contract/drift.test.mjs`).
 - Course: `POST …/inspect` (is it Git, can it be opened) → `POST /api/local-projects` with the user's consent to the copy → scan → copy → `READY`. Up to 10 000 files and 1 GiB import directly; up to 20 000 files and 2 GiB stop at `NEEDS_APPROVAL` with an `ask`; anything larger is `TOO_LARGE` and no answer lets it in.
