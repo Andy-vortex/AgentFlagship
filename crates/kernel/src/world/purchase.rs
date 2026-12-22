@@ -268,6 +268,7 @@ mod tests {
                     base_tier: tier,
                     rework_count: 0,
                     final_tier: tier,
+                    pay_multiplier_pct: 100,
                     treasury_pct: 10,
                 },
                 created_at: 1,

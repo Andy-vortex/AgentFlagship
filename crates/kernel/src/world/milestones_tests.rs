@@ -27,6 +27,7 @@ fn deliver(conn: &Connection, agent: &str, count: i64, base: i64, reworks: i64) 
                 base_tier: base,
                 rework_count: reworks,
                 final_tier: tier,
+                pay_multiplier_pct: 100,
                 treasury_pct: super::super::payroll::TREASURY_PERCENT,
             },
             created_at: 1000 + n,

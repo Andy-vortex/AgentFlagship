@@ -155,7 +155,10 @@ export interface OwnedItem {
   ledgerId: number;
 }
 
-/** Why a salary entry paid what it paid: the base tier from the complexity assessment, less one per rework. */
+/**
+ * Why a salary entry paid what it paid: the base tier from the complexity assessment, less one per
+ * rework, times the pay multiplier of the member's position: gross = finalTier × payMultiplierPct.
+ */
 export interface SalaryDetail {
   runId: string;
   taskId: string;
@@ -164,6 +167,12 @@ export interface SalaryDetail {
   baseTier: 1 | 2 | 3;
   reworkCount: number;
   finalTier: 1 | 2 | 3;
+  /**
+   * Multiplier in percent (50–300) of the position the member held when the salary was written; 100
+   * without a position. A later change of the position does not change it. Absent from kernels
+   * before it was added: read as 100.
+   */
+  payMultiplierPct?: number;
 }
 
 export interface PurchaseDetail {

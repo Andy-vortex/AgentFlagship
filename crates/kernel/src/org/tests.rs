@@ -675,10 +675,11 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 
 // R1: T17 - nothing outside this folder reads the organization except the migration list and the
 // route table (R2), so with or without positions, enforced or not, the kernel does what it did: no
-// orchestration, no MCP tool, no scheduled task. A block that wires a caller (R3, R8 …) adds its file here and brings the test that "not enforced" still changes nothing.
+// orchestration, no MCP tool, no scheduled task. Payroll (R10) reads one column, the pay multiplier:
+// it changes coins only, and none while nobody holds a position (payroll_multiplier_tests.rs). A block that wires a caller (R3, R8 …) adds its file here and brings the test that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 2] = ["db.rs", "routes.rs"];
+    const READERS: [&str; 4] = ["db.rs", "routes.rs", "world/payroll.rs", "world/payroll_multiplier_tests.rs"];
     let mut files = Vec::new();
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
     assert!(files.len() > 100, "{}", files.len());
