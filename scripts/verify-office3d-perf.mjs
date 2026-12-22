@@ -30,6 +30,7 @@
 // place of the room, all the way in: the highest count of all frames on the way. After dressing everybody anew 30 times, and redecorating 30 times, the
 // counts must be exactly those of before. A third page is told that the kernel has no world (404), so the page
 // switches __AO_OFFICE3D_LOOKS__ and __AO_OFFICE3D_DECOR__ decide; BENCH_CHANGE_EVENT makes the view read them again.
+// Last on each furnished page one person is clicked (the ring on the floor, the card) and the counts are read again.
 // The numbers go to office3d-perf.json under "worst".
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -398,15 +399,15 @@ const allMixed = turn => TEAM_IDS.map((agentId, i) => ({ agentId, equipment: Obj
   return [place, keys[(i + turn * (p + 1)) % keys.length]];
 })) }));
 /**
- * A world whose company owns every piece of furniture in the catalog, all of them standing in the room of `level` as
+ * A world whose company owns every piece of furniture in the catalog (the milestones' gifts too), all of them standing in the room of `level` as
  * near to the desks as they fit (large pieces first; what does not fit in a small room stays away), so a close view of
  * the people has the furniture in it too, and whose members wear `looks`. The page's own stand-in kernel (world/fixture.ts) sells and answers; places and clothes are written into
- * its snapshot, since the rooms of the higher levels are not on sale yet.
+ * its snapshot, so the scene does not depend on what a level costs.
  */
 async function furnishedWorld(level, looks) {
-  const catalog = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog-2027.1.json'), 'utf8'));
-  const world = createFixtureWorld({ agents: TEAM_IDS, catalog });
-  world.paySalaries('run-perf', Array.from({ length: 600 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
+  const catalog = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
+  const world = createFixtureWorld({ agents: TEAM_IDS, catalog, milestones: true });
+  world.paySalaries('run-perf', Array.from({ length: 1000 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
   const pieces = catalog.items.filter(i => i.category === 'furniture');
   const buy = async (itemId, i) => {
     const r = await world.fetch('/api/world/purchases', { method: 'POST', body: JSON.stringify({ itemId, payer: { kind: 'treasury' }, requestId: `perf-buy-${String(i).padStart(3, '0')}` }) });
@@ -414,6 +415,13 @@ async function furnishedWorld(level, looks) {
     return (await r.json()).owned.id;
   };
   for (const [i, room] of ['room.open-plan', 'room.lounge', 'room.meeting-room'].entries()) await buy(room, i);
+  // A milestone's gift cannot be bought: a thousand deliveries brought all of them.
+  const { inventory } = await (await world.fetch('/api/world', { method: 'GET' })).json();
+  const given = itemId => {
+    const owned = inventory.find(o => o.itemId === itemId && o.owner === 'treasury');
+    if (!owned) throw new Error(`no milestone gave ${itemId}`);
+    return owned.id;
+  };
   const { plan } = createOfficePlanner(memberZoneOf)({ level }, demoTeam(TEAM), new Map());
   const blocked = blockedCells(plan);
   const placed = [];
@@ -425,7 +433,7 @@ async function furnishedWorld(level, looks) {
   cells.sort((a, b) => a.away - b.away);
   const area = i => (i.footprint?.w ?? 1) * (i.footprint?.d ?? 1);
   for (const [i, item] of [...pieces].sort((a, b) => area(b) - area(a) || (a.id < b.id ? -1 : 1)).entries()) {
-    const ownedId = await buy(item.id, 100 + i);
+    const ownedId = item.reward ? given(item.id) : await buy(item.id, 100 + i);
     const placement = cells.flatMap(({ col, row }) => [0, 1].map(turns => ({ ownedId, col, row, turns })))
       .find(at => !checkPlacement(plan, blocked, placed, { placement: at, footprint: item.footprint }));
     if (placement) placed.push({ placement, footprint: item.footprint, item });
@@ -644,6 +652,15 @@ try {
     await picture(p, `L${level}-furnished`);
     await comeCloser(p, `${name}, coming closer`, { party: true });
     await picture(p, `L${level}-furnished-close`);
+    // One person clicked: their ring is drawn on top of all that, and must not need a program of its own.
+    await p.evaluate(`(() => {
+      document.querySelector('[data-testid=office3d-reset-view]').click();
+      document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}]').click();
+    })()`);
+    await waitFor('the card of the person clicked', () => p.evaluate(`!!document.querySelector('[data-testid=office3d-card]') && !!document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}][data-selected]')`), 30000);
+    const one = await steady(p, TEAM, `${name}, one person selected`);
+    judge(`${name}, one person selected`, measuredValues(one.frame, one.gpu));
+    await picture(p, `L${level}-furnished-selected`);
     if (p.errors.length) failures.push(`page errors (L${level} furnished): ` + p.errors.join(' | '));
     if (p.blocked.length) failures.push(`requests outside 127.0.0.1 (L${level} furnished): ` + p.blocked.join(' '));
     await cdp.send('Target.closeTarget', { targetId: p.targetId });

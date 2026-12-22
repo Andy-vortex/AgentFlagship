@@ -13,7 +13,7 @@ import { describeWorldFailure } from '../../world/api.ts';
 import { joinWithName } from '../uiNames.ts';
 import { currencyName, formatCoinAmount } from './walletFormat.ts';
 import {
-  CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, catalogOutdated, confirmText, equipRoute, itemsForTab, ownedCountForItem, paidByMember, payerFor, purchaseFailure, shopItemStatus,
+  CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, catalogOutdated, confirmText, equipRoute, itemsForTab, itemsInGroup, ownedCountForItem, paidByMember, payerFor, purchaseFailure, rewardText, shopGroups, shopItemStatus,
   shopMembers, shownShopTabs, shownTab,
   type ShopItemStatus,
   type ShopTab,
@@ -126,7 +126,12 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   }, []);
 
   const memberName = members.find((m) => m.agentId === memberId)?.name ?? memberId ?? '';
-  const items = useMemo(() => itemsForTab(world.catalog, tab, world.inventory), [world.catalog, tab, world.inventory]);
+  const allItems = useMemo(() => itemsForTab(world.catalog, tab, world.inventory), [world.catalog, tab, world.inventory]);
+  // One part of a long tab (上衣, 休息区 ...): forgotten with the tab.
+  const [groupOf, setGroupOf] = useState<{ tab: ShopTab; id: string } | null>(null);
+  const group = groupOf?.tab === tab ? groupOf.id : null;
+  const groups = useMemo(() => shopGroups(allItems), [allItems]);
+  const items = useMemo(() => itemsInGroup(allItems, group), [allItems, group]);
   const tabInfo = shownTabs.find((t) => t.id === tab) ?? SHOP_TABS[0];
 
   const pickTab = (next: ShopTab) => {
@@ -238,6 +243,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     setShownSeq(last.seq);
     setFlowPayer(last.payer);
     setTab(lastItem2.category);
+    setGroupOf(null);
     setFlow(flowFromOutcome(lastItem2, last.payer, last.outcome, ''));
   }
   useEffect(() => { if (shownSeq) useWorldStore.getState().clearLastPurchase(shownSeq); }, [shownSeq]);
@@ -310,6 +316,23 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
                   正在买「{buyingItem?.name ?? buying.itemId}」，等它有了结果再买别的。
                 </p>
               )}
+              {groups.length > 0 && (
+                <div className="o3d-shop-groups" role="group" aria-label={`${tabInfo.label}里只看`}>
+                  {[{ id: null, label: '全部', count: allItems.length }, ...groups].map((g) => (
+                    <button
+                      key={g.id ?? 'all'}
+                      type="button"
+                      className="o3d-btn"
+                      data-testid={`shop-group-${g.id ?? 'all'}`}
+                      aria-pressed={g.id === group}
+                      disabled={busy}
+                      onClick={() => { setFlow(null); setGroupOf(g.id ? { tab, id: g.id } : null); }}
+                    >
+                      {g.label} {g.count}
+                    </button>
+                  ))}
+                </div>
+              )}
               {items.length === 0 ? (
                 <p className="o3d-panel__note" data-testid="shop-empty">这一类还没有商品。</p>
               ) : (
@@ -326,6 +349,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
                         key={item.id}
                         item={item}
                         status={status}
+                        how={item.reward ? rewardText(item, world.memberStats) : undefined}
                         ownedCount={ownedCount}
                         currency={currency}
                         flow={own}

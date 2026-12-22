@@ -15,7 +15,7 @@ import { createFixtureWorld } from '../../src/world/fixture.ts';
 import { selectLayout } from '../../src/world/model.ts';
 import { useWorldStore } from '../../src/world/store.ts';
 
-const catalog = JSON.parse(readFileSync(new URL('../fixtures/world-catalog-2027.1.json', import.meta.url), 'utf8')) as WorldCatalog;
+const catalog = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const store = () => useWorldStore.getState();
 const other = { id: 'af-office:plant', name: '绿植', shape: 'glb' as const, x: 1, y: 0, z: 1, sx: 1, sy: 1, sz: 1, rotationY: 0, color: '#ffffff', material: 'matte' as const, animation: 'none' as const, visible: true };
 
