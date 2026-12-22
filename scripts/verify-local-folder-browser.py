@@ -64,7 +64,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         # While `held['on']`, the end of an import does not reach the page: time to put its panel away first.
         held = dict(on=False, kept=[], ids=set())
 
+        sockets = []
+
         def socket_route(ws):
+            sockets.append(ws)
             server = ws.connect_to_server()
 
             def on_message(text):
@@ -85,6 +88,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.route_web_socket(re.compile('.*'), socket_route)
         agreed = []
         page.on('request', lambda r: agreed.append(r) if r.method == 'POST' and re.search(r'/api/local-projects(/[^/]+/answer)?$', r.url) else None)
+        # Everything that starts, answers, changes or takes back an import, and every click, however it was made.
+        writes = []
+        page.on('request', lambda r: writes.append(f'{r.method} {r.url}') if r.method != 'GET' and '/api/local-projects' in r.url else None)
+        page.add_init_script("window.__clicks = []; addEventListener('click', e => window.__clicks.push(e.target.textContent), true);")
         page.goto(url, wait_until='domcontentloaded')
         connect(page, tmp)
         dialog = page.get_by_test_id('local-folder-dialog')
@@ -118,6 +125,36 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             page.keyboard.press('Enter')
             page.wait_for_timeout(200)
             assert len(agreed) == count, f'{name}: Enter agreed for the user'
+
+        def held_down(name):
+            """A key already down when the focus comes to a button only repeats there: no button does anything."""
+            for index in range(dialog.locator('button').count()):
+                button = dialog.locator('button').nth(index)
+                if not button.is_enabled():
+                    continue
+                label = button.inner_text()
+                for key in ('Enter', 'Space'):
+                    dialog.locator('h2').focus()
+                    writes.clear()
+                    page.evaluate('window.__clicks = []')
+                    page.keyboard.down(key)
+                    button.focus()
+                    for _ in range(3):
+                        page.keyboard.down(key)
+                    page.keyboard.up(key)
+                    page.wait_for_timeout(100)
+                    clicks = page.evaluate('window.__clicks')
+                    assert not writes and not clicks, f'{name}: {key} held down pressed {label}: {writes} {clicks}'
+            dialog.locator('h2').focus()
+
+        def no_comes_first(name):
+            """From the title, the first button of the bottom row that Tab reaches is the one that closes."""
+            for _ in range(60):
+                page.keyboard.press('Tab')
+                if dialog.evaluate("e => e.querySelector('footer').contains(document.activeElement)"):
+                    break
+            expect(page.get_by_test_id('local-folder-close')).to_be_focused()
+            dialog.locator('h2').focus()
 
         def agree(button):
             """Clicks it; the hash that is sent is of the very text on the screen."""
@@ -172,8 +209,18 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         pick(large)
         step('consent')
-        page.get_by_test_id('local-folder-agree').click()
+        # One press agrees once; held down until the question is there, it does not answer that as well.
+        writes.clear()
+        page.get_by_test_id('local-folder-agree').focus()
+        page.keyboard.down('Enter')
         step('ask')
+        page.get_by_test_id('local-folder-answer').focus()
+        for _ in range(5):
+            page.keyboard.down('Enter')
+        page.wait_for_timeout(300)
+        assert [w.split('/api/')[1] for w in writes if not w.endswith('/inspect')] == ['local-projects'], f'one press, held down: {writes}'
+        page.keyboard.up('Enter')
+        dialog.locator('h2').focus()
         expect(body).to_contain_text('5 个文件')
         at_title('ask')
         shot('ask')
@@ -406,6 +453,15 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                         box('历年照片/').check()
                     if name == 'report-full':
                         box('.env', exact=True).check()
+                    if (width, theme) == (1024, 'light'):
+                        if name in ('consent', 'ask', 'too-large', 'failed-disk', 'report-full'):
+                            no_comes_first(name)
+                        held_down(name)
+                        if name == 'ask':
+                            box('历年照片/').check()
+                            expect(dialog.get_by_role('button', name='去掉勾选的，重新导入')).to_be_visible()
+                            held_down('ask, one folder left out')
+                            box('历年照片/').uncheck()
                     dialog.evaluate('e => Promise.all(e.getAnimations({ subtree: true }).filter(a => a.effect.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})))')
                     page.wait_for_timeout(200)
                     label = f'{name}-{theme}-{width}'
@@ -425,7 +481,52 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     page.keyboard.press('Escape')
                     expect(dialog).to_have_count(0)
         assert not errors, errors
-        print(f'PASS: {len(states)} states of the panel in both themes at 1024 and 1440: no overflow, contrast, names, focus, Escape')
+        # The title bar with long names: how it went is always in sight, in words and in the shape of the icon.
+        IN_SIGHT = """el => {
+          const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          let text = '';
+          while (walk.nextNode()) {
+            const range = document.createRange();
+            for (let i = 0; i < walk.currentNode.data.length; i++) {
+              range.setStart(walk.currentNode, i); range.setEnd(walk.currentNode, i + 1);
+              const r = range.getBoundingClientRect();
+              let shown = r.width > 0;
+              for (let n = walk.currentNode.parentElement; shown && n; n = n.parentElement)
+                if (getComputedStyle(n).overflowX !== 'visible') { const b = n.getBoundingClientRect(); shown = r.left >= b.left - 1 && r.right <= b.right + 1; }
+              if (shown) text += walk.currentNode.data[i];
+            }
+          }
+          return text;
+        }"""
+        names = {20: '2026年活动策划与素材整理历年照片合同', 60: '2026年活动策划与素材整理含历年照片合同扫描件和往来邮件备份以及各地分公司联系人的完整名单第三版请勿外传仅供内部归档用'}
+        ends = {'ask': states['ask'][2], 'failed': states['failed-disk'][2], 'done': project()}
+        words = {'ask': '需要你确认', 'failed': '没有导入成功', 'done': '导入好了'}
+        page.set_viewport_size({'width': 1024, 'height': 720})
+        for length, long_name in names.items():
+            path = 'D:\\' + long_name
+            now['state'] = ('running', {}, {**states['copying'][2], 'path': path}, None, None)
+            pick(path)
+            step('running')
+            page.keyboard.press('Escape')
+            expect(pill).to_have_attribute('data-state', 'running')
+            seen = {}
+            for state, ended in ends.items():
+                sockets[-1].send(json.dumps(dict(type='LOCAL_PROJECT_UPDATED', id=base['id'], project={**ended, 'path': path})))
+                expect(pill).to_have_attribute('data-state', state)
+                expect(dialog).to_have_count(0)
+                seen[state] = (pill.evaluate(IN_SIGHT), pill.locator('svg').inner_html())
+                for theme in ('light', 'dark'):
+                    page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
+                    page.wait_for_timeout(200)
+                    page.screenshot(path=out / f'pill-{length}-{state}-{theme}.png', clip=dict(x=0, y=0, width=1024, height=48))
+            for state, word in words.items():
+                assert word in seen[state][0], f'{length} characters, {state}: only this is in sight: {seen[state][0]}'
+            assert len({text for text, _ in seen.values()}) == 3 == len({icon for _, icon in seen.values()}), f'{length} characters: outcomes look the same: {seen}'
+            sockets[-1].send(json.dumps(dict(type='LOCAL_PROJECT_UPDATED', id=base['id'], project=None)))
+            expect(pill).to_have_count(0)
+        assert not errors, errors
+        print('PASS: title bar with names of 20 and 60 characters: a question, a failure and a success differ in words and icon')
+        print(f'PASS: {len(states)} states of the panel in both themes at 1024 and 1440: no overflow, contrast, names, focus, Escape, no first, keys held down')
         page.close()
     finally:
         proc.stdin.close()

@@ -5,9 +5,10 @@ import type { AgentInfo, LocalFolderInspection, LocalLeftOutList, LocalProject, 
 import { LOCAL_PROJECT_PROBLEM_CODES } from '@agent-office/shared/local-projects';
 import type { LocalFolderApi } from '../src/localFolder/api.ts';
 import {
-  ASK_TITLE, CONSENT_TITLE, MIN_GIT, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayState, awayText, canRaiseLimit, consentLines, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
+  ASK_TITLE, CONSENT_TITLE, MIN_GIT, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
   problemText, progressShare, progressText, projectAt, projectLabel, remainingText, reportChange, ruleText, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
 } from '../src/localFolder/model.ts';
+import { createPressGate } from '../src/components/world/pressGate.ts';
 import { createLocalFolderStore } from '../src/localFolder/store.ts';
 import { plainGitStart } from '../src/utils/gitStartText.ts';
 import { memberPresence } from '../src/utils/teamVoice.ts';
@@ -171,7 +172,25 @@ test('the title bar tells how an import that was put away stands', () => {
   const all = [running(), project({ status: 'NEEDS_APPROVAL', hasCopy: false, ask }), project(), project({ status: 'FAILED', hasCopy: false }),
     project({ status: 'TOO_LARGE' }), project({ problem: { code: 'LOCAL_FOLDER_UNREADABLE', message: '' } })];
   assert.deepEqual(all.map(awayState), ['running', 'ask', 'done', 'failed', 'failed', 'failed']);
-  assert.deepEqual(all.slice(0, 4).map(awayText), ['正在导入「资料」', '「资料」需要你确认，点开看', '「资料」导入好了，点开看', '「资料」没有导入成功，点开看']);
+  assert.deepEqual(all.slice(0, 4).map(awayText), ['正在导入「资料」', '需要你确认：「资料」，点开看', '导入好了：「资料」，点开看', '没有导入成功：「资料」，点开看']);
+  // The outcome comes first and does not depend on the name, so a long name cannot hide it.
+  for (const length of [20, 60]) {
+    const long = all.slice(0, 4).map(p => ({ ...p, path: 'D:\\' + '名'.repeat(length) }));
+    assert.deepEqual(long.map(awayLabel), ['正在导入', '需要你确认', '导入好了', '没有导入成功']);
+    for (const p of long) assert.ok(awayText(p).startsWith(awayLabel(p)));
+    assert.equal(new Set(long.map(p => awayText(p).slice(0, 4))).size, 4);
+  }
+});
+
+test('one press of a key takes one step: neither held down nor sent again does it agree to the next', () => {
+  const gate = createPressGate<string>();
+  assert.equal(gate.down('Enter', false, 'agree'), true);
+  assert.equal(gate.down('Enter', true, 'answer'), false, 'the keyboard repeats it');
+  assert.equal(gate.down('Enter', false, 'answer'), false, 'sent again without saying so');
+  assert.equal(gate.down(' ', false, 'answer'), false, 'another key while the first is down');
+  gate.up(' ', 'answer');
+  gate.up('Enter', 'answer');
+  assert.equal(gate.down('Enter', false, 'answer'), true, 'let go and pressed again');
 });
 
 test('a folder left out by mistake can be brought back', () => {

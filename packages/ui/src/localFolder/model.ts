@@ -144,14 +144,19 @@ export function awayState(project: LocalProject): AwayState {
   return project.status === 'READY' && project.hasCopy && !project.problem ? 'done' : 'failed';
 }
 
-export function awayText(project: LocalProject): string {
-  const name = `「${folderName(project.path)}」`;
+/** The outcome alone, without the name: a long name must never push it out of sight. */
+export function awayLabel(project: LocalProject): string {
   switch (awayState(project)) {
-    case 'running': return `${project.status === 'DELETING' ? '正在删除' : '正在导入'}${name}`;
-    case 'ask': return `${name}需要你确认，点开看`;
-    case 'failed': return `${name}没有导入成功，点开看`;
-    default: return `${name}导入好了，点开看`;
+    case 'running': return project.status === 'DELETING' ? '正在删除' : '正在导入';
+    case 'ask': return '需要你确认';
+    case 'failed': return '没有导入成功';
+    default: return '导入好了';
   }
+}
+
+export function awayText(project: LocalProject): string {
+  const running = awayState(project) === 'running';
+  return `${awayLabel(project)}${running ? '' : '：'}「${folderName(project.path)}」${running ? '' : '，点开看'}`;
 }
 
 /** The names the default list skips, folders first, without the rules the user switched off. */

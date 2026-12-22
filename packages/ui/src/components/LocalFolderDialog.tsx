@@ -1,16 +1,17 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { CircleAlert, CircleCheck, Folder, Loader2 } from 'lucide-react';
+import { CircleCheck, CircleHelp, Folder, Loader2, TriangleAlert } from 'lucide-react';
 import type { LocalProject, LocalProjectDetail, LocalProjectReport, UpdateLocalProjectRequest } from '@agent-office/shared';
 import { explainAny } from '../api/errors.ts';
 import { useLocalFolders } from '../localFolder';
 import {
-  ASK_TITLE, CONSENT_TITLE, MIN_GIT, SINGLE_FILE_CEILING, askLines, awayState, awayText, canRaiseLimit, consentLines, countText, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections,
+  ASK_TITLE, CONSENT_TITLE, MIN_GIT, SINGLE_FILE_CEILING, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderName, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections,
   listNote, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings,
   type FolderStep, type GitPlatform,
 } from '../localFolder/model.ts';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { getDesktopPlatform, isMacPlatform, openExternalUrl } from '../utils/desktop';
 import { Dialog } from './Dialog';
+import { usePressGate } from './world/usePressGate.ts';
 
 const PRIMARY = 'h-8 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 const PLAIN = 'h-8 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
@@ -226,6 +227,11 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
         {failure && <p role="alert" data-testid="local-folder-error" className="text-ao-body text-red-600 dark:text-red-400">{failure.reason}。{failure.hint}</p>}
       </div>
       <footer className="px-4 py-3 border-t border-ao-hairline flex flex-wrap items-center justify-end gap-2">
+        {/* What says no comes first: the Tab key passes it on the way to anything that agrees. */}
+        <button type="button" data-testid="local-folder-close" className={PLAIN} onClick={() => act().close()}>{step === 'running' ? '收起' : step === 'consent' ? '取消' : '关闭'}</button>
+        {project && !project.hasCopy && ['ask', 'tooLarge', 'failed'].includes(step) &&
+          <button type="button" data-testid="local-folder-give-up" className={PLAIN} disabled={busy} onClick={() => void act().giveUp()}>先不导入</button>}
+        {project?.hasCopy && step === 'ask' && <button type="button" className={PLAIN} disabled={busy} onClick={() => void act().keepOld()}>先不刷新</button>}
         {step === 'checking' && failure && <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>再试一次</button>}
         {step === 'noGit' && <>
           <button type="button" className={PLAIN} onClick={() => void openExternalUrl(GIT_DOWNLOAD)}>去下载 Git</button>
@@ -239,16 +245,12 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
         {step === 'tooLarge' && <button type="button" data-testid="local-folder-again" className={PRIMARY} disabled={busy} onClick={() => void act().again(skipChange)}>{skipChange ? '去掉勾选的，重新导入' : '重新读取'}</button>}
         {nowGit && (step === 'failed' || step === 'report') && <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>按 Git 项目打开</button>}
         {step === 'failed' && !nowGit && <button type="button" data-testid="local-folder-again" className={PRIMARY} disabled={busy} onClick={() => void act().again()}>重新导入</button>}
-        {project && !project.hasCopy && ['ask', 'tooLarge', 'failed'].includes(step) &&
-          <button type="button" data-testid="local-folder-give-up" className={PLAIN} disabled={busy} onClick={() => void act().giveUp()}>先不导入</button>}
-        {project?.hasCopy && step === 'ask' && <button type="button" className={PLAIN} disabled={busy} onClick={() => void act().keepOld()}>先不刷新</button>}
         {step === 'report' && <>
           <button type="button" data-testid="local-folder-refresh" className={change ? PRIMARY : PLAIN} disabled={busy} onClick={() => void act().again(change)}>
             {change ? '按勾选重新导入' : '重新读取文件夹'}
           </button>
           <button type="button" data-testid="local-folder-open" className={change ? PLAIN : PRIMARY} disabled={busy} onClick={() => void act().open()}>打开项目</button>
         </>}
-        <button type="button" data-testid="local-folder-close" className={PLAIN} onClick={() => act().close()}>{step === 'running' ? '收起' : step === 'consent' ? '取消' : '关闭'}</button>
       </footer>
     </>
   );
@@ -258,6 +260,9 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
 export const LocalFolderDialog: React.FC = () => {
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  // Every button here takes a new press of its own: a key held down, or down since the step before, does nothing.
+  usePressGate(content);
   const flow = useLocalFolders(s => s.flow);
   const connected = useOfficeStore(s => s.wsStatus === 'connected');
   useEffect(() => {
@@ -275,7 +280,9 @@ export const LocalFolderDialog: React.FC = () => {
       reclaimFocus
       className="w-full max-w-[600px] max-h-[82vh] bg-ao-surface border border-ao-hairline rounded-xl shadow-ao-modal flex flex-col overflow-hidden"
     >
-      <FolderPanel key={`${flow?.path}|${flow?.projectId}|${flow?.report?.scannedAt}`} titleId={titleId} title={title} />
+      <div ref={content} className="contents">
+        <FolderPanel key={`${flow?.path}|${flow?.projectId}|${flow?.report?.scannedAt}`} titleId={titleId} title={title} />
+      </div>
     </Dialog>
   );
 };
@@ -287,20 +294,26 @@ export const LocalFolderDialog: React.FC = () => {
 export const LocalImportPill: React.FC = () => {
   const away = useLocalFolders(s => s.away);
   const projects = useLocalFolders(s => s.projects);
+  const button = useRef<HTMLButtonElement>(null);
+  // Closing the panel by key brings the focus back here: the same press does not open it again.
+  usePressGate(button);
   const all = away.flatMap(id => (projects[id] ? [projects[id]] : []));
   const ended = all.filter(p => awayState(p) !== 'running');
   const next = ended[0] ?? all[0];
   const state = next && awayState(next);
-  const Icon = state === 'running' ? Loader2 : state === 'done' ? CircleCheck : CircleAlert;
+  // A shape for each: the colour alone does not tell them apart.
+  const Icon = state === 'running' ? Loader2 : state === 'done' ? CircleCheck : state === 'ask' ? CircleHelp : TriangleAlert;
   return (
     <>
       <span role="status" data-testid="local-import-news" className="sr-only">{ended.map(awayText).join('；')}</span>
       {next && (
-        <button type="button" data-testid="local-import-pill" data-state={state} title={next.path} onClick={() => void useLocalFolders.getState().show(next.id)}
+        <button ref={button} type="button" data-testid="local-import-pill" data-state={state} title={`${awayText(next)}\n${next.path}`} onClick={() => void useLocalFolders.getState().show(next.id)}
           className={'ao-no-drag h-7 px-2 rounded-md flex items-center gap-1 text-ao-body ao-btn-quiet cursor-pointer shrink-0 ' +
             (state === 'running' ? 'text-ao-muted hover:text-ao-primary' : 'text-ao-primary font-medium')}>
           <Icon className={'w-3.5 h-3.5 shrink-0 ' + (state === 'running' ? 'animate-spin' : state === 'done' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400')} aria-hidden="true" />
-          <span className="max-w-56 truncate">{awayText(next)}</span>
+          {/* Only the name is cut short, never how it went. */}
+          <span className="shrink-0">{awayLabel(next)}</span>
+          <span className="flex"><span aria-hidden="true">「</span><span className="max-w-32 truncate">{folderName(next.path)}</span><span aria-hidden="true">」</span></span>
           {ended.length > 0 && <span data-testid="local-import-unread" className="w-1.5 h-1.5 rounded-full bg-ao-accent-dot shrink-0" aria-hidden="true" />}
           {all.length > 1 && <span className="shrink-0 text-ao-muted">共 {all.length} 个</span>}
         </button>
