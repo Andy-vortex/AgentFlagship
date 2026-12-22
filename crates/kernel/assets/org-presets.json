@@ -1,0 +1,554 @@
+{
+  "presets": [
+    {
+      "key": "small",
+      "name": "小团队",
+      "summary": "适合 2–4 名成员：一位总经理当主控，其余都是员工",
+      "document": {
+        "format": "agentflagship-org-v1",
+        "rules": {
+          "subtreeDispatch": false,
+          "reviewerOutranks": false
+        },
+        "positions": [
+          {
+            "id": "pos.chairman",
+            "name": "董事长",
+            "rank": 1,
+            "badge": "gold",
+            "payMultiplierPct": 100,
+            "sortOrder": 0,
+            "grants": {
+              "canSupervise": true,
+              "canReview": true,
+              "canWrite": true,
+              "roles": [
+                "design",
+                "implement",
+                "verify",
+                "docs"
+              ],
+              "autoDispatch": true,
+              "advisable": true,
+              "mentionable": true,
+              "mcpDispatchable": true,
+              "recoveryPickable": true,
+              "writeScope": [],
+              "timeLimitSecs": null,
+              "maxTasksPerRun": null,
+              "maxAttempts": null
+            },
+            "duties": {
+              "summary": "公司的最终决定人（默认就是你）",
+              "items": [
+                "批准方案、授权命令和插件只能由你本人操作"
+              ],
+              "focusRoles": [],
+              "tags": [
+                "决策"
+              ]
+            }
+          },
+          {
+            "id": "pos.gm",
+            "name": "总经理",
+            "rank": 2,
+            "badge": "purple",
+            "payMultiplierPct": 100,
+            "sortOrder": 1,
+            "grants": {
+              "canSupervise": true,
+              "canReview": true,
+              "canWrite": true,
+              "roles": [
+                "design",
+                "implement",
+                "verify",
+                "docs"
+              ],
+              "autoDispatch": true,
+              "advisable": true,
+              "mentionable": true,
+              "mcpDispatchable": true,
+              "recoveryPickable": true,
+              "writeScope": [],
+              "timeLimitSecs": null,
+              "maxTasksPerRun": null,
+              "maxAttempts": null
+            },
+            "duties": {
+              "summary": "统筹全局，出方案并复核交付",
+              "items": [
+                "把需求拆成任务并派给合适的成员",
+                "复核每一轮交付，不通过就要求返工"
+              ],
+              "focusRoles": [
+                "design",
+                "verify"
+              ],
+              "tags": [
+                "统筹",
+                "复核"
+              ]
+            }
+          },
+          {
+            "id": "pos.staff",
+            "name": "员工",
+            "rank": 5,
+            "badge": "gray",
+            "payMultiplierPct": 100,
+            "sortOrder": 4,
+            "grants": {
+              "canSupervise": false,
+              "canReview": false,
+              "canWrite": true,
+              "roles": [
+                "design",
+                "implement",
+                "verify",
+                "docs"
+              ],
+              "autoDispatch": true,
+              "advisable": true,
+              "mentionable": true,
+              "mcpDispatchable": true,
+              "recoveryPickable": true,
+              "writeScope": [],
+              "timeLimitSecs": null,
+              "maxTasksPerRun": null,
+              "maxAttempts": null
+            },
+            "duties": {
+              "summary": "按任务要求完成实现和文档",
+              "items": [
+                "只改任务写明的文件",
+                "完成后说明改了什么"
+              ],
+              "focusRoles": [
+                "implement",
+                "docs"
+              ],
+              "tags": [
+                "实现",
+                "文档"
+              ]
+            }
+          }
+        ],
+        "departments": []
+      }
+    },
+    {
+      "key": "standard",
+      "name": "标准公司",
+      "summary": "总经理统筹，总监把关，部门经理和员工分头干活",
+      "document": {
+        "format": "agentflagship-org-v1",
+        "rules": {
+          "subtreeDispatch": true,
+          "reviewerOutranks": false
+        },
+        "positions": [
+          {
+            "id": "pos.chairman",
+            "name": "董事长",
+            "rank": 1,
+            "badge": "gold",
+            "payMultiplierPct": 100,
+            "sortOrder": 0,
+            "grants": {
+              "canSupervise": true,
+              "canReview": true,
+              "canWrite": true,
+              "roles": [
+                "design",
+                "implement",
+                "verify",
+                "docs"
+              ],
+              "autoDispatch": true,
+              "advisable": true,
+              "mentionable": true,
+              "mcpDispatchable": true,
+              "recoveryPickable": true,
+              "writeScope": [],
+              "timeLimitSecs": null,
+              "maxTasksPerRun": null,
+              "maxAttempts": null
+            },
+            "duties": {
+              "summary": "公司的最终决定人（默认就是你）",
+              "items": [
+                "批准方案、授权命令和插件只能由你本人操作"
+              ],
+              "focusRoles": [],
+              "tags": [
+                "决策"
+              ]
+            }
+          },
+          {
+            "id": "pos.gm",
+            "name": "总经理",
+            "rank": 2,
+            "badge": "purple",
+            "payMultiplierPct": 100,
+            "sortOrder": 1,
+            "grants": {
+              "canSupervise": true,
+              "canReview": true,
+              "canWrite": false,
+              "roles": [
+                "design",
+                "implement",
+                "verify",
+                "docs"
+              ],
+              "autoDispatch": true,
+              "advisable": true,
+              "mentionable": true,
+              "mcpDispatchable": true,
+              "recoveryPickable": true,
+              "writeScope": [],
+              "timeLimitSecs": null,
+              "maxTasksPerRun": null,
+              "maxAttempts": null
+            },
+            "duties": {
+              "summary": "统筹全局，出方案并复核交付",
+              "items": [
+                "把需求拆成任务并派给合适的成员",
+                "复核每一轮交付，不通过就要求返工"
+              ],
+              "focusRoles": [
+                "design",
+                "verify"
+              ],
+              "tags": [
+                "统筹",
+                "复核"
+              ]
+            }
+          },
+          {
+            "id": "pos.director",
+            "name": "总监",
+            "rank": 3,
+            "badge": "blue",
+            "payMultiplierPct": 100,
+            "sortOrder": 2,
+            "grants": {
+              "canSupervise": true,
+              "canReview": true,
+              "canWrite": true,
+              "roles": [
+                "design",
+                "verify"
+              ],
+              "autoDispatch": true,
+              "advisable": true,
+              "mentionable": true,
+              "mcpDispatchable": true,
+              "recoveryPickable": true,
+              "writeScope": [],
+              "timeLimitSecs": null,
+              "maxTasksPerRun": null,
+              "maxAttempts": null
+            },
+            "duties": {
+              "summary": "把关某一方向的设计与验证",
+              "items": [
+                "负责方案设计和验收把关",
+                "可以替总经理当主控"
+              ],
+              "focusRoles": [
+                "design",
+                "verify"
+              ],
+              "tags": [
+                "设计",
+                "把关"
+              ]
+            }
+          },
+          {
+            "id": "pos.manager",
+            "name": "部门经理",
+            "rank": 4,
+            "badge": "teal",
+            "payMultiplierPct": 100,
+            "sortOrder": 3,
+            "grants": {
+              "canSupervise": false,
+              "canReview": false,
+              "canWrite": true,
+              "roles": [
+                "design",
+                "implement",
+                "verify",
+                "docs"
+              ],
+              "autoDispatch": true,
+              "advisable": true,
+              "mentionable": true,
+              "mcpDispatchable": true,
+              "recoveryPickable": true,
+              "writeScope": [],
+              "timeLimitSecs": null,
+              "maxTasksPerRun": 4,
+              "maxAttempts": null
+            },
+            "duties": {
+              "summary": "接手本部门的具体任务",
+              "items": [
+                "接手本部门的设计、实现、验证和文档任务"
+              ],
+              "focusRoles": [
+                "implement",
+                "verify"
+              ],
+              "tags": [
+                "骨干"
+              ]
+            }
+          },
+          {
+            "id": "pos.staff",
+            "name": "员工",
+            "rank": 5,
+            "badge": "gray",
+            "payMultiplierPct": 100,
+            "sortOrder": 4,
+            "grants": {
+              "canSupervise": false,
+              "canReview": false,
+              "canWrite": true,
+              "roles": [
+                "implement",
+                "docs"
+              ],
+              "autoDispatch": true,
+              "advisable": true,
+              "mentionable": true,
+              "mcpDispatchable": true,
+              "recoveryPickable": true,
+              "writeScope": [],
+              "timeLimitSecs": null,
+              "maxTasksPerRun": null,
+              "maxAttempts": 4
+            },
+            "duties": {
+              "summary": "按任务要求完成实现和文档",
+              "items": [
+                "只改任务写明的文件",
+                "完成后说明改了什么"
+              ],
+              "focusRoles": [
+                "implement",
+                "docs"
+              ],
+              "tags": [
+                "实现",
+                "文档"
+              ]
+            }
+          }
+        ],
+        "departments": [
+          {
+            "id": "dept_0000000000000001",
+            "name": "前端部",
+            "sortOrder": 0
+          },
+          {
+            "id": "dept_0000000000000002",
+            "name": "后端部",
+            "sortOrder": 1
+          }
+        ]
+      }
+    },
+    {
+      "key": "strict",
+      "name": "严格评审",
+      "summary": "员工只改白名单路径，复核人职级必须更高",
+      "document": {
+        "format": "agentflagship-org-v1",
+        "rules": {
+          "subtreeDispatch": true,
+          "reviewerOutranks": true
+        },
+        "positions": [
+          {
+            "id": "pos.chairman",
+            "name": "董事长",
+            "rank": 1,
+            "badge": "gold",
+            "payMultiplierPct": 100,
+            "sortOrder": 0,
+            "grants": {
+              "canSupervise": true,
+              "canReview": true,
+              "canWrite": true,
+              "roles": [
+                "design",
+                "implement",
+                "verify",
+                "docs"
+              ],
+              "autoDispatch": true,
+              "advisable": true,
+              "mentionable": true,
+              "mcpDispatchable": true,
+              "recoveryPickable": true,
+              "writeScope": [],
+              "timeLimitSecs": null,
+              "maxTasksPerRun": null,
+              "maxAttempts": null
+            },
+            "duties": {
+              "summary": "公司的最终决定人（默认就是你）",
+              "items": [
+                "批准方案、授权命令和插件只能由你本人操作"
+              ],
+              "focusRoles": [],
+              "tags": [
+                "决策"
+              ]
+            }
+          },
+          {
+            "id": "pos.gm",
+            "name": "总经理",
+            "rank": 2,
+            "badge": "purple",
+            "payMultiplierPct": 100,
+            "sortOrder": 1,
+            "grants": {
+              "canSupervise": true,
+              "canReview": true,
+              "canWrite": false,
+              "roles": [
+                "design",
+                "implement",
+                "verify",
+                "docs"
+              ],
+              "autoDispatch": true,
+              "advisable": true,
+              "mentionable": true,
+              "mcpDispatchable": true,
+              "recoveryPickable": true,
+              "writeScope": [],
+              "timeLimitSecs": null,
+              "maxTasksPerRun": null,
+              "maxAttempts": null
+            },
+            "duties": {
+              "summary": "统筹全局，出方案并复核交付",
+              "items": [
+                "把需求拆成任务并派给合适的成员",
+                "复核每一轮交付，不通过就要求返工"
+              ],
+              "focusRoles": [
+                "design",
+                "verify"
+              ],
+              "tags": [
+                "统筹",
+                "复核"
+              ]
+            }
+          },
+          {
+            "id": "pos.director",
+            "name": "总监",
+            "rank": 3,
+            "badge": "blue",
+            "payMultiplierPct": 100,
+            "sortOrder": 2,
+            "grants": {
+              "canSupervise": true,
+              "canReview": true,
+              "canWrite": true,
+              "roles": [
+                "verify"
+              ],
+              "autoDispatch": true,
+              "advisable": true,
+              "mentionable": true,
+              "mcpDispatchable": true,
+              "recoveryPickable": true,
+              "writeScope": [],
+              "timeLimitSecs": null,
+              "maxTasksPerRun": null,
+              "maxAttempts": null
+            },
+            "duties": {
+              "summary": "把关某一方向的设计与验证",
+              "items": [
+                "负责方案设计和验收把关",
+                "可以替总经理当主控"
+              ],
+              "focusRoles": [
+                "design",
+                "verify"
+              ],
+              "tags": [
+                "设计",
+                "把关"
+              ]
+            }
+          },
+          {
+            "id": "pos.staff",
+            "name": "员工",
+            "rank": 5,
+            "badge": "gray",
+            "payMultiplierPct": 100,
+            "sortOrder": 4,
+            "grants": {
+              "canSupervise": false,
+              "canReview": false,
+              "canWrite": true,
+              "roles": [
+                "implement",
+                "docs"
+              ],
+              "autoDispatch": true,
+              "advisable": true,
+              "mentionable": false,
+              "mcpDispatchable": true,
+              "recoveryPickable": true,
+              "writeScope": [
+                "src/",
+                "docs/",
+                "tests/"
+              ],
+              "timeLimitSecs": 900,
+              "maxTasksPerRun": null,
+              "maxAttempts": 3
+            },
+            "duties": {
+              "summary": "按任务要求完成实现和文档",
+              "items": [
+                "只改任务写明的文件",
+                "完成后说明改了什么"
+              ],
+              "focusRoles": [
+                "implement",
+                "docs"
+              ],
+              "tags": [
+                "实现",
+                "文档"
+              ]
+            }
+          }
+        ],
+        "departments": []
+      }
+    }
+  ]
+}

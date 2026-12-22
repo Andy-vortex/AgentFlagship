@@ -122,6 +122,36 @@ export function lightAt(minutes: number, mode: Office3DLightingMode = 'auto', th
   };
 }
 
+/** The sky seen through the windows: a gradient and how clearly the stars show, 0..1 (block U3). */
+export interface SkyState { top: string; bottom: string; stars: number }
+
+const SKY_KEYS: ReadonlyArray<SkyState & { at: number }> = [
+  { at: h(0), top: '#18224a', bottom: '#3a4a7e', stars: 1 },
+  { at: h(5, 0), top: '#1f2b58', bottom: '#5a5f95', stars: 0.8 },
+  { at: h(6, 15), top: '#6f8fc9', bottom: '#f6b79b', stars: 0.1 },
+  { at: h(7, 30), top: '#9fd0f3', bottom: '#fdeedd', stars: 0 },
+  { at: h(12), top: '#97cdf4', bottom: '#eaf6fe', stars: 0 },
+  { at: h(16, 30), top: '#9ccdf0', bottom: '#fdf1df', stars: 0 },
+  { at: h(18, 0), top: '#8a8fd0', bottom: '#ffb98a', stars: 0 },
+  { at: h(19, 15), top: '#3a3f7c', bottom: '#d98aa0', stars: 0.35 },
+  { at: h(20, 30), top: '#1b2550', bottom: '#46518a', stars: 0.9 },
+  { at: h(24), top: '#18224a', bottom: '#3a4a7e', stars: 1 },
+];
+
+/** The sky picture is painted again at most once per this many minutes. */
+export const SKY_STEP = 10;
+
+/** The sky at a minute of the day, in steps of SKY_STEP; the same for both themes. */
+export function skyAt(minutes: number): SkyState {
+  const m = Math.floor(wrap(minutes) / SKY_STEP) * SKY_STEP;
+  let i = 1;
+  while (i < SKY_KEYS.length - 1 && SKY_KEYS[i].at <= m) i++;
+  const a = SKY_KEYS[i - 1];
+  const b = SKY_KEYS[i];
+  const t = (m - a.at) / (b.at - a.at);
+  return { top: mixHex(a.top, b.top, t), bottom: mixHex(a.bottom, b.bottom, t), stars: round(lerp(a.stars, b.stars, t)) };
+}
+
 function wrap(minutes: number): number {
   const day = 24 * 60;
   return ((minutes % day) + day) % day;

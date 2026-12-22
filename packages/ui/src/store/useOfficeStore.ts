@@ -49,6 +49,7 @@ import { describeFailure, type ActionId, type UiError } from '../api/errors';
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 import { routeWorldEvent } from '../world/events';
 import { useLocalFolders } from '../localFolder';
+import { routeOrgEvent } from '../org/store';
 
 // The old 3D engine kept a scene theme and a quality level in localStorage. The new office has
 // neither setting; drop the two keys once, quietly, so nothing stale is left behind.
@@ -88,6 +89,7 @@ export type SettingsTab =
   | 'skills'
   | 'cli'
   | 'update'
+  | 'org'
   | 'worldOffice';
 export type InspectorTab = 'terminal' | 'spec' | 'receipt';
 export type WsConnectionStatus = 'connecting' | 'connected' | 'disconnected';
@@ -687,6 +689,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       useLocalFolders.getState().receive(event);
       return;
     }
+    if (routeOrgEvent(event)) return;
     const state = get();
     if (['SESSION_RESUMED','SESSION_UPDATED','THREAD_UPDATED','MESSAGE_ADDED','MESSAGE_UPDATED','BATCH_REVIEW_UPDATED'].includes(event.type)) {
       refreshBoardSoon();

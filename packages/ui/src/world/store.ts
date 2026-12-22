@@ -3,8 +3,10 @@
 // (world/events.ts). Money is never computed here: balances come from the kernel only.
 import { create } from 'zustand';
 import type {
-  ApparelSlot,
+  DecorSlot,
+  EquipmentSlot,
   EquippedItem,
+  FurnitureRotation,
   LedgerEntry,
   LedgerQuery,
   OwnedItem,
@@ -13,13 +15,16 @@ import type {
   UpdateMemberProfileRequest,
   WorldCatalogItem,
   WorldMemberProfile,
+  WorldMilestone,
   WorldServerEvent,
 } from '@agent-office/shared';
 import { getWorldAdapter, newRequestId, worldErrorCode, type WorldAdapter, type WorldApiError } from './api.ts';
 import { PURCHASE_INTENTS_KEY, forgetMemoryIntents, purchaseResultUnknown, readIntents, writeIntents } from './purchaseIntents.ts';
 
 export { PURCHASE_INTENTS_KEY };
+import { createLayoutQueue, type LayoutChange, type LayoutOutcome } from './layoutQueue.ts';
 import {
+  applyLayout,
   applyLedgerAppended,
   applyMember,
   applySnapshot,
@@ -30,7 +35,9 @@ import {
   newestHeldLedgerId,
   mergeFirstPage,
   mergeOlderPage,
+  milestoneKey,
   receiveWorldEvent,
+  sameWorld,
   cleanText,
   textProblem,
   type LedgerFeed,
@@ -114,11 +121,24 @@ export interface WorldStoreState extends WorldData {
 
   renameWorld(displayName: string): Promise<ProfileWriteOutcome<string>>;
   updateMemberProfile(agentId: string, patch: Omit<UpdateMemberProfileRequest, 'revision'>): Promise<ProfileWriteOutcome<Omit<UpdateMemberProfileRequest, 'revision'>>>;
-  equip(agentId: string, slot: ApparelSlot, ownedId: string): Promise<EquipOutcome>;
-  unequip(agentId: string, slot: ApparelSlot): Promise<EquipOutcome>;
+  equip(agentId: string, slot: EquipmentSlot, ownedId: string): Promise<EquipOutcome>;
+  unequip(agentId: string, slot: EquipmentSlot): Promise<EquipOutcome>;
   purchase(itemId: string, payer: PurchasePayer): Promise<PurchaseOutcome>;
 
-  /** Entry point for the three world events (world/events.ts calls it). */
+  /**
+   * The four layout writes (layoutQueue.ts). Shown at once, sent in order, one at a time; the promise tells how the
+   * change ended (after its retries). Refused locally, without a request, while the kernel's layout is not known.
+   */
+  placeFurniture(ownedId: string, at: { col: number; row: number; rotation: FurnitureRotation }, options?: { quiet?: boolean }): Promise<LayoutOutcome>;
+  putAwayFurniture(ownedId: string, options?: { quiet?: boolean }): Promise<LayoutOutcome>;
+  chooseDecor(slot: DecorSlot, ownedId: string): Promise<LayoutOutcome>;
+  clearDecor(slot: DecorSlot): Promise<LayoutOutcome>;
+  /** Sends the waiting layout changes now (再试一次). */
+  retryLayout(): void;
+  /** The user has read what was refused (layoutSave.refused). */
+  dismissLayoutRefusals(): void;
+
+  /** Entry point for the world events (world/events.ts calls it). */
   receiveEvent(event: WorldServerEvent): void;
   /** Back to the initial state (tests; switching kernels). */
   reset(): void;
@@ -147,6 +167,26 @@ function announce(entries: readonly LedgerEntry[], acquired: readonly OwnedItem[
   while (announced.size > ANNOUNCED_LIMIT) announced.delete(announced.values().next().value as number);
   const freshOwned = acquired.filter((o) => fresh.some((e) => e.id === o.ledgerId));
   for (const listener of [...announceListeners]) listener({ entries: fresh, acquired: freshOwned, source });
+}
+
+const milestoneListeners = new Set<(reached: WorldMilestone[]) => void>();
+const toldMilestones = new Set<string>();
+
+/**
+ * Milestones reached while this page watches, each once (an event delivered twice is told once). Never those the
+ * kernel found when it started (`backfilled`), nor those a snapshot brings: they show as badges only. Their coins
+ * and items are news of their own (subscribeLedgerAppended). Returns unsubscribe.
+ */
+export function subscribeMilestones(listener: (reached: WorldMilestone[]) => void): () => void {
+  milestoneListeners.add(listener);
+  return () => { milestoneListeners.delete(listener); };
+}
+
+function tellMilestones(reached: readonly WorldMilestone[]) {
+  const fresh = reached.filter((m) => !m.backfilled && !toldMilestones.has(milestoneKey(m)));
+  if (!fresh.length) return;
+  for (const m of fresh) toldMilestones.add(milestoneKey(m));
+  for (const listener of [...milestoneListeners]) listener(fresh);
 }
 
 // ---- looks for the 3D office ---------------------------------------------------------------
@@ -195,6 +235,32 @@ function refusedLocally(code: 'INVALID_WORLD_PROFILE' | 'INVALID_MEMBER_PROFILE'
 
 const UNAVAILABLE: WorldApiError = { kind: 'unavailable', status: 404, message: '小世界功能在当前本地服务上不可用' };
 
+const layoutQueue = createLayoutQueue({
+  send: (change, revision) => {
+    const api = adapter();
+    switch (change.kind) {
+      case 'place': return api.placeFurniture(change.ownedId, { col: change.col, row: change.row, rotation: change.rotation, revision });
+      case 'putAway': return api.putAwayFurniture(change.ownedId);
+      case 'chooseDecor': return api.chooseDecor(change.slot, change.ownedId);
+      default: return api.clearDecor(change.slot);
+    }
+  },
+  revision: () => useWorldStore.getState().layout?.revision ?? 0,
+  stands: (ownedId) => !!useWorldStore.getState().layout?.placements.some((p) => p.ownedId === ownedId),
+  publish: (layoutSave, layout) => useWorldStore.setState((s) => ({ ...(layout ? applyLayout(s, layout) : s), layoutSave })),
+  reload: () => useWorldStore.getState().load(),
+});
+
+/** Hands a layout change to the queue, or refuses it here when there is no layout to change. */
+function changeLayout(change: (s: WorldStoreState) => LayoutChange | null, options?: { quiet?: boolean }): Promise<LayoutOutcome> {
+  const s = useWorldStore.getState();
+  const refuse = (error: WorldApiError): Promise<LayoutOutcome> => Promise.resolve({ ok: false, reason: 'refused', error, conflict: false });
+  if (s.status !== 'ready' || !s.layout) return refuse(UNAVAILABLE);
+  const made = change(s);
+  if (!made) return refuse({ kind: 'world', status: 404, code: 'OWNED_ITEM_NOT_FOUND', message: '物品不存在' });
+  return layoutQueue.commit(made, options);
+}
+
 export const useWorldStore = create<WorldStoreState>((set, get) => ({
   ...initialWorldData(),
   purchases: intentsFromStorage(),
@@ -212,6 +278,11 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     const run = (async () => {
       const result = await api.getWorld();
       if (result.ok) {
+        // Another world (a reset, another kernel): what waits to be arranged belongs to the old one.
+        if (get().world && !sameWorld(get(), result.value)) {
+          layoutQueue.reset();
+          toldMilestones.clear();
+        }
         set((s) => applySnapshot(s, result.value));
         reapplyPendingSlots();
         const catalog = get().catalog;
@@ -221,6 +292,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       const error = result.error;
       if (error.kind === 'unavailable') {
         // An old kernel: hide the world, say nothing. Not an error for the rest of the app.
+        layoutQueue.reset();
         set({ ...initialWorldData(), status: 'unavailable', error, catalog: get().catalog, catalogStatus: get().catalogStatus });
         return;
       }
@@ -245,6 +317,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     const heldBefore = newestHeldLedgerId(get());
     void get().load().then(() => {
       const s = get();
+      if (s.status === 'ready' && s.layoutSave.failed) layoutQueue.retry();
       if (s.status !== 'ready' || s.ledgerHead === null || s.ledgerHead <= heldBefore) return;
       for (const feed of Object.values(s.ledgers)) {
         if (feed.status === 'ready') void get().loadLedger(feed.query);
@@ -466,12 +539,47 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     return tracked;
   },
 
+  placeFurniture(ownedId, { col, row, rotation }, options) {
+    return changeLayout((s) => {
+      const owned = s.inventory.find((o) => o.id === ownedId);
+      return owned ? { kind: 'place', ownedId, itemId: owned.itemId, col, row, rotation } : null;
+    }, options);
+  },
+
+  putAwayFurniture(ownedId, options) {
+    return changeLayout((s) => {
+      const owned = s.inventory.find((o) => o.id === ownedId);
+      return owned ? { kind: 'putAway', ownedId, itemId: owned.itemId } : null;
+    }, options);
+  },
+
+  chooseDecor(slot, ownedId) {
+    return changeLayout((s) => {
+      const owned = s.inventory.find((o) => o.id === ownedId);
+      const item = s.catalog?.items.find((i) => i.id === owned?.itemId);
+      return owned && item ? { kind: 'chooseDecor', slot, ownedId, itemId: item.id, assetKey: item.assetKey } : null;
+    });
+  },
+
+  clearDecor(slot) {
+    return changeLayout(() => ({ kind: 'clearDecor', slot }));
+  },
+
+  retryLayout() {
+    layoutQueue.retry();
+  },
+
+  dismissLayoutRefusals() {
+    layoutQueue.dismissRefused();
+  },
+
   receiveEvent(event) {
     const s = get();
     if (event.type === 'LEDGER_APPENDED' && (s.status === 'ready' || s.syncing)) {
       announce(event.entries, event.acquired ?? [], 'event');
     }
     set((st) => receiveWorldEvent(st, event));
+    if (event.type === 'WORLD_MILESTONE' && (s.status === 'ready' || s.syncing)) tellMilestones(event.milestones);
     if (event.type === 'MEMBER_PROFILE_UPDATED') reapplyPendingSlots(event.member.agentId);
     if (event.type === 'LEDGER_APPENDED') notePurchases(event.entries, event.acquired ?? []);
   },
@@ -482,9 +590,11 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     purchaseInFlight.clear();
     seenPurchases.clear();
     pendingSlots.clear();
+    layoutQueue.reset();
     lastConnection = null;
     everConnected = false;
     announced.clear();
+    toldMilestones.clear();
     adapterUnsubscribe?.();
     adapterUnsubscribe = null;
     subscribedAdapter = null;
@@ -574,7 +684,7 @@ function saveIntents(purchases: Record<string, PurchaseIntent>): void {
 
 /** One slot changed ahead of the kernel's answer: what was there, and what this call wrote (undefined: emptied). */
 interface SlotChange {
-  slot: ApparelSlot;
+  slot: EquipmentSlot;
   before: EquippedItem | undefined;
   wrote: EquippedItem | undefined;
 }
@@ -583,10 +693,10 @@ interface SlotChange {
  * Slot writes still waiting for the kernel, by member then slot. A profile the kernel sends for one of them
  * (which replaces the whole profile) is drawn with the others still on top, until each gets its own answer.
  */
-const pendingSlots = new Map<string, Map<ApparelSlot, SlotChange>>();
+const pendingSlots = new Map<string, Map<EquipmentSlot, SlotChange>>();
 
 function trackSlot(agentId: string, change: SlotChange): void {
-  const slots = pendingSlots.get(agentId) ?? new Map<ApparelSlot, SlotChange>();
+  const slots = pendingSlots.get(agentId) ?? new Map<EquipmentSlot, SlotChange>();
   slots.set(change.slot, change);
   pendingSlots.set(agentId, slots);
 }
@@ -611,7 +721,7 @@ function reapplyPendingSlots(only?: string): void {
 }
 
 /** Sets (or empties) one slot of one member, leaving the rest of the profile as it is now. */
-function writeSlot(agentId: string, slot: ApparelSlot, value: EquippedItem | undefined): void {
+function writeSlot(agentId: string, slot: EquipmentSlot, value: EquippedItem | undefined): void {
   useWorldStore.setState((st) => {
     const member = st.members[agentId];
     if (!member) return {};

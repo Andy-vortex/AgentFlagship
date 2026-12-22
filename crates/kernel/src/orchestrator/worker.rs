@@ -587,12 +587,13 @@ where
 {
     let tid = &job.thread_id;
     let task_id = s(&job.task, "id").to_string();
-    let (resumed, integration, workspace, session_id, supervisor) = {
+    let (resumed, integration, workspace, skill_folder, session_id, supervisor) = {
         let run = run_ref.lock().await;
         (
             run.evidence.get("resumed") == Some(&json!(true)),
             run.integration.clone(),
             run.workspace.clone(),
+            run.skill_folder().to_string(),
             run.session_id.clone(),
             run.supervisor_id.clone(),
         )
@@ -675,10 +676,17 @@ where
     };
     let blocks = super::worker_prompt::build(
         state,
-        super::worker_prompt::Inputs { thread, level: job.level, workspace: &workspace, goal: &goal, prerequisites_disabled },
+        super::worker_prompt::Inputs {
+            thread,
+            level: job.level,
+            workspace: &workspace,
+            skill_folder: &skill_folder,
+            goal: &goal,
+            prerequisites_disabled,
+        },
     )
     .await;
-    let prompt_input = PromptInput { blocks, revision, workspace: workspace.clone(), prerequisites_disabled };
+    let prompt_input = PromptInput { blocks, revision, workspace: skill_folder, prerequisites_disabled };
     let job_clone = Job {
         thread_id: job.thread_id.clone(),
         task: job.task.clone(),
@@ -757,7 +765,8 @@ where
         exit: &exit,
         log: &log,
         aborted,
-        checkpoint,
+        // Any CLI crash keeps its work tree and is not retried; only a planned run gets a checkpoint to resume.
+        checkpoint: crashed,
         started_at,
         agent: s(&job.agent, "id"),
         goal: &goal,

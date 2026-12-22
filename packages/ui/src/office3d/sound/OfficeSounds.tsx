@@ -2,7 +2,7 @@
 // to the Web Audio sound engine.
 import { useCallback, useEffect } from 'react';
 import { useLedgerAnnouncements } from '../../world/hooks.ts';
-import { useWorldStore, type LedgerAnnouncement } from '../../world/store.ts';
+import { subscribeMilestones, useWorldStore, type LedgerAnnouncement } from '../../world/store.ts';
 import { cueForAnnouncement } from './cues.ts';
 import { soundEngine } from './engine.ts';
 
@@ -54,6 +54,11 @@ export function OfficeSounds({ visible, typing, reducedMotion }: OfficeSoundsPro
   }, []);
 
   useLedgerAnnouncements(onAnnouncement);
+
+  // A company milestone; buying a room already played this cue a moment ago (cues.ts minGapMs keeps it to one).
+  useEffect(() => subscribeMilestones(reached => {
+    if (reached.some(m => m.agentId === null)) soundEngine().play('milestone');
+  }), []);
 
   return null;
 }

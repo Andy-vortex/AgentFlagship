@@ -9,6 +9,7 @@ use super::graph::{self, GraphOptions};
 use super::managed::{approval_workspace, emit};
 use super::runs;
 use crate::error::ApiError;
+use crate::local::work::{self, Hold};
 use crate::repo;
 use crate::server::Shared;
 
@@ -41,10 +42,21 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
     }
     let (goal, attachments, _) = origin.map_err(|e| e.message)?;
     let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
+    // A local folder project (never a Git one) is held from here until its run is dispatched.
+    let hold = work::hold(state, &workspace).await?;
+    if hold.is_some() && approved_meanwhile(state, &card).await? {
+        return Ok(());
+    }
+    let workspace = hold.as_ref().map_or(workspace, Hold::git_folder);
     if let Some(previous) = plan["previousStageSha"].as_str() {
-        let head =
-            crate::worktree::git_limited(std::path::Path::new(&workspace), &["rev-parse", "HEAD"], std::time::Duration::from_secs(5)).await;
-        if head.stdout.trim() != previous {
+        let continues = if let Some(hold) = &hold {
+            hold.continues(state, previous).await?
+        } else {
+            let limit = std::time::Duration::from_secs(5);
+            let head = crate::worktree::git_limited(std::path::Path::new(&workspace), &["rev-parse", "HEAD"], limit).await;
+            head.stdout.trim() == previous
+        };
+        if !continues {
             return Err("工作区与上阶段交付提交不一致，请重新规划。".into());
         }
     }
@@ -122,7 +134,18 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
         next["dispatchDecisions"] = json!(d);
     }
     next["proposedTasks"] = json!(final_tasks);
-    let approval = approval_workspace(&workspace).await;
+    let approval = match &hold {
+        None => approval_workspace(&workspace).await,
+        Some(hold) => {
+            let facts = hold.sync(state).await?;
+            // The stage starts from what was delivered plus the user's own edits since; a recovery
+            // compares this with the run's baseline.
+            if next["previousStageSha"].is_string() {
+                next["previousStageSha"] = facts["originalSha"].clone();
+            }
+            facts
+        }
+    };
     let updated = record_approval(state, session_id, &card, next, &locked, approval).await?;
     let Some(updated) = updated else { return Ok(()) };
     emit(state, "MESSAGE_UPDATED", "message", updated);
@@ -133,9 +156,24 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
         _ => None,
     });
     let level = level.filter(|_| plan["thinkingMode"].as_str().is_some_and(|m| m != "auto"));
-    let opts =
-        DispatchOptions { run_id, attachments, locked, allow_auto_publish: true, level, recovery: None, disable_prerequisites: false };
+    let opts = DispatchOptions {
+        run_id,
+        attachments,
+        locked,
+        allow_auto_publish: true,
+        level,
+        recovery: None,
+        disable_prerequisites: false,
+        hold,
+    };
     dispatch(state, session_id, &final_tasks, &goal, opts).await
+}
+
+/// Whether the card was approved while this approval waited for the project.
+async fn approved_meanwhile(state: &Shared, card: &Value) -> Result<bool, String> {
+    let id = card["id"].as_str().unwrap_or_default().to_string();
+    let current = state.db.call(move |conn| repo::get_message(conn, &id)).await.map_err(|e| e.message)?;
+    Ok(current.is_some_and(|c| c["planPayload"]["status"] == "APPROVED"))
 }
 
 /// `persistPlanMessage` with an approval: card and run record in one transaction. `None` when

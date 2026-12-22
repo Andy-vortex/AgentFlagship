@@ -6,6 +6,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { SEAT_Y, walkPath, type Spot } from '../../src/office3d/logic/layout.ts';
 import { walkDuration } from '../../src/office3d/logic/motion.ts';
+import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
+import { CHAIR_BACK, chairParts } from '../../src/office3d/scene/instancing.ts';
 import {
   CLIPS, EMOTES, MAX_STEP_SECONDS, TypingArms, TYPING_AMPLITUDE, WORK_LEAN, baseClip, emoteForPhaseChange, onEmote, personSeed,
   advanceMotion, playEmote, restingAt, shareSkeletons, startWalk, stepMotion, typingSwing, workLean,
@@ -114,7 +116,7 @@ test('emotes: playEmote reaches the listeners of that member only and says wheth
   offRefused();
   assert.equal(playEmote('codex', CLIPS.no), false, 'unsubscribed');
   assert.deepEqual(got, ['codex:emote-yes']);
-  assert.deepEqual([...EMOTES], ['emote-yes', 'emote-no', 'interact-right', 'pick-up']);
+  assert.deepEqual([...EMOTES], ['emote-yes', 'emote-no', 'interact-right', 'pick-up', 'jump']);
 });
 
 test('a head shake when a member enters rework or fails, nothing otherwise', () => {
@@ -266,4 +268,40 @@ test('typing arms reuse their saved rotations: no new quaternion per frame', () 
   assert.deepEqual([saved.get(left), saved.get(right)], kept, 'the same objects');
   arms.reset();
   assert.ok(left.quaternion.equals(new THREE.Quaternion()) && right.quaternion.equals(new THREE.Quaternion()), 'reset restores the rest pose');
+});
+
+test('nobody comes out through the back of the chair, sitting still or leaning towards the screen', async () => {
+  const back = chairParts()[1].geometry;
+  back.computeBoundingBox();
+  const { min, max } = back.boundingBox!;
+  assert.ok(Math.abs(min.z + CHAIR_BACK.at + CHAIR_BACK.thick / 2) < 1e-6);
+  let deepest = 0;
+  for (const model of CHARACTER_MODELS) {
+    const { scene, animations } = await loadGltf(model.split('/').pop()!.replace('.glb', ''));
+    const box = new THREE.Box3().setFromObject(scene);
+    const middle = box.getCenter(new THREE.Vector3());
+    const holder = new THREE.Group().add(scene);
+    scene.position.set(-middle.x, -box.min.y, -middle.z);
+    const mixer = new THREE.AnimationMixer(scene);
+    mixer.clipAction(animations.find(a => a.name === 'sit')!).play();
+    for (const lean of [0, WORK_LEAN / 2, WORK_LEAN]) {
+      mixer.setTime(0);
+      holder.rotation.x = lean;
+      holder.updateMatrixWorld(true);
+      const v = new THREE.Vector3();
+      scene.traverse(o => {
+        const mesh = o as THREE.SkinnedMesh;
+        if (!mesh.isSkinnedMesh) return;
+        mesh.skeleton.update();
+        for (let i = 0; i < mesh.geometry.getAttribute('position').count; i++) {
+          mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld);
+          v.y += SEAT_Y;
+          if (v.y < min.y || v.y > max.y || Math.abs(v.x) > max.x) continue;
+          deepest = Math.min(deepest, v.z);
+          assert.ok(v.z > min.z + 0.01, `${model} leaning ${lean}: ${v.toArray()}`);
+        }
+      });
+    }
+  }
+  assert.ok(deepest < -0.2, 'the widest hair does reach back this far: ' + deepest);
 });

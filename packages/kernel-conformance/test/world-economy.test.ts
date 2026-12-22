@@ -34,7 +34,7 @@ interface CatalogItem {
 }
 interface Catalog { version: string; items: CatalogItem[] }
 interface LedgerEntry {
-  id: number; kind: 'salary' | 'purchase'; createdAt: number; agentId: string | null; gross: number; memberDelta: number; treasuryDelta: number;
+  id: number; kind: 'salary' | 'purchase' | 'bonus' | 'reward'; createdAt: number; agentId: string | null; gross: number; memberDelta: number; treasuryDelta: number;
   salary?: unknown; purchase?: { itemId: string; ownedId: string; requestId: string };
 }
 interface LedgerPage { entries: LedgerEntry[]; nextBefore: number | null }
@@ -52,6 +52,8 @@ const OTHER = 'claude';
 const SLOTS = ['top', 'bottom', 'head', 'face', 'desk'];
 /** Salary of one high-tier task: 300, 60 of it to the treasury (design 3.1). */
 const PER_TASK = { member: 240, treasury: 60 };
+/** What the milestones reached by `count` such tasks paid into the treasury (count is at most MAX_TASKS). */
+const bonuses = (count: number) => 200 + 300 + (count >= 10 ? 400 : 0) + (count >= 25 ? 1000 : 0);
 /** A plan of more than twelve tasks runs in stages; the fixture plans at most this many per run. */
 const RUN_TASKS = 12;
 /** Enough for every case but the owned limit: the cheapest furniture (100) from the treasury. */
@@ -117,7 +119,7 @@ describe('purchases and equipment', { skip }, () => {
     }
     console.log('# fixture: ' + timings.join(', '));
     funds = (await seed.api<Snapshot>('GET /api/world')).body.balances;
-    assert.deepEqual(funds, { treasury: count * PER_TASK.treasury, members: { [WORKER]: count * PER_TASK.member } }, 'the fixture earned its salaries');
+    assert.deepEqual(funds, { treasury: count * PER_TASK.treasury + bonuses(count), members: { [WORKER]: count * PER_TASK.member } }, 'the fixture earned its salaries and bonuses');
     await seed.stop();
   }, { timeout: 30 * 60_000 });
   after(async () => { for (const fn of cleanups.reverse()) await fn(); });

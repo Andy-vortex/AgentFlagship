@@ -2,19 +2,24 @@
 // shell of the room, the window panes, the board and the screens. A batch is rebuilt only when the
 // number of its instances changes; otherwise its matrices, colours and glow are written in place.
 // Every batch frees what it made when it is replaced or unmounted (the model cache frees the models).
-import { useEffect, useLayoutEffect, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type * as THREE from 'three';
 import type { DeskPlace, DeskSlot, RoomPlan } from '../logic/layout.ts';
-import { mixHex, type LightState } from '../logic/lighting.ts';
+import { mixHex, type LightState, type SkyState } from '../logic/lighting.ts';
 import type { Bounds } from '../logic/officePlan.ts';
 import { defaultView } from './CameraRig';
 import {
-  boardFrameParts, bulbIntensity, bulbParts, C, chairParts, glassParts, IDENTITY, MAX_PINS, modelBatch, mugParts,
-  partsBatch, pinMatrices, pinParts, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings,
+  bakeModel, bakedBatch, boardFrameParts, bulbIntensity, bulbParts, C, chairParts, DOOR_OPEN_ANGLE, doorLeafMatrix, doorLeafParts, glassParts, IDENTITY, MAX_PINS,
+  modelBatch, mugParts, partsBatch, pinMatrices, pinParts, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings, stepDoorAngle,
   type InstanceBatch, type ModelBatchSpec, type PieceView, type ScreenLook,
 } from './instancing.ts';
-import { useLoadedModel } from './Model';
+import { useLoadedModel, useLoadedModels } from './Model';
+import type { LoadedModel } from './modelCache';
+import { mergePieces } from './placedFurniture.ts';
+import { useWindowView } from './DecorLayer';
+import { sharePanorama } from './decorParts.ts';
+import type { WindowScene } from '../logic/decor.ts';
 
 /** Places a batch, frees it when it is replaced or unmounted, and lets the far view hide small things. */
 export function useBatch(batch: InstanceBatch | null, matrices: readonly THREE.Matrix4[], small?: SmallThings): void {
@@ -71,6 +76,7 @@ export interface InstancedFurnitureProps {
   desks: readonly DeskPlace[];
   /** One screen look per desk, in the order of `desks` (followed by `emptyDesks`). */
   screens: readonly ScreenLook[];
+  /** Furniture that belongs to the room itself; what the user put out is PlacedFurniture's. */
   pieces: readonly PieceView[];
   /** Lamp level 0..1: how brightly the bulbs glow. */
   lamps: number;
@@ -105,6 +111,30 @@ export function InstancedFurniture({ plan, desks, screens, pieces, lamps, emptyD
   );
 }
 
+const NO_MODELS: readonly string[] = [];
+/** Each model baked once; only copies of these geometries are ever drawn. */
+const baked = new WeakMap<LoadedModel, THREE.BufferGeometry>();
+function bakedOf(model: LoadedModel): THREE.BufferGeometry {
+  const hit = baked.get(model) ?? bakeModel(model.gltf.scene, model.offset);
+  baked.set(model, hit);
+  return hit;
+}
+
+/** The furniture and small things the user put out (scene/placedFurniture.ts), each as soon as its model is loaded. */
+export function PlacedFurniture({ pieces }: { pieces: readonly PieceView[] }) {
+  const kinds = [...new Set(pieces.map(p => p.model))].sort().join('\n');
+  const models = useLoadedModels(useMemo(() => (kinds ? kinds.split('\n') : NO_MODELS), [kinds]));
+  const geometries = useMemo(() => mergePieces(pieces, new Map([...models].map(([path, m]) => [path, bakedOf(m)]))), [pieces, models]);
+  return <>{geometries.map(g => <PlacedQuarter key={g.uuid} geometry={g} />)}</>;
+}
+
+/** One instance: a plain mesh would need shader programs of its own beside those of the instanced furniture. */
+function PlacedQuarter({ geometry }: { geometry: THREE.BufferGeometry }) {
+  const batch = useMemo(() => bakedBatch(geometry, 1, true), [geometry]);
+  useBatch(batch, IDENTITY);
+  return <primitive object={batch.object} />;
+}
+
 /** Slab, walls, window frames, door, board, sofa, low table, stools, coffee machine: a few merged meshes. */
 export function RoomShell({ plan, footprint }: { plan: RoomPlan; footprint?: readonly Bounds[] }) {
   const batch = useMemo(() => partsBatch(shellParts(plan, footprint), 1), [plan, footprint]);
@@ -112,14 +142,48 @@ export function RoomShell({ plan, footprint }: { plan: RoomPlan; footprint?: rea
   return <primitive object={batch.object} />;
 }
 
+/**
+ * The door leaf (block WU6b): swings a quarter turn into the room while `open` (somebody coming in stands in the
+ * doorway, or a leaving member reaches it) and shuts again after. `still` (reduced motion): it jumps instead of
+ * swinging. One draw call; frames are asked for only while it moves.
+ */
+export function DoorLeaf({ plan, open, still }: { plan: RoomPlan; open: boolean; still: boolean }) {
+  const batch = useMemo(() => partsBatch(doorLeafParts(), 1), []);
+  const angle = useRef(0);
+  const matrices = useMemo(() => [doorLeafMatrix(plan, 0)], [plan]);
+  useBatch(batch, matrices);
+  const invalidate = useThree(s => s.invalidate);
+  // After useBatch placed it shut: put it where it is (a new plan while open), or where it ends when still.
+  useLayoutEffect(() => {
+    if (still) angle.current = open ? DOOR_OPEN_ANGLE : 0;
+    batch.setMatrices([doorLeafMatrix(plan, angle.current)]);
+    invalidate();
+  }, [batch, plan, open, still, invalidate]);
+  useFrame((_, dt) => {
+    const target = open ? DOOR_OPEN_ANGLE : 0;
+    if (angle.current === target) return;
+    angle.current = stepDoorAngle(angle.current, target, dt);
+    batch.setMatrices([doorLeafMatrix(plan, angle.current)]);
+    invalidate();
+  });
+  return <primitive object={batch.object} />;
+}
+
 /** Window panes lit by the hour of the day. */
-export function WindowGlass({ plan, light }: { plan: RoomPlan; light: LightState }) {
-  const batch = useMemo(() => partsBatch(glassParts(plan), 1), [plan]);
+export function WindowGlass({ plan, light, sky, scene }: { plan: RoomPlan; light: LightState; sky: SkyState; scene: WindowScene }) {
+  const picture = useWindowView(plan.windows.length, scene, sky);
+  const batch = useMemo(() => {
+    const b = partsBatch(glassParts(plan), 1);
+    for (const g of b.owned.geometries) sharePanorama(g, plan.windows.length);
+    for (const m of b.owned.materials as THREE.MeshStandardMaterial[]) m.map = m.emissiveMap = picture;
+    return b;
+  }, [plan, picture]);
   useBatch(batch, IDENTITY);
   const invalidate = useThree(s => s.invalidate);
-  const glass = mixHex('#4a5672', '#e6f0f9', light.windows);
+  // The picture has the colours of the hour; the glass only makes it calmer when little daylight comes in.
+  const glass = mixHex('#b9c0d6', '#ffffff', light.windows);
   useLayoutEffect(() => {
-    batch.setLook({ color: glass, emissive: glass, emissiveIntensity: 0.25 + 0.45 * light.windows });
+    batch.setLook({ color: glass, emissive: glass, emissiveIntensity: 0.55 + 0.15 * light.windows });
     invalidate();
   }, [batch, glass, light.windows, invalidate]);
   return <primitive object={batch.object} />;

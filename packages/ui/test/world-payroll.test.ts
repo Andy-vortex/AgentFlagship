@@ -1,8 +1,8 @@
-// Block B16: payday toast rules (merge window, wording, read out once), the first-expansion banner, and
+// Block B16: payday toast rules (merge window, wording, read out once; milestones: world-celebration.test.ts) and
 // the data layer's live-versus-fetched split, end to end through the fake kernel's payroll switch.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { LedgerEntry, OwnedItem, WorldServerEvent } from '@agent-office/shared';
+import type { LedgerEntry, WorldServerEvent } from '@agent-office/shared';
 import type { LedgerAnnouncement } from '../src/world/store.ts';
 import type { PayItem, PayrollBatch } from '../src/components/world/payrollFeedback.ts';
 import {
@@ -12,17 +12,13 @@ import {
   addPay,
   batchSentence,
   batchesToSpeak,
-  createMilestoneTracker,
-  expansionSentence,
-  firstExpansion,
-  inventoryBefore,
   liveText,
   nextPayrollTick,
   payItems,
   visibleBatches,
 } from '../src/components/world/payrollFeedback.ts';
 import { createHttpWorldAdapter, setWorldAdapter } from '../src/world/api.ts';
-import { FIXTURE_CATALOG, createFixtureWorld } from '../src/world/fixture.ts';
+import { createFixtureWorld } from '../src/world/fixture.ts';
 import { memberNameText, selectMemberName } from '../src/world/model.ts';
 import { subscribeLedgerAppended, useWorldStore } from '../src/world/store.ts';
 import { routeWorldEvent } from '../src/world/events.ts';
@@ -131,33 +127,6 @@ test('payroll toast: names follow the B12b rule (display name, the tool in brack
   assert.equal(batchSentence([item(1, 'gone')], named), 'gone 完成了《任务 1》，+27 金币（金库 +3）');
 });
 
-// ---- first expansion ---------------------------------------------------------------------------
-
-const categories = new Map(FIXTURE_CATALOG.items.map((i) => [i.id, i.category]));
-const categoryOf = (id: string) => categories.get(id) ?? null;
-const owned = (n: number, itemId: string, owner: OwnedItem['owner'] = 'treasury'): OwnedItem =>
-  ({ id: 'own_' + String(n).padStart(16, '0'), itemId, owner, acquiredAt: n, ledgerId: n });
-
-test('first expansion: only when nothing owned before was an expansion', () => {
-  const room1 = owned(5, 'room.expansion-1');
-  assert.equal(firstExpansion([room1], [owned(1, 'furniture.sofa')], categoryOf), room1);
-  assert.equal(firstExpansion([owned(6, 'room.expansion-2')], [room1], categoryOf), null, 'second expansion');
-  assert.equal(firstExpansion([owned(7, 'furniture.plant')], [], categoryOf), null, 'not an expansion');
-  assert.equal(firstExpansion([owned(8, 'room.unknown')], [], categoryOf), null, 'unknown to the catalog');
-  // A purchase answer is applied before it is announced: the item itself is not "owned before".
-  assert.equal(firstExpansion([room1], inventoryBefore([owned(1, 'furniture.sofa'), room1], [room1]), categoryOf), room1);
-});
-
-test('first expansion: the banner shows once per run of the app', () => {
-  const tracker = createMilestoneTracker();
-  const nameOf = (id: string) => FIXTURE_CATALOG.items.find((i) => i.id === id)?.name ?? '';
-  assert.equal(tracker.check([owned(1, 'furniture.sofa')], [], categoryOf, nameOf), null);
-  assert.equal(tracker.shown, false);
-  assert.equal(tracker.check([owned(2, 'room.expansion-1')], [], categoryOf, nameOf), '公司买下了「第一次扩建」。新房间这一版还画不出来，办公室暂时看起来不变。');
-  assert.equal(tracker.check([owned(3, 'room.expansion-1')], [], categoryOf, nameOf), null, 'only once');
-  assert.equal(expansionSentence(''), '公司买下了第一次扩建。新房间这一版还画不出来，办公室暂时看起来不变。');
-});
-
 // ---- the data layer: live entries toast, fetched ones do not ---------------------------------------
 
 const store = () => useWorldStore.getState();
@@ -216,24 +185,19 @@ test('payroll data: after a reconnect, salaries missed while disconnected update
   assert.deepEqual(seen.map((a) => a.entries.map((e) => e.id)), [[3]]);
 });
 
-test('payroll data: a live expansion purchase is announced with the item it added; the tracker shows the banner once', async () => {
+test('payroll data: a live expansion purchase is announced once with the item it added (the answer and the event are the same entry)', async () => {
   const fx = install();
   await store().load();
   await store().loadCatalog();
   fx.paySalaries('run-rich', Array.from({ length: 100 }, (_, i) => ({ taskId: 't' + i, agentId: 'a', baseTier: 3 as const })));
   const { seen, stop } = listen();
-  const tracker = createMilestoneTracker();
-  const check = (a: LedgerAnnouncement) => tracker.check(a.acquired, inventoryBefore(store().inventory, a.acquired), categoryOf, (id) => id);
   const sofa = await store().purchase('furniture.sofa', { kind: 'treasury' });
   assert.ok(sofa.ok);
   const room = await store().purchase('room.expansion-1', { kind: 'treasury' });
   assert.ok(room.ok, JSON.stringify(room));
   stop();
   const purchases = seen.filter((a) => a.entries.some((e) => e.kind === 'purchase'));
-  assert.equal(purchases.length, 2, 'each purchase once (the answer and the event are the same entry)');
-  assert.equal(check(purchases[0]), null);
-  assert.match(check(purchases[1]) ?? '', /第一次扩建/);
-  assert.equal(check(purchases[1]), null);
+  assert.deepEqual(purchases.map((a) => a.acquired.map((o) => o.itemId)), [['furniture.sofa'], ['room.expansion-1']]);
 });
 
 test('payroll data: events while the world is unavailable announce nothing', async () => {

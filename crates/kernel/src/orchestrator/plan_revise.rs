@@ -28,6 +28,13 @@ pub struct CardRequest {
 pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepResult<()> {
     let raw_feedback = req.text.clone().unwrap_or_default();
     let feedback = raw_feedback.trim().to_string();
+    // Before the card changes: a project that cannot be read now leaves it as it is.
+    let sid = session_id.to_string();
+    let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await.map_err(msg)?;
+    let reading = match session.as_ref().and_then(|s| s["workspacePath"].as_str()) {
+        Some(workspace) => super::plans::planning_folder(state, session_id, workspace).await?,
+        None => String::new(),
+    };
     let sid = session_id.to_string();
     let prepared = state
         .db
@@ -120,12 +127,12 @@ pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     let feedback_list: Vec<String> = history.iter().filter_map(|f| f.as_str().map(str::to_string)).collect();
     let api = super::plans::api_planner(state, routes.supervisor_route.as_ref(), &agents, &supervisor).await?;
     // A revision always carries feedback, so it is never the local template.
-    let (project_blueprint, repo_map) = super::plans::context_blocks(state, &workspace, false).await;
+    let (project_blueprint, repo_map) = super::plans::context_blocks(state, &reading, false).await;
     let input = PlanInput {
         api,
         project_blueprint,
         repo_map,
-        workspace,
+        workspace: reading,
         supervisor_id: supervisor.clone(),
         goal: goal.clone(),
         attachments: attachments.clone(),

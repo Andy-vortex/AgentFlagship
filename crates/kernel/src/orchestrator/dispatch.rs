@@ -18,6 +18,7 @@ use super::managed::{
 };
 use super::planner::find_agent;
 use super::{routing, runs, worker};
+use crate::local::work;
 use crate::server::Shared;
 use crate::{repo, util};
 
@@ -41,6 +42,8 @@ pub struct DispatchOptions {
     pub recovery: Option<(Option<Arc<RunIntegration>>, Vec<ResumeRow>)>,
     /// `/noprereq` of the message, when the run record does not carry it.
     pub disable_prerequisites: bool,
+    /// The local folder project held by the approval of this run; kept until the run is registered.
+    pub hold: Option<work::Hold>,
 }
 
 fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
@@ -53,7 +56,7 @@ fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
 }
 
 /// `dispatchProposedTasks`: creates the run's threads and candidate, then schedules them.
-pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &str, opts: DispatchOptions) -> Result<(), String> {
+pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &str, mut opts: DispatchOptions) -> Result<(), String> {
     let sid = session_id.to_string();
     let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await.map_err(|e| e.message)?;
     let Some(session) = session.filter(|_| !state.orchestrator.shutting_down()) else {
@@ -65,13 +68,36 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         return Ok(());
     }
     let workspace_key = session["workspacePath"].as_str().unwrap_or_default().to_string();
-    let workspace = super::git_run::realpath(std::path::Path::new(&workspace_key))
+    let local = work::find(state, &workspace_key).await?;
+    let git_folder = local.as_ref().map_or_else(|| workspace_key.clone(), |p| p.mirror_path.to_string_lossy().into_owned());
+    let workspace = super::git_run::realpath(std::path::Path::new(&git_folder))
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| workspace_key.clone());
+        .unwrap_or_else(|_| git_folder.clone());
     let rid = opts.run_id.clone();
     let (snapshot, policy_now) =
         state.db.call(move |conn| Ok((runs::get_run(conn, &rid)?, super::store::read_policy(conn)?))).await.map_err(|e| e.message)?;
     let snapshot = snapshot.unwrap_or(Value::Null);
+    // The project stays held until this returns: by then its run is registered and marked, so nobody
+    // moves the baseline in between. An approved run brings the hold its baseline was synced under. A
+    // run nobody approved (a direct mention, the MCP tool) is synced here; a resumed one is not.
+    let held = match (&local, opts.hold.take()) {
+        (None, _) => None,
+        (Some(_), Some(hold)) => Some(hold),
+        (Some(_), None) if opts.recovery.is_none() && !snapshot.is_null() => {
+            return Err("批准之后没有继续占住这个文件夹，没有派工。请重新规划。".into());
+        }
+        (Some(_), None) => work::hold(state, &workspace_key).await?,
+    };
+    if held.is_some() && registry.run(&opts.run_id).is_some() {
+        return Ok(()); // started by another call while this one waited
+    }
+    if let Some(hold) = held.as_ref().filter(|_| snapshot.is_null()) {
+        hold.sync(state).await?;
+    }
+    let mark = match &local {
+        Some(project) => Some(work::mark(state, project, &opts.run_id).await?),
+        None => None,
+    };
     let calls: Vec<Value> = snapshot["calls"]
         .as_array()
         .cloned()
@@ -98,6 +124,9 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         evidence.insert("feedbackId".into(), json!(""));
     } else {
         evidence.insert("attempts".into(), json!([]));
+    }
+    if local.is_some() {
+        evidence.insert("targetKind".into(), json!(work::LOCAL_FOLDER));
     }
     let (abort_tx, abort_rx) = watch::channel(false);
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude").to_string();
@@ -127,7 +156,9 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         disable_prerequisites: snapshot["disablePrerequisites"].as_bool().unwrap_or(opts.disable_prerequisites),
     };
     let run_ref: RunRef = Arc::new(Mutex::new(run));
-    let Some(ctl) = registry.insert(run_ref.clone(), |order| RunCtl::new(&opts.run_id, session_id, abort_tx, order)) else { return Ok(()) };
+    let Some(ctl) = registry.insert(run_ref.clone(), |order| RunCtl::new(&opts.run_id, session_id, abort_tx, order).marked(mark)) else {
+        return Ok(());
+    };
     let mut run = run_ref.lock().await;
     let recovering = opts.recovery.is_some();
     if !recovering {

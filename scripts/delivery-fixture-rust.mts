@@ -306,6 +306,8 @@ export async function startRustFixtureKernel(opts: {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });
+  // The browser scripts wait on this process before they delete the isolated home (browser_session.py).
+  if (child.pid) writeFileSync(path.join(opts.homeDir, 'kernel.pid'), String(child.pid));
 
   let outputBuf = '';
   child.stdout?.on('data', (chunk: Buffer) => {
@@ -420,14 +422,136 @@ function writeScript(homeDir: string, script: unknown): void {
   writeFileSync(path.join(homeDir, 'script.json'), JSON.stringify(script));
 }
 
-async function pollUntil<T>(fn: () => Promise<T | undefined>, timeoutMs: number, label: string): Promise<T> {
-  const end = Date.now() + timeoutMs;
+/** Only against a hang, never a verdict: seeding steps end on the kernel's own success or failure state. Normal
+ *  steps take seconds; the slowest one measured on an overloaded machine took under two minutes. */
+export const SEED_HANG_GUARD_MS = 15 * 60_000;
+const SEED_CHECK_MS = 80;
+
+/** One look at the kernel: the step is done, it can no longer succeed, or it is still going. */
+export type SeedLook<T> = { done: T } | { failed: string } | { state: string };
+
+/** What a seeding wait needs from the running kernel (a fake in the tests). */
+export interface SeedKernel {
+  /** Why the kernel process ended, or undefined while it runs. */
+  gone: () => string | undefined;
+  /** `ERROR` events the kernel sent for this session since the wait's socket opened. */
+  errors: (sessionId: string) => readonly string[];
+}
+
+/**
+ * Waits until the kernel itself says a seeding step succeeded or cannot succeed any more. A slow machine only makes
+ * this slower; it cannot make it fail. Every failure names the step and the states it went through.
+ */
+export async function waitForSeed<T>(
+  kernel: SeedKernel,
+  sessionId: string,
+  step: string,
+  look: () => Promise<SeedLook<T>>,
+  hangGuardMs: number = SEED_HANG_GUARD_MS,
+): Promise<T> {
+  const began = Date.now();
+  const trail: string[] = [];
+  const fail = (why: string) =>
+    new Error(`Seeding stopped at step "${step}": ${why}. States seen: ${trail.join(' -> ') || '(none)'}`);
   for (;;) {
-    const value = await fn();
-    if (value !== undefined) return value;
-    if (Date.now() > end) throw new Error(`Timed out waiting for ${label}`);
-    await new Promise((r) => setTimeout(r, 80));
+    // Read before looking: whatever ended the step happened before the look, so a success that landed
+    // together with it is still seen.
+    const gone = kernel.gone();
+    const errors = kernel.errors(sessionId);
+    let seen: SeedLook<T>;
+    try {
+      seen = await look();
+    } catch (error) {
+      throw fail(gone ?? kernel.gone() ?? (error instanceof Error ? error.message : String(error)));
+    }
+    if ('done' in seen) return seen.done;
+    if ('failed' in seen) throw fail(seen.failed);
+    if (trail.at(-1)?.replace(/ @\d+ms$/, '') !== seen.state) trail.push(`${seen.state} @${Date.now() - began}ms`);
+    if (gone) throw fail(gone);
+    if (errors.length) throw fail(`the kernel reported: ${errors.join(' | ')}`);
+    if (Date.now() - began > hangGuardMs) throw fail(`no result after ${hangGuardMs} ms (hang guard)`);
+    await new Promise((r) => setTimeout(r, SEED_CHECK_MS));
   }
+}
+
+/** Collects the kernel's `ERROR` events; planning failures are reported only there. */
+async function watchSeedErrors(kernel: RunningRustKernel): Promise<SeedKernel & { close: () => void }> {
+  const seen: Array<{ sessionId?: string; message: string }> = [];
+  // Node's WebSocket takes `headers` in its options; the DOM type does not know it.
+  const options = {
+    protocols: ['agentflagship.v1', `auth.${kernel.token}`],
+    headers: { Origin: kernel.baseUrl },
+  } as unknown as string[];
+  const socket = new WebSocket(`${kernel.baseUrl.replace('http', 'ws')}/ws`, options);
+  let closing = false;
+  let lost: string | undefined;
+  socket.addEventListener('message', (event) => {
+    const data = JSON.parse(String(event.data)) as { type?: string; sessionId?: string; message?: unknown };
+    if (data.type === 'ERROR') seen.push({ sessionId: data.sessionId, message: String(data.message) });
+  });
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener('open', () => resolve(), { once: true });
+    socket.addEventListener('close', (event) => {
+      if (!closing) lost = `the kernel's event socket closed (code ${event.code})`;
+      reject(new Error(`Seeding could not open the kernel's event socket (code ${event.code})`));
+    });
+  });
+  return {
+    gone: () =>
+      kernel.child.exitCode !== null || kernel.child.signalCode !== null
+        ? `the kernel exited (code ${kernel.child.exitCode}, signal ${kernel.child.signalCode}):\n${kernel.output()}`
+        : lost,
+    errors: (sessionId) => seen.filter((e) => !e.sessionId || e.sessionId === sessionId).map((e) => e.message),
+    close: () => {
+      closing = true;
+      socket.close();
+    },
+  };
+}
+
+type SeedMessage = BootstrapSession['activeSession']['messages'][number];
+
+async function lookAtSession(kernel: RunningRustKernel, sessionId: string): Promise<BootstrapSession['activeSession']> {
+  const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
+  if (res.status !== 200 || !res.body?.session) throw new Error(`GET session answered ${res.status}: ${JSON.stringify(res.body)}`);
+  return res.body.session;
+}
+
+/** The pending plan card with exactly `tasks` tasks; a card without them can never become one. */
+async function waitForPlanCard(
+  kernel: RunningRustKernel, seed: SeedKernel, sessionId: string, tasks: number, step: string,
+): Promise<SeedMessage> {
+  return waitForSeed<SeedMessage>(seed, sessionId, step, async () => {
+    const { messages } = await lookAtSession(kernel, sessionId);
+    const card = messages.find((m) => m.type === 'PLAN_APPROVAL_CARD');
+    if (!card) return { state: `no plan card, ${messages.length} messages` };
+    const count = card.planPayload?.proposedTasks?.length ?? 0;
+    if (card.planPayload?.status === 'PENDING' && count === tasks) return { done: card };
+    return { failed: `the plan card is ${card.planPayload?.status} with ${count} tasks, expected PENDING with ${tasks}` };
+  });
+}
+
+interface SeedDelivery {
+  runId: string;
+  reason: string;
+  quality?: { state?: string };
+}
+
+/** Run states that still move on by themselves (`delivery.rs` project); every other one is an end. */
+const MOVING_REASONS = ['ACTIVE', 'RETURNED', 'AWAITING_MERGE'];
+
+async function lookAtRun(kernel: RunningRustKernel, sessionId: string, runId: string) {
+  const res = await kernel.api<{ deliveries: SeedDelivery[]; recoveries: Array<{ runId: string }> }>(
+    'GET', `/api/sessions/${sessionId}/recoveries`, undefined, { 'x-delivery-view': '1' },
+  );
+  if (res.status !== 200) throw new Error(`GET recoveries answered ${res.status}: ${JSON.stringify(res.body)}`);
+  const delivery = res.body.deliveries.find((d) => d.runId === runId);
+  return {
+    delivery,
+    recovery: res.body.recoveries.find((r) => r.runId === runId),
+    state: delivery ? `run ${delivery.reason}/${delivery.quality?.state ?? '-'}` : 'run not listed yet',
+    ended: !!delivery && !MOVING_REASONS.includes(delivery.reason),
+  };
 }
 
 interface BootstrapSession {
@@ -441,6 +565,21 @@ interface BootstrapSession {
     }>;
     threads: Array<{ id: string; agentId: string; status: string; attempt?: number; createdAt?: number }>;
   };
+}
+
+async function waitForPendingCommand(
+  kernel: RunningRustKernel, seed: SeedKernel, sessionId: string, card: SeedMessage, workspaceKey: string, step: string,
+): Promise<{ id: string; status: string; contentHash: string }> {
+  return waitForSeed<{ id: string; status: string; contentHash: string }>(seed, sessionId, step, async () => {
+    // The run first, the request second: the kernel stores the request before the run stops for it.
+    const run = await lookAtRun(kernel, sessionId, `run_${card.planPayload!.planId}`);
+    const res = await kernel.api<{ requests?: Array<{ id: string; status: string; contentHash: string }> }>(
+      'GET', `/api/workspace-commands?workspacePath=${encodeURIComponent(workspaceKey)}`,
+    );
+    const pending = res.body?.requests?.find((r) => r.status === 'pending');
+    if (pending) return { done: pending };
+    return run.ended ? { failed: `${run.state} without asking for the command` } : { state: run.state };
+  });
 }
 
 function openFixtureDb(dbPath: string): DatabaseSync {
@@ -550,6 +689,7 @@ async function seedScenario(
   homeDir: string,
   workspace: string,
   scenario: string,
+  seed: SeedKernel,
 ): Promise<void> {
   if (scenario === 'EMPTY' || scenario === 'CROWD' || scenario === 'RC' || scenario === 'WORKBENCH_RESTART' || scenario === 'PLUGINS') return;
 
@@ -698,13 +838,7 @@ async function seedScenario(
       content: '/plan 请分别拆分两个并行任务交付：一边实现预约接口 api.txt，另一边编写帮助文档 docs.txt',
     });
     if (sent.status < 200 || sent.status >= 300) throw new Error(`ADVICE message failed (${sent.status}): ${JSON.stringify(sent.body)}`);
-    await pollUntil(async () => {
-      const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
-      const card = res.body?.session?.messages?.find(
-        (m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING' && (m.planPayload?.proposedTasks?.length ?? 0) === 2,
-      );
-      return card ? true : undefined;
-    }, 15_000, 'ADVICE 2-task pending plan card');
+    await waitForPlanCard(kernel, seed, sessionId, 2, `${scenario} plan card`);
     return;
   }
 
@@ -767,21 +901,12 @@ async function seedScenario(
     await kernel.api('POST', `/api/sessions/${consentSessionId}/messages`, {
       content: '/plan 请为工作区生成并执行一次验证命令授权探测任务，写入 probe.txt 并提交验收',
     });
-    const consentCard = await pollUntil(async () => {
-      const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${consentSessionId}`);
-      return res.body?.session?.messages?.find((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
-    }, 15_000, `${scenario} consent plan card`);
+    const consentCard = await waitForPlanCard(kernel, seed, consentSessionId, 1, `${scenario} consent plan card`);
     await kernel.api('POST', `/api/sessions/${consentSessionId}/plan/approve`, {
       planId: consentCard.planPayload!.planId,
       messageId: consentCard.id,
     });
-    const pendingCmd = await pollUntil(async () => {
-      const res = await kernel.api<{ requests?: Array<{ id: string; status: string; contentHash: string }> }>(
-        'GET',
-        `/api/workspace-commands?workspacePath=${encodeURIComponent(workspaceKey)}`,
-      );
-      return res.body?.requests?.find((r) => r.status === 'pending');
-    }, 30_000, `${scenario} pending workspace command`);
+    const pendingCmd = await waitForPendingCommand(kernel, seed, consentSessionId, consentCard, workspaceKey, `${scenario} pending workspace command`);
     const decided = await kernel.api('POST', `/api/workspace-commands/${pendingCmd.id}/decision`, {
       decision: 'approve',
       contentHash: pendingCmd.contentHash,
@@ -832,29 +957,19 @@ async function seedScenario(
       content: '/plan 请按方案拆分两个依赖子任务核对预约交付：先实现预约接口 api.txt，再编写交付说明 docs.txt',
     });
     if (sent.status < 200 || sent.status >= 300) throw new Error(`${scenario} plan message failed (${sent.status})`);
-    const card = await pollUntil(async () => {
-      const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
-      return res.body?.session?.messages?.find((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
-    }, 15_000, `${scenario} plan card`);
+    const card = await waitForPlanCard(kernel, seed, sessionId, 2, `${scenario} plan card`);
     const planId = card.planPayload!.planId;
     const runId = `run_${planId}`;
     const approved = await kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, { planId, messageId: card.id });
     if (approved.status !== 200) throw new Error(`${scenario} approve failed (${approved.status}): ${JSON.stringify(approved.body)}`);
 
     const expectedReason = scenario === 'QUALITY_PASS' ? 'MERGED' : 'QUALITY_INCOMPLETE';
-    await pollUntil(async () => {
-      const res = await kernel.api<{ deliveries: Array<{ runId: string; reason: string; quality?: { state?: string } }> }>(
-        'GET',
-        `/api/sessions/${sessionId}/recoveries`,
-        undefined,
-        { 'x-delivery-view': '1' },
-      );
-      const d = res.body?.deliveries?.find((item) => item.runId === runId);
-      if (!d) return undefined;
-      if (scenario === 'QUALITY_PASS' && d.reason === 'MERGED') return d;
-      if (scenario === 'QUALITY' && d.quality?.state === 'incomplete') return d;
-      return undefined;
-    }, 60_000, `${scenario} delivery (${expectedReason})`);
+    await waitForSeed(seed, sessionId, `${scenario} delivery (${expectedReason})`, async () => {
+      const run = await lookAtRun(kernel, sessionId, runId);
+      const d = run.delivery;
+      if (d && (scenario === 'QUALITY_PASS' ? d.reason === 'MERGED' : d.quality?.state === 'incomplete')) return { done: d };
+      return run.ended ? { failed: `ended as ${run.state}` } : { state: run.state };
+    });
     return;
   }
 
@@ -931,21 +1046,12 @@ async function seedScenario(
     await kernel.api('POST', `/api/sessions/${consentSessionId}/messages`, {
       content: '/plan 请为工作区生成并执行一次验证命令授权探测任务，写入 probe.txt 并提交验收',
     });
-    const consentCard = await pollUntil(async () => {
-      const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${consentSessionId}`);
-      return res.body?.session?.messages?.find((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
-    }, 15_000, `${scenario} consent plan card`);
+    const consentCard = await waitForPlanCard(kernel, seed, consentSessionId, 1, `${scenario} consent plan card`);
     await kernel.api('POST', `/api/sessions/${consentSessionId}/plan/approve`, {
       planId: consentCard.planPayload!.planId,
       messageId: consentCard.id,
     });
-    const pendingCmd = await pollUntil(async () => {
-      const res = await kernel.api<{ requests?: Array<{ id: string; status: string; contentHash: string }> }>(
-        'GET',
-        `/api/workspace-commands?workspacePath=${encodeURIComponent(workspaceKey)}`,
-      );
-      return res.body?.requests?.find((r) => r.status === 'pending');
-    }, 30_000, `${scenario} pending workspace command`);
+    const pendingCmd = await waitForPendingCommand(kernel, seed, consentSessionId, consentCard, workspaceKey, `${scenario} pending workspace command`);
     const decided = await kernel.api('POST', `/api/workspace-commands/${pendingCmd.id}/decision`, {
       decision: 'approve',
       contentHash: pendingCmd.contentHash,
@@ -1044,26 +1150,17 @@ async function seedScenario(
       content: '/plan 请按架构设计方案拆分两个依赖子任务核对语法高亮交付并排查并发边界：先实现示例接口 src/sample.ts，再编写大文本交付说明 big.txt',
     });
     if (sent.status < 200 || sent.status >= 300) throw new Error(`${scenario} plan message failed (${sent.status})`);
-    const card = await pollUntil(async () => {
-      const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
-      return res.body?.session?.messages?.find((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
-    }, 15_000, `${scenario} plan card`);
+    const card = await waitForPlanCard(kernel, seed, sessionId, 2, `${scenario} plan card`);
     const planId = card.planPayload!.planId;
     const runId = `run_${planId}`;
     const approved = await kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, { planId, messageId: card.id });
     if (approved.status !== 200) throw new Error(`${scenario} approve failed (${approved.status}): ${JSON.stringify(approved.body)}`);
 
-    await pollUntil(async () => {
-      const res = await kernel.api<{ deliveries: Array<{ runId: string; reason: string; quality?: { state?: string } }> }>(
-        'GET',
-        `/api/sessions/${sessionId}/recoveries`,
-        undefined,
-        { 'x-delivery-view': '1' },
-      );
-      const d = res.body?.deliveries?.find((item) => item.runId === runId);
-      if (d && d.reason === 'MERGED') return d;
-      return undefined;
-    }, 60_000, `${scenario} delivery (MERGED)`);
+    await waitForSeed(seed, sessionId, `${scenario} delivery (MERGED)`, async () => {
+      const run = await lookAtRun(kernel, sessionId, runId);
+      if (run.delivery?.reason === 'MERGED') return { done: run.delivery };
+      return run.ended ? { failed: `ended as ${run.state}` } : { state: run.state };
+    });
     return;
   }
 
@@ -1128,19 +1225,18 @@ async function seedScenario(
       content: '/plan 请按方案拆分两个依赖子任务处理最后一个名额：先实现预约接口 api.txt，再编写说明 docs.txt',
     });
     if (sent.status < 200 || sent.status >= 300) throw new Error(`RELAY plan message failed (${sent.status})`);
-    const card = await pollUntil(async () => {
-      const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
-      return res.body?.session?.messages?.find((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
-    }, 15_000, 'RELAY plan card');
+    const card = await waitForPlanCard(kernel, seed, sessionId, 2, 'RELAY plan card');
     const approved = await kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, {
       planId: card.planPayload!.planId,
       messageId: card.id,
     });
     if (approved.status !== 200) throw new Error(`RELAY approve failed (${approved.status})`);
-    await pollUntil(async () => {
-      const res = await kernel.api<Array<{ runId: string }>>('GET', `/api/sessions/${sessionId}/recoveries`);
-      return Array.isArray(res.body) && res.body.length > 0 ? res.body[0] : undefined;
-    }, 45_000, 'RELAY interrupted recovery preview');
+    const relayRunId = `run_${card.planPayload!.planId}`;
+    await waitForSeed(seed, sessionId, 'RELAY interrupted recovery preview', async () => {
+      const run = await lookAtRun(kernel, sessionId, relayRunId);
+      if (run.recovery) return { done: run.recovery };
+      return run.ended ? { failed: `ended as ${run.state} without a recovery preview` } : { state: run.state };
+    });
     return;
   }
 
@@ -1155,11 +1251,12 @@ async function seedScenario(
       content: '@gemini 复核预约接口',
     });
     if (sent.status < 200 || sent.status >= 300) throw new Error(`DESK_FAILURE message failed (${sent.status}): ${JSON.stringify(sent.body)}`);
-    await pollUntil(async () => {
-      const res = await kernel.api<{ session: BootstrapSession['activeSession'] }>('GET', `/api/sessions/${sessionId}`);
-      const failed = res.body?.session?.threads?.find((t) => t.agentId === 'gemini' && t.status === 'FAILED');
-      return failed ? true : undefined;
-    }, 20_000, 'DESK_FAILURE failed gemini thread');
+    await waitForSeed(seed, sessionId, 'DESK_FAILURE failed gemini thread', async () => {
+      const thread = (await lookAtSession(kernel, sessionId)).threads.find((t) => t.agentId === 'gemini');
+      if (thread?.status === 'FAILED') return { done: true };
+      if (thread?.status === 'DONE') return { failed: 'the gemini thread is DONE, expected FAILED' };
+      return { state: thread ? `gemini ${thread.status}` : 'no gemini thread' };
+    });
     return;
   }
 
@@ -1753,7 +1850,12 @@ export async function runRustFixture(
 
   let stdinHandledByReadline = false;
   try {
-    await seedScenario(kernel, home, workspace, scenario);
+    const seed = await watchSeedErrors(kernel);
+    try {
+      await seedScenario(kernel, home, workspace, scenario, seed);
+    } finally {
+      seed.close();
+    }
     writeFileSync(path.join(home, 'fixture-session'), kernel.token, { mode: 0o600, flag: 'wx' });
     if (scenario === 'CROWD' || scenario === 'HISTORY' || scenario === 'RC') {
       stdinHandledByReadline = true;

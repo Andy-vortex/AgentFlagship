@@ -47,6 +47,18 @@ pub(super) async fn context_blocks(state: &Shared, workspace: &str, template: bo
     (blueprint, map)
 }
 
+/// The folder a planning of this session reads (`local::work::planning`). When the internal copy of a
+/// local folder project could not be brought up to date, a message in the session says so.
+pub(super) async fn planning_folder(state: &Shared, session_id: &str, workspace: &str) -> StepResult<String> {
+    let planning = crate::local::work::planning(state, workspace).await?;
+    if let Some(note) = planning.note {
+        let sid = session_id.to_string();
+        let added = state.db.call(move |conn| store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &note)).await;
+        emit(state, "MESSAGE_ADDED", "message", added.map_err(msg)?);
+    }
+    Ok(planning.folder)
+}
+
 /// The API planner for this plan, when the route or the supervisor is an API agent.
 pub(super) async fn api_planner(
     state: &Shared,
@@ -274,10 +286,22 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     let sid0 = p.session_id.clone();
     let current = state.db.call(move |conn| repo::get_session(conn, &sid0)).await.map_err(msg)?;
     let awaiting = current.as_ref().is_none_or(|s| s["requirePlanApproval"] != false) || p.require_approval || tasks.is_empty();
-    let approval = match (&current, awaiting) {
-        (Some(session), false) => Some(super::managed::approval_workspace(session["workspacePath"].as_str().unwrap_or_default()).await),
-        _ => None,
+    let (approval, hold) = match (&current, awaiting) {
+        (Some(session), false) => {
+            let workspace = session["workspacePath"].as_str().unwrap_or_default();
+            match crate::local::work::approve_now(state, workspace).await {
+                Ok(None) => (Some(super::managed::approval_workspace(workspace).await), None),
+                Ok(Some((hold, facts))) => (Some(facts), Some(hold)),
+                // A local folder that cannot start now: the plan is kept as a card to approve later.
+                Err(message) => {
+                    state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": p.session_id}));
+                    (None, None)
+                }
+            }
+        }
+        _ => (None, None),
     };
+    let awaiting = approval.is_none();
     let mut payload = Map::new();
     let plan_id = new_plan_id();
     payload.insert("planId".into(), json!(plan_id));
@@ -381,6 +405,7 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
             attachments: p.attachments,
             level: Some(p.assessment.level),
             allow_auto_publish: true,
+            hold,
             ..Default::default()
         };
         let tasks = plan_for_dispatch["proposedTasks"].as_array().cloned().unwrap_or_default();

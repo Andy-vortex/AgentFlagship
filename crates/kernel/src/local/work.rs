@@ -1,0 +1,338 @@
+//! A local folder project at work (design 4.2, 4.8): which folder a run's Git commands use, and the
+//! moments the mirror is brought up to date: when a plan is approved, when a run that needs no
+//! approval is dispatched, and before a planning, which reads the mirror and never the user's folder.
+//! Everything here answers `None` (or the folder as given) for a Git project at the first line of
+//! `registered`, before it touches the database, so the callers' Git path stays what it was.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
+use std::time::Duration;
+
+use chrono::TimeZone;
+use serde_json::{Map, Value, json};
+use tokio::sync::{Mutex, OwnedMutexGuard};
+
+use super::jobs;
+use super::lock::{self, FileLock};
+use super::mirror::MirrorError;
+use super::registry::{self, LocalProject, Status};
+use super::scan::Native;
+use super::{ProjectKind, classify};
+use crate::error::{ApiError, ApiResult};
+use crate::orchestrator::managed::approval_workspace;
+use crate::repo;
+use crate::server::Shared;
+
+/// `targetKind` of a run on a local folder project; a Git run has no such key.
+pub const LOCAL_FOLDER: &str = "localFolder";
+
+/// Closed until the write-back is wired (L6): the merge of today would only move the mirror and
+/// still tell the user their folder has the change. L6 removes this gate.
+pub const WRITE_BACK_READY: bool = cfg!(test);
+
+/// How long a planning waits for someone else who has the project before it plans on the copy as it is.
+const PLANNING_WAIT: Duration = Duration::from_secs(20);
+const GIT_LIMIT: Duration = Duration::from_secs(30);
+const LOCK_PAUSE: Duration = Duration::from_millis(50);
+/// More of this program's own commits than this after a delivery are not looked through.
+const MAX_SYNCS: usize = 1_000;
+
+/// The project registered for `folder`; `None` for a Git project (decided by looking for `.git`
+/// only) and for a folder nobody registered.
+async fn registered(state: &Shared, folder: &str) -> Result<Option<LocalProject>, String> {
+    let path = PathBuf::from(folder);
+    if registry::git_marker(&path).is_some() {
+        return Ok(None);
+    }
+    let kind = state.db.call(move |conn| Ok(classify(conn, &path)?)).await.map_err(|e| e.message)?;
+    Ok(match kind {
+        ProjectKind::LocalFolder(project) => Some(*project),
+        ProjectKind::Git { .. } | ProjectKind::Unregistered => None,
+    })
+}
+
+fn ready(project: &LocalProject) -> Result<(), String> {
+    match project.status {
+        Status::Ready => Ok(()),
+        Status::Scanning | Status::Copying | Status::Recording => Err("这个文件夹还没导入完，请等导入完成后再试。".into()),
+        Status::TooLarge | Status::Failed => Err("这个文件夹没有导入成功，请先在项目里重新导入。".into()),
+    }
+}
+
+/// The local folder project at `folder`, ready to work on. `None` for a Git project (decided by
+/// looking for `.git` only) and for a folder nobody registered.
+pub async fn find(state: &Shared, folder: &str) -> Result<Option<LocalProject>, String> {
+    let Some(project) = registered(state, folder).await? else { return Ok(None) };
+    if !WRITE_BACK_READY {
+        return Err("这个版本还不能把改动写回本地文件夹，暂时不能在这个项目里派工。".into());
+    }
+    ready(&project)?;
+    Ok(Some(project))
+}
+
+/// The half of a mirror's lock that lives in this process: waiters line up here. Everything that
+/// changes a copy takes a whole [`Turn`] (`hold`, `claim`), never this alone.
+pub fn turn(mirror: &Path) -> Arc<Mutex<()>> {
+    static TURNS: OnceLock<StdMutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut turns = TURNS.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
+    turns.entry(mirror.to_path_buf()).or_default().clone()
+}
+
+/// The lock of one project, against every other task and every other process on this data folder
+/// (`lock.rs`): a sync, a refresh, a deletion, a write-back or an undo each hold it to the end, and a
+/// dispatch until its run is registered.
+#[derive(Debug)]
+pub struct Turn {
+    // In this order: the next in line here finds the file free.
+    _file: FileLock,
+    _here: OwnedMutexGuard<()>,
+}
+
+fn no_lock(error: &std::io::Error) -> String {
+    format!("没法占住内部副本：{error}。你的文件夹没有改动，请重试。")
+}
+
+async fn take(state: &Shared, project: &LocalProject) -> Result<Turn, String> {
+    let here = turn(&project.mirror_path).lock_owned().await;
+    loop {
+        if let Some(file) = lock::project(&state.data_dir, &project.id).map_err(|e| no_lock(&e))? {
+            return Ok(Turn { _file: file, _here: here });
+        }
+        if state.orchestrator.shutting_down() {
+            return Err("程序正在退出，没有开始。".into());
+        }
+        tokio::time::sleep(LOCK_PAUSE).await;
+    }
+}
+
+/// The project's lock for a refresh or a deletion: refused at once (`jobs::in_use`) while someone
+/// else has it or a run of the project works, in this process or another.
+pub async fn claim(state: &Shared, project: &LocalProject) -> ApiResult<Turn> {
+    let here = turn(&project.mirror_path).try_lock_owned().map_err(|_| jobs::in_use())?;
+    let file = lock::project(&state.data_dir, &project.id).map_err(|e| ApiError::internal(no_lock(&e)))?;
+    let turn = Turn { _file: file.ok_or_else(jobs::in_use)?, _here: here };
+    if working(state, project).await.map_err(ApiError::internal)? { Err(jobs::in_use()) } else { Ok(turn) }
+}
+
+/// Marks a run as working on the project for every other process, until the lock is dropped.
+pub async fn mark(state: &Shared, project: &LocalProject, run_id: &str) -> Result<FileLock, String> {
+    let (data_dir, id, run_id) = (state.data_dir.clone(), project.id.clone(), run_id.to_string());
+    let marked = tokio::task::spawn_blocking(move || lock::run(&data_dir, &id, &run_id)).await.map_err(|e| e.to_string())?;
+    marked.map_err(|e| no_lock(&e))?.ok_or_else(|| "这一轮任务正在另一个进程里执行，没有重复开始。".into())
+}
+
+/// A local folder project held for one approval: nothing else syncs or writes it back meanwhile.
+pub struct Hold {
+    project: LocalProject,
+    turn: Arc<Turn>,
+}
+
+/// Holds the project at `folder`; `None` when it is not a local folder project (see `find`). A
+/// project that is gone once the wait is over is an error: its folder must never pass for a Git one.
+pub async fn hold(state: &Shared, folder: &str) -> Result<Option<Hold>, String> {
+    let Some(project) = find(state, folder).await? else { return Ok(None) };
+    let turn = Arc::new(take(state, &project).await?);
+    // The row may have changed while this waited.
+    match find(state, folder).await? {
+        Some(now) if now.id == project.id => Ok(Some(Hold { project: now, turn })),
+        _ => {
+            lock::forget_project(&state.data_dir, &project.id);
+            Err("这个本地文件夹项目刚刚被删除或换掉了，没有派工。请重新打开它。".into())
+        }
+    }
+}
+
+/// Whether `folder` is a registered local folder project, whatever state it is in.
+pub async fn is_local(state: &Shared, folder: &str) -> bool {
+    matches!(registered(state, folder).await, Ok(Some(_)))
+}
+
+/// Where a supervisor reads a project.
+pub struct Planning {
+    /// The folder to plan in: the internal copy of a local folder project, any other folder as given.
+    pub folder: String,
+    /// For the user, when the copy could not be brought up to date first.
+    pub note: Option<String>,
+}
+
+/// The folder the supervisor may read for the project at `folder`. The user's own folder of a local
+/// folder project is never it: what was left out of the copy is kept from every member.
+pub async fn reading_folder(state: &Shared, folder: &str) -> Result<String, String> {
+    match registered(state, folder).await? {
+        Some(project) => copy_of(&project),
+        None => Ok(folder.to_string()),
+    }
+}
+
+fn copy_of(project: &LocalProject) -> Result<String, String> {
+    ready(project)?;
+    if !project.mirror_path.join(".git").is_dir() {
+        return Err("内部副本不见了，请先在项目里重新导入。".into());
+    }
+    Ok(project.mirror_path.to_string_lossy().into_owned())
+}
+
+/// `reading_folder` for a planning that starts now: the copy is brought up to date first unless a run
+/// works on it, someone keeps it for long, or the user has to be asked; then it is used as it is.
+pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> {
+    let Some(project) = registered(state, folder).await? else { return Ok(Planning { folder: folder.to_string(), note: None }) };
+    ready(&project)?;
+    let taken = tokio::time::timeout(PLANNING_WAIT, take(state, &project)).await;
+    // The row may have changed while this waited. A project deleted meanwhile must not be taken for a
+    // folder nobody registered: that one is read where it is.
+    let project = match registered(state, folder).await? {
+        Some(now) if now.id == project.id => now,
+        _ => return Err("这个本地文件夹项目刚刚被删除或换掉了，没有规划。请重新打开它。".into()),
+    };
+    let copy = copy_of(&project)?;
+    let synced = match taken {
+        Ok(Ok(turn)) => Hold { project: project.clone(), turn: Arc::new(turn) }.sync(state).await.map(|_| ()),
+        Ok(Err(why)) => Err(why),
+        Err(_) => Err("这个文件夹正在导入、刷新或派工。".into()),
+    };
+    let note = synced.err().map(|why| {
+        let at = project.last_sync_at.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());
+        let at = at.map_or_else(|| "上次导入时".to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string());
+        format!("这次规划看的是 {at} 的内部副本，在那之后你对文件夹的改动，规划时看不到。没有先更新副本的原因：{why}")
+    });
+    Ok(Planning { folder: copy, note })
+}
+
+/// `hold` and `sync` in one step, for a plan that needs no card.
+pub async fn approve_now(state: &Shared, folder: &str) -> Result<Option<(Hold, Map<String, Value>)>, String> {
+    let Some(hold) = hold(state, folder).await? else { return Ok(None) };
+    let facts = hold.sync(state).await?;
+    Ok(Some((hold, facts)))
+}
+
+impl Hold {
+    /// The mirror as text: what the callers use where a Git project uses its own folder.
+    pub fn git_folder(&self) -> String {
+        self.project.mirror_path.to_string_lossy().into_owned()
+    }
+
+    /// Whether a stage planned on `previous`, the commit the stage before it delivered, may start:
+    /// `main` is still there, or has moved on by this program's own syncs of the user's edits only.
+    /// Those are known by their ids (`registry::all_syncs`), never by what a commit says about itself.
+    pub async fn continues(&self, state: &Shared, previous: &str) -> Result<bool, String> {
+        if !crate::orchestrator::git_run::is_full_sha(previous) {
+            return Ok(false);
+        }
+        let git = async |args: &[&str]| crate::worktree::git_limited(&self.project.mirror_path, args, GIT_LIMIT).await;
+        let head = git(&["rev-parse", "--verify", "HEAD"]).await;
+        let head = head.stdout.trim();
+        if head == previous {
+            return Ok(true);
+        }
+        if !git(&["merge-base", "--is-ancestor", previous, "HEAD"]).await.ok {
+            return Ok(false);
+        }
+        let (most, range) = (format!("--max-count={}", MAX_SYNCS + 1), format!("{previous}..{head}"));
+        let between = git(&["rev-list", &most, &range]).await;
+        let shas: Vec<String> = between.stdout.lines().map(str::to_string).collect();
+        if !between.ok || shas.is_empty() || shas.len() > MAX_SYNCS {
+            return Ok(false);
+        }
+        let id = self.project.id.clone();
+        state.db.call(move |conn| Ok(registry::all_syncs(conn, &id, &shas)?)).await.map_err(|e| e.message)
+    }
+
+    /// Brings the mirror up to date with the user's folder and returns the facts an approval
+    /// records: those of `approval_workspace` for the mirror, and what kind of target this is.
+    /// Refused while a run of this project still works, because its merge needs `main` unmoved.
+    pub async fn sync(&self, state: &Shared) -> Result<Map<String, Value>, String> {
+        if working(state, &self.project).await? {
+            return Err("这个文件夹还有一轮任务没结束，请等它结束或取消后再批准新的方案。".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        tokio::spawn(cancel_on_shutdown(state.clone(), Arc::downgrade(&cancel)));
+        let (st, project, turn) = (state.clone(), self.project.clone(), self.turn.clone());
+        let runtime = tokio::runtime::Handle::current();
+        // Scanning and copying block, and must end in order even when the caller goes away: the
+        // task keeps the lock (`turn`) until the mirror is at a commit again.
+        let synced = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            runtime.block_on(bring_up_to_date(&st, &project, &cancel))
+        });
+        let head = synced.await.map_err(|e| format!("同步内部副本中断: {e}"))??;
+        let mut facts = approval_workspace(&self.git_folder()).await;
+        if facts.get("originalSha").and_then(Value::as_str) != Some(head.as_str()) {
+            return Err("内部副本核对不上，请重试；你的文件夹没有改动。".into());
+        }
+        facts.insert("targetKind".into(), json!(LOCAL_FOLDER));
+        Ok(facts)
+    }
+}
+
+async fn cancel_on_shutdown(state: Shared, cancel: Weak<AtomicBool>) {
+    while let Some(cancel) = cancel.upgrade() {
+        if state.orchestrator.shutting_down() {
+            cancel.store(true, Ordering::Relaxed);
+            return;
+        }
+        drop(cancel);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Whether a run of any session on this folder has not reported its result yet, here or in another
+/// process. Only for the holder of the project's lock: a run starts under it.
+async fn working(state: &Shared, project: &LocalProject) -> Result<bool, String> {
+    let runs = state.orchestrator.registry().all();
+    let own: HashSet<String> = runs.iter().map(|(_, ctl)| lock::run_file(&project.id, &ctl.run_id)).collect();
+    let (data_dir, id) = (state.data_dir.clone(), project.id.clone());
+    let elsewhere = tokio::task::spawn_blocking(move || lock::others_work(&data_dir, &id, &own)).await.map_err(|e| e.to_string())?;
+    if elsewhere.map_err(|e| no_lock(&e))? {
+        return Ok(true);
+    }
+    let sessions: HashSet<String> =
+        runs.into_iter().filter(|(_, ctl)| !ctl.feedback.load(Ordering::SeqCst)).map(|(_, ctl)| ctl.session_id.clone()).collect();
+    if sessions.is_empty() {
+        return Ok(false);
+    }
+    let root = project.root_path.clone();
+    state
+        .db
+        .call(move |conn| {
+            for id in &sessions {
+                let session = repo::get_session(conn, id)?.unwrap_or(Value::Null);
+                if session["workspacePath"].as_str().is_some_and(|p| registry::normalize(Path::new(p)) == root) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .await
+        .map_err(|e| e.message)
+}
+
+async fn bring_up_to_date(state: &Shared, project: &LocalProject, cancel: &AtomicBool) -> Result<String, String> {
+    // `operate` would import a copy that is gone; a run needs the history of the one it was planned on.
+    if !project.mirror_path.join(".git").is_dir() {
+        return Err(told(&MirrorError::NotImported));
+    }
+    let outcome = jobs::operate(state, project, cancel, None, &Native, &mut |_, _, _| {}).await.map_err(|e| told(&e))?;
+    let (id, head, committed) = (project.id.clone(), outcome.head.clone(), outcome.committed);
+    state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            registry::record_outcome(&tx, &id, &head, committed, crate::util::now_ms()).map_err(|e| ApiError::internal(e.to_string()))?;
+            Ok(tx.commit()?)
+        })
+        .await
+        .map_err(|e| e.message)?;
+    Ok(outcome.head)
+}
+
+fn told(error: &MirrorError) -> String {
+    match error {
+        MirrorError::NeedsApproval(r) => {
+            format!("你的文件夹现在有 {} 个文件，超出了你同意过的大小，需要你先在项目里刷新并重新确认。", r.total_files)
+        }
+        MirrorError::Refused(_) => "你的文件夹现在太大，不能派工；请先把不需要的大文件夹加入忽略。".into(),
+        e => format!("同步内部副本没有成功：{e}。你的文件夹没有改动，请重试。"),
+    }
+}

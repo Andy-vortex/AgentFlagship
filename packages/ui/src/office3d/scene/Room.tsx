@@ -8,14 +8,17 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { DeskPlace, RoomPlan } from '../logic/layout.ts';
-import type { LightState } from '../logic/lighting.ts';
+import type { LightState, SkyState } from '../logic/lighting.ts';
+import { floorShades, type FloorDecor, type OfficeDecor } from '../logic/decor.ts';
 import { FURNITURE_MODELS } from '../logic/furniture.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import { dressRoomShared } from '../logic/roomDressing.ts';
-import { BoardSigns, InstancedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
+import { BoardSigns, DoorLeaf, InstancedFurniture, PlacedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
 import { DeskOrnaments } from './DeskOrnaments';
 import { RoomWingsGlow, RoomWingsShell } from './RoomWings';
 import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
+import { DecorLayer } from './DecorLayer';
+import { FLOOR_PX, paintFloor } from './decorPaint.ts';
 import { roomPalette, shellMeshTint, themedScreenLook, type RoomPalette, type RoomTheme } from './palette.ts';
 
 export type { ScreenState } from './instancing.ts';
@@ -28,12 +31,21 @@ export interface DeskView extends DeskPlace {
 
 interface RoomProps {
   plan: OfficePlan;
+  /** What is put up in the room (block U3) and the sky outside. */
+  decor: OfficeDecor;
+  sky: SkyState;
+  /** Rain and snow outside the windows; off on the lowest quality step. */
+  particles: boolean;
   desks: readonly DeskView[];
   light: LightState;
   /** How many people wait for the user: the board gets a soft accent and one pin each. */
   waitingCount: number;
   pieces: readonly PieceView[];
   theme?: RoomTheme;
+  /** The door leaf stands open (block WU6b: somebody comes in or goes out). */
+  doorOpen?: boolean;
+  /** Reduced motion: the door leaf jumps instead of swinging. */
+  doorStill?: boolean;
 }
 
 /** The colour and glow of each desk's screen, one per desk in order (the instanced screens take these). */
@@ -103,18 +115,21 @@ function tileTexture(texture: THREE.Texture, x: number, y: number) {
 }
 
 /** Wooden floor: long boards with faint seams, redrawn in place on theme change without rebuilding GPU objects. */
-function Floor({ plan, footprint, palette }: { plan: OfficePlan; footprint: readonly Bounds[]; palette: Readonly<RoomPalette> }) {
+function Floor({ plan, footprint, palette, decor, theme }: { plan: OfficePlan; footprint: readonly Bounds[]; palette: Readonly<RoomPalette>; decor: FloorDecor | null; theme: RoomTheme }) {
   const w = plan.halfW * 2;
   const d = plan.halfD * 2;
   const multi = footprint.length > 1;
   const invalidate = useThree(s => s.invalidate);
+  // The floor as built keeps its small picture; chosen floors have finer patterns.
+  const size = decor ? FLOOR_PX : 256;
+  const roughness = decor?.roughness ?? 0.85;
   const { canvas, texture } = useMemo(() => {
     const c = document.createElement('canvas');
-    c.width = c.height = 256;
+    c.width = c.height = size;
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
     return { canvas: c, texture: t };
-  }, []);
+  }, [size]);
   useEffect(() => () => texture.dispose(), [texture]);
   const multiGeometry = useMemo(() => {
     if (!multi) return null;
@@ -149,26 +164,27 @@ function Floor({ plan, footprint, palette }: { plan: OfficePlan; footprint: read
   useEffect(() => () => multiGeometry?.dispose(), [multiGeometry]);
   useLayoutEffect(() => {
     const ctx = canvas.getContext('2d');
-    if (ctx) drawFloor(ctx, canvas.width, palette);
+    if (ctx && decor) paintFloor(ctx, canvas.width, decor, floorShades(decor, theme));
+    else if (ctx) drawFloor(ctx, canvas.width, palette);
     tileTexture(texture, multi ? 1 : w / 1.6, multi ? 1 : d / 1.6);
     invalidate();
-  }, [canvas, texture, palette, multi, w, d, invalidate]);
+  }, [canvas, texture, palette, decor, theme, multi, w, d, invalidate]);
   if (multiGeometry) {
     return (
       <mesh geometry={multiGeometry} receiveShadow>
-        <meshStandardMaterial map={texture} roughness={0.85} />
+        <meshStandardMaterial map={texture} roughness={roughness} />
       </mesh>
     );
   }
   return (
     <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
       <planeGeometry args={[w, d]} />
-      <meshStandardMaterial map={texture} roughness={0.85} />
+      <meshStandardMaterial map={texture} roughness={roughness} />
     </mesh>
   );
 }
 
-export function Room({ plan, desks, light, waitingCount, pieces, theme = 'light' }: RoomProps) {
+export function Room({ plan, decor, sky, particles, desks, light, waitingCount, pieces, theme = 'light', doorOpen = false, doorStill = false }: RoomProps) {
   const dressing = useMemo(() => dressRoomShared(plan), [plan]);
   const screens = useMemo(() => {
     const active = deskScreens(desks, theme);
@@ -180,12 +196,9 @@ export function Room({ plan, desks, light, waitingCount, pieces, theme = 'light'
     () => dressing.items.filter(it => it.kind === 'chair').map(it => placeMatrix(it.x, 0, it.z, it.rotationY)),
     [dressing],
   );
-  const allPieces = useMemo<PieceView[]>(
-    () => [
-      ...pieces,
-      ...dressing.pieces.map(p => ({ id: p.id, model: FURNITURE_MODELS[p.model], at: p.at, scale: p.scale })),
-    ],
-    [pieces, dressing],
+  const ownPieces = useMemo<PieceView[]>(
+    () => dressing.pieces.map(p => ({ id: p.id, model: FURNITURE_MODELS[p.model], at: p.at, scale: p.scale })),
+    [dressing],
   );
   const palette = roomPalette(theme);
   const shellRef = useRef<THREE.Group>(null);
@@ -212,23 +225,26 @@ export function Room({ plan, desks, light, waitingCount, pieces, theme = 'light'
   return (
     <group>
       <FloatShadow plan={plan} />
-      <Floor plan={plan} footprint={dressing.footprint} palette={palette} />
+      <Floor plan={plan} footprint={dressing.footprint} palette={palette} decor={decor.floor} theme={theme} />
+      <DecorLayer plan={plan} footprint={dressing.footprint} dressing={dressing} decor={decor} lamps={light.lamps} theme={theme} particles={particles} />
       <group ref={shellRef}>
         <RoomShell plan={plan} footprint={dressing.footprint} />
+        <DoorLeaf plan={plan} open={doorOpen} still={doorStill} />
         <RoomWingsShell dressing={dressing} />
       </group>
       <RoomWingsGlow dressing={dressing} lamps={light.lamps} />
-      <WindowGlass plan={plan} light={light} />
+      <WindowGlass plan={plan} light={light} sky={sky} scene={decor.window?.scene ?? 'sky'} />
       <BoardSigns plan={plan} waitingCount={waitingCount} />
       <InstancedFurniture
         plan={plan}
         desks={desks}
         screens={screens}
-        pieces={allPieces}
+        pieces={ownPieces}
         lamps={light.lamps}
         emptyDesks={plan.emptyDesks}
         extraChairs={extraChairs}
       />
+      <PlacedFurniture pieces={pieces} />
       <DeskOrnaments desks={desks} />
     </group>
   );

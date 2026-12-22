@@ -108,6 +108,16 @@ impl Run {
         self.threads.iter().find(|(t, _)| t == task).map(|(_, th)| th.as_str())
     }
 
+    /// The folder skills are granted to: the run's workspace, or the user's folder when that
+    /// workspace is the internal copy of a local folder project.
+    pub fn skill_folder(&self) -> &str {
+        if self.evidence.get("targetKind").is_some_and(|k| k == crate::local::work::LOCAL_FOLDER) {
+            &self.workspace_key
+        } else {
+            &self.workspace
+        }
+    }
+
     pub fn aborted(&self) -> bool {
         *self.abort.borrow()
     }
@@ -171,6 +181,8 @@ pub struct RunCtl {
     /// `run.finalizing`, readable while the finish holds the run's lock.
     pub finalizing: AtomicBool,
     threads: StdMutex<Vec<String>>,
+    /// A run on a local folder project: what tells other processes that it works (`local::lock`).
+    mark: StdMutex<Option<crate::local::lock::FileLock>>,
 }
 
 impl RunCtl {
@@ -183,7 +195,19 @@ impl RunCtl {
             feedback: AtomicBool::new(false),
             finalizing: AtomicBool::new(false),
             threads: StdMutex::new(vec![]),
+            mark: StdMutex::new(None),
         }
+    }
+
+    pub fn marked(self, mark: Option<crate::local::lock::FileLock>) -> RunCtl {
+        *lock(&self.mark) = mark;
+        self
+    }
+
+    /// The run's result is posted: it no longer works.
+    pub fn reported(&self) {
+        self.feedback.store(true, std::sync::atomic::Ordering::SeqCst);
+        *lock(&self.mark) = None;
     }
 
     pub fn thread_ids(&self) -> Vec<String> {

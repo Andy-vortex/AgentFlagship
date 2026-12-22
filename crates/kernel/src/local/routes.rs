@@ -67,12 +67,15 @@ async fn load(state: &Shared, id: &str) -> ApiResult<LocalProject> {
 }
 
 /// The project and the turn to work on it; read again once the turn is held, so a project removed
-/// meanwhile is not worked on.
+/// meanwhile is not worked on. Refused while a run of the project works or one is being started.
 async fn take(state: &Shared, id: &str, status: &'static str) -> ApiResult<(LocalProject, Turn)> {
     load(state, id).await?;
     let turn = jobs::turn(id, status)?;
     match load(state, id).await {
-        Ok(row) => Ok((row, turn)),
+        Ok(row) => {
+            let (turn, _) = turn.claim(state, &row, None).await?;
+            Ok((row, turn))
+        }
         Err(error) => {
             drop(turn);
             jobs::forget(id);
@@ -96,6 +99,14 @@ fn git_version(output: &str) -> Option<(String, bool)> {
 async fn git(state: &Shared) -> Option<(String, bool)> {
     let out = worktree::git_limited(&state.data_dir, &["--version"], GIT_CHECK_LIMIT).await;
     if out.ok { git_version(&out.stdout) } else { None }
+}
+
+/// Refuses, before anything is started, when Git is missing or too old.
+async fn need_git(state: &Shared) -> ApiResult<()> {
+    if git(state).await.is_some_and(|(_, enough)| enough) {
+        return Ok(());
+    }
+    Err(ApiError::conflict("需要先安装 Git（2.31 或更新）才能导入或刷新本地文件夹", Some("GIT_MISSING")))
 }
 
 /// Why `path` cannot be a project at all; reads the disk, so it runs on a blocking thread (a dead
@@ -138,6 +149,10 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
         };
     }
     let git = git(&state).await;
+    // A network drive that does not answer must not hold up the other requests.
+    let data_dir = state.data_dir.clone();
+    let volume =
+        tokio::task::spawn_blocking(move || volume::look(&path, &data_dir)).await.map_err(|e| ApiError::internal(e.to_string()))?;
     Ok(json_response(
         StatusCode::OK,
         json!({
@@ -147,7 +162,7 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
             "gitVersion": git.map(|(version, _)| version),
             "project": project,
             "dataDir": state.data_dir.to_string_lossy(),
-            "volume": volume::json(&volume::look(&path, &state.data_dir), None),
+            "volume": volume::json(&volume, None),
         }),
     ))
 }
@@ -186,9 +201,7 @@ async fn create(State(state): State<Shared>, headers: HeaderMap, body: Body) -> 
     if let Some(reason) = unsupported(&state, &path).await? {
         return Err(invalid(reason));
     }
-    if !git(&state).await.is_some_and(|(_, enough)| enough) {
-        return Err(ApiError::conflict("需要先安装 Git（2.31 或更新）才能导入本地文件夹", Some("GIT_MISSING")));
-    }
+    need_git(&state).await?;
     let data_dir = state.data_dir.clone();
     let row = state
         .db
@@ -201,7 +214,7 @@ async fn create(State(state): State<Shared>, headers: HeaderMap, body: Body) -> 
             Ok(row)
         })
         .await?;
-    let turn = jobs::turn(&row.id, "SCANNING")?;
+    let (turn, _) = jobs::turn(&row.id, "SCANNING")?.claim(&state, &row, None).await?;
     jobs::start(&state, row.clone(), turn, None);
     Ok(json_response(StatusCode::ACCEPTED, body_of(&row)))
 }
@@ -227,30 +240,33 @@ async fn read(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiR
 /// next refresh.
 async fn change(State(state): State<Shared>, UrlPath(id): UrlPath<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
     let request = object(&headers, body).await?;
-    let row = load(&state, &id).await?;
+    load(&state, &id).await?;
     if jobs::live(&id).running.is_some() {
         return Err(jobs::busy());
     }
-    let mut rules = Rules::of(&row);
-    rules.change(&request).map_err(invalid)?;
-    let limits = rules.limits(&row.limits);
     let target = id.clone();
+    // Read, changed and stored in one go on the database thread: two changes at once both count.
     let row = state
         .db
         .call(move |conn| {
-            registry::set_rules(conn, &target, &rules.ignore, &limits)?;
-            Ok(registry::get(conn, &target)?)
+            let row = registry::get(conn, &target)?.ok_or_else(not_found)?;
+            let mut rules = Rules::of(&row);
+            rules.change(&request).map_err(invalid)?;
+            registry::set_rules(conn, &target, &rules.ignore, &rules.limits(&row.limits))?;
+            registry::get(conn, &target)?.ok_or_else(not_found)
         })
-        .await?
-        .ok_or_else(not_found)?;
+        .await?;
     jobs::rules_changed(&id);
     jobs::announce(&state, &row);
     Ok(json_response(StatusCode::OK, body_of(&row)))
 }
 
 /// `POST /api/local-projects/{id}/refresh` → 202 `{ project }`: reads the folder again; imports it
-/// when there is no copy yet. A large folder asks again: an answer counts for one import.
+/// when there is no copy yet. A large folder asks again only when it has more files or more bytes
+/// than the user agreed to before.
 async fn refresh(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
+    load(&state, &id).await?;
+    need_git(&state).await?;
     let (row, turn) = take(&state, &id, "SCANNING").await?;
     jobs::start(&state, row.clone(), turn, None);
     Ok(json_response(StatusCode::ACCEPTED, body_of(&row)))
@@ -265,8 +281,9 @@ async fn cancel(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> Ap
 }
 
 /// `POST /api/local-projects/{id}/answer` → 202 `{ project }`: the user's own yes to the question
-/// this project has open. The question, and with it the yes, is used up by the import this starts;
-/// if the folder has grown past what the user saw, the import stops and asks again.
+/// this project has open. The question is used up by the import this starts. The size the user saw
+/// is kept for this folder: whenever it has grown past that, an import or refresh stops and asks
+/// again; until then it does not.
 async fn answer(State(state): State<Shared>, UrlPath(id): UrlPath<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
     let request = object(&headers, body).await?;
     let ask_id = request.get("askId").and_then(Value::as_str).unwrap_or_default();
@@ -275,12 +292,20 @@ async fn answer(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
     }
     let hash = text_hash(request.get("textHash").unwrap_or(&Value::Null))?;
     let row = load(&state, &id).await?;
+    need_git(&state).await?;
     let gone = || ApiError::conflict("这个确认已经用过或过期了，请重新导入", Some("LOCAL_PROJECT_ASK_GONE"));
     let (ask, turn) = jobs::take_ask(&id, ask_id).map_err(|e| match e {
         NoTurn::Busy => jobs::busy(),
         NoTurn::NoSuchAsk => gone(),
     })?;
+    let (turn, ask) = turn.claim(&state, &row, Some(ask)).await?;
+    let ask = ask.ok_or_else(gone)?;
     let approval = UserApproval::from_user_answer(ask.report(), &hash).ok_or_else(gone)?;
+    let (kept, project) = (approval.clone(), row.clone());
+    if let Err(e) = state.db.call(move |conn| Ok(registry::record_size_consent(conn, &project, &kept, util::now_ms())?)).await {
+        turn.refuse(Some(ask));
+        return Err(e);
+    }
     logging::info(
         "LOCAL",
         "用户确认导入较大的文件夹",
@@ -291,9 +316,10 @@ async fn answer(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
 }
 
 /// `DELETE /api/local-projects/{id}` → `{ ok }`: deletes the internal copy, then the record. The
-/// user's folder is not touched.
+/// user's folder is not touched. Refused while a run of the project works or one is being started.
 async fn remove(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
     let (row, turn) = take(&state, &id, "DELETING").await?;
+    jobs::announce(&state, &row);
     let (data_dir, target, root) = (state.data_dir.clone(), id.clone(), row.root_path.clone());
     let removed = tokio::task::spawn_blocking(move || files::remove_copy(&data_dir, &target, &root))
         .await
@@ -303,11 +329,19 @@ async fn remove(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> Ap
         logging::error("LOCAL", "删除内部副本失败", json!({ "project": id, "error": e.to_string() }));
         let problem = Problem::new("LOCAL_PROJECT_DELETE_FAILED", "内部副本没有删干净，请再删一次");
         let stored = problem.stored();
-        state.db.call(move |conn| Ok(registry::set_status(conn, &target, Status::Failed, &stored)?)).await?;
+        let failed = state
+            .db
+            .call(move |conn| {
+                registry::set_status(conn, &target, Status::Failed, &stored)?;
+                Ok(registry::get(conn, &target)?)
+            })
+            .await;
         drop(turn);
+        jobs::announce(&state, &failed.ok().flatten().unwrap_or(row));
         return Err(ApiError::conflict(problem.message, Some("LOCAL_PROJECT_DELETE_FAILED")));
     }
     state.db.call(move |conn| Ok(registry::remove(conn, &target)?)).await?;
+    super::lock::forget_project(&state.data_dir, &id);
     drop(turn);
     jobs::forget(&id);
     state.hub.broadcast(&json!({ "type": "LOCAL_PROJECT_UPDATED", "id": id, "project": null }));

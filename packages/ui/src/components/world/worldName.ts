@@ -13,6 +13,11 @@ import { TEXT_LIMITS, cleanText, selectWorldDisplayName, textProblem, type World
 export const WORLD_NAME_FALLBACK = 'AgentFlagship';
 export const WORLD_NAME_MAX = TEXT_LIMITS.worldDisplayName.max;
 
+/** 设置 → 小世界: records an upgrade found damaged and set aside (WorldSnapshot.quarantined); nothing was deleted. */
+export function quarantinedText(count: number): string {
+  return `升级存档时，有 ${count} 条对不上账的物品或装备记录被单独收了起来：没有删除，也不影响钱包和别的东西。`;
+}
+
 /** The welcome line without a world name (the original copy). */
 export const WELCOME_FALLBACK = '想让团队做什么？';
 

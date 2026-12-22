@@ -1,0 +1,59 @@
+// The office's furniture as 「布置办公室」 and the scene show it (block U5): what the kernel's layout says
+// (/api/world/layout), plus the pieces an older version arranged in the 3D settings that have not been moved
+// over yet (logic/legacyPlacements.ts), so nothing the user arranged is ever missing in between. And the words
+// for what the kernel did not take. Pure; test/office3d/arrangePage.test.ts.
+import type { FurniturePlacement, FurnitureRotation, WorldLayout } from '@agent-office/shared';
+import type { LayoutRefusal } from '../../world/layoutQueue.ts';
+import type { FurnitureRow } from './companyFurniture.ts';
+import type { GridPlacement } from './furnitureGrid.ts';
+
+export function rotationOf(turns: number): FurnitureRotation {
+  return ((((turns % 4) + 4) % 4) * 90) as FurnitureRotation;
+}
+
+export function gridPlacementOf(p: Pick<FurniturePlacement, 'ownedId' | 'col' | 'row' | 'rotation'>): GridPlacement {
+  return { ownedId: p.ownedId, col: p.col, row: p.row, turns: p.rotation / 90 };
+}
+
+/** The kernel's placements first (its word wins for a piece both know), then the old ones not moved over yet. */
+export function shownPlacements(layout: Pick<WorldLayout, 'placements'> | null, legacy: readonly GridPlacement[]): GridPlacement[] {
+  const stored = (layout?.placements ?? []).map(gridPlacementOf);
+  const known = new Set(stored.map(p => p.ownedId));
+  return [...stored, ...legacy.filter(p => !known.has(p.ownedId))];
+}
+
+/**
+ * Pieces the kernel keeps where the room no longer allows them: the office grew since they were put out
+ * (ruling: the interface puts them away and says so once). Only pieces standing on each other are not among
+ * them; the user moves those.
+ */
+export function outgrownPieces(rows: readonly FurnitureRow[], stored: Pick<WorldLayout, 'placements'>): FurnitureRow[] {
+  const kernelHas = new Set(stored.placements.map(p => p.ownedId));
+  return rows.filter(r => kernelHas.has(r.ownedId) && (r.problem === 'outside' || r.problem === 'blocked'));
+}
+
+/** 「绿植」「沙发」等 5 件 */
+export function piecesText(names: readonly string[], shown = 3): string {
+  const listed = names.slice(0, shown).map(n => `「${n}」`).join('');
+  return names.length > shown ? `${listed}等 ${names.length} 件` : listed;
+}
+
+export function outgrownText(names: readonly string[]): string {
+  return `办公室扩建后，${piecesText(names)}原来的位置放不下了，已经收回仓库。`;
+}
+
+/** What to say about refused changes: one line for those overtaken by another page, one for each other reason. */
+export function refusalLines(refused: readonly LayoutRefusal[], nameOf: (itemId: string) => string, reasonOf: (r: LayoutRefusal) => string): string[] {
+  const name = (r: LayoutRefusal) => ('itemId' in r.change ? nameOf(r.change.itemId) : '默认装修');
+  const lines: string[] = [];
+  const overtaken = refused.filter(r => r.conflict);
+  if (overtaken.length) {
+    const told = [[overtaken.filter(r => !r.moving), '没摆上'], [overtaken.filter(r => r.moving), '没挪成']] as const;
+    lines.push(`布置刚在别处改过，已换成最新的样子；${told.filter(([list]) => list.length).map(([list, what]) => piecesText(list.map(name)) + what).join('，')}，看一眼再摆。`);
+  }
+  for (const r of refused.filter(x => !x.conflict)) {
+    const what = r.change.kind === 'place' ? (r.moving ? '没挪成' : '没摆上') : r.change.kind === 'putAway' ? '没收回' : '没换上';
+    lines.push(`「${name(r)}」${what}：${reasonOf(r)}`);
+  }
+  return lines;
+}

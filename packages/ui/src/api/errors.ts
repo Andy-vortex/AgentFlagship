@@ -74,15 +74,16 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   DELIVERY_CONFLICT: { hint: '交付的现场已经变化，刷新后重新核对。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
   INTERNAL_ERROR: { reason: '本地服务处理时出错了', withServer: true, hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' },
-  // Local folder projects (packages/shared/src/local-projects.ts LOCAL_PROJECT_ERROR_CODES).
+  // Folders that are not Git repositories, opened as projects through an internal copy.
   INVALID_LOCAL_PROJECT: { reason: '这个文件夹或设置用不了', withServer: true, hint: '按提示改一下再试。' },
-  LOCAL_PROJECT_NOT_FOUND: { reason: '这个本地文件夹项目已经不存在', hint: '重新打开这个文件夹。' },
-  LOCAL_PROJECT_EXISTS: { reason: '这个文件夹已经导入过了', hint: '关掉这个窗口，再打开一次这个文件夹。' },
-  LOCAL_PROJECT_BUSY: { reason: '这个文件夹正在导入或刷新', hint: '等它做完，或先取消。' },
-  LOCAL_PROJECT_ASK_GONE: { reason: '这次确认已经用过或过期了', hint: '重新导入，再看一次最新的大小。' },
-  LOCAL_PROJECT_DELETE_FAILED: { reason: '内部副本没有删干净', hint: '关掉可能占用它的程序，再删一次。你的文件夹没有动过。' },
-  LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '重新打开它，会按 Git 项目处理。' },
-  GIT_MISSING: { reason: '这台电脑还没有装 Git，或版本太旧', hint: '装好 2.31 或更新的 Git 后再试。' },
+  LOCAL_PROJECT_NOT_FOUND: { reason: '没有这个本地文件夹项目', hint: REFRESH },
+  LOCAL_PROJECT_EXISTS: { reason: '这个文件夹已经是项目了', hint: '关掉这个窗口，再打开一次这个文件夹。' },
+  LOCAL_PROJECT_BUSY: { reason: '这个文件夹正在导入或刷新', hint: '等它做完，或先取消，再试一次。' },
+  LOCAL_PROJECT_IN_USE: { reason: '这个文件夹正在派工或规划，或者还有一轮任务没结束', hint: '等任务结束，或先取消任务，再试一次；你的文件夹没有动过。' },
+  LOCAL_PROJECT_ASK_GONE: { reason: '这个确认已经用过或过期了', hint: '重新导入，再按新的内容确认。' },
+  LOCAL_PROJECT_DELETE_FAILED: { reason: '给成员用的那一份没有删干净，你的文件夹没有动过', hint: '关掉可能正在用它的程序，再删一次。' },
+  LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '关掉这个窗口再打开它一次，会按 Git 项目处理。' },
+  GIT_MISSING: { reason: '本机没有可用的 Git（需要 2.31 或更新）', hint: '安装或更新 Git 后再试。' },
   // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).
   WORLD_LEDGER_CORRUPT: { reason: '小世界的账本和余额对不上，暂时停用', hint: '其他功能不受影响；重启应用后再看，仍然这样的话展开详情反馈给我们。' },
   INVALID_WORLD_PROFILE: { reason: '办公室名字不符合要求', withServer: true, hint: '名字要 1 到 24 个字，不能换行。' },
@@ -104,6 +105,15 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   OWNED_LIMIT: { reason: '这件商品已经买到上限', hint: '换一件别的买。' },
   INSUFFICIENT_FUNDS: { reason: '余额不够', withServer: true, hint: '成员交付并验收通过后会领到薪水，攒够了再买。' },
   IDEMPOTENCY_KEY_REUSED: { reason: '这次购买和上一笔请求冲突了', hint: '关掉确认框，重新点一次「买」。' },
+  INVALID_LAYOUT: { reason: '这次布置的内容无效', hint: '刷新后再摆一次。' },
+  NOT_PLACEABLE: { reason: '只有公司买下的家具能摆进办公室', hint: '换一件家具。' },
+  DECOR_SLOT_MISMATCH: { reason: '这件装修不能用在这个位置', hint: '换一件，或换一个位置。' },
+  LAYOUT_CONFLICT: { reason: '办公室的布置刚在别处改过', hint: '看过最新的样子再摆一次。' },
+  PLACEMENT_OUT_OF_ROOM: { reason: '这里放不下', hint: '换一个没有桌椅、墙和走道的地方。' },
+  PLACEMENT_LIMIT: { reason: '办公室里的家具已经摆满了', hint: '最多摆 120 件，先收起别的。' },
+  // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
+  INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
+  ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
 };
 
 /** Request-shape codes the kernel sends with a specific Chinese message, e.g. INVALID_PROVIDER, MISSING_PATH. */
@@ -221,8 +231,11 @@ export const ACTION_LABELS = {
   equipItem: '换装',
   unequipItem: '换回默认装扮',
   purchaseItem: '购买',
+  arrangeOffice: '改办公室布置',
   loadLedger: '加载账本',
   loadCatalog: '加载商店',
+  loadOrg: '加载组织架构',
+  saveOrg: '保存组织架构',
 } as const;
 export type ActionId = keyof typeof ACTION_LABELS;
 

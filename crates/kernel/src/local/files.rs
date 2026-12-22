@@ -25,6 +25,15 @@ fn refuse(why: &str) -> io::Error {
     io::Error::other(why.to_string())
 }
 
+/// A link or, on Windows, a junction stands at `path`. Never follows it; nothing there is `false`.
+pub fn is_link(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.file_type().is_symlink()),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// `base` is a real folder (not a link or junction) sitting exactly where its name says, and has
 /// nothing to do with the user's folder `root`. `Ok(false)` when there is no such folder.
 fn is_ours(base: &Path, root: &Path) -> io::Result<bool> {
@@ -74,6 +83,9 @@ pub fn write_report(data_dir: &Path, id: &str, root: &Path, report: &Value) -> i
         return Err(refuse("the project has no data folder"));
     }
     let tmp = base.join("report.json.tmp");
+    if fs::symlink_metadata(&tmp).is_ok_and(|m| !m.is_file()) {
+        return Err(refuse("something else stands where the report is written"));
+    }
     fs::write(&tmp, report.to_string())?;
     fs::rename(&tmp, base.join(REPORT))
 }

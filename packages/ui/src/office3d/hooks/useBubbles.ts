@@ -1,7 +1,8 @@
 // External bubble store + React hook for the 3D office (no setState inside effects).
 // Derives real state-change, lunch and payday speech bubbles, plus persistent mood chips.
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { subscribeLedgerAppended, useWorldStore } from '../../world/store.ts';
+import { MILESTONES } from '@agent-office/shared/world';
+import { subscribeLedgerAppended, subscribeMilestones, useWorldStore } from '../../world/store.ts';
 import { paidMembers } from '../logic/coinFloat.ts';
 import {
   EMPTY_BUBBLES,
@@ -188,8 +189,12 @@ export function createBubbleStore(clock: () => number = Date.now): BubbleStore {
   };
 }
 
+const NOBODY: ReadonlySet<string> = new Set();
+
 export function useBubbles(
   members: readonly OfficeMember[],
+  /** Members carrying a folder over now (block WU6b): no mood chip for them. */
+  carrying: ReadonlySet<string> = NOBODY,
 ): { active: readonly Bubble[]; chips: ReadonlyArray<{ memberId: string; mood: MoodKey }> } {
   const [store] = useState(() => createBubbleStore());
   const worldMembers = useWorldStore(s => s.members);
@@ -233,8 +238,16 @@ export function useBubbles(
     store.offerSalary(paidMembers(news.entries));
   }), [store]);
 
+  // A member's new badge, said by the member; a company milestone is the banner's (components/world/PayrollToasts.tsx).
+  useEffect(() => subscribeMilestones(reached => {
+    store.offerFacts(reached.flatMap(m => {
+      const badge = m.agentId === null ? undefined : MILESTONES.find(d => d.id === m.id)?.name;
+      return badge && m.agentId !== null ? [{ memberId: m.agentId, fact: { kind: 'milestone' as const, milestone: badge } }] : [];
+    }));
+  }), [store]);
+
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const chips = useMemo(() => persistentMoods(members, minutes, state.active), [members, minutes, state.active]);
+  const chips = useMemo(() => persistentMoods(members, minutes, state.active, carrying), [members, minutes, state.active, carrying]);
 
   return { active: state.active, chips };
 }

@@ -471,7 +471,7 @@ async fn unconfirmed_exit_holds_slot_and_worktree_then_reworks_in_same_dir_after
         format!(
             "const fs = require('fs');\n\
                  const flag = {};\n\
-                 const t = setInterval(() => {{ if (fs.existsSync(flag)) {{ clearInterval(t); process.exit(1); }} }}, 25);\n\
+                 const t = setInterval(() => {{ if (fs.existsSync(flag)) {{ clearInterval(t); process.exit(0); }} }}, 25);\n\
                  setTimeout(() => {{ clearInterval(t); process.exit(2); }}, 45000);\n",
             serde_json::to_string(&release_flag.to_string_lossy()).unwrap()
         ),
@@ -577,7 +577,8 @@ async fn unconfirmed_exit_holds_slot_and_worktree_then_reworks_in_same_dir_after
     let att_mid = saved_mid["attempts"].as_array().and_then(|a| a.first()).unwrap();
     assert!(att_mid.get("exitedAt").is_none() || att_mid["exitedAt"].is_null(), "unconfirmed attempt must not have exitedAt: {att_mid}");
 
-    // Release the real CLI process (exits with code 1 -> confirmed -> NEEDS_REWORK -> attempt 2).
+    // Release the real CLI process (exits with code 0 and nothing delivered -> confirmed ->
+    // NEEDS_REWORK -> attempt 2; a non-zero exit is a crash, which is never retried).
     // Under heavy `-j 8` suite load on Windows, the post-release path runs ~12 serial `git.exe`
     // subprocesses (diff, worktree cleanup, rework prepare, diff, stage, cleanup) plus ConPTY
     // teardown. Measured under a concurrent full-suite run: up to ~55 s after the release
@@ -895,4 +896,58 @@ async fn abandoned_exit_on_a_real_terminal_fails_the_thread_and_quarantines_with
 
     let _ = worktrees.quarantine_list().remove(&quarantined_dir).await;
     exit_confirm::clear_for_test(&state);
+}
+
+/// L7b: skills are granted to the user's folder, so a run on the internal copy of a local folder
+/// project asks for them by that folder; a Git run asks by its workspace, as before.
+#[tokio::test]
+async fn skills_of_a_local_folder_run_come_from_the_users_folder() {
+    for local in [true, false] {
+        let (ws, _data_dir, state, run_ref, mut job, _run_id, _tid) = setup_lifecycle_fixture("worker-skills").await;
+        let user = util::test_dir("worker-skills-user");
+        let (ws, user) = (ws.to_string_lossy().into_owned(), user.to_string_lossy().into_owned());
+        std::fs::write(
+            state.data_dir.join("skills").join("l7.md"),
+            "---\nname: l7-discipline\nprerequisite: true\nscope: worker\n---\n先读再改\n",
+        )
+        .unwrap();
+        let skills = state.skills.list(None);
+        let granted = if local { user.clone() } else { ws.clone() };
+        state
+            .db
+            .call(move |conn| {
+                let new = repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None };
+                let session = repo::create_session(conn, new, &granted, "claude")?;
+                let sid = session["id"].as_str().unwrap();
+                let catalog = super::super::plugins::catalog(conn, sid, &skills)?.unwrap();
+                let item = catalog["items"].as_array().unwrap().iter().find(|i| i.to_string().contains("l7-discipline")).unwrap().clone();
+                let body = json!({"id": item["id"], "enabled": true, "revision": item["revision"], "confirmed": true});
+                super::super::plugins::change(conn, sid, &body, &skills)
+            })
+            .await
+            .unwrap();
+        {
+            let mut run = run_ref.lock().await;
+            run.workspace_key = user.clone();
+            run.disable_prerequisites = false;
+            if local {
+                run.evidence.insert("targetKind".into(), json!("localFolder"));
+            }
+        }
+        job.level = Level::Medium;
+        let seen: Arc<StdMutex<Vec<(String, String)>>> = Arc::default();
+        let sink = seen.clone();
+        lifecycle_with(&state, run_ref, job, move |_, _, _, _, _, _, prompt| {
+            sink.lock().unwrap().push((prompt.blocks.prerequisite_hint, prompt.workspace));
+            async {
+                let exit = Exit { code: Some(1), timed_out: false, started: true };
+                RunOutcome { exit, abandoned: None, setup_failed: None, prompt_chars: 0, too_long: None }
+            }
+        })
+        .await;
+        let seen = seen.lock().unwrap();
+        let (hint, folder) = seen.first().expect("the member was started");
+        assert_eq!(folder, if local { &user } else { &ws });
+        assert!(hint.contains("l7-discipline"), "local={local} hint={hint:?}");
+    }
 }

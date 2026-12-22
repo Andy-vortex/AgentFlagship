@@ -1,4 +1,6 @@
-//! Registry (`local_projects`, schema version 8) for folders that are not Git repositories.
+//! Registry (`local_projects`, schema version 8) for folders that are not Git repositories, with the
+//! size the user agreed to and the sync commits of each (`local_size_consents`,
+//! `local_sync_commits`, version 11).
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -7,6 +9,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 
+use super::scan::UserApproval;
 use crate::orchestrator::git_run;
 use crate::util;
 
@@ -283,8 +286,66 @@ pub fn record_sync(conn: &Connection, id: &str, sha: &str, at: i64) -> Result<bo
     Ok(changed > 0)
 }
 
-/// Deletes the row only; never touches a file or folder. `false` when the id is unknown.
+/// Records a finished import or sync: `record_sync`, and `sha` as a commit of this program's own
+/// when the operation made one (`committed`). A sync that found nothing to do ends at a commit that
+/// may be a member's. Two statements: the caller holds a transaction.
+pub fn record_outcome(tx: &rusqlite::Transaction<'_>, id: &str, sha: &str, committed: bool, at: i64) -> Result<(), RegistryError> {
+    if record_sync(tx, id, sha, at)? && committed {
+        tx.execute("INSERT OR IGNORE INTO local_sync_commits (project_id, sha, made_at) VALUES (?, ?, ?)", params![id, sha, at])?;
+    }
+    Ok(())
+}
+
+/// Whether every one of `shas` is a commit this program made to follow the user's folder.
+pub fn all_syncs(conn: &Connection, id: &str, shas: &[String]) -> rusqlite::Result<bool> {
+    let mut known = conn.prepare("SELECT 1 FROM local_sync_commits WHERE project_id = ? AND sha = ?")?;
+    for sha in shas {
+        if !known.exists(params![id, sha])? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Keeps the size the user just agreed to, for this project and the folder it has now; the newest
+/// answer counts. Only the route of the user's click calls this.
+pub fn record_size_consent(conn: &Connection, project: &LocalProject, approval: &UserApproval, at: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO local_size_consents (project_id, root_path, files, bytes, text_hash, agreed_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (project_id) DO UPDATE SET root_path = excluded.root_path, files = excluded.files, bytes = excluded.bytes,
+             text_hash = excluded.text_hash, agreed_at = excluded.agreed_at",
+        params![
+            project.id,
+            project.root_path.to_string_lossy(),
+            i64::try_from(approval.files()).unwrap_or(i64::MAX),
+            i64::try_from(approval.bytes()).unwrap_or(i64::MAX),
+            approval.consent_text_hash(),
+            at
+        ],
+    )?;
+    Ok(())
+}
+
+/// The size the user agreed to earlier for this project at exactly this folder.
+pub fn size_consent(conn: &Connection, project: &LocalProject) -> rusqlite::Result<Option<UserApproval>> {
+    conn.query_row(
+        "SELECT files, bytes, text_hash FROM local_size_consents WHERE project_id = ? AND root_path = ?",
+        params![project.id, project.root_path.to_string_lossy()],
+        |row| {
+            let count = |at: usize| row.get::<_, i64>(at).map(|n| u64::try_from(n).unwrap_or(0));
+            Ok(UserApproval::recorded(count(0)?, count(1)?, row.get(2)?))
+        },
+    )
+    .optional()
+}
+
+/// Deletes the project's rows only; never touches a file or folder. `false` when the id is unknown.
 pub fn remove(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
-    let changed = conn.execute("DELETE FROM local_projects WHERE id = ?", params![id])?;
+    let tx = conn.unchecked_transaction()?;
+    for table in ["local_size_consents", "local_sync_commits"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE project_id = ?"), params![id])?;
+    }
+    let changed = tx.execute("DELETE FROM local_projects WHERE id = ?", params![id])?;
+    tx.commit()?;
     Ok(changed > 0)
 }

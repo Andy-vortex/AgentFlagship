@@ -99,30 +99,6 @@
       "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9b). It replaced a mirror copy that differed from the official 2.0 file; previous records that copy."
     },
     {
-      "file": "characters/aid-mask.glb",
-      "kind": "model",
-      "sha256": "494ec612fe07c85de7409bbcb849a286cec49e0046480fbf0661c945015d6c78",
-      "bytes": 15804,
-      "triangles": 176,
-      "pack": "Mini Characters",
-      "author": "Kenney",
-      "sourceUrl": "https://kenney.nl/assets/mini-characters",
-      "provenance": "official",
-      "official": {
-        "evidence": "kenney-mini-characters-official-zip",
-        "pathInZip": "Models/GLB format/aid-mask.glb"
-      },
-      "license": "CC0-1.0",
-      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "licenseStatus": "verified",
-      "checkedAt": "2026-12-21",
-      "evidence": [
-        "kenney-mini-characters-page",
-        "kenney-mini-characters-official-zip"
-      ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
-    },
-    {
       "file": "characters/aid-sunglasses.glb",
       "kind": "model",
       "sha256": "991687dd158f7380b7cff367bcccb5396dd7e584242ed8c7d24081bee43359d9",
@@ -2536,29 +2512,29 @@
       "kind": "file",
       "file": "characters/character-male-a.glb"
     },
-    "character.male-b.default": {
-      "kind": "file",
-      "file": "characters/character-male-b.glb"
-    },
-    "character.male-c.default": {
-      "kind": "file",
-      "file": "characters/character-male-c.glb"
-    },
-    "character.male-d.default": {
-      "kind": "file",
-      "file": "characters/character-male-d.glb"
-    },
     "character.female-a.default": {
       "kind": "file",
       "file": "characters/character-female-a.glb"
+    },
+    "character.male-b.default": {
+      "kind": "file",
+      "file": "characters/character-male-b.glb"
     },
     "character.female-b.default": {
       "kind": "file",
       "file": "characters/character-female-b.glb"
     },
+    "character.male-c.default": {
+      "kind": "file",
+      "file": "characters/character-male-c.glb"
+    },
     "character.female-c.default": {
       "kind": "file",
       "file": "characters/character-female-c.glb"
+    },
+    "character.male-d.default": {
+      "kind": "file",
+      "file": "characters/character-male-d.glb"
     },
     "character.female-d.default": {
       "kind": "file",
@@ -2627,19 +2603,131 @@
     "head.cap.blue": {
       "kind": "procedural"
     },
+    "head.cap.red": {
+      "kind": "procedural"
+    },
+    "head.cap.mint": {
+      "kind": "procedural"
+    },
+    "head.cap.black": {
+      "kind": "procedural"
+    },
     "head.beanie.red": {
+      "kind": "procedural"
+    },
+    "head.beanie.mustard": {
+      "kind": "procedural"
+    },
+    "head.beanie.navy": {
+      "kind": "procedural"
+    },
+    "head.beanie.lilac": {
       "kind": "procedural"
     },
     "head.headphones.black": {
       "kind": "procedural"
     },
+    "head.headphones.white": {
+      "kind": "procedural"
+    },
+    "head.headphones.pink": {
+      "kind": "procedural"
+    },
     "head.party-hat.yellow": {
+      "kind": "procedural"
+    },
+    "head.party-hat.rainbow": {
+      "kind": "procedural"
+    },
+    "head.bucket-hat.sand": {
+      "kind": "procedural"
+    },
+    "head.beret.wine": {
+      "kind": "procedural"
+    },
+    "head.flower-crown.spring": {
+      "kind": "procedural"
+    },
+    "head.cat-ears.black": {
+      "kind": "procedural"
+    },
+    "head.bunny-ears.white": {
+      "kind": "procedural"
+    },
+    "head.chef-hat.white": {
+      "kind": "procedural"
+    },
+    "head.santa-hat.red": {
+      "kind": "procedural"
+    },
+    "head.pumpkin-hat.orange": {
+      "kind": "procedural"
+    },
+    "head.crown.jewel": {
       "kind": "procedural"
     },
     "face.glasses.round": {
       "kind": "procedural"
     },
+    "face.glasses.round-gold": {
+      "kind": "procedural"
+    },
+    "face.glasses.round-rose": {
+      "kind": "procedural"
+    },
     "face.glasses.square": {
+      "kind": "procedural"
+    },
+    "face.glasses.square-blue": {
+      "kind": "procedural"
+    },
+    "face.glasses.square-tortoise": {
+      "kind": "procedural"
+    },
+    "face.glasses.heart": {
+      "kind": "procedural"
+    },
+    "face.monocle.gold": {
+      "kind": "procedural"
+    },
+    "face.mask.blue": {
+      "kind": "procedural"
+    },
+    "face.blush.pink": {
+      "kind": "procedural"
+    },
+    "face.freckles.brown": {
+      "kind": "procedural"
+    },
+    "face.sunglasses.black": {
+      "kind": "file",
+      "file": "characters/aid-sunglasses.glb"
+    },
+    "face.cat-muzzle.cream": {
+      "kind": "procedural"
+    },
+    "hand.mug.coffee": {
+      "kind": "procedural"
+    },
+    "hand.thermos.green": {
+      "kind": "procedural"
+    },
+    "hand.bubble-tea.milk": {
+      "kind": "procedural"
+    },
+    "hand.tablet.silver": {
+      "kind": "procedural"
+    },
+    "hand.notebook.teal": {
+      "kind": "procedural"
+    },
+    "hand.book.red": {
+      "kind": "procedural"
+    },
+    "hand.fan.sky": {
+      "kind": "procedural"
+    },
+    "hand.balloon.red": {
       "kind": "procedural"
     },
     "desk.cactus.green": {
@@ -2778,6 +2866,96 @@
     "furniture.kitchen-cabinet.default": {
       "kind": "file",
       "file": "furniture/kitchenCabinet.glb"
+    },
+    "decor.floor-wood.oak": {
+      "kind": "procedural"
+    },
+    "decor.floor-wood.ash": {
+      "kind": "procedural"
+    },
+    "decor.floor-herringbone.honey": {
+      "kind": "procedural"
+    },
+    "decor.floor-tile.white": {
+      "kind": "procedural"
+    },
+    "decor.floor-checker.mono": {
+      "kind": "procedural"
+    },
+    "decor.floor-terrazzo.cream": {
+      "kind": "procedural"
+    },
+    "decor.floor-carpet.slate": {
+      "kind": "procedural"
+    },
+    "decor.floor-carpet.grass": {
+      "kind": "procedural"
+    },
+    "decor.wall-paint.cream": {
+      "kind": "procedural"
+    },
+    "decor.wall-paint.mint": {
+      "kind": "procedural"
+    },
+    "decor.wall-paint.sky": {
+      "kind": "procedural"
+    },
+    "decor.wall-paint.sakura": {
+      "kind": "procedural"
+    },
+    "decor.wall-paint.fog": {
+      "kind": "procedural"
+    },
+    "decor.wall-brick.red": {
+      "kind": "procedural"
+    },
+    "decor.wall-panel.walnut": {
+      "kind": "procedural"
+    },
+    "decor.wall-chalkboard.green": {
+      "kind": "procedural"
+    },
+    "decor.wall-bookshelf.oak": {
+      "kind": "procedural"
+    },
+    "decor.wall-plants.ivy": {
+      "kind": "procedural"
+    },
+    "decor.light-ambient.warm": {
+      "kind": "procedural"
+    },
+    "decor.light-ambient.cool": {
+      "kind": "procedural"
+    },
+    "decor.light-string.star": {
+      "kind": "procedural"
+    },
+    "decor.light-neon.edge": {
+      "kind": "procedural"
+    },
+    "decor.light-lantern.paper": {
+      "kind": "procedural"
+    },
+    "decor.light-pendant.group": {
+      "kind": "procedural"
+    },
+    "decor.window-view.city": {
+      "kind": "procedural"
+    },
+    "decor.window-view.sea": {
+      "kind": "procedural"
+    },
+    "decor.window-view.forest": {
+      "kind": "procedural"
+    },
+    "decor.window-view.rain": {
+      "kind": "procedural"
+    },
+    "decor.window-view.snow": {
+      "kind": "procedural"
+    },
+    "decor.window-view.stars": {
+      "kind": "procedural"
     }
   }
 }

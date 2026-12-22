@@ -32,6 +32,8 @@ test('H2: a hand-over only when B waited for exactly A, B now works, and A just 
     [m('a', 'resting', { isSupervisor: true }), m('b', 'working')], 9), [], 'the supervisor does not carry folders');
   assert.deepEqual(episodesBetween([m('a', 'resting'), m('b', 'waitingColleague', { waitingForId: 'a' })], [m('a', 'resting'), m('b', 'working')], 9), [],
     'A was not working: no thread of A just ended');
+  assert.deepEqual(episodesBetween(before, [m('a', 'resting'), m('b', 'waitingColleague', { waitingForId: 'a' })], 9), [],
+    'B still waits (for A or anyone): nobody to hand it to yet (WU6b)');
   // At most MAX_HANDOFFS at once.
   const many = ['b', 'c', 'd', 'e'];
   const b4 = [...many.map(id => m('g' + id, 'working')), ...many.map(id => m(id, 'waitingColleague', { waitingForId: 'g' + id }))];
@@ -60,6 +62,8 @@ test('H3: the steps of a hand-over: pick up at home, walk over and stand beside 
   assert.deepEqual(episodeViews([e], arrive + HANDOVER_MS, places, plan).get('a'), { spot: home, carrying: false });
   assert.equal(episodeViews([e], episodeEnd(e, places), places, plan).size, 0, 'over');
   assert.equal(nextEpisodeChange([e], 1000, places), 1000 + PICK_MS);
+  assert.equal(nextEpisodeChange([e], arrive, places), arrive + HANDOVER_MS / 2, 'wakes up to hand it over (WU6b)');
+  assert.equal(nextEpisodeChange([e], arrive + HANDOVER_MS / 2, places), arrive + HANDOVER_MS, 'wakes up to walk back (WU6b)');
   assert.equal(nextEpisodeChange([e], episodeEnd(e, places), places), null);
 });
 
@@ -94,6 +98,12 @@ test('H5: the supervisor sits in on a review only when it has nothing of its own
   const supBusy = [...(reviewing as unknown as object[]), { id: 't2', agentId: 'sup', agentName: 'Sup', status: 'RUNNING', title: '另一件', runId: 'r' }] as never;
   const busy = deriveMembers({ agents, threads: supBusy, supervisorAgentId: 'sup', planStatus: 'EXECUTING' as never, signals, connected: true });
   assert.equal(busy.find(x => x.id === 'sup')!.joinsReview, undefined, 'working on its own thread');
+  // Thinking up a plan (planStatus PLANNING) is the supervisor's own work: it stays at its desk (WU6b). Today the
+  // `!planning` clause of the rule is a second guard (planning always comes as activity 'working'); both are pinned.
+  const thinking = deriveMembers({ agents, threads: reviewing, supervisorAgentId: 'sup', planStatus: 'PLANNING' as never, signals, connected: true });
+  const supThinking = thinking.find(x => x.id === 'sup')!;
+  assert.deepEqual([supThinking.activity, supThinking.planning, supThinking.joinsReview], ['working', true, undefined], 'planning: not sitting in');
+  assert.equal(zoneFor(supThinking), 'desks');
   const layout = planOffice({ level: 1 }, with_.map(x => ({ ...x })), { zoneOf: x => (zoneFor(x) === 'none' ? 'desks' : zoneFor(x) as never) });
   assert.equal(layout.spots.get('sup')!.kind, 'meeting');
   assert.equal(layout.spots.get('x')!.kind, 'meeting');

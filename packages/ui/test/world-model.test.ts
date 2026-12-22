@@ -51,7 +51,8 @@ const appended = (entries: LedgerEntry[], balances: WorldBalances, acquired?: Ow
   ({ type: 'LEDGER_APPENDED', entries, balances, ...(acquired ? { acquired } : {}) });
 
 const snapshot = (extra: Partial<WorldSnapshot> = {}): WorldSnapshot => ({
-  world: world(1), members: [member('a', 0), member('b', 0)], balances: bal(10, { a: 90 }), inventory: [], catalogVersion: 'v1', ledgerHead: 0, ...extra,
+  world: world(1), members: [member('a', 0), member('b', 0)], balances: bal(10, { a: 90 }), inventory: [], catalogVersion: 'v1', ledgerHead: 0,
+  layout: { level: 0, placements: [], decor: {}, revision: 0 }, quarantined: 0, milestones: [], memberStats: {}, ...extra,
 });
 
 function ready(extra: Partial<WorldSnapshot> = {}): WorldData {

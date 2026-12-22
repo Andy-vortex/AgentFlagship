@@ -1,0 +1,136 @@
+// The organization data layer (src/org/{api,store,badges,fakeServer}.ts), blocks R12 and R15.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import type { OrgServerEvent, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
+import { ORG_BADGES } from '@agent-office/shared/org';
+import { contrastRatio, hexToRgb } from '../src/office3d/logic/contrast.ts';
+import { ORG_SERVED, createHttpOrgAdapter, createUnservedOrgAdapter, orgFixtureMode, setOrgAdapter } from '../src/org/api.ts';
+import { ORG_BADGE_COLOR, ORG_BADGE_NAME } from '../src/org/badges.ts';
+import { createFakeOrg } from '../src/org/fakeServer.ts';
+import { routeOrgEvent, useOrgStore } from '../src/org/store.ts';
+
+const store = () => useOrgStore.getState();
+
+function requestOf(org: OrgSnapshot, patch: Partial<PutOrgRequest> = {}): PutOrgRequest {
+  return { revision: org.revision, enforced: org.enforced, rules: org.rules, positions: org.positions, departments: org.departments, members: org.members, ...patch };
+}
+
+async function ready(mode: 'fresh' | 'demo' = 'fresh') {
+  const fake = createFakeOrg({ mode });
+  store().reset();
+  setOrgAdapter(createHttpOrgAdapter(fake.fetch, true));
+  await store().load();
+  assert.equal(store().status, 'ready');
+  return fake;
+}
+
+test('org: ORG_SERVED says exactly what the contract says and the kernel serves', () => {
+  const contract = readFileSync(new URL('../../../docs/kernel-contract/openapi.yaml', import.meta.url), 'utf8');
+  assert.equal(ORG_SERVED, /^ {2}"\/api\/org":/m.test(contract));
+});
+
+test('org: not served means no request, status unavailable, and a save that says so', async () => {
+  store().reset();
+  setOrgAdapter(createUnservedOrgAdapter());
+  await store().load();
+  assert.equal(store().status, 'unavailable');
+  assert.equal(store().org, null);
+  assert.deepEqual(await store().save(requestOf(createFakeOrg().snapshot())), { ok: false, reason: 'unavailable' });
+});
+
+test('org: a kernel without the route is unavailable, any other failure is an error and never "saved"', async () => {
+  const answer = (status: number, body: unknown) => () => Promise.resolve(new Response(JSON.stringify(body), { status }));
+  for (const [status, body, want] of [
+    [404, { error: '接口不存在', code: 'NOT_FOUND' }, 'unavailable'],
+    [501, {}, 'unavailable'],
+    [500, { error: 'boom' }, 'error'],
+    [403, { error: 'no', code: 'FORBIDDEN' }, 'error'],
+  ] as const) {
+    store().reset();
+    setOrgAdapter(createHttpOrgAdapter(answer(status, body), true));
+    await store().load();
+    assert.equal(store().status, want, String(status));
+    assert.equal((await store().save(requestOf(createFakeOrg().snapshot()))).ok, false);
+  }
+  store().reset();
+  setOrgAdapter(createHttpOrgAdapter(() => Promise.reject(new TypeError('Failed to fetch')), true));
+  await store().load();
+  assert.equal(store().status, 'error');
+});
+
+test('org: a save shows only after the answer, a conflict loads the newest, a failed refresh keeps the page', async () => {
+  const fake = await ready();
+  const before = store().org!;
+  const pending = store().save(requestOf(before, { rules: { subtreeDispatch: true, reviewerOutranks: false } }));
+  assert.equal(store().org, before, 'nothing optimistic');
+  assert.equal((await pending).ok, true);
+  assert.equal(store().org!.rules.subtreeDispatch, true);
+
+  // Somebody else saves behind this page's back.
+  const mine = store().org!;
+  await fake.fetch('/api/org', { method: 'PUT', body: JSON.stringify(requestOf(mine, { rules: { subtreeDispatch: true, reviewerOutranks: true } })) });
+  assert.deepEqual(await store().save(requestOf(mine)), { ok: false, reason: 'conflict' });
+  assert.equal(store().org!.rules.reviewerOutranks, true);
+  assert.equal(store().org!.revision, fake.snapshot().revision);
+
+  setOrgAdapter(createHttpOrgAdapter(() => Promise.reject(new TypeError('x')), true));
+  await store().load();
+  assert.equal(store().status, 'ready');
+  assert.ok(store().error);
+});
+
+test('org: enforcing with an unacknowledged error finding is refused with the findings', async () => {
+  await ready();
+  const org = store().org!;
+  const nobody = { ...org.positions[4] }; // staff: no supervising, no reviewing
+  const members = ['claude', 'codex', 'gemini'].map((agentId) => ({
+    agentId, positionId: nobody.id, departmentId: null, reportsTo: null, personalDuty: '', limits: {},
+  }));
+  const refused = await store().save(requestOf(org, { enforced: true, members }));
+  assert.equal(refused.ok, false);
+  assert.equal(!refused.ok && refused.reason, 'notReady');
+  const codes = !refused.ok && refused.reason === 'notReady' ? refused.diagnostics.filter((d) => d.severity === 'error').map((d) => d.code) : [];
+  assert.deepEqual(codes, ['NO_SUPERVISOR_ELIGIBLE', 'NO_REVIEWER_PATH']);
+  assert.equal(store().org!.enforced, false);
+  const done = await store().save(requestOf(org, { enforced: true, members, acknowledge: codes }));
+  assert.equal(done.ok, true);
+  assert.equal(store().org!.enforced, true);
+});
+
+test('org: ORG_UPDATED replaces the snapshot, an older or malformed one does not, other events pass', async () => {
+  await ready();
+  const held = store().org!;
+  const event = (org: OrgSnapshot): OrgServerEvent => ({ type: 'ORG_UPDATED', org });
+  assert.equal(routeOrgEvent(event({ ...held, revision: held.revision + 2, enforced: true })), true);
+  assert.equal(store().org!.enforced, true);
+  assert.equal(routeOrgEvent(event({ ...held, enforced: false })), true);
+  assert.equal(store().org!.enforced, true, 'an older revision is dropped');
+  assert.equal(routeOrgEvent({ type: 'ORG_UPDATED' }), true);
+  assert.equal(routeOrgEvent({ type: 'AGENTS_UPDATED' }), false);
+  // The office store cannot be loaded under node (see world-events.test.ts): the hand-over is read from its source.
+  assert.match(readFileSync(new URL('../src/store/useOfficeStore.ts', import.meta.url), 'utf8'), /if \(routeOrgEvent\(event\)\) return;/);
+});
+
+test('org: the fake service only on the page switch, by its exact words', () => {
+  assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: 'demo' }), 'demo');
+  assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: 'fresh' }), 'fresh');
+  assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: 'titles' }), 'titles');
+  assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: 'refusing' }), 'refusing');
+  for (const v of [true, 1, 'yes', undefined]) assert.equal(orgFixtureMode({ __AO_ORG_FIXTURE__: v }), null);
+  assert.equal(orgFixtureMode(undefined), null);
+});
+
+test('org: every badge has a name and a colour with 3:1 on both themes\' surfaces', () => {
+  const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
+  const surfaces = [...css.matchAll(/--ao-bg-surface:\s*(#[0-9a-f]{6});/g)].map((m) => m[1]);
+  assert.equal(surfaces.length, 2);
+  assert.deepEqual(Object.keys(ORG_BADGE_COLOR), [...ORG_BADGES]);
+  for (const badge of ORG_BADGES) {
+    assert.ok(ORG_BADGE_NAME[badge]);
+    for (const surface of surfaces) {
+      const ratio = contrastRatio(hexToRgb(ORG_BADGE_COLOR[badge]), hexToRgb(surface));
+      assert.ok(ratio >= 3, `${badge} on ${surface}: ${ratio.toFixed(2)}`);
+    }
+  }
+});

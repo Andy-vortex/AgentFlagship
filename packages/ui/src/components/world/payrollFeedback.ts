@@ -1,8 +1,8 @@
-// Payday feedback (block B16, design 6.6): the rules behind the payroll toast and the first-expansion
-// banner. Pure, so the unit tests cover the merge window, the wording and the once-only milestone.
+// Payday feedback (block B16, design 6.6) and milestones (block U17): the rules behind the payroll toast, the
+// milestone banner and the badge toast. Pure, so the unit tests cover the merge window and the wording.
 // Amounts are the kernel's: the only sum made here is 「共 +N」, the members' shares of a merged
 // toast added up for display. Nothing here decides money.
-import type { CatalogCategory, LedgerEntry, OwnedItem } from '@agent-office/shared';
+import { MILESTONES, type LedgerEntry, type MilestoneDefinition, type WorldMilestone } from '@agent-office/shared/world';
 import { taskName } from './ledgerText.ts';
 import { DEFAULT_CURRENCY, formatCoinDelta } from './walletFormat.ts';
 
@@ -104,63 +104,81 @@ export function batchSentence(items: readonly PayItem[], nameOf: (agentId: strin
   return `${members.length} 位成员领了${what}，${sum}`;
 }
 
-// ---- first expansion (the one milestone the UI can tell by itself) --------------------------------
+// ---- milestones (block U17) ------------------------------------------------------------------------
 
-/** Catalog category of an item id; null when the catalog does not know it. */
-export type CategoryOf = (itemId: string) => CatalogCategory | null;
-
-/**
- * The expansion that is the office's first, or null. `acquired` are the items a live purchase added;
- * `inventoryBefore` is what was owned before it. Only when nothing owned before was an expansion
- * (catalog category 'room') and the purchase added one. The tenth delivery is not counted here
- * (ruling 27: no milestone events in the first version; the UI does not count deliveries itself).
- */
-export function firstExpansion(acquired: readonly OwnedItem[], inventoryBefore: readonly OwnedItem[], categoryOf: CategoryOf): OwnedItem | null {
-  const added = acquired.find((o) => categoryOf(o.itemId) === 'room');
-  if (!added) return null;
-  if (inventoryBefore.some((o) => o.id !== added.id && categoryOf(o.itemId) === 'room')) return null;
-  return added;
-}
-
-/** What was owned before a purchase: the inventory now, without the items it added (it may already hold them). */
-export function inventoryBefore(inventory: readonly OwnedItem[], acquired: readonly OwnedItem[]): OwnedItem[] {
-  const added = new Set(acquired.map((o) => o.id));
-  return inventory.filter((o) => !added.has(o.id));
-}
+const DEFINITIONS: ReadonlyMap<string, MilestoneDefinition> = new Map(MILESTONES.map((m) => [m.id, m]));
 
 /**
- * The note's one sentence. It says the expansion was bought; the room is not drawn bigger in this version
- * (the 3D office has no expansion yet), so it must not read as if the office already looks different.
+ * What the news shows: the company's milestones on the banner, the members' on the lighter badge toast. An id this
+ * version does not know (a newer kernel) has no name to show and is left out; it still counts as reached.
  */
-export function expansionSentence(itemName: string): string {
-  const name = itemName.trim();
-  const what = !name ? '第一次扩建' : name.includes('扩建') ? `「${name}」` : `第一次扩建「${name}」`;
-  return `公司买下了${what}。新房间这一版还画不出来，办公室暂时看起来不变。`;
+export function milestoneNews(reached: readonly WorldMilestone[]): { company: WorldMilestone[]; badges: WorldMilestone[] } {
+  const known = reached.filter((m) => DEFINITIONS.has(m.id));
+  return { company: known.filter((m) => m.agentId === null), badges: known.filter((m) => m.agentId !== null) };
 }
 
-/** How long the expansion note stays on screen (longer while hovered or focused); screen readers keep it. */
+/** An item a milestone brought. Read from the ledger's reward entry, never guessed from the milestone. */
+export interface MilestoneReward { entryId: number; milestoneId: string; itemId: string; toMember: boolean }
+
+export function milestoneRewards(entries: readonly LedgerEntry[]): MilestoneReward[] {
+  return entries.flatMap((e) => (e.kind === 'reward' && e.reward
+    ? [{ entryId: e.id, milestoneId: e.reward.milestoneId, itemId: e.reward.itemId, toMember: e.agentId !== null }] : []));
+}
+
+/** The part of the office an expansion opens (compared with the floor plan in test/world-celebration.test.ts). */
+export const LEVEL_OPENS: Readonly<Record<string, string>> = { 'level-1': '会议区', 'level-4': '露台', 'level-5': '大堂', 'level-6': '高管室' };
+
+function whatHappened(m: WorldMilestone): string {
+  const opened = Object.prototype.hasOwnProperty.call(LEVEL_OPENS, m.id) ? `，${LEVEL_OPENS[m.id]}已开放` : '';
+  return `${DEFINITIONS.get(m.id)?.description ?? ''}${opened}`;
+}
+
+/** Named one by one up to this many. */
+const NAMED = 3;
+
+/**
+ * The banner's sentence. One: 「达成里程碑「第一次扩建」：办公室扩建成大开间，会议区已开放。」; several name each. The bonus is
+ * what the kernel paid (only told here: the balance changes with the ledger entry alone), the items are those of the
+ * reward entries.
+ */
+export function milestoneSentence(
+  reached: readonly WorldMilestone[],
+  rewards: readonly MilestoneReward[] = [],
+  itemNameOf: (itemId: string) => string = (id) => id,
+  currency: string = DEFAULT_CURRENCY,
+): string {
+  if (!reached.length) return '';
+  const name = (m: WorldMilestone) => DEFINITIONS.get(m.id)?.name ?? m.id;
+  const head = reached.length === 1
+    ? `达成里程碑「${name(reached[0])}」：${whatHappened(reached[0])}。`
+    : `达成 ${reached.length} 个里程碑：${reached.slice(0, NAMED).map((m) => `「${name(m)}」${whatHappened(m)}`).join('；')}${reached.length > NAMED ? `；还有 ${reached.length - NAMED} 个` : ''}。`;
+  const bonus = reached.reduce((sum, m) => sum + m.bonus, 0);
+  const ids = new Set(reached.map((m) => m.id));
+  const gifts = (toMember: boolean) => [...new Set(rewards.filter((r) => ids.has(r.milestoneId) && r.toMember === toMember).map((r) => `「${itemNameOf(r.itemId)}」`))].join('');
+  const toCompany = gifts(false);
+  const toMembers = gifts(true);
+  return [
+    head,
+    bonus > 0 ? `奖金 ${formatCoinDelta(bonus)} ${currency}进了金库。` : '',
+    toCompany ? `奖励${toCompany}放进了仓库。` : '',
+    toMembers ? `交付过的成员都得到${toMembers}。` : '',
+  ].join('');
+}
+
+/** The badge toast's sentence: who got which badge, or how many people did. */
+export function badgeSentence(badges: readonly WorldMilestone[], nameOf: (agentId: string) => string): string {
+  if (!badges.length) return '';
+  const members = [...new Set(badges.map((b) => b.agentId ?? ''))];
+  const names = badges.map((b) => DEFINITIONS.get(b.id)?.name ?? b.id);
+  if (members.length > 1) return `${members.length} 位成员拿到了 ${badges.length} 枚新徽章`;
+  if (badges.length === 1) return `${nameOf(members[0])} 拿到徽章「${names[0]}」：${DEFINITIONS.get(badges[0].id)?.description ?? ''}`;
+  return `${nameOf(members[0])} 拿到 ${badges.length} 枚徽章：${names.slice(0, NAMED).map((n) => `「${n}」`).join('')}${names.length > NAMED ? '等' : ''}`;
+}
+
+/** How long the milestone banner stays on screen (longer while hovered or focused); screen readers keep it. */
 export const MILESTONE_SHOW_MS = 10_000;
-
-/** Shows the first-expansion banner at most once per run of the app. */
-export interface MilestoneTracker {
-  /** The banner text for this purchase, or null (not a first expansion, or the banner was already shown). */
-  check(acquired: readonly OwnedItem[], before: readonly OwnedItem[], categoryOf: CategoryOf, nameOf: (itemId: string) => string): string | null;
-  readonly shown: boolean;
-}
-
-export function createMilestoneTracker(): MilestoneTracker {
-  let shown = false;
-  return {
-    check(acquired, before, categoryOf, nameOf) {
-      if (shown) return null;
-      const first = firstExpansion(acquired, before, categoryOf);
-      if (!first) return null;
-      shown = true;
-      return expansionSentence(nameOf(first.itemId));
-    },
-    get shown() { return shown; },
-  };
-}
+/** Milestones reached within this time are read out together. */
+export const MILESTONE_SAY_MS = 500;
 
 /**
  * The text to put in a live region so that it is read out even when it says the same as last time: a

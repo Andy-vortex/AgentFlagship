@@ -18,6 +18,7 @@ import {
   sanitizeLogText,
   verifyPackagedApp,
 } from './verify-packaged-app.mjs';
+import { directorySize, kernelStartMs, measurementLines, parsePidRss, treeMemory } from './app-measure.mjs';
 
 function makeTempDir(prefix = 'af-app-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -650,6 +651,99 @@ test('verifyPackagedApp: 退出痕迹缺失或内核被强杀时在 assert-shutd
         tc.pattern,
         `场景 ${tc.name} 应明确失败`,
       );
+    } finally {
+      cleanupDir(root);
+    }
+  }
+});
+
+// scripts/app-measure.mjs: the measurements the smoke test prints. None of them decides the result.
+const logLine = (time, pid, scope) => `[2026-12-20T10:00:${time}Z] [pid:${pid}] [INFO] [${scope}] x`;
+
+test('kernelStartMs: first SPAWN to first READY of this app only; anything else is null', () => {
+  const log = [logLine('00.000', 7, 'SPAWN'), '{"pid":1}', logLine('01.000', 42, 'SPAWN'), logLine('01.250', 7, 'READY'), logLine('01.480', 42, 'READY'), logLine('09.000', 42, 'READY')].join('\r\n');
+  assert.equal(kernelStartMs(log, 42), 480);
+  assert.equal(kernelStartMs(log, 9), null);
+  assert.equal(kernelStartMs([logLine('02.000', 42, 'READY'), logLine('03.000', 42, 'SPAWN')].join('\n'), 42), null);
+  assert.equal(kernelStartMs(logLine('02.000', 42, 'SPAWN'), 42), null);
+  assert.equal(kernelStartMs(undefined, 42), null);
+});
+
+test('parsePidRss: takes pid and size pairs, skips every other line', () => {
+  assert.deepEqual([...parsePidRss('  12  2048\r\n\nPID RSS\n7 x\n 9 1\n', 1024)], [[12, 2097152], [9, 1024]]);
+});
+
+test('treeMemory: sums the tree, names the kernel apart, and is null when a process is missing or the reader fails', () => {
+  const read = () => new Map([[1, 100], [2, 20], [3, 3]]);
+  assert.deepEqual(treeMemory([1, 2, 3, 3], [2], 'linux', read), { processes: 3, totalBytes: 123, kernelBytes: 20 });
+  assert.equal(treeMemory([1, 4], [], 'linux', read), null);
+  assert.equal(treeMemory([], [], 'linux', read), null);
+  assert.equal(treeMemory([1], [], 'linux', () => { throw new Error('no ps'); }), null);
+});
+
+test('treeMemory: reads this very process on every platform CI runs on', () => {
+  const memory = treeMemory([process.pid], [process.pid]);
+  assert.equal(memory.processes, 1);
+  assert.equal(memory.totalBytes, memory.kernelBytes);
+  assert.ok(memory.totalBytes > 1024 * 1024, String(memory.totalBytes));
+});
+
+test('directorySize: regular files of all levels; a missing folder is null', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'af-size-'));
+  try {
+    fs.mkdirSync(path.join(root, 'a', 'b'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'one'), 'x'.repeat(10));
+    fs.writeFileSync(path.join(root, 'a', 'b', 'two'), 'y'.repeat(5));
+    assert.deepEqual(directorySize(root), { files: 2, bytes: 15 });
+    assert.equal(directorySize(path.join(root, 'none')), null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('measurementLines: numbers with units, n/a for what could not be read', () => {
+  assert.deepEqual(measurementLines({ startup: { devToolsMs: 1, pageMs: 2, shellMs: 3, connectedMs: 4, kernelMs: 5 }, size: { files: 6, bytes: 1572864 },
+    idleMs: 60000, memory: { processes: 7, totalBytes: 2097152, kernelBytes: 1048576 } }), [
+    '  - startup:        devtools 1 ms, page 2 ms, shell 3 ms, connected 4 ms after spawn; kernel spawn to ready 5 ms',
+    '  - unpacked size:  1.5 MiB in 6 files',
+    '  - idle memory:    2.0 MiB in 7 processes, kernel 1.0 MiB, after 60000 ms idle',
+  ]);
+  assert.deepEqual(measurementLines({ idleMs: 60000, memory: null }).slice(1), [
+    '  - unpacked size:  n/a in n/a', '  - idle memory:    n/a in n/a, kernel n/a, after 60000 ms idle']);
+  assert.match(measurementLines({ idleMs: 0 })[2], /not measured/);
+});
+
+test('verifyPackagedApp: 只加测量不改判定——默认不等待；--idle-ms 只等指定时长、读不到内存也通过', async () => {
+  assert.equal(parseCliArgs(['dir']).idleMs, 0);
+  assert.equal(parseCliArgs(['dir', '--idle-ms', '60000']).idleMs, 60000);
+  assert.throws(() => parseCliArgs(['dir', '--idle-ms', '-1']), /非负整数/);
+  for (const idleMs of [undefined, 300]) {
+    const root = makeTempDir('af-app-measure-');
+    const fakeKernelPid = 99999996;
+    const harness = buildFakeAppHarness(root, { fakeKernelPid, stopBehavior: 'clean' });
+    const reads = [];
+    try {
+      const quit = () => fs.writeFileSync(harness.quitFlagFile, '1');
+      const result = await verifyPackagedApp(root, {
+        totalTimeoutMs: 10_000,
+        idleMs,
+        spawnPlan: harness.spawnPlan,
+        listProcesses: harness.listProcesses,
+        readMemory: (tree, kernels) => {
+          reads.push({ tree: tree.length, kernels, closed: fs.existsSync(harness.quitFlagFile) });
+          return null;
+        },
+        sendSignal: quit,
+        createCdp: createMockCdp(quit),
+      });
+      assert.equal(result.exitCode, 0);
+      assert.deepEqual(reads, idleMs ? [{ tree: 2, kernels: [fakeKernelPid], closed: false }] : []);
+      assert.equal(result.idleMs, idleMs ?? 0);
+      assert.equal(result.memory, null);
+      const { devToolsMs, pageMs, shellMs, connectedMs, kernelMs } = result.startup;
+      assert.ok(devToolsMs >= 0 && devToolsMs <= pageMs && pageMs <= shellMs && shellMs <= connectedMs, JSON.stringify(result.startup));
+      assert.equal(kernelMs, null);
+      assert.ok(result.size.files > 0);
     } finally {
       cleanupDir(root);
     }

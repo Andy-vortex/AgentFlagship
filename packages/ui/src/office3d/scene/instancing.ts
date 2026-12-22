@@ -28,6 +28,8 @@ export const C = {
   frame: '#ffffff',
   door: '#d9c4a6',
   doorKnob: '#b9a58e',
+  /** The opening behind the door leaf (block WU6b), seen while the leaf swings open. */
+  doorway: '#4a4038',
   fabric: '#cdd6cf',
   fabricDark: '#b9c4bc',
   wood: '#d8c3a5',
@@ -342,11 +344,11 @@ export function shellParts(plan: RoomPlan, footprint?: readonly Bounds[]): Part[
       box([0.7, 0.02, 0.05], times(g, T(0, -0.235, 0.02)), C.frame),
     );
   }
+  // The door frame and the dark opening behind the leaf; the leaf itself swings (doorLeafParts, block WU6b).
   const door = T(plan.door.x, 0, plan.door.z + WALL_T / 2 + 0.006);
   parts.push(
     shape(new THREE.PlaneGeometry(0.54, 1.0), times(door, T(0, 0.5, 0)), C.frame, { rough: 0.8 }),
-    shape(new THREE.PlaneGeometry(0.46, 0.94), times(door, T(0, 0.47, 0.003)), C.door, { rough: 0.8 }),
-    shape(new THREE.SphereGeometry(0.018, 12, 8), times(door, T(0.15, 0.46, 0.014)), C.doorKnob),
+    shape(new THREE.PlaneGeometry(0.46, 0.94), times(door, T(0, 0.47, 0.003)), C.doorway, { rough: 0.8 }),
   );
   const bw = plan.board.width;
   const board = T(plan.board.x, 0.74, plan.board.z + WALL_T / 2 + 0.006);
@@ -415,27 +417,45 @@ export function pinMatrices(plan: RoomPlan, waitingCount: number): THREE.Matrix4
 
 const SEAT = SEAT_Y + 0.09;
 
-/** A desk chair at the origin: seat and back, the pole, the round foot. */
+/** A standing cylinder without its underside. */
+function openBottom(top: number, bottom: number, height: number, sides: number): THREE.BufferGeometry {
+  const wall = new THREE.CylinderGeometry(top, bottom, height, sides, 1, true);
+  const lid = new THREE.CircleGeometry(top, sides, Math.PI / 2).rotateX(-Math.PI / 2).translate(0, height / 2, 0);
+  const merged = mergeGeometries([wall, lid], false);
+  wall.dispose();
+  lid.dispose();
+  return merged;
+}
+
+/**
+ * How far behind the person on it the middle of a chair's back is. The hair and the jackets of the widest characters
+ * reach 0.215 behind their middle; the back is behind that, so nothing comes out through it.
+ */
+export const CHAIR_BACK = { at: 0.22, thick: 0.035 } as const;
+
+/** A desk chair, the person sitting on it at the origin: seat and back, the pole, the round foot. */
 export function chairParts(): Part[] {
   return [
-    box([0.32, 0.04, 0.3], T(0, SEAT, 0), C.chairSeat, { cast: true }),
-    box([0.32, 0.28, 0.035], T(0, SEAT + 0.16, -0.15), C.chairSeat, { cast: true }),
-    shape(new THREE.CylinderGeometry(0.022, 0.022, SEAT, 8), T(0, SEAT / 2, 0), C.chair, { rough: 0.6, cast: true }),
-    shape(new THREE.CylinderGeometry(0.14, 0.14, 0.024, 20), T(0, 0.012, 0), C.chair, { rough: 0.6, receive: true }),
+    box([0.32, 0.04, 0.15 + CHAIR_BACK.at], T(0, SEAT, (0.15 - CHAIR_BACK.at) / 2), C.chairSeat, { cast: true }),
+    box([0.32, 0.28, CHAIR_BACK.thick], T(0, SEAT + 0.16, -CHAIR_BACK.at), C.chairSeat, { cast: true }),
+    // No faces where nobody can see any (up to 36 chairs stand in the largest office): the ends of the pole are in
+    // the seat and the foot, the foot stands on the floor.
+    shape(new THREE.CylinderGeometry(0.022, 0.022, SEAT, 8, 1, true), T(0, SEAT / 2, 0), C.chair, { rough: 0.6, cast: true }),
+    shape(openBottom(0.14, 0.14, 0.024, 16), T(0, 0.012, 0), C.chair, { rough: 0.6, receive: true }),
   ];
 }
 
-/** A mug with its handle; too small to cast a shadow. */
+/** A mug with its handle (some 12 pixels from the usual view, and one on many desks); too small to cast a shadow. */
 export function mugParts(): Part[] {
   return [
-    shape(new THREE.CylinderGeometry(0.022, 0.02, 0.06, 14), T(0, 0.03, 0), C.mug, { rough: 0.5 }),
-    shape(new THREE.TorusGeometry(0.012, 0.004, 6, 12), times(T(0.026, 0.032, 0), new THREE.Matrix4().makeRotationX(Math.PI / 2)), C.mug, { rough: 0.5 }),
+    shape(openBottom(0.022, 0.02, 0.06, 12), T(0, 0.03, 0), C.mug, { rough: 0.5 }),
+    shape(new THREE.TorusGeometry(0.012, 0.004, 4, 8), times(T(0.026, 0.032, 0), new THREE.Matrix4().makeRotationX(Math.PI / 2)), C.mug, { rough: 0.5 }),
   ];
 }
 
 /** A lamp bulb of radius 1 (instances are scaled to their radius); its glow follows the lamp level. */
 export function bulbParts(): Part[] {
-  return [shape(new THREE.SphereGeometry(1, 14, 10), new THREE.Matrix4(), C.bulb, { rough: 0.4, emissive: C.bulb, emissiveIntensity: 0.15 })];
+  return [shape(new THREE.SphereGeometry(1, 10, 6), new THREE.Matrix4(), C.bulb, { rough: 0.4, emissive: C.bulb, emissiveIntensity: 0.15 })];
 }
 
 export function bulbIntensity(lampLevel: number): number {
@@ -535,7 +555,11 @@ class Batch implements InstanceBatch {
  * and frees them; the cached model is left to the model cache. Each instance matrix is the placement itself.
  */
 export function modelBatch(scene: THREE.Object3D, offset: THREE.Vector3, capacity: number, cast: boolean): InstanceBatch {
-  const geometry = bakeModel(scene, offset);
+  return bakedBatch(bakeModel(scene, offset), capacity, cast);
+}
+
+/** Instances of a baked geometry, which the batch then owns, with the furniture's material. */
+export function bakedBatch(geometry: THREE.BufferGeometry, capacity: number, cast: boolean): InstanceBatch {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
   return new Batch(
     [{ geometry, material, local: null, cast, receive: true }],
@@ -604,6 +628,38 @@ export function partsBatch(parts: readonly Part[], capacity: number): LookBatch 
       }
     },
   });
+}
+
+/** Width and height of the door leaf; it hangs on its left edge (towards the left wall, away from the board). */
+export const DOOR_LEAF = { width: 0.46, height: 0.94, thick: 0.02 } as const;
+/** Open: a quarter turn into the room, so the leaf stands along the left side of the doorway. */
+export const DOOR_OPEN_ANGLE = -Math.PI / 2;
+/** Radians per second the leaf turns (a full swing takes about half a second). */
+export const DOOR_SPEED = Math.PI;
+
+/**
+ * The door leaf in its own frame: the hinge line is the y axis, the leaf reaches along +x and its front face is
+ * at +z. One rough-0.8 group (leaf and knob), so one draw call and the trim tint of the old door plane.
+ */
+export function doorLeafParts(): Part[] {
+  const { width, height, thick } = DOOR_LEAF;
+  return [
+    box([width, height, thick], T(width / 2, height / 2 + 0.005, thick / 2), C.door, { rough: 0.8, receive: false }),
+    shape(new THREE.SphereGeometry(0.018, 12, 8), T(width - 0.08, 0.46, thick + 0.012), C.doorKnob, { rough: 0.8 }),
+  ];
+}
+
+/** Where the leaf hangs: its hinge at the left edge of the doorway, just in front of the wall. */
+export function doorLeafMatrix(plan: Pick<RoomPlan, 'door'>, angle: number): THREE.Matrix4 {
+  const hinge = T(plan.door.x - DOOR_LEAF.width / 2, 0, plan.door.z + WALL_T / 2 + 0.008);
+  return times(hinge, new THREE.Matrix4().makeRotationY(angle));
+}
+
+/** One step of the leaf towards `target` (radians) after `dt` seconds: at DOOR_SPEED, never past it. */
+export function stepDoorAngle(angle: number, target: number, dt: number): number {
+  const step = DOOR_SPEED * Math.min(Math.max(dt, 0), 0.1);
+  if (Math.abs(target - angle) <= step) return target;
+  return angle + Math.sign(target - angle) * step;
 }
 
 /** The single instance of a batch drawn where its parts were placed. */

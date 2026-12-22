@@ -1,4 +1,4 @@
-// Client for the eight world routes (stage 2 and 3 data contract, packages/shared/src/world.ts).
+// Client for the twelve world routes (packages/shared/src/world.ts WORLD_ROUTES).
 // This is the only place that decides between the real kernel and the fake one in fixture.ts.
 //
 // WORLD_ROUTES and WORLD_ERROR_CODES are the shared constants themselves, imported via the
@@ -7,16 +7,19 @@
 // (its re-exports name .js files), while the subpath resolves directly to world.ts.
 import type {
   ApiErrorResponse,
-  ApparelSlot,
+  DecorSlot,
+  EquipmentSlot,
   LedgerPage,
   LedgerQuery,
   MemberProfileResponse,
+  PlaceFurnitureRequest,
   PurchaseRequest,
   PurchaseResponse,
   UpdateMemberProfileRequest,
   UpdateWorldProfileRequest,
   WorldCatalog,
   WorldErrorCode,
+  WorldLayoutResponse,
   WorldProfileResponse,
   WorldServerEvent,
   WorldSnapshot,
@@ -73,16 +76,20 @@ export function worldErrorCode(error: WorldApiError | null | undefined): WorldEr
   return error && error.kind === 'world' ? error.code : null;
 }
 
-/** The eight operations; the HTTP client and the fake kernel both implement it. */
+/** The twelve operations; the HTTP client and the fake kernel both implement it. */
 export interface WorldAdapter {
   getWorld(): Promise<WorldResult<WorldSnapshot>>;
   updateWorldProfile(body: UpdateWorldProfileRequest): Promise<WorldResult<WorldProfileResponse>>;
   getCatalog(): Promise<WorldResult<WorldCatalog>>;
   updateMemberProfile(agentId: string, body: UpdateMemberProfileRequest): Promise<WorldResult<MemberProfileResponse>>;
-  equip(agentId: string, slot: ApparelSlot, ownedId: string): Promise<WorldResult<MemberProfileResponse>>;
-  unequip(agentId: string, slot: ApparelSlot): Promise<WorldResult<MemberProfileResponse>>;
+  equip(agentId: string, slot: EquipmentSlot, ownedId: string): Promise<WorldResult<MemberProfileResponse>>;
+  unequip(agentId: string, slot: EquipmentSlot): Promise<WorldResult<MemberProfileResponse>>;
   getLedger(query: LedgerQuery): Promise<WorldResult<LedgerPage>>;
   purchase(body: PurchaseRequest): Promise<WorldResult<PurchaseResponse>>;
+  placeFurniture(ownedId: string, body: PlaceFurnitureRequest): Promise<WorldResult<WorldLayoutResponse>>;
+  putAwayFurniture(ownedId: string): Promise<WorldResult<WorldLayoutResponse>>;
+  chooseDecor(slot: DecorSlot, ownedId: string): Promise<WorldResult<WorldLayoutResponse>>;
+  clearDecor(slot: DecorSlot): Promise<WorldResult<WorldLayoutResponse>>;
   /**
    * Only the fake kernel has this: it delivers its own events. The real kernel's events come
    * over the office WebSocket (useOfficeStore -> world/events.ts).
@@ -152,6 +159,10 @@ export function createHttpWorldAdapter(fetchImpl: WorldFetch = kernelFetch): Wor
     unequip: (agentId, slot) => call(fillPath(R.unequip.path, { agentId, slot }), R.unequip.method),
     getLedger: (query) => call(R.getLedger.path + ledgerSearch(query), R.getLedger.method),
     purchase: (body) => call(R.purchase.path, R.purchase.method, body),
+    placeFurniture: (ownedId, body) => call(fillPath(R.placeFurniture.path, { ownedId }), R.placeFurniture.method, body),
+    putAwayFurniture: (ownedId) => call(fillPath(R.putAwayFurniture.path, { ownedId }), R.putAwayFurniture.method),
+    chooseDecor: (slot, ownedId) => call(fillPath(R.chooseDecor.path, { slot }), R.chooseDecor.method, { ownedId }),
+    clearDecor: (slot) => call(fillPath(R.clearDecor.path, { slot }), R.clearDecor.method),
   };
 }
 
@@ -179,7 +190,7 @@ let current: WorldAdapter | null = null;
 export function getWorldAdapter(): WorldAdapter {
   if (!current) {
     if (wantsWorldFixture()) {
-      const fake = createFixtureWorld();
+      const fake = createFixtureWorld({ milestones: true });
       current = { ...createHttpWorldAdapter(fake.fetch), subscribe: fake.subscribe };
     } else {
       current = createHttpWorldAdapter();

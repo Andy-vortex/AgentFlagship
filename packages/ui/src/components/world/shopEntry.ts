@@ -11,11 +11,13 @@ interface ShopEntryState {
   tab: ShopTab;
   /** Who to buy clothes for when the shop opens; null: the panel picks. */
   memberId: string | null;
+  /** Who tries something on right now: the 3D view moves in on them (block U3b). */
+  tryMember: string | null;
   /** Bumped on every request, so a request for the shop that is already open still takes the new tab. */
   seq: number;
 }
 
-export const useShopEntry = create<ShopEntryState>(() => ({ shopOpen: false, tab: 'apparel', memberId: null, seq: 0 }));
+export const useShopEntry = create<ShopEntryState>(() => ({ shopOpen: false, tab: 'apparel', memberId: null, tryMember: null, seq: 0 }));
 
 export function openShop(options: { tab?: ShopTab; memberId?: string | null } = {}): void {
   useShopEntry.setState((s) => ({
@@ -27,7 +29,7 @@ export function openShop(options: { tab?: ShopTab; memberId?: string | null } = 
 }
 
 export function closeShop(): void {
-  useShopEntry.setState({ shopOpen: false });
+  useShopEntry.setState({ shopOpen: false, tryMember: null });
 }
 
 /** From outside the 3D view (the wallet popover): show the office in 3D with the shop open. */

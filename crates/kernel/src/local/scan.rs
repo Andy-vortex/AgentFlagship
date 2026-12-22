@@ -572,7 +572,7 @@ pub fn scan(
     Ok(report)
 }
 
-/// The user's own yes to "this folder is large, import anyway?" for one scan.
+/// The user's own yes to "this folder is large, import anyway?", with the size they saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserApproval {
     files: u64,
@@ -591,6 +591,11 @@ impl UserApproval {
             bytes: report.total_bytes,
             consent_text_hash: consent_text_hash.to_string(),
         })
+    }
+
+    /// The yes the user gave earlier, as `registry::size_consent` reads it back. No other caller.
+    pub(super) fn recorded(files: u64, bytes: u64, consent_text_hash: String) -> UserApproval {
+        UserApproval { files, bytes, consent_text_hash }
     }
 
     pub fn files(&self) -> u64 {

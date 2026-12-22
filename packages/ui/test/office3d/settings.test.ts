@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Office3DDiyConfig, Office3DDiyItem } from '@agent-office/shared';
 import {
-  FURNITURE_MODELS, ITEM_PREFIX, OPTIONAL_PIECES, STAGED_ACCESSORY_MODELS, STAGED_FURNITURE_MODELS, STORAGE_OFFSET,
+  ACCESSORY_MODELS, FURNITURE_MODELS, ITEM_PREFIX, OPTIONAL_PIECES, STAGED_FURNITURE_MODELS, STORAGE_OFFSET,
   activePieces, isAllowedModelPath, isAllowedResourceUrl, normalizeConfig, readArrangement, withLighting, withPiece,
 } from '../../src/office3d/logic/furniture.ts';
 import { planRoom } from '../../src/office3d/logic/layout.ts';
@@ -186,7 +186,7 @@ const registry = {
     ...Object.values(STAGED_FURNITURE_MODELS),
     ...CHARACTER_MODELS,
     ...STAGED_CHARACTER_MODELS,
-    ...STAGED_ACCESSORY_MODELS,
+    ...ACCESSORY_MODELS,
   ]),
   isAllowedTexture: (p: string) => isAllowedResourceUrl(ORIGIN + p, ORIGIN),
 };
@@ -301,10 +301,10 @@ test('official files must point at a recorded kenney.nl download; mirror files m
   const red = (m: unknown): string => assets.checkAssets(m, actualAssets, registry).join('\n');
   const pick = (m: { files: ManifestEntry[] }, f: string) => m.files.find(e => e.file === f) as Record<string, any>;
 
-  // The exact set of mirror files is pinned: none. All 93 files (74 furniture, 16 characters, 2 face accessories, 1 colour map) are official.
+  // The exact set of mirror files is pinned: none. All 92 files (74 furniture, 16 characters, 1 face accessory, 1 colour map) are official.
   assert.deepEqual(manifest.files.filter((e: ManifestEntry) => e.provenance === 'mirror').map((e: ManifestEntry) => e.file).sort(),
     Object.keys(MIRROR_EXCEPTIONS).sort());
-  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 93);
+  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 92);
   const B9B_REPLACED = new Set([
     'characters/Textures/colormap.png',
     'characters/character-female-a.glb',
@@ -410,20 +410,20 @@ test('every asset key of a catalog must be in the manifest or the UI registry, a
   // sample stands in for it. TODO(catalog): run checkCatalogAssetKeys on the real built-in catalog.
   const sample = { items: [
     { id: 'character.male-a', category: 'character', assetKey: 'character.male-a.default' },
-    { id: 'apparel.cap-red', category: 'apparel', slot: 'head', assetKey: 'head.cap.red' },
+    { id: 'apparel.sombrero-red', category: 'apparel', slot: 'head', assetKey: 'head.sombrero.red' },
   ] };
-  assert.deepEqual(assets.checkCatalogAssetKeys(sample, manifest, ['head.cap.red']), []);
-  assert.deepEqual(assets.checkCatalogAssetKeys(sample.items, manifest, ['head.cap.red']), [], 'a bare item list works too');
-  assert.match(assets.checkCatalogAssetKeys(sample, manifest, []).join('\n'), /apparel\.cap-red: asset key head\.cap\.red is neither in the manifest nor in the UI registry/);
+  assert.deepEqual(assets.checkCatalogAssetKeys(sample, manifest, ['head.sombrero.red']), []);
+  assert.deepEqual(assets.checkCatalogAssetKeys(sample.items, manifest, ['head.sombrero.red']), [], 'a bare item list works too');
+  assert.match(assets.checkCatalogAssetKeys(sample, manifest, []).join('\n'), /apparel\.sombrero-red: asset key head\.sombrero\.red is neither in the manifest nor in the UI registry/);
 
   const withProcedural = clone(manifest);
-  withProcedural.assetKeys['head.cap.red'] = { kind: 'procedural' };
+  withProcedural.assetKeys['head.sombrero.red'] = { kind: 'procedural' };
   assert.deepEqual(assets.checkCatalogAssetKeys(sample, withProcedural), [], 'a procedural key in the manifest counts');
   assert.deepEqual(assets.checkCatalogAssetKeys(sample, withProcedural, []), []);
 
   const notCc0 = clone(manifest);
   notCc0.files.find((e: { file: string }) => e.file === 'characters/character-male-a.glb')!.license = 'CC-BY-4.0';
-  assert.match(assets.checkCatalogAssetKeys(sample, notCc0, ['head.cap.red']).join('\n'), /character\.male-a\.default points at .* not verified CC0/);
+  assert.match(assets.checkCatalogAssetKeys(sample, notCc0, ['head.sombrero.red']).join('\n'), /character\.male-a\.default points at .* not verified CC0/);
 
   for (const bad of ['../etc/passwd', 'kenney/character', 'character.male-a', 'Character.Male.A', 'a.b.c.d', 'c:x.y.z', '', 42, null]) {
     const problems = assets.checkCatalogAssetKeys([{ id: 'x', assetKey: bad }], manifest, [String(bad)]);

@@ -6,7 +6,7 @@
 //! through `Area`, which refuses any path outside the project's data folder, and a test reads this
 //! file to hold that. The only program started is git, through the kernel's child process layer
 //! (`worktree::git_limited`: no window, no prompt, a time limit). `jobs.rs` calls it for the
-//! routes; the orchestrator (L7) comes later.
+//! routes and, through `work.rs`, for the orchestrator.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Metadata};
@@ -15,8 +15,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use super::registry;
 use super::scan::{self, Admission, CLOUD_ATTRIBUTES, Entry, Probe, ScanError, ScanOptions, ScanReport, Skipped, UserApproval};
+use super::{files, registry};
 use crate::worktree;
 
 /// The mirror's folder name inside the project's data folder.
@@ -33,6 +33,8 @@ const NO_HOOKS: &str = "agentoffice-no-hooks";
 pub const IMPORT_GIT_LIMIT: Duration = Duration::from_secs(30 * 60);
 pub const SYNC_GIT_LIMIT: Duration = Duration::from_secs(5 * 60);
 const SMALL_GIT_LIMIT: Duration = Duration::from_secs(60);
+/// Characters of file names in one git command (a Windows command line holds 32,767).
+const NAMES_PER_COMMAND: usize = 24_000;
 /// A file whose size or modification time differs before and after copying is copied again after
 /// `RETRY_PAUSE`; after `COPY_ATTEMPTS` tries it is left out (design 4.3).
 pub const COPY_ATTEMPTS: u32 = 3;
@@ -74,6 +76,8 @@ pub const RESERVED: &str = "名字与内部副本自己的 .git 冲突，未纳�
 pub const CASE_TWIN: &str = "与另一个文件只差大小写，未纳入";
 pub const NOW_CLOUD: &str = "只在云端，未纳入";
 pub const GONE: &str = "复制时已不在，未纳入";
+/// It grew past the per-file limit after the scan admitted it.
+pub const NOW_TOO_LARGE: &str = "复制时已超过单个文件的上限，未纳入";
 pub const NOT_REGULAR: &str = "复制时已不是普通文件，未纳入";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +98,9 @@ pub enum MirrorError {
     Overlap,
     /// A write outside the data folder was refused (a bug, never the user's doing).
     Outside(PathBuf),
+    /// One of the copy's own folders was replaced by a link (or junction): what is written there
+    /// would land somewhere else.
+    Linked(PathBuf),
     AlreadyImported,
     NotImported,
     Cancelled,
@@ -112,6 +119,7 @@ impl std::fmt::Display for MirrorError {
             MirrorError::Refused(_) => write!(f, "这个文件夹太大，不能导入"),
             MirrorError::Overlap => write!(f, "内部副本的位置不能在你的文件夹里，你的文件夹也不能在它里面"),
             MirrorError::Outside(p) => write!(f, "拒绝写到数据目录以外: {}", p.display()),
+            MirrorError::Linked(p) => write!(f, "内部副本里的文件夹被换成了链接: {}", p.display()),
             MirrorError::AlreadyImported => write!(f, "这个项目已经有内部副本"),
             MirrorError::NotImported => write!(f, "这个项目还没有内部副本"),
             MirrorError::Cancelled => write!(f, "已取消"),
@@ -230,15 +238,25 @@ fn resolve(path: &Path) -> PathBuf {
     }
 }
 
+fn is_link(path: &Path) -> Result<bool, MirrorError> {
+    files::is_link(path).map_err(|e| io_error("查看内部副本", e))
+}
+
 fn plain(path: &Path) -> bool {
     path.is_absolute() && path.components().all(|c| !matches!(c, Component::ParentDir | Component::CurDir))
 }
 
 impl Area {
-    /// `base` must be a full path without `..` that neither holds `root` nor lies inside it.
+    /// `base` must be a full path without `..` that neither holds `root` nor lies inside it. Neither
+    /// it nor the folder it is in may be a link: following one would build, or clean up, a copy there.
     pub fn new(base: &Path, root: &Path) -> Result<Area, MirrorError> {
         if !plain(base) || !root.is_absolute() {
             return Err(MirrorError::Outside(base.to_path_buf()));
+        }
+        for own in base.parent().into_iter().chain([base]) {
+            if is_link(own)? {
+                return Err(MirrorError::Linked(own.to_path_buf()));
+            }
         }
         let base = resolve(base);
         let root = registry::normalize(root);
@@ -260,12 +278,51 @@ impl Area {
         self.base.join(MIRROR_DIR)
     }
 
+    /// `path` lies inside `base`, by its name and on the disk: no folder on the way to it is a link.
     fn check(&self, path: &Path) -> Result<(), MirrorError> {
-        if plain(path) && path.starts_with(&self.base) && path != self.base {
-            Ok(())
-        } else {
-            Err(MirrorError::Outside(path.to_path_buf()))
+        if !plain(path) || !path.starts_with(&self.base) || path == self.base {
+            return Err(MirrorError::Outside(path.to_path_buf()));
         }
+        for dir in path.ancestors().skip(1).take_while(|dir| dir.starts_with(&self.base)) {
+            if is_link(dir)? {
+                return Err(MirrorError::Linked(dir.to_path_buf()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Before git works on the copy: the copy and its `.git` are plain folders and nothing inside
+    /// `.git` is a link. Git never writes through a symbolic link in the working tree, but on Windows
+    /// it follows a junction, so links found there are taken out (the link only, never what it leads
+    /// to); git then puts back what it has recorded at that place.
+    fn free_of_links(&self) -> Result<(), MirrorError> {
+        let mirror = self.mirror();
+        let git_dir = mirror.join(".git");
+        for own in [&self.base, &mirror, &git_dir] {
+            if is_link(own)? {
+                return Err(MirrorError::Linked(own.clone()));
+            }
+        }
+        let look = |e| io_error("查看内部副本", e);
+        let mut open = vec![mirror];
+        while let Some(dir) = open.pop() {
+            for entry in fs::read_dir(&dir).map_err(look)? {
+                let entry = entry.map_err(look)?;
+                let kind = entry.file_type().map_err(look)?;
+                let path = entry.path();
+                if kind.is_dir() {
+                    open.push(path);
+                } else if !kind.is_file() && is_link(&path)? {
+                    if path.starts_with(&git_dir) {
+                        return Err(MirrorError::Linked(path));
+                    }
+                    if cfg!(windows) {
+                        self.unlink(&path)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     // --- Area: every write of this module is below this line ---
@@ -351,6 +408,16 @@ impl Area {
             dir = d.parent();
         }
         Ok(())
+    }
+
+    /// Removes the link at `path`, not what it leads to: neither call below follows a link, and
+    /// `remove_dir` takes a junction away without looking into it.
+    fn unlink(&self, path: &Path) -> Result<(), MirrorError> {
+        self.check(path)?;
+        if !is_link(path)? {
+            return Ok(());
+        }
+        fs::remove_dir(path).or_else(|_| fs::remove_file(path)).map_err(|e| io_error("删链接", e))
     }
 
     fn discard(&self, path: &Path) -> Result<(), MirrorError> {
@@ -479,9 +546,11 @@ enum Copied {
 }
 
 /// Copies one user file onto `dest` through `.git/<COPY_TMP>`: stamp, read, stamp again; a file
-/// that changed meanwhile is tried `COPY_ATTEMPTS` times. Problems of the user's file come back as
-/// `Skipped`; problems of the mirror are errors.
-fn copy_one(area: &Area, source: &dyn Source, src: &Path, tmp: &Path, dest: &Path) -> Result<Copied, MirrorError> {
+/// that changed meanwhile is tried `COPY_ATTEMPTS` times. The per-file limit `max` is checked again
+/// here, and no more is ever read than the file had at the first stamp: it may have grown since the
+/// scan, or grow while it is read. Problems of the user's file come back as `Skipped`; problems of
+/// the mirror are errors.
+fn copy_one(area: &Area, source: &dyn Source, max: u64, src: &Path, tmp: &Path, dest: &Path) -> Result<Copied, MirrorError> {
     for attempt in 0..COPY_ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(RETRY_PAUSE);
@@ -496,8 +565,12 @@ fn copy_one(area: &Area, source: &dyn Source, src: &Path, tmp: &Path, dest: &Pat
         if before.cloud {
             return Ok(Copied::Skipped(NOW_CLOUD.to_string()));
         }
+        if before.len > max {
+            return Ok(Copied::Skipped(NOW_TOO_LARGE.to_string()));
+        }
         let mut reader = match source.read(src) {
-            Ok(file) => file,
+            // One byte more than expected is enough to see that it grew.
+            Ok(file) => file.take(before.len.saturating_add(1)),
             Err(e) => return Ok(Copied::Skipped(read_problem(&e))),
         };
         let filled = area.fill(tmp, &mut reader, before.modified)?;
@@ -519,8 +592,17 @@ fn copy_one(area: &Area, source: &dyn Source, src: &Path, tmp: &Path, dest: &Pat
     Ok(Copied::Skipped(CHANGING.to_string()))
 }
 
+/// The mirror's identity for git's environment: `GIT_AUTHOR_*` and `GIT_COMMITTER_*` win over
+/// `user.name` / `user.email`, and a user who has them set would sign the internal copy.
+const IDENTITY_ENV: &[(&str, &str)] = &[
+    ("GIT_AUTHOR_NAME", IDENTITY_NAME),
+    ("GIT_AUTHOR_EMAIL", IDENTITY_EMAIL),
+    ("GIT_COMMITTER_NAME", IDENTITY_NAME),
+    ("GIT_COMMITTER_EMAIL", IDENTITY_EMAIL),
+];
+
 async fn run_git(cwd: &Path, args: &[&str], limit: Duration) -> Result<String, MirrorError> {
-    let out = worktree::git_limited(cwd, args, limit).await;
+    let out = worktree::git_with_env(cwd, args, limit, IDENTITY_ENV).await;
     if out.ok {
         Ok(out.stdout)
     } else {
@@ -616,7 +698,10 @@ fn scan_and_admit(
         e => MirrorError::Scan(e),
     })?;
     match scan::admit(&report, approval) {
-        Admission::Import => Ok(report),
+        Admission::Import => {
+            progress(Phase::Copying, 0, 0);
+            Ok(report)
+        }
         Admission::AskUser => Err(MirrorError::NeedsApproval(Box::new(report))),
         Admission::Refuse => Err(MirrorError::Refused(Box::new(report))),
     }
@@ -629,9 +714,11 @@ struct Copying {
     skipped: Vec<Skipped>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn copy_all(
     area: &Area,
     repo: &Path,
+    max: u64,
     files: &[&Entry],
     unchanged: &dyn Fn(&Entry, &Path) -> bool,
     source: &dyn Source,
@@ -648,7 +735,7 @@ fn copy_all(
         if unchanged(entry, &dest) {
             continue;
         }
-        match copy_one(area, source, &under(&area.root, &entry.rel), &tmp, &dest)? {
+        match copy_one(area, source, max, &under(&area.root, &entry.rel), &tmp, &dest)? {
             Copied::Done(n) => {
                 source.copied(&entry.rel).map_err(|e| io_error("写内部副本", e))?;
                 done.copied += 1;
@@ -681,6 +768,9 @@ pub async fn import(
 ) -> Result<Outcome, MirrorError> {
     let report = scan_and_admit(area, options, source, approval, cancel, progress)?;
     let mirror = area.mirror();
+    if is_link(&mirror)? {
+        return Err(MirrorError::Linked(mirror));
+    }
     if fs::symlink_metadata(&mirror).is_ok() {
         return Err(MirrorError::AlreadyImported);
     }
@@ -719,7 +809,7 @@ async fn build(
     run_git(staging, &["init", "--quiet", "--template=", "--object-format=sha1", "--initial-branch=main", "."], SMALL_GIT_LIMIT).await?;
     configure(area, staging, &area.mirror(), options).await?;
     let (files, mut skipped) = screen(&report.files);
-    let copying = copy_all(area, staging, &files, &|_, _| false, source, cancel, progress)?;
+    let copying = copy_all(area, staging, options.single_file_bytes, &files, &|_, _| false, source, cancel, progress)?;
     skipped.extend(copying.skipped);
     progress(Phase::Recording, copying.copied, copying.bytes);
     git(staging, &["add", "--all", "--force", "--", "."], IMPORT_GIT_LIMIT).await?;
@@ -741,6 +831,7 @@ async fn build(
 
 /// Puts the mirror back at `commit` with nothing else in its working tree.
 async fn restore(area: &Area, mirror: &Path, commit: &str) -> Result<(), MirrorError> {
+    area.free_of_links()?;
     area.discard(&mirror.join(".git").join(COPY_TMP))?;
     git(mirror, &["reset", "--quiet", "--hard", commit], SYNC_GIT_LIMIT).await?;
     git(mirror, &["clean", "--quiet", "-ffdx"], SYNC_GIT_LIMIT).await?;
@@ -760,9 +851,13 @@ pub async fn sync(
     progress: &mut dyn FnMut(Phase, u64, u64),
 ) -> Result<Outcome, MirrorError> {
     let mirror = area.mirror();
+    if is_link(&mirror)? {
+        return Err(MirrorError::Linked(mirror));
+    }
     if !mirror.join(".git").is_dir() {
         return Err(MirrorError::NotImported);
     }
+    area.free_of_links()?;
     let repaired = !status(&mirror, SYNC_GIT_LIMIT).await?.is_empty();
     if repaired {
         restore(area, &mirror, "HEAD").await?;
@@ -771,7 +866,7 @@ pub async fn sync(
     // The rules may have changed since the import (L4: `PATCH /api/local-projects/{id}`).
     area.put(&mirror.join(".git").join("info").join("exclude"), exclude_text(options).as_bytes())?;
     let before = head(&mirror).await?;
-    match update(area, &mirror, report, source, cancel, progress).await {
+    match update(area, &mirror, report, options, source, cancel, progress).await {
         Ok(mut outcome) => {
             outcome.repaired = repaired;
             Ok(outcome)
@@ -784,10 +879,42 @@ pub async fn sync(
     }
 }
 
+/// `rel` and the folders it is in, by their names with `/`.
+fn with_folders(rel: &str) -> impl Iterator<Item = &str> {
+    rel.match_indices('/').map(|(at, _)| &rel[..at]).chain([rel])
+}
+
+/// A name in `gone` (or of a folder on the way to it) is still wanted, spelled in another case.
+fn respelled(gone: &[&str], wanted: &BTreeSet<&str>) -> bool {
+    let names: BTreeMap<String, &str> = wanted.iter().flat_map(|rel| with_folders(rel)).map(|name| (name.to_lowercase(), name)).collect();
+    gone.iter().flat_map(|rel| with_folders(rel)).any(|name| names.get(&name.to_lowercase()).is_some_and(|now| *now != name))
+}
+
+/// Takes `names` out of git's index, for what `git add --all` would get wrong: a name that changed only
+/// its case (on a disk that ignores case it finds the file under the old name and keeps that), and new
+/// content with the size and the second of the old one (it compares no more, and calls it unchanged).
+async fn unrecord(mirror: &Path, names: &[&str]) -> Result<(), MirrorError> {
+    let mut left = names;
+    while !left.is_empty() {
+        let mut length = 0;
+        let fits = left.iter().take_while(|name| {
+            length += name.len() + 3;
+            length <= NAMES_PER_COMMAND
+        });
+        let (now, later) = left.split_at(fits.count().max(1));
+        let mut args = vec!["update-index", "--force-remove", "--"];
+        args.extend_from_slice(now);
+        git(mirror, &args, SYNC_GIT_LIMIT).await?;
+        left = later;
+    }
+    Ok(())
+}
+
 async fn update(
     area: &Area,
     mirror: &Path,
     report: ScanReport,
+    options: &ScanOptions<'_>,
     source: &dyn Source,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Phase, u64, u64),
@@ -799,7 +926,7 @@ async fn update(
     let unreadable: Vec<String> = report.unreadable.iter().map(|s| s.rel.clone()).chain(report.cloud_only.iter().cloned()).collect();
     let held = |rel: &str| unreadable.iter().any(|u| u == rel || (u.ends_with('/') && rel.starts_with(u.as_str())));
     let mut kept = Vec::new();
-    let mut deleted = 0;
+    let mut gone: Vec<&str> = Vec::new();
     let mut expected = tracked.clone();
     for rel in &tracked {
         if wanted.contains(rel.as_str()) {
@@ -811,12 +938,15 @@ async fn update(
         }
         area.delete(&under(mirror, rel), mirror)?;
         expected.remove(rel);
-        deleted += 1;
+        gone.push(rel);
+    }
+    if respelled(&gone, &wanted) {
+        unrecord(mirror, &gone).await?;
     }
     let same = |entry: &Entry, dest: &Path| {
         fs::symlink_metadata(dest).is_ok_and(|m| m.is_file() && m.len() == entry.len && m.modified().ok() == entry.modified)
     };
-    let copying = copy_all(area, mirror, &files, &same, source, cancel, progress)?;
+    let copying = copy_all(area, mirror, options.single_file_bytes, &files, &same, source, cancel, progress)?;
     for skip in &copying.skipped {
         if tracked.contains(&skip.rel) {
             kept.push(skip.rel.clone());
@@ -824,6 +954,8 @@ async fn update(
     }
     skipped.extend(copying.skipped);
     progress(Phase::Recording, copying.copied, copying.bytes);
+    let replaced: Vec<&str> = copying.placed.intersection(&tracked).map(String::as_str).collect();
+    unrecord(mirror, &replaced).await?;
     git(mirror, &["add", "--all", "--force", "--", "."], SYNC_GIT_LIMIT).await?;
     let changed = !git(mirror, &["status", "--porcelain=v1", "-z"], SYNC_GIT_LIMIT).await?.is_empty();
     if changed {
@@ -839,7 +971,7 @@ async fn update(
         committed: changed,
         copied: copying.copied,
         copied_bytes: copying.bytes,
-        deleted,
+        deleted: gone.len() as u64,
         skipped,
         kept,
         repaired: false,

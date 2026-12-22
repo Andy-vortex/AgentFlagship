@@ -20,7 +20,7 @@ This directory holds exactly these files:
   character-female-e, character-female-f, character-male-a, character-male-b, character-male-c,
   character-male-d, character-male-e, character-male-f, character-male-g, character-robot,
   character-worker
-  2 face accessories from the same pack: aid-mask, aid-sunglasses
+  1 face accessory from the same pack: aid-sunglasses
   and the texture they all share, ./characters/Textures/colormap.png
 
 Source: byte-identical copies of files in the official zips from https://kenney.nl/assets/furniture-kit

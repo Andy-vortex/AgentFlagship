@@ -489,6 +489,8 @@ paths:
                   - "LOCAL_PROJECT_EXISTS"
                   - "LOCAL_FOLDER_IS_GIT"
                   - "GIT_MISSING"
+                  - "LOCAL_PROJECT_BUSY"
+                  - "LOCAL_PROJECT_IN_USE"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-projects/inspect":
@@ -665,6 +667,7 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "LOCAL_PROJECT_BUSY"
+                  - "LOCAL_PROJECT_IN_USE"
                   - "LOCAL_PROJECT_DELETE_FAILED"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -675,7 +678,7 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_PROJECT_UPDATED"
-      description: "The user's own yes to the open question (ask) of this project; only the UI sends it, on the user's click, and no MCP tool does. It is for this project and one import: the question is used up, a folder that has grown past what the user saw asks again, and a folder past the limits is refused whatever was answered."
+      description: "The user's own yes to the open question (ask) of this project; only the UI sends it, on the user's click, and no MCP tool does. It is for this project at this folder and the size the question told: the question is used up, later refreshes and syncs that find no more files and no more bytes do not ask, a folder that has grown past either asks again, and a folder past the limits is refused whatever was answered. While a plan, a dispatch or a run uses the copy it is refused with LOCAL_PROJECT_IN_USE and the question stays open."
       parameters:
         - name: "id"
           in: "path"
@@ -726,6 +729,8 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "LOCAL_PROJECT_BUSY"
+                  - "LOCAL_PROJECT_IN_USE"
+                  - "GIT_MISSING"
                   - "LOCAL_PROJECT_ASK_GONE"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -772,7 +777,7 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_PROJECT_UPDATED"
-      description: "Reads the folder again and brings the copy up to date, or imports it when there is no copy yet. A large folder asks again: an answer counts for one import."
+      description: "Reads the folder again and brings the copy up to date, or imports it when there is no copy yet. A large folder asks again only when it has more files or more bytes than the user agreed to. Refused with LOCAL_PROJECT_IN_USE while a plan, a dispatch or a run uses the copy, in this process or another one."
       parameters:
         - name: "id"
           in: "path"
@@ -808,6 +813,8 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "LOCAL_PROJECT_BUSY"
+                  - "LOCAL_PROJECT_IN_USE"
+                  - "GIT_MISSING"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-relays":
@@ -1305,6 +1312,101 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "INVALID_OFFICE3D_DIY_CONFIG"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/org":
+    get:
+      operationId: "getApiOrg"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "The whole organization: positions with their permissions and duties, departments, who holds which position, and the findings of the check. diagnostics are worked out on every read (they also depend on the installed members, the sessions' supervisors and who can review), so the same revision can come with different ones. Members without a row are absent and have no position. Nothing applies positions to dispatch or review yet."
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/OrgSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      operationId: "putApiOrg"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "Replaces the whole organization in one transaction, or changes nothing. Checks in this order: the request (400 INVALID_ORG with path, the refused field; unknown and missing fields are refused, and position and department names must differ after trimming); the revision (409 REVISION_CONFLICT, also when nothing would change); then enforced: true. While the kernel does not apply positions that is always 409 ORG_NOT_READY, and enforced reads false whatever the file says. Once it does, switching it on must be the only change of the request (400 INVALID_ORG, path enforced), so a template or an import never brings it along, and every error-level finding must be named in acknowledge (otherwise 409 ORG_NOT_READY with diagnostics). A write that changes nothing keeps the revision and sends no event. Only the user edits the organization: no MCP tool does, and members never get the session token."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/PutOrgRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/OrgSnapshot"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      path:
+                        type: "string"
+                    required:
+                      - "path"
+                x-codes:
+                  - "INVALID_ORG"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      diagnostics:
+                        type: "array"
+                        items:
+                          $ref: "#/components/schemas/OrgDiagnostic"
+                x-codes:
+                  - "ORG_NOT_READY"
+                  - "REVISION_CONFLICT"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      x-events:
+        - "ORG_UPDATED"
+  "/api/org/presets":
+    get:
+      operationId: "getApiOrgPresets"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "The three organization templates (small team, standard company, strict review). A template has positions, departments and rules; it carries neither assignments nor enforced. Applying one is a PUT /api/org by the client."
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/OrgPresetCatalog"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -4294,7 +4396,7 @@ paths:
       operationId: "getApiWorld"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version and ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client."
+      description: "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision), quarantined (damaged rows the upgrade to database version 9 set aside, normally 0), the milestones reached and memberStats (deliveries and badges per member). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client."
       responses:
         "200":
           description: "Success"
@@ -4336,12 +4438,207 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/world/layout/decor/{slot}":
+    put:
+      operationId: "putApiWorldLayoutDecorSlot"
+      x-kernel: "rust-only"
+      x-source: "docs/kernel-contract/world-operations.json"
+      description: "Uses an owned decor in one place of the office (floor, wall, light or window view), replacing what was there. The item must exist (404 OWNED_ITEM_NOT_FOUND) and be decor for this place owned by the treasury (400 DECOR_SLOT_MISMATCH); a malformed request is 400 INVALID_LAYOUT. Without a revision: the last request wins. A change raises the layout revision by one and sends WORLD_LAYOUT_UPDATED; choosing the decor already in use answers 200 with the layout unchanged and sends no event. Moves no money."
+      parameters:
+        - name: "slot"
+          in: "path"
+          required: true
+          schema:
+            enum:
+              - "floor"
+              - "wall"
+              - "light"
+              - "window"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/EquipRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/WorldLayoutResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_LAYOUT"
+                  - "DECOR_SLOT_MISMATCH"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "OWNED_ITEM_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      x-events:
+        - "WORLD_LAYOUT_UPDATED"
+        - "WORLD_MILESTONE"
+    delete:
+      operationId: "deleteApiWorldLayoutDecorSlot"
+      x-kernel: "rust-only"
+      x-source: "docs/kernel-contract/world-operations.json"
+      description: "Goes back to the default look of one place. When a decor was in use there, the layout revision goes up by one and WORLD_LAYOUT_UPDATED is sent; otherwise 200 with the layout unchanged and no event (idempotent)."
+      parameters:
+        - name: "slot"
+          in: "path"
+          required: true
+          schema:
+            enum:
+              - "floor"
+              - "wall"
+              - "light"
+              - "window"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/WorldLayoutResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_LAYOUT"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      x-events:
+        - "WORLD_LAYOUT_UPDATED"
+  "/api/world/layout/placements/{ownedId}":
+    put:
+      operationId: "putApiWorldLayoutPlacementsOwnedId"
+      x-kernel: "rust-only"
+      x-source: "docs/kernel-contract/world-operations.json"
+      description: "Puts a piece of the company's furniture out of storage, or moves or turns one that stands. Checks in this order, each refusal changing nothing: the request shape (400 INVALID_LAYOUT: ownedId is own_ and 16 lower-case hex digits; col, row and revision whole numbers; rotation 0, 90, 180 or 270); the item (404 OWNED_ITEM_NOT_FOUND); furniture owned by the treasury (400 NOT_PLACEABLE; retired furniture can still be placed); a piece that already stands exactly there answers 200 whatever the revision, changing nothing and sending no event, so a retry after a lost answer succeeds; revision equal to the layout's (409 LAYOUT_CONFLICT); every cell of the footprint, sides swapped at 90 and 270, inside the room of the current office level and off its built-in furniture, seats, walkways and walls (409 PLACEMENT_OUT_OF_ROOM; crates/kernel/assets/office-grid.json; at level 0, whose room depends on how many people are in it, a cell is refused only when every room of that level refuses it); for a piece coming out of storage, at most 120 standing (409 PLACEMENT_LIMIT). Pieces overlapping each other are not refused. A change raises the layout revision by one and sends WORLD_LAYOUT_UPDATED. Moves no money."
+      parameters:
+        - name: "ownedId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/PlaceFurnitureRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/WorldLayoutResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_LAYOUT"
+                  - "NOT_PLACEABLE"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "OWNED_ITEM_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LAYOUT_CONFLICT"
+                  - "PLACEMENT_OUT_OF_ROOM"
+                  - "PLACEMENT_LIMIT"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      x-events:
+        - "WORLD_LAYOUT_UPDATED"
+        - "WORLD_MILESTONE"
+    delete:
+      operationId: "deleteApiWorldLayoutPlacementsOwnedId"
+      x-kernel: "rust-only"
+      x-source: "docs/kernel-contract/world-operations.json"
+      description: "Puts a piece of furniture back into storage. Without a revision: the last request wins. When it stood, the layout revision goes up by one and WORLD_LAYOUT_UPDATED is sent; a piece in storage or an id that is not owned answers 200 with the layout unchanged and sends no event (idempotent)."
+      parameters:
+        - name: "ownedId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/WorldLayoutResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_LAYOUT"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      x-events:
+        - "WORLD_LAYOUT_UPDATED"
   "/api/world/ledger":
     get:
       operationId: "getApiWorldLedger"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0. limit 1..200 (default 50); before is a positive ledger id. 503 WORLD_LEDGER_CORRUPT while the ledger sums to a negative balance (as GET /api/world)."
+      description: "One page of the ledger, newest first. agentId and account=treasury are exclusive; neither lists every entry. account=treasury lists only entries with treasuryDelta != 0 (so milestone bonuses, not reward items). A kind bonus entry is coins a milestone paid into the treasury; a kind reward entry is an item a milestone gave: both deltas 0, gross its catalog price. limit 1..200 (default 50); before is a positive ledger id. 503 WORLD_LEDGER_CORRUPT while the ledger sums to a negative balance (as GET /api/world)."
       parameters:
         - name: "account"
           in: "query"
@@ -4459,7 +4756,7 @@ paths:
       operationId: "putApiWorldMembersAgentIdEquipmentSlot"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "Equips an owned item in a slot, replacing what was there. The item must belong to this member (409 NOT_OWNER) and its catalog slot must be this slot (409 SLOT_MISMATCH). Retired items can still be equipped. Costs nothing and writes no ledger entry. When the equipment changes, the member revision goes up by one and MEMBER_PROFILE_UPDATED is sent; equipping the item already in the slot answers 200 with the revision unchanged and sends no event."
+      description: "Equips an owned item in a slot, replacing what was there. The item must belong to this member (409 NOT_OWNER) and its catalog slot must be this slot (409 SLOT_MISMATCH): clothes and the hand-held item (category apparel) and the gear for the own desk (category gear: chair, monitor, deskset). Retired items can still be equipped. Costs nothing and writes no ledger entry. When the equipment changes, the member revision goes up by one and MEMBER_PROFILE_UPDATED is sent; equipping the item already in the slot answers 200 with the revision unchanged and sends no event."
       parameters:
         - name: "agentId"
           in: "path"
@@ -4476,6 +4773,10 @@ paths:
               - "head"
               - "face"
               - "desk"
+              - "hand"
+              - "chair"
+              - "monitor"
+              - "deskset"
       requestBody:
         required: true
         content:
@@ -4547,6 +4848,10 @@ paths:
               - "head"
               - "face"
               - "desk"
+              - "hand"
+              - "chair"
+              - "monitor"
+              - "deskset"
       responses:
         "200":
           description: "Success"
@@ -4696,6 +5001,7 @@ paths:
                   - "WORLD_LEDGER_CORRUPT"
       x-events:
         - "LEDGER_APPENDED"
+        - "WORLD_MILESTONE"
 components:
   securitySchemes:
     sessionToken:
@@ -4879,6 +5185,13 @@ components:
         - "localPath"
         - "url"
         - "createdAt"
+    BonusDetail:
+      type: "object"
+      properties:
+        milestoneId:
+          type: "string"
+      required:
+        - "milestoneId"
     BootstrapPayload:
       type: "object"
       properties:
@@ -5441,6 +5754,10 @@ components:
           type: "boolean"
         attention:
           type: "boolean"
+        userChanged:
+          type: "array"
+          items:
+            type: "string"
       required:
         - "sessionId"
         - "runId"
@@ -5879,6 +6196,29 @@ components:
         - "deletions"
         - "status"
         - "diff"
+    FurniturePlacement:
+      type: "object"
+      properties:
+        ownedId:
+          type: "string"
+        itemId:
+          type: "string"
+        col:
+          type: "number"
+        row:
+          type: "number"
+        rotation:
+          enum:
+            - 0
+            - 90
+            - 180
+            - 270
+      required:
+        - "ownedId"
+        - "itemId"
+        - "col"
+        - "row"
+        - "rotation"
     ImportLocalRelayRequest:
       type: "object"
       properties:
@@ -5958,6 +6298,8 @@ components:
           enum:
             - "salary"
             - "purchase"
+            - "bonus"
+            - "reward"
         createdAt:
           type: "number"
         agentId:
@@ -5974,6 +6316,10 @@ components:
           $ref: "#/components/schemas/SalaryDetail"
         purchase:
           $ref: "#/components/schemas/PurchaseDetail"
+        bonus:
+          $ref: "#/components/schemas/BonusDetail"
+        reward:
+          $ref: "#/components/schemas/RewardDetail"
       required:
         - "id"
         - "kind"
@@ -6555,6 +6901,34 @@ components:
           $ref: "#/components/schemas/WorldMemberProfile"
       required:
         - "member"
+    MemberStats:
+      type: "object"
+      properties:
+        deliveries:
+          type: "number"
+        cleanTier3:
+          type: "number"
+        reworkedDelivered:
+          type: "number"
+        firstPaidAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        joinedAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        badges:
+          type: "array"
+          items:
+            type: "string"
+      required:
+        - "deliveries"
+        - "cleanTier3"
+        - "reworkedDelivered"
+        - "firstPaidAt"
+        - "joinedAt"
+        - "badges"
     ModelRouteDecision:
       type: "object"
       properties:
@@ -6755,6 +7129,450 @@ components:
         - "color"
         - "material"
         - "animation"
+    OrgDepartment:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        sortOrder:
+          type: "number"
+        createdAt:
+          type: "number"
+        updatedAt:
+          type: "number"
+      required:
+        - "id"
+        - "name"
+        - "sortOrder"
+        - "createdAt"
+        - "updatedAt"
+    OrgDepartmentInput:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        sortOrder:
+          type: "number"
+      required:
+        - "id"
+        - "name"
+        - "sortOrder"
+    OrgDiagnostic:
+      type: "object"
+      properties:
+        code:
+          enum:
+            - "NO_SUPERVISOR_ELIGIBLE"
+            - "CURRENT_SUPERVISOR_NOT_ELIGIBLE"
+            - "NO_REVIEWER_PATH"
+            - "NO_EXECUTOR_FOR_ROLE"
+            - "REVIEWER_RANK_UNSATISFIABLE"
+            - "SUBTREE_EMPTY"
+            - "REPORTS_CYCLE"
+            - "UNKNOWN_MEMBER"
+        severity:
+          enum:
+            - "error"
+            - "warn"
+        message:
+          type: "string"
+        agentIds:
+          type: "array"
+          items:
+            type: "string"
+        sessionIds:
+          type: "array"
+          items:
+            type: "string"
+        role:
+          enum:
+            - "design"
+            - "implement"
+            - "verify"
+            - "docs"
+      required:
+        - "code"
+        - "severity"
+        - "message"
+    OrgDuties:
+      type: "object"
+      properties:
+        summary:
+          type: "string"
+        items:
+          type: "array"
+          items:
+            type: "string"
+        focusRoles:
+          type: "array"
+          items:
+            enum:
+              - "design"
+              - "implement"
+              - "verify"
+              - "docs"
+        tags:
+          type: "array"
+          items:
+            type: "string"
+      required:
+        - "summary"
+        - "items"
+        - "focusRoles"
+        - "tags"
+    OrgExportDocument:
+      type: "object"
+      properties:
+        format:
+          const: "agentflagship-org-v1"
+        rules:
+          $ref: "#/components/schemas/OrgRules"
+        positions:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPositionInput"
+        departments:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgDepartmentInput"
+        members:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgMemberInput"
+      required:
+        - "format"
+        - "rules"
+        - "positions"
+        - "departments"
+    OrgGrants:
+      type: "object"
+      properties:
+        canSupervise:
+          type: "boolean"
+        canReview:
+          type: "boolean"
+        canWrite:
+          type: "boolean"
+        roles:
+          type: "array"
+          items:
+            enum:
+              - "design"
+              - "implement"
+              - "verify"
+              - "docs"
+        autoDispatch:
+          type: "boolean"
+        advisable:
+          type: "boolean"
+        mentionable:
+          type: "boolean"
+        mcpDispatchable:
+          type: "boolean"
+        recoveryPickable:
+          type: "boolean"
+        writeScope:
+          type: "array"
+          items:
+            type: "string"
+        timeLimitSecs:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        maxTasksPerRun:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        maxAttempts:
+          anyOf:
+            - type: "null"
+            - type: "number"
+      required:
+        - "canSupervise"
+        - "canReview"
+        - "canWrite"
+        - "roles"
+        - "autoDispatch"
+        - "advisable"
+        - "mentionable"
+        - "mcpDispatchable"
+        - "recoveryPickable"
+        - "writeScope"
+        - "timeLimitSecs"
+        - "maxTasksPerRun"
+        - "maxAttempts"
+    OrgMember:
+      type: "object"
+      properties:
+        departmentId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        personalDuty:
+          type: "string"
+        limits:
+          $ref: "#/components/schemas/OrgMemberLimits"
+        known:
+          type: "boolean"
+        createdAt:
+          type: "number"
+        updatedAt:
+          type: "number"
+        agentId:
+          type: "string"
+        positionId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        positionName:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        rank:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        badge:
+          anyOf:
+            - enum:
+                - "gray"
+                - "red"
+                - "orange"
+                - "amber"
+                - "green"
+                - "teal"
+                - "blue"
+                - "indigo"
+                - "purple"
+                - "pink"
+                - "gold"
+            - type: "null"
+        departmentName:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        reportsTo:
+          anyOf:
+            - type: "null"
+            - type: "string"
+      required:
+        - "departmentId"
+        - "personalDuty"
+        - "limits"
+        - "known"
+        - "createdAt"
+        - "updatedAt"
+        - "agentId"
+        - "positionId"
+        - "positionName"
+        - "rank"
+        - "badge"
+        - "departmentName"
+        - "reportsTo"
+    OrgMemberInput:
+      type: "object"
+      properties:
+        agentId:
+          type: "string"
+        positionId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        departmentId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        reportsTo:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        personalDuty:
+          type: "string"
+        limits:
+          $ref: "#/components/schemas/OrgMemberLimits"
+      required:
+        - "agentId"
+        - "positionId"
+        - "departmentId"
+        - "reportsTo"
+        - "personalDuty"
+        - "limits"
+    OrgMemberLimits:
+      type: "object"
+      properties:
+        writeScope:
+          type: "array"
+          items:
+            type: "string"
+        timeLimitSecs:
+          type: "number"
+        maxTasksPerRun:
+          type: "number"
+    OrgPosition:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        rank:
+          type: "number"
+        badge:
+          enum:
+            - "gray"
+            - "red"
+            - "orange"
+            - "amber"
+            - "green"
+            - "teal"
+            - "blue"
+            - "indigo"
+            - "purple"
+            - "pink"
+            - "gold"
+        grants:
+          $ref: "#/components/schemas/OrgGrants"
+        duties:
+          $ref: "#/components/schemas/OrgDuties"
+        payMultiplierPct:
+          type: "number"
+        sortOrder:
+          type: "number"
+        isPreset:
+          type: "boolean"
+        createdAt:
+          type: "number"
+        updatedAt:
+          type: "number"
+      required:
+        - "id"
+        - "name"
+        - "rank"
+        - "badge"
+        - "grants"
+        - "duties"
+        - "payMultiplierPct"
+        - "sortOrder"
+        - "isPreset"
+        - "createdAt"
+        - "updatedAt"
+    OrgPositionInput:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        rank:
+          type: "number"
+        badge:
+          enum:
+            - "gray"
+            - "red"
+            - "orange"
+            - "amber"
+            - "green"
+            - "teal"
+            - "blue"
+            - "indigo"
+            - "purple"
+            - "pink"
+            - "gold"
+        grants:
+          $ref: "#/components/schemas/OrgGrants"
+        duties:
+          $ref: "#/components/schemas/OrgDuties"
+        payMultiplierPct:
+          type: "number"
+        sortOrder:
+          type: "number"
+      required:
+        - "id"
+        - "name"
+        - "rank"
+        - "badge"
+        - "grants"
+        - "duties"
+        - "payMultiplierPct"
+        - "sortOrder"
+    OrgPreset:
+      type: "object"
+      properties:
+        key:
+          enum:
+            - "small"
+            - "standard"
+            - "strict"
+        name:
+          type: "string"
+        summary:
+          type: "string"
+        document:
+          $ref: "#/components/schemas/OrgExportDocument"
+      required:
+        - "key"
+        - "name"
+        - "summary"
+        - "document"
+    OrgPresetCatalog:
+      type: "object"
+      properties:
+        presets:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPreset"
+      required:
+        - "presets"
+    OrgRules:
+      type: "object"
+      properties:
+        subtreeDispatch:
+          type: "boolean"
+        reviewerOutranks:
+          type: "boolean"
+      required:
+        - "subtreeDispatch"
+        - "reviewerOutranks"
+    OrgSnapshot:
+      type: "object"
+      properties:
+        enforced:
+          type: "boolean"
+        rules:
+          $ref: "#/components/schemas/OrgRules"
+        revision:
+          type: "number"
+        updatedAt:
+          type: "number"
+        positions:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPosition"
+        departments:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgDepartment"
+        members:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgMember"
+        diagnostics:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgDiagnostic"
+      required:
+        - "enforced"
+        - "rules"
+        - "revision"
+        - "updatedAt"
+        - "positions"
+        - "departments"
+        - "members"
+        - "diagnostics"
     OwnedItem:
       type: "object"
       properties:
@@ -6776,6 +7594,26 @@ components:
         - "owner"
         - "acquiredAt"
         - "ledgerId"
+    PlaceFurnitureRequest:
+      type: "object"
+      properties:
+        col:
+          type: "number"
+        row:
+          type: "number"
+        rotation:
+          enum:
+            - 0
+            - 90
+            - 180
+            - 270
+        revision:
+          type: "number"
+      required:
+        - "col"
+        - "row"
+        - "rotation"
+        - "revision"
     PlanApproveRequest:
       type: "object"
       properties:
@@ -7441,6 +8279,46 @@ components:
         - "owned"
         - "balances"
         - "duplicate"
+    PutOrgRequest:
+      type: "object"
+      properties:
+        revision:
+          type: "number"
+        enforced:
+          type: "boolean"
+        rules:
+          $ref: "#/components/schemas/OrgRules"
+        positions:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPositionInput"
+        departments:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgDepartmentInput"
+        members:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgMemberInput"
+        acknowledge:
+          type: "array"
+          items:
+            enum:
+              - "NO_SUPERVISOR_ELIGIBLE"
+              - "CURRENT_SUPERVISOR_NOT_ELIGIBLE"
+              - "NO_REVIEWER_PATH"
+              - "NO_EXECUTOR_FOR_ROLE"
+              - "REVIEWER_RANK_UNSATISFIABLE"
+              - "SUBTREE_EMPTY"
+              - "REPORTS_CYCLE"
+              - "UNKNOWN_MEMBER"
+      required:
+        - "revision"
+        - "enforced"
+        - "rules"
+        - "positions"
+        - "departments"
+        - "members"
     QualityReport:
       type: "object"
       properties:
@@ -7751,6 +8629,19 @@ components:
         - "direct"
         - "downstream"
         - "threads"
+    RewardDetail:
+      type: "object"
+      properties:
+        milestoneId:
+          type: "string"
+        itemId:
+          type: "string"
+        ownedId:
+          type: "string"
+      required:
+        - "milestoneId"
+        - "itemId"
+        - "ownedId"
     RoutingCandidate:
       type: "object"
       properties:
@@ -9021,6 +9912,40 @@ components:
         - "payer"
         - "stackable"
         - "assetKey"
+    WorldLayout:
+      type: "object"
+      properties:
+        level:
+          type: "number"
+        placements:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/FurniturePlacement"
+        decor:
+          type: "object"
+          properties:
+            floor:
+              $ref: "#/components/schemas/EquippedItem"
+            wall:
+              $ref: "#/components/schemas/EquippedItem"
+            light:
+              $ref: "#/components/schemas/EquippedItem"
+            window:
+              $ref: "#/components/schemas/EquippedItem"
+        revision:
+          type: "number"
+      required:
+        - "level"
+        - "placements"
+        - "decor"
+        - "revision"
+    WorldLayoutResponse:
+      type: "object"
+      properties:
+        layout:
+          $ref: "#/components/schemas/WorldLayout"
+      required:
+        - "layout"
     WorldMemberProfile:
       type: "object"
       properties:
@@ -9060,6 +9985,14 @@ components:
               $ref: "#/components/schemas/EquippedItem"
             desk:
               $ref: "#/components/schemas/EquippedItem"
+            hand:
+              $ref: "#/components/schemas/EquippedItem"
+            chair:
+              $ref: "#/components/schemas/EquippedItem"
+            monitor:
+              $ref: "#/components/schemas/EquippedItem"
+            deskset:
+              $ref: "#/components/schemas/EquippedItem"
         revision:
           type: "number"
         updatedAt:
@@ -9079,6 +10012,27 @@ components:
         - "revision"
         - "updatedAt"
         - "known"
+    WorldMilestone:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        agentId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        achievedAt:
+          type: "number"
+        backfilled:
+          type: "boolean"
+        bonus:
+          type: "number"
+      required:
+        - "id"
+        - "agentId"
+        - "achievedAt"
+        - "backfilled"
+        - "bonus"
     WorldProfile:
       type: "object"
       properties:
@@ -9121,6 +10075,18 @@ components:
           type: "string"
         ledgerHead:
           type: "number"
+        layout:
+          $ref: "#/components/schemas/WorldLayout"
+        quarantined:
+          type: "number"
+        milestones:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/WorldMilestone"
+        memberStats:
+          type: "object"
+          additionalProperties:
+            $ref: "#/components/schemas/MemberStats"
       required:
         - "world"
         - "members"
@@ -9128,3 +10094,7 @@ components:
         - "inventory"
         - "catalogVersion"
         - "ledgerHead"
+        - "layout"
+        - "quarantined"
+        - "milestones"
+        - "memberStats"

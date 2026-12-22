@@ -341,13 +341,14 @@ mod tests {
     async fn an_install_past_its_limit_is_stopped() {
         let (program, args) = node("setInterval(() => {}, 1000)");
         let (_, report) = recorder();
-        let started = std::time::Instant::now();
-        let ended = run_install(&program, &args, &std::env::temp_dir(), Duration::from_millis(300), report).await;
+        // The bound is on the wait itself: an installer that is never stopped must fail here, not hang the run.
+        let cwd = std::env::temp_dir();
+        let install = run_install(&program, &args, &cwd, Duration::from_millis(300), report);
+        let ended = tokio::time::timeout(Duration::from_secs(10), install).await.expect("run_install must stop at its limit");
         // Audit item 25: killing the process tree does not stop an installer that a system
         // service runs (msiexec), so the text says only that waiting stopped.
         let expected = "安装超时（超过 1 分钟），已停止等待；安装可能仍在后台进行，请稍后点「重新检测本机」查看结果";
         assert_eq!(ended, Ended::Failed { log_line: expected.into(), error: expected.into() });
-        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[tokio::test]
@@ -448,17 +449,36 @@ mod tests {
         let script =
             "const fs=require('fs'),p=process.argv[1];fs.appendFileSync(p,'x\\n');setInterval(()=>fs.appendFileSync(p,'x\\n'),50);";
 
-        tokio::time::timeout(
-            Duration::from_secs(20),
-            install_with(state.clone(), "pf3-fake".into(), Duration::from_millis(300), move |_| Plan::InApp {
-                display_name: "Fake Slow CLI",
-                shown: "node -e <heartbeat>",
-                program: "node".into(),
-                args: vec!["-e".into(), script.into(), heartbeat_arg.clone()],
-            }),
-        )
-        .await
-        .expect("install_with timeout must return within 20 s");
+        // The limit runs on a clock that stands still until the installer has written its first heartbeat, then
+        // jumps past the limit. A paused tokio clock does not move while a blocking task runs, so however long a
+        // busy machine takes to start node, the limit cannot be over before the child is up.
+        let limit = Duration::from_millis(300);
+        tokio::time::pause();
+        let first_beat = heartbeat.clone();
+        let started = tokio::task::spawn_blocking(move || {
+            // Only against a hang; node normally starts in a fraction of a second.
+            let guard = std::time::Instant::now() + Duration::from_secs(120);
+            while std::fs::metadata(&first_beat).map(|m| m.len()).unwrap_or(0) == 0 {
+                if std::time::Instant::now() >= guard {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            true
+        });
+        let install = tokio::spawn(install_with(state.clone(), "pf3-fake".into(), limit, move |_| Plan::InApp {
+            display_name: "Fake Slow CLI",
+            shown: "node -e <heartbeat>",
+            program: "node".into(),
+            args: vec!["-e".into(), script.into(), heartbeat_arg.clone()],
+        }));
+        let started = started.await.unwrap();
+        let ended_early = install.is_finished();
+        tokio::time::advance(limit).await;
+        tokio::time::resume();
+        assert!(started, "installer child process must have started and written heartbeat");
+        assert!(!ended_early, "install_with must not end before its limit");
+        tokio::time::timeout(Duration::from_secs(20), install).await.expect("install_with timeout must return within 20 s").unwrap();
 
         let len_at_return = std::fs::metadata(&heartbeat).map(|m| m.len()).unwrap_or(0);
         assert!(len_at_return > 0, "installer child process must have started and written heartbeat");

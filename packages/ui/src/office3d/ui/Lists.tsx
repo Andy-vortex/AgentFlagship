@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Coffee, DoorOpen, Ellipsis, Hourglass, Keyboard, Repeat, Search, TriangleAlert, WifiOff, type LucideIcon } from 'lucide-react';
 import { describeChanges, lineBesideStatus, memberStatus, statusSnapshot, type OfficeMember, type StatusIcon as IconKey, type StatusSnapshot } from '../logic/members.ts';
+import type { MemberPosition } from '../logic/positions.ts';
 import { nameWithTool, type MemberProfile } from '../logic/profile.ts';
 import { Avatar } from './Avatar';
 
@@ -74,16 +75,18 @@ export function StatusAnnouncer({ members }: { members: readonly OfficeMember[] 
 interface ListProps {
   members: readonly OfficeMember[];
   profiles: ReadonlyMap<string, MemberProfile>;
+  /** Titles by member (logic/positions.ts); a member without a position is absent. */
+  positions: ReadonlyMap<string, MemberPosition>;
   onOpen: (id: string, opener: HTMLElement) => void;
 }
 
-function label(m: OfficeMember, profile: MemberProfile): string {
+function label(m: OfficeMember, profile: MemberProfile, position: MemberPosition | undefined): string {
   const { name, tool } = nameWithTool(profile);
   const line = lineBesideStatus(m);
-  return `${name}${tool ? `（${tool}）` : ''}，${memberStatus(m).label}${line ? `：${line}` : ''}`;
+  return `${name}${tool ? `（${tool}）` : ''}${position ? `，${position.title}` : ''}，${memberStatus(m).label}${line ? `：${line}` : ''}`;
 }
 
-export function KeyboardList({ members, profiles, onOpen, onFocusMember }: ListProps & { onFocusMember: (id: string | null) => void }) {
+export function KeyboardList({ members, profiles, positions, onOpen, onFocusMember }: ListProps & { onFocusMember: (id: string | null) => void }) {
   return (
     <ul className="o3d-keys" aria-label="办公室成员">
       {members.map(m => {
@@ -100,7 +103,7 @@ export function KeyboardList({ members, profiles, onOpen, onFocusMember }: ListP
               onBlur={() => onFocusMember(null)}
               onClick={e => onOpen(m.id, e.currentTarget)}
             >
-              {label(m, profile)}
+              {label(m, profile, positions.get(m.id))}
             </button>
           </li>
         );
@@ -109,7 +112,7 @@ export function KeyboardList({ members, profiles, onOpen, onFocusMember }: ListP
   );
 }
 
-export function FallbackList({ members, profiles, onOpen, note, onRetry }: ListProps & { note: string; onRetry?: () => void }) {
+export function FallbackList({ members, profiles, positions, onOpen, note, onRetry }: ListProps & { note: string; onRetry?: () => void }) {
   return (
     <div className="o3d-fallback" data-testid="office3d-fallback">
       <div className="o3d-fallback__box">
@@ -125,12 +128,13 @@ export function FallbackList({ members, profiles, onOpen, note, onRetry }: ListP
               const profile = profiles.get(m.id);
               if (!profile) return null;
               const { name, tool } = nameWithTool(profile);
+              const position = positions.get(m.id);
               return (
                 <li key={m.id}>
                   <button type="button" className="o3d-list__item" data-member={m.id} onClick={e => onOpen(m.id, e.currentTarget)}>
                     <Avatar profile={profile} />
                     <span className="o3d-tag__text" style={{ flex: 1 }}>
-                      <span className="o3d-tag__name">{name}{tool && <span className="o3d-card__tool"> · {tool}</span>}</span>
+                      <span className="o3d-tag__name">{name}{tool && <span className="o3d-card__tool"> · {tool}</span>}{position && <span className="o3d-card__tool"> · {position.title}</span>}</span>
                       <span className="o3d-tag__line" data-wait={m.activity === 'waitingUser' || undefined}>{lineBesideStatus(m) ?? lineBesideStatus({ ...m, line: m.doing })}</span>
                     </span>
                     <StatusBadge member={m} className="o3d-chip" />

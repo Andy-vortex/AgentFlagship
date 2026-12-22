@@ -126,13 +126,15 @@ async fn plan_directive(
         && files.is_empty()
         && !intent::should_split_verification(&directive.clean_content, attachments.len(), files.len());
     let name = display_name(&agents, supervisor);
+    // From here on the project is read by the supervisor.
+    let reading = super::plans::planning_folder(state, &session_id, &workspace).await?;
     let mut placeholder = None;
     if !directive.plan_only && (light || (status_inquiry && attachments.is_empty())) {
         let sid = session_id.clone();
         let policy = state.db.call(|conn| store::read_policy(conn)).await.map_err(msg)?;
         let ask = super::direct::Ask {
             session_id: &sid,
-            workspace: &workspace,
+            workspace: &reading,
             supervisor,
             agents: &agents,
             goal: &directive.clean_content,
@@ -183,14 +185,14 @@ async fn plan_directive(
         terminal(state, &session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在规划技术执行方案...\r\n\r\n"), true);
     }
     let api = api_planner(state, routes.supervisor_route.as_ref(), &agents, supervisor).await?;
-    let (project_blueprint, repo_map) = context_blocks(state, &workspace, !live).await;
+    let (project_blueprint, repo_map) = context_blocks(state, &reading, !live).await;
     let skill_name = matched.as_ref().map(|k| k.name.clone());
     let prerequisite_names = prerequisites.iter().map(|p| p.name.clone()).collect();
     let input = PlanInput {
         api,
         project_blueprint,
         repo_map,
-        workspace,
+        workspace: reading,
         supervisor_id: supervisor.to_string(),
         goal: directive.clean_content.clone(),
         attachments: attachments.clone(),

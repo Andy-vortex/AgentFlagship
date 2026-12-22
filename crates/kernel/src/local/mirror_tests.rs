@@ -472,6 +472,39 @@ async fn a_changing_file_is_tried_three_times_then_left_out() {
     assert_eq!(snapshot(&user, true), before);
 }
 
+// a09: the per-file limit holds for what is copied, not for what the scan saw.
+#[tokio::test]
+async fn a_file_that_grows_past_the_limit_after_the_scan_is_left_out() {
+    let (user, _data, area) = setup("l4b-grown");
+    for name in ["1.txt", "2.txt", "3.txt"] {
+        put(&user, name, b"small");
+    }
+    let options = ScanOptions { single_file_bytes: 8, ..ScanOptions::v1() };
+    // The first copied file makes the next one grow: to the limit, then past it.
+    let grow = |bytes: &'static [u8]| {
+        let user = user.to_path_buf();
+        let after = move |_: &str, n: u64| if n == 1 { fs::write(user.join("2.txt"), bytes) } else { Ok(()) };
+        Fake { after: Some(Box::new(after)), ..Fake::default() }
+    };
+    let outcome = import_plain(&area, &options, &grow(b"nine byte")).await.unwrap();
+    assert_eq!(outcome.skipped, vec![Skipped { rel: "2.txt".into(), reason: NOW_TOO_LARGE.into() }]);
+    assert_eq!(tracked(&area.mirror()), ["1.txt", "3.txt"]);
+    assert!(!area.mirror().join("2.txt").exists());
+    // A sync: exactly the limit comes in; past it, the copy keeps what it has.
+    for (name, bytes) in [("1.txt", b"changed"), ("2.txt", b"seven b")] {
+        put(&user, name, bytes);
+    }
+    let outcome = sync_plain(&area, &options, &grow(b"8 bytes!")).await.unwrap();
+    assert_eq!((outcome.skipped, outcome.kept), (vec![], vec![]));
+    assert_eq!(fs::read(area.mirror().join("2.txt")).unwrap(), b"8 bytes!");
+    put(&user, "1.txt", b"again");
+    put(&user, "2.txt", b"seven c");
+    let outcome = sync_plain(&area, &options, &grow(b"nine byte")).await.unwrap();
+    assert!(format!("{:?}{:?}", outcome.skipped, outcome.kept).contains("2.txt"));
+    assert_eq!(fs::read(area.mirror().join("2.txt")).unwrap(), b"8 bytes!");
+    assert_eq!(git_text(&area.mirror(), &["status", "--porcelain"]), "");
+}
+
 // L3: a file that cannot be read at copy time (in use, no permission, now only in the cloud) is
 // listed; the rest is imported.
 #[tokio::test]
@@ -707,6 +740,27 @@ async fn sync_records_only_what_changed() {
 
 // L3: a file that exists but cannot be read now (in use, no permission, only in the cloud) keeps its
 // last content in the mirror; it is not deleted.
+/// git takes a file with the size and the second it knows for unchanged (it compares no fractions), and
+/// the copies carry the times of the user's files: the second of two such edits was never recorded.
+#[tokio::test]
+async fn an_edit_of_the_same_size_in_the_same_second_is_recorded() {
+    let (user, _data, area) = setup("same-second");
+    let second = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+    let edit = |text: &str, millis: u64| {
+        let path = put(&user, "a.txt", text.as_bytes());
+        fs::File::options().write(true).open(path).unwrap().set_modified(second + Duration::from_millis(millis)).unwrap();
+    };
+    edit("0\n", 100);
+    import_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    for (text, millis) in [("1\n", 300), ("2\n", 500), ("3\n", 700)] {
+        edit(text, millis);
+        let out = sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+        assert!(out.committed && out.copied == 1, "{text:?}: {out:?}");
+        assert_eq!(git_raw(&area.mirror(), &["show", "HEAD:a.txt"], &[]).stdout, text.as_bytes());
+        assert_eq!(git_text(&area.mirror(), &["status", "--porcelain"]), "");
+    }
+}
+
 #[tokio::test]
 async fn sync_keeps_what_cannot_be_read_now() {
     let (user, _data, area) = setup("l3-keep");
@@ -855,6 +909,7 @@ async fn progress_reports_every_phase() {
         vec![
             (Phase::Scanning, 1000, 1000),
             (Phase::Scanning, 1001, 1001),
+            (Phase::Copying, 0, 0),
             (Phase::Copying, 1000, 1000),
             (Phase::Copying, 1001, 1001),
             (Phase::Recording, 1001, 1001),
@@ -863,7 +918,7 @@ async fn progress_reports_every_phase() {
 }
 
 // L3: this file writes only through `Area` (between its two markers) and starts no program but git
-// through `worktree::git_limited`.
+// through `worktree::git_with_env`.
 #[test]
 fn the_mirror_writes_only_through_its_area_and_starts_only_git() {
     const WRITES: [&str; 18] = [
@@ -904,11 +959,14 @@ fn the_mirror_writes_only_through_its_area_and_starts_only_git() {
     assert!(found.is_empty(), "writes outside Area: {found:?}");
     let code = code.join("\n");
     let started: Vec<&str> = PROCESSES.iter().copied().filter(|p| code.contains(p)).collect();
-    assert!(started.is_empty(), "mirror.rs may start git only through worktree::git_limited: {started:?}");
-    assert_eq!(code.matches("worktree::git_limited(").count(), 1);
+    assert!(started.is_empty(), "mirror.rs may start git only through worktree::git_with_env: {started:?}");
+    assert_eq!(code.matches("worktree::git").count(), 1);
+    assert_eq!(code.matches("worktree::git_with_env(").count(), 1);
     // Every write method of Area checks its path first.
     let area_code = all[begin..end].join("\n");
-    for method in ["fn make_dir", "fn put", "fn fill", "fn place", "fn delete", "fn discard", "fn drop_staging", "fn move_into_place"] {
+    for method in
+        ["fn make_dir", "fn put", "fn fill", "fn place", "fn delete", "fn unlink", "fn discard", "fn drop_staging", "fn move_into_place"]
+    {
         let at = area_code.find(method).unwrap_or_else(|| panic!("{method} missing"));
         let body = &area_code[at..];
         let first_line_after_brace = body.split_once('{').unwrap().1.trim_start();

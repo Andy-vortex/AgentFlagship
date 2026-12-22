@@ -159,3 +159,21 @@ export function outsideKeyPlan(key: string, insidePanel: boolean, composing: boo
 export function portalTarget<B>(portal: boolean, doc: { body: B | null } | undefined): B | null {
   return portal && doc ? doc.body : null;
 }
+
+/**
+ * Whether the shared dialog layer should stay mounted when its exit animation finishes:
+ * keep it whenever `openNow` is true (reopened on or before the last frame of the fade-out),
+ * and unmount only when it is still closed.
+ */
+export function keepLayerAfterExit(openNow: boolean): boolean {
+  return openNow;
+}
+
+/**
+ * React.memo comparison for a dialog's content: while the dialog is closing (`open` false) the
+ * content on screen is kept as it was, so a dialog whose subject is cleared on close (an attachment
+ * preview) fades out with its picture instead of going blank first.
+ */
+export function keepContentWhileClosing(_shown: { open: boolean }, next: { open: boolean }): boolean {
+  return !next.open;
+}
