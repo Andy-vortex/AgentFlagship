@@ -138,7 +138,7 @@ describe('GET /api/world/catalog', { skip }, () => {
     assert.deepEqual([...served].filter(k => !(k in properties)), [], 'served, but not in the contract');
     for (const item of catalog.items) assert.deepEqual(required.filter(k => !(k in item)), [], item.id);
     // The other way round: only what no item of this version uses may be missing from the answer.
-    assert.deepEqual(Object.keys(properties).filter(k => !served.has(k)).sort(), ['availability', 'decorative', 'retired', 'sets', 'tags']);
+    assert.deepEqual(Object.keys(properties).filter(k => !served.has(k)).sort(), ['availability', 'decorative', 'retired', 'tags']);
   });
 
   it('requires names existing items the treasury pays for, without cycles; the rooms unlock one after another', async t => {
