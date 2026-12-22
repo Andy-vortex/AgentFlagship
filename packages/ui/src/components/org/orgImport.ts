@@ -3,15 +3,18 @@
 import type { OrgBadge, OrgExportDocument, OrgGrantKey, OrgImportChange, OrgImportField, OrgImportValue, OrgTaskRole } from '@agent-office/shared';
 import { ORG_LIMITS, ORG_USER_NODE } from '@agent-office/shared/org';
 import { ORG_BADGE_NAME } from '../../org/badges.ts';
-import { GRANT_TEXT, ROLE_TEXT } from './orgText.ts';
+import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT } from './orgText.ts';
 
 export const EXPORT_FILE_NAME = 'agentflagship-org.json';
 
 /** Spread over lines for people, unless only the short form still fits an import. */
 export function exportText(document: OrgExportDocument): string {
   const spread = `${JSON.stringify(document, null, 2)}\n`;
-  return new TextEncoder().encode(spread).length <= ORG_LIMITS.exportBytes ? spread : JSON.stringify(document);
+  return fitsImport(spread) ? spread : JSON.stringify(document);
 }
+
+/** Whether an import would read it: an organization stored right at the limit can come out a little longer. */
+export const fitsImport = (text: string): boolean => new TextEncoder().encode(text).length <= ORG_LIMITS.exportBytes;
 
 /** The text of a chosen file, or why it is none. The kernel checks everything else. */
 export async function readImportFile(file: Blob): Promise<{ text: string } | { problem: string }> {
@@ -98,6 +101,28 @@ export function toConfirm(changes: readonly OrgImportChange[]): { duties: boolea
     permissions: changes.some((c) => c.subject !== 'department' && c.fields.some((f) => /^(grants|limits|rules)\.|^(positionId|reportsTo|rank|payMultiplierPct)$/.test(f.field))),
     wider: fields.filter((f) => f.wider).length,
   };
+}
+
+/** Whether everything there is to confirm was ticked. A file that changes nothing is imported only to switch the limits off. */
+export function mayImport(changes: readonly OrgImportChange[], seen: { duties: boolean; permissions: boolean }, enforced: boolean): boolean {
+  const ask = toConfirm(changes);
+  return (!ask.duties || seen.duties) && (!ask.permissions || seen.permissions) && (changes.length > 0 || enforced);
+}
+
+/** What the import does to the switch, `enforced` being how it is now. */
+export const enforcementText = (enforced: boolean): string => (enforced ? ORG_TEXT.importTurnsOff : ORG_TEXT.importStaysOff);
+
+/** What a marked (`wider`) field says beside its name. Where the new value itself looks like less, it says who may do more. */
+export function markText(row: OrgImportChange, { field, before, after }: OrgImportField): string {
+  if (row.subject === 'position' && row.change === 'added') return '请留意';
+  if (field === 'rank' && Number(after) > Number(before)) return '请留意：能复核他们的人可能变多';
+  if (field === 'reportsTo') return '请留意：能给他派活的主控可能变多';
+  return '比现在放宽';
+}
+
+/** The marked fields alone, for a list too long to read through. */
+export function markedOnly(changes: readonly OrgImportChange[]): OrgImportChange[] {
+  return changes.map((c) => ({ ...c, fields: c.fields.filter((f) => f.wider) })).filter((c) => c.fields.length > 0);
 }
 
 const PART: Readonly<Record<string, string>> = { positions: '个职位', departments: '个部门', members: '位成员' };

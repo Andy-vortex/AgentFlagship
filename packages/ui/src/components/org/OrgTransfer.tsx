@@ -1,11 +1,13 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { AlertTriangle, Download, Info, ShieldAlert, Upload } from 'lucide-react';
 import type { OrgCheckResponse, OrgImportChange, OrgImportField } from '@agent-office/shared';
 import { describeFailure } from '../../api/errors.ts';
 import { getOrgAdapter, type OrgApiError } from '../../org/api.ts';
 import { useOrgStore } from '../../org/store.ts';
 import { Dialog } from '../Dialog';
-import { CHANGE_TEXT, EXPORT_FILE_NAME, SECTIONS, exportText, fieldLabel, placeText, readImportFile, summaryOf, toConfirm, valueLines } from './orgImport.ts';
+import {
+  CHANGE_TEXT, EXPORT_FILE_NAME, SECTIONS, enforcementText, exportText, fieldLabel, fitsImport, markText, markedOnly, mayImport, placeText, readImportFile, summaryOf, toConfirm, valueLines,
+} from './orgImport.ts';
 import { ORG_TEXT } from './orgText.ts';
 
 const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
@@ -19,8 +21,11 @@ function download(text: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-/** A checked file waiting for the user's yes. `text` is what was checked and what would be imported. */
-interface Pending { fileName: string; text: string; check: OrgCheckResponse; problem: string | null }
+/**
+ * A checked file waiting for the user's yes. `text` is what was checked and what would be imported.
+ * `preview` counts the comparisons shown: no two share a number, so no tick outlives the one it was made for.
+ */
+interface Pending { preview: number; fileName: string; text: string; check: OrgCheckResponse; problem: string | null }
 
 /** Why a file cannot be imported: for a fault in it, the place and the kernel's words. */
 function refusal(action: 'checkOrgFile' | 'importOrg', error: OrgApiError): string {
@@ -41,6 +46,11 @@ export const OrgTransfer: React.FC<{
   const check = useOrgStore((s) => s.check);
   const importFile = useOrgStore((s) => s.importFile);
   const input = useRef<HTMLInputElement>(null);
+  const importButton = useRef<HTMLButtonElement>(null);
+  const previews = useRef(0);
+  // As it is when an answer arrives, not when the question was asked.
+  const dirtyNow = useRef(dirty);
+  useLayoutEffect(() => { dirtyNow.current = dirty; });
   const [members, setMembers] = useState(true);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -54,7 +64,11 @@ export const OrgTransfer: React.FC<{
   };
   const onExport = () => run(async () => {
     const result = await getOrgAdapter().exportOrg(members);
-    if (result.ok) return download(exportText(result.value));
+    if (result.ok) {
+      const text = exportText(result.value);
+      download(text);
+      return fitsImport(text) ? undefined : setProblem(ORG_TEXT.exportTooLarge);
+    }
     const copy = result.error.kind === 'failed' ? describeFailure('exportOrg', result.error.error) : null;
     setProblem(copy ? `${copy.headline.replace(/。$/, '')}。${copy.hint}` : '没有导出：本地服务现在没有组织架构功能。');
   });
@@ -63,10 +77,13 @@ export const OrgTransfer: React.FC<{
     if ('problem' in read) return setProblem(`${read.problem}没有改动任何内容。`);
     const result = await check(read.text);
     if (!result.ok) return setProblem(`${refusal('checkOrgFile', result.error)}没有改动任何内容。`);
-    setPending({ fileName: file.name, text: read.text, check: result.value, problem: null });
+    // The page stays editable during the check; an import would drop what was typed meanwhile.
+    if (dirtyNow.current) return setProblem('没有导入：核对文件的时候，页面上又有了没保存的改动。先保存或放弃它，再选一次文件。');
+    setPending({ preview: ++previews.current, fileName: file.name, text: read.text, check: result.value, problem: null });
   });
   const onConfirm = (held: Pending) => run(async () => {
-    const outcome = await importFile(held.check.revision, held.text);
+    const outcome = dirtyNow.current ? null : await importFile(held.check.revision, held.text);
+    if (!outcome) return setPending({ ...held, problem: '没有导入：页面上有没保存的改动。先关掉这个窗口，保存或放弃改动，再来导入。' });
     if (outcome.ok) {
       setPending(null);
       return onImported();
@@ -74,7 +91,7 @@ export const OrgTransfer: React.FC<{
     if (outcome.reason === 'conflict') {
       // What was read is no longer what would happen: compare again and ask again.
       const again = await check(held.text);
-      if (again.ok) return setPending({ ...held, check: again.value, problem: '没有导入：组织架构刚在别处被改过。下面是重新核对的结果，请再看一遍。' });
+      if (again.ok) return setPending({ ...held, preview: ++previews.current, check: again.value, problem: '没有导入：组织架构刚在别处被改过。下面是重新核对的结果，请再看一遍。' });
       return setPending({ ...held, problem: `没有导入。${refusal('checkOrgFile', again.error)}` });
     }
     const error: OrgApiError = outcome.reason === 'failed'
@@ -91,7 +108,7 @@ export const OrgTransfer: React.FC<{
         <button type="button" data-testid="org-export" disabled={dirty || busy} onClick={() => void onExport()} className={`${button} inline-flex items-center gap-1.5`}>
           <Download className="w-3.5 h-3.5" aria-hidden="true" />导出到文件
         </button>
-        <button type="button" data-testid="org-import" disabled={dirty || busy} onClick={() => input.current?.click()} className={`${button} inline-flex items-center gap-1.5`}>
+        <button ref={importButton} type="button" data-testid="org-import" disabled={dirty || busy} onClick={() => input.current?.click()} className={`${button} inline-flex items-center gap-1.5`}>
           <Upload className="w-3.5 h-3.5" aria-hidden="true" />从文件导入…
         </button>
         <input
@@ -109,7 +126,7 @@ export const OrgTransfer: React.FC<{
           <AlertTriangle className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />{problem}
         </p>
       )}
-      <ImportDialog pending={pending} enforced={enforced} busy={busy} nameOf={nameOf} onClose={() => { if (!busy) setPending(null); }} onConfirm={onConfirm} />
+      <ImportDialog pending={pending} opener={importButton} enforced={enforced} busy={busy} nameOf={nameOf} onClose={() => { if (!busy) setPending(null); }} onConfirm={onConfirm} />
     </section>
   );
 };
@@ -123,25 +140,32 @@ interface ImportDialogProps {
   onConfirm: (held: Pending) => Promise<void>;
 }
 
-const ImportDialog: React.FC<ImportDialogProps> = ({ pending, ...rest }) => {
+const ImportDialog: React.FC<ImportDialogProps & { opener: RefObject<HTMLElement | null> }> = ({ pending, opener, ...rest }) => {
   const titleId = useId();
   return (
     <Dialog
       open={pending !== null} onClose={rest.onClose} labelledBy={titleId} portal layerClassName="z-[60]" testId="org-import-dialog" closeOnBackdrop={false}
+      // The button is disabled while the file is checked and loses focus: the dialog cannot find it by itself.
+      returnFocus={() => opener.current} reclaimFocus
       className="w-full max-w-[640px] max-h-[85vh] flex flex-col bg-ao-surface rounded-2xl shadow-ao-modal"
     >
-      {/* A new comparison starts with nothing ticked. */}
-      {pending && <ImportBody key={pending.check.revision} titleId={titleId} pending={pending} {...rest} />}
+      {/* A new comparison starts with nothing ticked, also when it takes the place of one still fading out. */}
+      {pending && <ImportBody key={pending.preview} titleId={titleId} pending={pending} {...rest} />}
     </Dialog>
   );
 };
 
 const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: string }> = ({ pending, titleId, enforced, busy, nameOf, onClose, onConfirm }) => {
   const [seen, setSeen] = useState({ duties: false, permissions: false });
+  const [short, setShort] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
+  // A comparison that takes the place of another took the focused control away: start at its text, never at a button.
+  useEffect(() => { list.current?.focus({ preventScroll: true }); }, []);
   const { changes, diagnostics } = pending.check;
   const ask = toConfirm(changes);
   const nothing = changes.length === 0;
-  const ready = (!ask.duties || seen.duties) && (!ask.permissions || seen.permissions) && (!nothing || enforced);
+  const listed = short ? markedOnly(changes) : changes;
+  const ready = mayImport(changes, seen, enforced);
   const tick = (key: 'duties' | 'permissions', text: string) => (
     <label className="flex items-start gap-2 text-ao-body text-ao-primary cursor-pointer">
       <input
@@ -158,8 +182,17 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
         <p className="text-ao-body text-ao-secondary break-words">{pending.fileName}：{nothing ? '和现在的组织架构一样，没有要改的。' : `${summaryOf(changes)}。确认之前什么都不会改。`}</p>
         <p data-testid="org-import-enforcement" className="flex items-start gap-1.5 text-ao-body text-ao-primary">
           <Info className="mt-0.5 w-3.5 h-3.5 text-ao-accent shrink-0" aria-hidden="true" />
-          <span>{enforced ? ORG_TEXT.importTurnsOff : ORG_TEXT.importStaysOff}</span>
+          <span>{enforcementText(enforced)}</span>
         </p>
+        {ask.wider > 0 && (
+          <label className="flex items-start gap-2 text-ao-body text-ao-secondary cursor-pointer">
+            <input
+              type="checkbox" data-testid="org-import-marked-only" checked={short} onChange={(e) => setShort(e.target.checked)}
+              className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0"
+            />
+            {short ? `只看标出的 ${ask.wider} 处（其余改动没有显示，导入时一样会改）` : `只看标出的 ${ask.wider} 处`}
+          </label>
+        )}
         {pending.problem && (
           <p role="alert" data-testid="org-import-problem" className="flex items-start gap-1.5 text-ao-body text-red-600 dark:text-red-400 break-words">
             <AlertTriangle className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />{pending.problem}
@@ -167,13 +200,13 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
         )}
       </div>
       <div
-        role="region" aria-label="将要改动的内容" data-autofocus="" data-testid="org-import-changes"
+        ref={list} role="region" aria-label="将要改动的内容" data-autofocus="" data-testid="org-import-changes"
         // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrolling text: the arrow keys need it focused
         tabIndex={0}
         className="min-h-0 flex-1 overflow-y-auto border-y border-ao-hairline bg-ao-canvas px-5 py-3 space-y-4"
       >
         {SECTIONS.map(({ subject, title }) => {
-          const rows = changes.filter((c) => c.subject === subject);
+          const rows = listed.filter((c) => c.subject === subject);
           return rows.length > 0 && (
             <section key={subject} aria-label={title} className="space-y-2">
               <h3 className="text-ao-body font-medium text-ao-primary">{title}</h3>
@@ -201,6 +234,8 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
           <button type="button" data-testid="org-import-cancel" disabled={busy} onClick={onClose} className={button}>不导入</button>
           <button
             type="button" data-testid="org-import-confirm" disabled={!ready || busy} onClick={() => void onConfirm(pending)}
+            // A key still held down from another control is no yes.
+            onKeyDown={(e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); }}
             className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed"
           >
             {busy ? '正在导入…' : '确认导入'}
@@ -238,7 +273,7 @@ const FieldRow: React.FC<{ row: OrgImportChange; field: OrgImportField; nameOf: 
         <span className="min-w-0">{fieldLabel(field.field)}</span>
         {field.wider && (
           <span className="shrink-0 inline-flex items-center gap-1 text-ao-caption text-ao-primary">
-            <ShieldAlert className="w-3 h-3 text-amber-600 dark:text-amber-400" aria-hidden="true" />{row.change === 'added' && row.subject === 'position' ? '请留意' : '比现在放宽'}
+            <ShieldAlert className="w-3 h-3 text-amber-600 dark:text-amber-400" aria-hidden="true" />{markText(row, field)}
           </span>
         )}
       </dt>

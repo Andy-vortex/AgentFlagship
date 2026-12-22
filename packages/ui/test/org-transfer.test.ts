@@ -5,7 +5,7 @@ import test from 'node:test';
 import type { OrgCheckResponse, OrgImportChange, OrgImportField } from '@agent-office/shared';
 import { ORG_GRANT_INFO, ORG_LIMITS, ORG_UNRESTRICTED_GRANTS } from '@agent-office/shared/org';
 import { draftOf, patchPosition, problemsOf, requestOf } from '../src/components/org/orgDraft.ts';
-import { exportText, fieldLabel, placeText, readImportFile, summaryOf, toConfirm, valueLines } from '../src/components/org/orgImport.ts';
+import { enforcementText, exportText, fieldLabel, fitsImport, markText, markedOnly, mayImport, placeText, readImportFile, summaryOf, toConfirm, valueLines } from '../src/components/org/orgImport.ts';
 import { GRANT_TEXT, ORG_TEXT } from '../src/components/org/orgText.ts';
 import { createHttpOrgAdapter, setOrgAdapter } from '../src/org/api.ts';
 import { FIXTURE_ORG_DEMO, FIXTURE_ORG_PRESETS } from '../src/org/fixture.ts';
@@ -73,6 +73,50 @@ test('transfer: duties and permissions are confirmed apart, and only what is the
     '修改全公司规则、新增 2 个职位、删除 1 个职位、修改 1 位成员的安排');
 });
 
+test('transfer: nothing is imported before each tick, and an unchanged file only to switch the limits off', () => {
+  const duty = change('position', 'changed', field('duties.items', [], ['写周报']));
+  const grant = change('position', 'changed', field('grants.canReview', false, true, true));
+  const all = { duties: true, permissions: true };
+  for (const enforced of [false, true]) {
+    for (const seen of [{ duties: false, permissions: false }, { duties: true, permissions: false }, { duties: false, permissions: true }, all]) {
+      assert.equal(mayImport([duty, grant], seen, enforced), seen.duties && seen.permissions);
+      assert.equal(mayImport([duty], seen, enforced), seen.duties);
+      assert.equal(mayImport([grant], seen, enforced), seen.permissions);
+      assert.equal(mayImport([], seen, enforced), enforced);
+    }
+  }
+});
+
+test('transfer: the preview says that an import switches limits off that are on now', () => {
+  assert.equal(enforcementText(true), ORG_TEXT.importTurnsOff);
+  assert.equal(enforcementText(false), ORG_TEXT.importStaysOff);
+  assert.match(ORG_TEXT.importTurnsOff, /现在是已生效；导入后会关掉/);
+  assert.doesNotMatch(ORG_TEXT.importStaysOff, /关掉|已生效/);
+});
+
+test('transfer: an export an import would refuse is told, and the short list keeps every mark', () => {
+  assert.equal(fitsImport('文'.repeat(ORG_LIMITS.exportBytes / 3)), true);
+  assert.equal(fitsImport(' '.repeat(ORG_LIMITS.exportBytes)), true);
+  assert.equal(fitsImport(' '.repeat(ORG_LIMITS.exportBytes - 1) + '文'), false, 'bytes count, not letters');
+  assert.match(ORG_TEXT.exportTooLarge, /导不回来/);
+  assert.match(ORG_TEXT.exportNote, /个人限制/);
+  const grant = field('grants.canReview', false, true, true);
+  const long = [change('department', 'added', field('name', null, '一部')), change('position', 'changed', field('name', '甲', '乙'), grant)];
+  assert.deepEqual(markedOnly(long), [change('position', 'changed', grant)]);
+  assert.equal(toConfirm(markedOnly(long)).wider, toConfirm(long).wider);
+  assert.equal(long[1].fields.length, 2, 'what is confirmed stays the whole list');
+});
+
+test('transfer: a mark says who may do more where the new value itself does not', () => {
+  const said = (row: OrgImportChange) => markText(row, row.fields[0]);
+  assert.equal(said(change('position', 'added', field('grants.canReview', null, true, true))), '请留意');
+  assert.equal(said(change('position', 'changed', field('rank', 5, 2, true))), '比现在放宽');
+  assert.match(said(change('position', 'changed', field('rank', 5, 8, true))), /复核/);
+  assert.match(said(change('member', 'changed', field('reportsTo', null, 'codex', true))), /派活/);
+  assert.match(said(change('member', 'added', field('reportsTo', null, 'codex', true))), /派活/);
+  assert.equal(said(change('member', 'changed', field('positionId', '员工', '总监', true))), '比现在放宽');
+});
+
 test('transfer: a refusal says where in the file', () => {
   assert.equal(placeText('positions[1].name'), '第 2 个职位的“名字”：');
   assert.equal(placeText('positions[0].duties.items[2]'), '第 1 个职位的“具体职责”第 3 条：');
@@ -120,6 +164,26 @@ test('transfer: importing hangs on the confirmation alone, and the page then say
   assert.equal(source.match(/onConfirm\(pending\)/g)?.length, 1);
   assert.match(source, /org-import-confirm" disabled=\{!ready \|\| busy\} onClick=\{\(\) => void onConfirm\(pending\)\}/);
   assert.doesNotMatch(source, /dangerouslySetInnerHTML|Markdown/);
+  assert.match(source, /const text = exportText\(result\.value\);\s*download\(text\);\s*return fitsImport\(text\) \? undefined : setProblem\(ORG_TEXT\.exportTooLarge\)/);
+  assert.match(source, /useEffect\(\(\) => \{ list\.current\?\.focus\(/);
+  assert.match(source, /ref=\{list\} role="region"/);
+  assert.match(source, /const ready = mayImport\(changes, seen, enforced\);/);
+  assert.match(source, /\{enforcementText\(enforced\)\}/);
+  // Every comparison has a number of its own and the ticks belong to it (in a real page: scripts/verify-org-browser.py).
+  assert.match(source, /<ImportBody key=\{pending\.preview\}/);
+  assert.equal(source.match(/check: (result|again)\.value/g)?.length, 2);
+  assert.equal(source.match(/preview: \+\+previews\.current, [^}]*?check: (result|again)\.value/g)?.length, 2);
+  // Focus starts on the text, never on a button, and goes back to the button that opened it.
+  assert.equal(source.match(/data-autofocus/g)?.length, 1);
+  assert.match(source, /data-autofocus="" data-testid="org-import-changes"/);
+  assert.doesNotMatch(source, /autoFocus|initialFocus/);
+  assert.match(source, /returnFocus=\{\(\) => opener\.current\}/);
+  assert.match(source, /onKeyDown=\{\(e\) => \{ if \(e\.repeat && /);
+  // Unsaved edits: both buttons wait, and an answer that comes after an edit imports nothing.
+  assert.match(source, /data-testid="org-export" disabled=\{dirty \|\| busy\}/);
+  assert.match(source, /data-testid="org-import" disabled=\{dirty \|\| busy\}/);
+  assert.match(source, /if \(dirtyNow\.current\) return setProblem\(/);
+  assert.match(source, /const outcome = dirtyNow\.current \? null : await importFile\(/);
   assert.match(ORG_TEXT.imported, /职位限制：未生效/);
   assert.match(ORG_TEXT.importTurnsOff, /会关掉/);
 });
