@@ -14,7 +14,10 @@ export function Confetti({ area, seed, onDone }: { area: Bounds; seed: number; o
   const invalidate = useThree(s => s.invalidate);
   const mesh = useRef<THREE.InstancedMesh>(null);
   const elapsed = useRef(0);
-  const pieces = useMemo(() => confettiPieces(area, seed), [area, seed]);
+  // By the numbers, not the object: the office is planned anew at every change of a member, and a shower over the same
+  // area must go on, not start over.
+  const { minX, maxX, minZ, maxZ } = area;
+  const pieces = useMemo(() => confettiPieces({ minX, maxX, minZ, maxZ }, seed), [minX, maxX, minZ, maxZ, seed]);
   const scratch = useRef<{ pose: ConfettiPose; node: THREE.Object3D } | null>(null);
 
   const draw = (seconds: number) => {

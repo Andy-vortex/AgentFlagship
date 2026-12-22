@@ -1,5 +1,6 @@
 // Block U17, the 3D office at a milestone: who jumps, what the camera visits, and the confetti's two seconds.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { WorldMilestone } from '@agent-office/shared';
 import {
@@ -65,6 +66,11 @@ test('confetti: over its area, falling, above the floor, gone after two seconds;
     assert.equal(confettiPose(p, 0, pose).scale, 1);
     assert.equal(confettiPose(p, CONFETTI_SECONDS, pose).scale, 0);
   }
+});
+
+test('confetti: goes on when the office is planned anew over the same area (every change of a member does that)', () => {
+  const source = readFileSync(new URL('../../src/office3d/scene/Confetti.tsx', import.meta.url), 'utf8');
+  assert.match(source, /useMemo\(\(\) => confettiPieces\([^\n]*\), \[minX, maxX, minZ, maxZ, seed\]\)/, 'by the numbers, not the object');
 });
 
 test('jump: once, up and down again; a seated person cheers with the arms and barely leaves the chair', () => {
