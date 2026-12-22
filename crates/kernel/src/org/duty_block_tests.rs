@@ -97,7 +97,9 @@ const INVISIBLE: [char; 34] = [
 
 /// Nothing in `line` ends it, opens a section, a tag or a file reference, or is there unseen.
 fn safe(line: &str) -> bool {
-    !line.chars().any(|c| c.is_control() || "[]【】<>@\u{2028}\u{2029}".contains(c) || INVISIBLE.contains(&c))
+    !line.chars().any(|c| {
+        c.is_control() || "[]【】<>@".contains(c) || INVISIBLE.contains(&c) || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{E0000}'..='\u{E0FFF}')
+    })
 }
 
 // R8a acceptance: a note goes into the planning prompt, in the middle of a list with one line a member.
