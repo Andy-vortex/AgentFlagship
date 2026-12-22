@@ -2,7 +2,7 @@
 // item (confirm, buying, bought, failed). The flow state lives in ShopPanel; this only draws it.
 import React from 'react';
 import type { WorldCatalogItem } from '@agent-office/shared';
-import { Award, Check, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
+import { Award, Check, Coffee, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
 import { catalogArt } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
 import { formatCoinAmount } from './walletFormat.ts';
@@ -36,7 +36,7 @@ export function ShopArt({ item }: { item: WorldCatalogItem }) {
     return <span className="o3d-shop-art o3d-shop-art--placeholder" title="外观制作中，暂以默认样式显示"><ImageOff {...icon} /></span>;
   }
   const Icon = art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa
-    : art.place === 'face' ? Glasses : art.place === 'desk' ? Sprout : HardHat;
+    : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat;
   const tinted = art.kind === 'color' || art.kind === 'wearable';
   return (
     <span className="o3d-shop-art" aria-hidden="true" style={tinted ? { background: art.color, borderColor: 'transparent', color: inkOn(art.color) } : undefined}>

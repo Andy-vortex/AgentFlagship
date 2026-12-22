@@ -1188,6 +1188,38 @@ def scene_wings_night(s):
     run_scene(s, 'office3d-wings-night', body, console_ok=world_404)
 
 
+ACCESSORY_TEAM = ('gemini', 'goose', 'roo', 'codex', 'cursor', 'opencode', 'grok', 'droid', 'iflow', 'claude', 'qwen', 'kimi',
+                  'copilot', 'aider', 'codebuddy', 'amp', 'crush', 'cline', 'continue', 'warp')
+
+
+def accessory_looks(turn):
+    """Looks for the 20 stand-in people from the keys the build draws (ASSETS.json): two turns show every head, face and
+    hand key at least once. Those who stand at the board or rest in the lounge come first: they face the camera."""
+    keys = json.loads((root / 'packages/ui/public/models/ASSETS.json').read_text(encoding='utf-8'))['assetKeys']
+    slot = {p: [k for k in keys if k.startswith(p + '.')] for p in ('head', 'face', 'hand')}
+    n = len(ACCESSORY_TEAM) * turn
+    # Steps without a common divisor with the length of each list, so neighbours differ in everything.
+    return [{'agentId': who, 'equipment': {'head': slot['head'][(n + i) * 5 % len(slot['head'])], 'face': slot['face'][(n + i) * 3 % len(slot['face'])],
+                                           'hand': slot['hand'][(n + i) * 3 % len(slot['hand'])]}} for i, who in enumerate(ACCESSORY_TEAM)]
+
+
+def scene_accessories(s, turn):
+    """U12a: 20 stand-in people wearing headwear, something on the face and something in the hand (page switch
+    __AO_OFFICE3D_LOOKS__, set when the page opens). Everybody at a desk has put the thing down on it."""
+    def body(scene):
+        wings_open(s, 2)
+        s.shot(scene, f'office3d-accessories-{turn + 1}-L2-light-1440')
+        for key, zone in (('2', 'board'), ('4', 'lounge'), ('1', 'desks')):
+            wings_key_shot(s, scene, key, zone, f'office3d-accessories-{turn + 1}-{zone}-light-1440')
+        if turn == 0:
+            s.set_theme('dark')
+            wings_key_shot(s, scene, '4', 'lounge', 'office3d-accessories-1-lounge-dark-1440')
+            s.set_theme('light')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
+    run_scene(s, 'office3d-accessories', body, console_ok=world_404)
+
+
 # ── run ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 failed = False
@@ -1257,6 +1289,13 @@ with sync_playwright() as api:
             nt = Shots(browser, advice, None, 'window.__AO_OFFICE3D_CLOCK__ = 1290;window.__AO_OFFICE3D_TEAM__ = 20;', 'wings-night'); pages.append(nt)
             scene_wings_night(nt)
             nt.close()
+        if not only or 'office3d-accessories' in only:
+            for turn in (0, 1):
+                looks = json.dumps(accessory_looks(turn))
+                ac = Shots(browser, advice, None, clock + f'window.__AO_OFFICE3D_TEAM__ = 20;window.__AO_OFFICE3D_LOOKS__ = {looks};', f'accessories-{turn + 1}')
+                pages.append(ac)
+                scene_accessories(ac, turn)
+                ac.close()
         if not only or 'office3d-states' in only:
             states = Kernel('STATES'); kernels.append(states)
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)

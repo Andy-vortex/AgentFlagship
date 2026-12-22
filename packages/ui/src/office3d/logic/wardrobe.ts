@@ -12,6 +12,7 @@ export const PLACE_LABEL: Record<LookPlace, string> = {
   head: '头饰',
   face: '眼镜',
   desk: '工位摆件',
+  hand: '手持',
 };
 
 export interface WardrobeChoice {
