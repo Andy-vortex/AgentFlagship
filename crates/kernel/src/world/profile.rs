@@ -24,6 +24,9 @@ pub struct MemberFields {
     pub tone_preset: String,
     pub tone_text: String,
     pub catchphrase: String,
+    /// The aid the member is drawn with (`validate::MEMBER_AIDS`), `None` for none. A look and nothing
+    /// else: it is in no prompt (`persona.rs`) and nothing that hands out work reads it.
+    pub aid: Option<String>,
     /// 0 while never edited.
     pub revision: i64,
     /// `None` while never edited.
@@ -38,6 +41,7 @@ impl Default for MemberFields {
             tone_preset: "default".into(),
             tone_text: String::new(),
             catchphrase: String::new(),
+            aid: None,
             revision: 0,
             updated_at: None,
         }
@@ -52,12 +56,14 @@ impl MemberFields {
             && self.tone_preset == other.tone_preset
             && self.tone_text == other.tone_text
             && self.catchphrase == other.catchphrase
+            && self.aid == other.aid
     }
 }
 
 /// The stored profile of `agent_id`, `None` when it was never edited. Reading only; this is what
 /// the prompt's tone block (`persona.rs`) reads. Unknown members are not checked here.
 pub fn stored_member(conn: &Connection, agent_id: &str) -> ApiResult<Option<MemberFields>> {
+    let aid = stored_aid(conn, agent_id)?;
     Ok(conn
         .query_row(
             "SELECT display_name, character_key, tone_preset, tone_text, catchphrase, revision, updated_at FROM member_profiles WHERE agent_id = ?",
@@ -69,12 +75,37 @@ pub fn stored_member(conn: &Connection, agent_id: &str) -> ApiResult<Option<Memb
                     tone_preset: r.get(2)?,
                     tone_text: r.get(3)?,
                     catchphrase: r.get(4)?,
+                    aid,
                     revision: r.get(5)?,
                     updated_at: Some(r.get(6)?),
                 })
             },
         )
         .optional()?)
+}
+
+/// Where the aid of `agent_id` is kept: a row of `app_settings` (a JSON string), so it needs no column and an
+/// older kernel simply does not see it.
+fn aid_key(agent_id: &str) -> String {
+    format!("world_member_aid:{agent_id}")
+}
+
+/// The stored aid; anything this version does not know counts as none.
+fn stored_aid(conn: &Connection, agent_id: &str) -> ApiResult<Option<String>> {
+    let raw: Option<String> =
+        conn.query_row("SELECT value_json FROM app_settings WHERE key = ?", [aid_key(agent_id)], |r| r.get(0)).optional()?;
+    Ok(raw.and_then(|raw| serde_json::from_str::<String>(&raw).ok()).filter(|aid| validate::is_member_aid(aid)))
+}
+
+fn store_aid(conn: &Connection, agent_id: &str, aid: Option<&str>, now: i64) -> ApiResult<()> {
+    match aid {
+        Some(aid) => conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+            params![aid_key(agent_id), Value::from(aid).to_string(), now],
+        )?,
+        None => conn.execute("DELETE FROM app_settings WHERE key = ?", [aid_key(agent_id)])?,
+    };
+    Ok(())
 }
 
 /// Whether `agent_id` has a wallet (a balance row, written by its first ledger entry).
@@ -118,7 +149,7 @@ fn equipment(conn: &Connection, agent_id: &str) -> ApiResult<Map<String, Value>>
 }
 
 fn member_json(conn: &Connection, agent_id: &str, fields: &MemberFields, known: bool) -> ApiResult<Value> {
-    Ok(json!({
+    let mut member = json!({
         "agentId": agent_id,
         "displayName": fields.display_name,
         "characterKey": fields.character_key,
@@ -129,7 +160,12 @@ fn member_json(conn: &Connection, agent_id: &str, fields: &MemberFields, known: 
         "revision": fields.revision,
         "updatedAt": fields.updated_at,
         "known": known,
-    }))
+    });
+    // Present only for a member who has one.
+    if let Some(aid) = &fields.aid {
+        member["aid"] = json!(aid);
+    }
+    Ok(member)
 }
 
 /// `WorldMemberProfile` of `agent_id` with its equipment; `known` says whether the member is in
@@ -240,7 +276,7 @@ pub fn update_world(conn: &mut Connection, body: &Value) -> ApiResult<(Value, bo
 
 /// `PATCH /api/world/members/{agentId}`: changes the fields present in `body` (the parsed
 /// `UpdateMemberProfileRequest`) of `agent_id`; `displayName` or `characterKey` null restores the
-/// default. `characterKey` must be the id of a character item of the built-in catalog. `known`: the
+/// default and `aid` null means none. `characterKey` must be the id of a character item of the built-in catalog. `known`: the
 /// member is in the current agent list. Returns the `WorldMemberProfile` and whether it changed.
 ///
 /// Order of the checks: the path id and every field (400), then whether the member exists (404),
@@ -271,6 +307,12 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
     };
     let tone_text = body.get("toneText").map(|v| text_field(v, "语气补充", 0, validate::TONE_TEXT_MAX, INVALID_MEMBER)).transpose()?;
     let catchphrase = body.get("catchphrase").map(|v| text_field(v, "口头禅", 0, validate::CATCHPHRASE_MAX, INVALID_MEMBER)).transpose()?;
+    let aid = match body.get("aid") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(aid)) if validate::is_member_aid(aid) => Some(Some(aid.clone())),
+        Some(_) => return Err(invalid("辅具选项无效")),
+    };
     let expected = requested_revision(body, INVALID_MEMBER)?;
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -297,6 +339,9 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
     }
     if let Some(value) = catchphrase {
         next.catchphrase = value;
+    }
+    if let Some(value) = aid {
+        next.aid = value;
     }
     let changed = !next.same_content(&current);
     if changed {
@@ -325,6 +370,9 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
                 fields,
             )?;
+        }
+        if next.aid != current.aid {
+            store_aid(&tx, agent_id, next.aid.as_deref(), now)?;
         }
     }
     let member = member_json(&tx, agent_id, &next, known)?;
@@ -367,6 +415,37 @@ mod tests {
             params![format!("salary:r:{agent}"), agent],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn an_aid_is_stored_with_the_profile_and_is_in_no_prompt() {
+        let mut conn = util::test_conn("world-profile-aid");
+        let (plain, _) = patch(&mut conn, "codex", json!({ "displayName": "小码", "toneText": "温和" }), true).unwrap();
+        assert!(plain.get("aid").is_none(), "nobody has one unless somebody chose it");
+        let block = super::super::persona::block(&conn, "codex");
+        for (i, aid) in validate::MEMBER_AIDS.into_iter().enumerate() {
+            let (member, changed) = patch(&mut conn, "codex", json!({ "aid": aid }), true).unwrap();
+            assert_eq!((member["aid"].as_str(), changed, member["revision"].as_i64()), (Some(aid), true, Some(2 + i as i64)));
+            assert_eq!(super::super::persona::block(&conn, "codex"), block, "{aid} changes no prompt");
+        }
+        let last = validate::MEMBER_AIDS[validate::MEMBER_AIDS.len() - 1];
+        assert!(!patch(&mut conn, "codex", json!({ "aid": last }), true).unwrap().1, "the same one again changes nothing");
+        assert_eq!(member_profiles(&conn, &["codex".into(), "claude".into()]).unwrap()[0]["aid"], last);
+        assert!(member_profile(&conn, "claude", true).unwrap().unwrap().get("aid").is_none(), "only this member's");
+        for bad in [json!("wings"), json!(""), json!(1), json!([])] {
+            assert_eq!(refused(patch(&mut conn, "codex", json!({ "aid": bad }), true)), (400, "INVALID_MEMBER_PROFILE"));
+        }
+        // Other changes keep it; a stored word this version does not know counts as none.
+        assert_eq!(patch(&mut conn, "codex", json!({ "catchphrase": "好嘞" }), true).unwrap().0["aid"], last);
+        conn.execute("UPDATE app_settings SET value_json = '\"rocket\"' WHERE key = ?", [aid_key("codex")]).unwrap();
+        assert!(member_profile(&conn, "codex", true).unwrap().unwrap().get("aid").is_none());
+        patch(&mut conn, "codex", json!({ "aid": last }), true).unwrap();
+        let (none, changed) = patch(&mut conn, "codex", json!({ "aid": null }), true).unwrap();
+        assert!(changed && none.get("aid").is_none());
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM app_settings WHERE key LIKE 'world_member_aid:%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0);
+        // The first choice of a member never edited creates the profile like any other field.
+        assert_eq!(patch(&mut conn, "claude", json!({ "aid": "cane" }), true).unwrap().0["revision"], 1);
     }
 
     #[test]
@@ -602,7 +681,7 @@ mod tests {
         let items = super::super::catalog::catalog()["items"].as_array().cloned().unwrap();
         let characters: Vec<String> =
             items.iter().filter(|i| i["category"] == "character").map(|i| i["id"].as_str().unwrap().to_string()).collect();
-        assert_eq!(characters.len(), 8);
+        assert_eq!(characters.len(), 16);
         for (n, id) in characters.iter().enumerate() {
             let (member, changed) = patch(&mut conn, "codex", json!({ "characterKey": id }), true).unwrap();
             assert!(changed, "{id}");

@@ -33,8 +33,8 @@ interface CatalogItem {
 }
 interface Catalog { version: string; currency: { name: string }; items: CatalogItem[]; sets?: Array<{ id: string; name: string; description?: string }> }
 
-/** Items per category: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, block K6); 0 for the categories nothing is drawn for yet. */
-const COUNTS: Record<Category, number> = { character: 8, apparel: 67, gear: 0, furniture: 65, decor: 30, room: 6, facility: 0, pet: 0 };
+/** Items per category: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, block K6; characters, patterns and hoodies: 2027.3); 0 for the categories nothing is drawn for yet. */
+const COUNTS: Record<Category, number> = { character: 16, apparel: 87, gear: 0, furniture: 65, decor: 30, room: 6, facility: 0, pet: 0 };
 /** Who pays: apparel and gear the member; furniture, decor, rooms, facilities and pets the treasury; characters are free. */
 const PAYER: Record<Category, CatalogItem['payer']> = { character: 'free', apparel: 'member', gear: 'member', furniture: 'treasury', decor: 'treasury', room: 'treasury', facility: 'treasury', pet: 'treasury' };
 /** Price ranges of world-rulings.md 2 and ext-rulings.md part 3 point 3; characters cost nothing. */
@@ -44,8 +44,9 @@ const ROUTE_SLOTS = ['top', 'bottom', 'head', 'face', 'desk'];
 const APPAREL_SLOTS = ['top', 'bottom', 'head', 'face', 'desk', 'hand'];
 const GEAR_SLOTS = ['chair', 'monitor', 'deskset'];
 const DECOR_SLOTS = ['floor', 'wall', 'light', 'window'];
-/** The eight character models (packages/ui/public/models/characters), as catalog ids (design 4.6 point 3) and asset keys (world-rulings.md, B8). */
-const CHARACTERS = ['male-a', 'male-b', 'male-c', 'male-d', 'female-a', 'female-b', 'female-c', 'female-d'];
+/** The sixteen character models (packages/ui/public/models/characters), as catalog ids (design 4.6 point 3) and asset keys (world-rulings.md, B8). */
+const CHARACTERS = ['male-a', 'male-b', 'male-c', 'male-d', 'female-a', 'female-b', 'female-c', 'female-d',
+  'female-e', 'male-e', 'female-f', 'male-f', 'worker', 'male-g', 'robot', 'alien'];
 /** Design 6.2: ids and asset keys. */
 const ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/;
 const ASSET_KEY = /^([a-z0-9-]+)\.[a-z0-9-]+\.[a-z0-9-]+$/;
@@ -66,11 +67,11 @@ describe('GET /api/world/catalog', { skip }, () => {
     assert.ok(catalog.items.every(i => typeof i.name === 'string' && i.name.trim().length > 0), 'every item has a name');
   });
 
-  it('holds 8 characters, 67 apparel items, 65 furniture items, 30 decor items, 6 rooms and nothing that is not drawn yet', async t => {
+  it('holds 16 characters, 87 apparel items, 65 furniture items, 30 decor items, 6 rooms and nothing that is not drawn yet', async t => {
     const { catalog } = await catalogOf(t);
     const counts = Object.fromEntries(Object.keys(COUNTS).map(c => [c, catalog.items.filter(i => i.category === c).length]));
     assert.deepEqual(counts, COUNTS);
-    assert.equal(catalog.items.length, 176);
+    assert.equal(catalog.items.length, 204);
   });
 
   it('item ids and asset keys are unique; ids are `[a-z0-9]+(.[a-z0-9-]+)+`, asset keys `<slot or category>.<item>.<variant>`', async t => {
@@ -87,7 +88,7 @@ describe('GET /api/world/catalog', { skip }, () => {
     }
   });
 
-  it('the eight characters are free: character.<model> with asset key character.<model>.default', async t => {
+  it('the sixteen characters are free: character.<model> with asset key character.<model>.default', async t => {
     const { catalog } = await catalogOf(t);
     const characters = catalog.items.filter(i => i.category === 'character');
     assert.deepEqual(characters.map(i => i.id).sort(), CHARACTERS.map(c => 'character.' + c).sort());

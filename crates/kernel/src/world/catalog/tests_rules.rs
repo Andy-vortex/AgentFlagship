@@ -70,13 +70,22 @@ fn pet_item() -> Value {
 }
 
 #[test]
-fn the_2027_2_items_use_the_new_fields_where_they_belong() {
+fn the_2027_3_items_use_the_new_fields_where_they_belong() {
     let loaded_catalog = load().unwrap();
     assert!(check(loaded_catalog).is_empty());
-    assert_eq!(loaded_catalog.items.len(), 176);
-    assert!(loaded_catalog.sets.is_none());
+    assert_eq!(loaded_catalog.items.len(), 204);
+    // Seven outfits (block U12b): each is made of things to wear in different places, so it can be worn as a whole.
+    let sets = loaded_catalog.sets.as_ref().unwrap();
+    assert_eq!(sets.len(), 7);
+    for set in sets {
+        let pieces: Vec<_> = loaded_catalog.items.iter().filter(|i| i.sets.iter().flatten().any(|s| *s == set.id)).collect();
+        assert!(pieces.len() >= 3, "{} has {} pieces", set.id, pieces.len());
+        let slots: std::collections::BTreeSet<String> = pieces.iter().map(|i| format!("{:?}", i.slot)).collect();
+        assert_eq!(slots.len(), pieces.len(), "{}: two pieces for one place", set.id);
+    }
     for item in &loaded_catalog.items {
-        assert!(item.availability.is_none() && item.sets.is_none() && item.decorative.is_none());
+        assert!(item.availability.is_none() && item.decorative.is_none());
+        assert!(item.sets.is_none() || item.category == Category::Apparel, "{}", item.id);
         assert_eq!(item.zone.is_some(), item.category == Category::Furniture, "{}", item.id);
     }
     for cat in [Category::Gear, Category::Facility, Category::Pet] {
@@ -301,7 +310,11 @@ fn decorative_and_zone_belong_to_furniture() {
 #[test]
 fn sets_are_defined_once_and_hold_two_items() {
     let mut value = source_value();
-    value["sets"] = serde_json::json!([{ "id": "cozy-lounge", "name": "温馨休息区", "description": "沙发、茶几和落地灯" }]);
+    // Besides the sets the catalog has.
+    value["sets"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({ "id": "cozy-lounge", "name": "温馨休息区", "description": "沙发、茶几和落地灯" }));
     at(&mut value, "furniture.radio")["sets"] = serde_json::json!(["cozy-lounge"]);
     at(&mut value, "furniture.speaker")["sets"] = serde_json::json!(["cozy-lounge"]);
     assert!(parse_and_check(&value.to_string()).is_ok());

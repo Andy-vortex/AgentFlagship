@@ -3519,6 +3519,17 @@
         "catchphrase": {
           "type": "string"
         },
+        "aid": {
+          "enum": [
+            "wheelchair-blue",
+            "wheelchair-coral",
+            "wheelchair-power",
+            "cane",
+            "white-cane",
+            "crutch",
+            "hearing-aid"
+          ]
+        },
         "equipment": {
           "type": "object",
           "properties": {
