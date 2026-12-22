@@ -530,6 +530,9 @@
 }
 .o3d-shop-item__main { display: flex; align-items: flex-start; gap: var(--o3d-space-2); }
 .o3d-shop-item__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.o3d-shop-item__actions { flex: none; display: flex; flex-direction: column; align-items: stretch; gap: var(--o3d-space-1); }
+.o3d-shop-item__actions .o3d-btn { justify-content: center; }
+.o3d-shop-item__trying { margin: 0; }
 .o3d-shop-item__name { font-size: var(--ao-fs-body); font-weight: 600; }
 .o3d-shop-item__kind { font-weight: 400; color: var(--ao-text-muted); font-size: var(--ao-fs-caption); }
 .o3d-shop-item__state { font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); }
@@ -635,6 +638,7 @@
 .o3d-decor-choices { display: flex; flex-wrap: wrap; gap: var(--o3d-space-1); padding-top: var(--o3d-space-1); }
 .o3d-decor-choices .o3d-btn[aria-pressed='true'],
 .o3d-storage-zones .o3d-btn[aria-pressed='true'] { background: var(--ao-bg-active); border-color: var(--ao-border-accent); font-weight: 600; }
+.o3d-decor-thumb { flex: none; width: 24px; height: 24px; border-radius: 6px; border: 1px solid var(--ao-border-hairline); }
 .o3d-storage-zones { display: flex; flex-wrap: wrap; gap: var(--o3d-space-1); }
 .o3d-problem { color: var(--o3d-wait); }
 .o3d-notice {
@@ -651,5 +655,6 @@
   font-size: var(--ao-fs-body);
   line-height: 1.5;
 }
-/* Always there for screen readers to hear a change, seen only with something to say. */
-.o3d-notice:not(:has(button)) { visibility: hidden; padding: 0; border: 0; box-shadow: none; }
+/* Always there for screen readers to hear a change (so clipped away, never display or visibility), seen only with
+   something to say. */
+.o3d-notice:not(:has(button)) { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); box-shadow: none; }

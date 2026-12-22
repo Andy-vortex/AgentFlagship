@@ -96,11 +96,12 @@ test('disconnected: the notice says what is shown and balances its two lines (no
 });
 
 // ── 4. Expansion banner ─────────────────────────────────────────────────────────────────────────────
-test('expansion banner: says it was bought, not that the room already looks bigger', () => {
+test('expansion banner: says it was bought and that the office is bigger now, as the 3D office draws it', () => {
   for (const s of [expansionSentence('大开间'), expansionSentence('')]) {
     assert.ok(!/完成了/.test(s), s);
     assert.match(s, /买下/);
-    assert.match(s, /还没|暂时/);
+    assert.match(s, /变大了/);
+    assert.doesNotMatch(s, /画不出来|看起来不变/);
   }
   assert.match(expansionSentence('大开间'), /大开间/);
   assert.ok(MILESTONE_SHOW_MS >= 5000 && MILESTONE_SHOW_MS <= 15000);

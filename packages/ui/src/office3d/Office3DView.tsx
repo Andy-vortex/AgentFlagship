@@ -33,6 +33,7 @@ import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useOfficePositions } from './hooks/useOfficePositions';
 import { rereadDemoLooks, useMemberProfiles } from './hooks/useMemberProfile';
+import { useRoomDecor } from './hooks/useRoomDecor';
 import { useWorldLooks } from './hooks/useWorldLooks';
 import { useArrangement } from './hooks/useArrangement';
 import { useLocalMinutes, useReducedMotion, useVisible } from './hooks/useEnvironment';
@@ -126,6 +127,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   // Shop and wardrobe (B15): only with a ready world; at most one panel at a time.
   const worldReady = useWorldStore(s => s.status === 'ready');
   const shopOpen = useShopEntry(s => s.shopOpen) && worldReady;
+  const tryMember = useShopEntry(s => (s.shopOpen ? s.tryMember : null));
+  const [arrangePage, setArrangePage] = useState<'furniture' | 'decor'>('furniture');
   const shopSeq = useShopEntry(s => s.seq);
   const [wardrobeId, setWardrobeId] = useState<string | null>(null);
   const shopBtnRef = useRef<HTMLButtonElement>(null);
@@ -193,10 +196,11 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);
   const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
     .map(p => ({ id: p.piece.id, model: p.piece.model, at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
-  // What is put up in the room (block U3): nothing until the kernel keeps the choice (block U0 passes it to
-  // officeDecorOf); the screenshot driver may set window.__AO_OFFICE3D_DECOR__.
+  // What is put up in the room: the kernel's choice (hooks/useRoomDecor.ts); the screenshot driver may set
+  // window.__AO_OFFICE3D_DECOR__ instead.
+  const roomDecor = useRoomDecor();
   const [decorChoice, setDecorChoice] = useState(() => decorOverride(typeof window === 'undefined' ? undefined : window));
-  const decor = useMemo(() => officeDecorOf(decorChoice), [decorChoice]);
+  const decor = useMemo(() => officeDecorOf(decorChoice ?? roomDecor), [decorChoice, roomDecor]);
   useEffect(() => {
     if (!benchOverride(window)) return;
     const reread = () => {
@@ -209,7 +213,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const lightingMode = arrangement.config.lightingMode;
   const light = useMemo(() => decorLight(lightAt(minutes, lightingMode, dark ? 'dark' : 'light'), lightingMode, decor.light), [minutes, lightingMode, dark, decor]);
   const sky = useMemo(() => skyAt(minutes), [minutes]);
-  const arrangeNow = useCallback(() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArranging(true); }, []);
+  const arrangeNow = useCallback(() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArrangePage('furniture'); setArranging(true); }, []);
   const waitingCount = members.filter(m => m.activity === 'waitingUser').length;
 
   // Any change of what people do, of the room or a touch of the user wakes the looping animations for a while.
@@ -437,7 +441,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               quality={quality}
               visible={visible}
               reducedMotion={reducedMotion}
-              selectedId={openId ?? wardrobeMember}
+              selectedId={openId ?? wardrobeMember ?? tryMember}
               resetToken={resetToken}
               insetRight={selected || arranging ? PANEL_INSET : sidePanel && viewWidth >= WIDE_MIN ? WIDE_INSET : 0}
               insetTop={toolbarBottom}
@@ -490,7 +494,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
                 aria-label="布置办公室"
                 title="布置办公室"
                 aria-pressed={arranging}
-                onClick={() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArranging(v => !v); }}
+                onClick={() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArrangePage('furniture'); setArranging(v => !v); }}
               >
                 <LayoutGrid size={13} aria-hidden="true" /><span className="o3d-toolbar__label">布置办公室</span>
               </button>
@@ -574,12 +578,12 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       {worldReady && !broken && <LayoutNotice names={upkeep.putAway} onArrange={arrangeNow} onDismiss={upkeep.dismiss} />}
       {card}
       {arranging && !card && (
-        <ArrangePanel arrangement={arrangement} onClose={() => setArranging(false)} plan={layout.plan} furniture={worldReady ? furniture.rows : null}
+        <ArrangePanel arrangement={arrangement} onClose={() => setArranging(false)} plan={layout.plan} furniture={worldReady ? furniture.rows : null} startPage={arrangePage}
           onOpenShop={tab => openShop({ tab })} />
       )}
       {shopOpen && (
         <ShopPanel onClose={closeShop} returnTo={shopBtnRef} defaultMemberId={openId}
-          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={() => { closeShop(); setArranging(true); }} />
+          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={page => { closeShop(); setArrangePage(page); setArranging(true); }} visibleIds={shown.map(m => m.id)} />
       )}
       {wardrobeMember && !broken && (
         <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={setWardrobeId} onClose={() => setWardrobeId(null)}

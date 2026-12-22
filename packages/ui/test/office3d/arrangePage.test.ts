@@ -44,6 +44,12 @@ test('refused changes: one line for all that another page overtook, one with the
     '「I.W」没换上：满了。',
   ]);
   assert.deepEqual(refusalLines([], String, String), []);
+  // A piece that stood there already was being moved.
+  const move = (id: string, conflict: boolean): LayoutRefusal => ({ ...place(id, conflict), moving: true });
+  assert.deepEqual(refusalLines([place('a', true), move('b', true), move('c', false)], id => id.toUpperCase(), () => '满了。'), [
+    '布置刚在别处改过，已换成最新的样子；「I.A」没摆上，「I.B」没挪成，看一眼再摆。',
+    '「I.C」没挪成：满了。',
+  ]);
 });
 
 test('store room: every word must be in the name or a tag; kinds are offered only when there are several', () => {
@@ -63,9 +69,10 @@ test('装修: per place the default and one entry per owned item; the copy in us
   const decor = (id: string, slot: 'floor' | 'wall') => item(id, { category: 'decor', decorSlot: slot, assetKey: 'nothing.draws.this' });
   const own = (id: string, itemId: string, owner: OwnedItem['owner'] = 'treasury'): OwnedItem => ({ id, itemId, owner, acquiredAt: 0 } as OwnedItem);
   const catalog = { items: [decor('d.oak', 'floor'), decor('d.tile', 'floor'), decor('d.mint', 'wall'), item('f.sofa')] };
-  const places = decorPlaces([own('1', 'd.oak'), own('2', 'd.oak'), own('3', 'd.tile'), own('4', 'f.sofa')], catalog, { floor: { ownedId: '2', itemId: 'd.oak', assetKey: 'k' } });
+  const places = decorPlaces([own('1', 'd.oak'), own('2', 'd.oak'), own('3', 'd.tile'), own('4', 'f.sofa'), own('5', 'd.mint', 'member:a')], catalog, { floor: { ownedId: '2', itemId: 'd.oak', assetKey: 'k' } });
   assert.deepEqual(places.map(p => [p.slot, p.label, p.isDefault]), [['floor', '地板', false], ['wall', '墙面', true]]);
   assert.deepEqual(places[0].choices.map(c => [c.ownedId, c.inUse, c.placeholder]), [['2', true, true], ['3', false, true]]);
+  assert.deepEqual(places[1].choices, [], 'only what the company owns, never a member\'s');
   assert.equal(unusedDecor(places), 1);
   assert.deepEqual(decorPlaces([], { items: [] }, {}), []);
   assert.equal(DECOR_SLOTS.length, 4);

@@ -26,6 +26,8 @@ export interface LayoutRefusal {
   change: LayoutChange;
   error: WorldApiError;
   conflict: boolean;
+  /** A piece that already stood in the office: it was being moved, not put out. */
+  moving?: true;
 }
 
 /** How one change ended. replaced: a newer change of the same thing took its place; dropped: another world. */
@@ -54,6 +56,8 @@ export interface LayoutIo {
   send(change: LayoutChange, revision: number): Promise<WorldResult<WorldLayoutResponse>>;
   /** Revision of the newest layout from the kernel. */
   revision(): number;
+  /** Whether a piece stands in the newest layout from the kernel. */
+  stands(ownedId: string): boolean;
   /** The new save state, with the kernel's new layout when one was answered: shown together, in one step. */
   publish(state: LayoutSaveState, layout?: WorldLayout): void;
   /** Reads the world again. */
@@ -153,7 +157,9 @@ export function createLayoutQueue(io: LayoutIo, options: { retryMs?: readonly nu
       failed = false;
       retries = 0;
       // Named once per piece: a newer change of the same piece may have been waiting behind the refused one.
-      const told = new Map(gone.filter((e) => !e.quiet).map((e) => [layoutTarget(e.change), { change: e.change, error, conflict }]));
+      const told = new Map(gone.filter((e) => !e.quiet).map((e) => [layoutTarget(e.change), {
+        change: e.change, error, conflict, ...(e.change.kind === 'place' && io.stands(e.change.ownedId) ? { moving: true as const } : {}),
+      }]));
       refused = [...refused, ...told.values()];
       publish();
       await io.reload();

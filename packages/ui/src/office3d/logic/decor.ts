@@ -5,8 +5,8 @@
 //
 // Rules: a key this build does not know, or that belongs to another place, means "as built" for that place,
 // never an error (a catalog newer than the UI still renders). Owning decor does not put it up: the room changes
-// only with a choice (design 2.4), and until the kernel keeps that choice (blocks K3 and U0) there is none, so
-// real users see the room as built. `officeDecorOf` is THE one place where the choice comes in.
+// only with a choice (design 2.4), which the kernel keeps (`layout.decor`, hooks/useRoomDecor.ts). `officeDecorOf` is THE
+// one place where the choice comes in.
 import type { DecorSlot } from '@agent-office/shared/world';
 import type { Office3DLightingMode } from '@agent-office/shared';
 import { hexToRgb, luminance } from './contrast.ts';
@@ -130,8 +130,8 @@ export const DEFAULT_DECOR: Readonly<OfficeDecor> = Object.freeze({ floor: null,
 export type DecorChoice = Partial<Record<DecorSlot, unknown>>;
 
 /**
- * THE one place that turns a choice into the room's decor. Block U0 passes the kernel's `layout.decor` here (its
- * owned ids turned into asset keys with the catalog) and nowhere else. Nothing chosen: DEFAULT_DECOR itself.
+ * THE one place that turns a choice into the room's decor: the keys of the kernel's `layout.decor`
+ * (hooks/useRoomDecor.ts) come in here and nowhere else. Nothing chosen: DEFAULT_DECOR itself.
  */
 export function officeDecorOf(choice: DecorChoice | null | undefined): OfficeDecor {
   if (!choice || typeof choice !== 'object') return DEFAULT_DECOR;

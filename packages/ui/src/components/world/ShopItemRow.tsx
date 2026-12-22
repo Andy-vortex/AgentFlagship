@@ -5,6 +5,7 @@ import type { WorldCatalogItem } from '@agent-office/shared';
 import { Award, Check, Coffee, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
 import { catalogArt } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
+import { DecorThumb } from '../../office3d/ui/DecorThumb';
 import { formatCoinAmount } from './walletFormat.ts';
 import { canStartPurchase, equipRoute, equipSoonText, ownedCountText, payerKindText, slotLabel, statusText, type PurchaseFailureText, type ShopItemStatus } from './shopModel.ts';
 
@@ -28,13 +29,14 @@ function inkOn(color: string): string {
   return contrastRatio(bg, [31, 34, 40]) >= contrastRatio(bg, [255, 255, 255]) ? '#1f2228' : '#ffffff';
 }
 
-/** The picture of an item: its colour, an icon of its kind, or a dashed placeholder when this build has none. */
+/** The picture of an item: its colour, a piece of the decor, an icon of its kind, or a dashed placeholder when this build has none. */
 export function ShopArt({ item }: { item: WorldCatalogItem }) {
   const art = catalogArt(item);
   const icon = { size: 14, 'aria-hidden': true } as const;
   if (art.kind === 'placeholder') {
     return <span className="o3d-shop-art o3d-shop-art--placeholder" title="外观制作中，暂以默认样式显示"><ImageOff {...icon} /></span>;
   }
+  if (art.kind === 'decor') return <DecorThumb decor={art.decor} className="o3d-shop-art" />;
   const Icon = art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa
     : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat;
   const tinted = art.kind === 'color' || art.kind === 'wearable';
@@ -55,6 +57,8 @@ interface RowProps {
   inFlight: boolean;
   /** Another item is being bought: this 买 waits (disabled), described by the element with this id. */
   waitNoteId?: string | null;
+  /** Showing it in the office without buying (试穿 / 看看效果); absent for what cannot be shown that way. */
+  preview?: { label: string; on: boolean; note: string; /** Why it cannot be shown now. */ blocked: string | null; toggle: () => void };
   onBuy: () => void;
   onConfirm: () => void;
   onCancel: () => void;
@@ -63,7 +67,7 @@ interface RowProps {
   onWardrobe?: () => void;
 }
 
-export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFlight, waitNoteId, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
+export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
   const state = statusText(status, currency);
   const ownedLabel = ownedCountText(ownedCount);
   const kind = item.category === 'apparel' || item.category === 'gear' ? slotLabel(item.slot) : null;
@@ -92,6 +96,7 @@ export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFl
             )}
           </div>
         </div>
+        <div className="o3d-shop-item__actions">
         {(status.kind === 'owned' || status.kind === 'equipped') ? (
           <span className="o3d-shop-item__badge"><Check size={12} aria-hidden="true" />{ownedLabel ?? '已拥有'}</span>
         ) : status.kind === 'reward' ? (
@@ -109,7 +114,23 @@ export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFl
             {busy ? <><Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />正在买</> : '买'}
           </button>
         )}
+        {preview && (
+          <button
+            type="button"
+            className="o3d-btn o3d-btn--quiet"
+            data-testid="shop-try"
+            aria-pressed={preview.on}
+            aria-disabled={preview.blocked ? true : undefined}
+            aria-label={`${preview.on ? '不看了：' : ''}${preview.label}${item.name}`}
+            title={preview.blocked ?? '只是看看，不会保存'}
+            onClick={preview.blocked ? undefined : preview.toggle}
+          >
+            {preview.on ? '不看了' : preview.label}
+          </button>
+        )}
+        </div>
       </div>
+      {preview?.on && <p className="o3d-panel__note o3d-shop-item__trying" role="status" data-testid="shop-trying">{preview.note}</p>}
       {flow && <FlowBox item={item} flow={flow} onConfirm={onConfirm} onCancel={onCancel} onEquip={onEquip} onArrange={onArrange} onWardrobe={onWardrobe} />}
     </li>
   );
@@ -157,7 +178,7 @@ function FlowBox({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardro
       {flow.balanceText && <p className="o3d-shop-flow__text" data-testid="shop-result-balance">{flow.balanceText}</p>}
       {soon && <p className="o3d-shop-flow__text" id={`${item.id}-equip-soon`}>{equipSoonText(item.slot)}</p>}
       {onEquip && flow.ownedId && (
-        equip === 'done' ? <p className="o3d-shop-flow__text">{item.category === 'gear' ? '已经用上了。' : '已经穿上了。'}</p>
+        equip === 'done' ? <p className="o3d-shop-flow__text">{item.category === 'gear' ? '已经用上了。' : item.category === 'decor' ? '已经换上了，办公室里的每个窗口都一样。' : '已经穿上了。'}</p>
           : typeof equip === 'object' ? <p className="o3d-shop-flow__text">{equip.failed}</p>
           : <p className="o3d-shop-flow__text">现在换上？</p>
       )}
@@ -173,7 +194,7 @@ function FlowBox({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardro
           </button>
         )}
         {onWardrobe && <button type="button" className="o3d-btn" onClick={onWardrobe}>去换装</button>}
-        {item.category === 'furniture' && onArrange && <button type="button" className="o3d-btn" onClick={onArrange}>去布置</button>}
+        {(item.category === 'furniture' || item.category === 'decor') && onArrange && <button type="button" className="o3d-btn" onClick={onArrange}>去布置</button>}
         <button type="button" className="o3d-btn" data-testid="shop-result-ok" data-flow-focus={onEquip && flow.ownedId && equip !== 'done' ? undefined : true} onClick={onCancel}>好的</button>
       </div>
     </div>

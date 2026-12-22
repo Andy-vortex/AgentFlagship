@@ -129,13 +129,12 @@ export function inventoryBefore(inventory: readonly OwnedItem[], acquired: reado
 }
 
 /**
- * The note's one sentence. It says the expansion was bought; the room is not drawn bigger in this version
- * (the 3D office has no expansion yet), so it must not read as if the office already looks different.
+ * The note's one sentence. The 3D office draws the bigger room as soon as it is bought.
  */
 export function expansionSentence(itemName: string): string {
   const name = itemName.trim();
   const what = !name ? '第一次扩建' : name.includes('扩建') ? `「${name}」` : `第一次扩建「${name}」`;
-  return `公司买下了${what}。新房间这一版还画不出来，办公室暂时看起来不变。`;
+  return `公司买下了${what}。办公室变大了，去 3D 办公室看看。`;
 }
 
 /** How long the expansion note stays on screen (longer while hovered or focused); screen readers keep it. */

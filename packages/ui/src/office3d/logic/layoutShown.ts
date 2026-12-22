@@ -1,7 +1,7 @@
 // The office's furniture as 「布置办公室」 and the scene show it (block U5): what the kernel's layout says
 // (/api/world/layout), plus the pieces an older version arranged in the 3D settings that have not been moved
 // over yet (logic/legacyPlacements.ts), so nothing the user arranged is ever missing in between. And the words
-// for what the kernel did not take. Pure; test/office3d/layoutShown.test.ts.
+// for what the kernel did not take. Pure; test/office3d/arrangePage.test.ts.
 import type { FurniturePlacement, FurnitureRotation, WorldLayout } from '@agent-office/shared';
 import type { LayoutRefusal } from '../../world/layoutQueue.ts';
 import type { FurnitureRow } from './companyFurniture.ts';
@@ -47,9 +47,12 @@ export function refusalLines(refused: readonly LayoutRefusal[], nameOf: (itemId:
   const name = (r: LayoutRefusal) => ('itemId' in r.change ? nameOf(r.change.itemId) : '默认装修');
   const lines: string[] = [];
   const overtaken = refused.filter(r => r.conflict);
-  if (overtaken.length) lines.push(`布置刚在别处改过，已换成最新的样子；${piecesText(overtaken.map(name))}没摆上，看一眼再摆。`);
+  if (overtaken.length) {
+    const told = [[overtaken.filter(r => !r.moving), '没摆上'], [overtaken.filter(r => r.moving), '没挪成']] as const;
+    lines.push(`布置刚在别处改过，已换成最新的样子；${told.filter(([list]) => list.length).map(([list, what]) => piecesText(list.map(name)) + what).join('，')}，看一眼再摆。`);
+  }
   for (const r of refused.filter(x => !x.conflict)) {
-    const what = r.change.kind === 'place' ? '没摆上' : r.change.kind === 'putAway' ? '没收回' : '没换上';
+    const what = r.change.kind === 'place' ? (r.moving ? '没挪成' : '没摆上') : r.change.kind === 'putAway' ? '没收回' : '没换上';
     lines.push(`「${name(r)}」${what}：${reasonOf(r)}`);
   }
   return lines;
