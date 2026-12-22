@@ -515,12 +515,7 @@ export function isKernelProcessEntry(entry, platform = process.platform) {
 
 function listLinuxProcesses() {
   const result = [];
-  let entries;
-  try {
-    entries = fs.readdirSync('/proc');
-  } catch {
-    return result;
-  }
+  const entries = fs.readdirSync('/proc');
   for (const name of entries) {
     if (!/^\d+$/.test(name)) continue;
     const pid = Number(name);
@@ -553,73 +548,87 @@ function listLinuxProcesses() {
       // Process may have exited mid-scan.
     }
   }
+  if (result.length === 0) throw new Error('/proc 里认不出任何进程');
   return result;
 }
 
-function listDarwinProcesses() {
+/**
+ * How long the command that lists the processes may take. It only ends a hang, it is no measure of the
+ * app: on windows-2025 PowerShell usually answers in about 2 s, but has taken 8 s and once more than 10.
+ */
+const PROCESS_LIST_TIMEOUT_MS = { win32: 60_000, darwin: 5_000 };
+
+/** What `command` prints; throws, saying which it was, when it cannot be run, is too slow, fails or prints nothing. */
+function runProcessList(command, args, { timeoutMs, exec = execFileSync }) {
+  let text;
   try {
-    const raw = execFileSync('ps', ['-axo', 'pid=,ppid=,comm='], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5000,
+    text = exec(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: timeoutMs });
+  } catch (error) {
+    if (error?.code === 'ETIMEDOUT') throw new Error(`${command} 在 ${timeoutMs} ms 内没有回答`, { cause: error });
+    if (error?.code) throw new Error(`${command} 没有运行成（${error.code}）`, { cause: error });
+    const said = String(error?.stderr ?? '').trim().slice(0, 500);
+    throw new Error(`${command} 运行失败（code=${error?.status}, signal=${error?.signal}）: ${said || '没有错误输出'}`, { cause: error });
+  }
+  if (text.trim() === '') throw new Error(`${command} 的输出为空`);
+  return text;
+}
+
+function listDarwinProcesses(limits) {
+  const raw = runProcessList('ps', ['-axo', 'pid=,ppid=,comm='], limits);
+  const result = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    const command = match[3];
+    result.push({
+      pid,
+      ppid,
+      name: path.posix.basename(command),
+      executablePath: command,
+      command,
     });
-    const result = [];
-    for (const line of raw.split(/\r?\n/)) {
-      const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
-      if (!match) continue;
-      const pid = Number(match[1]);
-      const ppid = Number(match[2]);
-      const command = match[3];
-      result.push({
-        pid,
-        ppid,
-        name: path.posix.basename(command),
-        executablePath: command,
-        command,
-      });
-    }
-    return result;
-  } catch {
-    return [];
   }
+  if (result.length === 0) throw new Error(`ps 的输出里认不出任何进程: ${JSON.stringify(raw.slice(0, 200))}`);
+  return result;
 }
 
-function listWindowsProcesses() {
+function listWindowsProcesses(limits) {
+  const script =
+    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress';
+  const raw = runProcessList('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], limits);
+  let parsed;
   try {
-    const script =
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress';
-    const raw = execFileSync(
-      'powershell',
-      ['-NoProfile', '-NonInteractive', '-Command', script],
-      {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        windowsHide: true,
-        timeout: 10_000,
-      },
-    ).trim();
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    const items = Array.isArray(parsed) ? parsed : [parsed];
-    return items
-      .filter((item) => item && Number.isInteger(item.ProcessId) && Number.isInteger(item.ParentProcessId))
-      .map((item) => ({
-        pid: item.ProcessId,
-        ppid: item.ParentProcessId,
-        name: String(item.Name ?? ''),
-        executablePath: String(item.ExecutablePath ?? ''),
-        command: String(item.ExecutablePath ?? item.Name ?? ''),
-      }));
-  } catch {
-    return [];
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`powershell 的输出不是 JSON: ${JSON.stringify(raw.slice(0, 200))}`, { cause: error });
   }
+  const items = Array.isArray(parsed) ? parsed : [parsed];
+  const result = items
+    .filter((item) => item && Number.isInteger(item.ProcessId) && Number.isInteger(item.ParentProcessId))
+    .map((item) => ({
+      pid: item.ProcessId,
+      ppid: item.ParentProcessId,
+      name: String(item.Name ?? ''),
+      executablePath: String(item.ExecutablePath ?? ''),
+      command: String(item.ExecutablePath ?? item.Name ?? ''),
+    }));
+  if (result.length === 0) throw new Error(`powershell 的输出里认不出任何进程: ${JSON.stringify(raw.slice(0, 200))}`);
+  return result;
 }
 
-export function listSystemProcesses(platform = process.platform) {
+/**
+ * Every process of this machine. Throws with the reason when they cannot be read: an empty list would
+ * say that a process is not there, which nobody has looked at. `limits.timeoutMs` is how long the
+ * command may take (Linux reads /proc and runs none); `limits.exec` stands in for it in tests.
+ */
+export function listSystemProcesses(platform = process.platform, limits = {}) {
+  const asked = { ...limits, timeoutMs: limits.timeoutMs ?? PROCESS_LIST_TIMEOUT_MS[platform] };
   if (platform === 'linux') return listLinuxProcesses();
-  if (platform === 'darwin') return listDarwinProcesses();
-  if (platform === 'win32') return listWindowsProcesses();
-  return [];
+  if (platform === 'darwin') return listDarwinProcesses(asked);
+  if (platform === 'win32') return listWindowsProcesses(asked);
+  throw new Error(`不会读 ${platform} 的进程列表`);
 }
 
 /**
@@ -648,7 +657,13 @@ export function killProcessTree(rootPid, options = {}) {
     return;
   }
 
-  const snapshot = listProcesses(platform);
+  let snapshot = [];
+  try {
+    snapshot = listProcesses(platform);
+  } catch (error) {
+    // This is cleaning up: end at least the root, and keep the error that led here.
+    console.error(`[verify-packaged-app] 收尾时读不到进程列表，只结束 PID=${rootPid}，它的后代进程可能还在: ${error.message}`);
+  }
   const descendants = findDescendantProcesses(rootPid, snapshot);
   // Kill descendants in reverse BFS order (leaves first), then root.
   for (const proc of descendants.reverse()) {
@@ -784,12 +799,15 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   const readMemory = options.readMemory ?? treeMemory;
   const logDir = options.logDir ? path.resolve(options.logDir) : null;
   const listProcesses = options.listProcesses ?? listSystemProcesses;
+  const processListTimeoutMs = options.processListTimeoutMs ?? PROCESS_LIST_TIMEOUT_MS[platform] ?? Infinity;
   const createCdp = options.createCdp ?? ((url) => new CdpClient(url));
   const sendSignal = options.sendSignal ?? ((pid, signal) => process.kill(pid, signal));
 
   const startedAt = Date.now();
   const overallDeadline = startedAt + totalTimeoutMs + idleMs;
   const remainingMs = () => Math.max(0, overallDeadline - Date.now());
+  // Never 0, which would mean no limit.
+  const readProcesses = () => listProcesses(platform, { timeoutMs: Math.max(1, Math.floor(Math.min(processListTimeoutMs, remainingMs()))) });
 
   let currentStep = 'resolve-executable';
   const resolved = options.spawnPlan
@@ -881,6 +899,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   let failedError = null;
   const startup = {};
   let memory = null;
+  let memoryReason = null;
 
   const ensureNotTimedOut = () => {
     if (Date.now() >= overallDeadline) {
@@ -1107,7 +1126,13 @@ export async function verifyPackagedApp(targetDir, options = {}) {
     if (!appPid) {
       throw new Error(`步骤 [${currentStep}] 无法获取应用主进程 PID`);
     }
-    const descendants = findDescendantProcesses(appPid, listProcesses(platform));
+    let processes;
+    try {
+      processes = readProcesses();
+    } catch (err) {
+      throw new Error(`步骤 [${currentStep}] 读不到进程列表，无法判断内核子进程是否在运行: ${err.message}${tailText()}`, { cause: err });
+    }
+    const descendants = findDescendantProcesses(appPid, processes);
     kernelPids = descendants
       .filter((proc) => isKernelProcessEntry(proc, platform))
       .map((proc) => proc.pid);
@@ -1125,8 +1150,12 @@ export async function verifyPackagedApp(targetDir, options = {}) {
         ensureAppAlive();
         await sleep(Math.min(250, Math.max(1, idleUntil - Date.now())));
       }
-      const tree = [appPid, ...findDescendantProcesses(appPid, listProcesses(platform)).map((proc) => proc.pid)];
-      memory = readMemory(tree, kernelPids, platform);
+      try {
+        const tree = [appPid, ...findDescendantProcesses(appPid, readProcesses()).map((proc) => proc.pid)];
+        memory = readMemory(tree, kernelPids, platform);
+      } catch (err) {
+        memoryReason = err.message;
+      }
     }
 
     // 4. Normal shutdown through the app's own `before-quit -> kernelManager.stop() -> app.exit(0)` path:
@@ -1228,6 +1257,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       size: directorySize(resolved.appRoot),
       idleMs,
       memory,
+      memoryReason,
     };
   } catch (err) {
     failedError = err;
