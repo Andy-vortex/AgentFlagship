@@ -45,7 +45,7 @@ export function schema(home: string): string[] {
 export const objectName = (row: string) => row.split(' | ').slice(0, 2).join(' | ');
 
 /** crates/kernel/src/db.rs LATEST_SCHEMA_VERSION. */
-export const LATEST_SCHEMA_VERSION = 11;
+export const LATEST_SCHEMA_VERSION = 12;
 /** The schema_migrations steps only the Rust kernel has (after the TypeScript kernel's six), as (version, name). */
 export const RUST_ONLY_STEPS = [
   { version: 7, name: 'world_profiles_and_ledger' },
@@ -53,6 +53,7 @@ export const RUST_ONLY_STEPS = [
   { version: 9, name: 'world_layout_and_ledger_rebuild' },
   { version: 10, name: 'organization' },
   { version: 11, name: 'local_folder_turns' },
+  { version: 12, name: 'scheduled_tasks' },
 ];
 /** Schema versions 8 and 11 (local folder projects, Rust kernel only): the objects they add, as `type | name` in schema() order. */
 export const LOCAL_OBJECTS = [
@@ -90,6 +91,18 @@ export const ORG_OBJECTS = [
 ];
 /** The organization's tables, in an order that drops a table before the one it refers to. */
 export const ORG_TABLES = ['org_members', 'org_positions', 'org_departments', 'org_settings'];
+/** Schema version 12 (scheduled tasks, Rust kernel only): the objects it adds, as `type | name` in schema() order. */
+export const SCHEDULE_OBJECTS = [
+  'index | schedule_runs_posted_slot',
+  'index | schedules_session',
+  'index | sqlite_autoindex_schedule_runs_1',
+  'index | sqlite_autoindex_schedule_runs_2',
+  'index | sqlite_autoindex_schedules_1',
+  'table | schedule_runs',
+  'table | schedules',
+];
+/** The tables of SCHEDULE_OBJECTS, in an order that drops a table before the one it refers to. */
+export const SCHEDULE_TABLES = ['schedule_runs', 'schedules'];
 /** The tables of WORLD_V9_OBJECTS. */
 export const WORLD_V9_TABLES = WORLD_V9_OBJECTS.filter(o => o.startsWith('table | ')).map(o => o.slice('table | '.length));
 
@@ -141,17 +154,19 @@ export const WORLD_TABLES = [
 /**
  * schema() split into the TypeScript version 6 base objects (`base`), the version 7 objects (`v7`
  * and `added`), the version 8 and 11 local-folder object names (`local`), the version 9 world object
- * names (`world9`), and the version 10 organization object names (`org`).
+ * names (`world9`), the version 10 organization object names (`org`), and the version 12 scheduled
+ * task object names (`schedule`).
  */
-export function splitV7(rows: string[]): { base: string[]; v7: string[]; added: string[]; local: string[]; world9: string[]; org: string[] } {
+export function splitV7(rows: string[]): { base: string[]; v7: string[]; added: string[]; local: string[]; world9: string[]; org: string[]; schedule: string[] } {
   const v7 = rows.filter(row => V7_OBJECTS.includes(objectName(row)));
   const local = rows.filter(row => LOCAL_OBJECTS.includes(objectName(row))).map(objectName);
   const world9 = rows.filter(row => WORLD_V9_OBJECTS.includes(objectName(row))).map(objectName);
   const org = rows.filter(row => ORG_OBJECTS.includes(objectName(row))).map(objectName);
+  const schedule = rows.filter(row => SCHEDULE_OBJECTS.includes(objectName(row))).map(objectName);
   const base = rows.filter(
-    row => !V7_OBJECTS.includes(objectName(row)) && !LOCAL_OBJECTS.includes(objectName(row)) && !WORLD_V9_OBJECTS.includes(objectName(row)) && !ORG_OBJECTS.includes(objectName(row)),
+    row => !V7_OBJECTS.includes(objectName(row)) && !LOCAL_OBJECTS.includes(objectName(row)) && !WORLD_V9_OBJECTS.includes(objectName(row)) && !ORG_OBJECTS.includes(objectName(row)) && !SCHEDULE_OBJECTS.includes(objectName(row)),
   );
-  return { base, v7, added: v7.map(objectName), local, world9, org };
+  return { base, v7, added: v7.map(objectName), local, world9, org, schedule };
 }
 
 /**

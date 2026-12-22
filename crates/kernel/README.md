@@ -2,7 +2,7 @@
 
 The Rust kernel implementation: a single native binary that publishes the ready file, enforces the
 local access rules (including `--dev-ui` and `--version`), opens and migrates the shared SQLite
-database (versions 1–6 inherited from the TypeScript kernel (removed in D1), plus version 7 for the small world, version 8 for the local folder registry, version 9 for the world layout and ledger rebuild, version 10 for the organization, and version 11 for work on local folder projects),
+database (versions 1–6 inherited from the TypeScript kernel (removed in D1), plus version 7 for the small world, version 8 for the local folder registry, version 9 for the world layout and ledger rebuild, version 10 for the organization, version 11 for work on local folder projects, and version 12 for scheduled tasks),
 serves all HTTP + WebSocket routes (including the small-world routes, settings, providers, local
 relays, skills, workbench, workspace views and code index), runs child processes, terminals and git
 work trees with cross-platform process-tree containment (`crates/contain`), exit confirmation and
@@ -40,7 +40,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `containment.rs` | kernel side of process-tree containment (`crates/contain`): shim diversion, process hardening, Linux subreaper & control socket, macOS pipe-mode shim, Windows job objects, adopted-process sweep |
 | `error.rs` | `ApiError` and the `{"error","code"}` body; 500 is generic, the detail goes to the log |
 | `logging.rs` | JSON-lines log in `<data>/logs`, rotation, redaction of secrets |
-| `db.rs` | opening `history.db`, pragmas, migrations 1–10 (`sql/*.sql`, v1–v6 inherited from the TypeScript kernel (removed in D1), v7 small world, v8 local folder registry, v9 world layout and ledger rebuild, v10 organization), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
+| `db.rs` | opening `history.db`, pragmas, migrations 1–12 (`sql/*.sql`, v1–v6 inherited from the TypeScript kernel (removed in D1), v7 small world, v8 local folder registry, v9 world layout and ledger rebuild, v10 organization, v11 work on local folder projects, v12 scheduled tasks), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
 | `local/` | folders that are not Git repositories as projects: the `local_projects` registry, the read-only scanner, the internal copy (`mirror.rs`), the `/api/local-projects` routes with their jobs and rules, and `git_workspace` (reached by the orchestrator through `work.rs`; dispatch in such a project is still switched off) |
 | `org/` | the organization: positions with permissions and duties, departments, assignments; the model's checks (`model.rs`), storage with one revision (`store.rs`), the findings (`diagnose.rs`) and the `/api/org` routes (`routes.rs`); dispatch and review do not read it yet, so it cannot be enforced |
 | `repo/` | reads and writes of sessions, messages, timeline and managed runs (`mod.rs`), memories and consent (`memories.rs`), providers and API agents (`providers.rs`), transcripts, token telemetry and office settings (`telemetry.rs`), app settings, layout, drafts, attachments and context packs (`workbench.rs`); JSON built in the TypeScript field order |

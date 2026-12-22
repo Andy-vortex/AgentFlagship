@@ -692,7 +692,9 @@ fn version_11_adds_exactly_the_two_turn_tables_and_keeps_every_older_row() {
     db::v11(&conn).unwrap();
     let after = full_schema(&conn);
     assert!(schema.iter().all(|o| after.contains(o)), "an older object changed");
-    let added: Vec<&str> = after.iter().filter(|o| !schema.contains(o) && !o.1.starts_with("sqlite_stat")).map(|o| o.1.as_str()).collect();
+    // Version 12, which opening the file runs too, adds the objects of the scheduled tasks.
+    let later = |name: &str| name.starts_with("sqlite_stat") || name.contains("schedule");
+    let added: Vec<&str> = after.iter().filter(|o| !schema.contains(o) && !later(&o.1)).map(|o| o.1.as_str()).collect();
     let tables = ["local_size_consents", "local_sync_commits"];
     assert_eq!(added, [&["sqlite_autoindex_local_size_consents_1", "sqlite_autoindex_local_sync_commits_1"][..], &tables[..]].concat());
     let now = rows(&conn);

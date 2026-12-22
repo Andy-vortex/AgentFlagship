@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
-import { dbPath, objectName, ORG_OBJECTS, ORG_TABLES, schemaOf, userVersionOf } from '../src/world-db.js';
+import { dbPath, objectName, ORG_OBJECTS, ORG_TABLES, SCHEDULE_TABLES, schemaOf, userVersionOf } from '../src/world-db.js';
 
 // Schema version 10 (the organization): a new database and one upgraded from version 9 both get
 // the five preset positions, nobody holds one, and nothing is enforced; the version 9 file is
@@ -79,7 +79,7 @@ describe('database version 10 (the organization)', { skip }, () => {
     await stopped(first);
     const file = dbPath(first.home);
     const latest = userVersionOf(file);
-    write(file, ...ORG_TABLES.map(name => `DROP TABLE ${name}`), 'DELETE FROM schema_migrations WHERE version >= 10', 'PRAGMA user_version = 9');
+    write(file, ...[...ORG_TABLES, ...SCHEDULE_TABLES].map(name => `DROP TABLE ${name}`), 'DELETE FROM schema_migrations WHERE version >= 10', 'PRAGMA user_version = 9');
     const kept = ['sessions', 'messages', 'world_profile', 'world_ledger', 'member_profiles', 'local_projects'];
     const before = kept.map(name => table(file, name));
     assert.ok(before[0].includes('九版会话'));
