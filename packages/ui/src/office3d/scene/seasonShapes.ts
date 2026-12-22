@@ -106,12 +106,12 @@ export function seasonOrnamentParts(shape: SeasonOrnamentShape, color: string): 
     }
     case 'jade-rabbit':
       return [
-        part(new THREE.CylinderGeometry(0.056, 0.06, 0.016, 10), '#8fc7a8', [0, 0.008, 0]),
+        part(new THREE.CylinderGeometry(0.056, 0.06, 0.016, 8), '#8fc7a8', [0, 0.008, 0]),
         part(egg(8, 4), color, [0, 0.052, -0.008], [0.25, 0, 0], [0.038, 0.04, 0.046]),
         part(egg(8, 4), color, [0, 0.1, 0.02], [0, 0, 0], [0.032, 0.029, 0.03]),
         part(octa(0.016), color, [0, 0.045, -0.054]),
         ...[-1, 1].flatMap(s => [
-          part(egg(6, 4), color, [s * 0.015, 0.152, 0.008], [-0.18, 0, s * -0.16], [0.0115, 0.036, 0.0085]),
+          part(egg(6, 3), color, [s * 0.015, 0.152, 0.008], [-0.18, 0, s * -0.16], [0.0115, 0.036, 0.0085]),
           part(spot(1, 6), '#f7b2c0', [s * 0.0153, 0.151, 0.0172], [-0.18, 0, s * -0.16], [0.006, 0.024, 1]),
           part(octa(0.0055), '#c23f4c', [s * 0.0125, 0.105, 0.047]),
           part(egg(5, 3), color, [s * 0.017, 0.032, 0.036], [0, 0, 0], [0.011, 0.011, 0.018]),
@@ -123,7 +123,7 @@ export function seasonOrnamentParts(shape: SeasonOrnamentShape, color: string): 
       return [
         part(egg(9, 4), color, [0, 0.042, 0], [0, 0, 0], [0.048, 0.044, 0.048]),
         part(egg(9, 4), color, [0, 0.108, 0], [0, 0, 0], [0.035, 0.034, 0.035]),
-        part(tube(0.032, 0.034, 0.012, 9), '#d8403f', [0, 0.083, 0]),
+        part(tube(0.032, 0.034, 0.012, 9, true), '#d8403f', [0, 0.083, 0]),
         part(box(0.013, 0.032, 0.007), '#d8403f', [0.02, 0.066, 0.041], [-0.2, 0, 0.12]),
         part(new THREE.ConeGeometry(0.0065, 0.03, 5), '#f08a3c', [0, 0.108, 0.045], [Math.PI / 2, 0, 0]),
         ...[-1, 1].flatMap(s => [
@@ -131,7 +131,7 @@ export function seasonOrnamentParts(shape: SeasonOrnamentShape, color: string): 
           part(tube(0.0026, 0.0032, 0.05, 4), '#7b5638', [s * 0.06, 0.065, 0], [0, 0, s * -1.05]),
         ]),
         ...[0.05, 0.034].map(y => part(octa(0.0054), INK, [0, y, 0.047])),
-        part(tube(0.036, 0.036, 0.006, 10), '#2f4a78', [0, 0.137, 0], [0, 0, -0.08]),
+        part(tube(0.036, 0.036, 0.006, 8), '#2f4a78', [0, 0.137, 0], [0, 0, -0.08]),
         part(tube(0.022, 0.024, 0.032, 9), '#2f4a78', [0.002, 0.155, 0], [0, 0, -0.08]),
       ];
     case 'goldfish-bowl':
@@ -139,16 +139,16 @@ export function seasonOrnamentParts(shape: SeasonOrnamentShape, color: string): 
         // The bowl is open in front of the fish: glass is drawn as a rim, a back and the water it holds.
         part(new THREE.SphereGeometry(1, 10, 4, Math.PI * 1.02, Math.PI * 0.96, Math.PI * 0.26, Math.PI * 0.5).scale(-1, 1, 1), lighten(color, 0.3), [0, 0.06, 0], [0, 0, 0], [0.062, 0.06, 0.062]),
         part(tube(0.048, 0.042, 0.012, 10), '#e8c98f', [0, 0.012, 0]),
-        part(ring(0.0445, 0.005, 12, 3), color, [0, 0.105, 0]),
-        part(tube(0.05, 0.056, 0.012, 10), color, [0, 0.005, 0]),
+        part(ring(0.0445, 0.005, 10, 3), color, [0, 0.105, 0]),
+        part(tube(0.05, 0.056, 0.012, 10, true), color, [0, 0.005, 0]),
         part(new THREE.CircleGeometry(0.052, 12).rotateX(-Math.PI / 2), '#cfeef5', [0, 0.083, -0.004]),
         // The fish: round body, tail like a veil, two eyes.
         part(egg(7, 4), '#f4742f', [0.006, 0.052, 0.012], [0, 0, 0], [0.024, 0.0175, 0.015]),
-        part(new THREE.ConeGeometry(0.019, 0.03, 4), '#ffa25e', [-0.028, 0.054, 0.012], [0, 0, -Math.PI / 2], [1, 1, 0.35]),
-        part(new THREE.ConeGeometry(0.009, 0.016, 4), '#ffa25e', [0.004, 0.073, 0.012], [0, 0, 0.3], [1, 1, 0.4]),
+        part(new THREE.ConeGeometry(0.019, 0.03, 4, 1, true), '#ffa25e', [-0.028, 0.054, 0.012], [0, 0, -Math.PI / 2], [1, 1, 0.35]),
+        part(new THREE.ConeGeometry(0.009, 0.016, 4, 1, true), '#ffa25e', [0.004, 0.073, 0.012], [0, 0, 0.3], [1, 1, 0.4]),
         ...[-1, 1].map(s => part(octa(0.004), INK, [0.02, 0.056, 0.012 + s * 0.012])),
-        part(new THREE.ConeGeometry(0.01, 0.046, 4), '#58ad68', [-0.026, 0.038, -0.02], [0, 0, 0.18]),
-        part(new THREE.ConeGeometry(0.008, 0.034, 4), '#7cc47a', [-0.036, 0.032, -0.012], [0, 0, 0.35]),
+        part(new THREE.ConeGeometry(0.01, 0.046, 4, 1, true), '#58ad68', [-0.026, 0.038, -0.02], [0, 0, 0.18]),
+        part(new THREE.ConeGeometry(0.008, 0.034, 4, 1, true), '#7cc47a', [-0.036, 0.032, -0.012], [0, 0, 0.35]),
       ];
     case 'ghost': {
       const skirt = ridged(new THREE.SphereGeometry(1, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.62), 12, 1);
@@ -165,12 +165,12 @@ export function seasonOrnamentParts(shape: SeasonOrnamentShape, color: string): 
         ...[-1, 1].flatMap(s => [
           part(egg(5, 3), INK, [s * 0.016, 0.112, 0.038], [0, s * 0.3, 0], [0.0065, 0.0105, 0.005]),
           part(spot(0.007, 7), '#ff9db0', [s * 0.028, 0.097, 0.0385], [0, s * 0.65, 0], [1.2, 0.8, 1]),
-          part(egg(6, 3), color, [s * 0.052, 0.085, 0.012], [0, 0, s * 0.7], [0.021, 0.0125, 0.013]),
+          part(egg(5, 3), color, [s * 0.052, 0.085, 0.012], [0, 0, s * 0.7], [0.021, 0.0125, 0.013]),
         ]),
         part(octa(1), INK, [0, 0.092, 0.0435], [0, 0, 0], [0.0065, 0.0085, 0.004]),
         // A tiny pumpkin beside it.
-        part(ridged(egg(10, 4), 10, 0.85), '#ef8a30', [0.05, 0.017, 0.035], [0, 0, 0], [0.021, 0.017, 0.021]),
-        part(tube(0.003, 0.004, 0.012, 4), '#5f7d3c', [0.05, 0.038, 0.035]),
+        part(ridged(egg(8, 4), 8, 0.85), '#ef8a30', [0.05, 0.017, 0.035], [0, 0, 0], [0.021, 0.017, 0.021]),
+        part(tube(0.003, 0.004, 0.012, 4, true), '#5f7d3c', [0.05, 0.038, 0.035]),
       ];
     }
   }
