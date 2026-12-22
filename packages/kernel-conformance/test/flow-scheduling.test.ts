@@ -1,12 +1,12 @@
 // Scheduling cases carried over from the deleted TypeScript kernel tests (5cd67ea): dispatch-slots,
 // dispatch-workspaces, managed-run (AF15) and workbench. Each test name starts with the TS file it
 // comes from. Workers are held with `waitForFile`, so every count is taken while they cannot move;
-// nothing here measures time.
+// nothing here measures how fast something is.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { after, before, describe, it } from 'node:test';
+import { after, afterEach, before, describe, it } from 'node:test';
 import {
   policyFor, requestPlan, SUPERVISOR, startFlowKernel, task, TEST_SCRIPT, until, waitForDelivery, withFlowDiagnostics, WORKER, WORKING_REASONS,
   type FlowKernel, type PlanTask, type StubCall, type WorkerRule,
@@ -84,11 +84,23 @@ describe('scheduling across sessions and repositories', () => {
     ev = await k.ws<any>();
   });
   after(async () => { for (const fn of cleanups.reverse()) await fn(); });
+  // A case that failed half way leaves members held; they would starve every later case.
+  const planned = new Set<string>();
+  afterEach(async () => {
+    for (const id of planned) release(id);
+    await until(() => running().length === 0 || undefined, 'the members of this case to finish', WAIT_MS);
+  });
 
   const release = (id: string) => writeFileSync(path.join(k.root, 'go', id), '');
   const waiting = () => k.calls().filter(c => c.event === 'waiting-file').map(c => path.basename(String(c.file)));
   const running = () => runningOverTime(k.calls()).at(-1) ?? [];
   const reach = (n: number) => withFlowDiagnostics(k, () => until(() => waiting().length >= n || undefined, `${n} workers waiting`, WAIT_MS));
+  /** Nobody beyond the `n` held members starts in the next seconds; a slow machine can only hide a breach, not cause one. */
+  const stays = async (n: number): Promise<void> => {
+    for (const end = Date.now() + 5_000; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 100))) {
+      assert.equal(waiting().length, n, 'one more member started');
+    }
+  };
   const session = async (workspacePath: string): Promise<string> => {
     const created = await k.api<any>('POST /api/sessions', { body: { workspacePath } });
     assert.equal(created.status, 201);
@@ -99,6 +111,7 @@ describe('scheduling across sessions and repositories', () => {
   const threads = async (sid: string): Promise<any[]> => (await k.api<any>('GET /api/sessions/{id}', { params: { id: sid } })).body.session.threads;
   /** Plans and approves `tasks` in `sid`; the worker rules stay those of the last setScript. */
   const start = async (sid: string, tasks: PlanTask[], workers: WorkerRule[], edited?: PlanTask[]): Promise<string> => {
+    for (const t of tasks) planned.add(t.id);
     k.setScript({ plan: { tasks }, workers });
     const card = await requestPlan(k, ev, sid);
     const planId = card.message.planPayload.planId;
@@ -135,7 +148,7 @@ describe('scheduling across sessions and repositories', () => {
     await add(2);
     await reach(6);
     await add(3);
-    assert.equal(waiting().length, 6);
+    await stays(6);
     const first = running();
     assert.equal(first.length, 6);
     assert.equal(new Set(first.map(c => c.name)).size, 6, 'six different members');
@@ -185,7 +198,7 @@ describe('scheduling across sessions and repositories', () => {
     const runId = await start(sid, ids.map(id => task(id, id + '.txt')), ids.map(held));
     for (let i = 0; i <= 1; i++) {
       await reach(seen + limit + i);
-      assert.equal(waiting().length, seen + limit + i);
+      await stays(seen + limit + i);
       assert.equal(running().length, limit);
       if (i < 1) release(waiting()[seen + i]);
     }
@@ -218,6 +231,7 @@ describe('scheduling across sessions and repositories', () => {
     const one = task('ord1', 'ord1.txt');
     const two = task('ord2', 'ord2.txt');
     const before = k.calls().length;
+    planned.add('ord2');
     k.setScript({ plan: { tasks: [one, two] }, workers: [
       { match: '[执行单] ord1 ', write: { 'ord1.txt': 'first\n' } }, { match: '[执行单] ord2 ', write: { 'ord1.txt': 'second\n' }, waitForFile: 'go/ord2' }] });
     const card = await requestPlan(k, ev, sid);
