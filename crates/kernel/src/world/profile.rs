@@ -467,7 +467,7 @@ mod tests {
             member,
             json!({
                 "agentId": "codex", "displayName": null, "characterKey": null, "tonePreset": "default", "toneText": "",
-                "catchphrase": "", "equipment": {}, "revision": 0, "updatedAt": null, "known": true,
+                "catchphrase": "", "pinnedBadge": null, "equipment": {}, "revision": 0, "updatedAt": null, "known": true,
             })
         );
         assert_eq!(member_profile(&conn, "ghost", false).unwrap(), None, "unknown, no profile, no wallet");

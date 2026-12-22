@@ -59,7 +59,7 @@ export const MemberPositionTab: React.FC<{ agentId: string; onOpenOrg: () => voi
             {(position.duties.focusRoles.length > 0 || position.duties.tags.length > 0) && (
               <p className="flex flex-wrap items-center gap-1 text-ao-caption text-ao-secondary">
                 擅长
-                {[...position.duties.focusRoles.map((r) => ROLE_TEXT[r]), ...position.duties.tags].map((t, i) => <span key={i} className="px-1.5 rounded-full border border-ao-hairline">{t}</span>)}
+                {[...new Set([...position.duties.focusRoles.map((r) => ROLE_TEXT[r]), ...position.duties.tags])].map((t) => <span key={t} className="px-1.5 rounded-full border border-ao-hairline">{t}</span>)}
               </p>
             )}
             {place?.member.personalDuty && <p className="text-ao-body text-ao-secondary [overflow-wrap:anywhere]">{joinWithName(['只给', name, `的补充：${place.member.personalDuty}`])}</p>}
