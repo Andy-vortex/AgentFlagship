@@ -65,3 +65,16 @@ fn what_is_shown_has_no_field_that_the_record_has_not() {
     let conflict = serde_json::json!({"state": "conflict", "conflicts": [{"path": "a", "text": "b", "hash": "c"}]});
     assert_eq!(super::shown(&conflict)["conflicts"], serde_json::json!([{"path": "a", "text": "b"}]));
 }
+
+// What the record names is all there is to tell the user of later.
+#[test]
+fn no_name_is_left_off_the_record() {
+    let all: Vec<String> = (0..520).map(|n| format!("{n}.txt")).collect();
+    let theirs =
+        Theirs { kept: all.clone(), rescued: all.iter().map(|rel| (rel.clone(), PathBuf::from(rel))).collect(), ..Theirs::default() };
+    let mut record = waiting("restored", String::new());
+    theirs.list(&mut record);
+    assert_eq!((&record["kept"], &record["rescued"]), (&json!(all), &json!(all)));
+    assert_eq!(Theirs::of(&record), theirs);
+    assert_eq!(unfinished_stuck("wb-1", &all)["notRestored"], json!(all));
+}

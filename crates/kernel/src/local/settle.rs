@@ -13,8 +13,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::publish::{
-    AGAIN, AWAY, Fate, Place, blocking, failed, half, not_back, onto, settle_journals, tell, text, unfinished_away, unfinished_half,
-    unfinished_stuck, waiting, written,
+    AGAIN, AWAY, EARLIER, Fate, Place, Theirs, also, blocking, failed, half, not_back, onto, settle_journals, still, tell, text,
+    unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
 };
 use super::registry::{self, LocalProject};
 use super::work::{self, Turn};
@@ -57,22 +57,24 @@ impl Settled {
 
 /// Why nothing else may go on in this folder, when something could not be ended.
 pub(super) fn stuck(fates: &HashMap<String, Fate>) -> Option<String> {
-    let (mut left, mut any, mut away) = (Vec::new(), false, false);
-    for fate in fates.values() {
-        if let Fate::Stuck(files) | Fate::Away(files) = fate {
-            any = true;
-            away |= matches!(fate, Fate::Away(_));
-            left.extend(files.iter().cloned());
+    let of = |which: fn(&Fate) -> Option<&Vec<String>>| {
+        let found: Vec<&Vec<String>> = fates.values().filter_map(which).collect();
+        let mut left: Vec<String> = found.iter().flat_map(|files| files.iter().cloned()).collect();
+        left.sort_unstable();
+        (!found.is_empty()).then_some(left)
+    };
+    let away = of(|fate| if let Fate::Away(files) = fate { Some(files) } else { None });
+    let broken = of(|fate| if let Fate::Broken(files) = fate { Some(files) } else { None });
+    let held = of(|fate| if let Fate::Stuck(files) = fate { Some(files) } else { None });
+    let what = match (away, broken, held) {
+        (Some(left), ..) => format!("{AWAY}，程序没有动任何文件。{}请先把文件夹放回原来的位置。", half(&left)),
+        (None, broken, Some(left)) => {
+            format!("{}{}请关掉正在用这些文件的程序后再试。", half(&broken.unwrap_or_default()), not_back(&left))
         }
-    }
-    left.sort_unstable();
-    any.then(|| {
-        if away {
-            format!("上一次写回或撤销停在半路，还没收拾完。{AWAY}，程序没有动任何文件。{}请先把文件夹放回原来的位置。", half(&left))
-        } else {
-            format!("上一次写回或撤销停在半路，还没收拾完。{}请关掉正在用这些文件的程序后再试。", not_back(&left))
-        }
-    })
+        (None, Some(left), None) => format!("{}请再试一次。", half(&left)),
+        (None, None, None) => return None,
+    };
+    Some(format!("上一次写回或撤销停在半路，还没收拾完。{what}"))
 }
 
 /// What the program does with a half-written run that nobody wants any more.
@@ -137,6 +139,9 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                     let later = start && run["cancelled"] != true;
                     let (undo, told) = undo::after(&place, text(before, "id"), &before["undo"], found.as_ref(), later);
                     record["undo"] = undo;
+                    if let Some(Fate::Back(theirs)) = &found {
+                        also(&mut record, theirs);
+                    }
                     // Nothing says an undo that gave way later on: there is no record of it left.
                     (told, later && !record["undo"].is_null())
                 } else {
@@ -166,6 +171,11 @@ const NOT_KNOWN: &str = "上次写回的记录读不出来了，没法确认写�
 
 /// What a write-back that stopped in the middle came to. `given_up`: its run was cancelled or ended.
 fn after(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
+    still(&Theirs::of(&record), EARLIER, came_to(record, fate, given_up))
+}
+
+/// [`after`], but for what an earlier try left to the user.
+fn came_to(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
     let id = text(&record, "id").to_string();
     match fate {
         // Interrupted between the record and the journal, or every file was there already.
@@ -191,8 +201,10 @@ fn after(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
             theirs.list(&mut back);
             back
         }
-        Some(Fate::Stuck(left)) if given_up => given_up_halfway(record, left),
+        Some(Fate::Stuck(left)) if given_up => given_up_halfway(record, left, true),
+        Some(Fate::Broken(left)) if given_up => given_up_halfway(record, left, false),
         Some(Fate::Stuck(left)) => onto(record, unfinished_stuck(&id, left)),
+        Some(Fate::Broken(left)) => onto(record, unfinished_half(&id, left)),
         Some(Fate::Away(left)) => onto(record, unfinished_away(&id, left, if given_up { TAKE_BACK } else { "把没做完的接着理好" })),
         Some(Fate::Unreadable) => {
             let mut record = onto(record, unfinished_half(&id, &[]));
@@ -203,13 +215,17 @@ fn after(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
     }
 }
 
-fn given_up_halfway(record: Value, left: &[String]) -> Value {
+/// `held`: as far as is known, other programs keep these files from being put back.
+fn given_up_halfway(record: Value, left: &[String], held: bool) -> Value {
     let id = text(&record, "id").to_string();
-    let which = if left.is_empty() { "有的文件可能已经写进去了。".to_string() } else { not_back(left) };
+    let which = match (left.is_empty(), held) {
+        (true, _) => "有的文件可能已经写进去了。".to_string(),
+        (false, true) => format!("{}请关掉正在用这些文件的程序；", not_back(left)),
+        (false, false) => half(left),
+    };
     let mut record = onto(record, unfinished_stuck(&id, left));
-    record["message"] = json!(format!(
-        "这一轮已经取消，写回停在了半路。{which}请关掉正在用这些文件的程序；下次派工、刷新文件夹、写回、撤销或重启程序时，会先{TAKE_BACK}。"
-    ));
+    record["message"] =
+        json!(format!("这一轮已经取消，写回停在了半路。{which}下次派工、刷新文件夹、写回、撤销或重启程序时，会先{TAKE_BACK}。"));
     record
 }
 
@@ -228,40 +244,12 @@ pub fn cancelled(record: Value) -> Value {
         "written" => over(record),
         "unfinished" => {
             let left: Vec<String> = serde_json::from_value(record["notRestored"].clone()).unwrap_or_default();
-            given_up_halfway(record, &left)
+            still(&Theirs::of(&record), EARLIER, given_up_halfway(record, &left, true))
         }
         "stopped" => record,
-        _ => {
-            // Where the user came first in the middle of it, that is still to be told.
-            let theirs = said_of_theirs(&record);
-            let mut stopped = waiting("stopped", format!("本轮已取消，没有写回，{}", if theirs.is_empty() { AS_IT_WAS } else { &theirs }));
-            for key in ["kept", "rescued"] {
-                if let Some(names) = record.get(key) {
-                    stopped[key] = names.clone();
-                }
-            }
-            stopped
-        }
+        // Where the user came first in the middle of it, that is still to be told.
+        _ => still(&Theirs::of(&record), "写回", waiting("stopped", "本轮已取消，没有写回，你的文件夹保持原样。".into())),
     }
-}
-
-const AS_IT_WAS: &str = "你的文件夹保持原样。";
-
-/// The user's files that the end of a write-back names, in words again.
-fn said_of_theirs(record: &Value) -> String {
-    let names = |key: &str| -> Vec<&str> { record[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect() };
-    let (kept, rescued) = (names("kept"), names("rescued"));
-    let mut out = String::new();
-    if !kept.is_empty() {
-        out.push_str(&format!(
-            "除了下面点名的文件，已经写进去的都恢复了原样。这些文件你在写回过程中改过，保留了你的内容：{}。",
-            kept.join("、")
-        ));
-    }
-    if !rescued.is_empty() {
-        out.push_str(&format!("过程中被挪开的内容另外存了一份，需要时可以拷回来：{}。", rescued.join("、")));
-    }
-    out
 }
 
 /// Before anything else looks at the runs: ends what the last kernel left in the middle. The copies are
@@ -321,9 +309,10 @@ pub async fn before_end(state: &Shared, run: &Value) -> Result<Option<PutAway>, 
     let fate = fates.get(id).cloned().or_else(|| if half { place.filed(id) } else { None });
     if let Some(Fate::Away(left)) = &fate {
         // Waiting for a folder that may never come back would keep the run for ever.
-        return said(onto(record.clone(), unfinished_away(id, left, TAKE_BACK)), Some(turn));
+        let away = onto(record.clone(), unfinished_away(id, left, TAKE_BACK));
+        return said(still(&Theirs::of(record), EARLIER, away), Some(turn));
     }
-    if let Some(Fate::Stuck(_)) = &fate {
+    if let Some(Fate::Stuck(_) | Fate::Broken(_)) = &fate {
         let why = stuck(&fates).unwrap_or_default();
         return Err(format!("现在还不能结束这一轮：{why}收拾完之前结束，文件夹里会留下写到一半的内容。"));
     }
@@ -334,7 +323,10 @@ pub async fn before_end(state: &Shared, run: &Value) -> Result<Option<PutAway>, 
         "written" => said(over(record.clone()), Some(turn)),
         // Says where the user finds what was set aside for them.
         "restored" => Ok(None),
-        _ => said(waiting("stopped", "这一轮已经结束，没有写回，你的文件夹保持原样。".into()), Some(turn)),
+        _ => {
+            let stopped = waiting("stopped", "这一轮已经结束，没有写回，你的文件夹保持原样。".into());
+            said(still(&Theirs::of(record), "写回", stopped), Some(turn))
+        }
     }
 }
 
@@ -344,7 +336,7 @@ pub(super) async fn before_deletion(state: &Shared, project: &LocalProject, aske
     let Ok(place) = Place::new(&state.data_dir, project) else { return Ok(()) };
     let fates = settle(&place, &state.db, By::Deletion).await.map_err(ApiError::internal)?.told(state);
     let why = stuck(&fates);
-    if let Some(why) = why.as_ref().filter(|_| fates.values().any(|fate| matches!(fate, Fate::Stuck(_)))) {
+    if let Some(why) = why.as_ref().filter(|_| fates.values().any(|fate| matches!(fate, Fate::Stuck(_) | Fate::Broken(_)))) {
         return Err(ApiError::conflict(format!("{why}现在删除这个项目，这些文件原来的内容就找不回来了"), Some("LOCAL_PROJECT_IN_USE")));
     }
     if !asked && (why.is_some() || fates.values().any(|fate| *fate == Fate::Unreadable)) {

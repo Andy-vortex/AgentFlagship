@@ -109,6 +109,7 @@ impl Place {
             theirs.rescued.extend(op.rescued.iter().map(|rel| (op.path.clone(), mine(rel))));
         }
         if forward(journal) {
+            theirs.wrote = journal.ops.iter().map(|op| op.path.clone()).collect();
             return Fate::Forward(theirs);
         }
         theirs.kept = journal.ops.iter().filter(|op| op.status == OpStatus::Kept).map(|op| op.path.clone()).collect();
@@ -183,17 +184,44 @@ pub(super) fn writer(root: &Path) -> Writer {
 pub(super) struct Theirs {
     /// Files they changed meanwhile: left as they are.
     pub kept: Vec<String>,
-    /// Copies of what had to make room, with the file each belongs to.
+    /// Copies of what had to make room, with the file each belongs to (empty: not known any more).
     pub rescued: Vec<(String, PathBuf)>,
+    /// What was carried through wrote these: none of them is as an earlier try left it to the user.
+    pub wrote: Vec<String>,
 }
 
+/// The try before the one that is told of.
+pub(super) const EARLIER: &str = "之前的写回";
+
 impl Theirs {
+    /// What `record` names. In a record that is not at work any more its message says the same names.
+    pub fn of(record: &Value) -> Theirs {
+        let all = |key: &str| record[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string);
+        let mut files = all("rescuedFiles");
+        Theirs {
+            kept: all("kept").collect(),
+            rescued: all("rescued").map(|at| (files.next().unwrap_or_default(), PathBuf::from(at))).collect(),
+            wrote: Vec::new(),
+        }
+    }
+
+    /// What `said` does not name.
+    fn without(&self, said: &Theirs) -> Theirs {
+        let told = |at: &PathBuf| said.rescued.iter().any(|(_, known)| known == at);
+        Theirs {
+            kept: self.kept.iter().filter(|rel| !said.kept.contains(rel)).cloned().collect(),
+            rescued: self.rescued.iter().filter(|(_, at)| !told(at)).cloned().collect(),
+            wrote: Vec::new(),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.kept.is_empty() && self.rescued.is_empty()
     }
 
     pub fn add(&mut self, more: Theirs) {
-        self.kept.extend(more.kept.into_iter().filter(|rel| !self.kept.contains(rel)).collect::<Vec<_>>());
+        let more = more.without(self);
+        self.kept.extend(more.kept);
         self.rescued.extend(more.rescued);
     }
 
@@ -204,7 +232,11 @@ impl Theirs {
             out.push_str(&format!("这些文件你在{during}过程中改过，保留了你的内容：{}。", self.kept.join("、")));
         }
         if !self.rescued.is_empty() {
-            let each: Vec<String> = self.rescued.iter().map(|(rel, at)| format!("“{rel}”的在“{}”", at.display())).collect();
+            let each: Vec<String> = self
+                .rescued
+                .iter()
+                .map(|(rel, at)| if rel.is_empty() { format!("“{}”", at.display()) } else { format!("“{rel}”的在“{}”", at.display()) })
+                .collect();
             out.push_str(&format!("过程中被挪开的内容另外存了一份，需要时可以拷回来：{}。", each.join("，")));
         }
         out
@@ -219,14 +251,18 @@ impl Theirs {
         }
     }
 
-    /// Into the record, next to the words.
+    /// Into the record, next to the words, in place of what it named. All of them: whatever becomes of the
+    /// run later is told from here.
     pub fn list(&self, record: &mut Value) {
         for (key, all) in [
             ("kept", self.kept.clone()),
             ("rescued", self.rescued.iter().map(|(_, at)| at.to_string_lossy().into_owned()).collect::<Vec<_>>()),
+            ("rescuedFiles", self.rescued.iter().map(|(rel, _)| rel.clone()).collect()),
         ] {
             if !all.is_empty() {
-                record[key] = json!(all.iter().take(LISTED).collect::<Vec<_>>());
+                record[key] = json!(all);
+            } else if let Some(record) = record.as_object_mut() {
+                record.remove(key);
             }
         }
     }
@@ -242,6 +278,8 @@ pub(super) enum Fate {
     /// Not ended yet: these files are not known to be as before. What the user did to others is still in
     /// the journal, and told once it is ended.
     Stuck(Vec<String>),
+    /// Not ended yet for another reason than a file in use. These files may be half written.
+    Broken(Vec<String>),
     /// Not ended yet, and nothing was touched: the folder is not where it was imported from. These files
     /// may be half written.
     Away(Vec<String>),
@@ -277,7 +315,7 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
                 if matches!(&error, WritebackError::Journal(why) if why == super::writeback::UNREADABLE) {
                     Fate::Unreadable
                 } else {
-                    Fate::Stuck(journal::read(&root.join(&id)).map(|j| half_written(&j)).unwrap_or_default())
+                    Fate::Broken(journal::read(&root.join(&id)).map(|j| half_written(&j)).unwrap_or_default())
                 }
             }
         };
@@ -334,6 +372,11 @@ pub(super) fn names<'a>(paths: impl IntoIterator<Item = &'a str>) -> String {
     let all: Vec<&str> = paths.into_iter().collect();
     let shown = all.iter().take(8).copied().collect::<Vec<_>>().join("、");
     if all.len() > 8 { format!("{shown} 等 {} 个文件", all.len()) } else { shown }
+}
+
+/// Every one of them: files the user has to look after themself.
+pub(super) fn every(paths: &[String]) -> String {
+    paths.join("、")
 }
 
 fn conflict_text(reason: &ConflictReason) -> String {
@@ -411,6 +454,9 @@ pub(super) fn failed(why: impl std::fmt::Display) -> Value {
 /// files kept for them.
 pub fn shown(record: &Value) -> Value {
     let mut out = record.clone();
+    if let Some(out) = out.as_object_mut() {
+        out.remove("rescuedFiles");
+    }
     for conflict in out.get_mut("conflicts").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(c) = conflict.as_object_mut() {
             c.remove("hash");
@@ -599,12 +645,41 @@ fn refusals(found: &[Refusal]) -> Value {
     waiting("refused", format!("{AS_BEFORE}这次的成果里有不能写回的内容：\n{}\n可以结束这一轮，换个说法重新派工。", lines.join("\n")))
 }
 
-/// `now` in place of what `record` said; what it said of the files stays for when they are written.
+/// `now` in place of what `record` said; what it said of the files stays for when they are written. The
+/// user's own files are not named by `now`: see [`still`].
 pub(super) fn onto(mut record: Value, now: Value) -> Value {
+    Theirs::default().list(&mut record);
     if let (Some(record), Value::Object(now)) = (record.as_object_mut(), now) {
         record.extend(now);
     }
     record
+}
+
+/// `now`, the record of a write-back that is not in the folder, with what an earlier record told the user
+/// of their own files: whatever happens next, they can still read which files have their content and where
+/// the rest was put.
+pub(super) fn still(earlier: &Theirs, during: &str, mut now: Value) -> Value {
+    let said = Theirs::of(&now);
+    let mut all = earlier.without(&said);
+    if all.is_empty() || now["state"] == "written" {
+        return now;
+    }
+    let (message, words) = (text(&now, "message"), all.words(during));
+    let whole = "，你的文件夹保持原样。";
+    now["message"] = json!(if message.contains(whole) {
+        message.replacen(whole, &format!("。{}。{words}", all.taken_back()), 1)
+    } else {
+        format!("{message}{words}")
+    });
+    all.add(said);
+    all.list(&mut now);
+    now
+}
+
+/// What the end of a run says in the session of the user's files, when there is anything to say.
+pub fn said_of_theirs(record: &Value) -> Option<String> {
+    let theirs = Theirs::of(record);
+    (!theirs.is_empty()).then(|| theirs.words("写回"))
 }
 
 /// Files that could not be put back: nobody may take them for the user's own.
@@ -612,8 +687,7 @@ pub(super) fn not_back(left: &[String]) -> String {
     if left.is_empty() {
         return String::new();
     }
-    let which = names(left.iter().map(String::as_str));
-    format!("这些文件现在读不了、改不了或者被别的程序占用，还没恢复：{which}，它们现在可能是成员写的内容。")
+    format!("这些文件现在读不了、改不了或者被别的程序占用，还没恢复：{}，它们现在可能是成员写的内容。", every(left))
 }
 
 /// Files of a write-back that stopped, for whatever reason.
@@ -621,7 +695,7 @@ pub(super) fn half(left: &[String]) -> String {
     if left.is_empty() {
         return String::new();
     }
-    format!("这些文件可能写了一半，或者已经是成员写的内容：{}。", names(left.iter().map(String::as_str)))
+    format!("这些文件可能写了一半，或者已经是成员写的内容：{}。", every(left))
 }
 
 /// `which` says what is known of the files, all of them in `left`.
@@ -633,7 +707,7 @@ fn unfinished(id: &str, which: &str, left: &[String]) -> Value {
         ),
     );
     record["id"] = json!(id);
-    record["notRestored"] = json!(left.iter().take(LISTED).collect::<Vec<_>>());
+    record["notRestored"] = json!(left);
     record
 }
 
@@ -666,16 +740,32 @@ pub fn not_begun(run: &Value, why: impl std::fmt::Display) -> Value {
         return record;
     }
     if !["writing", "unfinished"].contains(&text(earlier, "state")) || text(earlier, "id").is_empty() {
-        return failed(why);
+        return still(&Theirs::of(earlier), EARLIER, failed(why));
     }
     let now = waiting("unfinished", format!("上次写回停在了半路，现在还没法接着收拾：{why}{AGAIN}"));
-    onto(earlier.clone(), now)
+    still(&Theirs::of(earlier), EARLIER, onto(earlier.clone(), now))
 }
 
-/// Adds what the user did meanwhile to what is said of a write-back that is in the folder.
+/// Adds what the user did meanwhile to what is said of a write-back that is in the folder, and what
+/// earlier tries left to them. A file it wrote has the member's content now.
 pub(super) fn tell(record: &mut Value, theirs: &Theirs) {
-    record["done"] = json!(format!("{}{}", text(record, "done"), theirs.words("写回")));
-    theirs.list(record);
+    let mut before = Theirs::of(record);
+    before.kept.retain(|rel| !theirs.wrote.contains(rel));
+    let mut all = before.without(theirs);
+    record["done"] = json!(format!("{}{}{}", text(record, "done"), theirs.words("写回"), all.words(EARLIER)));
+    all.add(theirs.clone());
+    all.list(record);
+}
+
+/// Adds to the record of a write-back that stays in the folder what an undo that gave way left to the user.
+pub(super) fn also(record: &mut Value, theirs: &Theirs) {
+    let mut all = Theirs::of(record);
+    let words = theirs.without(&all).words("撤销");
+    for key in ["done", "message"] {
+        record[key] = json!(format!("{}{words}", text(record, key)));
+    }
+    all.add(theirs.clone());
+    all.list(record);
 }
 
 /// `record` of a write-back that was taken back whole, with what the user did meanwhile.
@@ -712,10 +802,7 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), (Value, bool)> 
         }
         Ok(Outcome::Refused(found)) => Err((refusals(&found), false)),
         Ok(Outcome::Busy { busy, not_restored }) if not_restored.is_empty() => {
-            let mut record = waiting(
-                "busy",
-                format!("{AS_BEFORE}“{}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。", names(busy.iter().map(String::as_str))),
-            );
+            let mut record = waiting("busy", format!("{AS_BEFORE}“{}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。", every(&busy)));
             record["busy"] = json!(busy);
             Err((given_way(place, id, record), false))
         }
@@ -755,12 +842,13 @@ pub async fn land(state: &Shared, integration: &RunIntegration, run: &Value, ove
         Ok(_) => return Landing::Waiting(not_begun(run, format!("{AWAY}；或者它已经不是本地文件夹项目了。"))),
         Err(why) => return Landing::Waiting(not_begun(run, why)),
     };
+    let earlier = Theirs::of(&run["writeBack"]);
     if stopped() {
-        return Landing::Waiting(waiting("stopped", format!("本轮已取消，{AS_BEFORE}")));
+        return Landing::Waiting(still(&earlier, EARLIER, waiting("stopped", format!("本轮已取消，{AS_BEFORE}"))));
     }
     match landed(state, &hold, integration, run, overwrite).await {
         Ok(record) => Landing::Done(record),
-        Err(record) => Landing::Waiting(record),
+        Err(record) => Landing::Waiting(still(&earlier, EARLIER, record)),
     }
 }
 
@@ -780,6 +868,7 @@ async fn landed(state: &Shared, hold: &Hold, integration: &RunIntegration, run: 
     for (id, fate) in &fates {
         let now = match fate {
             Fate::Stuck(left) => unfinished_stuck(id, left),
+            Fate::Broken(left) => unfinished_half(id, left),
             Fate::Away(left) => unfinished_away(id, left, "把没做完的接着理好"),
             Fate::Forward(_) | Fate::Back(_) | Fate::Unreadable => continue,
         };
@@ -802,34 +891,12 @@ async fn landed(state: &Shared, hold: &Hold, integration: &RunIntegration, run: 
         }
         written(record, fates.contains_key(id) || earlier["completedAfterRestart"] == true)
     } else {
-        // An earlier try of this run gave way to the user, just now or at the start: told with this one.
-        let half = ["writing", "unfinished"].contains(&text(earlier, "state"));
-        let before = if half { place.theirs(id) } else { Theirs::default() };
-        let done = write(state, &place, run, overwrite).await;
-        if before.is_empty() {
-            done?
-        } else {
-            let said = format!("上次写回停在半路，{}。{}", before.taken_back(), before.words("写回"));
-            let with = |mut record: Value| {
-                for key in ["done", "message"] {
-                    if !text(&record, key).is_empty() {
-                        record[key] = json!(format!("{said}{}", text(&record, key)));
-                    }
-                }
-                let of_this = |key: &str| record[key].as_array().cloned().unwrap_or_default();
-                let (kept, rescued) = (of_this("kept"), of_this("rescued"));
-                before.list(&mut record);
-                for (key, more) in [("kept", kept), ("rescued", rescued)] {
-                    let mut all = record[key].as_array().cloned().unwrap_or_default();
-                    all.extend(more.into_iter().filter(|m| !all.contains(m)).collect::<Vec<_>>());
-                    if !all.is_empty() {
-                        record[key] = json!(all);
-                    }
-                }
-                record
-            };
-            done.map(with).map_err(with)?
+        // An earlier try of this run gave way to the user, just now, at the start or before: told with this one.
+        let mut before = Theirs::of(earlier);
+        if ["writing", "unfinished"].contains(&text(earlier, "state")) {
+            before.add(place.theirs(id));
         }
+        write(state, &place, run, overwrite, &before).await.map_err(|record| still(&before, EARLIER, record))?
     };
     // Said before the copy moves: after a crash here only the copy is behind.
     let _ = store(&state.db, run_id, &record).await;
@@ -859,7 +926,9 @@ pub(super) fn written(mut record: Value, later: bool) -> Value {
     record
 }
 
-async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool) -> Result<Value, Value> {
+/// `before`: what earlier tries of this run left to the user. It is on the record from the start, in case
+/// the power goes.
+async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool, before: &Theirs) -> Result<Value, Value> {
     let (from, to, run_id) = (text(run, "originalSha"), text(run, "candidateSha"), text(run, "runId"));
     // A look into another folder could even find the result there already.
     let (p, away) = (place.clone(), || failed(format!("{AWAY}。放回去以后，{AGAIN}")));
@@ -917,6 +986,7 @@ async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool) -> R
     };
     let done = [summary(&plan.changes), elsewhere_text(elsewhere.as_deref())].concat();
     let mut record = waiting("writing", String::new());
+    before.list(&mut record);
     record["files"] = listed(&plan.changes);
     record["fileCount"] = json!(plan.changes.len());
     record["userChangedElsewhere"] = elsewhere.as_ref().map_or(Value::Null, |e| json!(e.iter().take(LISTED).collect::<Vec<_>>()));

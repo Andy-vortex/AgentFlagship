@@ -142,25 +142,33 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
     let (st, sid, rid, req, act) = (state.clone(), session_id.to_string(), run_id.to_string(), request.clone(), action.clone());
     let (tid, aid, roster_tx) = (task_id.clone(), agent_id.clone(), roster.clone());
     let expected_tx = s(&request, "expectedSha").to_string();
-    let claimed = state
+    let (claimed, said) = state
         .db
         .call(move |conn: &mut Connection| {
             let tx = conn.transaction()?;
             if !runs::claim(&tx, &sid, &rid, &req)? {
-                return Ok(Ok(false));
+                return Ok(Ok((false, None)));
             }
             let run = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
             let result = claim_change(&st, &tx, &run, &act, &tid, &aid, &roster_tx, still_pending, &expected_tx);
-            if let (Ok(()), Some(record)) = (&result, write_back_then) {
+            let mut said = None;
+            if result.is_ok() && act == "end" {
                 let mut ended = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
-                ended["summary"] = json!(format!("已结束。{}", s(&record, "message")));
-                ended["writeBack"] = record;
-                runs::save_run(&tx, &rid, &ended)?;
+                if let Some(record) = write_back_then {
+                    ended["summary"] = json!(format!("已结束。{}", s(&record, "message")));
+                    ended["writeBack"] = record;
+                    runs::save_run(&tx, &rid, &ended)?;
+                }
+                // The recovery list forgets the run now: the session says where the user's versions are.
+                if let Some(theirs) = publish::said_of_theirs(&ended["writeBack"]) {
+                    let told = format!("这一轮已经结束。{theirs}");
+                    said = Some(super::store::add_message(&tx, &sid, ("system", "写回"), "SYSTEM_EVENT", &told)?);
+                }
             }
             if result.is_ok() {
                 tx.commit()?;
             }
-            Ok(result.map(|_| true))
+            Ok(result.map(|_| (true, said)))
         })
         .await
         .map_err(|e| conflict(e.message))?
@@ -168,6 +176,9 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
     drop(put_away);
     if !claimed {
         return Ok(duplicate);
+    }
+    if let Some(message) = said {
+        emit(state, "MESSAGE_ADDED", "message", message);
     }
     if let Some((r, _)) = &live {
         let mut r = r.lock().await;

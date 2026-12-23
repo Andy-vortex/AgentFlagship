@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::drift::Now;
 use super::journal::{JournalOp, OpKind};
 use super::mirror::out::{self, Back};
-use super::publish::{AWAY, Fate, Place, Theirs, UNDO, blocking, half, names, new_id, store, text, writer};
+use super::publish::{AWAY, Fate, Place, Theirs, UNDO, also, blocking, every, half, names, new_id, store, text, writer};
 use super::settle::{self, By};
 use super::writeback::{Conflict, Outcome, RefusalReason, Request, WritebackError, half_written, undo_request};
 use super::{drift, journal, work};
@@ -52,7 +52,7 @@ fn not_undone(theirs: &Theirs) -> String {
 }
 
 fn held(files: &[String]) -> String {
-    format!("“{}”现在读不了，或者正被其他程序打开，", names(files.iter().map(String::as_str)))
+    format!("“{}”现在读不了，或者正被其他程序打开，", every(files))
 }
 
 /// Blocking: puts the old contents back. `Took::Back` names the files left as the user has them.
@@ -257,9 +257,18 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
     let (kept, mut theirs) = match blocking(move || put_back(&p, &of, &at)).await? {
         Took::Back(kept, theirs) => (kept, theirs),
         Took::Not(why) => {
-            // An open journal keeps its id on the run: the next try, or a restart, ends it.
+            // An open journal keeps its id on the run: the next try, or a restart, ends it. One that is over
+            // is filed, for what it set aside.
+            if journal::read(&place.journal().join(&id)).is_ok_and(|journal| !journal.is_open())
+                && let Err(error) = place.file(&id)
+            {
+                logging::warn("LOCAL", "撤销记录没有归档", json!({ "project": place.project.id, "id": id, "error": error }));
+            }
             if !place.journal().join(&id).exists() {
                 record["undo"] = Value::Null;
+                let mut left = before.clone();
+                left.add(place.theirs(&id));
+                also(&mut record, &left);
                 let _ = store(&state.db, &run_id, &record).await;
             }
             return Err(said(why));
@@ -273,6 +282,9 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
     let restored = backs(&place, &record_id, &id).len();
     if restored == 0 && !kept.is_empty() {
         record["undo"] = Value::Null;
+        let mut left = before.clone();
+        left.add(theirs.clone());
+        also(&mut record, &left);
         let _ = store(&state.db, &run_id, &record).await;
         let all = names(kept.iter().map(String::as_str));
         return Err(said(format!("这次写回的文件你后来都改过：{all}。{}", not_undone(&theirs))));
@@ -330,7 +342,7 @@ pub(super) fn after(place: &Place, record_id: &str, undo: &Value, fate: Option<&
             }
             now
         }
-        Some(Fate::Stuck(left)) => open(halfway(left)),
+        Some(Fate::Stuck(left) | Fate::Broken(left)) => open(halfway(left)),
         Some(Fate::Away(left)) => {
             open(format!("上次撤销停在了半路。{AWAY}，程序没有动任何文件。{}文件夹回到原来的位置以后，程序会先接着做完。", half(left)))
         }
