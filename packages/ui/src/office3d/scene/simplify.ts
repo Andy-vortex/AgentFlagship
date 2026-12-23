@@ -86,9 +86,11 @@ export function coveredTriangles(geometry: BufferGeometry): Set<number> {
 
 /**
  * An index for `geometry` with about `keep` (0..1) of its triangles; more when the shape does not allow it.
- * The geometry needs an index, positions, normals and uvs, and is not changed.
+ * The geometry needs an index, positions, normals and uvs, and is not changed. `mostError`: no corner moves when that
+ * costs more than this (area times squared distance), the line where two colours meet counts as an edge, and
+ * nothing is taken for covered, so the thing looks the same whatever `keep` says.
  */
-export function simplifiedIndex(geometry: BufferGeometry, keep: number): Uint16Array {
+export function simplifiedIndex(geometry: BufferGeometry, keep: number, mostError = Infinity): Uint16Array {
   const { position, normal, uv, skinIndex, skinWeight } = geometry.attributes as Record<string, Attribute>;
   const index = geometry.index!;
   // Corners at the same place are one point; `corner` keeps which of them (normal, colour) a triangle uses.
@@ -113,7 +115,7 @@ export function simplifiedIndex(geometry: BufferGeometry, keep: number): Uint16A
 
   const triangles: number[][] = [];
   const around: Set<number>[] = at.map(() => new Set());
-  const covered = coveredTriangles(geometry);
+  const covered = mostError === Infinity ? coveredTriangles(geometry) : new Set<number>();
   for (let t = 0; t < index.count; t += 3) {
     if (covered.has(t / 3)) continue;
     const corners = [index.getX(t), index.getX(t + 1), index.getX(t + 2)];
@@ -134,19 +136,25 @@ export function simplifiedIndex(geometry: BufferGeometry, keep: number): Uint16A
   const quadrics = at.map(() => new Float64Array(10));
   const edges = new Map<string, number>();
   const edgeKey = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
+  /** The colour next to an edge; null once two different ones meet there. */
+  const beside = new Map<string, number | null>();
   for (const corners of triangles) {
     const p = corners.map(i => point[i]);
     const [nx, ny, nz, area] = normalOf(at[p[0]], at[p[1]], at[p[2]]);
     const d = -(nx * at[p[0]][0] + ny * at[p[0]][1] + nz * at[p[0]][2]);
     for (const q of p) addPlane(quadrics[q], nx, ny, nz, d, area);
-    for (let k = 0; k < 3; k++) edges.set(edgeKey(p[k], p[(k + 1) % 3]), (edges.get(edgeKey(p[k], p[(k + 1) % 3])) ?? 0) + 1);
+    for (let k = 0; k < 3; k++) {
+      const key = edgeKey(p[k], p[(k + 1) % 3]);
+      edges.set(key, (edges.get(key) ?? 0) + 1);
+      beside.set(key, beside.has(key) && beside.get(key) !== kind[corners[0]] ? null : kind[corners[0]]);
+    }
   }
   for (const corners of triangles) {
     const p = corners.map(i => point[i]);
     const [nx, ny, nz] = normalOf(at[p[0]], at[p[1]], at[p[2]]);
     for (let k = 0; k < 3; k++) {
       const [a, b] = [p[k], p[(k + 1) % 3]];
-      if (edges.get(edgeKey(a, b)) !== 1) continue;
+      if (edges.get(edgeKey(a, b)) !== 1 && (mostError === Infinity || beside.get(edgeKey(a, b)) !== null)) continue;
       const e = [at[b][0] - at[a][0], at[b][1] - at[a][1], at[b][2] - at[a][2]];
       const m = [e[1] * nz - e[2] * ny, e[2] * nx - e[0] * nz, e[0] * ny - e[1] * nx];
       const l = Math.hypot(m[0], m[1], m[2]) || 1;
@@ -240,7 +248,7 @@ export function simplifiedIndex(geometry: BufferGeometry, keep: number): Uint16A
   while (left > target) {
     let u = -1;
     for (let i = 0; i < best.length; i++) if (best[i] && (u < 0 || best[i]!.cost < best[u]!.cost)) u = i;
-    if (u < 0) break;
+    if (u < 0 || best[u]!.cost > mostError) break;
     const v = best[u]!.to;
     const touched = neighbours(u);
     const piece = find(u);

@@ -24,6 +24,7 @@ import {
   type FlowKernel,
   type WorkerRule,
 } from '../src/flow.js';
+import { startFakeProvider } from '../src/fake-provider.js';
 import { type EventSocket } from '../src/kernel.js';
 import { dbPath } from '../src/world-db.js';
 
@@ -330,6 +331,51 @@ describe('worker outcomes and planning carried over from the TypeScript kernel t
   });
 
   it('no event seen on the socket broke the schema', () => {
+    assert.deepEqual(events.invalid.map(e => e.message), []);
+  });
+});
+
+describe('an API supervisor whose provider never answers', () => {
+  it('stop-all ends the planning call: the request is dropped, no second one is sent, and the next message is planned', { timeout: 120_000 }, async t => {
+    const provider = await startFakeProvider(t, { chat: { hang: true } });
+    const kernel = await startFlowKernel(t);
+    const events = await kernel.ws<any>();
+    assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace) })).status, 200);
+    const saved = await kernel.api<any>('POST /api/providers', { body: {
+      id: 'prov_hang', name: 'hanging provider', type: 'openai-compatible', baseUrl: provider.baseUrl, apiKey: 'sk-hang',
+      models: ['stub-model'], selectedModel: 'stub-model',
+    } });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    const agent = await kernel.api<any>('POST /api/custom-agents', { body: { name: 'hang-planner', displayName: '接口主控', providerId: 'prov_hang', modelId: 'stub-model' } });
+    assert.equal(agent.status, 200, JSON.stringify(agent.body));
+    const session = await newSession(kernel, { workspacePath: kernel.workspace, supervisorAgentId: agent.body.customAgent.id });
+
+    const origin = await send(kernel, session.id, GOAL);
+    const call = await until(() => provider.chatRequests[0], 'the planning call reaches the provider', 60_000);
+    assert.equal(call.dropped, false);
+    const placeholder = (await events.waitFor(
+      'MESSAGE_ADDED',
+      e => e.message.sessionId === session.id && e.message.type === 'SUPERVISOR_PLAN' && e.message.timestamp >= origin.timestamp,
+      30_000,
+    )).message;
+
+    assert.equal((await kernel.api<any>('POST /api/sessions/{id}/stop-all', { params: { id: session.id } })).status, 200);
+    await events.waitFor(
+      'MESSAGE_UPDATED',
+      e => e.message.id === placeholder.id && e.message.content === '规划已取消，未派发任务。',
+      30_000,
+    );
+    await until(() => call.dropped || undefined, 'the kernel closes the planning call', 30_000);
+    assert.equal((await messages(kernel, session.id)).find((m: any) => m.planPayload?.originMessageId === origin.id), undefined);
+    assert.equal((await sessionOf(kernel, session.id)).planStatus, 'IDLE');
+    assert.deepEqual(await threads(kernel, session.id), []);
+    assert.equal(provider.chatRequests.length, 1, 'a cancelled call is not sent again');
+
+    provider.setChat({ text: JSON.stringify({ planMarkdown: '## 方案', proposedTasks: [task('after', 'src/after.ts')] }) });
+    const again = await send(kernel, session.id, GOAL);
+    const card = await cardOf(kernel, session.id, again.id);
+    assert.equal(card.planPayload.status, 'PENDING', JSON.stringify(card));
+    assert.equal(provider.chatRequests.length, 2);
     assert.deepEqual(events.invalid.map(e => e.message), []);
   });
 });

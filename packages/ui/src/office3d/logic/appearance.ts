@@ -44,7 +44,7 @@ export type HandShape = 'mug' | 'thermos' | 'bubble-tea' | 'tablet' | 'notebook'
 /** The models of the character pack worn on the face (logic/furniture.ts allow-lists them). */
 export type AccessoryModel = (typeof ACCESSORY_MODELS)[number];
 /** Procedural desk ornaments: built in scene/accessoryShapes.ts, stood on a desk at a place the layout gives. */
-export type OrnamentShape = 'cactus' | 'trophy' | 'duck';
+export type OrnamentShape = 'cactus' | 'trophy' | 'duck' | 'cup-100';
 
 export type AppearanceEntry =
   | { key: string; place: 'character'; label: string; kind: 'model'; model: CharacterModel }
@@ -146,6 +146,7 @@ function buildRegistry(): Record<string, AppearanceEntry> {
     ...HANDHELD.map(([k, label, shape, color, accent]): AppearanceEntry => ({ key: `hand.${k}`, place: 'hand', label, kind: 'procedural', shape, color, accent })),
     { key: 'desk.cactus.green', place: 'desk', label: '小仙人掌', kind: 'procedural', shape: 'cactus', color: '#4f9a5a' },
     { key: 'desk.trophy.gold', place: 'desk', label: '金色奖杯', kind: 'procedural', shape: 'trophy', color: '#e2b23c' },
+    { key: 'desk.trophy.hundred', place: 'desk', label: '百单奖杯', kind: 'procedural', shape: 'cup-100', color: '#e8b93a' },
     { key: 'desk.duck.yellow', place: 'desk', label: '小黄鸭', kind: 'procedural', shape: 'duck', color: '#f5d142' },
   ];
   return Object.fromEntries(entries.map(e => [e.key, e]));

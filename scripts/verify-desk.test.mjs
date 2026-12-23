@@ -238,3 +238,12 @@ test('browser scripts: "connected" is read from a stable attribute, not from vis
   assert.match(ui,/data-testid="composer-textarea"/);
   assert.match(ui,/data-testid="plan-feedback-textarea"/);
 });
+test('browser scripts: every one drives the installed Google Chrome, CI downloads no browser of Playwright\'s own',()=>{
+  const all=listDir(new URL('scripts/',repo)).filter(n=>n.endsWith('.py')).map(n=>[n,readText(new URL('scripts/'+n,repo),'utf8')]);
+  const launches=all.flatMap(([name,src])=>[...src.matchAll(/\.launch(?:_persistent_context)?\(([^)]*)\)/g)].map(m=>[name,m[1]]));
+  // Each script that starts Playwright is seen, however its call is written.
+  const starting=all.filter(([,src])=>/^from playwright|^import playwright/m.test(src)&&/chromium/.test(src)).map(([n])=>n);
+  assert.ok(starting.length>10,'expected to find the browser scripts, found '+starting.length);
+  assert.deepEqual(starting.filter(n=>!launches.some(([name])=>name===n)),[],'scripts whose launch call was not found');
+  assert.deepEqual(launches.filter(([,args])=>!/\bchannel\s*=\s*['"]chrome['"]/.test(args)),[],'launch calls without channel=\'chrome\'');
+});

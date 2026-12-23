@@ -203,7 +203,7 @@ test('a snapshot with a newer catalog version reads the catalog again', async ()
 });
 
 test('with the kernel catalog 2027.1: expansions unlock in order; furniture goes to the store room, placeable only with a model', async () => {
-  const catalog = JSON.parse(readFileSync(new URL('./fixtures/world-catalog-2027.1.json', import.meta.url), 'utf8')) as WorldCatalog;
+  const catalog = JSON.parse(readFileSync(new URL('./fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
   const { fx } = await install({ catalog });
   fx.paySalaries('run-rich', Array.from({ length: 300 }, (_, i) => ({ taskId: 'r' + i, agentId: 'claude', baseTier: 3 as const })));
   await store().load();

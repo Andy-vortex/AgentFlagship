@@ -386,6 +386,25 @@ mod tests {
         super::super::exit_confirm::clear_for_test(&state);
     }
 
+    // The limit is an upper bound, not a pause: once every worker has recorded its exit the wait is over. The
+    // limit here is an hour, so a wait that also sleeps it out runs into the guard.
+    #[tokio::test]
+    async fn the_wait_ends_with_the_last_worker_not_with_the_limit() {
+        let (_dir, state) = super::super::exit_confirm::test_state("control-wait-ends");
+        let (exit, exited) = tokio::sync::oneshot::channel::<()>();
+        let mut lifecycles = vec![(
+            None,
+            tokio::spawn(async move {
+                let _ = exited.await;
+            }),
+        )];
+        let wait = wait_for_tracked(&state, &mut lifecycles, Duration::from_secs(3600));
+        let (ended, _) = tokio::join!(tokio::time::timeout(Duration::from_secs(10), wait), async { exit.send(()) });
+        assert!(ended.is_ok(), "the wait went on after the last worker had ended");
+        assert!(lifecycles.is_empty());
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
     // Ruling (4): a worker that takes more than 2 s to stop still records `exitedAt` in SQLite
     // during `settle`, before `abandon_all` and `db.close()`.
     #[tokio::test]
