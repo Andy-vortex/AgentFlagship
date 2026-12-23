@@ -69,8 +69,8 @@ section 7.
 | R35 | `POST /api/sessions/{id}/plan/approve` | server.ts:765 | same | flow-run, flow-workers, flow-recovery |
 | R36 | `POST /api/sessions/{id}/plan/revise` | server.ts:780 | same (prompt blocks as in section 4) | flow-plan |
 | R37 | `POST /api/sessions/{id}/plan/cancel` | server.ts:795 | differs: with active threads the session status is left as is (TS recomputes completion) | flow-plan |
-| R38 | `POST /api/sessions/{id}/stop-all` | server.ts:810 | same | sessions, flow-workers |
-| R39 | `POST /api/threads/{id}/intervene` | server.ts:816 | same | flow-workers |
+| R38 | `POST /api/sessions/{id}/stop-all` | server.ts:810 | differs: 409 `ALREADY_MERGED` when a result had landed already (open question 33) | sessions, flow-workers, flow-abort |
+| R39 | `POST /api/threads/{id}/intervene` | server.ts:816 | differs: `abort` ends that task only and answers 409 `ALREADY_MERGED` / `TASK_NOT_STOPPABLE` when it can no longer take effect (open question 33) | flow-workers, flow-abort |
 | R40 | `GET /api/sessions/{id}/enabled-skills` | server.ts:835 | same | sessions |
 | R41 | `GET /api/sessions/{id}/plugins` | server.ts:841 | same | flow-plan, workspace |
 | R42 | `PATCH /api/sessions/{id}/plugins` | server.ts:847 | same | flow-plan |
@@ -210,7 +210,7 @@ section 7.
 | D36 | recovery after restart: interrupted runs, claims, landed results | run-recovery.ts, ops-recovery.ts | same | flow-recovery, `recovery_matrix_tests.rs` |
 | D37 | recovery suggestion's model explanation (`explainAdjustment`) | run-adjustment.ts | same (nothing calls `explainAdjustment` in the TypeScript kernel, only its unit test; neither kernel asks a model for recovery explanations) | none (code reading) |
 | D38 | Git command output over its bound | run-integration.ts | differs: counts as failed | `git_run.rs` tests |
-| D39 | stop-all | ops-lifecycle.ts | same | sessions, flow-workers |
+| D39 | stop-all | ops-lifecycle.ts | differs: a stop and the merge (or write-back) exclude each other, and work asked for before the stop starts no run after it (open question 33) | sessions, flow-workers, flow-abort, `stopping.rs`, `worker_abort_tests.rs`, `abort_tests.rs` |
 | D40 | teams and dispatch preview | team.ts, dispatch-advice.ts | same | flow-run |
 | D41 | routing policy, supervisor and worker route choice | model-routing.ts | same | settings, `routing.rs` tests |
 | D42 | routes marked exhausted after a runtime failure (`markRouteExhausted`, 10 min circuit breaker) | ops-context.ts:83 | same (nothing calls `markRouteExhausted` in the TS kernel, so neither kernel has a runtime-failure trigger; usage-limit exhaustion is `isCandidateExhaustedByUsage` / `exhausted_by_usage`, D41) | line-by-line: `grep markRouteExhausted` finds only its definition and wrapper |

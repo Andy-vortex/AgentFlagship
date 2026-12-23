@@ -205,7 +205,11 @@ fn window_of(attempts: &[&Value]) -> (Option<f64>, Option<f64>) {
 /// `inspectRun`.
 fn inspect_run(run: &Value) -> Result<(Vec<Member>, Observation), Excluded> {
     let phase = run["phase"].as_str().unwrap_or_default();
-    if truthy(&run["cancelled"]) || !truthy(&run["settled"]) || !["PUBLISHED", "REVIEWED", "BLOCKED", "NEEDS_REWORK"].contains(&phase) {
+    if truthy(&run["cancelled"])
+        || super::stopping::has_ended_task(run)
+        || !truthy(&run["settled"])
+        || !["PUBLISHED", "REVIEWED", "BLOCKED", "NEEDS_REWORK"].contains(&phase)
+    {
         return Err(Excluded::Unfinished);
     }
     let (Some(tasks), Some(attempts)) = (run["tasks"].as_array(), run["attempts"].as_array()) else { return Err(Excluded::Incomplete) };

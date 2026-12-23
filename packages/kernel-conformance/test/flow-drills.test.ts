@@ -172,7 +172,7 @@ describe('locked member offline', () => {
       k.calls().filter(c => c.event === 'worker').map(c => [c.name, c.match]),
       [[OFFLINE, '[执行单] la ']],
     );
-    assert.equal(dB?.reason, 'CANCELLED');
+    assert.equal(dB?.reason, 'TASK_ENDED');
     const invalid = ev.invalid.map(e => e.message);
     await k.stop();
     const snapA = runSnapshot(k.home, runA);

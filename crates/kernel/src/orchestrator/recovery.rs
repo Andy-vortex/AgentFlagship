@@ -14,6 +14,7 @@ use super::git_run::{self, Base, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::runs;
+use super::stopping::has_ended_task;
 use crate::error::ApiResult;
 use crate::local::publish;
 use crate::local::work::LOCAL_FOLDER;
@@ -61,11 +62,13 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
     let feedback = live.as_ref().is_some_and(|c| c.feedback.load(Ordering::SeqCst));
     let settled = run["settled"] == true;
     match s(run, "phase") {
-        "RUNNING" => live.as_ref().is_some_and(|c| !c.finalizing.load(Ordering::SeqCst)) && !live_cancelled && run["dismissed"] != true,
+        "RUNNING" => live.as_ref().is_some_and(|c| !c.is_finalizing()) && !live_cancelled && run["dismissed"] != true,
         "INTERRUPTED" => live.is_none() || (settled && feedback && !live_cancelled),
         "REVIEWED" => (run["resumed"] == true || run["targetKind"] == LOCAL_FOLDER) && (live.is_none() || settled),
         "PUBLISHED" | "NO_CHANGES" => live.is_none() && !settled && run["schemaVersion"] == 1,
-        "BLOCKED" | "NEEDS_REWORK" => run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true,
+        "BLOCKED" | "NEEDS_REWORK" => {
+            run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true && !has_ended_task(run)
+        }
         _ => false,
     }
 }
@@ -78,7 +81,9 @@ pub fn undecided(run: &Value) -> bool {
     }
     match s(run, "phase") {
         "INTERRUPTED" | "REVIEWED" => true,
-        "BLOCKED" | "NEEDS_REWORK" => run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true,
+        "BLOCKED" | "NEEDS_REWORK" => {
+            run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true && !has_ended_task(run)
+        }
         _ => false,
     }
 }
@@ -272,6 +277,16 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
     // A run on a local folder can always be ended: until then it keeps the copy where it is.
     if !active && (!reviewing || local) {
         actions.push("end");
+    }
+    // The user ended one of its tasks: that is not offered again, and without it nothing is merged.
+    if has_ended_task(run) {
+        for row in rows.iter_mut().filter(|r| arr(&run["endedTasks"]).contains(&r["id"])) {
+            set(row, "blocked", "你已经中止了这个任务，不会重做");
+        }
+        if !active {
+            preview["reason"] = json!("你中止了其中的任务，这一轮不会再继续，也不会合入。可以结束这一轮。");
+            return finish(preview, rows, actions, None);
+        }
     }
     let mut invalidated: Vec<String> = vec![];
     let mut exit_models: HashMap<String, String> = HashMap::new();

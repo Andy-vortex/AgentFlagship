@@ -23,6 +23,7 @@ const KERNEL_CODES: Array<[string, number, string]> = [
   ['INTERNAL_ERROR', 500, 'SQLITE_BUSY: database is locked'],
   ['API_KEY_REQUIRED', 400, '请先填写 API Key'], ['DELIVERY_CONFLICT', 409, '候选提交已变化，请重新核对'],
   ['RECOVERY_CONFLICT', 409, '请重新核对现场'],
+  ['ALREADY_MERGED', 409, '已经合入，来不及中止。'], ['TASK_NOT_STOPPABLE', 409, '这个任务已经做完，这一轮也结束了，没有可以中止的。'],
   // The INVALID_* / MISSING_* family: the kernel's own sentence is the reason.
   ['INVALID_PROVIDER', 400, '服务商名称与 Base URL 不能为空'], ['MISSING_PATH', 400, '缺少文件路径参数 path'],
   ['INVALID_EXTERNAL_SOURCE_CONSENT', 400, '请说明是否同意'], ['INVALID_WORKSPACE_COMMAND_DECISION', 400, '请选择执行或不执行'],
@@ -56,6 +57,15 @@ test('errors: specific kernel copy', () => {
   const internalZh = describeFailure('sendMessage', kernelHttpError(500, { error: '数据库写入失败', code: 'INTERNAL_ERROR' }, ''));
   assert.equal(internalZh.headline, '发送消息失败：本地服务处理时出错了：数据库写入失败');
   assert.ok(Object.keys(ERROR_COPY).length >= 20);
+});
+
+test('errors: a stop that came too late is told in the words of the answer', () => {
+  const late = describeFailure('stopAll', kernelHttpError(409, { error: '已经合入，来不及中止。其他还在进行的事已经停下。', code: 'ALREADY_MERGED' }, ''));
+  assert.equal(late.headline, '停止全部任务失败：已经合入，来不及中止。其他还在进行的事已经停下。');
+  assert.equal(late.hint, '交付回执里有这一轮的结果。');
+  const handedIn = describeFailure('intervene', kernelHttpError(409, { error: '这个任务已经做完、交回来了，不能再单独中止。要停下整轮，请用“全部停止”。', code: 'TASK_NOT_STOPPABLE' }, ''));
+  assert.equal(handedIn.headline, '操作任务失败：这个任务已经做完、交回来了，不能再单独中止。要停下整轮，请用“全部停止”。');
+  assert.doesNotMatch(handedIn.headline + handedIn.hint + late.hint, /内核|runtime|409/);
 });
 
 test('errors: an unknown code falls back to copy by status and keeps the original text', () => {

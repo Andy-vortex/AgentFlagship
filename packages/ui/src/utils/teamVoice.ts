@@ -7,6 +7,7 @@ import type {
 } from '@agent-office/shared';
 import { UI_TERMS, joinWithName } from '../components/uiNames.ts';
 import type { OfficeMember } from '../office3d/logic/members.ts';
+import { endedByUser } from './deskSignals.ts';
 
 /**
  * 主界面的「人话」投影：只从真实状态推导一句话，不编造。状态不足以支撑时，宁可少说。
@@ -132,6 +133,7 @@ function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidt
     case 'PENDING':
       return { sentence: `排着队，还没开始「${title}」`, tone: 'waiting' };
     case 'FAILED': {
+      if (endedByUser(t)) return { sentence: `你中止了「${title}」，我停下了`, tone: 'idle' };
       const full = shortReason(t.receipt?.summary || t.reworkReason || t.latestLine);
       const reason = reasonWidth ? clipText(full, reasonWidth) : full;
       return { sentence: reason ? `我这步没做成：${reason}` : '我这步没做成', tone: 'failed' };

@@ -607,6 +607,17 @@ impl RunIntegration {
         }
     }
 
+    /// Whether the original branch is at `sha` by now, whatever `publish` could confirm.
+    pub async fn target_is_at(&self, sha: &str) -> bool {
+        sha != self.original_head && head(&self.workspace).await.is_ok_and(|now| now == sha)
+    }
+
+    /// Keeps `stage` and `publish` waiting while the answer is held.
+    #[cfg(test)]
+    pub(super) async fn hold_steps(&self) -> Box<dyn Send + '_> {
+        Box::new(self.state.lock().await)
+    }
+
     /// `close`: remove the candidate work tree and, unless kept, its branch. A candidate that is
     /// quarantined, or that processes still use (they are only reported), is quarantined and kept
     /// with its branch; the call then fails so the caller reports where it stays (TS

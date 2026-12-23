@@ -8,6 +8,7 @@ use super::dispatch::{DispatchOptions, dispatch};
 use super::graph::{self, GraphOptions};
 use super::managed::{approval_workspace, emit};
 use super::runs;
+use super::stopping::{self, Asked};
 use crate::error::ApiError;
 use crate::local::work::{self, Hold};
 use crate::repo;
@@ -15,6 +16,10 @@ use crate::server::Shared;
 
 /// `approvePlan`: marks the card approved, records the run and dispatches it.
 pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<(), String> {
+    stopping::on_behalf(Asked::now(state, session_id), carry_out(state, session_id, req)).await
+}
+
+async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), String> {
     let plan_id = req["planId"].as_str().unwrap_or_default().to_string();
     let message_id = req["messageId"].as_str().map(str::to_string);
     let (sid, pid, mid) = (session_id.to_string(), plan_id.clone(), message_id.clone());
@@ -149,6 +154,10 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
             facts
         }
     };
+    // The card stays as it is, to be approved again.
+    if stopping::overtaken(state) {
+        return Err(stopping::NOT_STARTED.into());
+    }
     let updated = record_approval(state, session_id, &card, next, &locked, approval).await?;
     let Some(updated) = updated else { return Ok(()) };
     emit(state, "MESSAGE_UPDATED", "message", updated);

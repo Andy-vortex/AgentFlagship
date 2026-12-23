@@ -14,6 +14,7 @@ use super::git_run::{self, Base};
 use super::managed::{TaskState, emit};
 use super::recovery::{agents, assert_approved, assert_policy, inspect, verify_landed, visible};
 use super::runs;
+use super::stopping::{self, Asked};
 use crate::error::ApiError;
 use crate::local::publish::{self, Landing};
 use crate::local::work::LOCAL_FOLDER;
@@ -73,6 +74,10 @@ fn has_action(preview: &Value, action: &str) -> bool {
 
 /// `confirmRecovery`.
 pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Value) -> Result<Value, ApiError> {
+    stopping::on_behalf(Asked::now(state, session_id), carry_out(state, session_id, run_id, value)).await
+}
+
+async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value) -> Result<Value, ApiError> {
     let request = read_request(value).map_err(conflict)?;
     let duplicate = json!({"ok": true, "duplicate": true});
     let (sid, rid, req) = (session_id.to_string(), run_id.to_string(), request.clone());
@@ -142,12 +147,18 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
     let (st, sid, rid, req, act) = (state.clone(), session_id.to_string(), run_id.to_string(), request.clone(), action.clone());
     let (tid, aid, roster_tx) = (task_id.clone(), agent_id.clone(), roster.clone());
     let expected_tx = s(&request, "expectedSha").to_string();
+    let asked = stopping::asked();
     let claimed = state
         .db
         .call(move |conn: &mut Connection| {
             let tx = conn.transaction()?;
             if !runs::claim(&tx, &sid, &rid, &req)? {
                 return Ok(Ok(false));
+            }
+            // In the claim's transaction: a stop looks for claimed merges after it has raised the epoch, so
+            // it sees this one or this one is refused.
+            if !matches!(act.as_str(), "end" | "dismiss") && asked.is_some_and(|a| a.overtaken(&st.orchestrator.registry().stops)) {
+                return Ok(Err(stopping::NOT_STARTED.to_string()));
             }
             let run = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
             let result = claim_change(&st, &tx, &run, &act, &tid, &aid, &roster_tx, still_pending, &expected_tx);
