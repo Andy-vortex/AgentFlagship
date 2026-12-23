@@ -9,6 +9,7 @@ Every purchase the page sends is recorded, and one can be held back to look at t
   - clothes just bought: the focus is on 好的, Enter closes the notice and changes nobody's clothes; 现在换上 takes a Tab;
   - the rest of a burst that began on 取消, 知道了, 好的 or 去布置 does nothing where it lands (somebody in the picture, a name, the
     top bar), with 6 members and with 20: the shop stays, no card, the camera where it was, nothing sent; a click after it counts;
+  - the camera beside the shop: one pixel of a drag or one step of the wheel and it is the user's, a click is no move at all;
   - a search, a filter, the order, a tab and another member close an open 「确认购买」; nothing starts or changes while buying;
   - what is being bought stays wherever the list is scrolled, and is what is then bought;
   - the focus: kept on 试穿 when the wide shop draws back, on to the item beside one that left the list, Tab in tab order;
@@ -62,10 +63,10 @@ class SampleWorld:
 class Shop:
     """The page with the shop, and what it asked the world to do."""
 
-    def __init__(self, browser, url, tmp, world, team=20):
+    def __init__(self, browser, url, tmp, world, team=20, width=1440, height=900):
         self.changes = []  # every request that is not a mere look
         self.world, self.bought, self.held, self.hold, self.lose = world, [], [], False, False
-        self.page = page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN', color_scheme='light')
+        self.page = page = browser.new_page(viewport={'width': width, 'height': height}, locale='zh-CN', color_scheme='light')
         page.set_default_timeout(15000)
         self.errors = []
         page.on('pageerror', lambda e: self.errors.append(str(e)))
@@ -703,6 +704,102 @@ def landings(s, team):
     return f'{done} bursts over somebody and {len(ids)} as it stands'
 
 
+def camera_of_the_user(s, browser, url, tmp, out):
+    """A camera the user has moved, by however little, is left alone when the shop opens and closes; a click moves nothing."""
+    other = Shop(browser, url, tmp, s.world, 6, 2300, 1000)  # wide enough for the room to make way for the shop
+    try:
+        return camera_moves(other)
+    except BaseException:
+        other.page.screenshot(path=str(out / 'shop-camera-failed.png'))
+        raise
+    finally:
+        other.page.close()
+
+
+def camera_moves(s):
+    page = s.page
+    s.tid('view-tab-3d').click()
+    expect(s.tid('office3d-shop-btn')).to_be_visible(timeout=20000)
+
+    def camera():
+        """What the view says of its camera: the zone (`free`: the user's own), the middle of the picture, how far off."""
+        now = page.evaluate(STANDS)
+        return now['zone'], now['target'], now['distance']
+
+    def rests():
+        """It says so only at the end of a glide, so: the same for two seconds."""
+        was, same = camera(), 0
+        while same < 8:
+            page.wait_for_timeout(250)
+            now = camera()
+            was, same = now, same + 1 if now == was else 0
+        return was
+
+    def comes_to(fits, what):
+        for _ in range(60):
+            if fits(camera()):
+                break
+            page.wait_for_timeout(250)
+        assert fits(camera()), (what, camera())
+
+    def shop(there):
+        if there:
+            s.tid('office3d-shop-btn').click()
+        else:
+            s.tid('shop-panel').get_by_role('button', name='关闭商店').click()
+        expect(s.tid('shop-panel')).to_have_count(1 if there else 0)
+
+    def press():
+        page.mouse.down()
+        page.wait_for_timeout(150)  # for some frames
+
+    box = page.locator('[data-testid=office3d] canvas').bounding_box()
+    empty = box['x'] + 40, box['y'] + box['height'] - 60
+    assert page.evaluate("([x, y]) => document.elementFromPoint(x, y)?.tagName", list(empty)) == 'CANVAS', empty
+    home = rests()
+    assert home[0] == 'home', home
+
+    # A click where nobody is: no move, so the camera goes on making way for the shop, and comes back.
+    page.mouse.move(*empty)
+    press()
+    page.mouse.up()
+    assert rests() == home, ('a click moved the camera', home, camera())
+    shop(True)
+    comes_to(lambda c: c[0] == 'home' and c[1] != home[1], 'after a click the camera does not make way for the shop')
+    beside = rests()
+    shop(False)
+    comes_to(lambda c: c == home, 'after a click the camera does not come back when the shop closes')
+
+    # A click while it glides holds it up, and it goes on to where it was going.
+    s.tid('office3d-zone-board').click()
+    page.mouse.move(*empty)
+    press()
+    assert camera() == home, ('the glide was over before the click', camera())
+    page.mouse.up()
+    comes_to(lambda c: c[0] == 'board', 'a click ended the glide')
+    s.tid('office3d-reset-view').click()
+    comes_to(lambda c: c == home, 'back to the whole room')
+
+    def one_pixel():
+        press()
+        page.mouse.move(empty[0] + 1, empty[1])
+        page.wait_for_timeout(150)
+        page.mouse.up()
+
+    for what, move in (('a drag of one pixel', one_pixel), ('one step of the wheel', lambda: page.mouse.wheel(0, -100))):
+        page.mouse.move(*empty)
+        move()
+        comes_to(lambda c: c[0] == 'free', what + ' does not count as a move')
+        own = rests()
+        shop(True)
+        assert rests() == own, (what + ', and the shop took the camera away', own, camera(), beside)
+        shop(False)
+        assert rests() == own, (what + ', and closing the shop took the camera away', own, camera())
+        s.tid('office3d-reset-view').click()
+        comes_to(lambda c: c == home, 'back to the whole room after ' + what)
+    assert not s.errors, s.errors
+
+
 def while_buying(s):
     page = s.page
     s.open('apparel')
@@ -979,6 +1076,7 @@ def check_shop_money(browser, url, tmp, out, only=None):
             'gone': (lambda x: after_it_is_gone(x, out), lambda r: 'bought out of 还没有的: on to the next, the one before, the filter; and said'),
             'trying': (lambda x: trying_on(x, out), lambda r: '不看了 always in reach; ends with member, tab, sets, Esc and close; the focus stays when the shop draws back'),
             'landing': (lambda x: bursts_landing(x, browser, url, tmp, out), lambda r: f'the rest of a burst on 取消, 知道了, 好的 or 去布置 does nothing where it lands; {r}'),
+            'camera': (lambda x: camera_of_the_user(x, browser, url, tmp, out), lambda r: 'one pixel of a drag or one step of the wheel and the camera is the user\'s, shop or not; a click is no move and ends no glide'),
             'finding': (lambda x: finding(x, out), lambda r: f'price steps, the way to the set, words on a set under the mouse {r}'),
         }
         for name, (part, words) in parts.items():

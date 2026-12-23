@@ -229,9 +229,14 @@ test('the rest of a burst does not reach the buttons of a step of buying, nor an
     assert.deepEqual([other('mousedown', 2), click(elsewhere, 2), other('dblclick', 2), other('mousedown', 3), click(elsewhere, 3)], [false, false, false, false, false]);
     assert.equal(other('mousedown', 2, 2), true, 'another button of the mouse');
     assert.deepEqual([other('mousedown', 1), click(elsewhere, 1), other('mousedown', 2), click(elsewhere, 2), other('dblclick', 2)], [true, true, true, true, true], 'the next burst is heard');
-    // A key pressed in between is no end of the burst.
-    click(inFlow, 1); click(inFlow, 0);
-    assert.equal(click(elsewhere, 2), false);
+    // A key or a screen reader's press in between, inside or elsewhere, is heard and is no end of the burst; nor does one begin it.
+    for (const on of [inFlow, elsewhere]) {
+      click(inFlow, 1);
+      assert.equal(click(on, 0), true);
+      assert.equal(click(elsewhere, 2), false);
+    }
+    click(elsewhere, 1); click(inFlow, 0);
+    assert.equal(click(elsewhere, 2), true);
     // A finger, counted from 1 again.
     const tap = (on: FakeElement, detail: number) => {
       page.send('pointerdown', on, { pointerType: 'touch' });
