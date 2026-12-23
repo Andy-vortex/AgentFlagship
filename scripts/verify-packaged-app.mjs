@@ -2,7 +2,8 @@
 // Launches the packaged app in a completely isolated environment (temporary HOME / USERPROFILE /
 // APPDATA / LOCALAPPDATA / XDG_* / --user-data-dir, narrowed PATH), observes it over Chrome
 // DevTools Protocol (--remote-debugging-port=0, no product-code backdoors, no --no-sandbox),
-// verifies the four startup/shutdown invariants, and writes sanitized diagnostics on failure.
+// verifies the four startup/shutdown invariants and that the kernel it started is the package's own,
+// and writes sanitized diagnostics on failure.
 //
 // CLI usage:
 //   node scripts/verify-packaged-app.mjs <unpacked-dir> [--log-dir <dir>] [--timeout-ms <ms>] [--idle-ms <ms>]
@@ -14,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { directorySize, kernelStartMs, measurementLines, pageDocumentLine, treeMemory } from './app-measure.mjs';
+import { kernelFileLine, locateKernel, outsideMessage, plainExecutablePath, unknownMessage } from './kernel-in-package.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -500,16 +502,13 @@ export function findDescendantProcesses(rootPid, processList) {
  * Determine whether a process snapshot entry corresponds to the packaged Rust kernel binary. The file
  * it runs decides when the system told it; only without that do the command line and the name count. A
  * process can rename itself, and Linux cuts the name to 15 characters, too short for the kernel's.
+ * Whether that file is the package's own is asked afterwards, by `locateKernel`.
  */
 export function isKernelProcessEntry(entry, platform = process.platform) {
   if (!entry) return false;
   const expected = kernelBinaryName(platform).toLowerCase();
-  const executablePath = String(entry.executablePath ?? '').trim();
-  if (executablePath) {
-    // Linux adds the mark when the file was removed or replaced while it runs.
-    const file = platform === 'linux' ? executablePath.replace(/ \(deleted\)$/, '') : executablePath;
-    return path.win32.basename(file).toLowerCase() === expected;
-  }
+  const file = plainExecutablePath(entry.executablePath, platform);
+  if (file) return path.win32.basename(file).toLowerCase() === expected;
   const candidates = [entry.command, entry.name].filter(
     (v) => typeof v === 'string' && v.trim().length > 0,
   );
@@ -534,10 +533,12 @@ function listLinuxProcesses({ proc = fs }) {
       if (!ppidMatch) continue;
       const ppid = Number(ppidMatch[1]);
       let executablePath = '';
+      let pathError;
       try {
         executablePath = proc.readlinkSync(`/proc/${pid}/exe`);
-      } catch {
-        // Permission or race; fall back to cmdline/comm
+      } catch (error) {
+        // Permission or race; fall back to cmdline/comm. That it ended (ENOENT, ESRCH) needs no mark.
+        if (error?.code !== 'ENOENT' && error?.code !== 'ESRCH') pathError = error?.code ?? String(error);
       }
       let command = '';
       try {
@@ -551,6 +552,7 @@ function listLinuxProcesses({ proc = fs }) {
         name: nameMatch ? nameMatch[1].trim() : '',
         executablePath,
         command,
+        ...(pathError ? { pathError } : {}),
       });
     } catch {
       // Process may have exited mid-scan.
@@ -567,10 +569,10 @@ function listLinuxProcesses({ proc = fs }) {
 const PROCESS_LIST_TIMEOUT_MS = { win32: 60_000, darwin: 5_000 };
 
 /** What `command` prints; throws, saying which it was, when it cannot be run, is too slow, fails or prints nothing. */
-function runProcessList(command, args, { timeoutMs, exec = execFileSync }) {
+function runProcessList(command, args, { timeoutMs, exec = execFileSync }, env = process.env) {
   let text;
   try {
-    text = exec(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: timeoutMs });
+    text = exec(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: timeoutMs, env });
   } catch (error) {
     if (error?.code === 'ETIMEDOUT') throw new Error(`${command} 在 ${timeoutMs} ms 内没有回答`, { cause: error });
     if (error?.code) throw new Error(`${command} 没有运行成（${error.code}）`, { cause: error });
@@ -582,7 +584,8 @@ function runProcessList(command, args, { timeoutMs, exec = execFileSync }) {
 }
 
 function listDarwinProcesses(limits) {
-  const raw = runProcessList('ps', ['-axo', 'pid=,ppid=,comm='], limits);
+  // In a locale without UTF-8, ps writes other letters than ASCII as escapes (M-e...).
+  const raw = runProcessList('ps', ['-axo', 'pid=,ppid=,comm='], limits, { ...process.env, LC_ALL: 'en_US.UTF-8' });
   const result = [];
   for (const line of raw.split(/\r?\n/)) {
     const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
@@ -603,7 +606,9 @@ function listDarwinProcesses(limits) {
 }
 
 function listWindowsProcesses(limits) {
+  // PowerShell 5.1 writes in the console's code page, which is hardly ever UTF-8, unless told otherwise.
   const script =
+    '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; ' +
     'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress';
   const raw = runProcessList('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], limits);
   let parsed;
@@ -810,6 +815,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   const listProcesses = options.listProcesses ?? listSystemProcesses;
   const processListTimeoutMs = options.processListTimeoutMs ?? PROCESS_LIST_TIMEOUT_MS[platform] ?? Infinity;
   const createCdp = options.createCdp ?? ((url) => new CdpClient(url));
+  const realpath = options.realpath;
   const sendSignal = options.sendSignal ?? ((pid, signal) => process.kill(pid, signal));
 
   const startedAt = Date.now();
@@ -900,6 +906,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   });
   let cdp = null;
   let kernelPids = [];
+  let kernels = [];
   let pageUrl = null;
   let kernelPort = null;
   let shutdownMethod = null;
@@ -1142,13 +1149,16 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       throw new Error(`步骤 [${currentStep}] 读不到进程列表，无法判断内核子进程是否在运行: ${err.message}${tailText()}`, { cause: err });
     }
     const descendants = findDescendantProcesses(appPid, processes);
-    kernelPids = descendants
+    kernels = descendants
       .filter((proc) => isKernelProcessEntry(proc, platform))
-      .map((proc) => proc.pid);
+      .map((proc) => locateKernel(proc, { packageDir: resolved.appRoot, platform, realpath }));
+    kernelPids = kernels.map((kernel) => kernel.pid);
     if (kernelPids.length === 0) {
       const summary = descendants.map((d) => `${d.pid}:${d.name}`).join(', ') || '(none)';
       throw new Error(`步骤 [${currentStep}] 在应用进程树（rootPid=${appPid}）中未找到 Rust 内核子进程（后代进程: ${summary}）${tailText()}`);
     }
+    const misplaced = outsideMessage(kernels, resolved.appRoot) ?? unknownMessage(kernels, resolved.appRoot, platform);
+    if (misplaced) throw new Error(`步骤 [${currentStep}] ${misplaced}${tailText()}`);
 
     // Measurement only: memory of the app's process tree after it was left alone for idleMs.
     if (idleMs > 0) {
@@ -1256,6 +1266,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       pageUrl,
       kernelPort,
       kernelPids,
+      kernels,
       shutdownMethod,
       stopRecord: stopRecord.summary,
       kernelShutdown: kernelShutdown.summary,
@@ -1303,6 +1314,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
         pageUrl,
         kernelPort,
         kernelPids,
+        kernels,
         shutdownMethod,
         stopRecord: stopRecord?.summary ?? null,
         kernelShutdown: kernelShutdown?.summary ?? null,
@@ -1360,6 +1372,7 @@ export function resultLines(result) {
     `  - executable:     ${result.executable} (${result.executableResolution})`,
     `  - pageUrl:        ${result.pageUrl}`,
     `  - kernelPids:     ${result.kernelPids.join(', ')}`,
+    ...result.kernels.map(kernelFileLine),
     `  - shutdownMethod: ${result.shutdownMethod}`,
     `  - stopRecord:     ${result.stopRecord}`,
     `  - kernelShutdown: ${result.kernelShutdown}`,
