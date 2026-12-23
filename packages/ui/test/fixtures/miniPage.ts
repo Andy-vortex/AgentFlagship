@@ -26,6 +26,11 @@ export class PageEvent {
   stopImmediatePropagation() { this.stopped = this.stoppedNow = true; }
 }
 
+/** A node and everything it is in, from the inside out. */
+function lineage(from: PageTarget | null): PageTarget[] {
+  return from ? [from, ...lineage(from.parentNode)] : [];
+}
+
 class PageTarget {
   parentNode: PageTarget | null = null;
   private listeners: { type: string; run: Listener; capture: boolean }[] = [];
@@ -49,8 +54,7 @@ class PageTarget {
   /** Down from the window to here and up again; false when somebody prevented what the browser would do. */
   dispatchEvent(event: PageEvent): boolean {
     event.target = this;
-    const path: PageTarget[] = [];
-    for (let at: PageTarget | null = this; at; at = at.parentNode) path.push(at);
+    const path = lineage(this);
     for (const at of [...path].reverse()) if (!event.stopped) at.hear(event, true);
     for (const at of event.bubbles ? path : [this]) if (!event.stopped) at.hear(event, false);
     return !event.defaultPrevented;
@@ -68,8 +72,8 @@ class PageNode extends PageTarget {
     this.nodeName = nodeName;
   }
   get ownerDocument() { return page.document; }
-  get firstChild() { return this.childNodes[0] ?? null; }
-  get lastChild() { return this.childNodes.at(-1) ?? null; }
+  get firstChild(): PageNode | null { return this.childNodes[0] ?? null; }
+  get lastChild(): PageNode | null { return this.childNodes.at(-1) ?? null; }
   get nextSibling(): PageNode | null {
     const all = (this.parentNode as PageNode | null)?.childNodes ?? [];
     return all[all.indexOf(this) + 1] ?? null;
@@ -81,8 +85,7 @@ class PageNode extends PageTarget {
     if (text) this.appendChild(page.document.createTextNode(text));
   }
   contains(other: PageNode | null): boolean {
-    for (let at: PageTarget | null = other; at; at = at.parentNode) if (at === this) return true;
-    return false;
+    return lineage(other).includes(this);
   }
   insertBefore(child: PageNode, before: PageNode | null) {
     (child.parentNode as PageNode | null)?.removeChild(child);
@@ -131,8 +134,7 @@ export class PageElement extends PageNode {
   getBoundingClientRect() { return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
   matches(selectors: string) { return selectors.split(',').some((s) => fits(this, s)); }
   closest(selectors: string): PageElement | null {
-    for (let at: PageTarget | null = this; at instanceof PageElement; at = at.parentNode) if (at.matches(selectors)) return at;
-    return null;
+    return lineage(this).find((at): at is PageElement => at instanceof PageElement && at.matches(selectors)) ?? null;
   }
   querySelectorAll(selectors: string): PageElement[] {
     return this.childNodes.flatMap((c) => (c instanceof PageElement ? [...(c.matches(selectors) ? [c] : []), ...c.querySelectorAll(selectors)] : []));
