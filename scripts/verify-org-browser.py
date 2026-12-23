@@ -247,6 +247,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(fields).to_have_count(2)
         close()
         choose(b)  # also changes names, duties and what is not marked
+        expect(dialog).to_contain_text('乙的职责')
         everything = fields.count()
         tid('org-import-marked-only').check()
         expect(tid('org-import-changes').locator('[data-wider=false]')).to_have_count(0)
