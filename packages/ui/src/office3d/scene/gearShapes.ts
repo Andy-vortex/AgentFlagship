@@ -85,7 +85,14 @@ function modernChair(): Part[] {
   ];
 }
 
-/** 人体工学椅: a mesh back in a frame, a pad for the small of the back, arm rests and a head rest. */
+/**
+ * How high the back of a chair may be, above SEAT: the lowest hats (their rims) and the hair that stands out behind
+ * begin 0.295 above it when their owner sits, and reach up to 0.3 behind the person. So a back ends below them
+ * instead of standing far behind the person and in the way of whoever walks past.
+ */
+export const BACK_TOP = 0.29;
+
+/** 人体工学椅: a mesh back in a frame, a pad for the small of the back, arm rests and a rest for the neck. */
 function ergonomicChair(): Part[] {
   const mesh = '#4aa3a2';
   const pale = lighten(mesh, 0.35);
@@ -94,14 +101,14 @@ function ergonomicChair(): Part[] {
     box(0.3, 0.022, 0.27, DARK, [0, SEAT - 0.03, -0.03]),
     ...starFoot(DARK, '#20242b'),
     // Back: the frame, the cloth, and the three ribs one sees from behind.
-    ...pair(s => [box(0.026, 0.33, 0.03, DARK, [s * 0.15, SEAT + 0.17, -0.232], [-0.08, 0, s * -0.05])]),
-    box(0.27, 0.026, 0.03, DARK, [0, SEAT + 0.335, -0.246]),
-    box(0.285, 0.3, 0.012, pale, [0, SEAT + 0.18, -0.228], [-0.08, 0, 0]),
-    ...[0.1, 0.175, 0.25].map(y => box(0.28, 0.013, 0.012, mesh, [0, SEAT + y, -0.241 - (y - 0.17) * 0.08])),
-    box(0.045, 0.3, 0.035, DARK, [0, SEAT + 0.12, -0.262], [-0.05, 0, 0]),
-    // Head rest on its stem.
-    box(0.03, 0.07, 0.02, DARK, [0, SEAT + 0.36, -0.256]),
-    soft(0.19, 0.07, 0.045, 0.02, mesh, [0, SEAT + 0.41, -0.25], [0.1, 0, 0]),
+    ...pair(s => [box(0.026, 0.225, 0.03, DARK, [s * 0.15, SEAT + 0.112, -0.232], [-0.08, 0, s * -0.05])]),
+    box(0.27, 0.024, 0.03, DARK, [0, SEAT + 0.216, -0.24]),
+    box(0.285, 0.2, 0.012, pale, [0, SEAT + 0.118, -0.228], [-0.08, 0, 0]),
+    ...[0.065, 0.115, 0.165].map(y => box(0.28, 0.013, 0.012, mesh, [0, SEAT + y, -0.241 - (y - 0.115) * 0.08])),
+    box(0.045, 0.23, 0.035, DARK, [0, SEAT + 0.085, -0.262], [-0.05, 0, 0]),
+    // The rest for the neck on its stem.
+    box(0.03, 0.05, 0.02, DARK, [0, SEAT + 0.238, -0.25]),
+    soft(0.19, 0.05, 0.045, 0.02, mesh, [0, SEAT + 0.26, -0.25], [0.1, 0, 0]),
     ...pair(s => [
       box(0.022, 0.12, 0.03, DARK, [s * 0.185, SEAT + 0.055, -0.07]),
       soft(0.05, 0.024, 0.18, 0.01, '#20242b', [s * 0.185, SEAT + 0.122, -0.035]),
@@ -118,16 +125,16 @@ function gamingChair(): Part[] {
     ...pair(s => [
       soft(0.055, 0.075, 0.31, 0.024, red, [s * 0.158, SEAT + 0.018, -0.03]),
       // The wings of the back, at the shoulders and at the waist.
-      soft(0.06, 0.15, 0.065, 0.025, red, [s * 0.15, SEAT + 0.3, -0.222], [-0.08, s * 0.35, s * 0.12]),
-      box(0.05, 0.14, 0.06, red, [s * 0.15, SEAT + 0.125, -0.21], [-0.08, s * 0.35, -s * 0.05]),
+      soft(0.06, 0.12, 0.065, 0.025, red, [s * 0.15, SEAT + 0.212, -0.222], [-0.08, s * 0.35, s * 0.12]),
+      box(0.05, 0.1, 0.06, red, [s * 0.15, SEAT + 0.1, -0.21], [-0.08, s * 0.35, -s * 0.05]),
       box(0.05, 0.024, 0.17, black, [s * 0.2, SEAT + 0.13, -0.03]),
       box(0.022, 0.12, 0.03, DARK, [s * 0.2, SEAT + 0.06, -0.05]),
       // Two stripes down the back, seen from behind.
-      box(0.022, 0.3, 0.008, '#f6f4f0', [s * 0.062, SEAT + 0.21, -0.264], [-0.08, 0, 0]),
+      box(0.022, 0.21, 0.008, '#f6f4f0', [s * 0.062, SEAT + 0.14, -0.264], [-0.08, 0, 0]),
     ]),
-    soft(0.27, 0.42, 0.06, 0.028, black, [0, SEAT + 0.21, -0.23], [-0.08, 0, 0]),
-    box(0.16, 0.06, 0.04, red, [0, SEAT + 0.365, -0.2], [-0.08, 0, 0]),
-    part(new THREE.CircleGeometry(0.03, 5), '#f7c948', [0, SEAT + 0.33, -0.2725], [0.08, Math.PI, 0]),
+    soft(0.27, 0.285, 0.06, 0.028, black, [0, SEAT + 0.142, -0.23], [-0.08, 0, 0]),
+    box(0.16, 0.05, 0.04, red, [0, SEAT + 0.245, -0.2], [-0.08, 0, 0]),
+    part(new THREE.CircleGeometry(0.03, 5), '#f7c948', [0, SEAT + 0.235, -0.2705], [0.08, Math.PI, 0]),
     ...starFoot(black, red),
   ];
 }
