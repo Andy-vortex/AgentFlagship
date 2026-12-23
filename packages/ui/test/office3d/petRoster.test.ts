@@ -121,7 +121,8 @@ test('the shop says so in plain words and names who rests', () => {
   const next = ids(petRoster(many, day(3)).out);
   assert.deepEqual(ids(today.tomorrow!), ids(today.resting).filter(id => next.includes(id)));
   const later = today.resting.filter(p => !next.includes(p.id));
-  assert.ok(later.length > 0 && petRosterText(today)[2].endsWith(`${names(later)}（过几天出来）`));
+  assert.ok(later.length > 0);
+  assert.equal(petRosterText(today)[2], `今天轮到休息，没有走丢：${names(today.tomorrow!)}（明天出来）、${names(later)}（过几天出来）`);
   const shop = readFileSync(new URL('../../src/components/world/ShopPanel.tsx', import.meta.url), 'utf8');
   assert.match(shop, /\{tab === 'pet' && <PetRoster \/>\}/);
 });
