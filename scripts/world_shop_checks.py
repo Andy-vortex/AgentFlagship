@@ -551,7 +551,7 @@ def landings(s, team):
         for number in range(1, clicks + 1):
             for kind in ('mousePressed', 'mouseReleased'):
                 cdp.send('Input.dispatchMouseEvent', {'type': kind, 'x': at[0], 'y': at[1], 'button': 'left', 'clickCount': min(number, 3)})
-            page.wait_for_timeout(60)
+                page.wait_for_timeout(50)  # down for some frames, as by a hand
         page.wait_for_timeout(300)
 
     def settle():
@@ -574,7 +574,11 @@ def landings(s, team):
         s.open('furniture')
         s.tid('shop-search').fill(called)
         if home:
-            page.wait_for_function(f'(home) => JSON.stringify(({STANDS})()) === JSON.stringify(home)', arg=home)
+            for _ in range(60):
+                if page.evaluate(STANDS) == home:
+                    break
+                page.wait_for_timeout(250)
+            assert page.evaluate(STANDS) == home, ('the camera is not back home with the shop open', home, page.evaluate(STANDS))
 
     def step(name):
         """Up to the step with the button `name`."""
@@ -654,13 +658,16 @@ def landings(s, team):
                 burst(at, 1)  # a click of its own, on the same place, is heard as ever
                 assert page.evaluate(STANDS)['cards'] == 1, (what, 'a click after the burst was not heard')
                 done += 1
-    # 去布置 closes the shop itself; the rest of that burst is stopped too.
+    # 去布置 closes the shop itself; the rest of that burst is stopped too, and the camera goes on all the way to its place
+    # beside the panel.
     open_shop()
     step('好的')
     style = under('去布置', places['picture'])
     burst(places['picture'], 3)
     assert page.evaluate(STANDS)['cards'] == 0 and s.tid('shop-panel').count() == 0, ('去布置', page.evaluate(STANDS))
     expect(s.tid('office3d-arrange')).to_be_visible()
+    beside = settle()
+    assert beside['zone'] == 'home' and beside['target'] != home['target'], ('the rest of the burst stopped the camera', home, beside)
     style.evaluate('e => e.remove()')
     # The top bar, which is drawn over the shop: it lets the pointer through as long as the step is there.
     page.add_style_tag(content='body:has(.o3d-shop-flow) :has([data-testid=wallet-chip]):not(:has(.o3d-shop-flow)) * { pointer-events: none !important; }'

@@ -83,6 +83,9 @@ export function defaultView(aspect: number, fovDeg: number, room: RoomSize): { t
 /** Smallest gap in CSS pixels kept between the room and the left edge of the view when a panel is open. */
 const EDGE_PX = 16;
 
+/** Less than this is no move: the controls reckon the place anew in each frame, which rounds it. One pixel of a drag is more. */
+const STILL = 1e-3;
+
 interface Tween {
   fromTarget: THREE.Vector3; toTarget: THREE.Vector3; fromPos: THREE.Vector3; toPos: THREE.Vector3; t: number;
   seconds: number;
@@ -226,7 +229,7 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
     };
     const end = () => {
       dragging.current = false;
-      if (before && before.target.equals(controls.target) && before.position.equals(camera.position)) {
+      if (before && before.target.distanceTo(controls.target) < STILL && before.position.distanceTo(camera.position) < STILL) {
         userMoved.current = before.moved;
         tween.current ??= before.glide;
       } else tell(controls, 'free');
