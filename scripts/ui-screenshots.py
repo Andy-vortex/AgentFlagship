@@ -1904,7 +1904,17 @@ def scene_pet_life(s):
             s.page.wait_for_timeout(700)
         s.page.wait_for_timeout(3000)
         s.shot(scene, 'office3d-pet-follow-there-light-1440')
-        life(scene, {'__AO_OFFICE3D_PETS__': ['orange-cat', 'corgi', 'shiba', 'tuxedo-cat'], '__AO_OFFICE3D_PET_LOVERS__': ['cursor', 'codex']})
+        # The same from the side and in a full office: no name tag hangs before the shiba.
+        turned(s, 260)
+        s.shot(scene, 'office3d-pet-follow-turned-light-1440')
+        life(scene, {'__AO_OFFICE3D_TEAM__': 20, '__AO_OFFICE3D_PETS__': ['orange-cat', 'corgi', 'shiba', 'tuxedo-cat'], '__AO_OFFICE3D_IDLE_CLOCK__': 1800031500000})
+        s.shot(scene, 'office3d-pet-company-home-light-1440')
+        for key in ('1', '4', '5'):
+            tid(s, 'office3d').focus()
+            s.page.keyboard.press(key)
+            s.page.wait_for_timeout(700)
+            s.shot(scene, f'office3d-pet-company-{key}-light-1440')
+        life(scene, {'__AO_OFFICE3D_TEAM__': 8, '__AO_OFFICE3D_IDLE_CLOCK__': 1800030240000, '__AO_OFFICE3D_PET_LOVERS__': ['cursor', 'codex']})
         near_the_bar()
         for n in range(1, 7):
             s.shot(scene, f'office3d-pet-lover-{n}-light-1440')
@@ -1916,8 +1926,9 @@ def scene_pet_life(s):
 
 def scene_pets_bought(s):
     """SW-B: a pet bought with the treasury in the shop is in the office at once, and there again after a reload. 「去看看」
-    goes to it. With all six the shop says who is out today and who rests; whoever was bought last is out. Payday
-    brings them round the members who were paid."""
+    goes to it. With all six everybody is out: four that walk, and the tank and the stand, which stay where they are
+    on every day (page switch __AO_OFFICE3D_IDLE_CLOCK__); the shop says how that goes. Payday brings
+    them round the members who were paid."""
     def body(scene):
         s.world.call('POST', '/__fixture/pay', {'runId': 'run-pets', 'salaries': [
             {'taskId': f'pets-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-pets'}
@@ -1950,15 +1961,34 @@ def scene_pets_bought(s):
             row.get_by_test_id('shop-confirm-buy').click()
             expect(row.get_by_test_id('shop-result')).to_be_visible()
             s.pump()
-        expect(tid(s, 'office3d-pet-key')).to_have_count(4)
-        expect(tid(s, 'shop-see')).to_have_count(3)
+        expect(tid(s, 'office3d-pet-key')).to_have_count(6)
+        # On every row but the last, which has it in the thanks.
+        expect(tid(s, 'shop-see')).to_have_count(5)
         roster = tid(s, 'shop-pet-roster')
-        expect(roster).to_contain_text('一次最多出来 4 只，其它的在窝里休息，明天换班')
-        expect(roster).to_contain_text('今天在休息：柯基、金鱼缸')
-        expect(roster).to_contain_text('今天出来：橘猫、黑白猫、柴犬、鹦鹉')
+        expect(roster).to_contain_text('金鱼缸、鹦鹉一直摆在办公室里，不用换班。')
+        expect(roster).to_contain_text('会走动的宠物一次最多出来 4 只，再多的每天轮流休息；新买的当天先出来。')
+        expect(roster).not_to_contain_text('今天轮到休息')
         roster.scroll_into_view_if_needed()
         each_theme(s, lambda theme: s.shot(scene, f'shop-pet-roster-{theme}-1440'))
+        s.size(900, 720)
+        s.page.wait_for_timeout(400)
+        roster.scroll_into_view_if_needed()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-pet-roster-{theme}-900'))
+        s.size(1440, 900)
         s.page.get_by_role('button', name='关闭商店').click()
+        now = s.page.evaluate('Date.now()')
+        for day in range(3):
+            close_stage(s)
+            s.page.evaluate('c => { window.__AO_OFFICE3D_IDLE_CLOCK__ = c; }', now + day * 86400000)
+            open_3d(s)
+            expect(tid(s, 'office3d-pet-key')).to_have_count(6)
+            for kind in ('goldfish', 'parrot'):
+                expect(s.page.locator(f'[data-testid=office3d-pet-key][data-pet="{kind}"]')).to_have_count(1)
+            tid(s, 'office3d').focus()
+            s.page.keyboard.press('4')
+            s.page.wait_for_timeout(900)
+            s.shot(scene, f'office3d-pets-day-{day + 1}-light-1440')
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_IDLE_CLOCK__; }')
         # A small team, so that the lap is plain to see: gemini stands at the board, claude sits at the desk.
         close_stage(s)
         s.page.evaluate('() => { window.__AO_OFFICE3D_TEAM__ = 3; }')
@@ -1974,11 +2004,11 @@ def scene_pets_bought(s):
             for n in range(1, 17):
                 s.page.wait_for_timeout(400)
                 s.shot(scene, f'office3d-pets-payday-{who}-{n:02}-light-1440')
-        expect(tid(s, 'office3d-pet-key')).to_have_count(4)
+        expect(tid(s, 'office3d-pet-key')).to_have_count(6)
         s.page.reload()
         connect(s.page, s.kernel.tmp)
         open_3d(s)
-        expect(tid(s, 'office3d-pet-key')).to_have_count(4)
+        expect(tid(s, 'office3d-pet-key')).to_have_count(6)
     run_scene(s, 'pets-bought', body, allow=[('POST', '/api/world/purchases')])
 
 

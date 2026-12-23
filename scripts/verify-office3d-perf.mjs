@@ -483,10 +483,11 @@ const decorKeys = slot => Object.values(DECOR_REGISTRY).filter(e => e.slot === s
 const HEAVY_DECOR = { floor: 'decor.floor-herringbone.honey', wall: 'decor.wall-bookshelf.oak', light: 'decor.light-lantern.paper', window: 'decor.window-view.snow' };
 const decorOf = turn => Object.fromEntries(['floor', 'wall', 'light', 'window'].map((slot, p) => [slot, decorKeys(slot)[(turn * (p + 1)) % decorKeys(slot).length]]));
 
-/** The heaviest chair, screens and desk, and the heaviest pets, by their triangles. */
+/** The heaviest chair, screens and desk, and the heaviest pets out at once: four that walk, and all that stay in one place. */
 const heaviestOf = (entries, geometryOf, n) => entries.map(e => ({ key: e.key, triangles: triangleCount([geometryOf(e)]) })).sort((a, b) => b.triangles - a.triangles).slice(0, n);
 const HEAVY_GEAR = Object.fromEntries(['chair', 'monitor', 'deskset'].map(place => [place, heaviestOf(Object.values(GEAR_REGISTRY).filter(e => e.place === place), e => gearGeometry(e.shape), 1)[0]]));
-const HEAVY_PETS = heaviestOf(Object.values(PET_REGISTRY), e => petGeometry(e.kind, 'near').geometry, MAX_PETS);
+const petsOf = settled => Object.values(PET_REGISTRY).filter(e => e.settled === settled);
+const HEAVY_PETS = [[false, MAX_PETS], [true, petsOf(true).length]].flatMap(([settled, n]) => heaviestOf(petsOf(settled), e => petGeometry(e.kind, 'near').geometry, n));
 
 const pick = frame => Object.fromEntries(RESOURCE_KEYS.map(k => [k, frame[k]]));
 
@@ -700,7 +701,7 @@ try {
     const name = `full house: L6, ${house.pieces} pieces, ${HEAVY_PETS.length} pets, everybody's own desk`;
     const at = await steady(p, TEAM, name);
     const petsShown = await p.evaluate(`document.querySelectorAll('[data-testid=office3d-pet-key]').length`);
-    if (petsShown !== MAX_PETS) failures.push(`${name}: ${petsShown} pets in the picture, expected ${MAX_PETS}`);
+    if (petsShown !== HEAVY_PETS.length) failures.push(`${name}: ${petsShown} pets in the picture, expected ${HEAVY_PETS.length}`);
     const judged = { caps, into: fullHouse.cases };
     judge(name, measuredValues(at.frame, at.gpu), judged);
     await picture(p, 'full-house');
