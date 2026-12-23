@@ -16,6 +16,39 @@ const blockOf = (slot: number) => Math.floor(slot / STAY_BLOCK);
 /** Another room: every place in it has moved. A facility bought on the way moves nothing. */
 const roomOf = (plan: OfficePlan) => `${plan.level}:${plan.origin.x},${plan.origin.z}`;
 
+/**
+ * The clock the day in this view runs on: the system's, but it never goes back. Turned back an hour, everything that is
+ * written down with a time (this log, since when somebody rests, who carries a folder over) would lie in the future
+ * and nobody would get up until the hour had passed again. The day goes on from where it was instead; `wall` says what
+ * the system's clock shows then, for the hour of the day.
+ */
+export class ForwardClock {
+  private readonly read: () => number;
+  private last = -Infinity;
+  /** How far this clock is ahead of the system's. */
+  private ahead = 0;
+
+  constructor(read: () => number) {
+    this.read = read;
+  }
+
+  now(): number {
+    const t = this.read() + this.ahead;
+    if (t < this.last) this.ahead += this.last - t;
+    this.last = Math.max(this.last, t);
+    return this.last;
+  }
+
+  wall(t: number): number {
+    return t - this.ahead;
+  }
+
+  /** The system's last local midnight before `t`, on this clock. */
+  dayStart(t: number): number {
+    return new Date(this.wall(t)).setHours(0, 0, 0, 0) + this.ahead;
+  }
+}
+
 export class RoutineLog {
   private readonly catchUp: boolean;
   private room = '';

@@ -10,7 +10,7 @@ import type { Spot } from '../logic/layout.ts';
 import { clockOverride } from '../logic/lighting.ts';
 import { benchOverride } from '../logic/demoTeam.ts';
 import { routineAt, type RoutineGesture, type RoutineInput, type RoutineMember, type RoutineView } from '../logic/routine.ts';
-import { RoutineLog } from '../logic/routineLog.ts';
+import { ForwardClock, RoutineLog } from '../logic/routineLog.ts';
 import type { OfficeMember } from '../logic/members.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import type { ScenePerson } from '../scene/OfficeCanvas';
@@ -20,7 +20,7 @@ import { CLIPS, emoteForPhaseChange, playEmote, type Emote } from '../scene/pers
  * Test-only: a whole number of milliseconds on `window.__AO_OFFICE3D_IDLE_CLOCK__`, set before the view
  * opens, starts the idle schedule's clock at that time (it then runs at real speed) and skips the warm-up,
  * so a browser check can see an idle walk without waiting minutes. Same kind of page global as the light
- * clock; nothing from the kernel, storage or the URL is read into it. Unset, the schedule runs on Date.now().
+ * clock; nothing from the kernel, storage or the URL is read into it. Unset, the schedule runs on Date.now(), except that it never goes back (logic/routineLog.ts).
  */
 export function idleClockOverride(globalObject: unknown): number | null {
   const v = (globalObject as { __AO_OFFICE3D_IDLE_CLOCK__?: unknown } | undefined)?.__AO_OFFICE3D_IDLE_CLOCK__;
@@ -33,6 +33,7 @@ export function idleClockOverride(globalObject: unknown): number | null {
  */
 class IdleClock {
   readonly fixed: boolean;
+  private readonly system = new ForwardClock(Date.now);
   private readonly base: number | null;
   private readonly t0: number;
   private readonly since = new Map<string, number>();
@@ -56,11 +57,11 @@ class IdleClock {
 
   /** The last local midnight before `t`. */
   dayStart(t: number): number {
-    return this.fixedDay ?? new Date(t).setHours(0, 0, 0, 0);
+    return this.fixedDay ?? this.system.dayStart(t);
   }
 
   now(): number {
-    return this.base === null ? Date.now() : this.still ? this.base : this.base + Math.round(performance.now() - this.t0);
+    return this.base === null ? this.system.now() : this.still ? this.base : this.base + Math.round(performance.now() - this.t0);
   }
 
   /** Records first sightings of resting members, forgets the others; returns the warm-up start per id. */

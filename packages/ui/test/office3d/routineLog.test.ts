@@ -1,6 +1,7 @@
 // What is under way in a view (logic/routineLog.ts): kept when others get work, never more than three on the move, and
 // the very same day as logic/routine.ts alone while nobody's state changes. The time is a number handed in; no clock.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { FACILITY_IDS } from '../../src/office3d/logic/facilities.ts';
 import { habitOf } from '../../src/office3d/logic/habits.ts';
@@ -9,7 +10,7 @@ import { deskSeat, pathLength, walkPath, type Spot } from '../../src/office3d/lo
 import { walkDuration } from '../../src/office3d/logic/motion.ts';
 import { planOffice, type OfficeLevel } from '../../src/office3d/logic/officePlan.ts';
 import { routineAt, type RoutineInput, type RoutineMember, type RoutineView } from '../../src/office3d/logic/routine.ts';
-import { RoutineLog } from '../../src/office3d/logic/routineLog.ts';
+import { ForwardClock, RoutineLog } from '../../src/office3d/logic/routineLog.ts';
 
 const HOUR = 3600_000;
 
@@ -158,4 +159,38 @@ test('whoever gets work leaves at once, and is not sent back to it when the work
     }
   }
   assert.ok(stays > 20, String(stays));
+});
+
+test('the system clock is turned back an hour: people keep getting up, and the hour of the day is the new one', () => {
+  const start = new Date(2027, 0, 12, 15).getTime();
+  let system = start;
+  const clock = new ForwardClock(() => system);
+  const log = new RoutineLog(false);
+  const { members, ...rest } = office(15);
+  const rested = members.map(m => ({ ...m, restingSince: clock.now() }));
+  let last = clock.now();
+  let quiet = 0;
+  let longest = 0;
+  const known = new Set<string>();
+  for (let s = 0; s < 3 * 3600; s++) {
+    system += s === 3600 ? 1000 - HOUR : 1000;
+    const now = clock.now();
+    assert.ok(now >= last && now - last <= 1000, `one step after the other, at ${s} s`);
+    last = now;
+    quiet += 1;
+    const v = routineAt({ ...rest, now, members: rested, dayStart: clock.dayStart(now) }, log);
+    for (const x of [...v.stays, ...v.actions]) {
+      const k = `${x.id}@${x.start}`;
+      if (now >= x.start && !known.has(k)) { known.add(k); quiet = 0; }
+    }
+    longest = Math.max(longest, quiet);
+  }
+  assert.ok(longest < 10 * 60, `nobody got up for ${Math.round(longest / 60)} minutes`);
+  // Three hours went by, but the system's clock was turned back one: it is 17:00.
+  assert.equal(clock.wall(last), start + 2 * HOUR);
+  assert.equal(last - clock.dayStart(last), 17 * HOUR);
+  const hook = readFileSync(new URL('../../src/office3d/hooks/useIdleMotion.ts', import.meta.url), 'utf8');
+  assert.match(hook, /new ForwardClock\(Date\.now\)/);
+  assert.match(hook, /return this\.base === null \? this\.system\.now\(\)/);
+  assert.match(hook, /this\.fixedDay \?\? this\.system\.dayStart\(t\)/);
 });
