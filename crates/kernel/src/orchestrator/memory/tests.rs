@@ -347,7 +347,10 @@ fn a_scheduled_message_is_remembered_as_one() {
     assert!(line.ends_with("定时任务「早会」（由用户设定）: 汇报一下进度") && !line.contains("指挥官"), "{line}");
     let first = rolling_summary(None, &[&said], 3600);
     let again = rolling_summary(Some(&first), &[], 3600);
-    for summary in [&first, &again] {
+    // An older checkpoint that has the line among the results: it is a request, as the user's own are.
+    let misplaced = "## 2. 已完成进展与关键数据结论\n- [03-02 01:00] 定时任务「早会」（由用户设定）: 汇报一下进度";
+    let moved = rolling_summary(Some(misplaced), &[], 3600);
+    for summary in [&first, &again, &moved] {
         let goals = summary.split("## 2.").next().unwrap();
         assert!(goals.contains("定时任务「早会」（由用户设定）: 汇报一下进度"), "{summary}");
     }
