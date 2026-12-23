@@ -29,7 +29,8 @@
 - `pnpm lint` 实际运行 `scripts/lint-budget.mjs`，检查范围是整个仓库：源码、测试和脚本都算。
 - 已启用 ESLint 推荐规则、typescript-eslint 推荐规则、React Hooks 规则和无障碍（jsx-a11y）规则。
 - `no-control-regex` 只在少数确实要匹配控制字符的文件里关掉（剥离终端转义码、拒绝路径里的控制字符），名单在 `eslint.config.mjs` 的 `controlCharacterFiles`。其他文件仍然检查；只有同样的理由才能往名单里加文件。
-- 界面代码正在单独重做，里面已有的 Hooks 和无障碍问题暂时只算告警。每条规则的告警上限记录在 `scripts/lint-budget.json`。
+- 界面源码里不许用 `dangerouslySetInnerHTML`（`no-restricted-syntax`，报 error）：模型输出、仓库内容和内核返回的文字一律当文字显示。
+- 界面代码里已有的 Hooks 和无障碍问题暂时只算告警。每条规则的告警上限记录在 `scripts/lint-budget.json`。
   - 任何错误，或某条规则的告警数超过记录的上限（没列出的规则上限是 0），`pnpm lint` 就失败。问题只能变少，不能变多。
   - 修掉一些告警后，运行 `node scripts/lint-budget.mjs --write` 把更小的数字记下来，和修改一起提交。
   - 不要为了通过检查把数字改大；评审时注意这个文件的变化。
@@ -108,5 +109,4 @@ node scripts/audit-gate.mjs audit.json
 
 - `security.yml` 和 `codeql.yml` 只在推送到 main、PR、定时和手动时运行，普通分支推送不会触发。第一次运行时请看一下日志：审计门列出的条目是否和本机一致，gitleaks 有没有新的误报（处理方法见上面“密钥扫描误报”）。
 - 每周定时运行失败时，GitHub 只通知仓库所有者。
-- `rust-kernel` 和 `rust-advisories` 两项也一样：只在本地 Linux 上跑过其中的命令（cargo-audit 没有跑过）。
-- Windows 和 macOS 上的测试是否全部通过，要以第一次 CI 结果和真机实测为准。
+- CI 里的 macOS 默认是 Intel 机器（`macos-15-intel`），手动运行 `CI` 时可以用 `macos` 输入换成别的；Apple Silicon 不在每次推送的检查里。

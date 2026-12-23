@@ -33,8 +33,8 @@
 | 入口 | 保护 | 代码 | 固定它的测试 |
 | --- | --- | --- | --- |
 | 回环 HTTP | 只监听 `127.0.0.1`；`Host` 与 `Origin` 必须是本机地址加端口，否则 403；所有 `/api/*` 需要 `Authorization: Bearer <令牌>`，否则 401 | `crates/kernel/src/access.rs`、`crates/kernel/src/server.rs` | `access.rs` 单测；`c/access.test.ts`（逐条路由检查无令牌和错误令牌） |
-| WebSocket `/ws` | 同样的 Host/Origin 检查；令牌放在子协议里，应答只回显 `agentflagship.v1`；客户端握手中途断开不会让内核退出 | `crates/kernel/src/access.rs:94`、`crates/kernel/src/server.rs` | `c/access.test.ts` 的 WS 用例 |
-| 令牌的传递 | 32 字节随机数，每次启动新生成；只通过权限 0600 的 `--ready-file` 交给启动方，不进环境变量；开发模式写进系统临时目录下仅本人可读的文件 | `crates/kernel/src/access.rs:30`、`crates/kernel/src/main.rs:226` | `main.rs` 的 `ready_file_is_private_and_complete`；`c/lifecycle.test.ts` |
+| WebSocket `/ws` | 同样的 Host/Origin 检查；令牌放在子协议里，应答只回显 `agentflagship.v1`；客户端握手中途断开不会让内核退出 | `check_upgrade`（`crates/kernel/src/access.rs:94`）、`crates/kernel/src/server.rs` | `c/access.test.ts` 的 WS 用例 |
+| 令牌的传递 | 32 字节随机数，每次启动新生成；只通过权限 0600 的 `--ready-file` 交给启动方，不进环境变量；开发模式写进系统临时目录下仅本人可读的文件 | `Access::new`（`crates/kernel/src/access.rs:30`）、`write_ready_file`（`crates/kernel/src/main.rs:226`） | `main.rs` 的 `ready_file_is_private_and_complete`；`c/lifecycle.test.ts` |
 | Electron 窗口与 preload 桥 | 渲染进程开启 `contextIsolation`、`sandbox`，关闭 `nodeIntegration`；窗口只能停留在内核地址，跳转和重定向被拦下；只有主窗口的顶层页面能取到令牌；外部链接交给系统浏览器 | `packages/desktop/src/main.ts`、`packages/desktop/src/preload.ts`、`packages/desktop/src/web-guards.ts`、`packages/desktop/src/ipc-sender.ts` | `packages/desktop/test/web-guards.test.mjs`（纯函数与模拟对象：主框架仅起始页、子框架仅 `/preview-frame.html` 与同源 `blob:`、`guardNavigation` 拦截未允许导航与全部重定向、`guardPermissions` 默认拒绝权限仅允许主框架 `clipboard-sanitized-write`）、`packages/desktop/test/ipc-sender.test.mjs`（`isMainWindowSender` 仅接受主窗口主框架内核根页）；`contextIsolation`/`sandbox`/`nodeIntegration`、`preload` 桥、外部链接处理及真实 Electron 窗口/会话/IPC 接线没有自动化测试 |
 | 静态界面 | 内容安全策略：脚本只来自本源和 `index.html` 内联脚本的哈希；禁止被嵌入；预览页禁止联网 | `crates/kernel/src/ui.rs` | `ui.rs` 单测；`c/lifecycle.test.ts` |
 | 文件与代码索引路由 | 先解析真实路径，目标落在工作区之外（包括经目录符号链接）就拒绝；`/api/repo/*` 只接受内核已知的工作区 | `crates/kernel/src/workspace_files.rs` | `crates/kernel/src/workspace_files_tests.rs`；`c/workspace.test.ts` |
@@ -47,7 +47,7 @@
 | 数据目录文件 | macOS/Linux 上目录 0700、文件 0600，每次启动收紧一遍 | `crates/kernel/src/fsutil.rs` | `fsutil.rs` 单测；`c/lifecycle.test.ts`（POSIX） |
 | CLI 安装 | 只运行普通包管理器安装，需用户确认，不经 shell，10 分钟超时；下载脚本或 sudo 类命令只展示不运行 | `crates/kernel/src/install.rs` | `install.rs` 单测 |
 | 执行成员进程 | 环境里去掉内核自己的变量；三平台进程树收容、退出确认与工作树隔离（[`platforms.md`](./kernel-contract/platforms.md) 第 15、26 条）；未知退出状态记为失败 | `crates/kernel/src/process/env.rs`、`crates/kernel/src/pty.rs`、`crates/kernel/src/orchestrator/exit_confirm.rs` | `crates/kernel/src/process/tests.rs`、`crates/kernel/src/pty_tests.rs`、`c/flow-containment*.test.ts` |
-| 内核内部故障 | panic 视为致命：记录（令牌和 `Bearer` 值打码），5 秒硬上限内收尾并退出码 1；普通失败不走这条路 | `crates/kernel/src/main.rs:244` | `crates/kernel/tests/fatal_exit.rs` |
+| 内核内部故障 | panic 视为致命：记录（令牌和 `Bearer` 值打码），5 秒硬上限内收尾并退出码 1；普通失败不走这条路 | `install_panic_hook`（`crates/kernel/src/main.rs:245`） | `crates/kernel/tests/fatal_exit.rs` |
 | 内核意外退出后 | 桌面外壳按 1、3、10 秒退避重启，5 分钟内最多 3 次，之后停下交给用户；新内核有新令牌，窗口重新加载 | `packages/desktop/src/kernel-restart.ts`、`packages/desktop/src/main.ts` | `packages/desktop/test/kernel-restart.test.mjs`（只测策略本身，不测 Electron 接线） |
 
 ## 剩余风险与不做的事
@@ -55,7 +55,7 @@
 - **没有系统级沙箱。** Git 工作树只分开文件，不限制权限。执行成员和用户确认过的检查脚本以用户身份运行，能读写用户能访问的任何文件（包括本应用的数据目录），也能联网。只在可信项目里授权运行检查。
 - **同一账户下的程序能读一切。** 数据库和 `secret.key` 在同一目录，同一账户的程序可以同时读到两者并解密。加密只防数据库或备份被单独带走。
 - **其他数据不加密。** 会话、消息、草稿、附件、日志都是明文，只靠文件权限保护；Windows 上不设置权限位，依赖用户目录本身的权限。
-- **`history.db.pre-1.7.0.bak` 可能含明文 Key。** 它早于加密步骤生成，为了能回退而保留（见 [`SECRETS.md`](./SECRETS.md)）；Rust 内核生成的 `history.db.schema-v<N>.bak` 会在启动时封存明文 Key（见 [`process.md`](./kernel-contract/process.md#sqlite-database)）。
+- **`history.db.pre-1.7.0.bak` 可能含明文 Key。** 旧版程序在加密之前生成了它，内核为了能回退而保留（见 [`SECRETS.md`](./SECRETS.md)）；Rust 内核生成的 `history.db.schema-v<N>.bak` 会在启动时封存明文 Key（见 [`process.md`](./kernel-contract/process.md#sqlite-database)）。
 - **用户导出的环境变量会传给 CLI。** 包括 Shell 里的 API Key 和代理设置，因为这些 CLI 依赖它们。
 - **进程树收容的剩余边界。** Linux（subreaper 垫片）与 Windows（Job Object）已收容脱离进程组的后代，macOS 进程层 CLI 有管道垫片，但仍只针对非对抗性后代进程（[`platforms.md`](./kernel-contract/platforms.md) 第 15 条、[`open-questions.md`](./kernel-contract/open-questions.md) 第 28–30 条）：同用户下蓄意逃逸的进程无法防范；macOS 终端执行成员无垫片（内核被 `SIGKILL` 时不会自动结束，且脱离会话并切换用户的后代无法归因）；他人用户进程只报告不杀（触发工作树隔离）；Windows 下内核进程 DACL 收紧对 WER 崩溃转储的影响未实测。
 - **MCP stdio 没有令牌。** 同一账户下能启动内核程序的人就能用这个模式访问数据库，这和直接读数据库文件的风险相同。
