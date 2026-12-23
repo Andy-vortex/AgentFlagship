@@ -46,6 +46,8 @@ pub(super) struct Office {
     base: String,
     server: JoinHandle<()>,
     dir: TestDir,
+    /// The members as `everything` saw them told last.
+    members: Value,
 }
 
 /// A provider's answer with `text`.
@@ -114,7 +116,7 @@ impl Office {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let events = state.hub.tap_for_test();
-        Office { state, session, model, events, base, server, dir }
+        Office { state, session, model, events, base, server, dir, members: Value::Null }
     }
 
     /// Stores an organization: who holds which position and reports to whom, and whether G1 is on.
@@ -216,21 +218,18 @@ impl Office {
         super::stages::offer_next(&self.state, &self.session, "run_plan_aaaa1111", "abc").await;
     }
 
-    /// What is streamed is told by another task than the rest, so only the order within each is fixed. The
-    /// tokens counted so far are told whenever they are written down, so they are left out, and with them
-    /// an `AGENTS_UPDATED` that says nothing else.
+    /// What is streamed is told by another task than the rest, and the members also whenever the tokens
+    /// counted so far are written down, so only the order within each is fixed. The tokens are left out,
+    /// and with them an `AGENTS_UPDATED` that says nothing else, even one that comes after the last call.
     async fn everything(&mut self, ended: Result<(), String>) -> Value {
-        let (streamed, mut events): (Vec<Value>, Vec<Value>) =
+        let (streamed, events): (Vec<Value>, Vec<Value>) =
             self.events().into_iter().partition(|e| e["type"] == "PTY_DATA" || e["type"] == "MESSAGE_STREAM_DELTA");
-        let mut last = Value::Null;
-        events.retain_mut(|e| {
-            if e["type"] != "AGENTS_UPDATED" {
-                return true;
-            }
+        let (mut members, events): (Vec<Value>, Vec<Value>) = events.into_iter().partition(|e| e["type"] == "AGENTS_UPDATED");
+        members.retain_mut(|e| {
             e["agents"].as_array_mut().unwrap().iter_mut().for_each(|a| drop(a.as_object_mut().unwrap().remove("quota")));
-            std::mem::replace(&mut last, e.clone()) != *e
+            std::mem::replace(&mut self.members, e.clone()) != *e
         });
-        json!({"ended": ended.err(), "streamed": streamed, "events": events, "session": self.session().await, "messages": self.messages().await,
+        json!({"ended": ended.err(), "streamed": streamed, "members": members, "events": events, "session": self.session().await, "messages": self.messages().await,
                "asked": self.asked()})
     }
 
