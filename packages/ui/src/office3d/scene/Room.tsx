@@ -17,6 +17,7 @@ import { dressRoomShared, withoutExecDesks } from '../logic/roomDressing.ts';
 import { BoardSigns, DoorLeaf, InstancedFurniture, PlacedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
 import { DeskOrnaments } from './DeskOrnaments';
 import { RoomWingsGlow, RoomWingsShell } from './RoomWings';
+import { Facilities } from './Facilities';
 import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
 import { gearInOffices } from './officeGear.ts';
 import { DecorLayer } from './DecorLayer';
@@ -241,6 +242,7 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
         <RoomShell plan={plan} footprint={dressing.footprint} />
         <DoorLeaf plan={plan} open={doorOpen} still={doorStill} />
         <RoomWingsShell dressing={furnished} />
+        <Facilities places={plan.facilities} />
       </group>
       <RoomWingsGlow dressing={furnished} lamps={light.lamps} />
       <WindowGlass plan={plan} light={light} sky={sky} scene={decor.window?.scene ?? 'sky'} />

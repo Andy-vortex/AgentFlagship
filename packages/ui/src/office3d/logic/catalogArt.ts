@@ -161,20 +161,26 @@ export function furnitureModelOf(assetKey: string | null | undefined): Furniture
   return FURNITURE_BY_ASSET_KEY[assetKey];
 }
 
-/** The corner of the company's pets: their baskets, tank and stand (scene/Pets.tsx) are what stands there. */
-export const PET_CORNER_KEY = 'facility.pet-corner.default';
-
 export type CatalogArt =
   | { kind: 'character'; label: string }
   | { kind: 'color'; color: string }
   | { kind: 'wearable'; color: string; place: 'head' | 'face' | 'hand' | 'desk' }
   | { kind: 'furniture'; model: FurnitureModel }
   | { kind: 'decor'; decor: DecorEntry }
-  /** A member's desk equipment, a pet, a company facility: an icon on its main colour. */
+  /** A member's desk equipment or a pet: an icon on its main colour. */
   | { kind: 'thing'; color: string }
+  | { kind: 'facility'; color: string }
   /** A room expansion this build draws: the office itself grows. */
   | { kind: 'room' }
   | { kind: 'placeholder' };
+
+/** The ten facilities scene/facilityParts.ts draws, with the colour behind their icon in the shop. */
+const FACILITY_COLOR: Readonly<Record<string, string>> = {
+  'facility.print-corner.default': '#bcd9ef', 'facility.pet-corner.default': '#f9cdb0', 'facility.reading-corner.default': '#d9cdf0',
+  'facility.tea-room.default': '#bfe0cf', 'facility.nap-pods.default': '#bcd9ef', 'facility.music-corner.default': '#f3b2bd',
+  'facility.game-corner.default': '#d9cdf0', 'facility.gym-corner.default': '#fbe3a2', 'facility.rooftop-garden.default': '#cfe6bd',
+  'facility.front-desk.default': '#fbe3a2',
+};
 
 const DRAWN_ROOMS: ReadonlySet<string> = new Set(ROOM_CHAIN.map(id => `${id}.default`));
 
@@ -208,7 +214,11 @@ export function catalogArt(item: ArtItem): CatalogArt {
     const pet = petOf(item.assetKey);
     return pet ? { kind: 'thing', color: pet.color } : { kind: 'placeholder' };
   }
-  if (item.assetKey === PET_CORNER_KEY) return { kind: 'thing', color: '#e8c9a0' };
+  // Drawn in the room as a whole group (logic/facilities.ts); the shop shows an icon on its colour.
+  if (item.category === 'facility') {
+    const color = FACILITY_COLOR[item.assetKey];
+    return color ? { kind: 'facility', color } : { kind: 'placeholder' };
+  }
   if (item.category === 'room' && DRAWN_ROOMS.has(item.assetKey)) return { kind: 'room' };
   return { kind: 'placeholder' };
 }

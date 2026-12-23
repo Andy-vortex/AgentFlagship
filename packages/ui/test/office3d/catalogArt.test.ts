@@ -4,7 +4,7 @@ import test from 'node:test';
 import type { WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
 import { GEAR_REGISTRY } from '../../src/office3d/logic/gear.ts';
 import { PET_REGISTRY } from '../../src/office3d/logic/pets.ts';
-import { FURNITURE_BY_ASSET_KEY, catalogArt, furnitureModelOf, furnitureScale, isPlaceholder, PET_CORNER_KEY, placeholderAssetKeys } from '../../src/office3d/logic/catalogArt.ts';
+import { FURNITURE_BY_ASSET_KEY, catalogArt, furnitureModelOf, furnitureScale, isPlaceholder, placeholderAssetKeys } from '../../src/office3d/logic/catalogArt.ts';
 import { APPEARANCE_REGISTRY, defaultAppearance, resolveAppearance } from '../../src/office3d/logic/appearance.ts';
 import { CATALOG_COUNTS, CATALOG_TOTAL } from '../fixtures/catalogCounts.ts';
 import * as assets from '../../../../scripts/assets-notices.mjs';
@@ -28,7 +28,7 @@ test('catalog 2027.2: every item has art, the 6 room expansions too: the office 
   assert.deepEqual(keys, []);
   assert.deepEqual(CATALOG.items.filter(i => catalogArt(i).kind === 'room').map(i => i.assetKey), ROOMS);
   assert.equal(catalogArt({ category: 'room', assetKey: 'room.basement.default' }).kind, 'placeholder', 'a room this build does not draw');
-  // Every character, every piece of clothing and gear, all furniture items, all pieces of decor, the pets and their corner have art.
+  // Every character, every piece of clothing and gear, all furniture, all decor, the facilities and the pets have art.
   for (const item of CATALOG.items) {
     if (item.category !== 'room') assert.ok(!isPlaceholder(item), item.id);
   }
@@ -80,7 +80,7 @@ test('wearing an item this build cannot draw falls back to the default look, wit
 test('the asset manifest covers every drawable key of the catalog; only the 6 rooms are missing', () => {
   const manifest = JSON.parse(readFileSync(new URL('../../public/models/ASSETS.json', import.meta.url), 'utf8'));
   const problems: string[] = assets.checkCatalogAssetKeys(CATALOG, manifest,
-    [...Object.keys(APPEARANCE_REGISTRY), ...Object.keys(GEAR_REGISTRY), ...Object.values(PET_REGISTRY).map(p => p.key), PET_CORNER_KEY]);
+    [...Object.keys(APPEARANCE_REGISTRY), ...Object.keys(GEAR_REGISTRY), ...Object.values(PET_REGISTRY).map(p => p.key)]);
   assert.equal(problems.length, ROOMS.length);
   for (const key of ROOMS) assert.ok(problems.some(p => p.includes(key)), key);
 });

@@ -1,5 +1,4 @@
-// Who is mad about pets (design 3.4, 宠物控). The habit of a member comes from block U8 (logic/habits.ts), which this
-// block does not have: until the view hands in its map of habits, nobody is. What pets do about it: logic/pets.ts.
+// Who is mad about pets (design 3.4, 宠物控): the members with that habit (logic/habits.ts). What pets do about it: logic/pets.ts.
 /** `habits`: member id to the id of the habit. */
 export function petLovers(ids: readonly string[], habits?: ReadonlyMap<string, string>): ReadonlySet<string> {
   return new Set(ids.filter(id => habits?.get(id) === 'pets'));

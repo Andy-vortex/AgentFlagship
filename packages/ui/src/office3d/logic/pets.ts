@@ -259,6 +259,14 @@ const DESK_REACH = 0.9;
 const far = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.z - b.z);
 const facing = (from: Vec2, to: Vec2) => Math.atan2(to.x - from.x, to.z - from.z);
 
+/** The middle of the pet corner the company bought (logic/facilities.ts); null without one. */
+export function petCorner(plan: Pick<OfficePlan, 'facilities'>): Vec2 | null {
+  const things = plan.facilities.find(f => f.id === 'facility.pet-corner')?.things;
+  if (!things?.length) return null;
+  const [xs, zs] = [things.flatMap(t => [t.minX, t.maxX]), things.flatMap(t => [t.minZ, t.maxZ])];
+  return { x: (Math.min(...xs) + Math.max(...xs)) / 2, z: (Math.min(...zs) + Math.max(...zs)) / 2 };
+}
+
 /**
  * Where the basket, the tank or the stand of every pet is: on quiet floor around the pet corner or the lounge, away from
  * each other and from everybody's seat. What stands still takes the places by the wall, and takes them first: a tank does

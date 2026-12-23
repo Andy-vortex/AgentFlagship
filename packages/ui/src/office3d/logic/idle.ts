@@ -15,6 +15,8 @@
 //   way), so nobody cuts across the desks;
 // - nobody starts before resting IDLE_WARMUP_MS in the view; off entirely when the caller says so
 //   (reduced motion, hidden view, lowest picture quality).
+// With `errands` (logic/routine.ts: the hour, habits and what the company bought) the kinds are weighted instead of
+// even, and there are more of them; one errand per slot may take until the next one to come back.
 import type { Activity, Phase } from './members.ts';
 import { pathLength, walkPath, type Spot, type Vec2 } from './layout.ts';
 import { walkDuration } from './motion.ts';
@@ -34,10 +36,13 @@ export const IDLE_CHANCE = 0.5;
 export const IDLE_START_SPREAD_MS = 4000;
 export const IDLE_END_MARGIN_MS = 3000;
 
-export type IdleKind = 'wander' | 'visit' | 'coffee';
+export type IdleKind = 'wander' | 'visit' | 'coffee' | 'tea' | 'browse' | 'garden' | 'grill' | 'pet' | 'water' | 'tidy';
+/** The kinds every office has. */
 export const IDLE_KINDS: readonly IdleKind[] = ['wander', 'visit', 'coffee'];
 /** How long a person stays at the target before walking back. */
-export const IDLE_DWELL_MS: Record<IdleKind, number> = { wander: 3000, visit: 6000, coffee: 8000 };
+export const IDLE_DWELL_MS: Record<IdleKind, number> = {
+  wander: 3000, visit: 6000, coffee: 8000, tea: 9000, browse: 9000, garden: 6500, grill: 8000, pet: 8000, water: 6500, tidy: 7000,
+};
 
 /** What idlePlan needs of a member drawn in the room. */
 export interface IdleMember {
@@ -57,6 +62,22 @@ export interface IdleInput {
   members: readonly IdleMember[];
   /** False with reduced motion, a hidden view or the lowest picture quality: the plan is empty. */
   enabled: boolean;
+  /** Absent: the three kinds of IDLE_KINDS, all alike. */
+  errands?: IdleErrands;
+}
+
+/** One kind a member may choose. `spots`: where, for the kinds that are not of every office. */
+export interface IdleChoice { kind: IdleKind; weight: number; spots?: readonly Spot[] }
+
+/** What logic/routine.ts adds to the schedule of one slot. */
+export interface IdleErrands {
+  choices: (member: IdleMember) => readonly IdleChoice[];
+  /** Members who have something else to do in this slot (asleep, reading in a beanbag). */
+  busy: ReadonlySet<string>;
+  /** How many may set out in this slot. */
+  walkers: number;
+  /** Places the three common kinds keep away from. */
+  taken: readonly Spot[];
 }
 
 export interface IdleAction {
@@ -122,6 +143,19 @@ export function idleDue(id: string, slot: number): boolean {
   return idleHash(id, slot, 'chance') % 1000 < IDLE_CHANCE * 1000;
 }
 
+/** The choices in the order a member would like them: a weighted draw without putting back, fixed by the seed. */
+export function weightedOrder<T extends { weight: number }>(choices: readonly T[], ...seed: ReadonlyArray<string | number>): T[] {
+  const left = choices.filter(c => c.weight > 0);
+  const out: T[] = [];
+  while (left.length > 0) {
+    let at = (idleHash(...seed, 'draw', out.length) % 100_000) / 100_000 * left.reduce((sum, c) => sum + c.weight, 0);
+    let i = 0;
+    while (i < left.length - 1 && at >= left[i].weight) at -= left[i++].weight;
+    out.push(...left.splice(i, 1));
+  }
+  return out;
+}
+
 const round = (v: number) => Math.round(v * 1000) / 1000;
 const near = (a: Vec2, b: Vec2, d = 0.3) => Math.hypot(a.x - b.x, a.z - b.z) < d;
 
@@ -175,12 +209,13 @@ export function idlePlan(input: IdleInput): IdlePlan {
   const result: IdlePlan = { slot, slotStart, actions: [] };
   if (!input.enabled) return result;
 
+  const { errands } = input;
   const seen = new Set<string>();
   const members = input.members.filter(m => (seen.has(m.id) ? false : (seen.add(m.id), true)));
   const homes = members.map(m => m.spot);
   const order = (id: string) => idleHash(id, slot, 'order');
   const candidates = members
-    .filter(m => canIdle(m) && idleDue(m.id, slot) && (m.restingSince === undefined || slotStart >= m.restingSince + IDLE_WARMUP_MS))
+    .filter(m => canIdle(m) && !errands?.busy.has(m.id) && idleDue(m.id, slot) && (m.restingSince === undefined || slotStart >= m.restingSince + IDLE_WARMUP_MS))
     .sort((a, b) => order(a.id) - order(b.id) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const hosts = members.filter(canBeVisited).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const coffee = coffeeSpots(input.plan);
@@ -189,32 +224,46 @@ export function idlePlan(input: IdleInput): IdlePlan {
   const usedHosts = new Set<string>();
   const free = (s: Spot) => !homes.some(h => near(h, s)) && !usedTargets.some(t => near(t, s));
   const slotEnd = slotStart + IDLE_SLOT_MS - IDLE_END_MARGIN_MS;
+  const common = (s: Spot) => free(s) && !errands?.taken.some(t => near(t, s));
+  let late = false;
 
   for (const m of candidates) {
-    if (result.actions.length >= MAX_IDLE_WALKERS) break;
+    if (result.actions.length >= (errands?.walkers ?? MAX_IDLE_WALKERS)) break;
     const start = slotStart + (idleHash(m.id, slot, 'start') % IDLE_START_SPREAD_MS);
     const first = idleHash(m.id, slot, 'kind') % IDLE_KINDS.length;
-    for (let k = 0; k < IDLE_KINDS.length; k++) {
-      const kind = IDLE_KINDS[(first + k) % IDLE_KINDS.length];
+    const kinds: readonly IdleChoice[] = errands
+      ? weightedOrder(errands.choices(m), m.id, slot)
+      : IDLE_KINDS.map((_, k) => ({ kind: IDLE_KINDS[(first + k) % IDLE_KINDS.length], weight: 1 }));
+    for (const { kind, spots } of kinds) {
       let target: Spot | undefined;
       let visiting: string | undefined;
       if (kind === 'coffee') {
         if (m.spot.kind === 'coffee') continue;
-        target = coffee.find(free);
+        target = coffee.find(common);
       } else if (kind === 'visit') {
-        const open = hosts.filter(h => h.id !== m.id && !usedHosts.has(h.id) && free(visitSpot(h.spot)));
+        const open = hosts.filter(h => h.id !== m.id && !usedHosts.has(h.id) && common(visitSpot(h.spot)));
         const host = open.length > 0 ? open[idleHash(m.id, slot, 'host') % open.length] : undefined;
         if (host) {
           target = visitSpot(host.spot);
           visiting = host.id;
         }
-      } else {
-        const open = strolls.filter(free);
+      } else if (spots) {
+        target = spots.find(free);
+      } else if (kind === 'wander') {
+        const open = strolls.filter(common);
         target = open.length > 0 ? open[idleHash(m.id, slot, 'stroll') % open.length] : undefined;
       }
       if (!target) continue;
       const t = timeline(m.spot, target, kind, start);
-      if (t.end > slotEnd) continue;
+      if (t.end > slotEnd) {
+        // A long way: stay a little longer and come back in the next slot. One at a time, so few walk at once.
+        if (!spots || late || t.arrive + IDLE_DWELL_MS[kind] / 2 > slotEnd) continue;
+        const walk = t.end - t.leave;
+        t.leave = Math.max(t.leave, slotStart + IDLE_SLOT_MS + (idleHash(m.id, slot, 'back') % IDLE_START_SPREAD_MS));
+        t.end = t.leave + walk;
+        if (t.end > slotEnd + IDLE_SLOT_MS) continue;
+        late = true;
+      }
       usedTargets.push(target);
       if (visiting) usedHosts.add(visiting);
       result.actions.push({ id: m.id, kind, slot, target, visiting, start, ...t });

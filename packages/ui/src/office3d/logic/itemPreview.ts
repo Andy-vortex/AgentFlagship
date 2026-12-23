@@ -20,13 +20,14 @@ export function previewOf(item: Pick<WorldCatalogItem, 'category' | 'slot' | 'de
 }
 
 /**
- * The decor keys of the room: the ones in use (the kernel's `layout.decor`), with the one being looked at in its
- * place. The same object for the same keys is up to the caller (hooks/useRoomDecor.ts).
+ * The decor keys of the room: the ones in use (the kernel's `layout.decor`), with the one being looked at (or
+ * those of a whole set) in its place. The same object for the same keys is up to the caller (hooks/useRoomDecor.ts).
  */
-export function decorChoiceOf(inUse: Partial<Record<DecorSlot, { assetKey: string }>> | null | undefined, preview: { slot: DecorSlot; assetKey: string } | null): DecorChoice {
+export function decorChoiceOf(inUse: Partial<Record<DecorSlot, { assetKey: string }>> | null | undefined, preview: { slot: DecorSlot; assetKey: string } | ReadonlyArray<{ slot: DecorSlot; assetKey: string }> | null): DecorChoice {
+  const looking = [preview ?? []].flat();
   const choice: DecorChoice = {};
   for (const slot of DECOR_SLOTS) {
-    const key = preview?.slot === slot ? preview.assetKey : inUse?.[slot]?.assetKey;
+    const key = looking.find(p => p.slot === slot)?.assetKey ?? inUse?.[slot]?.assetKey;
     if (key !== undefined) choice[slot] = key;
   }
   return choice;

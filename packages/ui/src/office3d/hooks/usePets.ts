@@ -7,7 +7,7 @@ import { paidMembers } from '../logic/coinFloat.ts';
 import { cellsOf } from '../logic/furnitureGrid.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import {
-  PAYDAY_MS, PET_REGISTRY, nextPetChange, petFloor, petGoals, petHomes, petsOverride,
+  PAYDAY_MS, PET_REGISTRY, nextPetChange, petCorner, petFloor, petGoals, petHomes, petsOverride,
   type PetDemo, type PetFloor, type PetGoal, type PetHome, type PetPerson,
 } from '../logic/pets.ts';
 import { petClock, usePetRoster } from './usePetRoster';
@@ -63,8 +63,10 @@ export function usePets(plan: OfficePlan, rows: readonly FurnitureRow[], people:
     return () => window.clearTimeout(timer);
   }, [enabled, walks, now, paid, clock]);
 
+  // Around the pet corner the company bought; without one in the quiet of the lounge.
+  const corner = useMemo(() => petCorner(plan), [plan]);
   // One order for everybody owned, so a basket stays where it is whoever is out today.
-  const homes = useMemo(() => petHomes(plan, floor, demo ? demo.filter(p => !p.pin) : [...roster.out, ...roster.resting].sort((a, b) => a.acquiredAt - b.acquiredAt || (a.id < b.id ? -1 : 1))), [plan, floor, demo, roster]);
+  const homes = useMemo(() => petHomes(plan, floor, demo ? demo.filter(p => !p.pin) : [...roster.out, ...roster.resting].sort((a, b) => a.acquiredAt - b.acquiredAt || (a.id < b.id ? -1 : 1)), corner), [plan, floor, demo, roster, corner]);
   const goals = useMemo(() => {
     const free = pets.filter(p => !p.pin);
     const out = petGoals({ now, plan, floor, homes, pets: free, people, paid: [...paid].filter(([, until]) => until > now).map(([id]) => id), lovers, enabled });

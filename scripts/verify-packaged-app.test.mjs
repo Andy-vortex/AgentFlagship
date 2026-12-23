@@ -262,21 +262,29 @@ test('verifyPackagedApp: 超时后结束假子进程树、报出卡住步骤并�
   const grandchildPidFile = path.join(root, 'grandchild.pid');
   const secretToken = 'ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKkJjIiHhGg123';
 
-  // Fake app process: spawns a grandchild process, prints a line with a fake Bearer token,
-  // and hangs without ever creating DevToolsActivePort.
+  // Fake app process: prints a line with a fake Bearer token, spawns a grandchild process, says so in a
+  // file and hangs without ever creating DevToolsActivePort. The grandchild runs outside of `root`: a
+  // process keeps its working directory from being deleted for a while after its pid is gone.
   const parentScript = `
     const { spawn } = require('node:child_process');
     const fs = require('node:fs');
-    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore', windowsHide: true });
-    fs.writeFileSync(${JSON.stringify(grandchildPidFile)}, String(child.pid), 'utf8');
-    console.error('Authorization: Bearer ${secretToken}');
+    fs.writeSync(2, 'Authorization: Bearer ${secretToken}\\n');
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore', windowsHide: true, cwd: ${JSON.stringify(os.tmpdir())} });
+    fs.writeFileSync(${JSON.stringify(grandchildPidFile + '.part')}, String(child.pid), 'utf8');
+    fs.renameSync(${JSON.stringify(grandchildPidFile + '.part')}, ${JSON.stringify(grandchildPidFile)});
     setInterval(() => {}, 10000);
   `;
+
+  // The limit runs out when the fake app has done all that, however long this machine takes to start it.
+  // The two minutes only end a hang.
+  const startedAt = Date.now();
+  const now = () => startedAt + (fs.existsSync(grandchildPidFile) || Date.now() - startedAt > 120_000 ? 1200 : 0);
 
   try {
     await assert.rejects(
       () =>
         verifyPackagedApp(root, {
+          now,
           totalTimeoutMs: 1200,
           devToolsTimeoutMs: 1200,
           logDir,
@@ -295,17 +303,14 @@ test('verifyPackagedApp: 超时后结束假子进程树、报出卡住步骤并�
     );
 
     // Wait briefly for OS to reap the killed grandchild.
-    let grandchildPid = 0;
-    if (fs.existsSync(grandchildPidFile)) {
-      grandchildPid = Number(fs.readFileSync(grandchildPidFile, 'utf8').trim());
+    assert.ok(fs.existsSync(grandchildPidFile), '假应用还没起好孙进程就超时了');
+    const grandchildPid = Number(fs.readFileSync(grandchildPidFile, 'utf8').trim());
+    assert.ok(grandchildPid > 0, String(grandchildPid));
+    const deadline = Date.now() + 3000;
+    while (isProcessAlive(grandchildPid) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
     }
-    if (grandchildPid > 0) {
-      const deadline = Date.now() + 3000;
-      while (isProcessAlive(grandchildPid) && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 50));
-      }
-      assert.equal(isProcessAlive(grandchildPid), false, `超时收尾后孙进程 PID=${grandchildPid} 应已退出`);
-    }
+    assert.equal(isProcessAlive(grandchildPid), false, `超时收尾后孙进程 PID=${grandchildPid} 应已退出`);
 
     // Verify sanitized diagnostic artifacts were written.
     const appOutput = fs.readFileSync(path.join(logDir, 'app-output.log'), 'utf8');

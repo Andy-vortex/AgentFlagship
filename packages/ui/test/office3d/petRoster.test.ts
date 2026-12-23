@@ -183,7 +183,7 @@ test('「去看看」 is on the row of a pet that is out and in the thanks after
   const row = read('components/world/ShopItemRow.tsx');
   assert.match(row, /\{onSee && !flow && \(\s*<button[^>]*data-testid="shop-see"[^>]*onClick=\{onSee\}>去看看</);
   assert.match(row, /\{onSee && <button[^>]*data-testid="shop-result-see" onClick=\{onSee\}>去看看</);
-  assert.match(read('components/world/ShopPanel.tsx'), /onSee=\{item\.category === 'pet' && seePet\?\.can\(item\.assetKey\) \? \(\) => seePet\.go\(item\.assetKey\) : undefined\}/);
+  assert.match(read('components/world/ShopPanel.tsx'), /onSee: item\.category === 'pet' && seePet\?\.can\(item\.assetKey\) \? \(\) => seePet\.go\(item\.assetKey\) : undefined,/);
   const view = read('office3d/Office3DView.tsx');
   assert.match(view, /seePet=\{seePet\}/);
   assert.match(view, /const at = pet && petsNow\.goals\.get\(pet\.id\);[\s\S]{0,400}moveCamera\(\{ kind: 'zone', zone: 'lounge', focus: 'free', bounds: \{ minX: at\.x/);

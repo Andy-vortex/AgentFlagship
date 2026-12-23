@@ -43,7 +43,7 @@ pub const EXPECTED_COUNTS: [(Category, usize); 8] = [
     (Category::Furniture, 65),
     (Category::Decor, 30),
     (Category::Room, 6),
-    (Category::Facility, 1),
+    (Category::Facility, 10),
     (Category::Pet, 6),
 ];
 

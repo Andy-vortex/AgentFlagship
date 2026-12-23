@@ -5,7 +5,10 @@
 // to this server: the screenshot script answers the page's /api/world requests to the fixture kernel from
 // here (Playwright route.fetch), so the page sees one kernel, as with the real one.
 //
-//   node --experimental-strip-types scripts/ui-screenshots-world.mts claude,codex,gemini
+//   node --experimental-strip-types scripts/ui-screenshots-world.mts claude,codex,gemini [sets]
+//
+// With `sets` (block SW-G, scene shop-find only) some of the built-in items belong to sets, two are in season today and
+// three are not: on the day of packages/ui/test/fixtures/shop-counts.json (`today`), which the page is told is today.
 //
 // Prints `AF_WORLD_READY <port>`. Besides the world routes (any /api/world... path) it answers two test routes:
 //   POST /__fixture/pay     {runId, salaries: FixtureSalary[]}  one payroll, as the kernel pays a merged run
@@ -19,7 +22,36 @@ import type { WorldCatalog } from '@agent-office/shared';
 import { createFixtureWorld, type FixtureSalary } from '../packages/ui/src/world/fixture.ts';
 
 const agents = (process.argv[2] ?? 'claude,codex,gemini').split(',').filter(Boolean);
-const catalog = JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const builtIn = JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const TODAY = new Date(JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/shop-counts.json', import.meta.url), 'utf8')).today + 'T12:00:00');
+const day = (from: number, to: number) => {
+  const text = (offset: number) => {
+    const d = new Date(TODAY.getTime() + offset * 86_400_000);
+    // A season never names 29 February.
+    return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(Math.min(d.getDate(), 28)).padStart(2, '0')}`;
+  };
+  return { from: text(from), to: text(to) };
+};
+const SAMPLE_SEASONS: Record<string, WorldCatalogItem['availability']> = {
+  'apparel.head.santa-hat-red': day(-10, 40), 'decor.window.snow': day(-10, 40),
+  'apparel.head.pumpkin-hat-orange': day(90, 130), 'apparel.head.flower-crown-spring': day(120, 160), 'decor.wall.sakura': day(120, 160),
+};
+const SAMPLE_SETS: Array<{ id: string; name: string; description: string; items: string[] }> = [
+  { id: 'coder', name: '程序员', description: '耳机、卫衣和一杯咖啡，写到忘了时间。', items: ['apparel.head.headphones-black', 'apparel.top.hoodie-blue', 'apparel.bottom.pants-denim', 'apparel.hand.mug-coffee', 'apparel.desk.duck-yellow'] },
+  { id: 'cafe', name: '咖啡馆', description: '把茶水间收拾成街角的小店。', items: ['furniture.coffee-machine', 'furniture.kitchen-bar', 'furniture.bar-stool', 'furniture.round-table', 'decor.wall.brick', 'decor.light.pendant', 'apparel.head.beret-wine', 'apparel.hand.mug-coffee'] },
+  { id: 'night-owl', name: '夜猫子', description: '星空窗、串灯和一盏台灯。', items: ['decor.window.stars', 'decor.light.string', 'furniture.table-lamp'] },
+  { id: 'winter', name: '冬日节庆', description: '下雪天才有的热闹。', items: ['apparel.head.santa-hat-red', 'decor.window.snow', 'apparel.top.shirt-red'] },
+  { id: 'spring', name: '春日花园', description: '花环、樱花粉和一屋子绿。', items: ['apparel.head.flower-crown-spring', 'decor.wall.sakura', 'furniture.plant-sprout'] },
+];
+const withSets = (): WorldCatalog => ({
+  ...builtIn,
+  sets: SAMPLE_SETS.map(({ id, name, description }) => ({ id, name, description })),
+  items: builtIn.items.map((item) => {
+    const sets = SAMPLE_SETS.filter((s) => s.items.includes(item.id)).map((s) => s.id);
+    return { ...item, availability: SAMPLE_SEASONS[item.id], ...(sets.length ? { sets } : {}) };
+  }),
+});
+const catalog: WorldCatalog = process.argv[3] === 'sets' ? withSets() : builtIn;
 const world = createFixtureWorld({ agents, catalog, milestones: true });
 
 const TITLES = ['整理登录页', '修复导出按钮', '补充接口测试', '同步按钮状态', '检查重复预约', '编写帮助文档', '优化列表滚动', '处理并发写入'];

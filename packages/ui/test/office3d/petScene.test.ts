@@ -11,7 +11,7 @@ import { mountScene } from '../fixtures/mountScene.ts';
 import { IDLE_SLOT_MS } from '../../src/office3d/logic/idle.ts';
 import { planOffice } from '../../src/office3d/logic/officePlan.ts';
 import { localDay } from '../../src/office3d/logic/petRoster.ts';
-import { PET_REGISTRY, petFloor, petGoals, petHomes, type Pet, type PetGoal, type PetKind, type PetPerson } from '../../src/office3d/logic/pets.ts';
+import { PET_REGISTRY, petCorner, petFloor, petGoals, petHomes, type Pet, type PetGoal, type PetKind, type PetPerson } from '../../src/office3d/logic/pets.ts';
 import { onStroke } from '../../src/office3d/logic/petStroke.ts';
 import type { PetAnchor, PetsProps } from '../../src/office3d/scene/Pets.tsx';
 
@@ -19,6 +19,7 @@ const { Pets } = await import('../../src/office3d/scene/Pets.tsx');
 const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sceneContext.ts');
 const { usePets } = await import('../../src/office3d/hooks/usePets.ts');
 const { usePetRoster } = await import('../../src/office3d/hooks/usePetRoster.ts');
+const { usePetsOut } = await import('../../src/office3d/hooks/usePetsOut.ts');
 const { useWorldStore } = await import('../../src/world/store.ts');
 
 const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
@@ -216,4 +217,38 @@ test('at midnight other pets come out by themselves, in a page that stays open',
   const second = out;
   await pass(86_400_000);
   assert.notDeepEqual(out, second);
+});
+
+test('people bend down at the pet corner only when a pet that walks is out: a tank or a stand is no reason', async t => {
+  pageAt(t, T0 + 1000);
+  let some: boolean | null = null;
+  const Probe = () => { some = usePetsOut(); return null; };
+  for (const [kinds, out] of [[[], false], [['goldfish', 'parrot'], false], [['goldfish', 'corgi'], true]] as Array<[PetKind[], boolean]>) {
+    owns(t, kinds, T0 - 40 * 86_400_000);
+    const mounted = await mountScene(createElement(Probe));
+    assert.equal(some, out, kinds.join(' '));
+    await mounted.unmount();
+  }
+});
+
+test('with a pet corner the baskets, the tank and the stand are around it; without one in the lounge', async t => {
+  pageAt(t, T0 + 1000);
+  owns(t, ['orange-cat', 'goldfish', 'parrot', 'corgi'], T0 - 40 * 86_400_000);
+  const team = Array.from({ length: 8 }, (_, i) => ({ id: 'm' + i, activity: 'working' as const }));
+  for (const level of [2, 6] as const) {
+    const { plan } = planOffice({ level, facilities: new Set(['facility.pet-corner']) }, team);
+    const corner = petCorner(plan)!;
+    assert.equal(petCorner(planOffice({ level }, team).plan), null);
+    let homes: Array<{ x: number; z: number }> = [];
+    const Probe = () => { homes = [...usePets(plan, [], [], true).homes.values()]; return null; };
+    const mounted = await mountScene(createElement(Probe));
+    await mounted.unmount();
+    assert.equal(homes.length, 4);
+    for (const h of homes) {
+      assert.ok(far(h, corner) < 2, `level ${level}: ${far(h, corner).toFixed(2)} from the corner`);
+      for (const thing of plan.facilities[0].things) assert.ok(h.x < thing.minX || h.x > thing.maxX || h.z < thing.minZ || h.z > thing.maxZ, `${thing.name} stands there`);
+      // Whoever comes to look at them is not stood in.
+      for (const s of plan.facilities[0].spots) assert.ok(far(h, s.spot) > 0.4, `${far(h, s.spot)}`);
+    }
+  }
 });

@@ -33,10 +33,10 @@
 // Last on each furnished page one person is clicked (the ring on the floor, the card) and the counts are read again.
 // The numbers go to office3d-perf.json under "worst".
 //
-// Then the full house (住满了, block SW-B): the largest office with up to 80 pieces standing, everybody in full dress
-// with the heaviest desk equipment, the four heaviest pets, every facility of the catalog and snow outside, seen from
-// everywhere like the other worst cases. Its own cap on triangles (`fullHouse` in the budget file); every other cap is
-// the one of the other scenes. The numbers go to office3d-perf.json under "fullHouse".
+// Then the office at its fullest (住满了): the largest one with 80 pieces standing, everybody in full dress with the
+// heaviest desk equipment, the heaviest pets that can be out at once, every facility and snow outside, seen from
+// everywhere like the other worst cases. Its own cap on triangles (`crowded` in the budget file); every other cap is
+// the one of the other scenes.
 //
 // Coming closer takes thousands of frames, and CI's software renderer needs over 100 ms for one with all its pixels.
 // So the name tags' frosted glass is off, and while coming closer no pixels are filled; every frame is still drawn
@@ -50,6 +50,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { APPEARANCE_REGISTRY } from '../packages/ui/src/office3d/logic/appearance.ts';
+import { FACILITY_IDS } from '../packages/ui/src/office3d/logic/facilities.ts';
 import { DECOR_REGISTRY } from '../packages/ui/src/office3d/logic/decor.ts';
 import { BENCH_CHANGE_EVENT, demoTeam } from '../packages/ui/src/office3d/logic/demoTeam.ts';
 import { GEAR_REGISTRY } from '../packages/ui/src/office3d/logic/gear.ts';
@@ -72,6 +73,8 @@ const TEAM = 20;
 /** Noon: daylight, evening lamps off, so the lights (and the programs they compile) are the same on every run. */
 const CLOCK = 720;
 const VIEW = { width: 1440, height: 900 };
+/** A moment of the idle schedule at which three people use facilities (logic/routine.ts); in benchmark mode it stands still. */
+const CROWDED_AT = 241290000;
 /** Steady: every frame the same for this long, and for this many frames (the probe estimates the texture bytes anew every 30). */
 const STEADY_MS = 2500;
 const STEADY_FRAMES = 31;
@@ -423,13 +426,13 @@ const allMixed = turn => TEAM_IDS.map((agentId, i) => ({ agentId, equipment: Obj
  * A world whose company owns every piece of furniture in the catalog (the milestones' gifts too), all of them standing in the room of `level` as
  * near to the desks as they fit (large pieces first; what does not fit in a small room stays away), so a close view of
  * the people has the furniture in it too, and whose members wear `looks`. The page's own stand-in kernel (world/fixture.ts) sells and answers; places and clothes are written into
- * its snapshot, so the scene does not depend on what a level costs. `most`: more copies of the same pieces, until that
- * many stand or nothing fits any more; `pets` (item ids) and with `facilities` every facility are the company's too.
+ * its snapshot, so the scene does not depend on what a level costs. `pieces`: more copies of the small
+ * ones, until that many stand; `facilities` and `pets` (item ids) are the company's too.
  */
-async function furnishedWorld(level, looks, { most = 0, pets = [], facilities = false } = {}) {
+async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pets = [] } = {}) {
   const catalog = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
   const world = createFixtureWorld({ agents: TEAM_IDS, catalog, milestones: true });
-  world.paySalaries('run-perf', Array.from({ length: 1000 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
+  world.paySalaries('run-perf', Array.from({ length: facilities ? 3000 : 1000 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
   const pieces = catalog.items.filter(i => i.category === 'furniture');
   const buy = async (itemId, i) => {
     const r = await world.fetch('/api/world/purchases', { method: 'POST', body: JSON.stringify({ itemId, payer: { kind: 'treasury' }, requestId: `perf-buy-${String(i).padStart(3, '0')}` }) });
@@ -444,7 +447,7 @@ async function furnishedWorld(level, looks, { most = 0, pets = [], facilities = 
     if (!owned) throw new Error(`no milestone gave ${itemId}`);
     return owned.id;
   };
-  const { plan } = createOfficePlanner(memberZoneOf)({ level }, demoTeam(TEAM), new Map());
+  const { plan } = createOfficePlanner(memberZoneOf)({ level, facilities }, demoTeam(TEAM), new Map());
   const blocked = blockedCells(plan);
   const placed = [];
   const desks = zoneBounds(plan, 'desks');
@@ -460,22 +463,17 @@ async function furnishedWorld(level, looks, { most = 0, pets = [], facilities = 
       .find(at => !checkPlacement(plan, blocked, placed, { placement: at, footprint: item.footprint }));
     if (placement) placed.push({ placement, footprint: item.footprint, item });
   }
-  // More of everything, the smallest last, once around the catalog after the other.
-  const more = [];
-  const byArea = [...pieces].filter(i => !i.reward).sort((a, b) => area(b) - area(a) || (a.id < b.id ? -1 : 1));
-  for (let round = 1, before = -1; placed.length < most && before < placed.length; round++) {
-    before = placed.length;
-    for (const item of byArea) {
-      if (placed.length >= most) break;
-      const ownedId = `own_perf_${round}_${item.id}`;
-      const placement = cells.flatMap(({ col, row }) => [0, 1].map(turns => ({ ownedId, col, row, turns })))
-        .find(at => !checkPlacement(plan, blocked, placed, { placement: at, footprint: item.footprint }));
-      if (!placement) continue;
-      placed.push({ placement, footprint: item.footprint, item });
-      more.push({ id: ownedId, itemId: item.id });
-    }
+  // More copies of the small stackable things, heaviest models or not, until `wanted` pieces stand there.
+  const more = pieces.filter(i => i.stackable && !i.reward).sort((a, b) => area(a) - area(b) || (a.id < b.id ? -1 : 1));
+  for (let n = 0, missed = 0; placed.length < wanted && missed < more.length; n++) {
+    const item = more[n % more.length];
+    const at = cells.find(({ col, row }) => !checkPlacement(plan, blocked, placed, { placement: { ownedId: 'try', col, row, turns: 0 }, footprint: item.footprint }));
+    missed = at ? 0 : missed + 1;
+    if (at) placed.push({ placement: { ownedId: await buy(item.id, 400 + n), col: at.col, row: at.row, turns: 0 }, footprint: item.footprint, item });
   }
-  for (const item of catalog.items) if (pets.includes(item.id) || (facilities && item.category === 'facility')) more.push({ id: `own_perf_${item.id}`, itemId: item.id });
+  if (placed.length < wanted) throw new Error(`only ${placed.length} pieces fit at level ${level}`);
+  // Everything else the company can own at once: the facilities, and the pets asked for.
+  if (facilities) for (const [i, id] of ['room.rooftop', 'room.lobby', 'room.executive', ...facilities, ...pets].entries()) await buy(id, 700 + i);
   const equipment = new Map(looks.map(l => [l.agentId, Object.fromEntries(Object.entries(l.equipment).map(([slot, assetKey]) => [slot, { ownedId: `own_${slot}`, itemId: `perf.${slot}`, assetKey }]))]));
   return {
     pieces: placed.length,
@@ -483,7 +481,6 @@ async function furnishedWorld(level, looks, { most = 0, pets = [], facilities = 
       const answer = await world.fetch(url, init);
       if (url.split('?')[0] !== '/api/world' || init.method !== 'GET') return answer;
       const snapshot = await answer.json();
-      snapshot.inventory = [...snapshot.inventory, ...more.map(o => ({ ...o, owner: 'treasury', acquiredAt: 1, ledgerId: 1 }))];
       snapshot.members = snapshot.members.map(m => ({ ...m, equipment: equipment.get(m.agentId) ?? {} }));
       snapshot.layout.placements = placed.map(({ placement: p, item }) => ({ ownedId: p.ownedId, itemId: item.id, col: p.col, row: p.row, rotation: p.turns * 90 }));
       snapshot.layout.decor = Object.fromEntries(Object.entries(HEAVY_DECOR).map(([slot, assetKey]) => [slot, { ownedId: `own_${slot}`, itemId: `perf.${slot}`, assetKey }]));
@@ -601,9 +598,9 @@ try {
     await clickTab(third, '3d');
   };
   /** Notes the values of one case and what is over the caps. */
-  const judge = (name, values, { caps = budget, into = worst.cases, ...more } = {}) => {
+  const judge = (name, values, { caps = budget, ...more } = {}) => {
     const over = checkBudget(values, caps).failures;
-    into.push({ name, values, failures: over, ...more });
+    worst.cases.push({ name, values, failures: over, ...more });
     for (const f of over) failures.push(`${name}: ${f}`);
   };
   const weigh = async name => {
@@ -617,7 +614,7 @@ try {
    * drawn in full while the room still fills the picture. The wheel goes to the canvas itself: a name tag under the
    * pointer would keep it.
    */
-  const comeCloser = async (p, name, { party = false, ...judged } = {}) => {
+  const comeCloser = async (p, name, { party = false, caps } = {}) => {
     if (!(await p.evaluate('__AO_PERF_PIXELS__(false)'))) throw new Error(`${name}: no WebGL 2 canvas`);
     const seen = await scene(name, () => p.evaluate(`(async () => {
       const view = document.querySelector('[data-testid=office3d]'), canvas = view.querySelector('canvas'), r = canvas.getBoundingClientRect(), seen = [];
@@ -658,7 +655,7 @@ try {
       if (f.frame.people !== TEAM) throw new Error(`${name}: ${f.frame.people} people`);
       for (const [k, v] of Object.entries(measuredValues(f.frame, f.gpu))) if (!(v <= most[k])) [most[k], at[k]] = [v, `${f.where} ${f.tick}`];
     }
-    judge(name, most, { frames: seen.length, at, ...judged });
+    judge(name, most, { caps, frames: seen.length, at });
   };
   const heavy = allIn(worst.heaviest.far);
   for (const level of [0, 3, 5, 6]) {
@@ -708,26 +705,26 @@ try {
     await cdp.send('Target.closeTarget', { targetId: p.targetId });
   }
 
-  // ── 住满了: everything there is at once, in the largest office ──
-  const fullHouse = { gear: HEAVY_GEAR, pets: HEAVY_PETS, pieces: 0, cases: [] };
+  // ── The office at its fullest: level 6, every facility and three of them in use, 80 pieces of furniture,
+  // everybody's own desk and as many pets as can be out ──
   {
-    const caps = { ...budget, limits: { ...budget.limits, ...budget.fullHouse } };
-    const looks = allIn({ ...worst.heaviest.near, ...HEAVY_GEAR });
-    const house = await furnishedWorld(6, looks, { most: 80, pets: HEAVY_PETS.map(p => p.key.replace(/\.default$/, '')), facilities: true });
-    fullHouse.pieces = house.pieces;
-    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=6;`, { world: house });
+    const caps = { ...budget, limits: { ...budget.limits, mainTriangles: budget.crowded.mainTriangles } };
+    const crowded = await furnishedWorld(6, allIn({ ...worst.heaviest.near, ...HEAVY_GEAR }), {
+      pieces: 80, facilities: new Set(FACILITY_IDS), pets: HEAVY_PETS.map(p => p.key.replace(/\.default$/, '')),
+    });
+    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;`
+      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`, { world: crowded });
     await clickTab(p, '3d');
-    const name = `full house: L6, ${house.pieces} pieces, ${HEAVY_PETS.length} pets, everybody's own desk`;
+    const name = `L6 at its fullest, ${crowded.pieces} pieces, ${HEAVY_PETS.length} pets, everybody's own desk`;
     const at = await steady(p, TEAM, name);
     const petsShown = await p.evaluate(`document.querySelectorAll('[data-testid=office3d-pet-key]').length`);
     if (petsShown !== HEAVY_PETS.length) failures.push(`${name}: ${petsShown} pets in the picture, expected ${HEAVY_PETS.length}`);
-    const judged = { caps, into: fullHouse.cases };
-    judge(name, measuredValues(at.frame, at.gpu), judged);
-    await picture(p, 'office3d-full-house.png');
-    await comeCloser(p, `${name}, coming closer`, { party: true, ...judged });
-    await picture(p, 'office3d-full-house-close.png');
-    if (p.errors.length) failures.push('page errors (full house): ' + p.errors.join(' | '));
-    if (p.blocked.length) failures.push('requests outside 127.0.0.1 (full house): ' + p.blocked.join(' '));
+    judge(name, measuredValues(at.frame, at.gpu), { caps });
+    await picture(p, 'office3d-worst-L6-fullest.png');
+    await comeCloser(p, `${name}, coming closer`, { party: true, caps });
+    await picture(p, 'office3d-worst-L6-fullest-close.png');
+    if (p.errors.length) failures.push('page errors (fullest): ' + p.errors.join(' | '));
+    if (p.blocked.length) failures.push('requests outside 127.0.0.1 (fullest): ' + p.blocked.join(' '));
     await cdp.send('Target.closeTarget', { targetId: p.targetId });
   }
 
@@ -751,7 +748,7 @@ try {
 
   if (errors.length) failures.push('page errors: ' + errors.join(' | '));
   if (blocked.length) failures.push('requests outside 127.0.0.1: ' + blocked.join(' '));
-  const report = { team: TEAM, clock: CLOCK, viewport: VIEW, renderer: frame.renderer, settledAfterSeconds: Number(seconds), frame, gpuBytesEstimate: gpu, rows, baseline, worst, fullHouse, failures };
+  const report = { team: TEAM, clock: CLOCK, viewport: VIEW, renderer: frame.renderer, settledAfterSeconds: Number(seconds), frame, gpuBytesEstimate: gpu, rows, baseline, worst, failures };
   writeFileSync(path.join(out, 'office3d-perf.json'), JSON.stringify(report, null, 2) + '\n');
 
   const pad = (v, n) => String(v).padStart(n);
@@ -771,7 +768,7 @@ try {
     console.log(`    cycle ${s.cycle}, ${String(s.people).padStart(2)} people: ${fmt(s.counts)}${s.problems.length ? '  DIFFERS' : ''}`);
   }
   console.log(`  worst cases (main draw calls, main triangles, geometries, textures, programs, texture bytes)`);
-  for (const c of [...worst.cases, ...fullHouse.cases]) {
+  for (const c of worst.cases) {
     const v = c.values;
     console.log(`    ${c.name.padEnd(56)}${pad(v.mainCalls, 5)}${pad(v.mainTriangles, 8)}${pad(v.geometries, 5)}${pad(v.textures, 4)}${pad(v.programs, 4)}${pad(v.textureBytes, 10)}${c.at ? '  most triangles: ' + c.at.mainTriangles : ''}${c.failures.length ? '  OVER' : ''}`);
   }
