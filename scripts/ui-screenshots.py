@@ -28,7 +28,7 @@ import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, tra
 from pathlib import Path
 from urllib.request import Request, urlopen
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError, expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -1685,8 +1685,12 @@ def scene_gestures(s):
             assert s.page.evaluate('e => window.__AO_SHOT_WS__(e)', {'type': 'THREAD_UPDATED', 'thread': thread}), 'no open office WebSocket'
 
         def did(member, *what):
-            s.page.wait_for_function("([id, what]) => window.__AO_OFFICE3D_GESTURE_LOG__.some(g => g.id === id && what.includes(g.what))",
-                                     arg=[member, list(what)], timeout=20000)
+            try:
+                s.page.wait_for_function("([id, what]) => window.__AO_OFFICE3D_GESTURE_LOG__.some(g => g.id === id && what.includes(g.what))",
+                                         arg=[member, list(what)], timeout=20000)
+            except TimeoutError:
+                seen = s.page.evaluate("id => window.__AO_OFFICE3D_GESTURE_LOG__.filter(g => g.id === id).map(g => g.what)", member)
+                raise AssertionError(f'{member} never did {what}, only {seen}') from None
 
         open_view(s, '3d')
         wait_3d(s, 4500)  # the bubbles' quiet time after opening
