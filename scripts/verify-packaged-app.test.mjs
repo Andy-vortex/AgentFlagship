@@ -23,6 +23,7 @@ import {
   resultLines,
 } from './verify-packaged-app.mjs';
 import { directorySize, kernelStartMs, measurementLines, parsePidRss, readTreeMemory, treeMemory } from './app-measure.mjs';
+import { isBelow, kernelFileLine, locateKernel, outsideMessage, plainExecutablePath, realLocation } from './kernel-in-package.mjs';
 
 function makeTempDir(prefix = 'af-app-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -512,9 +513,7 @@ function buildFakeAppHarness(root, { fakeKernelPid, stopBehavior = 'clean' }) {
           pid: fakeKernelPid,
           ppid: fakeChildPid,
           name: process.platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel',
-          executablePath: process.platform === 'win32'
-            ? 'C:\\app\\resources\\kernel\\agentflagship-kernel.exe'
-            : '/app/resources/kernel/agentflagship-kernel',
+          executablePath: path.join(root, 'resources', 'kernel', process.platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel'),
         },
       ];
     },
@@ -566,7 +565,7 @@ test('verifyPackagedApp: 模拟完整冒烟链路（DevTools -> 断言 a-e -> Ta
   const closedTargets = [];
 
   try {
-    const result = await verifyPackagedApp(root, {
+    const result = await verifyPackagedApp('/app', {
       platform: 'linux',
       totalTimeoutMs: 10_000,
       logDir,
@@ -615,7 +614,7 @@ test('verifyPackagedApp: macOS 路径通过 SIGTERM 触发退出并校验正常�
   const signals = [];
 
   try {
-    const result = await verifyPackagedApp(root, {
+    const result = await verifyPackagedApp('/app', {
       platform: 'darwin',
       totalTimeoutMs: 10_000,
       logDir,
@@ -773,13 +772,13 @@ test('killProcessTree: 读不到进程列表时仍结束根进程，不抛出，
  * Runs the whole check against a fake app whose page answers through `answer(method, params, timeoutMs, next)`;
  * `next` gives the answer of a page that is fine. `listFrom` makes the process reader from the harness's own. Returns the result or error, and what the summary says.
  */
-async function runWithPage(answer, { listFrom = (processes) => processes, ...options } = {}) {
+async function runWithPage(answer, { listFrom = (processes) => processes, packageDir, ...options } = {}) {
   const root = makeTempDir('af-app-page-');
   const logDir = path.join(root, 'logs');
   const harness = buildFakeAppHarness(root, { fakeKernelPid: 99999995, stopBehavior: 'clean' });
   const quit = () => fs.writeFileSync(harness.quitFlagFile, '1');
   try {
-    const outcome = await verifyPackagedApp(root, {
+    const outcome = await verifyPackagedApp(packageDir ?? root, {
       totalTimeoutMs: 10_000,
       logDir,
       spawnPlan: (plan) => {
@@ -864,6 +863,156 @@ test('verifyPackagedApp: 读进程列表的时限不超过剩余总时限；空�
   assert.ok(given.every((ms) => Number.isInteger(ms) && ms > 0 && ms <= 10_050), String(given));
   assert.equal(result.memory, null);
   assert.equal(measurementLines(result)[2], '  - idle memory:    n/a in n/a, kernel n/a, after 50 ms idle (powershell 的输出为空)');
+});
+
+/** A `realpath` that knows these places and what lies below them, and refuses every other path. */
+const realpathOf = (places, sep) => (file) => {
+  const from = Object.keys(places).find((place) => file === place || file.startsWith(place + sep));
+  if (!from) throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' });
+  return places[from] + file.slice(from.length);
+};
+const notThere = realpathOf({}, '/');
+
+test('locateKernel: 三平台的路径形状——包内、包外同名、大小写、短名、链接、(deleted)、前缀相同的邻居、没有路径', () => {
+  const mac = '/Users/dev/release/mac-arm64/AgentFlagship.app';
+  const inMac = 'Contents/Resources/kernel/agentflagship-kernel';
+  const winKernel = 'resources\\kernel\\agentflagship-kernel.exe';
+  const shortNames = realpathOf({ 'C:\\PROGRA~1': 'C:\\Program Files', 'C:\\Program Files': 'C:\\Program Files' }, '\\');
+  const linked = realpathOf({ '/srv/current': '/srv/builds/7', '/srv/builds': '/srv/builds', '/opt/app/resources/kernel': '/opt/old', '/opt': '/opt' }, '/');
+  const macLinks = realpathOf({ '/var': '/private/var', '/private/var': '/private/var' }, '/');
+  for (const [name, platform, packageDir, executablePath, place, realpath = notThere] of [
+    ['包内', 'win32', 'C:\\app', `C:\\app\\${winKernel}`, 'inside'],
+    ['包外同名', 'win32', 'C:\\app', 'D:\\src\\target\\release\\agentflagship-kernel.exe', 'outside'],
+    ['前缀相同的邻居', 'win32', 'C:\\app', 'C:\\app2\\kernel.exe', 'outside'],
+    ['大小写不同', 'win32', 'C:\\App', `c:\\aPP\\${winKernel.toUpperCase()}`, 'inside'],
+    ['目录带尾分隔符', 'win32', 'C:\\app\\', `C:\\app\\${winKernel}`, 'inside'],
+    ['斜杠方向不同', 'win32', 'C:/app', `C:\\app\\${winKernel}`, 'inside'],
+    ['包就是盘根', 'win32', 'X:\\', `X:\\${winKernel}`, 'inside'],
+    ['包目录是短名', 'win32', 'C:\\PROGRA~1\\app', `C:\\Program Files\\app\\${winKernel}`, 'inside', shortNames],
+    ['内核路径是短名', 'win32', 'C:\\Program Files\\app', `C:\\PROGRA~1\\app\\${winKernel}`, 'inside', shortNames],
+    ['带 \\\\?\\ 前缀', 'win32', 'C:\\app', `\\\\?\\C:\\app\\${winKernel}`, 'inside'],
+    ['带 \\\\?\\UNC\\ 前缀', 'win32', '\\\\nas\\builds\\app', `\\\\?\\UNC\\nas\\builds\\app\\${winKernel}`, 'inside'],
+    ['没有路径', 'win32', 'C:\\app', '', 'unknown'],
+
+    ['包内', 'darwin', mac, `${mac}/${inMac}`, 'inside'],
+    ['包外同名', 'darwin', mac, '/usr/local/bin/agentflagship-kernel', 'outside'],
+    ['.app 旁边的', 'darwin', mac, '/Users/dev/release/mac-arm64/agentflagship-kernel', 'outside'],
+    ['前缀相同的邻居', 'darwin', mac, `${mac}.old/${inMac}`, 'outside'],
+    ['包在 /var，内核报 /private/var', 'darwin', '/var/t/A.app', `/private/var/t/A.app/${inMac}`, 'inside', macLinks],
+    ['包在 /private/var，内核报 /var', 'darwin', '/private/var/t/A.app', `/var/t/A.app/${inMac}`, 'inside', macLinks],
+    ['只有命令名，不是路径', 'darwin', mac, 'agentflagship-kernel', 'unknown'],
+
+    ['包内', 'linux', '/opt/app', '/opt/app/resources/kernel/agentflagship-kernel', 'inside'],
+    ['包外同名', 'linux', '/opt/app', '/usr/bin/agentflagship-kernel', 'outside'],
+    ['前缀相同的邻居', 'linux', '/opt/app', '/opt/app2/agentflagship-kernel', 'outside'],
+    ['大小写不同就是另一个目录', 'linux', '/opt/app', '/opt/App/resources/kernel/agentflagship-kernel', 'outside'],
+    ['运行中被删', 'linux', '/opt/app', '/opt/app/resources/kernel/agentflagship-kernel (deleted)', 'inside'],
+    ['包外的运行中被删', 'linux', '/opt/app', '/opt/old/agentflagship-kernel (deleted)', 'outside'],
+    ['包目录是链接', 'linux', '/srv/current', '/srv/builds/7/resources/kernel/agentflagship-kernel', 'inside', linked],
+    ['包内的链接指到包外', 'linux', '/opt/app', '/opt/app/resources/kernel/agentflagship-kernel', 'outside', linked],
+    ['AppImage 挂载目录', 'linux', '/tmp/.mount_AgentFxYz12', '/tmp/.mount_AgentFxYz12/resources/kernel/agentflagship-kernel', 'inside'],
+    ['另一个 AppImage 挂载目录', 'linux', '/tmp/.mount_AgentFxYz12', '/tmp/.mount_AgentFQrs34/resources/kernel/agentflagship-kernel', 'outside'],
+    ['读不到 exe', 'linux', '/opt/app', undefined, 'unknown'],
+  ]) {
+    const found = locateKernel({ pid: 7, executablePath }, { packageDir, platform, realpath });
+    assert.equal(found.place, place, `${platform} ${name}: ${JSON.stringify(found)}`);
+    assert.equal(found.pid, 7);
+  }
+
+  assert.equal(plainExecutablePath('\\\\?\\Volume{1}\\a.exe', 'win32'), '\\\\?\\Volume{1}\\a.exe');
+  assert.equal(plainExecutablePath('/a/b (deleted)', 'linux'), '/a/b');
+  assert.equal(plainExecutablePath('/a/b (deleted)', 'darwin'), '/a/b (deleted)');
+  // The file is gone, its folder is not: what is left still decides where it was.
+  assert.equal(realLocation('/srv/current/gone/kernel', 'linux', (file) => (file === '/srv/current' ? '/srv/builds/7' : notThere(file))), '/srv/builds/7/gone/kernel');
+  assert.equal(isBelow('/opt/app', '/opt/app', 'linux'), false);
+});
+
+test('kernelFileLine 与 outsideMessage: 核对过的写明在包内，没核对的写明没核对，包外的写出两边的实际位置', () => {
+  const find = (executablePath, realpath = notThere) => locateKernel({ pid: 7, executablePath }, { packageDir: '/opt/app', platform: 'linux', realpath });
+  const inside = find('/opt/app/k');
+  assert.equal(kernelFileLine(inside), '  - kernel file:    /opt/app/k (PID=7，在被测的包内)');
+  assert.equal(kernelFileLine(find('')), '  - kernel file:    PID=7 没拿到可执行文件路径，没法核对它是否在包内');
+  assert.equal(kernelFileLine(find('k')), '  - kernel file:    PID=7 没拿到可执行文件路径，没法核对它是否在包内（系统只给了 k）');
+  assert.equal(outsideMessage([inside, find('')], '/opt/app'), null);
+  assert.equal(outsideMessage([inside, find('/usr/bin/k')], '/opt/app'), '桌面端起的内核不在被测的包里：/usr/bin/k（包在 /opt/app）');
+  const moved = find('/opt/app/k', realpathOf({ '/opt/app/k': '/old/k', '/opt/app': '/data/app' }, '/'));
+  assert.equal(outsideMessage([moved], '/opt/app'), '桌面端起的内核不在被测的包里：/opt/app/k，实际位置 /old/k（包在 /opt/app，实际位置 /data/app）');
+});
+
+test('locateKernel: 在 CI 的每个平台上真起一个包内的和一个包外的同名程序，从真的进程列表里认对', async () => {
+  const root = makeTempDir('af-app-place-');
+  const name = process.platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel';
+  const packageDir = path.join(root, 'app');
+  // The check is given a link to the package; a junction needs no right that a Windows user lacks.
+  const link = path.join(root, 'link');
+  const files = [path.join(packageDir, 'resources', 'kernel', name), path.join(root, 'app2', name)];
+  const children = [];
+  const ended = [];
+  try {
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.copyFileSync(process.execPath, file, fs.constants.COPYFILE_FICLONE);
+      children.push(spawn(file, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true }));
+      const child = children.at(-1);
+      ended.push(new Promise((resolve) => { child.once('exit', resolve).once('error', resolve); }));
+      await new Promise((resolve, reject) => { child.once('spawn', resolve).once('error', reject); });
+    }
+    fs.symlinkSync(packageDir, link, 'junction');
+    // The limit only ends a hang, as above.
+    const list = listSystemProcesses(process.platform, { timeoutMs: 120_000 });
+    const kernels = findDescendantProcesses(process.pid, list).filter((proc) => isKernelProcessEntry(proc));
+    for (const dir of [packageDir, link]) {
+      const places = new Map(kernels.map((proc) => [proc.pid, locateKernel(proc, { packageDir: dir, platform: process.platform }).place]));
+      assert.deepEqual(children.map((child) => places.get(child.pid)), ['inside', 'outside'], JSON.stringify([dir, kernels]));
+    }
+  } finally {
+    for (const child of children) child.kill('SIGKILL');
+    await Promise.all(ended);
+    cleanupDir(root);
+  }
+});
+
+test('verifyPackagedApp: 内核在包外就失败并写出两边路径；在包内通过；没有路径时通过但写明没核对', async () => {
+  const pid = 99999995;
+  const shapes = {
+    win32: ['C:\\app', 'C:\\app\\resources\\kernel\\agentflagship-kernel.exe', 'C:\\app2\\agentflagship-kernel.exe'],
+    darwin: ['/T/A.app', '/T/A.app/Contents/Resources/kernel/agentflagship-kernel', '/usr/local/bin/agentflagship-kernel'],
+    linux: ['/opt/app', '/opt/app/resources/kernel/agentflagship-kernel', '/usr/bin/agentflagship-kernel'],
+  };
+  for (const [platform, [packageDir, inside, outside]] of Object.entries(shapes)) {
+    const command = path.win32.basename(inside);
+    const run = (...files) => runWithPage(pageIsFine, {
+      platform,
+      packageDir,
+      realpath: notThere,
+      listFrom: (processes) => () => {
+        const [app] = processes();
+        return [app, ...files.map((executablePath, i) => ({ pid: pid - i, ppid: app.pid, name: command, command, executablePath }))];
+      },
+    });
+    const lineOf = (result) => resultLines(result).filter((line) => line.includes('kernel file:'));
+
+    const good = await run(inside);
+    assert.equal(good.error, undefined, platform);
+    assert.deepEqual(lineOf(good.result), [`  - kernel file:    ${inside} (PID=${pid}，在被测的包内)`]);
+    assert.equal(good.summary.kernels[0].place, 'inside');
+
+    const unread = await run('');
+    assert.equal(unread.error, undefined, platform);
+    assert.deepEqual(unread.result.kernelPids, [pid]);
+    assert.deepEqual(lineOf(unread.result), [`  - kernel file:    PID=${pid} 没拿到可执行文件路径，没法核对它是否在包内`]);
+    assert.equal(unread.summary.kernels[0].place, 'unknown');
+
+    // One of the package's own beside it does not make up for it.
+    for (const files of [[outside], [inside, outside]]) {
+      const { error, summary } = await run(...files);
+      const said = `步骤 [assert-kernel-child-running] 桌面端起的内核不在被测的包里：${outside}（包在 ${packageDir}）`;
+      assert.ok(error?.message.startsWith(said), `${platform}: ${error?.message ?? '通过了'}`);
+      assert.equal(summary.ok, false);
+      assert.equal(summary.step, 'assert-kernel-child-running');
+      assert.ok(summary.error.startsWith(said), summary.error);
+    }
+  }
 });
 
 const historyOf = (currentIndex, ...urls) => ({ currentIndex, entries: urls.map((url) => ({ url })) });
