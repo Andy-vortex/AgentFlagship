@@ -11,13 +11,15 @@ P3c (check_p3c_polish): one name per view, the palette in Chinese, ledger rows i
 top bar, the maximized workspace window covering exactly the workspace, and Esc with nothing open closing the workspace.
 P1 (check_dialogs, check_palette_world_names): the dialogs and drawers keep focus inside, close the top layer only
 on Escape and hand focus back; the command palette names members by their world name.
+SW-G-R (world_shop_checks.py): buying in the shop, one key press for one step, on the whole catalog.
 WU11 (check_world_sound): office sounds are off by default with zero AudioContext created, preview creates one and
 synthesizes oscillators when enabled, turning off closes it, and light/dark settings screenshots are captured.
 Usage: python3 scripts/verify-world-browser.py OUT
 """
-import json, os, shutil, socket, subprocess, sys, tempfile
+import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from world_shop_checks import check_shop_money
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
@@ -678,6 +680,49 @@ def check_world_dialogs(browser, url, tmp, out):
         page.close()
 
 
+def check_habit_on_card(browser, url, tmp, out):
+    """U8, with the page's own fake world: the member's card shows the little habit and changes it, with the keyboard
+    alone: one of the eight, own words (at most 20 characters, said before sending), and back to the default. The card
+    stays open and Esc still closes it. Screenshots: habit-card-{light,dark}.png."""
+    page, errors = world_page(browser, url, tmp)
+    try:
+        page.get_by_test_id('view-tab-3d').click()
+        member = page.locator('[data-testid=office3d-member-key]').first
+        member.wait_for(state='attached', timeout=20000)
+        member.focus(); page.keyboard.press('Enter')
+        card = page.get_by_test_id('office3d-card')
+        expect(card).to_be_visible()
+        now, edit, note = card.get_by_test_id('habit-now'), card.get_by_test_id('habit-edit'), card.get_by_test_id('habit-note')
+        before = now.inner_text()
+        expect(edit).to_have_attribute('aria-expanded', 'false')
+        edit.focus(); page.keyboard.press('Enter')
+        expect(edit).to_have_attribute('aria-expanded', 'true')
+        choices = card.get_by_role('group', name='选一种').get_by_role('button')
+        expect(choices).to_have_count(9)
+        plants = choices.filter(has_text='绿植控')
+        plants.focus(); page.keyboard.press('Enter')
+        expect(now).to_have_text('绿植控'); expect(plants).to_have_attribute('aria-pressed', 'true')
+        expect(note).to_have_attribute('role', 'status')
+        field = card.get_by_test_id('habit-text')
+        field.fill('字' * 21)
+        expect(note).to_have_attribute('role', 'alert'); expect(field).to_have_attribute('aria-invalid', 'true')
+        expect(card.get_by_role('button', name='保存')).to_be_disabled()
+        field.fill('一到下午就想喝茶'); field.press('Enter')
+        expect(now).to_have_text('一到下午就想喝茶')
+        for scheme in ('light', 'dark'):
+            page.emulate_media(color_scheme=scheme); page.wait_for_timeout(250)
+            page.screenshot(path=str(out/f'habit-card-{scheme}.png'))
+        page.emulate_media(color_scheme='light')
+        choices.filter(has_text='默认').click()
+        expect(now).to_have_text(before)
+        page.keyboard.press('Escape')
+        expect(card).to_have_count(0)
+        assert not errors, errors
+        print('PASS habit on the card: eight and own words, limit said before sending, default, keyboard, Esc', flush=True)
+    finally:
+        page.close()
+
+
 def check_escape_layers(browser, url, tmp):
     """P1c: with the shop open in the 3D view, any layer opened on top of it (command palette, settings, wallet popover,
     ledger, history drawer, profile panel, the view's own 「?」 list) closes on the first Esc and leaves the shop open;
@@ -1129,6 +1174,82 @@ def check_world_sound(browser, url, tmp, out):
         page.close()
 
 
+def check_shop_by_keyboard(browser, url, tmp, out):
+    """SW-G: without touching the mouse once the shop is open: 「/」 to the search, ↓ to the goods, Enter to buy and to
+    confirm, the result, back to the item; the wallet goes down by the price once; the wide shop keeps the search and the
+    item; Tab never leaves the panel; Esc in the search closes only the shop."""
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+    page.set_default_timeout(15000)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
+    try:
+        page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+        page.locator('[data-kernel-status=connected]').wait_for()
+        page.get_by_test_id('view-tab-3d').click()
+        page.get_by_test_id('office3d-shop-btn').click()
+        shop = page.get_by_test_id('shop-panel')
+        expect(shop).to_be_visible()
+        press = page.keyboard.press
+
+        def focused(attr):
+            return page.evaluate('a => document.activeElement.getAttribute(a)', attr)
+
+        def coins():
+            return int(re.search(r'：([\d,]+)', page.get_by_test_id('shop-balance').inner_text()).group(1).replace(',', ''))
+
+        before = coins()
+        press('/')
+        expect(page.get_by_test_id('shop-search')).to_be_focused()
+        page.keyboard.type('棒球帽')
+        expect(page.get_by_test_id('shop-item')).to_have_count(1)
+        press('ArrowDown')
+        assert focused('data-item-id') == 'apparel.head.cap-blue', focused('data-item-id')
+        assert focused('aria-label') == '蓝色棒球帽，头饰，60 金币，成员钱包付，可以买', focused('aria-label')
+        press('Enter')
+        expect(page.get_by_test_id('shop-confirm-cancel')).to_be_focused()  # never by itself on a button that spends
+        press('ArrowDown')  # no list key while the confirmation is asked
+        expect(page.get_by_test_id('shop-confirm-cancel')).to_be_focused()
+        press('Enter')
+        expect(page.get_by_test_id('shop-confirm')).to_have_count(0)
+        assert coins() == before, (before, coins())
+        press('Enter')
+        expect(page.get_by_test_id('shop-confirm-cancel')).to_be_focused()
+        press('Tab')
+        expect(page.get_by_test_id('shop-confirm-buy')).to_be_focused()
+        press('Enter')
+        expect(page.get_by_test_id('shop-result')).to_be_visible()
+        expect(page.get_by_test_id('shop-result-ok')).to_be_focused()
+        assert coins() == before - 60, (before, coins())
+        press('Enter')
+        expect(page.get_by_test_id('shop-result')).to_have_count(0)
+        assert focused('data-item-id') == 'apparel.head.cap-blue' and '已拥有' in focused('aria-label'), focused('aria-label')
+        press('Enter')  # theirs already: nothing to buy
+        expect(page.get_by_test_id('shop-confirm')).to_have_count(0)
+        # Spread out: the search and what it found stay.
+        widen = page.get_by_test_id('shop-widen')
+        if widen.count():
+            widen.focus(); press('Enter')
+            expect(widen).to_have_attribute('aria-pressed', 'true')
+            expect(widen).to_be_focused()
+            expect(page.get_by_test_id('shop-search')).to_have_value('棒球帽')
+            expect(page.get_by_test_id('shop-item')).to_have_count(1)
+        for key in ('Tab', 'Shift+Tab'):
+            for _ in range(30):
+                press(key)
+                assert page.evaluate("() => !!document.activeElement.closest('[data-testid=shop-panel]')"), key + ' left the shop'
+        page.screenshot(path=str(out/'shop-by-keyboard.png'))
+        page.get_by_test_id('shop-search').focus()
+        press('Escape')
+        expect(shop).to_have_count(0)
+        expect(page.get_by_test_id('office3d')).to_be_visible()
+        assert not errors, errors
+        print('PASS shop by keyboard: search, buy, confirm, back to the item; one charge; wide keeps the search; Tab stays, Esc closes', flush=True)
+    finally:
+        page.close()
+
+
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
@@ -1428,7 +1549,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_payroll_hidden(browser, url, tmp)
         check_arrange_focus(page)
         check_shop_escape_in_view(browser, url, tmp, out)
+        check_shop_by_keyboard(browser, url, tmp, out)
+        check_shop_money(browser, url, tmp, out)
         check_world_dialogs(browser, url, tmp, out)
+        check_habit_on_card(browser, url, tmp, out)
         check_escape_layers(browser, url, tmp)
         check_dialog_reopen_at_fade_end(browser, url, tmp)
         check_p3c_polish(browser, url, tmp, out)
