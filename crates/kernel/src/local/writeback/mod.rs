@@ -669,7 +669,9 @@ impl Writer {
                         conflicts.push(Conflict { path: ch.path.clone(), reason: ConflictReason::Missing });
                         continue;
                     };
-                    if meta.permissions().readonly() {
+                    // What cannot even be read is told as that, below: on Unix a file without any right counts as
+                    // read-only too.
+                    if meta.permissions().readonly() && self.open_target(&target).is_ok() {
                         conflicts.push(Conflict { path: ch.path.clone(), reason: ConflictReason::ReadOnly });
                         continue;
                     }

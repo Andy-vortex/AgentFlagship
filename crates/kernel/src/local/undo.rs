@@ -55,6 +55,9 @@ fn held(files: &[String]) -> String {
     format!("“{}”现在读不了，或者正被其他程序打开，", every(files))
 }
 
+/// After the names of files that are [`held`].
+const FREED: &str = "请关掉用着它的程序；没有读写权限的，请先加上权限。然后";
+
 /// Blocking: puts the old contents back. `Took::Back` names the files left as the user has them.
 fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
     let mut request = match undo_request(&place.history(record_id), id) {
@@ -70,7 +73,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
     };
     let mut kept = match split(&mut request) {
         Ok(kept) => kept,
-        Err(unread) => return Took::Not(format!("{}{AS_IT_IS}请关掉后再撤销一次。", held(&unread))),
+        Err(unread) => return Took::Not(format!("{}{AS_IT_IS}{FREED}再撤销一次。", held(&unread))),
     };
     let mut theirs = Theirs::default();
     // A file changed between the look above and the writer's own is left alone as well.
@@ -86,7 +89,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
             Ok(Outcome::Conflicts(found)) => found,
             Ok(Outcome::Busy { busy, not_restored }) if not_restored.is_empty() => {
                 theirs.add(place.theirs(id));
-                return Took::Not(format!("{}{}请关掉后再撤销一次。", held(&busy), not_undone(&theirs)));
+                return Took::Not(format!("{}{}{FREED}再撤销一次。", held(&busy), not_undone(&theirs)));
             }
             Ok(Outcome::Refused(found)) if found.iter().any(|r| r.reason == RefusalReason::Elsewhere) => {
                 return Took::Not(format!("{AWAY}。{AS_IT_IS}"));

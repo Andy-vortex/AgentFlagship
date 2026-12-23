@@ -208,3 +208,39 @@ fn a_folder_on_record_that_is_not_there_is_made() {
         }
     }
 }
+
+// What a file without some of its rights is told as, and that the new content put beside one is gone again.
+#[cfg(unix)]
+#[test]
+fn a_file_without_rights_is_read_only_only_when_it_can_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let set = |path: &Path, mode: u32| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    for mode in [0o000, 0o200, 0o444] {
+        let (root, data, src) = (test_dir("r6-mode"), test_dir("r6-mode-data"), test_dir("r6-mode-src"));
+        let req = two("wb_mode", &root, &src);
+        set(&root.join("b.txt"), mode);
+        let told = plain_writer().apply(&data, &req).unwrap();
+        let expected = if mode == 0o444 {
+            Outcome::Conflicts(vec![Conflict { path: "b.txt".into(), reason: ConflictReason::ReadOnly }])
+        } else {
+            Outcome::Busy { busy: vec!["b.txt".into()], not_restored: vec![] }
+        };
+        assert_eq!(told, expected, "{mode:o}");
+        assert!(!data.join("wb_mode").exists(), "{mode:o}: a journal is left");
+        set(&root.join("b.txt"), 0o644);
+        assert_eq!(texts(&root), [b"old0".to_vec(), b"old1".to_vec()], "{mode:o}");
+    }
+    for mode in [0o000, 0o200] {
+        let (root, data, src) = (test_dir("r6-late"), test_dir("r6-late-data"), test_dir("r6-late-src"));
+        let req = two("wb_late", &root, &src);
+        let users = root.join("b.txt");
+        let hooks = once_before(1, move || fs::set_permissions(&users, fs::Permissions::from_mode(mode)).unwrap());
+        let told = writer(hooks).apply(&data, &req).unwrap();
+        assert_eq!(told, Outcome::Busy { busy: vec!["b.txt".into()], not_restored: vec![] }, "{mode:o}");
+        assert_no_tmp(&root);
+        assert!(journal::read(&data.join("wb_late")).map_or(true, |journal| !journal.is_open()), "{mode:o}");
+        assert_eq!(fs::metadata(root.join("b.txt")).unwrap().permissions().mode() & 0o777, mode, "the user's rights were changed");
+        set(&root.join("b.txt"), 0o644);
+        assert_eq!(texts(&root), [b"old0".to_vec(), b"old1".to_vec()], "{mode:o}");
+    }
+}

@@ -442,6 +442,25 @@ pub(super) const AWAY: &str = "你的文件夹不在原来的位置了：可能�
 const AS_BEFORE: &str = "没有写回，你的文件夹保持原样。";
 pub(super) const AGAIN: &str = "请在恢复区点“写回文件夹”再试。";
 
+/// Whether the user has no right to read this file, as opposed to another program that has it open.
+fn no_right(root: &Path, rel: &str) -> bool {
+    crate::workspace_files::try_open_regular(&target(root, rel)).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+}
+
+/// Nothing was written because of these files, which could not be read or moved.
+fn held_up(root: &Path, busy: Vec<String>) -> Value {
+    let denied: Vec<String> = busy.iter().filter(|rel| no_right(root, rel)).cloned().collect();
+    if !denied.is_empty() {
+        return failed(format!(
+            "你没有读取“{}”的权限，程序没法核对里面的内容。请先加上你自己的读取和写入权限（文件属于别的用户时，请那个用户或管理员来加），再在恢复区点“写回文件夹”。",
+            every(&denied)
+        ));
+    }
+    let mut record = waiting("busy", format!("{AS_BEFORE}“{}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。", every(&busy)));
+    record["busy"] = json!(busy);
+    record
+}
+
 pub(super) fn waiting(state: &str, message: String) -> Value {
     json!({ "state": state, "at": util::now_ms(), "message": message })
 }
@@ -690,6 +709,9 @@ pub(super) fn not_back(left: &[String]) -> String {
     format!("这些文件现在读不了、改不了或者被别的程序占用，还没恢复：{}，它们现在可能是成员写的内容。", every(left))
 }
 
+/// What the user can do about files that are [`not_back`].
+pub(super) const FREE: &str = "请关掉正在用这些文件的程序；没有读写权限的，请先加上权限。";
+
 /// Files of a write-back that stopped, for whatever reason.
 pub(super) fn half(left: &[String]) -> String {
     if left.is_empty() {
@@ -712,7 +734,8 @@ fn unfinished(id: &str, which: &str, left: &[String]) -> Value {
 }
 
 pub(super) fn unfinished_stuck(id: &str, left: &[String]) -> Value {
-    unfinished(id, &not_back(left), left)
+    let what_to_do = if left.is_empty() { "" } else { FREE };
+    unfinished(id, &format!("{}{what_to_do}", not_back(left)), left)
 }
 
 pub(super) fn unfinished_half(id: &str, left: &[String]) -> Value {
@@ -801,11 +824,7 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), (Value, bool)> 
             Err((failed(format!("{AWAY}。放回去以后，{AGAIN}")), false))
         }
         Ok(Outcome::Refused(found)) => Err((refusals(&found), false)),
-        Ok(Outcome::Busy { busy, not_restored }) if not_restored.is_empty() => {
-            let mut record = waiting("busy", format!("{AS_BEFORE}“{}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。", every(&busy)));
-            record["busy"] = json!(busy);
-            Err((given_way(place, id, record), false))
-        }
+        Ok(Outcome::Busy { busy, not_restored }) if not_restored.is_empty() => Err((given_way(place, id, held_up(root, busy)), false)),
         Ok(Outcome::Busy { not_restored, .. }) => Err((unfinished_stuck(id, &not_restored), false)),
         Err(error) => {
             logging::error("LOCAL", "写回出错", json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }));
