@@ -966,7 +966,7 @@ test('kernelFileLine、outsideMessage、unknownMessage: 包内的写明在包内
 test('listSystemProcesses: 路径里的中文、空格和其他字母原样读回，包内包外都认对', () => {
   // The commands write such letters only when told to. These stand-ins garble them otherwise, as the real
   // ones do, whatever the code page or locale of this machine is.
-  const garbled = (text) => text.replace(/[^\x00-\x7f]/g, '?');
+  const garbled = (text) => text.replace(/\P{ASCII}/gu, '?');
   const windows = (_command, args) => {
     const text = JSON.stringify(files.win32.map((file, i) => ({ ProcessId: 7 + i, ParentProcessId: 1, Name: 'agentflagship-kernel.exe', ExecutablePath: file })));
     return /^\[Console\]::OutputEncoding = New-Object System\.Text\.UTF8Encoding \$false; /.test(args.at(-1)) ? text : garbled(text);
