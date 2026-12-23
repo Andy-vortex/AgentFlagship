@@ -13,11 +13,14 @@
 //   vanish from their places as before, and an episode under way when motion goes off is not drawn any more
 //   (shownEpisodeViews; block WU6b);
 // - the door leaf swings open while somebody stands in the doorway coming in, and from just before a leaving
-//   member reaches it until they are gone (doorOpenAt; block WU6b).
+//   member reaches it until they are gone (doorOpenAt; block WU6b);
+// - with the matching facility bought (block U10, `via` from withStops): the giver fetches the paper at the printer
+//   first, and somebody coming in says hello at the front desk before walking on.
 import type { OfficeMember } from './members.ts';
 import { pathLength, walkPath, type Spot } from './layout.ts';
 import { walkDuration } from './motion.ts';
 import type { OfficePlan } from './officePlan.ts';
+import { facilitySpots } from './facilities.ts';
 
 /** Someone who comes in stands at the door this long (waving) before walking to their place. */
 export const ENTER_DOOR_MS = 1500;
@@ -27,6 +30,9 @@ export const LEAVE_MS = 8000;
 export const PICK_MS = 1200;
 /** The giver stays beside the colleague's desk this long after arriving (hands it over), then walks back. */
 export const HANDOVER_MS = 2500;
+/** How long the stop on the way takes: at the printer, or at the front desk. */
+export const PRINT_MS = 2400;
+export const WELCOME_MS = 2000;
 /** At most this many hand-overs at the same time. */
 export const MAX_HANDOFFS = 2;
 /** The door starts to open this long before a leaving member reaches it. */
@@ -35,9 +41,9 @@ export const DOOR_EARLY_MS = 400;
 export const HANDOFF_TAG_LABEL = '送文件夹';
 
 export type Episode =
-  | { kind: 'enter'; id: string; start: number }
+  | { kind: 'enter'; id: string; start: number; via?: Spot }
   | { kind: 'leave'; id: string; start: number }
-  | { kind: 'handoff'; id: string; to: string; start: number };
+  | { kind: 'handoff'; id: string; to: string; start: number; via?: Spot };
 
 type Snapshot = Pick<OfficeMember, 'id' | 'activity' | 'isSupervisor' | 'waitingForId'>;
 
@@ -109,6 +115,38 @@ export function walkMs(from: Spot, to: Spot): number {
   return Math.round(walkDuration(pathLength(walkPath(from, to))) * 1000);
 }
 
+/**
+ * Gives new episodes their stop on the way, when the company has the place for it and nobody of `running` or of the
+ * list before them uses it; the others go straight on.
+ */
+export function withStops(fresh: readonly Episode[], running: readonly Episode[], plan: Pick<OfficePlan, 'facilities'>): Episode[] {
+  const used = new Set(running.map(e => (e.kind === 'leave' ? undefined : e.via)));
+  return fresh.map(e => {
+    if (e.kind === 'leave') return e;
+    const via = facilitySpots(plan.facilities, e.kind === 'enter' ? 'welcome' : 'print')
+      .find(s => ![...used].some(u => u && Math.hypot(u.x - s.x, u.z - s.z) < 0.3));
+    if (!via) return e;
+    used.add(via);
+    return { ...e, via };
+  });
+}
+
+/** The moments of a hand-over: sets out, is at the printer (if any) and leaves it, arrives, leaves, is back home. */
+function handoffTimes(e: Extract<Episode, { kind: 'handoff' }>, home: Spot, target: Spot) {
+  const there = handoffSpot(target);
+  const go = e.start + PICK_MS;
+  const atVia = e.via ? go + walkMs(home, e.via) : go;
+  const leaveVia = e.via ? atVia + PRINT_MS : go;
+  const arrive = leaveVia + walkMs(e.via ?? home, there);
+  const back = arrive + HANDOVER_MS;
+  return { there, go, atVia, leaveVia, arrive, back, end: back + walkMs(there, home) };
+}
+
+/** When somebody coming in reaches the front desk; the walk there starts at the door. */
+function welcomeAt(e: Extract<Episode, { kind: 'enter' }>, door: Spot): number {
+  return e.start + ENTER_DOOR_MS + (e.via ? walkMs(door, e.via) : 0);
+}
+
 export interface EpisodeView {
   /** Where the member should be now (Person walks there by itself). */
   spot: Spot;
@@ -117,14 +155,13 @@ export interface EpisodeView {
 }
 
 /** End of an episode, given the places it involves. */
-export function episodeEnd(e: Episode, places: ReadonlyMap<string, Spot>): number {
-  if (e.kind === 'enter') return e.start + ENTER_DOOR_MS;
+export function episodeEnd(e: Episode, places: ReadonlyMap<string, Spot>, plan?: Pick<OfficePlan, 'door' | 'waiting'>): number {
+  if (e.kind === 'enter') return e.via && plan ? welcomeAt(e, doorSpot(plan)) + WELCOME_MS : e.start + ENTER_DOOR_MS;
   if (e.kind === 'leave') return e.start + LEAVE_MS;
   const home = places.get(e.id);
   const target = places.get(e.to);
   if (!home || !target) return e.start;
-  const there = handoffSpot(target);
-  return e.start + PICK_MS + walkMs(home, there) + HANDOVER_MS + walkMs(there, home);
+  return handoffTimes(e, home, target).end;
 }
 
 /** The moment the giver of a hand-over arrives beside the colleague (for the nod and the hand-over gesture). */
@@ -132,7 +169,7 @@ export function handoffArrival(e: Extract<Episode, { kind: 'handoff' }>, places:
   const home = places.get(e.id);
   const target = places.get(e.to);
   if (!home || !target) return null;
-  return e.start + PICK_MS + walkMs(home, handoffSpot(target));
+  return handoffTimes(e, home, target).arrive;
 }
 
 /**
@@ -148,17 +185,17 @@ export function episodeViews(
   const out = new Map<string, EpisodeView>();
   const door = doorSpot(plan);
   for (const e of episodes) {
-    if (now < e.start || now >= episodeEnd(e, places)) continue;
-    if (e.kind === 'enter') out.set(e.id, { spot: door, carrying: false });
+    if (now < e.start || now >= episodeEnd(e, places, plan)) continue;
+    if (e.kind === 'enter') out.set(e.id, { spot: e.via && now >= e.start + ENTER_DOOR_MS ? e.via : door, carrying: false });
     else if (e.kind === 'leave') out.set(e.id, { spot: door, carrying: false });
     else {
       const home = places.get(e.id);
       const target = places.get(e.to);
       if (!home || !target) continue;
-      const there = handoffSpot(target);
-      const arrive = e.start + PICK_MS + walkMs(home, there);
-      const back = arrive + HANDOVER_MS;
-      if (now < e.start + PICK_MS) out.set(e.id, { spot: home, carrying: true });
+      const { there, go, atVia, leaveVia, arrive, back } = handoffTimes(e, home, target);
+      // With a printer there is nothing to carry until the paper is out of it.
+      if (now < go) out.set(e.id, { spot: home, carrying: !e.via });
+      else if (e.via && now < leaveVia) out.set(e.id, { spot: e.via, carrying: now >= atVia + PRINT_MS / 2 });
       else if (now < back) out.set(e.id, { spot: there, carrying: now < arrive + HANDOVER_MS / 2 });
       else out.set(e.id, { spot: home, carrying: false });
     }
@@ -223,13 +260,20 @@ export function nextEpisodeChange(
   let next: number | null = null;
   const consider = (t: number) => { if (t > now && (next === null || t < next)) next = t; };
   for (const e of episodes) {
-    consider(episodeEnd(e, places));
+    consider(episodeEnd(e, places, plan));
+    if (e.kind === 'enter') consider(e.start + ENTER_DOOR_MS);
     const door = plan ? doorWindow(e, places, plan) : null;
     if (door) consider(door.from);
     if (e.kind === 'handoff') {
       const arrive = handoffArrival(e, places);
       if (arrive !== null) {
         consider(e.start + PICK_MS);
+        const home = places.get(e.id);
+        if (e.via && home) {
+          const atVia = e.start + PICK_MS + walkMs(home, e.via);
+          consider(atVia + PRINT_MS / 2);
+          consider(atVia + PRINT_MS);
+        }
         consider(arrive);
         consider(arrive + HANDOVER_MS / 2);
         consider(arrive + HANDOVER_MS);

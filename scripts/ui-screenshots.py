@@ -787,9 +787,13 @@ def scene_shop(s):
         panel_matrix(s, scene, 'shop', open_, close)
         # Buy a small plant with the treasury (the fake world's purchase route): the confirmation, then the result.
         open_()
-        # U14: the built-in catalog has no gear, facility or pet: those tabs stay away.
-        for kind in ('gear', 'facility', 'pet'):
+        # U14: the built-in catalog has no gear or pet: those tabs stay away; the ten facilities show (block U10).
+        for kind in ('gear', 'pet'):
             expect(tid(s, 'shop-tab-' + kind)).to_have_count(0)
+        expect(tid(s, 'shop-tab-facility')).to_be_visible()
+        tid(s, 'shop-tab-facility').click()
+        expect(tid(s, 'shop-item')).to_have_count(10)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-facility-{theme}-1440'))
         # The office draws all six expansions: none may be called unfinished or show the missing picture.
         tid(s, 'shop-tab-room').click()
         expect(tid(s, 'shop-item')).to_have_count(6)
@@ -1047,7 +1051,8 @@ def scene_furniture(s):
 def scene_layout(s):
     """U5: furniture arranged with an older version (in the 3D settings) moves into the kernel's layout when the 3D view
     opens; then put out, move, turn and put away, change the decor, an office rearranged by another page (409), and an
-    expansion that leaves a piece without a place: it goes back to the store room and the view says so once."""
+    expansion that leaves a piece without a place: it goes back to the store room and the view says so. Two facilities
+    after that press the same piece off its place twice: put away and told both times."""
     diy = 'api/office3d/diy-config'
     auth = {'Authorization': 'Bearer ' + (Path(s.kernel.tmp) / 'fixture-session').read_text()}
 
@@ -1166,6 +1171,22 @@ def scene_layout(s):
         box = notice.bounding_box()
         assert box['width'] <= 1 and box['height'] <= 1, box
         assert notice.evaluate('e => getComputedStyle(e).visibility + getComputedStyle(e).display') == 'visibleblock'
+
+        # Two facilities on the same level, one after the other: the piece the first one pressed off its place is put
+        # out again and pressed again by the second. Both times it goes away, and the view says why.
+        buy('room.lounge')
+        s.pump()
+        for n, (facility, col, row_) in enumerate((('facility.tea-room', 8, 18), ('facility.reading-corner', 13, 14))):
+            s.world.call('PUT', f'/api/world/layout/placements/{plant}', {'col': col, 'row': row_, 'rotation': 0, 'revision': layout()['revision']})
+            s.pump()
+            expect(notice).to_have_text('')  # it stands again: nothing left to say about it
+            assert [p['ownedId'] for p in layout()['placements']] == [plant], layout()
+            buy(facility)
+            s.pump()
+            expect(notice).to_contain_text('新设施占了这块地方，「小盆栽」已经收回仓库。')
+            until(lambda: layout()['placements'] == [], 'the plant is away')
+            s.page.wait_for_timeout(1500)
+            each_theme(s, lambda theme: s.shot(scene, f'arrange-facility-{n + 1}-{theme}-1440'))
         close_stage(s)
     run_scene(s, 'arrange-layout', body, allow=[('PUT', '/api/world/layout/'), ('DELETE', '/api/world/layout/'), ('PUT', '/api/office3d/diy-config')],
               console_ok=lambda c: '409' in c[1] and '/api/world/layout/placements/' in c[2])
@@ -1710,6 +1731,39 @@ def scene_door(s):
     run_scene(s, 'office3d-door', body, console_ok=world_404)
 
 
+def facilities_open(s, minutes, idle):
+    """L6 with all ten facilities, at this minute of the day and this moment of the idle schedule (page switches)."""
+    close_stage(s)
+    s.page.evaluate("""([minutes, idle]) => { window.__AO_OFFICE3D_LEVEL__ = 6; window.__AO_OFFICE3D_FACILITIES__ = true;
+      window.__AO_OFFICE3D_CLOCK__ = minutes; window.__AO_OFFICE3D_IDLE_CLOCK__ = idle; }""", [minutes, idle])
+    open_view(s, '3d')
+    wait_3d(s, 2500)
+    expect(tid(s, 'office3d')).to_have_attribute('data-office-level', '6')
+
+
+def scene_facilities(s):
+    """U8 and U10: the ten facilities at L6 with 20 stand-in people, three of whom use them (logic/routine.ts: at 15:00 a
+    book, a game and the treadmill; at 12:30 two naps and a book; at 22:40 lamps on). Pictures only."""
+    def body(scene):
+        facilities_open(s, 900, 241290000)
+        s.shot(scene, 'office3d-facilities-L6-light-1440')
+        for key, zone in (('3', 'meeting'), ('4', 'lounge'), ('6', 'terrace'), ('7', 'lobby'), ('2', 'board')):
+            wings_key_shot(s, scene, key, zone, f'office3d-facilities-{zone}-light-1440')
+        facilities_open(s, 750, 241290000)
+        s.set_theme('dark')
+        s.shot(scene, 'office3d-facilities-L6-dark-1440')
+        wings_key_shot(s, scene, '4', 'lounge', 'office3d-facilities-lunch-lounge-dark-1440')
+        s.set_theme('light')
+        wings_key_shot(s, scene, '4', 'lounge', 'office3d-facilities-lunch-lounge-light-1440')
+        facilities_open(s, 1360, 657000000)
+        s.shot(scene, 'office3d-facilities-L6-night-light-1440')
+        wings_key_shot(s, scene, '1', 'desks', 'office3d-facilities-desks-night-light-1440')
+        close_stage(s)
+        s.page.evaluate("""([clock]) => { delete window.__AO_OFFICE3D_LEVEL__; delete window.__AO_OFFICE3D_FACILITIES__;
+          window.__AO_OFFICE3D_CLOCK__ = clock; delete window.__AO_OFFICE3D_IDLE_CLOCK__; }""", [CLOCK])
+    run_scene(s, 'office3d-facilities', body, console_ok=world_404)
+
+
 def scene_episodes_toggle(s):
     """WU6b: reduced motion switched on while codex carries the folder over (L1, 20 stand-in people): codex is at once
     back at its place and the tag says 歇着 again; switched off after the hand-over would have ended, codex stays home.
@@ -1920,6 +1974,10 @@ with sync_playwright() as api:
             tg = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'episodes-toggle'); pages.append(tg)
             scene_episodes_toggle(tg)
             tg.close()
+        if not only or 'office3d-facilities' in only:
+            fac = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'facilities'); pages.append(fac)
+            scene_facilities(fac)
+            fac.close()
         if not only or 'office3d-wings' in only:
             wg = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'wings'); pages.append(wg)
             scene_wings(wg)
