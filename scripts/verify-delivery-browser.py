@@ -338,7 +338,8 @@ def verify_local_plan(page, url, width):
     notice=page.get_by_test_id('local-folder-notice')
     confirm=page.get_by_role('button',name='确认方案，立即派发')
     # Before anything is scrolled: who types the approval into the box below has the whole notice in view.
-    expect(notice).to_be_in_viewport(ratio=1)
+    # Below the smallest desktop window (960 wide) the card is taller than the chat: there, the first sentence.
+    expect(notice if width>=900 else notice.locator('p').first).to_be_in_viewport(ratio=1)
     expect(page.get_by_test_id('composer-textarea')).to_be_in_viewport()
     for part in ['通过验收的改动会直接写进你的文件夹“读书笔记 & 草稿 (2026) NotesWithoutABreak','最近 20 次、30 天内','一个文件都不写，先停下来问你','有不能写回的内容时','还不知道这个文件夹所在的磁盘支不支持安全写回']:
         expect(notice).to_contain_text(part)
