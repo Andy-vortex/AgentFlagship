@@ -71,11 +71,11 @@ def held_keys(page, sent):
     def once(key, what):
         """Let go and pressed again on 确认方案, it counts: once."""
         approve.focus()
-        with page.expect_request('**/approve'):
-            keys.tap(key)
+        keys.tap(key)
         got = keys.pressed()
-        assert got == [APPROVE] and len(sent) == 1, (what, 'pressed again', got, 'sent', sent)
-        expect(approve).to_be_enabled()
+        assert got == [APPROVE], (what, 'pressed again', got)
+        expect(approve).to_be_enabled()  # it is not while the plan is on its way
+        assert len(sent) == 1, (what, 'pressed again, sent', sent)
         sent.clear()
 
     expect(approve).to_be_enabled()

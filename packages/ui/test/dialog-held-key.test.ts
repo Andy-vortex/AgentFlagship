@@ -136,6 +136,21 @@ for (const says of SAYS) {
     await user.up('Enter');
   });
 
+  test(`held in a field while a dialog comes and goes over it, a key writes nothing more: ${how}`, async () => {
+    area.focus();
+    await user.down('Enter');
+    openDialog(true);
+    await settle();
+    openDialog(false);
+    await settle();
+    assert.equal(document.activeElement, area, 'back where the key went down');
+    await user.keep('Enter', says);
+    assert.equal(area.value, '\n');
+    await user.up('Enter');
+    await user.tap('Enter');
+    assert.equal(area.value, '\n\n');
+  });
+
   test(`the key that opens a dialog does not close it, and a button is pressed once by one press: ${how}`, async () => {
     get('opener').focus();
     await user.down('Enter');
