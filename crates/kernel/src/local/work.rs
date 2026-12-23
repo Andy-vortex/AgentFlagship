@@ -40,6 +40,31 @@ const LOCK_PAUSE: Duration = Duration::from_millis(50);
 /// More of this program's own commits than this after a delivery are not looked through.
 const MAX_SYNCS: usize = 1_000;
 
+/// `WRITE_BACK_READY`, which a test can take back for one project.
+fn write_back_ready(_project: &LocalProject) -> bool {
+    #[cfg(test)]
+    if closed::has(&_project.id) {
+        return false;
+    }
+    WRITE_BACK_READY
+}
+
+/// Projects of tests that run as if `WRITE_BACK_READY` were `false`.
+#[cfg(test)]
+pub mod closed {
+    use std::sync::Mutex;
+
+    static PROJECTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub fn add(id: &str) {
+        PROJECTS.lock().unwrap().push(id.into());
+    }
+
+    pub fn has(id: &str) -> bool {
+        PROJECTS.lock().unwrap().iter().any(|p| p == id)
+    }
+}
+
 /// The project registered for `folder`; `None` for a Git project (decided by looking for `.git`
 /// only, unless the path leads through a link: see `classify`) and for a folder nobody registered.
 async fn registered(state: &Shared, folder: &str) -> Result<Option<LocalProject>, String> {
@@ -66,7 +91,7 @@ fn ready(project: &LocalProject) -> Result<(), String> {
 /// looking for `.git` only) and for a folder nobody registered.
 pub async fn find(state: &Shared, folder: &str) -> Result<Option<LocalProject>, String> {
     let Some(project) = registered(state, folder).await? else { return Ok(None) };
-    if !WRITE_BACK_READY {
+    if !write_back_ready(&project) {
         return Err("这个版本还不能把改动写回本地文件夹，暂时不能在这个项目里派工。".into());
     }
     ready(&project)?;
