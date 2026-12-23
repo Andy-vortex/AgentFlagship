@@ -118,6 +118,8 @@ async fn a_waiting_task_is_ended_without_cancelling_its_run() {
     f.over(&ctl).await;
     let stored = f.run(RUN).await.unwrap();
     assert_eq!((&stored["phase"], &stored["endedTasks"], &stored["cancelled"]), (&json!("BLOCKED"), &json!(["t1"]), &Value::Null));
+    let receipt = super::delivery::project(&stored);
+    assert_eq!((&receipt["reason"], &receipt["attention"]), (&json!("TASK_ENDED"), &json!(false)), "{receipt}");
     f.end().await;
 }
 
