@@ -207,6 +207,17 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
+/// A run whose dispatch failed before anything of it was started.
+pub fn mark_unstarted(conn: &Connection, run_id: &str) -> ApiResult<()> {
+    if let Some(mut run) = get_run(conn, run_id)? {
+        run["interruptedPhase"] = run["phase"].clone();
+        run["phase"] = json!("INTERRUPTED");
+        run["summary"] = json!("没有开始：保存任务时出错。");
+        save_run(conn, run_id, &run)?;
+    }
+    Ok(())
+}
+
 /// `recoverManagedRuns`, run once at start-up before any socket connects: runs that were preparing,
 /// running, reviewing or publishing when the kernel stopped are marked interrupted, their open
 /// threads failed, and the session told so. One transaction.
@@ -243,11 +254,20 @@ pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
         if let Some(p) = run["candidatePath"].as_str().filter(|p| !p.is_empty()) {
             note.push_str(&format!("候选工作树：{p}。"));
         }
-        if phase == "PUBLISHING" {
+        if phase == "PUBLISHING" && run["targetKind"] == crate::local::work::LOCAL_FOLDER {
+            // What was found of the write-back (`local::settle::recover_all`, before this).
+            note = run["writeBack"]["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("重启前正要写回你的文件夹，还没有写。").into();
+        } else if phase == "PUBLISHING" {
             note.push_str("重启前有合入操作，请先核对实际 Git 提交。");
         }
         let mut next = run.clone();
         next["phase"] = json!("INTERRUPTED");
+        if phase == "PUBLISHING" && run["targetKind"] == crate::local::work::LOCAL_FOLDER && !cancelled && super::delivery::has_review(&run)
+        {
+            // Reviewed already: only the user's click on the write-back is missing.
+            next["phase"] = json!("REVIEWED");
+            next["settled"] = json!(true);
+        }
         next["interruptedPhase"] = json!(phase);
         next["summary"] = json!(note);
         save_run(&tx, &run_id, &next)?;

@@ -21,6 +21,7 @@ use super::mirror::{self, Area, MirrorError, Outcome, Phase, Source};
 use super::registry::{self, LocalProject, Status};
 use super::rules::Rules;
 use super::scan::{self, ScanError, ScanOptions, ScanReport, Thresholds, UserApproval};
+use super::settle;
 use super::view::{self, Problem};
 use super::work;
 use crate::error::{ApiError, ApiResult};
@@ -118,6 +119,8 @@ fn table() -> MutexGuard<'static, HashMap<String, Slot>> {
 pub struct Turn {
     id: String,
     cancel: Arc<AtomicBool>,
+    /// A deletion: runs that wait for the user do not keep it out (`work::claim`), its route asks.
+    deleting: bool,
     /// The question and the problem it took off the table, for `refuse`.
     before: Option<(Option<Ask>, Option<Problem>)>,
     /// The project's own lock, shared with everything the orchestrator does (`work::claim`).
@@ -128,7 +131,7 @@ impl Turn {
     /// Takes the project's lock too, or, when a run or a dispatch has the project, ends this turn as
     /// if it had never begun; `ask` is the question `take_ask` took for it.
     pub async fn claim(mut self, state: &Shared, project: &LocalProject, ask: Option<Ask>) -> ApiResult<(Turn, Option<Ask>)> {
-        match work::claim(state, project).await {
+        match work::claim(state, project, self.deleting).await {
             Ok(held) => {
                 self.held = Some(held);
                 self.before = None;
@@ -174,7 +177,7 @@ fn occupy(slot: &mut Slot, id: &str, status: &'static str) -> Turn {
     let running = Running { status, files: 0, bytes: 0, total_files: None, total_bytes: None, started_at: util::now_ms() };
     slot.running = Some((running, cancel.clone()));
     let before = Some((slot.ask.take(), slot.problem.take()));
-    Turn { id: id.to_string(), cancel, before, held: None }
+    Turn { id: id.to_string(), cancel, deleting: status == "DELETING", before, held: None }
 }
 
 /// Takes the project for one operation. An open question is dropped: it was about an older scan.
@@ -332,7 +335,7 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
         })
         .await;
     if row.is_err() && problem.is_none() {
-        problem = Some(Problem::new("LOCAL_PROJECT_COPY_FAILED", "副本已更新，但结果没有保存下来，请再刷新一次"));
+        problem = Some(Problem::new("LOCAL_PROJECT_COPY_FAILED", "程序里保存的那一份已经更新，但结果没有保存下来，请再刷新一次"));
     }
     if let Some(slot) = table().get_mut(&project.id) {
         // `turn` alone ends the operation: clearing `running` here too would let a next one start and
@@ -353,16 +356,28 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
     }
 }
 
-/// The registered path still leads to itself: a folder replaced by a link to another one is not the
-/// folder the user agreed to. Names differing only in case are the same folder on Windows and macOS.
-fn same_place(root: &Path) -> bool {
-    let real = registry::normalize(root);
-    real == root
-        || (cfg!(any(windows, target_os = "macos")) && real.to_string_lossy().to_lowercase() == root.to_string_lossy().to_lowercase())
+fn scan_options<'a>(data_dir: &Path, project: &LocalProject, rules: &'a Rules, user_rules: &'a [String]) -> ScanOptions<'a> {
+    ScanOptions {
+        thresholds: thresholds(&project.root_path),
+        single_file_bytes: rules.single_file_bytes,
+        disabled_rules: &rules.disabled,
+        user_rules,
+        path_prefix_units: data_dir.to_string_lossy().encode_utf16().count() + WORKTREE_UNITS,
+        stop_after_files: scan::WALK_STOP_FILES,
+    }
+}
+
+/// The user's files that are not what the copy has now. Only reads (`publish`, before a write-back).
+pub async fn drifted(data_dir: &Path, project: &LocalProject, cancel: &AtomicBool) -> Result<Vec<String>, MirrorError> {
+    let base = files::base(data_dir, &project.id).ok_or_else(|| MirrorError::Io("not a project id".into()))?;
+    let area = Area::new(&base, &project.root_path)?;
+    let rules = Rules::of(project);
+    let user_rules = rules.scan_rules();
+    mirror::out::drifted(&area, &scan_options(data_dir, project, &rules, &user_rules), &super::scan::Native, cancel).await
 }
 
 /// Brings the copy up to date with the user's folder by the project's own rules, or imports it when
-/// there is no copy yet; for the routes and, on an existing copy, for `work::Hold::sync`. A large
+/// there is no copy yet, once nothing in the folder is half written any more; for the routes and, on an existing copy, for `work::Hold::sync`. A large
 /// folder goes in with `approval`, or with the size the user agreed to earlier for this folder.
 pub async fn operate(
     state: &Shared,
@@ -373,9 +388,10 @@ pub async fn operate(
     progress: &mut dyn FnMut(Phase, u64, u64),
 ) -> Result<Outcome, MirrorError> {
     let base = files::base(&state.data_dir, &project.id).ok_or_else(|| MirrorError::Io("not a project id".into()))?;
-    if !same_place(&project.root_path) {
+    if !registry::in_place(&project.root_path) {
         return Err(MirrorError::Scan(ScanError::NotADirectory));
     }
+    settle::before_sync(state, project).await.map_err(MirrorError::HalfWritten)?;
     let approval = match approval {
         Some(given) => Some(given),
         None => {
@@ -387,14 +403,7 @@ pub async fn operate(
     let area = Area::new(&base, &project.root_path)?;
     let rules = Rules::of(project);
     let user_rules = rules.scan_rules();
-    let options = ScanOptions {
-        thresholds: thresholds(&project.root_path),
-        single_file_bytes: rules.single_file_bytes,
-        disabled_rules: &rules.disabled,
-        user_rules: &user_rules,
-        path_prefix_units: state.data_dir.to_string_lossy().encode_utf16().count() + WORKTREE_UNITS,
-        stop_after_files: scan::WALK_STOP_FILES,
-    };
+    let options = scan_options(&state.data_dir, project, &rules, &user_rules);
     if area.mirror().join(".git").is_dir() {
         mirror::sync(&area, &options, source, approval.as_ref(), cancel, progress).await
     } else {
@@ -421,10 +430,14 @@ fn note(id: &str, phase: Phase, files: u64, bytes: u64) {
 fn explain(id: &str, error: MirrorError) -> Problem {
     let internal = |error: &MirrorError| {
         logging::error("LOCAL", "内部副本没有建好", json!({ "project": id, "error": error.to_string() }));
-        Problem::new("LOCAL_PROJECT_COPY_FAILED", "内部副本没有更新成功，你的文件夹没有动过。请重试；反复失败就删除内部副本后重新导入")
+        Problem::new(
+            "LOCAL_PROJECT_COPY_FAILED",
+            "程序里保存的那一份没有更新成功，你的文件夹没有动过。请重试；反复失败就删除这个项目后重新导入",
+        )
     };
     match &error {
         MirrorError::Cancelled | MirrorError::Scan(ScanError::Cancelled) => cancelled(),
+        MirrorError::HalfWritten(why) => Problem::new("LOCAL_PROJECT_IN_USE", why.clone()),
         MirrorError::DiskFull => Problem::new("LOCAL_PROJECT_DISK_FULL", "磁盘空间不够，这次导入已撤销，你的文件夹没有动过"),
         MirrorError::Scan(ScanError::GitRepository { .. }) => Problem::new("LOCAL_FOLDER_IS_GIT", error.to_string()),
         MirrorError::Scan(ScanError::NotADirectory | ScanError::NotAbsolute) => {
@@ -433,7 +446,8 @@ fn explain(id: &str, error: MirrorError) -> Problem {
         MirrorError::Scan(ScanError::RootUnreadable(_)) => Problem::new("LOCAL_FOLDER_UNREADABLE", "读不了这个文件夹，请检查权限"),
         MirrorError::Scan(_) => Problem::new("LOCAL_PROJECT_RULES_INVALID", error.to_string()),
         MirrorError::Linked(_) => Problem {
-            message: "内部副本里有文件夹被换成了指向别处的链接，为免改到别的地方，这次没有更新。请删除内部副本后重新导入".into(),
+            message: "程序里保存的那一份中，有文件夹被换成了指向别处的链接，为免改到别的地方，这次没有更新。请删除这个项目后重新导入"
+                .into(),
             ..internal(&error)
         },
         _ => internal(&error),
@@ -448,6 +462,17 @@ pub fn busy() -> ApiError {
 pub fn in_use() -> ApiError {
     ApiError::conflict(
         "这个文件夹正在派工或规划，或者还有一轮任务没结束。请等它结束或取消后再试，你的文件夹没有动过",
+        Some("LOCAL_PROJECT_IN_USE"),
+    )
+}
+
+/// A run waits for the user's decision (`work::undecided`): a refresh would make it impossible to merge.
+pub fn undecided(goals: &[String]) -> ApiError {
+    ApiError::conflict(
+        format!(
+            "这个文件夹还有一轮任务在等你决定（{}）：成果还没写回，或者中断后还没继续。请先在恢复区写回、继续或结束它，你的文件夹没有动过",
+            goals.join("、")
+        ),
         Some("LOCAL_PROJECT_IN_USE"),
     )
 }

@@ -100,6 +100,76 @@ pub fn test_dir(label: &str) -> TestDir {
     TestDir(crate::orchestrator::git_run::realpath(&dir).unwrap())
 }
 
+#[cfg(test)]
+impl TestDir {
+    /// A folder of this name inside.
+    pub fn sub(&self, name: &str) -> TestDir {
+        let dir = self.0.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        TestDir(dir)
+    }
+}
+
+/// `link` leads to the folder `target`: a junction on Windows, which needs no right, a symbolic link
+/// elsewhere.
+#[cfg(all(test, unix))]
+pub fn dir_link(link: &std::path::Path, target: &std::path::Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(all(test, windows))]
+pub fn dir_link(link: &std::path::Path, target: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    // `cmd` reads `x/pre` as the switch `/pre` unless the path is quoted, which it is only when it
+    // has a space in it; with its own separators there is nothing to misread.
+    let own = |path: &std::path::Path| path.to_string_lossy().replace('/', "\\");
+    let out = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(own(link))
+        .arg(own(target))
+        .creation_flags(0x0800_0000)
+        .output()
+        .expect("cmd mklink /J must run");
+    assert!(out.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// The file at `path` cannot be read until this is dropped: opened by another program that shares
+/// nothing on Windows, without any right elsewhere (which does not stop root).
+#[cfg(test)]
+pub struct Unreadable {
+    #[cfg(windows)]
+    _open: std::fs::File,
+    #[cfg(unix)]
+    path: std::path::PathBuf,
+}
+
+#[cfg(test)]
+impl Unreadable {
+    pub fn new(path: &std::path::Path) -> Unreadable {
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            Unreadable { _open: std::fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap() }
+        };
+        #[cfg(unix)]
+        let held = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            Unreadable { path: path.to_path_buf() }
+        };
+        assert!(std::fs::read(path).is_err(), "can still be read: {}", path.display());
+        held
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
+    }
+}
+
 /// A database in its own [`TestDir`]; the connection closes before the folder is removed.
 #[cfg(test)]
 pub struct TestConn {
