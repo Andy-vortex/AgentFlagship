@@ -76,6 +76,8 @@ pub enum Phase {
     Landing { wanted: bool },
     /// It is in the project, or in the user's folder.
     Landed,
+    /// It had begun, and nobody can say whether it went through: neither stopped nor landed.
+    Unsure,
     /// Stopped by the user: nothing of this run is merged or written any more.
     Stopped,
     /// Ended without either; its result is about to be posted.
@@ -166,6 +168,11 @@ pub struct Landing {
 }
 
 impl Landing {
+    /// Nobody can say whether it went through: no stop is promised for this run any more.
+    pub fn unsure(self) {
+        self.stops.step(|_| Phase::Unsure);
+    }
+
     /// The outcome; `true` when the run counts as stopped now.
     pub fn done(mut self, landed: bool) -> bool {
         self.landed = landed;
@@ -248,6 +255,8 @@ pub enum Late {
     Merged,
     /// In the user's own folder already.
     Written,
+    /// Begun, and Git did not say how it ended.
+    Unsure,
     /// Being merged or written on the user's own click.
     OnItsWay,
 }
@@ -261,6 +270,7 @@ impl Late {
         match self {
             Late::Merged => "已经合入，来不及中止。",
             Late::Written => "已经写回你的文件夹，来不及中止。不想要的话，到交付回执里看看能不能撤销这次写回。",
+            Late::Unsure => "合入已经开始，来不及中止，也没能确认有没有合入。请看一下项目里的文件和交付回执。",
             Late::OnItsWay => "你确认的合入正在进行，来不及中止。结果会写在交付回执里。",
         }
     }

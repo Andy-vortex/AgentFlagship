@@ -607,9 +607,13 @@ impl RunIntegration {
         }
     }
 
-    /// Whether the original branch is at `sha` by now, whatever `publish` could confirm.
-    pub async fn target_is_at(&self, sha: &str) -> bool {
-        sha != self.original_head && head(&self.workspace).await.is_ok_and(|now| now == sha)
+    /// Whether the original branch is at `sha` by now, whatever `publish` could confirm; `None` when Git
+    /// does not say.
+    pub async fn target_is_at(&self, sha: &str) -> Option<bool> {
+        if sha == self.original_head {
+            return Some(false);
+        }
+        head(&self.workspace).await.ok().map(|now| now == sha)
     }
 
     /// Keeps `stage` and `publish` waiting while the answer is held.

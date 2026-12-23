@@ -90,7 +90,11 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
     persist_logged(state, run, "PUBLISHING").await;
     let (merged, note) = integration.publish(sha).await;
     // A merge that was carried out and could not be confirmed is not "stopped" either.
-    let landed = merged || integration.target_is_at(sha).await;
+    let landed = if merged { Some(true) } else { integration.target_is_at(sha).await };
+    let Some(landed) = landed else {
+        landing.unsure();
+        return ("REVIEWED", true, format!("主控验收通过，但没能确认有没有合入，请看一下项目里的文件。{}", note.unwrap_or_default()));
+    };
     if landing.done(landed) {
         run.cancelled = true;
         return ("INTERRUPTED", true, "本轮已取消，未合入。".into());

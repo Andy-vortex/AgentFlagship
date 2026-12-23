@@ -290,6 +290,35 @@ async fn a_stop_during_a_merge_that_fails_holds() {
     assert!(!b.merged());
 }
 
+// The merge goes through and Git answers nothing after it (its own hook takes HEAD away): nobody can say
+// that the run was stopped.
+#[tokio::test]
+async fn a_stop_during_a_merge_nobody_can_confirm_is_not_promised() {
+    let mut b = Bench::new("ab-unsure").await;
+    let sha = b.deliver().await;
+    let git = b.ws.join(".git");
+    let hook = git.join("hooks").join("post-merge");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nmv .git/HEAD .git/HEAD.away\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let candidate = b.candidate().await;
+    let steps = candidate.hold_steps().await;
+    let work = merging(&b, &sha).await;
+    let click = stopping_all(&b).await;
+    drop(steps);
+    let (phase, keep, told) = soon("the merge", work).await.unwrap();
+    std::fs::rename(git.join("HEAD.away"), git.join("HEAD")).expect("the hook did not run");
+    assert!(b.merged());
+    assert_eq!((phase, keep), ("REVIEWED", true));
+    assert!(told.contains("没能确认有没有合入"), "{told}");
+    let halted = soon("the answer", click).await.unwrap().unwrap();
+    assert_eq!((halted.stopped, halted.late), (false, vec![Late::Unsure]));
+    assert!(b.stored().await.get("cancelled").is_none() && !b.run.lock().await.cancelled);
+    // Not by a later click either, nor by the end of the run.
+    assert_eq!((b.ctl.stops.stop(), b.ctl.stops.close()), (Phase::Unsure, true));
+}
+
 #[tokio::test]
 async fn nothing_is_merged_after_a_stop_was_answered() {
     let mut b = Bench::new("ab-stopped").await;

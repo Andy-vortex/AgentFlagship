@@ -192,11 +192,13 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
     let mut landing = Vec::new();
     let mut stopped = Vec::new();
     let mut landed = Vec::new();
+    let mut unsure = false;
     for (_, ctl) in runs.into_iter().filter(|(_, c)| !c.feedback.load(Ordering::SeqCst)) {
         match ctl.stops.stop() {
             Phase::Stopped => stopped.push(ctl.clone()),
             Phase::Landing { .. } => landing.push(ctl.clone()),
             Phase::Landed => landed.push(ctl.clone()),
+            Phase::Unsure => unsure = true,
             // It has ended by itself, without a merge.
             Phase::Over | Phase::Open => continue,
         }
@@ -220,7 +222,12 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
         } else if ctl.stops.stopped() {
             halted.stopped = true;
             unsaved = mark_cancelled(state, &ctl.run_id).await.err().or(unsaved);
+        } else if ctl.stops.phase() == Phase::Unsure {
+            unsure = true;
         }
+    }
+    if unsure {
+        halted.late.push(Late::Unsure);
     }
     if let Some(error) = unsaved {
         return Err(error);
