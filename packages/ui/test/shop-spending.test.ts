@@ -163,7 +163,7 @@ function fakePage(hook: () => void) {
     /** Sends the event; true when `target` heard of it. */
     send(type: string, target: FakeElement | null, props: object = {}): boolean {
       let stopped = false;
-      const e = { type, target, repeat: false, isComposing: false, preventDefault() {}, stopPropagation() { stopped = true; }, ...props };
+      const e = { type, target, repeat: false, isComposing: false, isTrusted: true, preventDefault() {}, stopPropagation() { stopped = true; }, stopImmediatePropagation() { stopped = true; }, ...props };
       for (const l of listeners) if (l.type === type && l.capture) l.fn(e);
       const heard = !stopped;
       for (const l of listeners) if (l.type === type && !l.capture && !stopped) l.fn(e);
