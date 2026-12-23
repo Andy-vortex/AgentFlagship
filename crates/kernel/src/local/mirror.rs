@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use super::scan::{self, Admission, CLOUD_ATTRIBUTES, Entry, Probe, ScanError, ScanOptions, ScanReport, Skipped, UserApproval};
-use super::{files, registry};
+use super::{files, mirror_config, registry};
 use crate::worktree;
 
 /// The mirror's folder name inside the project's data folder.
@@ -602,7 +602,11 @@ const IDENTITY_ENV: &[(&str, &str)] = &[
 ];
 
 async fn run_git(cwd: &Path, args: &[&str], limit: Duration) -> Result<String, MirrorError> {
+    #[cfg(test)]
+    config_tests::git_starts(cwd, args);
     let out = worktree::git_with_env(cwd, args, limit, IDENTITY_ENV).await;
+    #[cfg(test)]
+    config_tests::git_ended(cwd, args);
     if out.ok {
         Ok(out.stdout)
     } else {
@@ -650,19 +654,29 @@ async fn status(mirror: &Path, limit: Duration) -> Result<String, MirrorError> {
     git(mirror, &["status", "--porcelain=v1", "-z", "--untracked-files=all"], limit).await
 }
 
+/// Writes `settings` into the `.git/config` that `git init` made, all at once: one process for each
+/// takes seconds on a busy machine. Git then reads the file back, and a setting it does not see as
+/// meant is an error. The import still builds in its staging folder, which any error removes, so a
+/// file written in part is never used.
+async fn record_settings(area: &Area, repo: &Path, settings: &[(&str, &str)]) -> Result<(), MirrorError> {
+    let file = repo.join(".git").join("config");
+    let from_init = fs::read_to_string(&file).map_err(|e| io_error("读 git 设置", e))?;
+    area.put(&file, mirror_config::with_settings(&from_init, settings).as_bytes())?;
+    let listed = git(repo, &["config", "--local", "--list", "-z"], SMALL_GIT_LIMIT).await?;
+    mirror_config::check(&listed, settings).map_err(MirrorError::Git)
+}
+
 /// Writes the settings, `info/attributes`, `info/exclude` and the empty hooks folder of a fresh
 /// repository at `repo`, which will live at `final_place`.
 async fn configure(area: &Area, repo: &Path, final_place: &Path, options: &ScanOptions<'_>) -> Result<(), MirrorError> {
     let hooks = final_place.join(".git").join(NO_HOOKS);
-    let hooks_text = hooks.to_string_lossy().into_owned();
+    let hooks_text = hooks.to_string_lossy();
     let mut settings: Vec<(&str, &str)> = FIXED_CONFIG.to_vec();
     settings.push(("core.hookspath", &hooks_text));
     if cfg!(windows) {
         settings.push(("core.filemode", "false"));
     }
-    for (key, value) in settings {
-        git(repo, &["config", "--local", key, value], SMALL_GIT_LIMIT).await?;
-    }
+    record_settings(area, repo, &settings).await?;
     let info = repo.join(".git").join("info");
     area.make_dir(&info)?;
     area.make_dir(&repo.join(".git").join(NO_HOOKS))?;
@@ -979,6 +993,9 @@ async fn update(
     })
 }
 
+#[cfg(test)]
+#[path = "mirror_config_tests.rs"]
+mod config_tests;
 #[cfg(test)]
 #[path = "mirror_tests.rs"]
 mod tests;

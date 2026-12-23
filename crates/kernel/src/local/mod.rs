@@ -10,6 +10,7 @@ pub mod jobs;
 pub(crate) mod journal;
 pub mod lock;
 pub mod mirror;
+mod mirror_config;
 pub mod registry;
 pub mod routes;
 mod rules;
