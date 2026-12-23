@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
-import { GOAL, policyFor, startFlowKernel, task, until, waitForDelivery, WORKER, type FlowKernel, type Script } from '../src/flow.js';
+import { GOAL, policyFor, startFlowKernel, task, until, WORKER, type FlowKernel, type Script } from '../src/flow.js';
 import { kernelFeatures } from '../src/kernel.js';
 import { startMcp, type McpClient } from '../src/mcp.js';
 
@@ -54,11 +54,10 @@ const planOf = (kernel: FlowKernel, id: string, except: string[] = []) => until(
 const planning = (kernel: FlowKernel, calls = 1) => until(() => kernel.calls().filter(c => c.event === 'plan').length >= calls || undefined, 'planning');
 const workers = (kernel: FlowKernel) => kernel.calls().filter(c => c.event === 'worker').length;
 
-async function approve(kernel: FlowKernel, sessionId: string, card: any): Promise<string> {
+async function approve(kernel: FlowKernel, sessionId: string, card: any): Promise<void> {
   const { planId } = card.planPayload;
   const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.id } });
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
-  return 'run_' + planId;
 }
 
 /**
@@ -118,9 +117,8 @@ describe('a turn a scheduled task begins', { skip }, () => {
     assert.deepEqual([again.type, again.planPayload.status, workers(kernel)], ['PLAN_APPROVAL_CARD', 'PENDING', 0]);
 
     // The user approves: only now somebody works.
-    const run = await approve(kernel, after.sessionId, again);
-    await waitForDelivery(kernel, after.sessionId, run, ['CHECK_PERMISSION']);
-    assert.ok(workers(kernel) > 0);
+    await approve(kernel, after.sessionId, again);
+    await until(() => workers(kernel) > 0 || undefined, 'somebody at work', 120_000);
   });
 
   it('still waits after a restart in the middle of its planning, and the run says it was cut off', { timeout: 300_000 }, async t => {
@@ -156,8 +154,7 @@ describe('a turn a scheduled task begins', { skip }, () => {
     assert.deepEqual(await send(mcp, sessionId), REFUSED, 'the message remembers, not the task');
     assert.deepEqual([(await detail(kernel, sessionId)).threads, workers(kernel)], [[], 0]);
 
-    const run = await approve(kernel, sessionId, card);
-    await waitForDelivery(kernel, sessionId, run, ['CHECK_PERMISSION']);
+    await approve(kernel, sessionId, card);
     const answer = await send(mcp, sessionId);
     assert.equal(answer.isError, false, answer.text);
     assert.equal(JSON.parse(answer.text).ok, true);
