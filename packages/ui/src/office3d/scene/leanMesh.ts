@@ -4,6 +4,8 @@
 // twice as many kinds of furniture. Pure; test/office3d/leanMesh.test.ts.
 import * as THREE from 'three';
 import { simplifiedIndex } from './simplify.ts';
+import { hideInsideFaces } from './unseen.ts';
+import { SEEN_INTO } from '../logic/furniture.ts';
 
 /** A face this close to the lowest point of the model, looking straight down, lies on what the model stands on. */
 const STANDS_ON = 0.02;
@@ -24,8 +26,8 @@ function colourCells(color: THREE.BufferAttribute | THREE.InterleavedBufferAttri
   return new THREE.BufferAttribute(uv, 2);
 }
 
-/** `geometry` (position, normal, color) with only the triangles and corners that show; frees the one given. */
-export function leanGeometry(geometry: THREE.BufferGeometry): THREE.BufferGeometry {
+/** `geometry` (position, normal, color) with only the triangles and corners that show; frees the one given. What lies inside is left to the shadow, unless `model` is one with gaps. */
+export function leanGeometry(geometry: THREE.BufferGeometry, model = ''): THREE.BufferGeometry {
   const { position, normal, color } = geometry.attributes;
   const from = geometry.index ?? new THREE.BufferAttribute(Uint32Array.from({ length: position.count }, (_, i) => i), 1);
   geometry.computeBoundingBox();
@@ -56,5 +58,6 @@ export function leanGeometry(geometry: THREE.BufferGeometry): THREE.BufferGeomet
   }
   out.setIndex(Array.from(kept, i => place.get(i)!));
   geometry.dispose();
+  if (!SEEN_INTO.has(model)) hideInsideFaces(out);
   return out;
 }

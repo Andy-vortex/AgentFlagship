@@ -124,7 +124,7 @@ describe('static UI', () => {
     assert.match(index.headers.get('content-type') ?? '', /^text\/html/);
     const csp = index.headers.get('content-security-policy') ?? '';
     assert.ok(csp.includes("script-src 'self' " + hash), csp);
-    for (const part of ["default-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "img-src 'self' data: blob:"]) {
+    for (const part of ["default-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "img-src 'self' data: blob:", "connect-src 'self' blob: data:;"]) {
       assert.ok(csp.includes(part), part);
     }
     assert.equal(index.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
