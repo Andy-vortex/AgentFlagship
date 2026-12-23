@@ -56,7 +56,7 @@ const offs: Array<() => void> = [];
 
 interface Stage { result: () => Gestures; show: (members: OfficeMember[], more?: { enabled?: boolean; visits?: unknown[]; inEpisode?: Set<string> }) => void }
 
-function mountHook(first: OfficeMember[], options: { enabled?: boolean } = {}): Stage {
+function mountHook(first: OfficeMember[], options: { enabled?: boolean; seatFixed?: string } = {}): Stage {
   let latest: Gestures | null = null;
   let props = { members: first, enabled: options.enabled ?? true, visits: [] as unknown[], inEpisode: new Set<string>() };
   const spots = new Map<string, Spot>();
@@ -64,7 +64,7 @@ function mountHook(first: OfficeMember[], options: { enabled?: boolean } = {}): 
     const spot = m.activity === 'resting' ? loungeOf(m.id) : seatOf(m.id);
     const old = spots.get(m.id);
     if (!old || old.x !== spot.x || old.z !== spot.z) spots.set(m.id, spot);
-    return { id: m.id, model: 'x', spot: spots.get(m.id)!, working: m.activity === 'working' };
+    return { id: m.id, model: 'x', spot: spots.get(m.id)!, working: m.activity === 'working', ...(m.id === options.seatFixed ? { seatFixed: true } : {}) };
   });
   let people = peopleOf(first);
   const Probe = () => {
@@ -120,6 +120,15 @@ test('a task turns done: its owner gets up, turns to the user and is glad, the c
   assert.deepEqual(s.result().chairsBack, ['codex'], 'they are still beside the chair');
   tick(cueLogic.CHAIR_AFTER_MS);
   assert.deepEqual(s.result().chairsBack, []);
+});
+
+test('a seat that stays where it is: its owner is glad in it, and no chair rolls', () => {
+  const s = mountHook(team({ codex: 'RUNNING', kimi: 'RUNNING' }), { seatFixed: 'codex' });
+  s.show(team({ codex: 'DONE', kimi: 'DONE' }));
+  assert.deepEqual(played.filter(p => p.gesture === 'pump' || p.gesture === 'cheer').map(p => p.id).sort(), ['codex', 'kimi']);
+  const poseOf = (id: string) => s.result().people.find(p => p.id === id)!.spot.pose;
+  assert.deepEqual([poseOf('codex'), poseOf('kimi')], ['sit', 'stand']);
+  assert.deepEqual(s.result().chairsBack, ['kimi']);
 });
 
 test('back to the same task: head up from the desk, sleeves rolled up for all to see, and down again', () => {

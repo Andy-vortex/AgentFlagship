@@ -107,9 +107,9 @@ async function mountScene(reducedMotion = false) {
   const stage = {
     runtime,
     get scene() { return store!.getState().scene; },
-    show: async (children: React.ReactNode) => {
+    show: async (children: React.ReactNode, seconds = 0.05) => {
       await act(async () => { store = scene.render(React.createElement(SceneContext.Provider, { value: runtime }, children)); });
-      await stage.run(0.05);
+      await stage.run(seconds);
     },
     /** Frames of 1/60 s, and the matrices as the renderer has them when it draws. */
     run: async (seconds: number, each?: () => void) => {
@@ -324,8 +324,10 @@ test('getting up: the chair rolls away from the desk, step by step and all the w
 test('with reduced motion the chair is there at once', async () => {
   const s = await mountScene(true);
   await s.show(furniture([deskOf('codex', 0)]));
-  await s.show(furniture([deskOf('codex', 0, { chairBack: true })]));
+  // Not one frame later: nothing is set moving.
+  await s.show(furniture([deskOf('codex', 0, { chairBack: true })]), 0);
   assert.ok(Math.abs(chairsNow(s, [deskOf('codex', 0)])[0] - CHAIR_AT.back) < 1e-3);
+  assert.equal(s.runtime.busy, false);
 });
 
 // ---- The office view: what it gives the scene and the name tags ----
