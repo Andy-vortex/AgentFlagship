@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { historyWindow } from '../packages/ui/src/utils/historyWindow.ts';
-import { checkForAppUpdate } from '../packages/ui/src/utils/update.ts';
+import * as buildInfo from '../packages/ui/src/utils/buildInfo.ts';
 import { buildChannel, verifyVersion } from './verify-version.mjs';
 
 const messages = n => Array.from({ length: n }, (_, i) => ({ id: String(i), type: 'USER_TEXT' }));
@@ -62,37 +62,15 @@ test('snapshot additions preserve the reading anchor; missing anchor returns to 
   assert.deepEqual(historyWindow(resumed, 'gone').visible, resumed.slice(-100));
 });
 
-const release = { tag_name: 'v1.5.0', assets: ['src.zip', 'app.exe', 'app-x64.dmg', 'app-universal.dmg', 'app-arm64.dmg']
-  .map(name => ({ name, browser_download_url: 'https://example.invalid/' + name })) };
-const check = (overrides = {}, data = {}) => checkForAppUpdate({
-  currentVersion: '1.5.0-rc.1', platform: 'macos', arch: 'arm64', ...overrides,
-  fetchImpl: async () => ({ ok: true, json: async () => ({ ...release, ...data }) }),
-});
-
-test('macos and darwin prefer native DMG, then universal, never another CPU or a source ZIP', async () => {
-  for (const platform of ['darwin', 'macos']) {
-    for (const arch of ['arm64', 'x64']) {
-      const result = await check({ platform, arch });
-      assert.equal(result.status, 'update-available');
-      assert.equal(result.latest.downloadUrl, 'https://example.invalid/app-' + arch + '.dmg');
-    }
-  }
-  assert.equal((await check({ arch: undefined })).latest.downloadUrl, 'https://example.invalid/app-universal.dmg');
-  assert.equal((await check({}, { assets: release.assets.slice(0, 3) })).latest.downloadUrl, null);
-  for (const platform of ['web', 'windows', 'linux']) {
-    assert.equal((await check({ platform })).latest.downloadUrl, null);
-  }
-});
-
-test('same build, ahead of public release, invalid tags and prereleases are distinct', async () => {
-  assert.equal((await check({ currentVersion: '1.5.0' })).status, 'up-to-date');
-  assert.equal((await check({}, { tag_name: 'v1.2.0' })).status, 'ahead');
-  for (const data of [{ draft: true }, { prerelease: true }, { tag_name: 'v2.0.0-rc.1' },
-    { tag_name: 'latest' }, { tag_name: 'v2.00.0' }, { tag_name: '' }]) {
-    const result = await check({}, data);
-    assert.equal(result.status, 'error');
-    assert.equal(result.latest, null);
-  }
+test('the version page asks only for the build details packed with the app, never for a release', async () => {
+  const asked = [];
+  const info = await buildInfo.fetchBuildInfo(async url => {
+    asked.push(url);
+    return { ok: true, json: async () => ({ version: 'v1.5.0', buildTime: 't', gitCommit: 'c', channel: 'stable' }) };
+  });
+  assert.deepEqual(asked, ['/build-info.json']);
+  assert.deepEqual(info, { version: '1.5.0', buildTime: 't', gitCommit: 'c', channel: 'stable' });
+  assert.deepEqual(Object.keys(buildInfo).sort(), ['fetchBuildInfo', 'normalizeAppVersion']);
 });
 
 test('package channels follow release version, not the build machine', () => {

@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { placeMatrix, type PieceView } from './instancing.ts';
+import { mergeUnseen } from './unseen.ts';
 
 /** Which quarter of the room a piece stands in, 0..3 ((0, 0) is the middle of the main room). */
 export function quarterOf(at: { x: number; z: number }): number {
@@ -25,6 +26,7 @@ export function mergePieces(pieces: readonly PieceView[], baked: ReadonlyMap<str
   return quarters.filter(q => q.length > 0).map(q => {
     const merged = mergeGeometries(q, false);
     if (!merged) throw new Error('office3d: furniture could not be merged');
+    mergeUnseen(merged, q);
     merged.computeBoundingSphere();
     return merged;
   });

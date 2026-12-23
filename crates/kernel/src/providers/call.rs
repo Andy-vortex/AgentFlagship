@@ -7,8 +7,8 @@
 //! - the finish reason is read, so an answer cut off by the output limit is reported as
 //!   [`Finish::Truncated`] and callers never take it as complete.
 //!
-//! The TypeScript kernel calls the AI SDK with `maxRetries: 1` and does not look at the finish
-//! reason (open-questions.md, "Rust kernel differences").
+//! The frozen TypeScript baseline called the AI SDK with `maxRetries: 1` and did not look at the
+//! finish reason (open-questions.md, "Rust kernel behaviour").
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -25,7 +25,6 @@ pub enum Kind {
 
 impl Kind {
     /// The `providers.type` column.
-    #[allow(dead_code)] // The API planner and reviewer use it (next step of this stage).
     pub fn of(provider_type: &str) -> Kind {
         if provider_type == "anthropic" { Kind::Anthropic } else { Kind::OpenAi }
     }

@@ -192,6 +192,9 @@ let readyCounter = 0;
 /** The stop of every kernel started in a test folder, so the folder is removed only after all of them ended. */
 const kernelsIn = new Map<string, Set<() => Promise<unknown>>>();
 
+/** Whether startKernel was called for this folder; one started with `ownsRoot` then removes it. */
+export const kernelStartedIn = (root: string): boolean => kernelsIn.has(root);
+
 export async function startKernel(t: TestContext | { after(fn: () => unknown): void }, options: StartOptions = {}): Promise<Kernel> {
   const root = options.reuse?.root ?? realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-conformance-')));
   const home = options.reuse?.home ?? path.join(root, 'home');

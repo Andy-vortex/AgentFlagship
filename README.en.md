@@ -2,7 +2,7 @@
 
 > **This is the maintained fork of AgentFlagship: `Andy-vortex/AgentFlagship`, maintained by `@Andy-vortex`.** Upstream `19871017/AgentFlagship` stopped at v2.0.0 and is no longer maintained in public; this fork continues from it with security fixes and rework. Report fork problems here, not upstream (see [MAINTAINERS](./MAINTAINERS.md)).
 >
-> The download links, CI badge and v2.0.0 installers below belong to upstream and **do not contain this fork's fixes**. This fork has published no installers so far; build from source as described under “Run from source”. The fork's changes are listed in the [changelog](./CHANGELOG.md) under 未发布（fork）.
+> The download links, CI badge and v2.0.0 installers below belong to upstream and **do not contain this fork's fixes**. This fork has published no installers so far; build from source as described under “Run from source”. The fork's changes are listed in the [changelog](./CHANGELOG.md) under 未发布（fork）. The screenshots and videos also date from upstream v2.0.0 and differ in places from the current interface.
 
 **Resume work without starting over.** Track the commit a worker delivered, inspect the checks that ran and decide whether to merge. Switch projects without stopping the work in progress.
 

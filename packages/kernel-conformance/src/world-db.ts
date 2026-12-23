@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { repoRoot } from './contract.js';
 
 // Reading a kernel's history.db from the outside (node:sqlite, read-only) for the database tests:
-// cross-kernel-db.test.ts, world-migration.test.ts, world-profile.test.ts. Open the file only while
+// legacy-db.test.ts, world-migration.test.ts, world-profile.test.ts. Open the file only while
 // no kernel runs on it.
 
 /** `<home>/.agenthub/history.db`. */

@@ -439,6 +439,33 @@ mod tests {
         assert!(!is_installing(&state, "pf3-fake"));
     }
 
+    // The list of members is refreshed last, from the database. When that fails the install itself has
+    // ended: its result is sent, nothing stays marked as installing, and the same CLI can be installed again.
+    #[tokio::test]
+    async fn a_failed_refresh_of_the_members_leaves_the_install_finished() {
+        let (_dir, state) = crate::orchestrator::exit_confirm::test_state("install-refresh-fails");
+        state.db.close();
+        assert!(state.broadcast_agents().await.is_err(), "the refresh must fail in this test");
+        for (exit, last) in [(0, "COMPLETED"), (3, "FAILED")] {
+            let mut rx = state.hub.tap_for_test();
+            let install = install_with(state.clone(), "pf3-fake".into(), Duration::from_secs(15), |_| Plan::InApp {
+                display_name: "Fake CLI",
+                shown: "node -e <exit>",
+                program: "node".into(),
+                args: vec!["-e".into(), format!("process.exit({exit})")],
+            });
+            tokio::time::timeout(Duration::from_secs(20), install).await.expect("install_with must finish within 20 s");
+            let mut events = Vec::new();
+            while let Ok(message) = rx.try_recv() {
+                events.push(message);
+            }
+            assert_eq!(events.first().map(|e| e["payload"]["status"].clone()), Some(json!("STARTING")), "{events:?}");
+            assert_eq!(events.last().map(|e| e["payload"]["status"].clone()), Some(json!(last)), "{events:?}");
+            assert!(events.iter().all(|e| e["type"] == "CLI_INSTALL_PROGRESS"), "no AGENTS_UPDATED without a member list: {events:?}");
+            assert!(!is_installing(&state, "pf3-fake"));
+        }
+    }
+
     // TS: cli-install-policy.test.ts — 包管理器安装直接启动包管理器本身，超时后停止进程
     #[tokio::test]
     async fn install_past_its_limit_is_stopped_and_reported_once() {

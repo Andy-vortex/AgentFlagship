@@ -6,7 +6,7 @@
 
 - 本 fork 的 `main` 分支接收安全修复。
 - 每个改动都由维护者审阅后才合入，包括维护者以外的人提交的改动（`.github/CODEOWNERS`）。
-- 本 fork 正在做较大的改造：安全修复、分阶段用 Rust 内核替换现有内核、重做界面。进度和计划见下方“路线”。
+- 本 fork 正在做较大的改造。做到哪里、还打算做什么，见下方“路线”。
 - 个人维护，不承诺固定响应时限。
 
 ## 和上游的关系
@@ -23,11 +23,13 @@
 
 ## 路线
 
-这是本 fork 的计划，不是已完成的功能：
+- **Rust 内核**：已完成。`crates/kernel` 是唯一的内核，TypeScript 内核已移除。接口写成契约（[`docs/kernel-contract/`](./docs/kernel-contract/README.md)），由一套只从外部检查内核的测试（`packages/kernel-conformance`）核对。
+- **小世界和 3D 办公室**：已经能用，目录和动作还在增加。
+- **组织架构**：可以编辑和体检；让岗位限制在派工和验收时生效，还没有做完。
+- **本地文件夹项目**：可以导入和查看；派工要等写回功能开放。
 
-- **Rust 内核**：进行中。第 1 阶段已完成：内核接口写成契约（[`docs/kernel-contract/`](./docs/kernel-contract/README.md)），并有一套只从外部检查内核的测试（`packages/kernel-conformance`）。之后由 Rust 内核按同一接口分阶段替换现有的 TypeScript 内核；替换完成前，现有内核继续使用。
-- **界面**：计划整体重做，包括 3D 办公室。
+已经合入的改动见 [更新日志](./CHANGELOG.md) 的「未发布（fork）」一节。
 
 ## English
 
-This repository, `Andy-vortex/AgentFlagship`, is the maintained fork of AgentFlagship, maintained by `@Andy-vortex`. Maintained here means: security fixes land on the fork's `main` branch, and every change is reviewed by the maintainer before merge. It is a personal project without a fixed response time. Upstream `19871017/AgentFlagship` is frozen at v2.0.0 and is not the place for problems with this fork; upstream's v2.0.0 installers do not contain the fork's fixes, and the fork has published no installers yet. Roadmap: a Rust kernel behind the same interface is in progress (stage 1, the interface contract and the black-box conformance suite, is done); a rebuilt interface, including the 3D office, is planned.
+This repository, `Andy-vortex/AgentFlagship`, is the maintained fork of AgentFlagship, maintained by `@Andy-vortex`. Maintained here means: security fixes land on the fork's `main` branch, and every change is reviewed by the maintainer before merge. It is a personal project without a fixed response time. Upstream `19871017/AgentFlagship` is frozen at v2.0.0 and is not the place for problems with this fork; upstream's v2.0.0 installers do not contain the fork's fixes, and the fork has published no installers yet. Roadmap: the Rust kernel (`crates/kernel`) is done and is the only kernel; the TypeScript kernel was removed. The small world and the 3D office work and are still growing. The organization can be edited and checked but does not limit dispatch or review yet. Local folder projects can be imported and viewed; dispatch in them waits for write-back.
