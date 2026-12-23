@@ -387,6 +387,8 @@ def verify_lunch_chips(page):
 def run_page_c(browser, url, tmp):
     init = (
         'window.__AO_OFFICE3D_CLOCK__ = 750;'
+        # The Zz goes with who is asleep in the picture: from this moment all three resting members doze for 4.5 minutes.
+        'window.__AO_OFFICE3D_IDLE_CLOCK__ = 241291530000;'
         'window.__AO_OFFICE3D_TEAM__ = 8;'
     )
     page, errors = new_local_page(browser, url, init, (1440, 900))

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { OwnedItem, WorldCatalog, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import { CATALOG_COUNTS } from './fixtures/catalogCounts.ts';
 import {
   CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, canStartPurchase, catalogOutdated, confirmText, itemsForTab, missingRequirements, ownedCountForItem, ownedCountText, payerFor, payerKindText,
   shopItemStatus, shopMembers, statusText, type ShopItemStatus,
@@ -19,7 +20,7 @@ test('tabs: one per catalog category, in the order of CatalogCategory (人物、
   assert.deepEqual(SHOP_TABS.map(t => t.label), ['人物', '服装', '个人装备', '家具', '装修', '扩建', '设施', '宠物']);
   assert.deepEqual(SHOP_TABS.map(t => t.id), ['character', 'apparel', 'gear', 'furniture', 'decor', 'room', 'facility', 'pet']);
   const counts = SHOP_TABS.map(t => itemsForTab(CATALOG, t.id).length);
-  assert.deepEqual(counts, [8, 67, 0, 65, 30, 6, 0, 0]);
+  assert.deepEqual(counts, SHOP_TABS.map(t => CATALOG_COUNTS[t.id]));
   assert.equal(itemsForTab(null, 'apparel').length, 0);
 });
 

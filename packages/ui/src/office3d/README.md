@@ -20,9 +20,11 @@
 | `logic/furniture.ts` | 可选摆件、模型白名单、读写 `/api/office3d/diy-config`。 |
 | `logic/appearance.ts`、`logic/catalogArt.ts` | 外观键注册表和默认外观；商店目录里每件商品界面能画成什么（人物、颜色、配件、家具模型，或占位）。 |
 | `logic/furnitureGrid.ts`、`logic/companyFurniture.ts` | 「布置办公室」的格子版：公司家具按格子摆的校验、旧版存法的读和删、要画的件。 |
-| `logic/layoutShown.ts`、`logic/legacyPlacements.ts` | 内核里的摆放加上还没搬完的旧摆放、没存上时怎么说；把旧版存在 3D 设置里的摆放逐件搬进内核。 |
+| `logic/layoutShown.ts`、`logic/putAwayTries.ts`、`logic/legacyPlacements.ts` | 内核里的摆放加上还没搬完的旧摆放、没存上时怎么说；被扩建或设施压住的家具收回仓库；把旧版存在 3D 设置里的摆放逐件搬进内核。 |
 | `logic/storageFilter.ts`、`logic/decorChoices.ts` | 布置面板的仓库搜索、分类和分组；装修页每个位置能选什么。 |
 | `logic/wardrobe.ts` | 换装：每个位置已拥有、正穿着、可试穿的东西。 |
+| `logic/idle.ts`、`logic/routine.ts`、`logic/habits.ts` | 歇着的人做什么：短走动的 30 秒时段表；一天的作息（午休、夜里打盹、下班前收拾、久坐伸懒腰）和用设施；八种小习惯。`logic/routineLog.ts` 记着谁在做什么。 |
+| `logic/facilities.ts`、`scene/facilityParts.ts` | 公司设施十组：站在哪、谁能用、怎么走过去；怎么画。 |
 | `logic/demoTeam.ts` | 只给截图用的替身团队（见文末）。 |
 | `logic/legacy.ts` | 清掉旧版本留在本地存储里的 3D 主题和画质键。 |
 | `logic/quality.ts` | 自动画质：按设备选起点，帧慢了往下降一档。 |
@@ -132,6 +134,20 @@
 
 测试时可以用 `window.__AO_OFFICE3D_CLOCK__ = 1230`（午夜起的分钟数，这里是 20:30）固定光线用的时间。
 
+## 作息、小习惯和设施（`logic/routine.ts`、`logic/habits.ts`、`logic/facilities.ts`）
+
+- 设施是目录里的 `facility` 类，公司金库付，要先有对应的扩建。买了才出现在房间里，位置固定，升级后也不挪；没买的不画，也不留“敬请期待”。设施占的格子不能再放家具，已经摆在那儿的家具由 `useLayoutUpkeep` 收回仓库，每次都说明原因（内核不拦，只有界面算占用）。
+- 十组合成一个批次画（`scene/Facilities.tsx`），和墙、侧翼用同一种材质；小东西不投影。只有秋千的座椅单独一个批次：有人坐时和人一起荡（`scene/SwingRide.tsx`），减少动态时静止。
+- 已经开始做的事记在 `logic/routineLog.ts`：别人接到活不会让谁半路折回，也不会多出第四个走动的人。系统时间往回拨时，这里的钟接着往前走，不会一小时没人起身。
+- 名牌上的 “Zz” 只跟着画面里真在睡的人（打盹、午睡舱），不看钟点。
+- 有没有宠物问 `hooks/usePetsOut.ts`：没有宠物时，去宠物角的人只看看空窝的小牌子。
+- 只有歇着的人会动：短事（接水、翻书、浇花、看看猫碗、收拾桌面）走去做完就回；长事（午睡舱、懒人沙发、打游戏、跑步机、哑铃、秋千、听音乐）待两分多钟。同一时刻走动的不超过 3 人。结果只由时间、成员 id、习惯和房间里有什么决定。
+- 在做事的人只有一件：在这个视图里连续做满 45 分钟伸一次懒腰（伸展派 30 分钟），之后一小时最多一次。夜里不画“加班”。
+- 小习惯存在世界资料的 `habit`（最多 20 字，和语气设定同一套清洗），在名片上改；空着或认不出时由成员 id 定。只影响歇着时的样子，不进提示词，不影响派工。
+- 有打印角时，交文件夹的人先去打印机取纸；有前台布置时，刚进门的人先在前台停一下。
+- “减少动态效果”、视图隐藏、最低画质时全部不演。性能模式下时段表停住（设了 `__AO_OFFICE3D_IDLE_CLOCK__` 就停在那一刻，没设就不演）。
+- 测试开关：`window.__AO_OFFICE3D_FACILITIES__ = true`（或设施 id 数组），和 `__AO_OFFICE3D_LEVEL__` 一起用。
+
 ## 外观、换装和商店（`logic/appearance.ts`、`ui/WardrobePanel.tsx`、`components/world/ShopPanel.tsx`）
 
 - 每位成员的样子 = 人物底模 + 六个位置（上衣、下装、头饰、脸部、手持、工位摆件）。戴帽子时帽檐以上的头发收进帽子，戴眼镜或口罩时收起人物自带的眼镜或胡子（`scene/hiddenPieces.ts`）。手持的东西走动和站着时拿在右手，坐到自己工位上就放在鼠标右边。世界资料里没装备的位置、或装的东西界面还不认识（目录比界面新），都退回由成员 id 算出的默认样子，开发时在控制台提醒一次，不报错。工位摆件立在自己桌子靠前、远离鼠标的那个角上。
@@ -148,4 +164,4 @@
 
 职位（`logic/positions.ts`）只决定坐哪张工位（职级 1–2 坐高管室或第一排，3–4 坐每排最左）、名片和列表里的头衔、工牌颜色；名牌仍是名字和状态两行，没有职位的人和以前一样。0 级办公室不会因为头衔多出工位排。测试时在页面打开前设 `window.__AO_ORG_FIXTURE__ = 'demo'`，用页面自带的假组织架构。
 
-截图脚本还可以在页面打开前设 `window.__AO_OFFICE3D_TEAM__ = 8`（0–20 的整数），让 3D 视图画一组替身成员，用来看 2、8、12、20 人的房间。性能脚本 `scripts/verify-office3d-perf.mjs` 另设 `window.__AO_OFFICE3D_BENCH__ = true`：画布每帧都渲染、不再自动降画质，并在 `window.__AO_OFFICE3D_STATS__.frame` 里写上一帧的 draw call（主通道、阴影通道分开）、三角形、几何体、贴图、program 数，在 `gpuBytesEstimate` 里写显存估算；上限见 `scripts/office3d-budget.json`。不设时这些都不运行。脚本还在同一套上限下量最坏情形（20 人各穿最重的一套、每人都不同、最重的装修、两者一起，L0、L3、L5、L6，再摆满目录里每种家具；外加推近，沿途每一帧取最高值），并在全员换装 30 次、换装修 30 次后核对资源数和原来完全一样；它改了上面两个变量后在 `window` 上发 `ao-office3d-bench-change`，视图就重新读一遍（只在性能模式下监听）。这只是页面上的一个变量：内核、存储、网址里的内容都进不来，也不会写回任何设置；不设时不起作用。
+截图脚本还可以在页面打开前设 `window.__AO_OFFICE3D_TEAM__ = 8`（0–20 的整数），让 3D 视图画一组替身成员，用来看 2、8、12、20 人的房间。性能脚本 `scripts/verify-office3d-perf.mjs` 另设 `window.__AO_OFFICE3D_BENCH__ = true`：画布每帧都渲染、不再自动降画质，并在 `window.__AO_OFFICE3D_STATS__.frame` 里写上一帧的 draw call（主通道、阴影通道分开）、三角形、几何体、贴图、program 数，在 `gpuBytesEstimate` 里写显存估算；上限见 `scripts/office3d-budget.json`。不设时这些都不运行。脚本还在同一套上限下量最坏情形（20 人各穿最重的一套、每人都不同、最重的装修、两者一起，L0、L3、L5、L6，再摆满目录里每种家具；外加推近，沿途每一帧取最高值），以及“住满了”的 L6（另加十组设施、80 件家具和几位正在用设施的成员；只有三角形按 `crowded` 一行放到 90,000，其余上限不变），并在全员换装 30 次、换装修 30 次后核对资源数和原来完全一样；它改了上面两个变量后在 `window` 上发 `ao-office3d-bench-change`，视图就重新读一遍（只在性能模式下监听）。这只是页面上的一个变量：内核、存储、网址里的内容都进不来，也不会写回任何设置；不设时不起作用。

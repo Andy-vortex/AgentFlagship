@@ -9,6 +9,10 @@ import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/
 import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
 import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
 import { levelOverride, officeWorldOf } from './logic/officeWorld.ts';
+import { facilitiesOverride } from './logic/facilities.ts';
+import { habitOf } from './logic/habits.ts';
+import { deskSeat } from './logic/layout.ts';
+import { SLEEPING_ACTS, loopsNow } from './logic/routine.ts';
 import {
   TOOLBAR_COMPACT_ACTIONS_WIDTH,
   TOOLBAR_DEFAULT_METRICS,
@@ -60,6 +64,7 @@ import { LayoutNotice } from './ui/LayoutNotice';
 import { useCelebration } from './hooks/useCelebration';
 import { useWidth } from './hooks/useWidth';
 import { useIdleMotion } from './hooks/useIdleMotion';
+import { usePetsOut } from './hooks/usePetsOut.ts';
 import { CoinFloat, type CoinFloatHandle } from './ui/CoinFloat';
 import { OfficeSounds } from './sound/OfficeSounds';
 import './office3d.css';
@@ -166,7 +171,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const worldStatus = useWorldStore(s => s.status);
   const inventory = useWorldStore(s => s.inventory);
   const officeWorld = useMemo(
-    () => (levelSwitch !== null ? { level: levelSwitch } : officeWorldOf(worldStatus, inventory)),
+    () => (levelSwitch !== null ? { level: levelSwitch, facilities: facilitiesOverride(window) } : officeWorldOf(worldStatus, inventory)),
     [levelSwitch, worldStatus, inventory],
   );
   const [planner] = useState(() => createOfficePlanner<OfficeMember>(memberZoneOf));
@@ -180,10 +185,23 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk' }] : [];
   }), [shown, profiles, layout]);
 
+  // The little habit of each member (block U8): from their profile, otherwise fixed by the id.
+  const worldMembers = useWorldStore(s => s.members);
+  const habits = useMemo(() => new Map(shown.map(m => [m.id, habitOf(m.id, demo ? null : worldMembers[m.id]?.habit)])), [shown, worldMembers, demo]);
+  const ownDesks = useMemo(() => new Map(layout.desks.map(d => [d.memberId, deskSeat(d, layout.plan)])), [layout]);
+
   // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
-  const { people: scenePeople, doorOpen } = useIdleMotion(people, members, layout.plan, { enabled: !reducedMotion && visible && quality.shadowMapSize > 0 });
+  const pets = usePetsOut();
+  const { people: scenePeople, doorOpen } = useIdleMotion(people, members, layout.plan, {
+    enabled: !reducedMotion && visible && quality.shadowMapSize > 0, habits, desks: ownDesks, pets,
+  });
+  // The looping ones (running, playing, nodding along, the swing) wake the animations once when they begin.
+  const loops = loopsNow(scenePeople, layout.plan);
   // Who carries a folder over now (block WU6b): their name tag says so instead of 歇着, without the lunch Zz.
   const carrying = useMemo(() => new Set(scenePeople.filter(p => p.carrying).map(p => p.id)), [scenePeople]);
+
+  // Who is asleep in the picture: the Zz over the name tag is theirs alone.
+  const asleep = useMemo(() => new Set(scenePeople.filter(p => p.act && SLEEPING_ACTS.has(p.act)).map(p => p.id)), [scenePeople]);
 
   const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
     const m = members.find(x => x.id === d.memberId);
@@ -223,7 +241,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const activityToken = [
     members.map(m => `${m.id}:${m.activity}:${m.phase ?? ''}:${m.line ?? ''}`).join('|'),
     pieces.map(p => `${p.id}@${p.at.x},${p.at.z}`).join('|'),
-    light.phase, pokes,
+    light.phase, pokes, loops,
   ].join('#');
 
   // A member that left the office closes its card.
@@ -450,6 +468,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               desks={desks}
               pieces={pieces}
               light={light}
+              habits={habits}
               decor={decor}
               sky={sky}
               waitingCount={waitingCount}
@@ -480,6 +499,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             ref={tagsRef}
             members={shown}
             carrying={carrying}
+            asleep={asleep}
             zones={layout.zoneOf}
             profiles={profiles}
             connected={connected}
@@ -495,7 +515,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         </SceneErrorBoundary>
       )}
 
-      <OfficeSounds visible={visible} typing={broken ? 0 : people.filter(p => p.working).length} reducedMotion={reducedMotion} />
+      <OfficeSounds visible={visible} typing={broken ? 0 : people.filter(p => p.working).length} reducedMotion={reducedMotion} music={!broken && scenePeople.some(p => p.act === 'sway')} />
       <div className="o3d-toolbar" ref={toolbarRef} data-compact-actions={compactActions ? '' : undefined} data-short-actions={shortActions ? '' : undefined}>
         <div className="o3d-toolbar__main">
           <div className="o3d-toolbar__group">

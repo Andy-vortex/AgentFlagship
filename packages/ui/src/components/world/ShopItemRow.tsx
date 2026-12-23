@@ -33,9 +33,9 @@ export function ShopArt({ item }: { item: WorldCatalogItem }) {
   }
   if (art.kind === 'decor') return <DecorThumb decor={art.decor} className="o3d-shop-art" />;
   // One of the icons imported above or in itemIcons.ts, never a new component.
-  const picture = itemIcon(item) ?? (art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa : art.kind === 'room' ? DoorOpen
+  const picture = itemIcon(item) ?? (art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa : art.kind === 'room' ? DoorOpen : art.kind === 'facility' ? Coffee
     : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat);
-  const tinted = art.kind === 'color' || art.kind === 'wearable';
+  const tinted = art.kind === 'color' || art.kind === 'wearable' || art.kind === 'facility';
   const drawn = (
     <span className="o3d-shop-art" aria-hidden="true" style={tinted ? { background: art.color, borderColor: 'transparent', color: inkOn(art.color) } : undefined}>
       {React.createElement(picture, icon)}

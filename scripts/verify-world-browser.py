@@ -680,6 +680,49 @@ def check_world_dialogs(browser, url, tmp, out):
         page.close()
 
 
+def check_habit_on_card(browser, url, tmp, out):
+    """U8, with the page's own fake world: the member's card shows the little habit and changes it, with the keyboard
+    alone: one of the eight, own words (at most 20 characters, said before sending), and back to the default. The card
+    stays open and Esc still closes it. Screenshots: habit-card-{light,dark}.png."""
+    page, errors = world_page(browser, url, tmp)
+    try:
+        page.get_by_test_id('view-tab-3d').click()
+        member = page.locator('[data-testid=office3d-member-key]').first
+        member.wait_for(state='attached', timeout=20000)
+        member.focus(); page.keyboard.press('Enter')
+        card = page.get_by_test_id('office3d-card')
+        expect(card).to_be_visible()
+        now, edit, note = card.get_by_test_id('habit-now'), card.get_by_test_id('habit-edit'), card.get_by_test_id('habit-note')
+        before = now.inner_text()
+        expect(edit).to_have_attribute('aria-expanded', 'false')
+        edit.focus(); page.keyboard.press('Enter')
+        expect(edit).to_have_attribute('aria-expanded', 'true')
+        choices = card.get_by_role('group', name='选一种').get_by_role('button')
+        expect(choices).to_have_count(9)
+        plants = choices.filter(has_text='绿植控')
+        plants.focus(); page.keyboard.press('Enter')
+        expect(now).to_have_text('绿植控'); expect(plants).to_have_attribute('aria-pressed', 'true')
+        expect(note).to_have_attribute('role', 'status')
+        field = card.get_by_test_id('habit-text')
+        field.fill('字' * 21)
+        expect(note).to_have_attribute('role', 'alert'); expect(field).to_have_attribute('aria-invalid', 'true')
+        expect(card.get_by_role('button', name='保存')).to_be_disabled()
+        field.fill('一到下午就想喝茶'); field.press('Enter')
+        expect(now).to_have_text('一到下午就想喝茶')
+        for scheme in ('light', 'dark'):
+            page.emulate_media(color_scheme=scheme); page.wait_for_timeout(250)
+            page.screenshot(path=str(out/f'habit-card-{scheme}.png'))
+        page.emulate_media(color_scheme='light')
+        choices.filter(has_text='默认').click()
+        expect(now).to_have_text(before)
+        page.keyboard.press('Escape')
+        expect(card).to_have_count(0)
+        assert not errors, errors
+        print('PASS habit on the card: eight and own words, limit said before sending, default, keyboard, Esc', flush=True)
+    finally:
+        page.close()
+
+
 def check_escape_layers(browser, url, tmp):
     """P1c: with the shop open in the 3D view, any layer opened on top of it (command palette, settings, wallet popover,
     ledger, history drawer, profile panel, the view's own 「?」 list) closes on the first Esc and leaves the shop open;
@@ -1512,6 +1555,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_shop_by_keyboard(browser, url, tmp, out)
         check_shop_money(browser, url, tmp, out)
         check_world_dialogs(browser, url, tmp, out)
+        check_habit_on_card(browser, url, tmp, out)
         check_escape_layers(browser, url, tmp)
         check_dialog_reopen_at_fade_end(browser, url, tmp)
         check_p3c_polish(browser, url, tmp, out)

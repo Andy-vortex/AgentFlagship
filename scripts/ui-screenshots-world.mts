@@ -29,7 +29,6 @@ const agents = (process.argv[2] ?? 'claude,codex,gemini').split(',').filter(Bool
 const builtIn = JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const SAMPLE_STOCK: WorldCatalogItem[] = [
   { id: 'gear.chair.ergonomic', category: 'gear', name: '人体工学椅（测试样品）', price: 300, payer: 'member', slot: 'chair', stackable: false, assetKey: 'chair.ergonomic.default' },
-  { id: 'facility.tea-room', category: 'facility', name: '茶水间（测试样品）', price: 1500, payer: 'treasury', stackable: false, assetKey: 'facility.tea-room.default' },
   { id: 'pet.cat-orange', category: 'pet', name: '橘猫（测试样品）', price: 800, payer: 'treasury', stackable: false, assetKey: 'pet.cat-orange.default' },
 ];
 const TODAY = new Date(JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/shop-counts.json', import.meta.url), 'utf8')).today + 'T12:00:00');
