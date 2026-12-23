@@ -7693,6 +7693,7 @@ components:
           $ref: "#/components/schemas/DispatchSelection"
         revisionCount:
           type: "number"
+          description: "Required when the project is a local folder: the version of the plan the user was shown. Without it nothing is approved."
         planId:
           type: "string"
         messageId:
@@ -7820,6 +7821,16 @@ components:
           type: "array"
           items:
             type: "string"
+        targetKind:
+          enum:
+            - "localFolder"
+          description: "Only on a plan of a local folder project: what is approved is written into the user's own folder. Also set when the project could not be looked up."
+        targetName:
+          type: "string"
+          description: "The name of that folder."
+        targetPath:
+          type: "string"
+          description: "Its full path."
         planMarkdown:
           type: "string"
         proposedTasks:
@@ -10251,8 +10262,19 @@ components:
           type: "array"
           items:
             type: "string"
+        kept:
+          type: "array"
+          description: "Files the user changed while it was written; they have the user's content."
+          items:
+            type: "string"
+        notRestored:
+          type: "array"
+          description: "With `unfinished`: files that may have a member's content, wholly or in part, and are not put back yet."
+          items:
+            type: "string"
         rescued:
           type: "array"
+          description: "Full paths of copies of what had to make room meanwhile."
           items:
             type: "string"
         completedAfterRestart:
@@ -10275,6 +10297,10 @@ components:
                 message:
                   type: "string"
                 kept:
+                  type: "array"
+                  items:
+                    type: "string"
+                rescued:
                   type: "array"
                   items:
                     type: "string"
