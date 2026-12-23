@@ -1,9 +1,10 @@
 // The small picture beside an item in the shop: what kind of thing it is, by its id (block K6). Two items may share
 // one; the name beside it says which. test/shop-tabs.test.ts checks that no item to hold, wear or put up falls through.
 import {
+  BriefcaseBusiness, ConciergeBell, Grid2x2, Presentation, Trees,
   Archive, ArrowUpDown, Armchair, Award, BedSingle, Bird, BookOpen, Box, Cat, ChefHat, Circle, Coffee, Crown, CupSoda, Dog, DoorOpen, Fan, Fish, Flower2, Gamepad2, Glasses, HardHat, Headphones, Heart,
   Laptop, LampDesk, LampFloor, Leaf, Library, Microwave, Monitor, Notebook, PackageOpen, PartyPopper, PawPrint, Rabbit, Radio, RectangleHorizontal, Refrigerator, Sandwich, Shirt, Signpost, Smile, Sofa,
-  Speaker, Sprout, Star, Tablet, Table2, ToyBrick, Trash2, Trophy, Tv, Wine, type LucideIcon,
+  Speaker, Sprout, Star, Tablet, Table2, Trash2, Trophy, Tv, Wine, type LucideIcon,
 } from 'lucide-react';
 import type { WorldCatalogItem } from '@agent-office/shared/world';
 
@@ -17,7 +18,7 @@ const BY_ID: ReadonlyArray<readonly [RegExp, LucideIcon]> = [
   [/^furniture\..*sofa/, Sofa], [/^furniture\.(recliner)/, BedSingle], [/^furniture\..*(chair|stool|bench|ottoman)/, Armchair],
   [/^furniture\.(kitchen-bar|blender)/, Wine], [/^furniture\.coffee-machine/, Coffee], [/^furniture\..*table/, Table2],
   [/^furniture\..*fridge/, Refrigerator], [/^furniture\.microwave/, Microwave], [/^furniture\.toaster/, Sandwich], [/^furniture\.laptop/, Laptop],
-  [/^furniture\.trashcan/, Trash2], [/^furniture\.teddy/, ToyBrick], [/^furniture\.coat-rack/, Shirt], [/^furniture\.box-open/, PackageOpen], [/^furniture\.box/, Box],
+  [/^furniture\.trashcan/, Trash2], [/^furniture\.teddy/, PawPrint], [/^furniture\.coat-rack/, Shirt], [/^furniture\.box-open/, PackageOpen], [/^furniture\.box/, Box],
   [/^apparel\.hand\.(mug|thermos)/, Coffee], [/^apparel\.hand\.bubble/, CupSoda], [/^apparel\.hand\.tablet/, Tablet], [/^apparel\.hand\.notebook/, Notebook],
   [/^apparel\.hand\.book/, BookOpen], [/^apparel\.hand\.fan/, Fan], [/^apparel\.hand\.balloon/, PartyPopper],
   [/^apparel\.desk\.trophy/, Trophy], [/^apparel\.desk\.duck/, Bird], [/^apparel\.desk\./, Sprout],
@@ -28,6 +29,7 @@ const BY_ID: ReadonlyArray<readonly [RegExp, LucideIcon]> = [
   [/^gear\.chair\.gaming/, Gamepad2], [/^gear\.chair\./, Armchair], [/^gear\.monitor\.ultrawide/, RectangleHorizontal], [/^gear\.monitor\./, Monitor],
   [/^gear\.deskset\.standing/, ArrowUpDown], [/^gear\.deskset\.drawers/, Archive], [/^gear\.deskset\./, Table2],
   [/^pet\..*-cat/, Cat], [/^pet\.(shiba|corgi)/, Dog], [/^pet\.goldfish/, Fish], [/^pet\.parrot/, Bird], [/^facility\.pet-corner/, PawPrint],
+  [/^room\.open-plan/, Grid2x2], [/^room\.lounge/, Sofa], [/^room\.meeting-room/, Presentation], [/^room\.rooftop/, Trees], [/^room\.lobby/, ConciergeBell], [/^room\.executive/, BriefcaseBusiness],
 ];
 
 /** null: nothing here knows this item (a catalog newer than the interface); the shop shows its general picture. */

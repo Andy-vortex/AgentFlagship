@@ -13,8 +13,8 @@ import { FURNITURE_MODELS, isAllowedModelPath, isMadeModel } from '../../src/off
 /** A copy of the kernel's built-in catalog (crates/kernel/assets/world-catalog.json). */
 const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 
-/** The 6 asset keys of the catalog without a picture of their own: room expansions (the office itself grows). */
-const PLACEHOLDERS = [
+/** The 6 room expansions: no model or picture file of their own (the office itself grows). */
+const ROOMS = [
   'room.open-plan.default', 'room.lounge.default', 'room.meeting-room.default', 'room.rooftop.default', 'room.lobby.default', 'room.executive.default',
 ];
 
@@ -22,11 +22,12 @@ test('the copy of the catalog is the kernel\'s own file', () => {
   assert.deepEqual(CATALOG, JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')));
 });
 
-test('catalog 2027.2: every item has art, only the 6 room expansions are placeholders', () => {
+test('catalog 2027.2: every item has art, the 6 room expansions too: the office draws those rooms', () => {
   assert.equal(CATALOG.items.length, CATALOG_TOTAL);
   const keys = placeholderAssetKeys(CATALOG.items);
-  assert.equal(keys.length, 6);
-  assert.deepEqual([...keys].sort(), [...PLACEHOLDERS].sort());
+  assert.deepEqual(keys, []);
+  assert.deepEqual(CATALOG.items.filter(i => catalogArt(i).kind === 'room').map(i => i.assetKey), ROOMS);
+  assert.equal(catalogArt({ category: 'room', assetKey: 'room.basement.default' }).kind, 'placeholder', 'a room this build does not draw');
   // Every character, every piece of clothing and gear, all furniture items, all pieces of decor, the pets and their corner have art.
   for (const item of CATALOG.items) {
     if (item.category !== 'room') assert.ok(!isPlaceholder(item), item.id);
@@ -80,7 +81,6 @@ test('the asset manifest covers every drawable key of the catalog; only the 6 ro
   const manifest = JSON.parse(readFileSync(new URL('../../public/models/ASSETS.json', import.meta.url), 'utf8'));
   const problems: string[] = assets.checkCatalogAssetKeys(CATALOG, manifest,
     [...Object.keys(APPEARANCE_REGISTRY), ...Object.keys(GEAR_REGISTRY), ...Object.values(PET_REGISTRY).map(p => p.key), PET_CORNER_KEY]);
-  const rooms = PLACEHOLDERS;
-  assert.equal(problems.length, rooms.length);
-  for (const key of rooms) assert.ok(problems.some(p => p.includes(key)), key);
+  assert.equal(problems.length, ROOMS.length);
+  for (const key of ROOMS) assert.ok(problems.some(p => p.includes(key)), key);
 });

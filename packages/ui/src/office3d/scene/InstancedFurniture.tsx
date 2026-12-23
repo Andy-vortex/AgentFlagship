@@ -50,7 +50,7 @@ function useSway(on: boolean, step: (seconds: number) => void): void {
 function ModelInstances({ spec, small, sway }: { spec: ModelBatchSpec; small: SmallThings; sway: boolean }) {
   const model = useLoadedModel(spec.model);
   const count = spec.matrices.length;
-  const batch = useMemo(() => (model ? modelBatch(model.gltf.scene, model.offset, count, spec.cast) : null), [model, count, spec.cast]);
+  const batch = useMemo(() => (model ? modelBatch(model.gltf.scene, model.offset, count, spec.cast, spec.model) : null), [model, count, spec.cast, spec.model]);
   useBatch(batch, spec.matrices, spec.small ? small : undefined);
   useSway(sway && isPlant(spec.model), seconds => batch?.setMatrices(spec.matrices.map((m, i) => leaning(m, seconds, i * 1.9))));
   return batch ? <primitive object={batch.object} /> : null;
@@ -154,8 +154,8 @@ export function InstancedFurniture({ plan, desks, screens, pieces, lamps, emptyD
 const NO_MODELS: readonly string[] = [];
 /** Each model baked once; only copies of these geometries are ever drawn. */
 const baked = new WeakMap<LoadedModel, THREE.BufferGeometry>();
-function bakedOf(model: LoadedModel): THREE.BufferGeometry {
-  const hit = baked.get(model) ?? leanGeometry(bakeModel(model.gltf.scene, model.offset));
+function bakedOf(path: string, model: LoadedModel): THREE.BufferGeometry {
+  const hit = baked.get(model) ?? leanGeometry(bakeModel(model.gltf.scene, model.offset), path);
   baked.set(model, hit);
   return hit;
 }
@@ -164,7 +164,7 @@ function bakedOf(model: LoadedModel): THREE.BufferGeometry {
 export function PlacedFurniture({ pieces, sway = false }: { pieces: readonly PieceView[]; sway?: boolean }) {
   const kinds = [...new Set(pieces.map(p => p.model))].sort().join('\n');
   const models = useLoadedModels(useMemo(() => (kinds ? kinds.split('\n') : NO_MODELS), [kinds]));
-  const geometries = useMemo(() => mergePieces(pieces, new Map([...models].map(([path, m]) => [path, bakedOf(m)]))), [pieces, models]);
+  const geometries = useMemo(() => mergePieces(pieces, new Map([...models].map(([path, m]) => [path, bakedOf(path, m)]))), [pieces, models]);
   return <>{geometries.map(g => <PlacedQuarter key={g.uuid} geometry={g} sway={sway} />)}</>;
 }
 

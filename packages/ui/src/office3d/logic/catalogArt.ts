@@ -9,6 +9,7 @@ import { lookupAsset } from './appearance.ts';
 import { lookupDecor, type DecorEntry } from './decor.ts';
 import { lookupGear } from './gear.ts';
 import { petOf } from './pets.ts';
+import { ROOM_CHAIN } from './officeWorld.ts';
 import { FURNITURE_MODELS, MADE_MODELS, OPTIONAL_PIECES, type FurnitureModel } from './furniture.ts';
 
 /** Models that are part of every desk and never sold. */
@@ -171,7 +172,11 @@ export type CatalogArt =
   | { kind: 'decor'; decor: DecorEntry }
   /** A member's desk equipment, a pet, a company facility: an icon on its main colour. */
   | { kind: 'thing'; color: string }
+  /** A room expansion this build draws: the office itself grows. */
+  | { kind: 'room' }
   | { kind: 'placeholder' };
+
+const DRAWN_ROOMS: ReadonlySet<string> = new Set(ROOM_CHAIN.map(id => `${id}.default`));
 
 type ArtItem = Pick<WorldCatalogItem, 'category' | 'assetKey' | 'slot' | 'decorSlot'>;
 
@@ -204,7 +209,7 @@ export function catalogArt(item: ArtItem): CatalogArt {
     return pet ? { kind: 'thing', color: pet.color } : { kind: 'placeholder' };
   }
   if (item.assetKey === PET_CORNER_KEY) return { kind: 'thing', color: '#e8c9a0' };
-  // A room expansion has no picture of its own: the office itself grows.
+  if (item.category === 'room' && DRAWN_ROOMS.has(item.assetKey)) return { kind: 'room' };
   return { kind: 'placeholder' };
 }
 

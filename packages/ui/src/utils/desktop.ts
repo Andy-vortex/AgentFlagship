@@ -18,7 +18,6 @@ export interface KernelNotice {
 
 export interface AgentOfficeDesktopBridge {
   platform: 'macos' | 'windows' | 'linux';
-  arch?: string;
   getKernelSession?: () => Promise<string>;
   appVersion?: string;
   selectWorkspaceDirectory?: () => Promise<string | null>;
