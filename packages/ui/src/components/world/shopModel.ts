@@ -3,11 +3,12 @@
 // Money is never decided here: prices and balances come from the kernel (the world store), the state is
 // only a hint for the button, and whether a purchase goes through is the kernel's answer
 // (data draft 4.6 item 7, ruling 24). "还差 N" subtracts the kernel's price and balance, for display only.
-import { DECOR_SLOTS, EQUIPMENT_SLOTS, isEquipmentSlot, type CatalogCategory, type EquipmentSlot, type OwnedItem, type PurchaseResponse, type WorldCatalog, type WorldCatalogItem, type WorldMemberProfile } from '@agent-office/shared/world';
+import { DECOR_SLOTS, EQUIPMENT_SLOTS, MILESTONES, isEquipmentSlot, type CatalogCategory, type DecorSlot, type EquipmentSlot, type MemberStats, type OwnedItem, type PurchaseResponse, type WorldCatalog, type WorldCatalogItem, type WorldMemberProfile } from '@agent-office/shared/world';
 import type { UiError } from '../../api/errors.ts';
 import { describeWorldFailure, worldErrorCode, type WorldApiError } from '../../world/api.ts';
 import { memberNameText, selectLayout, selectMemberName, selectPurchaseHint, shortfall, type WorldData } from '../../world/model.ts';
 import type { PurchasePayer } from '../../world/store.ts';
+import { FURNITURE_ZONES } from '../../office3d/logic/storageFilter.ts';
 import { joinWithName } from '../uiNames.ts';
 import { formatCoinAmount, formatCoins } from './walletFormat.ts';
 
@@ -70,6 +71,35 @@ export function itemsForTab(catalog: Pick<WorldCatalog, 'items'> | null, tab: Sh
       || (a.item.name < b.item.name ? -1 : a.item.name > b.item.name ? 1 : 0)
       || (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0))
     .map(x => x.item);
+}
+
+const DECOR_LABEL: Record<DecorSlot, string> = { floor: '地板', wall: '墙面', light: '灯光', window: '窗景' };
+
+/** The part of its tab an item belongs to: clothes by slot, furniture by zone, decor by place; null for the rest. */
+function groupOf(item: WorldCatalogItem): { id: string; label: string } | null {
+  if (item.slot) return { id: item.slot, label: slotLabel(item.slot) };
+  if (item.zone) return { id: item.zone, label: FURNITURE_ZONES.find(z => z.id === item.zone)?.label ?? '' };
+  if (item.decorSlot) return { id: item.decorSlot, label: DECOR_LABEL[item.decorSlot] };
+  return null;
+}
+
+/** Groups a tab can be narrowed to, in the order of the lists above, with how many items each has; none when there is no choice. */
+export function shopGroups(items: readonly WorldCatalogItem[]): Array<{ id: string; label: string; count: number }> {
+  const order = [...EQUIPMENT_SLOTS, ...FURNITURE_ZONES.map(z => z.id), ...DECOR_SLOTS] as string[];
+  const found = new Map<string, { id: string; label: string; count: number }>();
+  for (const item of items) {
+    const group = groupOf(item);
+    if (!group || !group.label) continue;
+    const known = found.get(group.id);
+    if (known) known.count++;
+    else found.set(group.id, { ...group, count: 1 });
+  }
+  return found.size < 2 ? [] : [...found.values()].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+}
+
+/** The items of one group, or all of them for null (and for a group this tab does not have). */
+export function itemsInGroup(items: readonly WorldCatalogItem[], group: string | null): readonly WorldCatalogItem[] {
+  return group && shopGroups(items).some(g => g.id === group) ? items.filter(i => groupOf(i)?.id === group) : items;
 }
 
 /** The tabs to show, in SHOP_TABS order: the five old ones always, 个人装备 / 设施 / 宠物 only with something to list. */
@@ -214,6 +244,19 @@ export function statusText(status: ShopItemStatus, currency: string): string {
     case 'buyable': return '可以买';
     case 'reward': return '里程碑奖励：达成后自动发放，不能购买';
   }
+}
+
+/**
+ * How to get a milestone reward, with how far the company is: 「公司累计交付 100 次时送（里程碑「百单老店」），每位交付过的
+ * 成员一件；还差 63 次」. An item no milestone of this build gives keeps the general words.
+ */
+export function rewardText(item: Pick<WorldCatalogItem, 'id'>, stats: Readonly<Record<string, Pick<MemberStats, 'deliveries'>>>): string {
+  const milestone = MILESTONES.find(m => m.reward?.itemId === item.id);
+  if (!milestone?.reward) return statusText({ kind: 'reward' }, '');
+  const each = milestone.reward.to === 'member';
+  const left = milestone.metric === 'deliveries' ? milestone.target - Object.values(stats).reduce((n, s) => n + s.deliveries, 0) : null;
+  if (left !== null && left <= 0) return `里程碑「${milestone.name}」已达成：${each ? '成员第一次交付后就会收到一件' : '马上就会送到仓库'}`;
+  return `${milestone.description}时送（里程碑「${milestone.name}」）${each ? '，每位交付过的成员一件' : ''}${left === null ? '' : `；还差 ${left} 次`}`;
 }
 
 /** 「用小林的钱包买『蓝色棒球帽』，120 金币。买后大约剩 110（以内核的结果为准）。」（拉丁名如「用 Claude Code 的钱包」） An estimate, for display only. */

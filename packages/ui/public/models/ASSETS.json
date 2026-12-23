@@ -2740,8 +2740,7 @@
       "kind": "procedural"
     },
     "furniture.bear.default": {
-      "kind": "file",
-      "file": "furniture/bear.glb"
+      "kind": "procedural"
     },
     "furniture.books.default": {
       "kind": "file",
@@ -2816,8 +2815,7 @@
       "file": "furniture/tableRound.glb"
     },
     "furniture.table-cross.default": {
-      "kind": "file",
-      "file": "furniture/tableCross.glb"
+      "kind": "procedural"
     },
     "furniture.side-table.default": {
       "kind": "file",
@@ -2955,6 +2953,146 @@
       "kind": "procedural"
     },
     "decor.window-view.stars": {
+      "kind": "procedural"
+    },
+    "desk.trophy.hundred": {
+      "kind": "procedural"
+    },
+    "furniture.lamp-square-table.default": {
+      "kind": "file",
+      "file": "furniture/lampSquareTable.glb"
+    },
+    "furniture.lamp-square-floor.default": {
+      "kind": "file",
+      "file": "furniture/lampSquareFloor.glb"
+    },
+    "furniture.television-vintage.default": {
+      "kind": "file",
+      "file": "furniture/televisionVintage.glb"
+    },
+    "furniture.bookcase-open-low.default": {
+      "kind": "file",
+      "file": "furniture/bookcaseOpenLow.glb"
+    },
+    "furniture.bookcase-closed-doors.default": {
+      "kind": "file",
+      "file": "furniture/bookcaseClosedDoors.glb"
+    },
+    "furniture.bookcase-closed.default": {
+      "kind": "file",
+      "file": "furniture/bookcaseClosed.glb"
+    },
+    "furniture.lounge-sofa-corner.default": {
+      "kind": "file",
+      "file": "furniture/loungeSofaCorner.glb"
+    },
+    "furniture.lounge-sofa-chaise.default": {
+      "kind": "file",
+      "file": "furniture/loungeSofaLong.glb"
+    },
+    "furniture.lounge-sofa-ottoman.default": {
+      "kind": "file",
+      "file": "furniture/loungeSofaOttoman.glb"
+    },
+    "furniture.lounge-chair-relax.default": {
+      "kind": "file",
+      "file": "furniture/loungeChairRelax.glb"
+    },
+    "furniture.chair-rounded.default": {
+      "kind": "file",
+      "file": "furniture/chairRounded.glb"
+    },
+    "furniture.chair-cushion.default": {
+      "kind": "file",
+      "file": "furniture/chairCushion.glb"
+    },
+    "furniture.chair-modern-cushion.default": {
+      "kind": "file",
+      "file": "furniture/chairModernCushion.glb"
+    },
+    "furniture.table-coffee-glass.default": {
+      "kind": "file",
+      "file": "furniture/tableCoffeeGlass.glb"
+    },
+    "furniture.table-coffee-square.default": {
+      "kind": "file",
+      "file": "furniture/tableCoffeeSquare.glb"
+    },
+    "furniture.table-coffee-glass-square.default": {
+      "kind": "file",
+      "file": "furniture/tableCoffeeGlassSquare.glb"
+    },
+    "furniture.table-cloth.default": {
+      "kind": "file",
+      "file": "furniture/tableCloth.glb"
+    },
+    "furniture.bench.default": {
+      "kind": "file",
+      "file": "furniture/bench.glb"
+    },
+    "furniture.bench-cushion.default": {
+      "kind": "file",
+      "file": "furniture/benchCushion.glb"
+    },
+    "furniture.side-table-drawers.default": {
+      "kind": "file",
+      "file": "furniture/sideTableDrawers.glb"
+    },
+    "furniture.speaker-small.default": {
+      "kind": "file",
+      "file": "furniture/speakerSmall.glb"
+    },
+    "furniture.kitchen-blender.default": {
+      "kind": "file",
+      "file": "furniture/kitchenBlender.glb"
+    },
+    "furniture.toaster.default": {
+      "kind": "file",
+      "file": "furniture/toaster.glb"
+    },
+    "furniture.kitchen-fridge-small.default": {
+      "kind": "file",
+      "file": "furniture/kitchenFridgeSmall.glb"
+    },
+    "furniture.stool-bar-square.default": {
+      "kind": "file",
+      "file": "furniture/stoolBarSquare.glb"
+    },
+    "furniture.cardboard-box-open.default": {
+      "kind": "file",
+      "file": "furniture/cardboardBoxOpen.glb"
+    },
+    "furniture.cardboard-box-closed.default": {
+      "kind": "file",
+      "file": "furniture/cardboardBoxClosed.glb"
+    },
+    "furniture.rug-square.default": {
+      "kind": "file",
+      "file": "furniture/rugSquare.glb"
+    },
+    "furniture.rug-rectangle.default": {
+      "kind": "file",
+      "file": "furniture/rugRectangle.glb"
+    },
+    "furniture.rug-round.default": {
+      "kind": "file",
+      "file": "furniture/rugRound.glb"
+    },
+    "furniture.rug-doormat.default": {
+      "kind": "file",
+      "file": "furniture/rugDoormat.glb"
+    },
+    "furniture.plant-small-3.default": {
+      "kind": "file",
+      "file": "furniture/plantSmall3.glb"
+    },
+    "furniture.plaque.gold": {
+      "kind": "procedural"
+    },
+    "furniture.sign.gold": {
+      "kind": "procedural"
+    },
+    "furniture.statue.gold": {
       "kind": "procedural"
     }
   }

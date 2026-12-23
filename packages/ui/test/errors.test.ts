@@ -153,11 +153,20 @@ test('errors: every error code the kernel source can send is in the copy table',
     /ApiError::bad_request\([^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*\)/g,
     /too_large\([^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*\)/g,
     /code:\s*Some\("([A-Z][A-Z0-9_]+)"/g,
+    // Forms that carry the code as a plain string: the body reader, the module-local `conflict` helpers
+    // (world/layout.rs, world/purchase.rs), a refusal tuple `Err((400, "…", "CODE"))` and an answer
+    // body written out as `json!({ "error": …, "code": "CODE" })`.
+    /parse_json(?:::<[^>]*>)?\([^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*\)/g,
+    /\bconflict\([^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*,?\s*\)/g,
+    /Err\(\(\s*\d{3}\s*,[^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*,?\s*\)\)/g,
+    /"code":\s*"([A-Z][A-Z0-9_]+)"/g,
   ];
   // Codes that cannot reach the UI:
   // - SYMBOL_NOT_FOUND: only returned by GET /api/repo/symbol/body (crates/kernel/src/code_index/routes.rs:183),
   //   which is used by the MCP tool `read_symbol_body` and never called from packages/ui/src.
-  const unreachableInUi = new Set(['SYMBOL_NOT_FOUND']);
+  // - NOT_FOUND: the answer to an `/api/` path no route matches (crates/kernel/src/server.rs); the UI only
+  //   calls routes of the contract, and a kernel that lacks one is covered by the copy for status 404.
+  const unreachableInUi = new Set(['SYMBOL_NOT_FOUND', 'NOT_FOUND']);
   for (const file of files) {
     const text = readFileSync(file, 'utf8');
     for (const pattern of patterns) {
@@ -167,8 +176,21 @@ test('errors: every error code the kernel source can send is in the copy table',
     }
   }
   assert.ok(codes.size >= 20, 'found ' + codes.size + ' codes; the scan patterns are out of date');
+  // One code of each form above, so that a pattern that stops matching is noticed.
+  for (const code of ['INVALID_MEMORY_PATCH', 'ITEM_RETIRED', 'INVALID_MANUAL_FALLBACK', 'ORG_NOT_READY']) {
+    assert.ok(codes.has(code), code + ' was not found; its scan pattern is out of date');
+  }
   for (const code of codes) {
     const ui = describeFailure('createSession', kernelHttpError(400, { error: 'x', code }, ''));
     assert.ok(ui.known, code + ' is sent by the kernel but has no copy in api/errors.ts');
+  }
+});
+
+test('errors: a refusal by a position says which limit stopped whom and where to change it', () => {
+  const said = '“小码”的职位“员工”不接受用 @ 直接派活。';
+  for (const code of ['SUPERVISOR_NOT_PERMITTED', 'ORG_ASSIGNMENT_REFUSED']) {
+    const ui = describeFailure('createSession', kernelHttpError(409, { error: said, code }, ''));
+    assert.ok(ui.known && ui.headline.includes(said), ui.headline);
+    assert.match(ui.hint ?? '', /设置 → 团队 → 组织架构/);
   }
 });

@@ -59,8 +59,13 @@ def open_3d(page, url, tmp):
 
 
 def inspect_bubbles(page, selector):
-    return page.evaluate(
+    """Measures in one go, and only once the tags and bubbles were placed for the size the view has at that moment: after a
+    resize the page has its new size at once, while the canvas, the tags and the bubbles follow with the next drawn frame."""
+    return page.wait_for_function(
         """(sel) => {
+            const layer = document.querySelector('[data-testid="office3d"] .o3d-tags');
+            const size = layer.getBoundingClientRect();
+            if (layer.dataset.view !== `${Math.round(size.width)}x${Math.round(size.height)}`) return null;
             const boxOf = (el) => {
                 const r = el.getBoundingClientRect();
                 return { x: r.left, y: r.top, width: r.width, height: r.height };
@@ -145,8 +150,9 @@ def inspect_bubbles(page, selector):
                 tags,
             };
         }""",
-        selector,
-    )
+        arg=selector,
+        timeout=15000,
+    ).json_value()
 
 
 def verify_bubbles(page, selector, expected_count=None, check_line_balance=True):
@@ -266,9 +272,9 @@ def run_page_a(browser, url, tmp):
         page.wait_for_function('t => document.documentElement.dataset.theme === t', arg='light', timeout=5000)
         page.set_viewport_size({'width': 1024, 'height': 768})
         page.wait_for_function('() => window.innerWidth === 1024', timeout=5000)
-        visible_1024 = page.locator(sel).count()
+        items_1024, _ = verify_bubbles(page, sel)
+        visible_1024 = len(items_1024)
         assert 1 <= visible_1024 <= 4, f'unexpected bubble count at 1024: {visible_1024}'
-        items_1024, _ = verify_bubbles(page, sel, visible_1024)
         page.screenshot(path=str(out / 'bubbles-light-1024.png'))
         print(f'SHOT bubbles-light-1024.png: requested=4 visible={len(items_1024)} [{tier_summary(items_1024)}]', flush=True)
 

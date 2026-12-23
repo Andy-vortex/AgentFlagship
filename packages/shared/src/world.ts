@@ -129,16 +129,16 @@ export interface WorldCatalogItem {
   availability?: CatalogAvailability;
   /** Ids of catalog sets this item belongs to. */
   sets?: string[];
-  /** Milestone reward: cannot be bought; written only when true. */
+  /** Milestone reward: listed, given when its milestone is reached, never sold (409 ITEM_NOT_FOR_SALE); written only when true. */
   reward?: boolean;
   /** Purely decorative furniture or desk ornament; written only when true. */
   decorative?: boolean;
-  /** Shop filter zone for furniture items. */
+  /** Shop filter zone; always present when category = 'furniture', never otherwise. */
   zone?: FurnitureZone;
 }
 
 export interface WorldCatalog {
-  /** Version of the catalog content, e.g. 2027.1; changes whenever the content does. */
+  /** Version of the catalog content, e.g. 2027.2; changes whenever the content does. */
   version: string;
   /** The currency name ("金币"). */
   currency: { name: string };
