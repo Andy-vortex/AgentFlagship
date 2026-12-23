@@ -818,9 +818,11 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   const realpath = options.realpath;
   const sendSignal = options.sendSignal ?? ((pid, signal) => process.kill(pid, signal));
 
-  const startedAt = Date.now();
+  // The clock every limit below is measured by; tests hold it still until what they wait for has happened.
+  const now = options.now ?? Date.now;
+  const startedAt = now();
   const overallDeadline = startedAt + totalTimeoutMs + idleMs;
-  const remainingMs = () => Math.max(0, overallDeadline - Date.now());
+  const remainingMs = () => Math.max(0, overallDeadline - now());
   // Never 0, which would mean no limit.
   const readProcesses = () => listProcesses(platform, { timeoutMs: Math.max(1, Math.floor(Math.min(processListTimeoutMs, remainingMs()))) });
 
@@ -918,7 +920,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   let memoryReason = null;
 
   const ensureNotTimedOut = () => {
-    if (Date.now() >= overallDeadline) {
+    if (now() >= overallDeadline) {
       throw new Error(`总时限超时（${totalTimeoutMs + idleMs} ms），卡在步骤 [${currentStep}]${tailText()}`);
     }
   };
@@ -934,7 +936,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
 
   try {
     currentStep = 'spawn-app';
-    const spawnedAt = Date.now();
+    const spawnedAt = now();
     const child = spawn(launch.command, launch.args, {
       cwd: launch.cwd,
       env: launch.env,
@@ -957,9 +959,9 @@ export async function verifyPackagedApp(targetDir, options = {}) {
     // 1. Wait for Chrome DevTools endpoint (DevToolsActivePort or stderr)
     currentStep = 'wait-devtools-port';
     const portFile = path.join(dirs.userDataDir, 'DevToolsActivePort');
-    const devToolsDeadline = Math.min(overallDeadline, Date.now() + devToolsTimeoutMs);
+    const devToolsDeadline = Math.min(overallDeadline, now() + devToolsTimeoutMs);
     let devTools = null;
-    while (Date.now() < devToolsDeadline) {
+    while (now() < devToolsDeadline) {
       ensureNotTimedOut();
       ensureAppAlive();
       if (devToolsFromStderr) {
@@ -984,7 +986,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       throw new Error(`步骤 [${currentStep}] 等待 DevTools 调试端口超时（${devToolsTimeoutMs} ms），未生成 DevToolsActivePort 且 stderr 未出现监听地址${tailText()}`);
     }
 
-    startup.devToolsMs = Date.now() - spawnedAt;
+    startup.devToolsMs = now() - spawnedAt;
 
     currentStep = 'connect-devtools';
     cdp = createCdp(devTools.wsUrl);
@@ -992,9 +994,9 @@ export async function verifyPackagedApp(targetDir, options = {}) {
 
     // 2. Assertion (a): Find page target whose URL is the app's own local kernel UI
     currentStep = 'assert-page-target';
-    const pageDeadline = Math.min(overallDeadline, Date.now() + pageTimeoutMs);
+    const pageDeadline = Math.min(overallDeadline, now() + pageTimeoutMs);
     let pageTarget = null;
-    while (Date.now() < pageDeadline) {
+    while (now() < pageDeadline) {
       ensureNotTimedOut();
       ensureAppAlive();
       const { targetInfos = [] } = await cdp.send('Target.getTargets', {}, undefined, Math.min(5000, remainingMs()));
@@ -1009,7 +1011,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       ensureNotTimedOut();
       throw new Error(`步骤 [${currentStep}] 未发现地址为应用本机界面（http://127.0.0.1:<port>/）的 page 目标${tailText()}`);
     }
-    startup.pageMs = Date.now() - spawnedAt;
+    startup.pageMs = now() - spawnedAt;
     pageUrl = pageTarget.url;
     kernelPort = Number(APP_URL_PATTERN.exec(pageUrl)?.[1] ?? 0);
 
@@ -1028,10 +1030,10 @@ export async function verifyPackagedApp(targetDir, options = {}) {
     // answers for it: a page whose own thread is stuck cannot hold this step up, it gets past here and
     // then has to answer within 5 s like any other. This wait and the root marker share one deadline.
     currentStep = 'wait-app-document';
-    const rootDeadline = Math.min(overallDeadline, Date.now() + uiTimeoutMs);
+    const rootDeadline = Math.min(overallDeadline, now() + uiTimeoutMs);
     let documentUrl = '';
     let documentReady = false;
-    while (Date.now() < rootDeadline) {
+    while (now() < rootDeadline) {
       ensureNotTimedOut();
       ensureAppAlive();
       const { entries = [], currentIndex = -1 } = await cdp
@@ -1050,7 +1052,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       ensureNotTimedOut();
       throw new Error(`步骤 [${currentStep}] 窗口一直没有切换到应用界面的文档（当前文档: ${JSON.stringify(sanitizeLogText(documentUrl))}）${tailText()}`);
     }
-    startup.documentMs = Date.now() - spawnedAt;
+    startup.documentMs = now() - spawnedAt;
 
     // Assertion (b): Stable root marker [data-testid="app-shell"] + preload bridge present
     currentStep = 'assert-ui-root-marker';
@@ -1071,7 +1073,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
     };
 
     let rootSnapshot = null;
-    while (Date.now() < rootDeadline) {
+    while (now() < rootDeadline) {
       ensureNotTimedOut();
       ensureAppAlive();
       rootSnapshot = await evaluate(`(() => {
@@ -1090,13 +1092,13 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       );
     }
 
-    startup.shellMs = Date.now() - spawnedAt;
+    startup.shellMs = now() - spawnedAt;
 
     // Assertion (c): Authenticated /api/bootstrap & WebSocket succeeded without logging token
     currentStep = 'assert-bootstrap-loaded';
-    const bootstrapDeadline = Math.min(overallDeadline, Date.now() + uiTimeoutMs);
+    const bootstrapDeadline = Math.min(overallDeadline, now() + uiTimeoutMs);
     let uiState = null;
-    while (Date.now() < bootstrapDeadline) {
+    while (now() < bootstrapDeadline) {
       ensureNotTimedOut();
       ensureAppAlive();
       uiState = await evaluate(`(() => {
@@ -1118,7 +1120,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       );
     }
 
-    startup.connectedMs = Date.now() - spawnedAt;
+    startup.connectedMs = now() - spawnedAt;
 
     // Assertion (d): Isolated data directory and logs created
     currentStep = 'assert-isolated-data-and-logs';
@@ -1163,11 +1165,11 @@ export async function verifyPackagedApp(targetDir, options = {}) {
     // Measurement only: memory of the app's process tree after it was left alone for idleMs.
     if (idleMs > 0) {
       currentStep = 'idle-memory';
-      const idleUntil = Date.now() + idleMs;
-      while (Date.now() < idleUntil) {
+      const idleUntil = now() + idleMs;
+      while (now() < idleUntil) {
         ensureNotTimedOut();
         ensureAppAlive();
-        await sleep(Math.min(250, Math.max(1, idleUntil - Date.now())));
+        await sleep(Math.min(250, Math.max(1, idleUntil - now())));
       }
       try {
         const tree = [appPid, ...findDescendantProcesses(appPid, readProcesses()).map((proc) => proc.pid)];
@@ -1184,7 +1186,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
     //   `app.quit()` on darwin), so send `SIGTERM` to the Electron main process (handled by
     //   Electron's POSIX signal handler -> `Browser::Quit()` -> `before-quit`).
     currentStep = 'shutdown-app';
-    const stopStartedAt = Date.now();
+    const stopStartedAt = now();
     if (platform === 'darwin') {
       shutdownMethod = 'sigterm';
       cdp.close();
@@ -1216,15 +1218,15 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       ensureNotTimedOut();
       throw new Error(`步骤 [${currentStep}] 发送正常关闭指令（${shutdownMethod}）后，应用主进程未在 ${stopTimeoutMs} ms 内退出${tailText()}`);
     }
-    const stopMs = Date.now() - stopStartedAt;
+    const stopMs = now() - stopStartedAt;
     if (stopResult.code !== 0 || stopResult.signal !== null) {
       throw new Error(`步骤 [${currentStep}] 应用主进程未以退出码 0 正常退出（method=${shutdownMethod}, code=${stopResult.code}, signal=${stopResult.signal}）${tailText()}`);
     }
 
     // 5. Verify recorded kernel PIDs have also exited
     currentStep = 'assert-kernel-exited';
-    const goneDeadline = Math.min(overallDeadline, Date.now() + 3000);
-    while (Date.now() < goneDeadline) {
+    const goneDeadline = Math.min(overallDeadline, now() + 3000);
+    while (now() < goneDeadline) {
       const alive = kernelPids.filter((pid) => isProcessAlive(pid));
       if (alive.length === 0) break;
       await sleep(50);
@@ -1270,7 +1272,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       shutdownMethod,
       stopRecord: stopRecord.summary,
       kernelShutdown: kernelShutdown.summary,
-      totalMs: Date.now() - startedAt,
+      totalMs: now() - startedAt,
       stopMs,
       exitCode: stopResult.code,
       startup,
@@ -1318,7 +1320,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
         shutdownMethod,
         stopRecord: stopRecord?.summary ?? null,
         kernelShutdown: kernelShutdown?.summary ?? null,
-        elapsedMs: Date.now() - startedAt,
+        elapsedMs: now() - startedAt,
         startup,
         exitInfo,
         error: failedError ? sanitizeLogText(failedError instanceof Error ? failedError.message : String(failedError)) : null,

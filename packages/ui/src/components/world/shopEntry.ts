@@ -13,11 +13,13 @@ interface ShopEntryState {
   memberId: string | null;
   /** Who tries something on right now: the 3D view moves in on them (block U3b). */
   tryMember: string | null;
+  /** The shop is spread out to 720 (ext-rulings 6); kept while the app runs, so it opens again as it was left. */
+  wide: boolean;
   /** Bumped on every request, so a request for the shop that is already open still takes the new tab. */
   seq: number;
 }
 
-export const useShopEntry = create<ShopEntryState>(() => ({ shopOpen: false, tab: 'apparel', memberId: null, tryMember: null, seq: 0 }));
+export const useShopEntry = create<ShopEntryState>(() => ({ shopOpen: false, tab: 'apparel', memberId: null, tryMember: null, wide: false, seq: 0 }));
 
 export function openShop(options: { tab?: ShopTab; memberId?: string | null } = {}): void {
   useShopEntry.setState((s) => ({

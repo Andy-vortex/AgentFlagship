@@ -412,7 +412,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     if (s.status === 'unavailable') return { ok: false, error: UNAVAILABLE, conflict: false, draft: patch };
     // Text fields go out trimmed and are checked with the kernel's rule first (no request if refused).
     const clean: Omit<UpdateMemberProfileRequest, 'revision'> = { ...patch };
-    const fields = [['displayName', 'memberDisplayName'], ['toneText', 'toneText'], ['catchphrase', 'catchphrase']] as const;
+    const fields = [['displayName', 'memberDisplayName'], ['toneText', 'toneText'], ['catchphrase', 'catchphrase'], ['habit', 'habit']] as const;
     for (const [key, rule] of fields) {
       const value = patch[key];
       if (value === undefined || value === null) continue;
@@ -431,6 +431,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       if (clean.tonePreset !== undefined) optimistic.tonePreset = clean.tonePreset;
       if (clean.toneText !== undefined) optimistic.toneText = clean.toneText;
       if (clean.catchphrase !== undefined) optimistic.catchphrase = clean.catchphrase;
+      if (clean.habit !== undefined) optimistic.habit = clean.habit;
       set((st) => ({ members: { ...st.members, [agentId]: optimistic as WorldMemberProfile } }));
     }
     const body: UpdateMemberProfileRequest = { ...clean, ...(before ? { revision: before.revision } : {}) };

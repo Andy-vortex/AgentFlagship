@@ -261,6 +261,17 @@ pub fn parse_json<T: DeserializeOwned>(bytes: &[u8], message: &'static str, code
     serde_json::from_slice(source).map_err(|_| ApiError::bad_request(message, code))
 }
 
+/// Runs work that changes something to its end even when the client goes away: axum drops the handler of
+/// a closed connection wherever it waits, which left an approved run without workers, a local folder
+/// project taken until the kernel was started again, or a copy half deleted.
+pub async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> ApiResult<T> {
+    match tokio::spawn(work).await {
+        Ok(done) => Ok(done),
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "内核正在关闭", None)),
+    }
+}
+
 pub fn json_response(status: StatusCode, value: Value) -> Response {
     (status, axum::Json(value)).into_response()
 }
@@ -402,6 +413,7 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "POST /api/sessions/{id}/compact",
     "GET /api/sessions/{id}/context-packs",
     "POST /api/sessions/{id}/deliveries/{runId}/check",
+    "POST /api/sessions/{id}/deliveries/{runId}/undo",
     "GET /api/sessions/{id}/draft",
     "PUT /api/sessions/{id}/draft",
     "GET /api/sessions/{id}/enabled-skills",
@@ -628,6 +640,20 @@ mod tests {
             }
         }
         out
+    }
+
+    #[tokio::test]
+    async fn work_goes_on_after_its_caller_went_away() {
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let (tell, told) = tokio::sync::oneshot::channel();
+        let work = async move {
+            wait.await.unwrap();
+            tell.send("done").unwrap();
+        };
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), to_the_end(work)).await.is_err());
+        go.send(()).unwrap();
+        assert_eq!(told.await, Ok("done"));
+        assert!(matches!(to_the_end(async { 7 }).await, Ok(7)));
     }
 
     /// ws.md: terminal output and stream deltas skip sockets subscribed to another session.

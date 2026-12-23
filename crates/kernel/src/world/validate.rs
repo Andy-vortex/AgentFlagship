@@ -1,7 +1,7 @@
 //! Input rules of the world routes (names, tone, slots, ids). The kernel checks everything itself
 //! and never trusts the interface.
 //!
-//! Text fields (world name, member display name, tone text, catchphrase): first the ends are
+//! Text fields (world name, member display name, tone text, catchphrase, habit): first the ends are
 //! trimmed with the session title's set (JavaScript `trim()`, `repo::trim_session_title`); then
 //! the limits count Unicode code points of the trimmed text; then the trimmed text must not hold a
 //! character that is not allowed where it stands (`is_allowed_at`). The trimmed text is what gets
@@ -35,6 +35,8 @@ pub const MEMBER_NAME_MAX: usize = 16;
 pub const TONE_TEXT_MAX: usize = 60;
 /// `WorldMemberProfile.catchphrase`: 0..=20 characters after trimming.
 pub const CATCHPHRASE_MAX: usize = 20;
+/// `WorldMemberProfile.habit`: 0..=20 characters after trimming.
+pub const HABIT_MAX: usize = 20;
 /// Longest `characterKey` (the column's CHECK).
 pub const CHARACTER_KEY_MAX: usize = 96;
 /// Longest member id in a path.
@@ -207,6 +209,7 @@ mod tests {
             ("memberName", (1, MEMBER_NAME_MAX)),
             ("toneText", (0, TONE_TEXT_MAX)),
             ("catchphrase", (0, CATCHPHRASE_MAX)),
+            ("habit", (0, HABIT_MAX)),
         ] {
             assert_eq!((limits[field]["min"].as_u64(), limits[field]["max"].as_u64()), (Some(min), Some(max as u64)), "{field}");
         }

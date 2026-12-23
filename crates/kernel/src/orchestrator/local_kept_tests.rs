@@ -1,0 +1,416 @@
+//! What a write-back or an undo that could not go through says of every single file: put back, kept as
+//! the user has it, set aside for them, or not known because it cannot be read now.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use super::local_publish_tests::{RUN, contents, read, three};
+use super::local_run_tests::Fixture;
+use super::local_settle_tests::cut;
+use crate::local::journal;
+use crate::local::writeback::{CrashPoint, TestHooks};
+use crate::util::Unreadable;
+
+/// Two files, written in this order.
+const FIRST: &str = "别的.txt";
+const SECOND: &str = "说明.txt";
+const NOT_BACK: &str = "还没恢复";
+const MAYBE_THEIRS: &str = "它们现在可能是成员写的内容";
+
+fn two(candidate: &Path) {
+    std::fs::write(candidate.join(FIRST), "成员写的一\n").unwrap();
+    std::fs::write(candidate.join(SECOND), "成员写的二\r\n").unwrap();
+}
+
+/// Runs `act` once, before the second file is taken.
+fn before_second(act: impl Fn() + Send + Sync + 'static) -> TestHooks {
+    let done = Mutex::new(false);
+    TestHooks {
+        before_move_aside: Some(Arc::new(move |k, _| {
+            let mut done = done.lock().unwrap();
+            if k == 1 && !*done {
+                *done = true;
+                act();
+            }
+        })),
+        ..Default::default()
+    }
+}
+
+impl Fixture {
+    fn journals(&self, place: &str) -> PathBuf {
+        self.mirror.parent().unwrap().join(place)
+    }
+
+    /// The one journal that is open.
+    fn journal(&self) -> (PathBuf, journal::Journal) {
+        let dir = std::fs::read_dir(self.journals("journal")).unwrap().next().unwrap().unwrap().path();
+        let journal = journal::read(&dir).unwrap();
+        (dir, journal)
+    }
+
+    async fn message(&self) -> String {
+        self.run(RUN).await.unwrap()["writeBack"]["message"].as_str().unwrap().to_string()
+    }
+}
+
+/// As a kernel leaves it that was killed before it could store how the write-back ended.
+fn unsaid(run: &mut Value) {
+    run["phase"] = json!("PUBLISHING");
+    run["settled"] = json!(false);
+    let id = run["writeBack"]["id"].clone();
+    run["writeBack"] = json!({"id": id, "state": "writing", "at": 1, "message": "", "done": "已写回你的文件夹：改了 2 个文件。"});
+}
+
+// A file nobody can read was taken for one the user had changed, and the user was told their folder is
+// as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_cannot_be_read_while_a_write_back_gives_way_is_not_said_to_be_the_users() {
+    let f = Fixture::new("l6-unread-live").await;
+    f.delivered(two).await;
+    let held: Arc<Mutex<Option<Unreadable>>> = Arc::default();
+    let (keep, first, second) = (held.clone(), f.user.join(FIRST), f.user.join(SECOND));
+    f.faults(before_second(move || {
+        *keep.lock().unwrap() = Some(Unreadable::new(&first));
+        std::fs::write(&second, "用户写的\r\n").unwrap();
+    }));
+    let refused = f.click("publish").await.unwrap_err();
+    f.faults(TestHooks::default());
+    assert!(refused.message.contains(NOT_BACK) && refused.message.contains(FIRST), "{}", refused.message);
+    assert!(refused.message.contains(MAYBE_THEIRS), "{}", refused.message);
+    assert!(!refused.message.contains("保持原样") && !refused.message.contains("改过，"), "{}", refused.message);
+    let record = f.run(RUN).await.unwrap()["writeBack"].clone();
+    assert_eq!((&record["state"], &record["notRestored"]), (&json!("unfinished"), &json!([FIRST])), "{record}");
+    assert_eq!(f.open_journals(), 1);
+    assert!(f.journal().1.is_open(), "the journal was closed");
+    *held.lock().unwrap() = None;
+    assert_eq!(read(f.user.join(FIRST)), "成员写的一\n");
+    assert_eq!(read(f.user.join(SECOND)), "用户写的\r\n");
+    // The next look puts it back, and names the one that was kept.
+    f.click("end").await.unwrap();
+    assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("别的\n".into(), "用户写的\r\n".into()));
+    assert_eq!(f.open_journals(), 0);
+    let said = f.message().await;
+    assert!(said.contains("保留了你的内容") && said.contains(SECOND) && !said.contains(FIRST), "{said}");
+    f.finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_is_not_ended_while_a_written_file_cannot_be_read() {
+    let f = Fixture::new("l6-unread-end").await;
+    let before = contents(&f.user);
+    f.delivered(two).await;
+    f.faults(cut(CrashPoint::BeforeFinish));
+    f.click("publish").await.unwrap_err();
+    f.faults(TestHooks::default());
+    let held = Unreadable::new(&f.user.join(FIRST));
+    let refused = f.click("end").await.unwrap_err();
+    assert!(refused.message.contains(NOT_BACK) && refused.message.contains(FIRST), "{}", refused.message);
+    assert!(refused.message.contains(MAYBE_THEIRS), "{}", refused.message);
+    assert!(!refused.message.contains("保持原样") && !refused.message.contains("改过"), "{}", refused.message);
+    assert!(f.open_journals() == 1 && f.journal().1.is_open(), "the journal was closed");
+    assert_ne!(f.run(RUN).await.unwrap()["phase"], "ENDED");
+    // A start says the same, and goes on trying too.
+    f.store(|run| {
+        unsaid(run);
+        run["cancelled"] = json!(true);
+    })
+    .await;
+    f.restart().await;
+    assert!(f.said(MAYBE_THEIRS).await);
+    assert!(!f.said("恢复了原样").await && f.journal().1.is_open());
+    drop(held);
+    assert_eq!(read(f.user.join(FIRST)), "成员写的一\n", "changed while nobody could read it");
+    f.restart().await;
+    assert_eq!((contents(&f.user), f.open_journals()), (before, 0));
+    f.finished().await;
+}
+
+// Gone is not unreadable: the user deleted it, and it stays deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_written_file_the_user_deleted_stays_deleted_and_is_named() {
+    let f = Fixture::new("l6-deleted").await;
+    f.delivered(two).await;
+    f.faults(cut(CrashPoint::BeforeFinish));
+    f.click("publish").await.unwrap_err();
+    f.faults(TestHooks::default());
+    std::fs::remove_file(f.user.join(FIRST)).unwrap();
+    f.click("end").await.unwrap();
+    assert!(!f.user.join(FIRST).exists());
+    assert_eq!((read(f.user.join(SECOND)), f.open_journals()), ("第一版\r\n".into(), 0));
+    let said = f.message().await;
+    assert!(said.contains("保留了你的内容") && said.contains(FIRST) && !said.contains(SECOND), "{said}");
+    f.finished().await;
+}
+
+// An unreadable file may be the member's: the undo does not go on without it and call it the user's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undo_waits_for_a_file_that_cannot_be_read() {
+    let f = Fixture::new("l6-unread-undo").await;
+    let before = contents(&f.user);
+    f.delivered(two).await;
+    f.click("publish").await.unwrap();
+    let held = Unreadable::new(&f.user.join(FIRST));
+    let refused = f.undo().await.unwrap_err();
+    assert!(refused.contains(FIRST) && refused.contains("读不了") && !refused.contains("改过"), "{refused}");
+    drop(held);
+    assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("成员写的一\n".into(), "成员写的二\r\n".into()));
+    f.undo().await.unwrap();
+    assert_eq!(contents(&f.user), before);
+    f.finished().await;
+}
+
+// Saved over while the write-back was at work: every such file is named, none is called unchanged.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_the_user_changed_while_it_was_written_are_named() {
+    let f = Fixture::new("l6-kept-live").await;
+    f.delivered(two).await;
+    let (first, second) = (f.user.join(FIRST), f.user.join(SECOND));
+    f.faults(before_second(move || {
+        std::fs::write(&first, "用户写的一\n").unwrap();
+        std::fs::write(&second, "用户写的二\r\n").unwrap();
+    }));
+    let refused = f.click("publish").await.unwrap_err();
+    f.faults(TestHooks::default());
+    assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("用户写的一\n".into(), "用户写的二\r\n".into()));
+    let said = "这些文件你在写回过程中改过，保留了你的内容：别的.txt";
+    assert!(refused.message.contains(said) && refused.message.contains("- 说明.txt：你也改了它"), "{}", refused.message);
+    assert!(!refused.message.contains("保持原样"), "{}", refused.message);
+    let record = f.run(RUN).await.unwrap()["writeBack"].clone();
+    assert!(record["kept"].as_array().unwrap().contains(&json!(FIRST)), "{record}");
+    assert_eq!((&record["state"], f.open_journals()), (&json!("conflict"), 0));
+    // The same when the run was cancelled meanwhile.
+    let cancelled = crate::local::settle::cancelled(record);
+    let told = cancelled["message"].as_str().unwrap();
+    assert!(told.contains(said) && !told.contains("保持原样"), "{told}");
+    f.finished().await;
+}
+
+// The power went after the journal was closed, or filed, and before the run was told: a later start still
+// knows every name.
+#[tokio::test(flavor = "multi_thread")]
+async fn names_are_not_lost_between_the_journal_and_the_run() {
+    for filed in [false, true] {
+        for cancelled in [false, true] {
+            let label = format!("{filed}-{cancelled}");
+            let f = Fixture::new(&format!("l6-names-{label}")).await;
+            f.delivered(two).await;
+            f.faults(cut(CrashPoint::BeforeFinish));
+            f.click("publish").await.unwrap_err();
+            f.store(|run| {
+                unsaid(run);
+                run["cancelled"] = json!(cancelled);
+            })
+            .await;
+            std::fs::write(f.user.join(FIRST), "用户写的\n").unwrap();
+            let id = f.run(RUN).await.unwrap()["writeBack"]["id"].as_str().unwrap().to_string();
+            f.restart().await;
+            assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("用户写的\n".into(), "第一版\r\n".into()));
+            // As it was before the run was told.
+            if !filed {
+                std::fs::rename(f.journals("history").join(&id), f.journals("journal").join(&id)).unwrap();
+            }
+            let sid = f.session.clone();
+            f.state
+                .db
+                .call(move |conn| Ok(conn.execute("DELETE FROM messages WHERE type = 'SYSTEM_EVENT' AND session_id = ?1", [sid])?))
+                .await
+                .unwrap();
+            f.store(|run| {
+                run["writeBack"]["id"] = json!(id);
+                unsaid(run);
+            })
+            .await;
+            f.restart().await;
+            let record = f.run(RUN).await.unwrap()["writeBack"].clone();
+            let said = record["message"].as_str().unwrap();
+            assert!(said.contains("保留了你的内容：别的.txt。"), "{label}: {said}");
+            assert_eq!((&record["state"], &record["kept"]), (&json!("restored"), &json!([FIRST])), "{label}");
+            assert_eq!(f.open_journals(), 0, "{label}");
+            if cancelled {
+                assert!(f.said("保留了你的内容：别的.txt。").await, "{label}: not told");
+            }
+            f.finished().await;
+        }
+    }
+}
+
+/// Cut off while the second file was set aside; the user then wrote into that very file and put their old
+/// one back in its place.
+async fn set_aside(f: &Fixture) -> String {
+    let (_, journal) = f.journal();
+    let aside = f.user.join(&journal.ops[1].old);
+    assert_eq!(read(aside.clone()), "第一版\r\n");
+    std::fs::write(&aside, "用户写进去的\r\n").unwrap();
+    std::fs::write(f.user.join(SECOND), "第一版\r\n").unwrap();
+    journal.id
+}
+
+// Carried through, but something of the user's had to make room: they are told where it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_set_aside_is_told_when_the_write_back_is_carried_through() {
+    for (label, again) in [("start", false), ("filed", true), ("click", false)] {
+        let f = Fixture::new(&format!("l6-rescued-{label}")).await;
+        f.delivered(two).await;
+        f.faults(cut(CrashPoint::AfterMovedAside(1)));
+        f.click("publish").await.unwrap_err();
+        f.faults(TestHooks::default());
+        let id = set_aside(&f).await;
+        if label == "click" {
+            f.click("publish").await.unwrap();
+        } else {
+            f.store(unsaid).await;
+            if again {
+                // Another start before the run was told.
+                crate::local::settle::recover_all(&f.state.data_dir, &f.state.db).await.unwrap();
+                f.store(unsaid).await;
+            }
+            f.restart().await;
+        }
+        assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("成员写的一\n".into(), "成员写的二\r\n".into()), "{label}");
+        let run = f.run(RUN).await.unwrap();
+        let record = &run["writeBack"];
+        assert_eq!((&record["state"], &run["phase"]), (&json!("written"), &json!("PUBLISHED")), "{label}: {record}");
+        let at = PathBuf::from(record["rescued"][0].as_str().unwrap_or_else(|| panic!("{label}: {record}")));
+        assert_eq!(read(at.clone()), "用户写进去的\r\n", "{label}");
+        assert!(at.starts_with(f.journals("history").join(id)), "{label}: {}", at.display());
+        let said = record["message"].as_str().unwrap();
+        assert!(said.contains("另外存了一份") && said.contains(&*at.to_string_lossy()) && said.contains(SECOND), "{label}: {said}");
+        f.finished().await;
+    }
+}
+
+// The same for an undo: what was kept or set aside is told although nothing came of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undo_that_gave_way_names_the_files_too() {
+    let f = Fixture::new("l6-kept-undo").await;
+    f.delivered(two).await;
+    f.click("publish").await.unwrap();
+    let first = f.user.join(FIRST);
+    // The first file is put back already when the user saves it, and then the second cannot be moved.
+    let hooks = before_second(move || std::fs::write(&first, "用户写的\n").unwrap());
+    f.faults(TestHooks {
+        fail_attempt: Some(Arc::new(|k, _| (k == 1).then(|| std::io::Error::from_raw_os_error(if cfg!(windows) { 32 } else { 16 })))),
+        ..hooks
+    });
+    let refused = f.undo().await.unwrap_err();
+    f.faults(TestHooks::default());
+    assert!(refused.contains("这些文件你在撤销过程中改过，保留了你的内容：别的.txt。"), "{refused}");
+    assert!(!refused.contains("保持原样"), "{refused}");
+    assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("用户写的\n".into(), "成员写的二\r\n".into()));
+    f.finished().await;
+}
+
+// Several of them at once, more than a sentence would list.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_kept_file_is_named_however_many() {
+    let f = Fixture::new("l6-kept-many").await;
+    let name = |n: usize| format!("页{n:02}.txt");
+    f.delivered(move |c| {
+        for n in 0..12 {
+            std::fs::write(c.join(name(n)), format!("成员 {n}\n")).unwrap();
+        }
+    })
+    .await;
+    f.faults(cut(CrashPoint::BeforeFinish));
+    f.click("publish").await.unwrap_err();
+    f.faults(TestHooks::default());
+    for n in 0..12 {
+        std::fs::write(f.user.join(name(n)), "用户\n").unwrap();
+    }
+    f.click("end").await.unwrap();
+    let said = f.message().await;
+    for n in 0..12 {
+        assert!(said.contains(&name(n)), "{n}: {said}");
+        assert_eq!(read(f.user.join(name(n))), "用户\n");
+    }
+    f.finished().await;
+}
+
+// Nothing of the user's is in the way: nobody is told of files that were kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_write_back_names_nothing_as_kept() {
+    let f = Fixture::new("l6-kept-none").await;
+    f.delivered(three).await;
+    f.click("publish").await.unwrap();
+    let record = f.run(RUN).await.unwrap()["writeBack"].clone();
+    assert!(record.get("kept").is_none() && record.get("rescued").is_none(), "{record}");
+    assert!(!f.message().await.contains("保留了你的内容"));
+    f.finished().await;
+}
+
+// Whether the user changed it is not known, so it is not known whether the write-back may go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_does_not_give_up_a_write_back_for_a_file_that_cannot_be_read() {
+    let f = Fixture::new("l6-unread-start").await;
+    f.delivered(two).await;
+    f.faults(cut(CrashPoint::AfterOp(0)));
+    f.click("publish").await.unwrap_err();
+    f.store(unsaid).await;
+    let held = Unreadable::new(&f.user.join(SECOND));
+    f.restart().await;
+    let record = f.run(RUN).await.unwrap()["writeBack"].clone();
+    assert_eq!((&record["state"], &record["notRestored"]), (&json!("unfinished"), &json!([SECOND])), "{record}");
+    assert!(record["message"].as_str().unwrap().contains(MAYBE_THEIRS), "{record}");
+    assert!(f.journal().1.is_open());
+    drop(held);
+    assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("成员写的一\n".into(), "第一版\r\n".into()));
+    f.restart().await;
+    assert_eq!(read(f.user.join(SECOND)), "成员写的二\r\n");
+    assert_eq!((&f.run(RUN).await.unwrap()["phase"], f.open_journals()), (&json!("PUBLISHED"), 0));
+    f.finished().await;
+}
+
+// Held before anything was written, or right before its turn: told as open in another program, never as
+// changed, for which the user would be asked to give their version up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_another_program_holds_is_not_a_conflict() {
+    for early in [true, false] {
+        let f = Fixture::new(&format!("l6-unread-busy-{early}")).await;
+        let before = contents(&f.user);
+        f.delivered(two).await;
+        let held: Arc<Mutex<Option<Unreadable>>> = Arc::default();
+        if early {
+            *held.lock().unwrap() = Some(Unreadable::new(&f.user.join(SECOND)));
+        } else {
+            let (keep, second) = (held.clone(), f.user.join(SECOND));
+            f.faults(TestHooks {
+                before_move_aside: Some(Arc::new(move |k, _| {
+                    let mut keep = keep.lock().unwrap();
+                    if k == 0 && keep.is_none() {
+                        *keep = Some(Unreadable::new(&second));
+                    }
+                })),
+                ..Default::default()
+            });
+        }
+        let refused = f.click("publish").await.unwrap_err();
+        f.faults(TestHooks::default());
+        *held.lock().unwrap() = None;
+        let record = f.run(RUN).await.unwrap()["writeBack"].clone();
+        assert_eq!((&record["state"], &record["busy"]), (&json!("busy"), &json!([SECOND])), "{early}: {record}");
+        assert!(!refused.message.contains("你也改了它"), "{early}: {}", refused.message);
+        assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "{early}");
+        f.finished().await;
+    }
+}
+
+// The click itself finds what the last try left: the names of that one are told with the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_click_tells_what_the_last_try_kept() {
+    let f = Fixture::new("l6-kept-again").await;
+    f.delivered(two).await;
+    f.faults(cut(CrashPoint::BeforeFinish));
+    f.click("publish").await.unwrap_err();
+    f.faults(TestHooks::default());
+    std::fs::write(f.user.join(FIRST), "用户写的\n").unwrap();
+    let refused = f.click("publish").await.unwrap_err();
+    assert!(refused.message.contains("保留了你的内容：别的.txt。"), "{}", refused.message);
+    assert!(refused.message.contains("- 别的.txt：你也改了它"), "{}", refused.message);
+    assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("用户写的\n".into(), "第一版\r\n".into()));
+    let record = f.run(RUN).await.unwrap()["writeBack"].clone();
+    assert_eq!((&record["state"], &record["kept"]), (&json!("conflict"), &json!([FIRST])), "{record}");
+    f.finished().await;
+}

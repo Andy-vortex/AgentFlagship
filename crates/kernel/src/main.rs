@@ -416,6 +416,10 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
             fail_start(&format!("无法创建默认会话: {}", error.message));
         }
     }
+    // A write-back into a user's folder that was cut off is ended first: the runs below are told by it.
+    if let Err(error) = local::settle::recover_all(&data_dir, &database).await {
+        logging::error("LOCAL", "没做完的写回没有处理完", json!({ "error": error }));
+    }
     // Runs that were active when the kernel stopped are marked interrupted before anyone connects.
     match database.call(|conn: &mut rusqlite::Connection| orchestrator::runs::recover(conn)).await {
         Ok(0) => {}
@@ -613,8 +617,7 @@ mod tests {
     }
 }
 
-// Folders that are not Git repositories. The write-back (L5) and the orchestrator (L6, L7) use the
-// parts nothing uses yet; L7 removes the `allow`.
+// Folders that are not Git repositories. The `allow` is for what only the tests or one system use.
 #[allow(dead_code)]
 mod local;
 
