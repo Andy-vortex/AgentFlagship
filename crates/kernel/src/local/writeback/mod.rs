@@ -81,6 +81,8 @@ impl Tuning {
 pub(crate) enum CrashPoint {
     AfterProbeLinked(usize),
     AfterJournal,
+    /// A folder the write-back makes is on record, and not made yet.
+    AfterDirRecorded,
     AfterStaged(usize),
     AfterMovedAside(usize),
     AfterPlaced(usize),
@@ -114,6 +116,8 @@ pub(crate) struct TestHooks {
     pub crash: Option<CrashPoint>,
     /// Before a target is looked at to decide what becomes of it.
     pub before_look: Option<PathHook>,
+    /// Between that and the first thing done to it.
+    pub before_op: Option<PathHook>,
     pub before_move_aside: Option<PathHook>,
     pub before_revert_move: Option<PathHook>,
     pub before_verify: Option<PathHook>,
@@ -842,6 +846,10 @@ impl Writer {
 
             // Create any planned parent directories for this op, shallowest first.
             if let Err(err) = self.ensure_planned_parents(&mut ctx, &path) {
+                #[cfg(test)]
+                if matches!(err, WritebackError::InjectedCrash(_)) {
+                    return Err(err);
+                }
                 let cause = format!("{err:?}");
                 return self.rollback_then_return(&mut ctx, "io", None, Vec::new(), Some(cause), Err(err));
             }

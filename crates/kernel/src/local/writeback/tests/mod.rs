@@ -4,6 +4,7 @@ mod r3_io_matrix;
 mod r3_tamper_and_fixes;
 mod r4_regressions;
 mod r5_cleanup;
+mod r6_left;
 mod recovery;
 mod safety_and_busy;
 mod state_machine;
