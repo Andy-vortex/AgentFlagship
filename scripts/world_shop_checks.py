@@ -20,7 +20,7 @@ import json, os, re, shutil, subprocess, tempfile, threading, time
 from pathlib import Path
 from urllib.request import Request, urlopen
 from browser_session import connect
-from playwright.sync_api import expect
+from playwright.sync_api import TimeoutError, expect
 
 root = Path(__file__).resolve().parents[1]
 COUNTS = json.loads((root / 'packages/ui/test/fixtures/shop-counts.json').read_text(encoding='utf-8'))
@@ -29,6 +29,23 @@ PLANT = 'furniture.plant-small'  # stackable, so a key that ran on would go on b
 SPROUT, SNAKE = 'furniture.plant-sprout', 'furniture.plant-snake'
 CAP = 'apparel.head.cap-blue'
 SPENDS = ('shop-confirm-buy', 'shop-retry')  # every button that sends a purchase: 确认购买, 再试一次
+
+
+# Waited between the clicks and taps of a burst: a slow machine, on demand. What a click counts as does not depend on it (Hand).
+PAUSE_MS = int(os.environ.get('AF_BURST_PAUSE_MS', '0'))
+
+# Every click the page gets, before anything of the shop hears of it: its number in its burst, and what it is on.
+CLICKS = """window.__clicks = []; window.addEventListener('click', (e) => window.__clicks.push([e.detail, e.target.closest?.('button')?.textContent ?? '']), true);"""
+
+# The frames of the page, held back and let go one by one by a check (camera_moves).
+FRAMES = """(() => { const real = window.requestAnimationFrame.bind(window), cancel = window.cancelAnimationFrame.bind(window);
+  let held = false, id = 0; const waiting = new Map();
+  const take = () => { const all = [...waiting.values()]; waiting.clear(); return all; };
+  window.requestAnimationFrame = (f) => { if (!held) return real(f); waiting.set(--id, f); return id; };
+  window.cancelAnimationFrame = (n) => { if (n < 0) waiting.delete(n); else cancel(n); };
+  window.__hold = () => { held = true; };
+  window.__step = async (n) => { while (n-- > 0) await new Promise((done) => real((now) => { for (const f of take()) f(now); done(); })); };
+  window.__go = () => { held = false; for (const f of take()) real(f); }; })();"""
 
 
 def fixed_day(day=COUNTS['today']):
@@ -63,14 +80,14 @@ class SampleWorld:
 class Shop:
     """The page with the shop, and what it asked the world to do."""
 
-    def __init__(self, browser, url, tmp, world, team=20, width=1440, height=900):
+    def __init__(self, browser, url, tmp, world, team=20, width=1440, height=900, script=''):
         self.changes = []  # every request that is not a mere look
         self.world, self.bought, self.held, self.hold, self.lose = world, [], [], False, False
         self.page = page = browser.new_page(viewport={'width': width, 'height': height}, locale='zh-CN', color_scheme='light')
         page.set_default_timeout(15000)
         self.errors = []
         page.on('pageerror', lambda e: self.errors.append(str(e)))
-        page.add_init_script(fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = %d;' % team)
+        page.add_init_script(CLICKS + fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = %d;' % team + script)
 
         def route(r):
             path = r.request.url[len(url) - 1:]
@@ -153,6 +170,57 @@ class Shop:
         cdp.send('Input.dispatchKeyEvent', {'type': 'keyUp', **{k: v for k, v in spec.items() if k != 'text'}})
         cdp.detach()
         self.page.wait_for_timeout(150)
+
+
+class Hand:
+    """Clicks and taps that say themselves which of a burst they are: a mouse by its count, a finger by the times its taps carry
+    (the browser counts them by those, not by when they come). So a slow machine makes no other burst of them; and the page
+    is asked what number each click got before anything is said about the shop."""
+
+    def __init__(self, s):
+        self.page, self.cdp, self.time, self.seen = s.page, s.page.context.new_cdp_session(s.page), 0.0, 0
+
+    def frames(self, n=2):
+        """The page has drawn so many times."""
+        self.page.evaluate('async (n) => { while (n-- > 0) await new Promise((r) => requestAnimationFrame(r)); }', n)
+
+    def begin(self):
+        """What comes next is a burst of its own."""
+        self.time = max(self.time + 2, time.time())
+        self.seen = self.page.evaluate('() => window.__clicks.length')
+
+    def came(self, numbers):
+        """The clicks since `begin`, which must have the numbers asked for."""
+        try:
+            self.page.wait_for_function('([from, n]) => window.__clicks.length >= from + n', arg=[self.seen, len(numbers)])
+        except TimeoutError:
+            pass  # said below
+        clicks = self.page.evaluate('(from) => window.__clicks.slice(from)', self.seen)
+        assert [n for n, _ in clicks] == numbers, ('not the shop: this browser did not make the burst asked for', numbers, clicks)
+        self.frames()
+        return clicks
+
+    def mouse(self, at, number=1):
+        """One click, the so manyth of its burst (a mouse stays at 3), down while the page draws."""
+        for kind in ('mousePressed', 'mouseReleased'):
+            self.time += 0.04
+            self.cdp.send('Input.dispatchMouseEvent', {'type': kind, 'x': at[0], 'y': at[1], 'button': 'left', 'clickCount': min(number, 3), 'timestamp': self.time})
+            self.frames()
+        self.page.wait_for_timeout(PAUSE_MS)
+
+    def burst(self, at, clicks):
+        self.begin()
+        for number in range(1, clicks + 1):
+            self.mouse(at, number)
+        return self.came([min(n, 3) for n in range(1, clicks + 1)])
+
+    def tap(self, at):
+        """One tap, 80 ms after the one before by the times they carry."""
+        self.time += 0.06
+        self.cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': at[0], 'y': at[1]}], 'timestamp': self.time})
+        self.time += 0.02
+        self.cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': [], 'timestamp': self.time})
+        self.page.wait_for_timeout(PAUSE_MS)
 
 
 def held_keys(s):
@@ -405,7 +473,7 @@ def focus_and_money(s, out):
 def bursts(s):
     """The rest of a double click, or of a finger drumming on 确认购买, presses nothing in the step that comes up under it."""
     page = s.page
-    cdp = page.context.new_cdp_session(page)
+    hand = Hand(s)
 
     def centre(name):
         s.tid(name).scroll_into_view_if_needed()
@@ -414,13 +482,9 @@ def bursts(s):
 
     def click(at, number):
         """One click as the system sends it: `number` in its burst (a mouse stays at 3)."""
-        for kind in ('mousePressed', 'mouseReleased'):
-            cdp.send('Input.dispatchMouseEvent', {'type': kind, 'x': at[0], 'y': at[1], 'button': 'left', 'clickCount': min(number, 3)})
-        page.wait_for_timeout(60)
-
-    def tap(at):
-        cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': at[0], 'y': at[1]}]})
-        cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+        hand.begin()
+        hand.mouse(at, number)
+        hand.came([min(number, 3)])
 
     def names():
         return page.eval_on_selector_all('.o3d-shop-flow button', 'els => els.map(e => e.textContent)')
@@ -471,30 +535,29 @@ def bursts(s):
     # result put there, wherever the words above it leave it).
     s.open('furniture')
     s.tid('shop-search').fill('尖叶盆栽')
-    cdp.send('Emulation.setTouchEmulationEnabled', {'enabled': True, 'maxTouchPoints': 5})
-    page.evaluate("() => { window.__taps = []; window.addEventListener('click', (e) => window.__taps.push([e.detail, e.target.textContent]), true); }")
+    hand.cdp.send('Emulation.setTouchEmulationEnabled', {'enabled': True, 'maxTouchPoints': 5})
     sent = len(s.bought)
-    tap(centre_of(s.item(SNAKE).get_by_test_id('shop-buy')))
+    hand.begin()
+    hand.tap(centre_of(s.item(SNAKE).get_by_test_id('shop-buy')))
+    hand.came([1])
     expect(s.tid('shop-confirm')).to_be_visible()
-    page.wait_for_timeout(700)  # so the taps to come are a burst of their own
-    page.evaluate('() => { window.__taps = []; }')
     at = centre('shop-confirm-buy')
-    tap(at)
+    hand.begin()
+    hand.tap(at)
     expect(s.tid('shop-result')).to_be_visible()
     page.add_style_tag(content=f'.o3d-shop-flow--done {{ position: fixed; z-index: 99; left: {at[0] - 30}px; top: {at[1] - 14}px; }} .o3d-shop-flow--done > :not(.o3d-row) {{ display: none; }} [data-testid=shop-result-ok] {{ order: 9; }}')
     for _ in range(7):
-        tap(at)
-        page.wait_for_timeout(20)
-    page.wait_for_timeout(200)
-    taps = page.evaluate('() => window.__taps')
+        hand.tap(at)
+    taps = hand.came([1, 2, 3, 1, 2, 3, 1, 2])
     assert s.tid('shop-panel').count() == 1 and s.tid('shop-result').count() == 1, ('the rest of the taps left the shop', taps)
-    assert len(taps) == 8 and any(n == 1 and '去布置' in what for n, what in taps[1:]), ('no tap counted from 1 again on 去布置', taps)
+    assert taps[0] == [1, '确认购买'] and all(what == '去布置' for _, what in taps[1:]), ('the taps were not on 去布置', taps)
     assert s.bought[sent:] == [SNAKE], s.bought[sent:]
-    page.wait_for_timeout(700)
-    tap(centre_of(s.tid('shop-result-ok')))
+    hand.begin()
+    hand.tap(centre_of(s.tid('shop-result-ok')))
+    hand.came([1])
     expect(s.tid('shop-result')).to_have_count(0)
-    cdp.send('Emulation.setTouchEmulationEnabled', {'enabled': False})
-    cdp.detach()
+    hand.cdp.send('Emulation.setTouchEmulationEnabled', {'enabled': False})
+    hand.cdp.detach()
     # A key held on through the result: 好的 has the focus then, and is not pressed.
     s.open('apparel')
     s.tid('shop-search').fill('')
@@ -521,6 +584,16 @@ STANDS = """() => { const o = document.querySelector('[data-testid=office3d]').d
   return { zone: o.cameraZone, target: o.cameraTarget, distance: o.cameraDistance, cards: count('office3d-card'), shops: count('shop-panel') }; }"""
 
 
+def whole_room(s):
+    """What the view says once the camera has come to the whole room, and has said so: it speaks only at the end of a glide, so it is
+    sent somewhere else first. It says something at all once it is there to be sent: what is asked of it before is lost."""
+    expect(s.tid('office3d')).to_have_attribute('data-camera-target', re.compile('.'), timeout=20000)
+    for button, zone in (('office3d-zone-board', 'board'), ('office3d-reset-view', 'home')):
+        s.tid(button).click()
+        expect(s.tid('office3d')).to_have_attribute('data-camera-zone', zone, timeout=20000)
+    return s.page.evaluate(STANDS)
+
+
 # One to buy for each page of this part, so that none runs into the most one can have (8).
 LANDED = {6: ('furniture.round-back-chair', '圆背木椅'), 20: ('furniture.cushion-chair', '软垫木椅')}
 
@@ -543,20 +616,14 @@ def bursts_landing(s, browser, url, tmp, out):
 def landings(s, team):
     page = s.page
     wanted, called = LANDED[team]
-    cdp = page.context.new_cdp_session(page)
+    hand = Hand(s)
+    burst = hand.burst
     s.tid('view-tab-3d').click()
     expect(s.tid('office3d-shop-btn')).to_be_visible(timeout=20000)
     flow = page.locator('.o3d-shop-flow')
 
-    def burst(at, clicks):
-        for number in range(1, clicks + 1):
-            for kind in ('mousePressed', 'mouseReleased'):
-                cdp.send('Input.dispatchMouseEvent', {'type': kind, 'x': at[0], 'y': at[1], 'button': 'left', 'clickCount': min(number, 3)})
-                page.wait_for_timeout(50)  # down for some frames, as by a hand
-        page.wait_for_timeout(300)
-
     def settle():
-        """Where the camera comes to rest. It says so only at the end of a glide, so: the same for two seconds."""
+        """The same for two seconds: nothing began to move that should not have."""
         was, same = page.evaluate(STANDS), 0
         for _ in range(60):
             page.wait_for_timeout(250)
@@ -569,7 +636,7 @@ def landings(s, team):
 
     def open_shop():
         if s.tid('office3d-card').count():
-            expect(s.tid('office3d')).to_have_attribute('data-camera-zone', 'person')  # there, so that what it says next is new
+            expect(s.tid('office3d')).to_have_attribute('data-camera-zone', 'person', timeout=20000)  # there, so that what it says next is new
             page.keyboard.press('Escape')
             expect(s.tid('office3d-card')).to_have_count(0)
         s.open('furniture')
@@ -604,7 +671,7 @@ def landings(s, team):
     # Somebody in the picture: a place left of the shop where a click of its own opens a card, on the picture itself and on a name.
     places, home = {}, None
     open_shop()
-    home = settle()
+    home = whole_room(s)
     assert home['zone'] == 'home' and home['shops'] == 1, home
     left = s.tid('shop-panel').bounding_box()['x']
     UNDER = "([x, y]) => { const e = document.elementFromPoint(x, y); return e?.tagName === 'CANVAS' ? 'picture' : e?.closest('[data-testid=desk-tag]') ? 'name' : ''; }"
@@ -657,7 +724,7 @@ def landings(s, team):
                 style.evaluate('e => e.remove()')
                 assert page.evaluate(UNDER, list(at)) == kind, (what, 'nobody was under the pointer')
                 burst(at, 1)  # a click of its own, on the same place, is heard as ever
-                assert page.evaluate(STANDS)['cards'] == 1, (what, 'a click after the burst was not heard')
+                expect(s.tid('office3d-card'), f'{what}: a click after the burst was not heard').to_have_count(1)
                 done += 1
     # 去布置 closes the shop itself; the rest of that burst is stopped too, and the camera goes on all the way to its place
     # beside the panel.
@@ -667,7 +734,11 @@ def landings(s, team):
     burst(places['picture'], 3)
     assert page.evaluate(STANDS)['cards'] == 0 and s.tid('shop-panel').count() == 0, ('去布置', page.evaluate(STANDS))
     expect(s.tid('office3d-arrange')).to_be_visible()
-    beside = settle()
+    for _ in range(60):  # it says so when it is there
+        beside = page.evaluate(STANDS)
+        if beside['target'] != home['target']:
+            break
+        page.wait_for_timeout(250)
     assert beside['zone'] == 'home' and beside['target'] != home['target'], ('the rest of the burst stopped the camera', home, beside)
     style.evaluate('e => e.remove()')
     # The top bar, which is drawn over the shop: it lets the pointer through as long as the step is there.
@@ -686,27 +757,32 @@ def landings(s, team):
     page.keyboard.press('Escape')
     # And as it stands, nothing put anywhere: the panel gets shorter by itself.
     open_shop()
-    s.tid('shop-search').fill('')
-    ids = page.eval_on_selector_all('[data-testid=shop-item][data-status=buyable]', 'els => els.map((e) => e.dataset.itemId)')[:14]
-    assert len(ids) >= 8, ids
-    names = {i['id']: i['name'] for i in s.world.call('GET', '/api/world/catalog')['items']}
-    for item_id in ids:
-        s.tid('shop-search').fill(names[item_id])
+    stands = 0
+    for item in [i for i in s.world.call('GET', '/api/world/catalog')['items'] if i['category'] == 'furniture']:
+        item_id = item['id']
+        s.tid('shop-search').fill(item['name'])
+        expect(s.item(item_id)).to_have_count(1)
+        if s.item(item_id).get_attribute('data-status') != 'buyable':
+            continue
         s.item(item_id).get_by_test_id('shop-buy').click()
         page.wait_for_timeout(120)
         burst(centre_of(s.tid('shop-confirm-cancel')), 4)
         after = page.evaluate(STANDS)
         assert after == home, (team, item_id, 'the rest of a burst on 取消', home, after)
+        stands += 1
+        if stands == 12:
+            break
+    assert stands == 12, stands
     after = settle()
     assert after == home, (team, 'the camera went on moving', home, after)
     assert not s.errors, s.errors
-    cdp.detach()
-    return f'{done} bursts over somebody and {len(ids)} as it stands'
+    hand.cdp.detach()
+    return f'{done} bursts over somebody and {stands} as it stands'
 
 
 def camera_of_the_user(s, browser, url, tmp, out):
     """A camera the user has moved, by however little, is left alone when the shop opens and closes; a click moves nothing."""
-    other = Shop(browser, url, tmp, s.world, 6, 2300, 1000)  # wide enough for the room to make way for the shop
+    other = Shop(browser, url, tmp, s.world, 6, 2300, 1000, FRAMES)  # wide enough for the room to make way for the shop
     try:
         return camera_moves(other)
     except BaseException:
@@ -727,13 +803,15 @@ def camera_moves(s):
         return now['zone'], now['target'], now['distance']
 
     def rests():
-        """It says so only at the end of a glide, so: the same for two seconds."""
+        """The same for two seconds: nothing began to move that should not have."""
         was, same = camera(), 0
-        while same < 8:
+        for _ in range(60):
             page.wait_for_timeout(250)
             now = camera()
             was, same = now, same + 1 if now == was else 0
-        return was
+            if same == 8:
+                return now
+        raise AssertionError(('the camera does not come to rest', was))
 
     def comes_to(fits, what):
         for _ in range(60):
@@ -751,13 +829,14 @@ def camera_moves(s):
 
     def press():
         page.mouse.down()
-        page.wait_for_timeout(150)  # for some frames
+        hand.frames(3)
 
     box = page.locator('[data-testid=office3d] canvas').bounding_box()
     empty = box['x'] + 40, box['y'] + box['height'] - 60
     assert page.evaluate("([x, y]) => document.elementFromPoint(x, y)?.tagName", list(empty)) == 'CANVAS', empty
-    home = rests()
-    assert home[0] == 'home', home
+    whole_room(s)
+    home = camera()
+    hand = Hand(s)
 
     # A click where nobody is: no move, so the camera goes on making way for the shop, and comes back.
     page.mouse.move(*empty)
@@ -766,16 +845,23 @@ def camera_moves(s):
     assert rests() == home, ('a click moved the camera', home, camera())
     shop(True)
     comes_to(lambda c: c[0] == 'home' and c[1] != home[1], 'after a click the camera does not make way for the shop')
-    beside = rests()
+    beside = camera()
     shop(False)
     comes_to(lambda c: c == home, 'after a click the camera does not come back when the shop closes')
 
     # A click while it glides holds it up, and it goes on to where it was going.
-    s.tid('office3d-zone-board').click()
+    # The page draws only when told to: a frame moves a glide by an eighth of its way at most (CameraRig.tsx: 0.1 s of 0.8 s), so
+    # after two it is on its way, on any machine.
+    page.evaluate('() => window.__hold()')
+    s.tid('office3d-zone-board').evaluate("""async (button) => { button.click();
+      for (let n = 0; n < 20; n++) await new Promise((r) => setTimeout(r)); }""")  # what React has to do for it is done
+    page.evaluate('() => window.__step(2)')
     page.mouse.move(*empty)
-    press()
+    page.mouse.down()
+    page.evaluate('() => window.__step(2)')
     assert camera() == home, ('the glide was over before the click', camera())
     page.mouse.up()
+    page.evaluate('() => window.__go()')
     comes_to(lambda c: c[0] == 'board', 'a click ended the glide')
     s.tid('office3d-reset-view').click()
     comes_to(lambda c: c == home, 'back to the whole room')
@@ -783,7 +869,7 @@ def camera_moves(s):
     def one_pixel():
         press()
         page.mouse.move(empty[0] + 1, empty[1])
-        page.wait_for_timeout(150)
+        hand.frames(3)
         page.mouse.up()
 
     for what, move in (('a drag of one pixel', one_pixel), ('one step of the wheel', lambda: page.mouse.wheel(0, -100))):
