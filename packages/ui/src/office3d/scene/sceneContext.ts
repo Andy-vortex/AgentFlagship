@@ -21,6 +21,8 @@ export class SceneRuntime {
   private readonly nearListeners = new Set<() => void>();
   /** Ids of things that move right now (walking people, camera moves, damping); true: gently, half the frames will do. */
   private readonly moving = new Map<string, boolean>();
+  private readonly stirring = new Set<string>();
+  private stirringListener: ((ids: ReadonlySet<string>) => void) | null = null;
   /** True while looping animations (idle breathing, sitting) should advance. */
   animate = true;
   readonly models: ModelCache;
@@ -45,6 +47,23 @@ export class SceneRuntime {
   setMoving(id: string, on: boolean, gently = false): void {
     if (on) this.moving.set(id, gently);
     else this.moving.delete(id);
+  }
+
+  /** Somebody who would be asleep gets up or moves, or is at rest again (scene/acts.ts asleepInPicture). */
+  stirs(id: string, on: boolean): void {
+    if (this.stirring.has(id) === on) return;
+    if (on) this.stirring.add(id);
+    else this.stirring.delete(id);
+    this.stirringListener?.(new Set(this.stirring));
+  }
+
+  /** `listener` hears who stirs, whenever that changes; when it stops listening, that nobody does. */
+  listenStirring(listener: (ids: ReadonlySet<string>) => void): () => void {
+    this.stirringListener = listener;
+    return () => {
+      this.stirringListener = null;
+      listener(new Set());
+    };
   }
 
   isNear(id: string): boolean {

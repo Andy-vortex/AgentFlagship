@@ -58,12 +58,12 @@ function bind(head: THREE.BufferGeometry, up: number, down: number): void {
   skinWeight.needsUpdate = true;
 }
 
-/** Gives a cloned character eyelids, before it is drawn for the first time. Returns what closes and opens them. */
-export function eyelids(root: THREE.Object3D): (closed: boolean) => void {
+/** Gives a cloned character eyelids, before it is drawn for the first time. Returns what closes and opens them; it says whether they moved. */
+export function eyelids(root: THREE.Object3D): (closed: boolean) => boolean {
   const mesh = root.getObjectByName('head-mesh') as THREE.SkinnedMesh | undefined;
   const skeleton = mesh?.skeleton;
   const at = skeleton?.bones.findIndex(b => b.name === 'head') ?? -1;
-  if (!mesh || !skeleton || at < 0) return () => {};
+  if (!mesh || !skeleton || at < 0) return () => false;
   const lids = ['lids-up', 'lids-down'].map(name => {
     const bone = new THREE.Bone();
     bone.name = name;
@@ -78,7 +78,9 @@ export function eyelids(root: THREE.Object3D): (closed: boolean) => void {
   skeleton.init();
   bind(mesh.geometry, skeleton.bones.length - 2, skeleton.bones.length - 1);
   return closed => {
+    const moved = closed !== lids[0].position.y > 0;
     lids[0].position.y = closed ? REACH : 0;
     lids[1].position.y = closed ? -REACH : 0;
+    return moved;
   };
 }

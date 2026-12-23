@@ -71,6 +71,12 @@ function apply(mesh: THREE.SkinnedMesh, state: State): void {
   if (old) releaseGeometry(old);
 }
 
+/** Whether the head shown now is the worried one. */
+export function looksWorried(mesh: THREE.SkinnedMesh): boolean {
+  const state = states.get(mesh);
+  return !!state?.cuts.worried && state.key !== null;
+}
+
 /** Leaves `cuts` out of `mesh`, on top of what is left out already. Returns the undo of just these. */
 export function cutMesh(mesh: THREE.SkinnedMesh, cuts: Cuts): () => void {
   const state = states.get(mesh) ?? { full: mesh.geometry, cuts: {}, key: null };

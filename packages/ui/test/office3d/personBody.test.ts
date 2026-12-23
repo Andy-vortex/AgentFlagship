@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
 import type { Spot } from '../../src/office3d/logic/layout.ts';
-import { ACT_FADE, type Act } from '../../src/office3d/scene/acts.ts';
+import { ACT_FADE, asleepInPicture, type Act } from '../../src/office3d/scene/acts.ts';
 import { GAZE_YAW, GESTURE_SECONDS, GestureRig, onGesture, type Cue } from '../../src/office3d/scene/gestures.ts';
 import { PersonBody, type BodyFrame } from '../../src/office3d/scene/personBody.ts';
 import { restingAt, startWalk, type MotionState } from '../../src/office3d/scene/personMotion.ts';
@@ -274,4 +275,25 @@ test('asleep: the eyes close for a nap and in the lunch break, with reduced moti
   assert.equal(s.body.asleep, false, 'a gesture is made with open eyes');
   for (let t = 0; t < GESTURE_SECONDS.glance + 0.5; t += 1 / 60) s.frame(1 / 60);
   assert.equal(s.body.asleep, true);
+});
+
+test('the eyes and the Zz over the name tag are decided by one and the same function', () => {
+  const read = (path: string) => readFileSync(new URL('../../src/office3d/' + path, import.meta.url), 'utf8');
+  for (const path of ['Office3DView.tsx', 'scene/personBody.ts']) {
+    assert.match(read(path), /asleepInPicture\(/, path);
+    assert.doesNotMatch(read(path), /SLEEPING_ACTS/, `${path}: no answer of its own`);
+  }
+  const quiet = { carrying: false, headphones: false };
+  for (const spot of [desk, board]) for (const act of [undefined, 'nap', 'doze', 'read'] as const) for (const napping of [false, true]) for (const carrying of [false, true]) {
+    for (const still of [false, true]) {
+      const s = stage('gemini', spot, still);
+      s.body.want({ ...quiet, act, napping, carrying }, false);
+      s.frame(1 / 60);
+      const what = JSON.stringify({ pose: spot.pose, act, napping, carrying, still });
+      assert.equal(s.body.asleep, asleepInPicture({ act, napping, carrying }, spot.pose, false), what);
+      s.frame(1 / 60, { emoting: true });
+      assert.equal(s.body.asleep, false, what);
+    }
+  }
+  assert.deepEqual([asleepInPicture({ napping: true }, 'sit', false), asleepInPicture({ napping: true }, 'stand', false), asleepInPicture({ act: 'nap' }, 'sit', false)], [true, false, true]);
 });

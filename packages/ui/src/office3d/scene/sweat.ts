@@ -1,7 +1,9 @@
 // The drop of sweat of somebody whose work went wrong (block SW-F, design 3.1 P3): a small light blue drop at the
-// temple that faces the camera, a child of the head bone so it follows every turn of the head. The same kind of
-// material as everything worn (scene/dress.ts), so it brings no shader program of its own, and no shadow.
+// temple that faces the camera, hung on the head bone so it follows every turn of the head. All the drops of a scene are
+// one draw call (scene/hanging.ts), without a shader program of their own and without a shadow.
 import * as THREE from 'three';
+import { MAX_SWEATING } from '../logic/gestureCues.ts';
+import { hang } from './hanging.ts';
 
 /** One run down the temple, then a short pause before the next drop. */
 export const SWEAT_SECONDS = 2.6;
@@ -9,8 +11,6 @@ const RUN = 1.7;
 /** Top of the run, relative to the head bone; beside the head, clear of hair and headphones. */
 const AT = { x: 0.25, y: 0.2, z: 0.1 };
 const FALL = 0.13;
-
-let shape: { geometry: THREE.BufferGeometry; material: THREE.MeshStandardMaterial; users: number } | null = null;
 
 function dropGeometry(): THREE.BufferGeometry {
   // A pointed top on a round belly.
@@ -43,34 +43,19 @@ export interface SweatDrop {
   remove(): void;
 }
 
-export function hangSweat(head: THREE.Object3D): SweatDrop {
-  shape ??= { geometry: dropGeometry(), material: new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.62, metalness: 0 }), users: 0 };
-  shape.users += 1;
-  const mesh = new THREE.Mesh(shape.geometry, shape.material);
-  mesh.name = 'ao-sweat';
-  mesh.castShadow = false;
-  mesh.receiveShadow = false;
-  head.add(mesh);
+const DROP = { name: 'ao-sweat', capacity: MAX_SWEATING, geometry: dropGeometry } as const;
+
+/** A drop on `head`, the head bone of somebody in `scene`. */
+export function hangSweat(scene: THREE.Object3D, head: THREE.Object3D): SweatDrop {
+  const drop = hang(scene, DROP, head);
   let side = 1;
   const move = (seconds: number | null, cameraX: number) => {
     const { fall, size } = seconds === null ? STILL_SWEAT : sweatAt(seconds);
     // Changes sides only when the camera has clearly gone round, so it never flickers from ear to ear.
     if (Math.abs(cameraX) > 0.6) side = Math.sign(cameraX);
-    mesh.visible = size > 0;
-    mesh.position.set(side * AT.x, AT.y - FALL * fall, AT.z);
-    mesh.scale.setScalar(Math.max(size, 0.001));
+    drop.shown = size > 0;
+    drop.matrix.makeScale(size, size, size).setPosition(side * AT.x, AT.y - FALL * fall, AT.z);
   };
   move(null, 0);
-  return {
-    move,
-    remove: () => {
-      mesh.removeFromParent();
-      if (!shape) return;
-      shape.users -= 1;
-      if (shape.users > 0) return;
-      shape.geometry.dispose();
-      shape.material.dispose();
-      shape = null;
-    },
-  };
+  return { move, remove: drop.remove };
 }

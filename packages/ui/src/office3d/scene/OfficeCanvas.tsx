@@ -37,6 +37,11 @@ export interface ScenePerson {
   worried?: boolean;
   /** Rests in the lunch break (logic/bubbles.ts napsAt). */
   napping?: boolean;
+  /**
+   * Their seat goes nowhere and they never leave it for a gesture (a wheelchair, block SW-C): they celebrate and roll up
+   * their sleeves where they sit, no chair rolls back, nothing lifts them off the floor. Nobody sets it yet.
+   */
+  seatFixed?: boolean;
   act?: Act;
   gaze?: { x: number; z: number };
 }
@@ -72,6 +77,8 @@ export interface OfficeCanvasProps {
   confetti?: { seed: number; area: Bounds } | null;
   onConfettiDone?: () => void;
   onPick: (id: string) => void;
+  /** Who of those that would be asleep is up or moves at this moment (scene/acts.ts asleepInPicture). */
+  onStirring?: (ids: ReadonlySet<string>) => void;
   onAnchors: (anchors: TagInput[], view: { width: number; height: number }) => void;
   /** Optional ref populated with a cached reader that projects the room's 8 corners to view CSS pixels. */
   roomBoundsReaderRef?: { current: (() => Rect | null) | null };
@@ -402,6 +409,8 @@ function SceneRoot(props: OfficeCanvasProps) {
   // One runtime per mounted canvas; reduced motion is updated in place so a change never rebuilds the scene.
   const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion));
   useEffect(() => runtime.setReducedMotion(props.reducedMotion), [runtime, props.reducedMotion]);
+  const { onStirring } = props;
+  useEffect(() => (onStirring ? runtime.listenStirring(onStirring) : undefined), [runtime, onStirring]);
   const invalidate = useThree(s => s.invalidate);
   const theme: RoomTheme = props.dark ? 'dark' : 'light';
   const exposure = roomPalette(theme).exposure;
@@ -449,7 +458,7 @@ function SceneRoot(props: OfficeCanvasProps) {
       <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
-        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} napping={p.napping} act={p.act} gaze={p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
+        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} napping={p.napping} seatFixed={p.seatFixed} act={p.act} gaze={p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}

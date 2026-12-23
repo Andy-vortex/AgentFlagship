@@ -132,12 +132,12 @@ export interface Hold {
   chairUntil: number | null;
 }
 
-/** The place kept for each of `ids`, from `places`, at `now`. */
-export function placesKept(ids: ReadonlyMap<string, number>, places: ReadonlyMap<string, Spot>, desks: readonly Vec2[], now: number): Map<string, Hold> {
+/** The place kept for each of `ids`, from `places`, at `now`. `seatFixed`: they never get up; they stay as they are, and no chair rolls. */
+export function placesKept(ids: ReadonlyMap<string, number>, places: ReadonlyMap<string, Spot>, desks: readonly Vec2[], now: number, seatFixed: ReadonlySet<string> = new Set()): Map<string, Hold> {
   return new Map([...ids].flatMap(([id, ms]): Array<[string, Hold]> => {
     const at = places.get(id);
     if (!at) return [];
-    const up = standingAtDesk(at, desks);
+    const up = seatFixed.has(id) ? null : standingAtDesk(at, desks);
     return [[id, { spot: up ?? at, until: now + ms, chairUntil: up ? now + ms + CHAIR_AFTER_MS : null }]];
   }));
 }
@@ -175,7 +175,7 @@ export function cleanPaydays(entries: readonly LedgerEntry[]): string[] {
   return out;
 }
 
-/** Drops of sweat drawn at once: each is a draw call of its own (scripts/verify-office3d-perf.mjs caps them). */
+/** Drops of sweat drawn at once: one draw call for all of them (scene/hanging.ts), 84 triangles each. */
 export const MAX_SWEATING = 6;
 
 /** Who sweats: those whose task went wrong, the first few; the name tag tells of all of them. */

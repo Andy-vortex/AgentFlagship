@@ -1,7 +1,7 @@
 // The face of somebody whose work went wrong (block SW-F). The characters are born smiling and have no other face;
 // the mouth is a small flat piece of its own in every one of them, so here it is turned upside down, and two short
 // brows are added that rise towards the middle. Works on a copy of the head's geometry (scene/meshCuts.ts), so it costs
-// eight triangles and no draw call. Covered by test/office3d/worriedFace.test.ts on the real models.
+// four triangles and no draw call. Covered by test/office3d/worriedFace.test.ts on the real models.
 import * as THREE from 'three';
 
 /** Where the mouth is at bind pose, the same in every character (the smile is lower in the middle than at its ends). */

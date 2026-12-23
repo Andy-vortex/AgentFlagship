@@ -6,6 +6,7 @@ import { LayoutGrid, LocateFixed, Shirt, ShoppingBag } from 'lucide-react';
 import { getCliTheme } from '../utils/cliTheme';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { napsAt } from './logic/bubbles.ts';
+import { asleepInPicture } from './scene/acts.ts';
 import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
 import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
 import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
@@ -69,6 +70,8 @@ const PANEL_INSET = 324;
 /** The shop and the wardrobe are 360 wide; below WIDE_MIN view width they cover the room instead (design 6.8). */
 const WIDE_INSET = 384;
 const WIDE_MIN = 900;
+
+const NOBODY: ReadonlySet<string> = new Set();
 
 const OfficeCanvas = lazy(() => import('./scene/OfficeCanvas'));
 
@@ -185,6 +188,10 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const { people: scenePeople, doorOpen, chairsBack } = useIdleMotion(people, members, layout.plan, { enabled: !reducedMotion && visible && quality.shadowMapSize > 0 });
   // Who carries a folder over now (block WU6b): their name tag says so instead of 歇着, without the lunch Zz.
   const carrying = useMemo(() => new Set(scenePeople.filter(p => p.carrying).map(p => p.id)), [scenePeople]);
+
+  // Who is asleep in the picture: the Zz over the name tag is theirs alone. The scene says who of them is up right now.
+  const [stirring, setStirring] = useState<ReadonlySet<string>>(NOBODY);
+  const asleep = useMemo(() => new Set(scenePeople.filter(p => asleepInPicture(p, p.spot.pose, stirring.has(p.id))).map(p => p.id)), [scenePeople, stirring]);
 
   const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
     const m = members.find(x => x.id === d.memberId);
@@ -470,6 +477,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               confetti={confetti}
               onConfettiDone={partyOver}
               onPick={id => openCard(id)}
+              onStirring={setStirring}
               onAnchors={onAnchors}
               roomBoundsReaderRef={roomBoundsReaderRef}
               onContextLost={onContextLost}
@@ -481,6 +489,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             ref={tagsRef}
             members={shown}
             carrying={carrying}
+            asleep={asleep}
             zones={layout.zoneOf}
             profiles={profiles}
             connected={connected}

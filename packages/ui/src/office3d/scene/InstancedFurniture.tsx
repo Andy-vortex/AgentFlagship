@@ -2,7 +2,7 @@
 // shell of the room, the window panes, the board and the screens. A batch is rebuilt only when the
 // number of its instances changes; otherwise its matrices, colours and glow are written in place.
 // Every batch frees what it made when it is replaced or unmounted (the model cache frees the models).
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type * as THREE from 'three';
 import type { DeskPlace, DeskSlot, RoomPlan } from '../logic/layout.ts';
@@ -11,8 +11,8 @@ import type { Bounds } from '../logic/officePlan.ts';
 import { defaultView } from './CameraRig';
 import {
   bakeModel, bakedBatch, boardFrameParts, bulbIntensity, bulbParts, C, chairParts, DOOR_OPEN_ANGLE, doorLeafMatrix, doorLeafParts, glassParts, IDENTITY, MAX_PINS,
-  modelBatch, mugParts, partsBatch, pinMatrices, pinParts, rollChairs, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings, stepDoorAngle,
-  type InstanceBatch, type ModelBatchSpec, type PieceView, type ScreenLook,
+  modelBatch, mugParts, partsBatch, pinMatrices, pinParts, rollChairs, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings, stepDoorAngle, chairPlace,
+  type ChairPlace, type InstanceBatch, type ModelBatchSpec, type PieceView, type ScreenLook,
 } from './instancing.ts';
 import { useLoadedModel, useLoadedModels } from './Model';
 import { leanGeometry } from './leanMesh.ts';
@@ -60,14 +60,22 @@ function SimpleInstances({ kind, matrices, small, lamps }: { kind: keyof typeof 
   return batch ? <primitive object={batch.object} /> : null;
 }
 
-/** The chairs roll to where they belong (pushed in, sat on, rolled back); with reduced motion they are just there. */
-function Chairs({ matrices }: { matrices: readonly THREE.Matrix4[] }) {
+/** The chairs roll to where they belong (pushed in, sat on, rolled back); with reduced motion they are just there. `desks`: whose the first chairs are. */
+function Chairs({ matrices, desks }: { matrices: readonly THREE.Matrix4[]; desks: readonly DeskPlace[] }) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
   const count = matrices.length;
   const batch = useMemo(() => (count > 0 ? partsBatch(chairParts(), count) : null), [count]);
   const shown = useRef<THREE.Matrix4[]>([]);
   const rolling = useRef(false);
+  /** Where each desk's chair last came to rest, for the test log (scene/gestures.ts noteGesture). */
+  const rested = useRef(new Map<string, ChairPlace>());
+  const noteRest = useCallback(() => desks.forEach((d, i) => {
+    const place = shown.current[i] && chairPlace(shown.current[i], d);
+    if (!place || rested.current.get(d.memberId) === place) return;
+    rested.current.set(d.memberId, place);
+    noteGesture('chair:' + d.memberId, place);
+  }), [desks]);
   useEffect(() => () => batch?.dispose(), [batch]);
   useLayoutEffect(() => {
     if (!batch) return;
@@ -75,16 +83,17 @@ function Chairs({ matrices }: { matrices: readonly THREE.Matrix4[] }) {
     if (runtime.reducedMotion) shown.current.length = 0;
     rolling.current = rollChairs(shown.current, matrices, 0);
     batch.setMatrices(shown.current);
-    if (rolling.current) noteGesture('chairs', 'roll');
+    if (!rolling.current) noteRest();
     runtime.setMoving('chairs', rolling.current);
     invalidate();
-  }, [batch, matrices, runtime, invalidate]);
+  }, [batch, matrices, runtime, invalidate, noteRest]);
   useEffect(() => () => runtime.setMoving('chairs', false), [runtime]);
   useFrame((_, dt) => {
     if (!batch || !rolling.current) return;
     if (runtime.reducedMotion) shown.current.length = 0;
     rolling.current = rollChairs(shown.current, matrices, Math.min(dt, 0.1));
     batch.setMatrices(shown.current);
+    if (!rolling.current) noteRest();
     runtime.setMoving('chairs', rolling.current);
   });
   return batch ? <primitive object={batch.object} /> : null;
@@ -135,7 +144,7 @@ export function InstancedFurniture({ plan, desks, screens, pieces, lamps, emptyD
   return (
     <>
       {inst.models.map(spec => <ModelInstances key={spec.key} spec={spec} small={small} />)}
-      <Chairs matrices={inst.chairs} />
+      <Chairs matrices={inst.chairs} desks={desks} />
       <SimpleInstances kind="mug" matrices={inst.deskMugs} small={small} />
       <SimpleInstances kind="mug" matrices={inst.roomMugs} />
       <SimpleInstances kind="bulb" matrices={inst.bulbs} lamps={lamps} />

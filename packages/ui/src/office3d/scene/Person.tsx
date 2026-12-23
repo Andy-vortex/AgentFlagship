@@ -10,10 +10,10 @@ import { useMemberLook } from '../hooks/useMemberProfile';
 import { Accessories } from './Accessories';
 import { RUN_SPEED, type Act } from './acts.ts';
 import { eyelids } from './closedEyes.ts';
-import { keepHeld, makeFolder, type HeldItem } from './dress';
-import { GestureRig, onGesture } from './gestures.ts';
+import { hangFolder, keepHeld, type HeldItem } from './dress';
+import { GestureRig, noteGesture, onGesture } from './gestures.ts';
 import { useLoadedModel } from './Model';
-import { cutMesh } from './meshCuts.ts';
+import { cutMesh, looksWorried } from './meshCuts.ts';
 import {
   CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
   type ClipName, type Emote, type MotionState,
@@ -42,6 +42,8 @@ interface PersonProps {
   worried?: boolean;
   /** Rests in the lunch break: asleep while sitting. */
   napping?: boolean;
+  /** Never leaves the seat, not even for a hop (OfficeCanvas.tsx ScenePerson). */
+  seatFixed?: boolean;
   /** What the person is at for a while (scene/acts.ts). */
   act?: Act;
   /** A place on the floor to keep looking at. */
@@ -53,12 +55,13 @@ interface PersonProps {
 /** Where the hand is along the arm at bind pose (dress.ts GRIP), a little above it, and turned back so it faces ahead. */
 const folderMatrix = (side: 'left' | 'right') => {
   const s = side === 'left' ? 1 : -1;
-  return { position: new THREE.Vector3(0.275 * s, 0.075, 0.03), turn: new THREE.Euler(0, 1.05 * s, 0) };
+  return new THREE.Matrix4().makeRotationY(1.05 * s).setPosition(0.275 * s, 0.075, 0.03);
 };
 
-export function Person({ id, model, spot, working, carrying = false, sweating = false, worried = false, napping = false, act, gaze, selected, onPick }: PersonProps) {
+export function Person({ id, model, spot, working, carrying = false, sweating = false, worried = false, napping = false, seatFixed = false, act, gaze, selected, onPick }: PersonProps) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
+  const scene = useThree(s => s.scene);
   const loaded = useLoadedModel(model);
   const group = useRef<THREE.Group>(null);
   const state = useRef<MotionState & { at: Spot | null }>({ ...restingAt(spot), at: null });
@@ -103,9 +106,9 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
   }, [headKey]);
   const [body] = useState(() => new PersonBody(id, runtime));
   useEffect(() => {
-    body.want({ act, gaze, carrying, headphones, napping }, held.current !== null);
+    body.want({ act, gaze, carrying, headphones, napping, seatFixed }, held.current !== null);
     invalidate();
-  }, [body, act, gaze, carrying, headphones, napping, invalidate]);
+  }, [body, act, gaze, carrying, headphones, napping, seatFixed, invalidate]);
   useEffect(() => {
     const off = onGesture(id, cue => {
       if (!rig || !body.take(cue)) return false;
@@ -124,24 +127,19 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     const side = body.side;
     const arm = rig.bone('arm-' + side);
     if (!arm) return;
-    const { mesh: folder, release } = makeFolder();
-    folder.name = 'folder:' + id;
-    const { position, turn } = folderMatrix(side);
-    folder.position.copy(position);
-    folder.rotation.copy(turn);
-    arm.add(folder);
+    const folder = hangFolder(scene, arm);
+    folder.matrix.copy(folderMatrix(side));
     invalidate();
     return () => {
-      folder.removeFromParent();
-      release();
+      folder.remove();
       invalidate();
     };
-  }, [rig, carrying, id, body, invalidate]);
+  }, [rig, scene, carrying, body, invalidate]);
 
   useEffect(() => {
     const head = rig?.bone('head');
     if (!head || !sweating) return;
-    const drop = hangSweat(head);
+    const drop = hangSweat(scene, head);
     body.sweats(drop);
     invalidate();
     return () => {
@@ -149,19 +147,21 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
       drop.remove();
       invalidate();
     };
-  }, [rig, sweating, body, invalidate]);
+  }, [rig, scene, sweating, body, invalidate]);
 
   // The face of somebody whose work went wrong; a still picture too, so it is there with reduced motion.
   useLayoutEffect(() => {
     const head = worried ? rig?.holder.getObjectByName('head-mesh') as THREE.SkinnedMesh | undefined : undefined;
     if (!head) return;
     const undo = cutMesh(head, { worried: true });
+    noteGesture(id, looksWorried(head) ? 'worried' : 'smiling');
     invalidate();
     return () => {
       undo();
+      noteGesture(id, looksWorried(head) ? 'worried' : 'smiling');
       invalidate();
     };
-  }, [rig, worried, invalidate]);
+  }, [rig, id, worried, invalidate]);
 
   const currentClip = useRef<ClipName | null>(null);
   const play = (name: ClipName) => {
@@ -277,7 +277,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     const c = cheer.current;
     if (c.seconds < CHEER_SECONDS) {
       c.seconds = runtime.reducedMotion ? CHEER_SECONDS : c.seconds + dt;
-      g.position.y = s.y + hopHeight(c.seconds, c.pose);
+      g.position.y = s.y + (seatFixed ? 0 : hopHeight(c.seconds, c.pose));
     }
     if (e.action) {
       e.left -= dt;
@@ -307,7 +307,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     if (c.seconds < CHEER_SECONDS) rig.arms.apply(cheerSwing(c.seconds));
     else if (typing) rig.arms.apply(typingSwing(seconds, seed));
     const hands = body.frame(rig, g, camera, s, target, { dt, seconds, typing, emoting: !!e.action || e.pending !== null, handFull: !!held.current && !(target.kind === 'desk' && target.pose === 'sit') });
-    rig.eyes(body.asleep);
+    if (rig.eyes(body.asleep)) noteGesture(id, body.asleep ? 'eyes-shut' : 'eyes-open');
     // Something to hold: on the desk while sitting at it, otherwise in the hand (a gesture keeps the arm).
     const item = held.current;
     if (item) {

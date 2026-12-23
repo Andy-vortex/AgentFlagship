@@ -153,9 +153,9 @@
 
 - 什么时候做：`logic/gestureCues.ts`（纯函数，只看成员前后两次的状态和发薪记录，人数和间隔都有上限）；由 `hooks/useGestures.ts` 播放。
 - 还在等的人：`logic/waitingCues.ts`。一阵一阵地来：几个人在 3.4 秒内挥手或看过去，然后停到满 1 分钟，停的时候不请求新帧；2 分钟没有碰鼠标键盘就改成 4 分钟一阵，回来后恢复。这几种动作每秒只画 30 帧。出错的人不挥手，是低头再抬头、手挠头（`sorry`），嘴角朝下、眉毛皱起（`scene/worriedFace.ts`，改在头的几何体里，不多一次 draw call）。
-- 睡着的人闭眼：`scene/closedEyes.ts`，两条中间微微下弯的线，每个人自己的骨架多两根骨头，把眼睛原来的八个角上下挪，头的几何体还是大家共用一份，所以谁睡着都不多三角形、draw call、几何体和着色程序。睡着 = `act` 是 `nap` 或 `doze`，或者午休时间里坐着歇的人；走路、做动作、欢呼时睁眼，减少动态时也闭眼。
-- 做完和返工：人先在工位上站起来、转向镜头做动作，椅子往后滚开（`DeskPlace.chairBack`、`instancing.ts` 的 `rollChairs`），人走开后椅子再推回去；返工的人做完坐回去。
-- 怎么做：`scene/gestures.ts`（一次性的）、`scene/acts.ts`（持续的，`ScenePerson.act`）、`scene/personBody.ts`（每帧叠在片段上）、`scene/sweat.ts`（汗滴）。模型没有肘关节、头很大，手臂用方向给，`gestures.test.ts` 会量手有没有进到头里。
+- 睡着的人闭眼：`scene/closedEyes.ts`，两条中间微微下弯的线，每个人自己的骨架多两根骨头，把眼睛原来的八个角上下挪，头的几何体还是大家共用一份，所以谁睡着都不多三角形、draw call、几何体和着色程序。睡着 = `act` 是 `nap` 或 `doze`，或者午休时间里坐着歇的人；走路、做动作、欢呼时睁眼，减少动态时也闭眼。眼睛和名牌上的 Zz 用同一个判断（`scene/acts.ts` 的 `asleepInPicture`）：站着的人不闭眼，也没有 Zz；睡着的人起身或做动作的那一会儿由场景告诉视图（`SceneRuntime.stirs`），Zz 跟着收起。
+- 做完和返工：人先在工位上站起来、转向镜头做动作，椅子往后滚开（`DeskPlace.chairBack`、`instancing.ts` 的 `rollChairs`），人走开后椅子再推回去；返工的人做完坐回去。`ScenePerson.seatFixed`：座位不能动的人（轮椅）原地做动作，椅子不滚，人不离地；现在还没有人设它。
+- 怎么做：`scene/gestures.ts`（一次性的）、`scene/acts.ts`（持续的，`ScenePerson.act`）、`scene/personBody.ts`（每帧叠在片段上）、`scene/sweat.ts`（汗滴）。汗滴和交接的文件夹各合成一次 draw call，不管有几个（`scene/hanging.ts`：每个是一个实例，画之前按骨头算位置）。模型没有肘关节、头很大，手臂用方向给，`gestures.test.ts` 会量手有没有进到头里。
 - 减少动态效果：都不播，汗滴停在脸侧，其余只剩名牌图标、气泡图标和离线的“…”。
 - 截图开关：`window.__AO_OFFICE3D_CUES__ = [{ id, cue, to?, afterMs }]`，`cue` 是 `pump | cheer | stretch | sleeves | wave | sorry | hop | nod | glance | sweat`。
-- 测试开关：页面里先设 `window.__AO_OFFICE3D_GESTURE_LOG__ = []`，谁真的开始做动作就记一条 `{ id, what }`（椅子滚动记 `chairs / roll`）；不设就什么都不记。
+- 测试开关：页面里先设 `window.__AO_OFFICE3D_GESTURE_LOG__ = []`，谁真的开始做动作就记一条 `{ id, what }`（还有 `worried` / `smiling`、`eyes-shut` / `eyes-open`，以及椅子停下时的位置：`chair:<成员>` 记 `in` / `seat` / `back`）；不设就什么都不记。

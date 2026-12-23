@@ -4,7 +4,7 @@
 import type * as THREE from 'three';
 import type { Spot, Vec2 } from '../logic/layout.ts';
 import { angleDelta } from '../logic/motion.ts';
-import { ACT_FADE, ACT_ONCE, actPose, scalePose, sleeps, usesHands, type Act } from './acts.ts';
+import { ACT_FADE, ACT_ONCE, actPose, asleepInPicture, scalePose, usesHands, type Act } from './acts.ts';
 import {
   GAZE_PITCH, GestureQueue, PassingGreetings, beatNod, clearPose, emptyPose, followGaze, gazeYaw, gentle, gesturePose, headOnly, mirrorPose, noteGesture, passing, playGesture, type Cue, type GestureRig,
 } from './gestures.ts';
@@ -26,7 +26,16 @@ const BEAT_LEAN = 0.35;
 /** Who greeted whom in passing, for everybody in the room. */
 const greetings = new PassingGreetings();
 
-export interface Wanted { act?: Act; gaze?: Vec2; carrying: boolean; headphones: boolean; /** Rests in the lunch break: asleep as long as they sit. */ napping?: boolean }
+export interface Wanted {
+  act?: Act;
+  gaze?: Vec2;
+  carrying: boolean;
+  headphones: boolean;
+  /** Rests in the lunch break: asleep as long as they sit. */
+  napping?: boolean;
+  /** Never leaves the seat (ScenePerson.seatFixed): no hop lifts them off the floor. */
+  seatFixed?: boolean;
+}
 
 export interface BodyFrame {
   /** Seconds since the last frame, and by the clock. */
@@ -91,6 +100,7 @@ export class PersonBody {
   stop(): void {
     this.queue.clear();
     this.runtime.setMoving(this.key, false);
+    this.runtime.stirs(this.id, false);
   }
 
   /** On the treadmill, and the animations run. */
@@ -116,8 +126,10 @@ export class PersonBody {
     const last = this.queue.current;
     const now = still ? null : this.queue.step(f.dt, walking, f.emoting);
     if (now && now !== last) noteGesture(this.id, now.cue.gesture);
-    const { act, napping, carrying } = this.wanted;
-    this.asleep = !walking && !now && !f.emoting && !carrying && (act ? sleeps(act) : !!napping && target.pose === 'sit');
+    const stirring = walking || now !== null || f.emoting;
+    this.asleep = asleepInPicture(this.wanted, target.pose, stirring);
+    // Told only of those who would be asleep otherwise: the Zz goes while they are up.
+    this.runtime.stirs(this.id, stirring && asleepInPicture(this.wanted, target.pose, false));
     const arms = now !== null && !headOnly(now.cue.gesture);
     let yaw = 0;
     let pitch = 0;
@@ -141,7 +153,7 @@ export class PersonBody {
       }
       rig.gestures.add(p);
       // Off a chair it is a bounce, and nobody sinks into the seat.
-      group.position.y += target.pose === 'sit' ? Math.max(0, p.lift) * 0.4 : p.lift;
+      if (!this.wanted.seatFixed) group.position.y += target.pose === 'sit' ? Math.max(0, p.lift) * 0.4 : p.lift;
     } else if (this.wanted.gaze && !walking) yaw = gazeYaw(s.pos, s.heading, this.wanted.gaze) ?? 0;
     // A head that shakes or nods by itself looks ahead.
     if (f.emoting) yaw = pitch = 0;

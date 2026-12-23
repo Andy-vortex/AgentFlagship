@@ -10,7 +10,7 @@ export const MAX_BUBBLES = 4;          // at most 4 lines in the room at once
 export const MAX_CHIPS = 6;            // at most 6 mood chips without a line
 export const LUNCH = { from: 720, to: 810 } as const; // local minutes, 12:00–13:30
 
-export type MoodKey = 'planning' | 'reviewing' | 'reworking' | 'failed' | 'tea' | 'lunch' | 'celebrate' | 'hello' | 'handoff' | 'done' | 'offline';
+export type MoodKey = 'planning' | 'reviewing' | 'reworking' | 'failed' | 'tea' | 'lunch' | 'asleep' | 'celebrate' | 'hello' | 'handoff' | 'done' | 'offline';
 
 export type MoodIconName =
   | 'Lightbulb' | 'Search' | 'Repeat' | 'TriangleAlert'
@@ -208,6 +208,7 @@ export const MOOD: Readonly<Record<MoodKey, { icon: MoodIconName; chip: boolean;
   failed: { icon: 'TriangleAlert', chip: false, label: '出错' },
   tea: { icon: 'Coffee', chip: true, label: '喝水' },
   lunch: { icon: 'Moon', chip: true, label: '午休' },
+  asleep: { icon: 'Moon', chip: true, label: '睡着了' },
   celebrate: { icon: 'PartyPopper', chip: true, label: '庆祝' },
   hello: { icon: 'Hand', chip: true, label: '打招呼' },
   handoff: { icon: 'FolderOpen', chip: true, label: '交接' },
@@ -223,22 +224,25 @@ export function moodOfKind(kind: VoiceKind): MoodKey | null {
   return null;
 }
 
-/** Rests in the lunch break: the Zz over the head and the closed eyes (scene/personBody.ts). */
+/** Rests in the lunch break: whoever has a seat then sleeps (scene/acts.ts asleepInPicture). */
 export function napsAt(minutes: number, activity: OfficeMember['activity']): boolean {
   return activity === 'resting' && minutes >= LUNCH.from && minutes < LUNCH.to;
 }
 
 /**
- * Persistent mood chips (planning, lunch) for members without an active speech bubble. At most MAX_CHIPS.
- * Nobody who carries a folder over (`carrying`, block WU6b) gets one: they are on their way, not resting.
+ * Persistent mood chips (planning, asleep) for members without an active speech bubble. At most MAX_CHIPS.
+ * The Zz is for those who are asleep in the picture (`asleep`: scene/acts.ts asleepInPicture), whatever the hour;
+ * at lunch it is called 午休. Nobody who carries a folder over (`carrying`, block WU6b) gets one.
  */
 export function persistentMoods(
   members: readonly OfficeMember[],
   minutes: number,
   active: readonly Bubble[],
-  carrying: ReadonlySet<string> = new Set(),
+  carrying: ReadonlySet<string>,
+  asleep: ReadonlySet<string>,
 ): Array<{ memberId: string; mood: MoodKey }> {
   const speaking = new Set([...active.map(b => b.memberId), ...carrying]);
+  const isLunch = minutes >= LUNCH.from && minutes < LUNCH.to;
   const out: Array<{ memberId: string; mood: MoodKey }> = [];
   // The connection is gone (block SW-F, design P18): a grey 「…」 on everybody, and nothing else. Not capped: it is one
   // state of the whole room, and six dots among twenty people would say that the others are there.
@@ -250,14 +254,19 @@ export function persistentMoods(
     if (speaking.has(m.id)) continue;
     if (m.planning && MOOD.planning.chip) {
       out.push({ memberId: m.id, mood: 'planning' });
-    } else if (napsAt(minutes, m.activity) && MOOD.lunch.chip) {
-      out.push({ memberId: m.id, mood: 'lunch' });
+    } else if (asleep.has(m.id) && m.activity === 'resting') {
+      out.push({ memberId: m.id, mood: isLunch ? 'lunch' : 'asleep' });
     }
   }
 
   return out
     .sort((a, b) => (a.mood === b.mood ? compareCodeUnits(a.memberId, b.memberId) : a.mood === 'planning' ? -1 : 1))
     .slice(0, MAX_CHIPS);
+}
+
+/** What a Zz chip says when pointed at or read out; null for the other chips. */
+export function sleepingLabel(mood: MoodKey): string | null {
+  return mood === 'lunch' ? '午休中' : mood === 'asleep' ? '睡着了' : null;
 }
 
 /**

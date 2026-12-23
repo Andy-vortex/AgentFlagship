@@ -94,6 +94,15 @@ test('the chair stays back until its owner has left it, or sits down again', () 
   assert.deepEqual([...holdsAt(holds, 6000).keys()], ['a']);
 });
 
+test('a seat that stays where it is: its owner keeps it for the gesture, sits on, and no chair rolls', () => {
+  const seat = deskSeat(desks[0], room);
+  const other = deskSeat(desks[1], room);
+  const holds = placesKept(new Map([['a', 1000], ['b', 1000]]), new Map([['a', seat], ['b', other]]), desks, 5000, new Set(['a']));
+  assert.deepEqual(holds.get('a'), { spot: seat, until: 6000, chairUntil: null });
+  assert.equal(holds.get('b')!.spot.pose, 'stand', 'everybody else gets up');
+  assert.deepEqual(chairsBack(holds, new Map(), 5500), ['b']);
+});
+
 test('news: rework, failure and arrival once each, nothing on opening', () => {
   const a = team([thread('t1', 'codex', 'REVIEWING')]);
   const b = team([thread('t1', 'codex', 'REWORKING')]);
@@ -138,8 +147,8 @@ test('audience: the nearest few, never the one it is about, nobody who is busy o
 
 test('offline: a 「…」 on everybody in the room and no other chip', () => {
   const off = team([thread('t1', 'codex', 'RUNNING')], false);
-  assert.deepEqual(persistentMoods(off, 730, []), ['claude', 'codex', 'gemini'].map(memberId => ({ memberId, mood: 'offline' })));
-  assert.ok(persistentMoods(team([thread('t1', 'codex', 'RUNNING')]), 600, []).every(c => c.mood !== 'offline'));
+  assert.deepEqual(persistentMoods(off, 730, [], new Set(), new Set()), ['claude', 'codex', 'gemini'].map(memberId => ({ memberId, mood: 'offline' })));
+  assert.ok(persistentMoods(team([thread('t1', 'codex', 'RUNNING')]), 600, [], new Set(), new Set()).every(c => c.mood !== 'offline'));
 });
 
 test('test switch: only well-formed entries, at most twenty', () => {

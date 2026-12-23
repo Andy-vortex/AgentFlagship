@@ -53,7 +53,7 @@ export function useGestures({ members, people, shown, inEpisode, visits, clock, 
   const [track, setTrack] = useState<Track>(() => ({ members, places: placesOf(people), holds: new Map(), now: 0 }));
   if (track.members !== members) {
     const t = clock.now();
-    const fresh = enabled ? placesKept(holdsBetween(track.members, members), track.places, desks, t) : new Map<string, Hold>();
+    const fresh = enabled ? placesKept(holdsBetween(track.members, members), track.places, desks, t, new Set(people.filter(p => p.seatFixed).map(p => p.id))) : new Map<string, Hold>();
     setTrack({ members, places: placesOf(people), holds: new Map([...holdsAt(track.holds, t), ...fresh]), now: t });
   }
   useEffect(() => {

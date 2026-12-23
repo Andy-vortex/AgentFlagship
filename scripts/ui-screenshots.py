@@ -1687,10 +1687,12 @@ def scene_gestures(s):
         expect(bubble).to_have_attribute('data-member', 'codex')
         expect(bubble).to_contain_text('「实现预约接口」')
         did('codex', 'pump', 'cheer')
-        did('chairs', 'roll')  # out from under them as they stand up
+        did('chair:codex', 'back')  # it rolled out from under them, all the way
         s.page.wait_for_timeout(500)
         s.shot(scene, 'office3d-gesture-done-light-1440')
         s.page.wait_for_timeout(5000)
+        chair = [g['what'] for g in s.page.evaluate('() => window.__AO_OFFICE3D_GESTURE_LOG__') if g['id'] == 'chair:codex']
+        assert chair[-2:] == ['back', 'in'], f'the chair rolls back, and in again when codex has gone: {chair}'
         tell('kimi', 'REWORKING', '按验收意见修改')
         did('kimi', 'sleeves')
         s.page.wait_for_timeout(700)
@@ -1698,6 +1700,7 @@ def scene_gestures(s):
         s.page.wait_for_timeout(5000)
         tell('kimi', 'FAILED', '未成功退出')
         did('kimi', 'sweat')
+        did('kimi', 'worried')
         s.page.wait_for_timeout(1500)
         s.shot(scene, 'office3d-gesture-failed-light-1440')
         # The next time those who wait show it: at most a minute after the last.
@@ -1706,6 +1709,30 @@ def scene_gestures(s):
         assert not [g for g in log if g['what'] == 'wave' and g['id'] in ('qwen', 'kimi')], log
         s.page.evaluate('() => { delete window.__AO_OFFICE3D_GESTURE_LOG__; }')
     run_scene(s, 'office3d-gestures', body, console_ok=world_404)
+
+
+def scene_nap(s):
+    """SW-F-R2: the lunch break of a whole team at rest (CROWD, clock 12:30). Whoever has a seat has their eyes shut, whoever
+    found none stands with open eyes, and the Zz are over people with their eyes shut and over nobody else (six at most)."""
+    def body(scene):
+        s.page.evaluate('() => { window.__AO_OFFICE3D_GESTURE_LOG__ = []; }')
+        open_view(s, '3d')
+        wait_3d(s, 9000)
+        s.page.get_by_role('button', name='把镜头转到休息').click()
+        s.page.wait_for_timeout(1500)
+        # At one moment: who has a Zz, whose eyes are shut by what the scene did last with them, and who is there.
+        seen = s.page.evaluate("""() => {
+          const eyes = {};
+          for (const g of window.__AO_OFFICE3D_GESTURE_LOG__) if (g.what.startsWith('eyes-')) eyes[g.id] = g.what;
+          return { shut: Object.keys(eyes).filter(id => eyes[id] === 'eyes-shut'),
+            zz: [...document.querySelectorAll('[data-testid=office3d-mood][data-mood=lunch]')].map(e => e.dataset.member),
+            all: [...document.querySelectorAll('[data-testid=desk-tag]')].map(e => e.dataset.member) };
+        }""")
+        assert len(seen['zz']) == 6 and set(seen['zz']) <= set(seen['shut']), f'a Zz over open eyes: {seen}'
+        assert 6 <= len(seen['shut']) < len(seen['all']), f'whoever stands is awake: {seen}'
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-nap-{theme}-1440'))
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_GESTURE_LOG__; }')
+    run_scene(s, 'office3d-nap', body, console_ok=world_404)
 
 
 def scene_episodes(s):
@@ -1980,6 +2007,11 @@ with sync_playwright() as api:
             ge = Shots(browser, states, None, clock, 'gestures'); pages.append(ge)
             scene_gestures(ge)
             ge.close()
+        if not only or 'office3d-nap' in only:
+            crowd = Kernel('CROWD'); kernels.append(crowd)
+            np = Shots(browser, crowd, None, 'window.__AO_OFFICE3D_CLOCK__ = 750;', 'nap'); pages.append(np)
+            scene_nap(np)
+            np.close()
         if not only or 'office3d-states' in only:
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)
             scene_states(st)

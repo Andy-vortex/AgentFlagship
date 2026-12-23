@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { FURNITURE_MODELS, type Placement } from '../logic/furniture.ts';
-import { deskProps, SEAT_Y, type DeskPlace, type DeskSlot, type RoomPlan } from '../logic/layout.ts';
+import { deskProps, SEAT_Y, type DeskPlace, type DeskSlot, type RoomPlan, type Vec2 } from '../logic/layout.ts';
 import { mixHex } from '../logic/lighting.ts';
 import { approach } from '../logic/motion.ts';
 import type { ScreenTone } from '../logic/members.ts';
@@ -131,6 +131,13 @@ export interface RoomInstances {
 
 /** How far in front of the desk's middle its chair stands: pushed in, somebody on it, rolled back. */
 export const CHAIR_AT = { in: 0.34, seat: 0.5, back: 0.76 } as const;
+export type ChairPlace = keyof typeof CHAIR_AT;
+
+/** Where a chair that is drawn at `chair` stands at `desk`; null: on the way from one place to another. */
+export function chairPlace(chair: THREE.Matrix4, desk: Vec2): ChairPlace | null {
+  const away = Math.hypot(chair.elements[12] - desk.x, chair.elements[14] - desk.z);
+  return (Object.keys(CHAIR_AT) as ChairPlace[]).find(k => Math.abs(CHAIR_AT[k] - away) < 1e-3) ?? null;
+}
 
 /** A chair that moves no further than this rolls; anything else is another chair in its place. */
 const ROLL_MAX = 0.6;

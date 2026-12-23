@@ -10,11 +10,13 @@
 import * as THREE from 'three';
 import { lookupAsset, paletteColor, skinToneOf, type AccessoryModel, type Appearance, type AppearanceEntry, type HandShape, type SkinTone, type WearableShape } from '../logic/appearance.ts';
 import type { Detail } from '../logic/detail.ts';
+import { MAX_HANDOFFS } from '../logic/handoff.ts';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { easeInOutSine } from '../logic/motion.ts';
 import { CHARACTER_MODELS, type CharacterModel } from '../logic/profile.ts';
 import { handParts, mergeParts, modelPart, ornamentParts, part, wearableParts, type Part } from './accessoryShapes.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from './farShapes.ts';
+import { hang, type Hanging } from './hanging.ts';
 import { SKULL_Y, type HeadCover } from './hiddenPieces.ts';
 import { DESK_TOP } from './instancing.ts';
 import { cutMesh } from './meshCuts.ts';
@@ -261,19 +263,13 @@ export function holdInHand(root: THREE.Object3D, model: string, assetKey: string
 const FOLDER_COLOR = '#f2b84b';
 const FOLDER_SIZE = [0.13, 0.17, 0.02] as const;
 
-/** A folder to carry over: with the material of everything worn, so it brings no shader program of its own. */
-export function makeFolder(): { mesh: THREE.Mesh; release: () => void } {
-  const geometry = acquireGeometry('folder', () => mergeParts([part(new THREE.BoxGeometry(...FOLDER_SIZE), FOLDER_COLOR)]));
-  const mesh = new THREE.Mesh(geometry, acquireMaterial());
-  mesh.castShadow = false;
-  mesh.receiveShadow = false;
-  return {
-    mesh,
-    release: () => {
-      releaseGeometry('folder');
-      releaseMaterial();
-    },
-  };
+const FOLDER = {
+  name: 'ao-folder', capacity: MAX_HANDOFFS, geometry: () => mergeParts([part(new THREE.BoxGeometry(...FOLDER_SIZE), FOLDER_COLOR)]),
+} as const;
+
+/** A folder to carry over, on `arm`, the arm bone of somebody in `scene`: all of them are one draw call (scene/hanging.ts). */
+export function hangFolder(scene: THREE.Object3D, arm: THREE.Object3D): Hanging {
+  return hang(scene, FOLDER, arm);
 }
 
 // ---- One person -----------------------------------------------------------------------------------

@@ -6,6 +6,7 @@
 // (test/office3d/gestures.test.ts measures that for every gesture and every moment).
 import * as THREE from 'three';
 import type { Vec2 } from '../logic/layout.ts';
+import type { ChairPlace } from './instancing.ts';
 import { angleDelta, approach, clamp01, easeInOutSine } from '../logic/motion.ts';
 
 export type Gesture = 'pump' | 'cheer' | 'stretch' | 'sleeves' | 'wave' | 'sorry' | 'hop' | 'nod' | 'glance';
@@ -326,9 +327,10 @@ export function playGesture(memberId: string, cue: Cue): boolean {
 /**
  * Test-only: while `window.__AO_OFFICE3D_GESTURE_LOG__` is an array (a browser check sets it before the view opens),
  * everything somebody really begins to do is written into it, so the check sees that a change of the team moved a
- * person (or a chair: `roll`) and not only that a bubble came up. Nothing reads it here.
+ * person and not only that a bubble came up; also the face they have now, whether their eyes are shut, and where the
+ * chair of a desk (`chair:<member>`) came to rest. Nothing reads it here.
  */
-export function noteGesture(id: string, what: Gesture | 'sweat' | 'roll'): void {
+export function noteGesture(id: string, what: Gesture | 'sweat' | 'worried' | 'smiling' | 'eyes-shut' | 'eyes-open' | ChairPlace): void {
   const log = (globalThis as { __AO_OFFICE3D_GESTURE_LOG__?: unknown }).__AO_OFFICE3D_GESTURE_LOG__;
   if (Array.isArray(log)) log.push({ id, what });
 }

@@ -281,6 +281,13 @@ test('queue: one after the other, arms only when standing still, delays kept, ol
   assert.ok(n * 0.1 < GESTURE_SECONDS.pump + GESTURE_SECONDS.wave + GESTURE_SECONDS.hop + 1, `only ${QUEUE_MAX} wait`);
 });
 
+test('arms get longer by half at the very most, in every gesture', () => {
+  const p = emptyPose();
+  let most = 0;
+  for (const g of GESTURES) for (let t = 0; t <= GESTURE_SECONDS[g]; t += 0.01) most = Math.max(most, gesturePose(g, t, p).reach);
+  assert.ok(most > 0.4 && most <= 0.5, String(most));
+});
+
 test('playGesture reaches the listeners of that member and says whether anyone took it', () => {
   const got: Cue[] = [];
   assert.equal(playGesture('nobody', { gesture: 'nod' }), false);
@@ -314,24 +321,35 @@ test('sweat: runs down and starts again, stays put when still, on the side of th
   assert.ok(sweatAt(0.8).size === 1 && sweatAt(0.8).fall > sweatAt(0.4).fall);
   assert.equal(sweatAt(SWEAT_SECONDS - 0.1).size, 0, 'a pause');
   assert.deepEqual(sweatAt(0.7 + SWEAT_SECONDS * 3).fall.toFixed(6), sweatAt(0.7).fall.toFixed(6));
+  const scene = new THREE.Scene();
   const head = new THREE.Object3D();
-  const drop = hangSweat(head);
-  const other = hangSweat(new THREE.Object3D());
-  const mesh = head.children[0] as THREE.Mesh;
-  assert.ok((mesh.geometry.index?.count ?? 0) / 3 <= 100, 'a handful of triangles');
+  scene.add(head);
+  const drop = hangSweat(scene, head);
+  const other = hangSweat(scene, new THREE.Object3D());
+  const mesh = scene.getObjectByName('ao-sweat') as THREE.InstancedMesh;
+  assert.ok(mesh.geometry.getAttribute('position').count / 3 <= 84, 'a handful of triangles');
+  const first = () => {
+    scene.updateMatrixWorld();
+    const m = new THREE.Matrix4();
+    mesh.getMatrixAt(0, m);
+    return m;
+  };
   drop.move(null, 2);
-  assert.equal(mesh.visible, true);
-  assert.equal(mesh.scale.x, STILL_SWEAT.size);
-  assert.ok(mesh.position.x > 0);
+  assert.equal(first().getMaxScaleOnAxis(), STILL_SWEAT.size);
+  assert.deepEqual([mesh.visible, mesh.count], [true, 2]);
+  assert.ok(first().elements[12] > 0);
   drop.move(null, 0.1);
-  assert.ok(mesh.position.x > 0, 'not from ear to ear');
+  assert.ok(first().elements[12] > 0, 'not from ear to ear');
   drop.move(null, -2);
-  assert.ok(mesh.position.x < 0);
+  assert.ok(first().elements[12] < 0);
+  drop.move(SWEAT_SECONDS - 0.1, -2);
+  first();
+  assert.equal(mesh.count, 1, 'nothing drawn in the pause');
   let freed = 0;
   mesh.geometry.addEventListener('dispose', () => { freed++; });
   drop.remove();
-  assert.equal(head.children.length, 0);
   assert.equal(freed, 0, 'somebody else still sweats');
   other.remove();
   assert.equal(freed, 1);
+  assert.equal(scene.getObjectByName('ao-sweat'), undefined);
 });

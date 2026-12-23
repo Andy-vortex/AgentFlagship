@@ -2,6 +2,7 @@
 // reading, a game, the treadmill, watering. Unlike a gesture (scene/gestures.ts) an act is a state: it is there while
 // `ScenePerson.act` says so. `stretch` and `sip` are played once from the moment they appear.
 // Pure; covered by test/office3d/gestures.test.ts.
+import type { Spot } from '../logic/layout.ts';
 import { clamp01 } from '../logic/motion.ts';
 import { aim, bump, clearPose, hold, type GesturePose } from './gestures.ts';
 
@@ -102,9 +103,18 @@ export function actPose(act: Act, t: number, seed: number, out: GesturePose): Ge
   return out;
 }
 
-/** Asleep: the eyes are closed (scene/closedEyes.ts). */
-export function sleeps(act: Act | undefined): boolean {
-  return act === 'nap' || act === 'doze';
+/** Really asleep: the closed eyes go with these, and the Zz over the name tag (block SW-A has the same set in logic/routine.ts). */
+export const SLEEPING_ACTS: ReadonlySet<Act> = new Set<Act>(['doze', 'nap']);
+
+/**
+ * Asleep in the picture. The one answer for the eyes (scene/personBody.ts) and for the Zz over the name tag
+ * (Office3DView.tsx, logic/bubbles.ts persistentMoods), so nobody has one without the other: somebody at an act that is
+ * sleep, or who rests in the lunch break (`napping`) and has a seat; nobody sleeps on their feet or with a folder in the hand.
+ * `stirring`: on the way, making a gesture or cheering at this moment.
+ */
+export function asleepInPicture(p: { act?: Act; napping?: boolean; carrying?: boolean }, pose: Spot['pose'], stirring: boolean): boolean {
+  if (stirring || p.carrying) return false;
+  return p.act ? SLEEPING_ACTS.has(p.act) : !!p.napping && pose === 'sit';
 }
 
 /** Whether the act uses the right hand (a held cup then moves with the arm instead of staying level). */
