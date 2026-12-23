@@ -190,3 +190,12 @@ test('errors: every error code the kernel source can send is in the copy table',
     assert.ok(ui.known, code + ' is sent by the kernel but has no copy in api/errors.ts');
   }
 });
+
+test('errors: a refusal by a position says which limit stopped whom and where to change it', () => {
+  const said = '“小码”的职位“员工”不接受用 @ 直接派活。';
+  for (const code of ['SUPERVISOR_NOT_PERMITTED', 'ORG_ASSIGNMENT_REFUSED']) {
+    const ui = describeFailure('createSession', kernelHttpError(409, { error: said, code }, ''));
+    assert.ok(ui.known && ui.headline.includes(said), ui.headline);
+    assert.match(ui.hint ?? '', /设置 → 团队 → 组织架构/);
+  }
+});

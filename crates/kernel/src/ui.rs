@@ -99,6 +99,7 @@ fn has_src_attribute(attributes: &str) -> bool {
     false
 }
 
+/// The page only ever talks to this kernel: `connect-src` names no outside address.
 fn app_csp(index_html: &str) -> String {
     let mut script = String::from("script-src 'self'");
     for hash in inline_script_hashes(index_html) {
@@ -112,7 +113,7 @@ fn app_csp(index_html: &str) -> String {
         "img-src 'self' data: blob:",
         "font-src 'self' data:",
         "media-src 'self' data: blob:",
-        "connect-src 'self' blob: data: https:",
+        "connect-src 'self' blob: data:",
         "frame-src 'self' blob:",
         "object-src 'none'",
         "base-uri 'none'",
@@ -251,6 +252,13 @@ mod tests {
         assert_eq!(inline_script_hashes(mixed), vec![expected.clone()]);
         assert_eq!(app_csp(&crlf), app_csp(lf));
         assert!(app_csp(&crlf).contains(&expected));
+    }
+
+    #[test]
+    fn the_app_page_connects_only_to_its_own_origin() {
+        let csp = app_csp("<html></html>");
+        let connect: Vec<&str> = csp.split("; ").filter(|d| d.starts_with("connect-src")).collect();
+        assert_eq!(connect, ["connect-src 'self' blob: data:"]);
     }
 
     #[test]

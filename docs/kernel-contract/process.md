@@ -155,7 +155,7 @@ When `AGENT_OFFICE_UI_DIST` (or the `uiDistDir` option) names a folder with `ind
 - `Cache-Control`: `no-cache, no-store, must-revalidate` for `.html`, `public, max-age=31536000, immutable` otherwise. `Content-Type` from a fixed extension table, else `application/octet-stream`.
 - `Content-Security-Policy` on every file:
   - `preview-frame.html`: `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'`.
-  - everything else: `default-src 'self'; script-src 'self' <'sha256-…' of each inline <script> in index.html, computed at start>; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' blob: data: https:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
+  - everything else: `default-src 'self'; script-src 'self' <'sha256-…' of each inline <script> in index.html, computed at start>; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' blob: data:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
 
 ## MCP stdio mode
 

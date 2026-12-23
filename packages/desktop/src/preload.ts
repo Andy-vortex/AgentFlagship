@@ -22,7 +22,6 @@ const platform: 'macos' | 'windows' | 'linux' =
 
 contextBridge.exposeInMainWorld('agentOfficeDesktop', {
   platform,
-  arch: process.arch,
   getKernelSession: (): Promise<string> => ipcRenderer.invoke('desktop:kernel-session'),
   selectWorkspaceDirectory: (): Promise<string | null> =>
     ipcRenderer.invoke('desktop:select-workspace'),
