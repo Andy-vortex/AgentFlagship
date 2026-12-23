@@ -1,0 +1,212 @@
+// Tests for the turn a scheduled task begins (rework O4c-R): nobody is sent to work in it before
+// the user approved its plan.
+
+use serde_json::{Value, json};
+
+use super::super::exit_confirm::test_state_in;
+use super::super::local_run_tests::{Fixture, proposal};
+use super::super::plan_revise::{CardRequest, revise};
+use super::super::plans::{UserRequest, propose};
+use super::super::{chat, direct};
+use super::*;
+use crate::db;
+use crate::mcp::tools::dispatch_worker;
+
+const SCHEDULED: &str = r#"{"kind":"schedule","scheduleId":"sch_gone","name":"早会"}"#;
+
+async fn sql(f: &Fixture, text: String) {
+    f.state.db.call(move |conn| Ok(conn.execute_batch(&text)?)).await.unwrap();
+}
+
+/// The fixture's session after a scheduled task said `m_user` and plan approval was switched off.
+/// There is no such task (any more): what holds is the mark on the message.
+async fn scheduled_turn(label: &str) -> Fixture {
+    let f = Fixture::new(label).await;
+    sql(&f, format!("UPDATE messages SET source_json = '{SCHEDULED}'; UPDATE sessions SET require_plan_approval = 0;")).await;
+    f
+}
+
+async fn waits(f: &Fixture) -> bool {
+    let sid = f.session.clone();
+    f.state.db.call(move |conn| waits_for_user(conn, &sid)).await.unwrap()
+}
+
+fn work() -> Value {
+    json!({"agent_id": "codex", "task_title": "改说明", "execution_spec": "改说明", "target_files": ["说明.txt"]})
+}
+
+// B1, path A: planned from a scheduled message, the plan waits although the session no longer asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_plan_waits_with_approval_switched_off() {
+    let f = scheduled_turn("turn-plan").await;
+    propose(&f.state, proposal(&f)).await.unwrap();
+    assert!(f.state.orchestrator.registry().all().is_empty(), "nobody is sent to work");
+    let sid = f.session.clone();
+    let messages = f.state.db.call(move |conn| repo::list_messages(conn, &sid)).await.unwrap();
+    let plans: Vec<_> =
+        messages.iter().filter(|m| m["planPayload"].is_object()).map(|m| (&m["type"], &m["planPayload"]["status"])).collect();
+    assert_eq!(plans, [(&json!("PLAN_APPROVAL_CARD"), &json!("PENDING"))]);
+    f.end().await;
+}
+
+// B1, path B: over MCP nobody is sent to work before the user approved, and somebody is after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_sends_nobody_to_work_before_the_user_approved() {
+    let f = scheduled_turn("turn-mcp").await;
+    let refused = dispatch_worker(&f.state, &work(), &f.session).await.unwrap_err();
+    assert_eq!(refused.code, Some("SCHEDULED_TURN_NEEDS_APPROVAL"));
+    assert_eq!(refused.message, "这一轮是定时任务发起的，要等你批准方案后才能派活（SCHEDULED_TURN_NEEDS_APPROVAL）");
+    f.card("plan_a", json!({})).await;
+    assert!(dispatch_worker(&f.state, &work(), &f.session).await.is_err(), "a waiting plan is no approval");
+    assert!(f.state.orchestrator.registry().all().is_empty());
+    f.card("plan_a2", json!({"status": "APPROVED"})).await;
+    dispatch_worker(&f.state, &work(), &f.session).await.unwrap();
+    assert_eq!(f.state.orchestrator.registry().all().len(), 1);
+    f.end().await;
+}
+
+// B1: another kernel (or MCP process) on the same folder knows it from the file alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mark_outlives_the_kernel() {
+    let f = scheduled_turn("turn-restart").await;
+    let next = test_state_in(&f.data, crate::pty::PtyManager::new);
+    assert_eq!(next.db.call(settle_cut_off).await.unwrap(), 0);
+    let refused = dispatch_worker(&next, &work(), &f.session).await.unwrap_err();
+    assert_eq!(refused.code, Some(NEEDS_APPROVAL));
+    let sid = f.session.clone();
+    assert!(next.db.call(move |conn| waits_for_user(conn, &sid)).await.unwrap());
+    tokio::task::spawn_blocking(move || next.db.close()).await.unwrap();
+    f.end().await;
+}
+
+// B1: where a scheduled turn ends, and which plan of it counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_turn_lasts_until_the_user_speaks_in_person() {
+    let f = Fixture::new("turn-ends").await;
+    let say = async |id: &str, content: &str, source: &str| {
+        let text = format!(
+            "INSERT INTO messages (id, session_id, sender_id, type, content, attachments_json, source_json, timestamp)
+             VALUES ('{id}', '{}', 'user', 'USER_TEXT', '{content}', '[]', {source}, 1);",
+            f.session
+        );
+        sql(&f, text).await;
+    };
+    assert!(!waits(&f).await, "the user's own message");
+    say("m_task", "汇报一下进度", &format!("'{SCHEDULED}'")).await;
+    assert!(waits(&f).await, "no plan yet");
+    let origin = |status: &str| json!({"originMessageId": "m_task", "status": status});
+    f.card("other", json!({"status": "APPROVED"})).await;
+    assert!(waits(&f).await, "the approval of another turn does not count");
+    for status in ["PENDING", "REVISION_REQUESTED", "CANCELLED", "APPROVED"] {
+        f.card(&format!("p_{status}"), origin(status)).await;
+        assert_eq!(waits(&f).await, status != "APPROVED", "{status}");
+    }
+    say("m_note", "修改意见：再细一点", "NULL").await;
+    assert!(!waits(&f).await, "a note ends nothing");
+    f.card("p_next", origin("PENDING")).await;
+    assert!(waits(&f).await, "the next stage or a revision waits again");
+    say("m_note2", "修改意见：再细一点", "NULL").await;
+    assert!(waits(&f).await, "a note is no approval");
+    f.card("p_auto", origin("APPROVED")).await;
+    sql(&f, "UPDATE messages SET type = 'SUPERVISOR_PLAN' WHERE id = 'msg_p_auto';".into()).await;
+    assert!(waits(&f).await, "a plan that started by itself is not approved by the user");
+    say("m_own", "你好", "NULL").await;
+    assert!(!waits(&f).await, "the user speaks: a turn of their own");
+    sql(&f, "UPDATE messages SET planning_open = 1 WHERE id = 'm_task';".into()).await;
+    assert!(waits(&f).await, "the scheduled turn is still being planned");
+    sql(&f, "UPDATE messages SET planning_open = 0;".into()).await;
+    say("m_damaged", "汇报", "'not json'").await;
+    assert!(waits(&f).await, "a damaged mark is a mark");
+    f.end().await;
+}
+
+// B1: revising a scheduled plan is planning for that turn again, and its new plan waits too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revision_belongs_to_the_scheduled_turn() {
+    let f = scheduled_turn("turn-revise").await;
+    f.card("plan_a", json!({})).await;
+    sql(
+        &f,
+        "CREATE TEMP TABLE seen (n); CREATE TEMP TRIGGER watch AFTER UPDATE OF planning_open ON messages BEGIN
+           INSERT INTO seen VALUES (NEW.planning_open); END;"
+            .into(),
+    )
+    .await;
+    let request = CardRequest { plan_id: "plan_a".into(), message_id: None, text: Some("再细一点".into()) };
+    revise(&f.state, &f.session, request).await.unwrap();
+    let opened: Option<i64> = f.state.db.call(|conn| Ok(conn.query_row("SELECT max(n) FROM seen", [], |r| r.get(0))?)).await.unwrap();
+    assert_eq!(opened, Some(1), "it counted as planning meanwhile");
+    assert!(waits(&f).await);
+    assert!(dispatch_worker(&f.state, &work(), &f.session).await.is_err());
+    f.end().await;
+}
+
+// B1: a scheduled sentence neither approves, nor compacts, nor names a member, whatever got it here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_message_only_ever_plans() {
+    let f = scheduled_turn("turn-words").await;
+    f.card("plan_a", json!({})).await;
+    for content in ["确认方案", "/compact", "@codex 改说明"] {
+        let request = UserRequest { content: content.into(), scheduled: true, ..UserRequest::default() };
+        let refused = chat::orchestrate(&f.state, &f.session, request, Vec::new(), "m_user").await.unwrap_err();
+        assert_eq!(refused, "定时任务不能替你确认方案，也不能点名成员直接派活", "{content}");
+    }
+    assert_eq!(f.plan("plan_a").await["status"], "PENDING");
+    assert!(f.state.orchestrator.registry().all().is_empty());
+    f.end().await;
+}
+
+// B1: resuming a run needs the user's approval of its plan; nothing a scheduled turn leaves behind has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_of_an_unapproved_scheduled_plan_cannot_be_resumed() {
+    let f = scheduled_turn("turn-resume").await;
+    f.card("plan_a", json!({})).await;
+    f.approve("plan_a").await.unwrap();
+    let run = f.run("run_plan_a").await.unwrap();
+    let approved = |run: Value| f.state.db.call(move |conn| Ok(super::super::recovery::assert_approved(conn, &run).map(|_| ())));
+    approved(run.clone()).await.unwrap().unwrap();
+    for status in ["PENDING", "REVISION_REQUESTED", "CANCELLED"] {
+        sql(
+            &f,
+            format!("UPDATE messages SET plan_payload_json = json_set(plan_payload_json, '$.status', '{status}') WHERE id = 'msg_plan_a';"),
+        )
+        .await;
+        assert!(approved(run.clone()).await.unwrap().is_err(), "{status}");
+    }
+    f.end().await;
+}
+
+// M2: a turn the end of the kernel cut off says so on its run; one that has its plan does not.
+#[test]
+fn turns_cut_off_by_the_end_of_the_kernel_say_so() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    db::run_migrations(&conn, db::MIGRATIONS).unwrap();
+    conn.execute_batch(&format!(
+        r#"INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, created_at, updated_at) VALUES ('s', 't', '', 'claude', 1, 1);
+        INSERT INTO schedules (id, session_id, name, content, spec_json, next_run_at, created_at, updated_at) VALUES ('sch', 's', 'n', 'c', '{{}}', 1, 1, 1);
+        INSERT INTO messages (id, session_id, sender_id, type, content, timestamp, source_json, planning_open) VALUES
+          ('m1', 's', 'user', 'USER_TEXT', 'c', 1, '{SCHEDULED}', 1), ('m2', 's', 'user', 'USER_TEXT', 'c', 1, '{SCHEDULED}', 2), ('m3', 's', 'user', 'USER_TEXT', 'c', 1, '{SCHEDULED}', 0);
+        INSERT INTO messages (id, session_id, sender_id, type, content, timestamp, plan_payload_json) VALUES
+          ('p2', 's', 'claude', 'PLAN_APPROVAL_CARD', 'c', 1, '{{"originMessageId":"m2","status":"PENDING"}}');
+        INSERT INTO schedule_runs (id, schedule_id, run_number, trigger, scheduled_for, status, message_id, started_at, created_at) VALUES
+          ('r1', 'sch', 1, 'scheduled', 1, 'posted', 'm1', 1, 1), ('r2', 'sch', 2, 'scheduled', 2, 'posted', 'm2', 1, 1), ('r3', 'sch', 3, 'scheduled', 3, 'posted', 'm3', 1, 1);"#
+    ))
+    .unwrap();
+    assert_eq!(settle_cut_off(&mut conn).unwrap(), 1);
+    let run = |id: &str| crate::schedule::store::run(&conn, id).unwrap();
+    assert_eq!(run("r1")["reason"], "已经发出，但主控没能完成规划：应用在规划途中退出了。请到会话里重新发送。");
+    assert_eq!((&run("r2")["reasonCode"], &run("r3")["reasonCode"]), (&Value::Null, &Value::Null));
+    let open: i64 = conn.query_row("SELECT sum(planning_open) FROM messages", [], |r| r.get(0)).unwrap();
+    assert_eq!(open, 0);
+}
+
+// M1: prompts and memory say that a scheduled task speaks, not the user.
+#[test]
+fn a_scheduled_message_is_never_the_users_voice() {
+    let who = speaker(&json!({ "source": source("sch", "早会") })).unwrap();
+    assert_eq!(who, "定时任务「早会」（由用户设定）");
+    assert_eq!(speaker(&json!({ "source": read_source("not json") })).as_deref(), Some("定时任务（由用户设定）"));
+    assert_eq!(speaker(&json!({ "senderName": "定时任务·早会" })), None, "a name proves nothing");
+    assert_eq!(direct::heading(Some(&who), "用户指令"), "[定时任务「早会」（由用户设定）到点发来的话，用户此刻不在说话]");
+    assert_eq!(direct::heading(None, "用户指令"), "[用户指令]");
+}

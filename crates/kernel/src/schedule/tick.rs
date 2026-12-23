@@ -18,6 +18,7 @@ use super::occurrence::{HostZone, Zone, next_after};
 use super::store::{self, Outcome, Schedule};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::plans::UserRequest;
+use crate::orchestrator::scheduled_turn;
 use crate::server::Shared;
 use crate::{logging, repo, util};
 
@@ -49,6 +50,11 @@ pub async fn start(state: &Shared) {
     match state.db.call(|conn| Ok(store::mark_stopped_before_start(conn)?)).await {
         Ok(0) => {}
         Ok(runs) => logging::warn("SCHEDULE", "有定时任务的消息已发出但没有开始规划，不会重发", json!({ "runs": runs })),
+        Err(error) => logging::error("SCHEDULE", "无法核对上次的定时任务", json!({ "error": error.message })),
+    }
+    match state.db.call(scheduled_turn::settle_cut_off).await {
+        Ok(0) => {}
+        Ok(runs) => logging::warn("SCHEDULE", "有定时任务在规划途中被中断，不会重发", json!({ "runs": runs })),
         Err(error) => logging::error("SCHEDULE", "无法核对上次的定时任务", json!({ "error": error.message })),
     }
     let weak = Arc::downgrade(state);
@@ -241,7 +247,7 @@ async fn attempt(state: &Shared, id: &str, moment: &Moment, mode: Mode) -> ApiRe
     let (at, content, session_id) = (moment.clone(), seen.content.clone(), seen.session_id.clone());
     let Some(mut settled) = state.db.call(move |conn| settle(conn, &seen, &facts, &at, mode)).await? else { return Ok(None) };
     if let Some(posted) = settled.posted.take() {
-        let request = UserRequest { content, skill_name: None, target_agent_id: None, thinking_mode: None, disable_prerequisites: false };
+        let request = UserRequest { content, scheduled: true, ..UserRequest::default() };
         crate::routes::begin_turn(state, session_id, request, Vec::new(), &posted.message, !posted.plan_only);
         let begun = util::now_ms();
         let run = state.db.call(move |conn| Ok(store::mark_started(conn, &posted.run_id, begun)?)).await;
@@ -256,9 +262,14 @@ async fn attempt(state: &Shared, id: &str, moment: &Moment, mode: Mode) -> ApiRe
 fn announce(state: &Shared, settled: &Settled) {
     let Some(s) = &settled.schedule else { return };
     for run in &settled.runs {
-        state.hub.broadcast(&json!({ "type": "SCHEDULE_RUN_ADDED", "sessionId": s.session_id, "run": run }));
+        announce_run(state, run, s);
     }
     state.hub.broadcast(&updated(s));
+}
+
+/// A run row that is new or says more than before.
+pub fn announce_run(state: &Shared, run: &Value, s: &Schedule) {
+    state.hub.broadcast(&json!({ "type": "SCHEDULE_RUN_ADDED", "sessionId": s.session_id, "run": run }));
 }
 
 /// The `SCHEDULE_UPDATED` event of a task that exists.
@@ -345,9 +356,11 @@ fn post(
             content: s.content.clone(),
             attachments: Vec::new(),
             skill_used: directive.explicit_skill_name,
+            source: Some(scheduled_turn::source(&s.id, &s.name)),
         },
     )?;
     let message_id = message["id"].as_str().unwrap_or_default().to_string();
+    scheduled_turn::open(tx, &message_id)?;
     let run = store::record(tx, &s.id, trigger, slot, &Outcome::Posted { message_id }, moment.now)?;
     out.posted = Some(Posted { run_id: run["id"].as_str().unwrap_or_default().to_string(), message, plan_only: directive.plan_only });
     out.runs.push(run);

@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::model::Reason;
 use super::occurrence::MINUTE_MS;
 use crate::error::ApiResult;
+use crate::orchestrator::chat::is_compact_command;
 use crate::orchestrator::{ACTIVE_THREAD_STATUSES, intent, skill_use, store as turns};
 use crate::repo;
 use crate::server::Shared;
@@ -63,7 +64,12 @@ pub fn approval_off(session: &Value) -> Option<Reason> {
     (session["requirePlanApproval"] != true).then_some(Reason::ApprovalOff)
 }
 
-/// G2–G5: what the sentence itself may not be.
+/// G2–G5: what the sentence itself may not be. The routes hand over the text as it is stored
+/// (`words::plain`), and the loop reads that same text.
+///
+/// Of the three looks for an approval phrase the last, at the goal, finds everything the other two
+/// do: an exact phrase holds no `/skill:`, no `@` and no `/plan`, so its goal is the phrase itself.
+/// They stay so that a change of how goals are read cannot open this gate.
 pub fn refused_text(content: &str, facts: &Facts) -> Option<Reason> {
     let directive = facts.directive(content);
     let goal = directive.clean_content.as_str();
@@ -76,6 +82,9 @@ pub fn refused_text(content: &str, facts: &Facts) -> Option<Reason> {
     }
     if directive.target_agent_id.is_some() {
         return Some(Reason::DirectMention);
+    }
+    if is_compact_command(goal) {
+        return Some(Reason::Compact);
     }
     (!facts.skill_ok).then_some(Reason::SkillNotGranted)
 }

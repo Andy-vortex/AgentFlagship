@@ -91,8 +91,12 @@ export const ORG_OBJECTS = [
 ];
 /** The organization's tables, in an order that drops a table before the one it refers to. */
 export const ORG_TABLES = ['org_members', 'org_positions', 'org_departments', 'org_settings'];
-/** Schema version 12 (scheduled tasks, Rust kernel only): the objects it adds, as `type | name` in schema() order. */
+/** What schema version 12 adds to the columns of the `messages` table, as sqlite_master shows it. */
+const MESSAGE_COLUMNS = ', source_json TEXT, planning_open INTEGER NOT NULL DEFAULT 0';
+/** Schema version 12 (scheduled tasks, Rust kernel only): what it adds, as `type | name` in schema() order, the two columns first. */
 export const SCHEDULE_OBJECTS = [
+  'columns | messages.source_json, messages.planning_open',
+  'index | messages_planning_open',
   'index | schedule_runs_posted_slot',
   'index | schedules_session',
   'index | sqlite_autoindex_schedule_runs_1',
@@ -155,7 +159,7 @@ export const WORLD_TABLES = [
  * schema() split into the TypeScript version 6 base objects (`base`), the version 7 objects (`v7`
  * and `added`), the version 8 and 11 local-folder object names (`local`), the version 9 world object
  * names (`world9`), the version 10 organization object names (`org`), and the version 12 scheduled
- * task object names (`schedule`).
+ * task object names (`schedule`). `messages` is in `base` without the two columns version 12 adds.
  */
 export function splitV7(rows: string[]): { base: string[]; v7: string[]; added: string[]; local: string[]; world9: string[]; org: string[]; schedule: string[] } {
   const v7 = rows.filter(row => V7_OBJECTS.includes(objectName(row)));
@@ -163,7 +167,9 @@ export function splitV7(rows: string[]): { base: string[]; v7: string[]; added: 
   const world9 = rows.filter(row => WORLD_V9_OBJECTS.includes(objectName(row))).map(objectName);
   const org = rows.filter(row => ORG_OBJECTS.includes(objectName(row))).map(objectName);
   const schedule = rows.filter(row => SCHEDULE_OBJECTS.includes(objectName(row))).map(objectName);
-  const base = rows.filter(
+  const grown = (row: string) => objectName(row) === 'table | messages' && row.includes(MESSAGE_COLUMNS);
+  if (rows.some(grown)) schedule.unshift(SCHEDULE_OBJECTS[0]);
+  const base = rows.map(row => grown(row) ? row.replace(MESSAGE_COLUMNS, '') : row).filter(
     row => !V7_OBJECTS.includes(objectName(row)) && !LOCAL_OBJECTS.includes(objectName(row)) && !WORLD_V9_OBJECTS.includes(objectName(row)) && !ORG_OBJECTS.includes(objectName(row)) && !SCHEDULE_OBJECTS.includes(objectName(row)),
   );
   return { base, v7, added: v7.map(objectName), local, world9, org, schedule };

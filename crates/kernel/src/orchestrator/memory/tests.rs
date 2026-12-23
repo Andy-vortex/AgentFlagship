@@ -336,3 +336,34 @@ fn search_tokens_work_is_linear() {
         assert_eq!(got, want, "{name}");
     }
 }
+
+// O4c-R M1: memory tells what a scheduled task said from what the user said, in the recent lines,
+// in the recall across sessions and in the compacted summary, also when that is compacted again.
+#[test]
+fn a_scheduled_message_is_remembered_as_one() {
+    let said = json!({"id": "m1", "type": "USER_TEXT", "senderId": "user", "senderName": "定时任务·早会", "content": "汇报一下进度",
+        "timestamp": 1_772_442_000_000_i64, "source": {"kind": "schedule", "scheduleId": "sch_1", "name": "早会"}});
+    let line = conversation_line(&said, 240, 240).unwrap();
+    assert!(line.ends_with("定时任务「早会」（由用户设定）: 汇报一下进度") && !line.contains("指挥官"), "{line}");
+    let first = rolling_summary(None, &[&said], 3600);
+    let again = rolling_summary(Some(&first), &[], 3600);
+    for summary in [&first, &again] {
+        let goals = summary.split("## 2.").next().unwrap();
+        assert!(goals.contains("定时任务「早会」（由用户设定）: 汇报一下进度"), "{summary}");
+    }
+    let block = context(&ContextInput {
+        threads: &[],
+        messages: &[],
+        exclude_message_id: None,
+        role: Role::Supervisor,
+        rolling_summary: None,
+        memories: &[],
+        query: None,
+        context_window: None,
+        cross_session: &[(said.clone(), Some("旧会话".into()))],
+        mcp_tools_available: false,
+        now_ms: 1_772_442_000_001,
+    });
+    assert!(block.contains("[《旧会话》] 定时任务「早会」（由用户设定）: 汇报一下进度"), "{block}");
+    assert!(!block.contains("指挥官"), "{block}");
+}

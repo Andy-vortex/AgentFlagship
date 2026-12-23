@@ -19,7 +19,7 @@ use super::graph::{self, GraphOptions};
 use super::intent::is_exact_plan_approval;
 use super::planner::{self, DraftError, PlanInput, Stream, find_agent, total_limit_draft};
 use super::store::{self, MessagePatch};
-use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, routing};
+use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, routing, scheduled_turn};
 use crate::error::ApiError;
 use crate::server::Shared;
 use crate::{repo, util};
@@ -80,6 +80,9 @@ pub struct UserRequest {
     pub target_agent_id: Option<String>,
     pub thinking_mode: Option<String>,
     pub disable_prerequisites: bool,
+    /// A scheduled task says it for the user: it is planned like `/plan`, so the plan waits for the
+    /// user whatever the session's setting becomes meanwhile (`scheduled_turn`).
+    pub scheduled: bool,
 }
 
 /// `emitSupervisorTerminal`.
@@ -246,12 +249,17 @@ pub(super) fn has_active_threads(conn: &Connection, session: &str) -> Result<boo
 }
 
 /// `handleUserMessage` after the user message is stored: plans the directive and reports a
-/// failure as an `ERROR` event.
+/// failure as an `ERROR` event, that of a scheduled turn also on its run row.
 pub fn spawn_directive(state: Shared, session: String, request: UserRequest, attachments: Vec<Value>, message_id: String) {
+    let planning = request.scheduled.then(|| scheduled_turn::Planning::new(&state, &message_id));
     tokio::spawn(async move {
         if let Err(message) = super::chat::orchestrate(&state, &session, request, attachments, &message_id).await {
             state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": session}));
+            if planning.is_some() {
+                scheduled_turn::failed(&state, &message_id, &message).await;
+            }
         }
+        drop(planning);
     });
 }
 
@@ -283,9 +291,17 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     } else {
         graph::validate(&draft.proposed_tasks, GraphOptions { strict: draft.graph_version == Some(1), full_plan: false })?
     };
-    let sid0 = p.session_id.clone();
-    let current = state.db.call(move |conn| repo::get_session(conn, &sid0)).await.map_err(msg)?;
-    let awaiting = current.as_ref().is_none_or(|s| s["requirePlanApproval"] != false) || p.require_approval || tasks.is_empty();
+    let (sid0, origin) = (p.session_id.clone(), p.origin_message_id.clone());
+    let (current, scheduled) = state
+        .db
+        .call(move |conn| Ok((repo::get_session(conn, &sid0)?, scheduled_turn::is_scheduled(conn, &origin)?)))
+        .await
+        .map_err(msg)?;
+    let awaiting = current.as_ref().is_none_or(|s| s["requirePlanApproval"] != false)
+        || p.require_approval
+        // Said by the stored message itself, whoever called.
+        || scheduled
+        || tasks.is_empty();
     let (approval, hold) = match (&current, awaiting) {
         (Some(session), false) => {
             let workspace = session["workspacePath"].as_str().unwrap_or_default();

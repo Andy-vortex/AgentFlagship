@@ -393,6 +393,7 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
         target_agent_id: request.target_agent_id.clone(),
         thinking_mode: request.thinking_mode.clone(),
         disable_prerequisites: request.disable_prerequisites.unwrap_or(false),
+        scheduled: false,
     };
     let skill_used = parsed.explicit_skill_name.clone();
     let (message, attachments) = state
@@ -413,6 +414,7 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
                     content,
                     attachments: attachments.clone(),
                     skill_used,
+                    source: None,
                 },
             )?;
             Ok((message, attachments))
@@ -584,6 +586,7 @@ async fn stop_all(State(state): State<Shared>, Path(id): Path<String>) -> ApiRes
                     content: "已紧急终止当前会话全部活跃执行线程。".into(),
                     attachments: Vec::new(),
                     skill_used: None,
+                    source: None,
                 },
             )?;
             let session = repo::set_plan_status(conn, &id, "IDLE")?;

@@ -87,7 +87,7 @@ pub const MIGRATIONS: &[Migration] = &[
 ];
 
 /// Adds a column only when the table lacks it (`ensureColumn` in the TypeScript kernel).
-fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> rusqlite::Result<()> {
+pub(crate) fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let exists = stmt.query_map([], |row| row.get::<_, String>(1))?.flatten().any(|name| name == column);
     if !exists {

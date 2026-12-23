@@ -881,6 +881,9 @@
         "skillUsed": {
           "type": "string"
         },
+        "source": {
+          "$ref": "#/$defs/MessageSource"
+        },
         "planPayload": {
           "$ref": "#/$defs/PlanPayload"
         },
@@ -1704,6 +1707,25 @@
       "required": [
         "targetKind",
         "modelId"
+      ]
+    },
+    "MessageSource": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "schedule"
+        },
+        "scheduleId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "scheduleId",
+        "name"
       ]
     },
     "ModelRouteDecision": {
@@ -2988,6 +3010,7 @@
                 "direct_mention",
                 "revision_prefix",
                 "skill_not_granted",
+                "compact_command",
                 "busy_planning",
                 "busy_executing",
                 "busy_pending_plan",
@@ -2995,7 +3018,8 @@
                 "missed",
                 "cost_unconfirmed",
                 "post_failed",
-                "stopped_before_start"
+                "stopped_before_start",
+                "turn_failed"
               ]
             },
             {

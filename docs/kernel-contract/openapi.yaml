@@ -2546,6 +2546,7 @@ paths:
                           - "direct_mention"
                           - "revision_prefix"
                           - "skill_not_granted"
+                          - "compact_command"
                           - "busy_planning"
                           - "busy_executing"
                           - "busy_pending_plan"
@@ -2554,6 +2555,7 @@ paths:
                           - "cost_unconfirmed"
                           - "post_failed"
                           - "stopped_before_start"
+                          - "turn_failed"
                 x-codes:
                   - "SCHEDULE_CONTENT_REFUSED"
                   - "SCHEDULE_LIMIT"
@@ -3925,7 +3927,7 @@ paths:
       x-source: "packages/shared/src/schedule.ts"
       x-events:
         - "SCHEDULE_UPDATED"
-      description: "Creates a task that posts content to the session as the user's message whenever spec falls due. Checks in this order: the request (400 INVALID_SCHEDULE with path, the refused field, and specError for spec; costAck must be true); the session exists; the session asks for plan approval (409 SCHEDULE_SESSION_APPROVAL_OFF); content is no approval phrase, no plan revision, names no member with @ and no skill the project did not grant (409 SCHEDULE_CONTENT_REFUSED with reasonCode); 5 tasks per session and 20 enabled in all (409 SCHEDULE_LIMIT). The same checks run again before every posting. Only the user creates tasks: no MCP tool does, and members never get the session token."
+      description: "Creates a task that posts content to the session as the user's message (with source) whenever spec falls due. Checks in this order: the request (400 INVALID_SCHEDULE with path, the refused field, and specError for spec; costAck must be true); the session exists; the session asks for plan approval (409 SCHEDULE_SESSION_APPROVAL_OFF); content is no approval phrase, no plan revision, names no member with @ and no skill the project did not grant, and is not the command that compacts the memory (409 SCHEDULE_CONTENT_REFUSED with reasonCode); 5 tasks per session and 20 enabled in all (409 SCHEDULE_LIMIT). The same checks run again before every posting. Only the user creates tasks: no MCP tool does, and members never get the session token."
       parameters:
         - name: "id"
           in: "path"
@@ -3999,6 +4001,7 @@ paths:
                           - "direct_mention"
                           - "revision_prefix"
                           - "skill_not_granted"
+                          - "compact_command"
                           - "busy_planning"
                           - "busy_executing"
                           - "busy_pending_plan"
@@ -4007,6 +4010,7 @@ paths:
                           - "cost_unconfirmed"
                           - "post_failed"
                           - "stopped_before_start"
+                          - "turn_failed"
                 x-codes:
                   - "SCHEDULE_CONTENT_REFUSED"
                   - "SCHEDULE_LIMIT"
@@ -5715,6 +5719,8 @@ components:
             $ref: "#/components/schemas/Attachment"
         skillUsed:
           type: "string"
+        source:
+          $ref: "#/components/schemas/MessageSource"
         planPayload:
           $ref: "#/components/schemas/PlanPayload"
         linkedThreadId:
@@ -5731,6 +5737,20 @@ components:
         - "content"
         - "attachments"
         - "timestamp"
+    MessageSource:
+      type: "object"
+      description: "Who said a USER_TEXT when it was not the user in person: a scheduled task. Stored with the message, so it stays when the task is deleted. Absent for what the user typed."
+      properties:
+        kind:
+          const: "schedule"
+        scheduleId:
+          type: "string"
+        name:
+          type: "string"
+      required:
+        - "kind"
+        - "scheduleId"
+        - "name"
     CliStoreItem:
       type: "object"
       properties:
@@ -9276,6 +9296,7 @@ components:
                 - "direct_mention"
                 - "revision_prefix"
                 - "skill_not_granted"
+                - "compact_command"
                 - "busy_planning"
                 - "busy_executing"
                 - "busy_pending_plan"
@@ -9284,6 +9305,7 @@ components:
                 - "cost_unconfirmed"
                 - "post_failed"
                 - "stopped_before_start"
+                - "turn_failed"
             - type: "null"
         reason:
           anyOf:

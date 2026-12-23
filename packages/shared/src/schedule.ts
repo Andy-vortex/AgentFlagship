@@ -126,6 +126,7 @@ export const SCHEDULE_REASON_CODES = [
   'direct_mention',       // G3: the sentence names a member with @ (direct dispatch)
   'revision_prefix',      // G4: the sentence starts as a plan revision
   'skill_not_granted',    // G5: a named skill is not granted for the project
+  'compact_command',      // the sentence is the command that compacts the session's memory
   'busy_planning',        // G6: the session is planning
   'busy_executing',       // G6: the session is executing
   'busy_pending_plan',    // G6: a plan card waits for the user's confirmation
@@ -134,6 +135,7 @@ export const SCHEDULE_REASON_CODES = [
   'cost_unconfirmed',     // ruling 2: the supervisor changed, the user must confirm again
   'post_failed',          // the sentence could not be posted
   'stopped_before_start', // the app stopped after posting, before planning started
+  'turn_failed',          // posted, but its planning (or the direct answer) broke off with an error
 ] as const;
 export type ScheduleReasonCode = (typeof SCHEDULE_REASON_CODES)[number];
 
@@ -187,7 +189,9 @@ export interface ScheduleRunView {
   status: ScheduleRunStatus;
   /**
    * Null for a posted run, except 'stopped_before_start' (posted, but the app stopped before
-   * planning started; written when the app starts again). Never null for the other statuses.
+   * planning started; written when the app starts again) and 'turn_failed' (posted, but its planning
+   * broke off: `reason` ends with the error the session was told; written when that happens, or at
+   * the next start when the app stopped meanwhile). Never null for the other statuses.
    */
   reasonCode: ScheduleReasonCode | null;
   /** Plain-language reason for the user; null exactly when reasonCode is null. */
@@ -248,11 +252,18 @@ export const SCHEDULE_ROUTES = {
 } as const;
 export type ScheduleRouteName = keyof typeof SCHEDULE_ROUTES;
 
+/**
+ * Why `dispatch_worker` (MCP) refuses while the session is in a turn a scheduled task began and the
+ * user has not approved that turn's plan, whatever the session's plan approval setting says. The
+ * turn lasts until the user's next message in person. The answer's text carries the code.
+ */
+export const SCHEDULED_TURN_NEEDS_APPROVAL = 'SCHEDULED_TURN_NEEDS_APPROVAL';
+
 /** Every `code` a schedule route can answer with (besides the common 401, 403, SESSION_NOT_FOUND and 500). */
 export const SCHEDULE_ERROR_CODES = [
   'INVALID_SCHEDULE',              // 400, with `path` (the field) and, for `spec`, `specError` (a ScheduleSpecError)
   'SCHEDULE_NOT_FOUND',            // 404
-  'SCHEDULE_CONTENT_REFUSED',      // 409, G2–G5 at creation or change, with `reasonCode`
+  'SCHEDULE_CONTENT_REFUSED',      // 409, G2–G5 or the compact command, at creation or change, with `reasonCode`
   'SCHEDULE_LIMIT',                // 409, a limit of SCHEDULE_LIMITS
   'SCHEDULE_SESSION_APPROVAL_OFF', // 409, G1
 ] as const;

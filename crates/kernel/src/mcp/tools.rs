@@ -12,7 +12,7 @@ use crate::code_index::{blueprint, query, readable_root};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::dispatch::{self, DispatchOptions};
 use crate::orchestrator::plugins::{self, Call};
-use crate::orchestrator::runs;
+use crate::orchestrator::{runs, scheduled_turn};
 use crate::server::Shared;
 use crate::skills::Skill;
 use crate::{history, repo, util};
@@ -150,12 +150,18 @@ async fn run(state: &Shared, tool: &str, args: &Value, session: &str, workspace:
 /// is held by the same gates as any other run: an approved check runs only once the user approved
 /// the exact text of the workspace command behind it (consent.rs, batch_review.rs), and a managed
 /// work tree never runs the project's setup commands (worktree.rs).
-async fn dispatch_worker(state: &Shared, args: &Value, session: &str) -> ApiResult<Value> {
+pub(crate) async fn dispatch_worker(state: &Shared, args: &Value, session: &str) -> ApiResult<Value> {
     let sid = session.to_string();
-    let found = state.db.call(move |conn| repo::get_session(conn, &sid)).await?;
+    let (found, waits) =
+        state.db.call(move |conn| Ok((repo::get_session(conn, &sid)?, scheduled_turn::waits_for_user(conn, &sid)?))).await?;
     let Some(found) = found else { return Err(ApiError::not_found("会话不存在", None)) };
     if found["requirePlanApproval"] != false {
         return Err(ApiError::conflict("当前会话要求先提出方案并由用户确认", None));
+    }
+    // The session's setting says nothing about a turn the user did not begin in person.
+    if waits {
+        let text = format!("{}（{}）", scheduled_turn::NEEDS_APPROVAL_TEXT, scheduled_turn::NEEDS_APPROVAL);
+        return Err(ApiError::conflict(text, Some(scheduled_turn::NEEDS_APPROVAL)));
     }
     let agent = s(args, "agent_id").unwrap_or_default();
     let title = s(args, "task_title").unwrap_or_default();

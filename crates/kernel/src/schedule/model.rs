@@ -8,6 +8,8 @@ pub const PER_SESSION: i64 = 5;
 pub const ENABLED_TOTAL: i64 = 20;
 pub const RUNS_KEPT: i64 = 100;
 pub const GRACE_MAX_MINUTES: i64 = 720;
+/// How much of an error the run row repeats.
+const TURN_ERROR_MAX_CHARS: usize = 300;
 
 /// What happens to the slots that passed while the app was closed or the machine asleep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +57,7 @@ pub enum Reason {
     DirectMention,
     RevisionPrefix,
     SkillNotGranted,
+    Compact,
     BusyPlanning,
     BusyExecuting,
     BusyPendingPlan,
@@ -63,16 +66,18 @@ pub enum Reason {
     CostUnconfirmed,
     PostFailed,
     StoppedBeforeStart,
+    TurnFailed,
 }
 
 impl Reason {
     #[cfg(test)]
-    pub const ALL: [Reason; 13] = [
+    pub const ALL: [Reason; 15] = [
         Reason::ApprovalOff,
         Reason::ApprovalPhrase,
         Reason::DirectMention,
         Reason::RevisionPrefix,
         Reason::SkillNotGranted,
+        Reason::Compact,
         Reason::BusyPlanning,
         Reason::BusyExecuting,
         Reason::BusyPendingPlan,
@@ -81,6 +86,7 @@ impl Reason {
         Reason::CostUnconfirmed,
         Reason::PostFailed,
         Reason::StoppedBeforeStart,
+        Reason::TurnFailed,
     ];
 
     pub fn code(self) -> &'static str {
@@ -90,6 +96,7 @@ impl Reason {
             Reason::DirectMention => "direct_mention",
             Reason::RevisionPrefix => "revision_prefix",
             Reason::SkillNotGranted => "skill_not_granted",
+            Reason::Compact => "compact_command",
             Reason::BusyPlanning => "busy_planning",
             Reason::BusyExecuting => "busy_executing",
             Reason::BusyPendingPlan => "busy_pending_plan",
@@ -98,6 +105,7 @@ impl Reason {
             Reason::CostUnconfirmed => "cost_unconfirmed",
             Reason::PostFailed => "post_failed",
             Reason::StoppedBeforeStart => "stopped_before_start",
+            Reason::TurnFailed => "turn_failed",
         }
     }
 
@@ -109,11 +117,12 @@ impl Reason {
             | Reason::DirectMention
             | Reason::RevisionPrefix
             | Reason::SkillNotGranted
+            | Reason::Compact
             | Reason::CostUnconfirmed => "skipped_gate",
             Reason::BusyPlanning | Reason::BusyExecuting | Reason::BusyPendingPlan | Reason::BusyActiveThread => "skipped_busy",
             Reason::Missed => "skipped_missed",
             Reason::PostFailed => "failed",
-            Reason::StoppedBeforeStart => "posted",
+            Reason::StoppedBeforeStart | Reason::TurnFailed => "posted",
         }
     }
 
@@ -125,6 +134,7 @@ impl Reason {
             Reason::DirectMention => "这句话点名了成员，会跳过方案直接派活",
             Reason::RevisionPrefix => "这句话以“修改意见”开头，会被当成对方案的修改",
             Reason::SkillNotGranted => "这句话点名的技能在本项目没有启用",
+            Reason::Compact => "这句话是压缩记忆的命令，不是交给主控的事",
             Reason::BusyPlanning => "主控还在处理上一条消息",
             Reason::BusyExecuting => "上次的任务还在执行",
             Reason::BusyPendingPlan => "上次的方案还在等你确认",
@@ -133,6 +143,7 @@ impl Reason {
             Reason::CostUnconfirmed => "换了主控，或改过内容、时间，需要你重新确认每次运行都会调用主控",
             Reason::PostFailed => "消息没能发出",
             Reason::StoppedBeforeStart => "已经发出，但应用在开始规划前退出了",
+            Reason::TurnFailed => "已经发出，但主控没能完成规划",
         }
     }
 
@@ -141,8 +152,18 @@ impl Reason {
         match self {
             Reason::Missed => format!("{}，错过 {times} 次。", self.cause()),
             Reason::PostFailed => format!("{}，请稍后重试。", self.cause()),
-            Reason::StoppedBeforeStart => format!("{}，请到会话里重新发送。", self.cause()),
+            Reason::StoppedBeforeStart | Reason::TurnFailed => format!("{}，请到会话里重新发送。", self.cause()),
             _ => format!("{}，这次没有发送。", self.cause()),
         }
+    }
+
+    /// The text of a posted run whose turn broke off: what went wrong, as the session was told.
+    pub fn turn_failed(detail: &str) -> String {
+        let detail = detail.trim();
+        let mut short: String = detail.chars().take(TURN_ERROR_MAX_CHARS).collect();
+        if short.len() < detail.len() {
+            short.push('…');
+        }
+        format!("{}：{}。请到会话里重新发送。", Reason::TurnFailed.cause(), short.trim_end_matches('。'))
     }
 }

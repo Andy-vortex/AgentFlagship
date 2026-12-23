@@ -14,6 +14,7 @@ pub mod routes;
 pub mod spec;
 pub mod store;
 pub mod tick;
+pub mod words;
 
 #[cfg(test)]
 mod due_tests;

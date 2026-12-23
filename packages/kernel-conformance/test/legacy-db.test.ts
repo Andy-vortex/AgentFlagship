@@ -777,6 +777,8 @@ describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', ()
     for (const table of Object.keys(ca)) {
       const expected: unknown[] = table === 'schema_migrations'
         ? sortTableRows(table, [...(ca[table] as string[]), ...rustSteps.map(r => JSON.stringify(r))])
+        // Version 12 adds two columns: everything said so far is the user's own, and nothing is being planned.
+        : table === 'messages' ? ca[table].map(row => JSON.stringify({ ...JSON.parse(String(row)), source_json: null, planning_open: 0 }))
         : ca[table];
       assert.deepEqual(cb[table], expected, `rows of ${table}`);
     }

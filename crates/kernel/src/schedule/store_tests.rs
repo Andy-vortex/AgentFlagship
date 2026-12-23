@@ -76,16 +76,22 @@ fn old_library(conn: &Connection) {
     .unwrap();
 }
 
-// O4c: step 12 adds these objects and leaves every older one as it was.
+// O4c: step 12 adds these objects, two columns to `messages`, and leaves everything else as it was.
 #[test]
 fn version_12_adds_exactly_two_tables_and_their_indexes() {
     let before = objects(&at_version(11));
     let after = objects(&at_version(12));
-    assert!(before.iter().all(|o| after.contains(o)), "an older object changed or vanished");
-    let added: Vec<(&str, &str)> = after.iter().filter(|o| !before.contains(o)).map(|(t, n, _)| (t.as_str(), n.as_str())).collect();
+    let messages = |all: &[(String, String, String)]| all.iter().find(|o| o.1 == "messages").unwrap().2.clone();
+    let columns = ", source_json TEXT, planning_open INTEGER NOT NULL DEFAULT 0";
+    assert!(messages(&after).contains(columns));
+    assert_eq!(messages(&after).replacen(columns, "", 1), messages(&before), "two columns, nothing else");
+    assert!(before.iter().all(|o| o.1 == "messages" || after.contains(o)), "an older object changed or vanished");
+    let added: Vec<(&str, &str)> =
+        after.iter().filter(|o| o.1 != "messages" && !before.contains(o)).map(|(t, n, _)| (t.as_str(), n.as_str())).collect();
     assert_eq!(
         added,
         [
+            ("index", "messages_planning_open"),
             ("index", "schedule_runs_posted_slot"),
             ("index", "schedules_session"),
             ("index", "sqlite_autoindex_schedule_runs_1"),
@@ -97,7 +103,7 @@ fn version_12_adds_exactly_two_tables_and_their_indexes() {
     );
 }
 
-// O4c: in a library used since 1.2.0, step 12 changes no row of any other table and adds no task.
+// O4c: in a library used since 1.2.0, step 12 changes no value of any row and adds no task.
 #[test]
 fn an_old_library_keeps_every_row_of_every_other_table() {
     let conn = Connection::open_in_memory().unwrap();
@@ -126,6 +132,12 @@ fn an_old_library_keeps_every_row_of_every_other_table() {
     let after = everything(&conn);
     assert_eq!(after.len(), before.len());
     for (was, is) in before.iter().zip(&after) {
+        if was.0 == "messages" {
+            // Everything said so far is the user's own and nothing is planning.
+            let kept: Vec<String> = was.1.iter().map(|row| format!("{row},Ok(Ok(Null)),Ok(Ok(Integer(0)))")).collect();
+            assert_eq!(kept, is.1, "rows of messages");
+            continue;
+        }
         assert_eq!(was, is, "rows of {}", was.0);
     }
     for table in ["schedules", "schedule_runs"] {

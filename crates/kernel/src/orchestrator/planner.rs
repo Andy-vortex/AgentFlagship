@@ -33,6 +33,8 @@ pub struct PlanInput {
     pub workspace: String,
     pub supervisor_id: String,
     pub goal: String,
+    /// Who set the goal when it was not the user in person (`scheduled_turn::speaker`).
+    pub said_by: Option<String>,
     pub attachments: Vec<Value>,
     pub memories: Vec<Value>,
     pub agents: Vec<Value>,
@@ -146,7 +148,10 @@ pub fn planning_prompt_parts(input: &PlanInput, workers: &[Value]) -> (String, S
         super::skill_use::matched_section(input.skill.as_ref()),
         input.session_memory.clone(),
         feedback,
-        format!("[用户目标]\n{}", input.goal),
+        match &input.said_by {
+            Some(who) => format!("[用户目标]\n（{who}到点发来的话，用户此刻不在说话）\n{}", input.goal),
+            None => format!("[用户目标]\n{}", input.goal),
+        },
         attachments,
         OUTPUT_RULES.to_string(),
     ]

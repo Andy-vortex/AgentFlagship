@@ -533,6 +533,111 @@ async fn a_task_changed_on_the_way_is_not_posted_with_old_facts() {
     }
 }
 
+// O4c-R M4: a slot that is already posted is passed over without a word, also when the task's own
+// memory of its next slot was set back: no second message and no row that claims a failure.
+#[tokio::test]
+async fn a_posted_slot_that_comes_again_is_passed_over_silently() {
+    let mut lab = lab("schedule-again", vec![task(ONE, ASK)]).await;
+    lab.look(start(ONE)).await;
+    lab.planned().await;
+    lab.sql("DELETE FROM messages; UPDATE sessions SET plan_status = 'IDLE';").await;
+    lab.db(|conn| store::set_next(conn, ONE, NINE).unwrap()).await;
+    lab.look(start(ONE) + TICK_MS).await;
+    assert_eq!(lab.said().await, Vec::<String>::new());
+    assert_eq!(lab.runs(ONE).await, [row("posted", "-", NINE, 1)]);
+    assert_eq!(lab.task(ONE).await.next_run_at, NINE + DAY_MS);
+}
+
+// O4c-R M4: after the clock was set back, the next slot is the first one that was not posted yet.
+#[tokio::test]
+async fn a_clock_set_back_does_not_announce_a_posted_slot() {
+    let lab = lab("schedule-back", vec![task(ONE, ASK)]).await;
+    lab.look(start(ONE)).await;
+    lab.look(NINE - 60 * MINUTE_MS).await;
+    assert_eq!(lab.task(ONE).await.next_run_at, NINE + DAY_MS);
+    lab.look(start(ONE)).await;
+    assert_eq!(lab.runs(ONE).await, [row("posted", "-", NINE, 1)]);
+}
+
+// O4c-R M4 and compacting: what a `/plan` prefix hides is looked at too, and the command that
+// compacts the memory is no sentence for the supervisor.
+#[tokio::test]
+async fn hidden_revisions_and_the_compact_command_are_refused() {
+    for (content, reason) in [
+        ("/plan 修改意见：换个做法", "revision_prefix"),
+        ("/skill:x 修改意见: 换个做法", "revision_prefix"),
+        ("/compact", "compact_command"),
+        ("/COMPACT 只留重点", "compact_command"),
+        (" /压缩记忆", "compact_command"),
+    ] {
+        let lab = lab("schedule-hidden", vec![task(ONE, content)]).await;
+        lab.look(start(ONE)).await;
+        assert_eq!(lab.runs(ONE).await, [row("skipped_gate", reason, NINE, 1)], "{content}");
+        assert_eq!(lab.said().await, Vec::<String>::new(), "{content}");
+    }
+}
+
+impl Lab {
+    /// Waits until nothing plans for a scheduled message any more, then answers its run row.
+    async fn over(&self) -> Value {
+        loop {
+            let open: i64 = self.db(|conn| conn.query_row("SELECT sum(planning_open) FROM messages", [], |r| r.get(0)).unwrap()).await;
+            if open == 0 {
+                return self.db(|conn| store::runs(conn, ONE, None, 1).unwrap().0.remove(0)).await;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+// O4c-R B1: a member renamed right after the message was posted makes the sentence name one, with
+// plan approval switched off at the same moment. Nobody is sent to work, and (M2) the run says why
+// nothing came of it.
+#[tokio::test]
+async fn a_name_that_appears_after_posting_sends_nobody_to_work() {
+    let mut lab = lab("schedule-race", vec![task(ONE, "@小明 修一下 src/a.ts")]).await;
+    lab.sql(
+        "INSERT INTO providers (id, name, type, base_url, api_key, updated_at) VALUES ('p', 'P', 'openai', 'http://127.0.0.1:9', '', 1);
+         INSERT INTO custom_agents (id, name, display_name, provider_id, model_id, created_at) VALUES ('api-1', 'api-1', '小红', 'p', 'm', 1);
+         CREATE TEMP TRIGGER rename AFTER INSERT ON messages BEGIN
+           UPDATE custom_agents SET display_name = '小明'; UPDATE sessions SET require_plan_approval = 0;
+         END;",
+    )
+    .await;
+    lab.look(start(ONE)).await;
+    let run = lab.over().await;
+    let threads: i64 = lab.db(|conn| conn.query_row("SELECT count(*) FROM thread_nodes", [], |r| r.get(0)).unwrap()).await;
+    assert_eq!(threads, 0);
+    assert_eq!((run["status"].as_str(), run["reasonCode"].as_str()), (Some("posted"), Some("turn_failed")), "{run}");
+    assert_eq!(run["reason"], "已经发出，但主控没能完成规划：定时任务不能替你确认方案，也不能点名成员直接派活。请到会话里重新发送。");
+    assert!(run["startedAt"].is_i64());
+    let mut told = Vec::new();
+    while let Ok(event) = lab.events.try_recv() {
+        if event["type"] == "SCHEDULE_RUN_ADDED" {
+            told.push(event["run"].clone());
+        }
+    }
+    assert_eq!(told.iter().map(|r| r["reasonCode"].as_str()).collect::<Vec<_>>(), [None, Some("turn_failed")]);
+    assert_eq!(told[1], run, "the sockets get the row as it is stored");
+}
+
+// O4c-R B1: the message says itself that a task posted it, also after the task is gone.
+#[tokio::test]
+async fn the_message_keeps_who_said_it() {
+    let mut lab = lab("schedule-source", vec![task(ONE, ASK)]).await;
+    lab.look(start(ONE)).await;
+    let announced = loop {
+        let event = lab.events.recv().await.unwrap();
+        if event["type"] == "MESSAGE_ADDED" {
+            break event["message"].clone();
+        }
+    };
+    assert_eq!(announced["source"], json!({ "kind": "schedule", "scheduleId": ONE, "name": "早会" }));
+    lab.sql("DELETE FROM schedules;").await;
+    let kept = lab.db(|conn| repo::list_messages(conn, "s1").unwrap().remove(0)).await;
+    assert_eq!(kept, announced);
+}
+
 // O4d: this path starts no program, approves nothing and writes nothing back. The only way out of
 // it is the entry a typed message takes.
 #[test]

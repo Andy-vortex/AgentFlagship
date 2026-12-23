@@ -103,6 +103,35 @@ async fn a_bad_request_names_its_field() {
     assert_eq!(rows, 1);
 }
 
+// O4c-R M3: what is stored has plain line breaks and spaces, and is judged that way; what nobody can
+// see is refused by name, without code points.
+#[tokio::test]
+async fn text_is_stored_plain_and_judged_as_stored() {
+    let (_dir, state) = lab("schedule-plain").await;
+    let mut body = with("content", json!("第一\u{3000}行\r\n家 👨‍👩‍👧 ❤️"));
+    body["name"] = json!("早\u{A0}会\u{3000}");
+    let (status, answer) = create(&state, "s1", &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!((&answer["schedule"]["name"], &answer["schedule"]["content"]), (&json!("早 会"), &json!("第一 行\n家 👨‍👩‍👧 ❤️")));
+    for (content, reason) in [
+        ("approve\u{A0}plan", "approval_phrase"),
+        ("\u{3000}确认方案\r\n", "approval_phrase"),
+        ("\u{3000}修改意见：换个做法", "revision_prefix"),
+        ("/compact", "compact_command"),
+        ("/压缩记忆\u{3000}只留重点", "compact_command"),
+    ] {
+        let (status, answer) = create(&state, "s1", &with("content", json!(content))).await;
+        assert_eq!((status, &answer["reasonCode"]), (StatusCode::CONFLICT, &json!(reason)), "{content:?}");
+    }
+    for (content, what) in [("确认\u{200B}方案", "零宽空格"), ("看\u{202E}这里", "改变文字方向的符号")] {
+        let (status, answer) = create(&state, "s1", &with("content", json!(content))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let error = answer["error"].as_str().unwrap();
+        assert!(error.starts_with(&format!("含有看不见的字符（{what}），")), "{error}");
+        assert!(!error.contains("\\u") && !error.contains("U+"), "{error}");
+    }
+}
+
 // O4e: what a run may not say cannot be saved either, neither at creation nor by a change.
 #[tokio::test]
 async fn a_task_that_speaks_past_the_user_cannot_be_saved() {

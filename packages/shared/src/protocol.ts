@@ -153,6 +153,18 @@ export interface PlanPayload {
 }
 
 /**
+ * 不是用户当场发出的消息由谁发出。目前只有定时任务：任务由用户设定，到点由应用替他发到会话里。
+ * 随消息保存，任务被删除后仍在；用户当场发出的消息没有这一项。
+ */
+export interface MessageSource {
+  kind: 'schedule';
+  /** 发出它的定时任务（可能已被删除） */
+  scheduleId: string;
+  /** 发出时任务的名字 */
+  name: string;
+}
+
+/**
  * 群聊时间轴单条消息实体
  */
 export interface ChatMessage {
@@ -172,6 +184,8 @@ export interface ChatMessage {
   attachments: Attachment[];
   /** 关联命中的 Skill 名称 */
   skillUsed?: string;
+  /** 不是用户当场发出时由谁发出（仅 USER_TEXT）；界面与记忆不得把它显示成用户本人此刻说的话 */
+  source?: MessageSource;
   /** 方案审批卡片数据（仅 PLAN_APPROVAL_CARD / SUPERVISOR_PLAN） */
   planPayload?: PlanPayload;
   /** 关联的工作流线程节点 ID（仅 THREAD_CARD / EXECUTION_FEEDBACK） */

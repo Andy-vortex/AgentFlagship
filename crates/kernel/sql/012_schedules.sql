@@ -1,6 +1,8 @@
--- Version 12: scheduled tasks. Rust kernel only. Every statement is re-entrant (IF NOT EXISTS), both
--- tables start empty and no older table is touched. Texts are checked in Rust (schedule/routes.rs);
--- the length CHECKs here are a looser safety net, so a later change of a limit needs no rebuild.
+-- Version 12: scheduled tasks. Rust kernel only. Every statement is re-entrant (IF NOT EXISTS) and both
+-- tables start empty. Of the older tables only `messages` changes: before this file runs,
+-- schedule/store.rs adds two columns to it (`source_json`, null for everything said so far, and
+-- `planning_open`, 0). Texts are checked in Rust (schedule/routes.rs); the length CHECKs here are a
+-- looser safety net, so a later change of a limit needs no rebuild.
 
 -- A sentence the user wrote, when to post it and to which session. `created_by` can only be 'user':
 -- there is no such thing as a task made by a member or a position.
@@ -50,3 +52,5 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
 -- A slot is posted at most once, whatever happens to the clock or to `next_run_at`.
 CREATE UNIQUE INDEX IF NOT EXISTS schedule_runs_posted_slot ON schedule_runs(schedule_id, scheduled_for)
   WHERE trigger = 'scheduled' AND status = 'posted';
+-- The few messages of scheduled tasks whose planning is under way right now.
+CREATE INDEX IF NOT EXISTS messages_planning_open ON messages(session_id) WHERE planning_open > 0;

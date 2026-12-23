@@ -19,7 +19,7 @@ use super::occurrence::HostZone;
 use super::spec::Spec;
 use super::store::{self, CostAck, Schedule};
 use super::tick::{self, Moment};
-use crate::consent::{escape_hidden, is_hidden_character};
+use super::words::{hidden, plain};
 use crate::error::{ApiError, ApiResult};
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body};
 use crate::{repo, util};
@@ -142,17 +142,23 @@ struct Edit {
     cost_ack: Option<bool>,
 }
 
+/// The text as it is stored, from here on the only one that is looked at.
 fn words(path: &str, value: &Value, max: usize, line_breaks: bool) -> Result<String, Problem> {
-    let text = value.as_str().ok_or_else(|| Problem::new(path, "需要填文字"))?;
-    let text = if line_breaks { text } else { text.trim() };
+    let text = plain(value.as_str().ok_or_else(|| Problem::new(path, "需要填文字"))?);
+    let text = if line_breaks { text.as_str() } else { text.trim() };
     if text.trim().is_empty() {
         return Err(Problem::new(path, "不能为空"));
     }
     if text.chars().count() > max {
         return Err(Problem::new(path, format!("最多 {max} 个字")));
     }
-    match text.chars().find(|c| is_hidden_character(*c) && !(line_breaks && *c == '\n')) {
-        Some(c) => Err(Problem::new(path, format!("含有看不见的字符（{}），看到的和发出去的可能不一样，请删掉它", escape_hidden(c)))),
+    if !line_breaks && text.contains('\n') {
+        return Err(Problem::new(path, "不能换行"));
+    }
+    match hidden(text) {
+        Some((at, what)) => {
+            Err(Problem::new(path, format!("含有看不见的字符（{what}），在第 {at} 个字的位置，看到的和发出去的可能不一样，请删掉它")))
+        }
         None => Ok(text.to_string()),
     }
 }

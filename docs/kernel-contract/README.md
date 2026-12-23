@@ -137,13 +137,23 @@ Positions with permissions and duties, departments, who holds which position, an
 
 ## Scheduled tasks (Rust kernel only)
 
-A sentence the user wrote, a schedule and a session. When a slot falls due the kernel posts the sentence to the session as the user's own message; everything after that is the turn a typed message starts. A task can therefore do nothing the user would not still have to approve: it approves no plan, sends nobody to work, merges nothing and writes nothing back.
+A sentence the user wrote, a schedule and a session. When a slot falls due the kernel posts the sentence to the session as the user's own message; everything after that is the turn a typed message starts, except that its plan always waits for the user. A task can therefore do nothing the user would not still have to approve: it approves no plan, sends nobody to work, merges nothing and writes nothing back.
 
 - Types, limits, routes and codes: `packages/shared/src/schedule.ts`. `SCHEDULE_ROUTES`, `SCHEDULE_ERROR_CODES` and `SCHEDULE_REASON_CODES` must match `openapi.yaml` (`scripts/contract/drift.test.mjs`).
-- Checked when a task is saved and again in the transaction that posts it: the session asks for plan approval; the sentence is no approval phrase, no plan revision (`修改意见：`), names no member with `@`, and names no skill the project did not grant. Before posting also: the user agreed to the cost for the supervisor the session has now, and the session is idle (no planning, run, waiting plan card, active member thread or unanswered message). Otherwise the run is `skipped_gate` or `skipped_busy` with a reason; nothing is queued.
+- Checked when a task is saved and again in the transaction that posts it: the session asks for plan approval; the sentence is no approval phrase, no plan revision (`修改意见：`), names no member with `@`, names no skill the project did not grant, and is not the command that compacts the memory. Before posting also: the user agreed to the cost for the supervisor the session has now, and the session is idle (no planning, run, waiting plan card, active member thread or unanswered message). Otherwise the run is `skipped_gate` or `skipped_busy` with a reason; nothing is queued.
+- Who said it: the message carries `source` (`{ kind: 'schedule', scheduleId, name }`), stored in `messages.source_json`; it stays when the task is deleted or the kernel restarts. The session memory and the prompts call it `定时任务「<name>」（由用户设定）`. A client must not show it as what the user says now.
+- Approval: in a scheduled turn nobody is sent to work before the user approved that turn's plan, whatever happens to the session's plan approval setting. Its plan is always a `PENDING` card, and the MCP tool `dispatch_worker` is refused until the turn's newest plan is a card the user approved; a revision and a next stage wait again. The turn lasts until the user's next message in person; `修改意见：…` does not end it, and neither does another message while the scheduled one is still being planned (`messages.planning_open`).
+- Text: line breaks are stored as `\n` and every space separator as a plain space; checks look at that text. The invisible parts of an emoji are kept inside emoji. Any other invisible character is refused (400 `INVALID_SCHEDULE`) and named in plain words.
+- Failure after posting: the run stays `posted` and gets `turn_failed`, with the error the session was told at the end of `reason`; it is sent again as `SCHEDULE_RUN_ADDED`. A blocked plan (`受阻`) is a plan and no failure.
 - Cost: every posted run calls the supervisor once, so `costAck: true` is required. Another sentence, another schedule or another supervisor takes the agreement back: `costAckAt` is null and nothing is posted until the user agrees again, while `enabled` stays as it was.
 - Time: slots are read on the machine's wall clock; a task starts up to 3 minutes after its slot (`spreadMs`, fixed by its id). The kernel looks every 30 s. A run more than 2.5 minutes late is missed. Slots missed while the kernel was off or the machine asleep become one `skipped_missed` row; with `latest_within_grace` the latest one is made up for when it is at most `graceMinutes` old, one task per look. After a wake nothing is posted for 2 minutes.
 - At most once: the message, the run row and the next slot are one transaction, and a slot is never posted twice. A run whose planning never began because the kernel stopped is marked `stopped_before_start` at the next start and is not posted again. On shutdown a posting under way is finished and no other begins.
+- Codes outside the HTTP routes, in the text of the MCP answer:
+
+  | Code | Where | Meaning |
+  | --- | --- | --- |
+  | `SCHEDULED_TURN_NEEDS_APPROVAL` | `dispatch_worker` | 这一轮是定时任务发起的，要等你批准方案后才能派活: the session is in a scheduled turn whose plan the user has not approved |
+
 - Only the user creates and changes tasks, through the interface's session token. Members never get that token, no MCP tool exists for it, and there is no field for a command, a permission or another author: unknown fields are refused.
 
 ## Benchmark

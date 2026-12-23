@@ -12,8 +12,12 @@ use super::model::{Missed, RUNS_KEPT, Reason, Trigger};
 use super::occurrence;
 use super::spec::Spec;
 
-/// Step 12. Re-entrant, adds two empty tables and touches nothing else.
+/// Step 12. Re-entrant: two empty tables, and two columns on `messages` that keep who said it with
+/// the message itself, so deleting the task or restarting the kernel does not lose it
+/// (`orchestrator::scheduled_turn`).
 pub fn up(conn: &Connection) -> rusqlite::Result<()> {
+    crate::db::ensure_column(conn, "messages", "source_json", "TEXT")?;
+    crate::db::ensure_column(conn, "messages", "planning_open", "INTEGER NOT NULL DEFAULT 0")?;
     conn.execute_batch(include_str!("../../sql/012_schedules.sql"))
 }
 
@@ -341,6 +345,25 @@ pub fn runs(conn: &Connection, schedule_id: &str, before: Option<i64>, limit: us
 pub fn mark_started(conn: &Connection, run_id: &str, now: i64) -> rusqlite::Result<Value> {
     conn.execute("UPDATE schedule_runs SET started_at = ? WHERE id = ? AND status = 'posted'", params![now, run_id])?;
     run(conn, run_id)
+}
+
+/// The turn of a posted run ended without a plan or an answer. The run row, when the task still
+/// exists and nothing was noted before.
+pub fn mark_turn_failed(conn: &Connection, message_id: &str, detail: &str) -> rusqlite::Result<Option<Value>> {
+    let changed = conn.execute(
+        "UPDATE schedule_runs SET reason_code = ?, reason = ? WHERE message_id = ? AND status = 'posted' AND reason_code IS NULL",
+        params![Reason::TurnFailed.code(), Reason::turn_failed(detail), message_id],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    conn.query_row(&format!("{RUN_COLUMNS} WHERE message_id = ?"), [message_id], run_view).map(Some)
+}
+
+/// `mark_turn_failed` with the task the run belongs to, for the sockets.
+pub fn turn_failed(conn: &mut Connection, message_id: &str, detail: &str) -> crate::error::ApiResult<Option<(Value, Schedule)>> {
+    let Some(run) = mark_turn_failed(conn, message_id, detail)? else { return Ok(None) };
+    Ok(get(conn, run["scheduleId"].as_str().unwrap_or_default())?.map(|schedule| (run, schedule)))
 }
 
 /// At start: posted runs whose planning never began say so. They are not posted again.
