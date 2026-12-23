@@ -673,12 +673,24 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
     }
 }
 
-// R1: T17 - nothing outside this folder reads the organization except the migration list and the
-// route table (R2), so with or without positions, enforced or not, the kernel does what it did: no
-// orchestration, no MCP tool, no scheduled task. A block that wires a caller (R3, R8 …) adds its file here and brings the test that "not enforced" still changes nothing.
+// R1: T17 - nothing outside this folder reads the organization except the migration list, the route
+// table (R2) and what starts a run, which writes it into the run's record and decides nothing by it (R3b:
+// `orchestrator/org_stamp_tests.rs`). So with or without positions, enforced or not, the kernel does what
+// it did. A block that wires a caller (R4, R8 …) adds its file here and brings the test that "not
+// enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 2] = ["db.rs", "routes.rs"];
+    const READERS: [&str; 9] = [
+        "db.rs",
+        "mcp/tools.rs",
+        "orchestrator/approve.rs",
+        "orchestrator/dispatch.rs",
+        "orchestrator/mention.rs",
+        "orchestrator/org_stamp_tests.rs",
+        "orchestrator/plans.rs",
+        "orchestrator/recovery_ops.rs",
+        "routes.rs",
+    ];
     let mut files = Vec::new();
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
     assert!(files.len() > 100, "{}", files.len());

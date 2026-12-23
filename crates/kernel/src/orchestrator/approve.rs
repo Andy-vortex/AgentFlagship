@@ -10,6 +10,7 @@ use super::managed::{approval_workspace, emit};
 use super::runs;
 use crate::error::ApiError;
 use crate::local::work::{self, Hold};
+use crate::org::effective::{Way, start_facts};
 use crate::repo;
 use crate::server::Shared;
 
@@ -110,16 +111,21 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
         return Err("后续阶段依赖本阶段交付，删除任务前请重新规划。".into());
     }
     let mut locked = Map::new();
+    let mut ways = Vec::new();
     for t in &final_tasks {
         let id = t["id"].as_str().unwrap_or_default();
+        let mut way = Way::Auto;
         if pick(id).is_some() {
             locked.insert(id.into(), t["agentId"].clone());
+            way = if team.is_some() { Way::Named } else { Way::Advice };
         } else if req.get("editedTasks").is_some_and(|v| !v.is_null())
             && let Some(prev) = original.iter().find(|o| o["id"] == id)
             && prev["agentId"] != t["agentId"]
         {
             locked.insert(id.into(), t["agentId"].clone());
+            way = Way::Named;
         }
+        ways.push((id.to_string(), way));
     }
     let run_id = format!("run_{plan_id}");
     let mut next = plan.clone();
@@ -146,7 +152,7 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
             facts
         }
     };
-    let updated = record_approval(state, session_id, &card, next, &locked, approval).await?;
+    let updated = record_approval(state, session_id, &card, next, &locked, approval, ways).await?;
     let Some(updated) = updated else { return Ok(()) };
     emit(state, "MESSAGE_UPDATED", "message", updated);
     let level = plan["thinkingLevel"].as_str().and_then(|l| match l {
@@ -165,6 +171,7 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
         recovery: None,
         disable_prerequisites: false,
         hold,
+        way: None, // in the record already, task by task
     };
     dispatch(state, session_id, &final_tasks, &goal, opts).await
 }
@@ -185,6 +192,7 @@ pub async fn record_approval(
     plan: Value,
     locked: &Map<String, Value>,
     approval: Map<String, Value>,
+    ways: Vec<(String, Way)>,
 ) -> Result<Option<Value>, String> {
     let (sid, card_id, locked) = (session_id.to_string(), card["id"].as_str().unwrap_or_default().to_string(), locked.clone());
     let supervisor = card["senderId"].as_str().unwrap_or_default().to_string();
@@ -218,7 +226,10 @@ pub async fn record_approval(
             if run_id.is_empty() || runs::get_run(&tx, run_id)?.is_some() {
                 return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
             }
-            let record = run_record(&session, &supervisor, &plan, &locked, approval, super::store::read_policy(&tx)?);
+            let mut record = run_record(&session, &supervisor, &plan, &locked, approval, super::store::read_policy(&tx)?);
+            for (key, value) in start_facts(&tx, &ways)? {
+                record[key] = value;
+            }
             runs::save_run(&tx, run_id, &record)?;
             tx.commit()?;
             Ok(Some(message))

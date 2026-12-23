@@ -62,6 +62,8 @@ mod local_run_tests;
 #[cfg(test)]
 mod local_turn_tests;
 #[cfg(test)]
+mod org_stamp_tests;
+#[cfg(test)]
 mod plan_approval_tests;
 #[cfg(test)]
 mod recovery_matrix_tests;

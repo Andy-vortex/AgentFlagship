@@ -1,5 +1,6 @@
 //! What positions allow at this moment (ext-roles.md 2 and 3), worked out and nothing else: this
-//! file decides, the orchestrator asks. Nothing calls it yet; R3b to R7 and R9 do.
+//! file decides, the orchestrator asks. So far it only writes down what a run began under and how its
+//! tasks came to their members ([`start_facts`]); nothing is refused before R4 to R7 and R9 ask.
 //!
 //! - Positions only narrow. Every answer comes on top of the kernel's own rules, never instead of
 //!   one, and none of them stands in for the user or for `delivery::independent`.
@@ -411,6 +412,27 @@ pub fn stamp_ways<'a>(run: &mut Map<String, Value>, ways: impl IntoIterator<Item
     }
     for (task_id, way) in ways {
         run[WAYS_KEY][task_id] = json!(way.as_str());
+    }
+}
+
+/// What the record of a run that begins says for good, from its first save on: the organization of now
+/// while it is enforced, and how each task came to its member. Without `ways` nothing is said of them.
+/// A run that has a record is never given these later: what is missing there counts as unknown.
+pub fn start_facts(conn: &Connection, ways: &[(String, Way)]) -> ApiResult<Map<String, Value>> {
+    let mut facts = Map::new();
+    stamp(&mut facts, Applied::now(conn)?.company());
+    if !ways.is_empty() {
+        stamp_ways(&mut facts, ways.iter().map(|(id, way)| (id.as_str(), *way)));
+    }
+    Ok(facts)
+}
+
+/// Takes [`start_facts`] out of a run's evidence once they are stored. `runs::save_run` keeps the keys
+/// a save does not name, so from here on only the record has them; as evidence they would come with
+/// every later save and undo what a recovery card wrote in between.
+pub fn leave_to_record(evidence: &mut Map<String, Value>) {
+    for key in [RUN_KEY, WAYS_KEY] {
+        evidence.shift_remove(key);
     }
 }
 

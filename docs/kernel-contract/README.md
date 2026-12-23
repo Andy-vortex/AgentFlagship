@@ -132,6 +132,7 @@ Positions with permissions and duties, departments, who holds which position, an
 - Types, limits and codes: `packages/shared/src/org.ts`. It also describes routes that are not served yet (check, export, effective permissions); `openapi.yaml` lists only what is served, and `scripts/contract/drift.test.mjs` checks that those routes and codes are among the declared ones.
 - The organization is read and replaced as a whole under one `revision`. 400 `INVALID_ORG` carries `path`, the refused field, next to `error` and `code`.
 - Nothing applies positions to dispatch or review yet. So `enforced: true` is always 409 `ORG_NOT_READY`: the switch must not claim limits nobody checks. Once positions are applied, switching on must be the only change of its request and needs every error-level finding of `diagnostics` in `acknowledge`.
+- A run's stored record says how each of its tasks came to its member (`taskWays`) and, while positions are enforced, what the organization was when it began (`org`): [`process.md`](./process.md#sqlite-database).
 - Only the user edits it, through the interface's session token. Members never get that token, no MCP tool and no scheduled task touches the organization, and no position can approve, merge, spend or write back for the user: there is no field for it, and unknown fields are refused.
 - The templates (`crates/kernel/assets/org-presets.json`) equal the interface's fixture (`packages/ui/test/org-migration.test.ts`). They carry neither assignments nor `enforced`.
 
