@@ -14,10 +14,11 @@ import { AID_TURN } from './aids.ts';
 import { keepAid, keepHeld, type HeldItem, type WornAid } from './dress';
 import { useLoadedModel } from './Model';
 import {
-  CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
-  type ClipName, type Emote, type MotionState,
+  CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, shareSkeletons, typingSwing, workLean,
+  type ClipName, type Emote,
 } from './personMotion';
 import { useSceneRuntime } from './sceneContext';
+import { placeOf, traveller, underWay, type Traveller } from './traffic.ts';
 
 export { CLIPS } from './personMotion';
 
@@ -53,7 +54,7 @@ export function Person({ id, model, spot: given, working, carrying = false, sele
   const invalidate = useThree(s => s.invalidate);
   const loaded = useLoadedModel(model);
   const group = useRef<THREE.Group>(null);
-  const state = useRef<MotionState & { at: Spot | null }>({ ...restingAt(spot), at: null });
+  const self = useRef<Traveller>(traveller(id, spot));
   const seed = useMemo(() => personSeed(id), [id]);
 
   const rig = useMemo(() => {
@@ -129,23 +130,23 @@ export function Person({ id, model, spot: given, working, carrying = false, sele
     };
   }, [id, runtime, invalidate, rig]);
 
+  useEffect(() => {
+    const one = self.current;
+    runtime.traffic.join(one);
+    return () => runtime.traffic.leave(one);
+  }, [runtime]);
+
   // A new spot: walk there (or cut, with reduced motion or on first appearance).
   useEffect(() => {
-    const s = state.current;
-    if (!s.at || runtime.reducedMotion) {
-      Object.assign(s, restingAt(spot));
-    } else if (Math.hypot(s.at.x - spot.x, s.at.z - spot.z) > 1e-3) {
-      s.walk = startWalk(s, s.at, spot, shown ? DRESSING_WALK_SECONDS : undefined);
-      runtime.setMoving('walk:' + id, true);
-    }
-    s.at = spot;
+    const one = self.current;
+    runtime.traffic.aim(one, spot, wheeled, runtime.reducedMotion, shown ? DRESSING_WALK_SECONDS : undefined);
+    if (one.state.walk || one.asked) runtime.setMoving('walk:' + id, true);
     invalidate();
-  }, [spot, shown, id, runtime, invalidate]);
+  }, [spot, wheeled, shown, id, runtime, invalidate]);
 
   useEffect(() => {
     if (!rig) return;
-    const s = state.current;
-    play(baseClip(!!s.walk, s.at?.pose, aidRef.current));
+    play(baseClip(underWay(self.current), placeOf(self.current)?.pose, aidRef.current));
     rig.mixer.update(0);
     invalidate();
     return () => {
@@ -164,7 +165,7 @@ export function Person({ id, model, spot: given, working, carrying = false, sele
   useEffect(() => {
     const g = group.current;
     if (!g) return;
-    runtime.people.set(id, { group: g, anchorHeight: () => (state.current.at?.pose === 'sit' && (!state.current.walk || isWheeled(aidRef.current)) ? SITTING_ANCHOR : STANDING_ANCHOR) });
+    runtime.people.set(id, { group: g, anchorHeight: () => (placeOf(self.current)?.pose === 'sit' && (!underWay(self.current) || isWheeled(aidRef.current)) ? SITTING_ANCHOR : STANDING_ANCHOR) });
     return () => {
       runtime.people.delete(id);
       runtime.setMoving('walk:' + id, false);
@@ -172,15 +173,16 @@ export function Person({ id, model, spot: given, working, carrying = false, sele
     };
   }, [id, runtime]);
 
-  useFrame((_, rawDelta) => {
+  useFrame(({ clock }, rawDelta) => {
     const g = group.current;
     if (!g) return;
-    const s = state.current;
-    const target = s.at ?? spot;
+    const one = self.current;
+    const s = one.state;
     // In place, one shared result: nothing is allocated per frame for a person who is not walking.
-    const step = advanceMotion(s, target, rawDelta);
+    const step = runtime.traffic.frame(one, rawDelta, clock.elapsedTime);
     runtime.setMoving('walk:' + id, !step.settled);
-    play(baseClip(!!s.walk, target.pose, aid));
+    const target = placeOf(one) ?? spot;
+    play(baseClip(underWay(one), target.pose, aid));
     // A wheelchair stays on the floor, whoever sits in it.
     const floor = wheeled ? WHEELED_Y * statureOf(model)[1] : s.y;
     g.position.set(s.pos.x, floor, s.pos.z);

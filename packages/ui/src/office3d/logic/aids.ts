@@ -43,6 +43,9 @@ const IN_FRONT = 0.5;
 /** Who leans on the coffee bar with their back stands closer to it than a wheelchair's handles allow. */
 const OFF_THE_BAR = 0.27;
 
+/** Who drops by stands this far to the right of the chair (logic/idle.ts visitSpot). */
+const BESIDE = 0.34;
+
 /**
  * Where a wheelchair stops for somebody who is to be at `spot`. At a desk or a table it takes the place of the chair;
  * at a sofa it stops in front of it, where others step up to sit down (the first point of the way out lies straight
@@ -56,9 +59,10 @@ export function wheeledSpot(spot: Spot): Spot {
     return { ...spot, pose: 'sit', x: spot.x + OFF_THE_BAR * Math.sin(spot.rotationY), z: spot.z + OFF_THE_BAR * Math.cos(spot.rotationY) };
   }
   if (spot.pose === 'stand' && spot.kind === 'desk') {
-    // A visit stands beside the chair and leaves by the aisle; a hand-over is in the aisle already.
-    const z = front && Math.abs(front.x - spot.x) < 1e-6 ? front.z : spot.z;
-    return { ...spot, pose: 'sit', z, rotationY: Math.sin(spot.rotationY) <= 0 ? -Math.PI / 2 : Math.PI / 2 };
+    // A visit stands beside the chair and leaves by the aisle; a hand-over is in the aisle already. There is no room to
+    // turn round in it: they come in forwards and stop on the near side, with the colleague ahead of them.
+    const visit = front && Math.abs(front.x - spot.x) < 1e-6;
+    return { ...spot, pose: 'sit', x: visit ? spot.x - 2 * BESIDE : spot.x, z: visit ? front.z : spot.z, rotationY: Math.PI / 2 };
   }
   if (spot.pose === 'sit' && spot.kind !== 'desk' && front) {
     const [dx, dz] = [front.x - spot.x, front.z - spot.z];

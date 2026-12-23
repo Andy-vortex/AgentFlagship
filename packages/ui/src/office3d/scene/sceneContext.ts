@@ -5,6 +5,7 @@ import type * as THREE from 'three';
 import type { CameraFocus } from '../logic/cameraControl.ts';
 import { ZONE_IDS, type ZoneId } from '../logic/officePlan.ts';
 import type { ModelCache } from './modelCache';
+import { Traffic } from './traffic.ts';
 
 export interface PersonHandle {
   group: THREE.Group;
@@ -19,6 +20,8 @@ export class SceneRuntime {
   /** Who and what is drawn in full right now (logic/detail.ts); everything else shows its simple version. */
   private near: ReadonlySet<string> = new Set();
   private readonly nearListeners = new Set<() => void>();
+  /** Who goes when and which way, so that nobody and no wheelchair goes through somebody. */
+  readonly traffic = new Traffic();
   /** Ids of things that move right now (walking people, camera moves, damping). */
   private readonly moving = new Set<string>();
   /** True while looping animations (idle breathing, sitting) should advance. */

@@ -6,6 +6,7 @@ import { benchOverride } from '../logic/demoTeam.ts';
 import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
 import type { RoomPlan, Spot, Vec2 } from '../logic/layout.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
+import { floorOf } from '../logic/wheelRoute.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
 import type { OfficeDecor } from '../logic/decor.ts';
 import type { Placement } from '../logic/furniture.ts';
@@ -465,7 +466,10 @@ function SceneRoot(props: OfficeCanvasProps) {
     }
   });
 
-  const { people, plan, shownId } = props;
+  const { people, plan, shownId, pieces, taken } = props;
+  useEffect(() => {
+    runtime.traffic.setFloor(floorOf(plan, pieces.filter(p => p.at.y < 0.05).map(p => p.at), taken));
+  }, [runtime, plan, pieces, taken]);
   const shownSpot = people.find(p => p.id === shownId)?.spot;
   const shown = useMemo(() => (shownId && shownSpot ? { id: shownId, spot: dressingSpot(shownSpot, plan) } : null), [shownId, shownSpot, plan]);
   const focusSpot = shown?.id === props.selectedId ? shown?.spot : people.find(p => p.id === props.selectedId)?.spot;

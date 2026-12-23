@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import type { MemberAid } from '@agent-office/shared';
 import { SEAT_Y, pathLength, pointAlong, walkPath, type Spot, type Vec2 } from '../logic/layout.ts';
 import { canHop, isWheeled } from '../logic/aids.ts';
+import { poseAlong, type Pose, type Route } from '../logic/wheelRoute.ts';
 import { angleDelta, approach, easeInOutSine, walkDuration } from '../logic/motion.ts';
 
 /** Animation clips of the Kenney mini characters used here (each model has 32). */
@@ -69,6 +70,37 @@ export interface Walk {
   /** Seconds. */
   duration: number;
   elapsed: number;
+  /** Seconds they still stay where they are, to let somebody else pass (scene/traffic.ts). */
+  wait?: number;
+  /** A way found round others (logic/wheelRoute.ts): where they look at each point is part of it, and it ends where it ends. */
+  route?: Route;
+}
+
+/** How fast somebody turns into the way they walk, per second. */
+export const TURNING = 10;
+
+/** A walk along a found way, `wait` seconds from now. */
+export function routeWalk(route: Route, wait: number, longest = Infinity): Walk {
+  const length = route.marks[route.marks.length - 1];
+  return { path: route.path, length, duration: Math.min(walkDuration(length), longest), elapsed: 0, wait, route };
+}
+
+/** Where a walk has them in `seconds` from now. */
+export function walkPose(w: Walk, seconds: number, out?: Pose): Pose {
+  const elapsed = w.elapsed + Math.max(0, seconds - (w.wait ?? 0));
+  const d = easeInOutSine(elapsed / w.duration) * w.length;
+  return w.route ? poseAlong(w.route, d, out) : pointAlong(w.path, d);
+}
+
+/** One frame along a found way, written into `state`; true: arrived. */
+function followRoute(state: MotionState, w: Walk, dt: number): boolean {
+  if (w.wait) w.wait = Math.max(0, w.wait - dt);
+  else w.elapsed += dt;
+  const p = walkPose(w, 0);
+  state.pos.x = p.x;
+  state.pos.z = p.z;
+  state.heading = p.heading;
+  return w.elapsed >= w.duration;
 }
 
 export interface MotionState {
@@ -140,11 +172,21 @@ const ADVANCE_RESULT = { arrived: false, settled: false };
 export function advanceMotion(state: MotionState, target: Spot, rawDt: number): Readonly<{ arrived: boolean; settled: boolean }> {
   const dt = Math.min(Math.max(0, rawDt), MAX_STEP_SECONDS);
   const w = state.walk;
+  if (w?.route) {
+    ADVANCE_RESULT.settled = false;
+    ADVANCE_RESULT.arrived = followRoute(state, w, dt);
+    if (!w.wait) state.y = approach(state.y, 0, 0.995, dt);
+    if (ADVANCE_RESULT.arrived) state.walk = null;
+    return ADVANCE_RESULT;
+  }
   if (w) {
-    w.elapsed += dt;
+    // Somebody else goes first.
+    const go = Math.max(0, dt - (w.wait ?? 0));
+    if (w.wait) w.wait = Math.max(0, w.wait - dt);
+    w.elapsed += go;
     const p = pointAlong(w.path, easeInOutSine(w.elapsed / w.duration) * w.length);
-    state.heading += angleDelta(state.heading, p.heading) * Math.min(1, dt * 10);
-    state.y = approach(state.y, 0, 0.995, dt);
+    state.heading += angleDelta(state.heading, p.heading) * Math.min(1, go * TURNING);
+    state.y = approach(state.y, 0, 0.995, go);
     ADVANCE_RESULT.settled = false;
     if (w.elapsed >= w.duration) {
       state.pos.x = target.x;
