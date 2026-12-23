@@ -154,7 +154,7 @@ impl Unreadable {
         #[cfg(unix)]
         let held = {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
             Unreadable { path: path.to_path_buf() }
         };
         assert!(std::fs::read(path).is_err(), "can still be read: {}", path.display());
