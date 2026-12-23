@@ -93,6 +93,23 @@ test('what the user put on the floor is kept clear too', () => {
   assert.ok(Math.hypot(beside.x - free.x, beside.z - free.z) > 0.2);
 });
 
+test('a wheelchair keeps clear of a colleague who stands where it would stop', () => {
+  for (const level of [0, 1, 4] as const) {
+    const plan = planOfficeRoom({ level }, 4);
+    for (const spot of [plan.waiting[1], plan.waiting[2], plan.lounge[3]]) {
+      const alone = roomForWheels([{ id: 'a', spot }], new Set(['a']), plan).spots.get('a')!;
+      // Somebody on foot is there already, whoever is asked for first.
+      const colleague = { id: 'b', spot: { ...spot, x: alone.x, z: alone.z, pose: 'stand' as const } };
+      for (const people of [[{ id: 'a', spot }, colleague], [colleague, { id: 'a', spot }]]) {
+        const room = roomForWheels(people, new Set(['a']), plan);
+        const at = room.spots.get('a')!;
+        assert.ok(!room.spots.has('b'), 'who stands there stays there');
+        assert.ok(!overlaps(wheelchairFloor(at), box({ minX: alone.x - 0.19, maxX: alone.x + 0.19, minZ: alone.z - 0.19, maxZ: alone.z + 0.19 })), `L${level}: stops at ${at.x}, ${at.z}, in the colleague at ${alone.x}, ${alone.z}`);
+      }
+    }
+  }
+});
+
 test('a wheelchair at a desk or a table has no chair beneath it: neither the desk chair nor one of the meeting table', () => {
   assert.ok(bringsOwnSeat('wheelchair-blue') && !bringsOwnSeat('cane') && !bringsOwnSeat(null));
   const plan = planOfficeRoom({ level: 1 }, 4);
