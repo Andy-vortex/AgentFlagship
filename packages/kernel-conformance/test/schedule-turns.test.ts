@@ -60,15 +60,25 @@ async function approve(kernel: FlowKernel, sessionId: string, card: any): Promis
   return 'run_' + planId;
 }
 
+/**
+ * The MCP clients of a test. Asked for before its kernel starts: hooks run in the order they were
+ * added, and the kernel's removes the folder these processes work in.
+ */
+function mcpClients(t: TestContext): McpClient[] {
+  const clients: McpClient[] = [];
+  t.after(() => Promise.all(clients.map(mcp => mcp.kill())));
+  return clients;
+}
+
 /** An MCP client whose dispatch_worker is granted for the project, as the supervisor's CLI would have it. */
-async function granted(t: TestContext, kernel: FlowKernel, sessionId: string): Promise<McpClient> {
+async function granted(clients: McpClient[], kernel: FlowKernel, sessionId: string): Promise<McpClient> {
   const catalog = await kernel.api<any>('GET /api/sessions/{id}/plugins', { params: { id: sessionId } });
   const item = catalog.body.items.find((i: { id: string }) => i.id === 'mcp:dispatch_worker');
   const answer = await kernel.api<any>('PATCH /api/sessions/{id}/plugins', { params: { id: sessionId },
     body: { id: item.id, enabled: true, revision: item.revision, confirmed: true } });
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
   const mcp = startMcp(kernel);
-  t.after(() => mcp.kill());
+  clients.push(mcp);
   await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'kernel-conformance', version: '1' } });
   return mcp;
 }
@@ -113,6 +123,7 @@ describe('a turn a scheduled task begins', { skip }, () => {
   });
 
   it('still waits after a restart in the middle of its planning, and the run says it was cut off', { timeout: 300_000 }, async t => {
+    const clients = mcpClients(t);
     const first = await startFlowKernel(t, { script: { plan: { hang: true } } });
     const turn = await begin(first, await session(first));
     await planning(first);
@@ -122,16 +133,17 @@ describe('a turn a scheduled task begins', { skip }, () => {
     const { body } = await kernel.api<any>('GET /api/schedules/{id}/runs', { params: { id: turn.scheduleId } });
     assert.deepEqual([body.runs[0].status, body.runs[0].reasonCode], ['posted', 'turn_failed'], JSON.stringify(body.runs[0]));
     assert.match(body.runs[0].reason, /规划途中退出/);
-    const mcp = await granted(t, kernel, turn.sessionId);
+    const mcp = await granted(clients, kernel, turn.sessionId);
     assert.deepEqual(await send(mcp, turn.sessionId), REFUSED);
     assert.deepEqual((await detail(kernel, turn.sessionId)).threads, []);
   });
 
   it('lets MCP send nobody to work before the user approved, not even once the task is deleted; afterwards it does', { timeout: 300_000 }, async t => {
+    const clients = mcpClients(t);
     const kernel = await startFlowKernel(t, { script: { ...PLAN, plan: { ...PLAN.plan, delayMs: 6_000 } } });
     await route(kernel);
     const sessionId = await session(kernel);
-    const mcp = await granted(t, kernel, sessionId);
+    const mcp = await granted(clients, kernel, sessionId);
     const turn = await begin(kernel, sessionId);
     await planning(kernel);
     assert.deepEqual(await send(mcp, sessionId), { isError: true, text: '当前会话要求先提出方案并由用户确认' });
@@ -151,10 +163,11 @@ describe('a turn a scheduled task begins', { skip }, () => {
   });
 
   it('ends with the next message of the user, whose own turn follows the setting', { timeout: 300_000 }, async t => {
+    const clients = mcpClients(t);
     const kernel = await startFlowKernel(t, { script: { plan: { hang: true }, reply: { text: '在的。' } } });
     await route(kernel);
     const sessionId = await session(kernel);
-    const mcp = await granted(t, kernel, sessionId);
+    const mcp = await granted(clients, kernel, sessionId);
     const turn = await begin(kernel, sessionId, '你好，今天怎么样');
     await until(async () => (await detail(kernel, sessionId)).messages.some((m: any) => m.senderId === 'claude' && m.content.includes('在的')) || undefined, 'the answer');
     await approvalOff(kernel, sessionId);

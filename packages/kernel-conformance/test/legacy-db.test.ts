@@ -32,6 +32,9 @@ for (const name of FIXTURE_NAMES) {
   );
 }
 
+/** An older message row as step 12 leaves it: the two columns it adds, saying the user wrote it. */
+const withColumnsOf12 = (row: string) => JSON.stringify({ ...JSON.parse(row), source_json: null, planning_open: 0 });
+
 function stopOptions(): Pick<StartOptions, 'args' | 'stdinPipe'> {
   if (process.platform === 'win32' && features.includes('exit-when-stdin-closes')) {
     return { args: ['--exit-when-stdin-closes'], stdinPipe: true };
@@ -165,6 +168,7 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     const rustSteps = upgraded.schema_migrations.filter(row => !data.schema_migrations.includes(row)).map(row => JSON.parse(row));
     assertRustStepsThrough9(rustSteps, latest);
     data.schema_migrations.push(...rustSteps.map(row => JSON.stringify(row)));
+    data.messages = data.messages.map(withColumnsOf12);
     for (const [table, content] of Object.entries(data)) assert.deepEqual(upgraded[table], sortTableRows(table, content), `rows of ${table} are unchanged`);
     assert.ok(existsSync(dbPath(folders.home) + '.schema-v6.bak'), 'the version 6 database was backed up');
   });
@@ -788,7 +792,7 @@ describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', ()
       const expected: unknown[] = table === 'schema_migrations'
         ? sortTableRows(table, [...(ca[table] as string[]), ...rustSteps.map(r => JSON.stringify(r))])
         // Version 12 adds two columns: everything said so far is the user's own, and nothing is being planned.
-        : table === 'messages' ? ca[table].map(row => JSON.stringify({ ...JSON.parse(String(row)), source_json: null, planning_open: 0 }))
+        : table === 'messages' ? ca[table].map(row => withColumnsOf12(String(row)))
         : ca[table];
       assert.deepEqual(cb[table], expected, `rows of ${table}`);
     }
