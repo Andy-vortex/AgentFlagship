@@ -185,6 +185,7 @@ test('「去看看」 is on the row of a pet that is out and in the thanks after
   assert.match(row, /\{onSee && <button[^>]*data-testid="shop-result-see" onClick=\{onSee\}>去看看</);
   assert.match(read('components/world/ShopPanel.tsx'), /onSee: item\.category === 'pet' && seePet\?\.can\(item\.assetKey\) \? \(\) => seePet\.go\(item\.assetKey\) : undefined,/);
   const view = read('office3d/Office3DView.tsx');
+  assert.match(view, /petLovers\(ids, habits\), \[ids, habits\]/, 'who is mad about pets comes from the habits');
   assert.match(view, /seePet=\{seePet\}/);
   assert.match(view, /const at = pet && petsNow\.goals\.get\(pet\.id\);[\s\S]{0,400}moveCamera\(\{ kind: 'zone', zone: 'lounge', focus: 'free', bounds: \{ minX: at\.x/);
   // The tank is one of the things tags make room for, and they do.

@@ -233,7 +233,8 @@ test('people bend down at the pet corner only when a pet that walks is out: a ta
 
 test('with a pet corner the baskets, the tank and the stand are around it; without one in the lounge', async t => {
   pageAt(t, T0 + 1000);
-  owns(t, ['orange-cat', 'goldfish', 'parrot', 'corgi'], T0 - 40 * 86_400_000);
+  const KINDS: PetKind[] = ['orange-cat', 'goldfish', 'parrot', 'corgi'];
+  owns(t, KINDS, T0 - 40 * 86_400_000);
   const team = Array.from({ length: 8 }, (_, i) => ({ id: 'm' + i, activity: 'working' as const }));
   for (const level of [2, 6] as const) {
     const { plan } = planOffice({ level, facilities: new Set(['facility.pet-corner']) }, team);
@@ -244,6 +245,9 @@ test('with a pet corner the baskets, the tank and the stand are around it; witho
     const mounted = await mountScene(createElement(Probe));
     await mounted.unmount();
     assert.equal(homes.length, 4);
+    const inLounge = [...petHomes(plan, petFloor(plan), KINDS.map((kind, i) => ({ id: `own-${i}-${kind}`, kind }))).values()];
+    const away = (all: typeof homes) => all.reduce((n, h) => n + far(h, corner), 0) / all.length;
+    assert.ok(away(homes) < away(inLounge) - 0.3, `level ${level}: ${away(homes)} from the corner on average, ${away(inLounge)} without knowing of it`);
     for (const h of homes) {
       assert.ok(far(h, corner) < 2, `level ${level}: ${far(h, corner).toFixed(2)} from the corner`);
       for (const thing of plan.facilities[0].things) assert.ok(h.x < thing.minX || h.x > thing.maxX || h.z < thing.minZ || h.z > thing.maxZ, `${thing.name} stands there`);
