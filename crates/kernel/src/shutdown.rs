@@ -590,6 +590,29 @@ mod tests {
         assert_eq!(ShutdownBudget::allow(total - Duration::from_secs(4), FINISH_CLEANUP_RESERVE, FINISH_ABANDON_WAIT), FINISH_ABANDON_WAIT);
     }
 
+    /// Children and the HTTP server are stopped side by side: each of the two waits here for the other to
+    /// have started, which only ends when both run at once. The limit is a guard against the hang a
+    /// one-after-the-other shutdown would be, not a bound on how fast it is.
+    #[tokio::test]
+    async fn children_and_the_http_server_are_stopped_at_the_same_time() {
+        const MEETING_GUARD: Duration = Duration::from_secs(10);
+        let (_dir, state) = make_state("shutdown-side-by-side");
+        let both = Arc::new(tokio::sync::Barrier::new(2));
+        let met = Arc::new(std::sync::Mutex::new(Vec::<(&'static str, bool)>::new()));
+        let step = |name: &'static str| {
+            let (both, met) = (both.clone(), met.clone());
+            move |_limit: Duration| async move {
+                let ok = tokio::time::timeout(MEETING_GUARD, both.wait()).await.is_ok();
+                met.lock().unwrap().push((name, ok));
+            }
+        };
+        run_http_shutdown_with(&state, ShutdownBudget::start(), || {}, step("children"), step("http"), |_| async {}).await;
+        let mut met = met.lock().unwrap().clone();
+        met.sort_unstable();
+        assert_eq!(met, [("children", true), ("http", true)]);
+        exit_confirm::clear_for_test(&state);
+    }
+
     /// Worst-case test with a scaled budget (`ShutdownBudget::with_total(800 ms)`): a
     /// still-running worker whose descendant never exits, a hung HTTP connection, and an
     /// unresponsive containment shim. Must finish proportionally within the scaled budget (with

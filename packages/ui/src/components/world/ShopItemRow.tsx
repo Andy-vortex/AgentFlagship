@@ -4,7 +4,7 @@
 // (ShopItemDetail) opens below the whole line of tiles.
 import React from 'react';
 import type { WorldCatalogItem } from '@agent-office/shared';
-import { Award, CalendarDays, Check, Coffee, Glasses, HardHat, ImageOff, Layers, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
+import { Award, CalendarDays, Check, Coffee, DoorOpen, Glasses, HardHat, ImageOff, Layers, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
 import { itemIcon } from './itemIcons.ts';
 import { catalogArt } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
@@ -33,7 +33,7 @@ export function ShopArt({ item }: { item: WorldCatalogItem }) {
   }
   if (art.kind === 'decor') return <DecorThumb decor={art.decor} className="o3d-shop-art" />;
   // One of the icons imported above or in itemIcons.ts, never a new component.
-  const picture = itemIcon(item) ?? (art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa
+  const picture = itemIcon(item) ?? (art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa : art.kind === 'room' ? DoorOpen
     : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat);
   const tinted = art.kind === 'color' || art.kind === 'wearable';
   const drawn = (

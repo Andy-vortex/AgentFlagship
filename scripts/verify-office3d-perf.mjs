@@ -30,7 +30,13 @@
 // place of the room, all the way in: the highest count of all frames on the way. After dressing everybody anew 30 times, and redecorating 30 times, the
 // counts must be exactly those of before. A third page is told that the kernel has no world (404), so the page
 // switches __AO_OFFICE3D_LOOKS__ and __AO_OFFICE3D_DECOR__ decide; BENCH_CHANGE_EVENT makes the view read them again.
+// Last on each furnished page one person is clicked (the ring on the floor, the card) and the counts are read again.
 // The numbers go to office3d-perf.json under "worst".
+//
+// Coming closer takes thousands of frames, and CI's software renderer needs over 100 ms for one with all its pixels.
+// So the name tags' frosted glass is off, and while coming closer no pixels are filled; every frame is still drawn
+// and counted (office3d-perf-lib.mjs, cheapPicture). Pictures are taken with both on. Every scene prints when it
+// starts and how long it took, so a slow or cancelled run shows where the time went.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -41,13 +47,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { APPEARANCE_REGISTRY } from '../packages/ui/src/office3d/logic/appearance.ts';
 import { DECOR_REGISTRY } from '../packages/ui/src/office3d/logic/decor.ts';
 import { BENCH_CHANGE_EVENT, demoTeam } from '../packages/ui/src/office3d/logic/demoTeam.ts';
-import { checkBudget, measuredValues, settled } from '../packages/ui/src/office3d/logic/frameStats.ts';
+import { checkBudget, measuredValues } from '../packages/ui/src/office3d/logic/frameStats.ts';
 import { blockedCells, checkPlacement } from '../packages/ui/src/office3d/logic/furnitureGrid.ts';
 import { memberZoneOf } from '../packages/ui/src/office3d/logic/members.ts';
 import { createOfficePlanner, zoneBounds } from '../packages/ui/src/office3d/logic/officePlan.ts';
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
+import { STEADY_KEYS, cheapPicture, quietFrames, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const requireFromUi = createRequire(path.join(root, 'packages', 'ui', 'package.json'));
@@ -56,8 +63,9 @@ const TEAM = 20;
 /** Noon: daylight, evening lamps off, so the lights (and the programs they compile) are the same on every run. */
 const CLOCK = 720;
 const VIEW = { width: 1440, height: 900 };
-const SETTLE_SAMPLES = 6;
-const SAMPLE_MS = 500;
+/** Steady: every frame the same for this long, and for this many frames (the probe estimates the texture bytes anew every 30). */
+const STEADY_MS = 2500;
+const STEADY_FRAMES = 31;
 /** Coming closer: this many turns of the wheel (from the usual view, and from as far out as it goes, to as close as it goes), and every count is read on this many frames after each. */
 const ZOOM_TICKS = 30;
 const FAR_TICKS = 40;
@@ -99,6 +107,7 @@ function freePort() {
   });
 }
 
+const scene = sceneTimes(line => console.log('office3d perf: ' + line));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function waitFor(what, check, timeout = TIMEOUT_MS) {
@@ -275,7 +284,7 @@ async function openPage(cdp, k, init, { world = true } = {}) {
   await page('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
   await page('Emulation.setDeviceMetricsOverride', { ...VIEW, deviceScaleFactor: 1, mobile: false });
   await page('Page.enable');
-  await page('Page.addScriptToEvaluateOnNewDocument', { source: init });
+  await page('Page.addScriptToEvaluateOnNewDocument', { source: `(${cheapPicture})(window);${init}` });
   const evaluate = async expression => {
     const r = await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
     if (r.exceptionDetails) throw new Error('page: ' + (r.exceptionDetails.exception?.description ?? r.exceptionDetails.text));
@@ -294,19 +303,23 @@ async function clickTab(p, key) {
   await waitFor(`the ${key} tab`, () => p.evaluate(`(() => { const t = document.querySelector('[data-testid=view-tab-${key}]'); if (t) t.click(); return !!t; })()`), 30000);
 }
 
-/** Samples the frame numbers until `people` are drawn and SETTLE_SAMPLES samples in a row agree. */
-async function steady(p, people, what) {
-  const samples = [];
-  let last = null;
-  const start = Date.now();
-  await waitFor(what, async () => {
-    last = await p.evaluate(`(() => { const s = window.__AO_OFFICE3D_STATS__ || {}; return s.frame ? { frame: s.frame, gpu: s.gpuBytesEstimate } : null; })()`);
-    const frame = last && last.frame.people === people ? last.frame : null;
-    samples.push(frame);
-    await sleep(SAMPLE_MS);
-    return settled(samples, SETTLE_SAMPLES);
+/** Waits until `people` are drawn and the numbers stand still (quietFrames); they are read in the page, on every frame. */
+function steady(p, people, what) {
+  return scene(what, async () => {
+    const start = Date.now();
+    await p.evaluate(`(${watchQuiet})(window, (${quietFrames})(${JSON.stringify({ keys: STEADY_KEYS, spanMs: STEADY_MS, frames: STEADY_FRAMES })}), ${people})`);
+    const last = await waitFor(what, () => p.evaluate('window.__AO_PERF_QUIET__'));
+    return { ...last, seconds: Number(((Date.now() - start) / 1000).toFixed(1)) };
   });
-  return { ...last, seconds: Number(((Date.now() - start) / 1000).toFixed(1)) };
+}
+
+/** Saves what the page shows, frosted glass and all. */
+async function picture(p, file) {
+  const show = on => p.evaluate(`new Promise(done => { __AO_PERF_BLUR__(${on}); requestAnimationFrame(() => requestAnimationFrame(() => done(true))); })`);
+  await show(true);
+  const shot = await p.page('Page.captureScreenshot', { format: 'png' });
+  await show(false);
+  writeFileSync(path.join(out, file), Buffer.from(shot.data, 'base64'));
 }
 
 /**
@@ -472,13 +485,12 @@ try {
   // The program census (PROGRAM_PROBE) only watches shader programs being made; nothing drawn or counted changes.
   const first = await openPage(cdp, kernel,
     `${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;`);
-  const { page, errors, blocked } = first;
+  const { errors, blocked } = first;
   await clickTab(first, '3d');
 
   const measured = await steady(first, TEAM, `${TEAM} people and steady numbers`);
   const seconds = measured.seconds.toFixed(1);
-  const shot = await page('Page.captureScreenshot', { format: 'png' });
-  writeFileSync(path.join(out, 'office3d-20.png'), Buffer.from(shot.data, 'base64'));
+  await picture(first, 'office3d-20.png');
 
   const { frame, gpu } = measured;
   const { rows, failures } = checkBudget(measuredValues(frame, gpu), budget);
@@ -565,10 +577,6 @@ try {
     const at = await steady(third, TEAM, name);
     judge(name, measuredValues(at.frame, at.gpu));
   };
-  const picture = async (p, name) => {
-    const shot = await p.page('Page.captureScreenshot', { format: 'png' });
-    writeFileSync(path.join(out, `office3d-worst-${name}.png`), Buffer.from(shot.data, 'base64'));
-  };
   /**
    * All the way in: from the usual view and from as far out as the camera goes, both also while a milestone is
    * celebrated (confetti, everybody jumps; `party`: only a page with a world is told of one), and from every place of the room (keys 1 to 8). The highest value of every count over the frames of the camera's move and over ZOOM_FRAMES frames
@@ -577,7 +585,8 @@ try {
    * pointer would keep it.
    */
   const comeCloser = async (p, name, { party = false } = {}) => {
-    const seen = await p.evaluate(`(async () => {
+    if (!(await p.evaluate('__AO_PERF_PIXELS__(false)'))) throw new Error(`${name}: no WebGL 2 canvas`);
+    const seen = await scene(name, () => p.evaluate(`(async () => {
       const view = document.querySelector('[data-testid=office3d]'), canvas = view.querySelector('canvas'), r = canvas.getBoundingClientRect(), seen = [];
       const frames = async (where, tick, n) => {
         for (let i = 0; i < n; i++) {
@@ -608,7 +617,8 @@ try {
         if (party) while (celebrating()) await frames(where, 'last', 1);
       }
       return seen;
-    })()`);
+    })()`));
+    await p.evaluate('__AO_PERF_PIXELS__(true)');
     const most = {};
     const at = {};
     for (const f of seen) {
@@ -637,7 +647,7 @@ try {
     await put(allIn(worst.heaviest.near), HEAVY_DECOR);
     await steady(third, TEAM, `L${level} before coming closer`);
     await comeCloser(third, `L${level} full dress and decor, coming closer`);
-    await picture(third, `L${level}-close`);
+    await picture(third, `office3d-worst-L${level}-close.png`);
   }
 
   // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) ──
@@ -648,9 +658,18 @@ try {
     const name = `L${level} ${furnished.pieces} pieces, full dress and decor`;
     const at = await steady(p, TEAM, name);
     judge(name, measuredValues(at.frame, at.gpu));
-    await picture(p, `L${level}-furnished`);
+    await picture(p, `office3d-worst-L${level}-furnished.png`);
     await comeCloser(p, `${name}, coming closer`, { party: true });
-    await picture(p, `L${level}-furnished-close`);
+    await picture(p, `office3d-worst-L${level}-furnished-close.png`);
+    // One person clicked: their ring is drawn on top of all that, and must not need a program of its own.
+    await p.evaluate(`(() => {
+      document.querySelector('[data-testid=office3d-reset-view]').click();
+      document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}]').click();
+    })()`);
+    await waitFor('the card of the person clicked', () => p.evaluate(`!!document.querySelector('[data-testid=office3d-card]') && !!document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}][data-selected]')`), 30000);
+    const one = await steady(p, TEAM, `${name}, one person selected`);
+    judge(`${name}, one person selected`, measuredValues(one.frame, one.gpu));
+    await picture(p, `office3d-worst-L${level}-furnished-selected.png`);
     if (p.errors.length) failures.push(`page errors (L${level} furnished): ` + p.errors.join(' | '));
     if (p.blocked.length) failures.push(`requests outside 127.0.0.1 (L${level} furnished): ` + p.blocked.join(' '));
     await cdp.send('Target.closeTarget', { targetId: p.targetId });
@@ -662,7 +681,7 @@ try {
   for (const [what, change] of [['outfits', turn => put(allMixed(turn), HEAVY_DECOR)], ['decors', turn => put(allMixed(0), decorOf(turn))]]) {
     const before = await resources(third, (await steady(third, TEAM, `steady before changing ${what}`)).frame);
     const bytes = (await third.evaluate('window.__AO_OFFICE3D_STATS__.gpuBytesEstimate.textures'));
-    for (let turn = 1; turn <= 30; turn++) await change(turn);
+    await scene(`30 ${what}`, async () => { for (let turn = 1; turn <= 30; turn++) await change(turn); });
     await put(allMixed(0), HEAVY_DECOR);
     const after = await resources(third, (await steady(third, TEAM, `steady after 30 ${what}`)).frame);
     const bytesAfter = (await third.evaluate('window.__AO_OFFICE3D_STATS__.gpuBytesEstimate.textures'));
