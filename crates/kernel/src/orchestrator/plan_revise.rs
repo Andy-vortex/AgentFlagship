@@ -185,6 +185,7 @@ pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     payload.insert("revisionCount".into(), json!(revision));
     payload.insert("feedbackHistory".into(), json!(history));
     put_thinking(&mut payload, &assessment, &routes);
+    payload.extend(crate::local::work::card_target(state, &workspace).await);
     let sid = session_id.to_string();
     let content = planned.draft.plan_markdown.clone();
     let (card, session) = state

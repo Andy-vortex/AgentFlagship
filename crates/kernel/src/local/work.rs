@@ -23,8 +23,8 @@ use super::{ProjectKind, classify};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::managed::approval_workspace;
 use crate::orchestrator::recovery;
-use crate::repo;
 use crate::server::Shared;
+use crate::{logging, repo};
 
 /// `targetKind` of a run on a local folder project; a Git run has no such key.
 pub const LOCAL_FOLDER: &str = "localFolder";
@@ -173,6 +173,34 @@ pub async fn hold(state: &Shared, folder: &str) -> Result<Option<Hold>, String> 
 /// Whether `folder` is a registered local folder project, whatever state it is in.
 pub async fn is_local(state: &Shared, folder: &str) -> bool {
     matches!(registered(state, folder).await, Ok(Some(_)))
+}
+
+/// Whether a plan for `folder` has to be approved as one for the user's own files: on its card, in the
+/// version it shows. The project is looked up as for the dispatch and the write-back (`registered`); when
+/// that cannot be told, it is taken for a local folder.
+pub async fn needs_card(state: &Shared, folder: &str) -> bool {
+    !matches!(registered(state, folder).await, Ok(None))
+}
+
+/// What a plan card says of where its results go: `targetKind`, `targetName` and `targetPath` for a local
+/// folder project, `targetKind` alone when the project cannot be looked up, nothing for any other one.
+pub async fn card_target(state: &Shared, folder: &str) -> Map<String, Value> {
+    let mut facts = Map::new();
+    match registered(state, folder).await {
+        Ok(None) => {}
+        Ok(Some(project)) => {
+            let path = project.root_path.to_string_lossy().into_owned();
+            let name = project.root_path.file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+            facts.insert("targetKind".into(), json!(LOCAL_FOLDER));
+            facts.insert("targetName".into(), json!(name));
+            facts.insert("targetPath".into(), json!(path));
+        }
+        Err(error) => {
+            logging::warn("LOCAL", "读不到项目登记，方案按本地文件夹处理", json!({ "error": error }));
+            facts.insert("targetKind".into(), json!(LOCAL_FOLDER));
+        }
+    }
+    facts
 }
 
 /// Where a supervisor reads a project.
