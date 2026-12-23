@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 
 use super::readback::Blobs;
 use crate::util;
-use crate::worktree::{self, Context};
+use crate::worktree::{self, Context, Ended};
 
 const GIT_TIME_LIMIT: Duration = Duration::from_secs(30);
 const PREVIEW_BYTES: usize = 8192;
@@ -20,6 +20,8 @@ const PREVIEW_BYTES: usize = 8192;
 #[derive(Debug, Clone, PartialEq)]
 pub enum GitError {
     Failed(String),
+    /// Git gave no answer, so nothing is known about what was asked. Never to be told as a mismatch.
+    NoAnswer(Ended),
     /// `DeliveryChangedError`: a later integration changed files a task delivered.
     DeliveryChanged(Vec<String>),
 }
@@ -28,6 +30,7 @@ impl std::fmt::Display for GitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             GitError::Failed(m) => f.write_str(m),
+            GitError::NoAnswer(ended) => write!(f, "{}，没能核对", ended.told()),
             GitError::DeliveryChanged(_) => f.write_str("Delivered files changed in a subsequent Git integration"),
         }
     }
@@ -47,11 +50,21 @@ fn fail<T>(m: impl Into<String>) -> R<T> {
 
 async fn git(cwd: &Path, args: &[&str]) -> R<String> {
     let out = worktree::git_limited(cwd, args, GIT_TIME_LIMIT).await;
-    if out.ok {
+    if let Some(ended) = out.unanswered() {
+        Err(GitError::NoAnswer(ended))
+    } else if out.ok {
         Ok(out.stdout)
     } else {
         let detail = out.stderr.trim();
         fail(if detail.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { detail.to_string() })
+    }
+}
+
+/// `e` with what it means, unless git gave no answer: then it means nothing.
+fn meaning(e: GitError, what: &str) -> GitError {
+    match e {
+        GitError::NoAnswer(_) => e,
+        e => GitError::Failed(format!("{what}: {e}")),
     }
 }
 
@@ -107,7 +120,7 @@ async fn assert_ancestor(cwd: &Path, base: &str, tip: &str) -> R<()> {
     git(cwd, &["merge-base", "--is-ancestor", base, tip])
         .await
         .map(|_| ())
-        .map_err(|e| GitError::Failed(format!("Git history does not descend from the expected base: {e}")))
+        .map_err(|e| meaning(e, "Git history does not descend from the expected base"))
 }
 
 /// A full 40- or 64-digit lower-case SHA.
@@ -161,10 +174,11 @@ async fn assert_commits(cwd: &Path, shas: &[&str]) -> R<()> {
     let unique: BTreeSet<&str> = shas.iter().copied().collect();
     for sha in unique {
         let spec = format!("{sha}^{{commit}}");
-        if !is_full_sha(sha)
-            || git(cwd, &["rev-parse", "--verify", "--end-of-options", &spec]).await.map(|o| o.trim().to_string()).ok().as_deref()
-                != Some(sha)
-        {
+        let found = match git(cwd, &["rev-parse", "--verify", "--end-of-options", &spec]).await {
+            Err(e @ GitError::NoAnswer(_)) => return Err(e),
+            found => found.is_ok_and(|o| o.trim() == sha),
+        };
+        if !is_full_sha(sha) || !found {
             return fail("Expected an exact Git commit SHA");
         }
     }
@@ -224,7 +238,7 @@ async fn attempt_preview(cwd: &Path, base: &str, untracked: &[String]) -> R<Stri
     )
     .await;
     if !out.ok {
-        return if out.stdout.len() > PREVIEW_BYTES { Ok(too_large) } else { fail(out.stderr.trim().to_string()) };
+        return if out.stdout.len() > PREVIEW_BYTES { Ok(too_large) } else { fail(out.why()) };
     }
     let mut preview = out.stdout;
     for file in untracked {
@@ -265,6 +279,7 @@ pub async fn verify_landing(base: &Base, expected: &str) -> R<()> {
     };
     match inner.await {
         Err(GitError::Failed(m)) if m.starts_with("目标") => fail(m),
+        Err(GitError::NoAnswer(ended)) => fail(format!("{}，没能核对目标分支，什么都没有改动。请再试一次。", ended.told())),
         Err(e) => {
             let m = e.to_string();
             fail(if m.contains("uncommitted") {
@@ -335,15 +350,21 @@ impl RunIntegration {
         }
     }
 
-    /// `RunIntegration.open`.
-    pub async fn open(workspace_path: &Path, run_id: &str) -> R<RunIntegration> {
+    /// The project a run can start on, or why it cannot; changes nothing.
+    pub async fn target(workspace_path: &Path) -> R<Base> {
         let workdir = realpath(workspace_path)?;
         let top = git(&workdir, &["rev-parse", "--show-toplevel"]).await?;
         let workspace = realpath(Path::new(line(&top)))?;
         let repository = common_dir(&workspace).await?;
-        let original_branch =
-            checked_out_branch(&workspace).await.map_err(|e| GitError::Failed(format!("Cannot start on a detached Git HEAD: {e}")))?;
-        let original_head = head(&workspace).await?;
+        let original_branch = checked_out_branch(&workspace).await.map_err(|e| meaning(e, "Cannot start on a detached Git HEAD"))?;
+        let original_sha = head(&workspace).await?;
+        Ok(Base { workspace: text(&workspace), repository, original_branch, original_sha })
+    }
+
+    /// `RunIntegration.open`.
+    pub async fn open(workspace_path: &Path, run_id: &str) -> R<RunIntegration> {
+        let Base { workspace, repository, original_branch, original_sha: original_head } = Self::target(workspace_path).await?;
+        let workspace = PathBuf::from(workspace);
         let name = format!("agentoffice-run-{}", util::hex(&util::random_bytes::<4>()));
         let made = std::env::temp_dir().join(&name);
         std::fs::create_dir(&made).map_err(|e| GitError::Failed(format!("Cannot create Git candidate worktree: {e}")))?;
@@ -593,7 +614,14 @@ impl RunIntegration {
             if sha == expected {
                 return Ok(false);
             }
-            git(&self.workspace, &["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", expected]).await?;
+            let merged = git(&self.workspace, &["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", expected]).await;
+            if let Err(e) = merged {
+                // A merge that was cut off may have been carried out all the same: the branch says so.
+                let cut_off = matches!(e, GitError::NoAnswer(_));
+                if !cut_off || head(&self.workspace).await? != expected || !is_clean(&self.workspace).await? {
+                    return Err(e);
+                }
+            }
             if checked_out_branch(&self.workspace).await? != self.original_branch || head(&self.workspace).await? != expected {
                 return fail("Published Git branch or HEAD does not match the verified candidate");
             }
@@ -643,7 +671,7 @@ impl RunIntegration {
             // git compares again, so a branch moved after the check above is not deleted either.
             let deleted = worktree::delete_branch(&self.workspace, &self.candidate_branch, Some(&sha), GIT_TIME_LIMIT).await;
             if !deleted.ok {
-                return fail(format!("Git candidate branch not deleted ({}): {}", self.candidate_branch, deleted.stderr.trim()));
+                return fail(format!("Git candidate branch not deleted ({}): {}", self.candidate_branch, deleted.why()));
             }
         }
         state.closed = true;

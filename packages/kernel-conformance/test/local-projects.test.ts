@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { GOAL, requestPlan, startFlowKernel, task } from '../src/flow.js';
@@ -15,6 +16,7 @@ describe('local folder projects', () => {
     const before = snapshot(w.folder);
     const seen = await w.kernel.api<any>('POST /api/local-projects/inspect', { body: { path: w.folder } });
     assert.deepEqual([seen.status, seen.body.kind, seen.body.gitAvailable, seen.body.project], [200, 'localFolder', true, null]);
+    assert.equal(seen.body.gitState, 'ready');
     assert.deepEqual([seen.body.volume.writeBack, seen.body.volume.freeBytes, seen.body.volume.enough], ['unknown', null, null]);
     assert.ok(!existsSync(path.join(w.kernel.home, '.agenthub', 'local')), 'inspecting writes nothing');
 
@@ -46,6 +48,19 @@ describe('local folder projects', () => {
     assert.ok(!existsSync(copyOf(w, project)));
     assert.equal((await w.kernel.api('GET /api/local-projects/{id}', id(project))).status, 404);
     assert.deepEqual(snapshot(w.folder), before);
+  });
+
+  it('says that Git is missing when it is, and then opens nothing', async t => {
+    const empty = mkdtempSync(path.join(tmpdir(), 'af-no-git-'));
+    t.after(() => rmSync(empty, { recursive: true, force: true }));
+    const w = await open(t, { 'a.txt': 'a' }, { PATH: empty });
+    const seen = await w.kernel.api<any>('POST /api/local-projects/inspect', { body: { path: w.folder } });
+    assert.deepEqual([seen.status, seen.body.kind, seen.body.gitState, seen.body.gitAvailable, seen.body.gitVersion],
+      [200, 'localFolder', 'missing', false, null]);
+    const refused = await w.kernel.api<any>('POST /api/local-projects', { body: { path: w.folder, consent: { accepted: true, textHash } } });
+    assert.deepEqual([refused.status, refused.body.code], [409, 'GIT_MISSING']);
+    assert.match(refused.body.error, /需要先安装 Git/);
+    assert.deepEqual((await w.kernel.api<any>('GET /api/local-projects')).body.projects, []);
   });
 
   it('asks before a large folder, takes one answer for its size, asks again when it grew, and refuses one past the limits', async t => {

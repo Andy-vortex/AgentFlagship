@@ -23,6 +23,7 @@ const KERNEL_CODES: Array<[string, number, string]> = [
   ['INTERNAL_ERROR', 500, 'SQLITE_BUSY: database is locked'],
   ['API_KEY_REQUIRED', 400, '请先填写 API Key'], ['DELIVERY_CONFLICT', 409, '候选提交已变化，请重新核对'],
   ['RECOVERY_CONFLICT', 409, '请重新核对现场'],
+  ['GIT_NOT_RESPONDING', 409, 'git 没有及时回应，这次没有开始，你的文件夹没有改动，请再试一次'],
   // The INVALID_* / MISSING_* family: the kernel's own sentence is the reason.
   ['INVALID_PROVIDER', 400, '服务商名称与 Base URL 不能为空'], ['MISSING_PATH', 400, '缺少文件路径参数 path'],
   ['INVALID_EXTERNAL_SOURCE_CONSENT', 400, '请说明是否同意'], ['INVALID_WORKSPACE_COMMAND_DECISION', 400, '请选择执行或不执行'],
@@ -56,6 +57,15 @@ test('errors: specific kernel copy', () => {
   const internalZh = describeFailure('sendMessage', kernelHttpError(500, { error: '数据库写入失败', code: 'INTERNAL_ERROR' }, ''));
   assert.equal(internalZh.headline, '发送消息失败：本地服务处理时出错了：数据库写入失败');
   assert.ok(Object.keys(ERROR_COPY).length >= 20);
+});
+
+test('errors: a Git that did not answer is not told as a missing one', () => {
+  const error = 'git 没有及时回应，这次没有开始，你的文件夹没有改动，请再试一次';
+  const silent = describeFailure('createSession', kernelHttpError(409, { error, code: 'GIT_NOT_RESPONDING' }, ''));
+  assert.equal(silent.headline, '新建对话失败：' + error);
+  assert.doesNotMatch(silent.headline + silent.hint, /安装/);
+  const missing = describeFailure('createSession', kernelHttpError(409, { error: 'x', code: 'GIT_MISSING' }, ''));
+  assert.match(missing.headline + missing.hint, /没有可用的 Git.*安装/);
 });
 
 test('errors: an unknown code falls back to copy by status and keeps the original text', () => {

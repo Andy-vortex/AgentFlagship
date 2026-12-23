@@ -24,7 +24,7 @@ use super::work::{self, Hold};
 use super::writeback::{Change, Conflict, ConflictReason, MODE_FILE, MODE_LINK, MODE_SUBMODULE, Outcome, Refusal, RefusalReason, Request};
 use super::writeback::{WritebackError, Writer};
 use super::{drift, files, jobs};
-use crate::orchestrator::git_run::{RunIntegration, is_full_sha};
+use crate::orchestrator::git_run::{GitError, RunIntegration, is_full_sha};
 use crate::orchestrator::runs;
 use crate::server::Shared;
 use crate::{db::Db, logging, util};
@@ -590,7 +590,10 @@ async fn landed(state: &Shared, hold: &Hold, integration: &RunIntegration, run: 
     // The copy must still be where the run began, before anything is written.
     if let Err(error) = integration.assert_ready().await {
         logging::warn("LOCAL", "写回前核对没有通过", json!({ "run": run_id, "error": error.to_string() }));
-        return Err(failed("内部副本和派工时不一样了，请重新核对。"));
+        return Err(match error {
+            GitError::NoAnswer(ended) => failed(format!("{}，没能核对内部副本。{AGAIN}", ended.told())),
+            _ => failed("内部副本和派工时不一样了，请重新核对。"),
+        });
     }
     let place = Place::new(&state.data_dir, hold.project()).map_err(failed)?;
     let fates = settle::settle(&place, &state.db, By::Run(run_id)).await.map_err(failed)?.told(state);

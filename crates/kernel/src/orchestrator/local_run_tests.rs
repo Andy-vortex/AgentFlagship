@@ -301,7 +301,7 @@ async fn a_git_project_never_reaches_the_registry() {
     tokio::task::spawn_blocking(move || state.db.close()).await.unwrap();
     assert!(work::find(&f.state, &folder).await.unwrap().is_none());
     assert!(work::hold(&f.state, &folder).await.unwrap().is_none());
-    assert!(work::approve_now(&f.state, &folder).await.unwrap().is_none());
+    assert!(work::approve_now(&f.state, &folder).await.unwrap().0.is_none());
     assert_eq!(f.state.db.closed_call_count(), 0, "a Git project asked the database");
     // The same call on a folder without `.git` does ask it.
     assert!(work::find(&f.state, &f.data.to_string_lossy()).await.is_err());
@@ -328,7 +328,7 @@ async fn a_git_run_records_what_it_always_did() {
     f.card("plan_a", json!({})).await;
     f.approve("plan_a").await.unwrap();
     let run = f.run("run_plan_a").await.unwrap();
-    let facts: Map<String, Value> = managed::approval_workspace(&repo_dir.to_string_lossy()).await;
+    let facts: Map<String, Value> = managed::approval_workspace(&repo_dir.to_string_lossy()).await.unwrap();
     for key in ["workspace", "repository", "originalBranch", "originalSha"] {
         assert_eq!(run[key], facts[key], "{key}");
     }
@@ -350,7 +350,7 @@ async fn one_mirror_has_one_turn() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_approval_itself_names_the_target() {
     let f = Fixture::new("l7-facts").await;
-    let (_hold, facts) = work::approve_now(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
+    let (_hold, facts) = work::approve_now(&f.state, &f.user.to_string_lossy()).await.unwrap();
     assert_eq!((&facts["targetKind"], &facts["originalSha"]), (&json!("localFolder"), &json!(f.head().await)));
     f.end().await;
 }

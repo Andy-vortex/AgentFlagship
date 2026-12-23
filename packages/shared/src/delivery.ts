@@ -87,6 +87,8 @@ export interface VerificationPlan {
   lockHash?: string;
   eligible: boolean;
   note: string;
+  /** Git gave no answer: the lists hold only what was read before that, and an empty one means nothing. */
+  unread?: boolean;
   results?: { name: string; status: 'passed'|'failed'|'missing'|'unknown'; exitCode: number|null }[];
 }
 export interface DiffBlock { sha: string; index: number; bytes: number; digest: string; files?: number[] }

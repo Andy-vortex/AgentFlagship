@@ -19,6 +19,7 @@ use super::{runs, worker};
 use crate::error::ApiError;
 use crate::logging;
 use crate::server::Shared;
+use crate::worktree::Ended;
 
 /// `MAX_DELIVERY_ATTEMPTS`.
 pub const MAX_ATTEMPTS: i64 = 6;
@@ -455,21 +456,40 @@ pub(crate) async fn end_unstarted(state: &Shared, run: &mut Run, task: &str, rea
     update_thread(state, &tid, json!({"status": "FAILED", "latestLine": reason})).await;
 }
 
-/// `approvalWorkspace`: the facts an approval records about the target branch, when Git has them.
-pub async fn approval_workspace(workspace_key: &str) -> Map<String, Value> {
+/// Why an approval did not start anything: git gave no answer about the project. The plan stays on
+/// its card, so the way on is always to approve it again.
+pub fn not_checked(ended: Ended) -> String {
+    let (why, first) = match ended {
+        Ended::TimedOut => ("没能在时限内核对项目的当前状态", "方案还在"),
+        Ended::Stopped => ("程序正在退出，没来得及核对项目的当前状态", "方案还在，重新打开程序后"),
+        Ended::Missing => ("电脑上没有找到 git，没法核对项目的当前状态", "方案还在，装好 git 后"),
+        Ended::Broken | Ended::Exited => ("git 没能正常运行，没法核对项目的当前状态", "方案还在"),
+    };
+    format!("{why}，这次没有开始，项目没有任何改动。{first}，请在方案卡片上再批准一次。")
+}
+
+/// `approvalWorkspace`: the facts an approval records about the target branch. A folder that is not
+/// a Git work tree on a branch gives its path only, as git says so itself; `Err` when git gave no
+/// answer: without the facts nothing may be approved or start, because the check of the baseline
+/// at the start (`dispatch`) has nothing to compare with.
+pub async fn approval_workspace(workspace_key: &str) -> Result<Map<String, Value>, String> {
     let mut out = Map::new();
     let real = super::git_run::realpath(std::path::Path::new(workspace_key)).map(|p| p.to_string_lossy().into_owned());
     let workspace = real.clone().unwrap_or_else(|_| workspace_key.to_string());
     out.insert("workspace".into(), json!(workspace));
-    let Ok(path) = real else { return out };
+    let Ok(path) = real else { return Ok(out) };
     let git = crate::worktree::git_limited(
         std::path::Path::new(&path),
         &["rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD", "--symbolic-full-name", "HEAD"],
         std::time::Duration::from_secs(5),
     )
     .await;
+    if let Some(ended) = git.unanswered() {
+        logging::warn("PLAN", "没能核对项目的当前状态，没有批准", json!({"ended": format!("{ended:?}")}));
+        return Err(not_checked(ended));
+    }
     if !git.ok {
-        return out;
+        return Ok(out);
     }
     let lines: Vec<&str> = git.stdout.trim_end().lines().map(|l| l.trim_end_matches('\r')).collect();
     if let [common, sha, branch, ..] = lines[..]
@@ -482,7 +502,7 @@ pub async fn approval_workspace(workspace_key: &str) -> Map<String, Value> {
         out.insert("originalBranch".into(), json!(branch));
         out.insert("originalSha".into(), json!(sha));
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -796,7 +816,7 @@ mod tests {
 
         // approval_workspace: non-git folder has only workspace; git repo has repo/branch/sha; detached HEAD omits them.
         let plain = crate::util::test_dir("managed-plain");
-        let plain_info = approval_workspace(&plain.to_string_lossy()).await;
+        let plain_info = approval_workspace(&plain.to_string_lossy()).await.unwrap();
         assert!(plain_info.contains_key("workspace"));
         assert!(!plain_info.contains_key("repository"));
         assert!(!plain_info.contains_key("originalBranch"));
@@ -816,14 +836,14 @@ mod tests {
         assert!(crate::worktree::git(&git_dir, &["commit", "-q", "-m", "init"]).await.ok);
         let head = crate::worktree::git(&git_dir, &["rev-parse", "HEAD"]).await.stdout.trim().to_string();
 
-        let git_info = approval_workspace(&git_dir.to_string_lossy()).await;
+        let git_info = approval_workspace(&git_dir.to_string_lossy()).await.unwrap();
         assert_eq!(git_info["originalBranch"], "refs/heads/main");
         assert_eq!(git_info["originalSha"], head);
         assert!(git_info["repository"].as_str().is_some_and(|s| !s.is_empty()));
 
         // Detached HEAD does not start with refs/heads/, so branch/sha/repository are omitted.
         assert!(crate::worktree::git(&git_dir, &["checkout", "-q", "--detach", "HEAD"]).await.ok);
-        let detached = approval_workspace(&git_dir.to_string_lossy()).await;
+        let detached = approval_workspace(&git_dir.to_string_lossy()).await.unwrap();
         assert!(detached.contains_key("workspace"));
         assert!(!detached.contains_key("originalBranch"));
         assert!(!detached.contains_key("repository"));

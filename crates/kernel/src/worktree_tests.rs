@@ -653,8 +653,8 @@ async fn metadata_queue_serializes_same_repo_worktrees_and_recovers_from_errors(
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let (_root, main_repo, linked, _other) = queue_fixture("queue-ser").await;
-    let lock_main = metadata_lock(&main_repo, GIT_TIME_LIMIT).await.expect("main repo lock");
-    let lock_linked = metadata_lock(&linked, GIT_TIME_LIMIT).await.expect("linked worktree lock");
+    let lock_main = metadata_lock(&main_repo, GIT_TIME_LIMIT).await.expect("main repo lock").expect("a repository");
+    let lock_linked = metadata_lock(&linked, GIT_TIME_LIMIT).await.expect("linked worktree lock").expect("a repository");
     assert!(Arc::ptr_eq(&lock_main, &lock_linked), "main repo and linked worktree share one metadata lock");
 
     let busy = Arc::new(AtomicUsize::new(0));
@@ -665,7 +665,7 @@ async fn metadata_queue_serializes_same_repo_worktrees_and_recovers_from_errors(
         let busy = busy.clone();
         let peak = peak.clone();
         handles.push(tokio::spawn(async move {
-            let lock = metadata_lock(&cwd, GIT_TIME_LIMIT).await.expect("lock");
+            let lock = metadata_lock(&cwd, GIT_TIME_LIMIT).await.expect("lock").expect("a repository");
             let _guard = lock.lock().await;
             let now = busy.fetch_add(1, Ordering::SeqCst) + 1;
             peak.fetch_max(now, Ordering::SeqCst);
@@ -707,8 +707,8 @@ async fn metadata_queue_serializes_same_repo_worktrees_and_recovers_from_errors(
 #[tokio::test]
 async fn metadata_queue_does_not_block_other_repos_or_plain_commands() {
     let (_root, main_repo, linked, other) = queue_fixture("queue-noblock").await;
-    let lock_main = metadata_lock(&main_repo, GIT_TIME_LIMIT).await.expect("main lock");
-    let lock_other = metadata_lock(&other, GIT_TIME_LIMIT).await.expect("other lock");
+    let lock_main = metadata_lock(&main_repo, GIT_TIME_LIMIT).await.expect("main lock").expect("a repository");
+    let lock_other = metadata_lock(&other, GIT_TIME_LIMIT).await.expect("other lock").expect("a repository");
     assert!(!Arc::ptr_eq(&lock_main, &lock_other), "distinct repositories have distinct metadata locks");
 
     // Hold main_repo's metadata lock while running metadata on `other` and plain `status` on `linked`.

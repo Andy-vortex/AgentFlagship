@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use super::complexity::Level;
 use super::dispatch::{DispatchOptions, dispatch};
 use super::graph::{self, GraphOptions};
-use super::managed::{approval_workspace, emit};
+use super::managed::{approval_workspace, emit, not_checked};
 use super::runs;
 use crate::error::ApiError;
 use crate::local::work::{self, Hold};
@@ -54,6 +54,10 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
         } else {
             let limit = std::time::Duration::from_secs(5);
             let head = crate::worktree::git_limited(std::path::Path::new(&workspace), &["rev-parse", "HEAD"], limit).await;
+            // A folder that is gone is not where the stage before it left the project.
+            if let Some(ended) = head.unanswered().filter(|_| std::path::Path::new(&workspace).is_dir()) {
+                return Err(not_checked(ended));
+            }
             head.stdout.trim() == previous
         };
         if !continues {
@@ -135,7 +139,7 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
     }
     next["proposedTasks"] = json!(final_tasks);
     let approval = match &hold {
-        None => approval_workspace(&workspace).await,
+        None => approval_workspace(&workspace).await?,
         Some(hold) => {
             let mut facts = hold.sync(state).await?;
             // This function runs for the user's own approval only; a plan that starts without one goes

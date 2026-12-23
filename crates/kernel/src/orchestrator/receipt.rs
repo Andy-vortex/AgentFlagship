@@ -9,7 +9,7 @@ use super::complexity::Level;
 use super::text::js_tail;
 use super::{cleaner, delivery_check, readback, routing};
 use crate::util;
-use crate::worktree::{self, Context, Worktrees};
+use crate::worktree::{self, Context, Ended, Worktrees};
 
 pub struct Exit {
     pub code: Option<i64>,
@@ -179,24 +179,29 @@ pub fn prompt(thread: &Value, task: &Value, level: Level, preface: &str, revisio
     [prefix.join("\n\n"), "---".into(), suffix.join("\n\n")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
-/// `collectDiff` of worktree-manager.ts: the files a work tree changed against HEAD.
-async fn collect_files(ctx: &Context) -> Vec<Value> {
+/// `collectDiff` of worktree-manager.ts: the files a work tree changed against HEAD. `Err` when git
+/// gave no answer: that is not "no file changed".
+async fn collect_files(ctx: &Context) -> Result<Vec<Value>, Ended> {
     let dir = &ctx.execution_path;
     if !ctx.is_git_worktree || !dir.exists() {
-        return vec![];
+        return Ok(vec![]);
     }
+    let git = async |args: &[&str]| {
+        let out = worktree::git(dir, args).await;
+        out.unanswered().map_or(Ok(out), Err)
+    };
     let shared = |p: &str| ctx.shared_links.iter().any(|l| p == l || p.starts_with(&format!("{l}/")));
-    let untracked = worktree::git(dir, &["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"]).await;
+    let untracked = git(&["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"]).await?;
     if untracked.ok {
         for file in untracked.stdout.lines().map(str::trim).filter(|f| !f.is_empty() && !shared(f)) {
-            worktree::git(dir, &["add", "-N", "--", file]).await;
+            git(&["add", "-N", "--", file]).await?;
         }
     }
-    let numstat = worktree::git(dir, &["-c", "core.quotePath=false", "diff", "--no-renames", "--numstat", "HEAD"]).await;
+    let numstat = git(&["-c", "core.quotePath=false", "diff", "--no-renames", "--numstat", "HEAD"]).await?;
     if !numstat.ok {
-        return vec![];
+        return Ok(vec![]);
     }
-    let status = worktree::git(dir, &["-c", "core.quotePath=false", "diff", "--no-renames", "--name-status", "HEAD"]).await;
+    let status = git(&["-c", "core.quotePath=false", "diff", "--no-renames", "--name-status", "HEAD"]).await?;
     let kind = |path: &str| -> &'static str {
         for line in status.stdout.lines() {
             let mut parts = line.trim().split('\t');
@@ -224,11 +229,11 @@ async fn collect_files(ctx: &Context) -> Vec<Value> {
             continue;
         }
         let count = |p: &str| p.parse::<i64>().unwrap_or(0);
-        let diff = worktree::git(dir, &["diff", "--unified=3", "HEAD", "--", &path]).await;
+        let diff = git(&["diff", "--unified=3", "HEAD", "--", &path]).await?;
         let diff = if diff.ok { super::text::js_head(&diff.stdout, 20_000).to_string() } else { String::new() };
         out.push(json!({"path": path, "additions": count(parts[0]), "deletions": count(parts[1]), "status": kind(&path), "diff": diff}));
     }
-    out
+    Ok(out)
 }
 
 /// Structured failure code emitted on a thread's execution receipt when the worker command line
@@ -384,9 +389,9 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         }
         return r;
     }
-    let files = match input.ctx {
-        Some(ctx) => collect_files(ctx).await,
-        None => vec![],
+    let (files, unread) = match input.ctx {
+        Some(ctx) => collect_files(ctx).await.map_or_else(|ended| (vec![], Some(ended)), |files| (files, None)),
+        None => (vec![], None),
     };
     let additions: i64 = files.iter().map(|f| f["additions"].as_i64().unwrap_or(0)).sum();
     let deletions: i64 = files.iter().map(|f| f["deletions"].as_i64().unwrap_or(0)).sum();
@@ -463,6 +468,20 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     }
     // Security audit #17: read timeout seconds from structured worker config, never regex over worker log.
     let label = format!("{}s", if meta.timeout_s > 0 { meta.timeout_s } else { 600 });
+    // Nothing is known about what was delivered: neither accepted nor sent back to the member, and the
+    // folder stays as it is.
+    if let Some(ended) = unread {
+        let mut r = base(
+            "FAILED",
+            if timed_out {
+                format!("执行达到 {label} 超时上限；结果未验收")
+            } else {
+                format!("{}，没能核对成员改了哪些文件；结果未验收，改动还留在它的工作目录里", ended.told())
+            },
+        );
+        r["testOutput"] = json!(tail);
+        return r;
+    }
     let mut check = delivery_check::check_task(&input, &files, &excerpt).await;
     if !timed_out
         && let Some(ctx) = input.ctx

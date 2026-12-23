@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::delivery::{self, Reason, Verdict};
 use super::git_run::RunIntegration;
 use super::managed::{Run, get_thread, persist, persist_logged};
+use super::preflight::Unprepared;
 use super::review::{self, ReviewInput};
 use super::text::js_head;
 use crate::local::publish::{self, Landing};
@@ -192,7 +193,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     run.evidence.insert("coverage".into(), coverage);
     let approved = checks_of(&run.policy, &run.workspace_key);
     let key = run.workspace_key.clone();
-    let commands = if approved.is_empty() { vec![] } else { review::trusted_commands(&cwd, &base, &approved).await };
+    let read = if approved.is_empty() { Ok(vec![]) } else { review::trusted_commands(&cwd, &base, &approved).await };
+    let unread = read.as_ref().err().copied();
+    let commands = read.unwrap_or_default();
     let set = (!commands.is_empty()).then(|| consent::CommandSet {
         workspace_key: key.clone(),
         source: consent::PACKAGE_SCRIPTS_SOURCE.into(),
@@ -241,6 +244,12 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         };
         return Ok(Outcome::Done { phase: "BLOCKED", result: result.into(), reviewed: false, keep: true });
     }
+    // Not "there are no commands": what the user would have to agree to is not known.
+    if let Some(ended) = unread {
+        run.evidence.insert("blockReason".into(), json!("INSUFFICIENT_EVIDENCE"));
+        let result = format!("候选已保留；{}，没能读到这个项目的检查命令，检查没有运行，也没有合入。请稍后重新发起。", ended.told());
+        return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
+    }
     if let Some(reason) = unsafe_commands {
         run.evidence.insert("blockReason".into(), json!("CHECK_PERMISSION"));
         let result = format!("候选已保留；{reason}本轮没有执行，也没有合入。");
@@ -271,9 +280,25 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         )
         .await;
         prepared.unwrap_or_else(|e| {
-            crate::logging::warn("REVIEW", "离线准备未完成", json!({"error": e}));
-            preflight["note"] = json!(super::preflight::NOTE_UNPREPARED);
-            vec![]
+            crate::logging::warn("REVIEW", "离线准备未完成", json!({"error": format!("{e:?}")}));
+            match e {
+                Unprepared::Failed(_) => {
+                    preflight["note"] = json!(super::preflight::NOTE_UNPREPARED);
+                    vec![]
+                }
+                // Says nothing about the dependencies: every check is without a result, and why.
+                Unprepared::NoAnswer(reason) => {
+                    preflight["note"] = json!(reason);
+                    let silent = |n: &String| review::Check {
+                        name: n.clone(),
+                        sha: sha.into(),
+                        output: reason.clone(),
+                        no_answer: Some(reason.clone()),
+                        ..Default::default()
+                    };
+                    approved.iter().map(silent).collect()
+                }
+            }
         })
     } else {
         review::run_trusted_checks(

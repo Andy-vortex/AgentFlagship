@@ -170,7 +170,7 @@ pub async fn user_changed(run: &Value) -> Result<Vec<String>, String> {
     let args = ["diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", base, candidate, "--"];
     let out = worktree::git_limited(Path::new(text("workspace")), &args, GIT_LIMIT).await;
     if !out.ok {
-        return Err(out.stderr.trim().to_string());
+        return Err(out.why().to_string());
     }
     let changes = parse(&out.stdout).ok_or("git diff --raw: unexpected output")?;
     let folder = PathBuf::from(text("workspaceKey"));

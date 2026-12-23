@@ -74,8 +74,7 @@ async fn x3_callers_that_go_away_leave_no_lock_and_a_usable_mirror() {
         std::fs::write(f.user.join("别的.txt"), format!("{i}\n")).unwrap();
         let _ = tokio::time::timeout(Duration::from_millis(ms), work::approve_now(&f.state, &folder)).await;
     }
-    let held =
-        tokio::time::timeout(Duration::from_secs(60), work::approve_now(&f.state, &folder)).await.expect("deadlock").unwrap().unwrap();
+    let held = tokio::time::timeout(Duration::from_secs(60), work::approve_now(&f.state, &folder)).await.expect("deadlock").unwrap();
     assert_eq!(held.1["originalSha"], json!(f.head().await));
     assert_eq!(git(&f.mirror, &["show", "HEAD:别的.txt"]).await, "5");
     assert_eq!(git(&f.mirror, &["status", "--porcelain"]).await, "");
@@ -228,7 +227,7 @@ async fn a_run_in_another_process_keeps_the_copy_where_it_is() {
 async fn an_approved_run_starts_only_under_the_hold_of_its_approval() {
     let f = Fixture::new("l4b-handover").await;
     let folder = f.user.to_string_lossy().into_owned();
-    let (hold, facts) = work::approve_now(&f.state, &folder).await.unwrap().unwrap();
+    let (hold, facts) = work::approve_now(&f.state, &folder).await.unwrap();
     let (sid, mut record) = (f.session.clone(), facts);
     record.insert("sessionId".into(), json!(sid));
     record.insert("phase".into(), json!("PREPARING"));
@@ -238,7 +237,7 @@ async fn an_approved_run_starts_only_under_the_hold_of_its_approval() {
     let refused = dispatch(&f.state, &f.session, &[task()], "改说明", options(None)).await.unwrap_err();
     assert!(refused.contains("没有继续占住"), "{refused}");
     assert!(f.state.orchestrator.registry().all().is_empty());
-    dispatch(&f.state, &f.session, &[task()], "改说明", options(Some(hold))).await.unwrap();
+    dispatch(&f.state, &f.session, &[task()], "改说明", options(hold)).await.unwrap();
     assert_eq!(f.state.orchestrator.registry().all().len(), 1);
     assert!(lock::project(&f.data, &project(&f).await.id).unwrap().is_some(), "given back once the run is registered");
     f.end().await;

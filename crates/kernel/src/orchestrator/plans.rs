@@ -290,9 +290,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         (Some(session), false) => {
             let workspace = session["workspacePath"].as_str().unwrap_or_default();
             match crate::local::work::approve_now(state, workspace).await {
-                Ok(None) => (Some(super::managed::approval_workspace(workspace).await), None),
-                Ok(Some((hold, facts))) => (Some(facts), Some(hold)),
-                // A local folder that cannot start now: the plan is kept as a card to approve later.
+                Ok((hold, facts)) => (Some(facts), hold),
+                // A project that cannot start now: the plan is kept as a card to approve later.
                 Err(message) => {
                     state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": p.session_id}));
                     (None, None)

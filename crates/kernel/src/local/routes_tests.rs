@@ -221,6 +221,32 @@ async fn inspect_tells_git_from_local_and_writes_nothing() {
     assert_eq!((snapshot(&plain), snapshot(&repo)), before);
 }
 
+// GT1: git's silence is not a computer without git.
+#[tokio::test]
+async fn a_silent_git_is_not_a_missing_one() {
+    use crate::process::pretend::{End, in_dir, pretend};
+    let w = world("silent").await;
+    let plain = util::test_dir("local-routes-silent");
+    put(&plain, "a.txt", b"a");
+    let cases = [
+        (End::TimedOut, "noAnswer", "GIT_NOT_RESPONDING", "git 没有及时回应，这次没有开始，你的文件夹没有改动，请再试一次"),
+        (End::NotStarted, "noAnswer", "GIT_NOT_RESPONDING", "git 没能正常运行，这次没有开始，你的文件夹没有改动，请再试一次"),
+        (End::NotFound, "missing", "GIT_MISSING", "需要先安装 Git（2.31 或更新）才能导入或刷新本地文件夹"),
+    ];
+    for (end, state, error, told) in cases {
+        let silence = pretend(end, in_dir(&w.data, &["--version"]));
+        let (status, seen) = w.send("POST", "/api/local-projects/inspect", json!({ "path": plain.to_string_lossy() })).await;
+        assert_eq!((status, &seen["kind"]), (200, &json!("localFolder")));
+        assert_eq!((&seen["gitState"], &seen["gitAvailable"], &seen["gitVersion"]), (&json!(state), &json!(false), &Value::Null));
+        let refused = w.create(&plain, json!({})).await;
+        assert_eq!((code(&refused), refused.1["error"].as_str().unwrap()), ((409, error), told));
+        assert_eq!(silence.hits(), 2);
+    }
+    assert_eq!(w.send("GET", "/api/local-projects", Value::Null).await.1, json!({ "projects": [] }), "nothing was registered");
+    let (_, seen) = w.send("POST", "/api/local-projects/inspect", json!({ "path": plain.to_string_lossy() })).await;
+    assert_eq!((&seen["gitState"], &seen["gitAvailable"]), (&json!("ready"), &json!(true)));
+}
+
 // R2
 #[tokio::test]
 async fn a_folder_is_imported_with_progress_and_the_users_folder_is_untouched() {

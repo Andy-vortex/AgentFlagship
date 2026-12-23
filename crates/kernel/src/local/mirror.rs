@@ -615,7 +615,7 @@ async fn run_git(cwd: &Path, args: &[&str], limit: Duration) -> Result<String, M
     if out.ok {
         Ok(out.stdout)
     } else {
-        Err(MirrorError::Git(format!("git {}: {}", args.iter().find(|a| !a.starts_with("--")).copied().unwrap_or(""), out.stderr.trim())))
+        Err(MirrorError::Git(format!("git {}: {}", args.iter().find(|a| !a.starts_with("--")).copied().unwrap_or(""), out.why())))
     }
 }
 

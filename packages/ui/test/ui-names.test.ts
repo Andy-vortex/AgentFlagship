@@ -5,7 +5,7 @@ import test from 'node:test';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UI_TERMS, VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, flowPlanStatusLabel, flowThreadStatusLabel, joinWithName, showInspectorLiveDot, teamUsageSummary, workspaceActiveBadge } from '../src/components/uiNames.ts';
+import { UI_TERMS, VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, flowPlanStatusLabel, flowThreadStatusLabel, joinWithName, preflightWords, showInspectorLiveDot, teamUsageSummary, workspaceActiveBadge } from '../src/components/uiNames.ts';
 import { CONNECTION_TEXT } from '../src/components/connectionText.ts';
 import { confirmText, SHOP_TABS } from '../src/components/world/shopModel.ts';
 import { formatShortModelName, formatUsedTokensLabel } from '../src/utils/modelQuota.ts';
@@ -24,6 +24,15 @@ function sources(dir: string): string[] {
   }
   return out;
 }
+
+test('delivery board: lists that git did not answer for are not called empty', () => {
+  assert.deepEqual(preflightWords({ locks: [], scripts: [] }), { locks: '无锁文件', scripts: '无可用脚本' });
+  assert.deepEqual(preflightWords({ locks: [], scripts: [], unread: true }), { locks: '锁文件没能读到', scripts: '没能读到' });
+  assert.deepEqual(preflightWords({ locks: ['package-lock.json'], scripts: ['test'], unread: true }), { locks: 'package-lock.json', scripts: 'test' });
+  const board = read('components/DeliveryBoard.tsx');
+  assert.match(board, /preflightWords\(p\)\.locks/);
+  assert.match(board, /preflightWords\(p\)\.scripts/);
+});
 
 test('view names: the four views are called 流程 / 办公室 / 名单 / 分屏, in that order', () => {
   assert.deepEqual(VIEW_ORDER, ['2d', '3d', 'list', 'split']);

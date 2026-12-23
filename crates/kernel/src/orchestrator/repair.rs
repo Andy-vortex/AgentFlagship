@@ -155,6 +155,7 @@ mod tests {
             truncated: false,
             environment_missing: false,
             observed_exit_code: Some(code),
+            no_answer: None,
         }
     }
 

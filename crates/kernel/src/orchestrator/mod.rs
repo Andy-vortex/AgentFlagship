@@ -58,6 +58,8 @@ pub mod worker_prompt;
 pub mod worker_tap;
 
 #[cfg(test)]
+mod git_silence_tests;
+#[cfg(test)]
 pub(crate) mod local_publish_tests;
 #[cfg(test)]
 pub(crate) mod local_run_tests;

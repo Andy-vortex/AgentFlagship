@@ -474,7 +474,7 @@ mod tests {
         .unwrap();
         let sid = session["id"].as_str().unwrap().to_string();
 
-        let approval = super::super::managed::approval_workspace(&ws_key).await;
+        let approval = super::super::managed::approval_workspace(&ws_key).await.unwrap();
         let mut locked = Map::new();
         locked.insert("task".into(), json!("worker"));
         let record = super::super::approve::run_record(
@@ -792,7 +792,7 @@ mod tests {
         )
         .unwrap();
         let sid = session["id"].as_str().unwrap().to_string();
-        let approval = super::super::managed::approval_workspace(&ws_key).await;
+        let approval = super::super::managed::approval_workspace(&ws_key).await.unwrap();
         let record = super::super::approve::run_record(
             &session,
             "supervisor",

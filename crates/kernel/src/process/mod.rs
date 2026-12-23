@@ -25,6 +25,8 @@ pub mod env;
 pub mod git;
 pub mod group;
 pub mod output;
+#[cfg(test)]
+pub mod pretend;
 pub mod resolve;
 pub mod windows_cmd;
 
@@ -1152,6 +1154,10 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
 
 /// Starts a child and waits for it.
 pub async fn run(spec: Spec) -> Result<Arc<Finished>, SpawnError> {
+    #[cfg(test)]
+    if let Some(end) = pretend::ending(&spec) {
+        return end;
+    }
     Ok(spawn_async(spec).await?.wait().await)
 }
 

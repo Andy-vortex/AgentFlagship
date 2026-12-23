@@ -489,6 +489,7 @@ paths:
                   - "LOCAL_PROJECT_EXISTS"
                   - "LOCAL_FOLDER_IS_GIT"
                   - "GIT_MISSING"
+                  - "GIT_NOT_RESPONDING"
                   - "LOCAL_PROJECT_BUSY"
                   - "LOCAL_PROJECT_IN_USE"
         "500":
@@ -738,6 +739,7 @@ paths:
                   - "LOCAL_PROJECT_BUSY"
                   - "LOCAL_PROJECT_IN_USE"
                   - "GIT_MISSING"
+                  - "GIT_NOT_RESPONDING"
                   - "LOCAL_PROJECT_ASK_GONE"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -822,6 +824,7 @@ paths:
                   - "LOCAL_PROJECT_BUSY"
                   - "LOCAL_PROJECT_IN_USE"
                   - "GIT_MISSING"
+                  - "GIT_NOT_RESPONDING"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-relays":
@@ -6426,6 +6429,12 @@ components:
             - type: "string"
         gitAvailable:
           type: "boolean"
+        gitState:
+          enum:
+            - "ready"
+            - "tooOld"
+            - "missing"
+            - "noAnswer"
         gitVersion:
           anyOf:
             - type: "null"
@@ -6442,6 +6451,7 @@ components:
         - "kind"
         - "reason"
         - "gitAvailable"
+        - "gitState"
         - "gitVersion"
         - "project"
         - "dataDir"
@@ -9743,6 +9753,8 @@ components:
           type: "boolean"
         note:
           type: "string"
+        unread:
+          type: "boolean"
         results:
           type: "array"
           items:

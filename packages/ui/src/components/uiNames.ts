@@ -164,3 +164,11 @@ export function joinWithName(parts: readonly string[]): string {
   }
   return out;
 }
+
+/** 验收环境里的锁文件和脚本。git 没回应时读到的空列表不等于“没有”。 */
+export function preflightWords(p: { locks: string[]; scripts: string[]; unread?: boolean }): { locks: string; scripts: string } {
+  return {
+    locks: p.locks.join('、') || (p.unread ? '锁文件没能读到' : '无锁文件'),
+    scripts: p.scripts.join('、') || (p.unread ? '没能读到' : '无可用脚本'),
+  };
+}

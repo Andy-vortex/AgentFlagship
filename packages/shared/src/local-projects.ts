@@ -32,6 +32,8 @@ export const LOCAL_PROJECT_ERROR_CODES = [
   'LOCAL_PROJECT_UNMERGED',
   'LOCAL_FOLDER_IS_GIT',
   'GIT_MISSING',
+  /** Git did not answer in time or could not be run; nothing is known about it, and nothing was started. */
+  'GIT_NOT_RESPONDING',
 ] as const;
 export type LocalProjectErrorCode = (typeof LOCAL_PROJECT_ERROR_CODES)[number];
 
@@ -125,8 +127,10 @@ export interface LocalFolderInspection {
   kind: 'git' | 'localFolder' | 'unsupported';
   /** Why it is unsupported, for the user. */
   reason: string | null;
-  /** Git is installed and new enough (2.31). */
+  /** Git is installed and new enough (2.31): `gitState` is `ready`. */
   gitAvailable: boolean;
+  /** `noAnswer`: Git did not answer in time or could not be run; that is not `missing`. */
+  gitState: 'ready' | 'tooOld' | 'missing' | 'noAnswer';
   gitVersion: string | null;
   /** The project already registered for exactly this folder. */
   project: LocalProject | null;

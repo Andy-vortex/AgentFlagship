@@ -470,7 +470,9 @@ pub async fn verify_staged(cwd: &Path, expected_base: &str, snapshot: &str, blob
     let git = |args: Vec<String>| async move {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = worktree::git_limited(cwd, &args, GIT_TIME_LIMIT).await;
-        if out.ok {
+        if let Some(ended) = out.unanswered() {
+            Err(GitError::NoAnswer(ended))
+        } else if out.ok {
             Ok(out.stdout)
         } else {
             let detail = out.stderr.trim();

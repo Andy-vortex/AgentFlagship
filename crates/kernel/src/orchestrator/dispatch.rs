@@ -278,7 +278,14 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     }
     run.evidence.insert("creatingCandidate".into(), json!(!opts.recovery.as_ref().is_some_and(|(i, _)| i.is_some())));
     persist_logged(state, &run, "PREPARING").await;
+    // A run with an approval on record starts only against the state that was approved.
+    let unchecked = !snapshot.is_null() && snapshot["originalSha"].as_str().is_none_or(str::is_empty);
     let opened = match opts.recovery {
+        // A folder no run can start on (not on a Git branch) has no such state to record; that is the reason then.
+        _ if unchecked => Err(match RunIntegration::target(std::path::Path::new(&run.workspace)).await {
+            Err(e) => e.to_string(),
+            Ok(_) => "批准时没有记下项目的状态，没法核对，请重新规划".to_string(),
+        }),
         Some((Some(integration), _)) => Ok(integration),
         _ => RunIntegration::open(std::path::Path::new(&run.workspace), &run.run_id).await.map(Arc::new).map_err(|e| e.to_string()),
     };

@@ -5,6 +5,7 @@ import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
 import { usageBreakdown, type DeliveryReason, type DeliveryReceipt } from '@agent-office/shared';
 import { apiClient } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { preflightWords } from './uiNames';
 
 const copy: Record<DeliveryReason, [string,string]> = {
   ACTIVE: ['成员正在工作','结果回传后再验收。'],
@@ -75,8 +76,8 @@ function Evidence({item:d}:{item:DeliveryReceipt}) {
   const statuses = {passed:'通过',missing:'缺依赖',unknown:'未确认',failed:'失败'};
   return <>
     {p && <details className="break-words">
-      <summary className="cursor-pointer text-ao-primary">验收环境 · {p.manager} · {p.locks.join('、') || '无锁文件'}</summary>
-      <p>基线脚本：{p.scripts.join('、') || '无可用脚本'} · {p.note}</p>
+      <summary className="cursor-pointer text-ao-primary">验收环境 · {p.manager} · {preflightWords(p).locks}</summary>
+      <p>基线脚本：{preflightWords(p).scripts} · {p.note}</p>
       {p.lockHash && <code className="select-text">锁 SHA256 · {p.lockHash.slice(0,16)}</code>}
       {p.results?.map(r=><p key={r.name}>{r.name} · {statuses[r.status]} · 退出码 {r.exitCode ?? '—'}</p>)}
     </details>}

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::delivery::{Reason, Verdict};
 use crate::consent::{self, CHECK_OUTPUT_BYTES, Command};
 use crate::process::{self, Env, Output, Spec};
+use crate::worktree::Ended;
 use crate::{logging, util};
 
 pub const MAX_REVIEW_DIFF_BYTES: usize = 64 * 1024;
@@ -38,6 +39,9 @@ pub struct Check {
     pub truncated: bool,
     pub environment_missing: bool,
     pub observed_exit_code: Option<i64>,
+    /// Why there is no result although nothing is known to be wrong, for the user: git or the
+    /// preparation did not come to its own end.
+    pub no_answer: Option<String>,
 }
 
 fn re(p: &str) -> regex::Regex {
@@ -194,7 +198,8 @@ where
     }
     let required_ids: Vec<String> = input.required.iter().map(|n| format!("check:{n}")).collect();
     if input.required.iter().any(|n| checks.iter().find(|(c, _)| c == n).is_none_or(|(_, e)| e["exitCode"] != 0)) {
-        return blocked("候选提交缺少必需检查的有效执行结果。");
+        let silent = input.checks.iter().find_map(|c| c.no_answer.as_deref());
+        return blocked(silent.unwrap_or("候选提交缺少必需检查的有效执行结果。"));
     }
     let verified: Vec<Value> = checks.iter().map(|(_, e)| e.clone()).filter(|e| e["exitCode"] == 0).collect();
     if verified.iter().any(|c| c["counts"] == "conflict" || c["counts"] == "incomplete") {
@@ -299,6 +304,7 @@ where
 }
 
 struct Ran {
+    ended: Ended,
     code: Option<i64>,
     output: String,
     truncated: bool,
@@ -319,9 +325,11 @@ async fn run(spec: Spec, cwd: &Path, limit: Duration) -> Ran {
                 truncated = true;
             }
             let code = if f.timed_out || f.stopped { None } else { f.code.map(i64::from) };
-            Ran { code, output, truncated }
+            Ran { ended: Ended::of(&f), code, output, truncated }
         }
-        Err(error) => Ran { code: None, output: format!("无法启动 {program}: {error}"), truncated: false },
+        Err(error) => {
+            Ran { ended: Ended::of_start(&error), code: None, output: format!("无法启动 {program}: {error}"), truncated: false }
+        }
     }
 }
 
@@ -331,19 +339,23 @@ fn package_script(manifest: &str, name: &str) -> Option<String> {
 }
 
 /// The commands a check run would start, read from the trusted base commit
-/// (`trustedScriptCommandSet`).
-pub async fn trusted_commands(cwd: &Path, base: &str, names: &[String]) -> Vec<Command> {
+/// (`trustedScriptCommandSet`). `Err` when git gave no answer: that is not "no command", which would
+/// also pass over the user's consent to them.
+pub async fn trusted_commands(cwd: &Path, base: &str, names: &[String]) -> Result<Vec<Command>, Ended> {
     let git = crate::worktree::git_limited(
         cwd,
         &["-c", "core.fsmonitor=false", "cat-file", "blob", &format!("{base}:package.json")],
         Duration::from_secs(10),
     )
     .await;
+    if let Some(ended) = git.unanswered() {
+        return Err(ended);
+    }
     if !git.ok {
-        return vec![];
+        return Ok(vec![]);
     }
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    consent::package_script_commands(&git.stdout, &names)
+    Ok(consent::package_script_commands(&git.stdout, &names))
 }
 
 /// The line-ending settings the candidate was checked out with, as `-c` arguments for the
@@ -351,16 +363,19 @@ pub async fn trusted_commands(cwd: &Path, base: &str, names: &[String]) -> Vec<C
 /// `core.autocrlf=true` in its system configuration, so the kernel's checkout has CRLF files;
 /// judged without that setting, files written just now (racily clean) read as modified and a
 /// clean candidate looked changed. These two settings only convert line endings; they run nothing.
-async fn checkout_line_endings(cwd: &Path, limit: Duration) -> Vec<String> {
+async fn checkout_line_endings(cwd: &Path, limit: Duration) -> Result<Vec<String>, Ended> {
     let mut args = Vec::new();
     for (key, allowed) in [("core.autocrlf", &["true", "false", "input"][..]), ("core.eol", &["lf", "crlf", "native"][..])] {
         let got = crate::worktree::git_limited(cwd, &["config", "--get", key], limit).await;
+        if let Some(ended) = got.unanswered() {
+            return Err(ended);
+        }
         let value = got.stdout.trim().to_ascii_lowercase();
         if got.ok && allowed.contains(&value.as_str()) {
             args.extend(["-c".to_string(), format!("{key}={value}")]);
         }
     }
-    args
+    Ok(args)
 }
 
 /// `runTrustedChecks`. `approved` says whether the user approved exactly these commands.
@@ -387,6 +402,10 @@ pub async fn run_trusted_checks(
     if !names.iter().any(|n| allowed(n)) {
         return names.iter().map(|n| record(n, "检查未获授权或不在允许列表内。")).collect();
     }
+    let silent = |name: &str, ended: Ended| {
+        let reason = format!("{}，没能核对候选，检查没有得到有效结果。请重试。", ended.told());
+        Check { no_answer: Some(reason.clone()), ..record(name, &reason) }
+    };
     let Ok(cwd) = super::git_run::realpath(cwd) else { return names.iter().map(|n| record(n, "无法启动可信检查。")).collect() };
     let scratch = std::env::temp_dir().join(format!("agentoffice-check-{}", util::uuid_prefix(12)));
     if std::fs::create_dir(&scratch).is_err() {
@@ -394,42 +413,49 @@ pub async fn run_trusted_checks(
     }
     let env = Env::Exact(consent::checks_env(&scratch));
     let git_limit = limit.min(Duration::from_secs(10));
-    let line_endings = checkout_line_endings(&cwd, git_limit).await;
+    let line_endings = match checkout_line_endings(&cwd, git_limit).await {
+        Ok(found) => found,
+        Err(ended) => {
+            let _ = std::fs::remove_dir_all(&scratch);
+            return names.iter().map(|n| silent(n, ended)).collect();
+        }
+    };
     let git = |args: Vec<String>| {
         let (cwd, env, line_endings) = (cwd.clone(), env.clone(), line_endings.clone());
         async move {
             let mut all = vec!["-c".to_string(), "core.fsmonitor=false".into()];
             all.extend(line_endings);
             all.extend(args);
-            run(process::git::spec(all, env), &cwd, git_limit).await
+            let ran = run(process::git::spec(all, env), &cwd, git_limit).await;
+            if ran.ended == Ended::Exited { Ok(ran) } else { Err(ran.ended) }
         }
     };
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-    let results = async {
+    let results: Result<Vec<Check>, Ended> = async {
         let matches_candidate = || async {
-            let head = git(v(&["rev-parse", "--verify", "HEAD^{commit}"])).await;
+            let head = git(v(&["rev-parse", "--verify", "HEAD^{commit}"])).await?;
             if head.code != Some(0) || head.output.trim() != candidate {
-                return false;
+                return Ok(false);
             }
-            let status = git(v(&["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).await;
-            status.code == Some(0) && status.output.is_empty() && !status.truncated
+            let status = git(v(&["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).await?;
+            Ok::<_, Ended>(status.code == Some(0) && status.output.is_empty() && !status.truncated)
         };
-        let root = git(v(&["rev-parse", "--show-toplevel"])).await;
+        let root = git(v(&["rev-parse", "--show-toplevel"])).await?;
         if root.code != Some(0) || super::git_run::realpath(Path::new(root.output.trim())).ok() != Some(cwd.clone()) {
-            return names.iter().map(|n| record(n, "检查路径不是 Git 工作区根目录。")).collect();
+            return Ok(names.iter().map(|n| record(n, "检查路径不是 Git 工作区根目录。")).collect());
         }
-        let verified = git(v(&["rev-parse", "--verify", &format!("{base}^{{commit}}")])).await;
+        let verified = git(v(&["rev-parse", "--verify", &format!("{base}^{{commit}}")])).await?;
         if verified.code != Some(0) || verified.output.trim() != base {
-            return names.iter().map(|n| record(n, "无法验证可信基础提交。")).collect();
+            return Ok(names.iter().map(|n| record(n, "无法验证可信基础提交。")).collect());
         }
-        let manifest = git(v(&["cat-file", "blob", &format!("{base}:package.json")])).await;
+        let manifest = git(v(&["cat-file", "blob", &format!("{base}:package.json")])).await?;
         if manifest.code != Some(0) || manifest.truncated {
-            return names.iter().map(|n| record(n, "可信基础提交缺少完整的 package.json。")).collect();
+            return Ok(names.iter().map(|n| record(n, "可信基础提交缺少完整的 package.json。")).collect());
         }
         let wanted: Vec<&str> = names.iter().map(String::as_str).filter(|n| allowed(n)).collect();
         let commands = consent::package_script_commands(&manifest.output, &wanted);
         if !commands.is_empty() && !approved(&commands) {
-            return names.iter().map(|n| record(n, "这些工作区命令还没有得到你的确认，未执行。")).collect();
+            return Ok(names.iter().map(|n| record(n, "这些工作区命令还没有得到你的确认，未执行。")).collect());
         }
         let mut out = Vec::new();
         for name in names {
@@ -437,11 +463,24 @@ pub async fn run_trusted_checks(
                 out.push(record(name, "检查未获授权或不在允许列表内。"));
                 continue;
             }
-            if !matches_candidate().await {
+            let same = match matches_candidate().await {
+                Ok(same) => same,
+                Err(ended) => {
+                    out.push(silent(name, ended));
+                    continue;
+                }
+            };
+            if !same {
                 out.push(record(name, "候选工作区不干净、SHA 已变化或检查已取消。"));
                 continue;
             }
-            let tracked = git(v(&["ls-files", "--error-unmatch", "--", "package.json"])).await;
+            let tracked = match git(v(&["ls-files", "--error-unmatch", "--", "package.json"])).await {
+                Ok(tracked) => tracked,
+                Err(ended) => {
+                    out.push(silent(name, ended));
+                    continue;
+                }
+            };
             let path = cwd.join("package.json");
             let trusted = package_script(&manifest.output, name);
             let current = std::fs::symlink_metadata(&path)
@@ -455,7 +494,10 @@ pub async fn run_trusted_checks(
             }
             let check = Spec::new("npm", ["--offline", "--ignore-scripts", "--no-workspaces", "run", name]).env(env.clone());
             let result = run(check, &cwd, limit).await;
-            let stable = result.code.is_some() && matches_candidate().await;
+            // Without an answer the result is not known to be the candidate's: it does not count.
+            let after = if result.code.is_some() { matches_candidate().await } else { Ok(false) };
+            let no_answer = after.err().and_then(|ended| silent(name, ended).no_answer);
+            let stable = after == Ok(true);
             let script = trusted.unwrap_or_default();
             let bin = re(r"^([a-zA-Z0-9_-]+)(?:\s|$)").captures(&script).map(|c| c[1].to_string());
             let absent_bin = result.code == Some(127)
@@ -493,11 +535,13 @@ pub async fn run_trusted_checks(
                 truncated: result.truncated,
                 environment_missing,
                 observed_exit_code: environment_missing.then_some(result.code).flatten(),
+                no_answer,
             });
         }
-        out
+        Ok(out)
     }
     .await;
+    let results = results.unwrap_or_else(|ended| names.iter().map(|n| silent(n, ended)).collect());
     let _ = std::fs::remove_dir_all(&scratch);
     for check in results.iter().filter(|c| c.exit_code.is_none() && !c.environment_missing) {
         let start = check.output.char_indices().rev().nth(599).map_or(0, |(i, _)| i);
@@ -567,7 +611,7 @@ mod tests {
         git(&["init", "-q"]);
         git(&["config", "core.autocrlf", "true"]);
         git(&["config", "core.eol", "bogus"]);
-        let args = checkout_line_endings(&dir, Duration::from_secs(10)).await;
+        let args = checkout_line_endings(&dir, Duration::from_secs(10)).await.unwrap();
         assert_eq!(args.windows(2).filter(|w| w[0] == "-c").map(|w| w[1].as_str()).collect::<Vec<_>>(), ["core.autocrlf=true"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1105,11 +1149,14 @@ mod tests {
 
         git(&["config", "core.autocrlf", "Input"]);
         git(&["config", "core.eol", "crlf"]);
-        assert_eq!(checkout_line_endings(&dir, Duration::from_secs(10)).await, ["-c", "core.autocrlf=input", "-c", "core.eol=crlf"]);
+        assert_eq!(
+            checkout_line_endings(&dir, Duration::from_secs(10)).await.unwrap(),
+            ["-c", "core.autocrlf=input", "-c", "core.eol=crlf"]
+        );
 
         git(&["config", "core.autocrlf", "!calc"]);
         git(&["config", "core.eol", "lf;x"]);
-        assert!(checkout_line_endings(&dir, Duration::from_secs(10)).await.is_empty());
+        assert!(checkout_line_endings(&dir, Duration::from_secs(10)).await.unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
