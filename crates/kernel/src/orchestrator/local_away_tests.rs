@@ -2,12 +2,15 @@
 //! whatever is there now is touched, the journal stays, and the user is told.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 
 use super::local_publish_tests::{RUN, contents, read, three};
-use super::local_run_tests::{Fixture, files};
+use super::local_run_tests::{Fixture, files, git};
 use super::local_settle_tests::cut;
+use crate::local::mirror::{self, Area};
+use crate::local::scan::{Native, ScanOptions};
 use crate::local::writeback::{CrashPoint, TestHooks};
 use crate::local::{registry, routes};
 use crate::util::{TestDir, dir_link, test_dir};
@@ -298,18 +301,20 @@ async fn a_run_is_never_written_into_another_project() {
     f.delivered(three).await;
     let moved = Moved::new(&f, Now::Link).unwrap();
     let (dir, other) = (f.data.to_path_buf(), moved.other.clone());
-    f.state
-        .db
-        .call(move |conn| {
-            let consent = registry::Consent { at: 1, text_hash: "h" };
-            let project = registry::register(conn, &dir, &other, consent).unwrap();
-            Ok(registry::set_status(conn, &project.id, registry::Status::Ready, "")?)
-        })
-        .await
-        .unwrap();
-    let refused = f.click("publish").await.unwrap_err();
-    assert!(refused.message.contains(MOVED), "{}", refused.message);
+    let consent = registry::Consent { at: 1, text_hash: "h" };
+    let project = f.state.db.call(move |conn| Ok(registry::register(conn, &dir, &other, consent).unwrap())).await.unwrap();
+    // Imported for real, and with the commits of the run in its copy: but for the check, nothing is left
+    // that would keep the result from being written there.
+    let area = Area::new(project.mirror_path.parent().unwrap(), &moved.other).unwrap();
+    mirror::import(&area, &ScanOptions::v1(), &Native, None, &AtomicBool::new(false), &mut |_, _, _| {}).await.unwrap();
+    let run = f.run(RUN).await.unwrap();
+    let from = f.mirror.to_string_lossy().into_owned();
+    git(&project.mirror_path, &["-c", "protocol.file.allow=always", "fetch", "-q", &from, run["candidateBranch"].as_str().unwrap()]).await;
+    f.state.db.call(move |conn| Ok(registry::set_status(conn, &project.id, registry::Status::Ready, "")?)).await.unwrap();
+    let refused = f.click("publish").await;
     moved.check("publish");
+    let refused = refused.unwrap_err();
+    assert!(refused.message.contains(MOVED), "{}", refused.message);
     moved.back();
     f.click("publish").await.unwrap();
     let moved = Moved::new(&f, Now::Link).unwrap();

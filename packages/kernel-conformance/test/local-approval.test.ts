@@ -19,9 +19,17 @@ describe('local folder projects: approval', () => {
     const before = snapshot(folder);
     const created = await kernel.api<any>('POST /api/sessions', { body: { title: '批准', workspacePath: folder } });
     const sessionId = created.body.session.session.id;
-    const card = await requestPlan(kernel, w.events, sessionId, GOAL);
+    const first = await requestPlan(kernel, w.events, sessionId, GOAL);
+    const target = (plan: any) => [plan.targetKind, plan.targetName, plan.targetPath];
+    assert.deepEqual(target(first.message.planPayload), ['localFolder', '我的 资料', folder]);
+    // A revised plan is a card of its own, and says the same.
+    const revised = await kernel.api<any>('POST /api/sessions/{id}/plan/revise', { params: { id: sessionId },
+      body: { planId: first.message.planPayload.planId, messageId: first.message.id, feedback: '拆得更细一些' } });
+    assert.equal(revised.status, 200, JSON.stringify(revised.body));
+    const card = await w.events.waitFor('MESSAGE_UPDATED', e => e.message.type === 'PLAN_APPROVAL_CARD' &&
+      e.message.planPayload?.status === 'PENDING' && e.message.planPayload.revisionCount === 1, 60_000);
     const { planId, ...shown } = card.message.planPayload as any;
-    assert.deepEqual([shown.targetKind, shown.targetName, shown.targetPath], ['localFolder', '我的 资料', folder]);
+    assert.deepEqual(target(shown), ['localFolder', '我的 资料', folder]);
     const plan = async () => (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session.messages
       .find((m: any) => m.planPayload?.planId === planId).planPayload;
 
