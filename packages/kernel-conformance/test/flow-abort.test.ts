@@ -13,10 +13,11 @@ import { dbPath } from '../src/world-db.js';
 // same: no run is ever both cancelled and merged.
 //
 // The merge is held open by the project's own `post-merge` hook, which git runs inside of the `git merge`
-// the kernel waits for: the clicks land in that window every time.
+// the kernel waits for: the clicks land in that window every time. The kernel merges into its candidate as
+// well, in a work tree that shares the hooks, so the hook looks at the branch.
 
-/** Enough files that collecting them takes far longer than answering a request. */
-const FILES = 800;
+/** Each file costs several git calls to collect: together far longer than answering a request. */
+const FILES = 40;
 
 describe('stops that come after the worker has exited', () => {
   let kernel: FlowKernel;
@@ -89,7 +90,7 @@ describe('stops that come after the worker has exited', () => {
     mkdirSync(dir, { recursive: true });
     mkdirSync(path.dirname(hook), { recursive: true });
     // It gives up by itself, so that it never outlives a test that failed.
-    writeFileSync(hook, `#!/bin/sh\n: > "${file('merging')}"\ni=0\nwhile [ ! -e "${file('go')}" ] && [ $i -lt 100 ]; do i=$((i+1)); sleep 0.1; done\n`, { mode: 0o755 });
+    writeFileSync(hook, `#!/bin/sh\n[ "$(git symbolic-ref --short -q HEAD)" = main ] || exit 0\n: > "${file('merging')}"\ni=0\nwhile [ ! -e "${file('go')}" ] && [ $i -lt 100 ]; do i=$((i+1)); sleep 0.1; done\n`, { mode: 0o755 });
     try {
       kernel.setScript({ plan: { tasks: [task(id, `src/${id}.ts`)] },
         workers: [{ match: `[执行单] ${id} `, write: { [`src/${id}.ts`]: `export const ${id} = 1;\n` } }] });
