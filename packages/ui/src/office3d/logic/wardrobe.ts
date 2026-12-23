@@ -224,6 +224,9 @@ export function outfitResult(who: string, set: Pick<WardrobeSet, 'name'>, end: O
     return { text: missing.length === 0 ? `${who}穿好了整套「${set.name}」：${quoted(pieces)}。` : `${who}穿上了${quoted(pieces)}。还差${quoted(missing)}，买了才能穿。`, failed: false };
   }
   const why = end.piece ? `「${end.piece}」没换上：${end.reason}。` : '';
+  if (end.kind === 'stuck' && end.unanswered) {
+    return { text: `${why}${who}没换成整套「${set.name}」。没能确认已经换回原来的样子，${quoted(end.left)}可能还穿着；过一会儿请再点一次。`, failed: true };
+  }
   if (end.kind === 'stuck') return { text: `${why}${who}没换成整套「${set.name}」，${quoted(end.left)}也没能换回去，可能还穿着；连上后再换一次就好。`, failed: true };
   return { text: `${why}${who}没换成整套「${set.name}」，已换回原来的样子。`, failed: end.piece !== null };
 }

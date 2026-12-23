@@ -121,8 +121,9 @@ export interface WorldStoreState extends WorldData {
 
   renameWorld(displayName: string): Promise<ProfileWriteOutcome<string>>;
   updateMemberProfile(agentId: string, patch: Omit<UpdateMemberProfileRequest, 'revision'>): Promise<ProfileWriteOutcome<Omit<UpdateMemberProfileRequest, 'revision'>>>;
-  equip(agentId: string, slot: EquipmentSlot, ownedId: string): Promise<EquipOutcome>;
-  unequip(agentId: string, slot: EquipmentSlot): Promise<EquipOutcome>;
+  /** `signal` gives the request up; that ends like any request without an answer. */
+  equip(agentId: string, slot: EquipmentSlot, ownedId: string, signal?: AbortSignal): Promise<EquipOutcome>;
+  unequip(agentId: string, slot: EquipmentSlot, signal?: AbortSignal): Promise<EquipOutcome>;
   purchase(itemId: string, payer: PurchasePayer): Promise<PurchaseOutcome>;
 
   /**
@@ -453,7 +454,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     return { ok: false, error: result.error, conflict, draft: patch };
   },
 
-  async equip(agentId, slot, ownedId) {
+  async equip(agentId, slot, ownedId, signal) {
     if (get().status === 'unavailable') return { ok: false, error: UNAVAILABLE };
     const current = get().members[agentId] ?? null;
     const owned = get().inventory.find((o) => o.id === ownedId);
@@ -465,10 +466,10 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       writeSlot(agentId, slot, change.wrote);
       trackSlot(agentId, change);
     }
-    return settleEquip(agentId, change, await adapter().equip(agentId, slot, ownedId));
+    return settleEquip(agentId, change, await adapter().equip(agentId, slot, ownedId, signal));
   },
 
-  async unequip(agentId, slot) {
+  async unequip(agentId, slot, signal) {
     if (get().status === 'unavailable') return { ok: false, error: UNAVAILABLE };
     const current = get().members[agentId] ?? null;
     let change: SlotChange | null = null;
@@ -477,7 +478,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       writeSlot(agentId, slot, undefined);
       trackSlot(agentId, change);
     }
-    return settleEquip(agentId, change, await adapter().unequip(agentId, slot));
+    return settleEquip(agentId, change, await adapter().unequip(agentId, slot, signal));
   },
 
   purchase(itemId, payer) {

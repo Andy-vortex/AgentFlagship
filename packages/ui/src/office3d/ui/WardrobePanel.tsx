@@ -11,7 +11,7 @@ import { MEMBER_AIDS } from '@agent-office/shared/world';
 import { CircleSlash2, Loader2, Search, ShoppingBag, X } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { useWorldStore } from '../../world/store.ts';
-import { describeWorldFailure, type WorldApiError } from '../../world/api.ts';
+import { describeWorldFailure, getWorldAdapter, type WorldApiError } from '../../world/api.ts';
 import { memberNameText, selectMemberName } from '../../world/model.ts';
 import { useMemberName } from '../../world/hooks.ts';
 import { CharacterFace } from '../../components/world/CharacterFace';
@@ -46,9 +46,16 @@ export interface WardrobePanelProps {
 }
 
 const OUTFIT_STORE: OutfitStore = {
-  equip: (agentId, slot, ownedId) => useWorldStore.getState().equip(agentId, slot, ownedId),
-  unequip: (agentId, slot) => useWorldStore.getState().unequip(agentId, slot),
+  equip: (agentId, slot, ownedId, signal) => useWorldStore.getState().equip(agentId, slot, ownedId, signal),
+  unequip: (agentId, slot, signal) => useWorldStore.getState().unequip(agentId, slot, signal),
   worn: (agentId, slot) => useWorldStore.getState().members[agentId]?.equipment[slot]?.ownedId ?? null,
+  stored: async (agentId, signal) => {
+    // Straight from the kernel: the store joins a snapshot already on its way, which may be older than the last change.
+    const got = await getWorldAdapter().getWorld(signal);
+    if (!got.ok) return null;
+    const on = got.value.members.find(m => m.agentId === agentId)?.equipment ?? {};
+    return Object.fromEntries(Object.entries(on).map(([slot, item]) => [slot, item.ownedId]));
+  },
 };
 
 /** What is on its way: a place and what goes there, or a whole outfit. */
