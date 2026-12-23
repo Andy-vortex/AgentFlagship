@@ -113,15 +113,15 @@ test('in the scene a member who is mad about pets strokes one when it comes, and
   assert.equal(strokes.length, 2, 'it came again');
 });
 
-test('in the scene a pet that is with somebody, and the tank, ask the name tags for room; one that strolls does not', async t => {
-  const pets: Pet[] = [{ id: 'dog', kind: 'shiba' }, { id: 'cat', kind: 'orange-cat' }, { id: 'fish', kind: 'goldfish' }];
+test('in the scene a pet that is with somebody, the tank and the parrot ask the name tags for room; one that strolls does not', async t => {
+  const pets: Pet[] = [{ id: 'dog', kind: 'shiba' }, { id: 'cat', kind: 'orange-cat' }, { id: 'fish', kind: 'goldfish' }, { id: 'bird', kind: 'parrot' }];
   const m1 = people.find(p => p.id === 'm1')!.spot;
   const place = (x: number, z: number, more: Partial<PetGoal>): PetGoal => ({ x, y: 0, z, heading: 0, act: 'sit', why: 'stroll', name: 'n', ...more });
-  const s = await scene(t, { pets, goals: new Map([['dog', place(m1.x + 0.5, m1.z, { why: 'company', person: 'm1', lead: { x: m1.x, z: m1.z } })], ['cat', place(1, 1, {})], ['fish', place(-1, 0, { why: 'home', act: 'stand' })]]) });
+  const s = await scene(t, { pets, goals: new Map([['dog', place(m1.x + 0.5, m1.z, { why: 'company', person: 'm1', lead: { x: m1.x, z: m1.z } })], ['cat', place(1, 1, {})], ['fish', place(-1, 0, { why: 'home', act: 'stand' })], ['bird', place(0, 0, { why: 'home', act: 'stand' })]]) });
   await s.play(0.2);
   const of = (id: string) => s.anchors().find(a => a.id === id)!;
   assert.equal(of('cat').keepClear, undefined);
-  for (const id of ['dog', 'fish']) {
+  for (const id of ['dog', 'fish', 'bird']) {
     const { keepClear: box, x, y } = of(id);
     assert.ok(box, id);
     assert.ok(box.left < x && box.right > x && box.bottom > box.top && box.bottom > y && box.right - box.left > 8, `${id}: ${JSON.stringify(box)}`);
