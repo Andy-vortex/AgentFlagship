@@ -89,7 +89,7 @@ class Shop:
         self.changes = []  # every request that is not a mere look
         self.world, self.bought, self.held, self.hold, self.lose = world, [], [], False, False
         self.page = page = browser.new_page(viewport={'width': width, 'height': height}, locale='zh-CN', color_scheme='light')
-        page.set_default_timeout(30000)
+        page.set_default_timeout(15000)
         self.errors = []
         page.on('pageerror', lambda e: self.errors.append(str(e)))
         page.add_init_script(CLICKS + DOWNS + fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = %d;' % team + script)
@@ -146,7 +146,7 @@ class Shop:
     def settled(self, look, fits):
         """What `look` says once `fits` is content with it, and a moment later: a slow page gets the time it needs to come to it,
         and what goes wrong right after is seen too. When it never fits, what it says then."""
-        for _ in range(200):
+        for _ in range(100):  # 5 s, as long as an expect waits
             if fits(look()):
                 break
             self.page.wait_for_timeout(50)

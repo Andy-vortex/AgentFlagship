@@ -30,9 +30,6 @@ LONG = '一段很长很长的对话标题，用来看截断是否会把标题栏
 # world-operations.json), whereas the former TS kernel returned 404. The *-hidden checks below verify how the UI
 # degrades when a kernel has no world routes, so on Rust they simulate that 404 at the browser route layer.
 SIMULATE_NO_WORLD = True
-# Only against a hang, like the 30 s each page is given: on a slow machine the settings alone take over the usual 5 s to come
-# up, and one click in the 3D view over 15 s.
-expect.set_options(timeout=15000)
 
 
 def fulfill_no_world(route):
@@ -51,7 +48,7 @@ def route_without_world(url):
 
 def wait_until(page, fits, what):
     """Waits for something this script itself keeps (a list, a kernel's answer); a hang is a failure."""
-    for _ in range(200):
+    for _ in range(50):  # 5 s, as long as an expect waits
         if fits(): return
         page.wait_for_timeout(100)
     raise AssertionError(what)
@@ -70,7 +67,7 @@ def check_wallet_hidden(browser, url, tmp):
     world-related line allowed is the browser's own network log for a GET /api/world probe answered 404 or 501."""
     import re
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
-    page.set_default_timeout(30000)
+    page.set_default_timeout(12000)
     console, page_errors, world_answers = [], [], []
     page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
     page.on('pageerror', lambda e: page_errors.append(str(e)))
@@ -156,7 +153,7 @@ def check_looks_hidden(browser, url, tmp):
     3D office opens with its default looks, the 「人物」 field never shows, and the console has no world errors."""
     import re
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
-    page.set_default_timeout(30000)
+    page.set_default_timeout(12000)
     console, page_errors, held, hold = [], [], [], {'on': True}
     page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
     page.on('pageerror', lambda e: page_errors.append(str(e)))
@@ -478,7 +475,7 @@ def check_palette_world_names(browser, url, tmp, out):
     control that opened the palette (B12 had it land nowhere). Member names in the other entries (主控, 终端, @点名) need
     installed members, which this fixture kernel has none of; the unit tests cover those (test/dialog.test.ts)."""
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
-    page.set_default_timeout(30000)
+    page.set_default_timeout(12000)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.add_init_script('window.__AO_WORLD_FIXTURE__ = true;')
@@ -555,7 +552,7 @@ def check_payroll_hidden(browser, url, tmp):
     has nothing about the world or payroll beyond Chrome's own 404 note for the GET /api/world probe."""
     import re
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
-    page.set_default_timeout(30000)
+    page.set_default_timeout(12000)
     console, page_errors = [], []
     page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
     page.on('pageerror', lambda e: page_errors.append(str(e)))
@@ -565,17 +562,16 @@ def check_payroll_hidden(browser, url, tmp):
         page.locator('[data-kernel-status=connected]').wait_for()
         page.wait_for_timeout(1500)  # any world request has settled by now
         expect(page.locator('header').first).to_be_visible()
-        # Not waited for longer than this: a toast goes by itself after 6 s.
         for test_id in ('payroll-toasts', 'payroll-toast', 'payroll-live', 'milestone-live', 'milestone-banner'):
-            expect(page.get_by_test_id(test_id)).to_have_count(0, timeout=5000)
+            expect(page.get_by_test_id(test_id)).to_have_count(0)
         page.evaluate('() => { window.__AO_OFFICE3D_TEAM__ = 3; }')
         page.get_by_test_id('view-tab-3d').click()
         member = page.locator('[data-testid=office3d-member-key], [data-testid=office3d-fallback] button[data-member]').first
         member.wait_for(state='attached', timeout=20000)
         page.wait_for_timeout(500)
-        expect(page.get_by_test_id('coin-floats')).to_have_count(0, timeout=5000)
-        expect(page.get_by_test_id('coin-float')).to_have_count(0, timeout=5000)
-        expect(page.get_by_test_id('payroll-toast')).to_have_count(0, timeout=5000)
+        expect(page.get_by_test_id('coin-floats')).to_have_count(0)
+        expect(page.get_by_test_id('coin-float')).to_have_count(0)
+        expect(page.get_by_test_id('payroll-toast')).to_have_count(0)
         worldish = re.compile(r'world|ledger|payroll|salary|milestone|小世界|薪水|发薪|扩建|金币', re.I)
         probe = re.compile(r'/api/world$')
         noisy = [c for c in console if c[0] in ('error', 'warning') and (worldish.search(c[1]) or worldish.search(c[2]))
@@ -592,7 +588,7 @@ def check_shop_escape_in_view(browser, url, tmp, out):
     out of the view; Esc must still close the panel, and only the panel (the 3D view stays). The member card offers
     换装 (fix 13). Without WebGL the view falls back to its list and has no wardrobe; that part is skipped then."""
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
-    page.set_default_timeout(30000)
+    page.set_default_timeout(15000)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
@@ -641,7 +637,7 @@ def check_shop_escape_in_view(browser, url, tmp, out):
 def world_page(browser, url, tmp):
     """A page with the page's own fake world (window.__AO_WORLD_FIXTURE__) and a 3-person stand-in team, connected."""
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
-    page.set_default_timeout(30000)
+    page.set_default_timeout(15000)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
@@ -921,7 +917,7 @@ def check_dialog_reopen_at_fade_end(browser, url, tmp):
             requestAnimationFrame(step);
             return;
           }
-          if (performance.now() - t0 > 10000) {  // only against a hang: how long the fade takes is the machine's business
+          if (performance.now() - t0 > 1000) {
             finish({ fired: false, reason: 'timeout', op: getComputedStyle(el).opacity, dt: Math.round(performance.now() - t0) });
             return;
           }
@@ -946,7 +942,7 @@ def check_dialog_reopen_at_fade_end(browser, url, tmp):
                 # Drawn since: what is seen now is not the end of the old one.
                 page.evaluate('() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))')
                 try:
-                    expect(panel).to_be_visible()
+                    expect(panel).to_be_visible(timeout=2000)
                     expect(panel).to_have_count(1)
                     samples.append((i, True, info))
                     page.keyboard.press('Escape')
@@ -977,7 +973,7 @@ def check_p3c_polish(browser, url, tmp, out):
     import re
     for width, height in ((1024, 768), (1440, 900)):
         page = browser.new_page(viewport={'width': width, 'height': height}, locale='zh-CN')
-        page.set_default_timeout(30000)
+        page.set_default_timeout(15000)
         errors = []
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
@@ -1079,7 +1075,7 @@ def check_world_sound(browser, url, tmp, out):
     """WU11: office sound defaults off with zero AudioContext created, preview creates one when enabled,
     closing the toggle closes the context, and subsequent purchases stay silent."""
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
-    page.set_default_timeout(30000)
+    page.set_default_timeout(15000)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.add_init_script("""
@@ -1165,6 +1161,7 @@ def check_world_sound(browser, url, tmp, out):
         preview.click()
         page.wait_for_function(
             '() => window.__AO_AUDIO_LOG__.created === 1 && window.__AO_AUDIO_LOG__.oscillators >= 1',
+            timeout=2000,
         )
 
         page.keyboard.press('Escape')
@@ -1197,7 +1194,7 @@ def check_shop_by_keyboard(browser, url, tmp, out):
     confirm, the result, back to the item; the wallet goes down by the price once; the wide shop keeps the search and the
     item; Tab never leaves the panel; Esc in the search closes only the shop."""
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
-    page.set_default_timeout(30000)
+    page.set_default_timeout(15000)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
@@ -1278,7 +1275,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                             env=fixture_env(tmp))
     browser = slowed(api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking']))
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
-    page.set_default_timeout(30000)
+    page.set_default_timeout(12000)
     errors, patches, held, console_errors, world_calls = [], [], [], [], []
     hold = {'on': False}
     page.on('pageerror', lambda e: errors.append(str(e)))
