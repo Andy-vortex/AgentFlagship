@@ -7,7 +7,7 @@ import { clientMessageTypes, contractDir, operations, packageDir, serverEventTyp
 
 // Checks the committed contract files against the conformance suite: every route and every
 // WebSocket protocol message must have a conformance case or a written reason in uncovered.json.
-// Starts no kernel; runs against both kernels as a static black-box check.
+// Starts no kernel; a static check of the suite against the contract.
 
 const suiteDir = path.join(packageDir, 'test');
 const self = path.basename(fileURLToPath(import.meta.url));

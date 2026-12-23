@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { repoRoot } from './generate.mts';
+import { repoRoot, type FieldShape } from './generate.mts';
 
 const requireFromConformance = createRequire(path.join(repoRoot, 'packages', 'kernel-conformance', 'package.json'));
 const requireFromUi = createRequire(path.join(repoRoot, 'packages', 'ui', 'package.json'));
@@ -168,4 +168,31 @@ export function findOpaqueOpenApiMembers(yamlText: string): string[] {
     walk(schema, `components.schemas.${name}`);
   }
   return opaque.sort();
+}
+
+/**
+ * Compares the component schemas of the hand-maintained openapi.yaml with the shared types of the same
+ * name: which fields there are, and which are always there. Returns the differences, one line each, and
+ * how many schemas were compared (a schema that is not an object, or has no shared type of its name, is
+ * not).
+ */
+export function compareSharedShapes(yamlText: string, shapes: Record<string, FieldShape>): { compared: number; differences: string[] } {
+  const doc = yaml.parse(yamlText) as {
+    components?: { schemas?: Record<string, { properties?: Record<string, unknown>; required?: string[] }> };
+  } | null;
+  const without = (list: readonly string[], other: readonly string[]) => list.filter(name => !other.includes(name)).sort();
+  const differences: string[] = [];
+  let compared = 0;
+  for (const [name, schema] of Object.entries(doc?.components?.schemas ?? {})) {
+    const shape = Object.hasOwn(shapes, name) ? shapes[name] : undefined;
+    if (!shape || !schema.properties) continue;
+    compared++;
+    const fields = Object.keys(schema.properties);
+    const required = schema.required ?? [];
+    for (const field of without(fields, shape.fields)) differences.push(`${name}.${field}: only in openapi.yaml`);
+    for (const field of without(shape.fields, fields)) differences.push(`${name}.${field}: only in packages/shared`);
+    for (const field of without(required, shape.required)) differences.push(`${name}.${field}: required only in openapi.yaml`);
+    for (const field of without(shape.required, required)) differences.push(`${name}.${field}: required only in packages/shared`);
+  }
+  return { compared, differences };
 }
