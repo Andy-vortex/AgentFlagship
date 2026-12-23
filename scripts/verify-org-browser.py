@@ -8,6 +8,7 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
   4. Edits are never dropped in silence: made while a file is being checked, no preview opens; with unsaved edits both
      buttons wait, and a yes imports nothing.
   5. Changed elsewhere meanwhile (409): compared again, unticked again, focus goes to the list of changes.
+     An import that fails otherwise keeps the preview and its ticks, and focus stays in the dialog, off every button.
   6. What lets somebody do more because of the two rules is marked, in words.
   7. While limits are in effect, the preview says that the import switches them off, also when nothing else changes.
 """
@@ -226,6 +227,21 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(tid('org-import')).to_be_focused()
         assert kernel('GET', '/export') == a
         print('PASS a conflict is compared and ticked again, focus is on the list', flush=True)
+
+        page.route('**/api/org/import', lambda r: r.fulfill(status=500, json={'error': 'x', 'code': 'INTERNAL'}))
+        choose_by_button(b)
+        expect(dialog).to_contain_text('乙的职责')
+        tick_all()
+        confirm.focus()
+        page.keyboard.press('Enter')
+        expect(tid('org-import-problem')).to_contain_text('没有导入')
+        expect(confirm).to_be_enabled()
+        expect(dialog).to_be_focused()  # the dialog itself, none of its buttons
+        page.unroute('**/api/org/import')
+        close()
+        expect(tid('org-import')).to_be_focused()
+        assert kernel('GET', '/export') == a
+        print('PASS a failed import keeps the preview, focus stays in the dialog', flush=True)
 
         # 6. Marks that hang on the two rules.
         ruled = json.loads(json.dumps(a))

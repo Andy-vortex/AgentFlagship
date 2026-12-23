@@ -177,7 +177,7 @@ test('transfer: importing hangs on the confirmation alone, and the page then say
   assert.equal(source.match(/data-autofocus/g)?.length, 1);
   assert.match(source, /data-autofocus="" data-testid="org-import-changes"/);
   assert.doesNotMatch(source, /autoFocus|initialFocus/);
-  assert.match(source, /returnFocus=\{\(\) => opener\.current\}/);
+  assert.match(source, /returnFocus=\{\(\) => opener\.current\} reclaimFocus/);
   assert.match(source, /onKeyDown=\{\(e\) => \{ if \(e\.repeat && /);
   // Unsaved edits: both buttons wait, and an answer that comes after an edit imports nothing.
   assert.match(source, /data-testid="org-export" disabled=\{dirty \|\| busy\}/);
