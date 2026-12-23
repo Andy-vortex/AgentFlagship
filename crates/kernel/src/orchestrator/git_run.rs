@@ -173,6 +173,9 @@ struct Standing {
     sha: String,
 }
 
+/// What Git printed for a command, by the folder it ran in and its arguments.
+type Given = HashMap<(PathBuf, Vec<String>), String>;
+
 /// The questions one read-only check puts to Git, and what Git answered. A check of a run looks at the
 /// same folder from several sides, and starting Git is nearly all of its time, so within one check the
 /// same command in the same folder is started once; what is concluded from the answer is still checked
@@ -183,7 +186,7 @@ struct Standing {
 /// request, `assert_ready` before a merge) sees it. A command that failed or ran out of time gave no answer.
 pub struct Answers {
     /// `None`: every question is asked each time.
-    given: Option<std::sync::Mutex<HashMap<(PathBuf, Vec<String>), String>>>,
+    given: Option<std::sync::Mutex<Given>>,
     /// The checks as they were before answers were reused, to compare with.
     #[cfg(test)]
     before: bool,
@@ -191,15 +194,19 @@ pub struct Answers {
 
 impl Answers {
     pub fn never_reused() -> Answers {
-        Answers {
-            given: None,
-            #[cfg(test)]
-            before: false,
-        }
+        Answers::kept_in(None)
     }
 
     pub fn of_one_check() -> Answers {
-        Answers { given: Some(Default::default()), ..Answers::never_reused() }
+        Answers::kept_in(Some(Default::default()))
+    }
+
+    fn kept_in(given: Option<std::sync::Mutex<Given>>) -> Answers {
+        Answers {
+            given,
+            #[cfg(test)]
+            before: false,
+        }
     }
 
     fn earlier(&self, cwd: &Path, args: &[&str]) -> Option<String> {
