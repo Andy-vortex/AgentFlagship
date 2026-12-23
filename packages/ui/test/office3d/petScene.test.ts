@@ -169,6 +169,24 @@ test('the hook hands on who is mad about pets: pets go to them first', async t =
   assert.ok(goals.length === 4 && goals.every(g => !g.loved));
 });
 
+test('the room shows who is out today and nobody who rests, the same as the shop says', async t => {
+  pageAt(t, new Date(2027, 4, 7, 12).getTime());
+  owns(t, ['orange-cat', 'goldfish', 'tuxedo-cat', 'shiba', 'corgi', 'shiba', 'corgi'], new Date(2027, 2, 1, 12).getTime());
+  let [room, goals, out, resting]: string[][] = [[], [], [], []];
+  const Probe = () => {
+    const pets = usePets(layout.plan, [], people, true, new Set());
+    const roster = usePetRoster();
+    [room, goals, out, resting] = [pets.pets.map(p => p.id), [...pets.goals.keys()], roster.out.map(p => p.id), roster.resting.map(p => p.id)];
+    return null;
+  };
+  const mounted = await mountScene(createElement(Probe));
+  after(t, () => mounted.unmount());
+  assert.equal(resting.length, 2);
+  assert.equal(room.length, 5, 'four that walk, and the tank');
+  assert.deepEqual(room, out);
+  assert.deepEqual(goals.sort(), [...out].sort());
+});
+
 test('at midnight other pets come out by themselves, in a page that stays open', async t => {
   const evening = new Date(2027, 4, 7, 23, 58).getTime();
   pageAt(t, evening);
