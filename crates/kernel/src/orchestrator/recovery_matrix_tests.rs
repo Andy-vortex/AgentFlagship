@@ -30,7 +30,7 @@ use crate::pty::PtyManager;
 use crate::secret::SecretBox;
 use crate::server::{AppState, Hub, Shared};
 use crate::worktree::Worktrees;
-use crate::{code_index, install, quota, relays, repo, skills};
+use crate::{code_index, install, org, quota, relays, repo, skills};
 
 const PLAN_ID: &str = "plan_matrix";
 const RUN_ID: &str = "run_plan_matrix";
@@ -804,6 +804,44 @@ async fn run_point_test(point: Point) {
     }
     assert_eq!(f.worker_calls(), expected_calls);
     assert_eq!(f.next_stage_cards().await.len(), 1);
+    f.shutdown_current().await;
+}
+
+// The merge of a reviewed candidate is the user's own act: positions are not asked about it, so taking
+// the review away from the reviewer afterwards does not hold it up. What was asked before still is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_position_neither_stops_nor_replaces_the_users_own_merge() {
+    let mut f = Fixture::setup(Point::Reviewing, true).await;
+    let state = f.restart().await;
+    let preview = f.preview(&state).await;
+    recovery_ops::confirm(&state, &f.session_id, RUN_ID, &recovery_request(&preview, "resume")).await.unwrap();
+    f.wait_for_feedback_and_phase("REVIEWED").await;
+    let reviewed = f.snapshot().await["candidateSha"].clone();
+    let limit = |may: bool| {
+        state.db.call(move |conn| {
+            let org::store::Org { revision, mut draft, .. } = org::store::load(conn)?;
+            draft.enforced = true;
+            draft.positions[0].grants.can_supervise = may;
+            draft.positions[0].grants.can_review = may;
+            let seat = json!({"agentId": "claude", "positionId": draft.positions[0].id, "departmentId": null, "reportsTo": null,
+                "personalDuty": "", "limits": {}});
+            draft.members = vec![serde_json::from_value(seat).unwrap()];
+            assert!(org::store::replace(conn, revision, draft, |_, _| Ok(())).is_ok());
+            Ok(())
+        })
+    };
+    // Allowed by the position, but the check the plan was approved with is no longer granted.
+    limit(true).await.unwrap();
+    let publish = recovery_request(&f.preview(&state).await, "publish");
+    f.save_policy_checks(json!([])).await;
+    let refused = recovery_ops::confirm(&state, &f.session_id, RUN_ID, &publish).await.unwrap_err();
+    assert_eq!((refused.code, f.head() == f.baseline), (Some("RECOVERY_CONFLICT"), true), "{}", refused.message);
+    // Granted again, and the reviewer may no longer review.
+    f.save_policy_checks(json!(["test"])).await;
+    limit(false).await.unwrap();
+    let publish = recovery_request(&f.preview(&state).await, "publish");
+    recovery_ops::confirm(&state, &f.session_id, RUN_ID, &publish).await.unwrap();
+    assert_eq!((json!(f.head()), &f.snapshot().await["phase"]), (reviewed, &json!("PUBLISHED")));
     f.shutdown_current().await;
 }
 

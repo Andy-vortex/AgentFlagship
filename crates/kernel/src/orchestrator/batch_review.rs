@@ -11,6 +11,7 @@ use super::delivery::{self, Reason, Verdict};
 use super::managed::{Run, get_thread, persist, persist_logged};
 use super::review::{self, ReviewInput};
 use super::text::js_head;
+use crate::org::effective::Applied;
 use crate::server::Shared;
 use crate::{consent, util};
 
@@ -120,6 +121,36 @@ pub(super) async fn current_checks(state: &Shared, key: &str) -> Vec<String> {
     checks_of(&state.db.call(|c| super::store::read_policy(c)).await.unwrap_or(Value::Null), key)
 }
 
+/// Whether positions keep the member who reviews this run from doing so (P1, P2, G2 of `org`), as
+/// (`blockReason`, sentence for the user). The reviewer is `run.supervisor_id`, whom
+/// [`pick_reviewer`] was asked for, not who leads the session by now or is named in the record.
+/// Every member who worked on the run counts, failed attempts too. The stored record is read anew
+/// each time, and what cannot be read is a refusal.
+///
+/// Only ever one more reason to stop: `delivery::independent` and the consents are asked as before.
+async fn org_refusal(state: &Shared, run: &Run, reviewer_name: &str) -> Option<(&'static str, String)> {
+    let (run_id, reviewer, attempts) = (run.run_id.clone(), run.supervisor_id.clone(), run.attempts());
+    let asked = state
+        .db
+        .call(move |conn| {
+            let stored = super::runs::get_run(conn, &run_id)?.unwrap_or(Value::Null);
+            let executors: Vec<&str> = attempts.iter().filter_map(|a| a["agentId"].as_str()).collect();
+            Ok(Applied::for_run(conn, &stored)?.may_review(&reviewer, &executors))
+        })
+        .await;
+    match asked {
+        Ok(Ok(())) => None,
+        Ok(Err(refusal)) => Some((refusal.code.as_str(), refusal.message(reviewer_name))),
+        Err(e) => {
+            crate::logging::error("REVIEW", "核对不了组织架构的规定", json!({"error": e.message}));
+            // Only a conflict's text is meant for the user.
+            let known = e.status == axum::http::StatusCode::CONFLICT;
+            let why = if known { e.message } else { "组织架构的规定读不出来，没有继续。请稍后重新发起。".into() };
+            Some(("INSUFFICIENT_EVIDENCE", why))
+        }
+    }
+}
+
 pub(super) enum Outcome {
     Done { phase: &'static str, result: String, reviewed: bool, keep: bool },
     Requeued,
@@ -198,6 +229,14 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
             reviewed: false,
             keep: true,
         });
+    }
+    // After the check above: who worked on the run cannot review it whatever their position says, so
+    // changing the position would not help. Before the consents: no command runs for a review that
+    // may not take place.
+    let reviewer_name = supervisor.as_ref().and_then(|a| a["displayName"].as_str()).unwrap_or(&run.supervisor_id).to_string();
+    if let Some((reason, why)) = org_refusal(state, run, &reviewer_name).await {
+        run.evidence.insert("blockReason".into(), json!(reason));
+        return Ok(Outcome::Done { phase: "BLOCKED", result: format!("候选已保留，未合入。{why}"), reviewed: false, keep: true });
     }
     if approved.is_empty() || !checks_approved(&current) || reviewer.is_none() {
         let permission = approved.is_empty() || !checks_approved(&current);
@@ -469,6 +508,10 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     } else if reviewed && (!still_approved(state).await || (run.supervisor_id == "claude" && !cli_review_allowed(state, run).await)) {
         run.evidence.insert("blockReason".into(), json!("CHECK_PERMISSION"));
         result = "主控验收后验证授权已变更，未合入。".into();
+    } else if reviewed && let Some((reason, why)) = org_refusal(state, run, &reviewer_name).await {
+        // Asked last before the merge, of the record and the organization as they are now.
+        run.evidence.insert("blockReason".into(), json!(reason));
+        result = format!("主控验收后又核对了一次组织架构，候选已保留，未合入。{why}");
     } else if reviewed && run.allow_auto_publish {
         run.evidence.insert("publishIntent".into(), json!(sha));
         persist_logged(state, run, "PUBLISHING").await;
@@ -641,3 +684,7 @@ mod tests {
         state.db.close();
     }
 }
+
+#[cfg(test)]
+#[path = "review_gate_tests.rs"]
+mod gate_tests;
