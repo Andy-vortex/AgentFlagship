@@ -1,13 +1,13 @@
 # Kernel interface contract
 
-The Rust kernel (`crates/kernel`, binary `agentflagship-kernel`) is the sole local server behind the desktop app (the legacy TypeScript kernel `packages/kernel` was removed in D1). This folder pins the kernel interface down, and `packages/kernel-conformance` checks any kernel process against it from the outside, over HTTP, WebSocket and stdio only.
+The Rust kernel (`crates/kernel`, binary `agentflagship-kernel`) is the sole local server behind the desktop app. This folder pins the kernel interface down, and `packages/kernel-conformance` checks any kernel process against it from the outside, over HTTP, WebSocket and stdio only.
 
 ## Files
 
 | file | what | made how |
 |---|---|---|
 | [`openapi.yaml`](./openapi.yaml) | Every HTTP route (110: 109 under `/api`, plus the static UI; 25 of them `x-kernel: rust-only`, see "Small world", "Local folder projects" and "Organization"): method, path, token, path/query/header parameters, request body schema, success schemas per status, error statuses with their `code` values (`x-codes`). `x-hono-path` (85 entries) and `x-source` are historical markers frozen from the TypeScript baseline (`5cd67ea`) and do not represent current implementation locations | **Normative spec, maintained by hand** since D1 (frozen from the legacy TypeScript kernel); guarded by Rust `CONTRACT_OPERATIONS` in `crates/kernel/src/server.rs` and `packages/kernel-conformance` |
-| [`world-operations.json`](./world-operations.json) | Declaration of the 12 small-world operations (`packages/shared/src/world.ts`), merged into `openapi.yaml` when frozen; still checked against `WORLD_ROUTES` and `WORLD_ERROR_CODES` by `scripts/contract/drift.test.mjs:38-58` | written |
+| [`world-operations.json`](./world-operations.json) | Declaration of the 12 small-world operations (`packages/shared/src/world.ts`), merged into `openapi.yaml` when frozen; still checked against `WORLD_ROUTES` and `WORLD_ERROR_CODES` by `scripts/contract/drift.test.mjs` | written |
 | [`ws/server-events.schema.json`](./ws/server-events.schema.json), [`ws/client-messages.schema.json`](./ws/client-messages.schema.json) | JSON Schema (2020-12) of the 23 server events and 3 client messages | **Generated** from `WsServerEvent` / `WsClientEvent` in `packages/shared/src/protocol.ts` |
 | [`ws.md`](./ws.md) | Connecting, authentication, subscribe and resume semantics, ordering, which request causes which event | written |
 | [`process.md`](./process.md) | argv, environment variables, ready signal, shutdown, data directory and file modes, SQLite schema and versions, secrets at rest, static UI and CSP, `--mcp-stdio`, CLI scanning | written |
@@ -23,7 +23,7 @@ The generated WebSocket schema files must not be edited by hand. After changing 
 node --experimental-strip-types scripts/contract/generate.mts --write
 ```
 
-The WS schema generator lives in `scripts/contract/` (`generate.mts`, `type-schema.mts`). `scripts/contract/drift.test.mjs` (part of `pnpm test`) fails while `ws/*.schema.json` are stale. `openapi.yaml` is maintained by hand since D1: any PR that changes Rust routes or shared HTTP types must update `openapi.yaml` in the same PR (guarded by `contract_operation_list_matches_openapi` in `crates/kernel/src/server.rs`, `packages/kernel-conformance/test/contract-coverage.test.ts`, and runtime schema validation in `packages/kernel-conformance/src/contract.ts`).
+The WS schema generator lives in `scripts/contract/` (`generate.mts`, `type-schema.mts`). `scripts/contract/drift.test.mjs` (part of `pnpm test`) fails while `ws/*.schema.json` are stale. `openapi.yaml` is maintained by hand since D1: any PR that changes Rust routes or shared HTTP types must update `openapi.yaml` in the same PR (guarded by `contract_operation_list_matches_openapi` in `crates/kernel/src/server.rs`, `packages/kernel-conformance/test/contract-coverage.test.ts`, and runtime schema validation in `packages/kernel-conformance/src/contract.ts`). The field names of a schema, and which of them are required, must equal those of the `packages/shared` type of the same name (`compareSharedShapes` in `scripts/contract/checks.mts`, run by `scripts/contract/drift.test.mjs`).
 
 `mcp-tools.json` comes from the MCP SDK's own JSON Schema output, so it is recorded from a real `--mcp-stdio` run instead: `AO_CONTRACT_WRITE=1 pnpm --filter @agent-office/kernel-conformance exec tsx --test test/mcp-stdio.test.ts`.
 
@@ -73,11 +73,11 @@ pnpm test:kernel-rs                                    # builds (release) and ru
 
 `pnpm test:kernel-rs` (`scripts/kernel-rs.mjs`) is not part of `pnpm test`. It discovers and runs every conformance file in `packages/kernel-conformance/test/` against the Rust release binary; every file must pass in full (with per-file timeouts and `--shard` support). Options: `--skip-build`, `--bin <path>`, `--only <file>`, `--repeat <n>`, `--shard <i>/<n>`.
 
-A route the contract lists but the Rust kernel does not serve yet answers `501 {"error":"Rust 内核暂未实现此接口","code":"NOT_IMPLEMENTED"}` after the same Host, Origin and token checks as every other route. `openapi.yaml` declares no 501, so the conformance suite reports any unserved route as a failure. Where the Rust kernel knowingly answers differently from the legacy TypeScript kernel, `open-questions.md` lists it under "Rust kernel behaviour (differences from the frozen TypeScript baseline 5cd67ea)".
+The Rust kernel serves every route the contract lists (a unit test in `crates/kernel/src/server.rs` checks it). A route added to the contract first answers `501 {"error":"Rust 内核暂未实现此接口","code":"NOT_IMPLEMENTED"}`, after the same Host, Origin and token checks as every other route, until it has a handler; `openapi.yaml` declares no 501, so the conformance suite reports it as a failure. Where the Rust kernel knowingly answers differently from the legacy TypeScript kernel, `open-questions.md` lists it under "Rust kernel behaviour (differences from the frozen TypeScript baseline 5cd67ea)".
 
 The suite never imports kernel or shared source (`test/independence.test.ts` fails if it does); it reads only the files in this folder.
 
-Run time on the Linux sandbox (4 cores, shared with other jobs): about 50 seconds for the whole package. `flow-workers.test.ts` alone takes about 35 seconds, 30 of them in the worker time-limit case (the kernel accepts no limit below 30 seconds, open question 12).
+Run time: the whole package takes about an hour when run one file after another; `FILE_SECONDS` in `scripts/kernel-rs.mjs` lists what each file takes on the Windows CI runner, and CI splits the files with `--shard`. The worker time-limit case of `flow-workers.test.ts` alone needs 30 seconds, because the kernel accepts no lower limit (open question 12).
 
 ## Coverage
 
@@ -92,15 +92,15 @@ Counted from the suite on this branch; the drift guard keeps it honest.
 | Client messages sent | 3 | 3 | |
 | MCP tools listed and compared | 11 | 11 | tools are listed, not called |
 
-Also checked: Host/Origin guard and CORS, WebSocket upgrade rules, a client resetting the connection during a handshake (the kernel stays up), resume snapshot semantics, ready file contents and mode, data directory and file modes (POSIX), `afsec:v1:` secrets at rest, restart on an existing database at schema version 6 (with a granted source kept), other tools' config read only after consent for that source and never returned, static UI fallback, cache headers and both CSP headers, clean exit on `SIGTERM` (POSIX), a clean stop that exits within 5 s while a client holds an unused TCP connection, a kept-alive connection and a WebSocket. Not checked from outside: the exit with code 1 after an internal fault (see `uncovered.json`, `behaviour`).
+Also checked: Host/Origin guard and CORS, WebSocket upgrade rules, a client resetting the connection during a handshake (the kernel stays up), resume snapshot semantics, ready file contents and mode, data directory and file modes (POSIX), `afsec:v1:` secrets at rest, restart on an existing database (with a granted source kept), upgrade of the version 4 and 6 databases older releases wrote (`legacy-db.test.ts`), other tools' config read only after consent for that source and never returned, static UI fallback, cache headers and both CSP headers, clean exit on `SIGTERM` (POSIX), a clean stop that exits within 5 s while a client holds an unused TCP connection, a kept-alive connection and a WebSocket. Not checked from outside: the exit with code 1 after an internal fault (see `uncovered.json`, `behaviour`).
 
 ### Members the contract cannot describe
 
-`findOpaqueOpenApiMembers` in `scripts/contract/checks.mts` (run by `scripts/contract/drift.test.mjs:33-36`) reports properties in the frozen `openapi.yaml` whose schema has no concrete type (`any`/`unknown`). There is one: `changedFiles[]` of `GET /api/workspace/tree` (open question 10).
+`findOpaqueOpenApiMembers` in `scripts/contract/checks.mts` (run by `scripts/contract/drift.test.mjs`) reports properties in the frozen `openapi.yaml` whose schema has no concrete type (`any`/`unknown`). There is one: `changedFiles[]` of `GET /api/workspace/tree` (open question 10).
 
 ## Small world (Rust kernel only)
 
-Stages 2 and 3 add world and member profiles, a ledger with salaries and purchases, a catalog and equipment (implemented in the Rust kernel; the former TypeScript kernel, removed in D1 at baseline `5cd67ea`, never implemented them).
+World and member profiles, a ledger with salaries and purchases, a catalog, equipment, the office layout and milestones.
 
 - Types: `packages/shared/src/world.ts`, also used by the UI. `WORLD_ROUTES` and `WORLD_ERROR_CODES` there must match `world-operations.json` (checked by `scripts/contract/drift.test.mjs` via `checkWorldOperations` in `scripts/contract/checks.mts`).
 - Operations: [`world-operations.json`](./world-operations.json), merged into `openapi.yaml` when frozen in D1 and maintained by hand since then, with `x-kernel: rust-only`, `x-source` and `x-events` (the events a success sends). Note: `x-kernel`, `x-source`, and `x-events` are not machine-checked after the D1 freeze; changes to them rely on code review.
@@ -166,7 +166,7 @@ The TypeScript kernel was removed in D1 and is not rebuilt; to bridge against th
 
 | Measure | TypeScript baseline (source) | Rust before (fc2fcb3, re-run) | Rust now (8614842) | Change | Regression? | Explanation |
 |---|---|---|---|---|---|---|
-| Cold start, ms | 1150.6 (p95 1307.13; `typescript-kernel-stage1-switch-windows-local-built.md`, `≈ 1461.3` on this day) | 2211.62 (p95 2802.27) | 351.63 (p95 421.82) | -84.1% | no (Rust vs Rust; TS bridge not judged, drift 1.27) | SP1: Windows CLI discovery no longer spawns `where.exe` (`crates/kernel/src/cli.rs:505`, commit `4b69be4`); TS measured at fc2fcb3 on the same machine |
+| Cold start, ms | 1150.6 (p95 1307.13; `typescript-kernel-stage1-switch-windows-local-built.md`, `≈ 1461.3` on this day) | 2211.62 (p95 2802.27) | 351.63 (p95 421.82) | -84.1% | no (Rust vs Rust; TS bridge not judged, drift 1.27) | SP1: Windows CLI discovery no longer spawns `where.exe` (`find_binary_windows`, `crates/kernel/src/cli.rs:505`, commit `4b69be4`); TS measured at fc2fcb3 on the same machine |
 | Resident memory after ready, MiB | 208 (p95 209.7; `typescript-kernel-stage1-switch-windows-local-built.md`) | 15.2 (p95 16.8) | 15.4 (p95 16.7) | +1.3% | no | TS measured at fc2fcb3 on the same machine |
 | First code index build, ms | 5837 (p95 6282; `typescript-kernel-stage1-switch-windows-local-built.md`, `≈ 7413` on this day) | 1024 (p95 1167) | 980 (p95 1036) | -4.3% | no (Rust vs Rust; TS bridge not judged, drift 1.27) | TS measured at fc2fcb3 on the same machine |
 | Forced re-index, ms | not measured (TS run used `--index-repeats 1`) | 1379 (p95 1560) | 1341 (p95 1576) | -2.8% | no | not investigated |
@@ -183,5 +183,5 @@ The TypeScript kernel was removed in D1 and is not rebuilt; to bridge against th
 
 ## Next stage candidates
 
-- Exercise the recovery actions other than `resume` (`publish`, `end`, `reassign`, `prepare`, `dismiss`) and a manual delivery check that is not a duplicate.
+- Exercise the recovery action `dismiss` from the outside; the others (`resume`, `reassign`, `publish`, `prepare`, `end`) have cases in `flow-checkpoint.test.ts`, `flow-drills.test.ts`, `flow-review-integrity.test.ts` and `consent-runs.test.ts`.
 - Settle the open questions, then add their cases.

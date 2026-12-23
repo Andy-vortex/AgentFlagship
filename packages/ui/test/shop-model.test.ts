@@ -7,7 +7,7 @@ import {
   shopItemStatus, shopMembers, statusText, type ShopItemStatus,
 } from '../src/components/world/shopModel.ts';
 
-const CATALOG = JSON.parse(readFileSync(new URL('./fixtures/world-catalog-2027.1.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('./fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const item = (id: string) => CATALOG.items.find(i => i.id === id) as WorldCatalogItem;
 const own = (id: string, itemId: string, owner: OwnedItem['owner']): OwnedItem => ({ id, itemId, owner, acquiredAt: 1, ledgerId: 1 });
 
@@ -19,17 +19,17 @@ test('tabs: one per catalog category, in the order of CatalogCategory (人物、
   assert.deepEqual(SHOP_TABS.map(t => t.label), ['人物', '服装', '个人装备', '家具', '装修', '扩建', '设施', '宠物']);
   assert.deepEqual(SHOP_TABS.map(t => t.id), ['character', 'apparel', 'gear', 'furniture', 'decor', 'room', 'facility', 'pet']);
   const counts = SHOP_TABS.map(t => itemsForTab(CATALOG, t.id).length);
-  assert.deepEqual(counts, [8, 20, 0, 30, 10, 4, 0, 0]);
+  assert.deepEqual(counts, [8, 67, 0, 65, 30, 6, 0, 0]);
   assert.equal(itemsForTab(null, 'apparel').length, 0);
 });
 
 test('order: clothes by slot then price; expansions by unlock order; ties by name then id', () => {
   const apparel = itemsForTab(CATALOG, 'apparel');
   const slots = apparel.map(i => i.slot);
-  assert.deepEqual([...new Set(slots)], ['top', 'bottom', 'head', 'face', 'desk']);
+  assert.deepEqual([...new Set(slots)], ['top', 'bottom', 'head', 'face', 'desk', 'hand']);
   const tops = apparel.filter(i => i.slot === 'top').map(i => i.price);
   assert.deepEqual(tops, [...tops].sort((a, b) => a - b));
-  assert.deepEqual(itemsForTab(CATALOG, 'room').map(i => i.id), ['room.open-plan', 'room.lounge', 'room.meeting-room', 'room.rooftop']);
+  assert.deepEqual(itemsForTab(CATALOG, 'room').map(i => i.id), ['room.open-plan', 'room.lounge', 'room.meeting-room', 'room.rooftop', 'room.lobby', 'room.executive']);
   const same = itemsForTab({ items: [
     { ...item('furniture.books'), id: 'furniture.b', name: '书 B' },
     { ...item('furniture.books'), id: 'furniture.a', name: '书 B' },
@@ -112,8 +112,8 @@ test('words: state text, the confirmation line, never ¥ or $', () => {
 });
 
 test('catalog version changed: the snapshot names another version than the catalog on screen', () => {
-  assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.1' }), false);
-  assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.2' }), true);
+  assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.2' }), false);
+  assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.3' }), true);
   assert.equal(catalogOutdated({ catalog: null, catalogVersion: '2027.2' }), false);
   assert.match(CATALOG_OUTDATED_TEXT, /目录刚更新/);
 });

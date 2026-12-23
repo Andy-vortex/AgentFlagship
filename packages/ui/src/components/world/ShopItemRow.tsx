@@ -2,7 +2,8 @@
 // item (confirm, buying, bought, failed). The flow state lives in ShopPanel; this only draws it.
 import React from 'react';
 import type { WorldCatalogItem } from '@agent-office/shared';
-import { Award, Check, Coffee, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
+import { Award, Check, Coffee, DoorOpen, Glasses, HardHat, ImageOff, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
+import { itemIcon } from './itemIcons.ts';
 import { catalogArt } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
 import { DecorThumb } from '../../office3d/ui/DecorThumb';
@@ -32,17 +33,18 @@ function inkOn(color: string): string {
 /** The picture of an item: its colour, a piece of the decor, an icon of its kind, or a dashed placeholder when this build has none. */
 export function ShopArt({ item }: { item: WorldCatalogItem }) {
   const art = catalogArt(item);
-  const icon = { size: 14, 'aria-hidden': true } as const;
+  const icon = { size: 16, 'aria-hidden': true } as const;
   if (art.kind === 'placeholder') {
     return <span className="o3d-shop-art o3d-shop-art--placeholder" title="外观制作中，暂以默认样式显示"><ImageOff {...icon} /></span>;
   }
   if (art.kind === 'decor') return <DecorThumb decor={art.decor} className="o3d-shop-art" />;
-  const Icon = art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa
-    : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat;
+  // One of the icons imported above or in itemIcons.ts, never a new component.
+  const picture = itemIcon(item) ?? (art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa : art.kind === 'room' ? DoorOpen
+    : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat);
   const tinted = art.kind === 'color' || art.kind === 'wearable';
   return (
     <span className="o3d-shop-art" aria-hidden="true" style={tinted ? { background: art.color, borderColor: 'transparent', color: inkOn(art.color) } : undefined}>
-      <Icon {...icon} />
+      {React.createElement(picture, icon)}
     </span>
   );
 }
@@ -55,6 +57,8 @@ function showWhole(note: HTMLElement | null): void {
 interface RowProps {
   item: WorldCatalogItem;
   status: ShopItemStatus;
+  /** How to get it, for a milestone reward. */
+  how?: string;
   ownedCount?: number;
   currency: string;
   flow: PurchaseFlow | null;
@@ -72,8 +76,8 @@ interface RowProps {
   onWardrobe?: () => void;
 }
 
-export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
-  const state = statusText(status, currency);
+export function ShopItemRow({ item, status, how, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
+  const state = status.kind === 'reward' && how ? how : statusText(status, currency);
   const ownedLabel = ownedCountText(ownedCount);
   const kind = item.category === 'apparel' || item.category === 'gear' ? slotLabel(item.slot) : null;
   const soon = equipRoute(item) === 'soon';
@@ -89,6 +93,7 @@ export function ShopItemRow({ item, status, ownedCount = 0, currency, flow, inFl
             {item.name}
             {kind && <span className="o3d-shop-item__kind"> · {kind}</span>}
           </div>
+          {item.description && <div className="o3d-panel__note" data-testid="shop-item-about">{item.description}</div>}
           <div className="o3d-panel__note">
             {item.reward ? '不出售' : item.payer === 'free' ? '免费' : `${formatCoinAmount(item.price, currency)} · ${payerKindText(item)}`}
             {placeholder && ' · 外观制作中，暂以默认样式摆放'}

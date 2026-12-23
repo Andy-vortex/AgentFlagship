@@ -12,7 +12,7 @@ import { createFixtureWorld } from '../../src/world/fixture.ts';
 import { selectLayout } from '../../src/world/model.ts';
 import { useWorldStore } from '../../src/world/store.ts';
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog-2027.1.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const byId = (id: string) => CATALOG.items.find(i => i.id === id)!;
 const store = () => useWorldStore.getState();
 /** The room as the 3D view draws it for the store's state (hooks/useRoomDecor.ts does the same). */

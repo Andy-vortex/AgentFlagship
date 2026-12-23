@@ -108,12 +108,14 @@ export function roundedBox(w: number, h: number, d: number, radius: number): THR
   return g;
 }
 
-function ico(radius: number, detail = 0): THREE.BufferGeometry {
-  const raw = new THREE.IcosahedronGeometry(radius, detail);
-  const indexed = mergeVertices(raw);
+function indexed(raw: THREE.BufferGeometry): THREE.BufferGeometry {
+  const out = mergeVertices(raw);
   raw.dispose();
-  return indexed;
+  return out;
 }
+const ico = (radius: number, detail = 0) => indexed(new THREE.IcosahedronGeometry(radius, detail));
+/** A blossom or a string light: a few pixels, eight triangles. */
+const octa = (radius: number) => indexed(new THREE.OctahedronGeometry(radius));
 
 const bodyBox = (size: [number, number, number], at: THREE.Matrix4, color: string): Part =>
   box(size, at, color, { cast: true });
@@ -427,8 +429,8 @@ export function itemParts(item: DressItem): { solid: Part[]; glass: Part[] } {
         const bx = -W / 2 + (W * (i + 0.5)) / k;
         solid.push(
           bodyShape(ico(r, 1), M(T(bx, 0.38, 0)), i % 2 === 0 ? WING.leaf : WING.leafDark),
-          bodyShape(ico(0.03, 0), M(T(bx - 0.05, 0.5, 0.04)), C.note[2]),
-          bodyShape(ico(0.03, 0), M(T(bx + 0.05, 0.5, -0.04)), C.note[0]),
+          bodyShape(octa(0.032), M(T(bx - 0.05, 0.5, 0.04)), C.note[2]),
+          bodyShape(octa(0.032), M(T(bx + 0.05, 0.5, -0.04)), C.note[0]),
         );
       }
       break;
@@ -584,7 +586,7 @@ export function wingGlassParts(dressing: RoomDressing): Part[] {
 /** All emissive string-light and desk-lamp bulbs for the new wings. */
 export function wingGlowParts(dressing: RoomDressing): Part[] {
   return dressing.glows.map(g =>
-    shape(new THREE.IcosahedronGeometry(g.radius, 0), T(g.x, g.y, g.z), C.bulb, {
+    shape(octa(g.radius), T(g.x, g.y, g.z), C.bulb, {
       rough: 0.4,
       emissive: C.bulb,
       emissiveIntensity: 0.15,

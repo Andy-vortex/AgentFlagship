@@ -1,31 +1,32 @@
 // What the 3D view does for the office's layout by itself, while it is open (block U5):
 // - moves furniture an older version arranged into the kernel's layout, once (logic/legacyPlacements.ts);
-// - after the office grew, puts pieces away that no longer fit where they stood, and says so once
+// - after the office grew or a piece got another size, puts pieces away that no longer fit where they stood, and says so once
 //   (logic/layoutShown.ts outgrownPieces; the kernel leaves them for the interface to put away).
 // Neither runs for a picture that is not the company's own office (the screenshot driver's level switch).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWorldStore } from '../../world/store.ts';
 import type { FurnitureRow } from '../logic/companyFurniture.ts';
-import { outgrownPieces, rotationOf } from '../logic/layoutShown.ts';
+import { blockedCells } from '../logic/furnitureGrid.ts';
+import { outgrownBySize, outgrownPieces, rotationOf, type PutAway } from '../logic/layoutShown.ts';
 import { createLegacyMover } from '../logic/legacyPlacements.ts';
 import { officeLevelOf } from '../logic/officeWorld.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import type { Arrangement } from './useArrangement';
 
 export interface LayoutUpkeep {
-  /** Names of the pieces put away because the room grew, until dismissed. */
-  putAway: readonly string[];
+  /** The pieces put away because they no longer fit, until dismissed. */
+  putAway: readonly PutAway[];
   dismiss: () => void;
 }
 
-export function useLayoutUpkeep(arrangement: Arrangement, rows: readonly FurnitureRow[], plan: Pick<OfficePlan, 'level'>): LayoutUpkeep {
+export function useLayoutUpkeep(arrangement: Arrangement, rows: readonly FurnitureRow[], plan: OfficePlan): LayoutUpkeep {
   const { legacy, forgetLegacy, loaded } = arrangement;
   const layout = useWorldStore(s => s.layout);
   const changes = useWorldStore(s => s.layoutSave.changes);
   const settled = useWorldStore(s => s.status === 'ready' && !s.syncing && s.catalog !== null);
   const level = useWorldStore(s => officeLevelOf(s.inventory));
   const ready = settled && plan.level === level;
-  const [putAway, setPutAway] = useState<readonly string[]>([]);
+  const [putAway, setPutAway] = useState<readonly PutAway[]>([]);
 
   const now = useRef({ legacy, rows, ready, loaded, open: true });
   useEffect(() => { now.current = { legacy, rows, ready, loaded, open: true }; });
@@ -55,17 +56,23 @@ export function useLayoutUpkeep(arrangement: Arrangement, rows: readonly Furnitu
   // Each piece once per level: a refusal is not tried in a circle.
   const tried = useRef(new Set<string>());
   useEffect(() => {
-    if (!ready || !layout || plan.level < 1) return;
+    if (!ready || !layout) return;
     const moving = new Set(changes.flatMap(c => ('ownedId' in c ? [c.ownedId] : [])));
-    const gone = outgrownPieces(rows, layout).filter(r => !tried.current.has(plan.level + ':' + r.ownedId) && !moving.has(r.ownedId));
+    const refused = outgrownPieces(rows, layout).filter(r => !tried.current.has(plan.level + ':' + r.ownedId) && !moving.has(r.ownedId));
+    if (!refused.length) return;
+    const blocked = blockedCells(plan);
+    const resized = new Set(refused.filter(r => outgrownBySize(r, plan, blocked)));
+    // The first room has not grown: there only a piece's own new size counts.
+    const gone = refused.filter(r => plan.level >= 1 || resized.has(r));
     if (!gone.length) return;
     for (const r of gone) tried.current.add(plan.level + ':' + r.ownedId);
+    const pieces = gone.map(r => ({ name: r.item.name, resized: resized.has(r) }));
     void Promise.all(gone.map(r => useWorldStore.getState().putAwayFurniture(r.ownedId, { quiet: true })))
       .then(done => {
-        const names = gone.filter((_, i) => done[i].ok).map(r => r.item.name);
-        if (names.length) setPutAway(before => [...before, ...names]);
+        const away = pieces.filter((_, i) => done[i].ok);
+        if (away.length) setPutAway(before => [...before, ...away]);
       });
-  }, [ready, layout, changes, rows, plan.level]);
+  }, [ready, layout, changes, rows, plan]);
 
   return { putAway, dismiss: useCallback(() => setPutAway([]), []) };
 }

@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import type { DeskPlace, RoomPlan } from '../logic/layout.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
 import { floorShades, type FloorDecor, type OfficeDecor } from '../logic/decor.ts';
-import { FURNITURE_MODELS } from '../logic/furniture.ts';
+import { FURNITURE_MODELS, drawnModel } from '../logic/furniture.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import { dressRoomShared } from '../logic/roomDressing.ts';
 import { BoardSigns, DoorLeaf, InstancedFurniture, PlacedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
@@ -197,7 +197,7 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
     [dressing],
   );
   const ownPieces = useMemo<PieceView[]>(
-    () => dressing.pieces.map(p => ({ id: p.id, model: FURNITURE_MODELS[p.model], at: p.at, scale: p.scale })),
+    () => dressing.pieces.map(p => ({ id: p.id, model: drawnModel(FURNITURE_MODELS[p.model]), at: p.at, scale: p.scale })),
     [dressing],
   );
   const palette = roomPalette(theme);
