@@ -63,12 +63,13 @@ export function usePets(plan: OfficePlan, rows: readonly FurnitureRow[], people:
     return () => window.clearTimeout(timer);
   }, [enabled, walks, now, paid, clock]);
 
+  // One order for everybody owned, so a basket stays where it is whoever is out today.
+  const homes = useMemo(() => petHomes(plan, floor, demo ? demo.filter(p => !p.pin) : [...roster.out, ...roster.resting].sort((a, b) => a.acquiredAt - b.acquiredAt || (a.id < b.id ? -1 : 1))), [plan, floor, demo, roster]);
   const goals = useMemo(() => {
     const free = pets.filter(p => !p.pin);
-    const out = petGoals({ now, plan, floor, pets: free, people, paid: [...paid].filter(([, until]) => until > now).map(([id]) => id), lovers, enabled });
+    const out = petGoals({ now, plan, floor, homes, pets: free, people, paid: [...paid].filter(([, until]) => until > now).map(([id]) => id), lovers, enabled });
     for (const p of pets) if (p.pin) out.set(p.id, p.pin);
     return out;
-  }, [now, plan, floor, pets, people, paid, lovers, enabled]);
-  const homes = useMemo(() => petHomes(plan, floor, pets.filter(p => !p.pin)), [plan, floor, pets]);
+  }, [now, plan, floor, homes, pets, people, paid, lovers, enabled]);
   return useMemo(() => ({ pets, goals, homes, floor }), [pets, goals, homes, floor]);
 }

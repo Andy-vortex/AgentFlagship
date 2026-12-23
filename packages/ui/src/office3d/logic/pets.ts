@@ -7,7 +7,7 @@
 //   seats; a cat may jump onto an empty desk that it reaches from outside the rows, and onto a free seat of the sofa;
 // - the goldfish and the parrot stay where they are;
 // - a pet that follows somebody really does: while that person walks it trots a little way behind them, and lies down at
-//   their feet once they sit (stepPets reads where people are);
+//   their feet once they sit (stepPets reads where people are); whoever is mad about pets always has one that does;
 // - with reduced motion, a hidden view or the lowest picture quality everybody lies in its basket.
 // Pets are only looked at: nothing here reads or changes tasks, plans or reviews.
 import { idleHash, idleSlot, IDLE_SLOT_MS } from './idle.ts';
@@ -50,7 +50,7 @@ export function petOf(assetKey: string | null | undefined): PetEntry | null {
 
 export const isCat = (kind: PetKind) => kind === 'orange-cat' || kind === 'tuxedo-cat';
 
-/** At most this many pets are in the picture … */
+/** At most this many pets that walk are in the picture; what stays in one place is always there … */
 export const MAX_PETS = 4;
 /** … and at most this many of them walk at the same time. */
 export const MAX_PETS_MOVING = 2;
@@ -58,8 +58,9 @@ export const MAX_PETS_MOVING = 2;
 export interface Pet { id: string; kind: PetKind }
 
 /**
- * The pets in the office on day number `day`: all of them, or four that change every day while the company has more.
- * Whoever rests today comes out tomorrow. Which day it is, and what was only just bought: logic/petRoster.ts.
+ * Of the pets that walk, those in the office on day number `day`: all of them, or four that change every day while the
+ * company has more. Whoever rests today comes out tomorrow. Which day it is, what was only just bought, and that a tank
+ * or a stand takes no turns: logic/petRoster.ts.
  */
 export function petsToday(owned: readonly Pet[], day: number): Pet[] {
   if (owned.length <= MAX_PETS) return [...owned];
@@ -218,6 +219,8 @@ export interface PetGoal {
   person?: string;
   /** Where that person's place is; while they are not there yet, a follower trots behind them. */
   lead?: Vec2;
+  /** That person is mad about pets: who follows them walks before anybody else does. */
+  loved?: boolean;
   /** Once round this person before sitting down (paydayRound). */
   round?: Vec2[];
   /** The same goal keeps the same name: a pet sets off only when it changes. */
@@ -230,8 +233,10 @@ export interface PetInput {
   now: number;
   plan: OfficePlan;
   floor: PetFloor;
-  /** At most MAX_PETS (petsToday). */
+  /** Who is out today (logic/petRoster.ts). */
   pets: readonly Pet[];
+  /** Where the baskets, the tank and the stand are (petHomes), if the caller knows; it may hold resting pets, too. */
+  homes?: ReadonlyMap<string, PetHome>;
   people: readonly PetPerson[];
   /** Members paid within the last PAYDAY_MS. */
   paid?: readonly string[];
@@ -256,7 +261,8 @@ const facing = (from: Vec2, to: Vec2) => Math.atan2(to.x - from.x, to.z - from.z
 
 /**
  * Where the basket, the tank or the stand of every pet is: on quiet floor around the pet corner or the lounge, away from
- * each other and from everybody's seat. The things that stand still take the places by the wall.
+ * each other and from everybody's seat. What stands still takes the places by the wall, and takes them first: a tank does
+ * not move because a dog was bought.
  */
 export function petHomes(plan: OfficePlan, floor: PetFloor, pets: readonly Pet[], corner: Vec2 | null = null): Map<string, PetHome> {
   const lounge = plan.zones.lounge?.bounds;
@@ -273,7 +279,7 @@ export function petHomes(plan: OfficePlan, floor: PetFloor, pets: readonly Pet[]
   const cells: Vec2[] = [];
   for (let i = 0; i < floor.quiet.length; i++) if (floor.quiet[i] && roomy(i)) cells.push(middleOf(floor, i));
   const out = new Map<string, PetHome>();
-  for (const pet of pets) {
+  for (const pet of [...pets.filter(p => PET_REGISTRY[p.kind].settled), ...pets.filter(p => !PET_REGISTRY[p.kind].settled)]) {
     const wall = PET_REGISTRY[pet.kind].settled;
     const cost = (p: Vec2) => far(p, middle) + (wall ? Math.min(p.x + plan.halfW, 3) * 0.5 : 0) + (seats.some(s => far(s, p) < 0.42) ? 4 : 0);
     let best: Vec2 | null = null;
@@ -304,6 +310,22 @@ const LIKES: Record<'cat' | 'dog', ReadonlyArray<readonly [PetWhy, number]>> = {
 };
 /** What is added while somebody is there who is mad about pets; then cats follow, too. */
 const LOVED: ReadonlyArray<readonly [PetWhy, number]> = [['company', 40], ['follow', 40]];
+
+/** For so many slots (four minutes) the same pet keeps to a member who is mad about pets. */
+const FRIEND_SLOTS = 8;
+
+/**
+ * Who keeps to whom: every member who is mad about pets has one pet that goes wherever they go, another one after a few
+ * minutes; no more of them than may walk at once. Pet id to member id.
+ */
+export function petFriends(walkers: readonly Pet[], people: readonly PetPerson[], lovers: ReadonlySet<string>, slot: number): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const id of people.map(p => p.id).filter(p => lovers.has(p)).sort().slice(0, MAX_PETS_MOVING)) {
+    const free = walkers.filter(p => !out.has(p.id));
+    if (free.length > 0) out.set(free[(idleHash(id, 'friend') + Math.floor(slot / FRIEND_SLOTS)) % free.length].id, id);
+  }
+  return out;
+}
 
 /** A free point of the floor beside somebody, not in front of their feet, that no other pet has. */
 export function besidePerson(floor: PetFloor, at: Vec2, from: Vec2, taken: readonly Vec2[] = [], people: readonly Vec2[] = [], front: Vec2 = at): Vec2 | null {
@@ -381,7 +403,7 @@ export function paydayRound(floor: PetFloor, person: Vec2, at: Vec2, others: rea
 /** Where every pet wants to be now. Pets in the order given; a place is never given twice. */
 export function petGoals(input: PetInput): Map<string, PetGoal> {
   const { plan, floor, pets, people } = input;
-  const homes = petHomes(plan, floor, pets, input.corner ?? null);
+  const homes = input.homes ?? petHomes(plan, floor, pets, input.corner ?? null);
   const out = new Map<string, PetGoal>();
   const walkers = pets.filter(p => !PET_REGISTRY[p.kind].settled);
   const slot = idleSlot(input.now);
@@ -406,6 +428,8 @@ export function petGoals(input: PetInput): Map<string, PetGoal> {
   const loved = people.some(p => lovers.has(p.id));
   const sitters = people.filter(p => p.spot.kind !== 'desk');
   const spots = people.map(p => p.spot);
+  const friends = petFriends(walkers, people, lovers, slot);
+  const followers = (p: PetPerson) => walkers.filter(w => (out.get(w.id)?.why === 'follow' && out.get(w.id)?.person === p.id) || (!out.has(w.id) && friends.get(w.id) === p.id)).length;
   walkers.forEach((pet, i) => {
     const turn = lastTurn(i, walkers.length, slot);
     const from = homes.get(pet.id)!;
@@ -422,6 +446,7 @@ export function petGoals(input: PetInput): Map<string, PetGoal> {
         ...at, y: 0, heading: facing(at, spot), act: why === 'follow' && spot.pose === 'sit' ? 'lie' : 'sit', why,
         person: person.id, lead: { x: spot.x, z: spot.z }, name: `${why}:${person.id}:${turn}`,
       };
+      if (lovers.has(person.id)) goal.loved = true;
       if (why === 'payday') goal.round = paydayRound(floor, spot, at, spots.filter(s => s !== spot)) ?? undefined;
       return goal;
     };
@@ -440,7 +465,8 @@ export function petGoals(input: PetInput): Map<string, PetGoal> {
       }
       if (why === 'company' || why === 'follow') {
         // Company is kept to those who rest; a follower stays with its person, whatever they do.
-        const all = shuffled(why === 'company' ? sitters : people, p => p.id);
+        // No more of them follow one person than may walk at once: the rest could only stand and look on.
+        const all = shuffled(why === 'company' ? sitters : people.filter(p => followers(p) < MAX_PETS_MOVING), p => p.id);
         for (const person of [...all.filter(p => lovers.has(p.id)), ...all.filter(p => !lovers.has(p.id))]) {
           const goal = beside(person, why);
           if (goal) return goal;
@@ -463,6 +489,9 @@ export function petGoals(input: PetInput): Map<string, PetGoal> {
       const goal = beside(person, 'payday');
       if (goal) return give(pet.id, goal);
     }
+    const friend = people.find(p => p.id === friends.get(pet.id));
+    const with_ = friend && beside(friend, 'follow');
+    if (with_) return give(pet.id, with_);
     const own = LIKES[isCat(pet.kind) ? 'cat' : 'dog'];
     const likes = loved ? [...own, ...LOVED] : own;
     let pick = idleHash(pet.id, turn, 'mood') % likes.reduce((n, [, share]) => n + share, 0);
@@ -521,25 +550,47 @@ const lengthOf = (points: readonly Vec2[]) => points.reduce((n, p, i) => (i ? n 
 /** A follower stays this far behind somebody who walks … */
 export const TRAIL = 0.5;
 /** … starts again when they are this far away … */
-const TRAIL_MOST = 0.8;
-/** … and trots as fast as this, a little faster than people walk (logic/motion.ts WALK_SPEED). */
+const TRAIL_MOST = 0.65;
+/** … trots as fast as this, a little faster than people walk on the whole (logic/motion.ts WALK_SPEED) … */
 const TROT = 1.15;
+/** … and runs the faster the further it has fallen behind, up to this: people are half as fast again in mid-walk. */
+const RUN = 2.2;
 /** Nearer than this to their place, somebody has arrived. */
 const ARRIVED = 0.15;
 
+/** How fast a pet goes after its person when they are `d` apart. */
+const chase = (d: number) => Math.min(RUN, TROT + Math.max(0, d - TRAIL_MOST) * 2);
+
 /**
  * Moves every pet on by `dt` seconds, in place. A pet whose goal changed sets off, and so does one whose person has
- * gone somewhere else, but never more than MAX_PETS_MOVING at once: the others wait where they are until somebody has
- * arrived. `still`: everybody is where they want to be at once. `live`: where people are at this moment. True while a
- * pet walks or waits to.
+ * gone somewhere else, but never more than MAX_PETS_MOVING at once. Whoever follows somebody who is on their way goes
+ * first, those of a member who is mad about pets before the others: a place to walk is theirs until that person has
+ * arrived, and a pet that only strolls stops for them. The others wait where they are until somebody has arrived.
+ * `still`: everybody is where they want to be at once. `live`: where people are at this moment. True while a pet walks
+ * or waits to.
  */
 export function stepPets(
   pets: readonly Pet[], motions: Map<string, PetMotion>, goals: ReadonlyMap<string, PetGoal>, floor: PetFloor, dt: number, still = false, live?: ReadonlyMap<string, Vec2>,
 ): boolean {
   for (const id of [...motions.keys()]) if (!goals.has(id)) motions.delete(id);
-  let moving = 0;
+  /** The person a pet follows, where they are now. */
+  const followed = (goal: PetGoal) => (goal.why === 'follow' && goal.lead ? live?.get(goal.person!) : undefined);
+  const onTheWay = (goal: PetGoal) => {
+    const person = followed(goal);
+    return !!person && far(person, goal.lead!) > ARRIVED;
+  };
+  const first = still ? [] : pets.filter(p => motions.has(p.id) && PET_REGISTRY[p.kind].speed > 0 && !!goals.get(p.id) && onTheWay(goals.get(p.id)!))
+    .sort((a, b) => Number(!!goals.get(b.id)!.loved) - Number(!!goals.get(a.id)!.loved)).slice(0, MAX_PETS_MOVING).map(p => p.id);
+  // Whoever strolls makes room, unless it is in the middle of a jump or of the lap of payday.
+  let room = MAX_PETS_MOVING - first.length;
+  for (const [id, m] of motions) {
+    if (!m.way || first.includes(id)) continue;
+    if (room > 0 || m.y > 0 || goals.get(id)?.why === 'payday') room--;
+    else Object.assign(m, { way: null, act: 'stand', goal: '', trails: false });
+  }
   let waiting = false;
-  for (const m of motions.values()) if (m.way) moving++;
+  /** Whether this one may set off now. */
+  const may = (id: string) => (first.includes(id) ? [...motions.values()].filter(m => m.way).length < MAX_PETS_MOVING : room > 0);
   for (const pet of pets) {
     const goal = goals.get(pet.id);
     if (!goal) continue;
@@ -547,33 +598,32 @@ export function stepPets(
     const speed = PET_REGISTRY[pet.kind].speed;
     if (!m || still || speed === 0) {
       // First seen, or nothing may move.
-      if (m?.way) moving--;
       if (!m) motions.set(pet.id, petAt(goal));
       else if (m.goal !== goal.name || m.way || far(m, goal) > 1e-6) Object.assign(m, petAt(goal), { gait: m.gait });
       continue;
     }
-    const person = goal.why === 'follow' && goal.lead ? live?.get(goal.person!) : undefined;
-    const trails = !!person && far(person, goal.lead!) > ARRIVED;
+    const person = followed(goal);
+    const trails = !!person && onTheWay(goal);
     const fresh = m.goal !== goal.name;
     // Behind them on their way; otherwise the place beside them, again when that is somewhere else now.
-    const to = trails ? behind(floor, m, person) : goal;
+    const to = (trails && behind(floor, m, person)) || goal;
     const wants = trails
       ? (m.y === 0 || !m.way) && far(m, person) > TRAIL_MOST && far(to, m) > 0.1 && (!m.way || far(m.to, to) > 0.3)
       : fresh || m.trails || (!!goal.lead && !!m.lead && far(m.lead, goal.lead) > 0.05);
     if (trails && fresh && !m.way && !wants && m.y === 0) Object.assign(m, { goal: goal.name, act: 'stand', trails: true });
-    else if (wants && (m.way || moving < MAX_PETS_MOVING)) {
+    else if (wants && (m.way || may(pet.id))) {
       // The lap of payday is run once.
       const round = fresh && !trails ? goal.round : undefined;
       const next = { goal: goal.name, to: { x: to.x, z: to.z }, lead: goal.lead, trails };
       if (far(m, to) < 0.05 && Math.abs(m.y - goal.y) < 0.05 && !round) {
         // Only lies down or sits up.
-        if (m.way) moving--;
+        if (m.way && !first.includes(pet.id)) room++;
         Object.assign(m, next, { act: trails ? 'stand' : goal.act, way: null });
       } else {
         const way = petWay(floor, m, round ? round[0] : to);
         if (way) {
           const points = round ? [...way, ...round.slice(1), { x: goal.x, z: goal.z }] : way;
-          if (!m.way) moving++;
+          if (!m.way && !first.includes(pet.id)) room--;
           Object.assign(m, next, { act: 'walk', way: { points, length: lengthOf(points), gone: 0, fromY: m.y, toY: goal.y } });
         } else Object.assign(m, next);
       }
@@ -584,9 +634,12 @@ export function stepPets(
       continue;
     }
     const w = m.way;
-    const pace = m.trails ? Math.max(speed, TROT) : speed;
+    // After its person it hurries, also on the last bit once they have arrived.
+    const behindBy = person ? far(m, person) : 0;
+    const pace = m.trails || behindBy > 1 ? Math.max(speed, chase(behindBy)) : speed;
     w.gone = Math.min(w.length, w.gone + pace * dt);
-    m.gait += (pace * dt) / STRIDE;
+    // Running takes longer steps, not more of them.
+    m.gait += (Math.min(pace, TROT) * dt) / STRIDE;
     const at = along(w.points, w.gone);
     const ahead = along(w.points, Math.min(w.length, w.gone + 0.12));
     if (far(at, ahead) > 1e-4) m.heading += turnStep(m.heading, facing(at, ahead), dt * 7);
@@ -595,37 +648,56 @@ export function stepPets(
     m.y = jumpHeight(w.gone, w.length, w.fromY, w.toY);
     if (w.gone >= w.length) {
       Object.assign(m, { way: null, y: w.toY, act: m.goal === goal.name && !m.trails ? goal.act : 'stand' });
-      moving--;
+      if (!first.includes(pet.id)) room++;
     }
   }
-  return waiting || moving > 0;
+  return waiting || [...motions.values()].some(m => m.way);
 }
 
-/** The point of the floor TRAIL behind somebody, on the side the pet comes from. */
-function behind(floor: PetFloor, pet: Vec2, person: Vec2): Vec2 {
+/**
+ * The point of the floor TRAIL behind somebody, on the side the pet comes from. Null while they walk where no pet goes,
+ * between the rows of desks: then it takes its own way round to where they will be.
+ */
+function behind(floor: PetFloor, pet: Vec2, person: Vec2): Vec2 | null {
   const d = Math.max(1e-6, far(pet, person));
-  const i = nearestCell(floor, floor.open, person.x + ((pet.x - person.x) / d) * TRAIL, person.z + ((pet.z - person.z) / d) * TRAIL);
-  return i < 0 ? { x: pet.x, z: pet.z } : middleOf(floor, i);
+  let i = nearestCell(floor, floor.open, person.x + ((pet.x - person.x) / d) * TRAIL, person.z + ((pet.z - person.z) / d) * TRAIL, TRAIL);
+  if (i < 0) return null;
+  // Something stands between them: round it, to the floor right beside them.
+  if (far(middleOf(floor, i), pet) <= 0.1) i = nearestCell(floor, floor.open, person.x, person.z);
+  return middleOf(floor, i);
 }
 
 // ---- Stroked by members -------------------------------------------------------------------------
 
 export interface MemberStroke { pet: string; person: string; pose: Spot['pose'] }
 
+/** A hand reaches this far down to a pet. */
+const REACH = 0.9;
+/** Further apart than this, a pet and the member it was with have parted. */
+const PARTED = 1.5;
+
 /**
  * Whom a member who is mad about pets strokes now: a pet that has come to them and sits there, while they rest. Once a
- * visit: `done` holds the visit (the goal's name) each pet was last stroked on, and is written here.
+ * visit, however long that lasts: `done` holds who last stroked each pet on the visit that still goes on, and is written
+ * here. A visit is over when the two are apart, or the pet has settled down out of reach. `live`: where people are.
  */
-export function strokesOfLovers(goals: ReadonlyMap<string, PetGoal>, motions: ReadonlyMap<string, PetMotion>, people: readonly PetPerson[], lovers: ReadonlySet<string>, done: Map<string, string>): MemberStroke[] {
+export function strokesOfLovers(goals: ReadonlyMap<string, PetGoal>, motions: ReadonlyMap<string, PetMotion>, people: readonly PetPerson[], lovers: ReadonlySet<string>, done: Map<string, string>, live?: ReadonlyMap<string, Vec2>): MemberStroke[] {
   if (lovers.size === 0) return [];
   const out: MemberStroke[] = [];
+  const bodyOf = (id: string): Vec2 | undefined => live?.get(id) ?? people.find(p => p.id === id)?.spot;
+  for (const [pet, by] of [...done]) {
+    const m = motions.get(pet);
+    const at = bodyOf(by);
+    const apart = m && at ? far(m, at) : Infinity;
+    if (apart > PARTED || (apart > REACH && !m!.way && !m!.trails && m!.goal === goals.get(pet)?.name)) done.delete(pet);
+  }
   for (const [pet, goal] of goals) {
     const m = motions.get(pet);
-    if (!goal.person || !lovers.has(goal.person) || !m || m.way || m.trails || m.goal !== goal.name || done.get(pet) === goal.name) continue;
+    if (!goal.person || !lovers.has(goal.person) || !m || m.way || m.trails || m.goal !== goal.name || done.has(pet)) continue;
     const person = people.find(p => p.id === goal.person);
-    // One pet at a time, and nobody leaves their work for it.
-    if (!person || person.spot.kind === 'desk' || far(m, person.spot) > 0.9 || out.some(s => s.person === person.id)) continue;
-    done.set(pet, goal.name);
+    // One pet at a time, and nobody leaves their work for it or stops on their way.
+    if (!person || person.spot.kind === 'desk' || far(m, person.spot) > REACH || far(bodyOf(person.id)!, person.spot) > ARRIVED || out.some(s => s.person === person.id)) continue;
+    done.set(pet, person.id);
     out.push({ pet, person: person.id, pose: person.spot.pose });
   }
   return out;
@@ -660,9 +732,11 @@ export interface PetDemo extends Pet { pin?: PetGoal }
 export function petsOverride(globalObject: unknown): PetDemo[] | null {
   const raw = (globalObject as { __AO_OFFICE3D_PETS__?: unknown } | undefined)?.__AO_OFFICE3D_PETS__;
   if (!Array.isArray(raw)) return null;
-  return raw.slice(0, MAX_PETS).flatMap((row: unknown, i): PetDemo[] => {
+  let walkers = 0;
+  return raw.slice(0, PET_KINDS.length).flatMap((row: unknown, i): PetDemo[] => {
     const r = (typeof row === 'string' ? { kind: row } : row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
     if (!PET_KINDS.includes(r.kind as PetKind)) return [];
+    if (!PET_REGISTRY[r.kind as PetKind].settled && ++walkers > MAX_PETS) return [];
     const pet: PetDemo = { id: `demo-pet-${i}`, kind: r.kind as PetKind };
     if (typeof r.x === 'number' && typeof r.z === 'number' && Number.isFinite(r.x) && Number.isFinite(r.z)) {
       const act = (['walk', 'stand', 'sit', 'lie', 'nap'] as const).find(a => a === r.act) ?? 'sit';

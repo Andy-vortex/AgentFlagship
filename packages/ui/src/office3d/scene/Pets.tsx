@@ -10,6 +10,7 @@ import type { Rect } from '../logic/tags.ts';
 import { PET_REGISTRY, petAt, stepPets, strokesOfLovers, type PetDemo, type PetFloor, type PetGoal, type PetHome, type PetMotion, type PetPerson } from '../logic/pets.ts';
 import { PetHerd } from './petHerd.ts';
 import { GLAD_SECONDS } from './petPose.ts';
+import { headOf, keepsClear, petBox } from './petScreen.ts';
 import { CLIPS, playEmote } from './personMotion';
 import { useSceneRuntime } from './sceneContext';
 
@@ -21,7 +22,7 @@ export interface PetAnchor {
   x: number;
   y: number;
   visible: boolean;
-  /** What no name tag may hang in front of: the fish tank, which cannot walk out from behind one. */
+  /** What no name tag may hang in front of (scene/petScreen.ts). */
   keepClear?: Rect;
 }
 
@@ -41,10 +42,6 @@ export interface PetsProps {
 }
 
 const MOVING = 'pets';
-/** Height of the point a name tag hangs at, and of what the pointer hits. */
-const headOf = (kind: PetDemo['kind']) => (kind === 'parrot' ? 0.92 : kind === 'goldfish' ? 0.46 : 0.42);
-/** The tank is this wide for its height. */
-const TANK_SHAPE = 0.95;
 const spot = new THREE.Vector3();
 
 export function Pets({ pets, goals, homes, floor, people, lovers, still, onHover, onAnchors }: PetsProps) {
@@ -56,7 +53,7 @@ export function Pets({ pets, goals, homes, floor, people, lovers, still, onHover
   const hits = useRef(new Map<string, THREE.Mesh>());
   /** Seconds since each was stroked. */
   const glad = useRef(new Map<string, number>());
-  /** The visit each was last stroked on by a member. */
+  /** Which member stroked each on the visit that still goes on. */
   const visits = useRef(new Map<string, string>());
   const clock = useRef(0);
   const fresh = useRef(true);
@@ -92,15 +89,15 @@ export function Pets({ pets, goals, homes, floor, people, lovers, still, onHover
     const dt = Math.min(rawDelta, 0.1);
     const m = motions.current;
     const pinned = pets.filter(p => p.pin);
-    // Where the people are who are followed.
+    // Where the people are whom pets go to, and the members who stroke them.
     const live = new Map<string, Vec2>();
-    for (const g of goals.values()) {
-      const at = g.why === 'follow' && g.person ? runtime.people.get(g.person)?.group.position : undefined;
-      if (at) live.set(g.person!, { x: at.x, z: at.z });
+    for (const id of new Set([...[...goals.values()].flatMap(g => g.person ?? []), ...lovers])) {
+      const at = runtime.people.get(id)?.group.position;
+      if (at) live.set(id, { x: at.x, z: at.z });
     }
     const onTheirWay = stepPets(pets, m, goals, floor, dt, still, live);
     if (!still && !runtime.reducedMotion) {
-      for (const s of strokesOfLovers(goals, m, people, lovers, visits.current)) {
+      for (const s of strokesOfLovers(goals, m, people, lovers, visits.current, live)) {
         // Down to the pet, or a hand out to it from the seat.
         playEmote(s.person, s.pose === 'stand' ? CLIPS.pickUp : CLIPS.wave);
         strokePet(s.pet, s.person);
@@ -131,12 +128,8 @@ export function Pets({ pets, goals, homes, floor, people, lovers, still, onHover
       // The name goes above the heart that comes up when a pet is stroked.
       spot.set(at.x, at.y + h + HEART_ROOM, at.z).project(camera);
       const anchor: PetAnchor = { id: p.id, x: ((spot.x + 1) / 2) * size.width, y: ((1 - spot.y) / 2) * size.height, visible: spot.z > -1 && spot.z < 1 && Math.abs(spot.x) < 1 && Math.abs(spot.y) < 1 };
-      if (p.kind === 'goldfish' && anchor.visible) {
-        const top = ((1 - spot.set(at.x, at.y + 0.42, at.z).project(camera).y) / 2) * size.height;
-        const foot = ((1 - spot.set(at.x, at.y, at.z).project(camera).y) / 2) * size.height;
-        const half = ((foot - top) * TANK_SHAPE) / 2;
-        anchor.keepClear = { left: Math.floor(anchor.x - half), right: Math.ceil(anchor.x + half), top: Math.floor(top), bottom: Math.ceil(foot) };
-      }
+      const goal = goals.get(p.id);
+      if (anchor.visible && keepsClear(p.kind, goal, at, goal?.person ? live.get(goal.person) : undefined)) anchor.keepClear = petBox(p.kind, at, camera, size);
       anchors.push(anchor);
     }
     onAnchors(anchors);
