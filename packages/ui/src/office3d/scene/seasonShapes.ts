@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import type { SeasonHandShape, SeasonOrnamentShape, SeasonWearableShape } from '../logic/seasonLooks.ts';
 import {
-  EYE_Y, FACE_Z, ball, bent, box, boxy, boxyArch, dome, lighten, part, ridged, ring, shade, star, tube, type Part, type Vec3,
+  EYE_Y, FACE_Z, ball, bent, box, boxy, boxyArch, dome, lighten, part, ridged, ring, shade, sheet, star, tube, type Part, type Vec3,
 } from './accessoryShapes.ts';
 import { discDrawing, laidOn, shapeDrawing, tileDrawing, type Drawing } from './laidOn.ts';
 
@@ -17,11 +17,38 @@ const tile = (width: number, height: number) => new THREE.PlaneGeometry(width, h
 /** A flat disc facing +z. */
 const spot = (radius: number, sides: number) => new THREE.CircleGeometry(radius, sides);
 
-/** A hat with a wide brim, tipped to the back of the head. */
-export function pushedBack(parts: Part[]): Part[] {
-  const tip = new THREE.Matrix4().makeRotationX(-0.44).setPosition(0, 0.012, -0.02);
+/** The straw hat sits a little to the back of the head, high enough to stay above the back of a desk chair. */
+export function tippedBack(parts: Part[]): Part[] {
+  const tip = new THREE.Matrix4().makeRotationX(-0.2).setPosition(0, 0.042, 0);
   for (const p of parts) p.applyMatrix4(tip);
   return parts;
+}
+
+/**
+ * The outer edge of the straw hat's brim, before the hat is tipped: wide at the sides and in front, where it turns up
+ * so that the eyes look out from under it, and short behind, where the back of the chair is.
+ */
+export function brimEdge(sides: number): Vec3[] {
+  return Array.from({ length: sides }, (_, i) => {
+    const a = (i / sides) * Math.PI * 2;
+    const [x, z] = [Math.sin(a), Math.cos(a)];
+    const k = 1 / Math.pow(x ** 4 + z ** 4, 1 / 4);
+    const turnedUp = 0.058 * Math.max(0, z * k) ** 2 + 0.034 * Math.max(0, -z * k) ** 2;
+    return [x * k * 0.318, 0.04 + turnedUp, 0.01 + z * k * (z > 0 ? 0.31 : 0.245)];
+  });
+}
+
+/** The brim from the crown out to its edge: straw, a darker plaited rim, and the underside. */
+function strawBrim(color: string): Part[] {
+  const edge = brimEdge(14);
+  const at = (t: number, dy = 0): Vec3[] => edge.map(([x, y, z], i) => {
+    const a = (i / 14) * Math.PI * 2;
+    const k = 1 / Math.pow(Math.sin(a) ** 4 + Math.cos(a) ** 4, 1 / 4);
+    const [cx, cz] = [Math.sin(a) * k * 0.186, 0.01 + Math.cos(a) * k * 0.2];
+    return [cx + (x - cx) * t, 0.068 + (y - 0.068) * t + dy, cz + (z - cz) * t];
+  });
+  const skin = (tone: string, low: Vec3[], high: Vec3[]) => sheet(tone, ...low.map((p, i) => [p, low[(i + 1) % 14], high[(i + 1) % 14], high[i]]));
+  return [skin(shade(color, 0.94), at(0.84), at(0)), skin(shade(color, 0.72), at(1), at(0.84)), skin(shade(color, 0.8), at(0, -0.012), at(1))];
 }
 
 export function seasonWearableParts(shape: SeasonWearableShape, color: string, accent: string): Part[] {
@@ -72,17 +99,14 @@ export function seasonWearableParts(shape: SeasonWearableShape, color: string, a
       return parts;
     }
     case 'straw-hat':
-      // Worn pushed back: from above, too, the face and what is on it look out from under the brim.
-      return pushedBack([
+      return tippedBack([
         part(boxy(tube(0.86, 1, 1, 14)), color, [0, 0.12, 0.01], [0, 0, 0], [0.194, 0.13, 0.208]),
         part(boxy(new THREE.SphereGeometry(1, 14, 2, 0, Math.PI * 2, 0, Math.PI / 2)), color, [0, 0.182, 0.01], [0, 0, 0], [0.167, 0.034, 0.179]),
         part(boxy(tube(1.02, 1.04, 1, 14, true)), accent, [0, 0.083, 0.01], [0, 0, 0], [0.194, 0.034, 0.208]),
-        // A wide brim that turns down, with darker rings of plaiting.
-        part(boxy(tube(0.6, 1, 1, 14)), shade(color, 0.94), [0, 0.055, 0.01], [0, 0, 0], [0.318, 0.032, 0.33]),
-        part(boxy(new THREE.RingGeometry(0.9, 1, 14).rotateX(-Math.PI / 2)), shade(color, 0.72), [0, 0.0445, 0.01], [0, 0, 0], [0.312, 1, 0.324]),
-        part(new THREE.ConeGeometry(0.03, 0.055, 4).rotateZ(Math.PI / 2), accent, [0.222, 0.085, 0.045], [0, Math.PI / 2, 0.2], [1, 1, 0.5]),
-        part(new THREE.ConeGeometry(0.03, 0.055, 4).rotateZ(-Math.PI / 2), accent, [0.222, 0.085, 0.0], [0, Math.PI / 2, -0.2], [1, 1, 0.5]),
-        part(ball(0.014), lighten(accent, 0.3), [0.226, 0.085, 0.022]),
+        ...strawBrim(color),
+        part(new THREE.ConeGeometry(0.03, 0.055, 4).rotateZ(Math.PI / 2), accent, [0.212, 0.085, 0.045], [0, Math.PI / 2, 0.2], [1, 1, 0.5]),
+        part(new THREE.ConeGeometry(0.03, 0.055, 4).rotateZ(-Math.PI / 2), accent, [0.212, 0.085, 0.0], [0, Math.PI / 2, -0.2], [1, 1, 0.5]),
+        part(ball(0.014), lighten(accent, 0.3), [0.218, 0.085, 0.022]),
       ]);
     case 'glasses-star': {
       const y = EYE_Y;

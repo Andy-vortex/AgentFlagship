@@ -100,7 +100,6 @@ test('the carved face lies on the big pumpkin and is in the picture both from th
 const NOT_ON_A_ROUND_PART: Readonly<Record<string, string>> = {
   pool: 'the water and the rings on it',
   cherryTree: 'blossoms that stand out of the crown',
-  'straw-hat': 'the plaited edge of the flat brim',
   'goldfish-bowl': 'the water in the bowl',
 };
 

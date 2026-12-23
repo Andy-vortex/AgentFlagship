@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import type { SeasonHandShape, SeasonOrnamentShape, SeasonWearableShape } from '../logic/seasonLooks.ts';
 import { EYE_Y, FACE_Z, boxy, dome, lighten, part, shade, sheet, tube, type Part, type Vec3 } from './accessoryShapes.ts';
-import { pushedBack } from './seasonShapes.ts';
+import { brimEdge, tippedBack } from './seasonShapes.ts';
 import { around, band, both, card, cone, diamond, disc, lid, loft, octa, pair } from './farShapes.ts';
 
 const CREAM = '#fff6e4';
@@ -34,12 +34,12 @@ export function farSeasonWearableParts(shape: SeasonWearableShape, color: string
         ...[-1, 1].map(s => sheet(lighten(color, 0.2), s > 0 ? [[0.13, 0.17, 0.012], [0.224, 0.18, 0.012], [0.175, 0.216, 0.012]] : [[-0.13, 0.17, 0.012], [-0.175, 0.216, 0.012], [-0.224, 0.18, 0.012]])),
       ];
     case 'straw-hat':
-      return pushedBack([
+      return tippedBack([
         sheet(color, around(0.212, 0.15, 0.162)),
         loft(color, [around(0.095, 0.194, 0.208), around(0.212, 0.15, 0.162)]),
         // The ribbon is the lowest part of the crown, the brim goes out from it.
         loft(accent, [around(0.064, 0.202, 0.216), around(0.1, 0.198, 0.212)]),
-        loft(shade(color, 0.94), [around(0.04, 0.317, 0.329), [[0, 0.082, 0.01]]]),
+        loft(shade(color, 0.94), [brimEdge(8), [[0, 0.07, 0.01]]]),
       ]);
     case 'glasses-star': {
       const [y, z] = [EYE_Y, FACE_Z + 0.012];
