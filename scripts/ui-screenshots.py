@@ -1643,15 +1643,21 @@ def scene_badges(s):
         shapes = {tags.nth(i).get_attribute('data-shape') for i in range(tags.count())}
         assert len(shapes) == 9, shapes
         each_theme(s, lambda theme: s.shot(scene, f'office3d-badges-usual-{theme}-1440'))
-        for member in [m['agentId'] for m in s.org['members']]:
-            s.page.locator(f'[data-testid=office3d-member-key][data-member={member}]').focus()
-            s.page.keyboard.press('Enter')
-            s.page.wait_for_timeout(900)
-            zoom_in(s, 18)
-            each_theme(s, lambda theme: s.shot(scene, f'office3d-badges-close-{member}-{theme}-1440'))
-            tid(s, 'office3d-reset-view').click()
-            s.page.keyboard.press('Escape')
-            s.page.wait_for_timeout(500)
+        close_stage(s)
+    run_scene(s, 'office3d-badges', body, console_ok=world_404)
+
+
+def scene_badges_close(s, shapes):
+    """The badges on the chest, close, on the two people who stand facing the camera."""
+    def body(scene):
+        close_stage(s)
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        s.page.locator('[data-testid=office3d-member-key][data-member=gemini]').focus()
+        s.page.keyboard.press('Enter')
+        s.page.wait_for_timeout(900)
+        zoom_in(s, 18)
+        each_theme(s, lambda theme: s.shot(scene, f"office3d-badges-close-{'-'.join(shapes)}-{theme}-1440"))
         close_stage(s)
     run_scene(s, 'office3d-badges', body, console_ok=world_404)
 
@@ -2183,6 +2189,12 @@ with sync_playwright() as api:
             bd = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'badges', org=org); pages.append(bd)
             scene_badges(bd)
             bd.close()
+            worn = list(places.values())
+            for one, other in zip(worn[::2], worn[1::2] + worn[:1]):
+                org = org_with({'gemini': one, 'goose': other})
+                bd = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'badges-close', org=org); pages.append(bd)
+                scene_badges_close(bd, [one[0].replace('.', '-'), other[0].replace('.', '-')])
+                bd.close()
         if not only or 'plan-long-position' in only:
             long = {a: ('pos_00000000000000aa', '跨部门质量保障负责总监', 'teal') for a in AGENTS.split(',')}
             pl = Shots(browser, advice, None, clock, 'plan-long-position', org=org_with(long)); pages.append(pl)
