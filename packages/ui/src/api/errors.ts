@@ -114,6 +114,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
   SUPERVISOR_NOT_PERMITTED: { reason: '这位成员的职位不允许当主控', withServer: true, hint: '换一位主控，或到“设置 → 团队 → 组织架构”里改。' },
+  ORG_NO_WORKERS: { reason: '没有可以接活的成员', withServer: true, hint: '到“设置 → 团队 → 组织架构”里给成员换职位或汇报关系。' },
   ORG_ASSIGNMENT_REFUSED: { reason: '有任务不能派给选定的成员', withServer: true, hint: '换一位成员，或到“设置 → 团队 → 组织架构”里改。' },
 };
 

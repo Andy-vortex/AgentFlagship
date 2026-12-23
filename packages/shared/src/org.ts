@@ -368,7 +368,8 @@ export const ORG_ERROR_CODES = [
   'REVISION_CONFLICT',         // 409
   'ORG_NOT_READY',             // 409, enforcing with unacknowledged error diagnostics
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id
-  'SUPERVISOR_NOT_PERMITTED',  // 409, PATCH /api/sessions/{id} to a supervisor without P1
+  'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again
+  'ORG_NO_WORKERS',            // 409, plan/revise when no member may be given a task of the plan
   'ORG_ASSIGNMENT_REFUSED',    // 409, plan approval assigns a task against a position
 ] as const;
 export type OrgErrorCode = (typeof ORG_ERROR_CODES)[number];

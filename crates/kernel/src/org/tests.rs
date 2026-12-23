@@ -678,7 +678,17 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // orchestration, no MCP tool, no scheduled task. A block that wires a caller (R3, R8 …) adds its file here and brings the test that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 2] = ["db.rs", "routes.rs"];
+    const READERS: [&str; 9] = [
+        "db.rs",
+        "orchestrator/plan_gate.rs", // R4: P1 before and during planning, the preview's list
+        "orchestrator/plan_gate_fixture.rs",
+        "orchestrator/plan_gate_tests.rs",
+        "orchestrator/planner.rs", // R4: the list a plan may use, who stands in as its planner
+        "orchestrator/plans.rs",   // R4: who may be routed to as the planner
+        "orchestrator/stages.rs",  // R4: P1 before the next stage's card
+        "plan_routes.rs",          // R4: the pool and the rehearsal
+        "routes.rs",               // the route table; R4: P1 of a session's supervisor
+    ];
     let mut files = Vec::new();
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
     assert!(files.len() > 100, "{}", files.len());

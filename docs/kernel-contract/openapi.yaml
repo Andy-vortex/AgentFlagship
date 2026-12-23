@@ -2430,6 +2430,15 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "Only while the organization is enforced: the supervisor may not lead a session"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SUPERVISOR_NOT_PERMITTED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions":
@@ -2496,6 +2505,15 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "Only while the organization is enforced: the supervisor may not lead a session"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SUPERVISOR_NOT_PERMITTED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}":
@@ -2590,11 +2608,14 @@ paths:
                 x-codes:
                   - "SESSION_NOT_FOUND"
         "409":
-          description: "409 Error"
+          description: "The session's project folder cannot be changed; with SUPERVISOR_NOT_PERMITTED, and only while the organization is enforced, the new supervisor may not lead a session"
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/ApiErrorResponse"
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SUPERVISOR_NOT_PERMITTED"
         "500":
           $ref: "#/components/responses/InternalError"
     delete:
@@ -3395,6 +3416,16 @@ paths:
             "application/json":
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: "Only while the organization is enforced: the supervisor may not lead a session, or nobody may be given a task"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SUPERVISOR_NOT_PERMITTED"
+                  - "ORG_NO_WORKERS"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/plugins":

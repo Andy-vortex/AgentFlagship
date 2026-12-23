@@ -45,7 +45,7 @@ import { connectKernelSocket } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
 import { createSessionRenameSlice, type SessionRenameSlice } from './sessionRename';
 import { createDeleteUndoSlice, withoutPending, type DeleteUndoSlice } from './deleteUndo';
-import { describeFailure, type ActionId, type UiError } from '../api/errors';
+import { KernelError, describeFailure, type ActionId, type UiError } from '../api/errors';
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 import { routeWorldEvent } from '../world/events';
 import { routeOrgEvent } from '../org/store';
@@ -1527,7 +1527,9 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       return await apiClient.simulateRoutingPolicy(
         override ? { policy: override } : undefined,
       );
-    } catch {
+    } catch (err) {
+      // A position that bars the supervisor is an answer, not a kernel out of reach.
+      if (err instanceof KernelError && err.code === 'SUPERVISOR_NOT_PERMITTED') throw err;
       const s = get();
       const effective: ModelRoutingPolicy = override
         ? { ...s.routingPolicy, ...override, updatedAt: Date.now() }
