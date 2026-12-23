@@ -2490,9 +2490,7 @@
           }
         },
         "targetKind": {
-          "enum": [
-            "localFolder"
-          ]
+          "const": "localFolder"
         },
         "targetName": {
           "type": "string"
