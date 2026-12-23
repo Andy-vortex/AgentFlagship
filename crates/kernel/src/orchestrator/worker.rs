@@ -171,7 +171,7 @@ async fn execute(
         rt.append(
             state,
             &format!(
-                "\x1b[33m[CLI 未安装]\x1b[0m 本机未检测到 {display} ({})，请在「⚙️ 设置 -> CLI 招聘商店」点击一键安装。\r\n",
+                "\x1b[33m[CLI 未安装]\x1b[0m 本机未检测到 {display} ({})，请在「⚙️ 设置 -> 本地工具」点击一键安装。\r\n",
                 s(agent, "name")
             ),
         );

@@ -96,6 +96,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `compact.rs` | `ops-directives.ts`, `session-memory.ts` | `/compact` and background compaction: deterministic checkpoint, then the supervisor's refinement |
 | `memory/` | `session-memory.ts`, `ops-context.ts` | the session memory block (long-term memories, checkpoint, recall, task ledger, recent turns), the status report, checkpoint compaction rules |
 | `skill_use.rs` | `ops-directives.ts`, `skill-manager.ts` | granted project skills, matching and named skills, prerequisite skills and their prompt sections, usage records |
+| `scheduled_turn.rs` | – | turns posted by scheduled tasks: the mark on the message, the rule that nobody works before the user approved the plan of the turn (also for MCP `dispatch_worker`), notes on turns that broke off, how such a message is named in prompts and memory |
 | `api_model.rs` | `ops-planning.ts`, `ops-scheduling.ts` `getBatchReviewModel`, `resolveAdaptiveApiModel` | the API planner and API reviewer: provider, key and model of the agent, the call through `providers/call.rs` with its retry policy, failure texts |
 | `api_worker.rs` | `ops-workers.ts` `executeApiWorker` | API model worker execution (whole answer, worker timeout, error truncation/redaction) |
 | `store.rs` | `queries-timeline.ts` and others | message patches, session status, plan card lookups, routing policy row |
@@ -233,7 +234,7 @@ branch `agentoffice/<thread>`, ported from the former TypeScript `worktree-manag
 3. Add a typed request struct (`#[derive(Deserialize)]`, `#[serde(rename_all = "camelCase")]`,
    `Option` fields) and parse with `server::parse_json(bytes, message, code)`, so a malformed body
    is a 400 with the route's code. Read bodies with `server::read_body` and a limit.
-4. Put SQL in `repo.rs` (or a module of its own) as a function that takes `&Connection`; call it
+4. Put SQL in `repo/` (or a module of its own) as a function that takes `&Connection`; call it
    from the handler with `state.db.call(move |conn| ...)`.
 5. Register the handler in `routes::api`. The access checks run before it in `server::pipeline`;
    do not repeat them.

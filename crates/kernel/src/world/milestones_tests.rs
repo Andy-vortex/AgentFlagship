@@ -76,7 +76,7 @@ fn bonus(id: &str, coins: i64) -> Paid {
     (format!("milestone:{id}"), "bonus".into(), None, coins, 0, coins)
 }
 
-/// The built-in catalog with the reward items of the list, which it does not have yet.
+/// The built-in catalog with two reward items of known prices in place of its own.
 fn catalog_with_rewards() -> Catalog {
     let mut catalog = catalog::builtin().clone();
     catalog.items.retain(|item| !item.is_reward());
@@ -221,6 +221,63 @@ fn an_item_the_catalog_gets_later_is_given_then() {
 }
 
 #[test]
+fn every_item_a_milestone_gives_is_a_reward_of_the_catalog_and_the_other_way_round() {
+    let given: BTreeSet<(&str, Scope)> =
+        definitions().iter().filter_map(|d| d.reward.as_ref()).map(|r| (r.item_id.as_str(), r.to)).collect();
+    let listed: BTreeSet<(&str, Scope)> = catalog::builtin()
+        .items
+        .iter()
+        .filter(|item| item.is_reward())
+        .map(|item| (item.id.as_str(), if item.payer == catalog::Payer::Member { Scope::Member } else { Scope::Company }))
+        .collect();
+    assert_eq!(given, listed);
+    assert_eq!(given.len(), 4);
+}
+
+/// A save from before the catalog had reward items (2027.1): milestones reached and coins paid, no
+/// items. The start of this version gives what is owed; the next start, and later work, not again.
+#[test]
+fn an_old_save_gets_the_four_built_in_items_at_the_next_start_and_only_once() {
+    let _flag = crate::world::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    for (deliveries, gifts) in [(49, 0), (50, 1), (100, 1 + 2), (500, 2 + 2), (1000, 3 + 2)] {
+        let mut conn = util::test_conn(&format!("milestones-old-save-{deliveries}"));
+        let mut old = catalog::builtin().clone();
+        old.items.retain(|item| !item.is_reward());
+        deliver(&conn, "codex", deliveries - 20, 1, 0);
+        deliver(&conn, "claude", 20, 1, 0);
+        settle_from(&conn, &old, Moment::Payroll, NOW);
+        assert!(ledger::inventory(&conn).unwrap().is_empty());
+        let (balances, bonuses, badges) = (ledger::balances(&conn).unwrap(), paid(&conn), stored(&conn));
+
+        crate::world::startup(&mut conn).unwrap();
+        let owned: BTreeSet<(String, String)> = ledger::inventory(&conn)
+            .unwrap()
+            .iter()
+            .map(|o| (o["itemId"].as_str().unwrap().to_string(), o["owner"].as_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(ledger::inventory(&conn).unwrap().len(), gifts, "after {deliveries} deliveries");
+        assert_eq!(owned.len(), gifts, "nobody has one twice");
+        for (step, item, owner) in [
+            (50, PLAQUE, "treasury"),
+            (100, TROPHY, "member:codex"),
+            (100, TROPHY, "member:claude"),
+            (500, "furniture.golden-sign", "treasury"),
+            (1000, "furniture.statue-1000", "treasury"),
+        ] {
+            assert_eq!(owned.contains(&(item.to_string(), owner.to_string())), deliveries >= step, "{item} after {deliveries}");
+        }
+        assert_eq!(ledger::balances(&conn).unwrap(), balances, "a gift moves no money");
+        assert_eq!((paid(&conn)[..bonuses.len()].to_vec(), stored(&conn)), (bonuses, badges), "coins and badges stay as they were");
+
+        let entries = ledger::head(&conn).unwrap();
+        crate::world::startup(&mut conn).unwrap();
+        settle(&conn, Moment::Payroll);
+        assert_eq!(ledger::head(&conn).unwrap(), entries, "a second start and the next payroll give nothing more");
+        sound(&conn);
+    }
+}
+
+#[test]
 fn purchases_rooms_and_the_layout_have_their_badges_and_pay_nothing() {
     let mut conn = util::test_conn("milestones-purchase");
     conn.execute_batch("DROP TRIGGER world_ledger_post;").unwrap(); // buy without earning
@@ -316,6 +373,37 @@ fn a_corrupt_ledger_gives_nothing_at_start() {
 }
 
 #[test]
+fn moments_that_may_meet_a_corrupt_ledger_give_no_items() {
+    let conn = util::test_conn("milestones-corrupt-items");
+    let mut without = catalog::builtin().clone();
+    without.items.retain(|item| !item.is_reward());
+    deliver(&conn, "codex", 100, 1, 0);
+    settle_from(&conn, &without, Moment::Payroll, NOW);
+    assert!(stored(&conn).contains(&"delivery-100".to_string()), "both items are owed");
+    let head = ledger::head(&conn).unwrap();
+    // The layout and the team work on while the money is stopped, and a purchase gives its own item only.
+    for moment in [Moment::Layout, Moment::Team(12), Moment::Purchase] {
+        settle_from(&conn, &catalog_with_rewards(), moment, NOW);
+        assert_eq!(ledger::head(&conn).unwrap(), head, "{moment:?} wrote into the ledger");
+        assert!(ledger::inventory(&conn).unwrap().is_empty(), "{moment:?} gave an item");
+    }
+    assert!(stored(&conn).contains(&"team-12".to_string()), "badges are still given");
+    settle_from(&conn, &catalog_with_rewards(), Moment::Startup, NOW);
+    assert_eq!(ledger::inventory(&conn).unwrap().len(), 2, "given once a start found the ledger sound");
+}
+
+#[test]
+fn a_members_entries_are_found_by_the_index() {
+    let conn = util::test_conn("milestones-index");
+    let plan = |sql: &str, values: &[&dyn rusqlite::ToSql]| -> String {
+        conn.query_row(&format!("EXPLAIN QUERY PLAN {sql}"), values, |r| r.get(3)).unwrap()
+    };
+    let of_member = plan(&nth_sql("kind = 'salary'", true), &[&0, &"codex"]);
+    assert!(of_member.contains("USING INDEX world_ledger_agent (agent_id=?)"), "{of_member}");
+    assert!(!nth_sql("kind = 'salary'", false).contains("agent_id"));
+}
+
+#[test]
 fn a_look_that_fails_takes_back_only_its_own_work() {
     let mut conn = util::test_conn("milestones-failure");
     // The second bonus of this look fails.
@@ -373,4 +461,65 @@ fn the_snapshot_lists_milestones_and_counts_each_member() {
         "only what is stored"
     );
     assert_eq!(super::event(&conn, &[key("delivery-10", "")]).unwrap(), None);
+}
+
+/// Working days until the treasury of the "normal user" (docs of block K6: six tier-2 deliveries a
+/// day, one tier-3 delivery without a rework a day) has paid for each of `items`, bought in this order.
+fn working_days(items: &[&str]) -> Vec<i64> {
+    let daily = 6 * super::super::payroll::amounts(2).treasury;
+    let bonuses = |day: i64| -> i64 {
+        let reached = |d: &&Definition| match d.metric {
+            Metric::Deliveries => 6 * day >= d.target,
+            Metric::CleanTier3 => day >= d.target,
+            _ => false,
+        };
+        definitions().iter().filter(|d| d.scope == Scope::Company).filter(reached).filter_map(|d| d.bonus).sum()
+    };
+    let mut spent = 0;
+    items
+        .iter()
+        .map(|id| {
+            spent += catalog::builtin().item(id).unwrap_or_else(|| panic!("no item {id}")).price;
+            (1..).find(|day| daily * day + bonuses(*day) >= spent).unwrap()
+        })
+        .collect()
+}
+
+/// The pace the prices are set for (ruling: 20% to the treasury, the first room within 3 weeks,
+/// the last after about 6 months, with 22 working days a month and basic furniture on the way).
+#[test]
+fn the_first_room_takes_under_three_weeks_and_all_six_about_half_a_year() {
+    let way = [
+        "furniture.plant-small",
+        "furniture.plant-small",
+        "furniture.books",
+        "furniture.books",
+        "furniture.table-lamp",
+        "furniture.table-lamp",
+        "furniture.doormat",
+        "furniture.coat-rack",
+        "furniture.radio",
+        "furniture.teddy-bear",
+        "room.open-plan",
+        "furniture.lounge-sofa",
+        "furniture.coffee-machine",
+        "furniture.rug-round",
+        "furniture.coffee-table",
+        "room.lounge",
+        "decor.floor.wood",
+        "decor.wall.cream",
+        "decor.light.warm",
+        "furniture.kitchen-bar",
+        "room.meeting-room",
+        "furniture.meeting-table",
+        "furniture.television",
+        "room.rooftop",
+        "room.lobby",
+        "room.executive",
+    ];
+    let days = working_days(&way);
+    let rooms: Vec<i64> = layout::ROOM_CHAIN.iter().map(|room| days[way.iter().position(|id| id == room).unwrap()]).collect();
+    assert_eq!(rooms, [9, 25, 49, 84, 99, 131], "the days in the table of block K6");
+    assert!(rooms[0] <= 15, "the first room within three weeks: {rooms:?}");
+    assert!((121..=143).contains(&rooms[5]), "the last after five and a half to six and a half months: {rooms:?}");
 }

@@ -64,6 +64,9 @@ test('ledger text: a milestone bonus goes into the treasury, a reward item moves
     const line = describeLedgerEntry(reward, ctx({ view }));
     assert.equal(line.title, `达成里程碑「百单老店」，小林 得到 ${catalog.get('apparel.head.cap-blue')!.name}`, view);
     assert.deepEqual([line.kind, line.delta, line.money], ['里程碑奖励', 0, '不花钱'], view);
+    assert.deepEqual([line.amountLabel, line.amount], ['赠送', '0'], 'nothing was spent');
+    assert.match(line.spoken, /。右边一栏是赠送，金币不变$/);
+    assert.doesNotMatch(line.spoken, /花费/);
   }
 });
 

@@ -12,6 +12,7 @@ import {
 } from '../../src/office3d/logic/appearance.ts';
 import { CHARACTER_MODELS, assignCharacterModels } from '../../src/office3d/logic/profile.ts';
 import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
+import { isMadeModel } from '../../src/office3d/logic/furniture.ts';
 import { DECOR_REGISTRY } from '../../src/office3d/logic/decor.ts';
 import { OUTFIT_REGIONS, SHOE_TOP, outfitRegionsOf } from '../../src/office3d/scene/palette.ts';
 
@@ -132,7 +133,7 @@ test('every registry key is well formed, its prefix names its place, and the lis
   }
   const count = (place: LookPlace) => entries.filter(([, e]) => e.place === place).length;
   assert.deepEqual(['character', ...LOOK_SLOTS].map(p => [p, count(p as LookPlace)]),
-    [['character', 8], ['top', 12], ['bottom', 8], ['head', 22], ['face', 13], ['desk', 3], ['hand', 8]]);
+    [['character', 8], ['top', 12], ['bottom', 8], ['head', 22], ['face', 13], ['desk', 4], ['hand', 8]]);
   assert.deepEqual(LOOK_SLOTS, [...SLOTS, 'hand'], 'the hand comes on top of the apparel slots');
   assert.deepEqual(entries.filter(([, e]) => e.kind === 'model').map(([, e]) => e.kind === 'model' && e.model).sort(), [...CHARACTER_MODELS].sort());
   assert.equal(new Set(entries.map(([, e]) => e.label)).size, entries.length, 'labels are unique');
@@ -253,13 +254,17 @@ test('every model has a top and a bottom region on the right bones, and shoes ke
   assert.ok(shoes >= 40, `shoe vertices left alone: ${shoes}`);
 });
 
-test('the registries and the asset manifest list exactly the same keys: characters and furniture are files on disk, the rest is drawn by code', () => {
+test('the registries and the asset manifest list exactly the same keys: characters and furniture are files on disk, the rest (a few pieces of furniture too) is drawn by code', () => {
   const modelsDir = join(charactersDir, '..');
   const manifest = JSON.parse(readFileSync(join(modelsDir, 'ASSETS.json'), 'utf8')) as { assetKeys: Record<string, { kind: string; file?: string }> };
   assert.deepEqual(Object.keys(manifest.assetKeys).sort(), [...Object.keys(APPEARANCE_REGISTRY), ...Object.keys(FURNITURE_BY_ASSET_KEY), ...Object.keys(DECOR_REGISTRY)].sort());
   for (const key of Object.keys(DECOR_REGISTRY)) assert.deepEqual(manifest.assetKeys[key], { kind: 'procedural' }, key);
-  // Furniture the shop sells (logic/catalogArt.ts): each key points at its model file.
+  // Furniture the shop sells (logic/catalogArt.ts): each key points at its model file, or is drawn by code (scene/madeFurniture.ts).
   for (const [key, model] of Object.entries(FURNITURE_BY_ASSET_KEY)) {
+    if (isMadeModel(model)) {
+      assert.deepEqual(manifest.assetKeys[key], { kind: 'procedural' }, key);
+      continue;
+    }
     assert.deepEqual(manifest.assetKeys[key], { kind: 'file', file: model.slice('/models/'.length) }, key);
     assert.ok(existsSync(join(modelsDir, manifest.assetKeys[key].file ?? '')), key);
   }

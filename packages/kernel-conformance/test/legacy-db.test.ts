@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { packageDir, repoRoot } from '../src/contract.js';
 import { kernelLogTail, killLeftoverStubs, until, type Script, type StubCall } from '../src/flow.js';
-import { kernelFeatures, startKernel, type Kernel, type StartOptions } from '../src/kernel.js';
+import { kernelFeatures, kernelStartedIn, startKernel, type Kernel, type StartOptions } from '../src/kernel.js';
 import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, LOCAL_TABLES, ORG_OBJECTS, ORG_TABLES, RUST_ONLY_STEPS, SCHEDULE_OBJECTS, SCHEDULE_TABLES, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES, WORLD_V9_OBJECTS, WORLD_V9_TABLES } from '../src/world-db.js';
 
 // Frozen TypeScript-kernel (schema v6) fixtures generated at commit 5cd67ea before D1 removed
@@ -45,11 +45,13 @@ interface TempFolders {
   workspace: string;
 }
 
-function copyFixture(t: { after(fn: () => unknown): void }, name: string, cleanWithoutKernel = false): TempFolders {
+function copyFixture(t: { after(fn: () => unknown): void }, name: string): TempFolders {
   // Use realpathSync.native so symlinks (macOS /var -> /private/var) AND Windows 8.3 short names
   // are resolved identically to Rust's std::fs::canonicalize() used by git_run::common_dir().
   const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), `af-legacy-${name}-`)));
-  if (cleanWithoutKernel) t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A kernel started here with ownsRoot stops and then removes the folder itself. Without one (a
+  // copy that is only read, or a test that failed while preparing the copy) this hook removes it.
+  t.after(() => { if (!kernelStartedIn(root)) rmSync(root, { recursive: true, force: true }); });
   const home = path.join(root, 'home');
   const workspace = path.join(root, 'workspace');
   mkdirSync(home, { recursive: true });
@@ -129,6 +131,16 @@ async function checkBasic(kernel: Kernel, { id, masked }: { id: string; masked: 
   assert.equal(provider.maskedApiKey, masked, 'the sealed key opens with the same key file');
 }
 
+describe('the copy of a frozen fixture', () => {
+  it('is removed when the test ends before a kernel was started in it', () => {
+    const hooks: Array<() => unknown> = [];
+    const { root } = copyFixture({ after(fn) { hooks.push(fn); } }, 'basic');
+    assert.ok(existsSync(path.join(root, 'home', '.agenthub', 'history.db')));
+    for (const hook of hooks) hook();
+    assert.equal(existsSync(root), false);
+  });
+});
+
 describe('legacy TS v6 database opened by Rust kernel', () => {
   it('basic: Rust kernel reads everything the legacy TS kernel wrote and upgrades v6 to v7 without losing rows', { timeout: 120_000 }, async t => {
     const folders = copyFixture(t, 'basic');
@@ -158,7 +170,7 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
   });
 
   it('fresh Rust kernel creates the same base schema as legacy TS v6 plus exactly the version 7 objects', { timeout: 120_000 }, async t => {
-    const basicCopy = copyFixture(t, 'basic', true);
+    const basicCopy = copyFixture(t, 'basic');
     const legacySchema = schema(basicCopy.home);
     const other = await startKernel(t, { ...stopOptions() });
     await other.stop();
@@ -437,7 +449,7 @@ function rewritePathPrefix(text: string, fromDir: string, toDir: string, useForw
 }
 
 /** Relocates frozen git worktree pointers (including candidate checkouts under tmp/) and SQLite path strings in the temp copy (never in the repo). */
-function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: string, origTmp?: string): void {
+function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: string): void {
   const targetTmp = path.join(folders.root, 'tmp');
   const srcTmp = path.join(FIXTURE_ROOT, 'runs', 'tmp');
   assert.ok(existsSync(srcTmp), 'runs fixture must include frozen candidate worktrees under runs/tmp');
@@ -455,7 +467,6 @@ function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: stri
       } else if (entry.name === 'gitdir' || entry.name === '.git') {
         const raw = readFileSync(full, 'utf8');
         let next = rewritePathPrefix(raw, origHome, folders.home, true);
-        if (origTmp) next = rewritePathPrefix(next, origTmp, targetTmp, true);
         next = rewritePathPrefix(next, origRoot, folders.root, true);
         if (next !== raw) {
           // On Windows, a copied .git pointer file may keep FILE_ATTRIBUTE_HIDDEN, causing EPERM on in-place overwrite.
@@ -467,10 +478,10 @@ function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: stri
   };
   rewriteGitPointers(folders.root);
 
-  // Outer repo checks out text fixtures as LF (.gitattributes), while the frozen embedded git
-  // index files still hold the CRLF file sizes recorded on Windows. Refresh stat entries on
-  // worktrees whose tracked files match HEAD/index byte-for-byte so `git status` does not report
-  // false-positive modifications (never touching untracked files such as dirty's src/dirty.ts).
+  // The frozen embedded git index files hold the file sizes and times of the machine that recorded
+  // them, not those of this copy. Refresh the stat entries of worktrees whose tracked files have no
+  // change (line endings aside) so `git status` does not report false-positive modifications (never
+  // touching untracked files such as dirty's src/dirty.ts).
   const refreshCleanIndex = (wtDir: string) => {
     if (!existsSync(path.join(wtDir, '.git'))) return;
     const diff = execFileSync('git', ['-C', wtDir, '-c', 'core.autocrlf=false', 'diff', '--ignore-cr-at-eol'], { encoding: 'utf8', windowsHide: true });
@@ -500,7 +511,6 @@ function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: stri
   try {
     const rewriteValue = (v: string) => {
       let s = rewritePathPrefix(v, origHome, folders.home, false);
-      if (origTmp) s = rewritePathPrefix(s, origTmp, targetTmp, false);
       s = rewritePathPrefix(s, origRoot, folders.root, false);
       return s;
     };
@@ -637,8 +647,8 @@ async function carryOn(kernel: RunKernel, state: string, run: RunSession, taskId
 describe('legacy TS v6 database in the middle of supervised runs', () => {
   it('Rust kernel lists every legacy run and carries the interrupted ones on', { timeout: 600_000 }, async t => {
     const folders = copyFixture(t, 'runs');
-    const meta = readMeta<{ origRoot: string; origHome: string; origTmp?: string; driven: Driven }>('runs');
-    relocateRunsCopy(folders, meta.origRoot, meta.origHome, meta.origTmp);
+    const meta = readMeta<{ origRoot: string; origHome: string; driven: Driven }>('runs');
+    relocateRunsCopy(folders, meta.origRoot, meta.origHome);
     const d = meta.driven;
     const two = await startRunKernel(t, folders);
     t.after(() => killLeftoverStubs(path.join(folders.root, 'stub-calls.log'), folders.root));
@@ -744,7 +754,7 @@ function contents(home: string): Record<string, unknown[]> {
 
 describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', () => {
   it('Rust upgrades v1.2.0 to the same version 6 schema and rows (plus version 7) and keeps its history readable', { timeout: 120_000 }, async t => {
-    const frozenTsCopy = copyFixture(t, 'v120', true);
+    const frozenTsCopy = copyFixture(t, 'v120');
     const frozenTsHome = frozenTsCopy.home;
     const kernel = await startKernel(t, { ...stopOptions(), prepare: ({ home }) => writeV120(home) });
     const old = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: 'old' } });

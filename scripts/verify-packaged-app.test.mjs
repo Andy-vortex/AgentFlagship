@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,8 @@ import {
   findDescendantProcesses,
   isKernelProcessEntry,
   isProcessAlive,
+  killProcessTree,
+  listSystemProcesses,
   parseCliArgs,
   parseDesktopKernelStopRecords,
   parseDevToolsActivePort,
@@ -17,8 +20,10 @@ import {
   resolvePackagedAppExecutable,
   sanitizeLogText,
   verifyPackagedApp,
+  resultLines,
 } from './verify-packaged-app.mjs';
-import { directorySize, kernelStartMs, measurementLines, parsePidRss, treeMemory } from './app-measure.mjs';
+import { directorySize, kernelStartMs, measurementLines, parsePidRss, readTreeMemory, treeMemory } from './app-measure.mjs';
+import { isBelow, kernelFileLine, locateKernel, outsideMessage, plainExecutablePath, realLocation, unknownMessage } from './kernel-in-package.mjs';
 
 function makeTempDir(prefix = 'af-app-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -218,6 +223,29 @@ test('findDescendantProcesses 与 isKernelProcessEntry: 仅按父子关系找内
 
   assert.equal(isKernelProcessEntry({ name: 'agentflagship-kernel', executablePath: '/opt/app/resources/kernel/agentflagship-kernel' }, 'linux'), true);
   assert.equal(isKernelProcessEntry({ name: 'chrome-sandbox', executablePath: '/opt/app/chrome-sandbox' }, 'linux'), false);
+});
+
+test('isKernelProcessEntry: 有可执行文件路径时只看它的文件名，读不到时才看命令行和进程名', () => {
+  const file = 'agentflagship-kernel';
+  for (const [platform, entry, expected] of [
+    // The name changed or cut, the file right.
+    ['linux', { name: 'MainThread', executablePath: `/opt/app/${file}`, command: 'x' }, true],
+    ['linux', { name: 'agentflagship-k', executablePath: `/opt/Agent Flagship/${file}`, command: `/opt/Agent Flagship/${file}` }, true],
+    ['linux', { name: 'agentflagship-k', executablePath: `/opt/app/${file} (deleted)` }, true],
+    ['win32', { name: 'x', executablePath: `C:\\Program Files\\app\\${file}.exe` }, true],
+    ['darwin', { name: file, executablePath: `/Volumes/My Disk/A.app/Contents/Resources/kernel/${file}` }, true],
+    // The name or the command line right, the file another one.
+    ['linux', { name: file, executablePath: '/usr/bin/sleep', command: 'sleep 9' }, false],
+    ['linux', { name: 'sleep', executablePath: '/usr/bin/sleep', command: `${file} 9` }, false],
+    ['linux', { name: 'sleep', executablePath: `/opt/${file} old/sleep` }, false],
+    ['win32', { name: `${file}.exe`, executablePath: 'C:\\x\\other.exe' }, false],
+    // The file not readable.
+    ['linux', { name: 'agentflagship-k', executablePath: '', command: `/opt/app/${file} --port 0` }, true],
+    ['win32', { name: `${file}.exe`, executablePath: '', command: `${file}.exe` }, true],
+    ['linux', { name: 'agentflagship-k', executablePath: '', command: '' }, false],
+  ]) {
+    assert.equal(isKernelProcessEntry(entry, platform), expected, JSON.stringify([platform, entry]));
+  }
 });
 
 test('parseCliArgs: 支持 --log-dir 与 --timeout-ms', () => {
@@ -485,9 +513,7 @@ function buildFakeAppHarness(root, { fakeKernelPid, stopBehavior = 'clean' }) {
           pid: fakeKernelPid,
           ppid: fakeChildPid,
           name: process.platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel',
-          executablePath: process.platform === 'win32'
-            ? 'C:\\app\\resources\\kernel\\agentflagship-kernel.exe'
-            : '/app/resources/kernel/agentflagship-kernel',
+          executablePath: path.join(root, 'resources', 'kernel', process.platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel'),
         },
       ];
     },
@@ -498,6 +524,7 @@ function createMockCdp(onCloseTarget) {
   return () => ({
     async open() {},
     async send(method, params) {
+      if (method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ url: 'http://127.0.0.1:3001/' }] };
       if (method === 'Target.getTargets') {
         return { targetInfos: [{ targetId: 't-1', type: 'page', url: 'http://127.0.0.1:3001/' }] };
       }
@@ -538,7 +565,7 @@ test('verifyPackagedApp: 模拟完整冒烟链路（DevTools -> 断言 a-e -> Ta
   const closedTargets = [];
 
   try {
-    const result = await verifyPackagedApp(root, {
+    const result = await verifyPackagedApp('/app', {
       platform: 'linux',
       totalTimeoutMs: 10_000,
       logDir,
@@ -587,7 +614,7 @@ test('verifyPackagedApp: macOS 路径通过 SIGTERM 触发退出并校验正常�
   const signals = [];
 
   try {
-    const result = await verifyPackagedApp(root, {
+    const result = await verifyPackagedApp('/app', {
       platform: 'darwin',
       totalTimeoutMs: 10_000,
       logDir,
@@ -657,6 +684,487 @@ test('verifyPackagedApp: 退出痕迹缺失或内核被强杀时在 assert-shutd
   }
 });
 
+// A real child that never answers, stopped by the limit it was given.
+const neverAnswers = (_command, _args, options) => execFileSync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
+
+test('listSystemProcesses: 读不成就抛出并说明原因，绝不返回空表', () => {
+  const asked = [];
+  const answer = (text) => (command, _args, options) => {
+    asked.push([command, options.timeout]);
+    return text;
+  };
+  const one = { ProcessId: 7, ParentProcessId: 1, Name: 'a.exe', ExecutablePath: 'C:\\x\\a.exe' };
+  const entry = { pid: 7, ppid: 1, name: 'a.exe', executablePath: 'C:\\x\\a.exe', command: 'C:\\x\\a.exe' };
+  assert.deepEqual(listSystemProcesses('win32', { exec: answer(JSON.stringify([one, { ...one, ProcessId: 8 }])) }), [entry, { ...entry, pid: 8 }]);
+  assert.deepEqual(listSystemProcesses('win32', { exec: answer(JSON.stringify(one)), timeoutMs: 1234 }), [entry]);
+  assert.deepEqual(listSystemProcesses('darwin', { exec: answer('    7     1 /x/a b\n') }), [{ pid: 7, ppid: 1, name: 'a b', executablePath: '/x/a b', command: '/x/a b' }]);
+  assert.deepEqual(asked, [['powershell', 60_000], ['powershell', 1234], ['ps', 5_000]]);
+
+  const node = (script) => (_command, _args, options) => execFileSync(process.execPath, ['-e', script], options);
+  for (const [platform, exec, reason] of [
+    ['win32', neverAnswers, /^powershell 在 200 ms 内没有回答$/],
+    ['win32', (_command, args, options) => execFileSync('af-no-such-command', args, options), /^powershell 没有运行成（ENOENT）$/],
+    ['win32', node('console.error("access denied"); process.exit(3)'), /^powershell 运行失败（code=3, signal=null）: access denied$/],
+    ['win32', answer('\r\n'), /^powershell 的输出为空$/],
+    ['win32', answer('ProcessId Name'), /^powershell 的输出不是 JSON: "ProcessId Name"$/],
+    ['win32', answer('[{"Name":"x"}]'), /^powershell 的输出里认不出任何进程: /],
+    ['darwin', neverAnswers, /^ps 在 200 ms 内没有回答$/],
+    ['darwin', answer('PID PPID'), /^ps 的输出里认不出任何进程: "PID PPID"$/],
+    ['aix', answer(''), /^不会读 aix 的进程列表$/],
+  ]) {
+    // Only the child that never answers is given a short limit.
+    assert.throws(() => listSystemProcesses(platform, { exec, timeoutMs: exec === neverAnswers ? 200 : undefined }), { message: reason });
+  }
+});
+
+test('listSystemProcesses: Linux 从 /proc 读出每个进程；读不成或一个也认不出时抛出', () => {
+  const kernel = '/opt/Agent Flagship/resources/kernel/agentflagship-kernel';
+  const gone = (file) => { throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' }); };
+  const procOf = (files) => {
+    const read = (file) => files[file] ?? gone(file);
+    return { readdirSync: (dir) => { assert.equal(dir, '/proc'); return ['1', '20', '21', '22', '23', 'self', 'meminfo']; }, readFileSync: read, readlinkSync: read };
+  };
+  const list = listSystemProcesses('linux', { proc: procOf({
+    '/proc/1/status': 'Name:\tsystemd\nPid:\t1\nPPid:\t0\n', // Somebody else's: exe and cmdline are refused.
+    '/proc/20/status': 'Name:\tMainThread\nPid:\t20\nPPid:\t1\n',
+    '/proc/20/exe': '/opt/node/bin/node',
+    '/proc/20/cmdline': 'node\0a.mjs\0',
+    '/proc/21/status': 'Name:\tagentflagship-k\nPid:\t21\nPPid:\t20\n',
+    '/proc/21/exe': kernel,
+    '/proc/21/cmdline': `${kernel}\0--port=0\0`,
+    '/proc/22/status': 'Name:\tno-parent-line\n',
+    // 23 ended while the list was read.
+  }) });
+  assert.deepEqual(list, [
+    { pid: 1, ppid: 0, name: 'systemd', executablePath: '', command: '' },
+    { pid: 20, ppid: 1, name: 'MainThread', executablePath: '/opt/node/bin/node', command: 'node a.mjs' },
+    { pid: 21, ppid: 20, name: 'agentflagship-k', executablePath: kernel, command: `${kernel} --port=0` },
+  ]);
+  assert.deepEqual(findDescendantProcesses(20, list).filter((proc) => isKernelProcessEntry(proc, 'linux')).map((proc) => proc.pid), [21]);
+  assert.throws(() => listSystemProcesses('linux', { proc: { readdirSync: gone } }), { message: 'ENOENT: /proc' });
+  assert.throws(() => listSystemProcesses('linux', { proc: procOf({}) }), { message: '/proc 里认不出任何进程' });
+});
+
+test('listSystemProcesses: 在 CI 的每个平台上真读一次，列表里有本进程和它的父进程', () => {
+  // Whether the command and its output are right, not how fast the machine starts it: the limit only ends a hang.
+  const self = listSystemProcesses(process.platform, { timeoutMs: 120_000 }).find((proc) => proc.pid === process.pid);
+  assert.equal(self?.ppid, process.ppid);
+  // The file, by which the kernel is recognised too: /proc/<pid>/exe, ExecutablePath, and the command of
+  // `ps`. Not the name: on Linux that is the main thread's, and node 24 calls it MainThread.
+  assert.equal(path.basename(self.executablePath).toLowerCase(), path.basename(process.execPath).toLowerCase());
+});
+
+test('killProcessTree: 读不到进程列表时仍结束根进程，不抛出，并说明后代可能还在', async (t) => {
+  const said = t.mock.method(console, 'error', () => {});
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const exited = new Promise((resolve) => { child.once('exit', resolve); });
+  try {
+    killProcessTree(child.pid, { platform: 'linux', listProcesses: () => { throw new Error('ps 的输出为空'); } });
+  } finally {
+    child.kill('SIGKILL');
+  }
+  await exited;
+  assert.equal(said.mock.callCount(), 1);
+  assert.match(said.mock.calls[0].arguments[0], new RegExp(`只结束 PID=${child.pid}，它的后代进程可能还在: ps 的输出为空`));
+});
+
+/**
+ * Runs the whole check against a fake app whose page answers through `answer(method, params, timeoutMs, next)`;
+ * `next` gives the answer of a page that is fine. `listFrom` makes the process reader from the harness's own. Returns the result or error, and what the summary says.
+ */
+async function runWithPage(answer, { listFrom = (processes) => processes, packageDir, ...options } = {}) {
+  const root = makeTempDir('af-app-page-');
+  const logDir = path.join(root, 'logs');
+  const harness = buildFakeAppHarness(root, { fakeKernelPid: 99999995, stopBehavior: 'clean' });
+  const quit = () => fs.writeFileSync(harness.quitFlagFile, '1');
+  try {
+    const outcome = await verifyPackagedApp(packageDir ?? root, {
+      totalTimeoutMs: 10_000,
+      logDir,
+      spawnPlan: (plan) => {
+        const launch = harness.spawnPlan(plan);
+        return { ...launch, args: [launch.args[0], `console.error('fake app line');${launch.args[1]}`, ...launch.args.slice(2)] };
+      },
+      listProcesses: listFrom(harness.listProcesses),
+      sendSignal: quit,
+      createCdp: () => {
+        const cdp = createMockCdp(quit)();
+        const fine = cdp.send;
+        cdp.send = async (method, params, sessionId, timeoutMs) => {
+          if (/^(Page|Runtime)\./.test(method)) assert.equal(sessionId, 's-1', method);
+          return answer(method, params, timeoutMs, () => fine(method, params));
+        };
+        return cdp;
+      },
+      ...options,
+    }).then((result) => ({ result }), (error) => ({ error }));
+    return { ...outcome, summary: JSON.parse(fs.readFileSync(path.join(logDir, 'smoke-summary.json'), 'utf8')) };
+  } finally {
+    cleanupDir(root);
+  }
+}
+const pageIsFine = (_method, _params, _timeoutMs, next) => next();
+
+test('verifyPackagedApp: 进程列表查不成时失败并说出原因；查成了而没有内核时才说未找到', async () => {
+  const row = (proc, name, file = null) => ({ ProcessId: proc.pid, ParentProcessId: proc.ppid, Name: name, ExecutablePath: file });
+  // The app, one more child of it, a kernel of somebody else and, when asked for, the app's own kernel.
+  const table = (own) => ([app, kernel]) => JSON.stringify([
+    row(app, 'AgentFlagship.exe'),
+    row({ pid: 99999993, ppid: app.pid }, 'AgentFlagship.exe'),
+    row({ pid: 99999992, ppid: 99999991 }, 'agentflagship-kernel.exe'),
+    ...(own ? [row(kernel, 'agentflagship-kernel.exe', 'C:\\app\\resources\\kernel\\agentflagship-kernel.exe')] : []),
+  ]);
+  for (const [name, print, expected] of [
+    ['永远不答', null, /读不到进程列表，无法判断内核子进程是否在运行: powershell 在 300 ms 内没有回答/],
+    ['输出为空', () => '', /读不到进程列表，无法判断内核子进程是否在运行: powershell 的输出为空/],
+    ['输出不是 JSON', () => 'Access denied', /读不到进程列表，无法判断内核子进程是否在运行: powershell 的输出不是 JSON: "Access denied"/],
+    ['没有内核进程', table(false), /未找到 Rust 内核子进程（后代进程: 99999993:AgentFlagship\.exe）/],
+    ['有内核进程', table(true), null],
+  ]) {
+    let reads = 0;
+    const { result, error, summary } = await runWithPage(pageIsFine, {
+      platform: 'win32',
+      packageDir: 'C:\\app',
+      processListTimeoutMs: 300,
+      listFrom: (processes) => (platform, limits) => listSystemProcesses(platform, {
+        ...limits,
+        exec: (...call) => {
+          reads += 1;
+          return print ? print(processes()) : neverAnswers(...call);
+        },
+      }),
+    });
+    assert.equal(reads, 1, name);
+    if (!expected) {
+      assert.equal(error, undefined, name);
+      assert.deepEqual(result.kernelPids, [99999995]);
+      continue;
+    }
+    assert.match(error?.message ?? '通过了', expected, name);
+    assert.equal(summary.step, 'assert-kernel-child-running', name);
+    assert.match(summary.error, expected, name);
+    assert.equal(summary.error.includes('未找到'), name === '没有内核进程', name);
+  }
+});
+
+test('verifyPackagedApp: 读进程列表的时限不超过剩余总时限；空闲后读不到列表时内存记为没有值并写明原因', async () => {
+  const given = [];
+  const { result, error } = await runWithPage(pageIsFine, {
+    platform: 'win32',
+    packageDir: 'C:\\app',
+    idleMs: 50,
+    listFrom: (processes) => (_platform, { timeoutMs }) => {
+      given.push(timeoutMs);
+      if (given.length === 2) throw new Error('powershell 的输出为空');
+      return processes().map((proc) => (proc.pid === 99999995 ? { ...proc, name: 'agentflagship-kernel.exe', executablePath: 'C:\\app\\resources\\kernel\\agentflagship-kernel.exe' } : proc));
+    },
+    readMemory: () => assert.fail('没有进程列表就不该去读内存'),
+  });
+  assert.equal(error, undefined);
+  assert.equal(given.length, 2);
+  assert.ok(given.every((ms) => Number.isInteger(ms) && ms > 0 && ms <= 10_050), String(given));
+  assert.equal(result.memory, null);
+  assert.equal(measurementLines(result)[2], '  - idle memory:    n/a in n/a, kernel n/a, after 50 ms idle (powershell 的输出为空)');
+});
+
+/** A `realpath` that knows these places and what lies below them, and refuses every other path. */
+const realpathOf = (places, sep) => (file) => {
+  const from = Object.keys(places).find((place) => file === place || file.startsWith(place + sep));
+  if (!from) throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' });
+  return places[from] + file.slice(from.length);
+};
+const notThere = realpathOf({}, '/');
+
+test('locateKernel: 三平台的路径形状——包内、包外同名、大小写、短名、链接、(deleted)、前缀相同的邻居、没有路径', () => {
+  const mac = '/Users/dev/release/mac-arm64/AgentFlagship.app';
+  const inMac = 'Contents/Resources/kernel/agentflagship-kernel';
+  const winKernel = 'resources\\kernel\\agentflagship-kernel.exe';
+  const shortNames = realpathOf({ 'C:\\PROGRA~1': 'C:\\Program Files', 'C:\\Program Files': 'C:\\Program Files' }, '\\');
+  const linked = realpathOf({ '/srv/current': '/srv/builds/7', '/srv/builds': '/srv/builds', '/opt/app/resources/kernel': '/opt/old', '/opt': '/opt' }, '/');
+  const macLinks = realpathOf({ '/var': '/private/var', '/private/var': '/private/var' }, '/');
+  for (const [name, platform, packageDir, executablePath, place, realpath = notThere] of [
+    ['包内', 'win32', 'C:\\app', `C:\\app\\${winKernel}`, 'inside'],
+    ['包外同名', 'win32', 'C:\\app', 'D:\\src\\target\\release\\agentflagship-kernel.exe', 'outside'],
+    ['前缀相同的邻居', 'win32', 'C:\\app', 'C:\\app2\\kernel.exe', 'outside'],
+    ['大小写不同', 'win32', 'C:\\App', `c:\\aPP\\${winKernel.toUpperCase()}`, 'inside'],
+    ['目录带尾分隔符', 'win32', 'C:\\app\\', `C:\\app\\${winKernel}`, 'inside'],
+    ['斜杠方向不同', 'win32', 'C:/app', `C:\\app\\${winKernel}`, 'inside'],
+    ['包就是盘根', 'win32', 'X:\\', `X:\\${winKernel}`, 'inside'],
+    ['包目录是短名', 'win32', 'C:\\PROGRA~1\\app', `C:\\Program Files\\app\\${winKernel}`, 'inside', shortNames],
+    ['内核路径是短名', 'win32', 'C:\\Program Files\\app', `C:\\PROGRA~1\\app\\${winKernel}`, 'inside', shortNames],
+    ['带 \\\\?\\ 前缀', 'win32', 'C:\\app', `\\\\?\\C:\\app\\${winKernel}`, 'inside'],
+    ['带 \\\\?\\UNC\\ 前缀', 'win32', '\\\\nas\\builds\\app', `\\\\?\\UNC\\nas\\builds\\app\\${winKernel}`, 'inside'],
+    ['没有路径', 'win32', 'C:\\app', '', 'unknown'],
+
+    ['包内', 'darwin', mac, `${mac}/${inMac}`, 'inside'],
+    ['包外同名', 'darwin', mac, '/usr/local/bin/agentflagship-kernel', 'outside'],
+    ['.app 旁边的', 'darwin', mac, '/Users/dev/release/mac-arm64/agentflagship-kernel', 'outside'],
+    ['前缀相同的邻居', 'darwin', mac, `${mac}.old/${inMac}`, 'outside'],
+    ['包在 /var，内核报 /private/var', 'darwin', '/var/t/A.app', `/private/var/t/A.app/${inMac}`, 'inside', macLinks],
+    ['包在 /private/var，内核报 /var', 'darwin', '/private/var/t/A.app', `/var/t/A.app/${inMac}`, 'inside', macLinks],
+    ['只有命令名，不是路径', 'darwin', mac, 'agentflagship-kernel', 'unknown'],
+
+    ['包内', 'linux', '/opt/app', '/opt/app/resources/kernel/agentflagship-kernel', 'inside'],
+    ['包外同名', 'linux', '/opt/app', '/usr/bin/agentflagship-kernel', 'outside'],
+    ['前缀相同的邻居', 'linux', '/opt/app', '/opt/app2/agentflagship-kernel', 'outside'],
+    ['包路径只出现在中间', 'linux', '/opt/app', '/mnt/opt/app/agentflagship-kernel', 'outside'],
+    ['大小写不同就是另一个目录', 'linux', '/opt/app', '/opt/App/resources/kernel/agentflagship-kernel', 'outside'],
+    ['运行中被删', 'linux', '/opt/app', '/opt/app/resources/kernel/agentflagship-kernel (deleted)', 'inside'],
+    ['包外的运行中被删', 'linux', '/opt/app', '/opt/old/agentflagship-kernel (deleted)', 'outside'],
+    ['包目录是链接', 'linux', '/srv/current', '/srv/builds/7/resources/kernel/agentflagship-kernel', 'inside', linked],
+    ['包内的链接指到包外', 'linux', '/opt/app', '/opt/app/resources/kernel/agentflagship-kernel', 'outside', linked],
+    ['AppImage 挂载目录', 'linux', '/tmp/.mount_AgentFxYz12', '/tmp/.mount_AgentFxYz12/resources/kernel/agentflagship-kernel', 'inside'],
+    ['另一个 AppImage 挂载目录', 'linux', '/tmp/.mount_AgentFxYz12', '/tmp/.mount_AgentFQrs34/resources/kernel/agentflagship-kernel', 'outside'],
+    ['读不到 exe', 'linux', '/opt/app', undefined, 'unknown'],
+  ]) {
+    const found = locateKernel({ pid: 7, executablePath }, { packageDir, platform, realpath });
+    assert.equal(found.place, place, `${platform} ${name}: ${JSON.stringify(found)}`);
+    assert.equal(found.pid, 7);
+  }
+
+  assert.equal(plainExecutablePath('\\\\?\\Volume{1}\\a.exe', 'win32'), '\\\\?\\Volume{1}\\a.exe');
+  assert.equal(plainExecutablePath('/a/b (deleted)', 'linux'), '/a/b');
+  assert.equal(plainExecutablePath('/a/b (deleted)', 'darwin'), '/a/b (deleted)');
+  // The file is gone, its folder is not: what is left still decides where it was.
+  assert.equal(realLocation('/srv/current/gone/kernel', 'linux', (file) => (file === '/srv/current' ? '/srv/builds/7' : notThere(file))), '/srv/builds/7/gone/kernel');
+  assert.equal(isBelow('/opt/app', '/opt/app', 'linux'), false);
+});
+
+test('realLocation: 不另给就用系统自己的 realpath，它才会展开 Windows 的 8.3 短名', (t) => {
+  // The other one, fs.realpathSync, leaves RUNNER~1 as it is. Not every machine has a short name to try.
+  const native = t.mock.method(fs.realpathSync, 'native', realpathOf({ 'C:\\Users\\RUNNER~1': 'C:\\Users\\runneradmin' }, '\\'));
+  assert.equal(realLocation('C:\\Users\\RUNNER~1\\app', 'win32'), 'C:\\Users\\runneradmin\\app');
+  assert.equal(native.mock.callCount(), 1);
+});
+
+test('kernelFileLine、outsideMessage、unknownMessage: 包内的写明在包内，包外的写出两边的实际位置，没拿到路径的写明原因', () => {
+  const find = (executablePath, realpath = notThere) => locateKernel({ pid: 7, executablePath }, { packageDir: '/opt/app', platform: 'linux', realpath });
+  const inside = find('/opt/app/k');
+  assert.equal(kernelFileLine(inside), '  - kernel file:    /opt/app/k (PID=7，在被测的包内)');
+  assert.equal(outsideMessage([inside, find('')], '/opt/app'), null);
+  assert.equal(outsideMessage([inside, find('/usr/bin/k')], '/opt/app'), '桌面端起的内核不在被测的包里：/usr/bin/k（包在 /opt/app）');
+  const moved = find('/opt/app/k', realpathOf({ '/opt/app/k': '/old/k', '/opt/app': '/data/app' }, '/'));
+  assert.equal(outsideMessage([moved], '/opt/app'), '桌面端起的内核不在被测的包里：/opt/app/k，实际位置 /old/k（包在 /opt/app，实际位置 /data/app）');
+
+  assert.equal(unknownMessage([inside, moved], '/opt/app', 'linux'), null);
+  for (const [platform, entry, why] of [
+    ['linux', { pathError: 'EACCES' }, '没有权限读 /proc/7/exe（EACCES）'],
+    ['linux', { pathError: 'EIO' }, '读 /proc/7/exe 出错（EIO）'],
+    ['linux', {}, '/proc/7/exe 不存在，进程已退出'],
+    ['win32', { executablePath: '' }, 'Win32_Process 的 ExecutablePath 为空：没有权限读取，或进程已退出'],
+    ['darwin', { executablePath: 'k' }, '系统给出的 "k" 不是完整路径，解析不了'],
+  ]) {
+    const kernel = locateKernel({ pid: 7, ...entry }, { packageDir: '/opt/app', platform, realpath: notThere });
+    assert.equal(unknownMessage([inside, kernel], '/opt/app', platform), `没拿到内核的可执行文件路径，没法核对它是否在被测的包里：PID=7（${platform}）${why}（包在 /opt/app）`);
+  }
+  // Why the path could not be read comes from the reader itself.
+  for (const [code, why] of [
+    ['EACCES', '没有权限读 /proc/7/exe（EACCES）'],
+    ['EIO', '读 /proc/7/exe 出错（EIO）'],
+    ['ENOENT', '/proc/7/exe 不存在，进程已退出'],
+    ['ESRCH', '/proc/7/exe 不存在，进程已退出'],
+  ]) {
+    const refused = (file) => { throw Object.assign(new Error(file), { code }); };
+    const [entry] = listSystemProcesses('linux', { proc: { readdirSync: () => ['7'], readFileSync: (file) => (file.endsWith('/status') ? 'Name:\tk\nPPid:\t1\n' : 'k\0'), readlinkSync: refused } });
+    assert.equal(locateKernel(entry, { packageDir: '/opt/app', platform: 'linux', realpath: notThere }).why, why);
+  }
+});
+
+test('listSystemProcesses: 路径里的中文、空格和其他字母原样读回，包内包外都认对', () => {
+  // The commands write such letters only when told to. These stand-ins garble them otherwise, as the real
+  // ones do, whatever the code page or locale of this machine is.
+  const garbled = (text) => text.replace(/\P{ASCII}/gu, '?');
+  const windows = (_command, args) => {
+    const text = JSON.stringify(files.win32.map((file, i) => ({ ProcessId: 7 + i, ParentProcessId: 1, Name: 'agentflagship-kernel.exe', ExecutablePath: file })));
+    return /^\[Console\]::OutputEncoding = New-Object System\.Text\.UTF8Encoding \$false; /.test(args.at(-1)) ? text : garbled(text);
+  };
+  const mac = (_command, _args, options) => {
+    const text = files.darwin.map((file, i) => `  ${7 + i}     1 ${file}\n`).join('');
+    // All of it: PATH too, which Windows may spell Path.
+    const inherited = Object.keys(process.env).every((key) => key === 'LC_ALL' || options.env[key] === process.env[key]);
+    return options.env.LC_ALL === 'en_US.UTF-8' && inherited ? text : garbled(text);
+  };
+  const files = {
+    win32: ['C:\\用户\\测试 目录 é\\app\\resources\\kernel\\agentflagship-kernel.exe', 'C:\\用户\\测试 目录 è\\app\\agentflagship-kernel.exe'],
+    darwin: ['/Users/用户/测试 目录 é/A.app/Contents/Resources/kernel/agentflagship-kernel', '/Users/用户/测试 目录 è/A.app/agentflagship-kernel'],
+  };
+  for (const [platform, exec, packageDir] of [['win32', windows, 'C:\\用户\\测试 目录 é\\app'], ['darwin', mac, '/Users/用户/测试 目录 é/A.app']]) {
+    const list = listSystemProcesses(platform, { exec });
+    assert.deepEqual(list.map((proc) => proc.executablePath), files[platform]);
+    assert.ok(list.every((proc) => isKernelProcessEntry(proc, platform)));
+    assert.deepEqual(list.map((proc) => locateKernel(proc, { packageDir, platform, realpath: notThere }).place), ['inside', 'outside']);
+  }
+});
+
+test('locateKernel: 在 CI 的每个平台上真起一个包内的和一个包外的同名程序，从真的进程列表里认对', async () => {
+  // Letters of no single code page, and a blank: the path has to come back whole from the real list too.
+  const root = makeTempDir('af-app-place-测试 目录-');
+  const name = process.platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel';
+  const packageDir = path.join(root, 'app');
+  // The check is given a link to the package; a junction needs no right that a Windows user lacks.
+  const link = path.join(root, 'link');
+  const files = [path.join(packageDir, 'resources', 'kernel', name), path.join(root, 'app2', name)];
+  const children = [];
+  const ended = [];
+  try {
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.copyFileSync(process.execPath, file, fs.constants.COPYFILE_FICLONE);
+      children.push(spawn(file, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true }));
+      const child = children.at(-1);
+      ended.push(new Promise((resolve) => { child.once('exit', resolve).once('error', resolve); }));
+      await new Promise((resolve, reject) => { child.once('spawn', resolve).once('error', reject); });
+    }
+    fs.symlinkSync(packageDir, link, 'junction');
+    // The limit only ends a hang, as above.
+    const list = listSystemProcesses(process.platform, { timeoutMs: 120_000 });
+    const kernels = findDescendantProcesses(process.pid, list).filter((proc) => isKernelProcessEntry(proc));
+    // On Windows the temporary folder is often a short name (RUNNER~1 in CI); the last one is spelled in full.
+    for (const dir of [packageDir, link, fs.realpathSync.native(packageDir)]) {
+      const places = new Map(kernels.map((proc) => [proc.pid, locateKernel(proc, { packageDir: dir, platform: process.platform }).place]));
+      assert.deepEqual(children.map((child) => places.get(child.pid)), ['inside', 'outside'], JSON.stringify([dir, kernels]));
+    }
+  } finally {
+    for (const child of children) child.kill('SIGKILL');
+    await Promise.all(ended);
+    cleanupDir(root);
+  }
+});
+
+test('verifyPackagedApp: 内核在包外就失败并写出两边路径；在包内通过；没拿到路径也失败并写明原因', async () => {
+  const pid = 99999995;
+  const shapes = {
+    win32: ['C:\\app', 'C:\\app\\resources\\kernel\\agentflagship-kernel.exe', 'C:\\app2\\agentflagship-kernel.exe'],
+    darwin: ['/T/A.app', '/T/A.app/Contents/Resources/kernel/agentflagship-kernel', '/usr/local/bin/agentflagship-kernel'],
+    linux: ['/opt/app', '/opt/app/resources/kernel/agentflagship-kernel', '/usr/bin/agentflagship-kernel'],
+  };
+  for (const [platform, [packageDir, inside, outside]] of Object.entries(shapes)) {
+    const command = path.win32.basename(inside);
+    const run = (...files) => runWithPage(pageIsFine, {
+      platform,
+      packageDir,
+      realpath: notThere,
+      listFrom: (processes) => () => {
+        const [app] = processes();
+        return [app, ...files.map((executablePath, i) => ({ pid: pid - i, ppid: app.pid, name: command, command, executablePath }))];
+      },
+    });
+    const lineOf = (result) => resultLines(result).filter((line) => line.includes('kernel file:'));
+
+    const good = await run(inside);
+    assert.equal(good.error, undefined, platform);
+    assert.deepEqual(lineOf(good.result), [`  - kernel file:    ${inside} (PID=${pid}，在被测的包内)`]);
+    assert.equal(good.summary.kernels[0].place, 'inside');
+
+    // Not named at all, and the bare name that `ps` gives of a kernel started from PATH.
+    for (const [files, why] of [[[''], platform === 'darwin' ? 'ps 没有给出' : '进程已退出'], [[command], '不是完整路径，解析不了'], [[inside, ''], '（包在 ']]) {
+      const { error, summary } = await run(...files);
+      const said = `步骤 [assert-kernel-child-running] 没拿到内核的可执行文件路径，没法核对它是否在被测的包里：PID=${pid - files.length + 1}（${platform}）`;
+      assert.ok(error?.message.startsWith(said) && error.message.includes(why), `${platform}: ${error?.message ?? '通过了'}`);
+      assert.equal(summary.ok, false);
+      assert.equal(summary.kernels.at(-1).place, 'unknown');
+      assert.ok(summary.error.startsWith(said), summary.error);
+    }
+
+    // One of the package's own beside it does not make up for it.
+    for (const files of [[outside], [inside, outside], ['', outside]]) {
+      const { error, summary } = await run(...files);
+      const said = `步骤 [assert-kernel-child-running] 桌面端起的内核不在被测的包里：${outside}（包在 ${packageDir}）`;
+      assert.ok(error?.message.startsWith(said), `${platform}: ${error?.message ?? '通过了'}`);
+      assert.equal(summary.ok, false);
+      assert.equal(summary.step, 'assert-kernel-child-running');
+      assert.ok(summary.error.startsWith(said), summary.error);
+    }
+  }
+});
+
+test('verifyPackagedApp: macOS 上从 PATH 用裸命令名起的内核，ps 只给出名字，必须失败', async () => {
+  const { error, summary } = await runWithPage(pageIsFine, {
+    platform: 'darwin',
+    packageDir: '/T/A.app',
+    realpath: notThere,
+    listFrom: (processes) => (platform, limits) => listSystemProcesses(platform, {
+      ...limits,
+      exec: () => processes().map((proc, i) => `${proc.pid} ${proc.ppid} ${i === 0 ? '/T/A.app/Contents/MacOS/AgentFlagship' : 'agentflagship-kernel'}\n`).join(''),
+    }),
+  });
+  assert.match(error?.message ?? '通过了', /没拿到内核的可执行文件路径.*PID=99999995（darwin）系统给出的 "agentflagship-kernel" 不是完整路径/);
+  assert.equal(summary.step, 'assert-kernel-child-running');
+});
+
+const historyOf = (currentIndex, ...urls) => ({ currentIndex, entries: urls.map((url) => ({ url })) });
+
+test('verifyPackagedApp: 应用界面的文档就位之前不向页面问话，就位用时打印在结果里', async () => {
+  const steps = [historyOf(-1), new Error('Not attached to an active page'), historyOf(0, ''), historyOf(0, 'http://127.0.0.1:3001.example/'), historyOf(0, 'about:blank', 'http://127.0.0.1:3001/')];
+  let inPlace = false;
+  const { result, error, summary } = await runWithPage(async (method, _params, timeoutMs, next) => {
+    if (method === 'Page.getNavigationHistory') {
+      const step = steps.shift();
+      if (step instanceof Error) throw step;
+      if (step) return step;
+      inPlace = true;
+    } else if (/^(Page|Runtime)\./.test(method) && !inPlace) {
+      // The answer that never came in the failed CI run.
+      throw new Error(`CDP 调用 ${method} 超时（${timeoutMs} ms）`);
+    }
+    return next();
+  });
+  assert.equal(error, undefined);
+  assert.equal(steps.length, 0);
+  assert.equal(result.exitCode, 0);
+  assert.equal(summary.startup.documentMs, result.startup.documentMs);
+  // No log folder is needed to see it: the line goes to standard output with the result.
+  assert.deepEqual(resultLines(result).filter((l) => l.includes('page document:')), [`  - page document:  ${result.startup.documentMs} ms after spawn`]);
+  assert.deepEqual(resultLines(result).slice(-3), measurementLines(result));
+});
+
+test('verifyPackagedApp: 文档一直不就位，在 wait-app-document 失败，写明当前文档并带上应用输出', async () => {
+  const { error, summary } = await runWithPage(
+    async (method, _params, _timeoutMs, next) => (method === 'Page.getNavigationHistory' ? historyOf(0, 'about:blank') : next()),
+    { uiTimeoutMs: 1000 },
+  );
+  assert.match(error?.message ?? '通过了', /步骤 \[wait-app-document\].*没有切换到应用界面的文档.*about:blank[\s\S]*fake app line/);
+  assert.equal(summary.step, 'wait-app-document');
+  assert.equal(summary.startup.documentMs, undefined);
+});
+
+test('verifyPackagedApp: 等文档时浏览器自己不回答，立即失败而不是接着等', async () => {
+  const { error, summary } = await runWithPage(async (method, _params, timeoutMs, next) => {
+    if (method === 'Page.getNavigationHistory') throw new Error(`CDP 调用 ${method} 超时（${timeoutMs} ms）`);
+    return next();
+  });
+  assert.match(error?.message ?? '通过了', /Page\.getNavigationHistory 超时（5000 ms）/);
+  assert.equal(summary.step, 'wait-app-document');
+});
+
+test('verifyPackagedApp: 文档就位后界面卡住 5.5 秒必须失败，不算在等文档上', async () => {
+  // The page's own clock: whatever its thread has to answer waits until the thread is free again. The
+  // navigation history is not among it, the browser process answers that.
+  let busyMs = 5500;
+  const { error, summary } = await runWithPage(async (method, _params, timeoutMs, next) => {
+    if (/^(Page|Runtime)\./.test(method) && method !== 'Page.getNavigationHistory') {
+      if (timeoutMs < busyMs) throw new Error(`CDP 调用 ${method} 超时（${timeoutMs} ms）`);
+      busyMs = 0;
+    }
+    return next();
+  });
+  assert.match(error?.message ?? '通过了', /CDP 调用 Runtime\.\w+ 超时（5000 ms）/);
+  assert.equal(summary.step, 'assert-ui-root-marker');
+  assert.equal(typeof summary.startup.documentMs, 'number');
+});
+
+test('verifyPackagedApp: 文档就位但没有 app-shell 或 preload 桥接，在 assert-ui-root-marker 失败', async () => {
+  for (const [hasAppShell, bridgeReady] of [[false, true], [true, false]]) {
+    const { error, summary } = await runWithPage(
+      async (_method, params, _timeoutMs, next) =>
+        String(params.expression).includes('hasAppShell') ? { result: { value: { hasAppShell, bridgeReady, rootText: '白屏' } } } : next(),
+      { uiTimeoutMs: 1000 },
+    );
+    assert.match(error?.message ?? '通过了', /步骤 \[assert-ui-root-marker\] 页面未出现/);
+    assert.equal(summary.step, 'assert-ui-root-marker');
+  }
+});
+
 // scripts/app-measure.mjs: the measurements the smoke test prints. None of them decides the result.
 const logLine = (time, pid, scope) => `[2026-12-20T10:00:${time}Z] [pid:${pid}] [INFO] [${scope}] x`;
 
@@ -681,8 +1189,30 @@ test('treeMemory: sums the tree, names the kernel apart, and is null when a proc
   assert.equal(treeMemory([1], [], 'linux', () => { throw new Error('no ps'); }), null);
 });
 
-test('treeMemory: reads this very process on every platform CI runs on', () => {
-  const memory = treeMemory([process.pid], [process.pid]);
+test('readTreeMemory: says why there is no value; the command is given 10 seconds unless a caller says otherwise', () => {
+  const ask = (exec, timeoutMs, platform = 'win32') => readTreeMemory([7], [], { platform, limits: { exec, timeoutMs } });
+  const timeouts = [];
+  const answer = (text) => (_command, _args, options) => {
+    timeouts.push(options.timeout);
+    return text;
+  };
+  assert.deepEqual(ask(answer('7 2048\r\n')), { memory: { processes: 1, totalBytes: 2048, kernelBytes: 0 }, reason: null });
+  assert.deepEqual(ask(answer(' 7 2\n'), 60_000, 'darwin'), { memory: { processes: 1, totalBytes: 2048, kernelBytes: 0 }, reason: null });
+  assert.deepEqual(timeouts, [10_000, 60_000]);
+  assert.deepEqual(ask(answer('')), { memory: null, reason: 'no size for pid 7 (ended, or not visible); sizes read for: none' });
+  assert.deepEqual(ask(answer('8 2048\n')), { memory: null, reason: 'no size for pid 7 (ended, or not visible); sizes read for: 8' });
+  assert.deepEqual(ask(answer('Id WS\n')), { memory: null, reason: 'powershell printed no pid and size: "Id WS\\n"' });
+  // A real child that never answers, stopped by the limit it was given.
+  const silent = (_command, _args, options) => execFileSync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
+  assert.deepEqual(ask(silent, 200), { memory: null, reason: 'powershell did not answer within 200 ms' });
+  assert.deepEqual(readTreeMemory([], []), { memory: null, reason: 'no process to read' });
+});
+
+test('readTreeMemory: reads this very process on every platform CI runs on', () => {
+  // Whether the command and its output are right, not how fast the machine starts PowerShell: that took
+  // 1.7 to 3.1 s on windows-2025 and once more than the 10 s a measurement waits. The limit here only ends a hang.
+  const { memory, reason } = readTreeMemory([process.pid], [process.pid], { limits: { timeoutMs: 120_000 } });
+  assert.equal(reason, null, `memory of this process could not be read: ${reason}`);
   assert.equal(memory.processes, 1);
   assert.equal(memory.totalBytes, memory.kernelBytes);
   assert.ok(memory.totalBytes > 1024 * 1024, String(memory.totalBytes));
