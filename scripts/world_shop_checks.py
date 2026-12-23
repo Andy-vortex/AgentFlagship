@@ -1048,7 +1048,8 @@ def trying_on(s, out):
 
     def off(why):
         expect(s.tid('shop-looking')).to_have_count(0)
-        expect(room, why + ': still dressed up').not_to_have_attribute('data-trying', re.compile(''))
+        expect(room).to_have_count(1)
+        expect(s.page.locator('[data-testid=office3d][data-trying]'), why + ': still dressed up').to_have_count(0)
 
     hat = 'apparel.head.beanie-mustard'
     s.open('apparel')
