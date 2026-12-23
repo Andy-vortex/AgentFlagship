@@ -42,6 +42,9 @@ impl Writer {
     }
 
     pub(super) fn execute_op(&self, ctx: &mut JournalCtx<'_>, k: usize, dir: Direction) -> Result<StepResult, WritebackError> {
+        if !Writer::still_there(ctx) {
+            return Err(io_err("find the folder", io::Error::other("the folder is not where it was")));
+        }
         ctx.journal.ops[k].dir = dir;
         let kind = ctx.journal.ops[k].kind;
         match (kind, dir) {
@@ -94,10 +97,13 @@ impl Writer {
             let _ = self.remove_registered_file(ctx, k, &stage_path);
             return Ok(StepResult::Conflict);
         }
-        let cur_hash = blob_id_file(&target).ok().flatten();
-        if cur_hash != exp_old {
-            let _ = self.remove_registered_file(ctx, k, &stage_path);
-            return Ok(StepResult::Conflict);
+        match self.is_still(&target, &exp_old) {
+            Ok(true) => {}
+            changed => {
+                let _ = self.remove_registered_file(ctx, k, &stage_path);
+                // Not readable is not changed.
+                return Ok(if changed.is_ok() { StepResult::Conflict } else { StepResult::Busy { putback_failed: false } });
+            }
         }
         self.fire_move_aside(k, &target);
         if old_path.exists() {
@@ -232,9 +238,10 @@ impl Writer {
         if check_parents_live(&ctx.journal.root, ctx.real_root, &rel).is_err() {
             return Ok(StepResult::Conflict);
         }
-        let cur_hash = blob_id_file(&target).ok().flatten();
-        if cur_hash != exp_old {
-            return Ok(StepResult::Conflict);
+        match self.is_still(&target, &exp_old) {
+            Ok(true) => {}
+            Ok(false) => return Ok(StepResult::Conflict),
+            Err(_) => return Ok(StepResult::Busy { putback_failed: false }),
         }
         self.fire_move_aside(k, &target);
         if old_path.exists() {
@@ -394,8 +401,10 @@ impl Writer {
             if check_parents_live(&ctx.journal.root, ctx.real_root, &rel).is_err() {
                 return Ok(StepResult::Conflict);
             }
-            if blob_id_file(&target).ok().flatten() != exp_hash {
-                return Ok(StepResult::Conflict);
+            match self.is_still(&target, &exp_hash) {
+                Ok(true) => {}
+                Ok(false) => return Ok(StepResult::Conflict),
+                Err(_) => return Ok(StepResult::Busy { putback_failed: false }),
             }
             let meta = fs::symlink_metadata(&target).map_err(|e| io_err("chmod stat", e))?;
             let orig = meta.permissions().mode() & 0o777;

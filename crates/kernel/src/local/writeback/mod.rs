@@ -21,14 +21,15 @@ use crate::local::journal::{
     self, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, blob_id_file, copy_hashed,
     sync_dir,
 };
+use crate::local::registry;
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
 
 pub(crate) use self::helpers::volume_ignores_case;
 use self::helpers::{
     check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, create_own_dir, dir_depth, fresh_probe_names, fresh_temp_names,
-    io_err, is_hard_linked, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels, probe_rel,
-    prune_empty_dirs, validate_journal_names,
+    io_err, is_hard_linked, is_initial_phase, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel,
+    parent_rels, probe_rel, prune_empty_dirs, validate_journal_names,
 };
 pub(crate) use self::recover::UNREADABLE;
 
@@ -111,6 +112,8 @@ pub(crate) type JournalWriteErrHook = Arc<dyn Fn(&Journal) -> Option<io::Error> 
 #[derive(Clone, Default)]
 pub(crate) struct TestHooks {
     pub crash: Option<CrashPoint>,
+    /// Before a target is looked at to decide what becomes of it.
+    pub before_look: Option<PathHook>,
     pub before_move_aside: Option<PathHook>,
     pub before_revert_move: Option<PathHook>,
     pub before_verify: Option<PathHook>,
@@ -127,6 +130,8 @@ pub(crate) struct TestHooks {
 
 pub(crate) struct Writer {
     tuning: Tuning,
+    /// The real path every root must have, see [`Writer::only_at`].
+    home: Option<PathBuf>,
     #[cfg(test)]
     hooks: TestHooks,
 }
@@ -158,6 +163,8 @@ pub(crate) enum RefusalReason {
     Sensitive,
     Link,
     OutsideRoot,
+    /// The folder is gone, or its place leads to another one now.
+    Elsewhere,
     NotRegularFile,
     SymlinkMode,
     Submodule,
@@ -165,7 +172,10 @@ pub(crate) enum RefusalReason {
     CaseCollision(String),
     Duplicate,
     SourceMismatch,
-    HardLinksUnsupported { dir: String, message: String },
+    HardLinksUnsupported {
+        dir: String,
+        message: String,
+    },
     BadRequest(String),
 }
 
@@ -206,6 +216,9 @@ pub(crate) enum WritebackError {
         error: io::Error,
     },
     Journal(String),
+    /// The folder of the journal is gone, or its place leads to another one now. Nothing in either was
+    /// changed. These files may have content of the write-back in them.
+    Elsewhere(Vec<String>),
     Unfinished {
         conflicts: Vec<Conflict>,
         cause: Option<String>,
@@ -222,6 +235,8 @@ enum TargetClass {
     Old,
     New,
     Other,
+    /// There, but not readable now, or the whole folder is not where it was: not known.
+    Unreadable,
 }
 
 enum StepResult {
@@ -250,6 +265,7 @@ impl Writer {
     pub(crate) fn new() -> Writer {
         Writer {
             tuning: Tuning::DEFAULT,
+            home: None,
             #[cfg(test)]
             hooks: TestHooks::default(),
         }
@@ -257,7 +273,22 @@ impl Writer {
 
     #[cfg(test)]
     pub(crate) fn with_test_tuning(tuning: Tuning, hooks: TestHooks) -> Writer {
-        Writer { tuning, hooks }
+        Writer { tuning, home: None, hooks }
+    }
+
+    /// For this folder only: whatever a request or a journal names, nothing is touched unless its real
+    /// path is `root`. A link that took the place of the folder, or of one above it, is never followed.
+    pub(crate) fn only_at(self, root: &Path) -> Writer {
+        Writer { home: Some(root.to_path_buf()), ..self }
+    }
+
+    fn is_home(&self, real: &Path) -> bool {
+        self.home.as_deref().is_none_or(|home| registry::is_root(real, home))
+    }
+
+    /// The folder is still where it was when this write-back or recovery began.
+    fn still_there(ctx: &JournalCtx<'_>) -> bool {
+        git_run::realpath(&ctx.journal.root).is_ok_and(|real| real == ctx.real_root)
     }
 
     #[cfg(test)]
@@ -642,9 +673,17 @@ impl Writer {
                         conflicts.push(Conflict { path: ch.path.clone(), reason: ConflictReason::HardLinked });
                         continue;
                     }
-                    let Some((mut file, len)) = workspace_files::open_regular(&target) else {
-                        conflicts.push(Conflict { path: ch.path.clone(), reason: ConflictReason::Changed });
-                        continue;
+                    let (mut file, len) = match self.open_target(&target) {
+                        Ok(Some(open)) => open,
+                        Ok(None) => {
+                            conflicts.push(Conflict { path: ch.path.clone(), reason: ConflictReason::Changed });
+                            continue;
+                        }
+                        // Not readable is not changed: nobody may ask the user to replace what it has.
+                        Err(_) => {
+                            let busy = Outcome::Busy { busy: vec![ch.path.clone()], not_restored: Vec::new() };
+                            return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), busy);
+                        }
                     };
                     let pre_name = format!("pre/{idx}");
                     let pre_path = jdir.join(&pre_name);
@@ -935,19 +974,24 @@ impl Writer {
             }
         }
 
+        let no_root = |why: &str| match self.home {
+            Some(_) => Refusal { path: String::new(), reason: RefusalReason::Elsewhere },
+            None => Refusal { path: String::new(), reason: RefusalReason::BadRequest(why.into()) },
+        };
         let real_root = match fs::symlink_metadata(&req.root) {
             Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => match git_run::realpath(&req.root) {
-                Ok(r) => Some(r),
+                Ok(r) if self.is_home(&r) => Some(r),
+                Ok(_) => {
+                    refusals.push(no_root("the root is somewhere else"));
+                    None
+                }
                 Err(_) => {
-                    refusals.push(Refusal { path: String::new(), reason: RefusalReason::BadRequest("cannot resolve root".into()) });
+                    refusals.push(no_root("cannot resolve root"));
                     None
                 }
             },
             _ => {
-                refusals.push(Refusal {
-                    path: String::new(),
-                    reason: RefusalReason::BadRequest("root is not a directory or is a link".into()),
-                });
+                refusals.push(no_root("root is not a directory or is a link"));
                 None
             }
         };
@@ -1124,6 +1168,24 @@ impl Writer {
 
         (real_root, refusals)
     }
+}
+
+/// The files of an unfinished journal that may have content of the write-back in them.
+pub(crate) fn half_written(journal: &Journal) -> Vec<String> {
+    if journal.state == JournalState::Probing {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut next = true;
+    for op in &journal.ops {
+        let untouched = op.status == OpStatus::Pending && is_initial_phase(op.phase);
+        // A deletion and a change of the mode are done before the journal has them.
+        let unsaid = untouched && std::mem::take(&mut next) && matches!(op.kind, OpKind::Delete | OpKind::Chmod);
+        if (!untouched || unsaid) && !matches!(op.status, OpStatus::RolledBack | OpStatus::Kept) {
+            out.push(op.path.clone());
+        }
+    }
+    out
 }
 
 /// Build the reverse `Request` for a finished write-back (`Applied`, or `Recovered` with outcome `"forward"`).

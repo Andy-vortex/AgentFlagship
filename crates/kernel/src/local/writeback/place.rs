@@ -5,8 +5,8 @@ use std::path::Path;
 use crate::local::journal::{self, blob_id_bytes, blob_id_file, copy_hashed, is_absent, sync_dir};
 use crate::{fsutil, workspace_files};
 
-use super::helpers::{io_err, is_busy_error, links_unsupported};
-use super::{JournalCtx, WritebackError, Writer};
+use super::helpers::{classify_target, io_err, is_busy_error, join_rel, links_unsupported};
+use super::{JournalCtx, TargetClass, WritebackError, Writer};
 
 impl Writer {
     pub(super) fn retry_io_raw<F>(&self, mut action: F) -> io::Result<()>
@@ -49,6 +49,56 @@ impl Writer {
                 Err(err) => return Err(err),
             }
         }
+    }
+
+    /// The user's file at `path`, once nobody keeps it from being read any more; `None` when it is no
+    /// regular file.
+    pub(super) fn open_target(&self, path: &Path) -> io::Result<Option<(fs::File, u64)>> {
+        let mut found = None;
+        self.retry_io_raw(|| {
+            found = workspace_files::try_open_regular(path)?;
+            Ok(())
+        })?;
+        Ok(found)
+    }
+
+    /// Whether the user's file at `path` has the content `expected` (`None`: is not there). An error: it
+    /// cannot be read now.
+    pub(super) fn is_still(&self, path: &Path, expected: &Option<String>) -> io::Result<bool> {
+        let mut same = false;
+        self.retry_io_raw(|| {
+            same = match blob_id_file(path) {
+                Ok(hash) => hash == *expected,
+                Err(e) if e.kind() == io::ErrorKind::InvalidInput => false,
+                Err(e) => return Err(e),
+            };
+            Ok(())
+        })?;
+        Ok(same)
+    }
+
+    /// What is at the target of the op now.
+    pub(super) fn class_of(&self, ctx: &JournalCtx<'_>, k: usize) -> TargetClass {
+        #[cfg(test)]
+        if let Some(look) = &self.hooks.before_look {
+            look(k, &ctx.journal.root);
+        }
+        // Without its folder every file looks deleted.
+        if !Writer::still_there(ctx) {
+            return TargetClass::Unreadable;
+        }
+        let op = &ctx.journal.ops[k];
+        let target = join_rel(&ctx.journal.root, &op.path);
+        let mut class = TargetClass::Unreadable;
+        let read = self.retry_io_raw(|| {
+            class = classify_target(op, &target)?;
+            Ok(())
+        });
+        if let Err(error) = read {
+            let fields = serde_json::json!({ "target": target.to_string_lossy(), "error": error.to_string() });
+            crate::logging::warn("LOCAL", "写回要核对的文件现在读不了", fields);
+        }
+        class
     }
 
     /// Put `src` at `dst` without replacing anything already at `dst`: `hard_link(src, dst)`

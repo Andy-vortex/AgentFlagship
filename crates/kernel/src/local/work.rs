@@ -41,10 +41,10 @@ const LOCK_PAUSE: Duration = Duration::from_millis(50);
 const MAX_SYNCS: usize = 1_000;
 
 /// The project registered for `folder`; `None` for a Git project (decided by looking for `.git`
-/// only) and for a folder nobody registered.
+/// only, unless the path leads through a link: see `classify`) and for a folder nobody registered.
 async fn registered(state: &Shared, folder: &str) -> Result<Option<LocalProject>, String> {
     let path = PathBuf::from(folder);
-    if registry::git_marker(&path).is_some() {
+    if registry::in_place(&path) && registry::git_marker(&path).is_some() {
         return Ok(None);
     }
     let kind = state.db.call(move |conn| Ok(classify(conn, &path)?)).await.map_err(|e| e.message)?;
@@ -92,7 +92,7 @@ pub struct Turn {
 }
 
 fn no_lock(error: &std::io::Error) -> String {
-    format!("没法占住内部副本：{error}。你的文件夹没有改动，请重试。")
+    format!("没法占住程序里保存的那一份：{error}。你的文件夹没有改动，请重试。")
 }
 
 async fn take(state: &Shared, project: &LocalProject) -> Result<Turn, String> {
@@ -223,7 +223,7 @@ pub async fn reading_folder(state: &Shared, folder: &str) -> Result<String, Stri
 fn copy_of(project: &LocalProject) -> Result<String, String> {
     ready(project)?;
     if !project.mirror_path.join(".git").is_dir() {
-        return Err("内部副本不见了，请先在项目里重新导入。".into());
+        return Err("程序里保存的那一份不见了，请先在项目里重新导入。".into());
     }
     Ok(project.mirror_path.to_string_lossy().into_owned())
 }
@@ -249,7 +249,7 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
     let note = synced.err().map(|why| {
         let at = project.last_sync_at.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());
         let at = at.map_or_else(|| "上次导入时".to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string());
-        format!("这次规划看的是 {at} 的内部副本，在那之后你对文件夹的改动，规划时看不到。没有先更新副本的原因：{why}")
+        format!("这次规划看的是 {at} 程序里保存的那一份，在那之后你对文件夹的改动，规划时看不到。没有先更新的原因：{why}")
     });
     Ok(Planning { folder: copy, note })
 }
@@ -264,6 +264,12 @@ pub async fn approve_now(state: &Shared, folder: &str) -> Result<Option<(Hold, M
 impl Hold {
     pub fn project(&self) -> &LocalProject {
         &self.project
+    }
+
+    /// Whether `run` worked on this project: its folder's place may lead to another project by now.
+    pub fn is_of(&self, run: &Value) -> bool {
+        let copy = run["workspace"].as_str().unwrap_or_default();
+        !copy.is_empty() && registry::normalize(Path::new(copy)) == registry::normalize(&self.project.mirror_path)
     }
 
     /// Refused while a run needs the copy where it is.
@@ -333,10 +339,16 @@ impl Hold {
             let _turn = turn;
             runtime.block_on(bring_up_to_date(&st, &project, &cancel))
         });
-        let head = synced.await.map_err(|e| format!("同步内部副本中断: {e}"))??;
+        let head = synced.await.map_err(|e| format!("更新程序里保存的那一份时中断了: {e}"))??;
+        let asked = std::time::Instant::now();
         let mut facts = approval_workspace(&self.git_folder()).await;
-        if facts.get("originalSha").and_then(Value::as_str) != Some(head.as_str()) {
-            return Err("内部副本核对不上，请重试；你的文件夹没有改动。".into());
+        let found = facts.get("originalSha").and_then(Value::as_str);
+        if found != Some(head.as_str()) {
+            // `found` of nothing with some five seconds gone is a `git` that did not answer in time.
+            let elapsed = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let fields = json!({ "project": self.project.id, "expected": head, "found": found, "elapsedMs": elapsed });
+            logging::warn("LOCAL", "内部副本核对不上", fields);
+            return Err("程序里保存的那一份核对不上，请重试；你的文件夹没有改动。".into());
         }
         facts.insert("targetKind".into(), json!(LOCAL_FOLDER));
         Ok(facts)
@@ -452,6 +464,6 @@ fn told(error: &MirrorError) -> String {
         }
         MirrorError::HalfWritten(why) => why.clone(),
         MirrorError::Refused(_) => "你的文件夹现在太大，不能派工；请先把不需要的大文件夹加入忽略。".into(),
-        e => format!("同步内部副本没有成功：{e}。你的文件夹没有改动，请重试。"),
+        e => format!("更新程序里保存的那一份没有成功：{e}。你的文件夹没有改动，请重试。"),
     }
 }

@@ -120,7 +120,7 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
                 Some((r, _)) => r.lock().await.integration.clone(),
                 None => None,
             };
-            let Some(candidate) = candidate else { return Err(conflict("候选尚未就绪")) };
+            let Some(candidate) = candidate else { return Err(conflict("成员交回的版本还没准备好")) };
             candidate.assert_ready().await.map_err(|e| conflict(e.to_string()))?;
         }
     }
@@ -238,9 +238,7 @@ async fn write_back(
 ) -> Result<(), ApiError> {
     let landing = match integration {
         Some(integration) => publish::land(state, integration, run, overwrite, || false).await,
-        None => Landing::Waiting(
-            json!({"state": "failed", "message": "没有写回，你的文件夹保持原样。候选已经不在了，请结束这一轮，重新派工。"}),
-        ),
+        None => Landing::Waiting(publish::not_begun(run, "成员交回的版本已经不在了，请结束这一轮，重新派工。")),
     };
     let (record, done) = match landing {
         Landing::Done(record) => (record, true),
@@ -644,7 +642,7 @@ pub async fn check_delivery(state: &Shared, session_id: &str, run_id: &str, inpu
             && r["cancelled"] != true
             && !state.orchestrator.shutting_down()
     }) else {
-        return Err("候选已变化，请刷新".into());
+        return Err("成员交回的版本已变化，请刷新".into());
     };
     if run["phase"] == "PUBLISHED" && run["settled"] == true && run["publishIntent"] == run["candidateSha"] && has_review(&run) {
         return Ok(json!({"ok": true, "duplicate": true}));

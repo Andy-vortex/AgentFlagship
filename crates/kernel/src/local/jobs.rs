@@ -335,7 +335,7 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
         })
         .await;
     if row.is_err() && problem.is_none() {
-        problem = Some(Problem::new("LOCAL_PROJECT_COPY_FAILED", "副本已更新，但结果没有保存下来，请再刷新一次"));
+        problem = Some(Problem::new("LOCAL_PROJECT_COPY_FAILED", "程序里保存的那一份已经更新，但结果没有保存下来，请再刷新一次"));
     }
     if let Some(slot) = table().get_mut(&project.id) {
         // `turn` alone ends the operation: clearing `running` here too would let a next one start and
@@ -354,14 +354,6 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
             announce(state, &project);
         }
     }
-}
-
-/// The registered path still leads to itself: a folder replaced by a link to another one is not the
-/// folder the user agreed to. Names differing only in case are the same folder on Windows and macOS.
-fn same_place(root: &Path) -> bool {
-    let real = registry::normalize(root);
-    real == root
-        || (cfg!(any(windows, target_os = "macos")) && real.to_string_lossy().to_lowercase() == root.to_string_lossy().to_lowercase())
 }
 
 fn scan_options<'a>(data_dir: &Path, project: &LocalProject, rules: &'a Rules, user_rules: &'a [String]) -> ScanOptions<'a> {
@@ -396,7 +388,7 @@ pub async fn operate(
     progress: &mut dyn FnMut(Phase, u64, u64),
 ) -> Result<Outcome, MirrorError> {
     let base = files::base(&state.data_dir, &project.id).ok_or_else(|| MirrorError::Io("not a project id".into()))?;
-    if !same_place(&project.root_path) {
+    if !registry::in_place(&project.root_path) {
         return Err(MirrorError::Scan(ScanError::NotADirectory));
     }
     settle::before_sync(state, project).await.map_err(MirrorError::HalfWritten)?;
@@ -438,7 +430,10 @@ fn note(id: &str, phase: Phase, files: u64, bytes: u64) {
 fn explain(id: &str, error: MirrorError) -> Problem {
     let internal = |error: &MirrorError| {
         logging::error("LOCAL", "内部副本没有建好", json!({ "project": id, "error": error.to_string() }));
-        Problem::new("LOCAL_PROJECT_COPY_FAILED", "内部副本没有更新成功，你的文件夹没有动过。请重试；反复失败就删除内部副本后重新导入")
+        Problem::new(
+            "LOCAL_PROJECT_COPY_FAILED",
+            "程序里保存的那一份没有更新成功，你的文件夹没有动过。请重试；反复失败就删除这个项目后重新导入",
+        )
     };
     match &error {
         MirrorError::Cancelled | MirrorError::Scan(ScanError::Cancelled) => cancelled(),
@@ -451,7 +446,8 @@ fn explain(id: &str, error: MirrorError) -> Problem {
         MirrorError::Scan(ScanError::RootUnreadable(_)) => Problem::new("LOCAL_FOLDER_UNREADABLE", "读不了这个文件夹，请检查权限"),
         MirrorError::Scan(_) => Problem::new("LOCAL_PROJECT_RULES_INVALID", error.to_string()),
         MirrorError::Linked(_) => Problem {
-            message: "内部副本里有文件夹被换成了指向别处的链接，为免改到别的地方，这次没有更新。请删除内部副本后重新导入".into(),
+            message: "程序里保存的那一份中，有文件夹被换成了指向别处的链接，为免改到别的地方，这次没有更新。请删除这个项目后重新导入"
+                .into(),
             ..internal(&error)
         },
         _ => internal(&error),
