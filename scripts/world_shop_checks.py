@@ -196,9 +196,11 @@ def question_closed(s):
     # with the item in the list and drawn all the while (its 买 is where the focus would go).
     ask()
     page.keyboard.press('/')
-    page.keyboard.type('棒球')
+    for typed in ('棒', '棒球'):  # looked at after each letter: the next one typed here goes back to the field by itself
+        page.keyboard.type(typed[-1])
+        page.wait_for_timeout(150)
+        assert (s.focused(), s.tid('shop-search').input_value()) == ('shop-search', typed), (s.focused(), s.tid('shop-search').input_value())
     expect(s.item(CAP)).to_have_count(1)
-    assert (s.focused(), s.tid('shop-search').input_value()) == ('shop-search', '棒球'), (s.focused(), s.tid('shop-search').input_value())
     expect(s.tid('shop-confirm')).to_have_count(0)
     for name, go in ways.items():
         ask()
