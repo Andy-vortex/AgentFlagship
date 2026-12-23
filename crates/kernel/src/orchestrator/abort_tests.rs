@@ -149,12 +149,20 @@ async fn a_stop_during_the_users_own_write_back_says_so() {
         })),
         ..Default::default()
     });
-    let (clicked, halted) = tokio::join!(f.click("publish"), async {
-        tokio::task::spawn_blocking(move || at.recv_timeout(std::time::Duration::from_secs(60))).await.unwrap().unwrap();
+    let (clicked, halted) = {
+        let mut clicked = std::pin::pin!(f.click("publish"));
+        let placing = tokio::task::spawn_blocking(move || at.recv());
+        tokio::select! {
+            ended = &mut clicked => {
+                f.faults(TestHooks::default());
+                panic!("no file was put in place: {:?}", ended.map_err(|e| e.message));
+            }
+            placing = placing => placing.unwrap().unwrap(),
+        }
         let halted = stop_session(&f.state, &f.session).await;
         drop(go);
-        halted.unwrap()
-    });
+        (clicked.await, halted.unwrap())
+    };
     clicked.unwrap();
     assert_eq!((halted.stopped, halted.late), (false, vec![Late::OnItsWay]));
     let run = f.run(RUN).await.unwrap();
