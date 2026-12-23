@@ -81,13 +81,19 @@ fn settings(hooks: &str) -> Vec<(&str, &str)> {
     all
 }
 
-/// The way it was done before: git itself writes each setting.
-async fn one_by_one(area: &Area, name: &str, hooks: &str) -> Vec<Vec<u8>> {
-    let repo = fresh(area, name).await;
-    for (key, value) in settings(hooks) {
+/// The way it was done before: a repository in which git itself wrote each setting.
+async fn one_by_one(area: &Area) -> PathBuf {
+    let repo = fresh(area, "old").await;
+    for (key, value) in settings("to be replaced") {
         git(&repo, &["config", "--local", key, value], SMALL_GIT_LIMIT).await.unwrap();
     }
-    listed(&repo)
+    repo
+}
+
+/// What `old`, made by `one_by_one`, holds once git wrote `hooks` too.
+async fn as_git_writes(old: &Path, hooks: &str) -> Vec<Vec<u8>> {
+    git(old, &["config", "--local", "core.hookspath", hooks], SMALL_GIT_LIMIT).await.unwrap();
+    listed(old)
 }
 
 // An import starts these git processes and no other; the settings take one, not one each.
@@ -122,8 +128,9 @@ async fn settings_written_at_once_read_as_if_git_had_written_each() {
         "/tab\there/line\nbreak/return\r",
         "/[core]/a = b/$HOME/%(prefix)/~",
     ];
+    let old = one_by_one(&area).await;
     for (i, hooks) in places.into_iter().enumerate() {
-        let before = one_by_one(&area, &format!("old{i}"), hooks).await;
+        let before = as_git_writes(&old, hooks).await;
         let repo = fresh(&area, &format!("new{i}")).await;
         record_settings(&area, &repo, &settings(hooks)).await.unwrap_or_else(|e| panic!("{hooks:?}: {e}"));
         let after = listed(&repo);
@@ -143,13 +150,14 @@ async fn an_import_into_a_folder_with_an_awkward_name_has_the_same_config() {
         // Windows allows neither in a name.
         names.extend(["say \"hi\"", "ends with \\"]);
     }
+    let old = one_by_one(&Area::new(&data.join("plain"), &user).unwrap()).await;
     for name in names {
         let area = Area::new(&data.join(name).join("p1"), &user).unwrap();
         import_plain(&area).await.unwrap_or_else(|e| panic!("{name}: {e}"));
         let mirror = area.mirror();
         let hooks = mirror.join(".git").join("agentoffice-no-hooks");
         assert!(hooks.is_absolute() && hooks.is_dir(), "{name}");
-        let before = one_by_one(&area, "old", hooks.to_str().unwrap()).await;
+        let before = as_git_writes(&old, hooks.to_str().unwrap()).await;
         assert_eq!(readable(&listed(&mirror)), readable(&before), "{name}");
     }
 }
