@@ -38,6 +38,11 @@ describe('stops that come after the worker has exited', () => {
   };
   const abort = (id: string) => kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id }, body: { action: 'abort' } });
 
+  /** The session says so a moment after the receipt does. */
+  const completed = () => until(async () =>
+    (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session.session.planStatus === 'COMPLETED' || undefined,
+  'the session to be completed');
+
   it('a task ended while its result is collected is not delivered, and only that task is ended', { timeout: 180_000 }, async () => {
     const head = kernel.git('rev-parse', 'HEAD');
     const write = Object.fromEntries(Array.from({ length: FILES }, (_, i) => [`many/f${i}.txt`, `line ${i}\n`]));
@@ -70,8 +75,7 @@ describe('stops that come after the worker has exited', () => {
     const thread = await threadOf(mergedRun);
     const one = await abort(thread.id);
     assert.deepEqual([one.status, one.body.code, one.body.error], [409, 'ALREADY_MERGED', '已经合入，来不及中止。']);
-    await until(async () => (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session.session.planStatus === 'COMPLETED' || undefined,
-      'the session is completed');
+    await completed();
     const all = await kernel.api<any>('POST /api/sessions/{id}/stop-all', { params: { id: sessionId } });
     assert.deepEqual([all.status, all.body.code, all.body.error], [409, 'ALREADY_MERGED', '已经合入，来不及中止。']);
     const receipt = await waitForDelivery(kernel, sessionId, mergedRun, d => !WORKING_REASONS.includes(d.reason));
@@ -107,8 +111,7 @@ describe('stops that come after the worker has exited', () => {
       const ledger = await kernel.api<any>('GET /api/world/ledger', { query: { limit: '200' } });
       assert.equal(ledger.body.entries.filter((x: any) => x.salary?.runId === runId).length, 1);
       assert.equal((await threadOf(runId)).status, 'DONE');
-      const detail = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session;
-      assert.equal(detail.session.planStatus, 'COMPLETED');
+      await completed();
       const told = events.events.slice(from).filter(e => e.sessionId === sessionId || e.message?.sessionId === sessionId);
       assert.doesNotMatch(JSON.stringify(told), /已取消|已紧急终止|CANCELLED/);
       return runId;
