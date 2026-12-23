@@ -310,7 +310,7 @@ def focus_and_money(s, out):
     ask_all('narrow', SPROUT)
     # Read out: what, for how much, out of whose money; as the words of the box and of the button the focus is on.
     s.item(SPROUT).get_by_test_id('shop-buy').click()
-    said = page.evaluate("() => [document.activeElement, document.activeElement.closest('[role=group]')].map((e) => document.getElementById(e.getAttribute('aria-describedby')).textContent)")
+    said = page.evaluate("() => [document.activeElement, document.activeElement.closest('[role=group]')].map((e) => document.getElementById(e.getAttribute('aria-describedby'))?.textContent ?? '')")
     assert said[0] == said[1] and all(w in said[0] for w in ('用公司金库买', '小绿芽', '110 金币')), said
     s.go_confirm()
     press('Shift+Tab'); s.not_on_money('back from 确认购买'); press('Escape'); s.open('furniture')
@@ -324,7 +324,7 @@ def focus_and_money(s, out):
     s.item('apparel.head.beanie-mustard').get_by_test_id('shop-try').click()
     ask_all('while trying on', 'apparel.head.beanie-mustard')
     s.item('apparel.head.beanie-mustard').get_by_test_id('shop-buy').click()
-    said = page.evaluate("() => document.getElementById(document.activeElement.getAttribute('aria-describedby')).textContent")
+    said = page.evaluate("() => document.getElementById(document.activeElement.getAttribute('aria-describedby'))?.textContent ?? ''")
     assert '的钱包买「' in said and '姜黄' in said, said
     s.tid('shop-confirm-cancel').click()
     s.item('apparel.head.beanie-mustard').get_by_test_id('shop-try').click()
@@ -466,7 +466,8 @@ def bursts(s):
     # A key held on through the result: 现在换上 has the focus then, and is not pressed.
     s.open('apparel')
     s.tid('shop-search').fill('')
-    page.locator('[data-testid=shop-item][data-status=buyable]').first.get_by_test_id('shop-buy').click()
+    # Not the first of the list, which the part after this one starts from.
+    page.locator('[data-testid=shop-item][data-status=buyable]').nth(6).get_by_test_id('shop-buy').click()
     s.not_on_money('before a key held on'); s.go_confirm()
     s.hold_key('Enter', 1.0)
     expect(s.tid('shop-equip-now')).to_be_focused()
