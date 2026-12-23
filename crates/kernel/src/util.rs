@@ -170,6 +170,44 @@ impl Drop for Unreadable {
     }
 }
 
+/// The user has no right to read the file at `path` until this is dropped; no program has it open.
+#[cfg(test)]
+pub struct NoRight {
+    #[cfg(windows)]
+    path: std::path::PathBuf,
+    #[cfg(unix)]
+    _none: Unreadable,
+}
+
+#[cfg(test)]
+impl NoRight {
+    pub fn new(path: &std::path::Path) -> NoRight {
+        #[cfg(unix)]
+        let denied = NoRight { _none: Unreadable::new(path) };
+        #[cfg(windows)]
+        let denied = {
+            NoRight::icacls(path, &["/deny", "*S-1-1-0:(RD)"]);
+            NoRight { path: path.to_path_buf() }
+        };
+        assert_eq!(std::fs::read(path).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "{}", path.display());
+        denied
+    }
+
+    #[cfg(windows)]
+    fn icacls(path: &std::path::Path, args: &[&str]) {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("icacls").arg(path).args(args).creation_flags(0x0800_0000).output().expect("icacls must run");
+        assert!(out.status.success(), "icacls failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[cfg(all(test, windows))]
+impl Drop for NoRight {
+    fn drop(&mut self) {
+        NoRight::icacls(&self.path, &["/remove:d", "*S-1-1-0"]);
+    }
+}
+
 /// A database in its own [`TestDir`]; the connection closes before the folder is removed.
 #[cfg(test)]
 pub struct TestConn {
