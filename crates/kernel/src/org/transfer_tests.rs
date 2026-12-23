@@ -496,6 +496,8 @@ fn only_what_allows_more_is_marked() {
     assert_eq!(changes(&org("/positions/1/grants/writeScope", &json!(["src/ui/"])), &inner)[0]["fields"][0]["wider"], json!(false));
 }
 
+type Edit = Box<dyn Fn(&mut Value)>;
+
 /// The one field that differs when `edit` is made to `base`: its name, and whether it is marked.
 fn marked(base: &Value, edit: &dyn Fn(&mut Value)) -> (String, bool) {
     let mut next = base.clone();
@@ -531,7 +533,7 @@ fn ranks_pay_and_reporting_lines_are_marked() {
     let (rank, codex, gemini) = ("/positions/1/rank", "/members/1/positionId", "/members/2/positionId");
     let (codex_to, gemini_to) = ("/members/1/reportsTo", "/members/2/reportsTo");
     // what, before, the edit, marked with both rules off, marked with both on
-    let cases: Vec<(&str, &Value, Box<dyn Fn(&mut Value)>, bool, bool)> = vec![
+    let cases: Vec<(&str, &Value, Edit, bool, bool)> = vec![
         ("a higher rank", &base, Box::new(put(rank, json!(2))), true, true),
         ("a lower rank", &base, Box::new(put(rank, json!(8))), false, true),
         ("to a higher position", &base, Box::new(put(codex, high)), true, true),
