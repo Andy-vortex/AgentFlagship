@@ -958,9 +958,16 @@ test('kernelFileLine、outsideMessage、unknownMessage: 包内的写明在包内
     assert.equal(unknownMessage([inside, kernel], '/opt/app', platform), `没拿到内核的可执行文件路径，没法核对它是否在被测的包里：PID=7（${platform}）${why}（包在 /opt/app）`);
   }
   // Why the path could not be read comes from the reader itself.
-  const denied = (file) => { throw Object.assign(new Error(file), { code: 'EACCES' }); };
-  const [entry] = listSystemProcesses('linux', { proc: { readdirSync: () => ['7'], readFileSync: (file) => (file.endsWith('/status') ? 'Name:\tk\nPPid:\t1\n' : 'k\0'), readlinkSync: denied } });
-  assert.equal(entry.pathError, 'EACCES');
+  for (const [code, why] of [
+    ['EACCES', '没有权限读 /proc/7/exe（EACCES）'],
+    ['EIO', '读 /proc/7/exe 出错（EIO）'],
+    ['ENOENT', '/proc/7/exe 不存在，进程已退出'],
+    ['ESRCH', '/proc/7/exe 不存在，进程已退出'],
+  ]) {
+    const refused = (file) => { throw Object.assign(new Error(file), { code }); };
+    const [entry] = listSystemProcesses('linux', { proc: { readdirSync: () => ['7'], readFileSync: (file) => (file.endsWith('/status') ? 'Name:\tk\nPPid:\t1\n' : 'k\0'), readlinkSync: refused } });
+    assert.equal(locateKernel(entry, { packageDir: '/opt/app', platform: 'linux', realpath: notThere }).why, why);
+  }
 });
 
 test('listSystemProcesses: 路径里的中文、空格和其他字母原样读回，包内包外都认对', () => {
@@ -973,7 +980,9 @@ test('listSystemProcesses: 路径里的中文、空格和其他字母原样读�
   };
   const mac = (_command, _args, options) => {
     const text = files.darwin.map((file, i) => `  ${7 + i}     1 ${file}\n`).join('');
-    return options.env.LC_ALL === 'en_US.UTF-8' && options.env.PATH === process.env.PATH ? text : garbled(text);
+    // All of it: PATH too, which Windows may spell Path.
+    const inherited = Object.keys(process.env).every((key) => key === 'LC_ALL' || options.env[key] === process.env[key]);
+    return options.env.LC_ALL === 'en_US.UTF-8' && inherited ? text : garbled(text);
   };
   const files = {
     win32: ['C:\\用户\\测试 目录 é\\app\\resources\\kernel\\agentflagship-kernel.exe', 'C:\\用户\\测试 目录 è\\app\\agentflagship-kernel.exe'],

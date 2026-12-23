@@ -537,8 +537,8 @@ function listLinuxProcesses({ proc = fs }) {
       try {
         executablePath = proc.readlinkSync(`/proc/${pid}/exe`);
       } catch (error) {
-        // Permission or race; fall back to cmdline/comm. That it ended (ENOENT) needs no mark.
-        if (error?.code !== 'ENOENT') pathError = error?.code ?? String(error);
+        // Permission or race; fall back to cmdline/comm. That it ended (ENOENT, ESRCH) needs no mark.
+        if (error?.code !== 'ENOENT' && error?.code !== 'ESRCH') pathError = error?.code ?? String(error);
       }
       let command = '';
       try {
