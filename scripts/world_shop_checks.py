@@ -465,7 +465,7 @@ def bursts(s):
     cdp.detach()
     # A key held on through the result: 现在换上 has the focus then, and is not pressed.
     s.open('apparel')
-    s.tid('shop-search').fill('紫色')
+    s.tid('shop-search').fill('')
     page.locator('[data-testid=shop-item][data-status=buyable]').first.get_by_test_id('shop-buy').click()
     s.not_on_money('before a key held on'); s.go_confirm()
     s.hold_key('Enter', 1.0)
