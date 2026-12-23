@@ -62,7 +62,7 @@ fn assert_told(message: &str) {
     for part in ["没有开始", "项目没有任何改动", "方案还在", "再批准一次"] {
         assert!(message.contains(part), "{part} missing: {message}");
     }
-    for word in ["内部副本", "基线", "sha", "SHA", "不一致", "重新规划", "HEAD"] {
+    for word in ["内部副本", "核对不上", "基线", "sha", "SHA", "不一致", "重新规划", "HEAD"] {
         assert!(!message.contains(word), "{word}: {message}");
     }
 }
@@ -148,6 +148,31 @@ async fn a_local_folder_is_not_approved_without_an_answer_either() {
     drop(silence);
     f.approve("plan_a").await.unwrap();
     assert_eq!(f.run("run_plan_a").await.unwrap()["phase"], "RUNNING");
+    f.end().await;
+}
+
+/// The other answer: git did say where the copy is, and it is not where it was just brought to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_moved_is_told_as_that_and_not_as_silence() {
+    let f = Fixture::new("moved-local").await;
+    f.card("plan_a", json!({})).await;
+    let (here, mirror) = (in_dir(&f.mirror, &["--symbolic-full-name"]), f.mirror.clone());
+    let moved = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = moved.clone();
+    // Pretends nothing: the real git answers, after someone else committed to the copy.
+    let rule = pretend(End::TimedOut, move |s: &Spec| {
+        if here(s) {
+            let args = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"];
+            assert!(std::process::Command::new("git").current_dir(&mirror).args(args).status().unwrap().success());
+            seen.fetch_add(1, Ordering::SeqCst);
+        }
+        false
+    });
+    let refused = f.approve("plan_a").await.expect_err("approved against a copy that moved");
+    assert_eq!((moved.load(Ordering::SeqCst), rule.hits()), (1, 0));
+    assert!(refused.contains("核对不上") && !refused.contains("时限") && !refused.contains(SILENT), "{refused}");
+    assert_nothing_started(&f, "plan_a").await;
+    drop(rule);
     f.end().await;
 }
 
