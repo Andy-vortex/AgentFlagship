@@ -67,6 +67,8 @@ export interface Spot extends Vec2 {
   way: Vec2[];
   /** A place found for a wheelchair (logic/wheelRoom.ts): it stops exactly here. */
   parked?: boolean;
+  /** In the aisle behind the chairs, where a wheelchair has room only along it. */
+  aisle?: boolean;
 }
 
 export interface DeskSlot extends Vec2 { row: number; col: number }

@@ -146,7 +146,7 @@ export function wanderSpots(plan: OfficePlan): Spot[] {
     out.push({ x: k.x, z: round(z), kind: 'waiting', pose: 'stand', rotationY: Math.PI / 2, way: [] });
   }
   for (let x = k.x + step * 2; x <= k.aisleEndX + 1e-6; x += step) {
-    out.push({ x: round(x), z: k.aisleZ, kind: 'waiting', pose: 'stand', rotationY: Math.PI, way: [{ x: k.x, z: k.aisleZ }] });
+    out.push({ x: round(x), z: k.aisleZ, kind: 'waiting', pose: 'stand', rotationY: Math.PI, way: [{ x: k.x, z: k.aisleZ }], aisle: true });
   }
   return out;
 }

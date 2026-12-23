@@ -54,15 +54,17 @@ const BESIDE = 0.34;
  */
 export function wheeledSpot(spot: Spot): Spot {
   if (spot.parked) return spot;
+  // Come in forwards and stay like that.
+  if (spot.aisle) return { ...spot, pose: 'sit', rotationY: Math.PI / 2 };
   const front = spot.way[0];
   if (spot.pose === 'stand' && spot.kind === 'coffee') {
     return { ...spot, pose: 'sit', x: spot.x + OFF_THE_BAR * Math.sin(spot.rotationY), z: spot.z + OFF_THE_BAR * Math.cos(spot.rotationY) };
   }
   if (spot.pose === 'stand' && spot.kind === 'desk') {
     // A visit stands beside the chair and leaves by the aisle; a hand-over is in the aisle already. There is no room to
-    // turn round in it: they come in forwards and stop on the near side, with the colleague ahead of them.
+    // turn round in it: they come in forwards and stop right behind the colleague, the handles between two chairs.
     const visit = front && Math.abs(front.x - spot.x) < 1e-6;
-    return { ...spot, pose: 'sit', x: visit ? spot.x - 2 * BESIDE : spot.x, z: visit ? front.z : spot.z, rotationY: Math.PI / 2 };
+    return { ...spot, pose: 'sit', x: visit ? spot.x - BESIDE : spot.x, z: visit ? front.z : spot.z, rotationY: Math.PI / 2 };
   }
   if (spot.pose === 'sit' && spot.kind !== 'desk' && front) {
     const [dx, dz] = [front.x - spot.x, front.z - spot.z];

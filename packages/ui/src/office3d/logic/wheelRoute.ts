@@ -89,10 +89,10 @@ const COST = { back: 0.08, graze: 0.25, wheels: 1.5, close: 0.1 } as const;
 const CLOSE = 0.05;
 /** Kept from everybody, so that rounding between two poses of a way takes nothing away; an aisle has this much. */
 export const SKIN = 0.004;
-/** The search gives up after this many poses; the largest office takes a fifth of it. */
+/** The search gives up after this many poses. Most ways take a tenth of it; from the lounge in beside the far desk takes most. */
 const MOST = 30_000;
 /** How much more the way ahead counts than the way so far: a little longer a way, found in a fraction of the time. */
-const KEEN = 1.8;
+const KEEN = 3;
 const SLICE = 50;
 /** From this near (and from the start) the end is tried directly: turn, straight, turn. */
 const DIRECT = 1.2;
@@ -201,8 +201,10 @@ export function* searchRoute(from: Pose, to: Pose, foot: Foot, others: readonly 
 
   /** What it costs to get from one pose to the next while turning; looked at more closely beside others. */
   const turning = (a: Pose, b: Pose): number => {
-    const c = Math.max(cost(b), cost(between(a, b, 0.5)));
-    return c === 0 || c === Infinity ? c : Math.max(c, cost(between(a, b, 0.25)), cost(between(a, b, 0.75)));
+    let c = Math.max(cost(b), cost(between(a, b, 0.5)));
+    // A corner can come into somebody and out again within a tenth of a turn.
+    if (c > 0 || cost(a) > 0) for (let i = 1; i < 20 && c < Infinity; i++) if (i !== 10) c = Math.max(c, cost(between(a, b, i / 20)));
+    return c;
   };
 
   // How far it is to the end for a mere point, round what is in the way: what the search goes by.
@@ -274,7 +276,7 @@ export function* searchRoute(from: Pose, to: Pose, foot: Foot, others: readonly 
       for (let i = 1; i <= n; i++) legs.push({ x: p.x + ((to.x - p.x) * i) / n, z: p.z + ((to.z - p.z) * i) / n, heading: first });
       turn(first, last, { x: to.x, z: to.z });
       let sum = SPIN * (Math.abs(first - p.heading) + Math.abs(last - first)) + d * (back ? 1 + COST.back / STEP : 1);
-      for (const leg of legs) if ((sum += cost(leg) / 3) >= (found?.cost ?? Infinity)) break;
+      for (const [i, leg] of legs.entries()) if ((sum += turning(legs[i - 1] ?? p, leg) / 3) >= (found?.cost ?? Infinity)) break;
       if (sum < (found?.cost ?? Infinity)) found = { legs, cost: sum };
     }
     return found;

@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { wheeledSpot } from '../../src/office3d/logic/aids.ts';
 import { demoTeam } from '../../src/office3d/logic/demoTeam.ts';
-import { doorSpot, handoffSpot } from '../../src/office3d/logic/handoff.ts';
-import { visitSpot } from '../../src/office3d/logic/idle.ts';
+import { doorSpot, handoffSpot, walkMs } from '../../src/office3d/logic/handoff.ts';
+import { IDLE_DWELL_MS, visitSpot, wanderSpots } from '../../src/office3d/logic/idle.ts';
 import type { Spot } from '../../src/office3d/logic/layout.ts';
 import { memberZoneOf } from '../../src/office3d/logic/members.ts';
 import { createOfficePlanner, type OfficeLevel, type OfficePlan } from '../../src/office3d/logic/officePlan.ts';
@@ -55,6 +55,7 @@ function office(level: OfficeLevel, wheeled: ReadonlySet<string>, moves: readonl
   });
   const found: string[] = [];
   let far = 0;
+  const cutShort: string[] = [];
   const waited = new Map<string, number>();
   let unplanned = 0;
   const todo = [...moves];
@@ -62,7 +63,9 @@ function office(level: OfficeLevel, wheeled: ReadonlySet<string>, moves: readonl
     const now = f / 60;
     for (const m of todo.filter(m => m.at <= now)) {
       todo.splice(todo.indexOf(m), 1);
-      traffic.aim(all.find(o => o.id === m.id)!, at(m.id, m.to(homes, plan)), wheeled.has(m.id), false);
+      const one = all.find(o => o.id === m.id)!;
+      if (one.asked || one.state.walk) cutShort.push(m.id);
+      traffic.aim(one, at(m.id, m.to(homes, plan)), wheeled.has(m.id), false);
     }
     for (const o of all) {
       const before = { ...o.state.pos };
@@ -76,11 +79,12 @@ function office(level: OfficeLevel, wheeled: ReadonlySet<string>, moves: readonl
       if (hit) found.push(`${now.toFixed(2)} s: ${a.id} (${a.state.pos.x.toFixed(2)}, ${a.state.pos.z.toFixed(2)}) and ${b.id} (${b.state.pos.x.toFixed(2)}, ${b.state.pos.z.toFixed(2)})`);
     }
   }
-  return { all, one: (id: string) => all.find(o => o.id === id)!, homes, plan, found, far, waited, unplanned, squeezed: traffic.squeezed };
+  return { all, one: (id: string) => all.find(o => o.id === id)!, homes, plan, found, far, cutShort, waited, unplanned, squeezed: traffic.squeezed };
 }
 
 function nobodyTouched(name: string, r: ReturnType<typeof office>, moves: readonly Move[]) {
   assert.deepEqual(r.found.slice(0, 5), [], `${name}: ${r.found.length} times in somebody`);
+  assert.deepEqual(r.cutShort, [], `${name}: they got there before they went back`);
   assert.equal(r.squeezed, 0, `${name}: there was a way each time`);
   assert.equal(r.unplanned, 0, `${name}: a wheelchair looks for its way before it sets off`);
   // The fastest anybody walks is well under this in a picture: nobody jumps.
@@ -107,8 +111,21 @@ const ROUTES: ReadonlyArray<readonly [name: string, level: OfficeLevel, wheeled:
   ['along the whole aisle behind the others at their desks, and back', 1, ['claude'], there('claude', toHandOver('codebuddy')), 28],
   ['between two rows from one desk to another, and back', 1, ['amp'], there('amp', toHandOver('codebuddy')), 28],
   ['out of the aisle of the largest office, and back', 6, ['crush'], there('crush', toHandOver('claude')), 28],
+  ['past the corner of a colleague at the end of a row', 1, ['cline'], [{ id: 'cline', at: 0.1, to: toHandOver('warp') }], 14],
+  ['out of the first row and into the next, past the colleague at its head', 1, ['aider'], [{ id: 'aider', at: 0.1, to: toHandOver('crush') }], 18],
 ];
-for (const [name, level, wheeled, moves, seconds] of ROUTES) {
+const toStroll = (x: number) => (_: Homes, plan: OfficePlan) => wanderSpots(plan).filter(s => s.aisle).reduce((a, b) => (Math.abs(b.x - x) < Math.abs(a.x - x) ? b : a));
+const MORE: typeof ROUTES = [
+  ['home again out of the first aisle, past the head of the row', 1, ['qwen'], there('qwen', toHandOver('claude')), 28],
+  ['from the lounge to a colleague at the head of a row', 4, ['iflow'], there('iflow', toVisit('kimi')), 26],
+  ['from the lounge in beside the far desk', 2, ['grok'], there('grok', toVisit('crush'), 20), 40],
+  ['a stroll that ends in the aisle right behind somebody', 1, ['droid'], there('droid', toStroll(0.8)), 24],
+  ['from the board into the first aisle, along the one line where there is room', 1, ['gemini'], there('gemini', toHandOver('aider')), 28],
+  ['in behind the last colleague of a row', 1, ['cursor'], there('cursor', toHandOver('codebuddy')), 28],
+  ['a stroll along the corridor, past the sofa', 1, ['goose'], there('goose', (_, plan) => wanderSpots(plan).find(s => s.z === 1.42)!), 28],
+  ['across two aisles', 1, ['kimi'], there('kimi', toHandOver('cline')), 30],
+];
+for (const [name, level, wheeled, moves, seconds] of [...ROUTES, ...MORE]) {
   test(`a wheelchair goes through nobody: ${name}`, () => {
     nobodyTouched(name, office(level, new Set(wheeled), moves, seconds), moves);
   });
@@ -149,6 +166,16 @@ test('on foot they go round a wheelchair that stands where they always walk', ()
   traffic.leave(other);
   traffic.aim(walker, from, false, false);
   assert.ok(walker.state.walk && !walker.state.walk.route, 'it is gone: straight on, at once');
+});
+
+test('a wheelchair that drops by gets there before the visit is over, although it goes round others', () => {
+  for (const [id, host] of [['cursor', 'crush'], ['codex', 'crush'], ['droid', 'crush'], ['grok', 'cline']]) {
+    const { homes } = office(1, new Set([id]), [], 0.02);
+    // The timetable (logic/idle.ts) counts the way on foot and sends them home again after the visit.
+    const until = (walkMs(homes.get(id)!, visitSpot(homes.get(host)!)) + IDLE_DWELL_MS.visit) / 1000;
+    const one = office(1, new Set([id]), [{ id, at: 0, to: toVisit(host) }], until).one(id);
+    assert.ok(!one.asked && !one.state.walk, `${id} is beside ${host} after ${until.toFixed(1)} s`);
+  }
 });
 
 /** A wheelchair at the board that wants to go straight along it, and somebody on foot who is not there yet. */
