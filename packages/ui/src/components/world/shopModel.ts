@@ -26,7 +26,7 @@ export const SHOP_TABS: ReadonlyArray<{ id: ShopTab; label: string; note: string
   { id: 'furniture', label: '家具', note: '家具由公司金库付，买后进仓库，可在「布置办公室」里摆放。' },
   { id: 'decor', label: '装修', note: '装修由公司金库付，买后可以马上换上，也能在「布置办公室」里换回默认。' },
   { id: 'room', label: '扩建', note: '扩建由公司金库付，要按顺序一档一档解锁。' },
-  { id: 'facility', label: '设施', note: '设施由公司金库付，是整个办公室一起用的。' },
+  { id: 'facility', label: '设施', note: '设施由公司金库付，是整个办公室一起用的；买了就出现在房间里，歇着的人会自己去用。' },
   { id: 'pet', label: '宠物', note: '宠物由公司金库付，是整个办公室的。' },
 ];
 

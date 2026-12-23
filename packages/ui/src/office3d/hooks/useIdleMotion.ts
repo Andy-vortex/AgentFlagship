@@ -1,22 +1,26 @@
-// Feeds the idle schedule (logic/idle.ts) into the scene: resting people get a different spot while an
-// idle action runs, and Person walks there and back by itself. Also starts the head shake when a member
+// Feeds the idle schedule (logic/idle.ts, and the day around it: logic/routine.ts) into the scene: resting people get
+// a different spot, a pose and something to hold while an idle action runs, and Person walks there and back by itself. Also starts the head shake when a member
 // enters rework or fails (design 2.3). Wakes up only at the moments the schedule changes (a timer, not a
 // render loop), and hands back the very same `people` array when nothing changes, so a still office
 // renders nothing. Also says when the door leaf stands open (block WU6b: somebody comes in or goes out).
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { doorOpenAt, doorOverride, episodeEnd, episodeOverride, episodesBetween, handoffArrival, nextEpisodeChange, shownEpisodeViews, type Episode } from '../logic/handoff.ts';
-import { idlePlan, idleTargets, nextIdleChange, type IdleMember } from '../logic/idle.ts';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ENTER_DOOR_MS, PICK_MS, PRINT_MS, doorOpenAt, doorOverride, doorSpot, episodeEnd, episodeOverride, episodesBetween, handoffArrival, nextEpisodeChange, shownEpisodeViews, walkMs, withStops, type Episode } from '../logic/handoff.ts';
+import type { HabitId } from '../logic/habits.ts';
 import type { Spot } from '../logic/layout.ts';
+import { clockOverride } from '../logic/lighting.ts';
+import { benchOverride } from '../logic/demoTeam.ts';
+import { routineAt, type RoutineGesture, type RoutineInput, type RoutineMember, type RoutineView } from '../logic/routine.ts';
+import { ForwardClock, RoutineLog } from '../logic/routineLog.ts';
 import type { OfficeMember } from '../logic/members.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import type { ScenePerson } from '../scene/OfficeCanvas';
-import { CLIPS, emoteForPhaseChange, playEmote } from '../scene/personMotion';
+import { CLIPS, emoteForPhaseChange, playEmote, type Emote } from '../scene/personMotion';
 
 /**
  * Test-only: a whole number of milliseconds on `window.__AO_OFFICE3D_IDLE_CLOCK__`, set before the view
  * opens, starts the idle schedule's clock at that time (it then runs at real speed) and skips the warm-up,
  * so a browser check can see an idle walk without waiting minutes. Same kind of page global as the light
- * clock; nothing from the kernel, storage or the URL is read into it. Unset, the schedule runs on Date.now().
+ * clock; nothing from the kernel, storage or the URL is read into it. Unset, the schedule runs on Date.now(), except that it never goes back (logic/routineLog.ts).
  */
 export function idleClockOverride(globalObject: unknown): number | null {
   const v = (globalObject as { __AO_OFFICE3D_IDLE_CLOCK__?: unknown } | undefined)?.__AO_OFFICE3D_IDLE_CLOCK__;
@@ -29,31 +33,61 @@ export function idleClockOverride(globalObject: unknown): number | null {
  */
 class IdleClock {
   readonly fixed: boolean;
+  private readonly system = new ForwardClock(Date.now);
   private readonly base: number | null;
   private readonly t0: number;
   private readonly since = new Map<string, number>();
+  private readonly working = new Map<string, number>();
+  /** Light fixed to an hour of the day by the page switch: the day began this long before the clock's start. */
+  private readonly fixedDay: number | null;
 
-  constructor(base: number | null) {
+  /** Benchmark mode (__AO_OFFICE3D_BENCH__): the clock stands still, so every frame has the same people in the same places. */
+  readonly still: boolean;
+  /** What is under way, so nobody is called back because somebody else got work; none on a clock that stands still. */
+  readonly log: RoutineLog | undefined;
+
+  constructor(base: number | null, minutes: number | null, still = false) {
     this.base = base;
+    this.still = still;
     this.fixed = base !== null;
+    this.log = still ? undefined : new RoutineLog(this.fixed);
     this.t0 = performance.now();
+    this.fixedDay = minutes === null ? null : this.now() - minutes * 60_000;
+  }
+
+  /** The last local midnight before `t`. */
+  dayStart(t: number): number {
+    return this.fixedDay ?? this.system.dayStart(t);
   }
 
   now(): number {
-    return this.base === null ? Date.now() : this.base + Math.round(performance.now() - this.t0);
+    return this.base === null ? this.system.now() : this.still ? this.base : this.base + Math.round(performance.now() - this.t0);
   }
 
   /** Records first sightings of resting members, forgets the others; returns the warm-up start per id. */
   restingSince(resting: ReadonlySet<string>): ReadonlyMap<string, number> {
+    return this.track(this.since, resting);
+  }
+
+  /** The same for members at work without a break (the stretch of logic/routine.ts). */
+  workingSince(working: ReadonlySet<string>): ReadonlyMap<string, number> {
+    return this.track(this.working, working);
+  }
+
+  private track(since: Map<string, number>, now: ReadonlySet<string>): ReadonlyMap<string, number> {
     const t = this.now();
-    for (const id of [...this.since.keys()]) if (!resting.has(id)) this.since.delete(id);
-    for (const id of resting) if (!this.since.has(id)) this.since.set(id, t);
-    return new Map(this.since);
+    for (const id of [...since.keys()]) if (!now.has(id)) since.delete(id);
+    for (const id of now) if (!since.has(id)) since.set(id, t);
+    return new Map(since);
   }
 }
 
-function targetsKey(targets: ReadonlyMap<string, Spot>): string {
-  return [...targets].map(([id, s]) => `${id}@${s.x},${s.z}`).join('|');
+const GESTURE_CLIP: Readonly<Record<RoutineGesture, Emote>> = { reach: CLIPS.wave, pick: CLIPS.pickUp, nod: CLIPS.yes };
+
+function routineKey(view: RoutineView): string {
+  return [
+    ...[...view.spots].map(([id, s]) => `${id}@${s.x},${s.z}`), ...[...view.acts].map(([id, a]) => `${id}:${a}`), ...[...view.props].map(([id, p]) => `${id}+${p}`),
+  ].join('|');
 }
 
 interface EpisodeTrack {
@@ -71,6 +105,11 @@ interface EpisodeTrack {
 export interface IdleOptions {
   /** False with reduced motion, a hidden view or the lowest picture quality. */
   enabled: boolean;
+  /** What each member likes to do while resting (logic/habits.ts), and their own desk. */
+  habits: ReadonlyMap<string, HabitId>;
+  desks: ReadonlyMap<string, Spot>;
+  /** A pet is out in the office (hooks/usePetsOut.ts). */
+  pets: boolean;
 }
 
 export interface IdleMotion {
@@ -84,22 +123,24 @@ export function useIdleMotion(
   people: readonly ScenePerson[],
   members: readonly OfficeMember[],
   plan: OfficePlan,
-  { enabled }: IdleOptions,
+  { enabled, habits, desks, pets }: IdleOptions,
 ): IdleMotion {
-  const [clock] = useState(() => new IdleClock(typeof window === 'undefined' ? null : idleClockOverride(window)));
+  const [clock] = useState(() => (typeof window === 'undefined' ? new IdleClock(null, null) : new IdleClock(idleClockOverride(window), clockOverride(window), benchOverride(window))));
   const [now, setNow] = useState(() => clock.now());
 
-  const idleMembers = useMemo<IdleMember[]>(() => {
+  const idleMembers = useMemo<RoutineMember[]>(() => {
     const byId = new Map(members.map(m => [m.id, m]));
     const inView = people.flatMap(p => {
       const m = byId.get(p.id);
       return m ? [{ p, m }] : [];
     });
     const since = clock.restingSince(new Set(inView.filter(({ m }) => m.activity === 'resting' && !m.phase).map(({ p }) => p.id)));
+    const working = clock.workingSince(new Set(inView.filter(({ m }) => m.activity === 'working').map(({ p }) => p.id)));
     return inView.map(({ p, m }) => ({
       id: p.id, activity: m.activity, phase: m.phase, spot: p.spot, restingSince: clock.fixed ? undefined : since.get(p.id),
+      workingSince: working.get(p.id), habit: habits.get(p.id) ?? 'chatty', desk: desks.get(p.id),
     }));
-  }, [people, members, clock]);
+  }, [people, members, clock, habits, desks]);
 
   // Episodes (logic/handoff.ts): coming in, leaving, handing a folder over. Derived from each change of
   // `members` during render (the "adjust state when a prop changes" pattern), so no effect sets state.
@@ -110,9 +151,9 @@ export function useIdleMotion(
     const previous = new Map([...track.ghosts, ...track.lastPeople]);
     const places = new Map(people.map(p => [p.id, p.spot]));
     for (const [id, p] of previous) if (!places.has(id)) places.set(id, p.spot);
-    const live = track.episodes.filter(e => t < episodeEnd(e, places));
+    const live = track.episodes.filter(e => t < episodeEnd(e, places, plan));
     const fresh = enabled
-      ? episodesBetween(track.members, members, t, new Set(live.map(e => e.id)), live.filter(e => e.kind === 'handoff').length)
+      ? withStops(episodesBetween(track.members, members, t, new Set(live.map(e => e.id)), live.filter(e => e.kind === 'handoff').length), live, plan)
       : [];
     const episodes = [...live, ...fresh];
     // Drawn walking out: members with a running leave episode who are no longer laid out.
@@ -132,9 +173,10 @@ export function useIdleMotion(
   const views = shownEpisodeViews(enabled, track.episodes, now, track.places, plan);
   const doorOpen = enabled && doorOpenAt(track.episodes, now, track.places, plan);
 
-  const schedule = useMemo(() => idlePlan({ now, plan, members: idleMembers, enabled }), [now, plan, idleMembers, enabled]);
-  const targets = idleTargets(schedule, now);
-  const key = targetsKey(targets);
+  const routine = useCallback((t: number): RoutineInput => ({ now: t, plan, members: idleMembers, enabled: enabled && (clock.fixed || !clock.still), dayStart: clock.dayStart(t), pets }), [plan, idleMembers, enabled, clock, pets]);
+  const schedule = useMemo(() => routineAt(routine(now), clock.log), [routine, now, clock]);
+  const { spots: targets, acts, props } = schedule;
+  const key = routineKey(schedule);
 
   // Wake up at the next change of the schedule (or the next slot), never in between, and re-render only
   // when somebody's target really changes (a slot with nothing in it renders nothing). Also checks right
@@ -142,22 +184,32 @@ export function useIdleMotion(
   useEffect(() => {
     if (!enabled) return;
     let timer = 0;
-    const targetsAt = (t: number) => targetsKey(idleTargets(idlePlan({ now: t, plan, members: idleMembers, enabled }), t));
+    // The gestures of whatever goes on now (reaching for the kettle, bending down to the bowls), each at its moment.
+    const beats = new Map<string, number>();
     const check = () => {
       const t = clock.now();
-      if (targetsAt(t) !== key) {
+      const view = routineAt(routine(t), clock.log);
+      if (routineKey(view) !== key) {
         setNow(t);
         return;
       }
-      const next = nextIdleChange(idlePlan({ now: t, plan, members: idleMembers, enabled }), t);
-      timer = window.setTimeout(check, Math.max(0, next - clock.now()) + 5);
+      for (const b of view.beats) {
+        const k = `${b.id}@${b.at}`;
+        if (!beats.has(k)) beats.set(k, window.setTimeout(() => playEmote(b.id, GESTURE_CLIP[b.gesture]), b.at - t));
+      }
+      timer = window.setTimeout(check, Math.max(0, view.next - clock.now()) + 5);
     };
     timer = window.setTimeout(check, 0);
-    return () => window.clearTimeout(timer);
-  }, [key, plan, idleMembers, enabled, clock]);
+    return () => {
+      window.clearTimeout(timer);
+      for (const id of beats.values()) window.clearTimeout(id);
+    };
+  }, [key, routine, enabled, clock]);
 
   // Test switches (logic/handoff.ts episodeOverride, doorOverride): hand-overs and people walking out through the
   // door, started a fixed time after the view mounts.
+  const planRef = useRef(plan);
+  useEffect(() => { planRef.current = plan; }, [plan]);
   const [forced] = useState(() => (typeof window === 'undefined' ? [] : [
     ...episodeOverride(window).map(f => ({ ...f, make: (start: number): Episode => ({ kind: 'handoff', id: f.id, to: f.to, start }) })),
     ...doorOverride(window).map(f => ({ ...f, make: (start: number): Episode => ({ kind: 'leave', id: f.id, start }) })),
@@ -166,7 +218,7 @@ export function useIdleMotion(
     if (!enabled || forced.length === 0) return;
     const timers = forced.map(f => window.setTimeout(() => {
       const t = clock.now();
-      setTrack(tr => (tr.episodes.some(e => e.id === f.id) ? tr : { ...tr, episodes: [...tr.episodes, f.make(t)] }));
+      setTrack(tr => (tr.episodes.some(e => e.id === f.id) ? tr : { ...tr, episodes: [...tr.episodes, ...withStops([f.make(t)], tr.episodes, planRef.current)] }));
       setNow(t);
     }, f.afterMs));
     return () => { for (const t of timers) window.clearTimeout(t); };
@@ -182,8 +234,8 @@ export function useIdleMotion(
       if (sep < 0 || !active.has(k.slice(0, sep + 1))) playedEmotes.current.delete(k);
     }
     if (!enabled || track.episodes.length === 0) return;
-    const playOnce = (e: Episode, who: string, emote: typeof CLIPS.wave | typeof CLIPS.pickUp | typeof CLIPS.yes) => {
-      const k = `${e.kind}:${e.id}:${e.start}:${emote}`;
+    const playOnce = (e: Episode, who: string, emote: typeof CLIPS.wave | typeof CLIPS.pickUp | typeof CLIPS.yes, step = '') => {
+      const k = `${e.kind}:${e.id}:${e.start}:${emote}${step}`;
       if (playedEmotes.current.has(k)) return;
       playedEmotes.current.add(k);
       playEmote(who, emote);
@@ -195,7 +247,15 @@ export function useIdleMotion(
     for (const e of track.episodes) {
       if (e.start + 50 >= t0 && e.start <= t0) {
         if (e.kind === 'enter') playOnce(e, e.id, CLIPS.wave);
-        if (e.kind === 'handoff') playOnce(e, e.id, CLIPS.pickUp);
+        if (e.kind === 'handoff' && !e.via) playOnce(e, e.id, CLIPS.pickUp);
+      }
+      // At the printer the paper is taken out, at the front desk a hand goes up.
+      const home = track.places.get(e.id);
+      if (e.kind !== 'leave' && e.via && home) {
+        const at = e.kind === 'enter' ? e.start + ENTER_DOOR_MS + walkMs(doorSpot(plan), e.via) + 300 : e.start + PICK_MS + walkMs(home, e.via) + PRINT_MS / 3;
+        const step = e.kind === 'enter' ? 'desk' : 'printer';
+        const stop = () => playOnce(e, e.id, CLIPS.wave, step);
+        if (at > t0) timers.push(window.setTimeout(stop, at - t0));
       }
       if (e.kind === 'handoff') {
         const arrive = handoffArrival(e, track.places);
@@ -227,12 +287,14 @@ export function useIdleMotion(
 
   const viewKey = [...views].map(([id, v]) => `${id}@${v.spot.x},${v.spot.z}${v.carrying ? '+' : ''}`).join('|');
   const shown = useMemo(() => {
-    if (targets.size === 0 && views.size === 0) return people;
+    if (key === '' && views.size === 0) return people;
     const out = people.map(p => {
       const v = views.get(p.id);
       if (v) return { ...p, spot: v.spot, working: false, carrying: v.carrying };
       const spot = targets.get(p.id);
-      return spot ? { ...p, spot, working: false } : p;
+      const act = acts.get(p.id);
+      const prop = props.get(p.id);
+      return spot || act || prop ? { ...p, spot: spot ?? p.spot, working: p.working && !spot && !act, act, prop } : p;
     });
     // Leaving members are drawn walking to the door until their episode ends.
     for (const [id, ghost] of track.ghosts) {
@@ -240,7 +302,7 @@ export function useIdleMotion(
       if (v && !out.some(p => p.id === id)) out.push({ ...ghost, spot: v.spot, working: false });
     }
     return out;
-    // `targets` and `views` are rebuilt each render; `key` and `viewKey` say when they really changed.
+    // `targets`, `acts`, `props` and `views` are rebuilt each render; `key` and `viewKey` say when they really changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [people, key, viewKey, track.ghosts]);
   return { people: shown, doorOpen };
