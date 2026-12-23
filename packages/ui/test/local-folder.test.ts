@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import React from 'react';
 import type { AgentInfo, LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectReport, LocalProjectVolume, ThreadNode } from '@agent-office/shared';
 import { LOCAL_PROJECT_PROBLEM_CODES } from '@agent-office/shared/local-projects';
 import type { LocalFolderApi } from '../src/localFolder/api.ts';
@@ -9,6 +10,7 @@ import {
   problemText, progressShare, progressText, projectAt, projectLabel, remainingText, reportChange, ruleText, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
 } from '../src/localFolder/model.ts';
 import { createPressGate } from '../src/components/world/pressGate.ts';
+import { usePressGate } from '../src/components/world/usePressGate.ts';
 import { createLocalFolderStore } from '../src/localFolder/store.ts';
 import { plainGitStart } from '../src/utils/gitStartText.ts';
 import { memberPresence } from '../src/utils/teamVoice.ts';
@@ -191,6 +193,56 @@ test('one press of a key takes one step: neither held down nor sent again does i
   gate.up(' ', 'answer');
   gate.up('Enter', 'answer');
   assert.equal(gate.down('Enter', false, 'answer'), true, 'let go and pressed again');
+});
+
+/** Runs `usePressGate` for real on one button, without a page: `press` tells whether the button did something. */
+function gatedButton(gated: boolean) {
+  class FakeElement {
+    contains(other: unknown) { return other === this; }
+    closest() { return this; }
+  }
+  const page = globalThis as unknown as Record<string, unknown>;
+  const before = { window: page.window, Element: page.Element };
+  const listeners = new Map<string, ((e: unknown) => void)[]>();
+  page.Element = FakeElement;
+  page.window = { addEventListener: (type: string, on: (e: unknown) => void) => listeners.set(type, [...(listeners.get(type) ?? []), on]) };
+  const button = new FakeElement();
+  const internals = (React as unknown as Record<string, { ReactCurrentDispatcher: { current: unknown } }>).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED;
+  internals.ReactCurrentDispatcher.current = { useEffect: (run: () => void) => { run(); } };
+  try {
+    if (gated) usePressGate({ current: button as unknown as HTMLElement });
+  } finally {
+    internals.ReactCurrentDispatcher.current = null;
+  }
+  const send = (type: 'keydown' | 'keyup', target: unknown, repeat = false) => {
+    let stopped = false;
+    const stop = () => { stopped = true; };
+    for (const on of listeners.get(type) ?? []) on({ key: 'Enter', repeat, target, isComposing: false, preventDefault: stop, stopPropagation: stop });
+    return !stopped;
+  };
+  return { button, elsewhere: new FakeElement(), send, done: () => Object.assign(page, before) };
+}
+
+test('Enter held down on 取消 or 收起 does nothing on the button of the title bar that gets the focus back', () => {
+  const read = (rel: string) => readFileSync(new URL('../src/components/' + rel, import.meta.url), 'utf8');
+  for (const [file, id] of [
+    ['TopBar.tsx', 'topbar-open-workspace-button'], ['LocalFolderDialog.tsx', 'local-import-pill'],
+    ['ProjectWorkbench.tsx', 'project-overview'], ['world/WalletChip.tsx', 'wallet-chip'],
+  ]) {
+    const source = read(file);
+    const ref = new RegExp(`<button\\s+ref=\\{(\\w+)\\}\\s+type="button"\\s+data-testid="${id}"`).exec(source)?.[1];
+    const { button, elsewhere, send, done } = gatedButton(Boolean(ref) && new RegExp(`^  usePressGate\\(${ref}\\);$`, 'm').test(source));
+    try {
+      send('keydown', elsewhere);
+      assert.equal(send('keydown', button, true), false, `${id}: the key that closed the panel repeats`);
+      assert.equal(send('keydown', button), false, `${id}: sent again without saying so`);
+      send('keyup', button);
+      assert.equal(send('keydown', button), true, `${id}: a press of its own`);
+      assert.equal(send('keydown', button, true), false, `${id}: and only once`);
+    } finally {
+      done();
+    }
+  }
 });
 
 test('a folder left out by mistake can be brought back', () => {

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { FolderOpen } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { isElectronDesktop, pickWorkspaceDirectory } from '../utils/desktop';
@@ -9,6 +9,7 @@ import { useLocalFolders } from '../localFolder';
 import { useShownWorldName } from './world/useShownWorldName';
 import { WORLD_NAME_FALLBACK } from './world/worldName';
 import { WalletChip } from './world/WalletChip';
+import { usePressGate } from './world/usePressGate.ts';
 
 /** The small world's name (settings → 小世界 → 办公室); "AgentFlagship" without one. */
 const WorldNameLabel: React.FC = () => {
@@ -33,6 +34,9 @@ const WorldNameLabel: React.FC = () => {
 export const TopBar: React.FC = () => {
   const bootstrapped = useOfficeStore((s) => s.bootstrapped);
   const inElectron = isElectronDesktop();
+  const openButton = useRef<HTMLButtonElement>(null);
+  // Putting the import panel away by key brings the focus back here: the same press does not ask for a folder again.
+  usePressGate(openButton);
   const pick = async () => {
     const dir = await pickWorkspaceDirectory();
     if (dir) await useLocalFolders.getState().pick(dir);
@@ -46,6 +50,7 @@ export const TopBar: React.FC = () => {
       <WalletChip />
       {inElectron && (
         <button
+          ref={openButton}
           type="button"
           data-testid="topbar-open-workspace-button"
           aria-label="打开本地项目目录"

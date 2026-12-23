@@ -5,6 +5,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { useWorkbench, updateBoard } from '../store/workbench';
 import { useLocalFolders } from '../localFolder';
 import { folderName, projectAt, projectLabel } from '../localFolder/model.ts';
+import { usePressGate } from './world/usePressGate.ts';
 
 function Usage({ usage: u }: { usage: ProjectCard['usage'] }) {
   const amounts = Object.entries(u.amounts).map(([key,value]) => key + ' ' + value.toFixed(5));
@@ -27,6 +28,9 @@ const LOCAL_HINT = '普通文件夹，成员在另存的一份上改';
 export function ProjectWorkbench() {
   const dialog = useRef<HTMLDialogElement>(null);
   const current = useRef<HTMLButtonElement>(null);
+  const overview = useRef<HTMLButtonElement>(null);
+  // The focus comes back here from the overview, and from a report opened there: the same press does not open it again.
+  usePressGate(overview);
   const { board, error } = useWorkbench();
   const active = useOfficeStore(s => s.activeSession);
   const sessions = useOfficeStore(s => s.sessions);
@@ -53,7 +57,7 @@ export function ProjectWorkbench() {
   };
   if (!board && !error) return null;
   return <nav data-testid="project-workbench" aria-label="项目" className="min-w-0 flex-1 flex items-center gap-1 text-ao-body">
-    <button type="button" data-testid="project-overview" title="所有项目" aria-label={pending + merges > 0 ? `所有项目，${pending + merges} 件等你处理` : '所有项目'}
+    <button ref={overview} type="button" data-testid="project-overview" title="所有项目" aria-label={pending + merges > 0 ? `所有项目，${pending + merges} 件等你处理` : '所有项目'}
       onClick={() => { dialog.current?.showModal(); void updateBoard(); }}
       className="h-7 px-2 rounded-md inline-flex items-center gap-1 text-ao-muted hover:text-ao-primary ao-btn-quiet cursor-pointer shrink-0">
       <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true"/>

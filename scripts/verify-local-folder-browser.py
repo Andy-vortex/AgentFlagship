@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
         # The desktop shell's folder picker, answered by the script.
-        page.add_init_script("window.agentOfficeDesktop = { platform: 'windows', selectWorkspaceDirectory: async () => window.__picked };")
+        page.add_init_script("window.agentOfficeDesktop = { platform: 'windows', selectWorkspaceDirectory: async () => { window.__picks = (window.__picks ?? 0) + 1; return window.__picked; } };")
         # While `held['on']`, the end of an import does not reach the page: time to put its panel away first.
         held = dict(on=False, kept=[], ids=set())
 
@@ -155,6 +155,30 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     break
             expect(page.get_by_test_id('local-folder-close')).to_be_focused()
             dialog.locator('h2').focus()
+
+        def held_close(button, landing, opened, name):
+            """Enter held down on what closes the panel: the focus goes back to `landing`, where the key only repeats."""
+            count = opened()
+            button.focus()
+            page.keyboard.down('Enter')
+            expect(landing).to_be_focused()
+            for _ in range(5):
+                page.keyboard.down('Enter')
+            page.wait_for_timeout(300)
+            assert opened() == count, f'{name}: the key held down went on to the button that got the focus back'
+            page.keyboard.up('Enter')
+
+        def clicks_on(test_id):
+            page.evaluate("""id => { window.__on = 0; document.querySelector(`[data-testid=${id}]`).addEventListener('click', () => { window.__on++; }); }""", test_id)
+
+        def ended_in_kernel(*paths):
+            """The kernel is done with these imports. How long that takes is not what is checked here; the limit only guards against a hang."""
+            for _ in range(600):
+                listed_now = {p['path']: p for p in page.kernel_get(url + 'api/local-projects').json()['projects']}
+                if all(str(p) in listed_now and not listed_now[str(p)]['progress'] for p in paths):
+                    return
+                page.wait_for_timeout(100)
+            raise AssertionError(f'the kernel is still importing: {listed_now}')
 
         def agree(button):
             """Clicks it; the hash that is sent is of the very text on the screen."""
@@ -277,6 +301,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         composer.click()
         page.keyboard.type('写到一半')
         count = len(agreed)
+        ended_in_kernel(photos, minutes)
         release()
         expect(pill).to_have_attribute('data-state', 'ask')
         expect(news).to_contain_text('需要你确认')
@@ -481,6 +506,75 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     page.keyboard.press('Escape')
                     expect(dialog).to_have_count(0)
         assert not errors, errors
+        # Closed by a key that stays down, the panel gives the focus back to a button of the title bar: that one does nothing.
+        page.set_viewport_size({'width': 1024, 'height': 720})
+        opener = page.get_by_test_id('topbar-open-workspace-button')
+        close = page.get_by_test_id('local-folder-close')
+        picks = lambda: page.evaluate('window.__picks')
+        for name, label in (('consent', '取消'), ('copying', '收起')):
+            for by_key in (False, True):
+                now['state'] = states[name]
+                page.evaluate('p => { window.__picked = p; }', where)
+                count = picks()
+                if by_key:
+                    opener.focus()
+                    page.keyboard.press('Enter')
+                else:
+                    opener.click()
+                step(states[name][0])
+                assert picks() == count + 1, f'{name}: one press asks for a folder once'
+                expect(close).to_have_text(label)
+                held_close(close, opener, picks, f'{label}, opened by {"key" if by_key else "mouse"}')
+                expect(dialog).to_have_count(0)
+                if name == 'copying':
+                    sockets[-1].send(json.dumps(dict(type='LOCAL_PROJECT_UPDATED', id=base['id'], project=None)))
+                    expect(pill).to_have_count(0)
+        # As a screen reader presses it.
+        now['state'] = states['consent']
+        opener.evaluate('e => e.click()')
+        step('consent')
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        # Two imports put away: closing the one opened from the title bar does not open the other.
+        second = '0123456789ac'
+        page.route(re.compile(f'/api/local-projects/{second}$'), answer)
+        imports = [{**states['copying'][2], 'id': i, 'path': f'D:\\{n}'} for i, n in ((base['id'], '甲'), (second, '乙'))]
+        for shown in imports:
+            now['state'] = ('running', {}, shown, None, None)
+            pick(shown['path'])
+            step('running')
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+        now['state'] = ('running', {}, imports[0], None, None)
+        pill.focus()
+        page.keyboard.press('Enter')
+        step('running')
+        expect(body).to_contain_text(imports[0]['path'])
+        expect(pill).to_contain_text('乙')
+        clicks_on('local-import-pill')
+        held_close(close, pill, lambda: page.evaluate('window.__on'), 'title bar')
+        expect(dialog).to_have_count(0)
+        for shown in imports:
+            sockets[-1].send(json.dumps(dict(type='LOCAL_PROJECT_UPDATED', id=shown['id'], project=None)))
+        expect(pill).to_have_count(0)
+        # A report opened from the overview gives the focus back to the button of the overview.
+        page.unroute('**/api/local-projects/' + real['id'], answer)
+        page.get_by_test_id('project-overview').click()
+        overview.get_by_test_id('project-card').filter(has_text=small.name).get_by_test_id('open-local-report').click()
+        step('report')
+        clicks_on('project-overview')
+        held_close(close, page.get_by_test_id('project-overview'), lambda: page.evaluate('window.__on'), 'overview')
+        expect(overview).to_be_hidden()
+        # The ledger, closed the same way, gives it back to the wallet.
+        wallet = page.get_by_test_id('wallet-chip')
+        wallet.click()
+        page.get_by_test_id('wallet-open-ledger').click()
+        clicks_on('wallet-chip')
+        held_close(page.get_by_role('button', name='关闭账本'), wallet, lambda: page.evaluate('window.__on'), 'wallet')
+        expect(page.get_by_test_id('wallet-popover')).to_have_count(0)
+        assert not errors, errors
+        print('PASS: a key held down closes the panel and does nothing on the button that gets the focus back')
+
         # The title bar with long names: how it went is always in sight, in words and in the shape of the icon.
         IN_SIGHT = """el => {
           const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
