@@ -56,6 +56,7 @@ import { ShortcutHelp } from './ui/ShortcutHelp';
 import { WardrobePanel } from './ui/WardrobePanel';
 import { ShopPanel } from '../components/world/ShopPanel';
 import { closeShop, openShop, useShopEntry, useShopHost } from '../components/world/shopEntry.ts';
+import { ROOM_BESIDE_WIDE, SHOP_WIDE } from '../components/world/shopFilter.ts';
 import { useWorldStore } from '../world/store.ts';
 import { useCompanyFurniture } from './hooks/useCompanyFurniture';
 import { useLayoutUpkeep } from './hooks/useLayoutUpkeep';
@@ -135,6 +136,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const shopOpen = useShopEntry(s => s.shopOpen) && worldReady;
   const tryMember = useShopEntry(s => (s.shopOpen ? s.tryMember : null));
   const [arrangePage, setArrangePage] = useState<'furniture' | 'decor'>('furniture');
+  const shopWide = useShopEntry(s => s.shopOpen && s.wide);
   const shopSeq = useShopEntry(s => s.seq);
   const [wardrobeId, setWardrobeId] = useState<string | null>(null);
   const shopBtnRef = useRef<HTMLButtonElement>(null);
@@ -443,6 +445,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       ref={rootRef}
       className="o3d"
       data-testid="office3d"
+      data-trying={tryMember ?? undefined}
       data-handles-escape={selected || arranging || sidePanel ? '' : undefined}
       tabIndex={-1}
       data-camera-zone={cameraReport?.focus ?? 'home'}
@@ -475,7 +478,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               reducedMotion={reducedMotion}
               selectedId={openId ?? wardrobeMember ?? tryMember}
               resetToken={resetToken}
-              insetRight={selected || arranging ? PANEL_INSET : sidePanel && viewWidth >= WIDE_MIN ? WIDE_INSET
+              insetRight={selected || arranging ? PANEL_INSET : shopOpen && shopWide && viewWidth >= ROOM_BESIDE_WIDE ? SHOP_WIDE + 24 : sidePanel && viewWidth >= WIDE_MIN ? WIDE_INSET
                 // Too narrow for the whole room beside the panel, but whoever is being dressed stands in what is left.
                 : tryMember || wardrobeMember ? Math.min(WIDE_INSET, viewWidth / 2) : 0}
               insetTop={toolbarBottom}
@@ -620,7 +623,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       )}
       {shopOpen && (
         <ShopPanel onClose={closeShop} returnTo={shopBtnRef} defaultMemberId={openId}
-          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={page => { closeShop(); setArrangePage(page); setArranging(true); }} visibleIds={shown.map(m => m.id)} />
+          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={page => { closeShop(); setArrangePage(page); setArranging(true); }} visibleIds={shown.map(m => m.id)} viewWidth={viewWidth} />
       )}
       {wardrobeMember && !broken && (
         <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={setWardrobeId} onClose={() => setWardrobeId(null)}
