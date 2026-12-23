@@ -1061,8 +1061,10 @@ def scene_shop_find(s):
         assert '白色耳机' in spoken and '头饰' in spoken and '300 金币' in spoken and '可以买' in spoken, spoken
         page.keyboard.press('Enter')
         expect(tid(s, 'shop-confirm')).to_contain_text('以实际结算为准')
-        expect(tid(s, 'shop-confirm-buy')).to_be_focused()
+        expect(tid(s, 'shop-confirm-cancel')).to_be_focused()  # never by itself on a button that spends
         each_theme(s, lambda theme: s.shot(scene, f'shop-wide-confirm-{theme}-1440'))
+        page.keyboard.press('Tab')
+        expect(tid(s, 'shop-confirm-buy')).to_be_focused()
         page.keyboard.press('Enter')
         expect(tid(s, 'shop-result')).to_be_visible()
         s.pump()

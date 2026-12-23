@@ -202,18 +202,25 @@ interface FlowProps {
   onEquip?: () => void; onArrange?: () => void; onWardrobe?: () => void;
 }
 
+/**
+ * The steps themselves. `data-flow-focus` is where the focus goes by itself when a step begins: never a button that spends
+ * (确认购买, 再试一次). Those come after the one that does not, and take a press of their own.
+ */
 function FlowSteps({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: FlowProps) {
   if (flow.stage === 'confirm' || flow.stage === 'busy') {
     const busy = flow.stage === 'busy';
+    const textId = `${item.id}-confirm-text`;
+    // The focus comes to 取消, read out with what is bought, for how much and by whom.
     return (
-      <div className="o3d-shop-flow" role="group" aria-label={`确认购买${item.name}`} data-testid="shop-confirm">
-        <p className="o3d-shop-flow__text">{flow.text}</p>
+      <div className="o3d-shop-flow" role="group" aria-label={`确认购买${item.name}`} aria-describedby={textId} data-testid="shop-confirm">
+        <p className="o3d-shop-flow__text" id={textId}>{flow.text}</p>
         <div className="o3d-row">
-          <button type="button" className="o3d-btn o3d-btn--primary" data-testid="shop-confirm-buy" data-flow-focus
+          <button type="button" className="o3d-btn" data-testid="shop-confirm-cancel" data-flow-focus aria-describedby={textId}
+            aria-disabled={busy || undefined} onClick={busy ? undefined : onCancel}>取消</button>
+          <button type="button" className="o3d-btn o3d-btn--primary" data-testid="shop-confirm-buy"
             aria-disabled={busy || undefined} aria-busy={busy} onClick={busy ? undefined : onConfirm}>
             {busy ? <><Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />正在买…</> : '确认购买'}
           </button>
-          <button type="button" className="o3d-btn" aria-disabled={busy || undefined} onClick={busy ? undefined : onCancel}>取消</button>
         </div>
       </div>
     );
@@ -226,8 +233,8 @@ function FlowSteps({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWard
         {f.detail && <p className="o3d-shop-flow__text">{f.detail}</p>}
         <p className="o3d-panel__note">{f.hint}</p>
         <div className="o3d-row">
-          {flow.retryable && <button type="button" className="o3d-btn o3d-btn--primary" data-flow-focus onClick={onConfirm}>再试一次</button>}
-          <button type="button" className="o3d-btn" data-testid="shop-error-dismiss" data-flow-focus={flow.retryable ? undefined : true} onClick={onCancel}>知道了</button>
+          <button type="button" className="o3d-btn" data-testid="shop-error-dismiss" data-flow-focus onClick={onCancel}>知道了</button>
+          {flow.retryable && <button type="button" className="o3d-btn o3d-btn--primary" data-testid="shop-retry" onClick={onConfirm}>再试一次</button>}
         </div>
       </div>
     );

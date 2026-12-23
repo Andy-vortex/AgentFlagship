@@ -1165,8 +1165,15 @@ def check_shop_by_keyboard(browser, url, tmp, out):
         assert focused('data-item-id') == 'apparel.head.cap-blue', focused('data-item-id')
         assert focused('aria-label') == '蓝色棒球帽，头饰，60 金币，成员钱包付，可以买', focused('aria-label')
         press('Enter')
-        expect(page.get_by_test_id('shop-confirm-buy')).to_be_focused()
+        expect(page.get_by_test_id('shop-confirm-cancel')).to_be_focused()  # never by itself on a button that spends
         press('ArrowDown')  # no list key while the confirmation is asked
+        expect(page.get_by_test_id('shop-confirm-cancel')).to_be_focused()
+        press('Enter')
+        expect(page.get_by_test_id('shop-confirm')).to_have_count(0)
+        assert coins() == before, (before, coins())
+        press('Enter')
+        expect(page.get_by_test_id('shop-confirm-cancel')).to_be_focused()
+        press('Tab')
         expect(page.get_by_test_id('shop-confirm-buy')).to_be_focused()
         press('Enter')
         expect(page.get_by_test_id('shop-result')).to_be_visible()

@@ -23,6 +23,7 @@ import { localDay, type LocalDay } from './shopSeason.ts';
 import { useShopEntry } from './shopEntry.ts';
 import { boughtText, mayConfirm, mayMove, type PurchaseFlow } from './shopFlow.ts';
 import { usePressGate } from './usePressGate.ts';
+import { useClickBurst } from './useClickBurst.ts';
 import { useDialogFocus } from './useDialogFocus.ts';
 import { ShopFilters, ShopSearch } from './ShopFilters';
 import ShopItemRow, { ShopItemDetail, type ItemPreviewControl } from './ShopItemRow';
@@ -120,8 +121,10 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   useDialogFocus(panelRef, true, stableClose, returnTo, '.o3d');
   // A key held down does one step of buying, not all of them.
   usePressGate(panelRef);
-  // 买 turns into the confirmation and back: focus follows each step of the flow (the confirmation, the
-  // result or the failure, then the item's 买 again). Focus that falls to nowhere in between is taken back
+  // Nor does a burst of clicks: its rest does not press what the next step puts under the pointer.
+  useClickBurst(panelRef, '.o3d-shop-flow');
+  // 买 turns into the confirmation and back: focus follows each step of the flow (取消 of the confirmation, the result, or
+  // 知道了 of the failure; never a button that spends; then the item's 买 again). Focus that falls to nowhere in between is taken back
   // to the panel by useDialogFocus, so Esc keeps closing the shop and nothing else.
   const lastItem = useRef<string | null>(null);
   const flowKey = flow ? flow.itemId + ':' + flow.stage : null;
@@ -131,6 +134,8 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     const active = document.activeElement;
     const somewhere = active && active !== document.body && active !== panel ? active : null;
     if (somewhere && !panel.contains(somewhere)) return;
+    // On its way now: who pressed 确认购买 stays on it (it does nothing meanwhile).
+    if (flowKey?.endsWith(':busy') && somewhere?.closest('.o3d-shop-flow')) return;
     // Closed by something else (a letter typed in the search, a filter, another tab): the focus is that one's.
     if (!flowKey && somewhere && !somewhere.closest(`[data-item-id="${lastItem.current}"]`)) return;
     const target = panel.querySelector<HTMLElement>('[data-flow-focus]')

@@ -4,6 +4,8 @@ check_shop_money(browser, url, tmp, out) opens one page on the fixture kernel, w
 scripts/ui-screenshots-world.mts (the built-in catalog of 176 items, sample sets and seasons, a fixed day) answering /api/world.
 Every purchase the page sends is recorded, and one can be held back to look at the time in between. It checks:
   - a key held for two seconds (Enter, Space; said to repeat or not) buys nothing or one thing, and is charged once;
+  - the focus never goes by itself to a button that spends, however the question or a lost answer comes up; Enter and Space
+    spend nothing there; the rest of a burst of clicks or taps presses nothing in the step that comes up under it;
   - a search, a filter, the order, a tab and another member close an open 「确认购买」; nothing starts or changes while buying;
   - what is being bought stays wherever the list is scrolled, and is what is then bought;
   - the focus: kept on 试穿 when the wide shop draws back, on to the item beside one that left the list, Tab in tab order;
@@ -19,7 +21,10 @@ from playwright.sync_api import expect
 root = Path(__file__).resolve().parents[1]
 COUNTS = json.loads((root / 'packages/ui/test/fixtures/shop-counts.json').read_text(encoding='utf-8'))
 PLANT = 'furniture.plant-small'  # stackable, so a key that ran on would go on buying it
+# As many for the parts of their own, so that none runs into the most one can have (8).
+SPROUT, SNAKE = 'furniture.plant-sprout', 'furniture.plant-snake'
 CAP = 'apparel.head.cap-blue'
+SPENDS = ('shop-confirm-buy', 'shop-retry')  # every button that sends a purchase: 确认购买, 再试一次
 
 
 def fixed_day(day=COUNTS['today']):
@@ -55,7 +60,7 @@ class Shop:
     """The page with the shop, and what it asked the world to do."""
 
     def __init__(self, browser, url, tmp, world):
-        self.world, self.bought, self.held, self.hold = world, [], [], False
+        self.world, self.bought, self.held, self.hold, self.lose = world, [], [], False, False
         self.page = page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN', color_scheme='light')
         page.set_default_timeout(15000)
         self.errors = []
@@ -70,6 +75,8 @@ class Shop:
                 return r.fallback()
             if path.startswith('/api/world/purchases'):
                 self.bought.append(json.loads(r.request.post_data)['itemId'])
+                if self.lose:  # the answer never comes: nobody knows whether it was bought
+                    return r.abort()
                 if self.hold:
                     self.held.append(r)
                     return None
@@ -107,6 +114,26 @@ class Shop:
     def focused_item(self):
         return self.page.evaluate("() => document.activeElement.closest('[data-item-id]')?.dataset.itemId ?? null")
 
+    def not_on_money(self, what, on='shop-confirm-cancel'):
+        """The focus went by itself to `on`, which spends nothing."""
+        expect(self.tid(on)).to_be_visible()
+        self.page.wait_for_timeout(120)
+        at = self.focused()
+        assert at not in SPENDS, (what, 'the focus is on a button that spends', at)
+        assert at == on, (what, at)
+
+    def go_confirm(self):
+        """On to 确认购买 by hand: the next stop of Tab after 取消."""
+        self.page.keyboard.press('Tab')
+        assert self.focused() == 'shop-confirm-buy', self.focused()
+
+    def key(self, kind, key, repeat=False):
+        """One key event, and nothing else: 'keyDown' or 'keyUp'."""
+        spec = {'Enter': dict(key='Enter', code='Enter', windowsVirtualKeyCode=13, text='\r'), 'Space': dict(key=' ', code='Space', windowsVirtualKeyCode=32, text=' ')}[key]
+        cdp = self.page.context.new_cdp_session(self.page)
+        cdp.send('Input.dispatchKeyEvent', {'type': 'keyDown', **spec, 'autoRepeat': repeat} if kind == 'keyDown' else {'type': 'keyUp', **{k: v for k, v in spec.items() if k != 'text'}})
+        cdp.detach()
+
     def hold_key(self, key, seconds=2.0, says_so=True):
         """The key down for so long, repeating every 40 ms, then up. says_so=False: repeats that do not say they are one."""
         cdp = self.page.context.new_cdp_session(self.page)
@@ -135,7 +162,12 @@ def held_keys(s):
             start.focus()
             s.hold_key(key, says_so=says_so)
             assert len(s.bought) == sent and s.coins() == coins, (what, 'on the item bought', s.bought[sent:])
-            expect(s.tid('shop-confirm-buy')).to_be_focused()
+            s.not_on_money(what)
+            s.hold_key(key, says_so=says_so)
+            assert len(s.bought) == sent and s.coins() == coins, (what, 'on what has the focus then bought', s.bought[sent:])
+            expect(s.tid('shop-confirm')).to_have_count(0)
+            buy.focus(); press(key); s.not_on_money(what)
+            s.go_confirm()
             s.hold_key(key, says_so=says_so)
             assert s.bought[sent:] == [PLANT] and s.coins() == coins - price, (what, 'on 确认购买', s.bought[sent:], coins - s.coins())
             expect(s.tid('shop-result-ok')).to_be_focused()
@@ -144,16 +176,16 @@ def held_keys(s):
             expect(s.tid('shop-confirm')).to_have_count(0)
             assert len(s.bought) == sent + 1, (what, 'on 好的 bought again')
             assert s.focused_item() == PLANT, s.focused_item()
-            print(f'  {what} for 2 s from {"the item" if start is plant else "买"}: 0 bought; again on 确认购买: 1 bought, {price} coins once; on 好的: closed', flush=True)
+            print(f'  {what} for 2 s from {"the item" if start is plant else "买"}: 0 bought; again on 取消, where the focus is: closed, 0 bought; on 确认购买: 1 bought, {price} coins once; on 好的: closed', flush=True)
     # Pressed and let go, one after another: a whole purchase.
     sent, coins = len(s.bought), s.coins()
     plant.focus()
-    press('Enter'); expect(s.tid('shop-confirm-buy')).to_be_focused()
+    press('Enter'); s.not_on_money('Enter on the item'); s.go_confirm()
     press('Enter'); expect(s.tid('shop-result-ok')).to_be_focused()
     press('Enter'); expect(s.tid('shop-result')).to_have_count(0)
     assert s.bought[sent:] == [PLANT] and s.coins() == coins - price
     plant.get_by_test_id('shop-buy').focus()
-    press('Space'); expect(s.tid('shop-confirm-buy')).to_be_focused()
+    press('Space'); s.not_on_money('Space on 买'); s.go_confirm()
     press('Space'); expect(s.tid('shop-result-ok')).to_be_focused()
     press('Space'); expect(s.tid('shop-result')).to_have_count(0)
     assert s.bought[sent:] == [PLANT, PLANT] and s.coins() == coins - 2 * price
@@ -165,6 +197,24 @@ def held_keys(s):
     s.tid('shop-search').focus()
     s.hold_key('Space', 0.4)
     assert len(s.tid('shop-search').input_value()) > 5, 'Space held in the search types spaces'
+    # What is not let through never reaches the page: not a repeat, nor the coming up of a key that was not let through.
+    s.tid('shop-search').fill('小盆栽')
+    page.evaluate("() => { window.__keys = []; for (const t of ['keydown', 'keyup']) document.addEventListener(t, (e) => window.__keys.push(t + ' ' + e.code), true); }")
+    plant.get_by_test_id('shop-try' if plant.get_by_test_id('shop-buy').count() == 0 else 'shop-buy').focus()
+    s.key('keyDown', 'Enter'); page.wait_for_timeout(150)
+    s.key('keyDown', 'Enter', True); s.key('keyDown', 'Space'); s.key('keyUp', 'Space'); s.key('keyUp', 'Enter')
+    page.wait_for_timeout(150)
+    heard = page.evaluate('() => window.__keys')
+    assert heard == ['keydown Enter'], ('keys that did not press anything reached the shop', heard)
+    # A key let go in another window is never heard of: the next press counts all the same.
+    s.tid('shop-confirm-cancel').focus()
+    s.key('keyDown', 'Space')
+    page.evaluate("() => window.dispatchEvent(new Event('blur'))")
+    s.key('keyDown', 'Enter'); s.key('keyUp', 'Enter')
+    page.wait_for_timeout(150)
+    assert s.tid('shop-confirm').count() == 0, 'after a key was let go in another window no key works'
+    s.key('keyUp', 'Space')
+    assert len(s.bought) == sent + 2, s.bought[sent:]
     s.tid('shop-search').fill('')
 
 
@@ -181,6 +231,13 @@ def question_closed(s):
         s.item(CAP).get_by_test_id('shop-buy').click()
         expect(s.tid('shop-confirm')).to_be_visible()
 
+    def to_shop_again():
+        """From outside, with the shop open already: it starts anew, on the tab it was asked for."""
+        s.tid('wallet-chip').click()
+        s.tid('wallet-open-shop').click()
+        expect(s.tid('wallet-open-shop')).to_have_count(0)
+        expect(s.tid('shop-panel')).to_be_visible()
+
     ways = {
         'search': lambda: s.tid('shop-search').fill('帽'),
         'search that still finds it': lambda: s.tid('shop-search').fill('蓝色棒球帽'),
@@ -191,6 +248,7 @@ def question_closed(s):
         'tab': lambda: s.tid('shop-tab-furniture').click(),
         'sets': lambda: s.tid('shop-view-sets').click(),
         'member': lambda: s.tid('shop-member-select').select_option('codex'),
+        '去商店 of the wallet': to_shop_again,
     }
     # Typed letter by letter: the first one closes the question, and the search keeps the focus for the rest,
     # with the item in the list and drawn all the while (its 买 is where the focus would go).
@@ -207,7 +265,7 @@ def question_closed(s):
         go()
         page.wait_for_timeout(120)
         assert s.tid('shop-confirm').count() == 0, name + ' left 确认购买 open'
-        assert s.focused() != 'shop-confirm-buy', name
+        assert s.focused() not in SPENDS, name
         if name == 'sets':
             s.tid('shop-view-tabs').click()
         s.open('apparel')
@@ -216,6 +274,212 @@ def question_closed(s):
         s.tid('shop-sort').select_option('default')
     assert len(s.bought) == sent, s.bought[sent:]
     return len(ways)
+
+
+def focus_and_money(s, out):
+    """However the question comes up, and when the answer is lost: the focus is on what spends nothing, Enter and Space there
+    spend nothing, what is asked is read out with it, and spending takes a press of its own on the button that says so."""
+    page, press = s.page, s.page.keyboard.press
+    sent, coins, asked = len(s.bought), s.coins(), 0
+
+    def ways(item_id):
+        row = s.item(item_id)
+        buy = row.get_by_test_id('shop-buy')
+        return {
+            'the mouse on 买': lambda: buy.click(),
+            'Enter on 买': lambda: (buy.focus(), press('Enter')),
+            'Space on 买': lambda: (buy.focus(), press('Space')),
+            'Enter on the item': lambda: (row.focus(), press('Enter')),
+            'a screen reader on 买': lambda: buy.evaluate('e => e.click()'),
+        }
+
+    def ask_all(where, item_id):
+        nonlocal asked
+        for name, go in ways(item_id).items():
+            for key in ('Enter', 'Space'):
+                what = f'{where}, {name}'
+                go()
+                s.not_on_money(what)
+                press(key); page.wait_for_timeout(120)
+                assert len(s.bought) == sent, (what, key + ' on what has the focus bought', s.bought[sent:])
+                expect(s.tid('shop-confirm')).to_have_count(0)
+                asked += 1
+
+    s.open('furniture')
+    s.tid('shop-search').fill('小绿芽')
+    ask_all('narrow', SPROUT)
+    # Read out: what, for how much, out of whose money; as the words of the box and of the button the focus is on.
+    s.item(SPROUT).get_by_test_id('shop-buy').click()
+    said = page.evaluate("() => [document.activeElement, document.activeElement.closest('[role=group]')].map((e) => document.getElementById(e.getAttribute('aria-describedby')).textContent)")
+    assert said[0] == said[1] and all(w in said[0] for w in ('用公司金库买', '小绿芽', '110 金币')), said
+    s.go_confirm()
+    press('Shift+Tab'); s.not_on_money('back from 确认购买'); press('Escape'); s.open('furniture')
+    s.tid('shop-search').fill('小绿芽')
+    s.tid('shop-widen').click()
+    expect(s.tid('shop-list')).to_have_attribute('data-cols', '3')
+    ask_all('wide', SPROUT)
+    s.tid('shop-widen').click()
+    s.open('apparel')
+    s.tid('shop-search').fill('姜黄')
+    s.item('apparel.head.beanie-mustard').get_by_test_id('shop-try').click()
+    ask_all('while trying on', 'apparel.head.beanie-mustard')
+    s.item('apparel.head.beanie-mustard').get_by_test_id('shop-buy').click()
+    said = page.evaluate("() => document.getElementById(document.activeElement.getAttribute('aria-describedby')).textContent")
+    assert '的钱包买「' in said and '姜黄' in said, said
+    s.tid('shop-confirm-cancel').click()
+    s.item('apparel.head.beanie-mustard').get_by_test_id('shop-try').click()
+    s.tid('shop-search').fill('')
+    s.tid('shop-view-sets').click()
+    page.locator('[data-set-id=cafe] [data-testid=shop-set-open]').click()
+    ask_all('in a set', page.locator('[data-set-id=cafe] [data-testid=shop-item][data-status=buyable]').first.get_attribute('data-item-id'))
+    s.tid('shop-view-tabs').click()
+    # The answer is lost: 再试一次 spends too, and waits for a press of its own.
+    s.open('furniture')
+    s.tid('shop-search').fill('小绿芽')
+    for key in ('Enter', 'Space'):
+        for how in ('mouse', 'key'):
+            what = f'a lost answer ({how}, {key})'
+            sent, coins = len(s.bought), s.coins()
+            s.item(SPROUT).get_by_test_id('shop-buy').click()
+            s.lose = True
+            if how == 'mouse':
+                s.tid('shop-confirm-buy').click()
+            else:
+                s.not_on_money(what); s.go_confirm(); s.hold_key(key, 0.6)
+            expect(s.tid('shop-unknown')).to_be_visible()
+            s.not_on_money(what, 'shop-error-dismiss')
+            assert len(s.bought) == sent + 1, (what, s.bought[sent:])
+            press('Tab')
+            assert s.focused() == 'shop-retry', s.focused()
+            press(key)  # lost again: from 再试一次 the focus does not come back to it by itself
+            page.wait_for_timeout(300)
+            expect(s.tid('shop-unknown')).to_be_visible()
+            s.not_on_money(what + ', tried again', 'shop-error-dismiss')
+            assert len(s.bought) == sent + 2, (what, s.bought[sent:])
+            s.lose = False
+            if how == 'key':
+                press('Tab'); s.hold_key(key, 0.6)
+                expect(s.tid('shop-result')).to_be_visible()
+                assert len(s.bought) == sent + 3 and s.coins() == coins - 110, (what, s.bought[sent:], coins - s.coins())
+                s.tid('shop-result-ok').click()
+            else:
+                press(key); page.wait_for_timeout(150)
+                expect(s.tid('shop-unknown')).to_have_count(0)
+                assert len(s.bought) == sent + 2 and s.coins() == coins, (what, key + ' on 知道了 spent')
+    s.tid('shop-search').fill('')
+    return asked
+
+
+def bursts(s):
+    """The rest of a double click, or of a finger drumming on 确认购买, presses nothing in the step that comes up under it."""
+    page = s.page
+    cdp = page.context.new_cdp_session(page)
+
+    def centre(name):
+        s.tid(name).scroll_into_view_if_needed()
+        b = s.tid(name).bounding_box()
+        return b['x'] + b['width'] / 2, b['y'] + b['height'] / 2
+
+    def click(at, number):
+        """One click as the system sends it: `number` in its burst (a mouse stays at 3)."""
+        for kind in ('mousePressed', 'mouseReleased'):
+            cdp.send('Input.dispatchMouseEvent', {'type': kind, 'x': at[0], 'y': at[1], 'button': 'left', 'clickCount': min(number, 3)})
+        page.wait_for_timeout(60)
+
+    def tap(at):
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': at[0], 'y': at[1]}]})
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+
+    def names():
+        return page.eval_on_selector_all('.o3d-shop-flow button', 'els => els.map(e => e.textContent)')
+
+    def spot(text):
+        b = page.locator('.o3d-shop-flow').get_by_role('button', name=text, exact=True).bounding_box()
+        return b['x'] + b['width'] / 2, b['y'] + b['height'] / 2
+
+    pressed = 0
+    for tab, find, wide in (('furniture', '尖叶盆栽', False), ('furniture', '尖叶盆栽', True), ('apparel', '紫色', False)):
+        s.open(tab)
+        s.tid('shop-search').fill(find)
+        if wide:
+            s.tid('shop-widen').click()
+        row = page.locator('[data-testid=shop-item][data-status=buyable]').first
+        item_id = row.get_attribute('data-item-id')
+        for ending in ('bought', 'lost'):
+            sent = len(s.bought)
+            s.item(item_id).get_by_test_id('shop-buy').click()
+            s.lose = ending == 'lost'
+            click(centre('shop-confirm-buy'), 1)
+            expect(s.tid('shop-result' if ending == 'bought' else 'shop-unknown')).to_be_visible()
+            page.wait_for_timeout(150)
+            there = names()
+            assert there == (['去布置', '好的'] if tab == 'furniture' else ['现在换上', '去换装', '好的']) if ending == 'bought' else ['知道了', '再试一次'], there
+            for text in there:  # wherever the pointer happens to be
+                for number in (2, 3, 4):
+                    click(spot(text), number)
+                    assert s.tid('shop-panel').count() == 1, ('the rest of a burst closed the shop', text)
+                    assert names() == there and len(s.bought) == sent + 1, ('the rest of a burst pressed', text, names(), s.bought[sent:])
+                    pressed += 1
+            s.lose = False
+            if ending == 'lost':
+                click(spot('再试一次'), 1)  # a click of its own
+                expect(s.tid('shop-result')).to_be_visible()
+                assert len(s.bought) == sent + 2, s.bought[sent:]
+            page.wait_for_timeout(150)
+            if ending == 'bought':
+                click(spot('好的'), 1)
+            else:
+                page.locator('.o3d-shop-flow').get_by_role('button', name='好的').evaluate('e => e.click()')  # as a screen reader does
+            expect(s.tid('shop-result')).to_have_count(0)
+            if tab == 'apparel':
+                break  # theirs now
+        if wide:
+            s.tid('shop-widen').click()
+    # A finger: the browser counts it 1, 2, 3 and from 1 again. Eight taps on one spot, with 去布置 under it (the box of the
+    # result put there, wherever the words above it leave it).
+    s.open('furniture')
+    s.tid('shop-search').fill('尖叶盆栽')
+    cdp.send('Emulation.setTouchEmulationEnabled', {'enabled': True, 'maxTouchPoints': 5})
+    page.evaluate("() => { window.__taps = []; window.addEventListener('click', (e) => window.__taps.push([e.detail, e.target.textContent]), true); }")
+    sent = len(s.bought)
+    tap(centre_of(s.item(SNAKE).get_by_test_id('shop-buy')))
+    expect(s.tid('shop-confirm')).to_be_visible()
+    page.wait_for_timeout(700)  # so the taps to come are a burst of their own
+    page.evaluate('() => { window.__taps = []; }')
+    at = centre('shop-confirm-buy')
+    tap(at)
+    expect(s.tid('shop-result')).to_be_visible()
+    page.add_style_tag(content=f'.o3d-shop-flow--done {{ position: fixed; z-index: 99; left: {at[0] - 30}px; top: {at[1] - 14}px; }} .o3d-shop-flow--done > :not(.o3d-row) {{ display: none; }}')
+    for _ in range(7):
+        tap(at)
+        page.wait_for_timeout(20)
+    page.wait_for_timeout(200)
+    taps = page.evaluate('() => window.__taps')
+    assert s.tid('shop-panel').count() == 1 and s.tid('shop-result').count() == 1, ('the rest of the taps left the shop', taps)
+    assert len(taps) == 8 and any(n == 1 and '去布置' in what for n, what in taps[1:]), ('no tap counted from 1 again on 去布置', taps)
+    assert s.bought[sent:] == [SNAKE], s.bought[sent:]
+    page.wait_for_timeout(700)
+    tap(centre_of(s.tid('shop-result-ok')))
+    expect(s.tid('shop-result')).to_have_count(0)
+    cdp.send('Emulation.setTouchEmulationEnabled', {'enabled': False})
+    cdp.detach()
+    # A key held on through the result: 现在换上 has the focus then, and is not pressed.
+    s.open('apparel')
+    s.tid('shop-search').fill('紫色')
+    page.locator('[data-testid=shop-item][data-status=buyable]').first.get_by_test_id('shop-buy').click()
+    s.not_on_money('before a key held on'); s.go_confirm()
+    s.hold_key('Enter', 1.0)
+    expect(s.tid('shop-equip-now')).to_be_focused()
+    expect(s.tid('shop-equip-now')).to_have_text('现在换上')
+    s.tid('shop-result-ok').click()
+    s.tid('shop-search').fill('')
+    return pressed
+
+
+def centre_of(locator):
+    locator.scroll_into_view_if_needed()
+    b = locator.bounding_box()
+    return b['x'] + b['width'] / 2, b['y'] + b['height'] / 2
 
 
 def while_buying(s):
@@ -292,10 +556,11 @@ def after_it_is_gone(s, out):
 
     def buy(item_id):
         s.item(item_id).focus()
-        page.keyboard.press('Enter'); expect(s.tid('shop-confirm-buy')).to_be_focused()
+        page.keyboard.press('Enter'); s.not_on_money(item_id); s.go_confirm()
         page.keyboard.press('Enter'); expect(s.tid('shop-result')).to_be_visible()
         s.tid('shop-result-ok').focus()
-        page.keyboard.press('Enter'); expect(s.tid('shop-result')).to_have_count(0)
+        s.hold_key('Enter', 0.4); expect(s.tid('shop-result')).to_have_count(0)
+        assert s.tid('shop-confirm').count() == 0, 'Enter held on 好的 went on to ask for the item beside it'
         expect(s.item(item_id)).to_have_count(0)
         page.wait_for_timeout(150)
 
@@ -364,6 +629,12 @@ def trying_on(s, out):
     again(); s.tid('shop-member-select').select_option('codex'); off('another member')
     again(); s.tid('shop-tab-furniture').click(); off('another tab')
     again(); s.tid('shop-view-sets').click(); off('the sets'); s.tid('shop-view-tabs').click()
+    # A whole set, and then another set: what was tried on with the first goes with it.
+    s.open('apparel'); s.tid('shop-search').fill(''); s.tid('shop-view-sets').click()
+    page.locator('[data-set-id=coder] [data-testid=shop-set-open]').click()
+    s.tid('shop-set-try').click(); on()
+    page.locator('[data-set-id=cafe] [data-testid=shop-set-open]').click(); off('another set')
+    s.tid('shop-view-tabs').click()
     again(); page.keyboard.press('Escape'); expect(s.tid('shop-panel')).to_have_count(0); off('Esc')
     again(); page.get_by_role('button', name='关闭商店').click(); off('closed')
     # A window too narrow for the wide shop beside the room: it draws back while something is tried on; the focus stays.
@@ -475,6 +746,8 @@ def check_shop_money(browser, url, tmp, out, only=None):
         expect(s.tid('office3d-shop-btn')).to_be_visible(timeout=20000)
         parts = {
             'held keys': (held_keys, lambda r: 'one press, one step: nothing bought by holding Enter or Space, one charge for one confirmation'),
+            'focus': (lambda x: focus_and_money(x, out), lambda r: f'{r} ways and keys to ask, the focus never on a button that spends; nor after a lost answer'),
+            'bursts': (bursts, lambda r: f'{r} more clicks of a burst and 7 more taps press nothing in the result or the lost answer; a key held on neither'),
             'question': (question_closed, lambda r: f'an open 确认购买 is closed by each of {r} ways to something else, nothing bought'),
             'buying': (while_buying, lambda r: 'while buying nothing else starts, one request, one charge'),
             'scrolled': (scrolled_away, lambda r: 'what is asked stays when scrolled away and is what is bought; arrow keys and Tab go in order'),
