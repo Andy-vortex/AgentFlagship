@@ -13,7 +13,10 @@
 //   vanish from their places as before, and an episode under way when motion goes off is not drawn any more
 //   (shownEpisodeViews; block WU6b);
 // - the door leaf swings open while somebody stands in the doorway coming in, and from just before a leaving
-//   member reaches it until they are gone (doorOpenAt; block WU6b).
+//   member reaches it until they are gone (doorOpenAt; block WU6b);
+// - nobody vanishes or hands over half way: who is not there yet when the timetable says so (a long way, a wheelchair
+//   that goes round others) is waited for until they are, and everything after it moves back (keepWaiting, arrivedNow;
+//   block SW-C). They do get there: whoever finds no way for too long goes straight on (scene/traffic.ts).
 import type { OfficeMember } from './members.ts';
 import { pathLength, walkPath, type Spot } from './layout.ts';
 import { walkDuration } from './motion.ts';
@@ -31,13 +34,17 @@ export const HANDOVER_MS = 2500;
 export const MAX_HANDOFFS = 2;
 /** The door starts to open this long before a leaving member reaches it. */
 export const DOOR_EARLY_MS = 400;
+/** Who is not there on time says so on arrival; should that ever be missed, they are looked for this often. */
+export const LOOK_AGAIN_MS = 30_000;
 /** What the name tag of a member carrying a folder says instead of their state (block WU6b; the card keeps it). */
 export const HANDOFF_TAG_LABEL = '送文件夹';
 
 export type Episode =
   | { kind: 'enter'; id: string; start: number }
-  | { kind: 'leave'; id: string; start: number }
-  | { kind: 'handoff'; id: string; to: string; start: number };
+  | ({ kind: 'leave'; id: string; start: number } & Late)
+  | ({ kind: 'handoff'; id: string; to: string; start: number } & Late);
+/** `late`: how much later than planned they are there, once that is known; `awaited`: they are still on their way. */
+interface Late { late?: number; awaited?: boolean }
 
 type Snapshot = Pick<OfficeMember, 'id' | 'activity' | 'isSupervisor' | 'waitingForId'>;
 
@@ -119,12 +126,12 @@ export interface EpisodeView {
 /** End of an episode, given the places it involves. */
 export function episodeEnd(e: Episode, places: ReadonlyMap<string, Spot>): number {
   if (e.kind === 'enter') return e.start + ENTER_DOOR_MS;
-  if (e.kind === 'leave') return e.start + LEAVE_MS;
+  if (e.kind === 'leave') return e.start + LEAVE_MS + (e.late ?? 0);
   const home = places.get(e.id);
   const target = places.get(e.to);
   if (!home || !target) return e.start;
   const there = handoffSpot(target);
-  return e.start + PICK_MS + walkMs(home, there) + HANDOVER_MS + walkMs(there, home);
+  return e.start + PICK_MS + walkMs(home, there) + (e.late ?? 0) + HANDOVER_MS + walkMs(there, home);
 }
 
 /** The moment the giver of a hand-over arrives beside the colleague (for the nod and the hand-over gesture). */
@@ -132,7 +139,45 @@ export function handoffArrival(e: Extract<Episode, { kind: 'handoff' }>, places:
   const home = places.get(e.id);
   const target = places.get(e.to);
   if (!home || !target) return null;
-  return e.start + PICK_MS + walkMs(home, handoffSpot(target));
+  return e.start + PICK_MS + walkMs(home, handoffSpot(target)) + (e.late ?? 0);
+}
+
+/** When the timetable has the giver beside the colleague, or a leaving member out of the door; null: nobody is waited for. */
+function dueAt(e: Episode, places: ReadonlyMap<string, Spot>): number | null {
+  if (e.kind === 'enter') return null;
+  return e.kind === 'leave' ? e.start + LEAVE_MS : handoffArrival({ ...e, late: 0 }, places);
+}
+
+/** They are there at `now`, `due` was planned; at the door it takes a moment to open. */
+const there = <E extends Episode>(e: E, now: number, due: number): E =>
+  ({ ...e, late: Math.max(0, now - due + (e.kind === 'leave' ? DOOR_EARLY_MS : 0)), awaited: false });
+
+/**
+ * The episodes at `now`: whoever is still on their way (`going`) at the moment they were due is waited for. Asked once
+ * per episode, so the walk back is not taken for it, and then every LOOK_AGAIN_MS. The same array when nothing changes.
+ */
+export function keepWaiting(episodes: readonly Episode[], now: number, places: ReadonlyMap<string, Spot>, going: (id: string) => boolean): readonly Episode[] {
+  let changed = false;
+  const next = episodes.map(e => {
+    const due = dueAt(e, places);
+    if (e.kind === 'enter' || due === null || now < due + (e.late ?? 0) || (e.late !== undefined && !e.awaited)) return e;
+    changed = true;
+    if (going(e.id)) return { ...e, late: now - due + LOOK_AGAIN_MS, awaited: true };
+    return e.awaited ? there(e, now, due) : { ...e, late: 0 };
+  });
+  return changed ? next : episodes;
+}
+
+/** `id` got where they were going at `now`: if they were waited for, their episode goes on from here. */
+export function arrivedNow(episodes: readonly Episode[], now: number, places: ReadonlyMap<string, Spot>, id: string): readonly Episode[] {
+  let changed = false;
+  const next = episodes.map(e => {
+    const due = dueAt(e, places);
+    if (e.id !== id || e.kind === 'enter' || !e.awaited || due === null) return e;
+    changed = true;
+    return there(e, now, due);
+  });
+  return changed ? next : episodes;
 }
 
 /**
@@ -156,7 +201,7 @@ export function episodeViews(
       const target = places.get(e.to);
       if (!home || !target) continue;
       const there = handoffSpot(target);
-      const arrive = e.start + PICK_MS + walkMs(home, there);
+      const arrive = e.start + PICK_MS + walkMs(home, there) + (e.late ?? 0);
       const back = arrive + HANDOVER_MS;
       if (now < e.start + PICK_MS) out.set(e.id, { spot: home, carrying: true });
       else if (now < back) out.set(e.id, { spot: there, carrying: now < arrive + HANDOVER_MS / 2 });
@@ -189,7 +234,7 @@ export function doorWindow(
 ): { from: number; to: number } | null {
   if (e.kind === 'enter') return { from: e.start, to: e.start + ENTER_DOOR_MS };
   if (e.kind === 'leave') {
-    const end = e.start + LEAVE_MS;
+    const end = episodeEnd(e, places);
     const from = places.get(e.id);
     const arrive = from ? e.start + walkMs(from, doorSpot(plan)) : e.start;
     return { from: Math.min(Math.max(e.start, arrive - DOOR_EARLY_MS), end - DOOR_EARLY_MS), to: end };

@@ -3,14 +3,14 @@
 // enters rework or fails (design 2.3). Wakes up only at the moments the schedule changes (a timer, not a
 // render loop), and hands back the very same `people` array when nothing changes, so a still office
 // renders nothing. Also says when the door leaf stands open (block WU6b: somebody comes in or goes out).
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { doorOpenAt, doorOverride, episodeEnd, episodeOverride, episodesBetween, handoffArrival, nextEpisodeChange, shownEpisodeViews, type Episode } from '../logic/handoff.ts';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { arrivedNow, doorOpenAt, doorOverride, episodeEnd, episodeOverride, episodesBetween, handoffArrival, keepWaiting, nextEpisodeChange, shownEpisodeViews, type Episode } from '../logic/handoff.ts';
 import { idlePlan, idleTargets, nextIdleChange, type IdleMember } from '../logic/idle.ts';
 import type { Spot } from '../logic/layout.ts';
 import type { OfficeMember } from '../logic/members.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import type { ScenePerson } from '../scene/OfficeCanvas';
-import { CLIPS, emoteForPhaseChange, playEmote } from '../scene/personMotion';
+import { CLIPS, emoteForPhaseChange, isOnTheWay, onArrival, playEmote } from '../scene/personMotion';
 
 /**
  * Test-only: a whole number of milliseconds on `window.__AO_OFFICE3D_IDLE_CLOCK__`, set before the view
@@ -110,7 +110,7 @@ export function useIdleMotion(
     const previous = new Map([...track.ghosts, ...track.lastPeople]);
     const places = new Map(people.map(p => [p.id, p.spot]));
     for (const [id, p] of previous) if (!places.has(id)) places.set(id, p.spot);
-    const live = track.episodes.filter(e => t < episodeEnd(e, places));
+    const live = keepWaiting(track.episodes, t, places, isOnTheWay).filter(e => t < episodeEnd(e, places));
     const fresh = enabled
       ? episodesBetween(track.members, members, t, new Set(live.map(e => e.id)), live.filter(e => e.kind === 'handoff').length)
       : [];
@@ -121,12 +121,35 @@ export function useIdleMotion(
     setTrack({ members, lastPeople: new Map(people.map(p => [p.id, p])), places, ghosts, episodes });
     if (fresh.length > 0) setNow(t);
   }
+  // Time goes on: whoever should be there by now and is not is waited for, so nobody vanishes or hands over half way.
+  const goOn = useCallback((t: number) => {
+    setTrack(tr => {
+      const episodes = keepWaiting(tr.episodes, t, tr.places, isOnTheWay);
+      return episodes === tr.episodes ? tr : { ...tr, episodes };
+    });
+    setNow(t);
+  }, []);
+  const waiting = enabled && track.episodes.length > 0;
+  useEffect(() => {
+    if (!waiting) return;
+    return onArrival(id => {
+      const t = clock.now();
+      setTrack(tr => {
+        const episodes = arrivedNow(tr.episodes, t, tr.places, id);
+        return episodes === tr.episodes ? tr : { ...tr, episodes };
+      });
+      goOn(t);
+    });
+  }, [waiting, clock, goOn]);
   // Motion back on: read the clock at once, so an episode that ran on meanwhile is drawn where it is now (or not at
   // all once it is over), not where it was when motion stopped (block WU6b).
   const [motionOn, setMotionOn] = useState(enabled);
   if (motionOn !== enabled) {
     setMotionOn(enabled);
     if (enabled) setNow(clock.now());
+    // Everybody was put back meanwhile: nobody is waited for at a moment that has passed.
+    const t = clock.now();
+    setTrack(tr => ({ ...tr, episodes: keepWaiting(tr.episodes, t, tr.places, () => false) }));
   }
   // With motion off nobody is held by an episode and leaving members are gone (block WU6b).
   const views = shownEpisodeViews(enabled, track.episodes, now, track.places, plan);
@@ -146,7 +169,7 @@ export function useIdleMotion(
     const check = () => {
       const t = clock.now();
       if (targetsAt(t) !== key) {
-        setNow(t);
+        goOn(t);
         return;
       }
       const next = nextIdleChange(idlePlan({ now: t, plan, members: idleMembers, enabled }), t);
@@ -154,7 +177,7 @@ export function useIdleMotion(
     };
     timer = window.setTimeout(check, 0);
     return () => window.clearTimeout(timer);
-  }, [key, plan, idleMembers, enabled, clock]);
+  }, [key, plan, idleMembers, enabled, clock, goOn]);
 
   // Test switches (logic/handoff.ts episodeOverride, doorOverride): hand-overs and people walking out through the
   // door, started a fixed time after the view mounts.
@@ -191,7 +214,7 @@ export function useIdleMotion(
     const timers: number[] = [];
     const t0 = clock.now();
     const next = nextEpisodeChange(track.episodes, t0, track.places, plan);
-    if (next !== null) timers.push(window.setTimeout(() => setNow(clock.now()), Math.max(0, next - t0) + 5));
+    if (next !== null) timers.push(window.setTimeout(() => goOn(clock.now()), Math.max(0, next - t0) + 5));
     for (const e of track.episodes) {
       if (e.start + 50 >= t0 && e.start <= t0) {
         if (e.kind === 'enter') playOnce(e, e.id, CLIPS.wave);
@@ -201,6 +224,8 @@ export function useIdleMotion(
         const arrive = handoffArrival(e, track.places);
         if (arrive !== null) {
           const onArrive = () => {
+            // Not there yet: once they are, the episode says so and this runs again.
+            if (isOnTheWay(e.id)) return;
             playOnce(e, e.id, CLIPS.wave);
             playOnce(e, e.to, CLIPS.yes);
           };
@@ -210,7 +235,7 @@ export function useIdleMotion(
       }
     }
     return () => { for (const t of timers) window.clearTimeout(t); };
-  }, [track, now, enabled, plan, clock]);
+  }, [track, now, enabled, plan, clock, goOn]);
 
   // Head shake on entering rework or failure; nothing on first sight or with motion off.
   const phases = useRef<Map<string, string | undefined> | null>(null);

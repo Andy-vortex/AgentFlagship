@@ -390,6 +390,30 @@ export function onEmote(memberId: string, listener: EmoteListener): () => void {
   };
 }
 
+// ---- Who is on their way: for the timetable of the episodes (logic/handoff.ts keepWaiting) ----
+
+const onTheirWay = new Set<string>();
+const arrivalListeners = new Set<(memberId: string) => void>();
+
+/** Person says so when somebody sets off or is asked to (`going`), and when they are there, or not drawn any more. */
+export function reportWay(memberId: string, going: boolean): void {
+  if (going) onTheirWay.add(memberId);
+  else {
+    onTheirWay.delete(memberId);
+    for (const listener of arrivalListeners) listener(memberId);
+  }
+}
+
+export function isOnTheWay(memberId: string): boolean {
+  return onTheirWay.has(memberId);
+}
+
+/** Calls `listener` whenever somebody got where they were going. Returns the unsubscribe function. */
+export function onArrival(listener: (memberId: string) => void): () => void {
+  arrivalListeners.add(listener);
+  return () => { arrivalListeners.delete(listener); };
+}
+
 /** Phases that start with a head shake when a member enters them (design 2.3). */
 export function emoteForPhaseChange(before: string | undefined, after: string | undefined): Emote | null {
   if (after === before) return null;

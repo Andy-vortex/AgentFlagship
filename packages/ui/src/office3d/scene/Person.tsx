@@ -14,7 +14,7 @@ import { AID_TURN } from './aids.ts';
 import { keepAid, keepHeld, type HeldItem, type WornAid } from './dress';
 import { useLoadedModel } from './Model';
 import {
-  CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, shareSkeletons, typingSwing, workLean,
+  CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, reportWay, shareSkeletons, typingSwing, workLean,
   type ClipName, type Emote,
 } from './personMotion';
 import { useSceneRuntime } from './sceneContext';
@@ -142,7 +142,9 @@ export function Person({ id, model, spot: given, working, carrying = false, sele
   useEffect(() => {
     const one = self.current;
     runtime.traffic.aim(one, spot, wheeled, runtime.reducedMotion, shown ? DRESSING_WALK_SECONDS : undefined);
-    if (one.state.walk || one.asked) runtime.setMoving('walk:' + id, true);
+    const going = !!one.state.walk || !!one.asked;
+    if (going) runtime.setMoving('walk:' + id, true);
+    reportWay(id, going);
     invalidate();
   }, [spot, wheeled, shown, id, runtime, invalidate]);
 
@@ -171,6 +173,7 @@ export function Person({ id, model, spot: given, working, carrying = false, sele
     return () => {
       runtime.people.delete(id);
       runtime.setMoving('walk:' + id, false);
+      reportWay(id, false);
       runtime.setMoving('grip:' + id, false);
     };
   }, [id, runtime]);
@@ -183,6 +186,7 @@ export function Person({ id, model, spot: given, working, carrying = false, sele
     // In place, one shared result: nothing is allocated per frame for a person who is not walking.
     const step = runtime.traffic.frame(one, rawDelta, clock.elapsedTime);
     runtime.setMoving('walk:' + id, !step.settled);
+    if (step.arrived) reportWay(id, false);
     const target = placeOf(one) ?? spot;
     play(baseClip(underWay(one), target.pose, aid));
     // A wheelchair stays on the floor, whoever sits in it.
