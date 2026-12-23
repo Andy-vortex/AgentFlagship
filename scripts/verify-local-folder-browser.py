@@ -558,7 +558,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             sockets[-1].send(json.dumps(dict(type='LOCAL_PROJECT_UPDATED', id=shown['id'], project=None)))
         expect(pill).to_have_count(0)
         # A report opened from the overview gives the focus back to the button of the overview.
-        page.unroute('**/api/local-projects/' + real['id'], answer)
+        page.unroute('**/api/local-projects/' + real['id'])
         page.get_by_test_id('project-overview').click()
         overview.get_by_test_id('project-card').filter(has_text=small.name).get_by_test_id('open-local-report').click()
         step('report')
