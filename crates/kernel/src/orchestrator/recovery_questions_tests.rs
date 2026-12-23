@@ -266,6 +266,12 @@ async fn a_changed_candidate_or_attempt_is_reported_as_before() {
         assert!(reason(&r.with(label, false, &[("/attempts/1/path", json!(at))]).await).contains("现场需核对"));
     }
 
+    // Same repository, branch and commit, but not where the repository registered it.
+    let moved = r.attempt.with_file_name("moved-by-hand");
+    std::fs::rename(&r.attempt, &moved).unwrap();
+    assert!(reason(&r.with("an attempt moved by hand", false, &[("/attempts/1/path", json!(moved))]).await).contains(mismatch));
+    std::fs::rename(&moved, &r.attempt).unwrap();
+
     std::fs::remove_dir_all(&r.attempt).unwrap();
     assert!(reason(&r.same("a deleted attempt").await).contains("现场需核对"));
     let shown = r.with("a deleted attempt nobody saw end", false, &[not_exited]).await;
