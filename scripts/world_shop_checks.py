@@ -586,7 +586,8 @@ STANDS = """() => { const o = document.querySelector('[data-testid=office3d]').d
 
 def whole_room(s):
     """What the view says once the camera has come to the whole room, and has said so: it speaks only at the end of a glide, so it is
-    sent somewhere else first."""
+    sent somewhere else first. It says something at all once it is there to be sent: what is asked of it before is lost."""
+    expect(s.tid('office3d')).to_have_attribute('data-camera-target', re.compile('.'), timeout=20000)
     for button, zone in (('office3d-zone-board', 'board'), ('office3d-reset-view', 'home')):
         s.tid(button).click()
         expect(s.tid('office3d')).to_have_attribute('data-camera-zone', zone, timeout=20000)
