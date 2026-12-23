@@ -43,6 +43,8 @@ document.body.appendChild(container);
 const form = document.createElement('form');
 const area = document.createElement('textarea');
 const line = document.createElement('input');
+area.setAttribute('id', 'area');
+line.setAttribute('id', 'line');
 form.addEventListener('submit', count('submit'));
 for (const field of [area, line]) form.appendChild(field);
 document.body.appendChild(form);
@@ -57,13 +59,18 @@ const get = (id: string): PageElement => {
   assert.ok(el, id);
   return el;
 };
+/**
+ * The id of what has the focus. Never hand an element itself to assert: when it fails, node writes out the whole page and
+ * all of React behind it to show the difference, and that takes hundreds of GB.
+ */
+const focused = () => document.activeElement.getAttribute('id');
 const isOpen = () => !!document.querySelector('[role="dialog"]');
 /** The dialog comes up (a shortcut, the desktop's menu) while `from` has the focus; the focus goes in to 取消. */
 async function openFrom(from: PageElement) {
   from.focus();
   openDialog(true);
   await settle();
-  assert.equal(document.activeElement, get('cancel'), 'the focus is in the dialog');
+  assert.equal(focused(), 'cancel', 'the focus is in the dialog');
 }
 const SAYS = [true, false];
 
@@ -82,7 +89,7 @@ for (const says of SAYS) {
     await openFrom(get('approve'));
     await user.down('Enter');
     assert.equal(isOpen(), false);
-    assert.equal(document.activeElement, get('approve'), 'the focus went back');
+    assert.equal(focused(), 'approve', 'the focus went back');
     await user.keep('Enter', says);
     assert.deepEqual(clicks, { cancel: 1 });
     await user.up('Enter');
@@ -95,7 +102,7 @@ for (const says of SAYS) {
     await user.down(' ');
     openDialog(false);
     await settle();
-    assert.equal(document.activeElement, get('approve'));
+    assert.equal(focused(), 'approve');
     await user.keep(' ', says);
     await user.up(' ');
     assert.deepEqual(clicks, {});
@@ -107,7 +114,7 @@ for (const says of SAYS) {
     for (const field of [area, line]) {
       await openFrom(field);
       await user.down('Enter');
-      assert.equal(document.activeElement, field);
+      assert.equal(focused(), field.getAttribute('id'));
       await user.keep('Enter', says);
       await user.up('Enter');
       assert.deepEqual([area.value, clicks.submit], ['', undefined]);
@@ -130,7 +137,7 @@ for (const says of SAYS) {
     assert.equal(isOpen(), true);
     openDialog(false);
     await settle();
-    assert.equal(document.activeElement, get('opener'), 'back where the key went down');
+    assert.equal(focused(), 'opener', 'back where the key went down');
     await user.keep('Enter', says);
     assert.deepEqual([clicks, isOpen()], [{ opener: 1 }, false]);
     await user.up('Enter');
@@ -143,7 +150,7 @@ for (const says of SAYS) {
     await settle();
     openDialog(false);
     await settle();
-    assert.equal(document.activeElement, area, 'back where the key went down');
+    assert.equal(focused(), 'area', 'back where the key went down');
     await user.keep('Enter', says);
     assert.equal(area.value, '\n');
     await user.up('Enter');
@@ -187,7 +194,7 @@ test('closed with the mouse and no key down: the very next Enter and Space count
     clicks = {};
     await openFrom(get('approve'));
     await user.mouse(get('cancel'));
-    assert.equal(document.activeElement, get('approve'));
+    assert.equal(focused(), 'approve');
     await user.tap(key);
     assert.deepEqual(clicks, { cancel: 1, approve: 1 });
   }
@@ -228,7 +235,7 @@ test('a key held since before the page heard of it does nothing; keys made by a 
 test('the shop asks the same keys: held from outside, or with another key down, nothing is bought', async () => {
   await openFrom(get('buy'));
   await user.down('Enter');
-  assert.equal(document.activeElement, get('buy'));
+  assert.equal(focused(), 'buy');
   await user.keep('Enter', false);
   await user.down(' ');
   await user.up(' ');

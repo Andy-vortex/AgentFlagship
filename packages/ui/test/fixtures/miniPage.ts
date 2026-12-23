@@ -1,6 +1,7 @@
 // Just enough of a page to mount real React components under node and press keys on them (block DM1): a tree of elements,
 // events that go down from the window and up again, the focus, and what a browser itself does with Enter and Space when
 // nobody stops them (press a button, a new line in a text field, send a form). No layout: every element counts as visible.
+// Compare elements by their id, never with assert.equal(a, b): a failure would write out the whole page and React behind it.
 type Listener = ((event: PageEvent) => void) | { handleEvent(event: PageEvent): void };
 
 export class PageEvent {

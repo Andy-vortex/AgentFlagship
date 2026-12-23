@@ -50,12 +50,19 @@ function onUp(e: KeyboardEvent): void {
   if (spent || (!pressed && pressesButtons(e.key) && strictOn(e))) stop(e);
 }
 
-// When the page loads, so that a key already down when a dialog first appears is known.
-if (typeof window !== 'undefined') {
+let followedIn: Window | null = null;
+
+/** Hears the keys of this window, once. */
+function followKeys(): void {
+  if (typeof window === 'undefined' || window === followedIn) return;
+  followedIn = window;
   window.addEventListener('keydown', onDown, true);
   window.addEventListener('keyup', onUp, true);
   window.addEventListener('blur', gate.forget);
 }
+
+// When the page loads, so that a key already down when a dialog first appears is known.
+followKeys();
 
 /** A dialog closes: a key that is down now does nothing more until it comes up. Nothing down: nothing happens. */
 export function spendHeldKeys(): void {
@@ -64,6 +71,7 @@ export function spendHeldKeys(): void {
 
 /** Inside `container`, no key does anything either while another Enter or Space is down. Returns how to end it. */
 export function oneStepPerPress(container: () => HTMLElement | null): () => void {
+  followKeys();
   strict.add(container);
   return () => { strict.delete(container); };
 }
