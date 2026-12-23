@@ -6,6 +6,9 @@ Every purchase the page sends is recorded, and one can be held back to look at t
   - a key held for two seconds (Enter, Space; said to repeat or not) buys nothing or one thing, and is charged once;
   - the focus never goes by itself to a button that spends, however the question or a lost answer comes up; Enter and Space
     spend nothing there; the rest of a burst of clicks or taps presses nothing in the step that comes up under it;
+  - clothes just bought: the focus is on 好的, Enter closes the notice and changes nobody's clothes; 现在换上 takes a Tab;
+  - the rest of a burst that began on 取消, 知道了, 好的 or 去布置 does nothing where it lands (somebody in the picture, a name, the
+    top bar), with 6 members and with 20: the shop stays, no card, the camera where it was, nothing sent; a click after it counts;
   - a search, a filter, the order, a tab and another member close an open 「确认购买」; nothing starts or changes while buying;
   - what is being bought stays wherever the list is scrolled, and is what is then bought;
   - the focus: kept on 试穿 when the wide shop draws back, on to the item beside one that left the list, Tab in tab order;
@@ -59,13 +62,14 @@ class SampleWorld:
 class Shop:
     """The page with the shop, and what it asked the world to do."""
 
-    def __init__(self, browser, url, tmp, world):
+    def __init__(self, browser, url, tmp, world, team=20):
+        self.changes = []  # every request that is not a mere look
         self.world, self.bought, self.held, self.hold, self.lose = world, [], [], False, False
         self.page = page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN', color_scheme='light')
         page.set_default_timeout(15000)
         self.errors = []
         page.on('pageerror', lambda e: self.errors.append(str(e)))
-        page.add_init_script(fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = 20;')
+        page.add_init_script(fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = %d;' % team)
 
         def route(r):
             path = r.request.url[len(url) - 1:]
@@ -73,6 +77,8 @@ class Shop:
                 return r.abort()
             if path.split('?')[0] != '/api/world' and not path.startswith('/api/world/'):
                 return r.fallback()
+            if r.request.method != 'GET':
+                self.changes.append(f'{r.request.method} {path}')
             if path.startswith('/api/world/purchases'):
                 self.bought.append(json.loads(r.request.post_data)['itemId'])
                 if self.lose:  # the answer never comes: nobody knows whether it was bought
@@ -366,6 +372,31 @@ def focus_and_money(s, out):
                 press(key); page.wait_for_timeout(150)
                 expect(s.tid('shop-unknown')).to_have_count(0)
                 assert len(s.bought) == sent + 2 and s.coins() == coins, (what, key + ' on 知道了 spent')
+    # Clothes just bought: the focus is on 好的. One more Enter closes the notice and dresses nobody; 现在换上 is a Tab away.
+    s.open('apparel')
+    for find, way in (('红色', 'close'), ('红色', 'wear')):
+        s.tid('shop-search').fill(find)
+        row = page.locator('[data-testid=shop-item][data-status=buyable]').first
+        item_id = row.get_attribute('data-item-id')
+        row.get_by_test_id('shop-buy').click()
+        s.not_on_money(way); s.go_confirm(); press('Enter')
+        s.not_on_money('clothes just bought', 'shop-result-ok')
+        expect(s.tid('shop-equip-now')).to_be_visible()
+        assert s.bought[-1] == item_id, (item_id, s.bought[-1])
+        changes = len(s.changes)
+        if way == 'wear':
+            press('Tab')
+            assert s.focused() == 'shop-equip-now', s.focused()
+            press('Enter')
+            expect(s.tid('shop-result')).to_contain_text('已经穿上了')
+            s.not_on_money('put on', 'shop-result-ok')
+            assert len(s.changes) == changes + 1 and '/equipment' in s.changes[-1], s.changes[changes:]
+            changes += 1
+        press('Enter')
+        expect(s.tid('shop-result')).to_have_count(0)
+        page.wait_for_timeout(300)
+        assert s.changes[changes:] == [], ('Enter on what has the focus after buying clothes', s.changes[changes:])
+        assert s.focused_item() == item_id, s.focused_item()
     s.tid('shop-search').fill('')
     return asked
 
@@ -413,7 +444,7 @@ def bursts(s):
             expect(s.tid('shop-result' if ending == 'bought' else 'shop-unknown')).to_be_visible()
             page.wait_for_timeout(150)
             there = names()
-            assert there == (['去布置', '好的'] if tab == 'furniture' else ['现在换上', '去换装', '好的']) if ending == 'bought' else ['知道了', '再试一次'], there
+            assert there == (['好的', '去布置'] if tab == 'furniture' else ['好的', '现在换上', '去换装']) if ending == 'bought' else ['知道了', '再试一次'], there
             for text in there:  # wherever the pointer happens to be
                 for number in (2, 3, 4):
                     click(spot(text), number)
@@ -449,7 +480,7 @@ def bursts(s):
     at = centre('shop-confirm-buy')
     tap(at)
     expect(s.tid('shop-result')).to_be_visible()
-    page.add_style_tag(content=f'.o3d-shop-flow--done {{ position: fixed; z-index: 99; left: {at[0] - 30}px; top: {at[1] - 14}px; }} .o3d-shop-flow--done > :not(.o3d-row) {{ display: none; }}')
+    page.add_style_tag(content=f'.o3d-shop-flow--done {{ position: fixed; z-index: 99; left: {at[0] - 30}px; top: {at[1] - 14}px; }} .o3d-shop-flow--done > :not(.o3d-row) {{ display: none; }} [data-testid=shop-result-ok] {{ order: 9; }}')
     for _ in range(7):
         tap(at)
         page.wait_for_timeout(20)
@@ -463,14 +494,14 @@ def bursts(s):
     expect(s.tid('shop-result')).to_have_count(0)
     cdp.send('Emulation.setTouchEmulationEnabled', {'enabled': False})
     cdp.detach()
-    # A key held on through the result: 现在换上 has the focus then, and is not pressed.
+    # A key held on through the result: 好的 has the focus then, and is not pressed.
     s.open('apparel')
     s.tid('shop-search').fill('')
     # Not the first of the list, which the part after this one starts from.
     page.locator('[data-testid=shop-item][data-status=buyable]').nth(6).get_by_test_id('shop-buy').click()
     s.not_on_money('before a key held on'); s.go_confirm()
     s.hold_key('Enter', 1.0)
-    expect(s.tid('shop-equip-now')).to_be_focused()
+    expect(s.tid('shop-result-ok')).to_be_focused()
     expect(s.tid('shop-equip-now')).to_have_text('现在换上')
     s.tid('shop-result-ok').click()
     s.tid('shop-search').fill('')
@@ -483,6 +514,188 @@ def centre_of(locator):
     return b['x'] + b['width'] / 2, b['y'] + b['height'] / 2
 
 
+# Where the camera is, and what is open.
+STANDS = """() => { const o = document.querySelector('[data-testid=office3d]').dataset;
+  const count = (id) => document.querySelectorAll(`[data-testid=${id}]`).length;
+  return { zone: o.cameraZone, target: o.cameraTarget, distance: o.cameraDistance, cards: count('office3d-card'), shops: count('shop-panel') }; }"""
+
+
+# One to buy for each page of this part, so that none runs into the most one can have (8).
+LANDED = {6: ('furniture.round-back-chair', '圆背木椅'), 20: ('furniture.cushion-chair', '软垫木椅')}
+
+
+def bursts_landing(s, browser, url, tmp, out):
+    """The rest of a burst that began on a button of the steps of buying does nothing where it lands once the step is gone."""
+    said = []
+    for team in LANDED:
+        other = Shop(browser, url, tmp, s.world, team)
+        try:
+            said.append(f'{team} members: {landings(other, team)}')
+        except BaseException:
+            other.page.screenshot(path=str(out / f'shop-landing-failed-{team}.png'))
+            raise
+        finally:
+            other.page.close()
+    return ', '.join(said)
+
+
+def landings(s, team):
+    page = s.page
+    wanted, called = LANDED[team]
+    cdp = page.context.new_cdp_session(page)
+    s.tid('view-tab-3d').click()
+    expect(s.tid('office3d-shop-btn')).to_be_visible(timeout=20000)
+    flow = page.locator('.o3d-shop-flow')
+
+    def burst(at, clicks):
+        for number in range(1, clicks + 1):
+            for kind in ('mousePressed', 'mouseReleased'):
+                cdp.send('Input.dispatchMouseEvent', {'type': kind, 'x': at[0], 'y': at[1], 'button': 'left', 'clickCount': min(number, 3)})
+            page.wait_for_timeout(60)
+        page.wait_for_timeout(300)
+
+    def settle():
+        """Where the camera comes to rest. It says so only at the end of a glide, so: the same for two seconds."""
+        was, same = page.evaluate(STANDS), 0
+        for _ in range(60):
+            page.wait_for_timeout(250)
+            now = page.evaluate(STANDS)
+            same = same + 1 if now == was else 0
+            was = now
+            if same == 8:
+                return now
+        raise AssertionError(('the camera does not come to rest', was))
+
+    def open_shop():
+        if s.tid('office3d-card').count():
+            expect(s.tid('office3d')).to_have_attribute('data-camera-zone', 'person')  # there, so that what it says next is new
+            page.keyboard.press('Escape')
+            expect(s.tid('office3d-card')).to_have_count(0)
+        s.open('furniture')
+        s.tid('shop-search').fill(called)
+        if home:
+            page.wait_for_function(f'(home) => JSON.stringify(({STANDS})()) === JSON.stringify(home)', arg=home)
+
+    def step(name):
+        """Up to the step with the button `name`."""
+        s.item(wanted).get_by_test_id('shop-buy').click()
+        if name != '取消':
+            s.lose = name == '知道了'
+            s.tid('shop-confirm-buy').click()
+            expect(s.tid('shop-unknown' if s.lose else 'shop-result')).to_be_visible()
+            s.lose = False
+
+    def under(name, at):
+        """The button `name` put over that place of the page: when the step is gone, what is there lies under the pointer."""
+        b = flow.get_by_role('button', name=name, exact=True)
+        style = page.add_style_tag(content='.o3d-shop-flow { position: fixed !important; z-index: 99; width: 280px; left: 300px; top: 300px; }')
+        box = b.bounding_box()
+        style.evaluate(f"(e, [x, y]) => {{ e.textContent = `.o3d-shop-flow {{ position: fixed !important; z-index: 99; width: 280px; left: ${{x}}px; top: ${{y}}px; }}`; }}",
+                       [300 + at[0] - box['x'] - box['width'] / 2, 300 + at[1] - box['y'] - box['height'] / 2])
+        on = page.evaluate("([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.textContent", list(at))
+        assert on == name, ('the button is not over the place', name, on)
+        return style
+
+    # Somebody in the picture: a place left of the shop where a click of its own opens a card, on the picture itself and on a name.
+    places, home = {}, None
+    open_shop()
+    home = settle()
+    assert home['zone'] == 'home' and home['shops'] == 1, home
+    left = s.tid('shop-panel').bounding_box()['x']
+    UNDER = "([x, y]) => { const e = document.elementFromPoint(x, y); return e?.tagName === 'CANVAS' ? 'picture' : e?.closest('[data-testid=desk-tag]') ? 'name' : ''; }"
+
+    def names():
+        """Where the names are, once they have stopped making room for each other."""
+        was = None
+        for _ in range(40):
+            now = page.eval_on_selector_all('[data-testid=desk-tag]', 'els => els.map((e) => { const b = e.getBoundingClientRect(); return [e.dataset.member, Math.round(b.x + b.width / 2), Math.round(b.y + b.height / 2)]; })')
+            if now == was:
+                return {who: (x, y) for who, x, y in now}
+            was = now
+            page.wait_for_timeout(200)
+        raise AssertionError(('the names do not come to rest', was))
+
+    for who, (x, y) in names().items():
+        if not (330 < x < left - 60 and 200 < y < 760):
+            continue
+        for kind, spots in (('name', [(x, y)]), ('picture', [(x, y + d) for d in (30, 45, 60, 75)])):
+            for at in spots:
+                if kind in places or page.evaluate(UNDER, list(at)) != kind:
+                    continue
+                burst(at, 1)
+                if s.tid('office3d-card').count():
+                    places[kind] = who if kind == 'name' else at
+                    open_shop()
+        if len(places) == 2:
+            break
+    assert len(places) == 2, ('no place where a click opens a card', places)
+
+    def place(kind):
+        return names()[places['name']] if kind == 'name' else places['picture']
+
+    done = 0
+    for name in ('取消', '知道了', '好的'):
+        for clicks in (2, 4):
+            for kind in places:
+                what = (team, name, clicks, kind)
+                open_shop()
+                step(name)
+                at = place(kind)
+                style = under(name, at)
+                changes = len(s.changes)
+                burst(at, clicks)
+                expect(flow).to_have_count(0)
+                after = page.evaluate(STANDS)
+                assert after == home, (what, 'the rest of the burst did something', home, after)
+                assert s.changes[changes:] == [], (what, s.changes[changes:])
+                assert s.focused_item() == wanted, (what, 'took the focus along', s.focused())
+                style.evaluate('e => e.remove()')
+                assert page.evaluate(UNDER, list(at)) == kind, (what, 'nobody was under the pointer')
+                burst(at, 1)  # a click of its own, on the same place, is heard as ever
+                assert page.evaluate(STANDS)['cards'] == 1, (what, 'a click after the burst was not heard')
+                done += 1
+    # 去布置 closes the shop itself; the rest of that burst is stopped too.
+    open_shop()
+    step('好的')
+    style = under('去布置', places['picture'])
+    burst(places['picture'], 3)
+    assert page.evaluate(STANDS)['cards'] == 0 and s.tid('shop-panel').count() == 0, ('去布置', page.evaluate(STANDS))
+    expect(s.tid('office3d-arrange')).to_be_visible()
+    style.evaluate('e => e.remove()')
+    # The top bar, which is drawn over the shop: it lets the pointer through as long as the step is there.
+    page.add_style_tag(content='body:has(.o3d-shop-flow) :has([data-testid=wallet-chip]):not(:has(.o3d-shop-flow)) * { pointer-events: none !important; }'
+                               'body:has(.o3d-shop-flow) :has([data-testid=wallet-chip]):not(:has(.o3d-shop-flow)) { pointer-events: none !important; }')
+    open_shop()
+    step('取消')
+    wallet = centre_of(s.tid('wallet-chip'))
+    style = under('取消', wallet)
+    burst(wallet, 2)
+    expect(flow).to_have_count(0)
+    assert s.tid('wallet-open-shop').count() == 0, 'the rest of the burst opened the wallet'
+    style.evaluate('e => e.remove()')
+    burst(wallet, 1)
+    expect(s.tid('wallet-open-shop')).to_be_visible()
+    page.keyboard.press('Escape')
+    # And as it stands, nothing put anywhere: the panel gets shorter by itself.
+    open_shop()
+    s.tid('shop-search').fill('')
+    ids = page.eval_on_selector_all('[data-testid=shop-item][data-status=buyable]', 'els => els.map((e) => e.dataset.itemId)')[:14]
+    assert len(ids) >= 8, ids
+    names = {i['id']: i['name'] for i in s.world.call('GET', '/api/world/catalog')['items']}
+    for item_id in ids:
+        s.tid('shop-search').fill(names[item_id])
+        s.item(item_id).get_by_test_id('shop-buy').click()
+        page.wait_for_timeout(120)
+        burst(centre_of(s.tid('shop-confirm-cancel')), 4)
+        after = page.evaluate(STANDS)
+        assert after == home, (team, item_id, 'the rest of a burst on 取消', home, after)
+    after = settle()
+    assert after == home, (team, 'the camera went on moving', home, after)
+    assert not s.errors, s.errors
+    cdp.detach()
+    return f'{done} bursts over somebody and {len(ids)} as it stands'
+
+
 def while_buying(s):
     page = s.page
     s.open('apparel')
@@ -492,9 +705,13 @@ def while_buying(s):
     s.hold = True
     s.tid('shop-confirm-buy').click()
     expect(s.tid('shop-confirm-buy')).to_have_attribute('aria-busy', 'true')
+    page.wait_for_timeout(200)
+    # Who pressed 确认购买 stays on it, which says 正在买, and is not sent back to 取消.
+    assert s.focused() == 'shop-confirm-buy', ('the focus while buying', s.focused())
     s.tid('shop-confirm-buy').click(force=True)
     page.keyboard.press('Enter')
     page.keyboard.press('Space')
+    assert s.focused() == 'shop-confirm-buy', ('the focus while buying', s.focused())
     s.tid('shop-search').press_sequentially('红')
     expect(s.tid('shop-search')).to_have_value('棒球帽')
     s.tid('shop-tab-furniture').click()
@@ -754,6 +971,7 @@ def check_shop_money(browser, url, tmp, out, only=None):
             'scrolled': (scrolled_away, lambda r: 'what is asked stays when scrolled away and is what is bought; arrow keys and Tab go in order'),
             'gone': (lambda x: after_it_is_gone(x, out), lambda r: 'bought out of 还没有的: on to the next, the one before, the filter; and said'),
             'trying': (lambda x: trying_on(x, out), lambda r: '不看了 always in reach; ends with member, tab, sets, Esc and close; the focus stays when the shop draws back'),
+            'landing': (lambda x: bursts_landing(x, browser, url, tmp, out), lambda r: f'the rest of a burst on 取消, 知道了, 好的 or 去布置 does nothing where it lands; {r}'),
             'finding': (lambda x: finding(x, out), lambda r: f'price steps, the way to the set, words on a set under the mouse {r}'),
         }
         for name, (part, words) in parts.items():

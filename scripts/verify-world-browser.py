@@ -1220,11 +1220,8 @@ def check_shop_by_keyboard(browser, url, tmp, out):
         expect(page.get_by_test_id('shop-confirm-buy')).to_be_focused()
         press('Enter')
         expect(page.get_by_test_id('shop-result')).to_be_visible()
-        expect(page.get_by_test_id('shop-equip-now')).to_be_focused()
+        expect(page.get_by_test_id('shop-result-ok')).to_be_focused()
         assert coins() == before - 60, (before, coins())
-        press('Tab')
-        while page.evaluate("() => document.activeElement.dataset.testid") != 'shop-result-ok':
-            press('Tab')
         press('Enter')
         expect(page.get_by_test_id('shop-result')).to_have_count(0)
         assert focused('data-item-id') == 'apparel.head.cap-blue' and '已拥有' in focused('aria-label'), focused('aria-label')

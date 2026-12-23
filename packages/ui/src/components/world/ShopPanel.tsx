@@ -121,7 +121,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   useDialogFocus(panelRef, true, stableClose, returnTo, '.o3d');
   // A key held down does one step of buying, not all of them.
   usePressGate(panelRef);
-  // Nor does a burst of clicks: its rest does not press what the next step puts under the pointer.
+  // Nor does a burst of clicks: its rest does not press what comes to lie under the pointer, in the shop or outside it.
   useClickBurst(panelRef, '.o3d-shop-flow');
   // 买 turns into the confirmation and back: focus follows each step of the flow (取消 of the confirmation, the result, or
   // 知道了 of the failure; never a button that spends; then the item's 买 again). Focus that falls to nowhere in between is taken back
@@ -134,7 +134,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     const active = document.activeElement;
     const somewhere = active && active !== document.body && active !== panel ? active : null;
     if (somewhere && !panel.contains(somewhere)) return;
-    // On its way now: who pressed 确认购买 stays on it (it does nothing meanwhile).
+    // On its way now: who pressed 确认购买 stays on it, which says 正在买 (neither button does anything meanwhile).
     if (flowKey?.endsWith(':busy') && somewhere?.closest('.o3d-shop-flow')) return;
     // Closed by something else (a letter typed in the search, a filter, another tab): the focus is that one's.
     if (!flowKey && somewhere && !somewhere.closest(`[data-item-id="${lastItem.current}"]`)) return;
@@ -150,7 +150,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     }
     (target?.closest('.o3d-shop-flow') ?? target)?.scrollIntoView({ block: 'nearest' });
   }, [flowKey]);
-  // 现在换上 goes away once it is done, and the focus on it with it: on to 「好的」 (or to trying again). Somebody who
+  // 现在换上 goes away once it is done, and the focus on it with it: on to 「好的」. Somebody who
   // went on to something else in the shop meanwhile stays there.
   const equipStep = flow?.stage === 'done' ? (typeof flow.equip === 'string' ? flow.equip : 'failed') : null;
   useEffect(() => {

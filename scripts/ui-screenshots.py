@@ -1078,6 +1078,8 @@ def scene_shop_find(s):
         page.keyboard.press('Enter')
         expect(tid(s, 'shop-result')).to_be_visible()
         s.pump()
+        expect(tid(s, 'shop-result-ok')).to_be_focused()
+        page.keyboard.press('Tab')
         expect(tid(s, 'shop-equip-now')).to_be_focused()
         page.keyboard.press('Enter')
         expect(tid(s, 'shop-result')).to_contain_text('已经穿上了')

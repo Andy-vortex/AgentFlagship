@@ -15,12 +15,15 @@ export interface Click {
 /** Touches are counted 1, 2, 3 and from 1 again: a 1 this near to a 3, in CSS pixels, still belongs to it. */
 const NEAR = 24;
 
-/** Says of each click of the page, in order, whether it only goes on with the burst of the one before. */
-export function createClickBurst(): (click: Click) => boolean {
+/**
+ * Says of each click of the page, in order, whether it only goes on with the burst of the one before. `counts` false: only
+ * asked, for the press the click will come from.
+ */
+export function createClickBurst(): (click: Click, counts?: boolean) => boolean {
   let last: Click | null = null;
-  return (click) => {
+  return (click, counts = true) => {
     const before = last;
-    last = click;
+    if (counts) last = click;
     if (click.detail > 1) return true;
     return click.detail === 1 && click.pointer === 'touch' && before?.pointer === 'touch' && before.detail >= 3
       && Math.abs(click.x - before.x) <= NEAR && Math.abs(click.y - before.y) <= NEAR;

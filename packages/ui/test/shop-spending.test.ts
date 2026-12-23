@@ -42,8 +42,10 @@ function drawn(node: React.ReactNode): React.ReactElement<Props>[] {
   if (typeof node.type === 'function') return drawn((node.type as (p: Props) => React.ReactNode)(node.props));
   return [node, ...drawn(node.props.children)];
 }
-const detail = (flow: PurchaseFlow, on: { confirm?: () => void; cancel?: () => void } = {}) =>
-  drawn(ShopItemDetail({ item: PLANT, flow, onConfirm: on.confirm ?? (() => {}), onCancel: on.cancel ?? (() => {}), onArrange() {}, onEquip() {} }));
+const detail = (flow: PurchaseFlow, on: { confirm?: () => void; cancel?: () => void; other?: () => void } = {}) => {
+  const other = on.other ?? (() => {});
+  return drawn(ShopItemDetail({ item: PLANT, flow, onConfirm: on.confirm ?? (() => {}), onCancel: on.cancel ?? (() => {}), onArrange: other, onEquip: other, onWardrobe: other }));
+};
 const buttons = (flow: PurchaseFlow, on?: Parameters<typeof detail>[1]) => detail(flow, on).filter(e => e.type === 'button').map(e => e.props);
 
 test('the focus never goes by itself to a button that spends; that one comes after the one that does not', () => {
@@ -61,6 +63,18 @@ test('the focus never goes by itself to a button that spends; that one comes aft
   }
   assert.equal(buttons(confirm)[0].children, '取消');
   assert.equal(buttons(failed(true))[0].children, '知道了');
+});
+
+test('the focus of the result is on 好的 whatever else it offers, which comes after it and is pressed by hand', () => {
+  for (const equip of ['idle', 'busy', 'done', { failed: '没换成' }] as const) {
+    const heard: string[] = [];
+    const all = buttons({ ...done, equip } as PurchaseFlow, { cancel: () => heard.push('closed'), other: () => heard.push('other') });
+    assert.deepEqual(all.flatMap(b => (b['data-flow-focus'] ? [b['data-testid']] : [])), ['shop-result-ok'], JSON.stringify(equip));
+    assert.equal(all[0]['data-testid'], 'shop-result-ok', 'Tab goes on from it to the others');
+    all.find(b => b['data-flow-focus'])!.onClick();
+    assert.deepEqual(heard, ['closed'], 'Enter where the focus is only closes the notice');
+    assert.ok(all.length >= 3, 'the others are offered too');
+  }
 });
 
 test('a screen reader hears with the focus what is bought, for how much and out of whose money', () => {
@@ -133,15 +147,17 @@ class FakeElement {
 
 /** A page with one window: capture listeners of the window, then the element pressed, then the window's others. */
 function fakePage(hook: () => void) {
-  const listeners: { type: string; fn: (e: unknown) => void; capture: boolean }[] = [];
+  let listeners: { type: string; fn: (e: unknown) => void; capture: boolean }[] = [];
+  const cleanups: (() => void)[] = [];
   const g = globalThis as Record<string, any>;
   const was = { window: g.window, Element: g.Element };
   g.Element = FakeElement;
-  g.window = { addEventListener: (type: string, fn: (e: unknown) => void, capture = false) => listeners.push({ type, fn, capture }), removeEventListener() {} };
+  g.window = { addEventListener: (type: string, fn: (e: unknown) => void, capture = false) => listeners.push({ type, fn, capture }),
+    removeEventListener: (type: string, fn: unknown, capture = false) => { listeners = listeners.filter(l => l.type !== type || l.fn !== fn || l.capture !== capture); } };
   // The hook only has effects: run at once, as after the first drawing.
   const dispatcher = (React as Record<string, any>).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentDispatcher;
   const before = dispatcher.current;
-  dispatcher.current = { useEffect: (effect: () => void) => { effect(); } };
+  dispatcher.current = { useEffect: (effect: () => void | (() => void)) => { const undo = effect(); if (undo) cleanups.push(undo); } };
   try { hook(); } finally { dispatcher.current = before; }
   return {
     /** Sends the event; true when `target` heard of it. */
@@ -153,6 +169,9 @@ function fakePage(hook: () => void) {
       for (const l of listeners) if (l.type === type && !l.capture && !stopped) l.fn(e);
       return heard;
     },
+    /** What the hook was in is gone from the page. */
+    unmount() { for (const undo of cleanups) undo(); },
+    listening: () => listeners.length,
     restore() { Object.assign(g, was); },
   };
 }
@@ -182,7 +201,7 @@ test('keys on the page: a repeat never reaches the button, nor the end of a Spac
 test('a burst of clicks is one click: what goes on with it is known by its number, for fingers counted by three', () => {
   const touch = (detail: number, x = 100): Click => ({ detail, pointer: 'touch', x, y: 50 });
   const mouse = (detail: number, x = 100): Click => ({ detail, pointer: 'mouse', x, y: 50 });
-  const run = (...clicks: Click[]) => { const goesOn = createClickBurst(); return clicks.map(goesOn); };
+  const run = (...clicks: Click[]) => { const goesOn = createClickBurst(); return clicks.map(c => goesOn(c)); };
   assert.deepEqual(run(mouse(1), mouse(2), mouse(3), mouse(3)), [false, true, true, true]);
   assert.deepEqual(run(touch(1), touch(2), touch(3), touch(1, 104), touch(2), touch(3), touch(1)), [false, true, true, true, true, true, true]);
   assert.deepEqual(run(mouse(1), mouse(1), mouse(1)), [false, false, false], 'clicks apart are clicks');
@@ -193,7 +212,7 @@ test('a burst of clicks is one click: what goes on with it is known by its numbe
   assert.deepEqual(run(mouse(2), pressed, pressed, pressed), [true, false, false, false], 'a key or a screen reader presses each time');
 });
 
-test('the rest of a burst does not reach the buttons of a step of buying, and everything else', () => {
+test('the rest of a burst does not reach the buttons of a step of buying, nor anything else when it began there', () => {
   const page = fakePage(() => useClickBurst(panel, '.o3d-shop-flow'));
   try {
     const [inFlow, elsewhere] = [new FakeElement('button .o3d-shop-flow'), new FakeElement('button')];
@@ -201,7 +220,31 @@ test('the rest of a burst does not reach the buttons of a step of buying, and ev
     assert.deepEqual([click(inFlow, 1), click(inFlow, 2), click(inFlow, 3)], [true, false, false]);
     assert.equal(click(inFlow, 1), true, 'a click of its own');
     assert.equal(click(inFlow, 0), true, 'a screen reader');
-    assert.equal(click(elsewhere, 2), true, 'only the steps of buying');
+    assert.equal(click(elsewhere, 1), true);
+    assert.equal(click(elsewhere, 2), true, 'a burst that began elsewhere is not the business of the shop');
+    assert.equal(click(inFlow, 3), false, 'but presses no step that comes up under it');
+    // 取消, and the panel is shorter: the rest lands on the picture. Not its press, its click nor its double click is heard.
+    assert.equal(click(inFlow, 1), true);
+    const other = (type: string, detail: number, button = 0) => page.send(type, elsewhere, { detail, button, clientX: 9, clientY: 9 });
+    assert.deepEqual([other('mousedown', 2), click(elsewhere, 2), other('dblclick', 2), other('mousedown', 3), click(elsewhere, 3)], [false, false, false, false, false]);
+    assert.equal(other('mousedown', 2, 2), true, 'another button of the mouse');
+    assert.deepEqual([other('mousedown', 1), click(elsewhere, 1), other('mousedown', 2), click(elsewhere, 2), other('dblclick', 2)], [true, true, true, true, true], 'the next burst is heard');
+    // A key pressed in between is no end of the burst.
+    click(inFlow, 1); click(inFlow, 0);
+    assert.equal(click(elsewhere, 2), false);
+    // A finger, counted from 1 again.
+    const tap = (on: FakeElement, detail: number) => {
+      page.send('pointerdown', on, { pointerType: 'touch' });
+      const pressed = page.send('mousedown', on, { detail, button: 0, clientX: 9, clientY: 9 });
+      return [pressed, page.send('click', on, { detail, pointerType: 'touch', clientX: 9, clientY: 9 })];
+    };
+    assert.deepEqual([tap(inFlow, 1), tap(elsewhere, 2), tap(elsewhere, 3), tap(elsewhere, 1), tap(elsewhere, 2)], [[true, true], [false, false], [false, false], [false, false], [false, false]]);
+    // 去布置 closes the shop with the first click: the rest of that burst is still stopped, and then nothing is left behind.
+    assert.equal(click(inFlow, 1), true);
+    page.unmount();
+    assert.deepEqual([click(elsewhere, 2), click(elsewhere, 3)], [false, false]);
+    assert.equal(click(elsewhere, 1), true);
+    assert.equal(page.listening(), 0);
   } finally { page.restore(); }
   const source = readFileSync(new URL('../src/components/world/ShopPanel.tsx', import.meta.url), 'utf8');
   assert.match(source, /useClickBurst\(panelRef, '\.o3d-shop-flow'\)/);

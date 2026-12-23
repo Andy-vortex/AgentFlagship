@@ -204,7 +204,8 @@ interface FlowProps {
 
 /**
  * The steps themselves. `data-flow-focus` is where the focus goes by itself when a step begins: never a button that spends
- * (确认购买, 再试一次). Those come after the one that does not, and take a press of their own.
+ * (确认购买, 再试一次), nor one that goes on to something else (现在换上, 去换装, 去布置). Those come after the one that only
+ * closes the step, and take a press of their own.
  */
 function FlowSteps({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: FlowProps) {
   if (flow.stage === 'confirm' || flow.stage === 'busy') {
@@ -253,19 +254,19 @@ function FlowSteps({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWard
           : <p className="o3d-shop-flow__text">现在换上？</p>
       )}
       <div className="o3d-row">
+        <button type="button" className="o3d-btn" data-testid="shop-result-ok" data-flow-focus onClick={onCancel}>好的</button>
         {soon && (
           <button type="button" className="o3d-btn o3d-shop-buy" data-testid="shop-equip-soon" disabled aria-describedby={`${item.id}-equip-soon`}>
             穿上（即将开放）
           </button>
         )}
         {onEquip && flow.ownedId && equip !== 'done' && (
-          <button type="button" className="o3d-btn o3d-btn--primary" data-testid="shop-equip-now" data-flow-focus aria-disabled={equip === 'busy' || undefined} onClick={equip === 'busy' ? undefined : onEquip}>
+          <button type="button" className="o3d-btn o3d-btn--primary" data-testid="shop-equip-now" aria-disabled={equip === 'busy' || undefined} onClick={equip === 'busy' ? undefined : onEquip}>
             {equip === 'busy' ? '正在换…' : '现在换上'}
           </button>
         )}
         {onWardrobe && <button type="button" className="o3d-btn" onClick={onWardrobe}>去换装</button>}
         {(item.category === 'furniture' || item.category === 'decor') && onArrange && <button type="button" className="o3d-btn" onClick={onArrange}>去布置</button>}
-        <button type="button" className="o3d-btn" data-testid="shop-result-ok" data-flow-focus={onEquip && flow.ownedId && equip !== 'done' ? undefined : true} onClick={onCancel}>好的</button>
       </div>
     </div>
   );
