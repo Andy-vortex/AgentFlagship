@@ -578,11 +578,12 @@ async fn hidden_revisions_and_the_compact_command_are_refused() {
 }
 
 impl Lab {
-    /// Waits until nothing plans for a scheduled message any more, then answers its run row.
+    /// Waits until nothing plans for a scheduled message any more, or somebody was sent to work, then
+    /// answers its run row.
     async fn over(&self) -> Value {
         loop {
-            let open: i64 = self.db(|conn| conn.query_row("SELECT sum(planning_open) FROM messages", [], |r| r.get(0)).unwrap()).await;
-            if open == 0 {
+            const OVER: &str = "SELECT (SELECT sum(planning_open) FROM messages) = 0 OR EXISTS (SELECT 1 FROM thread_nodes)";
+            if self.db(|conn| conn.query_row(OVER, [], |r| r.get(0)).unwrap()).await {
                 return self.db(|conn| store::runs(conn, ONE, None, 1).unwrap().0.remove(0)).await;
             }
             tokio::task::yield_now().await;

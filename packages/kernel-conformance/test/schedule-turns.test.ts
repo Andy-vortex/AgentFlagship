@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -17,8 +18,8 @@ const REFUSED = { isError: true, text: `这一轮是定时任务发起的，要�
 
 interface Turn { sessionId: string; scheduleId: string; run: any }
 
-async function session(kernel: FlowKernel): Promise<string> {
-  const made = await kernel.api<any>('POST /api/sessions', { body: { title: '定时', workspacePath: kernel.workspace } });
+async function session(kernel: FlowKernel, workspacePath = kernel.workspace): Promise<string> {
+  const made = await kernel.api<any>('POST /api/sessions', { body: { title: '定时', workspacePath } });
   assert.equal(made.status, 201, JSON.stringify(made.body));
   return made.body.session.session.id;
 }
@@ -182,10 +183,18 @@ describe('a turn a scheduled task begins', { skip }, () => {
   });
 
   it('that breaks off is noted on the run, and told', { timeout: 120_000 }, async t => {
-    const loop = [task('a', 'src/a.ts', { dependsOn: ['b'] }), task('b', 'src/b.ts', { dependsOn: ['a'] })];
-    const kernel = await startFlowKernel(t, { script: { plan: { tasks: loop } } });
+    // The internal copy of a local folder project is gone: a real failure before any plan.
+    const kernel = await startFlowKernel(t, { script: PLAN });
     const events = await kernel.ws<any>();
-    const sessionId = await session(kernel);
+    const folder = path.join(kernel.root, '我的 资料');
+    mkdirSync(folder);
+    writeFileSync(path.join(folder, 'a.txt'), 'a');
+    const textHash = createHash('sha256').update('the text the user saw').digest('hex');
+    const imported = await kernel.api<any>('POST /api/local-projects', { body: { path: folder, consent: { accepted: true, textHash } } });
+    assert.equal(imported.status, 202, JSON.stringify(imported.body));
+    await events.waitFor('LOCAL_PROJECT_UPDATED', e => e.project?.status === 'READY' && e.project.progress === null, 60_000);
+    const sessionId = await session(kernel, folder);
+    rmSync(path.join(kernel.home, '.agenthub', 'local', imported.body.project.id, 'mirror'), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     const turn = await begin(kernel, sessionId);
     const failed = await events.waitFor('ERROR', e => e.sessionId === sessionId, 60_000);
     const read = async () => (await kernel.api<any>('GET /api/schedules/{id}/runs', { params: { id: turn.scheduleId } })).body.runs[0];
