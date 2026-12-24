@@ -80,6 +80,10 @@ const PANEL_INSET = 324;
 /** The shop and the wardrobe are 360 wide; below WIDE_MIN view width they cover the room instead (design 6.8). */
 const WIDE_INSET = 384;
 const WIDE_MIN = 900;
+/** The same for the shop spread out. The camera leaves a panel at most half of the view, and stays over the room: only in a
+ * view a little over twice as wide is a pet beside the wide shop, words and all, wherever it stands (viewWiring.test.ts). */
+const SPREAD_INSET = SHOP_WIDE + 24;
+const SEE_BESIDE_SPREAD = 2 * SPREAD_INSET + 72;
 
 const OfficeCanvas = lazy(() => import('./scene/OfficeCanvas'));
 
@@ -364,6 +368,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const [cameraCommand, setCameraCommand] = useState<CameraCommand | null>(null);
   const [cameraReport, setCameraReport] = useState<CameraReport | null>(null);
   const [cameraNote, setCameraNote] = useState('');
+  /** What the shop did so that 「去看看」 has something to show, and for which pet; said until it is undone or the camera goes elsewhere. */
+  const [shopGaveWay, setShopGaveWay] = useState<{ how: 'closed' | 'narrow'; pet: string } | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const helpOpenerRef = useRef<HTMLElement | null>(null);
   const helpButtonRef = useRef<HTMLButtonElement>(null);
@@ -381,6 +387,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       return;
     }
     setCameraNote('');
+    setShopGaveWay(null);
     moveCamera({ kind: 'zone', zone, bounds });
   }, [layout.plan, moveCamera]);
 
@@ -393,8 +400,13 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         const pet = find(assetKey);
         const at = pet && petsNow.goals.get(pet.id);
         if (!pet || !at) return;
-        // Too narrow a view for both: the shop makes room.
-        if (rootRef.current && rootRef.current.clientWidth < WIDE_MIN) closeShop();
+        // Too narrow a view for both: the shop makes room, and says so.
+        const width = rootRef.current?.clientWidth ?? 0;
+        const how = width < WIDE_MIN ? 'closed' : useShopEntry.getState().wide && width < SEE_BESIDE_SPREAD ? 'narrow' : null;
+        if (how === 'closed') closeShop();
+        if (how === 'narrow') useShopEntry.setState({ wide: false });
+        setCameraNote('');
+        setShopGaveWay(how && { how, pet: PET_REGISTRY[pet.kind].label });
         moveCamera({ kind: 'zone', zone: 'lounge', focus: 'free', bounds: { minX: at.x - 0.7, maxX: at.x + 0.7, minZ: at.z - 0.7, maxZ: at.z + 0.7 } });
         window.setTimeout(() => strokePet(pet.id), reducedMotion ? 0 : 900);
       },
@@ -429,6 +441,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     if (action.kind === 'zone') goToZone(action.zone);
     else if (action.kind === 'home') {
       setCameraNote('');
+      setShopGaveWay(null);
       setResetToken(t => t + 1);
     } else if (action.kind === 'help') openHelp(opener);
     else moveCamera(action);
@@ -472,6 +485,10 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     <FallbackList members={members.filter(m => m.activity !== 'absent')} profiles={profiles} positions={positions} onOpen={openCard}
       note={BROKEN_NOTE[kind]} onRetry={onRetry} />
   );
+
+  const gaveWay = !shopGaveWay || selected || arranging || wardrobeMember ? ''
+    : shopGaveWay.how === 'closed' && !shopOpen ? `商店先收起来了，好看到${shopGaveWay.pet}。点「商店」就能再打开。`
+    : shopGaveWay.how === 'narrow' && shopOpen && !shopWide ? `商店先收窄了，好看到${shopGaveWay.pet}。点它右上角的展开按钮就能变回宽版。` : '';
 
   const shownCount = shown.length;
   const empty = members.every(m => m.activity === 'absent');
@@ -522,7 +539,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               reducedMotion={reducedMotion}
               selectedId={openId ?? wardrobeMember ?? tryMember}
               resetToken={resetToken}
-              insetRight={selected || arranging ? PANEL_INSET : shopOpen && shopWide && viewWidth >= ROOM_BESIDE_WIDE ? SHOP_WIDE + 24 : sidePanel && viewWidth >= WIDE_MIN ? WIDE_INSET
+              insetRight={selected || arranging ? PANEL_INSET : shopOpen && shopWide && viewWidth >= ROOM_BESIDE_WIDE ? SPREAD_INSET : sidePanel && viewWidth >= WIDE_MIN ? WIDE_INSET
                 // Too narrow for the whole room beside the panel, but whoever is being dressed stands in what is left.
                 : tryMember || wardrobeMember ? Math.min(WIDE_INSET, viewWidth / 2) : 0}
               insetTop={toolbarBottom}
@@ -629,7 +646,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               ))}
             </div>
           )}
-          <p className="o3d-toolbar__note" role="status" data-testid="office3d-camera-note" style={{ margin: 0 }}>{cameraNote}</p>
+          <p className="o3d-toolbar__note" role="status" data-testid="office3d-camera-note" style={{ margin: 0 }}>{cameraNote || gaveWay}</p>
           {layout.offscreen.length > 0 && (
             <button type="button" className="o3d-btn" onClick={() => setViewMode('list')}>
               还有 {layout.offscreen.length} 位在走廊，看列表

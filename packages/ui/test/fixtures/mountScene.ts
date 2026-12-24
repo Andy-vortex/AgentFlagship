@@ -17,10 +17,11 @@ registerHooks({
     try {
       return next(specifier, context);
     } catch (first) {
-      for (const ending of ['.ts', '.tsx', '.js']) {
+      // packages/shared names its neighbours by what they are built to.
+      for (const other of [specifier + '.ts', specifier + '.tsx', specifier + '.js', specifier.replace(/\.js$/, '.ts')]) {
         try {
-          return next(specifier + ending, context);
-        } catch { /* the next ending */ }
+          return next(other, context);
+        } catch { /* the next name */ }
       }
       throw first;
     }
@@ -42,16 +43,19 @@ export interface MountedScene {
   /** The frames of `seconds`, `dt` apart. */
   play: (seconds: number, dt?: number) => Promise<void>;
   unmount: () => Promise<void>;
+  scene: THREE.Scene;
 }
 
 export async function mountScene(element: ReactNode, view: { width: number; height: number; camera?: THREE.Camera } = { width: 800, height: 600 }): Promise<MountedScene> {
   const nothing = () => {};
-  const canvas = { style: {}, addEventListener: nothing, removeEventListener: nothing, width: view.width, height: view.height, clientWidth: view.width, clientHeight: view.height };
+  const page = { addEventListener: nothing, removeEventListener: nothing };
+  const canvas = { style: {}, ...page, getRootNode: () => page, ownerDocument: page, width: view.width, height: view.height, clientWidth: view.width, clientHeight: view.height };
   const gl = { domElement: canvas, render: nothing, setSize: nothing, setPixelRatio: nothing, dispose: nothing, forceContextLoss: nothing, renderLists: { dispose: nothing }, shadowMap: {}, xr: { addEventListener: nothing, removeEventListener: nothing }, info: { memory: {}, render: {} } };
   const root = fiber.createRoot(canvas as unknown as HTMLCanvasElement);
   root.configure({ gl: gl as unknown as THREE.WebGLRenderer, frameloop: 'never', dpr: 1, size: { width: view.width, height: view.height, top: 0, left: 0 }, ...(view.camera ? { camera: view.camera as THREE.PerspectiveCamera } : {}) });
   let at = 0;
-  const render = (e: ReactNode) => fiber.act(async () => { root.render(e); });
+  let scene!: THREE.Scene;
+  const render = (e: ReactNode) => fiber.act(async () => { scene = root.render(e).getState().scene; });
   await render(element);
   return {
     render,
@@ -59,5 +63,6 @@ export async function mountScene(element: ReactNode, view: { width: number; heig
       for (let t = 0; t < seconds - 1e-9; t += dt) fiber.advance((at += dt), true);
     }),
     unmount: () => fiber.act(async () => { root.unmount(); }),
+    scene,
   };
 }
