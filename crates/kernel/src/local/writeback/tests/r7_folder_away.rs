@@ -278,6 +278,23 @@ fn a_recovery_waits_for_a_folder_that_is_away() {
     }
 }
 
+// The folder gives way between the look at the file and its being put back by a recovery.
+#[test]
+fn a_recovery_that_loses_the_folder_on_the_way_is_not_over() {
+    for vol in VOLS {
+        let case = Case::new("mod");
+        writer(TestHooks { crash: Some(CrashPoint::BeforeFinish), ..vol.hooks() }).apply(&case.data, &case.req).unwrap_err();
+        let hooks = TestHooks { before_op: once(case.take(Gone::Link)), ..vol.hooks() };
+        let told = writer(hooks).recover_each(&case.data, |_| false).unwrap().remove(0).1.unwrap();
+        assert!(told.not_restored == ["sub/a.txt"] && told.kept_user.is_empty(), "{vol:?}: {told:?}");
+        case.stays_open(vol, &format!("{vol:?}"));
+        case.bring_back(Gone::Link);
+        assert_eq!(writer(vol.hooks()).recover(&case.data).unwrap().remove(0).restored, ["sub/a.txt"], "{vol:?}");
+        assert_eq!(case.content().unwrap(), b"old");
+        assert_no_tmp(&case.root());
+    }
+}
+
 // The way out when the folder never comes back: one with its name. The user's file is made anew there
 // from the backup, and that is said.
 #[test]
