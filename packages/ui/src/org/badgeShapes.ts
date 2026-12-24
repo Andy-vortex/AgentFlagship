@@ -43,10 +43,10 @@ export const BADGE_SHAPES: Readonly<Record<BadgeShape, { name: string; bars: rea
 const PRESETS: readonly BadgeShape[] = ['peak', 'diamond', 'bars3', 'bars2', 'bar'];
 /**
  * For the positions the user makes: none of the built-in ones, so the two are never mixed up. The first are the ones
- * least like any other when drawn 12 pixels wide (test/org-badges.test.ts measures it), since most people make few.
+ * easiest to tell from all others at a glance, since most people make few. Never change the order: saved numbers count on it.
  */
 const OWN: readonly BadgeShape[] = [
-  'pillars', 'pillars3', 'dots', 'triangle', 'step', 'teeUp', 'tee', 'corner', 'ell', 'right', 'left', 'cross', 'aitch', 'slash', 'half', 'dots3',
+  'dots', 'triangle', 'cross', 'step', 'tee', 'pillars', 'right', 'corner', 'pillars3', 'teeUp', 'left', 'ell', 'aitch', 'slash', 'half', 'dots3',
 ];
 /** How many positions of the user's own have a shape to themselves. */
 export const OWN_SHAPES = OWN.length;

@@ -26,10 +26,10 @@ test('positions: seats by rank, titles with the department, the badge\'s own col
 });
 
 test('badges: the shape is the one the position\'s number says, whatever its id, name, colour and rank', () => {
-  const one = (patch: Partial<OrgMemberView>) => officePositionsOf([view('a', 3, { positionId: 'pos_00000000000000aa', badgeShape: 7, ...patch })]).positions.get('a')!.badgeLook;
+  const one = (patch: Partial<OrgMemberView>) => officePositionsOf([view('a', 3, { positionId: 'pos_00000000000000aa', badgeShape: 5, ...patch })]).positions.get('a')!.badgeLook;
   assert.deepEqual(one({}), { shape: 'dots', inverse: false });
   assert.deepEqual(one({ positionId: 'pos_00000000000000bb', positionName: '首席摸鱼官', badge: 'gold', rank: 8 }), one({}));
-  assert.deepEqual(one({ badgeShape: 7 + 16 }), { shape: 'dots', inverse: true });
+  assert.deepEqual(one({ badgeShape: 5 + 16 }), { shape: 'dots', inverse: true });
   // None leaves the card. How they look: test/org-badges.test.ts.
   for (const [id, { bars }] of Object.entries(BADGE_SHAPES)) for (const { x, y, w, h, turn } of bars) {
     const [c, s] = [Math.abs(Math.cos(turn)), Math.abs(Math.sin(turn))];

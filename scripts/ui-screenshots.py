@@ -1893,10 +1893,27 @@ def scene_badge_places(s, held):
                 close_stage(s)
             print('badge-places: name tag sizes', sorted(sizes))
             assert sizes == {'full', 'short', 'minimal'}, sizes
+            s.size(1440, 2600)  # everybody with a position in one picture
             open_view(s, 'list')
-            tid(s, 'directory-agent-position-claude').scroll_into_view_if_needed()
+            expect(s.page.locator('[data-testid^=directory-agent-position-] svg[data-shape]')).to_have_count(len(s.org['members']))
             both('badge-places-roster')
+            s.size(1440, 900)
             close_stage(s)
+        if held == 'many':  # more than there are shapes: the same ones the other way round
+            open_view(s, '3d')
+            wait_3d(s, 2500)
+            both('badge-places-tags-inverse')
+            close_stage(s)
+            open_org(s)
+            note = tid(s, 'org-no-position-note')
+            note.scroll_into_view_if_needed()
+            expect(note).to_contain_text('没有职位的成员不受职位限制')
+            both('badge-places-org-note')
+            tid(s, 'org-position-' + s.org['members'][0]['positionId']).click()
+            expect(tid(s, 'org-badge-words')).to_contain_text('白底')
+            tid(s, 'org-badge-words').scroll_into_view_if_needed()
+            both('badge-places-org-inverse')
+            close_org(s)
         tid(s, 'plan-member').first.scroll_into_view_if_needed()
         expect(s.page.locator('[data-testid=plan-member] svg[data-shape]').first).to_be_visible()
         both(f'badge-places-plan-{held}')
@@ -2483,9 +2500,17 @@ with sync_playwright() as api:
             own = [(f'pos_{i:016x}', name, badge) for i, (name, badge) in enumerate((('实习生', 'red'), ('救火队长', 'green'), ('文档管家', 'blue'), ('审稿人', 'amber')))]
             built = [EVERY_BADGE[a] for a in ('claude', 'codex', 'gemini')]
             others = ('opencode', 'cursor', 'kimi', 'qwen', 'goose', 'aider')
-            for held, first, rest in (('built-in', built, [('pos.manager', '', ''), ('pos.staff', '', ''), *own]), ('own', own[:3], [*built, own[3]])):
-                bp = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'badge-places-' + held,
-                           org=org_with({**dict(zip(AGENTS.split(','), first)), **dict(zip(others, rest))})); pages.append(bp)
+            last = ('pos_00000000000000ff', '气氛组组长', 'purple')
+            for held, first, rest in (('built-in', built, [('pos.manager', '', ''), ('pos.staff', '', ''), *own]), ('own', own[:3], [*built, own[3]]),
+                                      ('many', [last, ('pos.manager', '', ''), own[0]], [])):
+                org = org_with({**dict(zip(AGENTS.split(','), first)), **dict(zip(others, rest))})
+                if held == 'many':
+                    like = next(p for p in org['positions'] if p['id'] == own[0][0])
+                    org['positions'] += [{**like, 'id': f'pos_{i:016x}', 'name': f'职位 {i}', 'badgeShape': 6 + i, 'sortOrder': 10 + i} for i in range(1, 15)]
+                    for one in (*org['positions'], *org['members']):
+                        if last[1] in (one.get('name'), one.get('positionName')):
+                            one['badgeShape'] = 21  # the first one of the second round
+                bp = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'badge-places-' + held, org=org); pages.append(bp)
                 scene_badge_places(bp, held)
                 bp.close()
         if not only or 'plan-long-position' in only:
