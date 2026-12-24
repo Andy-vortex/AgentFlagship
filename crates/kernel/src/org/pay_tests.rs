@@ -117,7 +117,7 @@ async fn only_accepted_rows_change_their_multiplier() {
               "from": null, "to": { "id": B, "name": "乙" }, "wider": false }
         ])
     );
-    // Told there, and so not among the other changes.
+    // Told there, and so not among the other changes. (claude stays: its position has another name now.)
     let others: Vec<(&Value, Vec<&Value>)> = answer["changes"]
         .as_array()
         .unwrap()
@@ -135,7 +135,16 @@ async fn only_accepted_rows_change_their_multiplier() {
             )
         })
         .collect();
-    assert_eq!(others, [(&json!(A), vec![]), (&json!(C), vec![]), (&json!("codex"), vec![]), (&json!("gemini"), vec![])]);
+    assert_eq!(
+        others,
+        [
+            (&json!(A), vec![]),
+            (&json!(C), vec![]),
+            (&json!("claude"), vec![&json!("positionId")]),
+            (&json!("codex"), vec![]),
+            (&json!("gemini"), vec![])
+        ]
+    );
 
     // Nothing ticked.
     let (status, org, event) = import(&state, 2, &next, json!([])).await;
