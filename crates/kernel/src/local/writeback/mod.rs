@@ -29,13 +29,14 @@ use crate::{fsutil, util, workspace_files};
 pub(crate) use self::helpers::volume_ignores_case;
 use self::helpers::{
     check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, create_own_dir, dir_depth, fresh_probe_names, fresh_temp_names,
-    io_err, is_hard_linked, is_initial_phase, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel,
-    parent_rels, probe_rel, prune_empty_dirs, validate_journal_names,
+    io_err, is_begun, is_hard_linked, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels,
+    probe_rel, prune_empty_dirs, validate_journal_names,
 };
 pub(crate) use self::recover::UNREADABLE;
 
 pub(crate) const TMP_PREFIX: &str = ".agentoffice-";
 pub(crate) const HARD_LINKS_UNSUPPORTED_MSG: &str = "这个文件夹所在的磁盘没法保证不盖掉你刚放进去的同名文件（个别网络盘、苹果电脑上的 exFAT 或 FAT32 U 盘会这样），所以没有写回，你的文件一个都没动。请把文件夹复制到电脑自带的硬盘上再试。";
+pub(crate) const FOLDER_NOT_SYNCED_MSG: &str = "这个文件夹所在的磁盘没法确认改动已经存稳（个别网络共享文件夹会这样），万一断电或断网，文件可能会丢，所以没有写回，你的文件一个都没动。请把文件夹复制到电脑自带的硬盘上再试。";
 pub(crate) const MODE_FILE: u32 = 0o100644;
 pub(crate) const MODE_EXEC: u32 = 0o100755;
 pub(crate) const MODE_LINK: u32 = 0o120000;
@@ -87,6 +88,8 @@ pub(crate) enum CrashPoint {
     AfterMovedAside(usize),
     AfterPlaced(usize),
     InRevert(usize),
+    /// The journal has it that the user's file is put back next.
+    BeforePutBack(usize),
     AfterOp(usize),
     BeforeFinish,
     InRollbackAfter(usize),
@@ -193,6 +196,7 @@ pub(crate) enum RefusalReason {
     CaseCollision(String),
     Duplicate,
     SourceMismatch,
+    /// Files in this folder cannot be given their names safely; `message` says why.
     HardLinksUnsupported {
         dir: String,
         message: String,
@@ -264,7 +268,7 @@ enum TargetClass {
     Old,
     New,
     Other,
-    /// There, but not readable now, or the whole folder is not where it was: not known.
+    /// There, but not readable now, or its folder is not where it was: not known.
     Unreadable,
 }
 
@@ -618,24 +622,24 @@ impl Writer {
                             not_restored: vec![src_rel],
                         });
                     }
-                    if by_rename {
+                    // `sync_renamed` would never let go of a journal with files in such a folder.
+                    let not_synced = if by_rename { self.sync_dir_checked(&pdir).err() } else { None };
+                    if by_rename && not_synced.is_none() {
                         rename_dirs.insert(probe.dir.clone());
                         continue;
                     }
                     if links_unsupported(&err) {
+                        let (message, err) = not_synced.map_or((HARD_LINKS_UNSUPPORTED_MSG, err), |e| (FOLDER_NOT_SYNCED_MSG, e));
                         if let Err(clean_err) = self.cleanup_stage_dirs_checked(jdir, None) {
                             return Err(WritebackError::Unfinished {
                                 conflicts: Vec::new(),
-                                cause: Some(format!("{HARD_LINKS_UNSUPPORTED_MSG} ({err}); cleanup journal dir failed: {clean_err}")),
+                                cause: Some(format!("{message} ({err}); cleanup journal dir failed: {clean_err}")),
                                 not_restored: Vec::new(),
                             });
                         }
                         return Ok(Err(Refusal {
                             path: probe.dir.clone(),
-                            reason: RefusalReason::HardLinksUnsupported {
-                                dir: probe.dir.clone(),
-                                message: HARD_LINKS_UNSUPPORTED_MSG.to_string(),
-                            },
+                            reason: RefusalReason::HardLinksUnsupported { dir: probe.dir.clone(), message: message.to_string() },
                         }));
                     }
                     return Err(self.fail_before_prepared(jdir, None, "probe hard link", err));
@@ -840,6 +844,7 @@ impl Writer {
                 rescued: Vec::new(),
                 by_rename: by_rename[idx],
                 mark: None,
+                left: Vec::new(),
             });
         }
 
@@ -1258,17 +1263,9 @@ pub(crate) fn half_written(journal: &Journal) -> Vec<String> {
     if journal.state == JournalState::Probing {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    let mut next = true;
-    for op in &journal.ops {
-        let untouched = op.status == OpStatus::Pending && is_initial_phase(op.phase);
-        // A deletion and a change of the mode are done before the journal has them.
-        let unsaid = untouched && std::mem::take(&mut next) && matches!(op.kind, OpKind::Delete | OpKind::Chmod);
-        if (!untouched || unsaid) && !matches!(op.status, OpStatus::RolledBack | OpStatus::Kept) {
-            out.push(op.path.clone());
-        }
-    }
-    out
+    let ops = journal.ops.iter().enumerate();
+    let half = ops.filter(|(k, op)| is_begun(&journal.ops, *k) && !matches!(op.status, OpStatus::RolledBack | OpStatus::Kept));
+    half.map(|(_, op)| op.path.clone()).collect()
 }
 
 /// Build the reverse `Request` for a finished write-back (`Applied`, or `Recovered` with outcome `"forward"`).

@@ -2,10 +2,12 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::Path;
 
-use crate::local::journal::{self, Journal, Mark, blob_id_bytes, blob_id_file, copy_hashed, is_absent, sync_dir};
+use crate::local::journal::{self, Journal, Mark, OpKind, OpStatus, Phase, blob_id_bytes, blob_id_file, copy_hashed, is_absent, sync_dir};
 use crate::{fsutil, workspace_files};
 
-use super::helpers::{classify_target, io_err, is_busy_error, join_rel, links_unsupported, stage_file};
+use super::helpers::{
+    check_parents_live, classify_target, io_err, is_begun, is_busy_error, join_rel, links_unsupported, parent_rels, stage_file,
+};
 use super::{JournalCtx, TargetClass, WritebackError, Writer};
 
 impl Writer {
@@ -77,6 +79,43 @@ impl Writer {
         Ok(same)
     }
 
+    /// The folder of the op is where it was: there, and reached through no link.
+    pub(super) fn folder_there(ctx: &JournalCtx<'_>, k: usize) -> bool {
+        let (root, rel) = (&ctx.journal.root, &ctx.journal.ops[k].path);
+        Writer::still_there(ctx)
+            && join_rel(root, rel).parent().is_some_and(Path::is_dir)
+            && check_parents_live(root, ctx.real_root, rel).is_ok()
+    }
+
+    /// The write-back has something in a folder that is not where it was: the user's file under one of our
+    /// names, or our content. Where the folder used to be nothing can be seen of it, and nothing done.
+    pub(super) fn out_of_sight(ctx: &JournalCtx<'_>, k: usize) -> bool {
+        let op = &ctx.journal.ops[k];
+        if matches!(op.status, OpStatus::RolledBack | OpStatus::Kept) || !is_begun(&ctx.journal.ops, k) || Writer::folder_there(ctx, k) {
+            return false;
+        }
+        // Nothing of the user's was in a folder that was made for the file, and nothing is left of a file
+        // whose deletion is done: whoever deleted the folder since took nothing away.
+        let absent = |rel: &String| fs::symlink_metadata(join_rel(&ctx.journal.root, rel)).is_err_and(|e| is_absent(&e));
+        let parents = parent_rels(&op.path);
+        let ours = op.kind == OpKind::Add && parents.iter().any(|dir| ctx.journal.created_dirs.contains(dir) && absent(dir));
+        let deleted = op.kind == OpKind::Delete && op.status == OpStatus::Done && parents.iter().any(absent);
+        !(ours || deleted)
+    }
+
+    /// The user's file was moved aside, and is neither there nor under its own name. They cannot have
+    /// deleted it: another folder is in the place of the one it is in.
+    pub(super) fn is_nowhere(ctx: &JournalCtx<'_>, k: usize) -> bool {
+        let op = &ctx.journal.ops[k];
+        let target = join_rel(&ctx.journal.root, &op.path);
+        let absent = |path: &Path| fs::symlink_metadata(path).is_err_and(|e| is_absent(&e));
+        op.kind == OpKind::Modify
+            && op.status == OpStatus::Pending
+            && matches!(op.phase, Phase::M2 | Phase::M3 | Phase::M5)
+            && absent(&target)
+            && absent(&target.with_file_name(&op.old))
+    }
+
     /// What is at the target of the op now.
     pub(super) fn class_of(&self, ctx: &JournalCtx<'_>, k: usize) -> TargetClass {
         #[cfg(test)]
@@ -84,7 +123,7 @@ impl Writer {
             look(k, &ctx.journal.root);
         }
         // Without its folder every file looks deleted.
-        if !Writer::still_there(ctx) {
+        if !Writer::still_there(ctx) || Writer::out_of_sight(ctx, k) {
             return TargetClass::Unreadable;
         }
         let op = &ctx.journal.ops[k];

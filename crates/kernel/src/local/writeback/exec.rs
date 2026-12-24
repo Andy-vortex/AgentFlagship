@@ -12,6 +12,10 @@ use super::{JournalCtx, MODE_FILE, StepResult, WritebackError, Writer};
 
 impl Writer {
     pub(super) fn ensure_planned_parents(&self, ctx: &mut JournalCtx<'_>, rel: &str) -> Result<(), WritebackError> {
+        // Nothing is made where a link leads that took the place of a folder: `execute_op` refuses the op.
+        if !Writer::still_there(ctx) || check_parents_live(&ctx.journal.root, ctx.real_root, rel).is_err() {
+            return Ok(());
+        }
         for pr in parent_rels(rel) {
             if !ctx.journal.planned_dirs.iter().any(|d| d == &pr) {
                 continue;
@@ -89,6 +93,11 @@ impl Writer {
         let stage_path = parent.join(&stage_name);
         let old_path = parent.join(&ctx.journal.ops[k].old);
         let m5_path = parent.join(&m5_name);
+
+        // As in `exec_add`: never stage through a swapped parent link.
+        if check_parents_live(&ctx.journal.root, ctx.real_root, &rel).is_err() {
+            return Ok(StepResult::Conflict);
+        }
 
         // M1: Stage new content beside target.
         let orig_mode = fs::symlink_metadata(&target).ok().map(|m| unix_mode(&m));
@@ -194,6 +203,9 @@ impl Writer {
             self.maybe_crash(CrashPoint::InRevert(k))?;
             ctx.journal.ops[k].phase = Phase::M5;
             journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write M5", e))?;
+
+            #[cfg(test)]
+            self.maybe_crash(CrashPoint::BeforePutBack(k))?;
 
             // M6: Put user's version O back to T without clobbering.
             self.fire_place(k, &target);

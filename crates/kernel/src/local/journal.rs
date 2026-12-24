@@ -30,7 +30,8 @@ pub(crate) enum OpStatus {
     Kept,
 }
 
-/// Only with `by_rename`: a power cut on a FAT volume can lose the file a rename was moving.
+/// The file is nowhere: a power cut on a FAT volume can lose the one a rename was moving (`PuttingBack`
+/// is only for that), or its folder was taken away in the middle of it and never came back.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Mark {
@@ -117,6 +118,9 @@ pub(crate) struct JournalOp {
     pub by_rename: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<Mark>,
+    /// Temporary files that stay beside the target, see [`super::writeback::Recovered::left`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

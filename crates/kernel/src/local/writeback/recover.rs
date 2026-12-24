@@ -60,6 +60,10 @@ impl Writer {
                     }
                     continue;
                 }
+                TargetClass::Other if Writer::is_nowhere(ctx, k) => {
+                    not_restored.push(rel);
+                    continue;
+                }
                 TargetClass::Other => {
                     ctx.journal.ops[k].status = OpStatus::Kept;
                     self.write_journal_checked(ctx.jdir, ctx.journal).map_err(|e| io_err("write Kept in rollback", e))?;
@@ -73,7 +77,7 @@ impl Writer {
                     let begun = op.status != OpStatus::Pending
                         || op.phase != Phase::M1
                         || !fs::symlink_metadata(aside).is_err_and(|e| journal::is_absent(&e));
-                    if begun || !Writer::still_there(ctx) {
+                    if begun || !Writer::folder_there(ctx, k) {
                         not_restored.push(rel);
                     }
                     continue;
@@ -85,6 +89,8 @@ impl Writer {
                     #[cfg(test)]
                     self.maybe_crash(CrashPoint::InRollbackAfter(k))?;
                 }
+                // Its folder went away since the look at it.
+                Ok(StepResult::Conflict) if Writer::out_of_sight(ctx, k) => not_restored.push(rel),
                 Ok(StepResult::Conflict) => {
                     ctx.journal.ops[k].status = OpStatus::Kept;
                     self.write_journal_checked(ctx.jdir, ctx.journal).map_err(|e| io_err("write Kept after conflict", e))?;
@@ -297,8 +303,9 @@ impl Writer {
                 continue;
             }
             let twin = twin?;
+            ctx.journal.ops[k].left = twin.iter().map(|name| rel_beside(&rel, name)).collect();
             if !twin.is_empty() {
-                state.left.extend(twin.iter().map(|name| rel_beside(&rel, name)));
+                state.left.extend(ctx.journal.ops[k].left.iter().cloned());
                 for r in &ctx.journal.ops[k].rescued {
                     if !state.rescued.contains(r) {
                         state.rescued.push(r.clone());
@@ -308,7 +315,7 @@ impl Writer {
                 continue;
             }
 
-            if ctx.journal.ops[k].by_rename && self.make_anew_if_lost(&mut ctx, k, &target, [&old_path, &tmp_path, &rtmp_path])? {
+            if self.make_anew_if_lost(&mut ctx, k, &target, [&old_path, &tmp_path, &rtmp_path])? {
                 if ctx.journal.ops[k].mark != Some(Mark::Lost) && fs::symlink_metadata(&target).is_err() {
                     state.not_restored.push(rel);
                 }
@@ -569,6 +576,8 @@ impl Writer {
                     StepResult::Done => {
                         state.restored.push(rel);
                     }
+                    // Its folder went away since the look at it.
+                    StepResult::Conflict if Writer::out_of_sight(&ctx, k) => state.not_restored.push(rel),
                     StepResult::Conflict => {
                         ctx.journal.ops[k].status = OpStatus::Kept;
                         if !state.kept_user.contains(&rel) {
@@ -639,7 +648,8 @@ impl Writer {
         })
     }
 
-    /// A power cut in the middle of a rename can also leave a file on a FAT volume under neither name.
+    /// A power cut in the middle of a rename can also leave a file on a FAT volume under neither name. On
+    /// any volume another folder can be in the place of the one that has it.
     /// If the user's is lost that way, the one from before the write-back gets the name again, unless it
     /// is taken, and all of the write-back is undone (the journal is RollingBack then). Somebody may
     /// just as well have deleted it in that moment; a file too many does no harm. What became of it is
@@ -682,9 +692,8 @@ impl Writer {
         self.fire_place(k, target);
         let rel_dir = op.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         let placed = self.place_no_clobber(ctx, k, rel_dir, rtmp_path, target);
-        if placed.is_err() {
-            let _ = self.remove_registered_file(ctx, k, rtmp_path);
-        }
+        // Only a rename that succeeded has taken it away. What stays is seen before the journal is closed.
+        let _ = self.remove_registered_file(ctx, k, rtmp_path);
         match placed {
             Ok(()) => crate::logging::warn("LOCAL", "断电后文件不见了，已从备份恢复", fields),
             // Somebody made one meanwhile: that is the user's version.

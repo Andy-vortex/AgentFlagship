@@ -3,9 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(not(unix))]
-use crate::local::journal::OpStatus;
-use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, Phase, blob_id_file, is_absent, sync_dir};
+use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, OpStatus, Phase, blob_id_file, is_absent, sync_dir};
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
 
@@ -446,6 +444,13 @@ pub(super) fn collect_residual_temp_ops(journal: &Journal, not_restored: &mut Ve
 
 pub(super) fn is_initial_phase(phase: Phase) -> bool {
     matches!(phase, Phase::M0 | Phase::D0 | Phase::A0 | Phase::C0)
+}
+
+/// The write-back may have touched the op number `k`. One that the journal has as not begun can be a
+/// deletion or a change of the mode that is done, if every op before it was begun.
+pub(super) fn is_begun(ops: &[JournalOp], k: usize) -> bool {
+    let untouched = |op: &JournalOp| op.status == OpStatus::Pending && is_initial_phase(op.phase);
+    !untouched(&ops[k]) || (matches!(ops[k].kind, OpKind::Delete | OpKind::Chmod) && !ops[..k].iter().any(untouched))
 }
 
 /// Find the deepest existing ancestor directory for `rel` under `root` ("" for `root` itself).

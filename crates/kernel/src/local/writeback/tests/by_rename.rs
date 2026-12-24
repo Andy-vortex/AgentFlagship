@@ -325,6 +325,7 @@ fn a_file_with_two_names_after_a_power_cut_keeps_both() {
     let recovered = case.recover();
     assert!(recovered.forward && recovered.not_restored.is_empty(), "{recovered:?}");
     assert_eq!(recovered.left, [case.journal().ops[0].tmp.clone()], "and is told of");
+    assert_eq!(case.journal().ops[0].left, recovered.left, "also after a restart");
     assert_eq!((case.content().unwrap(), fs::read(&tmp).unwrap()), (b"new content".to_vec(), b"new content".to_vec()));
     assert!(!case.beside(|op| &op.old).exists(), "the old file shares nothing");
 
@@ -576,13 +577,15 @@ fn moving_aside_replaces_nothing() {
 /// The journal is not closed before the folder says that the names are on the disk.
 #[test]
 fn a_folder_that_does_not_sync_keeps_the_journal_open() {
-    let failing = |case: &Case, hooks: TestHooks| {
-        let root = case.root.to_path_buf();
-        TestHooks { fail_sync_dir: Some(Arc::new(move |dir| (dir == root).then(|| io::Error::other("sync")))), ..hooks }
+    // From the call number `from` on.
+    let failing = |case: &Case, from: u32, hooks: TestHooks| {
+        let (root, calls) = (case.root.to_path_buf(), AtomicU32::new(0));
+        let fail = move |dir: &Path| (dir == root && calls.fetch_add(1, Ordering::SeqCst) >= from).then(|| io::Error::other("sync"));
+        TestHooks { fail_sync_dir: Some(Arc::new(fail)), ..hooks }
     };
-    // In the rollback.
+    // In the rollback: it still worked when the folder was probed.
     let case = Case::new("syncroll", Some(b"old"), b"new content");
-    match case.apply(failing(&case, TestHooks { before_move_aside: late_save(b"saved"), ..no_links() })) {
+    match case.apply(failing(&case, 1, TestHooks { before_move_aside: late_save(b"saved"), ..no_links() })) {
         Err(WritebackError::Unfinished { not_restored, .. }) => assert_eq!(not_restored, ["a.txt"]),
         other => panic!("{other:?}"),
     }
@@ -592,7 +595,7 @@ fn a_folder_that_does_not_sync_keeps_the_journal_open() {
         let case = Case::new(tag, Some(b"old"), b"new content");
         let save = if tag == "syncback" { late_save(b"saved") } else { None };
         case.crash(TestHooks { before_move_aside: save, ..crash_at(crash) });
-        let recovered = writer(failing(&case, no_links())).recover(&case.data).unwrap();
+        let recovered = writer(failing(&case, 0, no_links())).recover(&case.data).unwrap();
         assert_eq!(recovered[0].not_restored, ["a.txt"], "{tag}");
         assert!(!matches!(case.journal().state, JournalState::Recovered));
         assert!(case.recover().not_restored.is_empty());
@@ -627,6 +630,29 @@ fn a_volume_that_allows_neither_way_is_refused() {
         assert_eq!(snapshot(&case.root), before, "{rename:?}");
         assert_eq!(fs::read_dir(&case.root).unwrap().count(), 1);
         assert!(!case.data.join(&case.req.id).exists());
+    }
+}
+
+/// A folder that never says that its names are on the disk would keep the journal open for ever: refused
+/// before anything is touched, with a reason of its own. The folder of every change is asked.
+#[test]
+fn a_volume_whose_folders_never_sync_is_refused() {
+    for sub in [false, true] {
+        let mut case = Case::new(&format!("neversync{sub}"), Some(b"old"), b"new content");
+        let bad = if sub { case.root.join("sub") } else { case.root.to_path_buf() };
+        if sub {
+            let hash = write_file(&case.root, "sub/b.txt", b"old b");
+            case.req.changes.push(mk_delete("sub/b.txt", hash));
+        }
+        let before = snapshot(&case.root);
+        let hooks = TestHooks { fail_sync_dir: Some(Arc::new(move |dir| (dir == bad).then(|| io::Error::other("ENOTSUP")))), ..no_links() };
+        let out = case.apply(hooks).unwrap();
+        let Outcome::Refused(refusals) = out else { panic!("{sub} {out:?}") };
+        let RefusalReason::HardLinksUnsupported { dir, message } = &refusals[0].reason else { panic!("{refusals:?}") };
+        assert_eq!(dir, if sub { "sub" } else { "" });
+        assert!(message.contains("一个都没动") && message.contains("存稳"), "{message}");
+        assert_eq!(snapshot(&case.root), before, "{sub}: something is left or changed");
+        assert!(!case.data.join(&case.req.id).exists(), "{sub}: a journal is left");
     }
 }
 
