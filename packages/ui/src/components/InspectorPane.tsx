@@ -1576,7 +1576,7 @@ export const InspectorPane: React.FC = () => {
                 threadId={activeThread.id}
                 place="intervene"
                 placeholder="输入纠偏说明，直接发给这位成员…"
-                className="flex flex-col gap-2"
+                className="flex flex-col gap-2 px-1 pb-1"
                 inputClassName="h-6 border-ao-strong focus:border-amber-500/60 text-ao-body"
                 buttonClassName="h-6 px-2 bg-amber-500/20 border-amber-500/40 text-amber-700 dark:text-amber-300"
                 focusOnOpen
