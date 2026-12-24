@@ -108,7 +108,10 @@ const volume = (over: Partial<LocalProjectVolume> = {}): LocalProjectVolume => (
 
 test('a disk that cannot be written back to, or is too full, is said plainly; an unknown one is not guessed about', () => {
   const plain = consentLines('E:\\x', 'C:\\data', volume()).join('\n');
-  assert.match(plain, /U 盘、移动硬盘上的文件夹大多能写回。少数磁盘写不回去，例如苹果电脑上 exFAT 格式的 U 盘、部分网络共享；遇到时会明说，并建议你换成电脑自带磁盘/);
+  assert.match(plain, /exFAT 或 FAT32 格式的 U 盘、移动硬盘（多数 U 盘买来就是这种格式），以及部分网络共享，目前只能导入，改动写不回去；遇到时会明说，并建议你换成电脑自带磁盘/);
+  assert.match(plain, /能写回的移动磁盘，写回时请不要拔盘/);
+  // Until the write-back can do without hard links (writeback/mod.rs HARD_LINKS_UNSUPPORTED_MSG).
+  assert.doesNotMatch(plain, /大多能写回/);
   assert.match(plain, /途中突然拔掉或断电，个别文件可能要从备份里恢复，本软件会告诉你是哪几个/);
   assert.match(plain, /正常写完就没有了；如果中途断电或拔掉磁盘，它可能会留下，下次打开本软件时会接着处理/);
   assert.doesNotMatch(plain, /还剩/);

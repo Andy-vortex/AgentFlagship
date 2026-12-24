@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
         # The desktop shell's folder picker, answered by the script.
-        page.add_init_script("window.agentOfficeDesktop = { platform: 'windows', selectWorkspaceDirectory: async () => { window.__picks = (window.__picks ?? 0) + 1; return window.__picked; } };")
+        page.add_init_script("window.agentOfficeDesktop = { platform: 'windows', selectWorkspaceDirectory: async () => { window.__picks = (window.__picks ?? 0) + 1; return window.__picked; }, onMenuAction: (act) => { window.__menu = act; return () => {}; } };")
         # While `held['on']`, the end of an import does not reach the page: time to put its panel away first.
         held = dict(on=False, kept=[], ids=set())
 
@@ -529,6 +529,23 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 if name == 'copying':
                     sockets[-1].send(json.dumps(dict(type='LOCAL_PROJECT_UPDATED', id=base['id'], project=None)))
                     expect(pill).to_have_count(0)
+        # Opened from the menu of the desktop app (Ctrl+O is its shortcut), the focus goes back to whatever had it: a button
+        # nobody thought of here, or the message box.
+        now['state'] = states['consent']
+        clicks_on('footer-agents-popover-trigger')
+        composer = page.get_by_test_id('composer-textarea')
+        composer.fill('草稿')
+        for landing in (page.get_by_test_id('footer-agents-popover-trigger'), composer):
+            count = picks()
+            landing.focus()
+            page.evaluate("window.__menu('open-workspace')")
+            step('consent')
+            held_close(close, landing, lambda: (picks(), page.evaluate('window.__on')), 'opened from the menu')
+            expect(dialog).to_have_count(0)
+            expect(landing).to_be_focused()
+            assert picks() == count + 1, 'the menu asks for a folder once'
+        expect(composer).to_have_value('草稿')
+        composer.fill('')
         # As a screen reader presses it.
         now['state'] = states['consent']
         opener.evaluate('e => e.click()')
