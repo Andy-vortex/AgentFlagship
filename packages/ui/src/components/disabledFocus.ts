@@ -9,17 +9,27 @@ const NAMED = '[data-focus-place], [aria-label], [aria-labelledby], dialog';
 
 let left: { button: HTMLElement; place: HTMLElement } | null = null;
 
-function placeOf(button: HTMLElement): HTMLElement | null {
+const DISABLED = 'button[disabled], input[disabled], select[disabled], textarea[disabled], fieldset[disabled]';
+
+/** Where the focus goes instead of `button`: never another button. */
+export function placeOf(button: HTMLElement): HTMLElement | null {
   // Nothing in a disabled fieldset, nor itself, is a place to be.
   const from = button.closest('fieldset[disabled]') ?? button;
   return button.closest<HTMLElement>('[data-focus-place]') ?? from.parentElement?.closest<HTMLElement>(NAMED) ?? null;
 }
 
+/** Gives the focus back to `el` (what opened a dialog that closes); when that is disabled, to its place, not to nowhere. */
+export function focusOrPlace(el: HTMLElement | null | undefined): void {
+  const to = el?.closest(DISABLED) ? placeOf(el) : el;
+  if (!to) return;
+  if (to.tabIndex < 0 && !to.hasAttribute('tabindex')) to.setAttribute('tabindex', '-1');
+  to.focus({ preventScroll: true });
+}
+
 function giveUp(button: HTMLElement): void {
   const place = placeOf(button);
   if (place) {
-    if (!place.hasAttribute('tabindex')) place.setAttribute('tabindex', '-1');
-    place.focus({ preventScroll: true });
+    focusOrPlace(place);
     left = place.hasAttribute('data-focus-place') ? null : { button, place };
   }
   if (document.activeElement === button) button.blur();

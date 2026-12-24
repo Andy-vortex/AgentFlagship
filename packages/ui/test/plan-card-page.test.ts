@@ -145,14 +145,14 @@ test('a card that asks again: neither a new Enter nor one that is held approves 
 });
 
 test('any button that is disabled gives the focus to the nearest place with a name, also when it is enabled again at once', async () => {
-  const at = async (change: (button: Element, fields: Element) => void, named = true) => {
+  const at = async (change: (button: Element, fields: Element) => void | Promise<void>, named = true) => {
     const [place, fields, button] = [document.createElement('section'), document.createElement('fieldset'), document.createElement('button')];
     if (named) place.setAttribute('aria-label', 'place');
     fields.appendChild(button);
     place.appendChild(fields);
     document.body.appendChild(place);
     button.focus();
-    change(button as unknown as Element, fields as unknown as Element);
+    await change(button as unknown as Element, fields as unknown as Element);
     await settle();
     const now = document.activeElement;
     const where = now === button ? 'button' : now === place ? 'place' : now.localName;
@@ -164,6 +164,9 @@ test('any button that is disabled gives the focus to the nearest place with a na
   assert.equal(await at((_, fields) => { fields.setAttribute('aria-label', 'fields'); fields.setAttribute('disabled', ''); }), 'place', 'its fieldset disabled: not the fieldset');
   assert.equal(await at((button) => button.setAttribute('disabled', ''), false), 'body', 'nothing around it has a name');
   assert.equal(await at((button) => button.setAttribute('title', 'x')), 'button', 'something else changed');
+  const back = async (button: Element) => { button.setAttribute('disabled', ''); await settle(); button.removeAttribute('disabled'); await settle(); (button as HTMLElement).focus(); };
+  assert.equal(await at(back), 'button', 'given back to it once it is on again: it stays');
+  assert.equal(await at(async (button) => { await back(button); button.setAttribute('disabled', ''); }), 'place', 'and leaves again when it goes off again');
 });
 
 test('a field that is disabled while it sends is left alone: only buttons give up the focus', async () => {

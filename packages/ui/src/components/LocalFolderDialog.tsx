@@ -143,7 +143,7 @@ const Lines = ({ lines }: { lines: string[] }) => (
   <ul className="space-y-2">{lines.map(line => <li key={line} className="text-ao-body text-ao-secondary break-words whitespace-pre-wrap">{line}</li>)}</ul>
 );
 
-/** Everything about one picked folder. Keyed by folder and scan, so ticks never outlive the list they were made on. */
+/** Everything about one picked folder. Keyed by folder and project. */
 function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTMLHeadingElement> }) {
   const flow = useLocalFolders(s => s.flow);
   const project = useLocalFolders(s => (s.flow?.projectId ? s.projects[s.flow.projectId] : undefined)) ?? null;
@@ -153,6 +153,16 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
   const [raise, setRaise] = useState(false);
   const [skip, setSkip] = useState<string[]>([]);
   const [restored, setRestored] = useState<string[]>([]);
+  // Ticks never outlive the list they were made on. The panel itself stays: the button with the focus is not put in anew.
+  const scannedAt = flow?.report?.scannedAt;
+  const [scan, setScan] = useState(scannedAt);
+  if (scan !== scannedAt) {
+    setScan(scannedAt);
+    setTicked(project?.include ?? []);
+    setRaise(false);
+    setSkip([]);
+    setRestored([]);
+  }
   const step = folderStep(flow?.inspection ?? null, project);
   // The control that had the focus went away with the last step: on to the new title, never to a button
   // that agrees to something. Focus that is anywhere else stays there.
@@ -281,7 +291,7 @@ export const LocalFolderDialog: React.FC = () => {
       className="w-full max-w-[600px] max-h-[82vh] bg-ao-surface border border-ao-hairline rounded-xl shadow-ao-modal flex flex-col overflow-hidden"
     >
       <div ref={content} className="contents">
-        <FolderPanel key={`${flow?.path}|${flow?.projectId}|${flow?.report?.scannedAt}`} titleId={titleId} title={title} />
+        <FolderPanel key={`${flow?.path}|${flow?.projectId}`} titleId={titleId} title={title} />
       </div>
     </Dialog>
   );
