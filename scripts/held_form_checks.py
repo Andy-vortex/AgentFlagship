@@ -53,8 +53,7 @@ class Answers:
 def press(keys, answers, says_so, chord=False):
     """One long press of Enter; the page has every answer before the second half of the repeats."""
     page = keys.page
-    if chord:
-        page.keyboard.down('Control')
+    keys.modifiers = 2 if chord else 0
     before = len(answers.sent)
     keys.down('Enter')
     for _ in range(40):  # the first request is on its way
@@ -65,9 +64,8 @@ def press(keys, answers, says_so, chord=False):
     answers.go()
     page.wait_for_load_state('networkidle')
     keys.keep('Enter', says_so, AGAIN)
-    if chord:
-        page.keyboard.up('Control')
     keys.up('Enter')
+    keys.modifiers = 0
     page.wait_for_load_state('networkidle')
 
 

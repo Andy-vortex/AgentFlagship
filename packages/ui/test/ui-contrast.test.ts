@@ -192,3 +192,29 @@ test('the duty line of the row in hand, choosing who leads: contrast >= 4.5:1 in
     assert.ok(ratio >= 4.5, `${name}: ${ratio.toFixed(2)}:1 < 4.5:1`);
   }
 });
+
+test('small text written straight on the canvas, the system messages first: >= 4.5:1 where the canvas is tinted most', () => {
+  // The grey of --ao-text-muted is not enough there in light; what is on a card or a panel may keep it.
+  const parts: Record<string, RegExp[]> = {
+    'ChatTimeline.tsx': [/data-testid="system-message" className="([^"]+)"/, /<div className="(h-6 flex [^"]+)"/, /<p className="(h-6 flex [^"]+)"/],
+    'MemberMessage.tsx': [/<time [^>]*className="([^"]+)"/, /'(h-6 px-2 [^']+)'/],
+    'ConversationHeader.tsx': [/className="(h-4 leading-[^"]+)"/],
+    'GroupChat.tsx': [/<nav aria-label="对话历史" className="([^"]+)"/],
+  };
+  for (const [file, places] of Object.entries(parts)) {
+    const source = readFileSync(new URL('../src/components/' + file, import.meta.url), 'utf8');
+    for (const place of places) {
+      const color = place.exec(source)?.[1].split(' ').find((c) => /^text-ao-(primary|secondary|muted|accent)$/.test(c));
+      assert.ok(color, `${file} ${place} names its colour`);
+      for (const [name, block] of Object.entries(themes)) {
+        const light = token(block, 'ao-canvas-light').split('radial-gradient').slice(1).map((g) => /rgba\([^)]+\)/.exec(g)![0]);
+        const canvas = hexToRgb(token(block, 'ao-bg-canvas'));
+        const text = hexToRgb(token(block, color.replace('text-ao-', 'ao-text-')));
+        for (const back of [canvas, ...light.map((tint) => rgbaOver(tint, canvas))]) {
+          const ratio = contrastRatio(text, back);
+          assert.ok(ratio >= 4.5, `${file} ${color} ${name}: ${ratio.toFixed(2)}:1`);
+        }
+      }
+    }
+  }
+});

@@ -29,7 +29,7 @@ const UserMessage: React.FC<{ msg: ChatMessage }> = ({ msg }) => {
   const setPreviewAttachment = useOfficeStore((s) => s.setPreviewAttachment);
   return (
     <div className="flex flex-col items-end gap-1 pl-12">
-      <div className="h-6 flex items-center gap-2 text-ao-caption text-ao-muted">
+      <div className="h-6 flex items-center gap-2 text-ao-caption text-ao-secondary">
         {msg.skillUsed && <span>用了技能 {msg.skillUsed}</span>}
         <span className="text-ao-secondary font-medium">你</span>
         <time title={fullTime(msg.timestamp)}>{humanTime(msg.timestamp)}</time>
@@ -64,7 +64,7 @@ export const DispatchEvent: React.FC<{ batch: ThreadRunBatch; leaderName?: strin
   const people = new Set(batch.threads.map((t) => t.agentId)).size;
   return (
     <div className="pl-10" style={{ ['--ao-dot-ring' as string]: 'var(--ao-bg-canvas)' }}>
-      <p className="h-6 flex items-center gap-2 text-ao-caption text-ao-muted">
+      <p className="h-6 flex items-center gap-2 text-ao-caption text-ao-secondary">
         <span>
           {leaderName ? `${leaderName} 把活分给了 ${people} 位成员` : `活分给了 ${people} 位成员`}
         </span>
@@ -147,7 +147,7 @@ export const TimelineMessage: React.FC<{ msg: ChatMessage }> = ({ msg }) => {
   }
   if (msg.type === 'EXECUTION_FEEDBACK') return <ExecutionFeedbackCard message={msg} />;
   return (
-    <p data-testid="system-message" className="py-1 flex items-center justify-center gap-2 text-ao-caption text-ao-muted text-center">
+    <p data-testid="system-message" className="py-1 flex items-center justify-center gap-2 text-ao-caption text-ao-secondary text-center">
       <span className="break-words">{systemEventText(msg.content)}</span>
       <time className="shrink-0" title={fullTime(msg.timestamp)}>
         {humanTime(msg.timestamp)}

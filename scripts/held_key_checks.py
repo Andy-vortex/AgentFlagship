@@ -21,12 +21,13 @@ APPROVE = '确认方案，立即派发'
 class Keyboard:
     def __init__(self, page):
         self.page, self.cdp = page, page.context.new_cdp_session(page)
+        self.modifiers = 0  # 2: with Ctrl
 
     def frames(self, n=2):
         self.page.evaluate('async (n) => { while (n-- > 0) await new Promise((r) => requestAnimationFrame(r)); }', n)
 
     def down(self, key, repeat=False):
-        self.cdp.send('Input.dispatchKeyEvent', {'type': 'keyDown', **KEYS[key], 'autoRepeat': repeat})
+        self.cdp.send('Input.dispatchKeyEvent', {'type': 'keyDown', **KEYS[key], 'autoRepeat': repeat, 'modifiers': self.modifiers})
         self.frames()
 
     def keep(self, key, says_so, times=TIMES):
@@ -34,7 +35,7 @@ class Keyboard:
             self.down(key, says_so)
 
     def up(self, key):
-        self.cdp.send('Input.dispatchKeyEvent', {'type': 'keyUp', **{k: v for k, v in KEYS[key].items() if k != 'text'}})
+        self.cdp.send('Input.dispatchKeyEvent', {'type': 'keyUp', **{k: v for k, v in KEYS[key].items() if k != 'text'}, 'modifiers': self.modifiers})
         self.frames()
 
     def tap(self, key):
