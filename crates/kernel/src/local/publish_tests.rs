@@ -76,7 +76,7 @@ fn no_name_is_left_off_the_record() {
     theirs.list(&mut record);
     assert_eq!((&record["kept"], &record["rescued"]), (&json!(all), &json!(all)));
     assert_eq!(Theirs::of(&record), theirs);
-    assert_eq!(unfinished_stuck("wb-1", &all)["notRestored"], json!(all));
+    assert_eq!(unfinished_stuck("wb-1", &Held { files: all.clone(), gone: Vec::new() })["notRestored"], json!(all));
 }
 
 // Each of them alone is something to tell, in words of its own.

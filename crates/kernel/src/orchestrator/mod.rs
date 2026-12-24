@@ -63,6 +63,8 @@ mod local_away_tests;
 #[cfg(test)]
 mod local_consent_tests;
 #[cfg(test)]
+mod local_gone_tests;
+#[cfg(test)]
 mod local_guard_tests;
 #[cfg(test)]
 mod local_kept_tests;

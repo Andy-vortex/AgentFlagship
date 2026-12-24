@@ -13,7 +13,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::publish::{
-    AGAIN, AWAY, EARLIER, FREE, Fate, Place, Theirs, also, blocking, failed, half, not_back, onto, settle_journals, still, tell, text,
+    AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, half, onto, settle_journals, still, tell, text,
     unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
 };
 use super::registry::{self, LocalProject};
@@ -64,21 +64,21 @@ pub(super) fn stuck(fates: &HashMap<String, Fate>) -> Option<String> {
         (!found.is_empty()).then_some(left)
     };
     let away = of(|fate| if let Fate::Away(files) = fate { Some(files) } else { None });
-    let broken = of(|fate| if let Fate::Broken(files) = fate { Some(files) } else { None });
-    let held = of(|fate| if let Fate::Stuck(files) = fate { Some(files) } else { None });
-    let what = match (away, broken, held) {
+    let broken = of(|fate| if let Fate::Broken(held) = fate { Some(&held.files) } else { None });
+    let files = of(|fate| if let Fate::Stuck(held) = fate { Some(&held.files) } else { None });
+    let mut gone = of(|fate| if let Fate::Stuck(held) | Fate::Broken(held) = fate { Some(&held.gone) } else { None }).unwrap_or_default();
+    gone.dedup();
+    let again = if files.is_none() && gone.is_empty() { "请再试一次。" } else { "然后再试一次。" };
+    let what = match (away, broken, files) {
         (Some(left), ..) => format!("{AWAY}，程序没有动任何文件。{}请先把文件夹放回原来的位置。", half(&left)),
-        (None, broken, Some(left)) => {
-            format!("{}{}{FREE}然后再试一次。", half(&broken.unwrap_or_default()), not_back(&left))
-        }
-        (None, Some(left), None) => format!("{}请再试一次。", half(&left)),
         (None, None, None) => return None,
+        (None, broken, files) => {
+            let held = Held { files: files.unwrap_or_default(), gone };
+            format!("{}{}{again}", half(&broken.unwrap_or_default()), held.words())
+        }
     };
     Some(format!("上一次写回或撤销停在半路，还没收拾完。{what}"))
 }
-
-/// What the program does with a half-written run that nobody wants any more.
-const TAKE_BACK: &str = "把写进去的恢复原样";
 
 fn is_of(run: &Value, mirror: &Path) -> bool {
     run["targetKind"] == work::LOCAL_FOLDER && registry::normalize(Path::new(text(run, "workspace"))) == mirror
@@ -205,9 +205,9 @@ fn came_to(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
         Some(Fate::Broken(left)) if given_up => given_up_halfway(record, left, false),
         Some(Fate::Stuck(left)) => onto(record, unfinished_stuck(&id, left)),
         Some(Fate::Broken(left)) => onto(record, unfinished_half(&id, left)),
-        Some(Fate::Away(left)) => onto(record, unfinished_away(&id, left, if given_up { TAKE_BACK } else { "把没做完的接着理好" })),
+        Some(Fate::Away(left)) => onto(record, unfinished_away(&id, left, given_up)),
         Some(Fate::Unreadable) => {
-            let mut record = onto(record, unfinished_half(&id, &[]));
+            let mut record = onto(record, unfinished_half(&id, &Held::default()));
             record["message"] =
                 json!(if given_up { format!("{NOT_KNOWN}。") } else { format!("{NOT_KNOWN}；确认没问题就结束这一轮。") });
             record
@@ -216,12 +216,12 @@ fn came_to(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
 }
 
 /// `held`: as far as is known, other programs keep these files from being put back.
-fn given_up_halfway(record: Value, left: &[String], held: bool) -> Value {
+fn given_up_halfway(record: Value, left: &Held, held: bool) -> Value {
     let id = text(&record, "id").to_string();
-    let which = match (left.is_empty(), held) {
-        (true, _) => "有的文件可能已经写进去了。".to_string(),
-        (false, true) => format!("{}{FREE}", not_back(left)),
-        (false, false) => half(left),
+    let which = match (left.files.is_empty(), held) {
+        (true, _) => format!("有的文件可能已经写进去了。{}", left.place("")),
+        (false, true) => left.words(),
+        (false, false) => format!("{}{}", half(&left.files), left.place("")),
     };
     let mut record = onto(record, unfinished_stuck(&id, left));
     record["message"] =
@@ -243,7 +243,7 @@ pub fn cancelled(record: Value) -> Value {
     match text(&record, "state") {
         "written" => over(record),
         "unfinished" => {
-            let left: Vec<String> = serde_json::from_value(record["notRestored"].clone()).unwrap_or_default();
+            let left = Held::of(&record);
             still(&Theirs::of(&record), EARLIER, given_up_halfway(record, &left, true))
         }
         "stopped" => record,
@@ -309,7 +309,7 @@ pub async fn before_end(state: &Shared, run: &Value) -> Result<Option<PutAway>, 
     let fate = fates.get(id).cloned().or_else(|| if half { place.filed(id) } else { None });
     if let Some(Fate::Away(left)) = &fate {
         // Waiting for a folder that may never come back would keep the run for ever.
-        let away = onto(record.clone(), unfinished_away(id, left, TAKE_BACK));
+        let away = onto(record.clone(), unfinished_away(id, left, true));
         return said(still(&Theirs::of(record), EARLIER, away), Some(turn));
     }
     if let Some(Fate::Stuck(_) | Fate::Broken(_)) = &fate {

@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use super::drift::Now;
 use super::journal::{JournalOp, OpKind};
 use super::mirror::out::{self, Back};
-use super::publish::{AWAY, Fate, Place, Theirs, UNDO, also, blocking, every, half, names, new_id, store, text, writer};
+use super::publish::{AWAY, Fate, Held, Place, Theirs, UNDO, also, blocking, every, half, half_done, names, new_id, store, text, writer};
 use super::settle::{self, By};
-use super::writeback::{Conflict, Outcome, RefusalReason, Request, WritebackError, half_written, undo_request};
+use super::writeback::{Conflict, Outcome, RefusalReason, Request, WritebackError, undo_request};
 use super::{drift, journal, work};
 use crate::server::Shared;
 use crate::{logging, util};
@@ -76,6 +76,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
         Err(unread) => return Took::Not(format!("{}{AS_IT_IS}{FREED}再撤销一次。", held(&unread))),
     };
     let mut theirs = Theirs::default();
+    let held_by = |files: Vec<String>| Held::new(files, journal::read(&place.journal().join(id)).ok().as_ref());
     // A file changed between the look above and the writer's own is left alone as well.
     for _ in 0..3 {
         if request.changes.is_empty() {
@@ -102,7 +103,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
                 );
                 return Took::Not(format!("撤销前的核对没有通过，{AS_IT_IS}"));
             }
-            Ok(Outcome::Busy { not_restored, .. }) => return Took::Not(halfway(&not_restored)),
+            Ok(Outcome::Busy { not_restored, .. }) => return Took::Not(halfway(&held_by(not_restored))),
             Err(error) => {
                 logging::error("LOCAL", "撤销出错", json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }));
                 let dir = place.journal().join(id);
@@ -113,15 +114,15 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
                     WritebackError::Io { error, .. } if !open => {
                         format!("磁盘报错：{error}。{}请再撤销一次。", not_undone(&theirs))
                     }
-                    WritebackError::Unfinished { not_restored, .. } => halfway(&not_restored),
-                    _ => halfway(&journal.map(|j| half_written(&j)).unwrap_or_default()),
+                    WritebackError::Unfinished { not_restored, .. } => halfway(&held_by(not_restored)),
+                    _ => halfway(&half_done(&dir)),
                 });
             }
         };
         theirs.add(place.theirs(id));
         // Rolled back whole: out of the way before the next try uses the same id.
         if place.journal().join(id).exists() && place.file(id).is_err() {
-            return Took::Not(halfway(&[]));
+            return Took::Not(halfway(&Held::default()));
         }
         for conflict in changed {
             request.changes.retain(|c| c.path != conflict.path);
@@ -138,8 +139,11 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
 const UNREADABLE: &str = "上次撤销的记录读不出来了，没法确认撤到了哪一步。请看一眼文件夹里的内容，需要的话再撤销一次。";
 const HALF: &str = "撤销中途出了问题，没有做完，过程都记下来了。";
 
-fn halfway(left: &[String]) -> String {
-    format!("{HALF}{}请再撤销一次，程序会先把没做完的接着理好；下次派工、刷新文件夹或重启程序时也会。", half(left))
+fn halfway(left: &Held) -> String {
+    format!(
+        "{HALF}{}请再撤销一次，程序会先把没做完的接着理好；下次派工、刷新文件夹或重启程序时也会。",
+        format!("{}{}", half(&left.files), left.place(""))
+    )
 }
 
 fn done(id: &str, kept: &[String], restored: usize, later: bool, theirs: &Theirs) -> Value {

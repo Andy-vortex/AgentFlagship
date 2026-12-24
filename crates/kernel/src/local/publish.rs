@@ -264,7 +264,7 @@ impl Theirs {
         }
         if !self.from_backup.is_empty() {
             let all = self.from_backup.join("、");
-            out.push_str(&format!("这些文件中途不见了，已经用{during}之前的备份恢复，那一刻刚存的改动可能不在里面：{all}。"));
+            out.push_str(&format!("这些文件中途不见了，已经用动手之前的备份恢复，那一刻刚存的改动可能不在里面：{all}。"));
         }
         if !self.left.is_empty() {
             let all = self.left.join("、");
@@ -304,6 +304,70 @@ impl Theirs {
     }
 }
 
+/// Files of a write-back or an undo that could not be ended, and what keeps it from that.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Held {
+    pub files: Vec<String>,
+    /// The folders that are not where they were, or gave way to a link. An empty name: the user's folder itself.
+    pub gone: Vec<String>,
+}
+
+impl Held {
+    pub fn new(files: Vec<String>, journal: Option<&journal::Journal>) -> Held {
+        Held { files, gone: journal.map(gone).unwrap_or_default() }
+    }
+
+    /// As [`unfinished`] has put it on the record.
+    pub fn of(record: &Value) -> Held {
+        let all = |key: &str| record[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        Held { files: all("notRestored"), gone: all(GONE) }
+    }
+
+    /// Which files are not back, and what the user can do about it.
+    pub fn words(&self) -> String {
+        let inside = |rel: &String| self.gone.iter().any(|dir| dir.is_empty() || parents(rel).any(|above| above == dir));
+        let (inside, held): (Vec<String>, Vec<String>) = self.files.iter().cloned().partition(inside);
+        let free = if held.is_empty() { "" } else { FREE };
+        let inside = if inside.is_empty() {
+            String::new()
+        } else {
+            format!("这些文件跟着它不见了，还没恢复：{}。", every(&inside))
+        };
+        format!("{}{free}{}", not_back(&held), self.place(&inside))
+    }
+
+    /// Which folder is missing, `inside` it, and the ways out. What a new folder of the same name brings back
+    /// is what `local_gone_tests.rs` holds: the files that were under way, and none of the others.
+    pub fn place(&self, inside: &str) -> String {
+        if self.gone.is_empty() {
+            return String::new();
+        }
+        if self.gone.iter().any(String::is_empty) {
+            return format!("{AWAY}。{inside}请先把它放回原来的位置。");
+        }
+        let dirs: Vec<String> = self.gone.iter().map(|dir| format!("“{dir}”")).collect();
+        format!(
+            "你的文件夹里，子文件夹{}不在原来的位置了：可能被挪走、改名、删掉，或者换成了链接。{inside}请把它放回原来的位置（换成了链接的，先把链接挪开）。实在找不回来，可以在原处新建一个同名的空文件夹，程序就能收尾，但里面的文件只补得回一部分，补不回来的会当作你删掉的。",
+            dirs.join("、")
+        )
+    }
+}
+
+/// Without these folders the journal cannot be ended. A folder the write-back makes itself is none of them.
+fn gone(journal: &journal::Journal) -> Vec<String> {
+    if !registry::in_place(&journal.root) {
+        return vec![String::new()];
+    }
+    let there = |dir: &str| match fs::symlink_metadata(target(&journal.root, dir)) {
+        Ok(meta) => meta.is_dir(),
+        Err(e) => !journal::is_absent(&e),
+    };
+    let open = journal.ops.iter().filter(|op| !matches!(op.status, OpStatus::RolledBack | OpStatus::Kept));
+    let first = open.filter_map(|op| parents(&op.path).find(|dir| !there(dir)));
+    let all: BTreeSet<&str> = first.filter(|dir| !journal.planned_dirs.iter().any(|ours| ours == dir)).collect();
+    all.into_iter().map(str::to_string).collect()
+}
+
 /// What a journal that was still open came to.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Fate {
@@ -313,9 +377,9 @@ pub(super) enum Fate {
     Back(Theirs),
     /// Not ended yet: these files are not known to be as before. What the user did to others is still in
     /// the journal, and told once it is ended.
-    Stuck(Vec<String>),
+    Stuck(Held),
     /// Not ended yet for another reason than a file in use. These files may be half written.
-    Broken(Vec<String>),
+    Broken(Held),
     /// Not ended yet, and nothing was touched: the folder is not where it was imported from. These files
     /// may be half written.
     Away(Vec<String>),
@@ -335,7 +399,10 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
     })?;
     for (id, result) in each {
         let fate = match result {
-            Ok(done) if !done.not_restored.is_empty() => Fate::Stuck(done.not_restored),
+            Ok(done) if !done.not_restored.is_empty() => {
+                let journal = journal::read(&root.join(&id)).ok();
+                Fate::Stuck(Held::new(done.not_restored, journal.as_ref()))
+            }
             // Over: what it came to is in its journal, see below.
             Ok(_) => continue,
             Err(WritebackError::Elsewhere(half)) => {
@@ -351,7 +418,7 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
                 if matches!(&error, WritebackError::Journal(why) if why == super::writeback::UNREADABLE) {
                     Fate::Unreadable
                 } else {
-                    Fate::Broken(journal::read(&root.join(&id)).map(|j| half_written(&j)).unwrap_or_default())
+                    Fate::Broken(half_done(&root.join(&id)))
                 }
             }
         };
@@ -369,6 +436,11 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
         }
     }
     Ok(fates)
+}
+
+/// What the journal in `dir`, which is open, may have half written.
+pub(super) fn half_done(dir: &Path) -> Held {
+    journal::read(dir).map(|journal| Held::new(half_written(&journal), Some(&journal))).unwrap_or_default()
 }
 
 /// Deletes what can no longer be undone (ruling D9), with the user's versions kept for it.
@@ -511,7 +583,7 @@ pub fn shown(record: &Value) -> Value {
     let mut out = record.clone();
     if let Some(out) = out.as_object_mut() {
         // In the words of the message.
-        for key in ["rescuedFiles", "lost", "fromBackup", "leftFiles"] {
+        for key in ["rescuedFiles", "lost", "fromBackup", "leftFiles", GONE] {
             out.remove(key);
         }
     }
@@ -749,7 +821,9 @@ pub(super) fn not_back(left: &[String]) -> String {
 }
 
 /// What the user can do about files that are [`not_back`].
-pub(super) const FREE: &str = "请关掉正在用这些文件的程序；没有读写权限的，请先加上权限；所在的文件夹被挪走、删掉或换掉的，请先放回原来的位置，找不回来就在原处新建一个同名的文件夹。";
+pub(super) const FREE: &str = "请关掉正在用这些文件的程序；没有读写权限的，请先加上权限。";
+/// Where a record has [`Held::gone`].
+const GONE: &str = "goneFolders";
 
 /// Files of a write-back that stopped, for whatever reason.
 pub(super) fn half(left: &[String]) -> String {
@@ -759,35 +833,43 @@ pub(super) fn half(left: &[String]) -> String {
     format!("这些文件可能写了一半，或者已经是成员写的内容：{}。", every(left))
 }
 
-/// `which` says what is known of the files, all of them in `left`.
-fn unfinished(id: &str, which: &str, left: &[String]) -> Value {
+/// `which` says what is known of the files, all of them in `left`. The run still waits for the user: until it
+/// is written or ended, a dispatch and a refresh are refused before they look at the journal (`work::busy`),
+/// so nothing here may promise that they go on with it.
+fn unfinished(id: &str, which: &str, left: &Held) -> Value {
     let mut record = waiting(
         "unfinished",
         format!(
-            "写回中途出了问题，没有做完，过程都记下来了。{which}{AGAIN}程序会先把没做完的接着理好；下次派工、刷新文件夹或重启程序时也会。不想要这次的成果，就结束这一轮，程序会先把已经写进去的恢复原样。"
+            "写回中途出了问题，没有做完，过程都记下来了。{which}{AGAIN}程序会先把没做完的接着理好；重启本软件时也会。不想要这次的成果，就结束这一轮，程序会先把已经写进去的恢复原样。"
         ),
     );
     record["id"] = json!(id);
-    record["notRestored"] = json!(left);
+    record["notRestored"] = json!(left.files);
+    record[GONE] = json!(left.gone);
     record
 }
 
-pub(super) fn unfinished_stuck(id: &str, left: &[String]) -> Value {
-    let what_to_do = if left.is_empty() { "" } else { FREE };
-    unfinished(id, &format!("{}{what_to_do}", not_back(left)), left)
+pub(super) fn unfinished_stuck(id: &str, left: &Held) -> Value {
+    unfinished(id, &left.words(), left)
 }
 
-pub(super) fn unfinished_half(id: &str, left: &[String]) -> Value {
-    unfinished(id, &half(left), left)
+pub(super) fn unfinished_half(id: &str, left: &Held) -> Value {
+    unfinished(id, &format!("{}{}", half(&left.files), left.place("")), left)
 }
 
-/// Not ended because the folder is away. `then`: what the program does with it once it is back.
-pub(super) fn unfinished_away(id: &str, left: &[String], then: &str) -> Value {
-    let mut record = unfinished(id, "", left);
-    record["message"] = json!(format!(
-        "{AWAY}。上次写回停在了半路，现在没法收拾，程序没有动任何文件。{}文件夹回到原来的位置以后，下次派工、刷新文件夹、写回、撤销或重启程序时，会先{then}。",
-        half(left)
-    ));
+/// What the program does with a half-written run that nobody wants any more.
+pub(super) const TAKE_BACK: &str = "把写进去的恢复原样";
+
+/// Not ended because the folder is away. `given_up`: its run is over, and keeps no dispatch or refresh out.
+pub(super) fn unfinished_away(id: &str, left: &[String], given_up: bool) -> Value {
+    let mut record = unfinished(id, "", &Held { files: left.to_vec(), gone: Vec::new() });
+    let then = if given_up {
+        format!("下次派工、刷新文件夹、写回、撤销或重启程序时，会先{TAKE_BACK}")
+    } else {
+        "请在恢复区点“写回文件夹”，或者重启本软件，程序会先把没做完的接着理好".to_string()
+    };
+    record["message"] =
+        json!(format!("{AWAY}。上次写回停在了半路，现在没法收拾，程序没有动任何文件。{}文件夹回到原来的位置以后，{then}。", half(left)));
     record
 }
 
@@ -866,7 +948,10 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), (Value, bool)> 
         }
         Ok(Outcome::Refused(found)) => Err((refusals(&found), false)),
         Ok(Outcome::Busy { busy, not_restored }) if not_restored.is_empty() => Err((given_way(place, id, held_up(root, busy)), false)),
-        Ok(Outcome::Busy { not_restored, .. }) => Err((unfinished_stuck(id, &not_restored), false)),
+        Ok(Outcome::Busy { not_restored, .. }) => {
+            let journal = journal::read(&place.journal().join(id)).ok();
+            Err((unfinished_stuck(id, &Held::new(not_restored, journal.as_ref())), false))
+        }
         Err(error) => {
             logging::error("LOCAL", "写回出错", json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }));
             // A journal that is still there may be carried out later: nobody may say nothing is written.
@@ -876,8 +961,10 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), (Value, bool)> 
                 Err(_) => place.journal().join(id).join(journal::JOURNAL_FILE).exists(),
             };
             match error {
-                WritebackError::Unfinished { not_restored, .. } => Err((unfinished_stuck(id, &not_restored), false)),
-                _ if open => Err((unfinished_half(id, &left.map(|j| half_written(&j)).unwrap_or_default()), false)),
+                WritebackError::Unfinished { not_restored, .. } => {
+                    Err((unfinished_stuck(id, &Held::new(not_restored, left.as_ref().ok())), false))
+                }
+                _ if open => Err((unfinished_half(id, &half_done(&place.journal().join(id))), false)),
                 WritebackError::Io { error, .. } => {
                     // A file taken away in the middle: looked at again from the start, it is a conflict.
                     let gone = error.kind() == io::ErrorKind::NotFound;
@@ -929,7 +1016,7 @@ async fn landed(state: &Shared, hold: &Hold, integration: &RunIntegration, run: 
         let now = match fate {
             Fate::Stuck(left) => unfinished_stuck(id, left),
             Fate::Broken(left) => unfinished_half(id, left),
-            Fate::Away(left) => unfinished_away(id, left, "把没做完的接着理好"),
+            Fate::Away(left) => unfinished_away(id, left, false),
             Fate::Forward(_) | Fate::Back(_) | Fate::Unreadable => continue,
         };
         return Err(if id == text(&run["writeBack"], "id") { onto(run["writeBack"].clone(), now) } else { now });
@@ -976,6 +1063,7 @@ pub(super) fn written(mut record: Value, later: bool) -> Value {
     record["state"] = json!("written");
     if let Some(record) = record.as_object_mut() {
         record.remove("notRestored");
+        record.remove(GONE);
     }
     if later {
         record["completedAfterRestart"] = json!(true);
@@ -1072,7 +1160,7 @@ async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool, befo
             Ok(Err((_, true))) if tries < 3 => {}
             Ok(Err((stopped, _))) if stopped["state"] == "unfinished" => break Err(onto(record.clone(), stopped)),
             Ok(Err((stopped, _))) => break Err(stopped),
-            Err(_) => break Err(onto(record.clone(), unfinished_half(&id, &[]))),
+            Err(_) => break Err(onto(record.clone(), unfinished_half(&id, &Held::default()))),
         }
     };
     if let Err(error) = out::drop_export(&area) {
