@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { settled } from '../packages/ui/src/office3d/logic/frameStats.ts';
-import { STEADY_KEYS, cheapPicture, quietFrames, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
+import { SCENES, STEADY_FRAMES, STEADY_KEYS, STEADY_MS, STEADY_RULE, cheapPicture, compareScenes, judgeReport, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
 
 const frameOf = (n, over = {}) => ({
   mainCalls: 1, shadowCalls: 2, calls: 3, mainTriangles: 4, shadowTriangles: 5, triangles: 9, points: 0, lines: 0,
@@ -12,7 +13,13 @@ function steadyAt(quiet, n, msPerFrame) {
   for (let i = n; i < n + 1000; i++) if (quiet(frameOf(i), i * msPerFrame)) return i;
   return null;
 }
-const rule = { keys: STEADY_KEYS, spanMs: 2500, frames: 31 };
+const rule = STEADY_RULE; // the very one the script uses
+
+test('office3d perf: the wait for steady numbers is never shorter than 2500 ms and 31 frames', () => {
+  assert.ok(STEADY_MS >= 2500, `STEADY_MS ${STEADY_MS}`);
+  assert.ok(STEADY_FRAMES >= 31, `STEADY_FRAMES ${STEADY_FRAMES}`);
+  assert.deepEqual(STEADY_RULE, { keys: STEADY_KEYS, spanMs: STEADY_MS, frames: STEADY_FRAMES });
+});
 
 test('office3d perf: steady takes the whole time and enough different frames, whichever is longer', () => {
   assert.equal(steadyAt(quietFrames(rule), 0, 10), 250);
@@ -114,4 +121,210 @@ test('office3d perf: every scene prints its start and its time, also when it fai
     '[2.5 s] L0 as built: start', '[6.7 s] L0 as built: took 4.2 s',
     '[6.7 s] L3 as built: start', '[6.8 s] L3 as built: failed after 0.1 s',
   ]);
+});
+
+// ── The verdict: made from the report alone ──
+
+const budget = JSON.parse(readFileSync(new URL('./office3d-budget.json', import.meta.url), 'utf8'));
+/** Caps may come down, never up; going up needs a reason and a change here. Of the rest of the file only `crowded` is looked at. */
+const HIGHEST_CAPS = { mainCalls: 160, shadowCalls: 100, mainTriangles: 45000, geometries: 120, textures: 34, programs: 16, textureBytes: 12582912 };
+/** The office at its fullest has triangles of its own; everything else there is under the caps above. */
+const HIGHEST_CROWDED = { mainTriangles: 90000 };
+
+test('office3d perf: no cap is higher than it was', () => {
+  for (const [key, highest] of Object.entries(HIGHEST_CAPS)) {
+    assert.equal(typeof budget.limits[key], 'number', `${key} has a cap`);
+    assert.ok(budget.limits[key] <= highest, `${key}: cap ${budget.limits[key]} is above ${highest}`);
+  }
+  const { about, ...crowded } = budget.crowded;
+  assert.equal(typeof about, 'string');
+  assert.deepEqual(Object.keys(crowded), Object.keys(HIGHEST_CROWDED), 'no other cap of its own');
+  assert.equal(typeof crowded.mainTriangles, 'number');
+  assert.ok(crowded.mainTriangles <= HIGHEST_CROWDED.mainTriangles, `crowded: cap ${crowded.mainTriangles} is above ${HIGHEST_CROWDED.mainTriangles}`);
+});
+
+const caps = { limits: HIGHEST_CAPS, crowded: HIGHEST_CROWDED };
+const FULLEST = 'L6 at its fullest, 80 pieces';
+const capOf = (name, key) => (name.startsWith(FULLEST) && HIGHEST_CROWDED[key]) || HIGHEST_CAPS[key];
+const held = (over = {}) => ({ geometries: 40, textures: 20, programs: 12, glPrograms: 12, leftoverPrograms: 2, shadowsOn: true, ...over });
+/** A report as the script writes it, every number well within its cap; the scenes are written out here a second time on purpose. */
+function goodReport(pieces = 65) {
+  const values = mainTriangles => ({ mainCalls: 90, shadowCalls: 50, mainTriangles, geometries: 40, textures: 20, programs: 12, textureBytes: 1000 });
+  const cases = [];
+  const near = ['room', 'far out'];
+  const party = ['room, celebrating', 'far out, celebrating'];
+  const zones = {
+    0: ['desks', 'board', 'lounge', 'shop'],
+    3: ['desks', 'board', 'meeting', 'lounge', 'shop'],
+    5: ['desks', 'board', 'meeting', 'lounge', 'shop', 'terrace', 'lobby'],
+    6: ['desks', 'board', 'meeting', 'lounge', 'shop', 'terrace', 'lobby', 'executive'],
+  };
+  for (const level of [0, 3, 5, 6]) {
+    const tiles = zones[level].map(z => 'zone-' + z);
+    for (const what of ['as built', 'full dress', 'everybody different', 'decor', 'everybody different and decor', 'full dress and decor']) cases.push({ name: `L${level} ${what}`, values: values(20000) });
+    if (level === 0 || level === 6) cases.push({ name: `L${level} full dress and decor, coming closer`, values: values(30000), places: [...near, ...tiles] });
+    for (const more of ['', ', all with badges']) {
+      const name = `L${level} ${pieces} pieces, full dress and decor${more}`;
+      const badges = more ? { placed: 20, worn: 20, trianglesEach: 8 } : null;
+      const steady = more ? 30160 : 30000;
+      cases.push({ name, values: values(steady), badges }, { name: `${name}, coming closer`, values: values(40000), places: [...near, ...party, ...tiles], badges }, { name: `${name}, one person selected`, values: values(steady), badges });
+    }
+  }
+  // More triangles than any other scene may have.
+  const badges = { placed: 20, worn: 20, trianglesEach: 8 };
+  cases.push({ name: FULLEST, values: values(60000), badges }, { name: `${FULLEST}, coming closer`, values: values(80000), places: [...near, ...party, ...zones[6].map(z => 'zone-' + z)], badges });
+  const { textureBytes, ...frame } = values(20000);
+  return {
+    team: 20,
+    frame: { ...frame, people: 20 },
+    gpuBytesEstimate: { textures: textureBytes },
+    baseline: {
+      mount: { base: held(), cycles: [1, 2].map(cycle => ({ cycle, afterUnmount: { geometries: 0, textures: 0, programs: 3 }, remounted: held() })) },
+      people: { base: held(), steps: [1, 2].flatMap(cycle => [{ cycle, people: 5, counts: held({ geometries: 30 }) }, { cycle, people: 20, counts: held() }]) },
+    },
+    worst: { cases, changes: ['outfits', 'decors'].map(what => ({ what, turns: 30, before: held({ textureBytes: 5 }), after: held({ textureBytes: 5 }) })) },
+    pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
+  };
+}
+const judged = (change, report = goodReport()) => { change(report); return judgeReport(report, caps); };
+const caseOf = (report, name) => report.worst.cases.find(c => c.name === name);
+
+test('office3d perf: a whole report passes, with any number of pieces and in any order', () => {
+  assert.deepEqual(judgeReport(goodReport(), caps), []);
+  for (const pieces of [1, 9, 10, 120]) assert.deepEqual(judgeReport(goodReport(pieces), caps), []);
+  assert.deepEqual(judged(r => { r.worst.cases.reverse(); r.worst.changes.reverse(); r.pages.reverse(); r.baseline.mount.cycles.reverse(); for (const c of r.worst.cases) c.places?.reverse(); }), []);
+  assert.deepEqual(compareScenes(['a', 'b'], ['b', 'a']), []);
+});
+
+test('office3d perf: any one scene left out fails and is named, whatever kind it is', () => {
+  const lists = r => [r.baseline.mount.cycles, r.baseline.people.steps, r.worst.cases, r.worst.changes, r.pages, ...r.worst.cases.flatMap(c => c.places ? [c.places] : [])];
+  const scenesOf = r => reportScenes(r, caps).map(s => s.name);
+  let left = 0;
+  for (const [i, list] of lists(goodReport()).entries()) for (let n = 0; n < list.length; n++) {
+    const report = goodReport();
+    lists(report)[i].splice(n, 1);
+    const now = scenesOf(report);
+    const gone = scenesOf(goodReport()).filter(name => !now.includes(name)).map(name => 'scene not measured: ' + name.replace('65 pieces', 'N pieces'));
+    assert.ok(gone.length > 0);
+    assert.deepEqual(judgeReport(report, caps), gone);
+    left += 1;
+  }
+  assert.equal(left, 2 + 4 + 52 + 2 + 12 + (6 + 10) + 2 * (8 + 9 + 11 + 12) + 12);
+  // The three that are no part of a list.
+  assert.deepEqual(['20 people', 'baseline before unmounting', 'baseline with 20 members'].filter(name => !SCENES.includes(name)), []);
+});
+
+test('office3d perf: a scene too many, one there twice, other people or fewer changes fail and are named', () => {
+  assert.deepEqual(judged(r => { r.worst.cases.push({ ...r.worst.cases[0], name: 'L1 as built' }); }), ['scene not in the list (SCENES in office3d-perf-lib.mjs), or there twice: L1 as built']);
+  assert.deepEqual(judged(r => { r.worst.cases.push(r.worst.cases[0]); }), ['scene not in the list (SCENES in office3d-perf-lib.mjs), or there twice: L0 as built']);
+  assert.match(judged(r => { r.frame.people = 19; }).join('\n'), /not measured: 20 people\n.*: 19 people/);
+  assert.match(judged(r => { r.worst.changes[0].turns = 29; }).join('\n'), /not measured: baseline after 30 outfits\n.*: baseline after 29 outfits/);
+});
+
+test('office3d perf: no furniture fails, none standing as well as none in the picture', () => {
+  const none = judgeReport(goodReport(0), caps);
+  assert.ok(none.includes('scene not measured: L0 N pieces, full dress and decor'), none.join('\n'));
+  assert.ok(none.some(f => f.endsWith(': L0 0 pieces, full dress and decor')));
+  for (const level of [0, 3, 5, 6]) for (const more of ['', ', all with badges']) {
+    const name = `L${level} 65 pieces, full dress and decor${more}`;
+    assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles = 20000; }), [
+      `${name}: no furniture in the picture: mainTriangles 20000, without furniture 20000`,
+      ...(more ? [`${name}: badges not in the picture: -10000 triangles more than without, 20 badges of 8`] : []),
+    ]);
+  }
+});
+
+test('office3d perf: a scene with badges in which nobody, or not everybody, wears one fails', () => {
+  const meant = goodReport().worst.cases.filter(c => c.badges).map(c => c.name);
+  assert.equal(meant.length, 4 * 3 + 2);
+  for (const name of meant) {
+    const wrong = (badges, said) => assert.deepEqual(judged(r => { caseOf(r, name).badges = badges; }), [`${name}: badges: ${said}`]);
+    const all = { placed: 20, worn: 20, trianglesEach: 8 };
+    wrong({ ...all, worn: 0 }, 'worn by 0, meant for 20, of 20 people');
+    wrong({ ...all, worn: 19 }, 'worn by 19, meant for 20, of 20 people');
+    wrong({ ...all, placed: 0, worn: 0 }, 'worn by 0, meant for 0, of 20 people');
+    wrong({ ...all, placed: 19, worn: 19 }, 'worn by 19, meant for 19, of 20 people');
+    wrong(null, 'worn by undefined, meant for undefined, of 20 people');
+    if (name.endsWith('coming closer') || name === FULLEST) continue;
+    // Marks on the tags alone are not enough: the chests have to be drawn, every one.
+    assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles -= 160; }), [`${name}: badges not in the picture: 0 triangles more than without, 20 badges of 8`]);
+    assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles -= 8; }), [`${name}: badges not in the picture: 152 triangles more than without, 20 badges of 8`]);
+    assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles -= 160; caseOf(r, name).badges.trianglesEach = 0; }), [`${name}: badges not in the picture: 0 triangles more than without, 20 badges of 0`]);
+  }
+});
+
+test('office3d perf: the office at its fullest has exactly 80 pieces, its own triangles and nobody else has them', () => {
+  for (const n of [0, 65, 79, 81]) {
+    const report = goodReport();
+    for (const c of report.worst.cases) if (c.name.startsWith(FULLEST)) c.name = c.name.replace('80', n);
+    const failures = judgeReport(report, caps);
+    assert.ok(failures.includes(`scene not measured: ${FULLEST}`) && failures.includes(`scene not measured: ${FULLEST}, coming closer`), failures.join('\n'));
+  }
+  assert.deepEqual(judged(r => { caseOf(r, 'L6 65 pieces, full dress and decor, coming closer').values.mainTriangles = 45001; }), ['L6 65 pieces, full dress and decor, coming closer: mainTriangles 45001 > 45000']);
+});
+
+test('office3d perf: every number of every scene is held against its cap; the cap itself still passes', () => {
+  const names = goodReport().worst.cases.map(c => c.name);
+  for (const [key, cap] of Object.entries(HIGHEST_CAPS)) {
+    for (const name of names) {
+      const cap = capOf(name, key);
+      const over = judged(r => { caseOf(r, name).values[key] = cap + 1; });
+      assert.ok(over.includes(`${name}: ${key} ${cap + 1} > ${cap}`), `${name} ${key}: ${over}`);
+    }
+    assert.deepEqual(judged(r => { for (const c of r.worst.cases) if (/pieces|closer/.test(c.name) || key !== 'mainTriangles') c.values[key] = capOf(c.name, key) - (key === 'mainTriangles' && c.badges === null ? 160 : 0); }), [], key);
+    const first = value => judged(r => { if (key === 'textureBytes') r.gpuBytesEstimate.textures = value; else r.frame[key] = value; });
+    assert.deepEqual(first(cap + 1), [`20 people: ${key} ${cap + 1} > ${cap}`]);
+    assert.deepEqual(first(cap), []);
+    assert.deepEqual(judged(r => { delete caseOf(r, 'L0 as built').values[key]; }), [`L0 as built: ${key} not measured (limit ${cap})`]);
+  }
+});
+
+test('office3d perf: every resource baseline is compared again, and a count that was not taken is no match', () => {
+  const places = {
+    'baseline after unmount and mount (cycle 2)': r => r.baseline.mount.cycles[1].remounted,
+    'baseline after 20 -> 5 -> 20 people (cycle 1, 20 people)': r => r.baseline.people.steps[1].counts,
+    'baseline after 20 -> 5 -> 20 people (cycle 2, 5 people)': r => r.baseline.people.steps[2].counts,
+    'baseline after 20 -> 5 -> 20 people (cycle 2, 20 people)': r => r.baseline.people.steps[3].counts,
+    'baseline after 30 outfits': r => r.worst.changes[0].after,
+    'baseline after 30 decors': r => r.worst.changes[1].after,
+  };
+  for (const [name, at] of Object.entries(places)) {
+    for (const key of ['geometries', 'textures']) {
+      const was = at(goodReport())[key];
+      assert.deepEqual(judged(r => { at(r)[key] += 1; }), [`${name}: ${key} ${was} -> ${was + 1}`]);
+    }
+    assert.match(judged(r => { at(r).programs += 1; at(r).glPrograms += 1; }).join('\n'), /programs in use 10 -> 11/);
+    assert.deepEqual(judged(r => { at(r).programs += 1; at(r).glPrograms += 1; at(r).leftoverPrograms += 1; }), [], 'left-overs from before the shadows do not count');
+    assert.deepEqual(judged(r => { at(r).glPrograms += 1; }), [`${name}: program census 13 does not match renderer.info 12`]);
+  }
+  for (const key of ['geometries', 'textures']) {
+    assert.match(judged(r => { r.baseline.mount.cycles[0].afterUnmount[key] = 1; }).join('\n'), /^baseline after unmount and mount \(cycle 1\): after unmount .* still held \(expected 0\)$/);
+    assert.ok(judged(r => { delete r.baseline.mount.base[key]; for (const c of r.baseline.mount.cycles) delete c.remounted[key]; }).includes(`baseline before unmounting: ${key} not measured`));
+    assert.ok(judged(r => { delete r.baseline.people.base[key]; }).includes(`baseline with 20 members: ${key} not measured`));
+  }
+  assert.deepEqual(judged(r => { r.worst.changes[1].after.textureBytes = 6; }), ['baseline after 30 decors: texture bytes 5 -> 6']);
+  assert.deepEqual(judged(r => { for (const at of ['before', 'after']) delete r.worst.changes[0][at].textureBytes; }), ['baseline after 30 outfits: texture bytes undefined -> undefined']);
+});
+
+test('office3d perf: an error or a request to elsewhere on any page fails', () => {
+  for (const [i, { name }] of goodReport().pages.entries()) {
+    assert.deepEqual(judged(r => { r.pages[i].errors.push('boom', 'again'); }), [`page (${name}): page errors: boom | again`]);
+    assert.deepEqual(judged(r => { r.pages[i].blocked.push('https://x/'); }), [`page (${name}): requests outside 127.0.0.1: https://x/`]);
+  }
+});
+
+test('office3d perf: the script waits by the shared rule, judges by the budget file and exits with the verdict', () => {
+  const script = readFileSync(new URL('./verify-office3d-perf.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  for (const text of [
+    "const budget = JSON.parse(readFileSync(path.join(root, 'scripts', 'office3d-budget.json'), 'utf8'));",
+    '(${quietFrames})(${JSON.stringify(STEADY_RULE)})',
+    'const failures = judgeReport(report, budget);',
+    // The scenes with badges, on the four levels, and the fullest office: the organization in which everybody has a position.
+    "  for (const level of [0, 3, 5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: ', all with badges', shot: 'badges' });\n",
+    '{ world: crowded, org: placed.org }',
+    '{ world: furnished, org: placed?.org }',
+    "  if (failures.length) {\n    console.error('office3d perf: FAIL\\n  ' + failures.join('\\n  '));\n  } else {\n    console.log('office3d perf: PASS');\n    failed = false;\n  }\n",
+    'process.exitCode = failed ? 1 : 0;',
+  ]) assert.equal(script.split(text).length - 1, 1, `once in the script: ${text}`);
+  assert.deepEqual(script.match(/\bfailed = .*/g), ['failed = true;', 'failed = false;'], 'failed until the verdict is empty');
 });

@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::plan_revise::{self, CardRequest};
 use crate::orchestrator::{plugins, route_sim, routing, store};
+use crate::org::effective::Applied;
+use crate::org::supervise;
 use crate::repo;
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body};
 
@@ -41,7 +43,7 @@ fn ok(value: Value) -> ApiResult<Response> {
 pub(crate) async fn routing_state(state: &Shared, supervisor: Option<String>) -> ApiResult<(Value, Value)> {
     let fallback = state.first_installed_cli.clone();
     let secrets = state.secrets.clone();
-    let (policy, providers, supervisor) = state
+    let (policy, providers, supervisor, org) = state
         .db
         .call(move |conn| {
             let supervisor = match supervisor {
@@ -50,11 +52,12 @@ pub(crate) async fn routing_state(state: &Shared, supervisor: Option<String>) ->
                     repo::list_sessions(conn)?.first().and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string)).unwrap_or(fallback)
                 }
             };
-            Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?, supervisor))
+            Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?, supervisor, Applied::now(conn).ok()))
         })
         .await?;
     let agents = state.agents(Some(supervisor.clone())).await?;
-    let pool = routing::pool(&supervisor, &agents, &providers, &policy);
+    // The settings stay open whoever leads: the pool then names nobody who would plan (P1).
+    let pool = routing::pool(&supervisor, &agents, &providers, &policy, &supervise::planners(org.as_ref(), &agents, &supervisor));
     Ok((policy, pool))
 }
 
@@ -92,18 +95,20 @@ async fn simulate(State(state): State<Shared>, headers: HeaderMap, body: Body) -
     let body = body_json(&headers, body).await?;
     let fallback = state.first_installed_cli.clone();
     let secrets = state.secrets.clone();
-    let (stored, providers, supervisor) = state
+    let (stored, providers, supervisor, org) = state
         .db
         .call(move |conn| {
             let supervisor =
                 repo::list_sessions(conn)?.first().and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string)).unwrap_or(fallback);
-            Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?, supervisor))
+            Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?, supervisor, Applied::now(conn)?))
         })
         .await?;
     let policy = route_sim::effective_policy(&stored, &body);
     let agents = state.agents(Some(supervisor.clone())).await?;
-    let pool = routing::pool(&supervisor, &agents, &providers, &policy);
-    let report = route_sim::simulate(&supervisor, &agents, &providers, &policy);
+    supervise::permitted(&org, &agents, &supervisor)?;
+    let may_plan = supervise::planners(Some(&org), &agents, &supervisor);
+    let pool = routing::pool(&supervisor, &agents, &providers, &policy, &may_plan);
+    let report = route_sim::simulate(&supervisor, &agents, &providers, &policy, &may_plan);
     ok(json!({"report": report, "policy": policy, "pool": pool}))
 }
 
@@ -170,7 +175,7 @@ async fn revise(State(state): State<Shared>, Path(id): Path<String>, headers: He
     if request.plan_id.is_empty() || request.text.as_deref().is_none_or(|f| f.trim().is_empty()) {
         return Err(ApiError::bad_request("请提供有效的修改意见", "INVALID_REVISE_REQUEST"));
     }
-    plan_revise::revise(&state, &id, request).await.map_err(|m| ApiError::not_found(m, None))?;
+    plan_revise::revise(&state, &id, request).await?;
     ok(json!({"ok": true}))
 }
 

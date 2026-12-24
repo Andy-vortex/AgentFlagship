@@ -1,0 +1,628 @@
+//! P1 at every entrance that lets somebody lead or plan, and the list a plan is made for (P4, P5, G1):
+//! refused where the user sees why, as always where it is allowed, and byte for byte what it was while
+//! nothing is enforced.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::budget::{Budget, Limits};
+use super::complexity::{self, Level};
+use super::plan_gate_fixture_tests::{GOAL, IDLE, LEAD, NAMED, NOBODY, Office, STAFF, answer, every_entrance, plan};
+use super::planner::{DraftError, PlanInput, build_draft};
+use super::{plan_gate, plans, routing, runs, store};
+use crate::org::effective::Applied;
+use crate::org::supervise::{NO_WORKERS, planners};
+
+const CLAUDE: &str = "“克劳德”的职位“员工”不允许当主控。可以在“设置 → 团队 → 组织架构”里改。";
+const CODEX: &str = "“小码”的职位“员工”不允许当主控。可以在“设置 → 团队 → 组织架构”里改。";
+const BOSS: &str = "“接口主控”的职位“员工”不允许当主控。可以在“设置 → 团队 → 组织架构”里改。";
+/// Everybody holds the position that allows everything.
+const EVERYBODY: [(&str, u64, Option<&str>); 4] =
+    [("claude", LEAD, None), ("codex", LEAD, None), ("gemini", LEAD, None), ("api_boss", LEAD, None)];
+
+fn refused(message: &str) -> Value {
+    json!({"error": message, "code": "SUPERVISOR_NOT_PERMITTED"})
+}
+
+/// Damages every stored position as an edit by hand can; `mend` puts them back.
+async fn spoil(o: &Office) {
+    let sql = "UPDATE org_positions SET grants_json = json_object('was', json(grants_json))";
+    o.state.db.call(move |conn| Ok(conn.execute(sql, [])?)).await.unwrap();
+}
+
+async fn mend(o: &Office) {
+    let sql = "UPDATE org_positions SET grants_json = json_extract(grants_json, '$.was')";
+    o.state.db.call(move |conn| Ok(conn.execute(sql, [])?)).await.unwrap();
+}
+
+async fn org_now(o: &Office) -> Applied {
+    o.state.db.call(|conn| Applied::now(conn)).await.unwrap()
+}
+
+fn drafting(agents: &[Value], supervisor: &str, goal: &str) -> PlanInput {
+    PlanInput {
+        workspace: "/w".into(),
+        supervisor_id: supervisor.into(),
+        goal: goal.into(),
+        said_by: None,
+        attachments: vec![],
+        memories: vec![],
+        agents: agents.to_vec(),
+        feedback: vec![],
+        assessment: complexity::assess(&complexity::Input { text: goal, ..Default::default() }),
+        supervisor_route: None,
+        worker_preview: None,
+        policy: json!({}),
+        api: None,
+        project_blueprint: String::new(),
+        repo_map: String::new(),
+        skill: None,
+        prerequisites: vec![],
+        session_memory: String::new(),
+    }
+}
+
+async fn draft(input: &PlanInput, org: &Applied) -> Result<super::budget::Planned, DraftError> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let mut budget = Budget::new(Limits::from_json(&json!({})), input.assessment.level);
+    let drafted = build_draft(input, org, &mut budget, &tx).await;
+    drop(tx);
+    drain.await.unwrap();
+    drafted
+}
+
+// ---- nothing enforced ----
+
+/// `now` is what the kernel made of the same before positions were asked, byte for byte.
+fn as_before(now: &[Value]) {
+    let before: Vec<Value> = serde_json::from_str(include_str!("plan_gate_off.json")).unwrap();
+    assert_eq!((now.len(), before.len()), (15, 15));
+    for (now, before) in now.iter().zip(&before) {
+        assert_eq!(now[0], before[0]);
+        let (a, b) = (now[1].as_str().unwrap(), before[1].as_str().unwrap());
+        if a != b {
+            let same = a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count().saturating_sub(100);
+            let part = |s: &str| s.chars().skip(same).take(400).collect::<String>();
+            panic!("{}\n   now: {}\nbefore: {}", now[0], part(a), part(b));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_nothing_enforced_every_entrance_does_what_it_did() {
+    as_before(&every_entrance(false, true, &NOBODY).await);
+}
+
+// Enforced, but with a position for everybody that allows everything: the same again.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_everything_goes_on_as_before() {
+    as_before(&every_entrance(true, false, &EVERYBODY).await);
+}
+
+// ---- the routes ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_begins_only_with_a_member_who_may_lead() {
+    let o = Office::new("codex", vec![answer("好")]).await;
+    o.organize(true, false, &[("claude", STAFF, None), ("codex", LEAD, None)]).await;
+    let count = async || o.ask("GET", "/api/sessions", Value::Null).await.1["sessions"].as_array().unwrap().len();
+    // Nobody named: the default supervisor (`claude`) is the one asked. A name the orchestrator would
+    // find him by is no way round it.
+    for body in
+        [json!({}), json!({"supervisorAgentId": "  "}), json!({"supervisorAgentId": "claude"}), json!({"supervisorAgentId": " 克劳德 "})]
+    {
+        assert_eq!(o.ask("POST", "/api/sessions", body.clone()).await, (409, refused(CLAUDE)), "{body}");
+    }
+    assert_eq!(count().await, 1, "nothing was created");
+    for lead in ["codex", "gemini"] {
+        let (status, body) = o.ask("POST", "/api/sessions", json!({"supervisorAgentId": lead})).await;
+        assert_eq!((status, &body["session"]["session"]["supervisorAgentId"]), (201, &json!(lead)));
+    }
+    assert_eq!(count().await, 3);
+    o.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_handed_only_to_a_member_who_may_lead() {
+    let mut o = Office::new("codex", vec![answer("好")]).await;
+    o.organize(true, false, &[("claude", STAFF, None), ("codex", LEAD, None)]).await;
+    let path = format!("/api/sessions/{}", o.session);
+    let before = o.session().await;
+    for name in ["claude", "Claude", "克劳德"] {
+        let got = o.ask("PATCH", &path, json!({"supervisorAgentId": name, "title": "没有改成"})).await;
+        assert_eq!(got, (409, refused(CLAUDE)), "{name}");
+    }
+    assert_eq!(o.session().await, before);
+    assert_eq!(o.events(), Vec::<Value>::new(), "nothing is announced");
+    let (status, body) = o.ask("PATCH", &path, json!({"supervisorAgentId": "gemini"})).await;
+    assert_eq!((status, &body["session"]["supervisorAgentId"]), (200, &json!("gemini")));
+    assert_eq!(o.ask("PATCH", "/api/sessions/none", json!({"supervisorAgentId": "claude"})).await.0, 404);
+    o.end().await;
+}
+
+// The supervisor may not lead any more. The session can still be renamed and set up, also by a request
+// that names him again, and be given to somebody who may.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_keeps_a_supervisor_who_may_not_lead_any_more() {
+    let o = Office::new("codex", vec![answer("好")]).await;
+    o.organize(true, false, &[("claude", LEAD, None), ("codex", STAFF, None), ("gemini", STAFF, None)]).await;
+    let path = format!("/api/sessions/{}", o.session);
+    for body in [
+        json!({"title": "改名"}),
+        json!({"requirePlanApproval": false}),
+        json!({"supervisorAgentId": "codex", "title": "再改"}),
+        json!({"supervisorAgentId": "Codex"}),
+    ] {
+        assert_eq!(o.ask("PATCH", &path, body.clone()).await.0, 200, "{body}");
+    }
+    assert_eq!(o.session().await["title"], "再改");
+    assert_eq!(o.ask("PATCH", &path, json!({"supervisorAgentId": "gemini"})).await.0, 409);
+    assert_eq!(o.ask("PATCH", &path, json!({"supervisorAgentId": "claude"})).await.0, 200);
+    o.end().await;
+}
+
+// What cannot be read is no permission; only what would lead to a plan is stopped by it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_organization_that_cannot_be_read_lets_nobody_lead() {
+    let o = Office::new("api_boss", vec![answer("好")]).await;
+    o.organize(true, false, &EVERYBODY).await;
+    spoil(&o).await;
+    let path = format!("/api/sessions/{}", o.session);
+    assert_eq!(o.ask("POST", "/api/sessions", json!({})).await.0, 500);
+    assert_eq!(o.ask("PATCH", &path, json!({"supervisorAgentId": "claude"})).await.0, 500);
+    assert_eq!(o.session().await["supervisorAgentId"], "api_boss");
+    assert_eq!(o.ask("PATCH", &path, json!({"title": "改名"})).await.0, 200);
+    // Not the plan `finished_stage` goes on from, which would be found here and has no next stage.
+    let card = o.card(json!({"planId": "plan_cccc3333"})).await;
+    assert_eq!(o.revise(&card).await.0, 500);
+    assert_eq!(o.cards().await, [card]);
+    for goal in ["你好", GOAL] {
+        assert!(o.say(goal).await.is_err());
+    }
+    o.finished_stage().await;
+    assert!(!o.messages().await.iter().any(|m| m["planPayload"]["previousPlanId"].is_string()));
+    assert_eq!(o.asked(), Vec::<String>::new());
+    // The settings and the start of the interface stay open; they name nobody as the planner.
+    let (status, body) = o.ask("GET", "/api/routing-policy", Value::Null).await;
+    assert_eq!((status, &body["pool"]["supervisorBest"]), (200, &Value::Null));
+    let (status, body) = o.ask("GET", "/api/bootstrap", Value::Null).await;
+    assert_eq!((status, &body["routingPool"]["supervisorBest"]), (200, &Value::Null));
+    assert_eq!(o.ask("POST", "/api/routing-policy/simulate", json!({})).await.0, 500);
+    o.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pool_names_no_planner_who_may_not_lead() {
+    let o = Office::new("codex", vec![answer("好")]).await;
+    let best = async || {
+        let (status, policy) = o.ask("GET", "/api/routing-policy", Value::Null).await;
+        assert_eq!(status, 200);
+        let (status, start) = o.ask("GET", "/api/bootstrap", Value::Null).await;
+        assert_eq!(status, 200);
+        assert_eq!(policy["pool"]["supervisorBest"], start["routingPool"]["supervisorBest"]);
+        policy["pool"]["supervisorBest"].clone()
+    };
+    o.organize(true, false, &[("codex", STAFF, None)]).await;
+    assert_eq!(best().await, Value::Null, "the supervisor himself, though others may");
+    assert_eq!(o.ask("POST", "/api/routing-policy/simulate", json!({})).await, (409, refused(CODEX)));
+    o.organize(true, false, &[("codex", LEAD, None), ("claude", STAFF, None), ("gemini", STAFF, None), ("api_boss", STAFF, None)]).await;
+    assert_eq!(best().await["agentId"], "codex");
+    let (status, body) = o.ask("POST", "/api/routing-policy/simulate", json!({})).await;
+    assert_eq!((status, &body["report"]["supervisor"]["agentId"]), (200, &json!("codex")));
+    assert_eq!(body["pool"]["supervisorBest"]["agentId"], "codex");
+    o.end().await;
+}
+
+// ---- planning ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_supervisor_who_may_not_lead_neither_answers_nor_plans() {
+    let mut o = Office::new("api_boss", vec![answer("我在。"), plan("codex")]).await;
+    o.organize(true, false, &[("api_boss", STAFF, None)]).await;
+    for goal in ["你好", GOAL] {
+        assert_eq!(o.say(goal).await, Err(BOSS.to_string()), "{goal}");
+        let events = o.events();
+        assert!(events.iter().any(|e| e["type"] == "MESSAGE_ADDED" && e["message"]["content"] == BOSS), "{events:?}");
+        assert!(!events.iter().any(|e| e["type"] == "SESSION_UPDATED"), "{events:?}");
+    }
+    assert_eq!(o.told().await, [BOSS, BOSS]);
+    assert_eq!(o.asked(), Vec::<String>::new());
+    assert_eq!(o.session().await["planStatus"], "IDLE");
+    // The user gives him back what he needs: the same words are dealt with.
+    o.organize(true, false, &[("api_boss", LEAD, None)]).await;
+    assert_eq!(o.say("你好").await, Ok(()));
+    assert!(o.told().await.last().unwrap().starts_with("我在。"));
+    assert_eq!(o.say(GOAL).await, Ok(()));
+    assert_eq!(o.cards().await[0]["planPayload"]["proposedTasks"][0]["agentId"], "codex");
+    o.end().await;
+}
+
+// Not another planning's business: a message that is refused at once leaves the session's status alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_refused_at_once_does_not_end_a_planning_under_way() {
+    let o = Office::new("api_boss", vec![answer("好")]).await;
+    o.organize(true, false, &[("api_boss", STAFF, None)]).await;
+    let sid = o.session.clone();
+    o.state.db.call(move |conn| store::set_status(conn, &sid, "PLANNING", Some(40.0))).await.unwrap();
+    assert!(o.say("你好").await.is_err());
+    assert_eq!(o.session().await["planStatus"], "PLANNING");
+    o.end().await;
+}
+
+/// The session is being planned, with a placeholder; gives its id.
+async fn under_way(o: &Office) -> String {
+    let sid = o.session.clone();
+    let placeholder = o.state.db.call(move |conn| {
+        store::set_status(conn, &sid, "PLANNING", Some(10.0))?;
+        store::add_message(conn, &sid, ("api_boss", "接口主控"), "SUPERVISOR_PLAN", "正在深度思考并编排技术执行方案...")
+    });
+    placeholder.await.unwrap()["id"].as_str().unwrap().to_string()
+}
+
+// The position changed while the session was being planned: both steps after the first look again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planning_under_way_ends_when_its_planner_may_not_lead_any_more() {
+    let o = Office::new("api_boss", vec![plan("codex")]).await;
+    let agents = o.state.agents(None).await.unwrap();
+    o.organize(true, false, &[("api_boss", STAFF, None), ("claude", STAFF, None)]).await;
+
+    let id = under_way(&o).await;
+    let got = plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id)).await;
+    assert_eq!(got.err().as_deref(), Some(BOSS));
+    assert_eq!(o.told().await, [BOSS], "in place of the placeholder");
+    assert_eq!(o.session().await["planStatus"], "IDLE");
+
+    let id = under_way(&o).await;
+    let got = plans::generate(&o.state, &o.session, drafting(&agents, "api_boss", GOAL), Some(id)).await;
+    assert_eq!(got.err().as_deref(), Some(BOSS));
+    assert_eq!((o.told().await, o.session().await["planStatus"].clone()), (vec![BOSS.into(), BOSS.into()], json!("IDLE")));
+
+    // He may again, but the member who was routed to in his place may not.
+    o.organize(true, false, &[("api_boss", LEAD, None), ("claude", STAFF, None)]).await;
+    let id = under_way(&o).await;
+    let mut input = drafting(&agents, "api_boss", GOAL);
+    input.supervisor_route = Some(json!({"targetKind": "cli", "agentId": "claude", "modelId": "m"}));
+    let got = plans::generate(&o.state, &o.session, input, Some(id)).await;
+    assert_eq!(got.err().as_deref(), Some(CLAUDE));
+    assert_eq!(o.asked(), Vec::<String>::new());
+    o.end().await;
+}
+
+// The same two steps when the organization cannot be read any more: no permission, and no model is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planning_under_way_does_not_go_on_when_the_organization_cannot_be_read() {
+    let o = Office::new("api_boss", vec![plan("codex")]).await;
+    let agents = o.state.agents(None).await.unwrap();
+    o.organize(true, false, &EVERYBODY).await;
+    let id = under_way(&o).await;
+    let route = async || plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id)).await.err();
+    let generate = async || {
+        let mut input = drafting(&agents, "api_boss", GOAL);
+        input.api = plans::api_planner(&o.state, None, &agents, "api_boss").await.unwrap();
+        plans::generate(&o.state, &o.session, input, Some(id.clone())).await.err()
+    };
+    let unreadable = Some("内核内部错误".to_string());
+    spoil(&o).await;
+    assert_eq!(route().await, unreadable);
+    assert_eq!(generate().await, unreadable);
+    assert_eq!(o.asked(), Vec::<String>::new());
+    // Nothing else was in the way.
+    mend(&o).await;
+    assert_eq!((route().await, generate().await, o.asked().len()), (None, None, 1));
+    o.end().await;
+}
+
+#[test]
+fn nobody_else_is_routed_to_who_may_not_lead() {
+    let agent = |id: &str, model: &str| json!({"id": id, "kind": "cli", "displayName": id, "installed": true, "modelId": model});
+    let agents = [agent("claude", "x-ultra"), agent("codex", "x-small"), agent("gemini", "x-think")];
+    let best = |policy: Value, barred: &[&str]| {
+        routing::best_supervisor("codex", &agents, &[], &policy, &Default::default(), &|id| !barred.contains(&id))
+            .map(|r| r["agentId"].clone())
+    };
+    let preferred = json!({"supervisorPreferredModel": "x-ultra"});
+    assert_eq!(best(json!({}), &[]), Some(json!("claude")));
+    assert_eq!(best(json!({}), &["claude"]), Some(json!("gemini")));
+    assert_eq!(best(preferred.clone(), &["claude"]), Some(json!("gemini")));
+    // A preferred model of a provider the first look leaves out.
+    let mut wide = agents.to_vec();
+    wide.push(json!({"id": "api_x", "kind": "api", "displayName": "x", "installed": true, "modelId": "far"}));
+    let far = |barred: &str| {
+        let policy = json!({"supervisorPreferredModel": "far"});
+        routing::best_supervisor("codex", &wide, &[], &policy, &Default::default(), &|id| id != barred).unwrap()["agentId"].clone()
+    };
+    assert_eq!((far(""), far("api_x")), (json!("api_x"), json!("claude")));
+    assert_eq!(best(json!({}), &["claude", "gemini"]), Some(json!("codex")));
+    assert_eq!(best(json!({}), &["claude", "gemini", "codex"]), None);
+}
+
+// The planning itself: a stronger model of somebody who may not lead is left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_route_and_the_preview_of_a_plan_keep_to_the_positions() {
+    let o = Office::new("codex", vec![answer("好")]).await;
+    let agent =
+        |id: &str, model: &str| json!({"id": id, "name": id, "kind": "cli", "displayName": id, "installed": true, "modelId": model});
+    let agents = [agent("claude", "x-ultra"), agent("codex", "x-small"), agent("gemini", "x:free")];
+    let routes = async || {
+        let r = plans::routing_for(&o.state, &o.session, "codex", &agents, Level::High, None).await.unwrap();
+        let id = |route: &Option<Value>| route.as_ref().map(|r| r["agentId"].as_str().unwrap().to_string());
+        (id(&r.supervisor_route), id(&r.worker_preview))
+    };
+    let two = |a: &str, b: Option<&str>| (Some(a.to_string()), b.map(str::to_string));
+    assert_eq!(routes().await, two("claude", Some("gemini")));
+    o.organize(true, false, &[("claude", STAFF, None), ("gemini", NAMED, None)]).await;
+    assert_eq!(routes().await, two("codex", Some("claude")));
+    // Nobody is left, and the supervisor is not put in their place.
+    o.organize(true, false, &[("claude", IDLE, None), ("gemini", NAMED, None)]).await;
+    assert_eq!(routes().await, two("claude", None));
+    // G1: only who reports to him.
+    o.organize(true, true, &[("claude", LEAD, Some("codex")), ("gemini", LEAD, None)]).await;
+    assert_eq!(routes().await, two("claude", Some("claude")));
+    let org = org_now(&o).await;
+    assert!(planners(Some(&org), &agents, "codex")("codex") && !planners(None, &agents, "codex")("codex"));
+    o.end().await;
+}
+
+// The fallback the user names by its provider is still a member's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_preview_does_not_reach_a_member_through_his_provider() {
+    let o = Office::new("codex", vec![answer("好")]).await;
+    let (agents, secrets) = (o.state.agents(None).await.unwrap(), o.state.secrets.clone());
+    let providers = o.state.db.call(move |conn| crate::repo::routing_providers(conn, &secrets)).await.unwrap();
+    let policy = json!({"enabled": true, "manualFallback": {"targetKind": "api", "providerId": "prov_stub", "modelId": "stub-model"}});
+    let preview = async || plan_gate::worker_preview(&org_now(&o).await, "codex", &agents, &providers, &policy).unwrap()["agentId"].clone();
+    assert_eq!(preview().await, "api_boss");
+    o.organize(true, false, &[("api_boss", LEAD, None)]).await;
+    assert_eq!(preview().await, "api_boss");
+    o.organize(true, false, &[("api_boss", NAMED, None), ("claude", IDLE, None)]).await;
+    assert_eq!(preview().await, "gemini");
+    o.end().await;
+}
+
+/// The members a planning prompt lists.
+fn listed(request: &str) -> Vec<&'static str> {
+    ["claude", "codex", "gemini", "api_boss"].into_iter().filter(|id| request.contains(&format!("\\n- {id} ("))).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_planner_is_told_only_of_members_who_may_be_given_work() {
+    for (subtree, members, expected) in [
+        (false, vec![("api_boss", LEAD, None), ("claude", IDLE, None), ("codex", NAMED, None)], "gemini"),
+        (
+            true,
+            vec![("api_boss", LEAD, None), ("claude", LEAD, None), ("codex", LEAD, Some("api_boss")), ("gemini", NAMED, Some("codex"))],
+            "codex",
+        ),
+    ] {
+        let o = Office::new("api_boss", vec![plan(expected)]).await;
+        o.organize(true, subtree, &members).await;
+        assert_eq!(o.say(GOAL).await, Ok(()));
+        assert_eq!(listed(&o.asked()[0]), [expected]);
+        assert_eq!(o.cards().await[0]["planPayload"]["proposedTasks"][0]["agentId"], expected);
+        o.end().await;
+    }
+}
+
+// Nobody is left to plan for. What came of it before: the local template gave the task to the
+// supervisor; a model's answer was "wrong" whomever it named; and the supervisor stood in as the only
+// candidate. Now no model is asked and the user is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_without_anybody_to_do_it_is_not_begun() {
+    let nobody = [("claude", NAMED, None), ("codex", IDLE, None), ("gemini", NAMED, None)];
+    let mut o = Office::new("api_boss", vec![plan("codex")]).await;
+    o.organize(true, false, &nobody).await;
+    assert_eq!(o.say(GOAL).await, Err(NO_WORKERS.to_string()));
+    let events = o.events();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "MESSAGE_UPDATED" && e["message"]["content"] == NO_WORKERS && e["message"]["streaming"] == false)
+    );
+    assert_eq!((o.told().await, o.cards().await), (vec![NO_WORKERS.to_string()], vec![]));
+    assert_eq!(o.asked(), Vec::<String>::new());
+    let session = o.session().await;
+    assert_eq!((&session["planStatus"], &session["progress"]), (&json!("IDLE"), &json!(0)));
+    let agents = o.state.agents(Some("api_boss".into())).await.unwrap();
+    assert!(agents.iter().all(|a| a["status"] != "PLANNING"), "{agents:?}");
+    o.end().await;
+}
+
+// The answer did not come, so the local template would have planned: with the placeholder the direct
+// answer left, and with the supervisor himself for the task.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_template_gives_no_task_to_a_supervisor_nobody_works_for() {
+    let nobody = [("codex", NAMED, None), ("gemini", IDLE, None), ("api_boss", NAMED, None)];
+    let o = Office::new("claude", vec![answer("好")]).await;
+    o.organize(true, false, &nobody).await;
+    assert_eq!(o.say("你好").await, Err(NO_WORKERS.to_string()));
+    assert_eq!((o.told().await, o.cards().await), (vec![NO_WORKERS.to_string()], vec![]));
+    assert_eq!(o.session().await["planStatus"], "IDLE");
+    // A card that waits, or work under way, is what the session goes back to.
+    o.card(json!({})).await;
+    assert!(o.say("你好").await.is_err());
+    assert_eq!(o.session().await["planStatus"], "AWAITING_PLAN_APPROVAL");
+    let sid = o.session.clone();
+    let thread = json!({"sessionId": sid, "agentId": "codex", "agentName": "小码", "title": "t", "status": "RUNNING"});
+    o.state.db.call(move |conn| runs::create_thread(conn, &thread)).await.unwrap();
+    assert!(o.say("你好").await.is_err());
+    assert_eq!(o.session().await["planStatus"], "EXECUTING");
+    o.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_supervisor_alone_plans_for_himself_only_if_he_may_be_given_work() {
+    let o = Office::new("claude", vec![answer("好")]).await;
+    let alone = [json!({"id": "claude", "name": "claude", "displayName": "克劳德", "kind": "cli", "installed": true})];
+    let refused = DraftError::Refused(NO_WORKERS.into());
+    for (subtree, position, goes) in [(false, LEAD, true), (true, LEAD, false), (false, NAMED, false), (false, IDLE, false)] {
+        o.organize(true, subtree, &[("claude", position, None)]).await;
+        for goal in ["你好", GOAL] {
+            let drafted = draft(&drafting(&alone, "claude", goal), &org_now(&o).await).await;
+            match drafted {
+                Ok(planned) => assert!(goes && (goal == GOAL || planned.draft.proposed_tasks[0]["agentId"] == "claude")),
+                Err(e) => assert!(!goes && e == refused, "{e:?}"),
+            }
+        }
+    }
+    // Nobody at all is not the positions' doing.
+    let none = draft(&drafting(&[], "claude", GOAL), &org_now(&o).await).await;
+    assert_eq!(none.unwrap().info["source"], "blocked");
+    o.end().await;
+}
+
+// G1 asks who reports to the member the orchestrator finds, however the session names him.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_supervisor_plans_for_those_below_him_however_he_is_named() {
+    let o = Office::new("claude", vec![answer("好")]).await;
+    let agents = o.state.agents(None).await.unwrap();
+    o.organize(true, true, &[("claude", LEAD, None), ("codex", LEAD, Some("claude"))]).await;
+    let org = org_now(&o).await;
+    for name in ["claude", "Claude", "克劳德"] {
+        let drafted = draft(&drafting(&agents, name, "你好"), &org).await;
+        assert_eq!(drafted.map(|p| p.draft.proposed_tasks[0]["agentId"].clone()), Ok(json!("codex")), "{name}");
+    }
+    o.end().await;
+}
+
+// The tool-free Claude CLI plans for a supervisor who cannot: only if its position lets it lead.
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_does_not_stand_in_as_the_planner_when_it_may_not_lead() {
+    let o = Office::new("codex", vec![answer("好")]).await;
+    let agents = o.state.agents(None).await.unwrap();
+    let said = async |position: u64| {
+        o.organize(true, false, &[("claude", position, None)]).await;
+        let planned = draft(&drafting(&agents, "codex", GOAL), &org_now(&o).await).await.unwrap();
+        assert_eq!(planned.info["source"], "blocked");
+        planned.diagnostics.join("\n")
+    };
+    let started = "Claude CLI 启动失败";
+    let (barred, free) = (said(STAFF).await, said(LEAD).await);
+    assert!(barred.contains(CLAUDE) && !barred.contains(started), "{barred}");
+    assert!(!free.contains(CLAUDE) && free.contains(started), "{free}");
+    o.end().await;
+}
+
+// ---- a card, and the next stage ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_is_not_replaced_when_the_session_may_not_plan() {
+    let o = Office::new("api_boss", vec![plan("codex")]).await;
+    let card = o.card(json!({})).await;
+    let before = o.messages().await;
+    let nobody = json!({"error": NO_WORKERS, "code": "ORG_NO_WORKERS"});
+    for (members, body) in [
+        (vec![("api_boss", STAFF, None)], refused(BOSS)),
+        (vec![("claude", NAMED, None), ("codex", NAMED, None), ("gemini", IDLE, None)], nobody),
+    ] {
+        o.organize(true, false, &members).await;
+        assert_eq!(o.revise(&card).await, (409, body));
+        assert_eq!((o.messages().await, o.asked().len()), (before.clone(), 0), "the card waits as it did");
+    }
+    o.organize(true, false, &EVERYBODY).await;
+    assert_eq!(o.revise(&card).await, (200, json!({"ok": true})));
+    let cards = o.cards().await;
+    assert_eq!(cards.iter().map(|c| c["planPayload"]["status"].clone()).collect::<Vec<_>>(), ["REVISION_REQUESTED", "PENDING"]);
+    o.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_stage_says_why_it_does_not_come() {
+    let mut o = Office::new("claude", vec![answer("好")]).await;
+    o.organize(true, false, &[("claude", STAFF, None)]).await;
+    let before = o.session().await;
+    // A plan without another stage has nothing to say.
+    o.card(json!({"planId": "plan_bbbb2222", "status": "APPROVED"})).await;
+    super::stages::offer_next(&o.state, &o.session, "run_plan_bbbb2222", "abc").await;
+    assert_eq!(o.events(), Vec::<Value>::new());
+    o.finished_stage().await;
+    let told = format!("下一阶段的方案没有生成：{CLAUDE}");
+    let events = o.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!((&events[0]["type"], &events[0]["message"]["content"]), (&json!("MESSAGE_ADDED"), &json!(told)));
+    assert_eq!(o.messages().await.last().unwrap()["content"], told);
+    assert_eq!((o.cards().await.len(), &o.session().await["planStatus"]), (2, &before["planStatus"]));
+    // It was not offered, so it still can be.
+    o.organize(true, false, &[("claude", LEAD, None)]).await;
+    super::stages::offer_next(&o.state, &o.session, "run_plan_aaaa1111", "abc").await;
+    let next = o.cards().await.pop().unwrap();
+    assert_eq!((&next["planPayload"]["status"], &next["planPayload"]["previousPlanId"]), (&json!("PENDING"), &json!("plan_aaaa1111")));
+    o.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_stage_does_not_come_while_the_organization_cannot_be_read() {
+    let o = Office::new("claude", vec![answer("好")]).await;
+    o.organize(true, false, &EVERYBODY).await;
+    spoil(&o).await;
+    o.finished_stage().await;
+    assert_eq!(o.cards().await.len(), 1, "only the finished stage's own");
+    // It was not offered, so it still can be; the user is asked as always.
+    mend(&o).await;
+    super::stages::offer_next(&o.state, &o.session, "run_plan_aaaa1111", "abc").await;
+    let next = o.cards().await.pop().unwrap();
+    assert_eq!((&next["planPayload"]["status"], &next["planPayload"]["previousPlanId"]), (&json!("PENDING"), &json!("plan_aaaa1111")));
+    o.end().await;
+}
+
+// ---- nothing forgotten ----
+
+// Every place that asks a supervisor's model, or lets somebody lead a session. A new one fails here until
+// somebody has decided whether P1 is asked before it.
+#[test]
+fn every_place_a_supervisor_acts_is_known() {
+    fn walk(dir: &Path, root: &Path, found: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, root, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                let text = std::fs::read_to_string(&path).unwrap();
+                found.push((name, text.split("\nmod tests {").next().unwrap().to_string()));
+            }
+        }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&src, &src, &mut files);
+    files.retain(|(name, _)| !name.ends_with("tests.rs"));
+    files.sort_unstable();
+    let places = |pattern: &str| -> Vec<(&str, usize)> {
+        let pattern = regex::Regex::new(pattern).unwrap();
+        files.iter().map(|(name, text)| (name.as_str(), pattern.find_iter(text).count())).filter(|(_, n)| *n > 0).collect()
+    };
+    // Asked before it: the direct answer (`may_begin`), the draft (`may_go_on` in `generate`).
+    assert_eq!(places(r"\bdirect::reply\("), [("orchestrator/chat.rs", 1)]);
+    assert_eq!(places(r"\bplanner::build_draft\("), [("orchestrator/plans.rs", 1)]);
+    // Not asked: folding the conversation (`compact.rs` says why), its definition included.
+    assert_eq!(places(r"\bfast_inference\("), [("orchestrator/compact.rs", 2)]);
+    // Asked in the route. Not asked for the first session of an empty database: the kernel has to start,
+    // and planning in it asks.
+    assert_eq!(places(r"\brepo::create_session\("), [("routes.rs", 1)]);
+    assert_eq!(places(r"\brepo::ensure_default_session\("), [("code_index/routes.rs", 1), ("main.rs", 1), ("routes.rs", 1)]);
+    assert_eq!(places(r"\brepo::update_session\("), [("routes.rs", 1)]);
+    // What each of them asks.
+    assert_eq!(
+        places(r"\bsupervise::permitted\("),
+        [
+            ("orchestrator/plan_gate.rs", 3),
+            ("orchestrator/planner.rs", 1),
+            ("orchestrator/stages.rs", 1),
+            ("plan_routes.rs", 1),
+            ("routes.rs", 2)
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_conversation_is_folded_whoever_leads() {
+    let o = Office::new("api_boss", vec![answer("好")]).await;
+    o.organize(true, false, &[("api_boss", STAFF, None)]).await;
+    assert_eq!(o.say("/compact").await, Ok(()));
+    assert!(o.told().await[0].contains("尚无需额外压缩"));
+    let (status, _) = o.ask("POST", &format!("/api/sessions/{}/compact", o.session), Value::Null).await;
+    assert_eq!(status, 200);
+    o.end().await;
+}

@@ -281,3 +281,18 @@ fn the_prompt_says_when_a_scheduled_task_set_the_goal() {
     let prompt = planning_prompt(&i, &candidate_workers(&i.agents, "claude"));
     assert!(prompt.contains("[用户目标]\n（定时任务「早会」（由用户设定）到点发来的话，用户此刻不在说话）\n汇报进度"), "{prompt}");
 }
+
+/// See `in_git_hook`: a kernel started from a hook must not send the planner's git elsewhere.
+#[tokio::test]
+async fn a_planner_does_not_get_the_git_variables_of_a_hook() {
+    let Some(probe) =
+        crate::process::git::tests::in_git_hook(concat!(module_path!(), "::a_planner_does_not_get_the_git_variables_of_a_hook")).await
+    else {
+        return;
+    };
+    let own = probe.own();
+    let spec =
+        claude_spec(&probe.cli(), vec![], &own.to_string_lossy(), vec![], Duration::from_secs(60), Output::Capture(64 * 1024), false);
+    assert!(process::spawn_async(spec).await.unwrap().wait().await.success());
+    probe.check(&own, true);
+}

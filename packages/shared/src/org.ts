@@ -3,8 +3,9 @@
 // Types, limits and a few pure helpers only. No imports, so node can load
 // `@agent-office/shared/org` directly (as world.ts). String lengths count Unicode code points
 // of the trimmed value; text follows the member-profile rules (one line, no control or
-// zero-width characters). The kernel serves GET and PUT /api/org and GET
-// /api/org/presets (docs/kernel-contract/openapi.yaml); nothing applies positions to dispatch or
+// zero-width characters). Position and department names are composed (NFC)
+// first. The kernel serves everything here but GET /api/org/effective/{agentId}
+// (docs/kernel-contract/openapi.yaml); nothing applies positions to dispatch or
 // review yet, so it refuses to switch `enforced` on.
 
 /** Task roles a position may take (P4) and is good at (duties.focusRoles); the same values as a plan task's role. */
@@ -18,6 +19,40 @@ export type OrgBadge = (typeof ORG_BADGES)[number];
 /** Preset positions inserted by the migration (never assigned to anyone by it). */
 export const ORG_PRESET_POSITION_IDS = ['pos.chairman', 'pos.gm', 'pos.director', 'pos.manager', 'pos.staff'] as const;
 export type OrgPresetPositionId = (typeof ORG_PRESET_POSITION_IDS)[number];
+
+/**
+ * Numbers of the shapes on the badges (OrgPosition.badgeShape): a preset has the number of its place in
+ * ORG_PRESET_POSITION_IDS; from `ownFirst` up to `count` - 1 those of the positions the user makes, one for each an
+ * organization may have, so no two positions ever share one. What a number looks like is the UI's table.
+ */
+export const ORG_BADGE_SHAPE_NUMBERS = { ownFirst: 5, count: 37 } as const;
+
+/**
+ * A shape number for each position of `ids` (in their stored order). The kernel does this on every save and is the one
+ * that counts (crates/kernel/src/org/badge_shape.rs); here for a draft that is not saved yet, so it shows what the save
+ * will give. The user's own keep what `kept` says and otherwise get the lowest free number. badge_shape_cases.json, next
+ * to the kernel's, holds the two together.
+ */
+export function assignBadgeShapes(kept: ReadonlyMap<string, number>, ids: readonly string[]): Map<string, number> {
+  const { ownFirst, count } = ORG_BADGE_SHAPE_NUMBERS;
+  const shapes = new Map<string, number>();
+  const taken = new Set<number>();
+  for (const id of ids) {
+    const preset = (ORG_PRESET_POSITION_IDS as readonly string[]).indexOf(id);
+    const number = preset >= 0 ? preset : kept.get(id);
+    if (number === undefined || (preset < 0 && (!Number.isInteger(number) || number < ownFirst || number >= count || taken.has(number)))) continue;
+    taken.add(number);
+    shapes.set(id, number);
+  }
+  let next = ownFirst;
+  for (const id of ids) {
+    if (shapes.has(id)) continue;
+    while (taken.has(next)) next++;
+    taken.add(next);
+    shapes.set(id, next);
+  }
+  return shapes;
+}
 /** Ids of positions and departments the user creates: a prefix and 16 lower-case hex digits. */
 export const ORG_POSITION_ID_PATTERN = /^pos_[0-9a-f]{16}$/;
 export const ORG_DEPARTMENT_ID_PATTERN = /^dept_[0-9a-f]{16}$/;
@@ -27,7 +62,7 @@ export const ORG_DEPARTMENT_ID_PATTERN = /^dept_[0-9a-f]{16}$/;
  */
 export const ORG_USER_NODE = '~user';
 
-/** Limits the kernel enforces on PUT /api/org (and on import, once there is one); the UI uses them for counters. */
+/** Limits the kernel enforces on PUT /api/org and on an import; the UI uses them for counters. */
 export const ORG_LIMITS = {
   positionName: { min: 1, max: 12 },          // ext-roles.md 5.2
   departmentName: { min: 1, max: 16 },        // set in R0
@@ -45,7 +80,7 @@ export const ORG_LIMITS = {
   positions: { min: 1, max: 32 },             // ruling: presets may be deleted, but one position must remain
   departments: { max: 32 },
   members: { max: 500 },                      // rows of the assignment table; far more than anybody has, and keeps a write quick
-  exportBytes: 32768,                         // ext-roles.md 5.6
+  exportBytes: 2097152,                       // as much as a request may carry; only an organization stored right at that size can be a little longer as a file, which an import then refuses
 } as const;
 
 /** What a position is for (P16). Only text and focusRoles reach prompts; tags are shown only. */
@@ -151,7 +186,7 @@ export interface OrgPosition {
   badge: OrgBadge;
   grants: OrgGrants;
   duties: OrgDuties;
-  /** Salary multiplier in percent, 50..300, default 100; taken at payout time (ruling Q5). */
+  /** Salary multiplier (工资系数) in percent, 50..300, default 100; taken at payout time (ruling Q5). */
   payMultiplierPct: number;
   sortOrder: number;
   /**
@@ -160,6 +195,8 @@ export interface OrgPosition {
    * confirmation and leaves those members without a position (positionId null).
    */
   isPreset: boolean;
+  /** Read only: the number of the shape on the badge (ORG_BADGE_SHAPE_NUMBERS), different for every position; kept while the position exists. */
+  badgeShape: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -181,6 +218,8 @@ export interface OrgMemberView {
   rank: number | null;
   /** null while the member has no position (no badge is drawn). */
   badge: OrgBadge | null;
+  /** The position's OrgPosition.badgeShape; null while the member has no position. */
+  badgeShape: number | null;
   departmentName: string | null;
   /** Another member's id, ORG_USER_NODE, or null (nobody set). */
   reportsTo: string | null;
@@ -218,7 +257,7 @@ export const ORG_DIAGNOSTIC_CODES = [
 ] as const;
 export type OrgDiagnosticCode = (typeof ORG_DIAGNOSTIC_CODES)[number];
 export type OrgDiagnosticSeverity = 'error' | 'warn';
-/** ext-roles.md 5.4. REPORTS_CYCLE only appears in POST /api/org/check; PUT refuses a cycle with 400 INVALID_ORG. */
+/** ext-roles.md 5.4. REPORTS_CYCLE is never found: a write, a check and an import refuse a cycle with 400 INVALID_ORG. */
 export const ORG_DIAGNOSTIC_SEVERITY: Readonly<Record<OrgDiagnosticCode, OrgDiagnosticSeverity>> = {
   NO_SUPERVISOR_ELIGIBLE: 'error',
   CURRENT_SUPERVISOR_NOT_ELIGIBLE: 'error',
@@ -291,40 +330,100 @@ export interface PutOrgRequest {
 }
 
 export const ORG_EXPORT_FORMAT = 'agentflagship-org-v1';
-/** Export and import file (≤ ORG_LIMITS.exportBytes, unknown fields refused). Never carries enforced, revision or timestamps. */
+/** Export and import file (≤ ORG_LIMITS.exportBytes, unknown and repeated fields refused). Never carries enforced, revision or timestamps. */
 export interface OrgExportDocument {
   format: typeof ORG_EXPORT_FORMAT;
   rules: OrgRules;
   positions: OrgPositionInput[];
   departments: OrgDepartmentInput[];
-  /** Assignments by member id; included by default, may be left out. */
+  /** Assignments by member id; included by default. A file without them keeps the current ones, less positions and departments that go. */
   members?: OrgMemberInput[];
 }
 
-/** POST /api/org/check: a dry run used before an import; nothing is written. */
-export interface OrgCheckRequest { document: OrgExportDocument }
-export type OrgWideningKind =
-  | 'grant-enabled'        // a boolean grant goes from false to true
-  | 'roles-added'          // P4 gains roles
-  | 'write-scope-widened'  // P10 gains a prefix or becomes [] (no limit)
-  | 'limit-raised'         // P11–P13 larger, or becomes null
-  | 'rule-disabled'        // G1 or G2 switched off
-  | 'duties-changed'       // any duty text differs (shown in full, never rendered)
-  | 'pay-changed'          // payMultiplierPct differs
-  | 'position-added'
-  | 'assignment-changed';
-export type OrgWideningValue = string | number | boolean | string[] | null;
-/** One way the checked document is wider than the current organization; the import preview highlights each. */
-export interface OrgWidening {
-  kind: OrgWideningKind;
-  positionId?: string;
-  agentId?: string;
-  /** Dotted field name, for example 'grants.canReview' or 'rules.reviewerOutranks'. */
+/**
+ * POST /api/org/check: what importing `file` would change; nothing is written. `file` is the export file's
+ * text, not a parsed value, so the kernel itself sees its size, nesting and repeated fields. A refused file is
+ * 400 INVALID_ORG with `path`, the place in the file.
+ */
+export interface OrgCheckRequest { file: string }
+export type OrgImportValue = string | number | boolean | string[] | null;
+export interface OrgImportField {
+  /** Dotted field name, for example 'grants.canReview' or 'rules.reviewerOutranks'; the id itself is never one. */
   field: string;
-  before: OrgWideningValue;
-  after: OrgWideningValue;
+  /** null for an added row. A member's 'positionId' and 'departmentId' say the name, not the id. */
+  before: OrgImportValue;
+  /** null for a removed row. */
+  after: OrgImportValue;
+  /**
+   * Allows more than before: a permission, role, folder or larger limit is added, a rule is switched off, the rank
+   * rises, or a member's position allows something its last one did not or ranks higher (salaries are told in
+   * OrgCheckResponse.pay instead). While 'rules.reviewerOutranks' is on before and after, also a rank that falls (more members
+   * outrank it) and a first position (it outranks more); while 'rules.subtreeDispatch' is, also a 'reportsTo' that
+   * puts the member below someone it was not below. In an added position: it may lead, review or be dispatched
+   * through MCP, or may write anywhere.
+   */
+  wider: boolean;
 }
-export interface OrgCheckResponse { diagnostics: OrgDiagnostic[]; widenings: OrgWidening[] }
+/** One row an import adds, changes or removes; an added or removed one lists all its fields, a changed one those that differ. */
+export interface OrgImportChange {
+  subject: 'rules' | 'position' | 'department' | 'member';
+  change: 'added' | 'changed' | 'removed';
+  /** The position's, department's or member's id; absent for the rules. */
+  id?: string;
+  /** The position's or department's name (the new one). */
+  name?: string;
+  fields: OrgImportField[];
+}
+export interface OrgCheckResponse {
+  /** The revision `file` was compared with; sent back with the import. */
+  revision: number;
+  /**
+   * Everything that would differ if every row of `pay` were accepted, without what `pay` tells itself (a position's
+   * 'payMultiplierPct', a member's 'positionId'); `enforced` aside, which an import always switches off.
+   */
+  changes: OrgImportChange[];
+  /** The salary multipliers that would change, each kept unless the import accepts its row. */
+  pay: OrgPayChange[];
+  /** The findings of the organization as the file has it. */
+  diagnostics: OrgDiagnostic[];
+}
+export interface OrgPayPlace { id: string; name: string }
+/** Names one row of OrgCheckResponse.pay. */
+export interface OrgPayRow { subject: 'position' | 'member'; id: string }
+/**
+ * One salary multiplier an import would change. Not accepted, the row keeps `before` and everything else comes from the
+ * file: a position keeps its number (a new one gets the default); a member, whose multiplier is its position's, moves
+ * only if that pays the same afterwards. Otherwise it stays where it is, on a position the file does not have too, or
+ * without one if it is new.
+ */
+export interface OrgPayChange extends OrgPayRow {
+  /** 'removed': the file has no row for this member. */
+  change: 'added' | 'changed' | 'removed';
+  /** A position's name (the new one). */
+  name?: string;
+  /** Percent; the default for a new row. */
+  before: number;
+  /** Percent, as in the file. A member's can equal `before`: then only the row of its new position decides whether it changes. */
+  after: number;
+  /** A position's name now; null for a new one. */
+  nowName?: string | null;
+  /** The members who hold a position now: whom the file leaves on it, and whom it gives another one or none. */
+  stay?: string[];
+  leave?: string[];
+  /** A member's position now and in the file; null without one. */
+  from?: OrgPayPlace | null;
+  to?: OrgPayPlace | null;
+  /** A member's: whether the new position allows more or ranks higher, as in OrgImportField.wider but for the salary. */
+  wider?: boolean;
+}
+/**
+ * POST /api/org/import, after the user has seen the check: replaces the organization at `revision` (409
+ * REVISION_CONFLICT when it is another by now) and answers with the OrgSnapshot. `enforced` is false afterwards.
+ * `acceptPay`: the rows of the check's `pay` the user accepted one by one; absent = none. One the kernel did not find
+ * itself, or named twice, is 400 INVALID_ORG with path `acceptPay[i]`; `acceptPay` alone when a position that has to
+ * stay for a member does not fit beside those of the file.
+ */
+export interface OrgImportRequest { revision: number; file: string; acceptPay?: OrgPayRow[] }
 
 /** Where an effective grant comes from: today's rules (no position, not enforced, or a rule of today is stricter), the position, or the member's own limit. */
 export type OrgGrantSource = 'baseline' | 'position' | 'personal';
@@ -351,13 +450,15 @@ export interface OrgPresetCatalog { presets: OrgPreset[] }
 /** Sent to every socket after a write that changed something; not replayed. Clients ignore event types they do not know. */
 export type OrgServerEvent = { type: 'ORG_UPDATED'; org: OrgSnapshot };
 
-/** The organization routes, OpenAPI-style templates. Served so far: getOrg, putOrg and getPresets (openapi.yaml lists what is served). */
+/** The organization routes, OpenAPI-style templates. Not served yet: getEffective (openapi.yaml lists what is served). */
 export const ORG_ROUTES = {
   getOrg: { method: 'GET', path: '/api/org' },
   putOrg: { method: 'PUT', path: '/api/org' },
   checkOrg: { method: 'POST', path: '/api/org/check' },
   getPresets: { method: 'GET', path: '/api/org/presets' },
+  /** `?members=false` leaves the assignments out. */
   exportOrg: { method: 'GET', path: '/api/org/export' },
+  importOrg: { method: 'POST', path: '/api/org/import' },
   getEffective: { method: 'GET', path: '/api/org/effective/{agentId}' },
 } as const;
 export type OrgRouteName = keyof typeof ORG_ROUTES;
@@ -368,7 +469,8 @@ export const ORG_ERROR_CODES = [
   'REVISION_CONFLICT',         // 409
   'ORG_NOT_READY',             // 409, enforcing with unacknowledged error diagnostics
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id
-  'SUPERVISOR_NOT_PERMITTED',  // 409, PATCH /api/sessions/{id} to a supervisor without P1
+  'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again
+  'ORG_NO_WORKERS',            // 409, plan/revise when no member may be given a task of the plan
   'ORG_ASSIGNMENT_REFUSED',    // 409, plan approval assigns a task against a position
 ] as const;
 export type OrgErrorCode = (typeof ORG_ERROR_CODES)[number];

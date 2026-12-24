@@ -21,7 +21,7 @@
 
 ## HTTP 路由
 
-[`openapi.yaml`](./kernel-contract/openapi.yaml) 里共有 **117** 个操作：116 个在 `/api` 下，另一个是静态界面。可以这样数：
+[`openapi.yaml`](./kernel-contract/openapi.yaml) 里共有 **121** 个操作：120 个在 `/api` 下，另一个是静态界面。可以这样数：
 
 ```sh
 grep -cE '^    (get|post|put|delete|patch):' docs/kernel-contract/openapi.yaml
@@ -39,9 +39,9 @@ grep -cE '^    (get|post|put|delete|patch):' docs/kernel-contract/openapi.yaml
 | 代码索引与工作区文件 | `/api/repo`、`/api/workspace` | 11 |
 | 用户同意 | `/api/external-sources`、`/api/workspace-commands` | 5 |
 | 其他 | `/api/logs`、`/api/office3d` | 3 |
-| 小世界 | `/api/world` | 12 |
+| 小世界 | `/api/world` | 13 |
 | 本地文件夹项目 | `/api/local-projects` | 9 |
-| 组织架构 | `/api/org` | 3 |
+| 组织架构 | `/api/org` | 6 |
 | 定时任务 | `/api/schedules`、`/api/sessions/{id}/schedules` | 7 |
 | 静态界面 | `/{uiPath}` | 1 |
 
@@ -82,4 +82,4 @@ AO_KERNEL_CMD='["/path/to/kernel"]' pnpm --filter @agent-office/kernel-conforman
 
 ## English
 
-This is a reader's guide; [`docs/kernel-contract/`](./kernel-contract/README.md) is the single source. The kernel (`crates/kernel`) is the local service behind the desktop app. The desktop shell picks a free port from 3001, passes it as `PORT` along with `--ready-file <path>`, and reads `{"type":"kernel-ready","port","token"}` from that file (there is no Node IPC channel). Every `/api` request carries `Authorization: Bearer <token>` and a loopback `Host`/`Origin`; the WebSocket carries the token in the sub-protocol `agentflagship.v1, auth.<token>`. `openapi.yaml` has 117 operations (116 under `/api` plus the static UI); count them with the `grep` above. There are 25 server events and 3 client messages, and 11 MCP tools in `--mcp-stdio` mode. `protocolVersion` is 1; a client must not pair silently with a different version (the current UI does not check yet). Check any kernel with `pnpm --filter 117agent-office/kernel-conformance test`, pointing `AO_KERNEL_CMD` at it.
+This is a reader's guide; [`docs/kernel-contract/`](./kernel-contract/README.md) is the single source. The kernel (`crates/kernel`) is the local service behind the desktop app. The desktop shell picks a free port from 3001, passes it as `PORT` along with `--ready-file <path>`, and reads `{"type":"kernel-ready","port","token"}` from that file (there is no Node IPC channel). Every `/api` request carries `Authorization: Bearer <token>` and a loopback `Host`/`Origin`; the WebSocket carries the token in the sub-protocol `agentflagship.v1, auth.<token>`. `openapi.yaml` has 121 operations (120 under `/api` plus the static UI); count them with the `grep` above. There are 25 server events and 3 client messages, and 11 MCP tools in `--mcp-stdio` mode. `protocolVersion` is 1; a client must not pair silently with a different version (the current UI does not check yet). Check any kernel with `pnpm --filter @agent-office/kernel-conformance test`, pointing `AO_KERNEL_CMD` at it.

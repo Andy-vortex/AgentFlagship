@@ -1158,3 +1158,20 @@ fn pty_refuses_a_command_line_over_budget() {
     assert!(matches!(err, PtyError::CommandLineTooLong(_)), "expected CommandLineTooLong, got: {err:?}");
     assert_eq!(manager.running(), 0);
 }
+
+/// See `in_git_hook`: a kernel started from a hook must not send a terminal's git elsewhere.
+#[tokio::test]
+async fn a_terminal_does_not_get_the_git_variables_of_a_hook() {
+    let Some(probe) =
+        crate::process::git::tests::in_git_hook(concat!(module_path!(), "::a_terminal_does_not_get_the_git_variables_of_a_hook")).await
+    else {
+        return;
+    };
+    let (manager, ..) = manager();
+    let mut spec = PtySpec::new("t-git", "session-a", probe.cli(), vec![], probe.own());
+    // Not even when the caller's patch names one.
+    spec.env = vec![("GIT_DIR".into(), Some("elsewhere".into()))];
+    let (_, watched) = manager.create_watched(spec).unwrap();
+    assert_eq!(watched.wait().await.0.code, Some(0));
+    probe.check(&probe.own(), true);
+}

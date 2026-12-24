@@ -128,7 +128,10 @@ export interface FlowKernel extends Kernel {
 export interface StubCall {
   name: string;
   role?: string;
+  /** Not unique within a log: Windows reuses the pid of an ended process. Match lines by `callId`. */
   pid?: number;
+  /** One value per stub process, the same in AF_STUB_LOG and AF_STUB_PROMPT_LOG. */
+  callId?: string;
   event?: string;
   candidateSha?: string;
   [key: string]: unknown;

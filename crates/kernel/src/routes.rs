@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::skill_use;
+use crate::org::effective::Applied;
+use crate::org::supervise;
 use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, parse_json, read_body, to_the_end};
 use crate::{history, logging, repo, uploads, util};
 
@@ -103,14 +105,16 @@ async fn bootstrap(State(state): State<Shared>, Query(query): Q) -> ApiResult<Re
                 path,
                 crate::orchestrator::store::read_policy(conn)?,
                 repo::routing_providers(conn, &secrets)?,
+                Applied::now(conn).ok(),
             ))
         })
         .await?;
-    let (summary, mut detail, sessions, providers, custom_agents, memories, path, policy, routing_providers) = data;
+    let (summary, mut detail, sessions, providers, custom_agents, memories, path, policy, routing_providers, org) = data;
     crate::orchestrator::exit_confirm::overlay_session(&state, &mut detail);
     let supervisor = summary["supervisorAgentId"].as_str().unwrap_or_default().to_string();
     let agents = state.agents(Some(supervisor.clone())).await?;
-    let pool = crate::orchestrator::routing::pool(&supervisor, &agents, &routing_providers, &policy);
+    let may_plan = supervise::planners(org.as_ref(), &agents, &supervisor);
+    let pool = crate::orchestrator::routing::pool(&supervisor, &agents, &routing_providers, &policy, &may_plan);
     let worker = state.clone();
     let skills = tokio::task::spawn_blocking(move || worker.skills.list_json()).await.map_err(|e| ApiError::internal(e.to_string()))?;
     ok(json!({
@@ -182,6 +186,7 @@ async fn create_session(State(state): State<Shared>, Query(query): Q, headers: H
     let windowed = query.get("timeline").is_some_and(|t| t == "1");
     let workspace = state.workspace.clone();
     let first = state.first_installed_cli.clone();
+    let members = supervise::members(&state).await?;
     let (summary, mut detail) = state
         .db
         .call(move |conn| {
@@ -191,6 +196,7 @@ async fn create_session(State(state): State<Shared>, Query(query): Q, headers: H
                 supervisor_agent_id: request.supervisor_agent_id,
                 require_plan_approval: request.require_plan_approval,
             };
+            supervise::permitted(&Applied::now(conn)?, &members, &input.supervisor(&first))?;
             let summary = repo::create_session(conn, input, &workspace, &first)?;
             let id = summary["id"].as_str().unwrap_or_default().to_string();
             let cursor = repo::Cursor::default();
@@ -237,6 +243,7 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
     let request: UpdateSessionRequest = parse_json(&bytes, "会话参数无效", "INVALID_SESSION")?;
     let title = request.title.as_deref().map(checked_title).transpose()?;
     let supervisor_changed = request.supervisor_agent_id.is_some();
+    let members = if supervisor_changed { supervise::members(&state).await? } else { Vec::new() };
     let updated = state
         .db
         .call(move |conn| {
@@ -245,6 +252,14 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
                 if current.as_ref().and_then(|s| s["workspacePath"].as_str()) != Some(path.as_str()) {
                     return Err(ApiError::conflict("不可移动原会话，请打开另一个项目或新建会话", None));
                 }
+            }
+            // Only a change of supervisor is asked about (P1): one who may not lead any more does not keep
+            // the user from renaming the session.
+            if let Some(new) = &request.supervisor_agent_id
+                && let Some(session) = repo::get_session(conn, &id)?
+                && supervise::is_another(&members, session["supervisorAgentId"].as_str().unwrap_or_default(), new)
+            {
+                supervise::permitted(&Applied::now(conn)?, &members, new)?;
             }
             let patch = repo::SessionPatch {
                 title,

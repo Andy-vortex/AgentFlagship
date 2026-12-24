@@ -199,14 +199,14 @@ async fn an_api_supervisor_plans_through_its_provider() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
     let mut budget = Budget::new(Limits::from_json(&json!({})), input.assessment.level);
-    let planned = build_draft(&input, &mut budget, &tx).await.unwrap();
+    let planned = build_draft(&input, &Default::default(), &mut budget, &tx).await.unwrap();
     assert_eq!(planned.info["source"], json!("api"));
     assert_eq!(planned.draft.proposed_tasks.len(), 1);
     assert_eq!(planned.draft.plan_markdown, "## 方案");
     assert_eq!(stub.requests.lock().unwrap().len(), 2);
 
     let mut budget = Budget::new(Limits::from_json(&json!({})), input.assessment.level);
-    let planned = build_draft(&api_plan_input(None), &mut budget, &tx).await.unwrap();
+    let planned = build_draft(&api_plan_input(None), &Default::default(), &mut budget, &tx).await.unwrap();
     assert!(planned.diagnostics.iter().any(|d| d == "API 规划已跳过：服务商尚未配置。"), "{:?}", planned.diagnostics);
     drop(tx);
     drain.await.unwrap();

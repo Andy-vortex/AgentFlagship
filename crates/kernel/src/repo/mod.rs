@@ -118,14 +118,20 @@ pub struct NewSession {
     pub require_plan_approval: Option<bool>,
 }
 
+impl NewSession {
+    /// The supervisor the session begins with: the one asked for, else `default`.
+    pub fn supervisor(&self, default: &str) -> String {
+        self.supervisor_agent_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(default).to_string()
+    }
+}
+
 pub fn create_session(conn: &Connection, input: NewSession, default_workspace: &str, default_supervisor: &str) -> ApiResult<Value> {
     let now = util::now_ms();
     let id = format!("sess_{}", util::uuid_prefix(8));
+    let supervisor = input.supervisor(default_supervisor);
     let workspace =
         input.workspace_path.map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).unwrap_or_else(|| default_workspace.to_string());
     let title = input.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| default_session_title(&workspace));
-    let supervisor =
-        input.supervisor_agent_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| default_supervisor.to_string());
     let approval = input.require_plan_approval.unwrap_or(true);
     conn.execute(
         "INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, require_plan_approval, plan_status, progress, created_at, updated_at)

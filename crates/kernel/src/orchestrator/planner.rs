@@ -18,6 +18,8 @@ use super::plan_json::{self, Draft};
 use super::routing::DEFAULT_SUPERVISOR_SYSTEM_PROMPT;
 use super::text::{js_head, js_trim};
 use super::usage::{CliMeter, PromptPrefix};
+use crate::org::effective::Applied;
+use crate::org::supervise;
 use crate::process::{self, Env, Output, Spec};
 
 /// Live output of a planner run.
@@ -537,6 +539,8 @@ pub async fn review_call_metered(
 pub enum DraftError {
     /// The planning total ran out between requests.
     TotalLimit,
+    /// Positions leave nobody to plan for; no model was asked.
+    Refused(String),
     /// The local template failed its graph check (reported as an `ERROR` event).
     Invalid(String),
 }
@@ -548,8 +552,9 @@ impl From<TotalLimitReached> for DraftError {
 }
 
 /// `buildPlanDraft`.
-pub async fn build_draft(input: &PlanInput, budget: &mut Budget, out: &mpsc::Sender<Stream>) -> Result<Planned, DraftError> {
+pub async fn build_draft(input: &PlanInput, org: &Applied, budget: &mut Budget, out: &mpsc::Sender<Stream>) -> Result<Planned, DraftError> {
     let workers = candidate_workers(&input.agents, &input.supervisor_id);
+    let workers = supervise::roster(org, &input.agents, &input.supervisor_id, workers).map_err(|e| DraftError::Refused(e.message))?;
     let level = input.assessment.level;
     if level == super::complexity::Level::Low && input.attachments.is_empty() && input.feedback.is_empty() && input.skill.is_none() {
         let mut draft = template_draft(input, &workers).map_err(DraftError::Invalid)?;
@@ -578,8 +583,12 @@ pub async fn build_draft(input: &PlanInput, budget: &mut Budget, out: &mpsc::Sen
     let usable = |a: &&Value| {
         a["id"] == "claude" && a["kind"] == "cli" && a["installed"] == true && a["executablePath"].as_str().is_some_and(|p| !p.is_empty())
     };
-    let planner = [routed_cli, supervisor, installed_claude].into_iter().flatten().find(usable);
+    // Claude stands in only if its own position lets it plan (P1).
+    let barred = installed_claude.and_then(|a| supervise::permitted(org, &input.agents, s(a, "id")).err());
+    let stand_in = installed_claude.filter(|_| barred.is_none());
+    let planner = [routed_cli, supervisor, stand_in].into_iter().flatten().find(usable);
     let Some(planner) = planner else {
+        budget.diagnostics.extend(barred.map(|refused| refused.message));
         budget.diagnostics.push("CLI 规划已跳过：当前规划路由未配置支持禁用工具和 MCP 的 Claude CLI。".into());
         return Ok(blocked(budget));
     };

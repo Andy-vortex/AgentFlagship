@@ -45,10 +45,12 @@ import { connectKernelSocket } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
 import { createSessionRenameSlice, type SessionRenameSlice } from './sessionRename';
 import { createDeleteUndoSlice, withoutPending, type DeleteUndoSlice } from './deleteUndo';
-import { describeFailure, type ActionId, type UiError } from '../api/errors';
+import { KernelError, describeFailure, type ActionId, type UiError } from '../api/errors';
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 import { routeWorldEvent } from '../world/events';
+import { useLocalFolders } from '../localFolder';
 import { routeOrgEvent } from '../org/store';
+import { folderLookup } from './folderLookup';
 
 // The old 3D engine kept a scene theme and a quality level in localStorage. The new office has
 // neither setting; drop the two keys once, quietly, so nothing stale is left behind.
@@ -684,6 +686,11 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
   handleWsEvent: (event) => {
     if (routeWorldEvent(event)) return;
+    if (event.type === 'LOCAL_PROJECT_UPDATED') {
+      folderLookup.projectChanged(event);
+      useLocalFolders.getState().receive(event);
+      return;
+    }
     if (routeOrgEvent(event)) return;
     const state = get();
     if (['SESSION_RESUMED','SESSION_UPDATED','THREAD_UPDATED','MESSAGE_ADDED','MESSAGE_UPDATED','BATCH_REVIEW_UPDATED'].includes(event.type)) {
@@ -1527,7 +1534,9 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       return await apiClient.simulateRoutingPolicy(
         override ? { policy: override } : undefined,
       );
-    } catch {
+    } catch (err) {
+      // A position that bars the supervisor is an answer, not a kernel out of reach.
+      if (err instanceof KernelError && err.code === 'SUPERVISOR_NOT_PERMITTED') throw err;
       const s = get();
       const effective: ModelRoutingPolicy = override
         ? { ...s.routingPolicy, ...override, updatedAt: Date.now() }
