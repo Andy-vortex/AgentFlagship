@@ -114,7 +114,7 @@ function makePayload(kind: TextKind, len: number, tag: string, calibration = fal
 interface PromptLogEntry {
   name?: string;
   role?: string;
-  pid?: number;
+  callId?: string;
   args?: string[];
 }
 
@@ -198,9 +198,10 @@ async function dispatchAndWait(
   const matchedCalls = kernel.calls().filter(
     call => call.event === 'worker' && call.name === agent && typeof call.cwd === 'string' && String(call.cwd).includes(String(thread.id)),
   );
-  const callPids = new Set(matchedCalls.map(c => Number(c.pid)));
+  // By call id, not pid: this log also holds the calibration call, whose pid Windows may have given to this one.
+  const callIds = new Set(matchedCalls.map(c => String(c.callId)));
   const promptEntries = readPromptLog(promptLog).filter(
-    e => e.role === 'worker' && e.name === agent && Array.isArray(e.args) && callPids.has(Number(e.pid)),
+    e => e.role === 'worker' && e.name === agent && Array.isArray(e.args) && callIds.has(String(e.callId)),
   );
   const ptyEvents = events.events
     .filter((e: any) => e.type === 'PTY_DATA' && e.threadId === thread.id)

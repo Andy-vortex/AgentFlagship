@@ -4,7 +4,7 @@
 
 ## 每道检查做什么
 
-表里前四行（`verify`、`rust-kernel`、`rust-kernel-conformance`、`desktop-package`）在 Linux 和 Windows 上是各自的任务；在 macOS 上是同一个任务 `macos` 的四个阶段，见“macOS：四项检查合成一个任务”。
+表里前四行（`verify`、`rust-kernel`、`rust-kernel-conformance`、`desktop-package`）在 Linux 和 Windows 上是各自的任务；在 macOS 上是同一个任务 `macos` 的四个阶段，见“macOS：四项检查合成一个任务”。`macos` 任务不是每次推送都跑，见那一节的“什么时候跑”。
 
 | 检查 | 文件 | 什么时候跑 | 做什么 |
 | --- | --- | --- | --- |
@@ -68,6 +68,20 @@ macOS 只有一个任务 `macos (macos-15-intel)`，在一台机器上依次跑�
 - 运行 51544727482（Apple 芯片，同一提交）：四项都没拿到，GitHub 注明 Apple 芯片机器容量不足。
 
 合并后只需要拿到一次机器。如果 `macos` 任务“已取消”而且没有任何步骤，就是没拿到机器：这一轮 macOS 没有验证，不是通过，也不是代码出错。
+
+**什么时候跑**
+
+| 触发 | macOS |
+| --- | --- |
+| 推送到 `main`、`integration/stage1-merged`、`integration/next`；PR | `macos-15-intel` |
+| 推送到其余分支 | 不跑，任务显示为“已跳过”（skipped）；Linux 和 Windows 各项照常 |
+| 手动运行 | 由输入 `macos` 决定，默认 `macos-15-intel` |
+
+其余分支不跑，是为了不和集成分支抢 Mac。没有改用 Apple 芯片：截至 2026-12-24，本仓库向 `macos-15` 要过 8 次机器，只拿到 1 次，后三个阶段从来没有在 Apple 芯片上跑过。所以这些分支的 CI 全绿**不包括 macOS**；改动和 macOS 有关时，在该分支上手动运行一次。
+
+- 分支清单写在 `macos` 任务的 `if:` 里，按完整分支名比较；换集成分支时要一起改，`scripts/ci-macos.test.mjs` 核对它。
+- GitHub 用的是被推送的那个提交里的 `ci.yml`：从旧提交开出的分支，合入这条规则之前仍会要 Intel Mac。
+- `scripts/ci-macos.test.mjs` 还记着整个 `macos` 任务（除 `if:` 外）的 SHA-256。有意改这个任务时，把测试报出的新值写进去。
 
 **怎么看结果**
 
@@ -147,4 +161,4 @@ node scripts/audit-gate.mjs audit.json
 
 - `security.yml` 和 `codeql.yml` 只在推送到 main、PR、定时和手动时运行，普通分支推送不会触发。第一次运行时请看一下日志：审计门列出的条目是否和本机一致，gitleaks 有没有新的误报（处理方法见上面“密钥扫描误报”）。
 - 每周定时运行失败时，GitHub 只通知仓库所有者。
-- CI 里的 macOS 默认是 Intel 机器（`macos-15-intel`），手动运行 `CI` 时可以用 `macos` 输入换成 `macos-15`（Apple 芯片）；Apple 芯片不在每次推送的检查里。
+- CI 里的 macOS 默认是 Intel 机器（`macos-15-intel`），手动运行 `CI` 时可以用 `macos` 输入换成 `macos-15`（Apple 芯片）；推送和 PR 都不用 Apple 芯片；除集成分支和 `main` 外，推送也不跑 macOS。
