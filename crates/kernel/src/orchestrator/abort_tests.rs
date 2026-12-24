@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::control::{intervene, stop_session};
 use super::dispatch::{DispatchOptions, dispatch, not_started};
 use super::local_publish_tests::{RUN, contents, three};
-use super::local_run_tests::{Fixture, task};
+use super::local_run_tests::{Fixture, git, task};
 use super::managed::{RunCtl, TaskState, get_thread};
 use super::stopping::{self, Asked, Late, NOT_STARTED, Phase};
 use super::{recovery, store};
@@ -213,5 +213,94 @@ async fn a_restart_does_not_offer_an_ended_task_again() {
         run["endedTasks"] = json!(["t1"]);
         assert!(!recovery::visible(&f.state, &run) && !recovery::undecided(&run));
     }
+    f.finished().await;
+}
+
+// The files are in the folder, and only the internal copy did not follow: nothing was cancelled.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_during_a_write_back_whose_copy_stays_behind_came_too_late() {
+    let f = Fixture::new("ab-behind").await;
+    f.card("plan_a", json!({})).await;
+    f.approve("plan_a").await.unwrap();
+    let (live, ctl) = f.state.orchestrator.registry().run(RUN).unwrap();
+    let mut run = live.lock().await;
+    let opened = run.integration.clone().unwrap();
+    three(&opened.execution_path);
+    git(&opened.execution_path, &["add", "-A"]).await;
+    git(&opened.execution_path, &["commit", "-q", "-m", "成员"]).await;
+    let sha = git(&opened.execution_path, &["rev-parse", "HEAD"]).await;
+    let base = super::git_run::Base {
+        workspace: opened.workspace.to_string_lossy().into_owned(),
+        repository: opened.repository.clone(),
+        original_branch: opened.original_branch.clone(),
+        original_sha: opened.original_head.clone(),
+    };
+    let candidate = super::git_run::RunIntegration::reconnect(&base, &opened.execution_path, &opened.candidate_branch, &sha).await.unwrap();
+    run.candidate_sha = sha;
+    let clicked = Arc::new(Mutex::new(None));
+    let stray = f.mirror.join("stray.txt");
+    let (slot, first, stops, handle) = (clicked.clone(), AtomicBool::new(true), ctl.clone(), tokio::runtime::Handle::current());
+    let (state, sid, in_the_copy) = (f.state.clone(), f.session.clone(), stray.clone());
+    f.faults(TestHooks {
+        before_place: Some(Arc::new(move |_, _| {
+            if first.swap(false, Ordering::SeqCst) {
+                std::fs::write(&in_the_copy, "x\n").unwrap();
+                let (state, sid) = (state.clone(), sid.clone());
+                *slot.lock().unwrap() = Some(handle.spawn(async move { stop_session(&state, &sid).await }));
+                while stops.stops.phase() != (Phase::Landing { wanted: true }) {
+                    std::thread::yield_now();
+                }
+            }
+        })),
+        ..Default::default()
+    });
+    let (phase, told) = super::batch_review::write_back(&f.state, &mut run, &candidate).await;
+    let click = clicked.lock().unwrap().take().expect("no file was put in place");
+    let halted = click.await.unwrap().unwrap();
+    assert!(told.contains("没有跟上") && told.contains("来不及中止") && !told.contains("已取消"), "{told}");
+    assert_eq!((phase, run.cancelled, ctl.stops.phase()), ("REVIEWED", false, Phase::Landed), "{told}");
+    assert_eq!((halted.stopped, halted.late), (false, vec![Late::Written]));
+    assert_eq!(std::fs::read(f.user.join("说明.txt")).unwrap(), "成员写的\r\n".as_bytes());
+    assert_eq!(f.run(RUN).await.unwrap()["cancelled"], Value::Null);
+    f.faults(TestHooks::default());
+    std::fs::remove_file(stray).unwrap();
+    candidate.close(false).await.unwrap();
+    drop(run);
+    f.state.orchestrator.registry().remove(RUN);
+    f.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_can_still_be_ended_or_dismissed_after_a_stop() {
+    for action in ["end", "dismiss"] {
+        let f = Fixture::new(&format!("ab-{action}")).await;
+        f.delivered(three).await;
+        if action == "dismiss" {
+            f.store(|run| {
+                run["phase"] = json!("NEEDS_REWORK");
+                run["review"] = json!({"passed": false, "reasons": ["不符合要求"]});
+            })
+            .await;
+        }
+        let done = f.overtaken(f.click(action)).await.unwrap_or_else(|e| panic!("{action} refused: {}", e.message));
+        assert_eq!(done, json!({"ok": true, "duplicate": false}), "{action}");
+        let run = f.run(RUN).await.unwrap();
+        assert!(run["phase"] != "REVIEWED" && (action == "end" || run["dismissed"] == true), "{action}: {run}");
+        f.finished().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_back_that_was_undone_is_not_called_written() {
+    let f = Fixture::new("ab-undone").await;
+    let before = contents(&f.user);
+    let tid = f.delivered(three).await["taskThreads"]["t1"].as_str().unwrap().to_string();
+    f.click("publish").await.unwrap();
+    let refused = intervene(&f.state, &tid, "abort", None).await.unwrap_err();
+    assert!(refused.code == Some("ALREADY_MERGED") && refused.message.contains("已经写回"), "{}", refused.message);
+    f.undo().await.unwrap();
+    assert!(contents(&f.user) == before);
+    let refused = intervene(&f.state, &tid, "abort", None).await.unwrap_err();
+    assert!(refused.code == Some("TASK_NOT_STOPPABLE") && !refused.message.contains("写回"), "{}", refused.message);
     f.finished().await;
 }

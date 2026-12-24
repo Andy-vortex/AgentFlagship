@@ -553,6 +553,15 @@ mod tests {
         vec![json!({"id": "s1", "workspacePath": "/w"}), json!({"id": "s2", "workspacePath": "/other"})]
     }
 
+    // Its end says nothing about the members.
+    #[test]
+    fn a_run_in_which_the_user_ended_a_task_is_left_out() {
+        let mut ended = run("run_e", "BLOCKED");
+        assert!(inspect_run(&ended).is_ok());
+        ended["endedTasks"] = json!(["core"]);
+        assert_eq!(inspect_run(&ended).err(), Some(Excluded::Unfinished));
+    }
+
     #[test]
     fn a_finished_run_is_observed_and_profiles_its_member() {
         let mut team = run("run_t", "NEEDS_REWORK");
