@@ -2489,6 +2489,15 @@
             "type": "string"
           }
         },
+        "targetKind": {
+          "const": "localFolder"
+        },
+        "targetName": {
+          "type": "string"
+        },
+        "targetPath": {
+          "type": "string"
+        },
         "planMarkdown": {
           "type": "string"
         },
