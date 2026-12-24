@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 
-use super::journal::{self, JournalState, OpKind, OpStatus};
+use super::journal::{self, JournalOp, JournalState, Mark, OpKind, OpStatus};
 use super::mirror::out::{self, Recorded};
 use super::mirror::{Area, MirrorError};
 use super::registry::{self, LocalProject};
@@ -107,12 +107,16 @@ impl Place {
         let mine = |rel: &str| rel.split('/').fold(self.history(id), |p, part| p.join(part));
         for op in &journal.ops {
             theirs.rescued.extend(op.rescued.iter().map(|rel| (op.path.clone(), mine(rel))));
+            theirs.left.extend(op.left.iter().cloned());
         }
         if forward(journal) {
             theirs.wrote = journal.ops.iter().map(|op| op.path.clone()).collect();
             return Fate::Forward(theirs);
         }
-        theirs.kept = journal.ops.iter().filter(|op| op.status == OpStatus::Kept).map(|op| op.path.clone()).collect();
+        let all = |which: fn(&JournalOp) -> bool| journal.ops.iter().filter(|op| which(op)).map(|op| op.path.clone()).collect();
+        theirs.kept = all(|op| op.status == OpStatus::Kept);
+        theirs.lost = all(|op| op.mark == Some(Mark::Lost));
+        theirs.from_backup = all(|op| op.mark == Some(Mark::FromBackup) && op.status == OpStatus::RolledBack);
         Fate::Back(theirs)
     }
 
@@ -188,6 +192,12 @@ pub(super) struct Theirs {
     pub rescued: Vec<(String, PathBuf)>,
     /// What was carried through wrote these: none of them is as an earlier try left it to the user.
     pub wrote: Vec<String>,
+    /// Files that a power cut took, with their backup: there is nothing left of them.
+    pub lost: Vec<String>,
+    /// Files that were gone, and are there again as they were before the write-back.
+    pub from_backup: Vec<String>,
+    /// Temporary files that nobody may delete unasked, see `writeback::Recovered::left`.
+    pub left: Vec<String>,
 }
 
 /// The try before the one that is told of.
@@ -202,27 +212,37 @@ impl Theirs {
             kept: all("kept").collect(),
             rescued: all("rescued").map(|at| (files.next().unwrap_or_default(), PathBuf::from(at))).collect(),
             wrote: Vec::new(),
+            lost: all("lost").collect(),
+            from_backup: all("fromBackup").collect(),
+            left: all("leftFiles").collect(),
         }
     }
 
     /// What `said` does not name.
     fn without(&self, said: &Theirs) -> Theirs {
         let told = |at: &PathBuf| said.rescued.iter().any(|(_, known)| known == at);
+        let not_in = |all: &[String], said: &[String]| all.iter().filter(|rel| !said.contains(rel)).cloned().collect();
         Theirs {
-            kept: self.kept.iter().filter(|rel| !said.kept.contains(rel)).cloned().collect(),
+            kept: not_in(&self.kept, &said.kept),
             rescued: self.rescued.iter().filter(|(_, at)| !told(at)).cloned().collect(),
             wrote: Vec::new(),
+            lost: not_in(&self.lost, &said.lost),
+            from_backup: not_in(&self.from_backup, &said.from_backup),
+            left: not_in(&self.left, &said.left),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.kept.is_empty() && self.rescued.is_empty()
+        self.rescued.is_empty() && [&self.kept, &self.lost, &self.from_backup, &self.left].iter().all(|all| all.is_empty())
     }
 
     pub fn add(&mut self, more: Theirs) {
         let more = more.without(self);
         self.kept.extend(more.kept);
         self.rescued.extend(more.rescued);
+        self.lost.extend(more.lost);
+        self.from_backup.extend(more.from_backup);
+        self.left.extend(more.left);
     }
 
     /// `during`: "写回" or "撤销".
@@ -238,6 +258,19 @@ impl Theirs {
                 .map(|(rel, at)| if rel.is_empty() { format!("“{}”", at.display()) } else { format!("“{rel}”的在“{}”", at.display()) })
                 .collect();
             out.push_str(&format!("过程中被挪开的内容另外存了一份，需要时可以拷回来：{}。", each.join("，")));
+        }
+        if !self.lost.is_empty() {
+            out.push_str(&format!("这些文件在断电或拔盘时丢了，备份也坏了或不在了，没能恢复：{}。", self.lost.join("、")));
+        }
+        if !self.from_backup.is_empty() {
+            let all = self.from_backup.join("、");
+            out.push_str(&format!("这些文件中途不见了，已经用{during}之前的备份恢复，那一刻刚存的改动可能不在里面：{all}。"));
+        }
+        if !self.left.is_empty() {
+            let all = self.left.join("、");
+            out.push_str(&format!(
+                "断电或拔盘留下了这些临时文件，它们可能和你的文件共用磁盘上的同一份数据，所以没有删：{all}。请先给这个磁盘做一次“检查错误”，再自己删。"
+            ));
         }
         out
     }
@@ -258,6 +291,9 @@ impl Theirs {
             ("kept", self.kept.clone()),
             ("rescued", self.rescued.iter().map(|(_, at)| at.to_string_lossy().into_owned()).collect::<Vec<_>>()),
             ("rescuedFiles", self.rescued.iter().map(|(rel, _)| rel.clone()).collect()),
+            ("lost", self.lost.clone()),
+            ("fromBackup", self.from_backup.clone()),
+            ("leftFiles", self.left.clone()),
         ] {
             if !all.is_empty() {
                 record[key] = json!(all);
@@ -474,7 +510,10 @@ pub(super) fn failed(why: impl std::fmt::Display) -> Value {
 pub fn shown(record: &Value) -> Value {
     let mut out = record.clone();
     if let Some(out) = out.as_object_mut() {
-        out.remove("rescuedFiles");
+        // In the words of the message.
+        for key in ["rescuedFiles", "lost", "fromBackup", "leftFiles"] {
+            out.remove(key);
+        }
     }
     for conflict in out.get_mut("conflicts").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(c) = conflict.as_object_mut() {
@@ -710,7 +749,7 @@ pub(super) fn not_back(left: &[String]) -> String {
 }
 
 /// What the user can do about files that are [`not_back`].
-pub(super) const FREE: &str = "请关掉正在用这些文件的程序；没有读写权限的，请先加上权限。";
+pub(super) const FREE: &str = "请关掉正在用这些文件的程序；没有读写权限的，请先加上权限；所在的文件夹被挪走、删掉或换掉的，请先放回原来的位置，找不回来就在原处新建一个同名的文件夹。";
 
 /// Files of a write-back that stopped, for whatever reason.
 pub(super) fn half(left: &[String]) -> String {
@@ -773,7 +812,9 @@ pub fn not_begun(run: &Value, why: impl std::fmt::Display) -> Value {
 /// earlier tries left to them. A file it wrote has the member's content now.
 pub(super) fn tell(record: &mut Value, theirs: &Theirs) {
     let mut before = Theirs::of(record);
-    before.kept.retain(|rel| !theirs.wrote.contains(rel));
+    for all in [&mut before.kept, &mut before.lost, &mut before.from_backup] {
+        all.retain(|rel| !theirs.wrote.contains(rel));
+    }
     let mut all = before.without(theirs);
     record["done"] = json!(format!("{}{}{}", text(record, "done"), theirs.words("写回"), all.words(EARLIER)));
     all.add(theirs.clone());

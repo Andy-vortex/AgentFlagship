@@ -509,3 +509,39 @@ async fn a_recovery_that_fails_otherwise_does_not_blame_other_programs() {
     assert_eq!((read(f.user.join(FIRST)), read(f.user.join("页"))), ("别的\n".into(), "用户的文件\n".into()));
     f.finished().await;
 }
+
+// The power went while a file was between two names, on a volume where that can take the file. Nobody says
+// that all is as before, neither right away nor later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_the_power_took_is_named_for_what_it_is() {
+    for backup in [true, false] {
+        let f = Fixture::new(&format!("l5b-took-{backup}")).await;
+        f.delivered(two).await;
+        f.faults(TestHooks { no_hard_links: true, ..cut(CrashPoint::AfterMovedAside(0)) });
+        f.click("publish").await.unwrap_err();
+        let open = std::fs::read_dir(dir(&f, "journal")).unwrap().next().unwrap().unwrap().path();
+        std::fs::remove_file(f.user.join(&journal::read(&open).unwrap().ops[0].old)).unwrap();
+        if !backup {
+            std::fs::remove_file(open.join("pre/0")).unwrap();
+        }
+        f.store(at_work).await;
+        f.restart().await;
+        let now = record(&f).await;
+        let (key, words) = if backup { ("fromBackup", "之前的备份恢复") } else { ("lost", "没能恢复") };
+        let message = now["message"].as_str().unwrap();
+        assert_eq!((&now["state"], &now[key]), (&json!("restored"), &json!([FIRST])), "{backup}: {now}");
+        assert!(message.contains(words) && message.contains(FIRST) && message.contains("除了下面点名的文件"), "{backup}: {message}");
+        assert_eq!(f.user.join(FIRST).exists(), backup);
+        assert!(publish::shown(&now).get(key).is_none(), "the contract knows no such field");
+        // What is written has the member's content; what is still not there is still said to be lost.
+        assert_eq!(f.click("publish").await.is_ok(), backup);
+        let later = record(&f).await;
+        if backup {
+            assert_eq!((&later["state"], later.get(key)), (&json!("written"), None), "{later}");
+        } else {
+            assert_eq!(later["lost"], json!([FIRST]), "{later}");
+            assert!(later["message"].as_str().unwrap().contains(words), "{later}");
+        }
+        f.finished().await;
+    }
+}
