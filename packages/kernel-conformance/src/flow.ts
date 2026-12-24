@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { startKernel, type EventSocket, type Kernel, type ServerEvent, type StartOptions } from './kernel.js';
 import { killByIdentity, type ProcessIdentity } from './process.js';
+import { kernelLogTail, removeFolder, step, stepSync } from './steps.js';
 
 export {
   assertDescendantDead,
@@ -18,6 +19,7 @@ export {
   type OutsiderHandle,
   type ProcessIdentity,
 } from './process.js';
+export { kernelLogTail };
 
 /** The supervisor CLI and the worker CLI the flow tests script. Other CLI names keep the plain stub. */
 export const SUPERVISOR = 'claude';
@@ -166,13 +168,16 @@ export function identityOf(call: Pick<SpawnedCall, 'pid' | 'startTime'>): Proces
 
 /** Polls `read` until it returns a truthy value; fails after the deadline. Not a fixed sleep. */
 export async function until<T>(read: () => T | undefined | Promise<T | undefined>, label: string, timeoutMs = 60_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const value = await read();
-    if (value) return value;
-    if (Date.now() > deadline) throw new Error('timed out waiting for ' + label);
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
+  // The name of a step stays one line; a label may carry a log tail.
+  return step(label.split('\n', 1)[0], async () => {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const value = await read();
+      if (value) return value;
+      if (Date.now() > deadline) throw new Error('timed out waiting for ' + label);
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  });
 }
 
 /** Routing that dispatches each task to the member the plan names, with checks and CLI review allowed or not. */
@@ -240,17 +245,6 @@ export function killLeftoverStubs(stubLog: string, root: string): void {
 }
 
 /**
- * The last lines of the kernel's own log, if it keeps one where the Rust kernel does
- * (`<home>/.agenthub/logs/kernel.log`), for assertion messages: a failure on a system nobody can
- * run locally then says what the kernel saw.
- */
-export function kernelLogTail(kernel: { home: string }, lines = 30): string {
-  const file = path.join(kernel.home, '.agenthub', 'logs', 'kernel.log');
-  if (!existsSync(file)) return '';
-  return '\nkernel log:\n' + readFileSync(file, 'utf8').trimEnd().split('\n').slice(-lines).join('\n');
-}
-
-/**
  * Formats diagnostic context for timeout/assertion failures on platforms that cannot be run
  * locally: the scripted stub calls recorded so far plus the tail of the kernel log.
  */
@@ -279,7 +273,7 @@ export async function withFlowDiagnostics<T>(kernel: FlowKernel, wait: () => Pro
 }
 
 function runGit(cwd: string, args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  return stepSync('git ' + args[0], () => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim());
 }
 
 function findNpm(): string | undefined {
@@ -428,7 +422,7 @@ export async function startFlowKernelOnCopy(t: TestContext | { after(fn: () => u
   // kernels of the copy are stopped first (stop() of an ended kernel only returns its exit code).
   t.after(async () => {
     for (const kernel of started) await kernel.stop();
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    removeFolder(root);
   });
   cpSync(from.root, root, { recursive: true, verbatimSymlinks: true });
   const inCopy = (p: string) => path.join(root, path.relative(from.root, p));
