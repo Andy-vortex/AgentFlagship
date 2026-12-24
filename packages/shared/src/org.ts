@@ -317,12 +317,12 @@ export interface OrgImportField {
   /** null for a removed row. */
   after: OrgImportValue;
   /**
-   * Allows more than before: a permission, role, folder or larger limit is added, a rule is switched off, the salary
-   * multiplier or the rank rises, or a member's position allows something its last one did not, ranks higher or
-   * earns more. While 'rules.reviewerOutranks' is on before and after, also a rank that falls (more members
+   * Allows more than before: a permission, role, folder or larger limit is added, a rule is switched off, the rank
+   * rises, or a member's position allows something its last one did not or ranks higher (salaries are told in
+   * OrgCheckResponse.pay instead). While 'rules.reviewerOutranks' is on before and after, also a rank that falls (more members
    * outrank it) and a first position (it outranks more); while 'rules.subtreeDispatch' is, also a 'reportsTo' that
    * puts the member below someone it was not below. In an added position: it may lead, review or be dispatched
-   * through MCP, may write anywhere, or earns more than 100 %.
+   * through MCP, or may write anywhere.
    */
   wider: boolean;
 }
@@ -339,16 +339,48 @@ export interface OrgImportChange {
 export interface OrgCheckResponse {
   /** The revision `file` was compared with; sent back with the import. */
   revision: number;
-  /** Everything that would differ; `enforced` aside, which an import always switches off. */
+  /**
+   * Everything that would differ if every row of `pay` were accepted, without what `pay` tells itself (a position's
+   * 'payMultiplierPct', a member's 'positionId'); `enforced` aside, which an import always switches off.
+   */
   changes: OrgImportChange[];
-  /** The findings of the organization as it would be. */
+  /** The salary multipliers that would change, each kept unless the import accepts its row. */
+  pay: OrgPayChange[];
+  /** The findings of the organization as the file has it. */
   diagnostics: OrgDiagnostic[];
+}
+export interface OrgPayPlace { id: string; name: string }
+/** Names one row of OrgCheckResponse.pay. */
+export interface OrgPayRow { subject: 'position' | 'member'; id: string }
+/**
+ * One salary multiplier an import would change. Not accepted, the row keeps `before` and everything else comes from the
+ * file: a position keeps its number (a new one gets the default); a member, whose multiplier is its position's, moves
+ * only if that pays the same afterwards. Otherwise it stays where it is, on a position the file does not have too, or
+ * without one if it is new.
+ */
+export interface OrgPayChange extends OrgPayRow {
+  /** 'removed': the file has no row for this member. */
+  change: 'added' | 'changed' | 'removed';
+  /** A position's name (the new one). */
+  name?: string;
+  /** Percent; the default for a new row. */
+  before: number;
+  /** Percent, as in the file. A member's can equal `before`: then only the row of its new position decides whether it changes. */
+  after: number;
+  /** A member's position now and in the file; null without one. */
+  from?: OrgPayPlace | null;
+  to?: OrgPayPlace | null;
+  /** A member's: whether the new position allows more or ranks higher, as in OrgImportField.wider but for the salary. */
+  wider?: boolean;
 }
 /**
  * POST /api/org/import, after the user has seen the check: replaces the organization at `revision` (409
  * REVISION_CONFLICT when it is another by now) and answers with the OrgSnapshot. `enforced` is false afterwards.
+ * `acceptPay`: the rows of the check's `pay` the user accepted one by one; absent = none. One the kernel did not find
+ * itself, or named twice, is 400 INVALID_ORG with path `acceptPay[i]`; `acceptPay` alone when a position that has to
+ * stay for a member does not fit beside those of the file.
  */
-export interface OrgImportRequest { revision: number; file: string }
+export interface OrgImportRequest { revision: number; file: string; acceptPay?: OrgPayRow[] }
 
 /** Where an effective grant comes from: today's rules (no position, not enforced, or a rule of today is stricter), the position, or the member's own limit. */
 export type OrgGrantSource = 'baseline' | 'position' | 'personal';

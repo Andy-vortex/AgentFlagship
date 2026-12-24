@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 
 use super::diagnose::{self, Agent, Supervised};
 use super::model::{self, Draft, Problem};
+use super::pay;
 use super::store::{self, Org, OrgError, Times};
 use super::transfer;
 use crate::error::{ApiError, ApiResult};
@@ -122,8 +123,9 @@ async fn export(State(state): State<Shared>, Query(query): Query<ExportQuery>) -
     Ok(json_response(StatusCode::OK, document))
 }
 
-/// A request that carries an export file as text: at worst every byte of it is escaped to two.
-const FILE_BODY_LIMIT: usize = 2 * model::EXPORT_BYTES + 1024;
+/// A request that carries an export file as text: at worst every byte of it is escaped to two. The
+/// rest is for the rows of `acceptPay`, one for every position and member at most.
+const FILE_BODY_LIMIT: usize = 2 * model::EXPORT_BYTES + 256 * 1024;
 
 /// `POST /api/org/check` (`OrgCheckRequest`) → `OrgCheckResponse`. Stores and sends nothing.
 async fn check(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
@@ -149,11 +151,14 @@ struct CheckRequest {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ImportRequest {
     /// The one the check answered with: what the user saw is what is stored.
     revision: i64,
     file: String,
+    /// The rows whose salary multiplier may change (`pay::Row`); every other one keeps its own.
+    #[serde(default)]
+    accept_pay: Vec<Value>,
 }
 
 /// The body as an object; serde alone would also take a list.
@@ -175,9 +180,11 @@ pub(super) async fn preview(state: &Shared, bytes: &[u8]) -> ApiResult<(StatusCo
             let org = store::load(conn)?;
             let sessions = supervised(conn)?;
             Ok(document.draft(&org.draft).map(|draft| {
+                let pay = pay::rows(&org.draft, &draft);
                 json!({
                     "revision": org.revision,
-                    "changes": transfer::changes(&org.draft, &draft),
+                    "changes": pay::take_out(transfer::changes(&org.draft, &draft), &pay),
+                    "pay": pay.into_iter().map(|change| change.json).collect::<Vec<_>>(),
                     "diagnostics": diagnose::diagnose(&draft, &agents, &sessions),
                 })
             }))
@@ -187,10 +194,14 @@ pub(super) async fn preview(state: &Shared, bytes: &[u8]) -> ApiResult<(StatusCo
 }
 
 /// The second step, after the user has seen the first: replaces the organization the check compared
-/// with, and nothing newer. `enforced` is off afterwards, whatever it was (ruling Q8).
+/// with, and nothing newer. `enforced` is off afterwards, whatever it was (ruling Q8), and a salary
+/// multiplier changes only in the rows the request accepts.
 pub(super) async fn bring_in(state: &Shared, bytes: &[u8], enforceable: bool) -> ApiResult<(StatusCode, Value, Option<Value>)> {
-    let read = |ImportRequest { revision, file }| transfer::read(&file).map(|document| (revision, document));
-    let (revision, document) = match object(bytes).and_then(read) {
+    let read = |ImportRequest { revision, file, accept_pay }| -> Result<_, Problem> {
+        let document = transfer::read(&file)?;
+        Ok((revision, document, transfer::list::<pay::Row>(Some(accept_pay.into()), "acceptPay")?))
+    };
+    let (revision, document, accepted) = match object(bytes).and_then(read) {
         Ok(read) => read,
         Err(problem) => return Ok(invalid(problem)),
     };
@@ -199,18 +210,9 @@ pub(super) async fn bring_in(state: &Shared, bytes: &[u8], enforceable: bool) ->
         .db
         .call(move |conn| {
             let sessions = supervised(conn)?;
-            let current = store::load(conn)?;
-            // Before the file's own faults, which may depend on what is stored.
-            if current.revision != revision {
-                return Ok(Err(OrgError::RevisionConflict));
-            }
-            let draft = match document.draft(&current.draft) {
-                Ok(draft) => draft,
-                Err(problem) => return Ok(Err(OrgError::Invalid(problem))),
-            };
             // `Document::draft` leaves `enforced` off, so there is nothing to allow.
-            Ok(store::replace(conn, revision, draft, |_, _| Ok(()))
-                .map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
+            let next = |old: &Draft| document.draft(old).and_then(|file| pay::settle(old, file, &accepted)).map_err(OrgError::Invalid);
+            Ok(store::replace_with(conn, revision, next).map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
         })
         .await?;
     answer(outcome)

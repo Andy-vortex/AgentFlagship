@@ -173,6 +173,54 @@ describe('the organization', { skip }, () => {
     assert.deepEqual(orgEvents(there).map(e => e.org), [imported.body]);
   });
 
+  it('changes a salary multiplier only in the rows an import accepts by name', async t => {
+    const w = await open(t);
+    const body = requestOf(await get(w.kernel));
+    const extra = { ...structuredClone(body.positions[4]), id: 'pos_0123456789abcdef', name: '前端工程师', payMultiplierPct: 150, sortOrder: 5 };
+    body.positions.push(extra);
+    body.members = [{ agentId: MEMBER, positionId: 'pos.staff', departmentId: null, reportsTo: null, personalDuty: '', limits: {} }];
+    const before = (await put(w.kernel, body)).body;
+    const { body: file } = await w.kernel.api<any>('GET /api/org/export');
+    file.positions[4].payMultiplierPct = 200;
+    file.positions[4].name = '组员';
+    file.positions.push({ ...structuredClone(extra), id: 'pos_00000000000000aa', name: '测试', payMultiplierPct: 300, sortOrder: 6 });
+    file.members = [
+      { ...file.members[0], positionId: extra.id, personalDuty: '看管接口' },
+      { ...file.members[0], agentId: 'nobody-here', positionId: extra.id },
+    ];
+    const text = JSON.stringify(file);
+    const checked = await w.kernel.api<any>('POST /api/org/check', { body: { file: text } });
+    assert.equal(checked.status, 200, JSON.stringify(checked.body));
+    assert.deepEqual(checked.body.pay.map((r: any) => [r.subject, r.change, r.id, r.before, r.after]), [
+      ['position', 'changed', 'pos.staff', 100, 200], ['position', 'added', 'pos_00000000000000aa', 100, 300],
+      ['member', 'changed', MEMBER, 100, 150], ['member', 'added', 'nobody-here', 100, 150],
+    ]);
+    const told = checked.body.changes.flatMap((c: any) => c.fields.map((f: any) => f.field));
+    assert.ok(!told.includes('payMultiplierPct') && !told.includes('positionId'), 'told once');
+
+    const send = (revision: number, acceptPay?: unknown) =>
+      w.kernel.api<any>('POST /api/org/import', { body: { revision, file: text, ...(acceptPay === undefined ? {} : { acceptPay }) } });
+    for (const row of [{ subject: 'position', id: extra.id }, { subject: 'position', id: 'pos.gm' }, { subject: 'member', id: 'claude' }]) {
+      const refused = await send(before.revision, [{ subject: 'position', id: 'pos.staff' }, row]);
+      assert.deepEqual([refused.status, refused.body.code, refused.body.path], [400, 'INVALID_ORG', 'acceptPay[1]'], JSON.stringify(refused.body));
+    }
+    const stale = await send(before.revision - 1, [{ subject: 'position', id: 'pos.staff' }]);
+    assert.deepEqual([stale.status, stale.body.code], [409, 'REVISION_CONFLICT']);
+    assert.deepEqual(await get(w.kernel), before, 'nothing changed');
+
+    const pays = (org: any) => Object.fromEntries(org.positions.map((p: any) => [p.name, p.payMultiplierPct]));
+    const holds = (org: any) => org.members.map((m: any) => [m.agentId, m.positionId, m.personalDuty]);
+    const none = await send(before.revision);
+    assert.equal(none.status, 200, JSON.stringify(none.body));
+    assert.deepEqual([pays(none.body).组员, pays(none.body).测试], [100, 100], 'the name is the file\'s, the multiplier is not');
+    assert.deepEqual(holds(none.body), [[MEMBER, 'pos.staff', '看管接口'], ['nobody-here', null, '']]);
+    const one = await send(none.body.revision, [{ subject: 'member', id: MEMBER }]);
+    assert.deepEqual([pays(one.body), holds(one.body)[1]], [pays(none.body), holds(none.body)[1]], 'only that row');
+    assert.deepEqual(holds(one.body)[0], [MEMBER, extra.id, '看管接口']);
+    await w.events.waitFor('ORG_UPDATED', e => e.org.revision === one.body.revision);
+    assert.deepEqual(orgEvents(w).map(e => e.org), [before, none.body, one.body]);
+  });
+
   it('refuses a file that is not what it should be, at the check and at the import; nothing changes', async t => {
     const w = await open(t);
     const before = await get(w.kernel);

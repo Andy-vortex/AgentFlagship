@@ -6,7 +6,8 @@
 //! the switch off. Refusals name the place in the file, never its words.
 //!
 //! An import has two steps, both reading the same file: the check, which stores nothing and answers
-//! with every change, and the import itself once the user has seen them.
+//! with every change, and the import itself once the user has seen them. Salary multipliers change
+//! only where the user said so row by row (`pay`).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -17,6 +18,7 @@ use serde::de::{DeserializeOwned, DeserializeSeed, Deserializer, Error, MapAcces
 use serde_json::{Map, Value, json};
 
 use super::model::{self, Department, Draft, Member, Position, Problem, Rules, USER_NODE};
+use super::pay::USUAL_PCT;
 
 /// `ORG_EXPORT_FORMAT`.
 pub const FORMAT: &str = "agentflagship-org-v1";
@@ -150,7 +152,7 @@ fn exact<T: DeserializeOwned + Serialize>(value: Option<Value>, path: &str) -> R
     if serde_json::to_value(&parsed).is_ok_and(|same| same == value) { Ok(parsed) } else { Err(shape()) }
 }
 
-fn list<T: DeserializeOwned + Serialize>(value: Option<Value>, path: &str) -> Result<Vec<T>, Problem> {
+pub(super) fn list<T: DeserializeOwned + Serialize>(value: Option<Value>, path: &str) -> Result<Vec<T>, Problem> {
     let items: Vec<Value> = exact(value, path)?;
     items.into_iter().enumerate().map(|(i, item)| exact(Some(item), &format!("{path}[{i}]"))).collect()
 }
@@ -251,7 +253,7 @@ fn stands_out(field: &str, value: &Value) -> bool {
     match field {
         "grants.canSupervise" | "grants.canReview" | "grants.mcpDispatchable" => *value == json!(true),
         "grants.writeScope" => strings(value).is_empty(),
-        "payMultiplierPct" => value.as_i64() > Some(100),
+        "payMultiplierPct" => value.as_i64() > Some(USUAL_PCT),
         _ => false,
     }
 }
@@ -357,7 +359,7 @@ pub fn changes(old: &Draft, new: &Draft) -> Vec<Value> {
         |m| &m.agent_id,
         member,
         |id, name, before, after| match name {
-            "positionId" => gives_more(old, new, id, outranks),
+            "positionId" => gives_more(old, new, id),
             "reportsTo" => subtree && !chain(&above_new, id).is_subset(&chain(&above_old, id)),
             _ => allows_more(name, before, after),
         },
@@ -403,23 +405,31 @@ fn chain<'a>(above: &HashMap<&'a str, &'a str>, id: &str) -> HashSet<&'a str> {
     found
 }
 
+/// The position member `id` holds.
+fn held<'a>(org: &'a Draft, id: &str) -> Option<&'a Position> {
+    let held = org.members.iter().find(|m| m.agent_id == id)?.position_id.as_ref()?;
+    org.positions.iter().find(|p| p.id == *held)
+}
+
 /// Whether member `id` gets more from its new position than from its old one: a permission, a higher
-/// rank or a higher salary. Without a position nothing is restricted, the salary is the usual one and
-/// the rank the lowest, which matters only while G2 is on (`outranks`).
-fn gives_more(old: &Draft, new: &Draft, id: &str, outranks: bool) -> bool {
-    let held = |org: &Draft| -> Option<Position> {
-        let held = org.members.iter().find(|m| m.agent_id == id)?.position_id.as_ref()?;
-        org.positions.iter().find(|p| p.id == *held).cloned()
-    };
-    let (before, after) = (held(old), held(new));
-    let pay = |position: &Option<Position>| position.as_ref().map_or(100, |p| p.pay_multiplier_pct);
-    let rank = |position: &Option<Position>| position.as_ref().map_or(LOWEST_RANK, |p| p.rank);
+/// rank or a higher salary (the usual one without a position).
+fn gives_more(old: &Draft, new: &Draft, id: &str) -> bool {
+    let pay = |org: &Draft| held(org, id).map_or(USUAL_PCT, |p| p.pay_multiplier_pct);
+    pay(new) > pay(old) || moves_up(old, new, id)
+}
+
+/// The same, its salary aside. Without a position nothing is restricted and the rank is the lowest,
+/// which matters only while G2 is on before and after.
+pub(super) fn moves_up(old: &Draft, new: &Draft, id: &str) -> bool {
+    let outranks = old.rules.reviewer_outranks && new.rules.reviewer_outranks;
+    let (before, after) = (held(old, id), held(new, id));
+    let rank = |position: Option<&Position>| position.map_or(LOWEST_RANK, |p| p.rank);
     let ranked = outranks || (before.is_some() && after.is_some());
-    if pay(&after) > pay(&before) || (ranked && rank_gives(rank(&before), rank(&after), outranks)) {
+    if ranked && rank_gives(rank(before), rank(after), outranks) {
         return true;
     }
-    let Some(before) = before.as_ref().map(flat) else { return false };
-    let after = after.as_ref().map(flat);
+    let Some(before) = before.map(flat) else { return false };
+    let after = after.map(flat);
     let nothing = json!({
         "grants.canSupervise": true, "grants.canReview": true, "grants.canWrite": true, "grants.roles": ["design", "implement", "verify", "docs"],
         "grants.autoDispatch": true, "grants.advisable": true, "grants.mentionable": true, "grants.mcpDispatchable": true,

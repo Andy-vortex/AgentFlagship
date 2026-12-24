@@ -1406,7 +1406,7 @@ paths:
       operationId: "postApiOrgCheck"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "First step of an import: reads an export file (its text, up to 2 MiB) and answers with everything importing it would change against the stored organization, and the findings of the result. Stores nothing and sends no event. The file is untrusted: another format or version, a repeated, unknown, missing or mistyped field, nesting deeper than 8, and everything PUT /api/org refuses is 400 INVALID_ORG; path is the place in the file, and no words of the file are repeated in the answer."
+      description: "First step of an import: reads an export file (its text, up to 2 MiB) and answers with everything importing it would change against the stored organization, and the findings of the organization in the file. Salary multipliers that would change are listed apart in pay, one row for each position and each member that moves to a position with another one; changes leaves out what pay tells (payMultiplierPct of the position, positionId of the member). Stores nothing and sends no event. The file is untrusted: another format or version, a repeated, unknown, missing or mistyped field, nesting deeper than 8, and everything PUT /api/org refuses is 400 INVALID_ORG; path is the place in the file, and no words of the file are repeated in the answer."
       requestBody:
         required: true
         content:
@@ -1483,7 +1483,7 @@ paths:
       operationId: "postApiOrgImport"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "Second step of an import, sent only after the user has seen the changes of POST /api/org/check and confirmed them: replaces the organization with the same file in one transaction. revision is the one the check answered with; when the organization is at another by now it is 409 REVISION_CONFLICT and nothing changes. The file is read and refused as by the check. Afterwards enforced is false, whatever it was before. A file without members keeps the current assignments, less the positions and departments that go. An import that changes nothing keeps the revision and sends no event."
+      description: "Second step of an import, sent only after the user has seen the changes of POST /api/org/check and confirmed them: replaces the organization with the same file in one transaction. revision is the one the check answered with; when the organization is at another by now it is 409 REVISION_CONFLICT and nothing changes. The file is read and refused as by the check. acceptPay names the rows of the check's pay the user accepted one by one, none when it is absent; the kernel compares them with the rows it finds itself, and one that is not among them or is named twice is 400 INVALID_ORG with path acceptPay[i]. A row that is not accepted keeps the multiplier it has now (a new one the default, 100) while everything else comes from the file: a position keeps its number, and a member moves only if the position it goes to pays the same afterwards; otherwise it stays on the one it has, which then stays too when the file does not have it, and a new member gets none. When such a position does not fit beside those of the file (the same name, or too many), it is 400 INVALID_ORG with path acceptPay. Afterwards enforced is false, whatever it was before. A file without members keeps the current assignments, less the positions and departments that go. An import that changes nothing keeps the revision and sends no event."
       requestBody:
         required: true
         content:
@@ -7343,6 +7343,10 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/OrgImportChange"
+        pay:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPayChange"
         diagnostics:
           type: "array"
           items:
@@ -7350,6 +7354,7 @@ components:
       required:
         - "revision"
         - "changes"
+        - "pay"
         - "diagnostics"
     OrgDepartment:
       type: "object"
@@ -7576,6 +7581,10 @@ components:
           type: "number"
         file:
           type: "string"
+        acceptPay:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPayRow"
       required:
         - "revision"
         - "file"
@@ -7695,6 +7704,64 @@ components:
           type: "number"
         maxTasksPerRun:
           type: "number"
+    OrgPayChange:
+      type: "object"
+      properties:
+        subject:
+          enum:
+            - "position"
+            - "member"
+        id:
+          type: "string"
+        change:
+          enum:
+            - "added"
+            - "changed"
+            - "removed"
+        name:
+          type: "string"
+        before:
+          type: "number"
+        after:
+          type: "number"
+        from:
+          anyOf:
+            - $ref: "#/components/schemas/OrgPayPlace"
+            - type: "null"
+        to:
+          anyOf:
+            - $ref: "#/components/schemas/OrgPayPlace"
+            - type: "null"
+        wider:
+          type: "boolean"
+      required:
+        - "subject"
+        - "id"
+        - "change"
+        - "before"
+        - "after"
+    OrgPayPlace:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+      required:
+        - "id"
+        - "name"
+    OrgPayRow:
+      type: "object"
+      properties:
+        subject:
+          enum:
+            - "position"
+            - "member"
+        id:
+          type: "string"
+      required:
+        - "subject"
+        - "id"
     OrgPosition:
       type: "object"
       properties:
