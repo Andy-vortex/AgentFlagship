@@ -123,12 +123,12 @@ export function differs(base, now) {
 
 /**
  * How many pieces of furniture stand in a furnished room follows the catalog: any number but 0 is N in the list of
- * scenes. Not at its fullest: the script asks for 80 pieces there, so another number is another scene.
+ * scenes. Not at its fullest: the script asks for 80 pieces and six pets there, so another number is another scene.
  */
 const anyPieces = name => name.replace(/^(L\d+) [1-9]\d* pieces\b/, '$1 N pieces');
 
-/** The office at its fullest (level 6, every facility, 80 pieces): the one scene with triangles of its own in the budget file. */
-const FULLEST = 'L6 at its fullest, 80 pieces';
+/** The office at its fullest (level 6, every facility, 80 pieces, the pets in the picture): the one scene with triangles of its own in the budget file. */
+const FULLEST = "L6 at its fullest, 80 pieces, 6 pets, everybody's own desk";
 const capsOf = (name, budget) => name.startsWith('L6 at its fullest, ')
   ? { ...budget, limits: { ...budget.limits, mainTriangles: budget.crowded.mainTriangles } }
   : budget;
