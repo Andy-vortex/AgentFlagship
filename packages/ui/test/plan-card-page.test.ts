@@ -25,6 +25,7 @@ const { createRoot } = await import('react-dom/client');
 await vite.ssrLoadModule('/src/components/heldKeys.ts');
 const { PlanApprovalCard } = await vite.ssrLoadModule('/src/components/PlanCards.tsx');
 const { ApproveButton } = await vite.ssrLoadModule('/src/components/PlanApproval.tsx');
+const { folderLookup } = await vite.ssrLoadModule('/src/store/folderLookup.ts');
 const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
 
 async function mounted(node: React.ReactNode, run: () => Promise<void>) {
@@ -76,5 +77,38 @@ test('the approve button ignores a key that is held down', async () => {
         assert.equal(approved, 1, 'pressed here and held: once');
       }
     }
+  });
+});
+
+// The kernel's own event makes a card on screen ask again. A browser blurs a disabled button only with the next frame;
+// the small page never does by itself, as when the answer comes before that frame (CI run 51637888254).
+test('a card that asks again gives up the focus of its approve button before the answer', async () => {
+  const workspace = '/card/again';
+  const answers: ((answer: LocalFolderInspection) => void)[] = [];
+  apiClient.inspectLocalFolder = () => new Promise<LocalFolderInspection>((done) => { answers.push(done); });
+  const git = { kind: 'git', reason: null, project: null, volume: null } as unknown as LocalFolderInspection;
+  let approved = 0;
+  apiClient.approvePlan = async () => { approved += 1; };
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: workspace } });
+  const message = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
+  const tasks = [{ id: 'a', title: '改说明', agentId: 'codex', agentName: 'codex', targetFiles: [], dependsOn: [] }];
+  const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status: 'PENDING', proposedTasks: tasks } as unknown as PlanPayload;
+  await mounted(React.createElement(PlanApprovalCard, { message, plan }), async () => {
+    const approve = document.body.querySelectorAll('button').find((b) => b.textContent.includes('确认方案'))!;
+    const focused = () => document.activeElement === approve;
+    answers.shift()!(git);
+    await settle();
+    assert.equal(approve.hasAttribute('disabled'), false);
+    approve.focus();
+    assert.equal(focused(), true);
+    void folderLookup.ask(workspace);
+    await settle();
+    assert.equal(approve.hasAttribute('disabled'), true, 'asked again');
+    assert.equal(focused(), false, 'the focus stayed on the button while it was asked');
+    answers.shift()!(git);
+    await settle();
+    assert.equal(approve.hasAttribute('disabled'), false);
+    await new User().tap('Enter');
+    assert.equal(approved, 0, 'Enter approved a card that had just changed');
   });
 });

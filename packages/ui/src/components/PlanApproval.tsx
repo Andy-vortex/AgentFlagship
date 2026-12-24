@@ -102,7 +102,11 @@ export function FolderNotice({ id, folder, onRetry }: { id: string; folder: Fold
   );
 }
 
-/** The user's yes to a plan: never focused by itself. That a key held down does not press it is heldKeys.ts's work. */
+/**
+ * The user's yes to a plan: never focused by itself. That a key held down does not press it is heldKeys.ts's work.
+ * Disabled, it gives up the focus at once: a browser does that only with the next frame, and an answer that is there
+ * before would leave the focus on a button whose card now says something else.
+ */
 export function ApproveButton({ label, ready, disabled, describedBy, onApprove }: {
   label: string;
   /** There is a plan to approve; without one the button only asks for another try. */
@@ -114,6 +118,8 @@ export function ApproveButton({ label, ready, disabled, describedBy, onApprove }
   return (
     <button
       type="button"
+      // A new function for each render, so React calls it after each.
+      ref={(button) => { if (disabled) button?.blur(); }}
       disabled={disabled}
       aria-describedby={describedBy}
       onClick={onApprove}

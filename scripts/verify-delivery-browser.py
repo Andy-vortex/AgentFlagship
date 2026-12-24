@@ -324,6 +324,18 @@ def verify_folder_states(page, url, temp, width):
     expect(asking).to_have_count(0)
     page.keyboard.press('Enter')
     assert not confirm.evaluate('(b)=>b===document.activeElement'),'the approve button took the focus back'
+    # An answer that is there before the next frame: a browser takes the focus from a disabled button only with that frame.
+    page.evaluate('''()=>{ const ask=window.fetch; window.fetch=(url,how)=>{
+        if(!String(url.url||url).includes('/api/local-projects/inspect')) return ask(url,how);
+        window.fetch=ask; window.answeredAtOnce=true;
+        return Promise.resolve(new Response(JSON.stringify({kind:'git',reason:null,project:null,volume:null}),{headers:{'content-type':'application/json'}}));
+    }; }''')
+    confirm.focus()
+    changed()
+    page.wait_for_function('()=>window.answeredAtOnce')
+    expect(confirm).to_be_enabled()
+    page.keyboard.press('Enter')
+    assert not confirm.evaluate('(b)=>b===document.activeElement'),'the approve button kept the focus while it was asked'
     mode['now']='ok'
     changed()
     expect(notice).to_contain_text('直接写进你的文件夹')
