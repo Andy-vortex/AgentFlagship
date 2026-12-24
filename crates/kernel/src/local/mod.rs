@@ -42,7 +42,16 @@ pub enum ProjectKind {
 }
 
 /// Git first: a path inside a Git work tree is a Git project even when a row for it exists.
+///
+/// But for a folder that was registered and whose place now leads to another one through a link: that is
+/// still the project the user means, and `registry::in_place` keeps everyone out of it. Taken for what the
+/// link leads to, members would work in a folder nobody agreed to.
 pub fn classify(conn: &Connection, user_path: &Path) -> rusqlite::Result<ProjectKind> {
+    if !registry::in_place(user_path)
+        && let Some(project) = registry::list(conn)?.into_iter().find(|p| registry::is_root(user_path, &p.root_path))
+    {
+        return Ok(ProjectKind::LocalFolder(Box::new(project)));
+    }
     if let Some(marker) = registry::git_marker(user_path) {
         return Ok(ProjectKind::Git { marker });
     }

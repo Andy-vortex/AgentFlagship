@@ -11,27 +11,27 @@ use super::{recovery_ops, runs};
 use crate::local::work;
 use crate::local::writeback::{CrashPoint, TestHooks};
 
-fn cut(point: CrashPoint) -> TestHooks {
+pub(crate) fn cut(point: CrashPoint) -> TestHooks {
     TestHooks { crash: Some(point), ..Default::default() }
 }
 
 /// Every file is held by another program, for as long as this lasts.
-fn held() -> TestHooks {
+pub(crate) fn held() -> TestHooks {
     TestHooks { fail_attempt: Some(Arc::new(|_, _| Some(std::io::Error::other("held")))), ..Default::default() }
 }
 
 impl Fixture {
-    async fn store(&self, change: impl Fn(&mut Value)) {
+    pub(crate) async fn store(&self, change: impl Fn(&mut Value)) {
         let mut run = self.run(RUN).await.unwrap();
         change(&mut run);
         self.state.db.call(move |conn| runs::save_run(conn, RUN, &run)).await.unwrap();
     }
 
-    fn open_journals(&self) -> usize {
+    pub(crate) fn open_journals(&self) -> usize {
         std::fs::read_dir(self.mirror.parent().unwrap().join("journal")).map_or(0, |entries| entries.count())
     }
 
-    async fn said(&self, what: &str) -> bool {
+    pub(crate) async fn said(&self, what: &str) -> bool {
         let sid = self.session.clone();
         let all = self.state.db.call(move |conn| crate::repo::list_messages(conn, &sid)).await.unwrap();
         all.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains(what)))

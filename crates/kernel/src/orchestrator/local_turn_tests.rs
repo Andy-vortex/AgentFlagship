@@ -404,7 +404,7 @@ async fn a_planning_reads_the_copy_and_says_when_it_is_old() {
     let planning = work::planning(&f.state, &folder).await.unwrap();
     assert_eq!(PathBuf::from(&planning.folder), f.mirror);
     let note = planning.note.unwrap();
-    assert!(note.contains("内部副本") && note.contains("还有一轮任务没结束"), "{note}");
+    assert!(note.contains("程序里保存的那一份") && note.contains("还有一轮任务没结束"), "{note}");
     assert_eq!(f.head().await, head);
 
     std::fs::write(f.user.join("说明.txt"), "规划前改的\n").unwrap();

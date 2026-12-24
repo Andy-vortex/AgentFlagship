@@ -56,7 +56,7 @@ async fn object(headers: &HeaderMap, body: Body) -> ApiResult<Map<String, Value>
 fn unmerged(goals: &[String]) -> ApiError {
     ApiError::conflict(
         format!(
-            "这个项目还有 {} 轮任务的成果没有写回你的文件夹（{}）。现在删除，这些成果会和内部副本一起删掉，找不回来；你自己的文件不受影响。确定不要了，请再确认一次",
+            "这个项目还有 {} 轮任务的成果没有写回你的文件夹（{}）。现在删除，这些成果会和程序里保存的那一份一起删掉，找不回来；你自己的文件不受影响。确定不要了，请再确认一次",
             goals.len(),
             goals.join("、")
         ),
@@ -205,7 +205,7 @@ async fn create(State(state): State<Shared>, headers: HeaderMap, body: Body) -> 
     );
     let consent = request.get("consent").cloned().unwrap_or_default();
     if consent["accepted"] != json!(true) {
-        return Err(invalid("需要你先同意建立内部副本"));
+        return Err(invalid("需要你先同意程序保存一份这个文件夹"));
     }
     let hash = text_hash(&consent["textHash"])?;
     let mut rules = Rules::default();
@@ -362,7 +362,7 @@ async fn delete(state: Shared, id: String, discard: bool) -> ApiResult<Response>
     let target = id.clone();
     if let Err(e) = removed {
         logging::error("LOCAL", "删除内部副本失败", json!({ "project": id, "error": e.to_string() }));
-        let problem = Problem::new("LOCAL_PROJECT_DELETE_FAILED", "内部副本没有删干净，请再删一次");
+        let problem = Problem::new("LOCAL_PROJECT_DELETE_FAILED", "程序里保存的那一份没有删干净，请再删一次");
         let stored = problem.stored();
         let failed = state
             .db

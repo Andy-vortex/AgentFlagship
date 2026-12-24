@@ -17,7 +17,7 @@ use crate::local::writeback::TestHooks;
 use crate::repo;
 
 impl Fixture {
-    async fn status(&self) -> Value {
+    async fn plan_status(&self) -> Value {
         let sid = self.session.clone();
         self.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap()["planStatus"].clone()
     }
@@ -62,7 +62,7 @@ async fn work_asked_for_before_the_stop_does_not_become_a_run_after_it() {
     let refused = f.overtaken(dispatch(&f.state, &f.session, &tasks, "改说明", opts)).await;
     assert_eq!(refused.unwrap_err(), NOT_STARTED);
     assert!(f.state.orchestrator.registry().all().is_empty(), "the run was registered");
-    assert_eq!(f.status().await, "IDLE");
+    assert_eq!(f.plan_status().await, "IDLE");
 
     // A run that is recorded already ends as cancelled; one that was to be continued can be again.
     for (resumed, cancelled) in [(false, json!(true)), (true, Value::Null)] {
