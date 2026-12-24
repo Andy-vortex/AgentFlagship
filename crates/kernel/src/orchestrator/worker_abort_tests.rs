@@ -283,7 +283,9 @@ async fn a_stop_during_a_merge_that_fails_holds() {
     let click = stopping_all(&b).await;
     drop(steps);
     let (phase, _, told) = soon("the merge", work).await.unwrap();
-    assert_eq!((phase, told.as_str()), ("INTERRUPTED", "本轮已取消，未合入。"));
+    // With Git's own words: it may have left something in the folder.
+    let why = format!("本轮已取消，未合入。Original Git worktree has uncommitted changes ({})", candidate.candidate_branch);
+    assert_eq!((phase, told), ("INTERRUPTED", why));
     let halted = soon("the answer", click).await.unwrap().unwrap();
     assert_eq!((halted.stopped, halted.late), (true, vec![]));
     assert_eq!(b.stored().await["cancelled"], true);
@@ -343,4 +345,307 @@ async fn the_end_of_a_run_is_the_stop_when_that_came_first() {
     let run = b.stored().await;
     assert_eq!((&run["phase"], &run["cancelled"]), (&json!("INTERRUPTED"), &json!(true)), "{run}");
     assert_eq!(delivery::project(&run)["reason"], "CANCELLED");
+}
+
+// ---- the start of a member's CLI ----
+
+/// Makes the member's CLI one that would write `ran-on.flag` only after 20 s, and returns that file.
+fn slow_cli(b: &mut Bench) -> std::path::PathBuf {
+    let dir = b._data.join("cli");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (script, ran_on) = (dir.join("fake-cli.js"), dir.join("ran-on.flag"));
+    let flag = json!(ran_on.to_string_lossy());
+    std::fs::write(&script, format!("setTimeout(() => {{ require('fs').writeFileSync({flag}, 'x'); process.exit(0); }}, 20000);\n"))
+        .unwrap();
+    #[cfg(windows)]
+    let cli = {
+        let shim = dir.join("fake-cli.cmd");
+        let content = "@ECHO off\r\nSET \"dp0=%~dp0\"\r\nSET \"_prog=node\"\r\n\"%_prog%\" \"%dp0%\\fake-cli.js\" %*\r\n";
+        std::fs::write(&shim, content).unwrap();
+        shim
+    };
+    #[cfg(unix)]
+    let cli = {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("fake-cli");
+        std::fs::write(&bin, format!("#!/bin/sh\nexec node \"{}\" \"$@\"\n", script.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    };
+    let job = b.job.as_mut().unwrap();
+    job.agent["installed"] = json!(true);
+    job.agent["executablePath"] = json!(cli.to_string_lossy());
+    ran_on
+}
+
+/// Waits for the line the executor writes right before it looks at the stop for the last time and starts
+/// the process.
+async fn at_the_start(b: &Bench) {
+    soon("the start", async {
+        while !b.state.orchestrator.registry().runtime(&b.tid).is_some_and(|rt| rt.log().contains("<prompt (")) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+// The process is held back by the kernel's own spawn lock, so the click finds neither a terminal to stop
+// nor anyone who listens for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_ended_while_its_executor_starts_does_not_run_on() {
+    for all in [false, true] {
+        let mut b = Bench::new(if all { "ab-spawn-all" } else { "ab-spawn-one" }).await;
+        let ran_on = slow_cli(&mut b);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Arc::new(StdMutex::new(Some(wait)));
+        let (state, run, job) = (b.state.clone(), b.run.clone(), b.job.take().unwrap());
+        let work = tokio::spawn(async move {
+            lifecycle_with(&state, run, job, move |state, rt, job, thread, ctx, timeout_s, input| {
+                let wait = wait.clone();
+                async move {
+                    if let Some(wait) = wait.lock().unwrap().take() {
+                        let (held, is_held) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let _lock = crate::containment::spawn_lock();
+                            held.send(()).unwrap();
+                            let _ = wait.recv();
+                        });
+                        is_held.recv().unwrap();
+                    }
+                    execute(&state, &rt, &job, &thread, &ctx, timeout_s, &input).await
+                }
+            })
+            .await
+        });
+        at_the_start(&b).await;
+        if all {
+            assert!(soon("the answer", stop_session(&b.state, &b.sid)).await.unwrap().stopped);
+        } else {
+            assert_eq!(b.abort().await.unwrap()["status"], "FAILED");
+        }
+        drop(go);
+        soon("the worker's end", work).await.unwrap();
+        assert!(!ran_on.exists(), "all={all}: answered as ended, and the member's CLI ran on to its end");
+        assert_eq!(b.thread().await["status"], "FAILED");
+    }
+}
+
+// Nothing is held: the clicks are spread over the time a start takes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_click_during_the_start_of_an_executor_is_lost() {
+    let mut ran_to_the_end = vec![];
+    for after_ms in (0..12).map(|n| n * 8) {
+        let mut b = Bench::new(&format!("ab-start-{after_ms}")).await;
+        let ran_on = slow_cli(&mut b);
+        let (state, run, job) = (b.state.clone(), b.run.clone(), b.job.take().unwrap());
+        let work = tokio::spawn(async move {
+            lifecycle_with(&state, run, job, |state, rt, job, thread, ctx, timeout_s, input| async move {
+                execute(&state, &rt, &job, &thread, &ctx, timeout_s, &input).await
+            })
+            .await
+        });
+        at_the_start(&b).await;
+        tokio::time::sleep(Duration::from_millis(after_ms)).await;
+        assert_eq!(b.abort().await.unwrap()["status"], "FAILED");
+        soon("the worker's end", work).await.unwrap();
+        if ran_on.exists() {
+            ran_to_the_end.push(after_ms);
+        }
+    }
+    println!("12 clicks, CLI ran to its end after those at (ms): {ran_to_the_end:?}");
+    assert!(ran_to_the_end.is_empty(), "answered as ended, and the CLI ran on: clicks after {ran_to_the_end:?} ms");
+}
+
+// ---- what the end of a merge is called ----
+
+/// The merge goes through, and a hook of the project then takes the folder off its branch: `publish`
+/// cannot confirm it, the branch says it. The words, and the answer to the click.
+async fn merged_and_then_failed(tag: &str, stop: bool) -> (Bench, String, Option<Halted>) {
+    let mut b = Bench::new(tag).await;
+    let sha = b.deliver().await;
+    let hook = b.ws.join(".git").join("hooks").join("post-merge");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\ngit checkout -q --detach\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let candidate = b.candidate().await;
+    let steps = candidate.hold_steps().await;
+    let work = merging(&b, &sha).await;
+    let click = if stop { Some(stopping_all(&b).await) } else { None };
+    drop(steps);
+    let (phase, keep, told) = soon("the merge", work).await.unwrap();
+    let halted = match click {
+        Some(click) => Some(soon("the answer", click).await.unwrap().unwrap()),
+        None => None,
+    };
+    assert_eq!((phase, keep, b.merged()), ("PUBLISHED", false, true), "{told}");
+    assert_eq!(candidate.target_is_at(&sha).await, Some(true));
+    assert!(told.contains("已合入目标工作区，但合并之后的步骤没有做完。") && !told.contains("未合入"), "{told}");
+    assert!(told.ends_with(&format!("git symbolic-ref failed ({})", candidate.candidate_branch)), "{told}");
+    assert_eq!(b.ctl.stops.phase(), Phase::Landed);
+    assert!(!b.run.lock().await.cancelled && b.stored().await.get("cancelled").is_none());
+    (b, told, halted)
+}
+
+#[tokio::test]
+async fn a_merge_that_went_through_counts_as_merged_whatever_failed_after_it() {
+    let (_b, told, _) = merged_and_then_failed("ab-after", false).await;
+    assert!(!told.contains("停止"), "{told}");
+}
+
+#[tokio::test]
+async fn a_stop_during_a_merge_that_only_failed_after_it_came_too_late() {
+    let (b, told, halted) = merged_and_then_failed("ab-after-stop", true).await;
+    let halted = halted.unwrap();
+    assert_eq!((halted.stopped, halted.late), (false, vec![Late::Merged]));
+    assert!(told.contains("你点停止的时候，已经合入，来不及中止。"), "{told}");
+    assert_eq!(b.abort().await.unwrap_err().code, Some("ALREADY_MERGED"));
+}
+
+// The user looks at the candidate's commit in their folder: their branch does not have it.
+#[tokio::test]
+async fn a_result_the_user_only_looks_at_is_not_called_merged() {
+    let mut b = Bench::new("ab-look").await;
+    let sha = b.deliver().await;
+    assert!(crate::worktree::git(&b.ws, &["checkout", "-q", "--detach", &sha]).await.ok);
+    let candidate = b.candidate().await;
+    let (phase, keep, told) = {
+        let mut run = b.run.lock().await;
+        merge(&b.state, &mut run, &candidate, &sha).await
+    };
+    assert_eq!((phase, keep, candidate.target_is_at(&sha).await), ("REVIEWED", true, Some(false)), "{told}");
+    assert!(told.contains("尚未合入"), "{told}");
+}
+
+// One file is open in another program, so Git breaks off in the middle: the click must not hide why.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_stop_during_a_merge_that_breaks_off_still_says_what_git_said() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let b = Bench::new("ab-half").await;
+    let opened = b.candidate().await;
+    let exec = opened.execution_path.clone();
+    for name in ["0-new.txt", "a.txt", "z-new.txt"] {
+        std::fs::write(exec.join(name), "member\n").unwrap();
+    }
+    for args in [&["add", "-A"][..], &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "m"][..]] {
+        assert!(crate::worktree::git(&exec, args).await.ok);
+    }
+    let sha = crate::worktree::git(&exec, &["rev-parse", "HEAD"]).await.stdout.trim().to_string();
+    let base = super::super::git_run::Base {
+        workspace: opened.workspace.to_string_lossy().into_owned(),
+        repository: opened.repository.clone(),
+        original_branch: opened.original_branch.clone(),
+        original_sha: opened.original_head.clone(),
+    };
+    let candidate = super::super::git_run::RunIntegration::reconnect(&base, &exec, &opened.candidate_branch, &sha).await.unwrap();
+    let candidate = Arc::new(candidate);
+    b.run.lock().await.integration = Some(candidate.clone());
+    let open = std::fs::OpenOptions::new().read(true).share_mode(1).open(b.ws.join("a.txt")).unwrap();
+    let steps = candidate.hold_steps().await;
+    let work = merging(&b, &sha).await;
+    let click = stopping_all(&b).await;
+    drop(steps);
+    let (phase, _, told) = soon("the merge", work).await.unwrap();
+    drop(open);
+    assert!(phase == "INTERRUPTED" && told.starts_with("本轮已取消，未合入。"), "{told}");
+    assert!(told.contains("a.txt") && told.contains(&candidate.candidate_branch), "what Git said is gone: {told}");
+    assert!(soon("the answer", click).await.unwrap().unwrap().stopped);
+    assert_eq!(candidate.target_is_at(&sha).await, Some(false));
+}
+
+// ---- whom a stop reaches, and what it leaves ----
+
+#[tokio::test]
+async fn a_stop_leaves_the_members_of_other_sessions_alone() {
+    let b = Bench::new("ab-two").await;
+    let registry = b.state.orchestrator.registry();
+    let (own, other) = (Arc::new(Runtime::new(&b.tid, &b.sid, "task1")), Arc::new(Runtime::new("t-other", "another-session", "x")));
+    registry.add_runtime(own.clone());
+    registry.add_runtime(other.clone());
+    assert!(stop_session(&b.state, &b.sid).await.unwrap().stopped);
+    assert!(own.ended() && b.ctl.stops.stopped());
+    assert!(!other.ended() && !*other.abort.borrow(), "a member of another session was stopped too");
+}
+
+// Something of the member may still be writing there.
+#[tokio::test]
+async fn a_task_ended_before_its_exit_is_confirmed_keeps_its_folder() {
+    let mut b = Bench::new("ab-unconfirmed").await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let (state, run, job) = (b.state.clone(), b.run.clone(), b.job.take().unwrap());
+    let work = tokio::spawn(async move {
+        lifecycle_with(&state, run.clone(), job, |_s, _rt, _j, _t, ctx, _x, _p| {
+            let (run, tx) = (run.clone(), tx.clone());
+            async move {
+                let path = ctx.execution_path.clone();
+                std::fs::write(path.join("b.txt"), "half\n").unwrap();
+                let left = exit_confirm::AbandonedInfo {
+                    path: path.to_string_lossy().into_owned(),
+                    reason: "执行器退出后仍有进程存活".into(),
+                    pids: vec![4242],
+                    quarantined: true,
+                };
+                let _ = tx.send((path, run.lock_owned().await)).await;
+                RunOutcome { abandoned: Some(left), ..exited(0) }
+            }
+        })
+        .await
+    });
+    let (path, held) = soon("the member's exit", rx.recv()).await.unwrap();
+    assert_eq!(b.abort().await.unwrap()["status"], "FAILED");
+    drop(held);
+    soon("the worker's end", work).await.unwrap();
+    assert!(path.join("b.txt").exists(), "the folder of a member that may still be at work was removed");
+    let thread = b.thread().await;
+    assert_eq!((&thread["status"], &thread["receipt"]["quarantine"]["pids"]), (&json!("FAILED"), &json!([4242])), "{thread}");
+    assert!(thread["receipt"]["summary"].as_str().unwrap().contains("退出未确认"), "{thread}");
+}
+
+// Stored in between by whoever holds the run: the stop is in it already.
+#[tokio::test]
+async fn what_is_stored_after_a_stop_says_so() {
+    let b = Bench::new("ab-snapshot").await;
+    assert!(b.run.lock().await.snapshot("RUNNING", None).get("cancelled").is_none());
+    assert_eq!(b.ctl.stops.stop(), Phase::Stopped);
+    let run = b.run.lock().await;
+    assert!(!run.cancelled, "not told yet");
+    assert_eq!(run.snapshot("RUNNING", None)["cancelled"], true);
+}
+
+#[tokio::test]
+async fn a_member_stopped_with_the_whole_session_is_marked_as_ended_by_the_user() {
+    let mut b = Bench::new("ab-marked").await;
+    b.state.orchestrator.registry().add_runtime(Arc::new(Runtime::new(&b.tid, &b.sid, "task1")));
+    assert!(stop_session(&b.state, &b.sid).await.unwrap().stopped);
+    let job = b.job.take().unwrap();
+    lifecycle_with(&b.state, b.run.clone(), job, |_s, _rt, _j, _t, _c, _x, _p| async move { panic!("a stopped task was started") }).await;
+    let thread = b.thread().await;
+    assert_eq!((&thread["status"], &thread["reworkReason"]), (&json!("FAILED"), &json!("用户手动终止")), "{thread}");
+}
+
+// One member's CLI crashed (that alone can be taken up again), and the user ended the task that waited for it.
+#[tokio::test]
+async fn a_run_with_an_ended_task_is_not_kept_for_a_relay() {
+    for ended in [false, true] {
+        let b = Bench::new(if ended { "ab-relay-ended" } else { "ab-relay" }).await;
+        {
+            let mut run = b.run.lock().await;
+            run.tasks.push(json!({"id": "task2", "role": "implement", "title": "task-2", "dependsOn": ["task1"]}));
+            run.threads.push(("task2".into(), "t-waiting".into()));
+            for task in ["task1", "task2"] {
+                run.states.insert(task.into(), TaskState::Failed);
+            }
+            let crashed = json!({"id": "a1", "taskId": "task1", "threadId": b.tid, "receipt": "FAILED",
+                "checkpoint": {"kind": "cli-exit", "model": "gpt-5"}});
+            run.attempts_mut().push(crashed);
+        }
+        if ended {
+            b.ctl.stops.end_task("task2");
+        }
+        soon("the run's end", finish(&b.state, b.run.clone())).await;
+        let run = b.stored().await;
+        let expected = if ended { ("BLOCKED", "TASK_ENDED") } else { ("INTERRUPTED", "WORK_INCOMPLETE") };
+        assert_eq!((&run["phase"], &run["blockReason"]), (&json!(expected.0), &json!(expected.1)), "{run}");
+    }
 }

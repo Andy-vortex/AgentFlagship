@@ -613,7 +613,9 @@ impl RunIntegration {
         if sha == self.original_head {
             return Some(false);
         }
-        head(&self.workspace).await.ok().map(|now| now == sha)
+        // The branch itself: HEAD may be at `sha` on another one, or on none.
+        let now = git(&self.workspace, &["rev-parse", "--verify", &self.original_branch]).await;
+        now.ok().map(|now| now.trim() == sha)
     }
 
     /// Keeps `stage` and `publish` waiting while the answer is held.

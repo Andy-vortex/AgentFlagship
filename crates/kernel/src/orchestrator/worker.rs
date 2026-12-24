@@ -147,7 +147,8 @@ impl Runtime {
     pub fn cancel(&self) {
         self.fate.end(|| {});
         self.aborted_by_user.store(true, Ordering::SeqCst);
-        let _ = self.abort.send(true);
+        // Kept also while nobody listens yet: the executor asks for it once its process is there.
+        self.abort.send_replace(true);
     }
 
     #[cfg(test)]

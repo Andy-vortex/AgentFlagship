@@ -97,15 +97,22 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
     };
     if landing.done(landed) {
         run.cancelled = true;
-        return ("INTERRUPTED", true, "本轮已取消，未合入。".into());
+        return ("INTERRUPTED", true, format!("本轮已取消，未合入。{}", note.unwrap_or_default()));
     }
-    if !merged {
+    if !landed {
         return ("REVIEWED", true, format!("主控验收通过，尚未合入。{}", note.unwrap_or_default()));
     }
-    let mut told = "主控验收通过，已合入目标工作区。".to_string();
+    // In the project, whatever failed after it (a hook of the project that takes too long, say).
+    let mut told = if merged {
+        "主控验收通过，已合入目标工作区。"
+    } else {
+        "主控验收通过，已合入目标工作区，但合并之后的步骤没有做完。"
+    }
+    .to_string();
     if stop_missed(state, run) {
         told.push_str(&format!("你点停止的时候，{}", Late::Merged.told()));
     }
+    told.push_str(&note.unwrap_or_default());
     ("PUBLISHED", false, told)
 }
 
