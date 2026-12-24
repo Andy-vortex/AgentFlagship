@@ -109,6 +109,38 @@ function Evidence({item:d}:{item:DeliveryReceipt}) {
   </>;
 }
 
+/** What a write-back did to the user's folder, and the way back. */
+function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
+  const [asking,setAsking] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [note,setNote] = useState('');
+  const connected = useOfficeStore(s=>s.wsStatus === 'connected');
+  const w = d.writeBack;
+  if (!w?.message) return null;
+  const undo = async () => {
+    if (busy || !connected || !w.id) return;
+    setBusy(true);
+    setNote('');
+    try {
+      await apiClient.undoWriteBack(d.sessionId, d.runId, {revision:d.revision, writeBackId:w.id});
+    } catch(e) { setNote(e instanceof Error ? e.message : '没有撤销，请刷新后再试。'); }
+    const state = useOfficeStore.getState();
+    if (state.activeSession?.id === d.sessionId) await state.refreshRecoveries();
+    setBusy(false);
+    setAsking(false);
+  };
+  return <section aria-label="写回结果" className="rounded-md bg-ao-subtle p-2 space-y-1">
+    <p className="whitespace-pre-line text-ao-primary">{w.message}</p>
+    {w.undo?.message && <p>{w.undo.message}</p>}
+    {note && <p role="alert" className="text-amber-700 dark:text-amber-400">{note}</p>}
+    {w.undoAvailable && (asking
+      ? <p>把这些文件恢复成写回之前的内容？你写回以后又改过的文件不会动。
+          <button className={button} disabled={busy} onClick={()=>setAsking(false)}>取消</button>
+          <button className={primary} disabled={busy || !connected} onClick={()=>void undo()}>{busy?'正在撤销…':'确认撤销'}</button></p>
+      : <button className={button} disabled={!connected} onClick={()=>setAsking(true)}>撤销这次写回</button>)}
+  </section>;
+}
+
 export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const [checking,setChecking] = useState(false);
   const [note,setNote] = useState('');
@@ -152,6 +184,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
         ))}
       </div>
       <p>{d.quality?.state==='conflict'?'主控参与过执行，未调用复核模型，也没有合入。':hint}</p>
+      <WriteBackResult item={d}/>
       {d.quality && <QualityMatrix key={d.quality.sha} report={d.quality} runId={d.runId} required={d.authorized}/>}
       {d.usage && <UsageCard usage={d.usage}/>}
       <Evidence item={d}/>

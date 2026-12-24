@@ -172,7 +172,7 @@ section 7.
 
 | # | item | TypeScript | Rust | test |
 |---|---|---|---|---|
-| D1 | plan approval phrase ("确认方案" etc.) approves the one pending card | ops-directives.ts:172 | same | flow-run |
+| D1 | plan approval phrase ("确认方案" etc.) approves the one pending card | ops-directives.ts:172 | same for Git projects; for a local folder project (Rust only) the phrase is answered with a system message that points to the card | local-approval |
 | D2 | `/plan` and plan-only phrases wait for approval | planning-intent.ts | same | flow-plan |
 | D3 | light chat answered directly by the supervisor (CLI or API), streamed into an `EXECUTION_FEEDBACK` message, session `COMPLETED` | ops-directives.ts:326 | differs: an API supervisor's answer arrives whole as one delta (TS streams it) | parity, flow-answers |
 | D4 | status question answered directly, with the deterministic task report as fallback | ops-directives.ts:401, session-memory.ts | same | parity, `memory::tests` (report against the TS fixture) |

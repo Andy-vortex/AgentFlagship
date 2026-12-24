@@ -1,6 +1,6 @@
 // Local folder projects: a folder that is not a Git repository, opened as a project through an
-// internal copy the kernel keeps in its data folder. The user's folder is only read; members work
-// on the copy. Types and lists only, no imports. Contract: docs/kernel-contract/openapi.yaml
+// internal copy the kernel keeps in its data folder. Members work on the copy; the user's folder is
+// only written by a write-back the user approved (`WriteBack` in delivery.ts). Types and lists only, no imports. Contract: docs/kernel-contract/openapi.yaml
 // (`/api/local-projects`), the event in ws.md. Times are Unix epoch milliseconds, sizes are bytes,
 // paths inside the folder are relative with `/` and a folder ends in `/`.
 
@@ -28,6 +28,8 @@ export const LOCAL_PROJECT_ERROR_CODES = [
   /** The question was answered already, replaced by a newer scan, or belongs to another project. */
   'LOCAL_PROJECT_ASK_GONE',
   'LOCAL_PROJECT_DELETE_FAILED',
+  /** Results wait that were never written back; the message names them. Delete with `discardUnmerged=true`. */
+  'LOCAL_PROJECT_UNMERGED',
   'LOCAL_FOLDER_IS_GIT',
   'GIT_MISSING',
 ] as const;

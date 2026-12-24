@@ -8,9 +8,13 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::delivery::{self, Reason, Verdict};
+use super::git_run::RunIntegration;
 use super::managed::{Run, get_thread, persist, persist_logged};
 use super::review::{self, ReviewInput};
 use super::text::js_head;
+use crate::local::publish::{self, Landing};
+use crate::local::settle;
+use crate::local::work::LOCAL_FOLDER;
 use crate::org::effective::Applied;
 use crate::server::Shared;
 use crate::{consent, util};
@@ -19,6 +23,34 @@ use super::finish::requeue;
 
 fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
+}
+
+fn is_local(run: &Run) -> bool {
+    run.evidence.get("targetKind") == Some(&json!(LOCAL_FOLDER))
+}
+
+/// The end of a passed run on a local folder: its phase and what the user is told. Only a plan the user
+/// approved themself is written into their folder here. One that started by itself (a session without
+/// plan approval) waits for their click in the recovery list, whatever the session is set to.
+pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunIntegration) -> (&'static str, String) {
+    if run.evidence.get("userApproved") != Some(&json!(true)) {
+        let told = "主控验收通过，还没有写回你的文件夹：这个方案没有经过你批准，写回要你点头。请在恢复区点“写回文件夹”确认。";
+        return ("REVIEWED", told.into());
+    }
+    persist_logged(state, run, "PUBLISHING").await;
+    let mut stored = run.snapshot("PUBLISHING", None);
+    stored["runId"] = json!(run.run_id);
+    let (phase, record) = match publish::land(state, integration, &stored, false, || run.aborted()).await {
+        Landing::Done(record) => ("PUBLISHED", record),
+        Landing::Waiting(record) if record["state"] == "stopped" => ("INTERRUPTED", record),
+        Landing::Waiting(record) => ("REVIEWED", record),
+    };
+    // Cancelled while it was written. A kernel that shuts down stops too, but takes nothing back.
+    let cancelled = run.aborted() && !state.orchestrator.shutting_down();
+    let record = if cancelled { settle::cancelled(record) } else { record };
+    let told = format!("主控验收通过。{}", record["message"].as_str().unwrap_or_default());
+    run.evidence.insert("writeBack".into(), record);
+    (phase, told)
 }
 
 /// Who gives the supervisor's verdict.
@@ -512,6 +544,10 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         // Asked last before the merge, of the record and the organization as they are now.
         run.evidence.insert("blockReason".into(), json!(reason));
         result = format!("主控验收后又核对了一次组织架构，候选已保留，未合入。{why}");
+    } else if reviewed && run.allow_auto_publish && is_local(run) {
+        run.evidence.insert("publishIntent".into(), json!(sha));
+        (phase, result) = write_back(state, run, &integration).await;
+        keep = phase != "PUBLISHED";
     } else if reviewed && run.allow_auto_publish {
         run.evidence.insert("publishIntent".into(), json!(sha));
         persist_logged(state, run, "PUBLISHING").await;
@@ -525,7 +561,11 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         };
     } else if reviewed {
         phase = "REVIEWED";
-        result = if run.evidence.get("resumed") == Some(&json!(true)) {
+        result = if is_local(run) && run.evidence.get("resumed") == Some(&json!(true)) {
+            "主控验收通过，还没有写回你的文件夹。请在恢复区点“写回文件夹”确认。"
+        } else if is_local(run) {
+            "主控验收通过。直接点名成员做的改动不会写回你的文件夹；需要写回的话，请把同样的要求发给主控，批准方案后再执行。"
+        } else if run.evidence.get("resumed") == Some(&json!(true)) {
             "主控验收通过，等待单独确认合入。"
         } else {
             "主控验收通过；本次派发未授权自动合入。"

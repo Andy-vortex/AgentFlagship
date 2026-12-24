@@ -176,17 +176,17 @@ async fn nothing_moves_the_copy_while_somebody_holds_the_project() {
     // Seen from this process, from another one, and by the two that do not wait.
     let other = other_process(&f);
     for state in [&f.state, &other] {
-        assert_eq!(work::claim(state, &project).await.unwrap_err().code, Some("LOCAL_PROJECT_IN_USE"));
+        assert_eq!(work::claim(state, &project, false).await.unwrap_err().code, Some("LOCAL_PROJECT_IN_USE"));
     }
     assert!(lock::project(&f.data, &project.id).unwrap().is_none(), "the file half");
     assert!(work::turn(&project.mirror_path).try_lock().is_err(), "the half in this process");
     assert!(tokio::time::timeout(Duration::from_secs(1), work::hold(&f.state, &folder)).await.is_err(), "a second hold beside the first");
     drop(held);
-    drop(work::claim(&other, &project).await.unwrap());
+    drop(work::claim(&other, &project, false).await.unwrap());
 
     // Held by a process this one knows nothing about.
     let foreign = lock::project(&f.data, &project.id).unwrap().unwrap();
-    assert!(work::claim(&f.state, &project).await.is_err());
+    assert!(work::claim(&f.state, &project, false).await.is_err());
     assert!(tokio::time::timeout(Duration::from_secs(1), work::hold(&f.state, &folder)).await.is_err());
     drop(foreign);
     assert!(work::hold(&f.state, &folder).await.unwrap().is_some());
@@ -209,7 +209,7 @@ async fn a_run_in_another_process_keeps_the_copy_where_it_is() {
     f.card("plan_a", json!({})).await;
     let refused = f.approve("plan_a").await.unwrap_err();
     assert!(refused.contains("还有一轮任务没结束"), "{refused}");
-    assert!(work::claim(&f.state, &project).await.is_err(), "refresh and delete");
+    assert!(work::claim(&f.state, &project, false).await.is_err(), "refresh and delete");
     assert_eq!(f.head().await, head);
 
     let (run, ctl) = other.orchestrator.registry().run("run_mcp").unwrap();
@@ -404,7 +404,7 @@ async fn a_planning_reads_the_copy_and_says_when_it_is_old() {
     let planning = work::planning(&f.state, &folder).await.unwrap();
     assert_eq!(PathBuf::from(&planning.folder), f.mirror);
     let note = planning.note.unwrap();
-    assert!(note.contains("内部副本") && note.contains("还有一轮任务没结束"), "{note}");
+    assert!(note.contains("程序里保存的那一份") && note.contains("还有一轮任务没结束"), "{note}");
     assert_eq!(f.head().await, head);
 
     std::fs::write(f.user.join("说明.txt"), "规划前改的\n").unwrap();
@@ -419,5 +419,42 @@ async fn a_planning_reads_the_copy_and_says_when_it_is_old() {
     // Any other folder is read where it is.
     let plain = f.data.to_string_lossy().into_owned();
     assert_eq!(work::planning(&f.state, &plain).await.unwrap().folder, plain);
+    f.end().await;
+}
+
+// The code tools an orchestrator's MCP server offers read the copy too (L4b acceptance, advice 1).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mcp_code_tools_read_the_copy() {
+    let f = Fixture::new("l6-mcp").await;
+    let folder = f.user.to_string_lossy().into_owned();
+    std::fs::write(f.user.join("kept.ts"), "export function inTheCopy() { return 1; }\n").unwrap();
+    work::planning(&f.state, &folder).await.unwrap();
+    std::fs::write(f.user.join("later.ts"), "export function onlyInTheFolder() { return 2; }\n").unwrap();
+    let sid = f.session.clone();
+    f.state
+        .db
+        .call(move |conn| {
+            for tool in ["get_repo_map", "find_symbol", "read_symbol_body"] {
+                let id = format!("mcp:{tool}");
+                let all = super::plugins::catalog(conn, &sid, &[])?.unwrap();
+                let item = all["items"].as_array().unwrap().iter().find(|i| i["id"] == json!(id)).unwrap();
+                let grant = json!({"id": id, "enabled": true, "revision": item["revision"], "confirmed": true});
+                super::plugins::change(conn, &sid, &grant, &[])?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let call = async |tool: &str, mut args: Value| {
+        args["session_id"] = json!(f.session);
+        crate::mcp::tools::call(&f.state, tool, args).await.map(|v| v.to_string()).unwrap_or_else(|e| e.message)
+    };
+    let map = call("get_repo_map", json!({})).await;
+    assert!(map.contains("kept.ts") && !map.contains("later.ts"), "{map}");
+    let found = call("find_symbol", json!({"query": "onlyInTheFolder"})).await;
+    assert!(!found.contains("later.ts"), "{found}");
+    assert!(call("read_symbol_body", json!({"file_path": "kept.ts"})).await.contains("inTheCopy"));
+    let body = call("read_symbol_body", json!({"file_path": "later.ts"})).await;
+    assert!(!body.contains("return 2"), "{body}");
     f.end().await;
 }

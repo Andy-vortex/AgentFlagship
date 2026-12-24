@@ -1,0 +1,80 @@
+//! Who may write into a user's folder, read from the sources, and the words of a write-back.
+
+use std::path::Path;
+
+use super::*;
+
+/// Every source file of the kernel but the tests: its path with `/`, and its code.
+fn sources() -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (mut out, mut stack) = (Vec::new(), vec![root.clone()]);
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let rel = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+            if path.is_dir() {
+                stack.push(path);
+            } else if rel.ends_with(".rs") && !rel.ends_with("tests.rs") && !rel.contains("/tests/") {
+                out.push((rel, fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    out
+}
+
+fn calling(what: &str) -> Vec<String> {
+    let mut found: Vec<String> = sources().into_iter().filter(|(_, text)| text.contains(what)).map(|(rel, _)| rel).collect();
+    found.sort();
+    found
+}
+
+// Only the user writes into their folder: the end of a run whose plan they approved, and their click.
+// A new caller has to be argued for here.
+#[test]
+fn only_an_approved_run_and_the_users_click_write_back() {
+    assert_eq!(calling("publish::land("), ["orchestrator/batch_review.rs", "orchestrator/recovery_ops.rs"]);
+    assert_eq!(calling("undo::undo("), ["orchestrator/recovery_ops.rs"]);
+    assert_eq!(calling("undo_write_back("), ["orchestrator/recovery_ops.rs", "run_routes.rs"]);
+    assert_eq!(calling("recovery_ops::confirm("), ["run_routes.rs"]);
+    let marks: Vec<String> = calling("\"userApproved\"");
+    assert_eq!(marks, ["orchestrator/approve.rs", "orchestrator/batch_review.rs", "orchestrator/dispatch.rs"]);
+    // The writer itself is used by these two and nobody else.
+    let writers: Vec<String> = calling("writer(").into_iter().filter(|rel| rel.starts_with("local/")).collect();
+    assert_eq!(writers, ["local/publish.rs", "local/undo.rs"]);
+}
+
+#[test]
+fn a_write_back_is_summed_up_in_words() {
+    let file = |before: bool, after: bool| Recorded {
+        rel: "a".into(),
+        before: before.then(|| (MODE_FILE, String::new())),
+        after: after.then(|| (MODE_FILE, String::new())),
+    };
+    let mut all = vec![file(true, true); 5];
+    all.extend(vec![file(false, true); 2]);
+    assert_eq!(summary(&all), "已写回你的文件夹：改了 5 个文件、新建 2 个。");
+    assert_eq!(summary(&[file(true, false)]), "已写回你的文件夹：删除 1 个文件。");
+    assert!(summary(&[]).contains("没有需要写的"));
+}
+
+// The contract knows no `conflicts: null`; a client would take it for a broken answer.
+#[test]
+fn what_is_shown_has_no_field_that_the_record_has_not() {
+    let record = serde_json::json!({"state": "writing", "at": 1, "message": ""});
+    assert_eq!(super::shown(&record), record);
+    let conflict = serde_json::json!({"state": "conflict", "conflicts": [{"path": "a", "text": "b", "hash": "c"}]});
+    assert_eq!(super::shown(&conflict)["conflicts"], serde_json::json!([{"path": "a", "text": "b"}]));
+}
+
+// What the record names is all there is to tell the user of later.
+#[test]
+fn no_name_is_left_off_the_record() {
+    let all: Vec<String> = (0..520).map(|n| format!("{n}.txt")).collect();
+    let theirs =
+        Theirs { kept: all.clone(), rescued: all.iter().map(|rel| (rel.clone(), PathBuf::from(rel))).collect(), ..Theirs::default() };
+    let mut record = waiting("restored", String::new());
+    theirs.list(&mut record);
+    assert_eq!((&record["kept"], &record["rescued"]), (&json!(all), &json!(all)));
+    assert_eq!(Theirs::of(&record), theirs);
+    assert_eq!(unfinished_stuck("wb-1", &all)["notRestored"], json!(all));
+}
