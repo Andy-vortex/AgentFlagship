@@ -336,6 +336,37 @@ def verify_folder_states(page, url, temp, width):
     expect(confirm).to_be_enabled()
     page.keyboard.press('Enter')
     assert not confirm.evaluate('(b)=>b===document.activeElement'),'the approve button kept the focus while it was asked'
+    # Not lost on the page either: on the group of the notice and the buttons, from where Tab comes to the approve button.
+    group=page.get_by_role('group',name='确认这个方案')
+    expect(group).to_be_focused()
+    page.screenshot(path=str(out/f'local-plan-asked-again-{width}.png'))
+    page.keyboard.press('Tab')
+    expect(confirm).to_be_focused()
+    # Enter goes down while the button is off and is still down when it is back.
+    mode['now']='hold'
+    changed()
+    expect(confirm).to_be_disabled()
+    expect(group).to_be_focused()
+    page.keyboard.down('Enter')
+    answer('git')
+    expect(confirm).to_be_enabled()
+    confirm.focus()
+    for _ in range(3): page.keyboard.down('Enter')
+    page.keyboard.up('Enter')
+    # A button that is off while it saves, anywhere else: the focus waits on the nearest place with a name, and Tab goes on from the button.
+    page.evaluate('''()=>{ const box=document.createElement('section'); box.id='saving'; box.setAttribute('aria-label','保存示例');
+        box.innerHTML='<button>前</button><button>保存</button><button>后</button>'; document.body.prepend(box); }''')
+    saving=page.locator('#saving')
+    for key,name in (('Tab','后'),('Shift+Tab','前')):
+        save=saving.get_by_role('button',name='保存',exact=True)
+        save.focus()
+        save.evaluate('(b)=>{ b.disabled=true; }')
+        expect(saving).to_be_focused()
+        save.evaluate('(b)=>{ b.disabled=false; }')
+        expect(saving).to_be_focused()
+        page.keyboard.press(key)
+        expect(saving.get_by_role('button',name=name,exact=True)).to_be_focused()
+    saving.evaluate('(box)=>box.remove()')
     mode['now']='ok'
     changed()
     expect(notice).to_contain_text('直接写进你的文件夹')
