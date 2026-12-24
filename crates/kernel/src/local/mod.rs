@@ -24,6 +24,8 @@ pub mod work;
 pub(crate) mod writeback;
 
 #[cfg(test)]
+mod small_model_tests;
+#[cfg(test)]
 mod tests;
 
 use std::path::{Path, PathBuf};
