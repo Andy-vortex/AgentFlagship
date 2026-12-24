@@ -114,6 +114,7 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
     let agents = state.agents(Some(supervisor.clone())).await.unwrap_or_default();
     let supervisor_name = display_name(&agents, &supervisor);
     let sup = supervisor.clone();
+    let target = crate::local::work::card_target(state, session["workspacePath"].as_str().unwrap_or_default()).await;
     let offered = state
         .db
         .call(move |conn| {
@@ -125,7 +126,10 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
             if messages.iter().any(|m| m["planPayload"]["previousPlanId"] == pid.as_str()) {
                 return Ok(None);
             }
-            let Some(next) = next_payload(&plan, &pid, &sha).map_err(|e| ApiError::conflict(e, None))? else { return Ok(None) };
+            let Some(mut next) = next_payload(&plan, &pid, &sha).map_err(|e| ApiError::conflict(e, None))? else { return Ok(None) };
+            if let Some(next) = next.as_object_mut() {
+                next.extend(target);
+            }
             if let Some(origin) = next["originMessageId"].as_str() {
                 let found = repo::get_message(&tx, origin)?;
                 if !found.is_some_and(|m| m["sessionId"] == sid.as_str() && m["type"] == "USER_TEXT") {

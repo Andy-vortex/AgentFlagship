@@ -21,7 +21,7 @@ use super::{routing, runs, worker};
 use crate::local::work;
 use crate::org::effective::{self, Way};
 use crate::server::Shared;
-use crate::{repo, util};
+use crate::{logging, repo, util};
 
 /// A task row a recovery resumes from (`RecoveryPreview.tasks`).
 #[derive(Debug, Clone, Default)]
@@ -131,6 +131,10 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     }
     if local.is_some() {
         evidence.insert("targetKind".into(), json!(work::LOCAL_FOLDER));
+        // A resumed run is written back by a click of its own (`allow_auto_publish` is off).
+        if snapshot["userApproved"] == true && opts.recovery.is_none() {
+            evidence.insert("userApproved".into(), json!(true));
+        }
     }
     if snapshot.is_null() {
         let ids = sorted.iter().map(|t| t["id"].as_str().unwrap_or_default().to_string());
@@ -199,7 +203,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         let reuse = row.as_ref().is_some_and(|r| r.reuse);
         let fresh = row.as_ref().is_some_and(|r| r.attempts == 0);
         let snapshot_for_tx = if recovering { None } else { Some(()) };
-        let (thread, saved) = {
+        let created = {
             let run_view = &*run;
             let mut preview = run_view.snapshot("PREPARING", None);
             let tx_input = input.clone();
@@ -238,9 +242,21 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
                     Ok((thread, saved))
                 })
                 .await
-                .map_err(|e| e.message)?
         };
-        let _ = saved;
+        let (thread, _) = match created {
+            Ok(created) => created,
+            Err(e) => {
+                // Nothing was started: the run must not stay registered as one that works. Its record
+                // becomes one the user can continue or end.
+                let rid = opts.run_id.clone();
+                if let Err(e) = state.db.call(move |conn| runs::mark_unstarted(conn, &rid)).await {
+                    logging::error("RUN", "没有开始的运行未能记为中断", json!({"runId": opts.run_id, "error": e.message}));
+                }
+                ctl.reported();
+                registry.remove(&opts.run_id);
+                return Err(e.message);
+            }
+        };
         effective::leave_to_record(&mut run.evidence);
         let tid = thread["id"].as_str().unwrap_or_default().to_string();
         if row.as_ref().is_some_and(|r| r.checkpoint)

@@ -14,6 +14,11 @@ use crate::server::{AppState, Hub};
 
 static LIMITS: LazyLock<Mutex<HashMap<PathBuf, Thresholds>>> = LazyLock::new(Mutex::default);
 
+/// `DELETE /api/local-projects/{id}`, for tests of what else goes on in a project.
+pub async fn delete_project(state: &Shared, id: &str, discard: bool) -> Result<(), String> {
+    delete(state.clone(), id.to_string(), discard).await.map(|_| ()).map_err(|e| format!("{:?} {}", e.code, e.message))
+}
+
 /// The size tiers `jobs` uses for this folder in a test; `None` means the real ones.
 pub fn limits_for(root: &Path) -> Option<Thresholds> {
     LIMITS.lock().unwrap().get(root).copied()
@@ -822,3 +827,77 @@ fn a_stored_size_and_the_sync_commits_belong_to_one_project() {
 
 #[path = "refresh_tests.rs"]
 mod refresh;
+
+// axum drops a handler when its client goes away: what it began must still end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_ends_after_its_window_closed() {
+    let mut w = world("delete-gone").await;
+    let user = util::test_dir("local-routes-delete-gone-user");
+    put(&user, "a.txt", b"a");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    {
+        let mut handler = std::pin::pin!(remove(State(w.state.clone()), UrlPath(id.clone()), Query(HashMap::new())));
+        loop {
+            tokio::select! {
+                biased;
+                event = w.events.recv() => if event.unwrap()["project"]["status"] == "DELETING" { break },
+                _ = &mut handler => panic!("answered before it told that it deletes"),
+            }
+        }
+    }
+    let gone = async { while !w.events.recv().await.unwrap()["project"].is_null() {} };
+    tokio::time::timeout(Duration::from_secs(30), gone).await.expect("the deletion stopped halfway");
+    let (_, list) = w.send("GET", "/api/local-projects", Value::Null).await;
+    assert_eq!(list["projects"], json!([]));
+    assert!(!w.data.join("local").join(&id).exists());
+    assert_eq!(fs::read(user.join("a.txt")).unwrap(), b"a");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_registered_as_the_window_closes_is_still_imported() {
+    let w = world("create-gone").await;
+    // Dropped after its first, second, ... wake-up, until one attempt gets to its answer.
+    for polls in 1.. {
+        let user = util::test_dir(&format!("local-routes-create-gone-{polls}"));
+        put(&user, "a.txt", b"a");
+        let body = json!({ "path": user.to_string_lossy(), "consent": { "accepted": true, "textHash": HASH } });
+        let mut left = polls;
+        let answered = {
+            let mut handler = std::pin::pin!(create(State(w.state.clone()), HeaderMap::new(), Body::from(body.to_string())));
+            std::future::poll_fn(|cx| {
+                left -= 1;
+                match handler.as_mut().poll(cx) {
+                    std::task::Poll::Ready(_) => std::task::Poll::Ready(true),
+                    std::task::Poll::Pending if left == 0 => std::task::Poll::Ready(false),
+                    std::task::Poll::Pending => std::task::Poll::Pending,
+                }
+            })
+            .await
+        };
+        // Registering again is what the user would try; one of the two must bring the folder in.
+        let (status, _) = w.create(&user, Value::Null).await;
+        assert!(matches!(status, 202 | 409), "{status}");
+        let path = registry::normalize(&user).to_string_lossy().into_owned();
+        // Stuck is a project that nobody works on and that is not ready. How long an import takes says
+        // nothing about that: it starts a dozen `git`, and on a busy machine each takes its time.
+        let mut idle = std::time::Instant::now();
+        loop {
+            let (_, list) = w.send("GET", "/api/local-projects", Value::Null).await;
+            let row = list["projects"].as_array().unwrap().iter().find(|p| p["path"] == json!(path)).cloned().unwrap_or(Value::Null);
+            if row["status"] == "READY" {
+                break;
+            }
+            assert_ne!(row["status"], "FAILED", "after {polls} polls: {row}");
+            if row["id"].as_str().is_some_and(|id| jobs::live(id).running.is_some()) {
+                idle = std::time::Instant::now();
+            }
+            assert!(idle.elapsed() < Duration::from_secs(30), "stuck after {polls} polls: {row}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if answered {
+            assert!(polls > 1);
+            return;
+        }
+    }
+}

@@ -12,6 +12,8 @@ import type { Placement } from '../logic/furniture.ts';
 import type { Quality } from '../logic/quality.ts';
 import type { Rect, TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
+import type { HabitId } from '../logic/habits.ts';
+import type { RoutineAct, RoutineProp } from '../logic/routine.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
 import { Confetti } from './Confetti';
 import { DetailDriver } from './DetailDriver';
@@ -19,6 +21,8 @@ import { Lights } from './Lights';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
 import { Room, type DeskView } from './Room';
+import { HabitTokens, RoutineProps } from './RoutineProps';
+import { SwingRide } from './SwingRide';
 import { WALL_H } from './instancing.ts';
 import { roomPalette, type RoomTheme } from './palette.ts';
 import { SceneContext, SceneRuntime, useSceneRuntime } from './sceneContext';
@@ -30,6 +34,9 @@ export interface ScenePerson {
   working: boolean;
   /** Carries a folder to a colleague (logic/handoff.ts, block WU6). */
   carrying?: boolean;
+  /** What the body does where it is, and what is in the right hand for it (logic/routine.ts, block U8). */
+  act?: RoutineAct;
+  prop?: RoutineProp;
 }
 
 export interface OfficeCanvasProps {
@@ -38,6 +45,8 @@ export interface OfficeCanvasProps {
   desks: readonly DeskView[];
   pieces: ReadonlyArray<{ id: string; model: string; at: Placement; scale: number }>;
   light: LightState;
+  /** The little habit of each member (logic/habits.ts): one small thing on their desk. */
+  habits: ReadonlyMap<string, HabitId>;
   /** What is put up in the room, and the sky outside the windows (block U3). */
   decor: OfficeDecor;
   sky: SkyState;
@@ -438,6 +447,9 @@ function SceneRoot(props: OfficeCanvasProps) {
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
+      <RoutineProps people={props.people} />
+      <SwingRide places={props.plan.facilities} />
+      <HabitTokens desks={props.desks} habits={props.habits} evening={props.light.lamps > 0.5} />
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />

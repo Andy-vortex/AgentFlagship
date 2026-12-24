@@ -329,6 +329,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     payload.insert("revisionCount".into(), json!(0));
     payload.insert("feedbackHistory".into(), json!([]));
     put_thinking(&mut payload, &p.assessment, &p.routes);
+    let folder = current.as_ref().map(|s| str_of(s, "workspacePath")).unwrap_or_default();
+    payload.extend(crate::local::work::card_target(state, &folder).await);
     if !awaiting {
         payload.insert("runId".into(), json!(format!("run_{plan_id}")));
     }

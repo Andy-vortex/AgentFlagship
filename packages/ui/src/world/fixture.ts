@@ -202,7 +202,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
 
   function defaultProfile(agentId: string): WorldMemberProfile {
     return {
-      agentId, displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '',
+      agentId, displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '', habit: '',
       equipment: {}, revision: 0, updatedAt: null, known: true,
     };
   }
@@ -415,6 +415,11 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       const text = cleanText(body.catchphrase, 'catchphrase');
       if (text === null) return fail(400, 'INVALID_MEMBER_PROFILE', '口头禅最多 20 字，单行');
       next.catchphrase = text;
+    }
+    if (body.habit !== undefined) {
+      const text = cleanText(body.habit, 'habit');
+      if (text === null) return fail(400, 'INVALID_MEMBER_PROFILE', '小习惯最多 20 字，单行');
+      next.habit = text;
     }
     if (!memberExists(agentId)) return fail(404, 'MEMBER_NOT_FOUND', '没有这个成员');
     const stored = profiles.get(agentId) ?? defaultProfile(agentId);
