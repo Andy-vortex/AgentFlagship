@@ -111,16 +111,18 @@ test('H10: the door leaf hangs in the doorway, swings into the room along its le
 test('H11: a member carrying a folder shows no lunch Zz chip, and the tag says 送文件夹', () => {
   const resting = (id: string) => ({ id, activity: 'resting', isSupervisor: false, mentionName: id, toolName: id, line: null, doing: '', detail: null }) as unknown as OfficeMember;
   const team = [resting('a'), resting('b')];
-  assert.deepEqual(persistentMoods(team, LUNCH.from, []), [{ memberId: 'a', mood: 'lunch' }, { memberId: 'b', mood: 'lunch' }]);
-  assert.deepEqual(persistentMoods(team, LUNCH.from, [], new Set(['a'])), [{ memberId: 'b', mood: 'lunch' }], 'a is on its way, not resting');
+  assert.deepEqual(persistentMoods(team, LUNCH.from, [], new Set(), new Set(['a', 'b'])), [{ memberId: 'a', mood: 'lunch' }, { memberId: 'b', mood: 'lunch' }]);
+  assert.deepEqual(persistentMoods(team, LUNCH.from, [], new Set(['a']), new Set(['a', 'b'])), [{ memberId: 'b', mood: 'lunch' }], 'a is on its way, not resting');
   assert.equal(HANDOFF_TAG_LABEL, '送文件夹');
   const tags = read('../../src/office3d/ui/TagLayer.tsx');
-  assert.match(tags, /const bubbles = useBubbles\(members, carrying\);/);
+  assert.match(tags, /const bubbles = useBubbles\(members, carrying, asleep\);/);
   assert.match(tags, /\{errand \? \(/);
-  assert.match(read('../../src/office3d/hooks/useBubbles.ts'), /persistentMoods\(members, minutes, state\.active, carrying\)/);
+  assert.match(read('../../src/office3d/hooks/useBubbles.ts'), /persistentMoods\(members, minutes, state\.active, carrying, asleep\)/);
   const view = read('../../src/office3d/Office3DView.tsx');
   assert.match(view, /scenePeople\.filter\(p => p\.carrying\)/);
   assert.match(view, /carrying=\{carrying\}/);
+  assert.match(view, /asleep=\{asleep\}/);
+  assert.match(view, /scenePeople\.filter\(p => p\.act && SLEEPING_ACTS\.has\(p\.act\)\)/);
   assert.match(view, /doorOpen=\{doorOpen\}/);
 });
 

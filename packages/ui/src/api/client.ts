@@ -41,10 +41,12 @@ import type {
   TestProviderResult,
   UpdateModelRoutingPolicyRequest,
   UpdateSessionRequest,
+  UndoWriteBackRequest,
   UploadAttachmentResponse,
   UpsertMemoryRequest,
   UpsertProviderRequest,
   UpsertSkillRequest,
+  WriteBack,
 } from '@agent-office/shared';
 import type {
   DecideWorkspaceCommandsRequest,
@@ -271,6 +273,9 @@ export const apiClient = {
     return requestJson('/api/deliveries/pending', { cache: 'no-store' });
   },
 
+  undoWriteBack(sessionId: string, runId: string, body: UndoWriteBackRequest): Promise<{ok:true;duplicate:boolean;writeBack:WriteBack}> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/deliveries/${encodeURIComponent(runId)}/undo`, { method: 'POST', body: JSON.stringify(body) });
+  },
   checkDelivery({sessionId,runId,revision,candidate}: DeliveryReceipt): Promise<{ok:true;duplicate:boolean}> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/deliveries/${encodeURIComponent(runId)}/check`, {
       method: 'POST', body: JSON.stringify({revision,candidate}),

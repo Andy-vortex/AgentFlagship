@@ -101,25 +101,35 @@ jobs:
   # Its checks run as two kinds of job, so that no job comes near the 30-minute limit (one job
   # doing all of them was cancelled at 30 minutes on windows-2025 again and again, and a cancelled
   # job is neither a pass nor a failure):
-  #   rust-kernel (<os>)                          fmt, clippy, the unit tests of crates/kernel and
-  #                                               crates/contain. One job per OS.
+  #   rust-kernel (<os>[, <shard>])               fmt, clippy, the unit tests of crates/kernel and
+  #                                               crates/contain. One job on ubuntu and on macOS;
+  #                                               windows-2025 runs the tests of crates/kernel in
+  #                                               shards, and everything else in its core shard.
+  #                                               SHARDS in scripts/kernel-unit.mjs says what each
+  #                                               shard holds; every test must be in exactly one.
   #   rust-kernel-conformance (<os>, <i>/<n>)     builds the release binary and runs part i of n of
   #                                               the black-box files (pnpm test:kernel-rs --shard).
   #                                               ubuntu and macOS run all files in one part (1/1);
   #                                               windows-2025 runs seven parts, split by the time
   #                                               each file takes there (FILE_SECONDS in
   #                                               scripts/kernel-rs.mjs).
-  # The Rust kernel is green on an OS only when rust-kernel (<os>) and every
+  # The Rust kernel is green on an OS only when every rust-kernel (<os>...) and every
   # rust-kernel-conformance (<os>, ...) part are success. A part that fails names its files in the
   # log ("shard i/n: ..."); `node scripts/kernel-rs.mjs --only <file>` runs one of them locally.
   rust-kernel:
+    name: rust-kernel (${{ matrix.os }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-24.04
-          - ${{ inputs.macos || 'macos-15-intel' }}
-          - windows-2025
+        include:
+          - os: ubuntu-24.04
+          - os: ${{ inputs.macos || 'macos-15-intel' }}
+          - os: windows-2025
+            shard: core
+          - os: windows-2025
+            shard: local
+          - os: windows-2025
+            shard: local-runs
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -155,19 +165,41 @@ jobs:
       # Downloaded crates and the debug build of the dependencies, keyed by Cargo.lock and the
       # toolchain. A stale or missing cache only makes the build slower.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !matrix.shard || matrix.shard == 'core' }}
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target
           key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      # Only the core shard builds the clippy half of it, so the other shards never save one without.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ matrix.shard && matrix.shard != 'core' }}
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - if: ${{ !matrix.shard || matrix.shard == 'core' }}
+        run: cargo fmt --all --check
+      - if: ${{ !matrix.shard || matrix.shard == 'core' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
       # The fault-injection feature only exists for tests/fatal_exit.rs; a release build with it does not compile.
-      - run: cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings
-      - run: cargo test --locked -p agentflagship-kernel
-      - run: cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit
-      - run: cargo test --locked -p contain
+      - if: ${{ !matrix.shard || matrix.shard == 'core' }}
+        run: cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings
+      - name: Check that every kernel test is in exactly one shard
+        if: runner.os == 'Linux'
+        run: node scripts/kernel-unit.mjs --check
+      - if: ${{ !matrix.shard }}
+        run: cargo test --locked -p agentflagship-kernel
+      # Makes the same check on the tests of this system first.
+      - if: ${{ matrix.shard }}
+        run: node scripts/kernel-unit.mjs --shard ${{ matrix.shard }}
+      - if: ${{ !matrix.shard || matrix.shard == 'core' }}
+        run: cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit
+      - if: ${{ !matrix.shard || matrix.shard == 'core' }}
+        run: cargo test --locked -p contain
 
   rust-kernel-conformance:
     name: rust-kernel-conformance (${{ matrix.os }}, ${{ matrix.shard }})

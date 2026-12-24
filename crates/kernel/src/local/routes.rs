@@ -4,12 +4,13 @@
 //! MCP tool reaches it: they get neither the session token nor a function that calls it
 //! (`routes_tests.rs` reads the sources to hold that).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path as UrlPath, State};
+use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -20,9 +21,9 @@ use super::registry::{self, Consent, LocalProject, RegistryError, Status};
 use super::rules::Rules;
 use super::scan::UserApproval;
 use super::view::Problem;
-use super::{ProjectKind, files, view, volume};
+use super::{ProjectKind, files, settle, view, volume, work};
 use crate::error::{ApiError, ApiResult};
-use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body};
+use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body, to_the_end};
 use crate::{logging, util, worktree};
 
 const GIT_CHECK_LIMIT: Duration = Duration::from_secs(8);
@@ -50,6 +51,17 @@ fn not_found() -> ApiError {
 async fn object(headers: &HeaderMap, body: Body) -> ApiResult<Map<String, Value>> {
     let bytes = read_body(headers, body, JSON_BODY_LIMIT).await?;
     parse_json(&bytes, "本地文件夹参数无效", "INVALID_LOCAL_PROJECT")
+}
+
+fn unmerged(goals: &[String]) -> ApiError {
+    ApiError::conflict(
+        format!(
+            "这个项目还有 {} 轮任务的成果没有写回你的文件夹（{}）。现在删除，这些成果会和程序里保存的那一份一起删掉，找不回来；你自己的文件不受影响。确定不要了，请再确认一次",
+            goals.len(),
+            goals.join("、")
+        ),
+        Some("LOCAL_PROJECT_UNMERGED"),
+    )
 }
 
 /// The hash of the text the user saw: 64 lower-case hexadecimal characters.
@@ -193,7 +205,7 @@ async fn create(State(state): State<Shared>, headers: HeaderMap, body: Body) -> 
     );
     let consent = request.get("consent").cloned().unwrap_or_default();
     if consent["accepted"] != json!(true) {
-        return Err(invalid("需要你先同意建立内部副本"));
+        return Err(invalid("需要你先同意程序保存一份这个文件夹"));
     }
     let hash = text_hash(&consent["textHash"])?;
     let mut rules = Rules::default();
@@ -202,6 +214,11 @@ async fn create(State(state): State<Shared>, headers: HeaderMap, body: Body) -> 
         return Err(invalid(reason));
     }
     need_git(&state).await?;
+    // Registered and started in one piece: a row without its import would block the folder's next try.
+    to_the_end(register(state, path, hash, rules)).await?
+}
+
+async fn register(state: Shared, path: PathBuf, hash: String, rules: Rules) -> ApiResult<Response> {
     let data_dir = state.data_dir.clone();
     let row = state
         .db
@@ -317,8 +334,26 @@ async fn answer(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
 
 /// `DELETE /api/local-projects/{id}` → `{ ok }`: deletes the internal copy, then the record. The
 /// user's folder is not touched. Refused while a run of the project works or one is being started.
-async fn remove(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
+async fn remove(
+    State(state): State<Shared>,
+    UrlPath(id): UrlPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let discard = query.get("discardUnmerged").is_some_and(|v| v == "true");
+    to_the_end(delete(state, id, discard)).await?
+}
+
+/// `discard`: the user was told which results are not in their folder yet, and deletes them too.
+async fn delete(state: Shared, id: String, discard: bool) -> ApiResult<Response> {
+    let ask = async |row: &LocalProject| -> ApiResult<()> {
+        let goals = if discard { vec![] } else { work::undecided(&state, row).await.map_err(ApiError::internal)? };
+        if goals.is_empty() { Ok(()) } else { Err(unmerged(&goals)) }
+    };
+    // Asked before the turn, which would drop an open question, and again once nothing can change it.
+    ask(&load(&state, &id).await?).await?;
     let (row, turn) = take(&state, &id, "DELETING").await?;
+    ask(&row).await?;
+    settle::before_deletion(&state, &row, discard).await?;
     jobs::announce(&state, &row);
     let (data_dir, target, root) = (state.data_dir.clone(), id.clone(), row.root_path.clone());
     let removed = tokio::task::spawn_blocking(move || files::remove_copy(&data_dir, &target, &root))
@@ -327,7 +362,7 @@ async fn remove(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> Ap
     let target = id.clone();
     if let Err(e) = removed {
         logging::error("LOCAL", "删除内部副本失败", json!({ "project": id, "error": e.to_string() }));
-        let problem = Problem::new("LOCAL_PROJECT_DELETE_FAILED", "内部副本没有删干净，请再删一次");
+        let problem = Problem::new("LOCAL_PROJECT_DELETE_FAILED", "程序里保存的那一份没有删干净，请再删一次");
         let stored = problem.stored();
         let failed = state
             .db

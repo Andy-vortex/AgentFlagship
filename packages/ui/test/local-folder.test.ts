@@ -217,7 +217,7 @@ function gatedButton(gated: boolean) {
   const send = (type: 'keydown' | 'keyup', target: unknown, repeat = false) => {
     let stopped = false;
     const stop = () => { stopped = true; };
-    for (const on of listeners.get(type) ?? []) on({ key: 'Enter', repeat, target, isComposing: false, preventDefault: stop, stopPropagation: stop });
+    for (const on of listeners.get(type) ?? []) on({ key: 'Enter', repeat, target, isComposing: false, isTrusted: true, preventDefault: stop, stopPropagation: stop, stopImmediatePropagation: stop });
     return !stopped;
   };
   return { button, elsewhere: new FakeElement(), send, done: () => Object.assign(page, before) };

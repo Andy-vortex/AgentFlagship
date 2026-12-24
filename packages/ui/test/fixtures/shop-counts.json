@@ -1,0 +1,16 @@
+{
+  "note": "目录 packages/ui/test/fixtures/world-catalog.json 里商店各处的件数，只写在这一处：单测 shop-find / shop-tabs / shop-steps 和 scripts/ui-screenshots.py、scripts/verify-world-browser.py 都读它。today 是这些测试当作“今天”的日期。并入别的小世界块（目录加件）时由计划方重算。",
+  "today": "2026-12-24",
+  "groups": {
+    "apparel": ["上衣 12", "下装 8", "头饰 22", "脸部饰品 13", "工位摆件 4", "手持 8"],
+    "furniture": ["办公 16", "休息 26", "茶水 12", "摆设 11"],
+    "decor": ["地板 8", "墙面 10", "灯光 6", "窗景 6"]
+  },
+  "heads": 22,
+  "furniture": 65,
+  "pantry": 12,
+  "rewards": 4,
+  "prices": { "to-200": 63, "to-500": 54, "to-1000": 25, "above": 32 },
+  "searchCaps": ["apparel.head.cap-black", "apparel.head.cap-blue", "apparel.head.cap-mint", "apparel.head.cap-red"],
+  "longList": 60
+}
