@@ -28,6 +28,7 @@ const { ApproveButton, FolderNotice } = await vite.ssrLoadModule('/src/component
 const { folderLookup } = await vite.ssrLoadModule('/src/store/folderLookup.ts');
 const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
 const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+const { useLocalFolders } = await vite.ssrLoadModule('/src/localFolder/index.ts');
 /** A server render reads the store's initial state, so that is the one to change. */
 const inStore = (state: object) => Object.assign(useOfficeStore.getInitialState(), state);
 
@@ -242,6 +243,7 @@ test('an import elsewhere: how far it is does not ask again for a Git project, i
   for (let files = 0; files < 5; files++) news('elsewhere', { files, bytes: 0 });
   await new Promise(setImmediate);
   assert.deepEqual([asked, states], [1, []], 'the button stays as it is');
+  assert.equal(useLocalFolders.getState().projects.elsewhere?.progress?.files, 4, 'the import panel hears each of them');
   news('elsewhere', null);
   await new Promise(setImmediate);
   assert.deepEqual([asked, states], [2, ['asking', 'other']], 'it may be this very folder that is a project now');
