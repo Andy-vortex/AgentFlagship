@@ -1162,6 +1162,100 @@ def finding(s, out):
     return contrast
 
 
+# All that the pet's tag (the words over its head) and the pet below it cover in the picture during the next pictures. A pet is
+# not in the page itself: a corgi is less than 0.8 long and 0.6 high, and so far off a unit is as many pixels.
+PET_COVERS = """async () => {
+  const view = document.querySelector('[data-testid=office3d]'), seen = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
+  for (let n = 0; n < 30; n++) {
+    await new Promise((done) => requestAnimationFrame(done));
+    const tag = document.querySelector('[data-testid=office3d-pet-tag]');
+    if (!tag || getComputedStyle(tag).visibility === 'hidden') return null;
+    const t = tag.getBoundingClientRect(), unit = view.querySelector('canvas').clientHeight / (2 * Number(view.dataset.cameraDistance) * Math.tan(Math.PI / 12));
+    const middle = (t.left + t.right) / 2;
+    seen.left = Math.min(seen.left, t.left, middle - 0.4 * unit); seen.right = Math.max(seen.right, t.right, middle + 0.4 * unit);
+    seen.top = Math.min(seen.top, t.top); seen.bottom = Math.max(seen.bottom, t.bottom + 0.6 * unit);
+  }
+  return seen;
+}"""
+
+
+def see_the_pet(browser, url, tmp, out):
+    """「去看看」 with the shop spread out: the pet and the words over it are beside the shop, whatever the width; when the shop
+    drew back or closed for that it says so, the focus is on something, and one press brings the wide shop back."""
+    world, said = SampleWorld(), []
+    try:
+        world.call('POST', '/__fixture/pay', {'runId': 'run-see', 'salaries': [
+            {'taskId': f'see-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-see'} for n in range(1200)]})
+        for n, item in enumerate(('room.open-plan', 'room.lounge', 'facility.pet-corner', 'pet.corgi')):
+            world.call('POST', '/api/world/purchases', {'itemId': item, 'payer': {'kind': 'treasury'}, 'requestId': f'see-buy-{n:03d}'})
+        s = Shop(browser, url, tmp, world, width=1440)
+        page = s.page
+        try:
+            s.tid('view-tab-3d').click()
+            expect(s.tid('office3d-shop-btn')).to_be_visible(timeout=20000)
+            expect(s.tid('office3d-pet-key')).to_have_count(1, timeout=20000)
+            view, note = s.tid('office3d'), s.tid('office3d-camera-note')
+            width = "document.querySelector('[data-testid=office3d]').clientWidth"
+
+            def view_of(wide):
+                """The window in which the view is this wide (it has a share of the window); says which."""
+                window, share = page.viewport_size['width'], page.evaluate(width) / page.viewport_size['width']
+                for _ in range(20):
+                    now = page.evaluate(width)
+                    if now == wide:
+                        return window
+                    window += round((wide - now) / share) if abs(wide - now) > 1 else wide - now
+                    page.set_viewport_size({'width': window, 'height': 900})
+                    page.evaluate('() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))')
+                raise AssertionError(('no window shows a view this wide', wide, window, now))
+
+            # On each side of where the shop does something else, and in windows 1720 and 1920 wide.
+            for wide in (899, 900, 962, 1074, 1559, 1560):
+                window = view_of(wide)
+                view.focus()
+                page.keyboard.press('0')  # from the whole room, so that `free` below is said at the end of the way to the pet
+                expect(view).to_have_attribute('data-camera-zone', 'home')
+                s.open('pet')
+                panel, widen = s.tid('shop-panel'), s.tid('shop-widen')
+                if widen.get_attribute('aria-pressed') == 'false':
+                    widen.click()
+                expect(panel).to_have_attribute('data-spread', 'true')
+                expect(s.tid('office3d-pet-said')).to_be_empty()
+                s.item('pet.corgi').get_by_test_id('shop-see').click()
+                expect(s.tid('office3d-pet-said')).to_contain_text('柯基')
+                expect(view).to_have_attribute('data-camera-zone', 'free')
+                pet, shop, all_of = page.evaluate(PET_COVERS), panel.bounding_box() if panel.count() else None, view.bounding_box()
+                page.screenshot(path=str(out / f'shop-see-pet-{window}.png'))
+                does = 'closed' if not shop else 'spread' if panel.get_attribute('data-spread') is not None else 'narrow'
+                at = (f'view {wide}, window {window}', does, pet, shop)
+                assert pet, ('no words over the pet', at)
+                assert all_of['x'] <= pet['left'] and pet['right'] <= (shop or {'x': all_of['x'] + all_of['width']})['x'], ('under the shop or out of the view', at)
+                assert all_of['y'] <= pet['top'] and pet['bottom'] <= all_of['y'] + all_of['height'], ('out of the view', at)
+                assert does == ('closed' if wide < 900 else 'narrow' if wide < 1560 else 'spread'), at
+                if does == 'spread':
+                    expect(note).to_be_empty()
+                    expect(s.item('pet.corgi').get_by_test_id('shop-see')).to_be_focused()
+                else:
+                    expect(note).to_contain_text('商店先收起来了' if does == 'closed' else '商店先收窄了')
+                    # In sight: nothing lies over the words.
+                    assert page.evaluate("""() => { const r = document.querySelector('[data-testid=office3d-camera-note]').getBoundingClientRect();
+                      return [0.02, 0.5, 0.98].every((k) => document.elementFromPoint(r.left + r.width * k, r.top + r.height / 2)?.closest('[data-testid=office3d-camera-note]')); }"""), ('the note is covered', at)
+                    assert s.focus_is(*(('office3d-shop-btn',) if does == 'closed' else ('shop-see', 'pet.corgi'))), (at, s.focused(), s.focused_item())
+                    (s.tid('office3d-shop-btn') if does == 'closed' else widen).click()
+                    expect(panel).to_have_attribute('data-spread', 'true')
+                    expect(note).to_be_empty()
+                said.append(f'{wide} {does} ({(shop["x"] if shop else all_of["x"] + all_of["width"]) - pet["right"]:.0f} px free)')
+            assert not s.errors, s.errors
+        except BaseException:
+            page.screenshot(path=str(out / 'shop-see-failed.png'))
+            raise
+        finally:
+            page.close()
+    finally:
+        world.close()
+    return ', '.join(said)
+
+
 # The least contrast of the words in an element against what is painted behind them (colours laid over each other).
 CONTRAST = """sel => {
   const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
@@ -1204,6 +1298,7 @@ def check_shop_money(browser, url, tmp, out, only=None):
             'trying': (lambda x: trying_on(x, out), lambda r: '不看了 always in reach; ends with member, tab, sets, Esc and close; the focus stays when the shop draws back'),
             'landing': (lambda x: bursts_landing(x, browser, url, tmp, out), lambda r: f'the rest of a burst on 取消, 知道了, 好的 or 去布置 does nothing where it lands; {r}'),
             'camera': (lambda x: camera_of_the_user(x, browser, url, tmp, out), lambda r: 'one pixel of a drag or one step of the wheel and the camera is the user\'s, shop or not; a click is no move and ends no glide'),
+            'see': (lambda x: see_the_pet(browser, url, tmp, out), lambda r: f'去看看 with the shop spread out: the pet beside it, said where the shop went, one press back; view {r}'),
             'finding': (lambda x: finding(x, out), lambda r: f'price steps, the way to the set, words on a set under the mouse {r}'),
         }
         for name, (part, words) in parts.items():
