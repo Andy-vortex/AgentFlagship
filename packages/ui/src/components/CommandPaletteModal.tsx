@@ -6,6 +6,7 @@ import {
   FileDiff,
   LayoutGrid,
   Monitor,
+  IdCard,
   PanelRight,
   Pencil,
   Plus,
@@ -13,6 +14,7 @@ import {
   Search,
   ShoppingBag,
   Terminal,
+  Trophy,
   Box,
   Users,
 } from 'lucide-react';
@@ -21,6 +23,12 @@ import { getThreadStatusMeta } from '../utils/format';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import { useWorldStore } from '../world/store.ts';
 import { Dialog, dialogReturnTarget } from './Dialog';
+import { useMemberOrgs } from '../org/hooks';
+import { positionTitle } from '../org/memberOrg.ts';
+import { supervisorRefusal } from '../org/refusal.ts';
+import { useOrgStore } from '../org/store.ts';
+import { openMilestoneRecord } from './world/milestoneRecord.ts';
+import { orgText } from './org/orgText.ts';
 import { paletteMemberName, paletteMemberSubtitle } from './commandPaletteNames.ts';
 import { openMemberProfile, useProfileCommands } from './world/memberProfileEntry.ts';
 import { goToShop } from './world/shopEntry.ts';
@@ -78,6 +86,9 @@ export const CommandPaletteModal: React.FC = () => {
   const activeTitle = activeSession?.title;
   const profileCommands = useProfileCommands();
   const worldMembers = useWorldStore((s) => (s.status === 'ready' ? s.members : null));
+  const org = useOrgStore((s) => s.org);
+  const orgOf = useMemberOrgs();
+  const openSettings = useOfficeStore((s) => s.openSettings);
   const mac = isMacPlatform();
   const listId = useId();
   const optionId = (index: number) => `${listId}-option-${index}`;
@@ -117,12 +128,13 @@ export const CommandPaletteModal: React.FC = () => {
     for (const agent of agents.filter((a) => a.installed)) {
       const cliTheme = getCliTheme(agent.id || agent.name, agent.kind);
       const isCurrent = agent.id === currentSup;
+      const refusal = isCurrent ? null : supervisorRefusal(org, agent.id);
       const name = paletteMemberName(worldMembers, agent.id, agent.displayName);
       list.push({
         id: `sup-${agent.id}`,
         group: '切换主控',
         title: isCurrent ? joinWithName(['现在由', name, '当主控']) : joinWithName(['让', name, '当主控']),
-        subtitle: paletteMemberSubtitle(name, agent.displayName, agent.name),
+        subtitle: refusal ?? [positionTitle(orgOf(agent.id)), paletteMemberSubtitle(name, agent.displayName, agent.name)].filter(Boolean).join(' · '),
         hint: isCurrent ? '当前' : '',
         hintColor: cliTheme.brandColor,
         icon: (
@@ -133,8 +145,10 @@ export const CommandPaletteModal: React.FC = () => {
           />
         ),
         run: () => {
-          void updateActiveSession({ supervisorAgentId: agent.id });
           setCommandPaletteOpen(false);
+          // A position that may not lead: to where that is changed, not to a refusal.
+          if (refusal) openSettings('org');
+          else void updateActiveSession({ supervisorAgentId: agent.id });
         },
       });
     }
@@ -281,10 +295,40 @@ export const CommandPaletteModal: React.FC = () => {
         id: `profile-${member.agentId}`,
         group: '成员资料',
         title: joinWithName(['修改', member.name, '的资料']),
-        subtitle: member.known ? member.tool : `${member.tool} · 已卸载`,
+        subtitle: [positionTitle(orgOf(member.agentId)), member.known ? member.tool : `${member.tool} · 已卸载`].filter(Boolean).join(' · '),
         hint: '',
         icon: <Pencil className="w-3 h-3 text-ao-muted" />,
         run: () => openProfileFromPalette(member.agentId),
+      });
+    }
+
+    if (org) {
+      list.push({
+        id: 'open-org',
+        group: '成员资料',
+        title: '打开组织架构',
+        subtitle: `安排职位和职责 · ${orgText(org.enforced).state}`,
+        hint: '',
+        icon: <IdCard className="w-3 h-3 text-ao-muted" />,
+        run: () => {
+          setCommandPaletteOpen(false);
+          openSettings('org');
+        },
+      });
+    }
+    if (worldMembers) {
+      list.push({
+        id: 'open-milestones',
+        group: '成员资料',
+        title: '翻看里程碑',
+        subtitle: '全公司和每位成员拿到的徽章',
+        hint: '',
+        icon: <Trophy className="w-3 h-3 text-ao-muted" />,
+        run: () => {
+          const back = dialogReturnTarget(document.activeElement);
+          setCommandPaletteOpen(false);
+          openMilestoneRecord(useWorldStore.getState().milestones, back);
+        },
       });
     }
 
@@ -342,6 +386,9 @@ export const CommandPaletteModal: React.FC = () => {
     setCommandPaletteOpen,
     profileCommands,
     worldMembers,
+    org,
+    orgOf,
+    openSettings,
     openProfileFromPalette,
     mac,
   ]);

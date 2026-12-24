@@ -272,3 +272,18 @@ async fn large_prompt_is_delivered_via_stdin_with_system_arg_and_timeout_discard
     let _ = drain2.await;
     assert!(err.contains("规划超时"), "{err}");
 }
+
+/// See `in_git_hook`: a kernel started from a hook must not send the planner's git elsewhere.
+#[tokio::test]
+async fn a_planner_does_not_get_the_git_variables_of_a_hook() {
+    let Some(probe) =
+        crate::process::git::tests::in_git_hook(concat!(module_path!(), "::a_planner_does_not_get_the_git_variables_of_a_hook")).await
+    else {
+        return;
+    };
+    let own = probe.own();
+    let spec =
+        claude_spec(&probe.cli(), vec![], &own.to_string_lossy(), vec![], Duration::from_secs(60), Output::Capture(64 * 1024), false);
+    assert!(process::spawn_async(spec).await.unwrap().wait().await.success());
+    probe.check(&own, true);
+}

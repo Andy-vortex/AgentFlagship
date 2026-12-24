@@ -71,6 +71,11 @@ export interface WorldMemberProfile {
   /** A missing slot means the default appearance for that slot. */
   equipment: Partial<Record<EquipmentSlot, EquippedItem>>;
   /**
+   * The badge worn next to the name: the id of a member milestone this member has reached; null: none chosen.
+   * Always sent by a kernel that knows it; optional here because it came later than the other fields.
+   */
+  pinnedBadge?: string | null;
+  /**
    * 0 while the profile was never edited. Goes up by one on every change: a profile edit, and
    * equipping or emptying a slot when the equipment really changes (equipping the item already in
    * the slot, or emptying an empty slot, keeps it and sends no event). A client keeps the profile
@@ -296,6 +301,24 @@ export interface WorldMilestone {
   bonus: number;
 }
 
+/** Which milestone of whom; each is reached at most once. */
+export interface WorldMilestoneRef {
+  /** MilestoneDefinition.id. */
+  id: string;
+  /** null: the company. */
+  agentId: string | null;
+}
+
+export interface MarkMilestonesSeenRequest {
+  /** Added to the seen ones, at most 5000 at once; an empty list says the user has looked and there was nothing. */
+  milestones: WorldMilestoneRef[];
+}
+
+export interface MilestonesSeenResponse {
+  /** Every milestone seen so far, oldest first. */
+  milestonesSeen: WorldMilestoneRef[];
+}
+
 /**
  * What a member has done, counted from the salary entries up to WorldSnapshot.ledgerHead. A client
  * keeps it current itself: each later salary entry of the member adds to it.
@@ -393,6 +416,11 @@ export interface WorldSnapshot {
   milestones: WorldMilestone[];
   /** By agentId; a member without a delivery, a profile or a badge is absent and counts as zeros. */
   memberStats: Record<string, MemberStats>;
+  /**
+   * The milestones the user has seen; null while nobody has ever looked. Always sent by a kernel that knows it;
+   * optional here because it came later than the other fields.
+   */
+  milestonesSeen?: WorldMilestoneRef[] | null;
 }
 
 export interface UpdateWorldProfileRequest {
@@ -412,6 +440,8 @@ export interface UpdateMemberProfileRequest {
   tonePreset?: TonePreset;
   toneText?: string;
   catchphrase?: string;
+  /** A member milestone this member has reached; null takes the badge off. */
+  pinnedBadge?: string | null;
   habit?: string;
   /** When present and different from the stored revision: 409 REVISION_CONFLICT. */
   revision?: number;
@@ -489,6 +519,7 @@ export const WORLD_ROUTES = {
   unequip: { method: 'DELETE', path: '/api/world/members/{agentId}/equipment/{slot}' },
   getLedger: { method: 'GET', path: '/api/world/ledger' },
   purchase: { method: 'POST', path: '/api/world/purchases' },
+  markMilestonesSeen: { method: 'PUT', path: '/api/world/milestones/seen' },
   placeFurniture: { method: 'PUT', path: '/api/world/layout/placements/{ownedId}' },
   putAwayFurniture: { method: 'DELETE', path: '/api/world/layout/placements/{ownedId}' },
   chooseDecor: { method: 'PUT', path: '/api/world/layout/decor/{slot}' },
@@ -506,6 +537,7 @@ export const WORLD_ERROR_CODES = [
   'INVALID_LEDGER_QUERY',
   'INVALID_PURCHASE',
   'INVALID_LAYOUT',
+  'INVALID_MILESTONES_SEEN',
   'NOT_PLACEABLE',
   'DECOR_SLOT_MISMATCH',
   'MEMBER_NOT_FOUND',

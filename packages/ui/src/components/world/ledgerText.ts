@@ -25,7 +25,7 @@ export interface LedgerTextContext {
 export interface LedgerLine {
   /** "小林 完成了《修登录页》，得 300 金币；其中金库 60" */
   title: string;
-  /** "难度 3 档 · 返工 1 次，按 2 档发 · 职位系数 ×1.5" or "个人钱包付款" */
+  /** "难度 3 档 · 返工 1 次，按 2 档发 · 工资系数 ×1.5" or "个人钱包付款" */
   detail: string;
   kind: '薪水' | '购买' | '里程碑奖金' | '里程碑奖励' | '其他';
   /** Signed amount for the list's side: "+270", "−60". */
@@ -59,10 +59,10 @@ export function salaryTierText(salary: Pick<SalaryDetail, 'baseTier' | 'reworkCo
   return `${base} · 返工 ${rework} 次，按 ${salary.finalTier} 档发`;
 }
 
-/** "职位系数 ×1.5" for a salary paid with a multiplier; empty at 100 % and when the kernel sent none. */
+/** "工资系数 ×1.5" for a salary paid with a multiplier; empty at 100 % and when the kernel sent none. */
 export function salaryMultiplierText(salary: Pick<SalaryDetail, 'payMultiplierPct'>): string {
   const pct = salary.payMultiplierPct;
-  return pct === undefined || !Number.isFinite(pct) || pct === 100 ? '' : `职位系数 ×${pct / 100}`;
+  return pct === undefined || !Number.isFinite(pct) || pct === 100 ? '' : `工资系数 ×${pct / 100}`;
 }
 
 /** 《修登录页》, or 一个任务 when the title is empty. */

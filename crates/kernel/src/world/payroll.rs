@@ -341,6 +341,10 @@ pub fn back_pay(conn: &Connection, economy_started_at: i64) -> ApiResult<usize> 
 #[cfg(test)]
 #[path = "payroll_multiplier_tests.rs"]
 mod multiplier_tests;
+/// For the test in `org/` that goes from an import to the salary.
+#[cfg(test)]
+pub(crate) use tests::{LOW, attempt, merged, save, session, task};
+
 #[cfg(test)]
 mod tests {
     use rusqlite::TransactionBehavior;
@@ -353,7 +357,7 @@ mod tests {
     const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     /// Task texts rated low, medium and high by the complexity assessment.
-    pub(super) const LOW: (&str, &str, usize) = ("改个错字", "把说明里的一个错字改掉", 0);
+    pub(crate) const LOW: (&str, &str, usize) = ("改个错字", "把说明里的一个错字改掉", 0);
     pub(super) const MEDIUM: (&str, &str, usize) = (
         "实现功能模块",
         "请在 src/feature.ts 与 docs/notes.md 中实现完整的功能模块并补充文档，拆分任务后交给成员实现，验证通过后合入。",
@@ -362,13 +366,13 @@ mod tests {
     pub(super) const HIGH: (&str, &str, usize) =
         ("重构缓存层", "重构 the architecture of the cache layer and fix the deadlock in src/a.ts, src/b.ts and src/c.ts", 3);
 
-    pub(super) fn task(id: &str, (title, spec, files): (&str, &str, usize)) -> Value {
+    pub(crate) fn task(id: &str, (title, spec, files): (&str, &str, usize)) -> Value {
         let targets: Vec<String> = (0..files).map(|i| format!("src/f{i}.ts")).collect();
         json!({ "id": id, "title": title, "executionSpec": spec, "targetFiles": targets, "acceptanceCriteria": ["c1"] })
     }
 
     /// One attempt of `task`; `kind` is how it ended.
-    pub(super) fn attempt(task: &str, n: usize, agent: &str, kind: &str) -> Value {
+    pub(crate) fn attempt(task: &str, n: usize, agent: &str, kind: &str) -> Value {
         let mut a = json!({ "id": format!("{task}-{n}"), "taskId": task, "threadId": format!("thr_{task}"), "agentId": agent,
                             "exitedAt": 5, "exitCode": 0, "input": A, "dependencies": {} });
         match kind {
@@ -394,7 +398,7 @@ mod tests {
 
     /// A snapshot `delivery::project` calls MERGED: every task's last attempt passed on its
     /// current thread, review passed on the candidate, published at the candidate.
-    pub(super) fn merged(session: &str, tasks: Vec<Value>, attempts: Vec<Value>) -> Value {
+    pub(crate) fn merged(session: &str, tasks: Vec<Value>, attempts: Vec<Value>) -> Value {
         let threads: serde_json::Map<String, Value> =
             tasks.iter().map(|t| (t["id"].as_str().unwrap().to_string(), json!(format!("thr_{}", t["id"].as_str().unwrap())))).collect();
         json!({
@@ -411,7 +415,7 @@ mod tests {
         merged("", vec![task("core", text)], attempts)
     }
 
-    pub(super) fn session(conn: &Connection) -> String {
+    pub(crate) fn session(conn: &Connection) -> String {
         repo::ensure_default_session(conn, "/w", "claude").unwrap()["id"].as_str().unwrap().to_string()
     }
 
@@ -444,7 +448,7 @@ mod tests {
 
     /// Saves through `runs::save_run`, the way every merging path does. Holds the corrupt-flag
     /// lock so the start-up test cannot flip the flag in between.
-    pub(super) fn save(conn: &Connection, run_id: &str, run: &Value) -> Value {
+    pub(crate) fn save(conn: &Connection, run_id: &str, run: &Value) -> Value {
         let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         super::super::open_money_for_test();
         runs::save_run(conn, run_id, run).unwrap()

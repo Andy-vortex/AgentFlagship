@@ -97,10 +97,10 @@ test('ledger text: the multiplier of the position is named, except at 100 % and 
     const entry = salary(baseTier, rework);
     return describeLedgerEntry({ ...entry, salary: { ...entry.salary!, payMultiplierPct } }, ctx());
   };
-  assert.equal(at(150).detail, '难度 3 档 · 职位系数 ×1.5');
-  assert.equal(at(150, 3, 1).detail, '难度 3 档 · 返工 1 次，按 2 档发 · 职位系数 ×1.5');
-  assert.match(at(150).spoken, /。薪水，难度 3 档 · 职位系数 ×1\.5。/);
-  assert.deepEqual([50, 137, 299, 300].map((pct) => salaryMultiplierText({ payMultiplierPct: pct })), ['职位系数 ×0.5', '职位系数 ×1.37', '职位系数 ×2.99', '职位系数 ×3']);
+  assert.equal(at(150).detail, '难度 3 档 · 工资系数 ×1.5');
+  assert.equal(at(150, 3, 1).detail, '难度 3 档 · 返工 1 次，按 2 档发 · 工资系数 ×1.5');
+  assert.match(at(150).spoken, /。薪水，难度 3 档 · 工资系数 ×1\.5。/);
+  assert.deepEqual([50, 137, 299, 300].map((pct) => salaryMultiplierText({ payMultiplierPct: pct })), ['工资系数 ×0.5', '工资系数 ×1.37', '工资系数 ×2.99', '工资系数 ×3']);
   for (const pct of [100, undefined, Number.NaN]) assert.deepEqual(at(pct), describeLedgerEntry(salary(3, 0), ctx()), String(pct));
 });
 

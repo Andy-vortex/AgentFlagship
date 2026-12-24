@@ -1,4 +1,4 @@
-//! The twelve /api/world operations. One line per path below.
+//! The thirteen /api/world operations. One line per path below.
 
 use std::collections::HashMap;
 
@@ -26,6 +26,7 @@ pub fn routes(router: Router<Shared>) -> Router<Shared> {
         .route("/api/world/layout/decor/{slot}", put(choose_decor).delete(clear_decor))
         .route("/api/world/ledger", get(ledger))
         .route("/api/world/purchases", post(purchase))
+        .route("/api/world/milestones/seen", put(mark_milestones_seen))
 }
 
 /// Route 1: `GET /api/world` → `WorldSnapshot`; 503 `WORLD_LEDGER_CORRUPT` while the ledger is.
@@ -50,7 +51,7 @@ fn snapshot(conn: &mut Connection, known: &[String]) -> ApiResult<Value> {
     let ledger = super::ledger::snapshot_fields(&tx)?;
     let layout = super::layout::layout(&tx)?;
     let quarantined = super::layout::quarantined(&tx)?;
-    // `milestones` and `memberStats`.
+    // `milestones`, `memberStats` and `milestonesSeen`.
     let milestones = super::milestones::snapshot_fields(&tx)?;
     tx.commit()?;
     let mut snapshot = serde_json::Map::new();
@@ -197,6 +198,15 @@ async fn clear_decor(State(state): State<Shared>, Path(slot): Path<String>) -> A
     change_layout(&state, move |conn| super::layout::clear_decor(conn, &slot)).await
 }
 
+/// Route 13: `PUT /api/world/milestones/seen` (`MarkMilestonesSeenRequest`) → `{ milestonesSeen }`.
+/// It moves no money and sends no event; another open window learns of it with its next snapshot.
+async fn mark_milestones_seen(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
+    let request: Value = parse_json(&bytes, "看过的里程碑参数无效", "INVALID_MILESTONES_SEEN")?;
+    let seen = state.db.call(move |conn| super::milestones::mark_seen(conn, &request)).await?;
+    Ok(json_response(StatusCode::OK, json!({ "milestonesSeen": seen })))
+}
+
 async fn layout_request(headers: &HeaderMap, body: Body) -> ApiResult<Value> {
     let bytes = read_body(headers, body, JSON_BODY_LIMIT).await?;
     parse_json(&bytes, "布置参数无效", "INVALID_LAYOUT")
@@ -260,6 +270,7 @@ mod tests {
             (client.put(format!("{base}/api/world/members/codex/equipment/top")).body(body()), 400, "INVALID_EQUIPMENT"),
             (client.delete(format!("{base}/api/world/members/codex/equipment/top")), 404, "MEMBER_NOT_FOUND"),
             (client.post(format!("{base}/api/world/purchases")).body(body()), 400, "INVALID_PURCHASE"),
+            (client.put(format!("{base}/api/world/milestones/seen")).body(body()), 400, "INVALID_MILESTONES_SEEN"),
         ];
         for (call, status, code) in calls {
             let response = call.header("content-type", "application/json").send().await.unwrap();
@@ -339,13 +350,14 @@ mod tests {
         assert_eq!(snapshot["layout"], json!({ "level": 0, "placements": [], "decor": {}, "revision": 0 }));
         assert_eq!(snapshot["quarantined"], 0);
         assert_eq!((snapshot["milestones"].clone(), snapshot["memberStats"].clone()), (json!([]), json!({})));
+        assert_eq!(snapshot["milestonesSeen"], Value::Null, "nobody has looked yet");
         assert_eq!(snapshot["world"]["displayName"], "我的办公室");
         assert_eq!(snapshot["world"]["revision"], 1);
         assert!(snapshot["world"]["economyStartedAt"].as_i64().unwrap() > 0);
         let default = |id: &str| {
             json!({
                 "agentId": id, "displayName": null, "characterKey": null, "tonePreset": "default", "toneText": "",
-                "catchphrase": "", "habit": "", "equipment": {}, "revision": 0, "updatedAt": null, "known": true,
+                "catchphrase": "", "pinnedBadge": null, "habit": "", "equipment": {}, "revision": 0, "updatedAt": null, "known": true,
             })
         };
         assert_eq!(snapshot["members"], json!([default("codex"), default("gemini")]), "every member of the agent list");
@@ -366,7 +378,8 @@ mod tests {
                 "layout",
                 "quarantined",
                 "milestones",
-                "memberStats"
+                "memberStats",
+                "milestonesSeen"
             ]
         );
 
@@ -546,7 +559,8 @@ mod tests {
                 "layout",
                 "quarantined",
                 "milestones",
-                "memberStats"
+                "memberStats",
+                "milestonesSeen"
             ]
         );
         assert_eq!(snapshot["balances"], json!({ "treasury": 30, "members": { "codex": 180, "claude": 90 } }));

@@ -217,6 +217,7 @@ export const RoutingPolicyTab: React.FC = () => {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [simulating, setSimulating] = useState(false);
   const [simulationReport, setSimulationReport] = useState<RoutingSimulationReport | null>(null);
+  const [simulationError, setSimulationError] = useState<string | null>(null);
 
   useEffect(() => {
     void refreshRoutingPolicy();
@@ -374,9 +375,13 @@ export const RoutingPolicyTab: React.FC = () => {
 
   const handleRunSimulation = async () => {
     setSimulating(true);
+    setSimulationError(null);
     try {
       const res = await simulateRoutingPolicy(buildDraftPatch(false));
       setSimulationReport(res.report);
+    } catch (err) {
+      setSimulationReport(null);
+      setSimulationError(err instanceof Error ? err.message : String(err));
     } finally {
       setSimulating(false);
     }
@@ -984,6 +989,11 @@ export const RoutingPolicyTab: React.FC = () => {
       </form>
 
       {/* 一键演练结果 */}
+      {simulationError && (
+        <p role="alert" data-testid="routing-simulation-error" className="text-ao-caption text-red-600 dark:text-red-400">
+          没有演练：{simulationError}
+        </p>
+      )}
       {simulationReport && (
         <div
           data-testid="routing-simulation-results"
