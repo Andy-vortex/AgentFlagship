@@ -97,8 +97,9 @@ test('the job matrix in ci.yml runs every shard on Windows and splits no other s
   const rows = matrixRows(workflow);
   assert.deepEqual(matrixProblems(rows), []);
   assert.deepEqual(rows.filter(r => r.os === 'windows-2025').map(r => r.shard), SHARDS.map(s => s.name));
-  assert.equal(rows.length, SHARDS.length + 2);
-  assert.equal(rows.filter(r => r.shard === undefined).length, 2);
+  assert.equal(rows.length, SHARDS.length + 1);
+  // Linux; macOS runs them all in the job macos, see ci-macos.test.mjs.
+  assert.deepEqual(rows.filter(r => r.shard === undefined).map(r => r.os), ['ubuntu-24.04']);
 });
 
 test('a job matrix that misses, repeats or misspells a shard is refused', () => {
