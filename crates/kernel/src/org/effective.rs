@@ -1,5 +1,5 @@
 //! What positions allow at this moment (ext-roles.md 2 and 3), worked out and nothing else: this
-//! file decides, the orchestrator asks. Nothing calls it yet; R3b to R7 and R9 do.
+//! file decides, the orchestrator asks. `supervise` asks it for planning (R4); R3b, R5 to R7 and R9 are to.
 //!
 //! - Positions only narrow. Every answer comes on top of the kernel's own rules, never instead of
 //!   one, and none of them stands in for the user or for `delivery::independent`.

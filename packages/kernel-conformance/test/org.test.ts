@@ -76,6 +76,42 @@ describe('the organization', { skip }, () => {
     assert.deepEqual(await get(again), third);
   });
 
+  it('gives every position a badge shape of its own and keeps it while others come and go, also over a restart', async t => {
+    const w = await open(t);
+    const shapes = (org: any) => Object.fromEntries(org.positions.map((p: any) => [p.id, p.badgeShape]));
+    const own = (n: number) => `pos_${n.toString(16).padStart(16, '0')}`;
+    const fresh = await get(w.kernel);
+    const presets = { 'pos.chairman': 0, 'pos.gm': 1, 'pos.director': 2, 'pos.manager': 3, 'pos.staff': 4 };
+    assert.deepEqual(shapes(fresh), presets);
+
+    // As many as there may be: 27 more.
+    let body = requestOf(fresh);
+    for (let i = 0; i < 27; i++) body.positions.push({ ...structuredClone(body.positions[4]), id: own(i), name: `职位${i}`, sortOrder: 5 + i });
+    body.members = [{ agentId: MEMBER, positionId: own(3), departmentId: null, reportsTo: null, personalDuty: '', limits: {} }];
+    const full = await put(w.kernel, body);
+    assert.equal(full.status, 200, JSON.stringify(full.body));
+    const given = shapes(full.body);
+    assert.equal(new Set(Object.values(given)).size, 32, JSON.stringify(given));
+    assert.equal(full.body.members[0].badgeShape, given[own(3)]);
+
+    // Two go, one comes, the rest change places, names and colours: only the new one gets a freed number.
+    body = requestOf(full.body);
+    body.positions = body.positions.filter((p: any) => ![own(0), own(5), 'pos.gm'].includes(p.id)).reverse()
+      .map((p: any, i: number) => ({ ...p, sortOrder: i, badge: 'red', name: `新${p.name}` }));
+    body.positions.unshift({ ...structuredClone(body.positions[0]), id: own(99), name: '后来的', sortOrder: 40 });
+    const changed = await put(w.kernel, body);
+    assert.equal(changed.status, 200, JSON.stringify(changed.body));
+    const { [own(0)]: freed, [own(5)]: _, 'pos.gm': __, ...left } = given;
+    assert.deepEqual(shapes(changed.body), { ...left, [own(99)]: freed });
+
+    const refused = await put(w.kernel, { ...requestOf(changed.body), positions: [{ ...requestOf(changed.body).positions[0], badgeShape: 5 }] });
+    assert.equal(refused.status, 400, 'the kernel hands the numbers out, a request does not');
+
+    await w.kernel.stop();
+    const again = await startKernel(t, { reuse: { root: w.kernel.root, home: w.kernel.home, workspace: w.kernel.workspace } });
+    assert.deepEqual(shapes(await get(again)), shapes(changed.body));
+  });
+
   it('refuses with the field, an old revision, and anybody without the session token; nothing changes', async t => {
     const w = await open(t);
     const before = await get(w.kernel);

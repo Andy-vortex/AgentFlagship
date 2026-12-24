@@ -23,7 +23,7 @@ function presetRows(): Record<string, unknown>[] {
 }
 
 test('the migration adds the positions the fixture shows after an upgrade', () => {
-  const rows = presetRows().map((r) => ({
+  const rows = presetRows().map((r, i) => ({
     id: r.id,
     name: r.name,
     rank: r.rank,
@@ -33,6 +33,7 @@ test('the migration adds the positions the fixture shows after an upgrade', () =
     payMultiplierPct: r.pay_multiplier_pct,
     sortOrder: r.sort_order,
     isPreset: r.is_preset === 1,
+    badgeShape: i,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   }));

@@ -2,13 +2,14 @@
 //! departments, and who holds which position. All of it is data the user edits; the tables are
 //! added by sql/010_org.sql.
 //!
-//! The types with their checks (`model`), the stored data with its revision (`store`), what would
-//! go wrong if positions were enforced (`diagnose`), the export file and what an import would
-//! change (`transfer`), the salary multipliers in it, each accepted on its own (`pay`), and the
-//! `/api/org` routes (`routes`). What a member may do at this moment, with the snapshot a run keeps
-//! (`effective`), and the duty text for prompts (`duty_block`) are worked out here too, but nothing
-//! outside this folder asks for them yet: whatever is stored, every prompt, dispatch and review is
-//! what it was before, and so the routes refuse to switch `enforced` on (`routes::ENFORCEABLE`).
+//! The types with their checks (`model`), the stored data with its revision (`store`), the shape on
+//! each position's badge (`badge_shape`), what would go wrong if positions were enforced
+//! (`diagnose`), the export file and what an import would change (`transfer`), the salary multipliers
+//! in it, each accepted on its own (`pay`), and the `/api/org` routes (`routes`). What a member may do
+//! at this moment, with the snapshot a run keeps (`effective`), and the duty text for prompts
+//! (`duty_block`) are worked out here too. Who may lead a session and whom a plan is drafted for is
+//! asked through `supervise`; dispatch and review do not ask yet, so the routes refuse to switch
+//! `enforced` on (`routes::ENFORCEABLE`), and until then every one of them does what it did before.
 //!
 //! Only the user edits it: the routes take the interface's session token, which members never get,
 //! and there is no MCP tool and no scheduled task for it.
@@ -17,6 +18,7 @@
 //! consenting to read other tools' settings are no permissions and have no field here. This folder
 //! never reads wallets, the ledger or items, and never logs names or duties.
 
+pub mod badge_shape;
 pub mod diagnose;
 // Called from the orchestrator by R8b.
 #[allow(dead_code)]
@@ -28,8 +30,11 @@ pub mod model;
 pub mod pay;
 pub mod routes;
 pub mod store;
+pub mod supervise;
 pub mod transfer;
 
+#[cfg(test)]
+mod badge_shape_tests;
 #[cfg(test)]
 mod duty_block_tests;
 #[cfg(test)]

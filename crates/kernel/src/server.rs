@@ -452,6 +452,7 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "DELETE /api/world/layout/placements/{ownedId}",
     "PUT /api/world/layout/placements/{ownedId}",
     "GET /api/world/ledger",
+    "PUT /api/world/milestones/seen",
     "PATCH /api/world/members/{agentId}",
     "DELETE /api/world/members/{agentId}/equipment/{slot}",
     "PUT /api/world/members/{agentId}/equipment/{slot}",

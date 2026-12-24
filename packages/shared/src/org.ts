@@ -19,6 +19,40 @@ export type OrgBadge = (typeof ORG_BADGES)[number];
 /** Preset positions inserted by the migration (never assigned to anyone by it). */
 export const ORG_PRESET_POSITION_IDS = ['pos.chairman', 'pos.gm', 'pos.director', 'pos.manager', 'pos.staff'] as const;
 export type OrgPresetPositionId = (typeof ORG_PRESET_POSITION_IDS)[number];
+
+/**
+ * Numbers of the shapes on the badges (OrgPosition.badgeShape): a preset has the number of its place in
+ * ORG_PRESET_POSITION_IDS; from `ownFirst` up to `count` - 1 those of the positions the user makes, one for each an
+ * organization may have, so no two positions ever share one. What a number looks like is the UI's table.
+ */
+export const ORG_BADGE_SHAPE_NUMBERS = { ownFirst: 5, count: 37 } as const;
+
+/**
+ * A shape number for each position of `ids` (in their stored order). The kernel does this on every save and is the one
+ * that counts (crates/kernel/src/org/badge_shape.rs); here for a draft that is not saved yet, so it shows what the save
+ * will give. The user's own keep what `kept` says and otherwise get the lowest free number. badge_shape_cases.json, next
+ * to the kernel's, holds the two together.
+ */
+export function assignBadgeShapes(kept: ReadonlyMap<string, number>, ids: readonly string[]): Map<string, number> {
+  const { ownFirst, count } = ORG_BADGE_SHAPE_NUMBERS;
+  const shapes = new Map<string, number>();
+  const taken = new Set<number>();
+  for (const id of ids) {
+    const preset = (ORG_PRESET_POSITION_IDS as readonly string[]).indexOf(id);
+    const number = preset >= 0 ? preset : kept.get(id);
+    if (number === undefined || (preset < 0 && (!Number.isInteger(number) || number < ownFirst || number >= count || taken.has(number)))) continue;
+    taken.add(number);
+    shapes.set(id, number);
+  }
+  let next = ownFirst;
+  for (const id of ids) {
+    if (shapes.has(id)) continue;
+    while (taken.has(next)) next++;
+    taken.add(next);
+    shapes.set(id, next);
+  }
+  return shapes;
+}
 /** Ids of positions and departments the user creates: a prefix and 16 lower-case hex digits. */
 export const ORG_POSITION_ID_PATTERN = /^pos_[0-9a-f]{16}$/;
 export const ORG_DEPARTMENT_ID_PATTERN = /^dept_[0-9a-f]{16}$/;
@@ -152,7 +186,7 @@ export interface OrgPosition {
   badge: OrgBadge;
   grants: OrgGrants;
   duties: OrgDuties;
-  /** Salary multiplier in percent, 50..300, default 100; taken at payout time (ruling Q5). */
+  /** Salary multiplier (工资系数) in percent, 50..300, default 100; taken at payout time (ruling Q5). */
   payMultiplierPct: number;
   sortOrder: number;
   /**
@@ -161,6 +195,8 @@ export interface OrgPosition {
    * confirmation and leaves those members without a position (positionId null).
    */
   isPreset: boolean;
+  /** Read only: the number of the shape on the badge (ORG_BADGE_SHAPE_NUMBERS), different for every position; kept while the position exists. */
+  badgeShape: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -182,6 +218,8 @@ export interface OrgMemberView {
   rank: number | null;
   /** null while the member has no position (no badge is drawn). */
   badge: OrgBadge | null;
+  /** The position's OrgPosition.badgeShape; null while the member has no position. */
+  badgeShape: number | null;
   departmentName: string | null;
   /** Another member's id, ORG_USER_NODE, or null (nobody set). */
   reportsTo: string | null;
@@ -431,7 +469,8 @@ export const ORG_ERROR_CODES = [
   'REVISION_CONFLICT',         // 409
   'ORG_NOT_READY',             // 409, enforcing with unacknowledged error diagnostics
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id
-  'SUPERVISOR_NOT_PERMITTED',  // 409, PATCH /api/sessions/{id} to a supervisor without P1
+  'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again
+  'ORG_NO_WORKERS',            // 409, plan/revise when no member may be given a task of the plan
   'ORG_ASSIGNMENT_REFUSED',    // 409, plan approval assigns a task against a position
 ] as const;
 export type OrgErrorCode = (typeof ORG_ERROR_CODES)[number];

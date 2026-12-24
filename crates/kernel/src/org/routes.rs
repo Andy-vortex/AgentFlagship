@@ -372,6 +372,7 @@ fn snapshot(org: &Org, agents: &[Agent], sessions: &[Supervised], enforceable: b
         .map(|p| {
             let mut value = timed(p, &org.position_times[&p.id]);
             value["isPreset"] = json!(model::is_preset(&p.id));
+            value["badgeShape"] = json!(org.badge_shapes[&p.id]);
             value
         })
         .collect();
@@ -386,6 +387,7 @@ fn snapshot(org: &Org, agents: &[Agent], sessions: &[Supervised], enforceable: b
             value["positionName"] = json!(position.map(|p| &p.name));
             value["rank"] = json!(position.map(|p| p.rank));
             value["badge"] = json!(position.map(|p| &p.badge));
+            value["badgeShape"] = json!(position.map(|p| org.badge_shapes[&p.id]));
             value["departmentName"] = json!(department.map(|d| &d.name));
             value["known"] = json!(agents.iter().any(|a| a.id == m.agent_id));
             value
