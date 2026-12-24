@@ -529,4 +529,18 @@ mod tests {
         let len_after_900ms = std::fs::metadata(&heartbeat).map(|m| m.len()).unwrap_or(0);
         assert_eq!(len_after_900ms, len_after_300ms, "timed-out installer process must no longer be writing");
     }
+
+    /// See `in_git_hook`: a package's install script may run git.
+    #[tokio::test]
+    async fn an_installer_does_not_get_the_git_variables_of_a_hook() {
+        let Some(probe) =
+            crate::process::git::tests::in_git_hook(concat!(module_path!(), "::an_installer_does_not_get_the_git_variables_of_a_hook"))
+                .await
+        else {
+            return;
+        };
+        let ended = run_install(&probe.cli(), &[], &probe.own(), Duration::from_secs(60), |_, _| {}).await;
+        assert!(matches!(ended, Ended::Completed));
+        probe.check(&probe.own(), true);
+    }
 }

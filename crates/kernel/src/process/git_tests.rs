@@ -14,14 +14,20 @@ use crate::worktree::{self, GIT_TIME_LIMIT};
 const HELPER_DIR: &str = "AF_KERNEL_TEST_GIT_ENV_DIR";
 
 /// Kept for the user: who they are and how to reach a server.
-const KEPT: [&str; 12] = [
+const KEPT: [&str; 18] = [
     "GIT_SSH",
     "GIT_SSH_COMMAND",
+    "GIT_SSH_VARIANT",
     "GIT_ASKPASS",
+    "GIT_TERMINAL_PROMPT",
     "GIT_PROXY_COMMAND",
     "GIT_SSL_CAINFO",
     "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_NAME",
     "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_DATE",
     "GIT_EXEC_PATH",
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_SYSTEM",
@@ -40,12 +46,19 @@ fn only_the_repository_variables_are_removed() {
 
     // Inherited from the kernel, and set again by the caller's own patch.
     let Env::Worker(patch) = without_local_vars(Env::Worker(vec![("GIT_DIR".into(), Some("y".into()))])) else { panic!() };
+    // `spec` cleans by itself: these two do not go through `child_env`, which cleans again.
+    let Env::Worker(of_spec) = spec(["status"], Env::Worker(vec![])).env else { panic!() };
     for windows in [false, true] {
-        let inherited = all().map(|(name, value)| (name.into(), value.into()));
-        assert_eq!(names(env::worker_env(inherited, &patch, windows)), kept);
+        for patch in [&patch, &of_spec] {
+            let inherited = all().map(|(name, value)| (name.into(), value.into()));
+            assert_eq!(names(env::worker_env(inherited, patch, windows)), kept);
+        }
     }
+    let Env::Exact(list) = spec(["status"], Env::Exact(all().collect())).env else { panic!() };
+    assert_eq!(list.into_iter().map(|(name, _)| name).collect::<BTreeSet<_>>(), kept);
 
-    assert_eq!(names(process::child_env(&spec(["status"], Env::Exact(all().collect())).env)), kept);
+    // And `child_env` cleans an exact list by itself, whoever made it.
+    assert_eq!(names(process::child_env(&Env::Exact(all().collect()))), kept);
 }
 
 /// Git's own list may grow; a name it has and we do not would reach the kernel's git.
@@ -227,11 +240,10 @@ fn product(text: &str) -> &str {
     end.map_or(text, |(at, _)| &text[..at])
 }
 
-/// A new git call must go through [`spec`]: no other product file names the program.
-#[test]
-fn only_this_module_names_the_git_program() {
+/// Every product file of this crate: its path below `src` and its product code.
+fn product_files() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let (mut seen, mut offenders, mut stack) = (0, Vec::new(), vec![root.clone()]);
+    let (mut files, mut stack) = (Vec::new(), vec![root.clone()]);
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
@@ -242,20 +254,188 @@ fn only_this_module_names_the_git_program() {
                 }
                 continue;
             }
-            if !rel.ends_with(".rs") || rel.ends_with("tests.rs") || rel == "process/git.rs" {
-                continue;
-            }
-            seen += 1;
-            let text = std::fs::read_to_string(&path).unwrap();
-            for (index, line) in product(&text).lines().enumerate() {
-                // What the API calls a Git project, not the program.
-                let kind = rel == "local/routes.rs" && line.trim() == "ProjectKind::Git { .. } => \"git\",";
-                if !kind && (line.contains("\"git\"") || line.contains("\"git.exe\"")) {
-                    offenders.push(format!("{rel}:{}: {}", index + 1, line.trim()));
-                }
+            if rel.ends_with(".rs") && !rel.ends_with("tests.rs") {
+                files.push((rel, product(&std::fs::read_to_string(&path).unwrap()).to_string()));
             }
         }
     }
-    assert!(seen > 100, "the source walk found only {seen} files");
+    assert!(files.len() > 100, "the source walk found only {} files", files.len());
+    files
+}
+
+/// A new git call must go through [`spec`]: no other product file names the program.
+#[test]
+fn only_this_module_names_the_git_program() {
+    let mut offenders = Vec::new();
+    for (rel, text) in product_files() {
+        if rel == "process/git.rs" {
+            continue;
+        }
+        for (index, line) in text.lines().enumerate() {
+            // What the API calls a Git project, not the program.
+            let kind = rel == "local/routes.rs" && line.trim() == "ProjectKind::Git { .. } => \"git\",";
+            if !kind && (line.contains("\"git\"") || line.contains("\"git.exe\"")) {
+                offenders.push(format!("{rel}:{}: {}", index + 1, line.trim()));
+            }
+        }
+    }
     assert!(offenders.is_empty(), "start git with process::git::spec: {offenders:#?}");
+}
+
+/// The statement `part` of the file `rel` names a type that starts programs in a way that a call
+/// under another name can follow: `use .. as`, a type alias, an import. Not meant: the plain
+/// `Command::new`, which is counted, and the signatures of the two files that start programs.
+fn names_a_command_type(rel: &str, part: &str) -> bool {
+    let part = part.replace("CommandExt", "").replace("process::Command::new", "");
+    let imported = part.split("process::{").skip(1).any(|list| list.split('}').next().unwrap().contains("Command"));
+    imported
+        || part.contains("Command as ")
+        || part.contains("CommandBuilder as ")
+        || (rel != "process/mod.rs" && part.contains("process::Command"))
+        || (rel != "pty.rs" && part.contains("CommandBuilder"))
+}
+
+/// A new place that starts a program must do it with a `process::Spec` or a `PtySpec`, whose
+/// environment comes from `process::child_env`. So the few lines that make an operating system
+/// command, or read the kernel's whole environment, are all listed here. The marks are text, so no
+/// file may give the command types another name either.
+#[test]
+fn every_child_gets_its_environment_from_child_env() {
+    let expected: BTreeMap<(&str, &str), usize> = BTreeMap::from([
+        // The process layer: three launches of `command_for`, the Unix shim. `configure_command`
+        // clears what they inherit and sets `child_env`.
+        (("process/mod.rs", "Command::new"), 4),
+        (("process/mod.rs", ".env_clear()"), 1),
+        // `start_child`, and a copy of its start for tests of the Unix shim.
+        (("process/mod.rs", "child_env(&"), 2),
+        (("process/mod.rs", "from_kernel("), 1),
+        // Terminals: with the shim and without.
+        (("pty.rs", "CommandBuilder::new"), 2),
+        (("pty.rs", ".env_clear()"), 1),
+        (("pty.rs", "child_env(&"), 1),
+        (("process/env.rs", "from_kernel("), 1),
+        (("process/env.rs", "worker_env("), 1),
+        (("process/env.rs", "vars_os("), 1),
+        // Not in the product: `cfg(test)` helpers outside a test module. `cmd /C mklink /J` makes a
+        // junction (`dir_link`), `icacls` takes the right to read a file away (`NoRight`). Neither runs git.
+        (("util.rs", "Command::new"), 2),
+        // Read a few names (PATH and the like) for an exact list.
+        (("consent.rs", "from_kernel("), 1),
+        (("orchestrator/preflight.rs", "from_kernel("), 1),
+    ]);
+    const MARKS: [&str; 8] =
+        ["Command::new", "CommandBuilder::new", ".env_clear()", "child_env(&", "from_kernel(", "worker_env(", "vars_os(", "env::vars("];
+    let files = product_files();
+    let (mut found, mut renamed) = (BTreeMap::new(), Vec::new());
+    for (rel, text) in &files {
+        for mark in MARKS {
+            let count = text.lines().filter(|line| !line.trim_start().starts_with("//")).map(|line| line.matches(mark).count()).sum();
+            if count > 0 {
+                found.insert((rel.as_str(), mark), count);
+            }
+        }
+        let code: String = text.lines().filter(|line| !line.trim_start().starts_with("//")).collect();
+        renamed.extend(code.split(';').filter(|part| names_a_command_type(rel, part)).map(|part| format!("{rel}: {}", part.trim())));
+    }
+    assert!(renamed.is_empty(), "the marks do not see a command made under another name: {renamed:#?}");
+    assert_eq!(found, expected, "start programs with process::Spec or PtySpec, whose environment child_env builds");
+}
+
+const HOOK_DIR: &str = "AF_KERNEL_TEST_IN_GIT_HOOK";
+/// What the hook of [`in_git_hook`] sets.
+const HOOK_VARS: [&str; 4] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"];
+
+/// A stand-in for a CLI. It notes the git variables it was given and the repository git finds from
+/// its working folder.
+pub(crate) struct Probe {
+    root: PathBuf,
+}
+
+/// Runs the test `name` (as `module_path!()` and the function name spell it) again in a child test
+/// process that has the environment a git hook of another repository gives. In that child it
+/// returns the probe for the test to start; in the first process, once the child has passed, `None`.
+pub(crate) async fn in_git_hook(name: &str) -> Option<Probe> {
+    if let Some(root) = std::env::var_os(HOOK_DIR) {
+        return Some(Probe { root: root.into() });
+    }
+    let root = test_dir("git-hook");
+    let probe = Probe { root: root.to_path_buf() };
+    let outer = root.join("outer");
+    repo(&outer, "outer\n").await;
+    repo(&probe.own(), "own\n").await;
+    probe.write();
+
+    let inside = outer.join(".git");
+    // Windows takes a variable name in any case.
+    let names = if cfg!(windows) { ["Git_Dir", "git_work_tree", "Git_Index_File", "GIT_PREFIX"] } else { HOOK_VARS };
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([name.split_once("::").unwrap().1, "--exact", "--test-threads=1"])
+        .current_dir(probe.own())
+        .env(HOOK_DIR, &probe.root)
+        .envs(names.into_iter().zip([inside.clone(), outer.clone(), inside.join("index"), PathBuf::new()]))
+        .env("GIT_SSH_COMMAND", "ssh -v")
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(contain::windows::CREATE_NO_WINDOW);
+    }
+    let out = command.output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && text.contains("1 passed"), "{name}: {text}");
+    None
+}
+
+impl Probe {
+    /// The repository the probe's caller works in, and the working folder of the child test.
+    pub(crate) fn own(&self) -> PathBuf {
+        self.root.join("own")
+    }
+
+    /// The program to start; it takes any arguments.
+    pub(crate) fn cli(&self) -> String {
+        self.root.join(if cfg!(windows) { "probe.cmd" } else { "probe" }).to_string_lossy().into_owned()
+    }
+
+    fn report(&self) -> PathBuf {
+        self.root.join("report.json")
+    }
+
+    fn write(&self) {
+        let script = format!(
+            "const fs = require('fs');\n\
+             const git = require('child_process').spawnSync('git', ['rev-parse', '--absolute-git-dir'], {{ encoding: 'utf8', windowsHide: true }});\n\
+             const names = Object.keys(process.env).map((n) => n.toUpperCase()).filter((n) => n.startsWith('GIT_'));\n\
+             const gitDir = git.status === 0 ? fs.realpathSync.native(git.stdout.trim()) : git.stderr;\n\
+             fs.writeFileSync({}, JSON.stringify({{ names, gitDir }}));\n\
+             console.log('probe 1.0.0');\n",
+            serde_json::json!(self.report())
+        );
+        std::fs::write(self.root.join("probe.js"), script).unwrap();
+        #[cfg(windows)]
+        std::fs::write(self.cli(), "@ECHO off\r\nSET \"dp0=%~dp0\"\r\nSET \"_prog=node\"\r\n\"%_prog%\" \"%dp0%\\probe.js\" %*\r\n")
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(self.cli(), format!("#!/bin/sh\nexec node \"{}\" \"$@\"\n", self.root.join("probe.js").display())).unwrap();
+            std::fs::set_permissions(self.cli(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// The probe ran, in the repository `repo`, and had none of the hook's variables. `inherits`: it was
+    /// to have the user's other git variables.
+    pub(crate) fn check(&self, repo: &Path, inherits: bool) {
+        let text = std::fs::read_to_string(self.report()).expect("the probe was started");
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let names: Vec<&str> = report["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+        let leaked: Vec<_> = names.iter().filter(|name| HOOK_VARS.contains(name) || LOCAL_VARS.contains(name)).collect();
+        assert!(leaked.is_empty(), "the child inherited {leaked:?}");
+        assert_eq!(names.contains(&"GIT_SSH_COMMAND"), inherits, "{names:?}");
+        let expected = repo.join(".git").canonicalize().unwrap();
+        let expected = expected.to_string_lossy();
+        let found = Path::new(report["gitDir"].as_str().unwrap());
+        assert!(found.starts_with(expected.strip_prefix(r"\\?\").unwrap_or(&expected)), "git worked on {found:?}, not {expected}");
+    }
 }
