@@ -193,6 +193,30 @@ test('the duty line of the row in hand, choosing who leads: contrast >= 4.5:1 in
   }
 });
 
+test('small text on a tint of its own, the header, a receipt and a plan: >= 4.5:1 in both themes', (t) => {
+  const places: [string, RegExp, string, string[]][] = [
+    // The steps 01 to 03 of a receipt lie on bg-ao-subtle, the names of a plan's files on bg-ao-hover over the card.
+    ['DeliveryBoard.tsx', /<span className="([^"]+)">0\{i\+1\}/, 'bg-ao-subtle', ['ao-bg-subtle']],
+    ['PlanCards.tsx', /key=\{file\}\s+className="([^"]+)"/, 'bg-ao-hover', ['ao-bg-hover']],
+    ['ConversationHeader.tsx', /active \? 'text-ao-primary' : '([^']+)'/, '', ['ao-canvas-light']],
+    ['ConversationHeader.tsx', /inspectorOpen \? 'bg-ao-active text-ao-primary' : '([^']+)'/, '', ['ao-canvas-light']],
+  ];
+  for (const [file, place, on, [tint]] of places) {
+    const source = readFileSync(new URL('../src/components/' + file, import.meta.url), 'utf8');
+    assert.ok(source.includes(on), `${file} ${on}`);
+    const color = place.exec(source)?.[1].split(' ').find((c) => /^text-ao-(primary|secondary|muted|accent)$/.test(c));
+    assert.ok(color, `${file} ${place} names its colour`);
+    for (const [name, block] of Object.entries(themes)) {
+      const under = [hexToRgb(token(block, 'ao-bg-surface')), hexToRgb(token(block, 'ao-bg-canvas'))];
+      const tints = tint === 'ao-canvas-light' ? token(block, tint).split('radial-gradient').slice(1).map((g) => /rgba\([^)]+\)/.exec(g)![0]) : [token(block, tint)];
+      const text = hexToRgb(token(block, color.replace('text-ao-', 'ao-text-')));
+      const least = Math.min(...under.flatMap((back) => tints.map((c) => contrastRatio(text, c.startsWith('#') ? hexToRgb(c) : rgbaOver(c, back)))));
+      t.diagnostic(`${file} ${color} ${name} ${least.toFixed(2)}`);
+      assert.ok(least >= 4.5, `${file} ${color} ${name}: ${least.toFixed(2)}:1`);
+    }
+  }
+});
+
 test('small text written straight on the canvas, the system messages first: >= 4.5:1 where the canvas is tinted most', () => {
   // The grey of --ao-text-muted is not enough there in light; what is on a card or a panel may keep it.
   const parts: Record<string, RegExp[]> = {

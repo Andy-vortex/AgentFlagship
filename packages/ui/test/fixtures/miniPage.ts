@@ -212,7 +212,7 @@ export class User {
   }
 
   /** One keydown, without waiting for what the page makes of it. */
-  strike(key: string, more: { repeat?: boolean; metaKey?: boolean; isTrusted?: boolean; isComposing?: boolean; keyCode?: number; ctrlKey?: boolean } = {}) {
+  strike(key: string, more: { repeat?: boolean; code?: string; shiftKey?: boolean; metaKey?: boolean; isTrusted?: boolean; isComposing?: boolean; keyCode?: number; ctrlKey?: boolean } = {}) {
     const at = page.document.activeElement;
     if (at.dispatchEvent(new PageEvent('keydown', { key, ...more })) && more.isTrusted !== false) {
       if (at.localName === 'textarea') { at.value += key === 'Enter' ? '\n' : key === ' ' ? ' ' : ''; at.dispatchEvent(new PageEvent('input')); }
@@ -224,7 +224,7 @@ export class User {
     }
   }
 
-  async up(key: string, more: { metaKey?: boolean; isComposing?: boolean; keyCode?: number } = {}) {
+  async up(key: string, more: { code?: string; metaKey?: boolean; isComposing?: boolean; keyCode?: number } = {}) {
     const at = page.document.activeElement;
     if (at.dispatchEvent(new PageEvent('keyup', { key, ...more })) && key === ' ' && this.pressing === at) this.press(at);
     if (key === ' ') this.pressing = null;

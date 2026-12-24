@@ -174,7 +174,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
       <div className="grid grid-cols-3 rounded-lg bg-ao-subtle py-2 divide-x divide-ao-hairline">
         {values.map(([label,value],i)=>(
           <div key={label} className="px-2"><div className="text-ao-caption flex items-center gap-1">
-            <span className="font-mono-tabular text-ao-muted">0{i+1}</span>{label}</div>
+            <span className="font-mono-tabular text-ao-secondary">0{i+1}</span>{label}</div>
             <span className="font-medium text-ao-primary">{value}</span>
             {label==='执行' && d.total>0 && <span> {d.completed}/{d.total}</span>}
           </div>

@@ -64,6 +64,7 @@ const { draftOf } = await load('/src/components/org/orgDraft.ts');
 type Answer = 'saved' | 'refused' | 'slow';
 const ANSWERS: readonly Answer[] = ['saved', 'refused', 'slow'];
 let answer: Answer = 'saved';
+let refusal = 500;
 /** What the kernel was asked to write at the address under test, and what lets a slow answer go on. */
 let sent: string[] = [];
 let waiting: (() => void)[] = [];
@@ -91,8 +92,8 @@ async function kernel(path: string, init: RequestInit = {}): Promise<Response> {
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
   if ((init.method ?? 'GET') !== 'GET' && counted && path.startsWith(counted)) {
     sent.push(`${init.method} ${path} ${String(init.body)}`);
-    if (answer === 'refused') return json({ error: 'boom' }, 500);
     if (answer === 'slow') await new Promise<void>((done) => waiting.push(done));
+    if (answer === 'refused') return json({ error: refusal === 404 ? 'Thread not found: t1' : 'boom' }, refusal);
   }
   return path.startsWith('/api/world') ? fakeWorld.fetch(path, init) : json(body(path));
 }
@@ -143,8 +144,6 @@ interface Place {
   page: () => React.ReactElement;
   /** Fills in what there is to send; the field Enter is pressed in. */
   ready: () => Promise<PageElement>;
-  /** The form goes away with what was sent, refused or not (the refusal is in the bar under the top bar). */
-  closes?: boolean;
   /** Where the refusal is said, if it is said by the form itself. */
   told?: string;
 }
@@ -175,13 +174,13 @@ const skillForm = async () => {
   return name;
 };
 const PLACES: Place[] = [
-  { name: '快捷注入', at: '/api/threads/', page: inspector, ready: async () => { await user.write(tid('terminal-quick-inject-input'), '改一下'); return tid('terminal-quick-inject-input'); } },
+  { name: '快捷注入', at: '/api/threads/', page: inspector, ready: async () => { await user.write(tid('terminal-quick-inject-input'), '改一下'); return tid('terminal-quick-inject-input'); }, told: 'terminal-quick-inject-error' },
   { name: '纠偏注入', at: '/api/threads/', page: inspector, ready: async () => {
     await user.mouse(button('纠偏'));
     const field = get('[placeholder="输入纠偏说明，直接发给这位成员…"]');
     await user.write(field, '改一下');
     return field;
-  }, closes: true },
+  }, told: 'thread-intervene-error' },
   { name: '新建会话', at: '/api/sessions', page: drawer, ready: async () => { const field = get('[placeholder="输入新会话名称（可选）"]'); await user.write(field, '新的'); return field; }, told: 'session-create-error' },
   { name: '记忆，焦点在「置顶」', at: '/api/memories', page: drawer, ready: async () => { await memoryForm(); return get('[type="checkbox"]'); }, told: 'memory-save-error' },
   { name: '记忆，焦点在分类', at: '/api/memories', page: drawer, ready: async () => { await memoryForm(); return get('[aria-label="记忆分类"]'); }, told: 'memory-save-error' },
@@ -241,9 +240,8 @@ for (const place of PLACES) for (const how of ANSWERS) {
         assert.equal(document.activeElement === field, true, 'the focus stays where the user was');
       }
       await user.up('Enter');
-      if (how === 'refused' && !place.closes) {
-        // Let go and pressed again, it counts. (An injection that failed has emptied its field.)
-        if (place.at === '/api/threads/') await place.ready();
+      if (how === 'refused') {
+        // Let go and pressed again, it counts.
         field.focus();
         await user.tap('Enter');
         assert.equal(sent.length, 2, `pressed again, ${repeats}`);
@@ -262,6 +260,81 @@ for (const place of PLACES) for (const how of ANSWERS) {
     }
   });
 }
+
+const INJECTIONS = [
+  { name: '快捷注入', id: 'terminal-quick-inject', ready: PLACES[0].ready },
+  { name: '纠偏注入', id: 'thread-intervene', ready: PLACES[1].ready },
+];
+for (const { name, id, ready } of INJECTIONS) test(`${name}: what was written stays until the kernel has taken it`, async () => {
+  const gone = (at: string) => document.querySelector(`[data-testid="${at}"]`) === null;
+  const field = () => tid(`${id}-input`);
+  const start = async (how: Answer) => { await open({ at: '/api/threads/', page: inspector }, how); await ready(); field().focus(); };
+  const here = () => assert.equal(document.activeElement === field(), true, 'the focus stays in the field');
+
+  // Refused by the kernel in words of its own (404), then by an error (500): the words, the reason and the focus are there.
+  for (const status of [404, 500]) {
+    await start('refused');
+    refusal = status;
+    await user.tap('Enter');
+    refusal = 500;
+    assert.deepEqual([sent.length, field().value, field().hasAttribute('readonly')], [1, '改一下', false], String(status));
+    here();
+    assert.match(tid(`${id}-error`).textContent, /^发送纠偏说明失败：.+写的内容还在。$/);
+    assert.equal(useOfficeStore.getState().errorBanner, null, 'said once, not in the bar as well');
+  }
+  // Tried again it goes out as it was, and only now the field is empty and the reason gone.
+  answer = 'saved';
+  await user.tap('Enter');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0], sent[1]);
+  assert.equal(gone(`${id}-error`), true);
+  assert.equal(field().value, '');
+  if (id === 'thread-intervene') assert.equal(button('纠偏').getAttribute('aria-expanded'), 'false', 'the form closes when it is taken');
+
+  // Slow: the words can be read, not changed, and neither key nor button sends them again.
+  await start('slow');
+  await user.tap('Enter');
+  assert.deepEqual([field().value, field().hasAttribute('readonly'), tid(`${id}-submit`).textContent], ['改一下', true, '发送中…']);
+  here();
+  await user.tap('Enter');
+  await user.mouse(tid(`${id}-submit`));
+  assert.equal(sent.length, 1, 'once');
+  assert.equal(tid(`${id}-submit`).hasAttribute('disabled'), false, 'the button keeps the focus');
+  // The pane is closed and opened again meanwhile: still on its way, still not sent twice.
+  app.render(null);
+  await turn();
+  app.render(inspector());
+  await turn();
+  if (id === 'thread-intervene') await user.mouse(button('纠偏'));
+  assert.equal(field().value, '改一下');
+  field().focus();
+  await user.tap('Enter');
+  assert.equal(sent.length, 1, 'after the pane was closed and opened');
+  waiting.splice(0).forEach((go) => go());
+  await turn();
+  if (id === 'terminal-quick-inject') assert.deepEqual([field().value, field().hasAttribute('readonly')], ['', false]);
+
+  // Refused when nobody looks any more: the bar says it, and the words are there on coming back. Another member has none of it.
+  await start('slow');
+  await user.tap('Enter');
+  useOfficeStore.setState({ threads: [thread, { ...thread, id: 't2' }], selectedThreadId: 't2' });
+  await turn();
+  if (id === 'thread-intervene') await user.mouse(button('纠偏'));
+  assert.equal(field().value, '');
+  answer = 'refused';
+  waiting.splice(0).forEach((go) => go());
+  await turn();
+  assert.match(useOfficeStore.getState().errorBanner ?? '', /^发送纠偏说明失败：/);
+  assert.equal(gone(`${id}-error`), true, 'not next to the field of another member');
+  useOfficeStore.setState({ selectedThreadId: 't1' });
+  await turn();
+  if (id === 'thread-intervene') await user.mouse(button('纠偏'));
+  assert.equal(field().value, '改一下');
+  tid(`${id}-error`);
+  answer = 'saved';
+  field().focus();
+  await user.tap('Enter');
+});
 
 /** A page with nothing but a field that does something of its own with Enter. */
 const Field: React.FC<{ tag: 'input' | 'textarea' | 'div'; onEnter: () => void }> = ({ tag, onEnter }) =>

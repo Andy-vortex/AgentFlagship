@@ -232,6 +232,7 @@ export const ACTION_LABELS = {
   cancelPlan: '取消方案',
   stopAll: '停止全部任务',
   intervene: '操作任务',
+  inject: '发送纠偏说明',
   scanAgents: '扫描本机 CLI',
   installCli: '安装 CLI',
   scanRelays: '扫描本地中转程序',

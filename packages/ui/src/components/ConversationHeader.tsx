@@ -271,7 +271,7 @@ export const ConversationHeader: React.FC = () => {
               title={title}
               onClick={() => toggleStageFloat(v.key)}
               className={`relative h-7 px-2 rounded-md flex items-center gap-1 text-ao-body transition-colors duration-ao-fast cursor-pointer whitespace-nowrap ${
-                active ? 'text-ao-primary' : 'text-ao-muted hover:text-ao-primary'
+                active ? 'text-ao-primary' : 'text-ao-secondary hover:text-ao-primary'
               }`}
             >
               {active && <motion.span layoutId="view-mode-pill" transition={MOTION_BASE} className="absolute inset-0 rounded-md bg-ao-active -z-10" />}
@@ -293,7 +293,7 @@ export const ConversationHeader: React.FC = () => {
         onClick={toggleInspector}
         title={`${inspectorOpen ? '收起过程' : '看过程：终端输出和改动的代码'}（${shortcutLabel('Mod+J', isMacPlatform())}）`}
         className={`h-8 px-2 rounded-lg flex items-center gap-1 text-ao-body cursor-pointer shrink-0 ao-btn-quiet ${
-          inspectorOpen ? 'bg-ao-active text-ao-primary' : 'text-ao-muted hover:text-ao-primary'
+          inspectorOpen ? 'bg-ao-active text-ao-primary' : 'text-ao-secondary hover:text-ao-primary'
         }`}
       >
         {inspectorOpen ? <PanelRightClose className="w-4 h-4" aria-hidden="true" /> : <PanelRightOpen className="w-4 h-4" aria-hidden="true" />}

@@ -1,5 +1,6 @@
 import { previewAsset } from './LocalPreview';
 import { replanFromRun } from './DeliveryBoard';
+import { ThreadInjection } from './ThreadInjection';
 import React, { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -1132,8 +1133,6 @@ export const InspectorPane: React.FC = () => {
   const twoTabs = tabList({ keys: TWO_TABS, active: twoTabActive, onSelect: setInspectorTab, idPrefix: 'inspector', label: '过程栏视图' });
   const threeTabs = tabList({ keys: THREE_TABS, active: activeTab, onSelect: setInspectorTab, idPrefix: 'inspector', label: '过程栏视图' });
   const [interveneOpen, setInterveneOpen] = useState(false);
-  const [interveneText, setInterveneText] = useState('');
-  const [quickInjectText, setQuickInjectText] = useState('');
 
   const hasSupervisorStream = Boolean(supervisorBuffer || supervisorStreaming);
   const supervisorAgent = useMemo(() => {
@@ -1165,8 +1164,6 @@ export const InspectorPane: React.FC = () => {
 
   useEffect(() => {
     setInterveneOpen(false);
-    setInterveneText('');
-    setQuickInjectText('');
   }, [activeThread?.id, isSupervisorStreamSelected]);
 
   if (isSupervisorStreamSelected) {
@@ -1322,17 +1319,6 @@ export const InspectorPane: React.FC = () => {
   );
   const receipt = activeThread.receipt;
 
-  const handleInterveneSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!interveneText.trim()) return;
-    await interveneThread(activeThread.id, {
-      action: 'input',
-      input: interveneText.trim(),
-    });
-    setInterveneText('');
-    setInterveneOpen(false);
-  };
-
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {/* 抽屉顶栏：线程标题/切换 + 控制微按钮 + 关闭 */}
@@ -1477,6 +1463,7 @@ export const InspectorPane: React.FC = () => {
 
             <button
               type="button"
+              aria-expanded={interveneOpen}
               onClick={() => setInterveneOpen((v) => !v)}
               className={`h-6 px-2 rounded-md border text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ${
                 interveneOpen
@@ -1577,30 +1564,25 @@ export const InspectorPane: React.FC = () => {
         {/* 行内纠偏插话输入框 */}
         <AnimatePresence>
           {interveneOpen && (
-            <motion.form
+            <motion.div
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
               transition={MOTION_BASE}
-              onSubmit={handleInterveneSubmit}
-              className="mt-2 pt-2 border-t border-ao-hairline flex items-center gap-1 overflow-hidden"
+              className="mt-2 pt-2 border-t border-ao-hairline overflow-hidden"
             >
-              <input
-                type="text"
-                value={interveneText}
-                onChange={(e) => setInterveneText(e.target.value)}
+              <ThreadInjection
+                key={activeThread.id}
+                threadId={activeThread.id}
+                place="intervene"
                 placeholder="输入纠偏说明，直接发给这位成员…"
-                className="flex-1 h-6 px-2 rounded-md bg-ao-canvas border border-ao-strong focus:border-amber-500/60 outline-none text-ao-body text-ao-primary"
+                className="flex flex-col gap-2"
+                inputClassName="h-6 border-ao-strong focus:border-amber-500/60 text-ao-body"
+                buttonClassName="h-6 px-2 bg-amber-500/20 border-amber-500/40 text-amber-700 dark:text-amber-300"
                 autoFocus
+                onSent={() => setInterveneOpen(false)}
               />
-              <button
-                type="submit"
-                disabled={!interveneText.trim()}
-                className="h-6 px-2 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-ao-caption font-medium disabled:opacity-40 cursor-pointer"
-              >
-                注入
-              </button>
-            </motion.form>
+            </motion.div>
           )}
         </AnimatePresence>
       </div>
@@ -1674,36 +1656,15 @@ export const InspectorPane: React.FC = () => {
               </div>
 
             {/* 常驻精密 PTY 快捷纠偏注入栏 */}
-            <form
-              data-testid="terminal-quick-inject-form"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!quickInjectText.trim()) return;
-                await interveneThread(activeThread.id, {
-                  action: 'input',
-                  input: quickInjectText.trim(),
-                });
-                setQuickInjectText('');
-              }}
-              className="shrink-0 px-3 py-2 bg-ao-surface border-t border-ao-hairline flex items-center gap-2"
-            >
-              <input
-                type="text"
-                data-testid="terminal-quick-inject-input"
-                value={quickInjectText}
-                onChange={(e) => setQuickInjectText(e.target.value)}
-                placeholder={`输入纠偏指令，直接注入 ${activeThread.agentName} PTY 上下文...`}
-                className="flex-1 h-7 px-2 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-accent outline-none text-ao-caption text-ao-primary placeholder:text-ao-muted"
-              />
-              <button
-                type="submit"
-                data-testid="terminal-quick-inject-submit"
-                disabled={!quickInjectText.trim()}
-                className="h-7 px-3 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-accent text-ao-accent text-ao-caption font-medium transition-colors disabled:opacity-40 cursor-pointer shrink-0"
-              >
-                注入
-              </button>
-            </form>
+            <ThreadInjection
+              key={activeThread.id}
+              threadId={activeThread.id}
+              place="quick"
+              placeholder={`输入纠偏指令，直接注入 ${activeThread.agentName} PTY 上下文...`}
+              className="shrink-0 px-3 py-2 bg-ao-surface border-t border-ao-hairline flex flex-col gap-2"
+              inputClassName="h-7 border-ao-hairline focus:border-ao-accent text-ao-caption placeholder:text-ao-muted"
+              buttonClassName="h-7 px-3 bg-ao-elevated hover:bg-ao-active border-ao-accent text-ao-accent transition-colors"
+            />
           </div>
           );
         })()}

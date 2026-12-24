@@ -2,9 +2,12 @@
 
 check_held_forms(browser, start, out): the new conversation, a skill, the routing settings, a memory (from its
 checkbox: Enter sends a form from there too), the message box (Ctrl+Enter) and the quick injection into a
-member's terminal, each with the kernel's answer refused (500), slow and ok. One press is 15 keydowns; a slow answer
+member's terminal, from both of its fields, each with the kernel's answer refused (500), slow and ok. One press is 15 keydowns; a slow answer
 comes in the middle of them. Counts the requests. A refusal has to be in sight, and on top, wherever the page was
 scrolled to. All other forms: packages/ui/test/held-enter-forms.test.ts.
+
+check_held_shortcuts(browser, start, out): Ctrl+Shift+N held asks for one new conversation, Ctrl+K opens the palette and
+does not close it again, Escape closes one layer. The other shortcuts: packages/ui/test/held-shortcuts.test.ts.
 
 check_system_text(browser, start, out): the line of a system message against the darkest (dark theme: the lightest) spot
 of what is really painted behind the column it scrolls through, at least 4.5:1.
@@ -205,12 +208,90 @@ def check_held_forms(browser, start, out):
             expect(field).to_be_visible()
 
             def words(how):
+                expect(field).to_be_editable()
                 field.fill('改一下')
                 return field
-            check_form(page, keys, 'injection', '**/api/threads/*/intervene', words)
+            check_form(page, keys, 'injection', '**/api/threads/*/intervene', words, told=lambda: tid('terminal-quick-inject-error'), shot=shots(page))
+
+            other = tid('thread-intervene-input')
+
+            def correction(how):
+                # It closes when the kernel has taken what was written; the last one may still be on its way out.
+                toggle = page.get_by_role('button', name='纠偏', exact=True)
+                if toggle.get_attribute('aria-expanded') != 'true':
+                    expect(other).to_have_count(0)
+                    toggle.click()
+                expect(other).to_be_editable()
+                other.fill('改一下')
+                return other
+            check_form(page, keys, 'correction', '**/api/threads/*/intervene', correction, told=lambda: tid('thread-intervene-error'), shot=shots(page))
+
+            # Refused, the words are still there; taken, the field is empty.
+            for how, left in (('refused', '改一下'), ('ok', '')):
+                answers = Answers(page, '**/api/threads/*/intervene')
+                answers.how = how
+                words(how).press('Enter')
+                expect(tid('terminal-quick-inject-form')).to_have_attribute('aria-busy', 'false')
+                expect(field).to_have_value(left)
+                expect(field).to_be_focused()
+                page.unroute('**/api/threads/*/intervene', answers.hear)
             assert not errors, errors
         except Exception:
             page.screenshot(path=str(out / 'held-forms-failed.png'))
+            raise
+        finally:
+            page.close()
+
+
+def check_held_shortcuts(browser, start, out):
+    errors = []
+    with start('ADVICE') as (url, connect):
+        page = open_page(browser, url, connect, errors)
+        keys, tid = Keyboard(page), page.get_by_test_id
+        palette = tid('global-command-palette')
+        try:
+            made = Answers(page, re.compile(r'/api/sessions\?'))
+            for says_so in (True, False):
+                how = 'repeats that say so' if says_so else 'repeats that do not'
+                for times in (1, 2):  # let go and pressed again, it counts
+                    keys.modifiers = 10
+                    keys.down('N')
+                    keys.keep('N', says_so, 2 * AGAIN)
+                    keys.up('N')
+                    keys.modifiers = 0
+                    page.wait_for_load_state('networkidle')
+                    assert len(made.sent) == times, ('Ctrl+Shift+N', how, 'press', times, made.sent)
+                made.sent = []
+                # An even number of keydowns: were each of them heard, the palette would be shut again.
+                keys.modifiers = 2
+                keys.down('K')
+                keys.keep('K', says_so, 2 * AGAIN - 1)
+                keys.up('K')
+                keys.modifiers = 0
+                expect(palette).to_be_visible()
+                keys.tap('Escape')
+                expect(palette).to_have_count(0)
+                # The office in a window of its own over the process pane, the focus in neither: Escape takes the window only.
+                tid('view-tab-list').click()
+                if tid('floating-workspace-window').count() == 0:
+                    tid('view-tab-list').click()
+                expect(tid('floating-workspace-window')).to_be_visible()
+                pane = tid('topbar-inspector-toggle')
+                if pane.get_attribute('aria-expanded') != 'true':
+                    page.keyboard.press('Control+J')
+                expect(pane).to_have_attribute('aria-expanded', 'true')
+                pane.focus()
+                keys.down('Escape')
+                keys.keep('Escape', says_so)
+                keys.up('Escape')
+                expect(tid('floating-workspace-window')).to_have_count(0)
+                expect(pane).to_have_attribute('aria-expanded', 'true')
+                keys.tap('Escape')
+                expect(pane).to_have_attribute('aria-expanded', 'false')
+            assert not errors, errors
+            print('PASS held shortcuts act once', flush=True)
+        except Exception:
+            page.screenshot(path=str(out / 'held-shortcuts-failed.png'))
             raise
         finally:
             page.close()

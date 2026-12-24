@@ -11,7 +11,10 @@ from playwright.sync_api import expect
 TIMES = 12  # keydowns of a key that is held, after the focus is where it goes
 KEYS = {'Enter': dict(key='Enter', code='Enter', windowsVirtualKeyCode=13, text='\r'),
         'Space': dict(key=' ', code='Space', windowsVirtualKeyCode=32, text=' '),
-        'Escape': dict(key='Escape', code='Escape', windowsVirtualKeyCode=27)}
+        'Escape': dict(key='Escape', code='Escape', windowsVirtualKeyCode=27),
+        # Only for shortcuts: they write nothing.
+        'K': dict(key='k', code='KeyK', windowsVirtualKeyCode=75),
+        'N': dict(key='N', code='KeyN', windowsVirtualKeyCode=78)}
 # Every click the page gets, by the words on its button.
 CLICKS = """window.__pressed = []; window.addEventListener('click', (e) => { const b = e.target.closest?.('button, a, summary');
   window.__pressed.push(b ? b.dataset.testid || b.ariaLabel || b.textContent.trim() : e.target.tagName); }, true);"""
@@ -21,7 +24,7 @@ APPROVE = '确认方案，立即派发'
 class Keyboard:
     def __init__(self, page):
         self.page, self.cdp = page, page.context.new_cdp_session(page)
-        self.modifiers = 0  # 2: with Ctrl
+        self.modifiers = 0  # 2: with Ctrl, 10: with Ctrl and Shift
 
     def frames(self, n=2):
         self.page.evaluate('async (n) => { while (n-- > 0) await new Promise((r) => requestAnimationFrame(r)); }', n)
