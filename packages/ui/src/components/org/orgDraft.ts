@@ -37,7 +37,7 @@ export function draftShapes(draft: OrgDraft, org: Pick<OrgSnapshot, 'positions'>
   return assignBadgeShapes(new Map(org.positions.map((p) => [p.id, p.badgeShape])), draft.positions.map((p) => p.id));
 }
 
-/** A name as it is stored: no spaces around it, one spelling for each character (NFC), so two that look alike are the same name. */
+/** A name as the kernel stores it (crates/kernel/src/org/model.rs): no spaces around it and composed (NFC), so two that look the same are the same name. */
 export const cleanName = (name: string): string => name.normalize('NFC').trim();
 
 const trimDuties = (d: OrgDuties): OrgDuties => ({
@@ -54,7 +54,7 @@ export function requestOf(draft: OrgDraft, enforced: boolean, acknowledge?: OrgD
       ...p, name: cleanName(p.name), sortOrder: i, duties: trimDuties(p.duties),
       grants: { ...p.grants, writeScope: p.grants.writeScope.map((s) => s.trim()).filter(Boolean) },
     })),
-    departments: draft.departments,
+    departments: draft.departments.map((d) => ({ ...d, name: cleanName(d.name) })),
     members: draft.members.filter((m) => m.positionId || m.departmentId || m.reportsTo || m.personalDuty || Object.keys(m.limits).length > 0),
     ...(acknowledge?.length ? { acknowledge } : {}),
   };

@@ -162,12 +162,22 @@ pub fn replace(
     allow: impl FnOnce(&Draft, &Draft) -> Result<(), OrgError>,
 ) -> Result<(Org, bool), OrgError> {
     draft.check().map_err(OrgError::Invalid)?;
+    replace_with(conn, revision, |old| allow(old, &draft).map(|()| draft))
+}
+
+/// As `replace`, with what to store worked out from what is stored at `revision`, in the same
+/// transaction. `next` returns it checked and in stored order.
+pub fn replace_with(
+    conn: &mut Connection,
+    revision: i64,
+    next: impl FnOnce(&Draft) -> Result<Draft, OrgError>,
+) -> Result<(Org, bool), OrgError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let old = load(&tx)?;
     if old.revision != revision {
         return Err(OrgError::RevisionConflict);
     }
-    allow(&old.draft, &draft)?;
+    let draft = next(&old.draft)?;
     if old.draft == draft {
         return Ok((old, false));
     }
