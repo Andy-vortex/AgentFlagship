@@ -77,8 +77,8 @@ const button = (words: string) => {
   return el!;
 };
 
-const card = () => React.createElement(HabitEditor, { memberId: 'a' });
-const form = () => React.createElement(MemberProfilePanel, { agentId: 'a', onClose() {} });
+const card = () => React.createElement(HabitEditor as React.FC<{ memberId: string }>, { memberId: 'a' });
+const form = () => React.createElement(MemberProfilePanel as React.FC<{ agentId: string; onClose(): void }>, { agentId: 'a', onClose() {} });
 const WORDS = '一到下午就想喝茶';
 /** Where a key saves, and how to get there with something to save. */
 const PLACES: { name: string; page: () => React.ReactElement; keys: string[]; ready: () => Promise<PageElement> }[] = [
