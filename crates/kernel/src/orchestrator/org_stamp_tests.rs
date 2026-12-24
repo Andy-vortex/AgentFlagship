@@ -453,19 +453,25 @@ async fn a_live_run_never_writes_over_what_the_record_says() {
     }
 }
 
-// A record from before these keys never gets them, not even while the organization is enforced: what is
-// missing counts as unknown, and is held to every way.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_old_record_stays_as_it_is() {
-    let s = Started::new("stamp-old").await;
-    s.organize(organization("员工", 5)).await;
-    let id = misnamed(&s).await;
+/// `misnamed`, with the record a kernel before these keys would have left.
+async fn old_record(s: &Started) -> String {
+    let id = misnamed(s).await;
     let mut old = s.stored(&id).await;
     for key in ["taskWays", "org"] {
         old.as_object_mut().unwrap().shift_remove(key);
     }
     let key = format!("orchestration_run:{id}");
     s.f.state.db.call(move |conn| repo::write_setting(conn, &key, &old)).await.unwrap();
+    id
+}
+
+// A record from before these keys never gets them, not even while the organization is enforced: what is
+// missing counts as unknown, and is held to every way.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_record_stays_as_it_is() {
+    let s = Started::new("stamp-old").await;
+    s.organize(organization("员工", 5)).await;
+    let id = old_record(&s).await;
     let check = async |when: &str| {
         let run = s.stored(&id).await;
         assert!(run.get("taskWays").is_none() && run.get("org").is_none(), "{when}: {run}");
@@ -480,6 +486,41 @@ async fn an_old_record_stays_as_it_is() {
     check("resumed").await;
     s.save(&id).await;
     check("saved after that").await;
+    s.f.end().await;
+}
+
+// Giving away one task of such a record says so of that task and of nothing else: the other tasks stay
+// unknown, held to every way, and are not taken for dispatched by the kernel.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_of_an_old_record_given_away_is_the_only_one_named() {
+    let s = Started::new("stamp-old-given").await;
+    s.organize(organization("员工", 5)).await;
+    let id = old_record(&s).await;
+    s.f.state.cli_store.write().unwrap().iter_mut().filter(|c| c["id"] == "kimi").for_each(|c| c["installed"] = json!(false));
+    s.answer(&id, json!({ "action": "reassign", "taskId": "direct", "agentId": "qwen" })).await;
+    let check = async |when: &str| {
+        let run = s.stored(&id).await;
+        assert_eq!(run["taskWays"], json!({ "direct": "recovery" }), "{when}");
+        assert!(run.get("org").is_none(), "{when}: {run}");
+        let applied = s.f.state.db.call(move |conn| org::effective::Applied::for_run(conn, &run)).await.unwrap();
+        assert!(applied.in_force(), "{when}");
+        for (task, way) in [
+            ("direct", org::effective::Way::Recovery),
+            ("a", org::effective::Way::Unknown),
+            ("mention", org::effective::Way::Unknown),
+            ("task_1", org::effective::Way::Unknown),
+        ] {
+            assert_eq!(applied.way_of(task), way, "{when}: {task}");
+        }
+    };
+    check("given away").await;
+    s.save(&id).await;
+    s.rework(&id, "direct").await;
+    check("saved and reworked").await;
+    s.restart(&id).await;
+    s.answer(&id, json!({ "action": "resume" })).await;
+    s.save(&id).await;
+    check("restarted, resumed and saved").await;
     s.f.end().await;
 }
 
