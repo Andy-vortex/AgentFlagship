@@ -1,7 +1,18 @@
 // Synthesized office sound cue parameters and pure helpers (no DOM, no React).
 import type { LedgerAnnouncement } from '../../world/store.ts';
 
-export type CueName = 'salary' | 'purchase' | 'milestone' | 'greet' | 'door' | 'typing';
+export type CueName = 'salary' | 'purchase' | 'milestone' | 'greet' | 'door' | 'typing' | MusicNote;
+/** One soft note of the music corner's tune (music.ts, block U10). */
+export type MusicNote = 'music-c' | 'music-d' | 'music-e' | 'music-g' | 'music-a';
+
+const musicNote = (hz: number): CueSpec => ({
+  minGapMs: 100,
+  lowpassHz: 2400,
+  notes: [
+    { wave: 'sine', hz, at: 0, attack: 0.012, decay: 0.8, peak: 0.055 },
+    { wave: 'triangle', hz: hz * 2, at: 0, attack: 0.012, decay: 0.3, peak: 0.012 },
+  ],
+});
 
 export interface NoteSpec {
   wave: 'sine' | 'triangle' | 'noise';
@@ -68,7 +79,17 @@ export const CUES: Record<CueName, CueSpec> = {
       { wave: 'noise', bandHz: [3200, 4200], q: 2, at: 0, attack: 0.002, decay: 0.025, peak: [0.035 * 0.7, 0.035] },
     ],
   },
+  'music-c': musicNote(523.25),
+  'music-d': musicNote(587.33),
+  'music-e': musicNote(659.25),
+  'music-g': musicNote(783.99),
+  'music-a': musicNote(880),
 };
+
+/** Sounds in the background: they take no place from the ones that say something. */
+export function isBackground(cue: CueName): boolean {
+  return cue === 'typing' || cue.startsWith('music-');
+}
 
 export function cueForAnnouncement(
   a: LedgerAnnouncement,

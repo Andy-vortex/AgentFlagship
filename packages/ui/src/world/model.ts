@@ -79,6 +79,7 @@ export const TEXT_LIMITS = {
   memberDisplayName: { min: 1, max: 16 },
   toneText: { min: 0, max: 60 },
   catchphrase: { min: 0, max: 20 },
+  habit: { min: 0, max: 20 },
 } as const;
 
 export type TextField = keyof typeof TEXT_LIMITS;

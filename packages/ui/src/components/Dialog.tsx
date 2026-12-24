@@ -6,6 +6,7 @@ import {
   FOCUSABLE_SELECTOR, dialogStack, escapeBelongsToInner, keepContentWhileClosing, keepLayerAfterExit, outsideKeyPlan, pickReturnTarget, portalTarget, resolveReturnTargets, returnChain, tabWrapTarget,
   type ReturnTarget,
 } from './dialogLogic.ts';
+import { spendHeldKeys } from './heldKeys.ts';
 
 /** 'anchored': no layout of its own; the panel is placed by `panelStyle` (a popover under its button). */
 export type DialogPlacement = 'center' | 'top' | 'left' | 'right' | 'anchored';
@@ -217,6 +218,8 @@ export const Dialog: React.FC<DialogProps> = ({
       guard?.disconnect();
       panel?.removeEventListener('focusout', onFocusOut);
       dialogStack.close(id);
+      // The key that closed it may still be down: it presses nothing where the focus goes back to.
+      spendHeldKeys();
       // A closing panel stays on the page while it fades out: no focus, no clicks, not read out any more.
       if (panel?.isConnected) panel.inert = true;
       // Next frame: the click or key that closed it may still be moving focus. Focus is only taken back

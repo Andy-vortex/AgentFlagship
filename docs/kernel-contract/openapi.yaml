@@ -633,6 +633,12 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "discardUnmerged"
+          in: "query"
+          required: false
+          description: "true once the user was told which results were never written back (LOCAL_PROJECT_UNMERGED) and wants to delete anyway."
+          schema:
+            type: "string"
       responses:
         "200":
           description: "Success"
@@ -669,6 +675,7 @@ paths:
                   - "LOCAL_PROJECT_BUSY"
                   - "LOCAL_PROJECT_IN_USE"
                   - "LOCAL_PROJECT_DELETE_FAILED"
+                  - "LOCAL_PROJECT_UNMERGED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-projects/{id}/answer":
@@ -2732,6 +2739,62 @@ paths:
                   - "SESSION_NOT_FOUND"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/deliveries/{runId}/undo":
+    post:
+      operationId: "postApiSessionsIdDeliveriesRunIdUndo"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/delivery.ts"
+      description: "Takes a write-back out of the user's local folder again. Only the UI sends it, on the user's click; no MCP tool does. A file the user changed since the write-back is left alone and named in writeBack.undo.kept. The internal copy gets a commit of its own on top; its branch never goes back. Asking again after it is done answers duplicate: true."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "runId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/UndoWriteBackRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                  duplicate:
+                    type: "boolean"
+                  writeBack:
+                    $ref: "#/components/schemas/WriteBack"
+                required:
+                  - "ok"
+                  - "duplicate"
+                  - "writeBack"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WRITEBACK_UNDO_FAILED"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/deliveries/{runId}/check":
     post:
       operationId: "postApiSessionsIdDeliveriesRunIdCheck"
@@ -3613,6 +3676,9 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "RECOVERY_CONFLICT"
+                  - "WRITEBACK_CONFLICT"
+                  - "WRITEBACK_FILE_BUSY"
+                  - "WRITEBACK_FAILED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/stop-all":
@@ -4696,7 +4762,7 @@ paths:
       operationId: "patchApiWorldMembersAgentId"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "Changes the fields present of a member's profile; displayName or characterKey null restores the default, pinnedBadge null takes the badge off. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character; pinnedBadge null or a member milestone (MILESTONES with scope member) this member has reached, else 400 INVALID_MEMBER_PROFILE. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet."
+      description: "Changes the fields present of a member's profile; displayName or characterKey null restores the default, pinnedBadge null takes the badge off. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase and habit 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character; pinnedBadge null or a member milestone (MILESTONES with scope member) this member has reached, else 400 INVALID_MEMBER_PROFILE. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet."
       parameters:
         - name: "agentId"
           in: "path"
@@ -5788,6 +5854,10 @@ components:
           type: "boolean"
         attention:
           type: "boolean"
+        targetKind:
+          const: "localFolder"
+        writeBack:
+          $ref: "#/components/schemas/WriteBack"
         userChanged:
           type: "array"
           items:
@@ -7675,6 +7745,7 @@ components:
           $ref: "#/components/schemas/DispatchSelection"
         revisionCount:
           type: "number"
+          description: "Required when the project is a local folder: the version of the plan the user was shown. Without it nothing is approved."
         planId:
           type: "string"
         messageId:
@@ -7802,6 +7873,16 @@ components:
           type: "array"
           items:
             type: "string"
+        targetKind:
+          enum:
+            - "localFolder"
+          description: "Only on a plan of a local folder project: what is approved is written into the user's own folder. Also set when the project could not be looked up."
+        targetName:
+          type: "string"
+          description: "The name of that folder."
+        targetPath:
+          type: "string"
+          description: "Its full path."
         planMarkdown:
           type: "string"
         proposedTasks:
@@ -8500,11 +8581,16 @@ components:
               - "prepare"
               - "resume"
               - "publish"
+              - "overwrite"
               - "end"
               - "reassign"
               - "dismiss"
         suggestion:
           $ref: "#/components/schemas/RecoverySuggestion"
+        targetKind:
+          const: "localFolder"
+        writeBack:
+          $ref: "#/components/schemas/WriteBack"
       required:
         - "sessionId"
         - "workspace"
@@ -8524,6 +8610,7 @@ components:
             - "prepare"
             - "resume"
             - "publish"
+            - "overwrite"
             - "end"
             - "reassign"
             - "dismiss"
@@ -9495,6 +9582,17 @@ components:
         - "totalSavedDiagChars"
         - "byPhase"
         - "recent"
+    UndoWriteBackRequest:
+      type: "object"
+      additionalProperties: false
+      properties:
+        revision:
+          type: "number"
+        writeBackId:
+          type: "string"
+      required:
+        - "revision"
+        - "writeBackId"
     UnitRate:
       type: "object"
       properties:
@@ -9560,6 +9658,8 @@ components:
           anyOf:
             - type: "null"
             - type: "string"
+        habit:
+          type: "string"
         revision:
           type: "number"
     UpdateModelRoutingPolicyRequest:
@@ -10028,6 +10128,8 @@ components:
           type: "string"
         catchphrase:
           type: "string"
+        habit:
+          type: "string"
         equipment:
           type: "object"
           properties:
@@ -10176,3 +10278,118 @@ components:
         - "quarantined"
         - "milestones"
         - "memberStats"
+    WriteBack:
+      type: "object"
+      description: "What became of a result in the user's local folder. Only the user starts a write-back: by approving the plan, or by a click in the recovery list. Lists hold at most 500 entries."
+      properties:
+        id:
+          type: "string"
+        state:
+          enum:
+            - "writing"
+            - "written"
+            - "conflict"
+            - "refused"
+            - "busy"
+            - "unfinished"
+            - "restored"
+            - "failed"
+            - "stopped"
+        at:
+          type: "number"
+        message:
+          type: "string"
+        files:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+              kind:
+                enum:
+                  - "added"
+                  - "modified"
+                  - "deleted"
+            required:
+              - "path"
+              - "kind"
+        fileCount:
+          type: "number"
+        userChangedElsewhere:
+          anyOf:
+            - type: "null"
+            - type: "array"
+              items:
+                type: "string"
+        conflicts:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+              text:
+                type: "string"
+            required:
+              - "path"
+              - "text"
+        canOverwrite:
+          type: "boolean"
+        replaced:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        busy:
+          type: "array"
+          items:
+            type: "string"
+        kept:
+          type: "array"
+          description: "Files the user changed while it was written; they have the user's content."
+          items:
+            type: "string"
+        notRestored:
+          type: "array"
+          description: "With `unfinished`: files that may have a member's content, wholly or in part, and are not put back yet."
+          items:
+            type: "string"
+        rescued:
+          type: "array"
+          description: "Full paths of copies of what had to make room meanwhile."
+          items:
+            type: "string"
+        completedAfterRestart:
+          type: "boolean"
+        undoAvailable:
+          type: "boolean"
+        undo:
+          anyOf:
+            - type: "null"
+            - type: "object"
+              properties:
+                id:
+                  type: "string"
+                state:
+                  enum:
+                    - "writing"
+                    - "undone"
+                at:
+                  type: "number"
+                message:
+                  type: "string"
+                kept:
+                  type: "array"
+                  items:
+                    type: "string"
+                rescued:
+                  type: "array"
+                  items:
+                    type: "string"
+              required:
+                - "id"
+                - "state"
+      required:
+        - "state"
+        - "at"
+        - "message"

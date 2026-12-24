@@ -6,7 +6,11 @@ import type { FurniturePlacement, OwnedItem, WorldCatalogItem } from '@agent-off
 import { DECOR_SLOTS } from '@agent-office/shared/world';
 import type { FurnitureRow } from '../../src/office3d/logic/companyFurniture.ts';
 import { decorPlaces, unusedDecor } from '../../src/office3d/logic/decorChoices.ts';
-import { gridPlacementOf, outgrownPieces, outgrownText, refusalLines, rotationOf, shownPlacements } from '../../src/office3d/logic/layoutShown.ts';
+import { gridPlacementOf, outgrownBySize, outgrownPieces, outgrownText, putAwayText, refusalLines, rotationOf, shownPlacements } from '../../src/office3d/logic/layoutShown.ts';
+import { blockedCells, checkPlacement } from '../../src/office3d/logic/furnitureGrid.ts';
+import { memberZoneOf } from '../../src/office3d/logic/members.ts';
+import { createOfficePlanner } from '../../src/office3d/logic/officePlan.ts';
+import { demoTeam } from '../../src/office3d/logic/demoTeam.ts';
 import { filterRows, groupRows, zonesToOffer } from '../../src/office3d/logic/storageFilter.ts';
 import type { LayoutRefusal } from '../../src/world/layoutQueue.ts';
 
@@ -29,6 +33,24 @@ test('after the office grew: only pieces the kernel holds and the room refuses a
   assert.deepEqual(outgrownPieces(rows, stored).map(r => r.ownedId), ['out', 'on-desk']);
   assert.equal(outgrownText(['沙发']), '办公室扩建后，「沙发」原来的位置放不下了，已经收回仓库。');
   assert.equal(outgrownText(['a', 'b', 'c', 'd']), '办公室扩建后，「a」「b」「c」等 4 件原来的位置放不下了，已经收回仓库。');
+});
+
+test('a chair that got a bigger size is put away for that reason, not because the office grew', () => {
+  const { plan } = createOfficePlanner(memberZoneOf)({ level: 1 }, demoTeam(8), new Map());
+  const blocked = blockedCells(plan);
+  const fits = (col: number, r: number, w: number) => checkPlacement(plan, blocked, [], { placement: { ownedId: 'c', col, row: r, turns: 0 }, footprint: { w, d: 1 } }) === null;
+  const cells = Array.from({ length: plan.gridCols * plan.gridRows }, (_, i) => ({ col: i % plan.gridCols, row: Math.floor(i / plan.gridCols) }));
+  const tight = cells.find(c => fits(c.col, c.row, 1) && !fits(c.col, c.row, 2))!;
+  const taken = cells.find(c => !fits(c.col, c.row, 1))!;
+  const chair = (where: typeof tight, id = 'furniture.design-chair') => row('c', { item: item(id), footprint: { w: 2, d: 1 }, placement: { ownedId: 'c', ...where, turns: 0 }, problem: 'blocked' });
+  assert.equal(outgrownBySize(chair(tight), plan, blocked), true, 'one cell is free, two are not');
+  assert.equal(outgrownBySize(chair(taken), plan, blocked), false, 'not even the old size stands there now: the room changed');
+  assert.equal(outgrownBySize(chair(tight, 'furniture.tv-cabinet'), plan, blocked), false, 'always two cells wide');
+  const [a, b] = [{ ownedId: 'a', name: '设计师椅', resized: true, facility: false }, { ownedId: 'b', name: '沙发', resized: false, facility: false }];
+  assert.equal(putAwayText([a]), '「设计师椅」的尺寸调整过，原来的位置放不下了，已经先收进仓库。');
+  assert.equal(putAwayText([b]), outgrownText(['沙发']));
+  assert.equal(putAwayText([a, b]), '办公室扩建后，「沙发」原来的位置放不下了，已经收回仓库。「设计师椅」的尺寸调整过，原来的位置放不下了，已经先收进仓库。');
+  assert.equal(putAwayText([]), '');
 });
 
 test('refused changes: one line for all that another page overtook, one with the reason for each other', () => {

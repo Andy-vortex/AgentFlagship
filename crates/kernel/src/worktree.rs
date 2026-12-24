@@ -60,16 +60,43 @@ pub async fn git_with_env(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&
     run_git(cwd, args, limit, vars).await
 }
 
-async fn run_git(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Git {
+fn git_spec(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Spec {
     let mut argv = vec!["-c", "core.fsmonitor=false"];
     argv.extend_from_slice(args);
     let mut env = vec![("GIT_TERMINAL_PROMPT".to_string(), Some("0".to_string()))];
     env.extend(vars.iter().map(|(name, value)| (name.to_string(), Some(value.to_string()))));
-    let spec = process::git::spec(argv, Env::Worker(env)).cwd(cwd).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES));
-    match process::run(spec).await {
+    process::git::spec(argv, Env::Worker(env)).cwd(cwd).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES))
+}
+
+async fn run_git(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Git {
+    match process::run(git_spec(cwd, args, limit, vars)).await {
         Ok(done) => Git { ok: done.success() && !done.truncated, stdout: done.stdout.clone(), stderr: done.stderr.clone() },
         Err(error) => Git { ok: false, stdout: String::new(), stderr: error.to_string() },
     }
+}
+
+/// One git command that reads `input` to its end, with these variables set; its output goes to `sink`
+/// undecoded, or is kept as text without one. Not for the commands of the metadata queue.
+pub async fn git_fed(
+    cwd: &Path,
+    args: &[&str],
+    limit: Duration,
+    vars: &[(&str, &str)],
+    input: &[u8],
+    sink: Option<process::ByteSink>,
+) -> Git {
+    let output = sink.map_or(Output::Capture(GIT_OUTPUT_BYTES), Output::Bytes);
+    let failed = |error: String| Git { ok: false, stdout: String::new(), stderr: error };
+    let running = match process::spawn_async(git_spec(cwd, args, limit, vars).output(output).with_stdin()).await {
+        Ok(running) => running,
+        Err(error) => return failed(error.to_string()),
+    };
+    // The output is read meanwhile, so neither side waits for the other.
+    let fed = running.write(input).await;
+    running.close_input().await;
+    let done = running.wait().await;
+    let ok = fed && done.success() && !done.truncated;
+    Git { ok, stdout: done.stdout.clone(), stderr: done.stderr.clone() }
 }
 
 /// withWorktreeMetadata: one metadata change at a time per common git folder.

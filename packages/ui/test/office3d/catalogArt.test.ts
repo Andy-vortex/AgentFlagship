@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
 import { FURNITURE_BY_ASSET_KEY, catalogArt, furnitureModelOf, furnitureScale, isPlaceholder, placeholderAssetKeys } from '../../src/office3d/logic/catalogArt.ts';
+import { CATALOG_COUNTS, CATALOG_TOTAL } from '../fixtures/catalogCounts.ts';
 import { APPEARANCE_REGISTRY, defaultAppearance, resolveAppearance } from '../../src/office3d/logic/appearance.ts';
 import * as assets from '../../../../scripts/assets-notices.mjs';
 import { FURNITURE_MODELS, isAllowedModelPath, isMadeModel } from '../../src/office3d/logic/furniture.ts';
@@ -10,8 +11,8 @@ import { FURNITURE_MODELS, isAllowedModelPath, isMadeModel } from '../../src/off
 /** A copy of the kernel's built-in catalog (crates/kernel/assets/world-catalog.json). */
 const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 
-/** The 6 asset keys of the catalog without a picture of their own: room expansions (the office itself grows). */
-const PLACEHOLDERS = [
+/** The 6 room expansions: no model or picture file of their own (the office itself grows). */
+const ROOMS = [
   'room.open-plan.default', 'room.lounge.default', 'room.meeting-room.default', 'room.rooftop.default', 'room.lobby.default', 'room.executive.default',
 ];
 
@@ -19,16 +20,17 @@ test('the copy of the catalog is the kernel\'s own file', () => {
   assert.deepEqual(CATALOG, JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')));
 });
 
-test('catalog 2027.2: 170 items have art, only the 6 room expansions are placeholders', () => {
-  assert.equal(CATALOG.items.length, 176);
+test('catalog 2027.2: every item has art, the 6 room expansions too: the office draws those rooms', () => {
+  assert.equal(CATALOG.items.length, CATALOG_TOTAL);
   const keys = placeholderAssetKeys(CATALOG.items);
-  assert.equal(keys.length, 6);
-  assert.deepEqual([...keys].sort(), [...PLACEHOLDERS].sort());
-  // Every character, every piece of clothing, all 65 furniture items and all 30 pieces of decor have art.
+  assert.deepEqual(keys, []);
+  assert.deepEqual(CATALOG.items.filter(i => catalogArt(i).kind === 'room').map(i => i.assetKey), ROOMS);
+  assert.equal(catalogArt({ category: 'room', assetKey: 'room.basement.default' }).kind, 'placeholder', 'a room this build does not draw');
+  // Every character, every piece of clothing, all furniture, all decor and the facilities have art.
   for (const item of CATALOG.items) {
-    if (item.category === 'character' || item.category === 'apparel' || item.category === 'furniture' || item.category === 'decor') assert.ok(!isPlaceholder(item), item.id);
+    if (item.category === 'character' || item.category === 'apparel' || item.category === 'furniture' || item.category === 'decor' || item.category === 'facility') assert.ok(!isPlaceholder(item), item.id);
   }
-  assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, 65);
+  assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, CATALOG_COUNTS.furniture);
 });
 
 test('furniture keys map to the licensed models (never the desk set), by the catalog naming', () => {
@@ -76,7 +78,6 @@ test('wearing an item this build cannot draw falls back to the default look, wit
 test('the asset manifest covers every drawable key of the catalog; only the 6 rooms are missing', () => {
   const manifest = JSON.parse(readFileSync(new URL('../../public/models/ASSETS.json', import.meta.url), 'utf8'));
   const problems: string[] = assets.checkCatalogAssetKeys(CATALOG, manifest, Object.keys(APPEARANCE_REGISTRY));
-  const rooms = PLACEHOLDERS;
-  assert.equal(problems.length, rooms.length);
-  for (const key of rooms) assert.ok(problems.some(p => p.includes(key)), key);
+  assert.equal(problems.length, ROOMS.length);
+  for (const key of ROOMS) assert.ok(problems.some(p => p.includes(key)), key);
 });

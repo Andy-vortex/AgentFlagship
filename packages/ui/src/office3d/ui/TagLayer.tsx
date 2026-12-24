@@ -21,6 +21,7 @@ import { lineBesideStatus, memberStatus, type OfficeMember } from '../logic/memb
 import type { MemberProfile } from '../logic/profile.ts';
 import type { ZoneId } from '../logic/officePlan.ts';
 import { nameWithTool } from '../logic/profile.ts';
+import { sleepingLabel } from '../logic/bubbles.ts';
 import { useBubbles } from '../hooks/useBubbles.ts';
 import type { BadgeShape } from '../../org/badgeShapes.ts';
 import { BadgeMark } from '../../components/org/BadgeMark';
@@ -39,6 +40,8 @@ interface TagLayerProps {
   marks?: ReadonlyMap<string, TagMark>;
   /** Members carrying a folder over now (block WU6b): the tag says 送文件夹 instead of their state, no mood chip. */
   carrying?: ReadonlySet<string>;
+  /** Members who are asleep in the picture (logic/routine.ts SLEEPING_ACTS): the Zz over their tag. */
+  asleep?: ReadonlySet<string>;
   /** Zone each person is in now (the layout's `zoneOf`), exposed as `data-zone` for the browser checks. */
   zones?: ReadonlyMap<string, ZoneId>;
   profiles: ReadonlyMap<string, MemberProfile>;
@@ -121,9 +124,9 @@ function accessibleTagLabel(m: OfficeMember, profile: MemberProfile, mark: TagMa
 }
 
 export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLayer(
-  { members, marks = NO_MARKS, carrying = NOBODY, zones, profiles, connected, selectedId, focusedId, impacted, getObstacles, getRoomRect, onOpen }, ref,
+  { members, marks = NO_MARKS, carrying = NOBODY, asleep = NOBODY, zones, profiles, connected, selectedId, focusedId, impacted, getObstacles, getRoomRect, onOpen }, ref,
 ) {
-  const bubbles = useBubbles(members, carrying);
+  const bubbles = useBubbles(members, carrying, asleep);
   const carryKey = [...carrying].sort().join(',');
   const bubbleKey = `${bubbles.active.map(b => b.key).join(',')}|${bubbles.chips.map(c => `${c.memberId}:${c.mood}`).join(',')}`;
   const layer = useRef<HTMLDivElement>(null);
@@ -244,6 +247,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
     if (input === lastInput.current) return;
     lastInput.current = input;
 
+    const viewKey = `${Math.round(view.width)}x${Math.round(view.height)}`;
     const placements = layoutTags(sized, {
       viewWidth: view.width,
       viewHeight: view.height,
@@ -257,6 +261,10 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
         .join('|'),
       activeBubbleKeys.join(','),
       chipKeys.join(','),
+      // Bubbles and chips keep clear of these as well, also when no tag has to move for them.
+      viewKey,
+      JSON.stringify(obstacles),
+      [...(reserved ?? [])].join(','),
     ].join('#');
     if (key === last.current) return;
     last.current = key;
@@ -320,7 +328,8 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
       const chipLeft = Math.max(viewMargin, Math.min(maxChipLeft, Math.round(tag.left + tag.width - size.width + chipOverlap)));
       const chipTop = Math.max(viewMargin, Math.min(maxChipTop, Math.round(tag.top - size.height + chipOverlap)));
       el.style.transform = `translate3d(${chipLeft}px, ${chipTop}px, 0)`;
-      if (c.mood === 'lunch') el.setAttribute('aria-label', '午休中');
+      const sleeping = sleepingLabel(c.mood);
+      if (sleeping) el.setAttribute('aria-label', sleeping);
       el.removeAttribute('data-hidden');
       shownNodes.add(id);
       chipObstacles.push({ left: chipLeft, top: chipTop, right: chipLeft + size.width, bottom: chipTop + size.height });
@@ -369,11 +378,14 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
         el.removeAttribute('data-tier');
       }
     }
+    // The size all this was placed for: after a resize the tags follow with the next frame (scripts/verify-office3d-bubbles.py).
+    layer.current?.setAttribute('data-view', viewKey);
   }, []);
 
   const triggerRelayout = useCallback(() => {
     const call = lastCall.current;
     lastInput.current = '';
+    last.current = '';
     if (call) place(call.anchors, call.view, call.reserved);
   }, [place]);
 

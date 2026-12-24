@@ -10,6 +10,7 @@ import { MemberGrowthLine } from '../../components/world/MemberGrowthLine';
 import { Avatar } from './Avatar';
 import { StatusBadge } from './Lists';
 import { useEscape } from './useEscape';
+import { HabitEditor } from './HabitEditor';
 
 interface MemberCardProps {
   member: OfficeMember;
@@ -64,6 +65,7 @@ export function MemberCard({ member, profile, position, connected, onClose, onEd
       </div>
       <p className="o3d-card__doing" style={{ margin: 0 }}>{member.doing}</p>
       {member.detail && <div className="o3d-card__detail" title={member.detail}>{member.detail}</div>}
+      <HabitEditor key={member.id} memberId={member.id} />
       <div className="o3d-card__actions">
         {action && (
           <button

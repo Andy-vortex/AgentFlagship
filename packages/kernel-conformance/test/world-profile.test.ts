@@ -150,7 +150,7 @@ describe('world profile', { skip }, () => {
     assert.deepEqual((snap.members as Array<{ agentId: string }>).map(m => m.agentId).sort(), ids, 'every current member, nobody else');
     for (const member of snap.members) {
       assert.deepEqual(member, {
-        agentId: member.agentId, displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '', pinnedBadge: null,
+        agentId: member.agentId, displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '', pinnedBadge: null, habit: '',
         equipment: {}, revision: 0, updatedAt: null, known: true,
       }, member.agentId);
     }
@@ -248,6 +248,10 @@ describe('world profile', { skip }, () => {
     assert.deepEqual([member.displayName, member.characterKey, member.toneText, member.catchphrase], [null, null, '喜欢先说结论', '稳了']);
     member = await step({ toneText: '', catchphrase: '' }, 'texts emptied');
     assert.deepEqual([member.toneText, member.catchphrase], ['', '']);
+    member = await step({ habit: ' 咖啡控 ' }, 'habit');
+    assert.deepEqual([member.habit, member.catchphrase], ['咖啡控', '']);
+    member = await step({ habit: '' }, 'habit emptied');
+    assert.equal(member.habit, '');
     assert.deepEqual(member.equipment, {});
     for (const other of (await snapshot(w.kernel)).members.filter((m: { agentId: string }) => m.agentId !== MEMBER)) {
       assert.equal(other.revision, 0, `${other.agentId} is untouched`);
@@ -271,6 +275,7 @@ describe('world profile', { skip }, () => {
       ['displayName 17', { displayName: '名'.repeat(17) }], ['displayName 17 astral', { displayName: ASTRAL.repeat(17) }],
       ['toneText 61', { toneText: '语'.repeat(61) }], ['toneText 61 astral', { toneText: ASTRAL.repeat(61) }],
       ['catchphrase 21', { catchphrase: '禅'.repeat(21) }], ['catchphrase 21 astral', { catchphrase: ASTRAL.repeat(21) }],
+      ['habit 21', { habit: '禅'.repeat(21) }],
     ] as const) await refused(w, () => patchMember(w.kernel, MEMBER, body), 400, 'INVALID_MEMBER_PROFILE', label);
   });
 
@@ -283,12 +288,12 @@ describe('world profile', { skip }, () => {
     const cases: Array<[string, Record<string, unknown>]> = [
       ['displayName empty', { displayName: '' }], ['displayName blank', { displayName: ' \u3000 ' }], ['displayName number', { displayName: 5 }],
       ['tonePreset unknown', { tonePreset: 'loud' }], ['tonePreset null', { tonePreset: null }], ['tonePreset case', { tonePreset: 'Warm' }],
-      ['toneText null', { toneText: null }], ['toneText number', { toneText: 1 }], ['catchphrase null', { catchphrase: null }],
+      ['toneText null', { toneText: null }], ['toneText number', { toneText: 1 }], ['catchphrase null', { catchphrase: null }], ['habit null', { habit: null }],
       ['characterKey unknown', { characterKey: 'character.no-such-person.default' }], ['characterKey not a character', { characterKey: notCharacter.id }],
       ['characterKey number', { characterKey: 3 }], ['pinnedBadge not reached', { pinnedBadge: 'member-delivery-1' }],
       ['pinnedBadge of the company', { pinnedBadge: 'delivery-1' }], ['pinnedBadge unknown', { pinnedBadge: 'no-such-badge' }], ['pinnedBadge number', { pinnedBadge: 1 }], ['revision not a number', { toneText: '新的', revision: 'x' }],
     ];
-    for (const field of ['displayName', 'toneText', 'catchphrase']) {
+    for (const field of ['displayName', 'toneText', 'catchphrase', 'habit']) {
       for (const [label, char] of Object.entries(FORBIDDEN)) cases.push([`${field} with ${label}`, { [field]: '前' + char + '后' }]);
     }
     for (const [label, body] of cases) await refused(w, () => patchMember(w.kernel, MEMBER, body), 400, 'INVALID_MEMBER_PROFILE', label);

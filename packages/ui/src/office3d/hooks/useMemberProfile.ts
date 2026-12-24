@@ -75,16 +75,19 @@ export function rereadDemoLooks(): void {
 /** One item tried on by one member: shown in the 3D office only, never stored or sent. */
 export interface LookPreview { agentId: string; place: LookPlace; assetKey: string }
 
-let preview: LookPreview | null = null;
-let previewed: { base: Looks; preview: LookPreview; looks: Looks } | null = null;
+let preview: readonly LookPreview[] | null = null;
+let previewed: { base: Looks; preview: readonly LookPreview[]; looks: Looks } | null = null;
+const sameLook = (a: LookPreview, b: LookPreview) => a.agentId === b.agentId && a.place === b.place && a.assetKey === b.assetKey;
 
 /**
  * Shows `assetKey` in `place` on member `agentId` until cleared (null), on top of whatever the world
- * says; the world data is not touched. One preview at a time; a new one replaces the last.
+ * says; the world data is not touched. One preview at a time (a list is a whole set tried on at once); a new one
+ * replaces the last.
  */
-export function setLookPreview(next: LookPreview | null): void {
-  if (next === preview || (next && preview && next.agentId === preview.agentId && next.place === preview.place && next.assetKey === preview.assetKey)) return;
-  preview = next;
+export function setLookPreview(next: LookPreview | readonly LookPreview[] | null): void {
+  const list = next === null ? null : 'agentId' in next ? [next] : next.length ? next : null;
+  if (list === preview || (list && preview && list.length === preview.length && list.every((p, i) => sameLook(p, preview![i])))) return;
+  preview = list;
   for (const l of listeners) l();
 }
 
@@ -105,7 +108,7 @@ function withPreview(base: Looks, p: LookPreview): Looks {
 function currentLooks(): Looks {
   const base = baseLooks();
   if (!preview) return base;
-  if (!previewed || previewed.base !== base || previewed.preview !== preview) previewed = { base, preview, looks: withPreview(base, preview) };
+  if (!previewed || previewed.base !== base || previewed.preview !== preview) previewed = { base, preview, looks: preview.reduce(withPreview, base) };
   return previewed.looks;
 }
 

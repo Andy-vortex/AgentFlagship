@@ -1,10 +1,8 @@
 // The 「小习惯」 field of the member profile form (design ext-world-complete.md 6.4) and where its data comes from.
-// The habits themselves belong to the 3D office's routine (block SW-A, office3d/logic/habits.ts), which is not in
-// this branch: with no source the field does not show and the form reads and saves nothing about it. To connect it,
-// replace the `null` of `source` below with
-//   { habits: HABITS, habitOf, textOf: (p) => p.habit ?? '', patchOf: (habit) => ({ habit }) }
-// (HABITS and habitOf from '../../office3d/logic/habits.ts'; `habit` in WorldMemberProfile and its update request).
+// The habits themselves belong to the 3D office's routine (office3d/logic/habits.ts). With no source (tests only) the
+// field does not show and the form reads and saves nothing about it.
 import type { UpdateMemberProfileRequest, WorldMemberProfile } from '@agent-office/shared';
+import { HABITS, habitOf } from '../../office3d/logic/habits.ts';
 
 export interface HabitOption { id: string; label: string; about: string }
 
@@ -18,7 +16,10 @@ export interface HabitSource {
   patchOf(text: string): Omit<UpdateMemberProfileRequest, 'revision'>;
 }
 
-let source: HabitSource | null = null;
+/** The office's own habits, kept in the member's world profile. */
+export const OFFICE_HABITS: HabitSource = { habits: HABITS, habitOf, textOf: (p) => p.habit ?? '', patchOf: (habit) => ({ habit }) };
+
+let source: HabitSource | null = OFFICE_HABITS;
 
 export const habitSource = (): HabitSource | null => source;
 /** For tests: a stand-in, or null for none. */

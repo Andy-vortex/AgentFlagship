@@ -5,7 +5,8 @@
 import type { FurniturePlacement, FurnitureRotation, WorldLayout } from '@agent-office/shared';
 import type { LayoutRefusal } from '../../world/layoutQueue.ts';
 import type { FurnitureRow } from './companyFurniture.ts';
-import type { GridPlacement } from './furnitureGrid.ts';
+import { checkPlacement, type Blocked, type Footprint, type GridPlacement } from './furnitureGrid.ts';
+import type { OfficePlan } from './officePlan.ts';
 
 export function rotationOf(turns: number): FurnitureRotation {
   return ((((turns % 4) + 4) % 4) * 90) as FurnitureRotation;
@@ -23,13 +24,22 @@ export function shownPlacements(layout: Pick<WorldLayout, 'placements'> | null, 
 }
 
 /**
- * Pieces the kernel keeps where the room no longer allows them: the office grew since they were put out
+ * Pieces the kernel keeps where the room no longer allows them: the office grew or got a facility since they were put out
  * (ruling: the interface puts them away and says so once). Only pieces standing on each other are not among
  * them; the user moves those.
  */
 export function outgrownPieces(rows: readonly FurnitureRow[], stored: Pick<WorldLayout, 'placements'>): FurnitureRow[] {
   const kernelHas = new Set(stored.placements.map(p => p.ownedId));
   return rows.filter(r => kernelHas.has(r.ownedId) && (r.problem === 'outside' || r.problem === 'blocked'));
+}
+
+/** Pieces that were sold with a smaller footprint before (catalog 2027.1), by item id. */
+const SMALLER_BEFORE: Readonly<Record<string, Footprint>> = { 'furniture.design-chair': { w: 1, d: 1 } };
+
+/** Whether an outgrown piece would still stand where it is with the size it had before: then its new size is why it does not, not the room. */
+export function outgrownBySize(row: FurnitureRow, plan: OfficePlan, blocked: Blocked): boolean {
+  const before = Object.prototype.hasOwnProperty.call(SMALLER_BEFORE, row.item.id) ? SMALLER_BEFORE[row.item.id] : null;
+  return !!before && !!row.placement && checkPlacement(plan, blocked, [], { placement: row.placement, footprint: before }) === null;
 }
 
 /** 「绿植」「沙发」等 5 件 */
@@ -40,6 +50,26 @@ export function piecesText(names: readonly string[], shown = 3): string {
 
 export function outgrownText(names: readonly string[]): string {
   return `办公室扩建后，${piecesText(names)}原来的位置放不下了，已经收回仓库。`;
+}
+
+/** A piece put away by itself, and why: its own new size (outgrownBySize), a facility that took its place (logic/putAwayTries.ts), or the grown room. */
+export interface PutAway { ownedId: string; name: string; resized: boolean; facility: boolean }
+
+export function putAwayText(pieces: readonly PutAway[]): string {
+  const names = (of: (p: PutAway) => boolean) => pieces.filter(of).map(p => p.name);
+  const resized = names(p => p.resized);
+  const pressed = names(p => !p.resized && p.facility);
+  const others = names(p => !p.resized && !p.facility);
+  return [
+    others.length ? outgrownText(others) : '',
+    pressed.length ? `新设施占了这块地方，${piecesText(pressed)}已经收回仓库。` : '',
+    resized.length ? `${piecesText(resized)}的尺寸调整过，原来的位置放不下了，已经先收进仓库。` : '',
+  ].join('');
+}
+
+/** The list after `more` went away too: a piece told about before counts once, with its latest reason. */
+export function withPutAway(before: readonly PutAway[], more: readonly PutAway[]): PutAway[] {
+  return [...before.filter(p => !more.some(m => m.ownedId === p.ownedId)), ...more];
 }
 
 /** What to say about refused changes: one line for those overtaken by another page, one for each other reason. */

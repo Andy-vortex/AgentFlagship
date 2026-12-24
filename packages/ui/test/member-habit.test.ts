@@ -1,10 +1,11 @@
-// The 「小习惯」 field of the member profile form through its seam (components/world/habitSeam.ts), with habits in memory:
-// the real ones are the 3D office's (block SW-A) and are connected when the two meet.
+// The 「小习惯」 field of the member profile form through its seam (components/world/habitSeam.ts), with habits in memory;
+// the first test is about the real ones, the 3D office's.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test, { afterEach } from 'node:test';
 import type { WorldMemberProfile } from '@agent-office/shared';
-import { habitChoices, habitSource, setHabitSource, type HabitSource } from '../src/components/world/habitSeam.ts';
+import { HABITS } from '../src/office3d/logic/habits.ts';
+import { OFFICE_HABITS, habitChoices, habitSource, setHabitSource, type HabitSource } from '../src/components/world/habitSeam.ts';
 import { canSave, draftFromProfile, profilePatch, submitProfile } from '../src/components/world/memberProfileForm.ts';
 
 const profile = (over: Partial<WorldMemberProfile> = {}): WorldMemberProfile => ({
@@ -24,9 +25,18 @@ function memoryHabits() {
   };
   return { kept, source };
 }
-afterEach(() => setHabitSource(null));
+afterEach(() => setHabitSource(OFFICE_HABITS));
+
+test('the form is connected to the habits of the 3D office: every one can be chosen, read from the profile and saved as its text', () => {
+  const source = habitSource()!;
+  assert.deepEqual(habitChoices(source, 'a', '').map((c) => c.text), ['', ...HABITS.map((h) => h.label)]);
+  const base = profile({ habit: '串门王' });
+  assert.equal(draftFromProfile(base).habit, '串门王');
+  assert.deepEqual(profilePatch(base, { ...draftFromProfile(base), habit: '咖啡控' }), { habit: '咖啡控' });
+});
 
 test('without a source nothing of it shows or is saved', () => {
+  setHabitSource(null);
   assert.equal(habitSource(), null);
   assert.equal('habit' in draftFromProfile(profile()), false);
   assert.deepEqual(profilePatch(profile(), { ...draftFromProfile(profile()), habit: '咖啡控' }), {});
