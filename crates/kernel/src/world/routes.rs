@@ -345,7 +345,7 @@ mod tests {
         let default = |id: &str| {
             json!({
                 "agentId": id, "displayName": null, "characterKey": null, "tonePreset": "default", "toneText": "",
-                "catchphrase": "", "equipment": {}, "revision": 0, "updatedAt": null, "known": true,
+                "catchphrase": "", "habit": "", "equipment": {}, "revision": 0, "updatedAt": null, "known": true,
             })
         };
         assert_eq!(snapshot["members"], json!([default("codex"), default("gemini")]), "every member of the agent list");

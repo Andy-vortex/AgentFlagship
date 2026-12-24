@@ -707,3 +707,37 @@ fn the_organization_reads_no_wallet_and_logs_nothing() {
         }
     }
 }
+
+// R2 acceptance, suggestion 3: a request read at an older revision is refused before anything is asked,
+// so it can never be told about findings of an organization it did not see.
+#[test]
+fn an_outdated_request_is_refused_before_allow_is_asked() {
+    let mut conn = at_version_10();
+    stored(&mut conn, 1, &sample());
+    let mut asked = false;
+    let result = store::replace(&mut conn, 1, draft(&changed("/enforced", json!(true))), |_, _| {
+        asked = true;
+        Ok(())
+    });
+    assert!(matches!(result, Err(OrgError::RevisionConflict)) && !asked);
+}
+
+// R2 acceptance, suggestion 3: what `allow` was shown is what is replaced. No other connection to the
+// file (the MCP process, a second kernel) can write between the two.
+#[test]
+fn nobody_writes_while_allow_decides() {
+    let dir = util::test_dir("org-immediate");
+    let mut conn = db::open_database(&dir).unwrap().conn;
+    let other = Connection::open(dir.join("history.db")).unwrap();
+    other.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let write = "UPDATE org_settings SET updated_at = updated_at";
+    assert_eq!(other.execute(write, []).unwrap(), 1, "it can write before");
+    let mut during = None;
+    let result = store::replace(&mut conn, 1, draft(&sample()), |_, _| {
+        during = Some(other.execute(write, []).map_err(|e| e.sqlite_error_code()));
+        Ok(())
+    });
+    assert_eq!(during, Some(Err(Some(rusqlite::ErrorCode::DatabaseBusy))));
+    assert!(result.is_ok_and(|(org, changed)| changed && org.revision == 2));
+    assert_eq!(other.execute(write, []).unwrap(), 1, "and after");
+}

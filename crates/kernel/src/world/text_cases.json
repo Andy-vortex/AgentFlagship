@@ -1,6 +1,6 @@
 {
-  "about": "World text fields (world name, member display name, tone text, catchphrase): trim with JavaScript trim(), then min..max code points, then no forbidden character. error is tooShort, tooLong or forbidden. Read by crates/kernel/src/world/validate.rs; the UI reads the same file. strip: what strip_disallowed leaves; sanitize: what sanitize_text(input, max) leaves.",
-  "limits": {"worldName":{"min":1,"max":24},"memberName":{"min":1,"max":16},"toneText":{"min":0,"max":60},"catchphrase":{"min":0,"max":20}},
+  "about": "World text fields (world name, member display name, tone text, catchphrase, habit): trim with JavaScript trim(), then min..max code points, then no forbidden character. error is tooShort, tooLong or forbidden. Read by crates/kernel/src/world/validate.rs; the UI reads the same file. strip: what strip_disallowed leaves; sanitize: what sanitize_text(input, max) leaves.",
+  "limits": {"worldName":{"min":1,"max":24},"memberName":{"min":1,"max":16},"toneText":{"min":0,"max":60},"catchphrase":{"min":0,"max":20},"habit":{"min":0,"max":20}},
   "cases": [
     {"name":"plain name","field":"worldName","input":"我的办公室","value":"我的办公室"},
     {"name":"spaces at the ends are trimmed, inner spaces kept","field":"worldName","input":"  小队 基地 ","value":"小队 基地"},

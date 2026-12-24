@@ -964,9 +964,18 @@ fn the_mirror_writes_only_through_its_area_and_starts_only_git() {
     assert_eq!(code.matches("worktree::git_with_env(").count(), 1);
     // Every write method of Area checks its path first.
     let area_code = all[begin..end].join("\n");
-    for method in
-        ["fn make_dir", "fn put", "fn fill", "fn place", "fn delete", "fn unlink", "fn discard", "fn drop_staging", "fn move_into_place"]
-    {
+    for method in [
+        "fn make_dir",
+        "fn put",
+        "fn create",
+        "fn fill",
+        "fn place",
+        "fn delete",
+        "fn unlink",
+        "fn discard",
+        "fn drop_staging",
+        "fn move_into_place",
+    ] {
         let at = area_code.find(method).unwrap_or_else(|| panic!("{method} missing"));
         let body = &area_code[at..];
         let first_line_after_brace = body.split_once('{').unwrap().1.trim_start();

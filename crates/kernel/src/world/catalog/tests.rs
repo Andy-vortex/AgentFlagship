@@ -35,7 +35,7 @@ fn the_built_in_catalog_passes_every_check() {
     for (category, expected) in EXPECTED_COUNTS {
         assert_eq!(catalog.items.iter().filter(|i| i.category == category).count(), expected, "{category:?}");
     }
-    assert_eq!(catalog.items.len(), 176);
+    assert_eq!(catalog.items.len(), EXPECTED_COUNTS.iter().map(|(_, n)| n).sum::<usize>());
 }
 
 #[test]

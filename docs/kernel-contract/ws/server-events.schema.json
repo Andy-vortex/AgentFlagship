@@ -2489,6 +2489,15 @@
             "type": "string"
           }
         },
+        "targetKind": {
+          "const": "localFolder"
+        },
+        "targetName": {
+          "type": "string"
+        },
+        "targetPath": {
+          "type": "string"
+        },
         "planMarkdown": {
           "type": "string"
         },
@@ -3520,6 +3529,9 @@
           "type": "string"
         },
         "catchphrase": {
+          "type": "string"
+        },
+        "habit": {
           "type": "string"
         },
         "equipment": {

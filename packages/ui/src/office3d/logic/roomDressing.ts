@@ -61,6 +61,8 @@ export const DRAWN_OBSTACLES: Readonly<Record<Obstacle['what'], readonly DressKi
   reception: ['reception'],
   execDesk: ['execDesk'],
   bookcase: ['bookcase'],
+  // Drawn by scene/facilityParts.ts (block U10).
+  facility: [],
 };
 
 export const DRAWN_FIXTURES: Readonly<Record<FixtureKind, DressKind>> = {

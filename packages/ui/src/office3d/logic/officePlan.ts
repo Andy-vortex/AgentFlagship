@@ -15,6 +15,7 @@
 //  The corridor runs down along the left edge of the desks and turns along the main aisle (an L).
 //  Every way out of a place ends on the corridor's long leg, so a walk never cuts across the desks.
 import type { OrgSeatHint } from '@agent-office/shared';
+import { facilityPlaces, type FacilityPlace } from './facilities.ts';
 import type { Activity } from './members.ts';
 import {
   MAX_ON_SCREEN, PLAN, deskSeat,
@@ -62,7 +63,9 @@ export interface Obstacle extends Bounds {
   what:
     | 'desk' | 'meetingTable' | 'lowTable' | 'coffeeBar' | 'shopCounter'
     | 'wall' | 'railing' | 'planter' | 'meetingRoomTable' | 'terraceTable'
-    | 'reception' | 'execDesk' | 'bookcase';
+    | 'reception' | 'execDesk' | 'bookcase'
+    /** Part of a facility (logic/facilities.ts), drawn by scene/facilityParts.ts. */
+    | 'facility';
 }
 
 export type FixtureKind = 'longSofa' | 'armchair' | 'tv' | 'roomBoard' | 'bench' | 'waitingSofa' | 'nameplate' | 'plant' | 'chair';
@@ -109,6 +112,8 @@ export interface OfficePlan extends RoomPlan {
    */
   corridor: { x: number; fromZ: number; toZ: number; aisleZ: number; aisleEndX: number };
   obstacles: Obstacle[];
+  /** The facilities the company bought that this room has the floor for (block U10); empty without any. */
+  facilities: FacilityPlace[];
 }
 
 /** What planOffice needs of a member. OfficeMember (logic/members.ts) fits. */
@@ -406,6 +411,12 @@ export function planOfficeRoom(world: OfficeWorld | null | undefined, rows: numb
     fixtures.push({ what: 'chair', minX: round(s.x - CHAIR_HALF), maxX: round(s.x + CHAIR_HALF), minZ: round(s.z - CHAIR_HALF), maxZ: round(s.z + CHAIR_HALF), rotationY: s.rotationY });
   }
 
+  // Facilities (block U10): what is in the way of walking stands with the obstacles, the rest is in occupancy().
+  const facilities = facilityPlaces(level, w.facilities, { at, corridor: CORRIDOR, aisleZ: mainAisle });
+  for (const f of facilities) {
+    for (const { name: _name, solid, ...b } of f.things) if (solid) obstacles.push({ what: 'facility', ...b });
+  }
+
   // Zones in cells.
   const gridCols = Math.round(width / CELL);
   const gridRows = Math.round(depth / CELL);
@@ -506,6 +517,7 @@ export function planOfficeRoom(world: OfficeWorld | null | undefined, rows: numb
       aisleZ: round(oz + mainAisle), aisleEndX: round(ox + aisleEndX),
     },
     obstacles,
+    facilities,
   };
 }
 
@@ -792,6 +804,7 @@ export function occupancy(plan: OfficePlan, cell: number = plan.cell): Occupancy
     ...(plan.lobby?.seats ?? []),
     ...(plan.lobby ? [plan.lobby.entrance] : []),
     ...(plan.executive?.offices.map(o => o.seat) ?? []),
+    ...plan.facilities.flatMap(f => f.spots.map(s => s.spot)),
   ];
   for (const s of all) mark(s.x, s.z, OCCUPANCY.place);
   for (const s of all) {
@@ -802,6 +815,7 @@ export function occupancy(plan: OfficePlan, cell: number = plan.cell): Occupancy
   line({ x: k.x, z: k.fromZ }, { x: k.x, z: k.toZ });
   line({ x: k.x, z: k.aisleZ }, { x: k.aisleEndX, z: k.aisleZ });
   for (const f of plan.fixtures) fillBounds(f, OCCUPANCY.fixture, true);
+  for (const f of plan.facilities) for (const t of f.things) if (!t.solid) fillBounds(t, OCCUPANCY.fixture, true);
   return {
     cell, cols, rows, origin, data,
     at: (x, z) => {
