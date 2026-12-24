@@ -112,7 +112,7 @@ test('a disk that cannot be written back to, or is too full, is said plainly; an
   assert.match(plain, /能写回的移动磁盘，写回时请不要拔盘/);
   // Until the write-back can do without hard links (writeback/mod.rs HARD_LINKS_UNSUPPORTED_MSG).
   assert.doesNotMatch(plain, /大多能写回/);
-  assert.match(plain, /途中突然拔掉或断电，个别文件可能要从备份里恢复，本软件会告诉你是哪几个/);
+  assert.match(plain, /途中突然拔掉或断电，个别文件可能停在写了一半的样子；接回磁盘后，再点一次写回或重启本软件，就会接着收拾，收拾不了的会告诉你是哪几个/);
   assert.match(plain, /正常写完就没有了；如果中途断电或拔掉磁盘，它可能会留下，下次打开本软件时会接着处理/);
   assert.doesNotMatch(plain, /还剩/);
   const usb = consentLines('E:\\x', 'C:\\data', volume({ writeBack: 'no', fileSystem: 'exFAT', freeBytes: 5 * 1024 * MIB })).join('\n');
