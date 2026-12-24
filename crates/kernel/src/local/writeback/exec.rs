@@ -68,6 +68,12 @@ impl Writer {
         }
     }
 
+    /// The file from before the write-back, to be put back.
+    fn image(&self, ctx: &JournalCtx<'_>, k: usize) -> Result<String, WritebackError> {
+        let found = self.original(ctx, k).and_then(|image| image.ok_or_else(|| io::ErrorKind::NotFound.into()));
+        found.map_err(|e| io_err("read the backup", e))
+    }
+
     fn exec_modify(&self, ctx: &mut JournalCtx<'_>, k: usize, dir: Direction) -> Result<StepResult, WritebackError> {
         let rel = ctx.journal.ops[k].path.clone();
         let target = join_rel(&ctx.journal.root, &rel);
@@ -84,7 +90,7 @@ impl Writer {
             Direction::Restore => (
                 ctx.journal.ops[k].new_hash.clone(),
                 ctx.journal.ops[k].old_hash.clone(),
-                ctx.journal.ops[k].pre.clone().expect("modify pre image"),
+                self.image(ctx, k)?,
                 ctx.journal.ops[k].rtmp.clone(),
                 ctx.journal.ops[k].tmp.clone(),
                 ctx.journal.ops[k].old_mode.unwrap_or(MODE_FILE),
@@ -138,9 +144,8 @@ impl Writer {
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write M2", e))?;
 
         // M3: Place staged file at T without clobbering.
-        let rel_dir = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         self.fire_place(k, &target);
-        match self.place_no_clobber(ctx, k, rel_dir, &stage_path, &target) {
+        match self.place_no_clobber(ctx, k, &stage_path, &target) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                 // M7: T was created in the race window; keep T, clean S and O.
@@ -156,7 +161,7 @@ impl Writer {
             Err(err) => {
                 let busy = is_busy_error(&err);
                 // Put O back to T (P2: never delete O while T is absent).
-                let putback_failed = match self.place_no_clobber(ctx, k, rel_dir, &old_path, &target) {
+                let putback_failed = match self.place_no_clobber(ctx, k, &old_path, &target) {
                     Ok(()) => self.remove_placed(ctx, k, &old_path).is_err(),
                     Err(e2) if e2.kind() == io::ErrorKind::AlreadyExists => self.remove_registered_file(ctx, k, &old_path).is_err(),
                     Err(_) => true,
@@ -177,7 +182,7 @@ impl Writer {
         self.fire_verify(k, &old_path);
         let o_hash = blob_id_file(&old_path).map_err(|e| io_err("verify old file", e))?;
         if o_hash == exp_old {
-            self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("remove verified old", e))?;
+            self.drop_name(ctx, k, &old_path).map_err(|e| io_err("remove verified old", e))?;
             let _ = self.remove_registered_file(ctx, k, &stage_path)?;
             #[cfg(test)]
             self.maybe_crash(CrashPoint::AfterOp(k))?;
@@ -209,13 +214,12 @@ impl Writer {
 
             // M6: Put user's version O back to T without clobbering.
             self.fire_place(k, &target);
-            match self.place_no_clobber(ctx, k, rel_dir, &old_path, &target) {
+            match self.place_no_clobber(ctx, k, &old_path, &target) {
                 Ok(()) => {
                     self.remove_placed(ctx, k, &old_path).map_err(|e| io_err("M6 remove old link", e))?;
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    self.rescue_file(ctx, k, &old_path)?;
-                    self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("M6 remove rescued old", e))?;
+                    self.drop_name(ctx, k, &old_path).map_err(|e| io_err("M6 remove rescued old", e))?;
                 }
                 Err(e) if is_busy_error(&e) => {
                     let _ = self.remove_registered_file(ctx, k, &stage_path);
@@ -225,18 +229,16 @@ impl Writer {
             }
         } else {
             // T was modified again by user before M5 moved it aside: put m5_path back, rescue O.
-            match self.place_no_clobber(ctx, k, rel_dir, &m5_path, &target) {
+            match self.place_no_clobber(ctx, k, &m5_path, &target) {
                 Ok(()) => {
                     let _ = self.remove_placed(ctx, k, &m5_path);
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    self.rescue_file(ctx, k, &m5_path)?;
-                    let _ = self.retry_io(k, || fs::remove_file(&m5_path));
+                    let _ = self.drop_name(ctx, k, &m5_path);
                 }
                 Err(e) => return Err(io_err("M5 restore newer user T", e)),
             }
-            self.rescue_file(ctx, k, &old_path)?;
-            self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("M5 remove rescued old", e))?;
+            self.drop_name(ctx, k, &old_path).map_err(|e| io_err("M5 remove rescued old", e))?;
         }
 
         let _ = self.remove_registered_file(ctx, k, &stage_path)?;
@@ -275,6 +277,10 @@ impl Writer {
             if is_busy_error(&err) {
                 return Ok(StepResult::Busy { putback_failed: false });
             }
+            if !Writer::way_is_clear(ctx, k) {
+                // A link came in between: nobody may look for the file behind it, so it is not known to be there.
+                ctx.journal.ops[k].phase = Phase::D1;
+            }
             return Err(io_err("D1 move aside", err));
         }
         #[cfg(test)]
@@ -286,7 +292,7 @@ impl Writer {
         self.fire_verify(k, &old_path);
         let o_hash = blob_id_file(&old_path).map_err(|e| io_err("D2 verify old", e))?;
         if o_hash == exp_old {
-            self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("D2 remove old", e))?;
+            self.drop_name(ctx, k, &old_path).map_err(|e| io_err("D2 remove old", e))?;
             #[cfg(test)]
             self.maybe_crash(CrashPoint::AfterOp(k))?;
             ctx.journal.ops[k].phase = Phase::D2;
@@ -296,17 +302,15 @@ impl Writer {
         }
 
         // D3: O != exp_old -> InRevert crash point before action, then put O back without clobbering.
-        let rel_dir = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         #[cfg(test)]
         self.maybe_crash(CrashPoint::InRevert(k))?;
         self.fire_place(k, &target);
-        match self.put_back(ctx, k, rel_dir, &old_path, &target) {
+        match self.put_back(ctx, k, &old_path, &target) {
             Ok(()) => {
                 self.remove_placed(ctx, k, &old_path).map_err(|e| io_err("D3 remove old link", e))?;
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                self.rescue_file(ctx, k, &old_path)?;
-                self.retry_io(k, || fs::remove_file(&old_path)).map_err(|e| io_err("D3 remove rescued old", e))?;
+                self.drop_name(ctx, k, &old_path).map_err(|e| io_err("D3 remove rescued old", e))?;
             }
             Err(e) if is_busy_error(&e) => {
                 return Ok(StepResult::Busy { putback_failed: true });
@@ -333,7 +337,7 @@ impl Writer {
                 ctx.journal.ops[k].new_mode.unwrap_or(MODE_FILE),
             ),
             Direction::Restore => (
-                ctx.journal.ops[k].pre.clone().expect("delete pre image"),
+                self.image(ctx, k)?,
                 ctx.journal.ops[k].old_hash.clone(),
                 ctx.journal.ops[k].rtmp.clone(),
                 ctx.journal.ops[k].old_mode.unwrap_or(MODE_FILE),
@@ -367,9 +371,8 @@ impl Writer {
             journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write A4", e))?;
             return Ok(StepResult::Conflict);
         }
-        let rel_dir = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         self.fire_place(k, &target);
-        match self.place_no_clobber(ctx, k, rel_dir, &stage_path, &target) {
+        match self.place_no_clobber(ctx, k, &stage_path, &target) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let _ = self.remove_registered_file(ctx, k, &stage_path)?;
@@ -395,15 +398,7 @@ impl Writer {
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write A2", e))?;
 
         // A3: Remove staged link name S if still present.
-        if fs::symlink_metadata(&stage_path).is_ok() {
-            let s_hash = blob_id_file(&stage_path).map_err(|e| io_err("A3 hash staged file", e))?;
-            let op = &ctx.journal.ops[k];
-            let is_known = s_hash.is_some() && (s_hash == op.old_hash || s_hash == op.new_hash);
-            if !is_known {
-                self.rescue_file(ctx, k, &stage_path)?;
-            }
-            self.retry_io(k, || fs::remove_file(&stage_path)).map_err(|e| io_err("A3 remove staged file", e))?;
-        }
+        self.drop_name(ctx, k, &stage_path).map_err(|e| io_err("A3 remove staged file", e))?;
         #[cfg(test)]
         self.maybe_crash(CrashPoint::AfterOp(k))?;
         ctx.journal.ops[k].phase = Phase::A3;

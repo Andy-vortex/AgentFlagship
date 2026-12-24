@@ -1,0 +1,192 @@
+//! The last look: what a recovery or a rollback tells, and whether it may close the journal, comes from
+//! what is on the disk after everything was done, never from what was done.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use crate::local::journal::{self, End, Journal, JournalOp, JournalState, Mark, Now, OpKind, OpStatus};
+use crate::orchestrator::git_run;
+
+use super::guard::{content, exists, is_apart};
+use super::helpers::{io_err, is_begun, join_rel, prune_empty_dirs, rel_beside};
+use super::{JournalCtx, Recovered, WritebackError, Writer, half_written};
+
+/// What was done on the way.
+#[derive(Default)]
+pub(super) struct Run {
+    pub completed: Vec<String>,
+    pub restored: Vec<String>,
+    pub tmp_removed: Vec<String>,
+    /// Files with which something did not work.
+    pub stuck: BTreeSet<String>,
+    /// Files whose old version was set aside and was not there any more, with the name it had been given.
+    pub along: BTreeMap<usize, String>,
+}
+
+/// Whether the write-back got as far as the op number `k`. `live`: this is the very process that wrote the
+/// journal, so it is exact; after a crash see [`is_begun`].
+pub(super) fn begun(ops: &[JournalOp], k: usize, live: bool) -> bool {
+    let touched = |op: &JournalOp| op.status != OpStatus::Pending || !super::helpers::is_initial_phase(op.phase);
+    if live { touched(&ops[k]) } else { is_begun(ops, k) }
+}
+
+impl Writer {
+    /// Reads only.
+    pub(super) fn look(&self, ctx: &JournalCtx<'_>, k: usize, live: bool) -> End {
+        let op = &ctx.journal.ops[k];
+        let target = join_rel(&ctx.journal.root, &op.path);
+        let clear = Writer::way_is_clear(ctx, k);
+        let now = if !clear || Writer::out_of_sight(ctx, k) {
+            Now::Unseen
+        } else {
+            let mut found = Now::Unreadable;
+            let _ = self.retry_io_raw(|| {
+                let hash = content(&target)?;
+                found = match hash {
+                    None if exists(&target) => Now::Other,
+                    None if op.old_hash.is_none() => Now::Old,
+                    None => Now::Absent,
+                    hash if hash == op.old_hash => Now::Old,
+                    hash if hash == op.new_hash => Now::New,
+                    Some(_) => Now::Other,
+                };
+                Ok(())
+            });
+            found
+        };
+        let names = [&op.old, &op.tmp, &op.rtmp].map(|name| rel_beside(&op.path, name));
+        let has_it = |rel: &&String| content(&join_rel(&ctx.journal.root, rel)).is_ok_and(|hash| hash.is_some() && hash == op.old_hash);
+        let aside = if clear && op.old_hash.is_some() { names.iter().chain(&op.left).find(has_it).cloned() } else { None };
+        End {
+            now,
+            untouched: op.kind == OpKind::Chmod || !begun(&ctx.journal.ops, k, live),
+            aside,
+            copy: self.original(ctx, k).ok().flatten(),
+            taken_along: None,
+        }
+    }
+
+    /// What there is now of the files of a journal that is still open, or was closed without a last look.
+    pub(crate) fn look_again(&self, jdir: &Path, journal: &mut Journal) -> Vec<End> {
+        // Without the folder nothing in it is looked at.
+        let real_root = git_run::realpath(&journal.root).ok().filter(|real| self.is_home(real)).unwrap_or_default();
+        let ctx = JournalCtx { jdir, real_root: &real_root, journal };
+        (0..ctx.journal.ops.len()).map(|k| self.look(&ctx, k, false)).collect()
+    }
+
+    /// The last step of every recovery and rollback. The journal is closed, as `state`, only if every file is
+    /// as the direction wants it, or has content of the user's own, or is lost for good.
+    pub(super) fn conclude(&self, ctx: &mut JournalCtx<'_>, mut run: Run, live: bool, reason: &str) -> Result<Recovered, WritebackError> {
+        if !Writer::still_there(ctx) {
+            return Err(WritebackError::Elsewhere(half_written(ctx.journal)));
+        }
+        let forward = ctx.journal.state == JournalState::Prepared;
+        let mut failed = Vec::new();
+        self.sync_renamed(ctx.journal, &mut failed);
+        run.stuck.extend(failed);
+        let mut waiting = BTreeSet::new();
+        let mut ends = Vec::with_capacity(ctx.journal.ops.len());
+        for k in 0..ctx.journal.ops.len() {
+            let mut end = self.look(ctx, k, live);
+            let op = &ctx.journal.ops[k];
+            if op.old_hash.is_some() && (end.now == Now::Other || op.mark == Some(Mark::FromBackup)) {
+                end.taken_along = run.along.get(&k).cloned();
+            }
+            if Writer::has_residue(ctx, k) {
+                run.stuck.insert(op.path.clone());
+            } else if !self.may_close(ctx, k, &end, forward, live) {
+                // One that is as before is only waiting for its turn, if something else is in the way.
+                let which = if forward && end.now == Now::Old { &mut waiting } else { &mut run.stuck };
+                which.insert(op.path.clone());
+            }
+            ends.push(end);
+        }
+        if run.stuck.is_empty() {
+            run.stuck = waiting;
+        }
+        if !Writer::still_there(ctx) {
+            // What it looked like where the folder used to be says nothing about its files.
+            return Err(WritebackError::Elsewhere(half_written(ctx.journal)));
+        }
+        let close = run.stuck.is_empty();
+        for (k, end) in ends.iter().enumerate() {
+            let op = &ctx.journal.ops[k];
+            if forward || run.stuck.contains(&op.path) || !close && end.untouched {
+                continue;
+            }
+            let gone = op.old_hash.is_some() && matches!(end.now, Now::Absent | Now::Unseen);
+            let mark = if gone && end.now == Now::Absent && end.copy.is_none() {
+                Some(Mark::Lost)
+            } else if op.mark == Some(Mark::Lost) && end.now != Now::New || op.mark == Some(Mark::FromBackup) && end.now != Now::Old {
+                None
+            } else {
+                op.mark
+            };
+            let op = &mut ctx.journal.ops[k];
+            op.mark = mark;
+            op.status = if end.now == Now::Old { OpStatus::RolledBack } else { OpStatus::Kept };
+        }
+        if close {
+            if !forward {
+                prune_empty_dirs(&ctx.journal.root, &ctx.journal.created_dirs);
+            }
+            ctx.journal.state = if live { JournalState::RolledBack } else { JournalState::Recovered };
+            ctx.journal.outcome = Some(reason.to_string());
+            for (op, end) in ctx.journal.ops.iter_mut().zip(&ends) {
+                op.end = Some(end.clone());
+            }
+        }
+        let written = if live { self.write_journal_checked(ctx.jdir, ctx.journal) } else { journal::write(ctx.jdir, ctx.journal) };
+        written.map_err(|e| io_err("write the end", e))?;
+
+        let ops = || ctx.journal.ops.iter().zip(&ends).rev();
+        let all =
+            |which: &dyn Fn(&JournalOp, &End) -> bool| ops().filter(|(op, end)| which(op, end)).map(|(op, _)| op.path.clone()).collect();
+        let is_lost = |op: &JournalOp| op.mark == Some(Mark::Lost);
+        Ok(Recovered {
+            id: ctx.journal.id.clone(),
+            forward: forward && close,
+            completed: run.completed,
+            kept_user: all(&|op, end| {
+                end.now == Now::Other || close && !forward && !is_lost(op) && matches!(end.now, Now::Absent | Now::Unseen | Now::New)
+            }),
+            from_backup: all(&|op, end| op.mark == Some(Mark::FromBackup) && end.now == Now::Old),
+            lost: all(&|op, _| is_lost(op)),
+            restored: run.restored,
+            not_restored: run.stuck.into_iter().collect(),
+            tmp_removed: run.tmp_removed,
+            rescued: ctx.journal.ops.iter().flat_map(|op| op.rescued.iter().cloned()).collect(),
+            left: ctx.journal.ops.iter().flat_map(|op| op.left.iter().cloned()).collect(),
+        })
+    }
+
+    /// Whether the journal may be closed as far as this file goes.
+    fn may_close(&self, ctx: &JournalCtx<'_>, k: usize, end: &End, forward: bool, live: bool) -> bool {
+        let op = &ctx.journal.ops[k];
+        if forward {
+            return match op.kind {
+                OpKind::Delete => matches!(end.now, Now::Absent | Now::Other),
+                OpKind::Chmod => matches!(end.now, Now::Old | Now::Other | Now::Absent),
+                OpKind::Add | OpKind::Modify => matches!(end.now, Now::New | Now::Other),
+            };
+        }
+        let lost = op.mark == Some(Mark::Lost);
+        // It was put back or left to the user before its folder went away.
+        let settled = matches!(op.status, OpStatus::RolledBack | OpStatus::Kept) && !Writer::folder_there(ctx, k);
+        match end.now {
+            Now::Old | Now::Other => true,
+            Now::New => end.untouched || lost,
+            Now::Absent => end.untouched || lost || settled,
+            Now::Unseen => end.untouched || settled,
+            Now::Unreadable => end.untouched && live,
+        }
+    }
+
+    /// Something of ours is still beside the file.
+    fn has_residue(ctx: &JournalCtx<'_>, k: usize) -> bool {
+        let op = &ctx.journal.ops[k];
+        let target = join_rel(&ctx.journal.root, &op.path);
+        let ours = |name: &&String| !is_apart(op, name) && exists(&target.with_file_name(name));
+        Writer::way_is_clear(ctx, k) && [&op.old, &op.tmp, &op.rtmp].iter().any(ours)
+    }
+}

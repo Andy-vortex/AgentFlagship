@@ -12,9 +12,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::journal::{self, JournalOp, JournalState, Mark, OpKind, OpStatus};
+use super::journal::{self, End, JournalState, Mark, Now, OpKind, OpStatus};
 use super::mirror::out::{self, Recorded};
 use super::mirror::{Area, MirrorError};
 use super::registry::{self, LocalProject};
@@ -100,8 +101,9 @@ impl Place {
         Some(self.ended(id, &journal))
     }
 
-    /// What the journal of `id`, which is over, says it came to. The names are read from the journal
-    /// every time and never only passed on: whatever is cut off before they are told, they are still there.
+    /// What the journal of `id`, which is over, says it came to: by the last look at every file, which is in
+    /// it, and nothing else. The names are read from the journal every time and never only passed on:
+    /// whatever is cut off before they are told, they are still there.
     fn ended(&self, id: &str, journal: &journal::Journal) -> Fate {
         let mut theirs = Theirs::default();
         let mine = |rel: &str| rel.split('/').fold(self.history(id), |p, part| p.join(part));
@@ -109,15 +111,77 @@ impl Place {
             theirs.rescued.extend(op.rescued.iter().map(|rel| (op.path.clone(), mine(rel))));
             theirs.left.extend(op.left.iter().cloned());
         }
-        if forward(journal) {
-            theirs.wrote = journal.ops.iter().map(|op| op.path.clone()).collect();
-            return Fate::Forward(theirs);
+        let forward = forward(journal);
+        let ends: Vec<Option<End>> = if forward || journal.ops.iter().all(|op| op.end.is_some()) {
+            journal.ops.iter().map(|op| op.end.clone()).collect()
+        } else {
+            // From before there was a last look: now, then.
+            let looked = writer(&self.project.root_path).look_again(&self.history(id), &mut journal.clone());
+            looked.into_iter().map(Some).collect()
+        };
+        for (op, end) in journal.ops.iter().zip(ends) {
+            let rel = || op.path.clone();
+            if forward {
+                theirs.wrote.push(rel());
+                if end.is_some_and(|end| end.now == Now::Other) {
+                    theirs.kept.push(rel());
+                }
+                continue;
+            }
+            let Some(end) = end else { continue };
+            let gone = op.old_hash.is_some() && matches!(end.now, Now::Absent | Now::Unseen);
+            let old = end.copy.as_deref().map(mine).or_else(|| end.aside.as_deref().map(PathBuf::from));
+            let note = |about: About, at: Option<PathBuf>| Note { about, rel: rel(), at };
+            let mut named = true;
+            match end.now {
+                Now::New if op.mark == Some(Mark::Lost) => {
+                    theirs.notes.push(note(About::Member, None));
+                    named = false;
+                }
+                Now::Absent if gone && old.is_none() => {
+                    theirs.lost.push(rel());
+                    named = false;
+                }
+                _ if gone => theirs.notes.push(note(if end.untouched { About::Untouched } else { About::Later }, None)),
+                Now::Other => theirs.kept.push(rel()),
+                Now::New => theirs.notes.push(note(About::Same, None)),
+                Now::Old | Now::Absent | Now::Unseen | Now::Unreadable => {
+                    named = false;
+                    if op.mark == Some(Mark::FromBackup) && end.now == Now::Old {
+                        theirs.from_backup.push(rel());
+                    }
+                }
+            }
+            if named && op.old_hash.is_some() {
+                let without = if end.now == Now::Unseen { About::OnlyThere } else { About::NoBackup };
+                theirs.notes.push(if old.is_some() { note(About::Backup, old) } else { note(without, None) });
+            }
+            if let Some(name) = &end.taken_along {
+                theirs.notes.push(note(About::TakenAlong, Some(PathBuf::from(name))));
+            }
         }
-        let all = |which: fn(&JournalOp) -> bool| journal.ops.iter().filter(|op| which(op)).map(|op| op.path.clone()).collect();
-        theirs.kept = all(|op| op.status == OpStatus::Kept);
-        theirs.lost = all(|op| op.mark == Some(Mark::Lost));
-        theirs.from_backup = all(|op| op.mark == Some(Mark::FromBackup) && op.status == OpStatus::RolledBack);
-        Fate::Back(theirs)
+        if forward { Fate::Forward(theirs) } else { Fate::Back(theirs) }
+    }
+
+    /// What is known now of the files of the open journal `id`, of which `files` could not be ended.
+    pub fn held(&self, id: &str, files: Vec<String>) -> Held {
+        let dir = self.journal().join(id);
+        let Ok(mut journal) = journal::read(&dir) else { return Held { files, ..Held::default() } };
+        let ends = writer(&self.project.root_path).look_again(&dir, &mut journal);
+        let seen = journal.ops.iter().zip(ends).map(|(op, mut end)| {
+            end.copy = end.copy.map(|rel| rel.split('/').fold(dir.clone(), |p, part| p.join(part)).to_string_lossy().into_owned());
+            Seen { path: op.path.clone(), was: op.old_hash.is_some(), end }
+        });
+        let gone = gone(&journal);
+        let new_there = |seen: &Seen| !seen.was && parents(&seen.path).any(|above| gone.iter().any(|dir| dir == above));
+        let seen = seen.filter(|seen| files.contains(&seen.path) || seen.was && seen.end.now != Now::Old || new_there(seen)).collect();
+        Held { files, gone, seen, undo: id.starts_with(UNDO) }
+    }
+
+    /// What the journal `id`, which is open, may have half written.
+    pub fn half_done(&self, id: &str) -> Held {
+        let half = journal::read(&self.journal().join(id)).map(|journal| half_written(&journal)).unwrap_or_default();
+        self.held(id, half)
     }
 
     /// What the user did to the files of `id` while it was carried out, once it is over; its journal goes
@@ -198,6 +262,38 @@ pub(super) struct Theirs {
     pub from_backup: Vec<String>,
     /// Temporary files that nobody may delete unasked, see `writeback::Recovered::left`.
     pub left: Vec<String>,
+    /// What else there is to say of single files.
+    pub notes: Vec<Note>,
+}
+
+/// One thing to say of one file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Note {
+    pub about: About,
+    pub rel: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum About {
+    /// Never touched, and not in its place now.
+    Untouched,
+    /// Seen to earlier, and not in its place now.
+    Later,
+    /// Never touched, and the same as the member's.
+    Same,
+    /// Still the member's, because the user's is lost.
+    Member,
+    /// `at` has the version from before.
+    Backup,
+    /// Nothing has it any more.
+    NoBackup,
+    /// The backup is gone, and the file itself cannot be looked at.
+    OnlyThere,
+    /// It may be under the name `at` in the folder that was taken away.
+    TakenAlong,
 }
 
 /// The try before the one that is told of.
@@ -215,6 +311,7 @@ impl Theirs {
             lost: all("lost").collect(),
             from_backup: all("fromBackup").collect(),
             left: all("leftFiles").collect(),
+            notes: serde_json::from_value(record[NOTES].clone()).unwrap_or_default(),
         }
     }
 
@@ -229,11 +326,14 @@ impl Theirs {
             lost: not_in(&self.lost, &said.lost),
             from_backup: not_in(&self.from_backup, &said.from_backup),
             left: not_in(&self.left, &said.left),
+            notes: self.notes.iter().filter(|note| !said.notes.contains(note)).cloned().collect(),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.rescued.is_empty() && [&self.kept, &self.lost, &self.from_backup, &self.left].iter().all(|all| all.is_empty())
+        self.rescued.is_empty()
+            && self.notes.is_empty()
+            && [&self.kept, &self.lost, &self.from_backup, &self.left].iter().all(|all| all.is_empty())
     }
 
     pub fn add(&mut self, more: Theirs) {
@@ -243,6 +343,7 @@ impl Theirs {
         self.lost.extend(more.lost);
         self.from_backup.extend(more.from_backup);
         self.left.extend(more.left);
+        self.notes.extend(more.notes);
     }
 
     /// `during`: "写回" or "撤销".
@@ -250,6 +351,48 @@ impl Theirs {
         let mut out = String::new();
         if !self.kept.is_empty() {
             out.push_str(&format!("这些文件你在{during}过程中改过，保留了你的内容：{}。", self.kept.join("、")));
+        }
+        let about = |which: About| self.notes.iter().filter(move |note| note.about == which);
+        let named = |which: About| about(which).map(|note| note.rel.clone()).collect::<Vec<_>>();
+        let undo = during.ends_with("撤销");
+        let act = if undo { "撤销" } else { "写回" };
+        for (which, what) in [
+            (About::Untouched, format!("这些文件{act}没有动过，现在不在原来的位置")),
+            (About::Later, "这些文件之前已经处理好了，现在不在原来的位置".into()),
+            (About::Same, format!("这些文件{act}没有动过，但现在的内容和{}一样", if undo { "写回之前" } else { "成员写的版本" })),
+            (
+                About::Member,
+                format!(
+                    "这些文件现在是{}，{act}之前的那份丢了，备份也坏了或不在了，没能恢复",
+                    if undo { "写回之前的内容" } else { "成员写的版本" }
+                ),
+            ),
+        ] {
+            let files = named(which);
+            if !files.is_empty() {
+                out.push_str(&format!("{what}：{}。", every(&files)));
+            }
+        }
+        let at = |which: About| {
+            let each = about(which).filter_map(|note| note.at.as_ref().map(|at| (note, at.to_string_lossy())));
+            each.map(|(note, at)| format!("“{}”的在“{at}”", note.rel)).collect::<Vec<_>>().join("，")
+        };
+        let (backup, lost) = (at(About::Backup), named(About::NoBackup));
+        if !backup.is_empty() {
+            out.push_str(&format!("它们{act}之前的那份还在备份里，需要时可以拷回来：{backup}。"));
+        }
+        if !lost.is_empty() {
+            out.push_str(&format!("这些文件{act}之前的那份已经丢了，备份坏了或不在了：{}。", every(&lost)));
+        }
+        let only = named(About::OnlyThere);
+        if !only.is_empty() {
+            out.push_str(&format!("这些文件{act}之前的备份坏了或不在了，程序没有另一份：{}。", every(&only)));
+        }
+        let along: Vec<String> = about(About::TakenAlong)
+            .filter_map(|note| note.at.as_ref().map(|at| format!("“{}”的叫“{}”", note.rel, at.to_string_lossy())))
+            .collect();
+        if !along.is_empty() {
+            out.push_str(&format!("如果你把文件所在的文件夹挪走过，{act}之前的那份可能也在被挪走的文件夹里：{}。", along.join("，")));
         }
         if !self.rescued.is_empty() {
             let each: Vec<String> = self
@@ -260,14 +403,21 @@ impl Theirs {
             out.push_str(&format!("过程中被挪开的内容另外存了一份，需要时可以拷回来：{}。", each.join("，")));
         }
         if !self.lost.is_empty() {
-            out.push_str(&format!("这些文件在断电或拔盘时丢了，备份也坏了或不在了，没能恢复：{}。", self.lost.join("、")));
+            out.push_str(&format!("这些文件丢了：原来的位置没有，备份也坏了或不在了，没能恢复：{}。", self.lost.join("、")));
         }
         if !self.from_backup.is_empty() {
             let all = self.from_backup.join("、");
-            out.push_str(&format!("这些文件中途不见了，已经用动手之前的备份恢复，那一刻刚存的改动可能不在里面：{all}。"));
+            out.push_str(&format!(
+                "这些文件中途不见了，已经用动手之前的备份恢复成原来的内容，那一刻刚存的改动可能不在里面：{all}。如果是你自己删的，可以再删一次。"
+            ));
         }
-        if !self.left.is_empty() {
-            let all = self.left.join("、");
+        let (foreign, left): (Vec<&String>, Vec<&String>) = self.left.iter().partition(|rel| rel.ends_with('/'));
+        if !foreign.is_empty() {
+            let all = foreign.iter().map(|rel| rel.trim_end_matches('/')).collect::<Vec<_>>().join("、");
+            out.push_str(&format!("这些位置有不是程序放的文件夹或链接，占了临时文件的名字，没有动：{all}。"));
+        }
+        if !left.is_empty() {
+            let all = left.iter().map(|rel| rel.as_str()).collect::<Vec<_>>().join("、");
             out.push_str(&format!(
                 "断电或拔盘留下了这些临时文件，它们可能和你的文件共用磁盘上的同一份数据，所以没有删：{all}。请先给这个磁盘做一次“检查错误”，再自己删。"
             ));
@@ -301,7 +451,22 @@ impl Theirs {
                 record.remove(key);
             }
         }
+        if !self.notes.is_empty() {
+            record[NOTES] = json!(self.notes);
+        } else if let Some(record) = record.as_object_mut() {
+            record.remove(NOTES);
+        }
     }
+}
+
+/// A file of an open journal, as the last look found it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Seen {
+    pub path: String,
+    /// There was a file before.
+    pub was: bool,
+    /// With the whole path of a copy.
+    pub end: End,
 }
 
 /// Files of a write-back or an undo that could not be ended, and what keeps it from that.
@@ -310,34 +475,98 @@ pub(super) struct Held {
     pub files: Vec<String>,
     /// The folders that are not where they were, or gave way to a link. An empty name: the user's folder itself.
     pub gone: Vec<String>,
+    /// Those of `files`, and every other one that is not as it was.
+    pub seen: Vec<Seen>,
+    pub undo: bool,
 }
 
 impl Held {
-    pub fn new(files: Vec<String>, journal: Option<&journal::Journal>) -> Held {
-        Held { files, gone: journal.map(gone).unwrap_or_default() }
-    }
-
     /// As [`unfinished`] has put it on the record.
     pub fn of(record: &Value) -> Held {
         let all = |key: &str| record[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-        Held { files: all("notRestored"), gone: all(GONE) }
+        let seen = serde_json::from_value(record[SEEN].clone()).unwrap_or_default();
+        Held { files: all("notRestored"), gone: all(GONE), seen, undo: false }
     }
 
-    /// Which files are not back, and what the user can do about it.
+    fn now(&self, rel: &str) -> Option<Now> {
+        self.seen.iter().find(|seen| seen.path == rel).map(|seen| seen.end.now)
+    }
+
+    /// Which files are not back, what they are now, and what the user can do about it.
     pub fn words(&self) -> String {
-        let inside = |rel: &String| self.gone.iter().any(|dir| dir.is_empty() || parents(rel).any(|above| above == dir));
-        let (inside, held): (Vec<String>, Vec<String>) = self.files.iter().cloned().partition(inside);
+        let below = |rel: &String| self.gone.iter().any(|dir| dir.is_empty() || parents(rel).any(|above| above == dir));
+        let away = |rel: &String| below(rel) && matches!(self.now(rel), None | Some(Now::Unseen | Now::Absent));
+        let (inside, held): (Vec<String>, Vec<String>) = self.files.iter().cloned().partition(away);
+        let unknown = |rel: &&String| matches!(self.now(rel), None | Some(Now::Unreadable | Now::Unseen));
+        let unread: Vec<String> = held.iter().filter(unknown).cloned().collect();
+        let beside: Vec<String> = held.iter().filter(|rel| matches!(self.now(rel), Some(Now::Old | Now::Other))).cloned().collect();
+        let beside = if beside.is_empty() {
+            String::new()
+        } else {
+            format!("这些文件旁边的临时文件还没收拾掉：{}。", every(&beside))
+        };
         let free = if held.is_empty() { "" } else { FREE };
         let inside = if inside.is_empty() {
             String::new()
         } else {
             format!("这些文件跟着它不见了，还没恢复：{}。", every(&inside))
         };
-        format!("{}{free}{}", not_back(&held), self.place(&inside))
+        format!("{}{}{beside}{free}{}{}", not_back(&unread), self.known(&held), self.place(&inside), self.originals())
+    }
+
+    /// The same when something else than a program that has the files open is in the way.
+    pub fn half_words(&self) -> String {
+        let touched = |rel: &&String| !matches!(self.now(rel), Some(Now::Old | Now::Other));
+        let files: Vec<String> = self.files.iter().filter(touched).cloned().collect();
+        let new: Vec<String> =
+            self.seen.iter().filter(|seen| !seen.was && !self.files.contains(&seen.path)).map(|seen| seen.path.clone()).collect();
+        let new = if new.is_empty() {
+            String::new()
+        } else {
+            format!("这些新文件要放在它里面，还没有写进去：{}。", every(&new))
+        };
+        format!("{}{}{}{}", half(&files), self.known(&files), self.place(&new), self.originals())
+    }
+
+    /// Those of `files` that are known not to be back.
+    fn known(&self, files: &[String]) -> String {
+        let which = |now: Now| files.iter().filter(|rel| self.now(rel) == Some(now)).cloned().collect::<Vec<_>>();
+        let (new, absent) = (which(Now::New), which(Now::Absent));
+        let mut out = String::new();
+        if !new.is_empty() {
+            let (what, now) =
+                if self.undo { ("撤销还没做完", "写回之前的内容") } else { ("还没恢复", "成员写的版本") };
+            out.push_str(&format!("这些文件{what}：{}，它们现在是{now}。", every(&new)));
+        }
+        if !absent.is_empty() {
+            out.push_str(&format!("这些文件还没恢复：{}，它们现在不在原来的位置。", every(&absent)));
+        }
+        out
+    }
+
+    /// Where the version from before is of every file that is not that one now.
+    fn originals(&self) -> String {
+        let (mut there, mut lost) = (Vec::new(), Vec::new());
+        for seen in self.seen.iter().filter(|seen| seen.was && seen.end.now != Now::Old) {
+            match (&seen.end.aside, &seen.end.copy) {
+                (Some(rel), _) => there.push(format!("“{}”的是你的文件夹里的“{rel}”", seen.path)),
+                (None, Some(at)) => there.push(format!("“{}”的在“{at}”", seen.path)),
+                (None, None) => lost.push(seen.path.clone()),
+            }
+        }
+        let which = if self.undo { "撤销之前的那份" } else { "写回之前的那份" };
+        let mut out = String::new();
+        if !there.is_empty() {
+            out.push_str(&format!("{which}还在：{}。", there.join("，")));
+        }
+        if !lost.is_empty() {
+            out.push_str(&format!("这些文件{which}找不到了，备份也坏了或不在了：{}。", every(&lost)));
+        }
+        out
     }
 
     /// Which folder is missing, `inside` it, and the ways out. What a new folder of the same name brings back
-    /// is what `local_gone_tests.rs` holds: the files that were under way, and none of the others.
+    /// is what `local_gone_tests.rs` holds: the files that the write-back had touched, and none of the others.
     pub fn place(&self, inside: &str) -> String {
         if self.gone.is_empty() {
             return String::new();
@@ -347,7 +576,7 @@ impl Held {
         }
         let dirs: Vec<String> = self.gone.iter().map(|dir| format!("“{dir}”")).collect();
         format!(
-            "你的文件夹里，子文件夹{}不在原来的位置了：可能被挪走、改名、删掉，或者换成了链接。{inside}请把它放回原来的位置（换成了链接的，先把链接挪开）。实在找不回来，可以在原处新建一个同名的空文件夹，程序就能收尾，但里面的文件只补得回一部分，补不回来的会当作你删掉的。",
+            "你的文件夹里，子文件夹{}不在原来的位置了：可能被挪走、改名、删掉，或者换成了链接。{inside}请把它放回原来的位置（换成了链接的，先把链接挪开）。实在找不回来，可以在原处新建一个同名的空文件夹，程序就能收尾，但里面的文件只补得回一部分：程序动过的会用备份补回来，别的补不回来。",
             dirs.join("、")
         )
     }
@@ -399,10 +628,7 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
     })?;
     for (id, result) in each {
         let fate = match result {
-            Ok(done) if !done.not_restored.is_empty() => {
-                let journal = journal::read(&root.join(&id)).ok();
-                Fate::Stuck(Held::new(done.not_restored, journal.as_ref()))
-            }
+            Ok(done) if !done.not_restored.is_empty() => Fate::Stuck(place.held(&id, done.not_restored)),
             // Over: what it came to is in its journal, see below.
             Ok(_) => continue,
             Err(WritebackError::Elsewhere(half)) => {
@@ -418,7 +644,7 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
                 if matches!(&error, WritebackError::Journal(why) if why == super::writeback::UNREADABLE) {
                     Fate::Unreadable
                 } else {
-                    Fate::Broken(half_done(&root.join(&id)))
+                    Fate::Broken(place.half_done(&id))
                 }
             }
         };
@@ -436,11 +662,6 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
         }
     }
     Ok(fates)
-}
-
-/// What the journal in `dir`, which is open, may have half written.
-pub(super) fn half_done(dir: &Path) -> Held {
-    journal::read(dir).map(|journal| Held::new(half_written(&journal), Some(&journal))).unwrap_or_default()
 }
 
 /// Deletes what can no longer be undone (ruling D9), with the user's versions kept for it.
@@ -583,7 +804,7 @@ pub fn shown(record: &Value) -> Value {
     let mut out = record.clone();
     if let Some(out) = out.as_object_mut() {
         // In the words of the message.
-        for key in ["rescuedFiles", "lost", "fromBackup", "leftFiles", GONE] {
+        for key in ["rescuedFiles", "lost", "fromBackup", "leftFiles", GONE, SEEN, NOTES] {
             out.remove(key);
         }
     }
@@ -824,6 +1045,10 @@ pub(super) fn not_back(left: &[String]) -> String {
 pub(super) const FREE: &str = "请关掉正在用这些文件的程序；没有读写权限的，请先加上权限。";
 /// Where a record has [`Held::gone`].
 const GONE: &str = "goneFolders";
+/// Where it has [`Held::seen`].
+const SEEN: &str = "filesSeen";
+/// Where it has [`Theirs::notes`].
+const NOTES: &str = "fileNotes";
 
 /// Files of a write-back that stopped, for whatever reason.
 pub(super) fn half(left: &[String]) -> String {
@@ -846,6 +1071,7 @@ fn unfinished(id: &str, which: &str, left: &Held) -> Value {
     record["id"] = json!(id);
     record["notRestored"] = json!(left.files);
     record[GONE] = json!(left.gone);
+    record[SEEN] = json!(left.seen);
     record
 }
 
@@ -854,7 +1080,7 @@ pub(super) fn unfinished_stuck(id: &str, left: &Held) -> Value {
 }
 
 pub(super) fn unfinished_half(id: &str, left: &Held) -> Value {
-    unfinished(id, &format!("{}{}", half(&left.files), left.place("")), left)
+    unfinished(id, &left.half_words(), left)
 }
 
 /// What the program does with a half-written run that nobody wants any more.
@@ -862,7 +1088,7 @@ pub(super) const TAKE_BACK: &str = "把写进去的恢复原样";
 
 /// Not ended because the folder is away. `given_up`: its run is over, and keeps no dispatch or refresh out.
 pub(super) fn unfinished_away(id: &str, left: &[String], given_up: bool) -> Value {
-    let mut record = unfinished(id, "", &Held { files: left.to_vec(), gone: Vec::new() });
+    let mut record = unfinished(id, "", &Held { files: left.to_vec(), ..Held::default() });
     let then = if given_up {
         format!("下次派工、刷新文件夹、写回、撤销或重启程序时，会先{TAKE_BACK}")
     } else {
@@ -897,6 +1123,7 @@ pub(super) fn tell(record: &mut Value, theirs: &Theirs) {
     for all in [&mut before.kept, &mut before.lost, &mut before.from_backup] {
         all.retain(|rel| !theirs.wrote.contains(rel));
     }
+    before.notes.retain(|note| !theirs.wrote.contains(&note.rel));
     let mut all = before.without(theirs);
     record["done"] = json!(format!("{}{}{}", text(record, "done"), theirs.words("写回"), all.words(EARLIER)));
     all.add(theirs.clone());
@@ -948,10 +1175,7 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), (Value, bool)> 
         }
         Ok(Outcome::Refused(found)) => Err((refusals(&found), false)),
         Ok(Outcome::Busy { busy, not_restored }) if not_restored.is_empty() => Err((given_way(place, id, held_up(root, busy)), false)),
-        Ok(Outcome::Busy { not_restored, .. }) => {
-            let journal = journal::read(&place.journal().join(id)).ok();
-            Err((unfinished_stuck(id, &Held::new(not_restored, journal.as_ref())), false))
-        }
+        Ok(Outcome::Busy { not_restored, .. }) => Err((unfinished_stuck(id, &place.held(id, not_restored)), false)),
         Err(error) => {
             logging::error("LOCAL", "写回出错", json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }));
             // A journal that is still there may be carried out later: nobody may say nothing is written.
@@ -961,10 +1185,8 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), (Value, bool)> 
                 Err(_) => place.journal().join(id).join(journal::JOURNAL_FILE).exists(),
             };
             match error {
-                WritebackError::Unfinished { not_restored, .. } => {
-                    Err((unfinished_stuck(id, &Held::new(not_restored, left.as_ref().ok())), false))
-                }
-                _ if open => Err((unfinished_half(id, &half_done(&place.journal().join(id))), false)),
+                WritebackError::Unfinished { not_restored, .. } => Err((unfinished_stuck(id, &place.held(id, not_restored)), false)),
+                _ if open => Err((unfinished_half(id, &place.half_done(id)), false)),
                 WritebackError::Io { error, .. } => {
                     // A file taken away in the middle: looked at again from the start, it is a conflict.
                     let gone = error.kind() == io::ErrorKind::NotFound;
@@ -1064,6 +1286,7 @@ pub(super) fn written(mut record: Value, later: bool) -> Value {
     if let Some(record) = record.as_object_mut() {
         record.remove("notRestored");
         record.remove(GONE);
+        record.remove(SEEN);
     }
     if later {
         record["completedAfterRestart"] = json!(true);

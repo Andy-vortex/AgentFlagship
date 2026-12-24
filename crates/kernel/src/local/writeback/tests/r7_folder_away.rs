@@ -418,3 +418,73 @@ fn a_file_lost_while_it_was_put_back_comes_back_from_the_backup() {
     assert!(!case.journal().is_open());
     assert_no_tmp(&case.root());
 }
+
+// Another folder with the same name is there already when the write-back has just moved the user's file
+// aside, or is about to put it back: the file is only away with its folder, so nothing is made in its place.
+#[test]
+fn a_file_that_went_with_its_folder_is_waited_for_right_after() {
+    for vol in VOLS {
+        for (when, phase) in [("place", Phase::M2), ("verify", Phase::M3), ("revert", Phase::M5)] {
+            let label = format!("{vol:?} {when}");
+            let case = Case::new("mod");
+            let (take, sub) = (case.take(Gone::Sub), case.root().join("sub"));
+            let mut hooks = vol.hooks();
+            if when == "revert" {
+                let users = case.root().join("sub/a.txt");
+                hooks.before_move_aside = once(move || fs::write(&users, b"saved").unwrap());
+            }
+            // First the new file gets its place, then the one that the user saved meanwhile.
+            let (calls, at) = (std::sync::atomic::AtomicU32::new(0), u32::from(when == "revert"));
+            let swap: Option<PathHook> = Some(Arc::new(move |_, _| {
+                if calls.fetch_add(1, Ordering::SeqCst) == at {
+                    take();
+                    fs::create_dir(&sub).unwrap();
+                }
+            }));
+            *(if when == "verify" { &mut hooks.before_verify } else { &mut hooks.before_place }) = swap;
+            match writer(hooks).apply(&case.data, &case.req) {
+                Err(WritebackError::Unfinished { not_restored, .. }) => assert_eq!(not_restored, ["sub/a.txt"], "{label}"),
+                other => panic!("{label}: {other:?}"),
+            }
+            let op = case.journal().ops.remove(0);
+            assert_eq!(op.phase, phase, "{label}");
+            assert_eq!(case.content(), None, "{label}: made in another folder");
+            fs::remove_dir(case.root().join("sub")).unwrap();
+            case.bring_back(Gone::Sub);
+            let told = writer(vol.hooks()).recover(&case.data).unwrap().remove(0);
+            assert!(told.from_backup.is_empty() && told.not_restored.is_empty(), "{label}: {told:?}");
+            let expected: &[u8] = if when == "revert" { b"saved" } else { b"old" };
+            assert_eq!(case.content().unwrap(), expected, "{label}");
+            assert_no_tmp(&case.root());
+        }
+    }
+}
+
+// The stick is pulled out during the recovery itself, at the look that decides or at the very end: nothing
+// is decided and nothing closed, and with it back all of it goes on.
+#[test]
+fn a_recovery_with_the_stick_pulled_out_decides_nothing() {
+    for (kind, at_the_end) in [("mod", false), ("del", true)] {
+        let vol = Vol::NoLinks;
+        let case = Case::new(kind);
+        writer(TestHooks { crash: Some(CrashPoint::BeforeFinish), ..vol.hooks() }).apply(&case.data, &case.req).unwrap_err();
+        let (take, mut hooks) = (case.take(Gone::Root), vol.hooks());
+        if at_the_end {
+            let done = AtomicBool::new(false);
+            hooks.fail_sync_dir = Some(Arc::new(move |_| {
+                if !done.swap(true, Ordering::SeqCst) {
+                    take();
+                }
+                None
+            }));
+        } else {
+            hooks.before_look = once(take);
+        }
+        let (_, told) = writer(hooks).recover_each(&case.data, |_| true).unwrap().remove(0);
+        assert!(matches!(&told, Err(WritebackError::Elsewhere(half)) if half == &["sub/a.txt"]), "{kind}: {told:?}");
+        assert_eq!(case.journal().state, JournalState::Prepared, "{kind}");
+        case.bring_back(Gone::Root);
+        assert!(writer(vol.hooks()).recover(&case.data).unwrap().remove(0).forward, "{kind}");
+        assert_eq!(case.content(), (kind == "mod").then(|| NEW.to_vec()), "{kind}");
+    }
+}

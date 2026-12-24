@@ -345,15 +345,21 @@ fn a_file_with_two_names_after_a_power_cut_keeps_both() {
     assert_eq!(case.recover().kept_user, ["a.txt"]);
     assert_eq!((case.content().unwrap(), fs::read(case.beside(|op| &op.old)).unwrap()), (b"saved".to_vec(), b"saved".to_vec()));
 
-    // The new content twice, but the rest is to be undone: it cannot be worked on, and is reported.
+    // The new content twice, but all of it is to be undone: the user's file comes back, and what shares its
+    // content with another stays under our names.
     let case = Case::new("tworoll", Some(b"old"), b"new content");
     case.crash(crash_at(CrashPoint::AfterPlaced(0)));
     let mut j = case.journal();
     j.state = JournalState::RollingBack;
     journal::write(&case.data.join(&case.req.id), &j).unwrap();
     fs::write(case.beside(|op| &op.tmp), b"new content").unwrap();
-    assert_eq!(case.recover().kept_user, ["a.txt"]);
-    assert_eq!(case.content().unwrap(), b"new content");
+    let recovered = case.recover();
+    assert!(recovered.restored == ["a.txt"] && recovered.kept_user.is_empty() && recovered.lost.is_empty(), "{recovered:?}");
+    assert_eq!(case.content().unwrap(), b"old");
+    assert!(recovered.left.contains(&j.ops[0].tmp), "{recovered:?}");
+    for name in &recovered.left {
+        assert_eq!(fs::read(case.root.join(name)).unwrap(), b"new content", "not the only copy of anything");
+    }
 }
 
 /// A target that cannot be read now may be the same file: nothing is deleted until it can.

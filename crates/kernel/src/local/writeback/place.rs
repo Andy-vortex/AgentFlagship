@@ -1,13 +1,12 @@
 use std::fs::{self, OpenOptions};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::local::journal::{self, Journal, Mark, OpKind, OpStatus, Phase, blob_id_bytes, blob_id_file, copy_hashed, is_absent, sync_dir};
 use crate::{fsutil, workspace_files};
 
-use super::helpers::{
-    check_parents_live, classify_target, io_err, is_begun, is_busy_error, join_rel, links_unsupported, parent_rels, stage_file,
-};
+use super::guard::Act;
+use super::helpers::{check_parents_live, classify_target, io_err, is_begun, is_busy_error, join_rel, parent_rels, stage_file};
 use super::{JournalCtx, TargetClass, WritebackError, Writer};
 
 impl Writer {
@@ -127,6 +126,10 @@ impl Writer {
             return TargetClass::Unreadable;
         }
         let op = &ctx.journal.ops[k];
+        if check_parents_live(&ctx.journal.root, ctx.real_root, &op.path).is_err() {
+            // Nothing of ours is there, and nobody looks where a link leads.
+            return TargetClass::Other;
+        }
         let target = join_rel(&ctx.journal.root, &op.path);
         let mut class = TargetClass::Unreadable;
         let read = self.retry_io_raw(|| {
@@ -140,8 +143,8 @@ impl Writer {
         class
     }
 
-    /// Write the image `img_rel` of an op beside its target. Before a file staged for a rename gets
-    /// the user's name it is read back and must be `expect`.
+    /// Write the image `img_rel` of an op beside its target. Before a staged file gets the
+    /// user's name it is read back and must be `expect`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn stage_image(
         &self,
@@ -153,15 +156,12 @@ impl Writer {
         target_mode: u32,
         expect: Option<&str>,
     ) -> Result<(), WritebackError> {
-        let by_rename = ctx.journal.ops[op_idx].by_rename;
-        stage_file(&ctx.jdir.join(img_rel), staged, orig_mode, target_mode, by_rename)?;
-        if by_rename {
-            let found = blob_id_file(staged).map_err(|e| io_err("read back staged file", e))?;
-            if found.as_deref() != expect {
-                let _ = fs::remove_file(staged);
-                let error = io::Error::new(io::ErrorKind::InvalidData, "the staged file is not the saved image");
-                return Err(io_err("read back staged file", error));
-            }
+        stage_file(&ctx.jdir.join(img_rel), staged, orig_mode, target_mode, ctx.journal.ops[op_idx].by_rename)?;
+        let found = blob_id_file(staged).map_err(|e| io_err("read back staged file", e))?;
+        if found.as_deref() != expect {
+            let _ = fs::remove_file(staged);
+            let error = io::Error::new(io::ErrorKind::InvalidData, "the staged file is not the saved image");
+            return Err(io_err("read back staged file", error));
         }
         Ok(())
     }
@@ -175,33 +175,25 @@ impl Writer {
     /// Either way `dst` is the very file `src` was, also for a program that has it open, so
     /// `remove_placed` has to follow. Never falls back to `fs::rename`; if the way chosen turns out
     /// unsupported, returns `Err(io::ErrorKind::Unsupported)`.
-    pub(super) fn place_no_clobber(
-        &self,
-        ctx: &JournalCtx<'_>,
-        op_idx: usize,
-        rel_dir: &str,
-        src: &Path,
-        dst: &Path,
-    ) -> Result<(), io::Error> {
-        if ctx.journal.ops[op_idx].by_rename {
-            return self.rename_synced(op_idx, src, dst);
-        }
-        let link_res = if self.force_no_hard_links(rel_dir) {
-            Err(io::Error::new(io::ErrorKind::Unsupported, "hard links disabled"))
-        } else {
-            self.retry_io(op_idx, || fs::hard_link(src, dst))
-        };
-        match link_res {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(err),
-            Err(err) if links_unsupported(&err) => Err(io::Error::new(io::ErrorKind::Unsupported, err)),
-            Err(err) => Err(err),
-        }
+    pub(super) fn place_no_clobber(&self, ctx: &mut JournalCtx<'_>, op_idx: usize, src: &Path, dst: &Path) -> Result<(), io::Error> {
+        self.touch(ctx, op_idx, Act::Place(src, dst)).map(|_| ())
     }
 
     /// Remove the name `src` after `place_no_clobber` succeeded; a rename has done that already.
-    pub(super) fn remove_placed(&self, ctx: &JournalCtx<'_>, op_idx: usize, src: &Path) -> io::Result<()> {
-        if ctx.journal.ops[op_idx].by_rename { Ok(()) } else { self.retry_io(op_idx, || fs::remove_file(src)) }
+    pub(super) fn remove_placed(&self, ctx: &mut JournalCtx<'_>, op_idx: usize, src: &Path) -> io::Result<()> {
+        if ctx.journal.ops[op_idx].by_rename { Ok(()) } else { self.drop_name(ctx, op_idx, src).map(|_| ()) }
+    }
+
+    /// Removes one of our names, unknown content to `rescued/`. `Ok(false)`: there was nothing of ours.
+    pub(super) fn drop_name(&self, ctx: &mut JournalCtx<'_>, op_idx: usize, path: &Path) -> io::Result<bool> {
+        self.touch(ctx, op_idx, Act::Drop { path, counted: true })
+    }
+
+    /// The paths O, S and the other temporary one of the op.
+    pub(super) fn names(ctx: &JournalCtx<'_>, k: usize) -> [PathBuf; 3] {
+        let op = &ctx.journal.ops[k];
+        let target = join_rel(&ctx.journal.root, &op.path);
+        [&op.old, &op.tmp, &op.rtmp].map(|name| target.with_file_name(name))
     }
 
     /// Before the journal is closed: the new names are on the disk. Volumes without hard links have
@@ -275,26 +267,10 @@ impl Writer {
         Ok(true)
     }
 
-    /// Remove a registered temporary/old file according to the deletion rule:
-    /// if its content matches neither old nor new hash, copy it into `rescued/` first.
+    /// Remove a registered temporary/old file according to the rule of `touch`.
     /// Returns `Ok(true)` if a file was removed.
     pub(super) fn remove_registered_file(&self, ctx: &mut JournalCtx<'_>, op_idx: usize, path: &Path) -> Result<bool, WritebackError> {
-        let meta = match fs::symlink_metadata(path) {
-            Err(e) if is_absent(&e) => return Ok(false),
-            Err(e) => return Err(io_err("stat registered file", e)),
-            Ok(m) => m,
-        };
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return Ok(false);
-        }
-        let hash = blob_id_file(path).map_err(|e| io_err("hash registered file", e))?;
-        let op = &ctx.journal.ops[op_idx];
-        let is_known = hash.is_some() && (hash == op.old_hash || hash == op.new_hash);
-        if !is_known {
-            self.rescue_file(ctx, op_idx, path)?;
-        }
-        self.retry_io_raw(|| fs::remove_file(path)).map_err(|e| io_err("remove registered file", e))?;
-        Ok(true)
+        self.touch(ctx, op_idx, Act::Drop { path, counted: false }).map_err(|e| io_err("remove registered file", e))
     }
 
     /// Copy `path` into `<jdir>/rescued/<k>-<name>` (verifying hash and syncing) and record it.
@@ -325,16 +301,12 @@ impl Writer {
 
     /// Move the target aside, to the name O (M2, D1) or the other temporary name (M5, N3a). The name is
     /// ours and free; where there are no hard links the rename makes sure of it, and of the disk.
-    pub(super) fn move_aside(&self, ctx: &JournalCtx<'_>, op_idx: usize, target: &Path, aside: &Path) -> io::Result<()> {
-        if ctx.journal.ops[op_idx].by_rename {
-            return self.rename_synced(op_idx, target, aside);
-        }
-        // The only call of fs::rename in this module.
-        self.retry_io(op_idx, || fs::rename(target, aside))
+    pub(super) fn move_aside(&self, ctx: &mut JournalCtx<'_>, op_idx: usize, target: &Path, aside: &Path) -> io::Result<()> {
+        self.touch(ctx, op_idx, Act::Aside(target, aside)).map(|_| ())
     }
 
     /// `rename_no_replace`, on the disk when it returns: on Windows by itself, elsewhere with the folder.
-    fn rename_synced(&self, op_idx: usize, src: &Path, dst: &Path) -> io::Result<()> {
+    pub(super) fn rename_synced(&self, op_idx: usize, src: &Path, dst: &Path) -> io::Result<()> {
         self.retry_io(op_idx, || self.rename_no_replace(src, dst))?;
         // `sync_renamed` does it again before the journal is closed, and reports a failure.
         if let Some(parent) = dst.parent() {
@@ -345,19 +317,12 @@ impl Writer {
 
     /// `place_no_clobber` for the user's own file. A deletion that lost it on the way back would look
     /// finished, so the journal says before what is going on.
-    pub(super) fn put_back(
-        &self,
-        ctx: &mut JournalCtx<'_>,
-        op_idx: usize,
-        rel_dir: &str,
-        old_path: &Path,
-        target: &Path,
-    ) -> Result<(), io::Error> {
+    pub(super) fn put_back(&self, ctx: &mut JournalCtx<'_>, op_idx: usize, old_path: &Path, target: &Path) -> Result<(), io::Error> {
         if ctx.journal.ops[op_idx].by_rename {
             ctx.journal.ops[op_idx].mark = Some(Mark::PuttingBack);
             journal::write(ctx.jdir, ctx.journal)?;
         }
-        let placed = self.place_no_clobber(ctx, op_idx, rel_dir, old_path, target);
+        let placed = self.place_no_clobber(ctx, op_idx, old_path, target);
         if placed.is_ok() || matches!(&placed, Err(e) if e.kind() == io::ErrorKind::AlreadyExists) {
             // Written with the next change; until then the target is there and tells the same.
             ctx.journal.ops[op_idx].mark = None;

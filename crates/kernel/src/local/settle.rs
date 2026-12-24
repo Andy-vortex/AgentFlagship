@@ -57,25 +57,29 @@ impl Settled {
 
 /// Why nothing else may go on in this folder, when something could not be ended.
 pub(super) fn stuck(fates: &HashMap<String, Fate>) -> Option<String> {
-    let of = |which: fn(&Fate) -> Option<&Vec<String>>| {
-        let found: Vec<&Vec<String>> = fates.values().filter_map(which).collect();
-        let mut left: Vec<String> = found.iter().flat_map(|files| files.iter().cloned()).collect();
-        left.sort_unstable();
-        (!found.is_empty()).then_some(left)
-    };
-    let away = of(|fate| if let Fate::Away(files) = fate { Some(files) } else { None });
-    let broken = of(|fate| if let Fate::Broken(held) = fate { Some(&held.files) } else { None });
-    let files = of(|fate| if let Fate::Stuck(held) = fate { Some(&held.files) } else { None });
-    let mut gone = of(|fate| if let Fate::Stuck(held) | Fate::Broken(held) = fate { Some(&held.gone) } else { None }).unwrap_or_default();
-    gone.dedup();
-    let again = if files.is_none() && gone.is_empty() { "请再试一次。" } else { "然后再试一次。" };
-    let what = match (away, broken, files) {
-        (Some(left), ..) => format!("{AWAY}，程序没有动任何文件。{}请先把文件夹放回原来的位置。", half(&left)),
-        (None, None, None) => return None,
-        (None, broken, files) => {
-            let held = Held { files: files.unwrap_or_default(), gone };
-            format!("{}{}{again}", half(&broken.unwrap_or_default()), held.words())
+    let mut all: Vec<(&String, &Fate)> = fates.iter().collect();
+    all.sort_unstable_by_key(|(id, _)| *id);
+    let mut away: Vec<String> =
+        all.iter().filter_map(|(_, fate)| if let Fate::Away(files) = fate { Some(files) } else { None }).flatten().cloned().collect();
+    let what = if all.iter().any(|(_, fate)| matches!(fate, Fate::Away(_))) {
+        away.sort_unstable();
+        format!("{AWAY}，程序没有动任何文件。{}请先把文件夹放回原来的位置。", half(&away))
+    } else {
+        let (mut words, mut again) = (String::new(), "请再试一次。");
+        for (_, fate) in all {
+            match fate {
+                Fate::Broken(held) => words.push_str(&held.half_words()),
+                Fate::Stuck(held) => words.push_str(&held.words()),
+                _ => continue,
+            }
+            if matches!(fate, Fate::Stuck(_)) || matches!(fate, Fate::Broken(held) if !held.gone.is_empty()) {
+                again = "然后再试一次。";
+            }
         }
+        if !fates.values().any(|fate| matches!(fate, Fate::Broken(_) | Fate::Stuck(_))) {
+            return None;
+        }
+        format!("{words}{again}")
     };
     Some(format!("上一次写回或撤销停在半路，还没收拾完。{what}"))
 }
@@ -170,7 +174,7 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
 const NOT_KNOWN: &str = "上次写回的记录读不出来了，没法确认写到了哪一步。请自己看一眼文件夹里的内容";
 
 /// What a write-back that stopped in the middle came to. `given_up`: its run was cancelled or ended.
-fn after(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
+pub(super) fn after(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
     still(&Theirs::of(&record), EARLIER, came_to(record, fate, given_up))
 }
 
@@ -221,7 +225,7 @@ fn given_up_halfway(record: Value, left: &Held, held: bool) -> Value {
     let which = match (left.files.is_empty(), held) {
         (true, _) => format!("有的文件可能已经写进去了。{}", left.place("")),
         (false, true) => left.words(),
-        (false, false) => format!("{}{}", half(&left.files), left.place("")),
+        (false, false) => left.half_words(),
     };
     let mut record = onto(record, unfinished_stuck(&id, left));
     record["message"] =

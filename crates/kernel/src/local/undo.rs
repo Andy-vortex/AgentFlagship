@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::drift::Now;
 use super::journal::{JournalOp, OpKind};
 use super::mirror::out::{self, Back};
-use super::publish::{AWAY, Fate, Held, Place, Theirs, UNDO, also, blocking, every, half, half_done, names, new_id, store, text, writer};
+use super::publish::{AWAY, Fate, Held, Place, Theirs, UNDO, also, blocking, every, half, names, new_id, store, text, writer};
 use super::settle::{self, By};
 use super::writeback::{Conflict, Outcome, RefusalReason, Request, WritebackError, undo_request};
 use super::{drift, journal, work};
@@ -76,7 +76,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
         Err(unread) => return Took::Not(format!("{}{AS_IT_IS}{FREED}再撤销一次。", held(&unread))),
     };
     let mut theirs = Theirs::default();
-    let held_by = |files: Vec<String>| Held::new(files, journal::read(&place.journal().join(id)).ok().as_ref());
+    let held_by = |files: Vec<String>| place.held(id, files);
     // A file changed between the look above and the writer's own is left alone as well.
     for _ in 0..3 {
         if request.changes.is_empty() {
@@ -115,7 +115,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
                         format!("磁盘报错：{error}。{}请再撤销一次。", not_undone(&theirs))
                     }
                     WritebackError::Unfinished { not_restored, .. } => halfway(&held_by(not_restored)),
-                    _ => halfway(&half_done(&dir)),
+                    _ => halfway(&place.half_done(id)),
                 });
             }
         };
@@ -140,8 +140,7 @@ const UNREADABLE: &str = "上次撤销的记录读不出来了，没法确认撤
 const HALF: &str = "撤销中途出了问题，没有做完，过程都记下来了。";
 
 fn halfway(left: &Held) -> String {
-    let (files, place) = (half(&left.files), left.place(""));
-    format!("{HALF}{files}{place}请再撤销一次，程序会先把没做完的接着理好；下次派工、刷新文件夹或重启程序时也会。")
+    format!("{HALF}{}请再撤销一次，程序会先把没做完的接着理好；下次派工、刷新文件夹或重启程序时也会。", left.half_words())
 }
 
 fn done(id: &str, kept: &[String], restored: usize, later: bool, theirs: &Theirs) -> Value {

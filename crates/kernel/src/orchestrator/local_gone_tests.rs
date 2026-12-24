@@ -65,12 +65,12 @@ const AFTER: &str = "a=new b=new keep=old n=new";
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_that_is_gone_is_named_and_either_way_out_ends_it() {
     for no_hard_links in [false, true] {
-        // With what a new empty folder gets back: the file that was under way, and what was deleted. Not
-        // those that were written already, nor what the write-back had nothing to do with.
+        // With what a new empty folder gets back: every file that the write-back had touched. Not what it had
+        // nothing to do with.
         for (point, way, anew) in [
-            (CrashPoint::AfterStaged(0), "end", "c=old"),
-            (CrashPoint::AfterMovedAside(0), "publish", "a=old c=old"),
-            (CrashPoint::BeforeFinish, "restart", "c=old"),
+            (CrashPoint::AfterMovedAside(0), "end", "a=old"),
+            (CrashPoint::AfterMovedAside(0), "publish", "a=old"),
+            (CrashPoint::BeforeFinish, "restart", "a=old b=old c=old"),
         ] {
             for new in [false, true] {
                 let label = format!("no links {no_hard_links}, {point:?}, {way}, new {new}");
@@ -115,6 +115,8 @@ async fn a_folder_that_is_gone_is_named_and_either_way_out_ends_it() {
                     for file in ["sub/a.txt", "sub/b.txt"] {
                         assert!(said.contains(file), "{label}: {said}");
                     }
+                    // Its turn had not come: nobody makes it anew, and its backup is named.
+                    assert_eq!(said.contains("“sub/c.txt”的在“"), !anew.contains("c=old"), "{label}: {said}");
                     assert_eq!(done.is_err(), way == "publish", "{label}: written over what the user has");
                 } else {
                     done.unwrap_or_else(|e| panic!("{label}: {}", e.message));
@@ -123,6 +125,28 @@ async fn a_folder_that_is_gone_is_named_and_either_way_out_ends_it() {
                 f.finished().await;
             }
         }
+    }
+}
+
+// Gone before the write-back had moved anything: there is nothing to wait for, and where the backups are is said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_went_before_its_turn_keeps_nothing_open() {
+    for no_hard_links in [false, true] {
+        let f = fixture("r5-gone-before").await;
+        f.faults(TestHooks { crash: Some(CrashPoint::AfterStaged(0)), ..on(no_hard_links) });
+        f.click("publish").await.unwrap_err();
+        f.faults(on(no_hard_links));
+        let _away = take(&f);
+        f.restart().await;
+        assert_eq!((f.open_journals(), sub(&f)), (0, String::new()), "{no_hard_links}");
+        let said = message(&f).await;
+        assert!(said.contains("这些文件写回没有动过，现在不在原来的位置：sub/a.txt、sub/b.txt、sub/c.txt。"), "{no_hard_links}: {said}");
+        for file in ["sub/a.txt", "sub/b.txt", "sub/c.txt"] {
+            let at = said.split(&format!("“{file}”的在“")).nth(1).and_then(|rest| rest.split('”').next()).unwrap_or_default();
+            let old = format!("old {}", &file[4..5]);
+            assert_eq!(std::fs::read_to_string(at).unwrap(), old, "{no_hard_links}: {said}");
+        }
+        f.finished().await;
     }
 }
 
@@ -207,7 +231,7 @@ async fn only_what_goes_on_with_it_is_promised() {
 async fn an_undo_names_the_folder_too() {
     for (point, way, new, then) in [
         (CrashPoint::AfterMovedAside(0), "undo", true, "a=old c=old"),
-        (CrashPoint::BeforeFinish, "restart", true, "n=new"),
+        (CrashPoint::BeforeFinish, "restart", true, "a=new b=new n=new"),
         (CrashPoint::BeforeFinish, "undo", false, BEFORE),
     ] {
         let label = format!("{point:?}, {way}, new {new}");

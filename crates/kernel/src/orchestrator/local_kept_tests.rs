@@ -128,9 +128,12 @@ async fn a_run_is_not_ended_while_a_written_file_cannot_be_read() {
     f.finished().await;
 }
 
-// Gone is not unreadable: the user deleted it, and it stays deleted.
+// Written already and gone when the run is ended: whether the user deleted it or its folder was made anew,
+// nobody can tell. Their old one comes back, and they are told how to get rid of it. (One whose turn had not
+// come stays deleted: `by_rename::a_file_the_user_deleted_is_not_made_anew` and
+// `r7_folder_away::what_the_user_deleted_keeps_nothing_open`.)
 #[tokio::test(flavor = "multi_thread")]
-async fn a_written_file_the_user_deleted_stays_deleted_and_is_named() {
+async fn a_written_file_that_is_gone_comes_back_and_is_named() {
     let f = Fixture::new("l6-deleted").await;
     f.delivered(two).await;
     f.faults(cut(CrashPoint::BeforeFinish));
@@ -138,10 +141,12 @@ async fn a_written_file_the_user_deleted_stays_deleted_and_is_named() {
     f.faults(TestHooks::default());
     std::fs::remove_file(f.user.join(FIRST)).unwrap();
     f.click("end").await.unwrap();
-    assert!(!f.user.join(FIRST).exists());
+    assert_eq!(read(f.user.join(FIRST)), "别的\n");
     assert_eq!((read(f.user.join(SECOND)), f.open_journals()), ("第一版\r\n".into(), 0));
     let said = f.message().await;
-    assert!(said.contains("保留了你的内容") && said.contains(FIRST) && !said.contains(SECOND), "{said}");
+    let named = format!("这些文件中途不见了，已经用动手之前的备份恢复成原来的内容，那一刻刚存的改动可能不在里面：{FIRST}。");
+    assert!(said.contains(&named) && said.contains("如果是你自己删的，可以再删一次"), "{said}");
+    assert!(!said.contains("保留了你的内容") && !said.contains(SECOND), "{said}");
     f.finished().await;
 }
 

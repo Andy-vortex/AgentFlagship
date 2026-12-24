@@ -43,6 +43,44 @@ pub(crate) enum Mark {
     Lost,
 }
 
+/// What is under the name of a file, by its content alone.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Now {
+    /// As before the write-back; for a new file: nothing.
+    Old,
+    /// What the write-back writes.
+    New,
+    /// Something else, a folder or a link too: the user's.
+    Other,
+    /// Nothing, though there was a file before the write-back.
+    Absent,
+    /// There, but it cannot be read now.
+    Unreadable,
+    /// Not looked at: its folder is not there, or a link leads to it.
+    Unseen,
+}
+
+/// What a look at a file found, after everything was done that could be. All that the user is told of the
+/// file comes from here.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct End {
+    pub now: Now,
+    /// The write-back never got as far as this file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untouched: bool,
+    /// The content from before the write-back is (also) beside the file, under this path in the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<String>,
+    /// The same, in the folder of the journal: the backup, compared just now, or a copy set aside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<String>,
+    /// It was set aside, and is not there: whoever took the folder away took it along, under this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_along: Option<String>,
+}
+
 /// The last state reached in the per-op state machine of 乙.2 第 3 步 (M0–M7, D0–D3, A0–A4, C0–C1),
 /// serialized as the id itself: "M0", "M1", ...
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,9 +156,13 @@ pub(crate) struct JournalOp {
     pub by_rename: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<Mark>,
-    /// Temporary files that stay beside the target, see [`super::writeback::Recovered::left`].
+    /// What stays beside the target under one of our names, see [`super::writeback::Recovered::left`]. With a
+    /// `/` at the end: a folder or a link, which is not ours.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<String>,
+    /// The last look, by which the journal was closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<End>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -200,12 +242,27 @@ pub(crate) fn blob_id_file(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Set by tests with so many journals that waiting for the disk is most of what they do.
+    pub(crate) static NO_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `sync_all`.
+pub(crate) fn sync_file(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    if NO_SYNC.get() {
+        return Ok(());
+    }
+    file.sync_all()
+}
+
 /// Sync a directory on POSIX; no-op on Windows where opening a directory requires a
 /// Windows-specific flag and NTFS metadata journaling already makes renames durable.
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        File::open(dir)?.sync_all()?;
+        sync_file(&File::open(dir)?)?;
     }
     #[cfg(not(unix))]
     {
@@ -227,7 +284,7 @@ pub(crate) fn write(dir: &Path, journal: &Journal) -> io::Result<()> {
     {
         let mut file = opts.open(&tmp)?;
         file.write_all(&data)?;
-        file.sync_all()?;
+        sync_file(&file)?;
     }
     fs::rename(&tmp, &target)?;
     sync_dir(dir)?;
@@ -316,7 +373,7 @@ pub(crate) fn copy_hashed(src: &mut File, len: u64, dst: &Path) -> io::Result<St
         if total != len {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "source shrank while copying"));
         }
-        out.sync_all()?;
+        sync_file(&out)?;
         Ok(util::hex(&hasher.finalize()))
     })();
     if result.is_err() {

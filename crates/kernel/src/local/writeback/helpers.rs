@@ -3,7 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, OpStatus, Phase, blob_id_file, is_absent, sync_dir};
+use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, OpStatus, Phase, blob_id_file, is_absent, sync_dir, sync_file};
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
 
@@ -146,7 +146,7 @@ pub(super) fn stage_file(
     let mut out = OpenOptions::new().write(true).create_new(true).open(dst).map_err(|e| io_err("create staged file", e))?;
     let res = (|| -> io::Result<()> {
         io::copy(&mut src, &mut out)?;
-        out.sync_all()?;
+        sync_file(&out)?;
         Ok(())
     })();
     if let Err(e) = res {
@@ -433,9 +433,8 @@ pub(super) fn collect_residual_temp_ops(journal: &Journal, not_restored: &mut Ve
     for op in &journal.ops {
         let target = join_rel(&journal.root, &op.path);
         let parent = target.parent().unwrap_or(&journal.root);
-        let has_residual = fs::symlink_metadata(parent.join(&op.tmp)).is_ok()
-            || fs::symlink_metadata(parent.join(&op.rtmp)).is_ok()
-            || fs::symlink_metadata(parent.join(&op.old)).is_ok();
+        let ours = |name: &String| !super::guard::is_apart(op, name) && fs::symlink_metadata(parent.join(name)).is_ok();
+        let has_residual = ours(&op.tmp) || ours(&op.rtmp) || ours(&op.old);
         if has_residual && !not_restored.contains(&op.path) {
             not_restored.push(op.path.clone());
         }
@@ -467,7 +466,12 @@ pub(super) fn nearest_existing_parent_rel(root: &Path, rel: &str) -> String {
 pub(super) fn prune_empty_dirs(root: &Path, dirs: &[String]) {
     let mut sorted = dirs.to_vec();
     sorted.sort_by(|a, b| dir_depth(b).cmp(&dir_depth(a)).then_with(|| b.cmp(a)));
+    let Ok(real_root) = git_run::realpath(root) else { return };
     for d in sorted {
+        // Not behind a link, and not the link itself.
+        if check_parents_live(root, &real_root, &probe_rel(&d, "x")).is_err() {
+            continue;
+        }
         let p = join_rel(root, &d);
         let _ = fs::remove_dir(&p);
     }

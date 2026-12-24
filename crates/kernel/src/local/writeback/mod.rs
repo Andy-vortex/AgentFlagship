@@ -3,7 +3,9 @@
 //! rollback, crash recovery, and undo support.
 
 mod exec;
+mod guard;
 mod helpers;
+mod look;
 mod place;
 mod recover;
 
@@ -282,19 +284,6 @@ struct JournalCtx<'a> {
     jdir: &'a Path,
     real_root: &'a Path,
     journal: &'a mut Journal,
-}
-
-#[derive(Default)]
-struct RecoverLists {
-    completed: Vec<String>,
-    restored: Vec<String>,
-    kept_user: Vec<String>,
-    not_restored: Vec<String>,
-    tmp_removed: Vec<String>,
-    rescued: Vec<String>,
-    from_backup: Vec<String>,
-    lost: Vec<String>,
-    left: Vec<String>,
 }
 
 impl Writer {
@@ -845,6 +834,7 @@ impl Writer {
                 by_rename: by_rename[idx],
                 mark: None,
                 left: Vec::new(),
+                end: None,
             });
         }
 
