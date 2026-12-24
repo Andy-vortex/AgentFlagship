@@ -3,7 +3,7 @@
 // enforce while an error-level finding is not acknowledged, member views joined from positions, and the
 // findings that follow from positions alone. Everything lives in memory.
 import type { OrgDiagnostic, OrgGrants, OrgMember, OrgPosition, OrgSnapshot, OrgTaskRole, PutOrgRequest } from '@agent-office/shared';
-import { ORG_DIAGNOSTIC_SEVERITY, ORG_TASK_ROLES, ORG_UNRESTRICTED_GRANTS } from '@agent-office/shared/org';
+import { assignBadgeShapes, ORG_DIAGNOSTIC_SEVERITY, ORG_TASK_ROLES, ORG_UNRESTRICTED_GRANTS } from '@agent-office/shared/org';
 import { FIXTURE_ORG_DEMO, FIXTURE_ORG_PRESETS, createFixtureOrgSnapshot } from './fixture.ts';
 
 /** fresh: as right after the upgrade (five preset positions, nobody assigned). demo: a staffed company, not enforced. */
@@ -62,16 +62,17 @@ export function createFakeOrg(options: { mode?: FakeOrgMode; refusing?: boolean;
     if (body.revision !== org.revision) return json(409, { error: '组织架构刚被改过', code: 'REVISION_CONFLICT' });
     if (!body.positions.length) return json(400, { error: '至少保留一个职位', code: 'INVALID_ORG', path: 'positions' });
     const at = now();
+    const shapes = assignBadgeShapes(new Map(org.positions.map((p) => [p.id, p.badgeShape])), body.positions.map((p) => p.id));
     const positions = body.positions.map((p): OrgPosition => {
       const old = org.positions.find((x) => x.id === p.id);
-      return { ...p, isPreset: p.id.startsWith('pos.'), createdAt: old?.createdAt ?? at, updatedAt: at };
+      return { ...p, isPreset: p.id.startsWith('pos.'), badgeShape: shapes.get(p.id)!, createdAt: old?.createdAt ?? at, updatedAt: at };
     });
     const departments = body.departments.map((d) => ({ ...d, createdAt: at, updatedAt: at }));
     const members = body.members.map((m): OrgMember => {
       const p = positions.find((x) => x.id === m.positionId) ?? null;
       return {
         ...m,
-        positionName: p?.name ?? null, rank: p?.rank ?? null, badge: p?.badge ?? null,
+        positionName: p?.name ?? null, rank: p?.rank ?? null, badge: p?.badge ?? null, badgeShape: p?.badgeShape ?? null,
         departmentName: departments.find((d) => d.id === m.departmentId)?.name ?? null,
         known: agents.includes(m.agentId), createdAt: at, updatedAt: at,
       };

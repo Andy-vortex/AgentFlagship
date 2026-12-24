@@ -2,6 +2,7 @@
 // desktop-package do on the other systems. These tests hold it to that: the same steps in the same
 // order, phases that neither depend on each other nor help each other, and no more time than those jobs.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
@@ -46,6 +47,40 @@ test('macOS has one job, and no other job asks for a Mac', () => {
   assert.match(head, /^ {8}default: macos-15-intel\n {8}options:\n {10}- macos-15-intel\n {10}- macos-15\n/m);
   assert.ok(head.includes('group: ci-${{ github.workflow }}-${{ github.ref }}-' + MAC + '\n'));
   assert.doesNotMatch(jobs.get('macos'), /continue-on-error:/);
+});
+
+/** The value of a ${{ }} expression of the workflow for one event. */
+function evaluate(expression, { event, ref, macos }) {
+  const code = /^\$\{\{ (.+) \}\}$/.exec(expression ?? '')?.[1];
+  assert.ok(code, `not one expression: ${expression}`);
+  const contains = (list, item) => {
+    assert.ok(Array.isArray(list), 'contains() on a string would also match a part of a branch name');
+    return list.includes(item);
+  };
+  return new Function('github', 'inputs', 'contains', 'fromJSON', `return (${code});`)({ event_name: event, ref }, { macos }, contains, JSON.parse);
+}
+
+test('the integration branches and pull requests get an Intel Mac, other branches ask for none', () => {
+  const machine = on => evaluate(own('macos', 'if'), on) ? evaluate(own('macos', 'runs-on'), on) : 'none';
+  const push = branch => machine({ event: 'push', ref: 'refs/heads/' + branch });
+  for (const branch of ['main', 'integration/stage1-merged', 'integration/next']) assert.equal(push(branch), 'macos-15-intel', branch);
+  assert.equal(machine({ event: 'pull_request', ref: 'refs/pull/1/merge' }), 'macos-15-intel');
+  for (const branch of ['integration/ci6-block-branches-off-intel', 'integration/next-2', 'integration/stage1', 'next', 'probe/main']) assert.equal(push(branch), 'none', branch);
+  // By hand, any branch gets the machine that was asked for.
+  for (const ref of ['refs/heads/integration/next', 'refs/heads/integration/some-block']) {
+    assert.equal(machine({ event: 'workflow_dispatch', ref, macos: 'macos-15-intel' }), 'macos-15-intel');
+    assert.equal(machine({ event: 'workflow_dispatch', ref, macos: 'macos-15' }), 'macos-15');
+  }
+});
+
+test('only the job macos looks at the branch, and what it does is unchanged', () => {
+  for (const [name, text] of jobs) {
+    if (name !== 'macos') assert.doesNotMatch(text.replace(/^ *#.*\n/gm, ''), /github\.(ref|event_name|head_ref|base_ref)|^ {4}if:/m, name);
+  }
+  // The whole job, byte for byte, without its condition and the comment above it. Its result on the
+  // integration branches is the acceptance record: change this value only with a deliberate change of the job.
+  const text = jobs.get('macos').replace(/^(?: {4}#.*\n)+ {4}if: .+\n/m, '').replace(/\n+(?: {2}#.*\n)*\n*$/, '\n');
+  assert.equal(createHash('sha256').update(text).digest('hex'), '25aa82b5d5c86e2d62c57b7bed7b3d7996cc626a1c95e10ae7dbcb51d6c70084');
 });
 
 test('each phase runs every step that the job of its name has for macOS, in the same order', () => {

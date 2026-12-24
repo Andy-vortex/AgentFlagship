@@ -2,6 +2,7 @@
 //! `plan_gate`: what is said to it, the requests of its routes, and everything it answers in a form that
 //! does not change from run to run.
 
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -11,6 +12,7 @@ use tokio::task::JoinHandle;
 
 use super::plans::UserRequest;
 use super::store::{self, MessagePatch};
+use super::text::estimate_tokens;
 use super::{chat, exit_confirm};
 use crate::net::stub::{self, Reply};
 use crate::org;
@@ -38,6 +40,31 @@ pub(super) const STAFF: u64 = 2;
 pub(super) const NAMED: u64 = 3;
 pub(super) const IDLE: u64 = 4;
 
+/// What the path of the project counts for on every machine: in quarters of a token, and in bytes as JSON
+/// text. It is in every planning prompt, whose tokens are estimated and whose request says how long it is,
+/// so with a temporary folder of another length, or with other separators, the same prompt would have
+/// other numbers. Both leave room for the temporary folder of every system.
+const PATH_QUARTERS: i64 = 166;
+const PATH_BYTES: i64 = 196;
+
+fn quarters_and_bytes(path: &Path) -> (i64, i64) {
+    let path = path.to_string_lossy();
+    (estimate_tokens(&path.repeat(4)), json!(path).to_string().len() as i64 - 2)
+}
+
+/// The folder for the project in `dir`, and the one in between that makes up what its path lacks: an `x`
+/// counts for a quarter and a byte, an `ø` for a quarter and two bytes.
+fn project_in(dir: &Path) -> (PathBuf, PathBuf) {
+    let (quarters, bytes) = quarters_and_bytes(&dir.join("x").join("project"));
+    let (quarters, bytes) = (PATH_QUARTERS - quarters + 1, PATH_BYTES - bytes + 1);
+    let (two, one) = (bytes - quarters, 2 * quarters - bytes);
+    assert!(two >= 0 && one >= 0 && quarters > 0, "no comparison of plans in the temporary folder {}", dir.display());
+    let room = dir.join("x".repeat(one as usize) + &"ø".repeat(two as usize));
+    let project = room.join("project");
+    assert_eq!(quarters_and_bytes(&project), (PATH_QUARTERS, PATH_BYTES));
+    (room, project)
+}
+
 pub(super) struct Office {
     pub(super) state: Shared,
     pub(super) session: String,
@@ -46,6 +73,8 @@ pub(super) struct Office {
     base: String,
     server: JoinHandle<()>,
     dir: TestDir,
+    /// Holds the project, in `dir`.
+    room: PathBuf,
     /// The members as `everything` saw them told last.
     members: Value,
 }
@@ -69,7 +98,7 @@ impl Office {
         let cli = |id: &str, name: &str| json!({"id": id, "name": id, "displayName": name, "installed": true, "executablePath": dir.join("absent").join(id)});
         *state.cli_store.write().unwrap() = vec![cli("claude", "克劳德"), cli("codex", "小码"), cli("gemini", "小双")];
         let model = stub::start(replies).await;
-        let folder = dir.join("project");
+        let (room, folder) = project_in(&dir);
         std::fs::create_dir_all(folder.join("src")).unwrap();
         std::fs::write(folder.join("src/a.ts"), "export const a = 1;\n").unwrap();
         let (base, secrets, lead, folder) =
@@ -116,7 +145,7 @@ impl Office {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let events = state.hub.tap_for_test();
-        Office { state, session, model, events, base, server, dir, members: Value::Null }
+        Office { state, session, model, events, base, server, dir, room, members: Value::Null }
     }
 
     /// Stores an organization: who holds which position and reports to whom, and whether G1 is on.
@@ -253,11 +282,13 @@ impl Office {
         static PATHS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<dir>[^"\s]*"#).unwrap());
         static SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\+").unwrap());
         let mut text = value.to_string();
-        let dir = json!(self.dir.to_string_lossy()).to_string();
-        let dir = dir.trim_matches('"');
         let name = self.dir.file_name().unwrap().to_string_lossy();
-        for form in [dir.replace('\\', "\\\\"), dir.to_string(), dir.replace("\\\\", "/")] {
-            text = text.replace(&form, "<dir>");
+        for folder in [&self.room, &*self.dir] {
+            let dir = json!(folder.to_string_lossy()).to_string();
+            let dir = dir.trim_matches('"');
+            for form in [dir.replace('\\', "\\\\"), dir.to_string(), dir.replace("\\\\", "/")] {
+                text = text.replace(&form, "<dir>");
+            }
         }
         text = text.replace(&*name, "<name>");
         let mut names: Vec<String> = Vec::new();

@@ -92,6 +92,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).
   WORLD_LEDGER_CORRUPT: { reason: '小世界的账本和余额对不上，暂时停用', hint: '其他功能不受影响；重启应用后再看，仍然这样的话展开详情反馈给我们。' },
   INVALID_WORLD_PROFILE: { reason: '办公室名字不符合要求', withServer: true, hint: '名字要 1 到 24 个字，不能换行。' },
+  INVALID_MILESTONES_SEEN: { reason: '看过的里程碑没有记下来', withServer: true, hint: '不影响徽章本身，过一会儿会再试。' },
   INVALID_MEMBER_PROFILE: { reason: '成员资料不符合要求', withServer: true, hint: '检查名字、语气和口头禅的长度，不能换行。' },
   INVALID_EQUIPMENT: { reason: '这件物品装不到这个位置', hint: '刷新后重新选择。' },
   INVALID_LEDGER_QUERY: { reason: '账本筛选条件无效', hint: '清除筛选后再试。' },
@@ -119,6 +120,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
+  // Positions (ruling Q9): which limit it was is in the service's own sentence; where to change it is here.
   SUPERVISOR_NOT_PERMITTED: { reason: '这位成员的职位不允许当主控', withServer: true, hint: '换一位主控，或到“设置 → 团队 → 组织架构”里改。' },
   ORG_NO_WORKERS: { reason: '没有可以接活的成员', withServer: true, hint: '到“设置 → 团队 → 组织架构”里给成员换职位或汇报关系。' },
   ORG_ASSIGNMENT_REFUSED: { reason: '有任务不能派给选定的成员', withServer: true, hint: '换一位成员，或到“设置 → 团队 → 组织架构”里改。' },
@@ -244,6 +246,9 @@ export const ACTION_LABELS = {
   loadCatalog: '加载商店',
   loadOrg: '加载组织架构',
   saveOrg: '保存组织架构',
+  exportOrg: '导出组织架构',
+  checkOrgFile: '核对导入文件',
+  importOrg: '导入组织架构',
 } as const;
 export type ActionId = keyof typeof ACTION_LABELS;
 

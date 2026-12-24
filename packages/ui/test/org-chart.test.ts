@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { ORG_DEPARTMENT_ID_PATTERN, ORG_LIMITS, ORG_USER_NODE } from '@agent-office/shared/org';
 import { draftOf, isDirty, type OrgDraft } from '../src/components/org/orgDraft.ts';
-import { ORG_TEXT } from '../src/components/org/orgText.ts';
+import { orgText } from '../src/components/org/orgText.ts';
 import {
   CARD, addDepartment, cardAt, departmentProblem, dropHint, layoutTree, moveRefusal, newDepartmentId, removeDepartment, setDepartment, setSuperior, subordinatesOf, treeOf,
   type OrgTreeNode,
@@ -103,8 +103,11 @@ test('chart: cards never overlap, stay inside, one line to each, and a point fin
 });
 
 test('chart: the wording says what a line means and what it does not', () => {
-  assert.match(ORG_TEXT.chartNote, /不会替你审批.*不会自己往下拆活/);
+  for (const on of [false, true]) assert.match(orgText(on).chartNote, /不会替你审批.*不会自己往下拆活/);
+  assert.match(orgText(false).chartNote, /不影响派工/);
+  assert.match(orgText(true).chartNote, /只有下面那条.*会用到它/);
   const chart = readFileSync(new URL('../src/components/org/OrgChart.tsx', import.meta.url), 'utf8');
+  assert.match(chart, /\{orgText\(enforced\)\.chartNote\}/);
   assert.match(chart, /只有你能点头/);
   assert.match(chart, /title=\{ORG_TEXT\.onlyYou\}/);
 });
