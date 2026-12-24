@@ -17,8 +17,8 @@ registerHooks({
     try {
       return next(specifier, context);
     } catch (first) {
-      // packages/shared names its neighbours by what they are built to.
-      for (const other of [specifier + '.ts', specifier + '.tsx', specifier + '.js', specifier.replace(/\.js$/, '.ts')]) {
+      // packages/shared names its neighbours by what they are built to; a folder is its index.
+      for (const other of [specifier + '.ts', specifier + '.tsx', specifier + '.js', specifier.replace(/\.js$/, '.ts'), specifier + '/index.ts']) {
         try {
           return next(other, context);
         } catch { /* the next name */ }

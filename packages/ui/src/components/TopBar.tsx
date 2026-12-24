@@ -1,12 +1,17 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { FolderOpen } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { isElectronDesktop, pickWorkspaceDirectory } from '../utils/desktop';
 import { keyLabel } from '../utils/shortcutLabel.ts';
-import { openProject, ProjectWorkbench } from './ProjectWorkbench';
+import { ProjectWorkbench } from './ProjectWorkbench';
+import { LocalImportPill } from './LocalFolderDialog';
+import { useLocalFolders } from '../localFolder';
 import { useShownWorldName } from './world/useShownWorldName';
 import { WORLD_NAME_FALLBACK } from './world/worldName';
+import { OrgButton } from './org/OrgButton';
+import { MilestoneButton } from './world/MilestoneBook';
 import { WalletChip } from './world/WalletChip';
+import { usePressGate } from './world/usePressGate.ts';
 
 /** The small world's name (settings → 小世界 → 办公室); "AgentFlagship" without one. */
 const WorldNameLabel: React.FC = () => {
@@ -31,18 +36,25 @@ const WorldNameLabel: React.FC = () => {
 export const TopBar: React.FC = () => {
   const bootstrapped = useOfficeStore((s) => s.bootstrapped);
   const inElectron = isElectronDesktop();
+  const openButton = useRef<HTMLButtonElement>(null);
+  // Putting the import panel away by key brings the focus back here: the same press does not ask for a folder again.
+  usePressGate(openButton);
   const pick = async () => {
     const dir = await pickWorkspaceDirectory();
-    if (dir) await openProject(dir);
+    if (dir) await useLocalFolders.getState().pick(dir);
   };
   return (
     <header className="h-10 shrink-0 bg-ao-rail border-b border-ao-hairline ao-drag-region ao-macos-traffic-inset pl-3 pr-2 flex items-center gap-2 select-none relative z-40">
       <img src="/agentflagship-icon.png" alt="AgentFlagship" className="w-5 h-5 rounded-md object-cover shrink-0" />
       <WorldNameLabel />
       <div className="ao-no-drag min-w-0 flex-1 flex items-center">{bootstrapped && <ProjectWorkbench />}</div>
+      <LocalImportPill />
+      <OrgButton />
+      <MilestoneButton />
       <WalletChip />
       {inElectron && (
         <button
+          ref={openButton}
           type="button"
           data-testid="topbar-open-workspace-button"
           aria-label="打开本地项目目录"

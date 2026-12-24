@@ -20,9 +20,9 @@ pub fn effective_policy(stored: &Value, body: &Value) -> Value {
     policy
 }
 
-pub fn simulate(supervisor: &str, agents: &[Value], providers: &[Value], policy: &Value) -> Value {
+pub fn simulate(supervisor: &str, agents: &[Value], providers: &[Value], policy: &Value, may_plan: &dyn Fn(&str) -> bool) -> Value {
     let none = HashSet::new();
-    let head = best_supervisor(supervisor, agents, providers, policy, &none).unwrap_or(Value::Null);
+    let head = best_supervisor(supervisor, agents, providers, policy, &none, may_plan).unwrap_or(Value::Null);
     let all = candidates(agents, providers, policy, &none, None);
     let keys =
         |tier: &str| all.iter().filter(|c| c["tier"] == tier).filter_map(|c| c["key"].as_str().map(str::to_string)).collect::<Vec<_>>();
@@ -76,7 +76,7 @@ mod tests {
     fn rehearses_the_three_scenarios() {
         let policy = json!({"enabled": true, "preferFreeForWorkers": true, "fallbackToCheapForWorkers": true, "workerCliOnly": true, "manualFallback": null});
         let agents = vec![agent("claude", "acme-large"), agent("codex", "acme-small"), agent("gemini", "acme:free")];
-        let report = simulate("claude", &agents, &[], &policy);
+        let report = simulate("claude", &agents, &[], &policy, &|_| true);
         let scenarios = report["scenarios"].as_array().unwrap();
         assert_eq!(scenarios.len(), 3);
         assert!(scenarios.iter().all(|s| s["passed"] == true), "{report:#}");

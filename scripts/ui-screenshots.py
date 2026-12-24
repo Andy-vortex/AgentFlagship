@@ -28,6 +28,7 @@ import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time,
 from pathlib import Path
 from urllib.request import Request, urlopen
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from held_key_checks import Keyboard
 from world_shop_checks import COUNTS, fixed_day
 from playwright.sync_api import expect, sync_playwright
 
@@ -126,6 +127,10 @@ HEADER_GEOMETRY = """(() => {
 })()"""
 
 
+# A question asked with POST because it carries a path; the kernel writes nothing (openapi.yaml). A plan card asks it.
+READS = {('POST', '/api/local-projects/inspect')}
+
+
 def free_port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -198,8 +203,9 @@ class World:
 class Shots:
     """One browser page on one kernel, with the request guard, the console record and the scene bookkeeping."""
 
-    def __init__(self, browser, kernel, world=None, init='', name='page'):
+    def __init__(self, browser, kernel, world=None, init='', name='page', org=None):
         self.kernel, self.world, self.name = kernel, world, name
+        self.org = org  # what GET /api/org answers instead of the kernel's own
         self.context = browser.new_context(viewport={'width': 1440, 'height': 900}, locale='zh-CN', color_scheme='light')
         self.context.add_init_script(TAP + init)
         self.page = self.context.new_page()
@@ -221,9 +227,11 @@ class Shots:
             self.blocked.append('outside 127.0.0.1: ' + req.method + ' ' + req.url)
             return route.abort()
         path = req.url[len(self.kernel.url) - 1:]
-        if req.method not in ('GET', 'HEAD', 'OPTIONS'):
+        if req.method not in ('GET', 'HEAD', 'OPTIONS') and (req.method, path) not in READS:
             if any(req.method == m and path.split('?')[0].startswith(p) for m, p in self.allow):
                 self.writes.append(req.method + ' ' + path)
+            elif (req.method, path) == ('PUT', '/api/world/milestones/seen'):
+                pass  # sent by any page on its first look at a world, whatever the scene
             else:
                 self.blocked.append('write: ' + req.method + ' ' + path)
                 return route.abort()
@@ -232,6 +240,8 @@ class Shots:
             return route.fulfill(status=404, content_type='application/json', body='{"error":"not found"}')
         if self.world and (path == '/api/world' or path.startswith('/api/world/') or path.startswith('/api/world?')):
             return route.fulfill(response=route.fetch(url=self.world.base + path))
+        if self.org and req.method == 'GET' and path == '/api/org':
+            return route.fulfill(json=self.org)
         route.continue_()
 
     def set_theme(self, theme):
@@ -556,6 +566,12 @@ def scene_org_real(s):
         expect(tid(s, 'org-position-pos.staff')).to_contain_text('组员')
         expect(tid(s, 'org-member-codex')).to_have_value('pos.staff')
         s.shot(scene, 'settings-org-real-saved-light-1440')
+        close_org(s)
+        open_profile(s, 'claude', 'position')
+        expect(tid(s, 'member-position')).to_contain_text('有没有都一样')
+        s.shot(scene, 'member-position-none-light-1440')
+        close_profile(s)
+        open_org(s)
 
         # The small-team template keeps the staff position, so nobody loses one and nothing is asked.
         tid(s, 'org-preset-small').click()
@@ -1731,6 +1747,17 @@ def scene_room(s, name, fallback):
     run_scene(s, name, body, console_ok=world_404)
 
 
+def zoom_in(s, ticks):
+    s.page.evaluate("""async (n) => {
+      const c = document.querySelector('[data-testid=office3d] canvas'), r = c.getBoundingClientRect();
+      for (let i = 0; i < n; i++) {
+        c.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, bubbles: true, cancelable: true }));
+        await new Promise(requestAnimationFrame);
+      }
+    }""", ticks)
+    s.page.wait_for_timeout(1000)
+
+
 def scene_positions(s, broken=False):
     """R15: seats and titles from the organization (page switch __AO_ORG_FIXTURE__ = 'demo', 8 stand-in people): the
     card says the position, the name tag does not, and two heads do not make the small office deeper."""
@@ -1755,6 +1782,14 @@ def scene_positions(s, broken=False):
         s.page.wait_for_timeout(800)
         each_theme(s, lambda theme: s.shot(scene, f'office3d-positions-card-{theme}-1440'))
         s.page.keyboard.press('Escape')
+        # The badge on the chest, close: somebody who stands facing the camera.
+        key('gemini').focus()
+        s.page.keyboard.press('Enter')
+        s.page.wait_for_timeout(1000)
+        zoom_in(s, 18)
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-positions-badge-close-{theme}-1440'))
+        tid(s, 'office3d-reset-view').click()
+        s.page.keyboard.press('Escape')
         key('cursor').focus()
         s.page.keyboard.press('Enter')
         expect(tid(s, 'office3d-card')).to_be_visible()
@@ -1772,6 +1807,365 @@ def scene_positions(s, broken=False):
         close_stage(s)
         s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
     run_scene(s, 'office3d-positions-list' if broken else 'office3d-positions', body, console_ok=world_404)
+
+
+def org_with(places):
+    """GET /api/org of a kernel where `places` ({member: (position id, name, badge)}) have those positions, limits not in effect.
+    The user's own positions get their badge shapes as the kernel hands them out: the lowest free number, in this order."""
+    made = subprocess.run([shutil.which('node'), '--experimental-strip-types', '-e',
+                           "import('./packages/ui/src/org/fixture.ts').then(m => console.log(JSON.stringify(m.FIXTURE_ORG_DEMO)))"],
+                          cwd=root, capture_output=True, text=True, encoding='utf-8', check=True)
+    org = json.loads(made.stdout)
+    member, by_id = org['members'][0], {p['id']: p for p in org['positions']}
+    org['enforced'], org['members'] = False, []
+    for agent, (pid, name, badge) in places.items():
+        if pid not in by_id:
+            by_id[pid] = {**by_id['pos.staff'], 'id': pid, 'name': name, 'badge': badge, 'isPreset': False, 'sortOrder': len(by_id),
+                          'badgeShape': 5 + sum(1 for p in by_id.values() if not p['isPreset'])}
+            org['positions'].append(by_id[pid])
+        position = by_id[pid]
+        org['members'].append({**member, 'agentId': agent, 'positionId': pid, 'positionName': position['name'], 'rank': position['rank'],
+                               'badge': position['badge'], 'badgeShape': position['badgeShape'], 'reportsTo': None})
+    return org
+
+
+# The five built-in positions; the scene adds four of the user's own, all in one colour on purpose.
+EVERY_BADGE = {
+    'claude': ('pos.chairman', '', ''), 'codex': ('pos.gm', '', ''), 'gemini': ('pos.director', '', ''), 'opencode': ('pos.manager', '', ''),
+    'cursor': ('pos.staff', '', ''),
+}
+
+
+def scene_badges(s):
+    """Every position's badge, all grey: told apart by shape alone on the chest and on the name tag, usual view and close."""
+    def body(scene):
+        close_stage(s)
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        tags = s.page.locator('[data-testid=desk-tag] svg[data-shape]')
+        expect(tags).to_have_count(len(s.org['members']))
+        shapes = {tags.nth(i).get_attribute('data-shape') for i in range(tags.count())}
+        assert len(shapes) == 9, shapes
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-badges-usual-{theme}-1440'))
+        close_stage(s)
+    run_scene(s, 'office3d-badges', body, console_ok=world_404)
+
+
+def scene_badges_close(s, shapes):
+    """The badges on the chest, close, on the two people who stand facing the camera."""
+    def body(scene):
+        close_stage(s)
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        s.page.locator('[data-testid=office3d-member-key][data-member=gemini]').focus()
+        s.page.keyboard.press('Enter')
+        s.page.wait_for_timeout(900)
+        zoom_in(s, 18)
+        each_theme(s, lambda theme: s.shot(scene, f"office3d-badges-close-{'-'.join(shapes)}-{theme}-1440"))
+        close_stage(s)
+    run_scene(s, 'office3d-badges', body, console_ok=world_404)
+
+
+def scene_badge_places(s, held):
+    """SW-D-R3: the same badge wherever a member's position is named, in colour and without any: name tags of the three sizes,
+    roster, plan and profile. `held` is the part of the organization the members of the plan have now."""
+    def body(scene):
+        def both(name):
+            s.shot(scene, f'{name}-light-1440')
+            grey = s.page.add_style_tag(content='html { filter: grayscale(1); }')
+            s.page.wait_for_timeout(200)
+            s.shot(scene, f'{name}-grey-1440')
+            grey.evaluate('e => e.remove()')
+        close_stage(s)
+        if held == 'built-in':
+            sizes = set()
+            for name, level, docked in (('large', 6, False), ('usual', 0, True)):
+                s.page.evaluate(f'() => {{ window.__AO_OFFICE3D_LEVEL__ = {level}; }}')
+                open_view(s, '3d')
+                if not docked:
+                    tid(s, 'view-tab-3d').click()
+                    expect(tid(s, 'floating-workspace-window')).to_be_visible()
+                wait_3d(s, 2500)
+                seen = s.page.evaluate("""() => [...document.querySelectorAll('[data-testid=desk-tag]:not([data-hidden])')].filter(t => t.querySelector('svg[data-shape]'))
+                  .map(t => { const b = t.querySelector('svg[data-shape]').getBoundingClientRect(); return [t.dataset.size, b.width >= 12 && b.height >= 12]; })""")
+                assert seen and all(drawn for _, drawn in seen), seen
+                sizes |= {size for size, _ in seen}
+                both(f'badge-places-tags-{name}')
+                close_stage(s)
+            print('badge-places: name tag sizes', sorted(sizes))
+            assert sizes == {'full', 'short', 'minimal'}, sizes
+            s.size(1440, 2600)  # everybody with a position in one picture
+            open_view(s, 'list')
+            expect(s.page.locator('[data-testid^=directory-agent-position-] svg[data-shape]')).to_have_count(len(s.org['members']))
+            both('badge-places-roster')
+            s.size(1440, 900)
+            close_stage(s)
+        if held == 'many':  # more than there are shapes: the same ones the other way round
+            open_view(s, '3d')
+            wait_3d(s, 2500)
+            both('badge-places-tags-inverse')
+            close_stage(s)
+            open_org(s)
+            note = tid(s, 'org-no-position-note')
+            note.scroll_into_view_if_needed()
+            expect(note).to_contain_text('没有职位的成员不受职位限制')
+            both('badge-places-org-note')
+            tid(s, 'org-position-' + s.org['members'][0]['positionId']).click()
+            expect(tid(s, 'org-badge-words')).to_have_text('白底紫色斜着的两点')
+            expect(tid(s, 'org-badge-note')).to_contain_text('自己建的职位超过 16 个后图形会再用一遍，这时改成白底彩色图形来区分。')
+            tid(s, 'org-badge-words').scroll_into_view_if_needed()
+            both('badge-places-org-inverse')
+            close_org(s)
+        tid(s, 'plan-member').first.scroll_into_view_if_needed()
+        expect(s.page.locator('[data-testid=plan-member] svg[data-shape]').first).to_be_visible()
+        both(f'badge-places-plan-{held}')
+        for member in AGENTS.split(','):
+            open_profile(s, member, 'position')
+            both(f'badge-places-profile-{held}-{member}')
+            close_profile(s)
+    run_scene(s, 'org-badge-places', body, console_ok=world_404)
+
+
+def scene_plan_titles(s):
+    """A plan's tasks keep room for their own titles beside a long position name, also with the office docked."""
+    def body(scene):
+        for docked in (False, True):
+            for width, height in PANEL_WIDTHS:
+                s.size(width, height)
+                close_stage(s)
+                if docked:
+                    open_view(s, 'list')
+                row = tid(s, 'plan-member').first
+                row.scroll_into_view_if_needed()
+                title = row.locator('xpath=following-sibling::span[1]')
+                sizes = title.evaluate("""e => { const m = e.previousElementSibling, box = e.getBoundingClientRect(), who = m.getBoundingClientRect();
+                  return { title: box.width, who: who.width, row: e.parentElement.getBoundingClientRect().width, over: m.firstElementChild.getBoundingClientRect().right - who.right }; }""")
+                assert sizes['title'] >= sizes['who'] * 0.6 and sizes['title'] >= 100 and sizes['over'] <= 1, sizes
+                expect(row.locator('[data-testid^=member-title-]')).to_have_attribute('title', re.compile('跨部门质量保障负责总监'))
+                each_theme(s, lambda theme: s.shot(scene, f"plan-long-position-{'docked' if docked else 'alone'}-{theme}-{width}"))
+        s.size(1440, 900)
+        close_stage(s)
+    run_scene(s, 'plan-long-position', body)
+
+
+def open_profile(s, member, tab=None):
+    s.page.keyboard.press('Control+K')
+    tid(s, f'command-item-profile-{member}').click()
+    expect(tid(s, 'member-profile-panel')).to_be_visible()
+    if tab:
+        tid(s, f'member-profile-tab-{tab}').click()
+        expect(tid(s, f'member-profile-tab-{tab}')).to_have_attribute('aria-selected', 'true')
+        s.page.wait_for_timeout(300)  # the tab's colour transition
+
+
+def close_profile(s):
+    s.page.get_by_role('button', name='关闭成员资料').click()
+    expect(tid(s, 'member-profile-panel')).to_have_count(0)
+
+
+def scene_growth(s):
+    """U16: the profile panel's three pages (organization stand-in 'titles'), a badge put on the 3D card, the badge on the
+    chest seen close, and the milestones reached while the page was closed."""
+    def body(scene):
+        for tab in ('form', 'growth', 'position'):
+            def open_():
+                open_profile(s, 'codex', tab)
+                expect(tid(s, 'member-profile-enforcement')).to_have_text('职位限制：未生效')
+                expect(tid(s, 'member-profile-position')).to_contain_text('部门经理 · 前端部')
+            panel_matrix(s, scene, f'member-{tab}', open_, lambda: close_profile(s))
+        open_profile(s, 'codex', 'form')
+        tid(s, 'member-profile-scroll').evaluate('e => { e.scrollTop = e.scrollHeight; }')
+        s.shot(scene, 'member-form-end-light-1440')
+        # From the keyboard: the arrows move along the pages, a badge is a toggle.
+        tid(s, 'member-profile-tab-form').focus()
+        s.page.keyboard.press('ArrowRight')
+        expect(tid(s, 'member-profile-tab-growth')).to_be_focused()
+        first = s.page.locator('[data-testid=member-growth] li[data-reached=true] button').first
+        first.focus()
+        s.page.keyboard.press('Enter')
+        expect(first).to_have_attribute('aria-pressed', 'true')
+        s.page.wait_for_timeout(300)
+        s.shot(scene, 'member-growth-pinned-light-1440')
+        # Kept by the kernel, not by this browser: still on after everything the browser stored is gone.
+        close_profile(s)
+        s.page.evaluate('() => localStorage.clear()')
+        s.page.reload()
+        connect(s.page, s.kernel.tmp)
+        open_profile(s, 'codex', 'growth')
+        expect(first).to_have_attribute('aria-pressed', 'true')
+        each_theme(s, lambda theme: s.shot(scene, f'member-growth-pinned-reopened-{theme}-1440'))
+        tid(s, 'member-growth').evaluate('e => { e.parentElement.scrollTop = e.parentElement.scrollHeight; }')
+        s.shot(scene, 'member-growth-end-light-1440')
+        close_profile(s)
+        open_profile(s, 'codex', 'position')
+        tid(s, 'member-position').evaluate('e => { e.parentElement.scrollTop = e.parentElement.scrollHeight; }')
+        s.shot(scene, 'member-position-end-light-1440')
+        expect(tid(s, 'position-grants')).to_contain_text('6 次（默认）')
+        expect(tid(s, 'position-grants')).to_contain_text('跟随通用设置：600 秒')
+        close_profile(s)
+
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        s.page.locator('[data-testid=office3d-member-key][data-member=codex]').focus()
+        s.page.keyboard.press('Enter')
+        expect(tid(s, 'office3d-card-growth')).to_contain_text('个任务')
+        s.page.wait_for_timeout(1500)
+        each_theme(s, lambda theme: s.shot(scene, f'member-card-growth-{theme}-1440'))
+        tid(s, 'office3d-card-growth').click()
+        expect(tid(s, 'member-growth')).to_be_visible()
+        close_profile(s)
+        s.page.keyboard.press('Escape')
+        close_stage(s)
+
+        # Nothing is news the first time; what was reached since the page was last open is.
+        expect(tid(s, 'topbar-milestones')).to_have_attribute('aria-label', '里程碑')
+        def three_unseen(route):
+            answer = s.world.call('GET', '/api/world')
+            assert len(answer['milestonesSeen']) >= 5, 'too few milestones'
+            answer['milestonesSeen'] = answer['milestonesSeen'][:-3]
+            route.fulfill(json=answer)
+        s.page.route('**/api/world', three_unseen, times=1)
+        s.page.reload()
+        connect(s.page, s.kernel.tmp)
+        button = tid(s, 'topbar-milestones')
+        expect(button).to_have_attribute('aria-label', '里程碑，你不在的时候达成了 3 个')
+        s.shot(scene, 'milestone-record-button-light-1440')
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            button.focus()
+            s.page.keyboard.press('Enter')
+            expect(tid(s, 'milestone-record')).to_be_visible()
+            expect(tid(s, 'milestone-missed')).to_have_count(1 if width == 1440 else 0)
+            each_theme(s, lambda theme: s.shot(scene, f'milestone-record-{theme}-{width}'))
+            if width == 1440:
+                tid(s, 'milestone-members').scroll_into_view_if_needed()
+                s.shot(scene, 'milestone-record-members-light-1440')
+            s.page.keyboard.press('Escape')
+            expect(tid(s, 'milestone-record')).to_have_count(0)
+            expect(button).to_be_focused()
+            expect(button).to_have_attribute('aria-label', '里程碑')
+        s.size(1440, 900)
+    run_scene(s, 'member-growth', body, allow=[('PATCH', '/api/world/members/codex'), ('PUT', '/api/world/milestones/seen')])
+
+
+def scene_habit_held(s):
+    """SW-D-R4: the kernel refuses to save (500) while Enter stays down in a field: one request for one press, on the member's
+    card in the 3D office and in the profile form; let go and pressed again, the next one."""
+    def body(scene):
+        sent = []
+
+        def refuse(route):
+            if route.request.method != 'PATCH':
+                return route.fallback()
+            sent.append(route.request.post_data)
+            route.fulfill(status=500, content_type='application/json', body='{"error":"boom"}')
+        s.page.route('**/api/world/members/codex', refuse)
+        keys = Keyboard(s.page)
+
+        def answered():
+            return s.page.expect_response(lambda r: r.request.method == 'PATCH')
+
+        def held(field, told):
+            for says_so in (True, False):
+                sent.clear()
+                field.focus()
+                with answered():
+                    keys.down('Enter')
+                expect(told).to_be_visible()  # the refusal is on the page: the form could be sent again
+                keys.keep('Enter', says_so)
+                keys.up('Enter')
+                assert len(sent) == 1, (says_so, sent)
+            with answered():
+                keys.tap('Enter')
+            assert len(sent) == 2, ('pressed again', sent)
+
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        s.page.locator('[data-testid=office3d-member-key][data-member=codex]').focus()
+        s.page.keyboard.press('Enter')
+        tid(s, 'habit-edit').click()
+        tid(s, 'habit-text').fill('一到下午就想喝茶')
+        held(tid(s, 'habit-text'), s.page.locator('[data-testid=habit-note][role=alert]'))
+        s.shot(scene, 'member-habit-refused-light-1440')
+        s.page.keyboard.press('Escape')
+        close_stage(s)
+        open_profile(s, 'codex', 'form')
+        tid(s, 'profile-catchphrase').fill('稳了')
+        held(tid(s, 'profile-catchphrase'), tid(s, 'member-profile-error'))
+        s.shot(scene, 'member-form-refused-light-1440')
+        s.page.unroute('**/api/world/members/codex', refuse)
+    run_scene(s, 'member-habit-held', body, console_ok=lambda c: c[1].startswith('Failed to load resource') and c[2].endswith('/api/world/members/codex'))
+
+
+def scene_org_members(s):
+    """R14: titles and duties where members are named (organization stand-in 'demo'), first as today, with nothing in
+    effect, then with the restrictions on: who may not lead is greyed out and the reason says where to change it."""
+    def body(scene):
+        def list_():
+            open_view(s, 'list')
+            expect(tid(s, 'directory-agent-position-codex')).to_contain_text('部门经理 · 前端部')
+        def picker():
+            tid(s, 'topbar-supervisor-trigger').first.click()
+            expect(tid(s, 'supervisor-org-note')).to_be_visible()
+        def palette():
+            s.page.keyboard.press('Control+K')
+            expect(tid(s, 'command-item-sup-codex')).to_contain_text('部门经理 · 前端部')
+        escape = lambda: s.page.keyboard.press('Escape')
+        expect(tid(s, 'topbar-org')).to_have_attribute('aria-label', '组织架构，职位限制：未生效')
+        panel_matrix(s, scene, 'org-members-roster', lambda: (list_(), expect(tid(s, 'directory-org-note')).to_contain_text('职位限制：未生效')), lambda: close_stage(s))
+        picker()
+        each_theme(s, lambda theme: s.shot(scene, f'org-members-picker-{theme}-1440'))
+        expect(tid(s, 'supervisor-org-note')).to_contain_text('职位限制：未生效')
+        for member in ('claude', 'codex', 'gemini'):
+            expect(tid(s, 'supervisor-option-' + member)).not_to_have_attribute('aria-disabled', 'true')
+        escape()
+        panel_matrix(s, scene, 'org-members-palette', palette, escape)
+        open_profile(s, 'gemini', 'position')
+        expect(tid(s, 'position-duties')).to_contain_text('还不会告诉成员')
+        expect(tid(s, 'member-profile-panel')).not_to_contain_text('由程序强制执行')
+        each_theme(s, lambda theme: s.shot(scene, f'org-members-position-{theme}-1440'))
+        close_profile(s)
+        # The plan waiting for a yes: who does what, the advice and the templates.
+        advice, team = tid(s, 'dispatch-advice'), tid(s, 'team-templates')
+        advice.locator('summary').click()
+        expect(advice).to_contain_text('codex（部门经理 · 前端部）')
+        advice.scroll_into_view_if_needed()
+        panel_matrix(s, scene, 'org-members-advice', lambda: advice.scroll_into_view_if_needed(), lambda: None)
+        advice.locator('summary').click()
+        team.locator('summary').click()
+        expect(tid(s, 'team-no-positions')).to_be_visible()
+        expect(team).to_contain_text('当前主控：')
+        panel_matrix(s, scene, 'org-members-team', lambda: team.scroll_into_view_if_needed(), lambda: None)
+        team.locator('summary').click()
+
+        # In effect (only the stand-in service can): the staff member may not lead.
+        tid(s, 'topbar-org').click()
+        tid(s, 'org-enforce-toggle').click()
+        expect(tid(s, 'org-enforce-confirm')).to_be_visible()
+        for tick in s.page.locator('[data-testid^=org-ack-]').all():
+            tick.check()
+        tid(s, 'org-enforce-confirm').click()
+        expect(tid(s, 'org-enforcement')).to_contain_text('职位限制：已生效')
+        close_org(s)
+        picker()
+        refused = tid(s, 'supervisor-option-gemini')
+        expect(refused).to_have_attribute('aria-disabled', 'true')
+        expect(refused).to_contain_text('「员工」这个职位不能当主控')
+        refused.click(force=True)  # greyed out for a reader, yet it can be pressed: nothing may happen
+        expect(refused).to_be_visible()
+        each_theme(s, lambda theme: s.shot(scene, f'org-members-picker-active-{theme}-1440'))
+        escape()
+        list_()
+        expect(tid(s, 'directory-agent-card-gemini').get_by_role('button', name='设为主控')).to_have_attribute('aria-disabled', 'true')
+        s.shot(scene, 'org-members-roster-active-light-1440')
+        close_stage(s)
+        # The position page says the other half now.
+        open_profile(s, 'gemini', 'position')
+        expect(tid(s, 'position-grants')).to_contain_text('由程序强制执行')
+        expect(tid(s, 'position-duties')).to_contain_text('仅作为提示')
+        each_theme(s, lambda theme: s.shot(scene, f'org-members-position-active-{theme}-1440'))
+        close_profile(s)
+    run_scene(s, 'org-members', body)
 
 
 def toolbar_rows(s):
@@ -2394,12 +2788,59 @@ with sync_playwright() as api:
             lv = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'levels'); pages.append(lv)
             scene_levels(lv)
             lv.close()
+        if not only or 'office3d-badges' in only:
+            places = dict(EVERY_BADGE, **{a: (f'pos_{i:016x}', name, 'gray') for i, (a, name) in
+                                          enumerate((('kimi', '实习生'), ('qwen', '救火队长'), ('goose', '文档管家'), ('aider', '审稿人')))})
+            org = org_with(places)
+            for m in org['members']:
+                m['badge'] = 'gray'
+            bd = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'badges', org=org); pages.append(bd)
+            scene_badges(bd)
+            bd.close()
+            worn = list(places.values())
+            for one, other in zip(worn[::2], worn[1::2] + worn[:1]):
+                org = org_with({'gemini': one, 'goose': other})
+                bd = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'badges-close', org=org); pages.append(bd)
+                scene_badges_close(bd, [one[0].replace('.', '-'), other[0].replace('.', '-')])
+                bd.close()
+        if not only or 'org-badge-places' in only:
+            own = [(f'pos_{i:016x}', name, badge) for i, (name, badge) in enumerate((('实习生', 'red'), ('救火队长', 'green'), ('文档管家', 'blue'), ('审稿人', 'amber')))]
+            built = [EVERY_BADGE[a] for a in ('claude', 'codex', 'gemini')]
+            others = ('opencode', 'cursor', 'kimi', 'qwen', 'goose', 'aider')
+            last = ('pos_00000000000000ff', '气氛组组长', 'purple')
+            for held, first, rest in (('built-in', built, [('pos.manager', '', ''), ('pos.staff', '', ''), *own]), ('own', own[:3], [*built, own[3]]),
+                                      ('many', [last, ('pos.manager', '', ''), own[0]], [])):
+                org = org_with({**dict(zip(AGENTS.split(','), first)), **dict(zip(others, rest))})
+                if held == 'many':
+                    like = next(p for p in org['positions'] if p['id'] == own[0][0])
+                    org['positions'] += [{**like, 'id': f'pos_{i:016x}', 'name': f'职位 {i}', 'badgeShape': 6 + i, 'sortOrder': 10 + i} for i in range(1, 15)]
+                    for one in (*org['positions'], *org['members']):
+                        if last[1] in (one.get('name'), one.get('positionName')):
+                            one['badgeShape'] = 21  # the first one of the second round
+                bp = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'badge-places-' + held, org=org); pages.append(bp)
+                scene_badge_places(bp, held)
+                bp.close()
+        if not only or 'plan-long-position' in only:
+            long = {a: ('pos_00000000000000aa', '跨部门质量保障负责总监', 'teal') for a in AGENTS.split(',')}
+            pl = Shots(browser, advice, None, clock, 'plan-long-position', org=org_with(long)); pages.append(pl)
+            scene_plan_titles(pl)
+            pl.close()
         for name, extra in (('office3d-positions', ''), ('office3d-positions-list', NO_WEBGL)):
             if not only or name in only:
                 pos = Shots(browser, advice, None, clock + extra + "window.__AO_OFFICE3D_TEAM__ = 8;window.__AO_ORG_FIXTURE__ = 'demo';", name)
                 pages.append(pos)
                 scene_positions(pos, broken=bool(extra))
                 pos.close()
+        if not only or 'org-members' in only:
+            om = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'demo';", 'org-members'); pages.append(om)
+            scene_org_members(om)
+            om.close()
+        if not only or only & {'member-growth', 'member-habit-held'}:
+            grown = World(); worlds.append(grown)
+            gr = Shots(browser, advice, grown, clock + "window.__AO_ORG_FIXTURE__ = 'titles';", 'member-growth'); pages.append(gr)
+            scene_growth(gr)
+            scene_habit_held(gr)
+            gr.close()
         if not only or 'office3d-episodes' in only:
             ep = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'episodes'); pages.append(ep)
             scene_episodes(ep)

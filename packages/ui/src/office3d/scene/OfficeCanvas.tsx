@@ -10,6 +10,7 @@ import type { LightState, SkyState } from '../logic/lighting.ts';
 import type { OfficeDecor } from '../logic/decor.ts';
 import type { Placement } from '../logic/furniture.ts';
 import type { DeskGear } from '../logic/gear.ts';
+import type { MemberPosition } from '../logic/positions.ts';
 import type { Quality } from '../logic/quality.ts';
 import type { Rect, TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
@@ -17,6 +18,7 @@ import type { HabitId } from '../logic/habits.ts';
 import type { RoutineAct, RoutineProp } from '../logic/routine.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
 import { Confetti } from './Confetti';
+import { ChestBadges } from './ChestBadges';
 import { DetailDriver } from './DetailDriver';
 import { Lights } from './Lights';
 import { ModelCache, disposeObject } from './modelCache';
@@ -70,6 +72,8 @@ export interface OfficeCanvasProps {
   onCameraReport?: (report: CameraReport) => void;
   /** Bumped by the view on any change or pointer activity: looping animations run for a while after it. */
   activityToken: string;
+  /** Position badges to wear on the chest, by member id. */
+  positions: ReadonlyMap<string, MemberPosition>;
   /** Confetti over this part of the floor (block U17); null: none. */
   confetti?: { seed: number; area: Bounds } | null;
   onConfettiDone?: () => void;
@@ -456,6 +460,7 @@ function SceneRoot(props: OfficeCanvasProps) {
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       {props.pets && <Pets {...props.pets} />}
+      <ChestBadges people={props.people} positions={props.positions} />
       <RoutineProps people={props.people} />
       <SwingRide places={props.plan.facilities} />
       <HabitTokens desks={props.desks} habits={props.habits} evening={props.light.lamps > 0.5} />

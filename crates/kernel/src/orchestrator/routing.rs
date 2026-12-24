@@ -429,18 +429,19 @@ fn rank(c: &Value) -> i64 {
     c["thinkingRank"].as_i64().unwrap_or(0)
 }
 
-/// `selectBestSupervisorCandidate`.
+/// `selectBestSupervisorCandidate`, among those who `may_plan` (`supervise::planners`).
 pub fn best_supervisor(
     supervisor: &str,
     agents: &[Value],
     providers: &[Value],
     policy: &Value,
     exhausted: &HashSet<String>,
+    may_plan: &dyn Fn(&str) -> bool,
 ) -> Option<Value> {
-    let usable: Vec<Value> =
-        candidates(agents, providers, policy, exhausted, Some(supervisor)).into_iter().filter(|c| c["available"] == true).collect();
+    let may = |c: &Value| c["available"] == true && may_plan(c["agentId"].as_str().unwrap_or_default());
+    let usable: Vec<Value> = candidates(agents, providers, policy, exhausted, Some(supervisor)).into_iter().filter(may).collect();
     if usable.is_empty() {
-        let sup = agents.iter().find(|a| a["id"] == supervisor)?;
+        let sup = agents.iter().find(|a| a["id"] == supervisor).filter(|_| may_plan(supervisor))?;
         return Some(agent_decision("supervisor-flagship", Some(sup), supervisor, supervisor, vec![], "使用当前主控默认模型进行项目规划"));
     }
     if let Some(pref) = non_blank(policy.get("supervisorPreferredModel")).map(|p| js_trim(p).to_lowercase()) {
@@ -448,10 +449,7 @@ pub fn best_supervisor(
         let found = usable.iter().find(same).cloned().or_else(|| {
             let mut wide = policy.clone();
             wide["workerCliOnly"] = json!(false);
-            candidates(agents, providers, &wide, exhausted, Some(supervisor))
-                .into_iter()
-                .filter(|c| c["available"] == true)
-                .find(|c| same(&c))
+            candidates(agents, providers, &wide, exhausted, Some(supervisor)).into_iter().filter(may).find(|c| same(&c))
         });
         if let Some(c) = found {
             let reason = format!("主控已匹配指定高阶思考模型 {}", c["modelId"].as_str().unwrap_or_default());
@@ -603,8 +601,8 @@ pub fn worker_route(
     agent_decision("worker-default", agent, supervisor, supervisor, trail, "当前无其他可用模型候选，保留原定成员执行")
 }
 
-/// `summarizeRoutingPool`.
-pub fn pool(supervisor: &str, agents: &[Value], providers: &[Value], policy: &Value) -> Value {
+/// `summarizeRoutingPool`; `may_plan` as in [`best_supervisor`].
+pub fn pool(supervisor: &str, agents: &[Value], providers: &[Value], policy: &Value, may_plan: &dyn Fn(&str) -> bool) -> Value {
     let none = HashSet::new();
     let all = candidates(agents, providers, policy, &none, None);
     let tier = |names: &[&str]| -> Vec<Value> { all.iter().filter(|c| names.iter().any(|n| c["tier"] == *n)).cloned().collect() };
@@ -621,7 +619,7 @@ pub fn pool(supervisor: &str, agents: &[Value], providers: &[Value], policy: &Va
         _ => "尚未设置手工兜底模型".into(),
     };
     json!({
-        "supervisorBest": best_supervisor(supervisor, agents, providers, policy, &none),
+        "supervisorBest": best_supervisor(supervisor, agents, providers, policy, &none, may_plan),
         "freeCandidates": tier(&["free"]), "cheapCandidates": tier(&["cheap"]), "flagshipCandidates": flagship,
         "manualFallbackConfigured": configured, "manualFallbackReady": manual.is_some(), "manualFallbackSummary": summary,
     })
@@ -692,7 +690,7 @@ mod tests {
         ];
         let policy = read_policy(None);
         let none = HashSet::new();
-        let best = best_supervisor("claude", &agents, &[], &policy, &none).unwrap();
+        let best = best_supervisor("claude", &agents, &[], &policy, &none, &|_| true).unwrap();
         assert_eq!((best["agentId"].as_str(), best["modelId"].as_str()), (Some("claude"), Some("x-ultra")));
         let worker = worker_route("claude", &agents, &[], &policy, None, &none);
         assert_eq!((worker["stage"].as_str(), worker["agentId"].as_str()), (Some("worker-cheap"), Some("codex")));
@@ -701,7 +699,7 @@ mod tests {
         let worker = worker_route("claude", &agents, &[], &off, Some("codex"), &none);
         assert_eq!(worker["stage"], json!("worker-default"));
         assert_eq!(worker["reason"], json!("分层路由未开启，沿用智能体默认配置"));
-        let summary = pool("claude", &agents, &[], &policy);
+        let summary = pool("claude", &agents, &[], &policy, &|_| true);
         assert_eq!(summary["manualFallbackSummary"], json!("尚未设置手工兜底模型"));
         assert_eq!(summary["cheapCandidates"].as_array().unwrap().len(), 1);
     }

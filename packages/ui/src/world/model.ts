@@ -38,6 +38,7 @@ import type {
   WorldLayout,
   WorldMemberProfile,
   WorldMilestone,
+  WorldMilestoneRef,
   WorldProfile,
   WorldServerEvent,
   WorldSnapshot,
@@ -166,6 +167,8 @@ export interface WorldData {
   quarantined: number;
   /** Every milestone reached, oldest first; the company's (agentId null) and the members'. */
   milestones: WorldMilestone[];
+  /** Those the user has seen; null: nobody has ever looked (or the kernel is too old to say). */
+  milestonesSeen: readonly WorldMilestoneRef[] | null;
   /** By agentId, current; read it through selectMemberStats (a member who did nothing yet is absent). */
   memberStats: Record<string, MemberStats>;
   /** What memberStats is counted from: the snapshot's numbers, its ledger position, and the salaries since. */
@@ -179,7 +182,7 @@ export function initialWorldData(): WorldData {
     catalog: null, catalogStatus: 'idle', catalogError: null,
     ledgerHead: null, ledgers: {}, pending: [],
     layout: null, layoutSave: NO_LAYOUT_CHANGES, quarantined: 0,
-    milestones: [], memberStats: {}, statsBase: { head: 0, stats: {}, since: [] },
+    milestones: [], milestonesSeen: null, memberStats: {}, statsBase: { head: 0, stats: {}, since: [] },
   };
 }
 
@@ -199,6 +202,18 @@ export function applyMember(data: WorldData, member: WorldMemberProfile): WorldD
 /** Which milestone of whom: each is reached once. */
 export function milestoneKey(m: Pick<WorldMilestone, 'id' | 'agentId'>): string {
   return m.id + '|' + (m.agentId ?? '');
+}
+
+/** What was seen once stays seen: `more` added to `seen`; the same list when all of it was there. */
+export function mergeSeen(seen: readonly WorldMilestoneRef[] | null, more: readonly WorldMilestoneRef[]): readonly WorldMilestoneRef[] {
+  const known = new Set((seen ?? []).map(milestoneKey));
+  const fresh: WorldMilestoneRef[] = [];
+  for (const m of more) {
+    if (known.has(milestoneKey(m))) continue;
+    known.add(milestoneKey(m));
+    fresh.push({ id: m.id, agentId: m.agentId });
+  }
+  return seen && !fresh.length ? seen : [...(seen ?? []), ...fresh];
 }
 
 export function mergeMilestones(held: WorldMilestone[], more: readonly WorldMilestone[]): WorldMilestone[] {
@@ -382,6 +397,7 @@ export function applySnapshot(data: WorldData, snapshot: WorldSnapshot): WorldDa
     layout: same && data.layout && data.layout.revision > (snapshot.layout?.revision ?? -1) ? data.layout : snapshot.layout ?? null,
     quarantined: snapshot.quarantined ?? 0,
     milestones,
+    milestonesSeen: same && data.milestonesSeen ? mergeSeen(data.milestonesSeen, snapshot.milestonesSeen ?? []) : snapshot.milestonesSeen ?? null,
     statsBase,
     memberStats: countStats(statsBase, milestones),
   };
