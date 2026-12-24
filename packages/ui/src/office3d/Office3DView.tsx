@@ -85,6 +85,17 @@ const WIDE_MIN = 900;
 const SPREAD_INSET = SHOP_WIDE + 24;
 const SEE_BESIDE_SPREAD = 2 * SPREAD_INSET + 72;
 
+/** Too narrow a view for the shop and what it leads to: the shop closes or draws back. Says which; null: there is room for both. */
+function shopMakesRoom(viewWidth: number): 'closed' | 'narrow' | null {
+  if (viewWidth < WIDE_MIN) {
+    closeShop();
+    return 'closed';
+  }
+  if (!useShopEntry.getState().wide || viewWidth >= SEE_BESIDE_SPREAD) return null;
+  useShopEntry.setState({ wide: false });
+  return 'narrow';
+}
+
 const OfficeCanvas = lazy(() => import('./scene/OfficeCanvas'));
 
 type Broken = null | 'unsupported' | 'lost' | 'error';
@@ -400,11 +411,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         const pet = find(assetKey);
         const at = pet && petsNow.goals.get(pet.id);
         if (!pet || !at) return;
-        // Too narrow a view for both: the shop makes room, and says so.
-        const width = rootRef.current?.clientWidth ?? 0;
-        const how = width < WIDE_MIN ? 'closed' : useShopEntry.getState().wide && width < SEE_BESIDE_SPREAD ? 'narrow' : null;
-        if (how === 'closed') closeShop();
-        if (how === 'narrow') useShopEntry.setState({ wide: false });
+        const how = shopMakesRoom(rootRef.current?.clientWidth ?? 0);
         setCameraNote('');
         setShopGaveWay(how && { how, pet: PET_REGISTRY[pet.kind].label });
         moveCamera({ kind: 'zone', zone: 'lounge', focus: 'free', bounds: { minX: at.x - 0.7, maxX: at.x + 0.7, minZ: at.z - 0.7, maxZ: at.z + 0.7 } });
