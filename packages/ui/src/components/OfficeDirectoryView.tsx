@@ -34,6 +34,11 @@ import {
 import { plainGitStart } from '../utils/gitStartText.ts';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { EditProfileButton } from './world/EditProfileButton';
+import { MemberTitle } from './org/MemberTitle';
+import { orgText } from './org/orgText.ts';
+import { useMemberOrgs } from '../org/hooks';
+import { supervisorRefusal } from '../org/refusal.ts';
+import { useOrgStore } from '../org/store.ts';
 import { MemberNameLabel } from './world/MemberNameLabel';
 import { useMemberNames } from '../world/hooks';
 import {
@@ -119,6 +124,8 @@ export const OfficeDirectoryView: React.FC = () => {
   // Same members as the office view, so the state chip says exactly what the name tag says.
   const { members: officeMembers } = useOfficeData();
   const nameOf = useMemberNames();
+  const org = useOrgStore((s) => s.org);
+  const orgOf = useMemberOrgs();
   const memberById = useMemo(() => new Map(officeMembers.map((m) => [m.id, m])), [officeMembers]);
   const runBatches = useMemo(() => groupThreadsIntoRuns(threads), [threads]);
 
@@ -293,6 +300,12 @@ export const OfficeDirectoryView: React.FC = () => {
             {ROSTER_OFFLINE_NOTE}
           </p>
         )}
+        {org && (
+          <p data-testid="directory-org-note" className="flex flex-wrap items-center gap-x-2 text-ao-caption text-ao-muted">
+            <span>{orgText(org.enforced).roster}</span>
+            <button type="button" data-testid="directory-open-org" onClick={() => openSettings('org')} className="h-6 px-1.5 -ml-1 rounded-md text-ao-secondary hover:text-ao-primary underline underline-offset-2 cursor-pointer">安排职位</button>
+          </p>
+        )}
         {filteredAgents.length === 0 && (
           <div
             role="status"
@@ -330,6 +343,8 @@ export const OfficeDirectoryView: React.FC = () => {
             const tone = getUsageVisualTone(quota.usedTokens, isBusy);
             const usedLabel = formatUsedTokensLabel(quota.usedTokens);
             const name = nameOf(agent.id);
+            const place = orgOf(agent.id);
+            const refusal = supervisorRefusal(org, agent.id);
             // The thread the state chip is about (the office view's pick), so the line and the chip agree.
             const chipThread = officeMember?.threadId ? threads.find((t) => t.id === officeMember.threadId) : undefined;
             const taskLine = rosterTaskLine(chipThread && ACTIVE_THREAD_STATUSES.has(chipThread.status) ? chipThread : activeThread, connected);
@@ -394,6 +409,13 @@ export const OfficeDirectoryView: React.FC = () => {
                       </span>
                     </div>
 
+                    {place?.position && (
+                      <div data-testid={`directory-agent-position-${agent.id}`} className="min-w-0">
+                        <MemberTitle agentId={agent.id} className="max-w-full text-ao-primary" />
+                        {place.position.duties.summary && <p className="text-ao-caption text-ao-muted truncate" title={place.position.duties.summary}>{place.position.duties.summary}</p>}
+                      </div>
+                    )}
+
                     {/* 模型与实时已用 Token 面板（无限额模式） */}
                     <div className="px-2 py-2 rounded-md bg-ao-canvas border border-ao-hairline space-y-1 text-ao-caption">
                       <div className="flex items-center justify-between gap-2">
@@ -455,8 +477,10 @@ export const OfficeDirectoryView: React.FC = () => {
                     {!isSupervisor && agent.installed && (
                       <button
                         type="button"
-                        onClick={() => void handleSetSupervisor(agent)}
-                        className={`${ROSTER_ACTION_BUTTON} text-ao-secondary hover:text-ao-primary`}
+                        aria-disabled={refusal ? true : undefined}
+                        title={refusal ?? undefined}
+                        onClick={() => { if (!refusal) void handleSetSupervisor(agent); }}
+                        className={`${ROSTER_ACTION_BUTTON} ${refusal ? 'ao-btn-disabled-muted' : 'text-ao-secondary hover:text-ao-primary'}`}
                       >
                         <Crown className="w-2.5 h-2.5 text-ao-muted" />
                         <span>设为主控</span>

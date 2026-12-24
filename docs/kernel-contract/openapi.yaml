@@ -4493,7 +4493,7 @@ paths:
       operationId: "getApiWorld"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision), quarantined (damaged rows the upgrade to database version 9 set aside, normally 0), the milestones reached and memberStats (deliveries and badges per member). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client."
+      description: "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision), quarantined (damaged rows the upgrade to database version 9 set aside, normally 0), the milestones reached, memberStats (deliveries and badges per member) and milestonesSeen (those the user has seen, null while nobody has ever looked). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client."
       responses:
         "200":
           description: "Success"
@@ -4793,7 +4793,7 @@ paths:
       operationId: "patchApiWorldMembersAgentId"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "Changes the fields present of a member's profile; displayName or characterKey null restores the default. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase and habit 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet."
+      description: "Changes the fields present of a member's profile; displayName or characterKey null restores the default, pinnedBadge null takes the badge off. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase and habit 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character; pinnedBadge null or a member milestone (MILESTONES with scope member) this member has reached, else 400 INVALID_MEMBER_PROFILE. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet."
       parameters:
         - name: "agentId"
           in: "path"
@@ -4982,6 +4982,40 @@ paths:
           $ref: "#/components/responses/InternalError"
       x-events:
         - "MEMBER_PROFILE_UPDATED"
+  "/api/world/milestones/seen":
+    put:
+      operationId: "putApiWorldMilestonesSeen"
+      x-kernel: "rust-only"
+      x-source: "docs/kernel-contract/world-operations.json"
+      description: "Adds milestones to the ones the user has seen, so that news is shown once however often the interface's own storage is emptied. A milestone that was not reached is left out, naming one twice changes nothing, and nothing is ever unseen; an empty list says that the user has looked and there was nothing. At most 5000 per request. Moves no money, works while the ledger is corrupt and sends no event: another open window learns of it with its next snapshot."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/MarkMilestonesSeenRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/MilestonesSeenResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_MILESTONES_SEEN"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/world/profile":
     patch:
       operationId: "patchApiWorldProfile"
@@ -6936,6 +6970,15 @@ components:
       required:
         - "targetKind"
         - "modelId"
+    MarkMilestonesSeenRequest:
+      type: "object"
+      properties:
+        milestones:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/WorldMilestoneRef"
+      required:
+        - "milestones"
     MemberProfile:
       type: "object"
       properties:
@@ -7030,6 +7073,15 @@ components:
         - "firstPaidAt"
         - "joinedAt"
         - "badges"
+    MilestonesSeenResponse:
+      type: "object"
+      properties:
+        milestonesSeen:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/WorldMilestoneRef"
+      required:
+        - "milestonesSeen"
     ModelRouteDecision:
       type: "object"
       properties:
@@ -7452,6 +7504,10 @@ components:
                 - "pink"
                 - "gold"
             - type: "null"
+        badgeShape:
+          anyOf:
+            - type: "null"
+            - type: "number"
         departmentName:
           anyOf:
             - type: "null"
@@ -7472,6 +7528,7 @@ components:
         - "positionName"
         - "rank"
         - "badge"
+        - "badgeShape"
         - "departmentName"
         - "reportsTo"
     OrgMemberInput:
@@ -7545,6 +7602,8 @@ components:
           type: "number"
         isPreset:
           type: "boolean"
+        badgeShape:
+          type: "number"
         createdAt:
           type: "number"
         updatedAt:
@@ -7559,6 +7618,7 @@ components:
         - "payMultiplierPct"
         - "sortOrder"
         - "isPreset"
+        - "badgeShape"
         - "createdAt"
         - "updatedAt"
     OrgPositionInput:
@@ -9633,6 +9693,10 @@ components:
           type: "string"
         catchphrase:
           type: "string"
+        pinnedBadge:
+          anyOf:
+            - type: "null"
+            - type: "string"
         habit:
           type: "string"
         revision:
@@ -10126,6 +10190,10 @@ components:
               $ref: "#/components/schemas/EquippedItem"
             deskset:
               $ref: "#/components/schemas/EquippedItem"
+        pinnedBadge:
+          anyOf:
+            - type: "null"
+            - type: "string"
         revision:
           type: "number"
         updatedAt:
@@ -10166,6 +10234,18 @@ components:
         - "achievedAt"
         - "backfilled"
         - "bonus"
+    WorldMilestoneRef:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        agentId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+      required:
+        - "id"
+        - "agentId"
     WorldProfile:
       type: "object"
       properties:
@@ -10220,6 +10300,12 @@ components:
           type: "object"
           additionalProperties:
             $ref: "#/components/schemas/MemberStats"
+        milestonesSeen:
+          anyOf:
+            - type: "null"
+            - type: "array"
+              items:
+                $ref: "#/components/schemas/WorldMilestoneRef"
       required:
         - "world"
         - "members"

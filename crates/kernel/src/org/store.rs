@@ -2,7 +2,8 @@
 //!
 //! One revision covers everything. It starts at 1; a write that names another revision is refused,
 //! also when it would change nothing; a write that changes nothing keeps the revision and every
-//! time. A write changes all four tables in one transaction or none.
+//! time. A write changes all four tables, and the badge shapes that go with them, in one transaction
+//! or none.
 
 use std::collections::HashMap;
 
@@ -11,6 +12,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use super::badge_shape::{self, Shapes};
 use super::model::{self, Department, Draft, Member, Position, Problem, Rules};
 use crate::util;
 
@@ -44,6 +46,8 @@ pub struct Org {
     pub position_times: HashMap<String, Times>,
     pub department_times: HashMap<String, Times>,
     pub member_times: HashMap<String, Times>,
+    /// The number of the shape on each position's badge.
+    pub badge_shapes: Shapes,
 }
 
 #[derive(Debug)]
@@ -131,8 +135,9 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Org> {
             })
         },
     )?;
+    let badge_shapes = badge_shape::assign(&badge_shape::stored(conn)?, positions.iter().map(|p| p.id.as_str()));
     let draft = Draft { enforced, rules, positions, departments, members };
-    Ok(Org { revision, updated_at, draft, position_times, department_times, member_times })
+    Ok(Org { revision, updated_at, draft, position_times, department_times, member_times, badge_shapes })
 }
 
 /// The time a row was added, and `now` as its last change unless `same` (it is stored unchanged).
@@ -220,6 +225,8 @@ pub fn replace(
          WHERE id = 1",
         params![draft.enforced, draft.rules.subtree_dispatch, draft.rules.reviewer_outranks, now],
     )?;
+    // From what the last reader saw, so a position without a number written down keeps the one shown.
+    badge_shape::write(&tx, &badge_shape::assign(&old.badge_shapes, draft.positions.iter().map(|p| p.id.as_str())))?;
     let new = load(&tx)?;
     tx.commit()?;
     Ok((new, true))
