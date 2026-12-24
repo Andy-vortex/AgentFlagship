@@ -10,15 +10,20 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::super::git_run::RunIntegration;
+use super::super::local_run_tests::files;
 use super::super::managed::{Run, TaskState};
 use super::super::{exit_confirm, finish, runs, store};
 use super::{Outcome, org_refusal, review_candidate};
 use crate::consent::{self, Command, CommandSet};
+use crate::local::mirror::{self, Area};
+use crate::local::registry::{self, Consent, Status};
+use crate::local::scan::{Native, ScanOptions};
+use crate::local::work::LOCAL_FOLDER;
 use crate::org::effective::{Company, stamp};
 use crate::org::{model::Draft, store as org_store};
 use crate::repo;
 use crate::server::Shared;
-use crate::util::TestDir;
+use crate::util::{TestDir, test_dir};
 
 const RUN: &str = "run_gate";
 const BOSS: &str = "api_boss";
@@ -26,10 +31,18 @@ const BOSS: &str = "api_boss";
 /// Done to the database while the reviewer is being asked.
 type Change = Box<dyn FnOnce(&mut Connection) + Send>;
 
+/// Every file of a folder: path, bytes and modification time.
+type Files = Vec<(PathBuf, Vec<u8>, std::time::SystemTime)>;
+
 struct Gate {
     dir: TestDir,
     state: Shared,
+    /// Where the run's commits go: the project, or the copy kept of the user's folder.
     repo: PathBuf,
+    /// The user's folder of a local folder project.
+    user: Option<TestDir>,
+    /// Where the provider answers.
+    address: String,
     session: String,
     thread: String,
     base: String,
@@ -52,6 +65,24 @@ async fn git(dir: &Path, args: &[&str]) -> String {
 
 fn commands() -> Vec<Command> {
     vec![Command { name: "test".into(), command: "node check.cjs".into() }]
+}
+
+fn project_files(folder: &Path) {
+    std::fs::write(folder.join("package.json"), "{\"name\":\"gate\",\"scripts\":{\"test\":\"node check.cjs\"}}\n").unwrap();
+    std::fs::write(folder.join("check.cjs"), "process.exit(require('node:fs').existsSync('new.txt') ? 0 : 1);\n").unwrap();
+}
+
+/// Makes `user` a local folder project and gives the copy that is kept of it.
+async fn imported(state: &Shared, user: &Path) -> PathBuf {
+    let (data, root) = (state.data_dir.clone(), user.to_path_buf());
+    let project =
+        state.db.call(move |conn| Ok(registry::register(conn, &data, &root, Consent { at: 1, text_hash: "h" }).unwrap())).await.unwrap();
+    let area = Area::new(project.mirror_path.parent().unwrap(), user).unwrap();
+    let never = std::sync::atomic::AtomicBool::new(false);
+    mirror::import(&area, &ScanOptions::v1(), &Native, None, &never, &mut |_, _, _| {}).await.unwrap();
+    let id = project.id.clone();
+    state.db.call(move |conn| Ok(registry::set_status(conn, &id, Status::Ready, "")?)).await.unwrap();
+    registry::normalize(&project.mirror_path)
 }
 
 /// An answer of the reviewer's about the only criterion.
@@ -77,25 +108,42 @@ impl Gate {
     /// A run of `supervisor`'s that `codex` delivered after `gemini` failed at it; everything it needs to
     /// be merged is granted.
     async fn new(supervisor: &str) -> Gate {
+        Self::of(supervisor, None).await
+    }
+
+    /// The same on a registered local folder, by a plan the user approved: a pass is written into it.
+    async fn local(supervisor: &str) -> Gate {
+        Self::of(supervisor, Some(test_dir("review-gate-user"))).await
+    }
+
+    async fn of(supervisor: &str, user: Option<TestDir>) -> Gate {
         let (dir, state) = exit_confirm::test_state("review-gate");
         let cli = |id: &str, name: &str| json!({"id": id, "name": id, "displayName": name, "installed": true, "executablePath": dir.join("absent").join(id)});
         *state.cli_store.write().unwrap() = vec![cli("claude", "克劳德"), cli("codex", "小码"), cli("gemini", "小双")];
-        let folder = dir.join("project");
-        std::fs::create_dir_all(&folder).unwrap();
-        for args in [
-            &["init", "-q", "-b", "main"][..],
-            &["config", "core.autocrlf", "false"],
-            &["config", "core.eol", "lf"],
-            &["config", "user.name", "T"],
-            &["config", "user.email", "t@example.invalid"],
-            &["config", "commit.gpgsign", "false"],
-        ] {
-            git(&folder, args).await;
-        }
-        std::fs::write(folder.join("package.json"), "{\"name\":\"gate\",\"scripts\":{\"test\":\"node check.cjs\"}}\n").unwrap();
-        std::fs::write(folder.join("check.cjs"), "process.exit(require('node:fs').existsSync('new.txt') ? 0 : 1);\n").unwrap();
-        git(&folder, &["add", "."]).await;
-        git(&folder, &["commit", "-q", "-m", "first"]).await;
+        let folder = match &user {
+            Some(user) => {
+                project_files(user);
+                imported(&state, user).await
+            }
+            None => {
+                let folder = dir.join("project");
+                std::fs::create_dir_all(&folder).unwrap();
+                for args in [
+                    &["init", "-q", "-b", "main"][..],
+                    &["config", "core.autocrlf", "false"],
+                    &["config", "core.eol", "lf"],
+                    &["config", "user.name", "T"],
+                    &["config", "user.email", "t@example.invalid"],
+                    &["config", "commit.gpgsign", "false"],
+                ] {
+                    git(&folder, args).await;
+                }
+                project_files(&folder);
+                git(&folder, &["add", "."]).await;
+                git(&folder, &["commit", "-q", "-m", "first"]).await;
+                folder
+            }
+        };
         let base = git(&folder, &["rev-parse", "HEAD"]).await;
         let integration = RunIntegration::open(&folder, RUN).await.unwrap();
         let child = dir.join("child");
@@ -138,14 +186,16 @@ impl Gate {
         let address = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let key = folder.to_string_lossy().into_owned();
+        let workspace = folder.to_string_lossy().into_owned();
+        // A local folder's grants and records name the user's folder, not the copy.
+        let key = user.as_ref().map_or_else(|| workspace.clone(), |user| registry::normalize(user).to_string_lossy().into_owned());
         let policy = json!({"approvedVerificationChecksByWorkspace": {&key: ["test"]}, "cliReviewByWorkspace": {&key: false}});
         let tasks = vec![json!({"id": "t1", "title": "写入", "executionSpec": "写 new.txt", "acceptanceCriteria": ["有 new.txt"]})];
-        let facts = json!({"runId": RUN, "phase": "RUNNING", "workspace": key, "workspaceKey": key, "repository": integration.repository,
+        let facts = json!({"runId": RUN, "phase": "RUNNING", "workspace": workspace, "workspaceKey": key, "repository": integration.repository,
             "originalBranch": integration.original_branch, "originalSha": base, "supervisorId": supervisor, "allowAutoPublish": true,
             "goal": "写入文件", "tasks": tasks, "policy": policy});
-        let (secrets, lead, folder_key, sha_tx, base_tx) =
-            (state.secrets.clone(), supervisor.to_string(), key.clone(), sha.clone(), base.clone());
+        let (secrets, lead, folder_key, sha_tx, base_tx, provider_at) =
+            (state.secrets.clone(), supervisor.to_string(), key.clone(), sha.clone(), base.clone(), address.clone());
         let (session, thread, attempts) = state
             .db
             .call(move |conn| {
@@ -153,7 +203,7 @@ impl Gate {
                     id: Some("prov_stub".into()),
                     name: "桩".into(),
                     kind: "openai-compatible".into(),
-                    base_url: address,
+                    base_url: provider_at,
                     api_key: "sk-stub".into(),
                     models: Some(vec!["stub-model".into()]),
                     selected_model: Some("stub-model".into()),
@@ -203,13 +253,18 @@ impl Gate {
             .await
             .unwrap();
         let (abort_tx, abort) = tokio::sync::watch::channel(false);
+        let mut evidence = json!({"attempts": attempts, "calls": []});
+        if user.is_some() {
+            evidence["targetKind"] = json!(LOCAL_FOLDER);
+            evidence["userApproved"] = json!(true);
+        }
         let run = Run {
             run_id: RUN.into(),
             session_id: session.clone(),
             user_goal: "写入文件".into(),
             thread_ids: vec![thread.clone()],
             feedback_emitted: false,
-            workspace: key.clone(),
+            workspace,
             workspace_key: key,
             policy,
             supervisor_id: supervisor.into(),
@@ -221,7 +276,7 @@ impl Gate {
             levels: Default::default(),
             cancelled: false,
             finalizing: false,
-            evidence: json!({"attempts": attempts, "calls": []}).as_object().cloned().unwrap(),
+            evidence: evidence.as_object().cloned().unwrap(),
             integration: Some(Arc::new(integration)),
             allow_auto_publish: true,
             abort,
@@ -229,7 +284,24 @@ impl Gate {
             disable_prerequisites: false,
         };
         let events = state.hub.tap_for_test();
-        Gate { dir, state, repo: folder, session, thread, base, sha, run, asked, during, answer, events, server, _abort: abort_tx }
+        Gate {
+            dir,
+            state,
+            repo: folder,
+            user,
+            address,
+            session,
+            thread,
+            base,
+            sha,
+            run,
+            asked,
+            during,
+            answer,
+            events,
+            server,
+            _abort: abort_tx,
+        }
     }
 
     async fn change(&self, change: Change) {
@@ -244,6 +316,42 @@ impl Gate {
         *self.during.lock().unwrap() = Some(change);
     }
 
+    /// Lets the Claude CLI review: it is granted for the project, and what stands in for it passes the
+    /// question on to the provider, so that `asked`, `during` and `answer` hold for it as well.
+    async fn claude_reviews(&mut self) {
+        let script = self.dir.join("claude.cjs");
+        let text = r#"
+            let prompt = '';
+            process.stdin.setEncoding('utf8').on('data', (part) => (prompt += part)).on('end', async () => {
+              const answer = await (await fetch(ADDRESS, { method: 'POST', body: prompt })).json();
+              console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: answer.choices[0].message.content }));
+            });
+        "#;
+        std::fs::write(&script, text.replace("ADDRESS", &json!(self.address).to_string())).unwrap();
+        #[cfg(windows)]
+        let program = {
+            let program = self.dir.join("claude.cmd");
+            let shim = "@ECHO off\r\nSET \"_prog=node\"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\claude.cjs\" %*\r\n";
+            std::fs::write(&program, shim).unwrap();
+            program
+        };
+        #[cfg(unix)]
+        let program = {
+            use std::os::unix::fs::PermissionsExt;
+            let program = self.dir.join("claude");
+            std::fs::write(&program, format!("#!/bin/sh\nexec node \"{}\" \"$@\"\n", script.display())).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            program
+        };
+        self.state.cli_store.write().unwrap()[0]["executablePath"] = json!(program);
+        self.run.policy["cliReviewByWorkspace"][&self.run.workspace_key] = json!(true);
+        let policy = self.run.policy.clone();
+        self.change(Box::new(move |conn| {
+            store::save_policy(conn, &policy).unwrap();
+        }))
+        .await;
+    }
+
     /// Who has made the attempts of the run so far; the last one delivered.
     fn worked(&mut self, agents: &[&str]) {
         let last = agents.len() - 1;
@@ -254,7 +362,7 @@ impl Gate {
 
     /// Ends the run as the last member's exit does and gives how things then are.
     async fn finish(self) -> Ended {
-        let Gate { dir, state, repo, session, thread, base, sha, run, asked, mut events, server, _abort, .. } = self;
+        let Gate { dir, state, repo, user, session, thread, base, sha, run, asked, mut events, server, _abort, .. } = self;
         let integration = run.integration.clone().unwrap();
         finish::finish(&state, Arc::new(tokio::sync::Mutex::new(run))).await;
         let sid = session.clone();
@@ -285,7 +393,8 @@ impl Gate {
         let closing = state.clone();
         tokio::task::spawn_blocking(move || closing.db.close()).await.unwrap();
         drop(dir);
-        Ended { record, messages, events: seen, asked, merged: head == sha, kept, known }
+        let folder = user.as_ref().map(|user| files(user)).unwrap_or_default();
+        Ended { record, messages, events: seen, asked, merged: head == sha, kept, folder, known }
     }
 }
 
@@ -297,6 +406,8 @@ struct Ended {
     merged: bool,
     /// The candidate's branch is still there, at the delivered commit.
     kept: bool,
+    /// The user's folder of a local folder project.
+    folder: Files,
     known: [(String, &'static str); 9],
 }
 
@@ -404,6 +515,11 @@ fn led_by(change: Value) -> Draft {
     )
 }
 
+/// Everybody has a position; that of `claude`, who leads, is `change`d from one that allows everything.
+fn led_by_claude(change: Value) -> Draft {
+    org(true, false, &[position(2, "经理", change), position(5, "员工", json!({}))], &[("claude", 0), ("codex", 1), ("gemini", 1)])
+}
+
 /// G2 is on; the ranks of the reviewer, of `codex` who delivered and of `gemini` who failed.
 fn ranks(boss: i64, codex: i64, gemini: i64) -> Draft {
     let positions = [position(boss, "复核人", json!({})), position(codex, "写手", json!({})), position(gemini, "老前辈们", json!({}))];
@@ -426,6 +542,7 @@ fn company(draft: &Draft) -> Value {
 
 const P1: &str = "“接口主控”的职位“经理”不允许当主控。可以在“设置 → 团队 → 组织架构”里改。";
 const P2: &str = "“接口主控”的职位“经理”不允许复核。可以在“设置 → 团队 → 组织架构”里改。";
+const CLAUDE_P2: &str = "“克劳德”的职位“经理”不允许复核。可以在“设置 → 团队 → 组织架构”里改。";
 const G2: &str = "“接口主控”职级没有高过这一轮所有干活的人，不能由他复核。可以在“设置 → 团队 → 组织架构”里改。";
 
 // ---- before the review ----
@@ -455,6 +572,49 @@ async fn a_reviewer_has_to_rank_above_everybody_who_worked_on_the_run() {
     let g = Gate::new(BOSS).await;
     g.change(stored(ranks(3, 4, 5))).await;
     g.finish().await.assert_merged();
+}
+
+// Work a rework threw away was still that member's, and the attempt that replaced it is not the only one asked about.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_whose_work_was_thrown_away_counts_as_well() {
+    for (gemini, allowed) in [(2, false), (5, true)] {
+        let mut g = Gate::new(BOSS).await;
+        // What `finish::requeue` leaves of an attempt that delivered.
+        let mut first = attempt("gemini", Some((g.thread.as_str(), g.base.as_str(), g.base.as_str())));
+        for (key, value) in [
+            ("id", json!("first")),
+            ("startedAt", json!(1)),
+            ("exitedAt", json!(2)),
+            ("rework", json!("direct")),
+            ("invalidated", json!(true)),
+        ] {
+            first[key] = value;
+        }
+        g.run.evidence["attempts"][0] = first;
+        g.change(stored(ranks(3, 5, gemini))).await;
+        let ended = g.finish().await;
+        if allowed {
+            ended.assert_merged();
+        } else {
+            ended.assert_blocked("REVIEW_RANK", G2, 0);
+        }
+    }
+}
+
+// The installed Claude CLI is asked about like any other member. Everything else it needs is granted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_whose_position_forbids_it_does_not_review() {
+    for (change, allowed) in [(json!({"canReview": false}), false), (json!({}), true)] {
+        let mut g = Gate::new("claude").await;
+        g.claude_reviews().await;
+        g.change(stored(led_by_claude(change))).await;
+        let ended = g.finish().await;
+        if allowed {
+            ended.assert_merged();
+        } else {
+            ended.assert_blocked("REVIEW_NOT_PERMITTED", &format!("候选已保留，未合入。{CLAUDE_P2}"), 0);
+        }
+    }
 }
 
 // `delivery::independent` stops a run without attempts before positions are asked; were it not there, G2
@@ -533,6 +693,41 @@ async fn a_right_taken_away_during_the_review_stops_the_merge() {
     g.change(stored(led_by(json!({})))).await;
     g.during(stored(led_by(json!({"canReview": false}))));
     g.finish().await.assert_blocked("REVIEW_NOT_PERMITTED", P2, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_taken_from_claude_during_its_review_stops_the_merge() {
+    let mut g = Gate::new("claude").await;
+    g.claude_reviews().await;
+    g.change(stored(led_by_claude(json!({})))).await;
+    g.during(stored(led_by_claude(json!({"canReview": false}))));
+    let ended = g.finish().await;
+    ended.assert_blocked("REVIEW_NOT_PERMITTED", &format!("主控验收后又核对了一次组织架构，候选已保留，未合入。{CLAUDE_P2}"), 1);
+    assert_eq!(ended.record["review"]["passed"], true, "the review itself passed");
+    assert!(ended.record.get("publishIntent").is_none(), "a merge was begun");
+}
+
+// A local folder has no merge to stop: positions are asked before its write-back is begun. A right taken
+// away later than that question, while the write-back waits for the project, is not looked at here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_taken_away_during_the_review_keeps_a_local_folder_as_it_was() {
+    let g = Gate::local(BOSS).await;
+    let before = files(g.user.as_ref().unwrap());
+    g.change(stored(led_by(json!({})))).await;
+    g.during(stored(led_by(json!({"canReview": false}))));
+    let ended = g.finish().await;
+    assert_eq!(ended.folder, before, "the user's folder was changed: {}", ended.told());
+    ended.assert_blocked("REVIEW_NOT_PERMITTED", &format!("主控验收后又核对了一次组织架构，候选已保留，未合入。{P2}"), 1);
+    assert_eq!(ended.record["review"]["passed"], true, "the review itself passed");
+    assert!(ended.record.get("writeBack").is_none() && ended.record.get("publishIntent").is_none(), "a write-back was begun");
+
+    // With the right left alone the same run does write: nothing else held it back above.
+    let g = Gate::local(BOSS).await;
+    g.change(stored(led_by(json!({})))).await;
+    let ended = g.finish().await;
+    assert_eq!((&ended.record["phase"], &ended.record["writeBack"]["state"]), (&json!("PUBLISHED"), &json!("written")), "{}", ended.told());
+    let written: Vec<&[u8]> = ended.folder.iter().filter(|(path, ..)| path.ends_with("new.txt")).map(|(_, bytes, _)| &bytes[..]).collect();
+    assert_eq!(written, [b"delivered\n"]);
 }
 
 // The record is read again too: here only what it says of the start changes.
