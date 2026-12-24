@@ -72,7 +72,7 @@ fn git_raw(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn git(cwd: &Path, args: &[&str]) -> String {
+pub(super) fn git(cwd: &Path, args: &[&str]) -> String {
     git_raw(cwd, args).trim().to_string()
 }
 
@@ -156,7 +156,7 @@ fn recovery_request(preview: &Value, action: &str) -> Value {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Point {
+pub(super) enum Point {
     ApprovedNotDispatched,
     WorkerExitUnknown,
     StagedFirstItem,
@@ -176,23 +176,23 @@ impl Point {
     }
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _permit: OwnedSemaphorePermit,
     _guard: TempRoot,
-    root: PathBuf,
+    pub(super) root: PathBuf,
     home: PathBuf,
-    data_dir: PathBuf,
-    workspace: PathBuf,
+    pub(super) data_dir: PathBuf,
+    pub(super) workspace: PathBuf,
     claude_bin: PathBuf,
     codex_bin: PathBuf,
-    session_id: String,
-    baseline: String,
+    pub(super) session_id: String,
+    pub(super) baseline: String,
     tasks: Vec<Value>,
     state: Option<Shared>,
 }
 
 impl Fixture {
-    async fn setup(point: Point, approve_commands: bool) -> Fixture {
+    pub(super) async fn setup(point: Point, approve_commands: bool) -> Fixture {
         let permit = acquire_slot().await;
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -520,7 +520,7 @@ impl Fixture {
         ]
     }
 
-    async fn shutdown_current(&mut self) {
+    pub(super) async fn shutdown_current(&mut self) {
         if let Some(st) = self.state.take() {
             st.orchestrator.shut_down();
             let lifecycles = crate::orchestrator::control::shut_down(&st).await;
@@ -535,7 +535,7 @@ impl Fixture {
     /// Simulates a kernel restart: tears down the previous in-memory `AppState`, re-opens
     /// `history.db`, runs `runs::recover` and `recovery_ops::reconcile`, and returns the new
     /// `Shared` state.
-    async fn restart(&mut self) -> Shared {
+    pub(super) async fn restart(&mut self) -> Shared {
         self.shutdown_current().await;
         let opened = db::open_database(&self.data_dir).unwrap();
         let database = Db::start(opened.conn);
@@ -567,7 +567,7 @@ impl Fixture {
         state
     }
 
-    async fn snapshot(&self) -> Value {
+    pub(super) async fn snapshot(&self) -> Value {
         if let Some(st) = &self.state {
             st.db.call(|conn| runs::get_run(conn, RUN_ID)).await.unwrap().unwrap()
         } else {

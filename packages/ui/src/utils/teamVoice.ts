@@ -6,6 +6,7 @@ import type {
   ThreadStatus,
 } from '@agent-office/shared';
 import { UI_TERMS, joinWithName } from '../components/uiNames.ts';
+import { plainGitStart } from './gitStartText.ts';
 import type { OfficeMember } from '../office3d/logic/members.ts';
 
 /**
@@ -114,7 +115,7 @@ function pickThread(own: ThreadNode[]): ThreadNode | undefined {
 }
 
 function shortReason(text: string | undefined): string {
-  const line = (text ?? '').replace(/\s+/g, ' ').trim();
+  const line = plainGitStart((text ?? '').replace(/\s+/g, ' ').trim());
   return line.length > 40 ? line.slice(0, 39) + '…' : line;
 }
 

@@ -113,6 +113,8 @@ async fn plan_directive(
     message_id: &str,
 ) -> StepResult<()> {
     let session_id = str_of(session, "id");
+    // Before the supervisor answers himself or plans (P1).
+    super::plan_gate::may_begin(state, &session_id, supervisor, &agents).await?;
     let workspace = str_of(session, "workspacePath");
     let files = intent::file_paths(&directive.clean_content);
     let skills = skill_use::project_skills(state, &workspace).await;
@@ -169,7 +171,7 @@ async fn plan_directive(
             Vec::new()
         };
 
-    let routes = routing_for(state, supervisor, &agents, assessment.level).await?;
+    let routes = routing_for(state, &session_id, supervisor, &agents, assessment.level, placeholder.as_deref()).await?;
     let sid = session_id.clone();
     let planning = state.db.call(move |conn| store::set_status(conn, &sid, "PLANNING", Some(10.0))).await.map_err(msg)?;
     if let Some(s) = planning {

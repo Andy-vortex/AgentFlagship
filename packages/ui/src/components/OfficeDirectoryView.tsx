@@ -31,6 +31,7 @@ import {
   getUsageVisualTone,
   resolveAgentQuota,
 } from '../utils/modelQuota';
+import { plainGitStart } from '../utils/gitStartText.ts';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { EditProfileButton } from './world/EditProfileButton';
 import { MemberNameLabel } from './world/MemberNameLabel';
@@ -636,7 +637,7 @@ export const OfficeDirectoryView: React.FC = () => {
                         {thr.latestLine && (
                           <>
                             <span>·</span>
-                            <span className="truncate max-w-[320px]">{thr.latestLine}</span>
+                            <span className="truncate max-w-[320px]">{plainGitStart(thr.latestLine)}</span>
                           </>
                         )}
                       </div>

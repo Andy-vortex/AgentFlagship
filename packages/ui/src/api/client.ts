@@ -1,5 +1,6 @@
 import { kernelFetch } from './session';
 import { kernelHttpError, kernelTransportError } from './errors';
+import type { LocalFolderApi } from '../localFolder/api.ts';
 import type {
   AgentInfo, PluginCatalog, PluginChange,
   ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
@@ -16,6 +17,7 @@ import type {
   ImportLocalRelayRequest,
   ImportSkillRequest,
   InterveneThreadRequest,
+  LocalFolderInspection,
   LocalRelaySnapshot,
   ModelRoutingPolicy,
   Office3DDiyConfig,
@@ -165,6 +167,18 @@ export const apiClient = {
     return requestJson<TeamPreview>('/api/sessions/'+encodeURIComponent(sessionId)+'/plan/'+encodeURIComponent(planId)+'/teams',
       {method:'POST',body:JSON.stringify(value)});
   },
+  /** Folders that are not Git repositories (LOCAL_PROJECT_ROUTES in packages/shared/src/local-projects.ts). */
+  localProjects: {
+    inspect: path => requestJson('/api/local-projects/inspect', { method: 'POST', body: JSON.stringify({ path }) }),
+    list: () => requestJson('/api/local-projects'),
+    create: request => requestJson('/api/local-projects', { method: 'POST', body: JSON.stringify(request) }),
+    detail: id => requestJson('/api/local-projects/' + encodeURIComponent(id)),
+    update: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(request) }),
+    remove: id => requestJson('/api/local-projects/' + encodeURIComponent(id), { method: 'DELETE' }),
+    answer: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/answer', { method: 'POST', body: JSON.stringify(request) }),
+    cancel: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
+    refresh: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/refresh', { method: 'POST' }),
+  } satisfies LocalFolderApi as LocalFolderApi,
   workbench(action?: WorkbenchAction) {
     return requestJson<Workbench>('/api/workbench', action ? { method: 'PATCH', body: JSON.stringify(action) } : {});
   },
@@ -262,6 +276,10 @@ export const apiClient = {
 
   undoWriteBack(sessionId: string, runId: string, body: UndoWriteBackRequest): Promise<{ok:true;duplicate:boolean;writeBack:WriteBack}> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/deliveries/${encodeURIComponent(runId)}/undo`, { method: 'POST', body: JSON.stringify(body) });
+  },
+  /** What the kernel knows about this folder: a Git project, or a registered local folder project. Writes nothing. */
+  inspectLocalFolder(path: string, signal?: AbortSignal): Promise<LocalFolderInspection> {
+    return requestJson('/api/local-projects/inspect', { method: 'POST', body: JSON.stringify({ path }), signal });
   },
   checkDelivery({sessionId,runId,revision,candidate}: DeliveryReceipt): Promise<{ok:true;duplicate:boolean}> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/deliveries/${encodeURIComponent(runId)}/check`, {
