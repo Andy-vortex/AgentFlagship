@@ -3,11 +3,13 @@
 
 use serde_json::{Value, json};
 
+use super::super::dispatch::{DispatchOptions, dispatch};
 use super::super::exit_confirm::test_state_in;
-use super::super::local_run_tests::{Fixture, proposal};
+use super::super::local_publish_tests::{RUN, contents, worked};
+use super::super::local_run_tests::{Fixture, proposal, task};
 use super::super::plan_revise::{CardRequest, revise};
 use super::super::plans::{UserRequest, propose};
-use super::super::{chat, direct};
+use super::super::{batch_review, chat, direct, recovery, recovery_ops};
 use super::*;
 use crate::db;
 use crate::mcp::tools::dispatch_worker;
@@ -174,6 +176,72 @@ async fn a_run_of_an_unapproved_scheduled_plan_cannot_be_resumed() {
         assert!(approved(run.clone()).await.unwrap().is_err(), "{status}");
     }
     f.end().await;
+}
+
+// O4c-R2, write-back: a run of a scheduled turn that carries no approval of the user is not written into
+// their folder, whatever let it start; it waits for their click.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_run_the_user_did_not_approve_is_not_written_back() {
+    let f = scheduled_turn("turn-folder").await;
+    let options = DispatchOptions { run_id: "run_loose".into(), allow_auto_publish: true, ..Default::default() };
+    dispatch(&f.state, &f.session, &[task()], "改说明", options).await.unwrap();
+    let (live, _) = f.state.orchestrator.registry().all().remove(0);
+    let mut run = live.lock().await;
+    let (candidate, sha) = worked(&run.integration.clone().unwrap()).await;
+    run.candidate_sha = sha.clone();
+    let before = contents(&f.user);
+    let (phase, told) = batch_review::write_back(&f.state, &mut run, &candidate).await;
+    assert_eq!(contents(&f.user), before, "written without the user");
+    assert_eq!(phase, "REVIEWED", "{told}");
+    assert!(told.contains("写回要你点头"), "{told}");
+    assert_ne!(f.head().await, sha);
+    candidate.close(false).await.unwrap();
+    drop(run);
+    f.state.orchestrator.registry().remove("run_loose");
+    f.end().await;
+}
+
+// O4c-R2, reassignment: a task of a scheduled turn changes hands by the user's click only, and only under
+// a plan the user approved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_task_is_reassigned_by_the_user_only() {
+    let f = scheduled_turn("turn-reassign").await;
+    f.card("plan_a", json!({})).await;
+    f.approve("plan_a").await.unwrap();
+    f.leave("plan_a", json!({"phase": "INTERRUPTED", "interruptedPhase": "RUNNING", "lockedAgentIds": {"t1": "codex"}})).await;
+    let member = |id: &str, installed: bool| json!({"id": id, "name": id, "displayName": id, "installed": installed, "executablePath": format!("/fixture/{id}"), "modelId": "default-model"});
+    *f.state.cli_store.write().unwrap() = vec![member("codex", false), member("gemini", true)];
+    let holder = async || f.run(RUN).await.unwrap()["lockedAgentIds"]["t1"].clone();
+
+    // The member is gone and another one would do: that is offered, never done.
+    let run = f.run(RUN).await.unwrap();
+    let roster = recovery::agents(&f.state, "claude").await;
+    let shown = recovery::inspect(&f.state, &run, &roster, false).await.map_err(|e| e.message).unwrap().preview;
+    assert_eq!(shown["suggestion"]["alternatives"][0]["id"], "gemini", "{shown}");
+    assert!(shown["actions"].as_array().unwrap().contains(&json!("reassign")), "{shown}");
+    recovery_ops::reconcile(&f.state).await;
+    assert_eq!(holder().await, "codex", "reassigned without the user");
+
+    let click = async |key: &str| {
+        let request = json!({"action": "reassign", "revision": shown["revision"], "expectedSha": shown["expectedSha"],
+            "idempotencyKey": key, "taskId": "t1", "agentId": "gemini"});
+        recovery_ops::confirm(&f.state, &f.session, RUN, &request).await
+    };
+    let status = async |to: &str| {
+        sql(
+            &f,
+            format!("UPDATE messages SET plan_payload_json = json_set(plan_payload_json, '$.status', '{to}') WHERE id = 'msg_plan_a';"),
+        )
+        .await;
+    };
+    status("PENDING").await;
+    assert!(click("k1").await.is_err(), "reassigned under a plan nobody approved");
+    assert_eq!(holder().await, "codex");
+    status("APPROVED").await;
+    click("k2").await.map_err(|e| e.message).unwrap();
+    assert_eq!(holder().await, "gemini");
+    assert!(f.state.orchestrator.registry().all().is_empty(), "work goes on by another click");
+    f.finished().await;
 }
 
 // M2: a turn the end of the kernel cut off says so on its run; one that has its plan does not.

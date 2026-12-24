@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::git_run::RunIntegration;
 use super::local_run_tests::{Fixture, files, git};
 use super::routing::POLICY_KEY;
 use super::{recovery, recovery_ops, runs};
@@ -116,6 +117,21 @@ pub(crate) fn three(candidate: &Path) {
     std::fs::create_dir_all(candidate.join("新/里")).unwrap();
     std::fs::write(candidate.join("新/里/页.txt"), "新页\n").unwrap();
     std::fs::remove_file(candidate.join("别的.txt")).unwrap();
+}
+
+/// The candidate of a run after its member did `three` in it, and the commit of that.
+pub(crate) async fn worked(opened: &RunIntegration) -> (RunIntegration, String) {
+    three(&opened.execution_path);
+    git(&opened.execution_path, &["add", "-A"]).await;
+    git(&opened.execution_path, &["commit", "-q", "-m", "成员"]).await;
+    let sha = git(&opened.execution_path, &["rev-parse", "HEAD"]).await;
+    let base = super::git_run::Base {
+        workspace: opened.workspace.to_string_lossy().into_owned(),
+        repository: opened.repository.clone(),
+        original_branch: opened.original_branch.clone(),
+        original_sha: opened.original_head.clone(),
+    };
+    (RunIntegration::reconnect(&base, &opened.execution_path, &opened.candidate_branch, &sha).await.unwrap(), sha)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -398,18 +414,7 @@ async fn only_a_plan_the_user_approved_is_written_without_a_further_click() {
         let (live, _) = f.state.orchestrator.registry().all().remove(0);
         let mut run = live.lock().await;
         let opened = run.integration.clone().unwrap();
-        three(&opened.execution_path);
-        git(&opened.execution_path, &["add", "-A"]).await;
-        git(&opened.execution_path, &["commit", "-q", "-m", "成员"]).await;
-        let sha = git(&opened.execution_path, &["rev-parse", "HEAD"]).await;
-        let base = super::git_run::Base {
-            workspace: opened.workspace.to_string_lossy().into_owned(),
-            repository: opened.repository.clone(),
-            original_branch: opened.original_branch.clone(),
-            original_sha: opened.original_head.clone(),
-        };
-        let candidate =
-            super::git_run::RunIntegration::reconnect(&base, &opened.execution_path, &opened.candidate_branch, &sha).await.unwrap();
+        let (candidate, sha) = worked(&opened).await;
         run.candidate_sha = sha.clone();
         let before = contents(&f.user);
         let (phase, told) = super::batch_review::write_back(&f.state, &mut run, &candidate).await;

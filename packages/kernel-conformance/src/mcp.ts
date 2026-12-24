@@ -76,9 +76,13 @@ export function startMcp(kernel: FlowKernel): McpClient {
       return Promise.race([exited, new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), waitMs))]);
     },
     async kill() {
-      if (!running()) return;
-      child.kill();
-      await exited;
+      if (running()) {
+        child.kill();
+        await exited;
+      }
+      // As for the kernel (releaseChildHandles in kernel.ts): what a killed server had just started
+      // may still hold its pipes, and an open pipe keeps the test process from ever exiting.
+      for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe.destroy();
     },
   };
 }
