@@ -14,14 +14,20 @@ use crate::worktree::{self, GIT_TIME_LIMIT};
 const HELPER_DIR: &str = "AF_KERNEL_TEST_GIT_ENV_DIR";
 
 /// Kept for the user: who they are and how to reach a server.
-const KEPT: [&str; 12] = [
+const KEPT: [&str; 18] = [
     "GIT_SSH",
     "GIT_SSH_COMMAND",
+    "GIT_SSH_VARIANT",
     "GIT_ASKPASS",
+    "GIT_TERMINAL_PROMPT",
     "GIT_PROXY_COMMAND",
     "GIT_SSL_CAINFO",
     "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_NAME",
     "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_DATE",
     "GIT_EXEC_PATH",
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_SYSTEM",
@@ -40,12 +46,19 @@ fn only_the_repository_variables_are_removed() {
 
     // Inherited from the kernel, and set again by the caller's own patch.
     let Env::Worker(patch) = without_local_vars(Env::Worker(vec![("GIT_DIR".into(), Some("y".into()))])) else { panic!() };
+    // `spec` cleans by itself: these two do not go through `child_env`, which cleans again.
+    let Env::Worker(of_spec) = spec(["status"], Env::Worker(vec![])).env else { panic!() };
     for windows in [false, true] {
-        let inherited = all().map(|(name, value)| (name.into(), value.into()));
-        assert_eq!(names(env::worker_env(inherited, &patch, windows)), kept);
+        for patch in [&patch, &of_spec] {
+            let inherited = all().map(|(name, value)| (name.into(), value.into()));
+            assert_eq!(names(env::worker_env(inherited, patch, windows)), kept);
+        }
     }
+    let Env::Exact(list) = spec(["status"], Env::Exact(all().collect())).env else { panic!() };
+    assert_eq!(list.into_iter().map(|(name, _)| name).collect::<BTreeSet<_>>(), kept);
 
-    assert_eq!(names(process::child_env(&spec(["status"], Env::Exact(all().collect())).env)), kept);
+    // And `child_env` cleans an exact list by itself, whoever made it.
+    assert_eq!(names(process::child_env(&Env::Exact(all().collect()))), kept);
 }
 
 /// Git's own list may grow; a name it has and we do not would reach the kernel's git.
@@ -269,34 +282,51 @@ fn only_this_module_names_the_git_program() {
     assert!(offenders.is_empty(), "start git with process::git::spec: {offenders:#?}");
 }
 
+/// The statement `part` of the file `rel` names a type that starts programs in a way that a call
+/// under another name can follow: `use .. as`, a type alias, an import. Not meant: the plain
+/// `Command::new`, which is counted, and the signatures of the two files that start programs.
+fn names_a_command_type(rel: &str, part: &str) -> bool {
+    let part = part.replace("CommandExt", "").replace("process::Command::new", "");
+    let imported = part.split("process::{").skip(1).any(|list| list.split('}').next().unwrap().contains("Command"));
+    imported
+        || part.contains("Command as ")
+        || part.contains("CommandBuilder as ")
+        || (rel != "process/mod.rs" && part.contains("process::Command"))
+        || (rel != "pty.rs" && part.contains("CommandBuilder"))
+}
+
 /// A new place that starts a program must do it with a `process::Spec` or a `PtySpec`, whose
 /// environment comes from `process::child_env`. So the few lines that make an operating system
-/// command, or read the kernel's whole environment, are all listed here.
+/// command, or read the kernel's whole environment, are all listed here. The marks are text, so no
+/// file may give the command types another name either.
 #[test]
 fn every_child_gets_its_environment_from_child_env() {
     let expected: BTreeMap<(&str, &str), usize> = BTreeMap::from([
         // The process layer: three launches of `command_for`, the Unix shim. `configure_command`
         // clears what they inherit and sets `child_env`.
-        (("process/mod.rs", "Command::new("), 4),
+        (("process/mod.rs", "Command::new"), 4),
         (("process/mod.rs", ".env_clear()"), 1),
         // `start_child`, and a copy of its start for tests of the Unix shim.
         (("process/mod.rs", "child_env(&"), 2),
         (("process/mod.rs", "from_kernel("), 1),
         // Terminals: with the shim and without.
-        (("pty.rs", "CommandBuilder::new("), 2),
+        (("pty.rs", "CommandBuilder::new"), 2),
         (("pty.rs", ".env_clear()"), 1),
         (("pty.rs", "child_env(&"), 1),
         (("process/env.rs", "from_kernel("), 1),
         (("process/env.rs", "worker_env("), 1),
         (("process/env.rs", "vars_os("), 1),
+        // Not in the product: `cfg(test)` helpers outside a test module. `cmd /C mklink /J` makes a
+        // junction (`dir_link`), `icacls` takes the right to read a file away (`NoRight`). Neither runs git.
+        (("util.rs", "Command::new"), 2),
         // Read a few names (PATH and the like) for an exact list.
         (("consent.rs", "from_kernel("), 1),
         (("orchestrator/preflight.rs", "from_kernel("), 1),
     ]);
     const MARKS: [&str; 8] =
-        ["Command::new(", "CommandBuilder::new(", ".env_clear()", "child_env(&", "from_kernel(", "worker_env(", "vars_os(", "env::vars("];
+        ["Command::new", "CommandBuilder::new", ".env_clear()", "child_env(&", "from_kernel(", "worker_env(", "vars_os(", "env::vars("];
     let files = product_files();
-    let mut found = BTreeMap::new();
+    let (mut found, mut renamed) = (BTreeMap::new(), Vec::new());
     for (rel, text) in &files {
         for mark in MARKS {
             let count = text.lines().filter(|line| !line.trim_start().starts_with("//")).map(|line| line.matches(mark).count()).sum();
@@ -304,7 +334,10 @@ fn every_child_gets_its_environment_from_child_env() {
                 found.insert((rel.as_str(), mark), count);
             }
         }
+        let code: String = text.lines().filter(|line| !line.trim_start().starts_with("//")).collect();
+        renamed.extend(code.split(';').filter(|part| names_a_command_type(rel, part)).map(|part| format!("{rel}: {}", part.trim())));
     }
+    assert!(renamed.is_empty(), "the marks do not see a command made under another name: {renamed:#?}");
     assert_eq!(found, expected, "start programs with process::Spec or PtySpec, whose environment child_env builds");
 }
 
