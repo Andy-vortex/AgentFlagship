@@ -162,6 +162,10 @@
 
 测试和截图时可以在页面打开前设 `window.__AO_OFFICE3D_LOOKS__`：一个数组，每项 `{ agentId, characterKey?, equipment?: { top|bottom|head|face|hand|desk: 外观键 或 { assetKey } } }`，例如 `[{ agentId: 'claude', characterKey: 'character.female-b.default', equipment: { head: 'head.cap.blue', desk: 'desk.duck.yellow' } }]`。只在世界资料还没加载时生效（加载后以世界资料为准），最多读 64 项，别的内容忽略；不存、不发、不影响任何设置。
 
-职位（`logic/positions.ts`）只决定坐哪张工位（职级 1–2 坐高管室或第一排，3–4 坐每排最左）、名片和列表里的头衔、工牌颜色；名牌仍是名字和状态两行，没有职位的人和以前一样。0 级办公室不会因为头衔多出工位排。测试时在页面打开前设 `window.__AO_ORG_FIXTURE__ = 'demo'`，用页面自带的假组织架构。
+职位（`logic/positions.ts`）只决定坐哪张工位（职级 1–2 坐高管室或第一排，3–4 坐每排最左）、名片和列表里的头衔、工牌的形状和颜色；名牌仍是名字和状态两行，有职位的人名字前多一个小图形（和胸前工牌同一个），没有职位的人和以前一样。0 级办公室不会因为头衔多出工位排。测试时在页面打开前设 `window.__AO_ORG_FIXTURE__ = 'demo'`，用页面自带的假组织架构。
+
+工牌（`scene/chestBadge.ts`、`scene/ChestBadges.tsx`）：有职位的人胸前挂一张，和权限无关。职位靠上面的白色图形认，颜色只是帮衬：内置五级各一种（尖顶、菱形、三道杠、两道杠、一道杠），自己建的职位另有 16 种；每个职位的图形号由内核分配并存着（`OrgPosition.badgeShape`，同一家公司里两两不同，改名、换色、增删别的职位都不变，删掉的职位的号可以再用），自建职位超过 16 个后图形再用一遍、改成白底彩色。号对应什么图形在 `org/badgeShapes.ts`，名牌、名片和各页面的小图形也用它。全屋的工牌是一个实例化网格（一次绘制，不投阴影；近处每人 4–6 个小方片，远处去掉挂绳、牌子放大），没人有职位就不画。衣服前沿按每个人物模型量出来，新人物不用另外对位置；矩阵在渲染器更新场景矩阵时才算，所以跟得上当帧的动作。
+
+名片上的「骨干 · 完成 57 个任务」和别着的徽章在 `components/world/MemberGrowthLine.tsx`，点开是成员资料的「成长」页。
 
 截图脚本还可以在页面打开前设 `window.__AO_OFFICE3D_TEAM__ = 8`（0–20 的整数），让 3D 视图画一组替身成员，用来看 2、8、12、20 人的房间。性能脚本 `scripts/verify-office3d-perf.mjs` 另设 `window.__AO_OFFICE3D_BENCH__ = true`：画布每帧都渲染、不再自动降画质，并在 `window.__AO_OFFICE3D_STATS__.frame` 里写上一帧的 draw call（主通道、阴影通道分开）、三角形、几何体、贴图、program 数，在 `gpuBytesEstimate` 里写显存估算；上限见 `scripts/office3d-budget.json`。不设时这些都不运行。脚本还在同一套上限下量最坏情形（20 人各穿最重的一套、每人都不同、最重的装修、两者一起，L0、L3、L5、L6，再摆满目录里每种家具；外加推近，沿途每一帧取最高值），以及“住满了”的 L6（另加十组设施、80 件家具和几位正在用设施的成员；只有三角形按 `crowded` 一行放到 90,000，其余上限不变），并在全员换装 30 次、换装修 30 次后核对资源数和原来完全一样；它改了上面两个变量后在 `window` 上发 `ao-office3d-bench-change`，视图就重新读一遍（只在性能模式下监听）。这只是页面上的一个变量：内核、存储、网址里的内容都进不来，也不会写回任何设置；不设时不起作用。

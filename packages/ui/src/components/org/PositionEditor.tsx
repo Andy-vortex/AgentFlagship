@@ -6,7 +6,9 @@ import { ORG_BADGE_COLOR, ORG_BADGE_NAME } from '../../org/badges.ts';
 import {
   holdersOf, movePosition, patchDuties, patchGrants, patchPosition, removePosition, toggleRole, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
-import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT } from './orgText.ts';
+import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT, orgText } from './orgText.ts';
+import { BadgeMark } from './BadgeMark';
+import { BADGE_SHAPES, OWN_SHAPES, badgeLook } from '../../org/badgeShapes.ts';
 
 const inputClass =
   'w-full h-7 px-2 rounded-md bg-ao-surface border outline-none text-ao-body text-ao-primary placeholder:text-ao-muted transition-colors';
@@ -16,12 +18,17 @@ const iconButton = 'w-7 h-7 rounded-md flex items-center justify-center text-ao-
 interface PositionEditorProps {
   draft: OrgDraft;
   position: OrgPositionInput;
+  /** The number of the shape on its badge (draftShapes). */
+  badgeShape: number;
   problems: readonly DraftProblem[];
   /** Whether the limits are in effect; when not, each one says so. */
   enforced: boolean;
   nameOf: (agentId: string) => string;
   onChange: (draft: OrgDraft) => void;
 }
+
+/** What an empty number means (see GRANT_TEXT and org/memberOrg.ts grantValue). */
+const EMPTY_NUMBER: Partial<Record<OrgGrantKey, string>> = { maxAttempts: `默认 ${ORG_LIMITS.maxAttempts.max}`, timeLimitSecs: '跟随通用' };
 
 const NotInEffect: React.FC = () => (
   <span className="shrink-0 px-1.5 rounded border border-ao-hairline text-ao-caption text-ao-muted" data-testid="org-grant-inactive">{ORG_TEXT.inactiveTag}</span>
@@ -30,7 +37,7 @@ const NotInEffect: React.FC = () => (
 const Problem: React.FC<{ id: string; text: string | undefined }> = ({ id, text }) =>
   text ? <p id={id} className="mt-1 text-ao-caption text-red-600 dark:text-red-400">{text}</p> : null;
 
-export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position, problems, enforced, nameOf, onChange }) => {
+export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position, badgeShape, problems, enforced, nameOf, onChange }) => {
   const uid = useId();
   const [removing, setRemoving] = useState(false);
   const { id, grants, duties } = position;
@@ -38,6 +45,8 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
   const index = draft.positions.findIndex((p) => p.id === id);
   const holders = holdersOf(draft, id);
   const only = draft.positions.length <= ORG_LIMITS.positions.min;
+  const words = orgText(enforced);
+  const look = badgeLook(badgeShape);
   const remove = () => { setRemoving(false); onChange(removePosition(draft, id)); };
 
   const grantRow = (key: OrgGrantKey) => {
@@ -103,7 +112,7 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
         <div className="flex items-start gap-2">
           <label htmlFor={inputId} className="min-w-0 flex-1">{text}</label>
           <input
-            id={inputId} type="text" inputMode="numeric" data-testid={`org-grant-${key}`} placeholder="不限" value={value === null || Number.isNaN(value) ? '' : String(value)}
+            id={inputId} type="text" inputMode="numeric" data-testid={`org-grant-${key}`} placeholder={EMPTY_NUMBER[key] ?? '不限'} value={value === null || Number.isNaN(value) ? '' : String(value)}
             aria-invalid={bad ? true : undefined} aria-describedby={bad ? `${inputId}-bad` : noteId}
             onChange={(e) => {
               const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
@@ -149,7 +158,7 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
       <Problem id={`${uid}-name-bad`} text={problem('name')} />
       {removing && holders.length > 0 && (
         <div role="alert" data-testid="org-position-remove-confirm" className="p-3 rounded-lg border border-amber-500/60 bg-amber-500/10 space-y-2">
-          <p className="text-ao-body text-ao-primary">{holders.map(nameOf).join('、')} 正担任这个职位，删掉后会变成没有职位，也就不受职位限制。</p>
+          <p className="text-ao-body text-ao-primary">{holders.map(nameOf).join('、')} 正担任这个职位，删掉后会变成没有职位{words.afterRemoval}</p>
           <div className="flex gap-2">
             <button type="button" data-testid="org-position-remove-yes" onClick={remove} className="h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">仍然删除</button>
             <button type="button" onClick={() => setRemoving(false)} className="h-7 px-3 rounded-md text-ao-body text-ao-secondary ao-btn-quiet cursor-pointer">不删了</button>
@@ -157,6 +166,7 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
         </div>
       )}
       <div role="group" aria-label="职位颜色" className="flex items-center gap-1.5">
+        <BadgeMark look={look} color={ORG_BADGE_COLOR[position.badge]} size={20} className="mr-1" />
         <span className="mr-1 text-ao-body text-ao-secondary">颜色</span>
         {ORG_BADGES.map((badge) => (
           <button
@@ -167,11 +177,15 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
             <span aria-hidden="true" className="w-3 h-3 rounded-full" style={{ backgroundColor: ORG_BADGE_COLOR[badge] }} />
           </button>
         ))}
+        <span data-testid="org-badge-words" className="ml-1 text-ao-caption text-ao-muted">{look.inverse && '白底'}{ORG_BADGE_NAME[position.badge]}色{BADGE_SHAPES[look.shape].name}</span>
       </div>
+      <p data-testid="org-badge-note" className="!mt-1 text-ao-caption text-ao-muted">
+        图形由程序分配，每个职位都不一样，改名、换颜色都不会变。{look.inverse && `自己建的职位超过 ${OWN_SHAPES} 个后图形会再用一遍，这时改成白底彩色图形来区分。`}
+      </p>
 
       <div className="pt-3 border-t border-ao-hairline">
-        <h4 className="text-ao-body font-medium text-ao-primary">{ORG_TEXT.softTitle}</h4>
-        <p className="mb-2 text-ao-caption text-ao-muted">{ORG_TEXT.softBody}</p>
+        <h4 className="text-ao-body font-medium text-ao-primary">{words.softTitle}</h4>
+        <p className="mb-2 text-ao-caption text-ao-muted">{words.softBody}</p>
         <label htmlFor={`${uid}-summary`} className="flex justify-between mb-1 text-ao-body text-ao-secondary">
           <span>一句话说明</span><span aria-hidden="true" className="text-ao-caption text-ao-muted">{[...duties.summary.trim()].length}/{ORG_LIMITS.dutySummary.max}</span>
         </label>
@@ -206,8 +220,8 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
       </div>
 
       <div className="pt-3 border-t border-ao-hairline">
-        <h4 className="text-ao-body font-medium text-ao-primary">{ORG_TEXT.hardTitle}</h4>
-        <p className="text-ao-caption text-ao-muted">{enforced ? '只会比原来的规则更严，不会放宽。' : `${ORG_TEXT.inactiveBody}`}</p>
+        <h4 className="text-ao-body font-medium text-ao-primary">{words.hardTitle}</h4>
+        <p className="text-ao-caption text-ao-muted">{words.hardNote}</p>
         <div className="mt-1 divide-y divide-ao-hairline">{ORG_GRANT_INFO.map(({ key }) => grantRow(key))}</div>
       </div>
     </section>

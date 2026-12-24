@@ -442,6 +442,9 @@ jobs:
   #     the end of the job, with the files of phase 4.
   macos:
     name: macos (${{ inputs.macos || 'macos-15-intel' }})
+    # A push to a branch not listed here does not ask for a Mac: there are too few, and the integration
+    # branches must get theirs. To check such a branch on macOS, run this workflow on it by hand.
+    if: ${{ github.event_name != 'push' || contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
     runs-on: ${{ inputs.macos || 'macos-15-intel' }}
     # 40 + 30 + 45 + 30, the limits of the four jobs.
     timeout-minutes: 145
@@ -988,6 +991,8 @@ jobs:
       # Undoable delete and Chinese errors with the kernel gone; screenshots go with the desk ones on failure.
       - name: verify-errors-browser (Rust kernel)
         run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-errors-browser.py "$RUNNER_TEMP/verify-desk/errors-rust"'
+      - name: verify-org-browser (Rust kernel)
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-org-browser.py "$RUNNER_TEMP/verify-desk/org-rust"'
       - name: Keep the desk screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
