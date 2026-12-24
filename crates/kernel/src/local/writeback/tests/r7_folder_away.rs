@@ -371,8 +371,10 @@ fn nothing_is_made_where_a_link_leads() {
             }
             let (s, n) = write_src(&case.src, "z", b"new z");
             case.req.changes.insert(0, mk_modify("z.txt", write_file(&case.root(), "z.txt", b"old z"), s, n));
-            // Stopped as soon as the second file has something put beside it, which must not come.
-            let hooks = TestHooks { crash: Some(CrashPoint::AfterStaged(1)), before_verify: once(case.take(Gone::Link)), ..vol.hooks() };
+            // Stopped as soon as the second file has a folder made for it or something put beside it, which
+            // must not come: a rollback would take it away again.
+            let point = if kind == "dir" { CrashPoint::AfterDirRecorded } else { CrashPoint::AfterStaged(1) };
+            let hooks = TestHooks { crash: Some(point), before_verify: once(case.take(Gone::Link)), ..vol.hooks() };
             let out = writer(hooks).apply(&case.data, &case.req);
             assert!(matches!(out, Ok(Outcome::Conflicts(_))), "{label}: {out:?}");
             case.outside_is_untouched();
