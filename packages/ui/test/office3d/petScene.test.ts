@@ -226,6 +226,12 @@ test('furniture the company put out is in the way of pets, a rug is not', async 
     await mounted.render(createElement(Probe, { rows }));
     assert.equal(open(), free);
   }
+  // Two cells by one, and turned by a quarter: the cell beside it is free again, the one behind it is not.
+  const at = (dCol: number, dRow: number) => onFloor(now.floor, area.minX + (dCol + 0.5) * cell, area.minZ + (dRow + 0.5) * cell);
+  for (const [turns, beside, behind] of [[0, false, true], [1, true, false], [2, false, true], [3, true, false]] as const) {
+    await mounted.render(createElement(Probe, { rows: put('furniture.kitchen-bar', { footprint: { w: 2, d: 1 }, placement: { ownedId: 'own-piece', col, row, turns } }) }));
+    assert.deepEqual([at(0, 0), at(1, 0), at(0, 1)], [false, beside, behind], `turned ${turns} times`);
+  }
 });
 
 test('the room shows who is out today and nobody who rests, the same as the shop says', async t => {

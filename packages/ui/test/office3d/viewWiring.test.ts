@@ -16,6 +16,7 @@ import { dressRoomShared } from '../../src/office3d/logic/roomDressing.ts';
 import type { Rect } from '../../src/office3d/logic/tags.ts';
 import { gearGeometry } from '../../src/office3d/scene/gearShapes.ts';
 import { placeMatrix } from '../../src/office3d/scene/instancing.ts';
+import { gearInOffices } from '../../src/office3d/scene/officeGear.ts';
 import { leanGeometry } from '../../src/office3d/scene/leanMesh.ts';
 import type { LoadedModel } from '../../src/office3d/scene/modelCache.ts';
 import { petBox } from '../../src/office3d/scene/petScreen.ts';
@@ -48,6 +49,9 @@ const { useShopEntry } = await import('../../src/components/world/shopEntry.ts')
 const { useWorldStore } = await import('../../src/world/store.ts');
 const { CameraRig } = await import('../../src/office3d/scene/CameraRig.tsx');
 const { Room } = await import('../../src/office3d/scene/Room.tsx');
+const { createHttpOrgAdapter, setOrgAdapter } = await import('../../src/org/api.ts');
+const { createFakeOrg } = await import('../../src/org/fakeServer.ts');
+const { useOrgStore } = await import('../../src/org/store.ts');
 const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sceneContext.ts');
 
 const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
@@ -150,6 +154,20 @@ for (const [view, does] of [[899, 'closed'], [900, 'narrow'], [962, 'narrow'], [
   });
 }
 
+test('what is said of the shop goes away as soon as the camera is sent somewhere else, by whatever button', async t => {
+  const v = await openView(t, { width: 962 });
+  for (const elsewhere of ['office3d-zone-board', 'office3d-reset-view']) {
+    if (!v.find('shop-panel')) await v.click('office3d-shop-btn');
+    await v.click('shop-tab-pet');
+    await v.click('shop-widen');
+    await v.click('shop-see');
+    assert.match(v.note(), /^商店先收窄了/);
+    await v.click(elsewhere);
+    assert.equal(v.note(), '', elsewhere);
+    assert.equal(v.shopLeft(), 962 - 372, 'the shop itself stays as it is');
+  }
+});
+
 test('「去看看」 with the narrow shop: it stays as it is and nothing is said', async t => {
   const v = await openView(t, { width: 962 });
   await v.click('office3d-shop-btn');
@@ -244,4 +262,25 @@ test('in an executive office the chair and the screen it came with go away for t
   assert.deepEqual(await stands({}), { chair: true, screen: true });
   assert.deepEqual(await stands({ chair: 'chair-gaming' }), { chair: false, screen: true });
   assert.deepEqual(await stands({ monitor: 'monitor-triple' }), { chair: true, screen: false });
+  // Whoever has nothing of their own next door keeps the chair and the screen there.
+  const next = { chair: dressing.items.find(i => i.kind === 'chair' && i.office === 1)!, screen: dressing.pieces.find(p => p.id === `wing:execDesk:${execDesks.findIndex(i => i.office === 1)}`)! };
+  const r = await room(t, { ...v.canvas(), offices, gear: new Map([['claude', { chair: 'chair-gaming', monitor: 'monitor-triple' }]]) });
+  assert.ok(r.usual(next.chair.x, next.chair.z) > 0, 'the chair of the other office');
+  assert.ok(r.usual(next.screen.at.x, next.screen.at.z, next.screen.at.y) > 0, 'the screen of the other office');
+});
+
+test('who sits in an executive office has what they bought drawn in there: the view hands on whose office is which', async t => {
+  setOrgAdapter(createHttpOrgAdapter(createFakeOrg({ mode: 'demo' }).fetch, true));
+  t.after(() => { setOrgAdapter(null); useOrgStore.getState().reset(); });
+  const v = await openView(t, { level: 6, members: wears('claude', BOUGHT) });
+  const props = v.canvas();
+  const { plan } = props;
+  // In an office of their own: at none of the desks in the hall.
+  assert.equal(props.desks.find(d => d.memberId === 'claude'), undefined);
+  const r = await room(t, props);
+  const drawn = [0, 1].filter(office => {
+    const [place] = gearInOffices(plan, dressRoomShared(plan), new Map([['claude', office]]), props.gear);
+    return r.own('chair-gaming', place.chair) && r.own('desk-standing', place.desk) && r.own('monitor-triple', place.desk);
+  });
+  assert.equal(drawn.length, 1, `the chair, the desk and the screens, in one office: ${drawn}`);
 });
