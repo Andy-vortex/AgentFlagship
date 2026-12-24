@@ -1,5 +1,6 @@
 import React, { useId, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
+import { FormFailure } from '../FormFailure';
 import { describeWorldFailure } from '../../world/api.ts';
 import { useWorldStore } from '../../world/store.ts';
 import { SoundSettingsSection } from '../../office3d/sound/SoundSettingsSection';
@@ -170,13 +171,11 @@ const WorldNameForm: React.FC<{ current: string }> = ({ current }) => {
       </div>
 
       {feedback?.kind === 'conflict' ? (
-        <div role="alert" data-testid="world-name-conflict" className="rounded-lg border border-amber-500/60 bg-amber-500/10 p-3 space-y-1">
-          <p className="text-ao-body font-medium text-amber-700 dark:text-amber-300">{feedback.headline}</p>
-          <p className="text-ao-body text-ao-secondary">{feedback.hint}</p>
+        <FormFailure kind="changed" testId="world-name-conflict" headline={feedback.headline} hint={feedback.hint}>
           <button type="button" data-testid="world-name-reload" onClick={startFromLatest} className="h-7 px-2 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">
             用最新的重新编辑
           </button>
-        </div>
+        </FormFailure>
       ) : elsewhere ? (
         <div role="status" data-testid="world-name-elsewhere" className="rounded-lg border border-ao-hairline p-3 space-y-1">
           <p className="text-ao-body text-ao-secondary">办公室名字刚在别处改成了「{current}」。你填的名字还在；也可以先看看最新的。</p>
@@ -185,15 +184,7 @@ const WorldNameForm: React.FC<{ current: string }> = ({ current }) => {
           </button>
         </div>
       ) : null}
-      {feedback?.kind === 'error' && (
-        <div role="alert" data-testid="world-name-error" className="rounded-lg border border-ao-hairline p-3 space-y-1">
-          <p className="flex items-center gap-1.5 text-ao-body font-medium text-ao-primary">
-            <AlertCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />
-            {feedback.headline}
-          </p>
-          <p className="text-ao-body text-ao-secondary">{feedback.hint}</p>
-        </div>
-      )}
+      {feedback?.kind === 'error' && <FormFailure testId="world-name-error" headline={feedback.headline} hint={feedback.hint} />}
       <span role="status" aria-live="polite" data-testid="world-name-status" className="sr-only">
         {saving ? '正在保存办公室名字' : feedback?.kind === 'saved' ? feedback.text : ''}
       </span>

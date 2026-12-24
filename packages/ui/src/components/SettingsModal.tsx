@@ -39,6 +39,7 @@ import type {
   TestProviderResult,
 } from '@agent-office/shared';
 import { apiClient } from '../api/client';
+import { describeFailure, type UiError } from '../api/errors.ts';
 import {
   type SettingsTab,
   type ThemeMode,
@@ -48,6 +49,7 @@ import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
 import { CliInstallButton } from './CliInstallButton';
 import { CliCommandLine } from './CliCommandLine';
 import { keyLabel } from '../utils/shortcutLabel.ts';
+import { FormFailure } from './FormFailure';
 import { DispatchLogsTab } from './DispatchLogsTab';
 import { LocalRelaysTab } from './LocalRelaysTab';
 import { RoutingPolicyTab } from './RoutingPolicyTab';
@@ -165,6 +167,7 @@ const ProvidersTab: React.FC = () => {
   const [testing, setTesting] = useState(false);
   const [savingProv, setSavingProv] = useState(false);
   const [provNotice, setProvNotice] = useState<string | null>(null);
+  const [provFailure, setProvFailure] = useState<UiError | null>(null);
 
   const [agentFormOpen, setAgentFormOpen] = useState(false);
   const [agentName, setAgentName] = useState('');
@@ -175,6 +178,7 @@ const ProvidersTab: React.FC = () => {
   const [agentPrompt, setAgentPrompt] = useState('');
   const [savingAgent, setSavingAgent] = useState(false);
   const [agentNotice, setAgentNotice] = useState<string | null>(null);
+  const [agentFailure, setAgentFailure] = useState<UiError | null>(null);
 
   useEffect(() => {
     if (!agentProviderId && providers.length > 0) {
@@ -199,6 +203,7 @@ const ProvidersTab: React.FC = () => {
   const openNewProviderForm = () => {
     resetProviderForm();
     setProvNotice(null);
+    setProvFailure(null);
     setProviderFormOpen(true);
   };
 
@@ -214,6 +219,7 @@ const ProvidersTab: React.FC = () => {
     setProvSelectedModel(preset.selectedModel);
     setTestResult(null);
     setProvNotice(null);
+    setProvFailure(null);
     setProviderFormOpen(true);
   };
 
@@ -231,6 +237,7 @@ const ProvidersTab: React.FC = () => {
     setProvSelectedModel(found.selectedModel || found.models?.[0] || '');
     setTestResult(null);
     setProvNotice(null);
+    setProvFailure(null);
     setProviderFormOpen(true);
   };
 
@@ -267,6 +274,9 @@ const ProvidersTab: React.FC = () => {
     e.preventDefault();
     if (!provName.trim() || !provBaseUrl.trim()) return;
     setSavingProv(true);
+    setProvFailure(null);
+    /** 服务商存好之后的 id：接着建成员没成时，再点保存是改它，不会存出第二个。 */
+    let storedId: string | undefined;
     try {
       const targetName = provName.trim();
       const targetBaseUrl = provBaseUrl.trim();
@@ -292,6 +302,7 @@ const ProvidersTab: React.FC = () => {
           .reverse()
           .find((p) => p.name === targetName || p.baseUrl === targetBaseUrl);
         if (createdProv) {
+          storedId = createdProv.id;
           const slug =
             presetSnapshot?.agentName ||
             targetName
@@ -322,6 +333,14 @@ const ProvidersTab: React.FC = () => {
       );
       resetProviderForm();
       setProviderFormOpen(false);
+    } catch (err) {
+      if (storedId) {
+        setEditingProviderId(storedId);
+        const failure = describeFailure('createMember', err);
+        setProvFailure({ ...failure, headline: `服务商已经保存，但${failure.headline}`, hint: '可以在下面「新建成员」里再建一次。' });
+      } else {
+        setProvFailure(describeFailure('saveProvider', err));
+      }
     } finally {
       setSavingProv(false);
     }
@@ -338,6 +357,7 @@ const ProvidersTab: React.FC = () => {
       return;
     }
     setSavingAgent(true);
+    setAgentFailure(null);
     try {
       const display = agentDisplayName.trim();
       await upsertCustomAgent({
@@ -354,6 +374,8 @@ const ProvidersTab: React.FC = () => {
       setAgentRoleTag('');
       setAgentPrompt('');
       setAgentFormOpen(false);
+    } catch (err) {
+      setAgentFailure(describeFailure('createMember', err));
     } finally {
       setSavingAgent(false);
     }
@@ -646,6 +668,8 @@ const ProvidersTab: React.FC = () => {
                 </div>
               </div>
 
+              {provFailure && <FormFailure testId="provider-save-error" headline={provFailure.headline} hint={`${provFailure.hint} 刚才填的内容还在。`} />}
+
               {!editingProviderId && (
                 <label className="flex items-center gap-2 text-ao-body text-ao-secondary cursor-pointer select-none pt-0.5">
                   <input
@@ -707,6 +731,7 @@ const ProvidersTab: React.FC = () => {
               disabled={providers.length === 0}
               onClick={() => {
                 setAgentNotice(null);
+                setAgentFailure(null);
                 setAgentFormOpen(true);
               }}
               title={providers.length === 0 ? '请先添加上方 API 服务商' : '新建虚拟成员'}
@@ -910,6 +935,7 @@ const ProvidersTab: React.FC = () => {
                 />
               </div>
 
+              {agentFailure && <FormFailure testId="agent-save-error" headline={agentFailure.headline} hint={`${agentFailure.hint} 刚才填的内容还在。`} />}
               <div className="flex justify-end">
                 <button
                   type="submit"
@@ -960,10 +986,12 @@ const SkillLibrary: React.FC = () => {
   const [isPrerequisite, setIsPrerequisite] = useState(false);
   const [prerequisiteScope, setPrerequisiteScope] = useState<PrerequisiteScope>('both');
   const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<UiError | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadSkillIntoEditor = (sk: SkillItem | null) => {
+    setFailure(null);
     if (!sk) {
       setSelectedId(null);
       setName('');
@@ -1025,6 +1053,7 @@ const SkillLibrary: React.FC = () => {
     e.preventDefault();
     if (!name.trim() || !content.trim()) return;
     setSaving(true);
+    setFailure(null);
     try {
       const triggers = triggersText
         .split(/[,，]/)
@@ -1042,6 +1071,8 @@ const SkillLibrary: React.FC = () => {
         prerequisiteScope: isPrerequisite ? prerequisiteScope : undefined,
       });
       loadSkillIntoEditor(saved);
+    } catch (err) {
+      setFailure(describeFailure('saveSkill', err));
     } finally {
       setSaving(false);
     }
@@ -1256,6 +1287,7 @@ const SkillLibrary: React.FC = () => {
           />
         </div>
 
+        {failure && <FormFailure testId="skill-save-error" headline={failure.headline} hint={`${failure.hint} 刚才写的内容还在。`} />}
         <div className="flex items-center justify-between pt-1">
           <div>
             {selectedId && (

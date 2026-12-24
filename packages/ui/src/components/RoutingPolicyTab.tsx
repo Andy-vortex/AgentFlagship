@@ -28,6 +28,7 @@ import {
 } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { formatUsedTokensLabel } from '../utils/modelQuota';
+import { FormFailure } from './FormFailure';
 import { RouteStageBadge } from './ThinkingLevelBadge';
 import { WorkspaceCommandsPanel } from './WorkspaceCommandsPanel';
 
@@ -930,6 +931,7 @@ export const RoutingPolicyTab: React.FC = () => {
             </div>
         </details>
 
+        {saveError && <FormFailure testId="routing-save-error" headline={saveError} />}
         {/* 清晰底部操作条 */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="flex items-center gap-2">
@@ -942,16 +944,6 @@ export const RoutingPolicyTab: React.FC = () => {
               <span>查看派单记录</span>
             </button>
 
-            {saveError && (
-              <span
-                role="alert"
-                data-testid="routing-save-error"
-                className="inline-flex items-center gap-1 text-ao-caption text-red-600 dark:text-red-400"
-              >
-                <ShieldAlert className="w-3 h-3 shrink-0" />
-                <span>{saveError}</span>
-              </span>
-            )}
             {savedNotice && (
               <span
                 data-testid="routing-saved-notice"
@@ -989,11 +981,7 @@ export const RoutingPolicyTab: React.FC = () => {
       </form>
 
       {/* 一键演练结果 */}
-      {simulationError && (
-        <p role="alert" data-testid="routing-simulation-error" className="text-ao-caption text-red-600 dark:text-red-400">
-          没有演练：{simulationError}
-        </p>
-      )}
+      {simulationError && <FormFailure testId="routing-simulation-error" headline={`没有演练：${simulationError}`} />}
       {simulationReport && (
         <div
           data-testid="routing-simulation-results"

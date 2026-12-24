@@ -1,8 +1,8 @@
 // The little habit on a member's card (block U8): what they like to do while resting, and how to change it: one of the
 // eight, the member's own default, or the user's words (at most 20 characters, the rules of the other profile texts).
 // It only changes what is seen in the 3D office. Only for members with a stored profile in a ready world.
-import { useId, useRef, useState } from 'react';
-import { usePressGate } from '../../components/world/usePressGate.ts';
+import { useId, useState } from 'react';
+import { FormFailure } from '../../components/FormFailure';
 import { describeWorldFailure } from '../../world/api.ts';
 import { TEXT_LIMITS, textProblem } from '../../world/model.ts';
 import { useWorldStore } from '../../world/store.ts';
@@ -16,9 +16,6 @@ export function HabitEditor({ memberId }: { memberId: string }) {
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState<{ bad: boolean; text: string } | null>(null);
   const field = useId();
-  // One press saves once: after a refusal the field could be sent again under a key that is still down.
-  const whole = useRef<HTMLElement>(null);
-  usePressGate(whole);
   if (!profile?.known) return null;
 
   const stored = profile.habit ?? '';
@@ -42,7 +39,7 @@ export function HabitEditor({ memberId }: { memberId: string }) {
   };
 
   return (
-    <section ref={whole} className="o3d-habit" aria-label="小习惯">
+    <section className="o3d-habit" aria-label="小习惯">
       <div className="o3d-habit__line">
         <span>小习惯：<strong data-testid="habit-now">{own ? stored : habit.label}</strong></span>
         <button type="button" className="o3d-btn" data-testid="habit-edit" aria-expanded={open} onClick={() => { setOpen(!open); setNote(null); }}>
@@ -69,7 +66,11 @@ export function HabitEditor({ memberId }: { memberId: string }) {
           </form>
         </>
       )}
-      {(note || (open && problem)) && <p className="o3d-habit__note" data-bad={note?.bad || problem ? '' : undefined} role={note?.bad || problem ? 'alert' : 'status'} data-testid="habit-note">{problem && open ? problem : note?.text}</p>}
+      {open && problem
+        ? <p className="o3d-habit__note" data-bad="" role="alert" data-testid="habit-note">{problem}</p>
+        : note?.bad
+          ? <FormFailure testId="habit-note" headline={note.text} />
+          : note && <p className="o3d-habit__note" role="status" data-testid="habit-note">{note.text}</p>}
     </section>
   );
 }

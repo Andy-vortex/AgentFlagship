@@ -23,6 +23,7 @@ import { getThreadStatusMeta } from '../utils/format';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import { useWorldStore } from '../world/store.ts';
 import { Dialog, dialogReturnTarget } from './Dialog';
+import { composing } from './heldKeys.ts';
 import { useMemberOrgs } from '../org/hooks';
 import { positionTitle } from '../org/memberOrg.ts';
 import { supervisorRefusal } from '../org/refusal.ts';
@@ -416,7 +417,7 @@ export const CommandPaletteModal: React.FC = () => {
   }, [open, highlightIndex, listId]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (filtered.length === 0 || e.nativeEvent.isComposing) return;
+    if (filtered.length === 0 || composing(e.nativeEvent)) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setHighlightIndex((i) => (i + 1) % filtered.length);

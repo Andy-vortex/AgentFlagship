@@ -8,6 +8,7 @@ import { MOTION_BASE } from '../utils/motion';
 import { formatWorkspaceSegments } from '../utils/format';
 import { headerAvatarSlice, headerLayout } from '../utils/headerLayout';
 import { isLiveThread } from '../utils/teamVoice';
+import { composing } from './heldKeys.ts';
 import { MemberAvatar } from './MemberAvatar';
 import { useTeam } from './useTeam';
 import { VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, showInspectorLiveDot } from './uiNames.ts';
@@ -118,7 +119,7 @@ export const SessionTitleEditor: React.FC<{ session: SessionSummary; surface: Re
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (composing(e.nativeEvent)) return;
             e.preventDefault();
             finish('save');
           } else if (e.key === 'Escape') {

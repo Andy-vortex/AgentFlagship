@@ -75,6 +75,9 @@ let shown = 0;
 function badgeIn(place: PageElement, where: string) {
   const marks = place.querySelectorAll('[data-shape]');
   assert.equal(marks.length, 1, `${where}: one badge`);
+  // Nothing the place adds repaints it, fades it or moves it away.
+  const added = (marks[0].getAttribute('class') ?? '').split(' ').filter((name) => name && !['shrink-0', 'mr-1', 'o3d-tag__badge'].includes(name));
+  assert.deepEqual(added, [], `${where}: classes of the badge`);
   const rects = marks[0].querySelectorAll('rect');
   const picture = pictureOf(paintedOf(rects.map((r) => (name: string) => r.getAttribute(name))));
   return { shape: marks[0].getAttribute('data-shape'), inverse: marks[0].hasAttribute('data-inverse'), picture };
@@ -167,6 +170,12 @@ test('no size of the name tag hides the badge', () => {
   for (const [, selector, body] of rules) {
     const names = body.split(';').map((d) => d.split(':')[0].trim()).filter(Boolean);
     assert.deepEqual(names.filter((name) => !free.includes(name)), [], selector.trim());
+    // And it stands on its tag: the smallest tag is 32px across, the badge 14px, and at least half of it is on the tag.
+    for (const [, name, value] of body.matchAll(/(?:^|;)\s*(left|bottom|margin(?:-right)?|position):\s*([^;]+)/g)) {
+      if (name === 'position') { assert.equal(value.trim(), 'absolute', selector.trim()); continue; }
+      const px = /^(-?\d+(?:\.\d+)?)(?:px)?$/.exec(value.trim());
+      assert.equal(px !== null && Number(px[1]) >= -7 && Number(px[1]) <= 32 - 7, true, `${selector.trim()} { ${name}: ${value.trim()} }`);
+    }
   }
   for (const [, selector, body] of rules) {
     assert.doesNotMatch(body, /display:\s*none|visibility:\s*(hidden|collapse)|opacity:\s*0?(\.\d+)?\s*[;}]?$|(?:^|[;\s])(?:width|height):\s*0/m, selector.trim());

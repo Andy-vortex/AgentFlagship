@@ -246,6 +246,10 @@ export const ACTION_LABELS = {
   loadCatalog: '加载商店',
   loadOrg: '加载组织架构',
   saveOrg: '保存组织架构',
+  saveSkill: '保存技能',
+  saveProvider: '保存服务商',
+  createMember: '创建虚拟成员',
+  saveMemory: '保存记忆',
 } as const;
 export type ActionId = keyof typeof ACTION_LABELS;
 

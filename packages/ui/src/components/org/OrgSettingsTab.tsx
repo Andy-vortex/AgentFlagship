@@ -335,6 +335,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
 
       {(dirty || notice || asking) && (
         <div className="sticky -bottom-4 -mx-5 -mb-4 px-5 py-3 border-t border-ao-hairline bg-ao-surface flex items-center gap-2" data-testid="org-save-bar">
+          {notice?.tone === 'bad' && <AlertCircle className="w-3.5 h-3.5 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />}
           <p role={notice?.tone === 'bad' ? 'alert' : 'status'} className={`min-w-0 flex-1 text-ao-body ${notice?.tone === 'bad' ? 'text-red-600 dark:text-red-400' : 'text-ao-secondary'}`}>
             {asking ? '已保存，但限制还没有生效。要现在让它生效吗？' : notice ? `${notice.text}${notice.hint ?? ''}` : '有改动还没有保存。'}
           </p>

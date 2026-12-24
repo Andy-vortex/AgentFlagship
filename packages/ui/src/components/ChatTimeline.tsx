@@ -147,7 +147,7 @@ export const TimelineMessage: React.FC<{ msg: ChatMessage }> = ({ msg }) => {
   }
   if (msg.type === 'EXECUTION_FEEDBACK') return <ExecutionFeedbackCard message={msg} />;
   return (
-    <p className="py-1 flex items-center justify-center gap-2 text-ao-caption text-ao-muted text-center">
+    <p data-testid="system-message" className="py-1 flex items-center justify-center gap-2 text-ao-caption text-ao-muted text-center">
       <span className="break-words">{systemEventText(msg.content)}</span>
       <time className="shrink-0" title={fullTime(msg.timestamp)}>
         {humanTime(msg.timestamp)}

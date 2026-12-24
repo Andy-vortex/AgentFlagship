@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { Brain, ChevronDown, Loader2, Pencil, Pin, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { ProjectMemory, ProjectMemoryCategory } from '@agent-office/shared';
 import { apiClient } from '../api/client';
+import { describeFailure, type UiError } from '../api/errors.ts';
 import { useOfficeStore } from '../store/useOfficeStore';
 import {
   formatRelativeTime,
@@ -10,6 +11,7 @@ import {
 } from '../utils/format';
 import { renameOutlives } from '../store/sessionRename.ts';
 import { Dialog } from './Dialog';
+import { FormFailure } from './FormFailure';
 import { SessionTitleEditor, renameButtonId } from './ConversationHeader';
 
 const MEMORY_CATEGORY_META: Record<
@@ -66,6 +68,7 @@ export const HistoryDrawer: React.FC = () => {
 
   const [newTitle, setNewTitle] = useState('');
   const [creating, setCreating] = useState(false);
+  const [createFailure, setCreateFailure] = useState<UiError | null>(null);
 
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [compacting, setCompacting] = useState(false);
@@ -86,12 +89,14 @@ export const HistoryDrawer: React.FC = () => {
   const [memoryCategory, setMemoryCategory] = useState<ProjectMemoryCategory>('preference');
   const [memoryPinned, setMemoryPinned] = useState(true);
   const [savingMemory, setSavingMemory] = useState(false);
+  const [memoryFailure, setMemoryFailure] = useState<UiError | null>(null);
 
   const openNewMemoryForm = () => {
     setEditingMemoryId(null);
     setMemoryText('');
     setMemoryCategory('preference');
     setMemoryPinned(true);
+    setMemoryFailure(null);
     setMemoryFormOpen(true);
   };
 
@@ -100,6 +105,7 @@ export const HistoryDrawer: React.FC = () => {
     setMemoryText(mem.ruleSummary);
     setMemoryCategory(mem.category ?? 'experience');
     setMemoryPinned(Boolean(mem.pinned));
+    setMemoryFailure(null);
     setMemoryFormOpen(true);
   };
 
@@ -108,6 +114,7 @@ export const HistoryDrawer: React.FC = () => {
     const targetWorkspace = activeSession?.workspacePath || workspacePath;
     if (!targetWorkspace || !memoryText.trim()) return;
     setSavingMemory(true);
+    setMemoryFailure(null);
     try {
       await upsertMemory({
         id: editingMemoryId ?? undefined,
@@ -119,6 +126,8 @@ export const HistoryDrawer: React.FC = () => {
       setMemoryFormOpen(false);
       setEditingMemoryId(null);
       setMemoryText('');
+    } catch (err) {
+      setMemoryFailure(describeFailure('saveMemory', err));
     } finally {
       setSavingMemory(false);
     }
@@ -127,12 +136,17 @@ export const HistoryDrawer: React.FC = () => {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreating(true);
+    setCreateFailure(null);
+    // 没建成时 store 把原因放进顶栏下面的红条；抽屉开着时红条被挡住、读屏也读不到，所以在这里再说一遍
+    const before = useOfficeStore.getState().errorDetail;
     try {
       await createSession({
         title: newTitle.trim() || undefined,
         workspacePath: workspacePath || undefined,
       });
-      setNewTitle('');
+      const failure = useOfficeStore.getState().errorDetail;
+      if (failure && failure !== before) setCreateFailure(failure);
+      else setNewTitle('');
     } finally {
       setCreating(false);
     }
@@ -168,14 +182,14 @@ export const HistoryDrawer: React.FC = () => {
             {/* 新建会话栏 */}
             <form
               onSubmit={handleCreate}
-              className="p-3 border-b border-ao-hairline flex items-center gap-1"
+              className="p-3 border-b border-ao-hairline flex flex-wrap items-center gap-1"
             >
               <input
                 type="text"
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="输入新会话名称（可选）"
-                className="flex-1 h-6 px-2 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted"
+                className="flex-1 min-w-0 h-6 px-2 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted"
               />
               <button
                 type="submit"
@@ -185,6 +199,7 @@ export const HistoryDrawer: React.FC = () => {
                 <Plus className="w-3 h-3" />
                 <span>新建</span>
               </button>
+              {createFailure && <FormFailure testId="session-create-error" headline={createFailure.headline} hint={createFailure.hint} className="w-full mt-1" />}
             </form>
 
             {/* 历史会话列表 */}
@@ -348,6 +363,7 @@ export const HistoryDrawer: React.FC = () => {
                       placeholder="输入跨会话长期有效的规范、偏好或避坑经验..."
                       className="w-full p-1 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary resize-none"
                     />
+                    {memoryFailure && <FormFailure testId="memory-save-error" headline={memoryFailure.headline} hint={`${memoryFailure.hint} 刚才写的内容还在。`} />}
                     <div className="flex items-center justify-between gap-1 text-ao-caption">
                       <div className="flex items-center gap-1">
                         <select
