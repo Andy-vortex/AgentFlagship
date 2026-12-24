@@ -40,7 +40,7 @@ export interface LedgerLine {
   headline: string;
   /** The row's second line, the money in full: "到手 240 · 进金库 60 · 共 300 金币", "花 60 金币". */
   money: string;
-  /** What the right-hand number is: 到手 (the member's share), 进金库 (the treasury's), 共计 (gross), 花费. */
+  /** What the right-hand number is: 到手 (the member's share), 进金库 (the treasury's), 共计 (gross), 花费, 赠送 (a reward item, 0). */
   amountLabel: string;
   /** The whole row for a screen reader, one sentence (the list adds the time). */
   spoken: string;
@@ -91,7 +91,7 @@ export function salarySentence(name: string, salary: Pick<SalaryDetail, 'taskTit
 export function ledgerAmountLabel(kind: LedgerEntry['kind'] | string, view: LedgerView, delta: number): string {
   if (kind === 'purchase') return '花费';
   if (kind === 'bonus') return '进金库';
-  if (kind === 'reward') return '花费';
+  if (kind === 'reward') return '赠送';
   if (kind === 'salary') return view === 'member' ? '到手' : view === 'treasury' ? '进金库' : '共计';
   return delta < 0 ? '支出' : '收入';
 }
@@ -109,7 +109,9 @@ export function describeLedgerEntry(entry: LedgerEntry, ctx: LedgerTextContext):
   const line = describeLedgerEntryText(entry, ctx);
   const currency = ctx.currency ?? DEFAULT_CURRENCY;
   const amountLabel = ledgerAmountLabel(entry.kind, ctx.view, line.delta);
-  const right = `右边一栏是${amountLabel} ${formatCoinAmount(Math.abs(line.delta), currency)}`;
+  const right = entry.kind === 'reward'
+    ? '右边一栏是赠送，金币不变'
+    : `右边一栏是${amountLabel} ${formatCoinAmount(Math.abs(line.delta), currency)}`;
   const spoken = `${line.headline}，${line.money}。${line.kind}，${line.detail}。${right}`;
   return { ...line, amountLabel, spoken };
 }

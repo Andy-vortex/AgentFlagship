@@ -63,6 +63,33 @@ def kill_fixture(proc, folder, timeout=10):
     wait_kernel_gone(folder, timeout)
 
 
+def slowed(browser):
+    """The browser, its pages held to 1/N of the processor when AF_CPU_THROTTLE=N asks for it: a slow machine, on demand."""
+    rate = float(os.environ.get('AF_CPU_THROTTLE') or 1)
+    if rate <= 1:
+        return browser
+    new_page, sessions = browser.new_page, []
+
+    def slow_page(**how):
+        page = new_page(**how)
+        cdp = page.context.new_cdp_session(page)
+        cdp.send('Emulation.setCPUThrottlingRate', {'rate': rate})
+        sessions.append(cdp)  # it lasts as long as the session does
+        return page
+    browser.new_page = slow_page
+    print(f'every page held to 1/{rate:g} of the processor', flush=True)
+    return browser
+
+
+def still(page, *selectors):
+    """Returns once these are where they were for ten frames on end: a change of size or place has run its course, however long it took."""
+    page.wait_for_function("""(all) => new Promise((done) => {
+      const at = () => JSON.stringify(all.map((s) => { const r = document.querySelector(s)?.getBoundingClientRect(); return r && [r.x, r.y, r.width, r.height]; }));
+      let was = at(), same = 0;
+      const look = () => { const now = at(); same = now === was ? same + 1 : 0; was = now; if (same >= 10) done(true); else requestAnimationFrame(look); };
+      requestAnimationFrame(look); })""", arg=list(selectors))
+
+
 def connect(page, folder):
     origin = urlsplit(page.url)
     assert origin.hostname == '127.0.0.1' and origin.scheme == 'http'

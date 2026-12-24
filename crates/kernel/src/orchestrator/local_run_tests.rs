@@ -63,8 +63,12 @@ pub(crate) fn task() -> Value {
 
 impl Fixture {
     pub(crate) async fn new(label: &str) -> Fixture {
+        Self::of(label, test_dir(&format!("{label}-user"))).await
+    }
+
+    /// The project of the folder `user`.
+    pub(crate) async fn of(label: &str, user: TestDir) -> Fixture {
         let (data, state) = exit_confirm::test_state(&format!("{label}-data"));
-        let user = test_dir(&format!("{label}-user"));
         std::fs::write(user.join("说明.txt"), "第一版\r\n").unwrap();
         std::fs::write(user.join("别的.txt"), "别的\n").unwrap();
         *state.cli_store.write().unwrap() =

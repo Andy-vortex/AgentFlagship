@@ -409,6 +409,42 @@ export function wearableParts(shape: WearableShape, color: string, accent: strin
   }
 }
 
+/** A star with five points, thick in the middle and sharp at the rim: 10 triangles on each side. */
+export function solidStar(radius: number, thick: number, color: string, at: Vec3, back = true): Part {
+  const rim = Array.from({ length: 10 }, (_, i) => {
+    const [a, r] = [(i / 10) * Math.PI * 2 + Math.PI / 2, i % 2 ? radius * 0.45 : radius];
+    return [Math.cos(a) * r, Math.sin(a) * r, 0];
+  });
+  const out: number[] = [];
+  for (let i = 0; i < 10; i++) {
+    const [p, q] = [rim[i], rim[(i + 1) % 10]];
+    out.push(0, 0, thick, ...p, ...q);
+    if (back) out.push(0, 0, -thick, ...q, ...p);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
+  g.computeVertexNormals();
+  return part(g, color, at);
+}
+
+/** The number 100 as flat strokes on a side looking along z (`side` 1 or -1), `height` tall around (0, y). */
+function hundred(height: number, y: number, z: number, side: number, color: string): Part {
+  const w = height * 0.62;
+  const line = height * 0.2;
+  const strokes: Array<[number, number, number, number]> = [[-w * 1.35 - line / 2, -height / 2, line, height]];
+  for (const x of [-w * 0.75, w * 0.6]) {
+    strokes.push([x, -height / 2, line, height], [x + w - line, -height / 2, line, height], [x + line, height / 2 - line, w - line * 2, line], [x + line, -height / 2, w - line * 2, line]);
+  }
+  const out = strokes.flatMap(([x, bottom, wide, tall]) => {
+    const [l, r, t] = [x, x + wide, bottom + tall].map((v, i) => (i < 2 ? v * side : v));
+    return [[l, bottom, 0], [r, bottom, 0], [r, t, 0], [l, bottom, 0], [r, t, 0], [l, t, 0]].flat();
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
+  g.computeVertexNormals();
+  return part(g, color, [0, y, z * side]);
+}
+
 /** Desk ornaments in world units (a desk top is about 0.73 × 0.56), standing on y = 0. */
 export function ornamentParts(shape: OrnamentShape, color: string): Part[] {
   switch (shape) {
@@ -427,6 +463,19 @@ export function ornamentParts(shape: OrnamentShape, color: string): Part[] {
         part(new THREE.CylinderGeometry(0.045, 0.022, 0.06, 8), color, [0, 0.105, 0]),
         part(new THREE.TorusGeometry(0.022, 0.006, 4, 8, Math.PI), color, [-0.046, 0.11, 0], [0, 0, Math.PI / 2]),
         part(new THREE.TorusGeometry(0.022, 0.006, 4, 8, Math.PI), color, [0.046, 0.11, 0], [0, 0, -Math.PI / 2]),
+      ];
+    case 'cup-100':
+      return [
+        part(new THREE.BoxGeometry(0.112, 0.014, 0.084), '#2f2622', [0, 0.007, 0]),
+        part(new THREE.BoxGeometry(0.098, 0.046, 0.07), '#4a3b2f', [0, 0.037, 0]),
+        hundred(0.03, 0.037, 0.0356, 1, lighten(color, 0.35)),
+        hundred(0.03, 0.037, 0.0356, -1, lighten(color, 0.35)),
+        part(new THREE.CylinderGeometry(0.012, 0.027, 0.03, 8), color, [0, 0.075, 0]),
+        part(new THREE.CylinderGeometry(0.052, 0.018, 0.068, 10), color, [0, 0.122, 0]),
+        part(new THREE.CylinderGeometry(0.056, 0.056, 0.008, 10), lighten(color, 0.35), [0, 0.158, 0]),
+        part(new THREE.TorusGeometry(0.024, 0.006, 4, 6, Math.PI), color, [-0.05, 0.126, 0], [0, 0, Math.PI / 2]),
+        part(new THREE.TorusGeometry(0.024, 0.006, 4, 6, Math.PI), color, [0.05, 0.126, 0], [0, 0, -Math.PI / 2]),
+        solidStar(0.033, 0.01, '#d8453f', [0, 0.196, 0]),
       ];
     case 'duck':
       return [

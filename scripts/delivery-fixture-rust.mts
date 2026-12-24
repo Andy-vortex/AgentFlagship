@@ -37,6 +37,8 @@ const BASE_ENV_KEYS = [
   'OS',
   'LANG',
   'LC_ALL',
+  // Lower size limits for the local folder script (docs/kernel-contract/process.md).
+  'AGENTHUB_LOCAL_TEST_FILE_LIMITS',
 ] as const;
 
 export function resolveRustKernelBin(

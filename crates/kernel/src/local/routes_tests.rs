@@ -14,6 +14,11 @@ use crate::server::{AppState, Hub};
 
 static LIMITS: LazyLock<Mutex<HashMap<PathBuf, Thresholds>>> = LazyLock::new(Mutex::default);
 
+/// `DELETE /api/local-projects/{id}`, for tests of what else goes on in a project.
+pub async fn delete_project(state: &Shared, id: &str, discard: bool) -> Result<(), String> {
+    delete(state.clone(), id.to_string(), discard).await.map(|_| ()).map_err(|e| format!("{:?} {}", e.code, e.message))
+}
+
 /// The size tiers `jobs` uses for this folder in a test; `None` means the real ones.
 pub fn limits_for(root: &Path) -> Option<Thresholds> {
     LIMITS.lock().unwrap().get(root).copied()
@@ -874,16 +879,22 @@ async fn a_folder_registered_as_the_window_closes_is_still_imported() {
         let (status, _) = w.create(&user, Value::Null).await;
         assert!(matches!(status, 202 | 409), "{status}");
         let path = registry::normalize(&user).to_string_lossy().into_owned();
-        let ready = async {
-            loop {
-                let (_, list) = w.send("GET", "/api/local-projects", Value::Null).await;
-                if list["projects"].as_array().unwrap().iter().any(|p| p["path"] == json!(path) && p["status"] == "READY") {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+        // Stuck is a project that nobody works on and that is not ready. How long an import takes says
+        // nothing about that: it starts a dozen `git`, and on a busy machine each takes its time.
+        let mut idle = std::time::Instant::now();
+        loop {
+            let (_, list) = w.send("GET", "/api/local-projects", Value::Null).await;
+            let row = list["projects"].as_array().unwrap().iter().find(|p| p["path"] == json!(path)).cloned().unwrap_or(Value::Null);
+            if row["status"] == "READY" {
+                break;
             }
-        };
-        tokio::time::timeout(Duration::from_secs(30), ready).await.unwrap_or_else(|_| panic!("stuck after {polls} polls"));
+            assert_ne!(row["status"], "FAILED", "after {polls} polls: {row}");
+            if row["id"].as_str().is_some_and(|id| jobs::live(id).running.is_some()) {
+                idle = std::time::Instant::now();
+            }
+            assert!(idle.elapsed() < Duration::from_secs(30), "stuck after {polls} polls: {row}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         if answered {
             assert!(polls > 1);
             return;

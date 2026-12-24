@@ -23,8 +23,8 @@ use super::{ProjectKind, classify};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::managed::approval_workspace;
 use crate::orchestrator::recovery;
-use crate::repo;
 use crate::server::Shared;
+use crate::{logging, repo};
 
 /// `targetKind` of a run on a local folder project; a Git run has no such key.
 pub const LOCAL_FOLDER: &str = "localFolder";
@@ -40,11 +40,36 @@ const LOCK_PAUSE: Duration = Duration::from_millis(50);
 /// More of this program's own commits than this after a delivery are not looked through.
 const MAX_SYNCS: usize = 1_000;
 
+/// `WRITE_BACK_READY`, which a test can take back for one project.
+fn write_back_ready(_project: &LocalProject) -> bool {
+    #[cfg(test)]
+    if closed::has(&_project.id) {
+        return false;
+    }
+    WRITE_BACK_READY
+}
+
+/// Projects of tests that run as if `WRITE_BACK_READY` were `false`.
+#[cfg(test)]
+pub mod closed {
+    use std::sync::Mutex;
+
+    static PROJECTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub fn add(id: &str) {
+        PROJECTS.lock().unwrap().push(id.into());
+    }
+
+    pub fn has(id: &str) -> bool {
+        PROJECTS.lock().unwrap().iter().any(|p| p == id)
+    }
+}
+
 /// The project registered for `folder`; `None` for a Git project (decided by looking for `.git`
-/// only) and for a folder nobody registered.
+/// only, unless the path leads through a link: see `classify`) and for a folder nobody registered.
 async fn registered(state: &Shared, folder: &str) -> Result<Option<LocalProject>, String> {
     let path = PathBuf::from(folder);
-    if registry::git_marker(&path).is_some() {
+    if registry::in_place(&path) && registry::git_marker(&path).is_some() {
         return Ok(None);
     }
     let kind = state.db.call(move |conn| Ok(classify(conn, &path)?)).await.map_err(|e| e.message)?;
@@ -66,7 +91,7 @@ fn ready(project: &LocalProject) -> Result<(), String> {
 /// looking for `.git` only) and for a folder nobody registered.
 pub async fn find(state: &Shared, folder: &str) -> Result<Option<LocalProject>, String> {
     let Some(project) = registered(state, folder).await? else { return Ok(None) };
-    if !WRITE_BACK_READY {
+    if !write_back_ready(&project) {
         return Err("这个版本还不能把改动写回本地文件夹，暂时不能在这个项目里派工。".into());
     }
     ready(&project)?;
@@ -92,7 +117,7 @@ pub struct Turn {
 }
 
 fn no_lock(error: &std::io::Error) -> String {
-    format!("没法占住内部副本：{error}。你的文件夹没有改动，请重试。")
+    format!("没法占住程序里保存的那一份：{error}。你的文件夹没有改动，请重试。")
 }
 
 async fn take(state: &Shared, project: &LocalProject) -> Result<Turn, String> {
@@ -175,6 +200,34 @@ pub async fn is_local(state: &Shared, folder: &str) -> bool {
     matches!(registered(state, folder).await, Ok(Some(_)))
 }
 
+/// Whether a plan for `folder` has to be approved as one for the user's own files: on its card, in the
+/// version it shows. The project is looked up as for the dispatch and the write-back (`registered`); when
+/// that cannot be told, it is taken for a local folder.
+pub async fn needs_card(state: &Shared, folder: &str) -> bool {
+    !matches!(registered(state, folder).await, Ok(None))
+}
+
+/// What a plan card says of where its results go: `targetKind`, `targetName` and `targetPath` for a local
+/// folder project, `targetKind` alone when the project cannot be looked up, nothing for any other one.
+pub async fn card_target(state: &Shared, folder: &str) -> Map<String, Value> {
+    let mut facts = Map::new();
+    match registered(state, folder).await {
+        Ok(None) => {}
+        Ok(Some(project)) => {
+            let path = project.root_path.to_string_lossy().into_owned();
+            let name = project.root_path.file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+            facts.insert("targetKind".into(), json!(LOCAL_FOLDER));
+            facts.insert("targetName".into(), json!(name));
+            facts.insert("targetPath".into(), json!(path));
+        }
+        Err(error) => {
+            logging::warn("LOCAL", "读不到项目登记，方案按本地文件夹处理", json!({ "error": error }));
+            facts.insert("targetKind".into(), json!(LOCAL_FOLDER));
+        }
+    }
+    facts
+}
+
 /// Where a supervisor reads a project.
 pub struct Planning {
     /// The folder to plan in: the internal copy of a local folder project, any other folder as given.
@@ -195,7 +248,7 @@ pub async fn reading_folder(state: &Shared, folder: &str) -> Result<String, Stri
 fn copy_of(project: &LocalProject) -> Result<String, String> {
     ready(project)?;
     if !project.mirror_path.join(".git").is_dir() {
-        return Err("内部副本不见了，请先在项目里重新导入。".into());
+        return Err("程序里保存的那一份不见了，请先在项目里重新导入。".into());
     }
     Ok(project.mirror_path.to_string_lossy().into_owned())
 }
@@ -221,7 +274,7 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
     let note = synced.err().map(|why| {
         let at = project.last_sync_at.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());
         let at = at.map_or_else(|| "上次导入时".to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string());
-        format!("这次规划看的是 {at} 的内部副本，在那之后你对文件夹的改动，规划时看不到。没有先更新副本的原因：{why}")
+        format!("这次规划看的是 {at} 程序里保存的那一份，在那之后你对文件夹的改动，规划时看不到。没有先更新的原因：{why}")
     });
     Ok(Planning { folder: copy, note })
 }
@@ -236,6 +289,12 @@ pub async fn approve_now(state: &Shared, folder: &str) -> Result<Option<(Hold, M
 impl Hold {
     pub fn project(&self) -> &LocalProject {
         &self.project
+    }
+
+    /// Whether `run` worked on this project: its folder's place may lead to another project by now.
+    pub fn is_of(&self, run: &Value) -> bool {
+        let copy = run["workspace"].as_str().unwrap_or_default();
+        !copy.is_empty() && registry::normalize(Path::new(copy)) == registry::normalize(&self.project.mirror_path)
     }
 
     /// Refused while a run needs the copy where it is.
@@ -305,10 +364,16 @@ impl Hold {
             let _turn = turn;
             runtime.block_on(bring_up_to_date(&st, &project, &cancel))
         });
-        let head = synced.await.map_err(|e| format!("同步内部副本中断: {e}"))??;
+        let head = synced.await.map_err(|e| format!("更新程序里保存的那一份时中断了: {e}"))??;
+        let asked = std::time::Instant::now();
         let mut facts = approval_workspace(&self.git_folder()).await;
-        if facts.get("originalSha").and_then(Value::as_str) != Some(head.as_str()) {
-            return Err("内部副本核对不上，请重试；你的文件夹没有改动。".into());
+        let found = facts.get("originalSha").and_then(Value::as_str);
+        if found != Some(head.as_str()) {
+            // `found` of nothing with some five seconds gone is a `git` that did not answer in time.
+            let elapsed = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let fields = json!({ "project": self.project.id, "expected": head, "found": found, "elapsedMs": elapsed });
+            logging::warn("LOCAL", "内部副本核对不上", fields);
+            return Err("程序里保存的那一份核对不上，请重试；你的文件夹没有改动。".into());
         }
         facts.insert("targetKind".into(), json!(LOCAL_FOLDER));
         Ok(facts)
@@ -424,6 +489,6 @@ fn told(error: &MirrorError) -> String {
         }
         MirrorError::HalfWritten(why) => why.clone(),
         MirrorError::Refused(_) => "你的文件夹现在太大，不能派工；请先把不需要的大文件夹加入忽略。".into(),
-        e => format!("同步内部副本没有成功：{e}。你的文件夹没有改动，请重试。"),
+        e => format!("更新程序里保存的那一份没有成功：{e}。你的文件夹没有改动，请重试。"),
     }
 }

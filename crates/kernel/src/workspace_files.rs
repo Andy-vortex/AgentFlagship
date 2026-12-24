@@ -220,9 +220,14 @@ pub fn open_verified(real_root: &Path, real: &Path) -> Option<(File, u64)> {
 
 /// Opens a regular file without following a final symbolic link; `None` when it is not one.
 pub fn open_regular(path: &Path) -> Option<(File, u64)> {
-    let link = std::fs::symlink_metadata(path).ok()?;
+    try_open_regular(path).ok().flatten()
+}
+
+/// [`open_regular`], with the reason when what is there cannot be looked at or opened.
+pub fn try_open_regular(path: &Path) -> std::io::Result<Option<(File, u64)>> {
+    let link = std::fs::symlink_metadata(path)?;
     if link.file_type().is_symlink() || !link.is_file() {
-        return None;
+        return Ok(None);
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -237,9 +242,9 @@ pub fn open_regular(path: &Path) -> Option<(File, u64)> {
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = options.open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    (meta.is_file() && !meta.file_type().is_symlink()).then_some((file, meta.len()))
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    Ok((meta.is_file() && !meta.file_type().is_symlink()).then_some((file, meta.len())))
 }
 
 pub enum Preview {

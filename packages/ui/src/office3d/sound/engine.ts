@@ -1,6 +1,6 @@
 // Web Audio synthesizer for 3D office cues. Lazily creates an AudioContext only when a sound
 // actually needs to play while enabled and audible.
-import { CUES, cueLength, typingBurst, typingGap, typingPause, type CueName, type CueSpec } from './cues.ts';
+import { CUES, cueLength, isBackground, typingBurst, typingGap, typingPause, type CueName, type CueSpec } from './cues.ts';
 import {
   DEFAULT_SOUND_SETTINGS,
   getSoundSettings,
@@ -300,7 +300,7 @@ export function createSoundEngine(deps: SoundEngineDeps): SoundEngine {
     const prev = lastPlayedAt.get(cue);
     if (prev !== undefined && now - prev < spec.minGapMs) return false;
 
-    if (cue !== 'typing') {
+    if (!isBackground(cue)) {
       activeUntil = activeUntil.filter((until) => until > now);
       if (activeUntil.length >= MAX_CONCURRENT) return false;
     }
@@ -313,7 +313,7 @@ export function createSoundEngine(deps: SoundEngineDeps): SoundEngine {
     }
 
     lastPlayedAt.set(cue, now);
-    if (cue !== 'typing') {
+    if (!isBackground(cue)) {
       activeUntil.push(now + cueLength(spec) * 1000);
     }
     scheduleCue(audio, spec);

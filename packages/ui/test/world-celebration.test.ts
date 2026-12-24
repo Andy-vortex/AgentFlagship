@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { LedgerEntry, WorldMilestone } from '@agent-office/shared';
 import { MILESTONES } from '@agent-office/shared/world';
-import { LEVEL_OPENS, badgeSentence, milestoneNews, milestoneRewards, milestoneSentence } from '../src/components/world/payrollFeedback.ts';
+import { LEVEL_OPENS, MILESTONE_SHOW_MS, badgeSentence, milestoneNews, milestoneRewards, milestoneSentence, whileVisible } from '../src/components/world/payrollFeedback.ts';
 import { ZONE_IDS, planOfficeRoom, type OfficeLevel } from '../src/office3d/logic/officePlan.ts';
 import { zoneButtonAriaLabel } from '../src/office3d/scene/sceneContext.ts';
 import { createHttpWorldAdapter, setWorldAdapter } from '../src/world/api.ts';
@@ -85,4 +85,34 @@ test('from the kernel to the banner: told once; backfilled ones and those a snap
 test('the page has one banner for all milestones: the first-expansion rule and its wording are gone', () => {
   const read = (path: string) => readFileSync(new URL('../src/components/world/' + path, import.meta.url), 'utf8');
   for (const file of ['payrollFeedback.ts', 'PayrollToasts.tsx']) assert.doesNotMatch(read(file), /firstExpansion|expansionSentence|画不出来/);
+});
+
+test('banner: its ten seconds count only while the page can be seen', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const heard = new Set<() => void>();
+  const page = { hidden: false, addEventListener: (_: string, fn: () => void) => { heard.add(fn); }, removeEventListener: (_: string, fn: () => void) => { heard.delete(fn); } };
+  const show = (hidden: boolean) => { page.hidden = hidden; for (const fn of [...heard]) fn(); };
+  let gone = 0;
+  whileVisible(MILESTONE_SHOW_MS, () => { gone++; }, page);
+  t.mock.timers.tick(4_000);
+  show(true);
+  t.mock.timers.tick(600_000);
+  assert.equal(gone, 0, 'ten minutes in the background take nothing away');
+  show(false);
+  t.mock.timers.tick(MILESTONE_SHOW_MS - 4_000 - 1);
+  assert.equal(gone, 0);
+  t.mock.timers.tick(1);
+  assert.equal(gone, 1);
+  assert.equal(heard.size, 0, 'nothing is left listening');
+
+  // It comes while the page is hidden: the whole time is still to come. Called off: never.
+  page.hidden = true;
+  const off = whileVisible(MILESTONE_SHOW_MS, () => { gone++; }, page);
+  t.mock.timers.tick(600_000);
+  show(false);
+  t.mock.timers.tick(MILESTONE_SHOW_MS - 1);
+  assert.equal(gone, 1);
+  off();
+  t.mock.timers.tick(600_000);
+  assert.deepEqual([gone, heard.size], [1, 0]);
 });

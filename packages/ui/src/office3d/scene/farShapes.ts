@@ -246,6 +246,9 @@ export function farWearableParts(shape: WearableShape | 'sunglasses', color: str
   }
 }
 
+/** A face that is also seen from its back. */
+const both = (tone: string, face: Vec3[]) => sheet(tone, face, [...face].reverse());
+
 /** The simple version of a desk ornament (see ornamentParts). */
 export function farOrnamentParts(shape: OrnamentShape, color: string): Part[] {
   switch (shape) {
@@ -262,6 +265,13 @@ export function farOrnamentParts(shape: OrnamentShape, color: string): Part[] {
         part(tube(0.06, 0.018, 0.09, 4, true), color, [0, 0.095, 0], [0, Math.PI / 4, 0]),
         part(lid(0.058, 4), shade(color, 0.8), [0, 0.132, 0], [0, Math.PI / 4, 0]),
       ];
+    case 'cup-100':
+      return [
+        part(cone(0.084, 0.13, 4), '#4a3b2f', [0, 0.05, 0], [0, Math.PI / 4, 0]),
+        part(tube(0.066, 0.018, 0.085, 4, true), color, [0, 0.12, 0], [0, Math.PI / 4, 0]),
+        part(lid(0.066, 4), lighten(color, 0.35), [0, 0.162, 0], [0, Math.PI / 4, 0]),
+        both('#d8453f', [[-0.034, 0.162, 0], [0.034, 0.162, 0], [0, 0.232, 0]]),
+      ];
     case 'duck':
       return [
         part(cone(0.054, 0.075, 5), color, [0, 0.034, -0.008], [-0.2, 0, 0], [1, 1, 1.35]),
@@ -273,8 +283,6 @@ export function farOrnamentParts(shape: OrnamentShape, color: string): Part[] {
 
 /** The simple version of a held thing (see handParts). */
 export function farHandParts(shape: HandShape, color: string, accent: string): Part[] {
-  /** The same face seen from its back. */
-  const both = (tone: string, face: Vec3[]) => sheet(tone, face, [...face].reverse());
   switch (shape) {
     case 'mug':
       return [

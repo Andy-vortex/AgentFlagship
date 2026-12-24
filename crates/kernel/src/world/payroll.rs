@@ -805,6 +805,24 @@ mod tests {
     }
 
     #[test]
+    fn a_start_pays_missed_salaries_first_and_then_finds_the_milestones_they_reach() {
+        let _flag = crate::world::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut conn = util::test_conn("world-payroll-start-order");
+        let session = session(&conn);
+        let run = merged(&session, vec![task("a", LOW)], vec![attempt("a", 0, "codex", "passed")]);
+        store_merged_unpaid(&mut conn, "run_o", &run);
+        assert_eq!(crate::world::startup(&mut conn).unwrap().back_paid, 1);
+        let entries: Vec<(String, i64)> = conn
+            .prepare("SELECT kind, gross FROM world_ledger ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(entries, [("salary".to_string(), 100), ("bonus".to_string(), FIRST)], "one start does both");
+    }
+
+    #[test]
     fn a_kernel_killed_after_the_salary_was_written_does_not_pay_again() {
         let dir = util::test_dir("world-payroll-crash-paid");
         {

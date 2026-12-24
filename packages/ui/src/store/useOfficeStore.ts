@@ -48,6 +48,7 @@ import { createDeleteUndoSlice, withoutPending, type DeleteUndoSlice } from './d
 import { describeFailure, type ActionId, type UiError } from '../api/errors';
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 import { routeWorldEvent } from '../world/events';
+import { useLocalFolders } from '../localFolder';
 import { routeOrgEvent } from '../org/store';
 import { folderLookup } from './folderLookup';
 
@@ -685,6 +686,10 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
   handleWsEvent: (event) => {
     if (routeWorldEvent(event)) return;
+    if (event.type === 'LOCAL_PROJECT_UPDATED') {
+      useLocalFolders.getState().receive(event);
+      return;
+    }
     if (routeOrgEvent(event)) return;
     if (event.type === 'LOCAL_PROJECT_UPDATED') folderLookup.projectChanged(event);
     const state = get();

@@ -2,7 +2,8 @@
 // Launches the packaged app in a completely isolated environment (temporary HOME / USERPROFILE /
 // APPDATA / LOCALAPPDATA / XDG_* / --user-data-dir, narrowed PATH), observes it over Chrome
 // DevTools Protocol (--remote-debugging-port=0, no product-code backdoors, no --no-sandbox),
-// verifies the four startup/shutdown invariants, and writes sanitized diagnostics on failure.
+// verifies the four startup/shutdown invariants and that the kernel it started is the package's own,
+// and writes sanitized diagnostics on failure.
 //
 // CLI usage:
 //   node scripts/verify-packaged-app.mjs <unpacked-dir> [--log-dir <dir>] [--timeout-ms <ms>] [--idle-ms <ms>]
@@ -13,7 +14,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { directorySize, kernelStartMs, measurementLines, treeMemory } from './app-measure.mjs';
+import { directorySize, kernelStartMs, measurementLines, pageDocumentLine, treeMemory } from './app-measure.mjs';
+import { kernelFileLine, locateKernel, outsideMessage, plainExecutablePath, unknownMessage } from './kernel-in-package.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -497,12 +499,17 @@ export function findDescendantProcesses(rootPid, processList) {
 }
 
 /**
- * Determine whether a process snapshot entry corresponds to the packaged Rust kernel binary.
+ * Determine whether a process snapshot entry corresponds to the packaged Rust kernel binary. The file
+ * it runs decides when the system told it; only without that do the command line and the name count. A
+ * process can rename itself, and Linux cuts the name to 15 characters, too short for the kernel's.
+ * Whether that file is the package's own is asked afterwards, by `locateKernel`.
  */
 export function isKernelProcessEntry(entry, platform = process.platform) {
   if (!entry) return false;
   const expected = kernelBinaryName(platform).toLowerCase();
-  const candidates = [entry.executablePath, entry.command, entry.name].filter(
+  const file = plainExecutablePath(entry.executablePath, platform);
+  if (file) return path.win32.basename(file).toLowerCase() === expected;
+  const candidates = [entry.command, entry.name].filter(
     (v) => typeof v === 'string' && v.trim().length > 0,
   );
   for (const raw of candidates) {
@@ -513,32 +520,29 @@ export function isKernelProcessEntry(entry, platform = process.platform) {
   return false;
 }
 
-function listLinuxProcesses() {
+function listLinuxProcesses({ proc = fs }) {
   const result = [];
-  let entries;
-  try {
-    entries = fs.readdirSync('/proc');
-  } catch {
-    return result;
-  }
+  const entries = proc.readdirSync('/proc');
   for (const name of entries) {
     if (!/^\d+$/.test(name)) continue;
     const pid = Number(name);
     try {
-      const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
+      const status = proc.readFileSync(`/proc/${pid}/status`, 'utf8');
       const ppidMatch = /^PPid:\s*(\d+)/m.exec(status);
       const nameMatch = /^Name:\s*(.+)$/m.exec(status);
       if (!ppidMatch) continue;
       const ppid = Number(ppidMatch[1]);
       let executablePath = '';
+      let pathError;
       try {
-        executablePath = fs.readlinkSync(`/proc/${pid}/exe`);
-      } catch {
-        // Permission or race; fall back to cmdline/comm
+        executablePath = proc.readlinkSync(`/proc/${pid}/exe`);
+      } catch (error) {
+        // Permission or race; fall back to cmdline/comm. That it ended (ENOENT, ESRCH) needs no mark.
+        if (error?.code !== 'ENOENT' && error?.code !== 'ESRCH') pathError = error?.code ?? String(error);
       }
       let command = '';
       try {
-        command = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0+/g, ' ').trim();
+        command = proc.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0+/g, ' ').trim();
       } catch {
         // ignore
       }
@@ -548,78 +552,97 @@ function listLinuxProcesses() {
         name: nameMatch ? nameMatch[1].trim() : '',
         executablePath,
         command,
+        ...(pathError ? { pathError } : {}),
       });
     } catch {
       // Process may have exited mid-scan.
     }
   }
+  if (result.length === 0) throw new Error('/proc 里认不出任何进程');
   return result;
 }
 
-function listDarwinProcesses() {
+/**
+ * How long the command that lists the processes may take. It only ends a hang, it is no measure of the
+ * app: on windows-2025 PowerShell usually answers in about 2 s, but has taken 8 s and once more than 10.
+ */
+const PROCESS_LIST_TIMEOUT_MS = { win32: 60_000, darwin: 5_000 };
+
+/** What `command` prints; throws, saying which it was, when it cannot be run, is too slow, fails or prints nothing. */
+function runProcessList(command, args, { timeoutMs, exec = execFileSync }, env = process.env) {
+  let text;
   try {
-    const raw = execFileSync('ps', ['-axo', 'pid=,ppid=,comm='], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5000,
+    text = exec(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: timeoutMs, env });
+  } catch (error) {
+    if (error?.code === 'ETIMEDOUT') throw new Error(`${command} 在 ${timeoutMs} ms 内没有回答`, { cause: error });
+    if (error?.code) throw new Error(`${command} 没有运行成（${error.code}）`, { cause: error });
+    const said = String(error?.stderr ?? '').trim().slice(0, 500);
+    throw new Error(`${command} 运行失败（code=${error?.status}, signal=${error?.signal}）: ${said || '没有错误输出'}`, { cause: error });
+  }
+  if (text.trim() === '') throw new Error(`${command} 的输出为空`);
+  return text;
+}
+
+function listDarwinProcesses(limits) {
+  // In a locale without UTF-8, ps writes other letters than ASCII as escapes (M-e...).
+  const raw = runProcessList('ps', ['-axo', 'pid=,ppid=,comm='], limits, { ...process.env, LC_ALL: 'en_US.UTF-8' });
+  const result = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    const command = match[3];
+    result.push({
+      pid,
+      ppid,
+      name: path.posix.basename(command),
+      executablePath: command,
+      command,
     });
-    const result = [];
-    for (const line of raw.split(/\r?\n/)) {
-      const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
-      if (!match) continue;
-      const pid = Number(match[1]);
-      const ppid = Number(match[2]);
-      const command = match[3];
-      result.push({
-        pid,
-        ppid,
-        name: path.posix.basename(command),
-        executablePath: command,
-        command,
-      });
-    }
-    return result;
-  } catch {
-    return [];
   }
+  if (result.length === 0) throw new Error(`ps 的输出里认不出任何进程: ${JSON.stringify(raw.slice(0, 200))}`);
+  return result;
 }
 
-function listWindowsProcesses() {
+function listWindowsProcesses(limits) {
+  // PowerShell 5.1 writes in the console's code page, which is hardly ever UTF-8, unless told otherwise.
+  const script =
+    '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; ' +
+    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress';
+  const raw = runProcessList('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], limits);
+  let parsed;
   try {
-    const script =
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress';
-    const raw = execFileSync(
-      'powershell',
-      ['-NoProfile', '-NonInteractive', '-Command', script],
-      {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        windowsHide: true,
-        timeout: 10_000,
-      },
-    ).trim();
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    const items = Array.isArray(parsed) ? parsed : [parsed];
-    return items
-      .filter((item) => item && Number.isInteger(item.ProcessId) && Number.isInteger(item.ParentProcessId))
-      .map((item) => ({
-        pid: item.ProcessId,
-        ppid: item.ParentProcessId,
-        name: String(item.Name ?? ''),
-        executablePath: String(item.ExecutablePath ?? ''),
-        command: String(item.ExecutablePath ?? item.Name ?? ''),
-      }));
-  } catch {
-    return [];
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`powershell 的输出不是 JSON: ${JSON.stringify(raw.slice(0, 200))}`, { cause: error });
   }
+  const items = Array.isArray(parsed) ? parsed : [parsed];
+  const result = items
+    .filter((item) => item && Number.isInteger(item.ProcessId) && Number.isInteger(item.ParentProcessId))
+    .map((item) => ({
+      pid: item.ProcessId,
+      ppid: item.ParentProcessId,
+      name: String(item.Name ?? ''),
+      executablePath: String(item.ExecutablePath ?? ''),
+      command: String(item.ExecutablePath ?? item.Name ?? ''),
+    }));
+  if (result.length === 0) throw new Error(`powershell 的输出里认不出任何进程: ${JSON.stringify(raw.slice(0, 200))}`);
+  return result;
 }
 
-export function listSystemProcesses(platform = process.platform) {
-  if (platform === 'linux') return listLinuxProcesses();
-  if (platform === 'darwin') return listDarwinProcesses();
-  if (platform === 'win32') return listWindowsProcesses();
-  return [];
+/**
+ * Every process of this machine. Throws with the reason when they cannot be read: an empty list would
+ * say that a process is not there, which nobody has looked at. `limits.timeoutMs` is how long the
+ * command may take (Linux reads /proc and runs none); `limits.exec` stands in for it in tests,
+ * and `limits.proc` for the `fs` that reads /proc.
+ */
+export function listSystemProcesses(platform = process.platform, limits = {}) {
+  const asked = { ...limits, timeoutMs: limits.timeoutMs ?? PROCESS_LIST_TIMEOUT_MS[platform] };
+  if (platform === 'linux') return listLinuxProcesses(asked);
+  if (platform === 'darwin') return listDarwinProcesses(asked);
+  if (platform === 'win32') return listWindowsProcesses(asked);
+  throw new Error(`不会读 ${platform} 的进程列表`);
 }
 
 /**
@@ -648,7 +671,13 @@ export function killProcessTree(rootPid, options = {}) {
     return;
   }
 
-  const snapshot = listProcesses(platform);
+  let snapshot = [];
+  try {
+    snapshot = listProcesses(platform);
+  } catch (error) {
+    // This is cleaning up: end at least the root, and keep the error that led here.
+    console.error(`[verify-packaged-app] 收尾时读不到进程列表，只结束 PID=${rootPid}，它的后代进程可能还在: ${error.message}`);
+  }
   const descendants = findDescendantProcesses(rootPid, snapshot);
   // Kill descendants in reverse BFS order (leaves first), then root.
   for (const proc of descendants.reverse()) {
@@ -784,12 +813,18 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   const readMemory = options.readMemory ?? treeMemory;
   const logDir = options.logDir ? path.resolve(options.logDir) : null;
   const listProcesses = options.listProcesses ?? listSystemProcesses;
+  const processListTimeoutMs = options.processListTimeoutMs ?? PROCESS_LIST_TIMEOUT_MS[platform] ?? Infinity;
   const createCdp = options.createCdp ?? ((url) => new CdpClient(url));
+  const realpath = options.realpath;
   const sendSignal = options.sendSignal ?? ((pid, signal) => process.kill(pid, signal));
 
-  const startedAt = Date.now();
+  // The clock every limit below is measured by; tests hold it still until what they wait for has happened.
+  const now = options.now ?? Date.now;
+  const startedAt = now();
   const overallDeadline = startedAt + totalTimeoutMs + idleMs;
-  const remainingMs = () => Math.max(0, overallDeadline - Date.now());
+  const remainingMs = () => Math.max(0, overallDeadline - now());
+  // Never 0, which would mean no limit.
+  const readProcesses = () => listProcesses(platform, { timeoutMs: Math.max(1, Math.floor(Math.min(processListTimeoutMs, remainingMs()))) });
 
   let currentStep = 'resolve-executable';
   const resolved = options.spawnPlan
@@ -873,6 +908,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   });
   let cdp = null;
   let kernelPids = [];
+  let kernels = [];
   let pageUrl = null;
   let kernelPort = null;
   let shutdownMethod = null;
@@ -881,9 +917,10 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   let failedError = null;
   const startup = {};
   let memory = null;
+  let memoryReason = null;
 
   const ensureNotTimedOut = () => {
-    if (Date.now() >= overallDeadline) {
+    if (now() >= overallDeadline) {
       throw new Error(`总时限超时（${totalTimeoutMs + idleMs} ms），卡在步骤 [${currentStep}]${tailText()}`);
     }
   };
@@ -899,7 +936,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
 
   try {
     currentStep = 'spawn-app';
-    const spawnedAt = Date.now();
+    const spawnedAt = now();
     const child = spawn(launch.command, launch.args, {
       cwd: launch.cwd,
       env: launch.env,
@@ -922,9 +959,9 @@ export async function verifyPackagedApp(targetDir, options = {}) {
     // 1. Wait for Chrome DevTools endpoint (DevToolsActivePort or stderr)
     currentStep = 'wait-devtools-port';
     const portFile = path.join(dirs.userDataDir, 'DevToolsActivePort');
-    const devToolsDeadline = Math.min(overallDeadline, Date.now() + devToolsTimeoutMs);
+    const devToolsDeadline = Math.min(overallDeadline, now() + devToolsTimeoutMs);
     let devTools = null;
-    while (Date.now() < devToolsDeadline) {
+    while (now() < devToolsDeadline) {
       ensureNotTimedOut();
       ensureAppAlive();
       if (devToolsFromStderr) {
@@ -949,7 +986,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       throw new Error(`步骤 [${currentStep}] 等待 DevTools 调试端口超时（${devToolsTimeoutMs} ms），未生成 DevToolsActivePort 且 stderr 未出现监听地址${tailText()}`);
     }
 
-    startup.devToolsMs = Date.now() - spawnedAt;
+    startup.devToolsMs = now() - spawnedAt;
 
     currentStep = 'connect-devtools';
     cdp = createCdp(devTools.wsUrl);
@@ -957,9 +994,9 @@ export async function verifyPackagedApp(targetDir, options = {}) {
 
     // 2. Assertion (a): Find page target whose URL is the app's own local kernel UI
     currentStep = 'assert-page-target';
-    const pageDeadline = Math.min(overallDeadline, Date.now() + pageTimeoutMs);
+    const pageDeadline = Math.min(overallDeadline, now() + pageTimeoutMs);
     let pageTarget = null;
-    while (Date.now() < pageDeadline) {
+    while (now() < pageDeadline) {
       ensureNotTimedOut();
       ensureAppAlive();
       const { targetInfos = [] } = await cdp.send('Target.getTargets', {}, undefined, Math.min(5000, remainingMs()));
@@ -974,7 +1011,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       ensureNotTimedOut();
       throw new Error(`步骤 [${currentStep}] 未发现地址为应用本机界面（http://127.0.0.1:<port>/）的 page 目标${tailText()}`);
     }
-    startup.pageMs = Date.now() - spawnedAt;
+    startup.pageMs = now() - spawnedAt;
     pageUrl = pageTarget.url;
     kernelPort = Number(APP_URL_PATTERN.exec(pageUrl)?.[1] ?? 0);
 
@@ -986,6 +1023,39 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       undefined,
       Math.min(5000, remainingMs()),
     );
+
+    // The target carries the app's address as soon as the navigation starts, but a question asked then is
+    // answered only once the new document has taken the old one's place, however long that takes. So wait
+    // for that first. The navigation history names the document that is in place, and the browser process
+    // answers for it: a page whose own thread is stuck cannot hold this step up, it gets past here and
+    // then has to answer within 5 s like any other. This wait and the root marker share one deadline.
+    currentStep = 'wait-app-document';
+    const rootDeadline = Math.min(overallDeadline, now() + uiTimeoutMs);
+    let documentUrl = '';
+    let documentReady = false;
+    while (now() < rootDeadline) {
+      ensureNotTimedOut();
+      ensureAppAlive();
+      const { entries = [], currentIndex = -1 } = await cdp
+        .send('Page.getNavigationHistory', {}, sessionId, Math.min(5000, remainingMs()))
+        .catch((err) => {
+          // The browser's answer while the new document is just taking its place.
+          if (err?.message === 'Not attached to an active page') return {};
+          throw err;
+        });
+      documentUrl = entries[currentIndex]?.url ?? '';
+      documentReady = APP_URL_PATTERN.test(documentUrl);
+      if (documentReady) break;
+      await sleep(50);
+    }
+    if (!documentReady) {
+      ensureNotTimedOut();
+      throw new Error(`步骤 [${currentStep}] 窗口一直没有切换到应用界面的文档（当前文档: ${JSON.stringify(sanitizeLogText(documentUrl))}）${tailText()}`);
+    }
+    startup.documentMs = now() - spawnedAt;
+
+    // Assertion (b): Stable root marker [data-testid="app-shell"] + preload bridge present
+    currentStep = 'assert-ui-root-marker';
     await cdp.send('Runtime.enable', {}, sessionId, Math.min(5000, remainingMs()));
 
     const evaluate = async (expression) => {
@@ -1002,11 +1072,8 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       return res?.result?.value;
     };
 
-    // Assertion (b): Stable root marker [data-testid="app-shell"] + preload bridge present
-    currentStep = 'assert-ui-root-marker';
-    const rootDeadline = Math.min(overallDeadline, Date.now() + uiTimeoutMs);
     let rootSnapshot = null;
-    while (Date.now() < rootDeadline) {
+    while (now() < rootDeadline) {
       ensureNotTimedOut();
       ensureAppAlive();
       rootSnapshot = await evaluate(`(() => {
@@ -1025,13 +1092,13 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       );
     }
 
-    startup.shellMs = Date.now() - spawnedAt;
+    startup.shellMs = now() - spawnedAt;
 
     // Assertion (c): Authenticated /api/bootstrap & WebSocket succeeded without logging token
     currentStep = 'assert-bootstrap-loaded';
-    const bootstrapDeadline = Math.min(overallDeadline, Date.now() + uiTimeoutMs);
+    const bootstrapDeadline = Math.min(overallDeadline, now() + uiTimeoutMs);
     let uiState = null;
-    while (Date.now() < bootstrapDeadline) {
+    while (now() < bootstrapDeadline) {
       ensureNotTimedOut();
       ensureAppAlive();
       uiState = await evaluate(`(() => {
@@ -1053,7 +1120,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       );
     }
 
-    startup.connectedMs = Date.now() - spawnedAt;
+    startup.connectedMs = now() - spawnedAt;
 
     // Assertion (d): Isolated data directory and logs created
     currentStep = 'assert-isolated-data-and-logs';
@@ -1077,26 +1144,39 @@ export async function verifyPackagedApp(targetDir, options = {}) {
     if (!appPid) {
       throw new Error(`步骤 [${currentStep}] 无法获取应用主进程 PID`);
     }
-    const descendants = findDescendantProcesses(appPid, listProcesses(platform));
-    kernelPids = descendants
+    let processes;
+    try {
+      processes = readProcesses();
+    } catch (err) {
+      throw new Error(`步骤 [${currentStep}] 读不到进程列表，无法判断内核子进程是否在运行: ${err.message}${tailText()}`, { cause: err });
+    }
+    const descendants = findDescendantProcesses(appPid, processes);
+    kernels = descendants
       .filter((proc) => isKernelProcessEntry(proc, platform))
-      .map((proc) => proc.pid);
+      .map((proc) => locateKernel(proc, { packageDir: resolved.appRoot, platform, realpath }));
+    kernelPids = kernels.map((kernel) => kernel.pid);
     if (kernelPids.length === 0) {
       const summary = descendants.map((d) => `${d.pid}:${d.name}`).join(', ') || '(none)';
       throw new Error(`步骤 [${currentStep}] 在应用进程树（rootPid=${appPid}）中未找到 Rust 内核子进程（后代进程: ${summary}）${tailText()}`);
     }
+    const misplaced = outsideMessage(kernels, resolved.appRoot) ?? unknownMessage(kernels, resolved.appRoot, platform);
+    if (misplaced) throw new Error(`步骤 [${currentStep}] ${misplaced}${tailText()}`);
 
     // Measurement only: memory of the app's process tree after it was left alone for idleMs.
     if (idleMs > 0) {
       currentStep = 'idle-memory';
-      const idleUntil = Date.now() + idleMs;
-      while (Date.now() < idleUntil) {
+      const idleUntil = now() + idleMs;
+      while (now() < idleUntil) {
         ensureNotTimedOut();
         ensureAppAlive();
-        await sleep(Math.min(250, Math.max(1, idleUntil - Date.now())));
+        await sleep(Math.min(250, Math.max(1, idleUntil - now())));
       }
-      const tree = [appPid, ...findDescendantProcesses(appPid, listProcesses(platform)).map((proc) => proc.pid)];
-      memory = readMemory(tree, kernelPids, platform);
+      try {
+        const tree = [appPid, ...findDescendantProcesses(appPid, readProcesses()).map((proc) => proc.pid)];
+        memory = readMemory(tree, kernelPids, platform);
+      } catch (err) {
+        memoryReason = err.message;
+      }
     }
 
     // 4. Normal shutdown through the app's own `before-quit -> kernelManager.stop() -> app.exit(0)` path:
@@ -1106,7 +1186,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
     //   `app.quit()` on darwin), so send `SIGTERM` to the Electron main process (handled by
     //   Electron's POSIX signal handler -> `Browser::Quit()` -> `before-quit`).
     currentStep = 'shutdown-app';
-    const stopStartedAt = Date.now();
+    const stopStartedAt = now();
     if (platform === 'darwin') {
       shutdownMethod = 'sigterm';
       cdp.close();
@@ -1138,15 +1218,15 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       ensureNotTimedOut();
       throw new Error(`步骤 [${currentStep}] 发送正常关闭指令（${shutdownMethod}）后，应用主进程未在 ${stopTimeoutMs} ms 内退出${tailText()}`);
     }
-    const stopMs = Date.now() - stopStartedAt;
+    const stopMs = now() - stopStartedAt;
     if (stopResult.code !== 0 || stopResult.signal !== null) {
       throw new Error(`步骤 [${currentStep}] 应用主进程未以退出码 0 正常退出（method=${shutdownMethod}, code=${stopResult.code}, signal=${stopResult.signal}）${tailText()}`);
     }
 
     // 5. Verify recorded kernel PIDs have also exited
     currentStep = 'assert-kernel-exited';
-    const goneDeadline = Math.min(overallDeadline, Date.now() + 3000);
-    while (Date.now() < goneDeadline) {
+    const goneDeadline = Math.min(overallDeadline, now() + 3000);
+    while (now() < goneDeadline) {
       const alive = kernelPids.filter((pid) => isProcessAlive(pid));
       if (alive.length === 0) break;
       await sleep(50);
@@ -1188,16 +1268,18 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       pageUrl,
       kernelPort,
       kernelPids,
+      kernels,
       shutdownMethod,
       stopRecord: stopRecord.summary,
       kernelShutdown: kernelShutdown.summary,
-      totalMs: Date.now() - startedAt,
+      totalMs: now() - startedAt,
       stopMs,
       exitCode: stopResult.code,
       startup,
       size: directorySize(resolved.appRoot),
       idleMs,
       memory,
+      memoryReason,
     };
   } catch (err) {
     failedError = err;
@@ -1234,10 +1316,12 @@ export async function verifyPackagedApp(targetDir, options = {}) {
         pageUrl,
         kernelPort,
         kernelPids,
+        kernels,
         shutdownMethod,
         stopRecord: stopRecord?.summary ?? null,
         kernelShutdown: kernelShutdown?.summary ?? null,
-        elapsedMs: Date.now() - startedAt,
+        elapsedMs: now() - startedAt,
+        startup,
         exitInfo,
         error: failedError ? sanitizeLogText(failedError instanceof Error ? failedError.message : String(failedError)) : null,
       };
@@ -1283,6 +1367,25 @@ export function parseCliArgs(argv) {
   return { help: false, targetDir, logDir, totalTimeoutMs, idleMs };
 }
 
+/** What a passed run prints. */
+export function resultLines(result) {
+  return [
+    '[verify-packaged-app] 通过:',
+    `  - executable:     ${result.executable} (${result.executableResolution})`,
+    `  - pageUrl:        ${result.pageUrl}`,
+    `  - kernelPids:     ${result.kernelPids.join(', ')}`,
+    ...result.kernels.map(kernelFileLine),
+    `  - shutdownMethod: ${result.shutdownMethod}`,
+    `  - stopRecord:     ${result.stopRecord}`,
+    `  - kernelShutdown: ${result.kernelShutdown}`,
+    `  - stopMs:         ${result.stopMs} ms`,
+    `  - totalMs:        ${result.totalMs} ms`,
+    `  - exitCode:       ${result.exitCode}`,
+    pageDocumentLine(result),
+    ...measurementLines(result),
+  ];
+}
+
 async function main() {
   let parsed;
   try {
@@ -1301,17 +1404,7 @@ async function main() {
       totalTimeoutMs: parsed.totalTimeoutMs,
       idleMs: parsed.idleMs,
     });
-    console.log('[verify-packaged-app] 通过:');
-    console.log(`  - executable:     ${result.executable} (${result.executableResolution})`);
-    console.log(`  - pageUrl:        ${result.pageUrl}`);
-    console.log(`  - kernelPids:     ${result.kernelPids.join(', ')}`);
-    console.log(`  - shutdownMethod: ${result.shutdownMethod}`);
-    console.log(`  - stopRecord:     ${result.stopRecord}`);
-    console.log(`  - kernelShutdown: ${result.kernelShutdown}`);
-    console.log(`  - stopMs:         ${result.stopMs} ms`);
-    console.log(`  - totalMs:        ${result.totalMs} ms`);
-    console.log(`  - exitCode:       ${result.exitCode}`);
-    for (const line of measurementLines(result)) console.log(line);
+    for (const line of resultLines(result)) console.log(line);
     return 0;
   } catch (error) {
     const msg = sanitizeLogText(error instanceof Error ? error.message : String(error));

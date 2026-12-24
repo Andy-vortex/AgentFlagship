@@ -58,6 +58,16 @@ pub mod worker_prompt;
 pub mod worker_tap;
 
 #[cfg(test)]
+mod local_away_tests;
+#[cfg(test)]
+mod local_consent_tests;
+#[cfg(test)]
+mod local_guard_tests;
+#[cfg(test)]
+mod local_kept_tests;
+#[cfg(test)]
+mod local_left_tests;
+#[cfg(test)]
 pub(crate) mod local_publish_tests;
 #[cfg(test)]
 pub(crate) mod local_run_tests;
