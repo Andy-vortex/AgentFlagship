@@ -50,8 +50,8 @@ const NOT_IN_EFFECT: OrgStateText = {
   hardNote: '可以先设好，现在还不会拦住任何事：派工和复核都和没有职位时一样。',
   softTitle: '职责（现在只作记录）',
   softBody: '现在只是记录和展示：还不会告诉成员，也不会影响他怎么干活。',
-  noPosition: '还没有职位，照常干活。职位现在只是记录和展示，有没有都一样。',
-  withoutPosition: '职位现在只是记录和展示，有没有职位，干活都一样。',
+  noPosition: '还没有职位，也就不受职位限制，照常干活。职位现在只是记录和展示，有没有都一样。',
+  withoutPosition: '没有职位的成员不受职位限制。现在有职位的也一样还没有受限制：职位只是记录和展示，有没有职位，干活都一样。',
   afterRemoval: '。现在有没有职位，干活都一样。',
   chartNote: `${CHART}连线现在只表示分工，不影响派工。`,
   cannotBody: `${UNSTOPPABLE}以后权限生效了，文件夹范围也只管哪些改动会被收下。`,
@@ -61,14 +61,14 @@ const NOT_IN_EFFECT: OrgStateText = {
 
 const IN_EFFECT: OrgStateText = {
   state: ORG_TEXT.active,
-  body: '职位的权限由程序强制执行，做不到就拒绝。没有职位的成员不受限制。',
+  body: '职位的权限由程序强制执行，做不到就拒绝。没有职位的成员不受职位权限限制。',
   hardTitle: '权限（由程序强制执行）',
   hardNote: '只会比原来的规则更严，不会放宽。',
   softTitle: '职责（仅作为提示）',
   softBody: '写给成员看的分工说明，模型可能不照做；要拦住的事请用下面的权限。',
-  noPosition: '还没有职位，也就不受职位限制，照常干活。',
-  withoutPosition: '没有职位的成员和以前一样，不受限制。',
-  afterRemoval: '，也就不受职位限制。',
+  noPosition: '还没有职位，也就不受职位权限限制；单独给他设的上限和全公司规则照样有效。',
+  withoutPosition: '没有职位的成员不受职位权限限制；单独给他们设的上限和下面的全公司规则照样有效。',
+  afterRemoval: '，也就不受职位权限限制。',
   chartNote: `${CHART}连线表示分工，只有下面那条“主控只能把活派给自己的下属”会用到它。`,
   cannotBody: `${UNSTOPPABLE}文件夹范围只管哪些改动会被收下。`,
   roster: ORG_TEXT.active,
@@ -82,7 +82,7 @@ export function orgText(enforced: boolean): OrgStateText {
 /** Asked before a template that takes something away replaces the draft. */
 export function presetWarning(template: string, losing: readonly string[], departments: number, enforced: boolean): string {
   const parts = [losing.length ? `${losing.join('、')} 会变成没有职位` : '', departments ? `${departments} 个部门会去掉` : ''].filter(Boolean);
-  return `换成「${template}」后，${parts.join('，')}。${enforced && losing.length ? '没有职位的成员不受限制。' : ''}`;
+  return `换成「${template}」后，${parts.join('，')}。${enforced && losing.length ? '没有职位的成员不受职位权限限制。' : ''}`;
 }
 
 export const ROLE_TEXT: Record<OrgTaskRole, string> = { design: '设计', implement: '实现', verify: '验证', docs: '文档' };

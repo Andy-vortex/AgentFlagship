@@ -4,7 +4,7 @@ import type {
   OrgDepartmentInput, OrgDiagnostic, OrgDiagnosticCode, OrgDuties, OrgGrants, OrgMemberInput, OrgPositionInput, OrgPreset, OrgRules, OrgSnapshot,
   OrgTaskRole, PutOrgRequest,
 } from '@agent-office/shared';
-import { ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_TASK_ROLES } from '@agent-office/shared/org';
+import { assignBadgeShapes, ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import type { OrgSaveOutcome } from '../../org/store.ts';
 import { hasForbidden } from '../../world/model.ts';
 
@@ -30,6 +30,11 @@ export function draftOf(org: OrgSnapshot): OrgDraft {
     members: org.members.map(({ agentId, positionId, departmentId, reportsTo, personalDuty, limits }) =>
       ({ agentId, positionId, departmentId, reportsTo, personalDuty, limits })),
   });
+}
+
+/** The badge shape number of every position of the draft: the saved ones keep theirs, a new one shows what the save will give it. */
+export function draftShapes(draft: OrgDraft, org: Pick<OrgSnapshot, 'positions'>): Map<string, number> {
+  return assignBadgeShapes(new Map(org.positions.map((p) => [p.id, p.badgeShape])), draft.positions.map((p) => p.id));
 }
 
 /** A name as it is stored: no spaces around it, one spelling for each character (NFC), so two that look alike are the same name. */

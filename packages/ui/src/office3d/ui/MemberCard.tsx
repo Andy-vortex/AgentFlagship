@@ -50,7 +50,7 @@ export function MemberCard({ member, profile, position, connected, onClose, onEd
           <div className="o3d-card__title">{name}</div>
           {position && (
             <div className="o3d-card__position" data-testid="office3d-card-position">
-              <BadgeMark shape={position.badgeShape} color={position.badgeColor} />{position.title}
+              <BadgeMark look={position.badgeLook} color={position.badgeColor} />{position.title}
             </div>
           )}
           <div className="o3d-card__tool">{tool ?? (member.isSupervisor ? '负责拆分和验收' : '执行成员')}</div>

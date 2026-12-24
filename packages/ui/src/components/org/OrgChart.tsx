@@ -14,6 +14,8 @@ interface OrgChartProps {
   /** Whether the restrictions are in effect: what the lines do depends on it. */
   enforced: boolean;
   draft: OrgDraft;
+  /** draftShapes of it. */
+  shapes: ReadonlyMap<string, number>;
   /** Everyone the page lists, in display order. */
   people: readonly string[];
   agents: readonly AgentInfo[];
@@ -44,7 +46,7 @@ interface Drag { id: string; startX: number; startY: number; dx: number; dy: num
  * Who reports to whom. Dragging a card onto another moves it there; the two lists under the chart do the
  * same from the keyboard. Edits the page's draft only.
  */
-export const OrgChart: React.FC<OrgChartProps> = ({ enforced, draft, people, agents, nameOf, onChange }) => {
+export const OrgChart: React.FC<OrgChartProps> = ({ enforced, draft, shapes, people, agents, nameOf, onChange }) => {
   const uid = useId();
   const canvas = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -123,7 +125,7 @@ export const OrgChart: React.FC<OrgChartProps> = ({ enforced, draft, people, age
         <span className="min-w-0 flex-1">
           <span className="block truncate text-ao-body font-medium text-ao-primary">{label(id)}</span>
           <span className="flex items-center gap-1 text-ao-caption text-ao-secondary">
-            {position && <PositionMark position={position} size={12} />}
+            {position && <PositionMark position={{ badge: position.badge, badgeShape: shapes.get(position.id)! }} size={12} />}
             <span className="truncate">{position ? position.name.trim() || '未命名' : '没有职位'}{unit ? ` · ${unit.name}` : ''}</span>
           </span>
         </span>

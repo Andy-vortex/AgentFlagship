@@ -1,7 +1,9 @@
 // The organization page's draft and wording (block R12): components/org/{orgDraft,orgText}.ts.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_POSITION_ID_PATTERN, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import {
   addPosition, applyPreset, assignPosition, canAddPosition, canEnforce, draftAfterSave, draftOf, findingsToAcknowledge, holdersOf, isDirty, limitsChanged,
@@ -164,8 +166,8 @@ test('draft: a template names who loses the position and how many departments go
   assert.deepEqual(presetLosses(draftOf(demo), preset('small')), { members: ['codex', 'opencode'], departments: demo.departments.length });
   assert.deepEqual(presetLosses(draftOf(createFixtureOrgSnapshot()), preset('small')), { members: [], departments: 0 });
   assert.equal(presetWarning('小团队', ['Codex CLI', 'OpenCode'], 2, false), '换成「小团队」后，Codex CLI、OpenCode 会变成没有职位，2 个部门会去掉。');
-  assert.match(presetWarning('小团队', ['Codex CLI'], 0, true), /^换成「小团队」后，Codex CLI 会变成没有职位。没有职位的成员不受限制。$/);
-  assert.doesNotMatch(presetWarning('小团队', [], 1, true), /不受限制/);
+  assert.match(presetWarning('小团队', ['Codex CLI'], 0, true), /^换成「小团队」后，Codex CLI 会变成没有职位。没有职位的成员不受职位权限限制。$/);
+  assert.doesNotMatch(presetWarning('小团队', [], 1, true), /不受/);
 });
 
 test('draft: roles keep the contract order; the list counts what is limited', () => {
@@ -212,13 +214,21 @@ test('wording: what the limits and the duties do is said for the state they are 
   const off = orgText(false);
   const on = orgText(true);
   const claims = /由程序强制执行|不受职位限制|不受限制|(?<!不)会拦|请用下面的权限|做不到就拒绝|写给成员看|作为提示/;
-  for (const [key, text] of Object.entries(off)) assert.doesNotMatch(text, claims, `off: ${key}`);
+  for (const [key, text] of Object.entries(off)) {
+    if (key === 'noPosition' || key === 'withoutPosition') continue;
+    assert.doesNotMatch(text, claims, `off: ${key}`);
+  }
+  // Who has no position is not limited by one, and it is said at once that nobody else is yet either.
+  assert.match(off.noPosition, /^还没有职位，也就不受职位限制，照常干活。职位现在只是记录和展示，有没有都一样。$/);
+  assert.match(off.withoutPosition, /^没有职位的成员不受职位限制。现在有职位的也一样还没有受限制：职位只是记录和展示/);
   assert.match(off.body, /只是头衔.*还不会拦住任何事.*不会影响成员怎么干活/);
   assert.match(off.softBody, /还不会告诉成员/);
   assert.match(off.hardTitle, /还不生效/);
-  assert.match(off.noPosition, /有没有都一样/);
   for (const [key, text] of Object.entries(on)) assert.doesNotMatch(text, /只是头衔|未生效|还不会|不生效|有没有职位，/, `on: ${key}`);
-  assert.match(on.body, /由程序强制执行.*没有职位的成员不受限制/);
+  assert.match(on.body, /由程序强制执行.*没有职位的成员不受职位权限限制/);
+  // Not "no limit at all": a member's own limits and the two rules of the company hold without a position too
+  // (crates/kernel/src/org/effective.rs).
+  for (const text of [on.noPosition, on.withoutPosition]) assert.match(text, /不受职位权限限制；单独给他们?设的上限和(下面的)?全公司规则照样有效/);
   assert.match(on.hardTitle, /由程序强制执行/);
   assert.match(on.softTitle, /仅作为提示/);
   assert.match(on.softBody, /要拦住的事请用下面的权限/);
@@ -242,4 +252,13 @@ test('wording: the page always shows the state and the two standing facts, also 
   // Saving never switches enforcement on by itself, and the salary factor waits for its own block.
   assert.match(tab, /await send\(org\.enforced\)/);
   for (const name of readdirSync(dir)) assert.doesNotMatch(readFileSync(new URL(name, dir), 'utf8'), /工资系数/, name);
+});
+
+test('wording: a position\'s payMultiplierPct is called 工资系数 wherever it is named, never anything else', () => {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const files = ['packages/ui/src', 'packages/shared/src', 'docs', 'crates/kernel/src'].flatMap((dir) =>
+    readdirSync(join(root, dir), { recursive: true, encoding: 'utf8' }).filter((f) => /\.(tsx?|md|ya?ml|json|rs|css)$/.test(f)).map((f) => join(root, dir, f)));
+  assert.ok(files.length > 400, `${files.length} files`);
+  const other = files.filter((f) => /职位系数|发薪(比例|系数)|工资比例|薪资系数/.test(readFileSync(f, 'utf8'))).map((f) => f.slice(root.length));
+  assert.deepEqual(other, []);
 });

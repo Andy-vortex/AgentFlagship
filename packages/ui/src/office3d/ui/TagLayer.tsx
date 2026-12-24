@@ -23,7 +23,7 @@ import type { ZoneId } from '../logic/officePlan.ts';
 import { nameWithTool } from '../logic/profile.ts';
 import { sleepingLabel } from '../logic/bubbles.ts';
 import { useBubbles } from '../hooks/useBubbles.ts';
-import type { BadgeShape } from '../../org/badgeShapes.ts';
+import type { BadgeLook } from '../../org/badgeShapes.ts';
 import { BadgeMark } from '../../components/org/BadgeMark';
 import { Avatar } from './Avatar';
 import { Bubbles } from './Bubbles';
@@ -56,7 +56,7 @@ interface TagLayerProps {
   onOpen: (id: string) => void;
 }
 
-export interface TagMark { title: string; badgeColor: string; badgeShape: BadgeShape }
+export interface TagMark { title: string; badgeColor: string; badgeLook: BadgeLook }
 
 /** Caption size (class) like the line; the waiting colour comes from the badge itself. */
 const TAG_STATUS = { flex: 'none', fontWeight: 600, color: 'var(--ao-text-secondary)' } as const;
@@ -489,7 +489,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
             onClick={() => onOpen(m.id)}
           >
             <Avatar profile={profile} />
-            {mark && <BadgeMark shape={mark.badgeShape} color={mark.badgeColor} className="o3d-tag__badge" />}
+            {mark && <BadgeMark look={mark.badgeLook} color={mark.badgeColor} className="o3d-tag__badge" />}
             <span className="o3d-tag__text">
               <span className="o3d-tag__name">{name}{tool && <span className="o3d-card__tool"> · {tool}</span>}</span>
               {/* State as icon + word (same word as the card and the lists), then the line the person says.

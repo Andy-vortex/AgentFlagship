@@ -7,11 +7,11 @@ import type { OrgMemberView } from '@agent-office/shared';
 import { officePositionsOf, NO_POSITIONS } from '../../src/office3d/logic/positions.ts';
 import { createOfficePlanner, planOffice, type OfficeLevel, type PlanMember } from '../../src/office3d/logic/officePlan.ts';
 import { ORG_BADGE_COLOR } from '../../src/org/badges.ts';
-import { BADGE_SHAPES, badgeShape } from '../../src/org/badgeShapes.ts';
+import { BADGE_SHAPES } from '../../src/org/badgeShapes.ts';
 import { FIXTURE_ORG_DEMO } from '../../src/org/fixture.ts';
 
 const view = (agentId: string, rank: number | null, patch: Partial<OrgMemberView> = {}): OrgMemberView => ({
-  agentId, positionId: rank === null ? null : 'pos.x', positionName: rank === null ? null : '职位', rank, badge: rank === null ? null : 'blue',
+  agentId, positionId: rank === null ? null : 'pos.x', positionName: rank === null ? null : '职位', rank, badge: rank === null ? null : 'blue', badgeShape: rank === null ? null : 5,
   departmentName: null, reportsTo: null, ...patch,
 });
 const people = (ids: readonly string[]): PlanMember[] => ids.map((id, i) => ({ id, activity: 'working', isSupervisor: i === 0 }));
@@ -21,22 +21,16 @@ test('positions: seats by rank, titles with the department, the badge\'s own col
   assert.deepEqual(seats.get('claude'), { hint: 'exec', rank: 2 });
   assert.deepEqual(seats.get('codex'), { hint: 'lead', rank: 4 });
   assert.deepEqual(seats.get('gemini'), { hint: 'staff', rank: 5 });
-  assert.deepEqual(positions.get('claude'), { title: '总经理', badgeColor: ORG_BADGE_COLOR.purple, badgeShape: 'diamond' });
-  assert.deepEqual(positions.get('codex'), { title: '部门经理 · 前端部', badgeColor: ORG_BADGE_COLOR.teal, badgeShape: 'bars2' });
+  assert.deepEqual(positions.get('claude'), { title: '总经理', badgeColor: ORG_BADGE_COLOR.purple, badgeLook: { shape: 'diamond', inverse: false } });
+  assert.deepEqual(positions.get('codex'), { title: '部门经理 · 前端部', badgeColor: ORG_BADGE_COLOR.teal, badgeLook: { shape: 'bars2', inverse: false } });
 });
 
-test('badges: every position has a shape of its own kind, never told by colour alone', () => {
-  const built = ['pos.chairman', 'pos.gm', 'pos.director', 'pos.manager', 'pos.staff'].map(badgeShape);
-  assert.equal(new Set(built).size, 5, built.join());
-  const own = Array.from({ length: 200 }, (_, i) => badgeShape(`pos_${i.toString(16).padStart(16, '0')}`));
-  assert.deepEqual([...new Set(own)].sort(), ['cross', 'pillars', 'plus', 'square'], 'the user\'s own positions use all of theirs and none of the built-in ones');
-  assert.equal(badgeShape('pos_00000000000000aa'), badgeShape('pos_00000000000000aa'));
-  // By id only: another name, colour or rank keeps the shape.
-  const one = (patch: Partial<OrgMemberView>) => officePositionsOf([view('a', 3, { positionId: 'pos_00000000000000aa', ...patch })]).positions.get('a')!.badgeShape;
-  assert.equal(one({}), one({ positionName: '首席摸鱼官', badge: 'gold', rank: 8 }));
-  // No two shapes are drawn alike, and none leaves the card.
-  const drawn = Object.values(BADGE_SHAPES).map(({ bars }) => JSON.stringify(bars));
-  assert.equal(new Set(drawn).size, drawn.length);
+test('badges: the shape is the one the position\'s number says, whatever its id, name, colour and rank', () => {
+  const one = (patch: Partial<OrgMemberView>) => officePositionsOf([view('a', 3, { positionId: 'pos_00000000000000aa', badgeShape: 7, ...patch })]).positions.get('a')!.badgeLook;
+  assert.deepEqual(one({}), { shape: 'dots', inverse: false });
+  assert.deepEqual(one({ positionId: 'pos_00000000000000bb', positionName: '首席摸鱼官', badge: 'gold', rank: 8 }), one({}));
+  assert.deepEqual(one({ badgeShape: 7 + 16 }), { shape: 'dots', inverse: true });
+  // None leaves the card. How they look: test/org-badges.test.ts.
   for (const [id, { bars }] of Object.entries(BADGE_SHAPES)) for (const { x, y, w, h, turn } of bars) {
     const [c, s] = [Math.abs(Math.cos(turn)), Math.abs(Math.sin(turn))];
     assert.ok(Math.abs(x) + (w * c + h * s) / 2 <= 0.501 && Math.abs(y) + (w * s + h * c) / 2 <= 0.501, id);
@@ -90,7 +84,7 @@ test('positions: the view seats people by them; the name tag shows the badge\'s 
   const read = (rel: string) => readFileSync(new URL('../../src/office3d/' + rel, import.meta.url), 'utf8');
   assert.match(read('Office3DView.tsx'), /planner\(officeWorld, members, seats\)/);
   const tag = read('ui/TagLayer.tsx');
-  assert.match(tag, /\{mark && <BadgeMark shape=\{mark\.badgeShape\} color=\{mark\.badgeColor\}/);
+  assert.match(tag, /\{mark && <BadgeMark look=\{mark\.badgeLook\} color=\{mark\.badgeColor\}/);
   assert.match(tag, /data-size-key=\{`\$\{mark \? 1 : 0\}/, 'the tag is measured again when the mark comes or goes');
   assert.equal(tag.match(/mark\.title/g)?.length, 1, 'only in the accessible name');
   assert.match(read('Office3DView.tsx'), /<TagLayer[^>]*marks=\{positions\}/s);

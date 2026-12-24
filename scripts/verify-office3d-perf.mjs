@@ -53,7 +53,7 @@ import { blockedCells, checkPlacement } from '../packages/ui/src/office3d/logic/
 import { memberZoneOf } from '../packages/ui/src/office3d/logic/members.ts';
 import { createOfficePlanner, zoneBounds } from '../packages/ui/src/office3d/logic/officePlan.ts';
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
-import { BADGE_SHAPES, badgeShape } from '../packages/ui/src/org/badgeShapes.ts';
+import { BADGE_SHAPES, badgeLook } from '../packages/ui/src/org/badgeShapes.ts';
 import { createFixtureOrgSnapshot } from '../packages/ui/src/org/fixture.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
@@ -485,10 +485,10 @@ async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities } =
 /** Everybody has the position whose badge takes the most pieces (scene/chestBadge.ts). */
 function everybodyPlaced() {
   const org = createFixtureOrgSnapshot();
-  const bars = p => BADGE_SHAPES[badgeShape(p.id)].bars.length;
+  const bars = p => BADGE_SHAPES[badgeLook(p.badgeShape).shape].bars.length;
   const p = org.positions.reduce((a, b) => (bars(b) > bars(a) ? b : a));
   return { ...org, members: TEAM_IDS.map(agentId => {
-    return { agentId, positionId: p.id, positionName: p.name, rank: p.rank, badge: p.badge, departmentId: null, departmentName: null, reportsTo: null, personalDuty: '', limits: {}, known: true, createdAt: 0, updatedAt: 0 };
+    return { agentId, positionId: p.id, positionName: p.name, rank: p.rank, badge: p.badge, badgeShape: p.badgeShape, departmentId: null, departmentName: null, reportsTo: null, personalDuty: '', limits: {}, known: true, createdAt: 0, updatedAt: 0 };
   }) };
 }
 const decorKeys = slot => Object.values(DECOR_REGISTRY).filter(e => e.slot === slot).map(e => e.key);
@@ -705,12 +705,12 @@ try {
   // ── And with a badge on every chest, each of the most pieces ──
   for (const level of [0, 3, 5, 6]) await furnishedCase(level, { org: everybodyPlaced(), more: ', all with badges', shot: 'badges' });
 
-  // ── The office at its fullest: level 6, every facility and three of them in use, 80 pieces of furniture ──
+  // ── The office at its fullest: level 6, every facility and three of them in use, 80 pieces of furniture, a badge on every chest ──
   {
     const caps = { ...budget, limits: { ...budget.limits, mainTriangles: budget.crowded.mainTriangles } };
     const crowded = await furnishedWorld(6, allIn(worst.heaviest.near), { pieces: 80, facilities: new Set(FACILITY_IDS) });
     const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;`
-      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`, { world: crowded });
+      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`, { world: crowded, org: everybodyPlaced() });
     await clickTab(p, '3d');
     const name = `L6 at its fullest, ${crowded.pieces} pieces`;
     const at = await steady(p, TEAM, name);

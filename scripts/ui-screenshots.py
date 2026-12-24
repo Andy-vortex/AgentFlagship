@@ -1809,7 +1809,8 @@ def scene_positions(s, broken=False):
 
 
 def org_with(places):
-    """GET /api/org of a kernel where `places` ({member: (position id, name, badge)}) have those positions, limits not in effect."""
+    """GET /api/org of a kernel where `places` ({member: (position id, name, badge)}) have those positions, limits not in effect.
+    The user's own positions get their badge shapes as the kernel hands them out: the lowest free number, in this order."""
     made = subprocess.run([shutil.which('node'), '--experimental-strip-types', '-e',
                            "import('./packages/ui/src/org/fixture.ts').then(m => console.log(JSON.stringify(m.FIXTURE_ORG_DEMO)))"],
                           cwd=root, capture_output=True, text=True, encoding='utf-8', check=True)
@@ -1818,23 +1819,16 @@ def org_with(places):
     org['enforced'], org['members'] = False, []
     for agent, (pid, name, badge) in places.items():
         if pid not in by_id:
-            by_id[pid] = {**by_id['pos.staff'], 'id': pid, 'name': name, 'badge': badge}
+            by_id[pid] = {**by_id['pos.staff'], 'id': pid, 'name': name, 'badge': badge, 'isPreset': False, 'sortOrder': len(by_id),
+                          'badgeShape': 5 + sum(1 for p in by_id.values() if not p['isPreset'])}
             org['positions'].append(by_id[pid])
         position = by_id[pid]
         org['members'].append({**member, 'agentId': agent, 'positionId': pid, 'positionName': position['name'], 'rank': position['rank'],
-                               'badge': position['badge'], 'reportsTo': None})
+                               'badge': position['badge'], 'badgeShape': position['badgeShape'], 'reportsTo': None})
     return org
 
 
-def own_position(shape):
-    """An id as the app makes them whose badge has that shape (org/badgeShapes.ts)."""
-    made = subprocess.run([shutil.which('node'), '--experimental-strip-types', '-e',
-                           "import('./packages/ui/src/org/badgeShapes.ts').then(m => { for (let i = 0; ; i++) { const id = 'pos_' + String(i).padStart(16, '0'); "
-                           f"if (m.badgeShape(id) === '{shape}') return console.log(id); }} }})"], cwd=root, capture_output=True, text=True, check=True)
-    return made.stdout.strip()
-
-
-# The five built-in positions; the scene adds four of the user's own, one of each of their shapes, all in one colour on purpose.
+# The five built-in positions; the scene adds four of the user's own, all in one colour on purpose.
 EVERY_BADGE = {
     'claude': ('pos.chairman', '', ''), 'codex': ('pos.gm', '', ''), 'gemini': ('pos.director', '', ''), 'opencode': ('pos.manager', '', ''),
     'cursor': ('pos.staff', '', ''),
@@ -1869,6 +1863,48 @@ def scene_badges_close(s, shapes):
         each_theme(s, lambda theme: s.shot(scene, f"office3d-badges-close-{'-'.join(shapes)}-{theme}-1440"))
         close_stage(s)
     run_scene(s, 'office3d-badges', body, console_ok=world_404)
+
+
+def scene_badge_places(s, held):
+    """SW-D-R3: the same badge wherever a member's position is named, in colour and without any: name tags of the three sizes,
+    roster, plan and profile. `held` is the part of the organization the members of the plan have now."""
+    def body(scene):
+        def both(name):
+            s.shot(scene, f'{name}-light-1440')
+            grey = s.page.add_style_tag(content='html { filter: grayscale(1); }')
+            s.page.wait_for_timeout(200)
+            s.shot(scene, f'{name}-grey-1440')
+            grey.evaluate('e => e.remove()')
+        close_stage(s)
+        if held == 'built-in':
+            sizes = set()
+            for name, level, docked in (('large', 6, False), ('usual', 0, True)):
+                s.page.evaluate(f'() => {{ window.__AO_OFFICE3D_LEVEL__ = {level}; }}')
+                open_view(s, '3d')
+                if not docked:
+                    tid(s, 'view-tab-3d').click()
+                    expect(tid(s, 'floating-workspace-window')).to_be_visible()
+                wait_3d(s, 2500)
+                seen = s.page.evaluate("""() => [...document.querySelectorAll('[data-testid=desk-tag]:not([data-hidden])')].filter(t => t.querySelector('svg[data-shape]'))
+                  .map(t => { const b = t.querySelector('svg[data-shape]').getBoundingClientRect(); return [t.dataset.size, b.width >= 12 && b.height >= 12]; })""")
+                assert seen and all(drawn for _, drawn in seen), seen
+                sizes |= {size for size, _ in seen}
+                both(f'badge-places-tags-{name}')
+                close_stage(s)
+            print('badge-places: name tag sizes', sorted(sizes))
+            assert sizes == {'full', 'short', 'minimal'}, sizes
+            open_view(s, 'list')
+            tid(s, 'directory-agent-position-claude').scroll_into_view_if_needed()
+            both('badge-places-roster')
+            close_stage(s)
+        tid(s, 'plan-member').first.scroll_into_view_if_needed()
+        expect(s.page.locator('[data-testid=plan-member] svg[data-shape]').first).to_be_visible()
+        both(f'badge-places-plan-{held}')
+        for member in AGENTS.split(','):
+            open_profile(s, member, 'position')
+            both(f'badge-places-profile-{held}-{member}')
+            close_profile(s)
+    run_scene(s, 'org-badge-places', body, console_ok=world_404)
 
 
 def scene_plan_titles(s):
@@ -2429,8 +2465,8 @@ with sync_playwright() as api:
             scene_levels(lv)
             lv.close()
         if not only or 'office3d-badges' in only:
-            places = dict(EVERY_BADGE, **{a: (own_position(shape), name, 'gray') for a, shape, name in
-                                          (('kimi', 'plus', '实习生'), ('qwen', 'cross', '救火队长'), ('goose', 'pillars', '文档管家'), ('aider', 'square', '审稿人'))})
+            places = dict(EVERY_BADGE, **{a: (f'pos_{i:016x}', name, 'gray') for i, (a, name) in
+                                          enumerate((('kimi', '实习生'), ('qwen', '救火队长'), ('goose', '文档管家'), ('aider', '审稿人')))})
             org = org_with(places)
             for m in org['members']:
                 m['badge'] = 'gray'
@@ -2443,6 +2479,15 @@ with sync_playwright() as api:
                 bd = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'badges-close', org=org); pages.append(bd)
                 scene_badges_close(bd, [one[0].replace('.', '-'), other[0].replace('.', '-')])
                 bd.close()
+        if not only or 'org-badge-places' in only:
+            own = [(f'pos_{i:016x}', name, badge) for i, (name, badge) in enumerate((('实习生', 'red'), ('救火队长', 'green'), ('文档管家', 'blue'), ('审稿人', 'amber')))]
+            built = [EVERY_BADGE[a] for a in ('claude', 'codex', 'gemini')]
+            others = ('opencode', 'cursor', 'kimi', 'qwen', 'goose', 'aider')
+            for held, first, rest in (('built-in', built, [('pos.manager', '', ''), ('pos.staff', '', ''), *own]), ('own', own[:3], [*built, own[3]])):
+                bp = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'badge-places-' + held,
+                           org=org_with({**dict(zip(AGENTS.split(','), first)), **dict(zip(others, rest))})); pages.append(bp)
+                scene_badge_places(bp, held)
+                bp.close()
         if not only or 'plan-long-position' in only:
             long = {a: ('pos_00000000000000aa', '跨部门质量保障负责总监', 'teal') for a in AGENTS.split(',')}
             pl = Shots(browser, advice, None, clock, 'plan-long-position', org=org_with(long)); pages.append(pl)

@@ -29,6 +29,7 @@ afterEach(() => setHabitSource(OFFICE_HABITS));
 
 test('the form is connected to the habits of the 3D office: every one can be chosen, read from the profile and saved as its text', () => {
   const source = habitSource()!;
+  assert.equal(!!source, true, 'connected');
   assert.deepEqual(habitChoices(source, 'a', '').map((c) => c.text), ['', ...HABITS.map((h) => h.label)]);
   const base = profile({ habit: '串门王' });
   assert.equal(draftFromProfile(base).habit, '串门王');

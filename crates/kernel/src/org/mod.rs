@@ -2,8 +2,9 @@
 //! departments, and who holds which position. All of it is data the user edits; the tables are
 //! added by sql/010_org.sql.
 //!
-//! The types with their checks (`model`), the stored data with its revision (`store`), what would
-//! go wrong if positions were enforced (`diagnose`) and the `/api/org` routes (`routes`). What a
+//! The types with their checks (`model`), the stored data with its revision (`store`), the shape on
+//! each position's badge (`badge_shape`), what would go wrong if
+//! positions were enforced (`diagnose`) and the `/api/org` routes (`routes`). What a
 //! member may do at this moment, with the snapshot a run keeps (`effective`), and the duty text for
 //! prompts (`duty_block`) are worked out here too, but nothing outside this folder asks for them yet:
 //! whatever is stored, every prompt, dispatch and review is what it was before, and so the routes
@@ -16,6 +17,7 @@
 //! consenting to read other tools' settings are no permissions and have no field here. This folder
 //! never reads wallets, the ledger or items, and never logs names or duties.
 
+pub mod badge_shape;
 pub mod diagnose;
 // Called from the orchestrator by R8b.
 #[allow(dead_code)]
@@ -27,6 +29,8 @@ pub mod model;
 pub mod routes;
 pub mod store;
 
+#[cfg(test)]
+mod badge_shape_tests;
 #[cfg(test)]
 mod duty_block_tests;
 #[cfg(test)]

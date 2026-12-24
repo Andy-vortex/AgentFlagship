@@ -10,9 +10,12 @@ import * as assets from '../../../../scripts/assets-notices.mjs';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { GLOW_ATTRIBUTE, screenMaterial } from '../../src/office3d/scene/instancing.ts';
 import { BADGE_SHAPES, type BadgeShape } from '../../src/org/badgeShapes.ts';
+import { ORG_BADGE_COLOR } from '../../src/org/badges.ts';
 import { FIXTURE_ORG_DEMO } from '../../src/org/fixture.ts';
 import { officePositionsOf } from '../../src/office3d/logic/positions.ts';
 import { BadgeMesh, CARD, MOST_PIECES, badgeGeometry, chestOf, wornBy, type Chest, type Worn } from '../../src/office3d/scene/chestBadge.ts';
+import { contrastRatio, hexToRgb } from '../../src/office3d/logic/contrast.ts';
+import { PICTURES, pictureOf, type Painted } from '../fixtures/badgePicture.ts';
 
 async function loadModel(modelPath: string) {
   const file = readFileSync(path.join(assets.MODELS_DIR, modelPath.replace(/^\/models\//, '')));
@@ -21,19 +24,25 @@ async function loadModel(modelPath: string) {
 }
 const scenes = await Promise.all(CHARACTER_MODELS.map(async m => ({ model: m, scene: await loadModel(m) })));
 
-const RED: Worn = { color: '#e0494d', shape: 'bar' };
-const BLUE: Worn = { color: '#3b82e6', shape: 'bars3' };
+const RED: Worn = { color: '#e0494d', look: { shape: 'bar', inverse: false } };
+const BLUE: Worn = { color: '#3b82e6', look: { shape: 'bars3', inverse: false } };
 /** Card, bars, and near by two straps. */
-const boxes = (worn: Worn, near: boolean) => 1 + BADGE_SHAPES[worn.shape].bars.length + (near ? 2 : 0);
+const boxes = (worn: Worn, near: boolean) => 1 + BADGE_SHAPES[worn.look.shape].bars.length + (near ? 2 : 0);
 
 const at = new THREE.Vector3();
 const scale = new THREE.Vector3();
 const turn = new THREE.Quaternion();
+/** `corners` and `front` are of the square as it is drawn; `faces` is how much it faces away from the wearer, who looks along +z. */
 function instance(mesh: THREE.InstancedMesh, i: number) {
   const m = new THREE.Matrix4();
   mesh.getMatrixAt(i, m);
   m.decompose(at, turn, scale);
-  return { x: at.x, y: at.y, z: at.z, front: at.z + scale.z / 2, turn: turn.clone() };
+  const { index, attributes: { position } } = mesh.geometry;
+  const drawn = Array.from({ length: position.count }, (_, k) => new THREE.Vector3().fromBufferAttribute(position, k).applyMatrix4(m));
+  const [a, b, c] = [0, 1, 2].map((k) => drawn[index!.getX(k)]);
+  const faces = new THREE.Triangle(a, b, c).getNormal(new THREE.Vector3()).z;
+  // A plane's corners go row by row, so the last two change places to go round.
+  return { x: at.x, y: at.y, z: at.z, corners: [0, 1, 3, 2].map((k) => drawn[k]), front: Math.max(...drawn.map((v) => v.z)), faces, turn: turn.clone() };
 }
 
 test('on every character the card lies on the clothes: in front of them everywhere behind it, and not floating', () => {
@@ -54,7 +63,7 @@ test('on every character the card lies on the clothes: in front of them everywhe
         front = Math.max(front, ray.intersectObject(plain)[0]?.point.z ?? -Infinity);
       }
     }
-    assert.ok(card.front > front, `${model}: the card's face ${card.front} is in front of the clothes ${front}`);
+    assert.ok(card.front > front + 0.008, `${model}: the card's face ${card.front} is well in front of the clothes ${front}`);
     assert.ok(card.front - front < 0.03, `${model}: the card hangs ${card.front - front} in front`);
     mesh.free();
   }
@@ -100,39 +109,54 @@ test('one draw call for everybody, a small one: nothing without a wearer, only t
   assert.equal(color.getHexString(), '3b82e6', 'colours move with the instances');
 });
 
-test('every shape stands on the card, near by and from afar, in white; the card is larger from afar', () => {
+test('every look on the chest is the picture it is on the pages, near by and from afar; the card is larger from afar', () => {
   const chest = chestOf(cloneSkinned(scenes[0].scene))!;
   const color = new THREE.Color();
-  const silhouettes = new Set<string>();
   const widths: Record<string, number> = {};
-  for (const near of [true, false]) {
+  for (const near of [true, false]) for (const inverse of [false, true]) {
     for (const shape of Object.keys(BADGE_SHAPES) as BadgeShape[]) {
+      const worn: Worn = { color: '#3b82e6', look: { shape, inverse } };
       const mesh = new BadgeMesh({ chests: new Map([['a', chest]]), isNear: () => near }, 1);
-      mesh.setWearers(new Map([['a', { color: '#3b82e6', shape }]]));
+      mesh.setWearers(new Map([['a', worn]]));
       mesh.updateMatrixWorld();
-      assert.equal(mesh.count, boxes({ color: '', shape }, near), shape);
+      assert.equal(mesh.count, boxes(worn, near), shape);
       const card = instance(mesh, 0);
       widths[String(near)] = scale.x;
-      const parts: string[] = [];
-      for (let i = 1; i <= BADGE_SHAPES[shape].bars.length; i++) {
+      const square = 0.072 * (scale.x / CARD.width);
+      const painted: Painted[] = [];
+      const colors: string[] = [];
+      for (let i = 0; i <= BADGE_SHAPES[shape].bars.length; i++) {
         const piece = instance(mesh, i);
-        assert.ok(piece.front > card.front + 0.001, `${shape}: in front of the card, no flicker`);
+        assert.ok(piece.faces > 0.99, `${shape}: seen from the front, not only by its wearer`);
+        if (i) assert.ok(piece.front > card.front + 0.001, `${shape}: in front of the card, no flicker`);
         mesh.getColorAt(i, color);
-        assert.equal(color.getHexString(), 'fbfbf8', shape);
-        parts.push([piece.x - card.x, piece.y - card.y, scale.x, scale.y, piece.turn.z].map((v) => v.toFixed(3)).join());
+        colors.push(color.getHexString());
+        painted.push({ points: piece.corners.map((v) => [(v.x - card.x) / square, (v.y - card.y) / square] as const), white: color.getHexString() === 'fbfbf8' });
       }
-      silhouettes.add(`${near}:${parts.join(';')}`);
+      assert.deepEqual([...new Set(colors)], inverse ? ['fbfbf8', '3b82e6'] : ['3b82e6', 'fbfbf8'], shape);
+      const picture = pictureOf(painted);
+      assert.equal(inverse ? picture.replace(/[#.]/g, (c) => (c === '#' ? '.' : '#')) : picture, PICTURES[shape], `${shape}, near: ${near}`);
+      if (near) {
+        mesh.getColorAt(mesh.count - 1, color);
+        assert.equal(color.getHexString(), '3b82e6', 'the lanyard keeps the colour');
+      }
       mesh.free();
     }
   }
-  assert.equal(silhouettes.size, 2 * Object.keys(BADGE_SHAPES).length);
   assert.ok(widths.false > widths.true * 1.2, JSON.stringify(widths));
+});
+
+test('the shape on the chest stands out from its card by brightness, 3:1, in every colour', () => {
+  for (const [badge, color] of Object.entries(ORG_BADGE_COLOR)) {
+    const ratio = contrastRatio(hexToRgb('#fbfbf8'), hexToRgb(color));
+    assert.ok(ratio >= 3, `${badge}: ${ratio.toFixed(2)}`);
+  }
 });
 
 test('everyone wears the badge of their own position: its colour and its shape', () => {
   const { positions } = officePositionsOf(FIXTURE_ORG_DEMO.members);
   const worn = wornBy([{ id: 'claude' }, { id: 'codex' }, { id: 'nobody' }], positions);
-  assert.deepEqual([...worn], [['claude', { color: '#9b62e0', shape: 'diamond' }], ['codex', { color: '#14938a', shape: 'bars2' }]]);
+  assert.deepEqual([...worn], [['claude', { color: '#9b62e0', look: { shape: 'diamond', inverse: false } }], ['codex', { color: '#14938a', look: { shape: 'bars2', inverse: false } }]]);
   assert.match(readFileSync(new URL('../../src/office3d/scene/ChestBadges.tsx', import.meta.url), 'utf8'), /wornBy\(people, positions\)[\s\S]*setWearers\(wearers\)/);
 });
 

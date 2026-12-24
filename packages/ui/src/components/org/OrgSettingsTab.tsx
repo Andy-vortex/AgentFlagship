@@ -12,7 +12,7 @@ import { EnforceDialog } from './EnforceDialog';
 import { OrgChart } from './OrgChart';
 import { PositionEditor } from './PositionEditor';
 import {
-  addPosition, applyPreset, assignPosition, canAddPosition, draftAfterSave, draftOf, holdersOf, isDirty, limitsChanged, newPositionId, placeOf, presetLosses,
+  addPosition, applyPreset, assignPosition, canAddPosition, draftAfterSave, draftOf, draftShapes, holdersOf, isDirty, limitsChanged, newPositionId, placeOf, presetLosses,
   problemsOf, requestOf, restrictionCount, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
 import { ORG_TEXT, orgText, presetWarning } from './orgText.ts';
@@ -104,6 +104,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
 
   // An untouched page follows the saved data; a touched one keeps the user's edits (see `elsewhere`).
   const draft = held ?? draftOf(org);
+  const shapes = draftShapes(draft, org);
   const dirty = held !== null && isDirty(held, org);
   const elsewhere = dirty && draft.revision !== org.revision;
   const problems = problemsOf(draft);
@@ -246,7 +247,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
                     className={`w-full px-2 py-1.5 rounded-md border text-left cursor-pointer transition-colors ${active ? 'bg-ao-elevated border-ao-hairline' : 'border-transparent hover:bg-ao-hover'}`}
                   >
                     <span className="flex items-center gap-2">
-                      <PositionMark position={p} />
+                      <PositionMark position={{ badge: p.badge, badgeShape: shapes.get(p.id)! }} />
                       <span className={`min-w-0 flex-1 truncate text-ao-body ${active ? 'font-medium text-ao-primary' : 'text-ao-secondary'}`}>{p.name.trim() || '未命名'}</span>
                       {shown.some((x) => x.positionId === p.id) && <AlertCircle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0" aria-label="有要改的地方" />}
                     </span>
@@ -264,12 +265,12 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
             <Plus className="w-3 h-3" aria-hidden="true" />新建职位
           </button>
         </div>
-        <PositionEditor key={selected.id} draft={draft} position={selected} problems={shown} enforced={org.enforced} nameOf={nameOf} onChange={edit} />
+        <PositionEditor key={selected.id} draft={draft} position={selected} badgeShape={shapes.get(selected.id)!} problems={shown} enforced={org.enforced} nameOf={nameOf} onChange={edit} />
       </section>
 
       <section aria-label="谁担任什么职位" className="pt-4 border-t border-ao-hairline">
         <h3 className="text-ao-body font-medium text-ao-primary">谁担任什么职位</h3>
-        <p className="text-ao-caption text-ao-muted">{words.withoutPosition}</p>
+        <p data-testid="org-no-position-note" className="text-ao-body text-ao-secondary">{words.withoutPosition}</p>
         <ul className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-1.5">
           {people.map((id) => {
             const name = memberName(id);
@@ -292,7 +293,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
         </ul>
       </section>
 
-      <OrgChart enforced={org.enforced} draft={draft} people={people} agents={agents} nameOf={nameOf} onChange={edit} />
+      <OrgChart enforced={org.enforced} draft={draft} shapes={shapes} people={people} agents={agents} nameOf={nameOf} onChange={edit} />
 
       <section aria-label="全公司规则" className="pt-4 border-t border-ao-hairline">
         <h3 className="text-ao-body font-medium text-ao-primary">全公司规则</h3>

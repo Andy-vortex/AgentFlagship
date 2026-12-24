@@ -7473,6 +7473,10 @@ components:
                 - "pink"
                 - "gold"
             - type: "null"
+        badgeShape:
+          anyOf:
+            - type: "null"
+            - type: "number"
         departmentName:
           anyOf:
             - type: "null"
@@ -7493,6 +7497,7 @@ components:
         - "positionName"
         - "rank"
         - "badge"
+        - "badgeShape"
         - "departmentName"
         - "reportsTo"
     OrgMemberInput:
@@ -7566,6 +7571,8 @@ components:
           type: "number"
         isPreset:
           type: "boolean"
+        badgeShape:
+          type: "number"
         createdAt:
           type: "number"
         updatedAt:
@@ -7580,6 +7587,7 @@ components:
         - "payMultiplierPct"
         - "sortOrder"
         - "isPreset"
+        - "badgeShape"
         - "createdAt"
         - "updatedAt"
     OrgPositionInput:

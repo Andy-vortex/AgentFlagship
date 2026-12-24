@@ -131,6 +131,8 @@ export class PageElement extends PageNode {
   get inert() { return this.hasAttribute('inert'); }
   set inert(on: boolean) { if (on) { this.setAttribute('inert', ''); if (page.active && this.contains(page.active)) page.active = null; } else this.removeAttribute('inert'); }
   get tabIndex() { return Number(this.getAttribute('tabindex') ?? (['button', 'textarea', 'input'].includes(this.localName) ? 0 : -1)); }
+  /** Of a select, enough for React to mark the chosen one. */
+  get options() { return this.querySelectorAll('option').map((o) => ({ value: o.getAttribute('value') ?? o.textContent, selected: false, defaultSelected: false, disabled: false })); }
   getClientRects() { return [{}]; }
   getBoundingClientRect() { return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
   matches(selectors: string) { return selectors.split(',').some((s) => fits(this, s)); }

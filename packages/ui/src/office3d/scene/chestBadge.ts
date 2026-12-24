@@ -1,11 +1,11 @@
 // The position badge on a person's chest (block U16): a card in the position's colour with the position's shape in
-// white (org/badgeShapes.ts), on a lanyard. The shape tells the position, the colour only helps; from afar the card
-// is larger and the lanyard goes. All badges are one InstancedMesh of one flat square, so they cost one draw call however many
-// people wear one, none to the shadow pass, and nothing at all when nobody has a position. Drawn with the shader
-// program of the desk screens, like the confetti: no program of its own. Cosmetic: what is worn comes from
+// white, or the other way round (org/badgeShapes.ts), on a lanyard. The shape tells the position, the colour only
+// helps; from afar the card is larger and the lanyard goes. All badges are one InstancedMesh of one flat square, so
+// they cost one draw call however many people wear one, none to the shadow pass, and nothing at all when nobody has a
+// position. Drawn with the shader program of the desk screens, like the confetti: no program of its own. Cosmetic: what is worn comes from
 // logic/positions.ts and says nothing about what a member may do. test/office3d/chestBadge.test.ts.
 import * as THREE from 'three';
-import { BADGE_SHAPES, type BadgeShape } from '../../org/badgeShapes.ts';
+import { BADGE_SHAPES, type BadgeLook, type BadgeShape } from '../../org/badgeShapes.ts';
 import { GLOW_ATTRIBUTE, screenMaterial } from './instancing.ts';
 
 /** Where the card hangs at bind pose, the same height on every character (they share one skeleton). */
@@ -111,13 +111,13 @@ const DRAWINGS = Object.fromEntries((Object.keys(BADGE_SHAPES) as BadgeShape[]).
 /** The most squares one badge takes: the budget of a full office counts on it (scripts/verify-office3d-perf.mjs). */
 export const MOST_PIECES = Math.max(...Object.values(DRAWINGS).map((d) => d.near.length));
 
-export interface Worn { color: string; shape: BadgeShape }
+export interface Worn { color: string; look: BadgeLook }
 
 /** What everyone on screen wears: the badge of their own position; nobody without one is in it. */
-export function wornBy(people: readonly { id: string }[], positions: ReadonlyMap<string, { badgeColor: string; badgeShape: BadgeShape }>): Map<string, Worn> {
+export function wornBy(people: readonly { id: string }[], positions: ReadonlyMap<string, { badgeColor: string; badgeLook: BadgeLook }>): Map<string, Worn> {
   return new Map(people.flatMap(({ id }) => {
     const position = positions.get(id);
-    return position ? [[id, { color: position.badgeColor, shape: position.badgeShape }] as const] : [];
+    return position ? [[id, { color: position.badgeColor, look: position.badgeLook }] as const] : [];
   }));
 }
 
@@ -170,7 +170,7 @@ export class BadgeMesh extends THREE.InstancedMesh<THREE.BufferGeometry, THREE.M
     let n = 0;
     let who = '';
     const drawn: string[] = [];
-    for (const [id, { color, shape }] of this.wearers) {
+    for (const [id, { color, look: { shape, inverse } }] of this.wearers) {
       const chest = this.room.chests.get(id);
       if (!chest || n + MOST_PIECES > this.instanceMatrix.count) continue;
       const { near, far, colors } = DRAWINGS[shape];
@@ -178,7 +178,9 @@ export class BadgeMesh extends THREE.InstancedMesh<THREE.BufferGeometry, THREE.M
       chest.bone.updateWorldMatrix(true, false);
       pieces.forEach((piece, i) => {
         this.setMatrixAt(n + i, this.m.multiplyMatrices(chest.bone.matrixWorld, chest.front).multiply(piece));
-        drawn.push(colors[i] ?? color);
+        const plain = colors[i];
+        // Inverse swaps the card with its shape; the lanyard, after them, keeps the colour.
+        drawn.push(inverse && i < far.length ? (plain ? color : WHITE) : plain ?? color);
       });
       who += `${id}:${pieces.length};`;
       n += pieces.length;

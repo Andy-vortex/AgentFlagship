@@ -5,7 +5,7 @@
 import type { OrgMemberView } from '@agent-office/shared';
 import { seatHint } from '@agent-office/shared/org';
 import { ORG_BADGE_COLOR } from '../../org/badges.ts';
-import { badgeShape, type BadgeShape } from '../../org/badgeShapes.ts';
+import { badgeLook, type BadgeLook } from '../../org/badgeShapes.ts';
 import type { SeatInfo } from './officePlan.ts';
 
 export interface MemberPosition {
@@ -14,7 +14,7 @@ export interface MemberPosition {
   /** The badge's colour (#rrggbb): on the chest (block U16), over the head, and on the card. */
   badgeColor: string;
   /** Its shape, drawn wherever the colour is: a position is never told by colour alone. */
-  badgeShape: BadgeShape;
+  badgeLook: BadgeLook;
 }
 
 export interface OfficePositions {
@@ -38,7 +38,7 @@ export function officePositionsOf(members: readonly OrgMemberView[] | null | und
       positions.set(m.agentId, {
         title: m.departmentName ? `${m.positionName} · ${m.departmentName}` : m.positionName,
         badgeColor: ORG_BADGE_COLOR[m.badge ?? 'gray'],
-        badgeShape: badgeShape(m.positionId ?? ''),
+        badgeLook: badgeLook(m.badgeShape ?? 0),
       });
     }
   }
