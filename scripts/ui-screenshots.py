@@ -2062,17 +2062,21 @@ def scene_habit_held(s):
         s.page.route('**/api/world/members/codex', refuse)
         keys = Keyboard(s.page)
 
+        def answered():
+            return s.page.expect_response(lambda r: r.request.method == 'PATCH')
+
         def held(field, told):
             for says_so in (True, False):
                 sent.clear()
                 field.focus()
-                keys.down('Enter')
+                with answered():
+                    keys.down('Enter')
                 expect(told).to_be_visible()  # the refusal is on the page: the form could be sent again
                 keys.keep('Enter', says_so)
                 keys.up('Enter')
                 assert len(sent) == 1, (says_so, sent)
-            keys.tap('Enter')
-            expect(told).to_be_visible()
+            with answered():
+                keys.tap('Enter')
             assert len(sent) == 2, ('pressed again', sent)
 
         open_view(s, '3d')
