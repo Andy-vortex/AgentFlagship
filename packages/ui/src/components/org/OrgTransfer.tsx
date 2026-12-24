@@ -223,6 +223,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
         })}
         <section aria-label="导入后的体检" className="space-y-1.5">
           <h3 className="text-ao-body font-medium text-ao-primary">导入后的体检</h3>
+          <p data-testid="org-import-findings-if" className="text-ao-body text-ao-secondary">{ORG_TEXT.importFindings}</p>
           {pay.some((row) => row.subject === 'member') && <p data-testid="org-import-findings-note" className="text-ao-body text-ao-secondary">{PAY_TEXT.findings}</p>}
           {diagnostics.length === 0 && <p className="text-ao-body text-ao-secondary">没有发现问题。</p>}
           {diagnostics.map((d, i) => (

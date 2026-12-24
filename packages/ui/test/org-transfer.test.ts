@@ -103,6 +103,9 @@ test('transfer: the preview claims nothing that holds only while limits are in e
   assert.match(ORG_TEXT.importDuties, /导入后只作记录；以后限制生效了，会写进成员收到的说明里/);
   const shown = ['OrgTransfer.tsx', 'orgImport.ts', 'orgPay.ts'].map((file) => readFileSync(new URL(`../src/components/org/${file}`, import.meta.url), 'utf8')).join('');
   assert.match(shown, /tick\('duties', ORG_TEXT\.importDuties\)/);
+  // The findings speak as if the limits held ("every task will be blocked"), so the condition stands above them.
+  assert.match(ORG_TEXT.importFindings, /^假如以后让限制生效/);
+  assert.match(shown, /导入后的体检<\/h3>\s*<p [^>]*>\{ORG_TEXT\.importFindings\}<\/p>/);
   assert.doesNotMatch(shown, /由程序强制执行|会写进成员|做不到就拒绝|总设置/);
 });
 

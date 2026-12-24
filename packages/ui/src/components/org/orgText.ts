@@ -24,6 +24,7 @@ export const ORG_TEXT = {
   importStaysOff: `导入后，职位限制还是关着的（未生效）。${IMPORT_LATER}`,
   importTurnsOff: `职位限制现在是已生效；导入后会关掉（未生效），要再打开得你自己来。${IMPORT_LATER}`,
   importDuties: '职责文字我都看过了（导入后只作记录；以后限制生效了，会写进成员收到的说明里）',
+  importFindings: '假如以后让限制生效，会是下面这样；现在不会拦住任何事。',
   imported: '已导入。职位限制：未生效。',
 } as const;
 
