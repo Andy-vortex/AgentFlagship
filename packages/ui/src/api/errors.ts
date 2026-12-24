@@ -246,6 +246,9 @@ export const ACTION_LABELS = {
   loadCatalog: '加载商店',
   loadOrg: '加载组织架构',
   saveOrg: '保存组织架构',
+  exportOrg: '导出组织架构',
+  checkOrgFile: '核对导入文件',
+  importOrg: '导入组织架构',
 } as const;
 export type ActionId = keyof typeof ACTION_LABELS;
 

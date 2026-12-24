@@ -589,6 +589,102 @@ def scene_org_real(s):
     run_scene(s, 'settings-org-real', body, allow=[('PUT', '/api/org')])
 
 
+def scene_org_transfer(s):
+    """R2b, on the real kernel: a refused file, the preview of an import (nothing is saved before the yes), the import
+    and what the page says afterwards; the export file goes back in unchanged."""
+    def body(scene):
+        def choose(value):
+            raw = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
+            tid(s, 'org-import-file').set_input_files({'name': '别人的架构.json', 'mimeType': 'application/json', 'buffer': raw})
+
+        def saved():
+            with s.page.expect_download() as d:
+                tid(s, 'org-export').click()
+            assert d.value.suggested_filename == 'agentflagship-org.json', d.value.suggested_filename
+            return json.loads(Path(d.value.path()).read_bytes())
+
+        def changed(file):
+            staff = next(p for p in file['positions'] if p['id'] == 'pos.staff')
+            staff['grants'].update(canSupervise=True, writeScope=[], maxAttempts=None)
+            staff['duties'].update(summary='接活干活，听部门经理安排', items=['先看懂再动手', '改完自己先跑一遍检查，跑不过的不要交'])
+            file['positions'] = [p for p in file['positions'] if p['id'] != 'pos.director']
+            file['positions'].append({**staff, 'id': 'pos_0123456789abcdef', 'name': '复核员', 'sortOrder': 9,
+                                      'grants': {**staff['grants'], 'canReview': True, 'writeScope': ['src/ui/', 'docs/'], 'roles': []}})
+            file['rules']['reviewerOutranks'] = True
+            file['departments'] = [{'id': 'dept_0123456789abcdef', 'name': '前端部', 'sortOrder': 0}]
+            file['members'] = [{'agentId': 'codex', 'positionId': 'pos_0123456789abcdef', 'departmentId': 'dept_0123456789abcdef',
+                                'reportsTo': '~user', 'personalDuty': '看管接口', 'limits': {'maxTasksPerRun': 2}}]
+            return file
+
+        open_org(s)
+        original = saved()
+        assert original['format'] == 'agentflagship-org-v1' and 'enforced' not in original, original
+        choose({**original, 'enforced': True})
+        expect(tid(s, 'org-transfer-problem')).to_contain_text('没有改动任何内容')
+        tid(s, 'org-transfer-problem').scroll_into_view_if_needed()
+        each_theme(s, lambda theme: s.shot(scene, f'settings-org-transfer-refused-{theme}-1440'))
+        close_org(s)
+
+        def open_():
+            open_org(s)
+            choose(changed(json.loads(json.dumps(original))))
+            expect(s.page.get_by_role('dialog', name='核对要导入的组织架构')).to_be_visible()
+            expect(s.page.get_by_role('region', name='将要改动的内容')).to_be_focused()
+            expect(tid(s, 'org-import-confirm')).to_be_disabled()
+
+        def close():
+            s.page.keyboard.press('Escape')
+            expect(tid(s, 'org-import-dialog')).to_have_count(0)
+            expect(tid(s, 'org-import')).to_be_visible()
+            close_org(s)
+        panel_matrix(s, scene, 'settings-org-transfer', open_, close)
+
+        # From the keyboard alone: scroll through it, tick both, confirm.
+        open_()
+        changes = tid(s, 'org-import-changes')
+        s.page.keyboard.press('End')
+        s.page.wait_for_timeout(600)
+        assert changes.evaluate('e => e.scrollTop') > 0
+        each_theme(s, lambda theme: s.shot(scene, f'settings-org-transfer-end-{theme}-1440'))
+        expect(changes.get_by_role('article', name='删除：总监')).to_have_count(1)
+        expect(changes.get_by_role('article', name='新增：复核员')).to_have_count(1)
+        expect(tid(s, 'org-import-change-pos.staff').get_by_test_id('org-import-field-grants.canSupervise')).to_have_attribute('data-wider', 'true')
+        for name in ('duties', 'permissions'):
+            s.page.keyboard.press('Tab')
+            expect(tid(s, 'org-import-seen-' + name)).to_be_focused()
+            expect(tid(s, 'org-import-confirm')).to_be_disabled()
+            s.page.keyboard.press('Space')
+        with s.page.expect_response(lambda r: r.url.endswith('/api/org/import')) as done:
+            s.page.keyboard.press('Tab')
+            s.page.keyboard.press('Tab')
+            expect(tid(s, 'org-import-confirm')).to_be_focused()
+            s.page.keyboard.press('Enter')
+        org = done.value.json()
+        assert done.value.status == 200 and org['enforced'] is False, org
+        expect(tid(s, 'org-import-dialog')).to_have_count(0)
+        expect(tid(s, 'org-save-bar')).to_contain_text('已导入。职位限制：未生效。')
+        expect(tid(s, 'org-enforcement')).to_contain_text('职位限制：未生效')
+        expect(tid(s, 'org-member-codex')).to_have_value('pos_0123456789abcdef')
+        s.shot(scene, 'settings-org-transfer-done-light-1440')
+
+        # The exported file of now changes nothing; the first one brings the start back for the scenes after this one.
+        choose(saved())
+        expect(tid(s, 'org-import-dialog')).to_contain_text('和现在的组织架构一样')
+        expect(tid(s, 'org-import-confirm')).to_be_disabled()
+        tid(s, 'org-import-cancel').click()
+        expect(tid(s, 'org-import-dialog')).to_have_count(0)
+        choose(original)
+        for name in ('duties', 'permissions'):
+            tid(s, 'org-import-seen-' + name).check()
+        tid(s, 'org-import-confirm').click()
+        expect(tid(s, 'org-import-dialog')).to_have_count(0)
+        assert saved() == original
+        close_org(s)
+    run_scene(s, 'settings-org-transfer', body, allow=[('POST', '/api/org/check'), ('POST', '/api/org/import')],
+              # The refused file is a 400, which the browser logs.
+              console_ok=lambda c: c[2].endswith('/api/org/check') and '400' in c[1])
+
+
 def scene_org(s):
     """R12: the organization page on the page's own fake service (page switch __AO_ORG_FIXTURE__ = 'demo')."""
     def body(scene):
@@ -2751,6 +2847,11 @@ with sync_playwright() as api:
             scene_shop_find(found)
             found.close()
 
+        # First: it wants the organization as after an upgrade, and leaves it so.
+        if not only or 'settings-org-transfer' in only:
+            bare = Shots(browser, advice, None, clock, 'org-transfer'); pages.append(bare)
+            scene_org_transfer(bare)
+            bare.close()
         if not only or 'settings-org-real' in only:
             bare = Shots(browser, advice, None, clock, 'org-real'); pages.append(bare)
             scene_org_real(bare)
