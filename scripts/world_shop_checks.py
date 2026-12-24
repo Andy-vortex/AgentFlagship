@@ -1163,20 +1163,54 @@ def finding(s, out):
 
 
 # The office has a plan for every half minute; a page with this stays in the one it opened in (at noon, `fixed_day`): whoever is
-# on the way arrives, and nobody sets out again, however long the machine takes. Timers run on. And the picture quality stays the
+# on the way arrives, and nobody sets out again, however long the machine takes. Timers run on until `__timers.hold()` (below). And the picture quality stays the
 # one it opened with (the switch for that, logic/demoTeam.ts): at the lowest step, which a slow machine gets to within a minute or
 # so, pets lie in their baskets, and the one that the camera had just gone to would be home at once.
 SAME_HALF_MINUTE = """(() => { window.__AO_OFFICE3D_BENCH__ = true; const Ours = Date, last = Ours.now() + 29000;
   window.Date = class extends Ours { constructor(...a) { if (a.length) super(...a); else super(window.Date.now()); }
     static now() { return Math.min(Ours.now(), last); } }; })();"""
 
-# The words over the pet's head stay for 2.6 seconds, whatever the machine does with them. So they are measured by the page itself,
-# in the moment they are put there: this is set up before anything is pressed. __words: how big they are and what is said for a
+# The timers of the page (setTimeout), by its clock instead of the machine's: from hold() on no time passes for those set from then
+# on, but what pass(ms) lets pass, and pass() is over when ten pictures later whatever they did is on the page. go(): the machine's again.
+HELD_TIMERS = """(() => {
+  const set = window.setTimeout.bind(window), clear = window.clearTimeout.bind(window), left = new Map();
+  let held = false, now = 0, next = 1e9;
+  const fire = (id) => { const { run, args } = left.get(id); left.delete(id); run(...args); };
+  window.setTimeout = (run, ms, ...args) => {
+    if (!held) return set(run, ms, ...args);
+    left.set(++next, { run, args, due: now + (ms >= 0 && ms < 2 ** 31 ? Number(ms) : 0) });  // the browser takes any other for none
+    return next;
+  };
+  window.clearTimeout = (id) => { if (!left.has(id)) return clear(id); clear(left.get(id).real); left.delete(id); };
+  window.__timers = {
+    hold: () => { held = true; },
+    pass: async (ms) => {
+      const end = now + ms;
+      for (;;) {
+        const [id, first] = [...left].filter(([, t]) => !t.real && t.due <= end).sort((a, b) => a[1].due - b[1].due || a[0] - b[0])[0] ?? [];
+        if (!first) break;
+        now = Math.max(now, first.due);
+        fire(id);
+      }
+      now = end;
+      for (let n = 0; n < 10; n++) await new Promise((done) => requestAnimationFrame(done));
+    },
+    go: () => { held = false; for (const [id, t] of left) t.real = set(() => fire(id), t.due - now); },
+    real: { set, clear },
+  };
+})();"""
+
+# How long the words over the pet's head stay, in ms: SAID_MS of packages/ui/src/office3d/ui/PetKeys.tsx. `see_the_pet` looks a
+# tenth of a second before and after, so whoever changes the one has to change the other.
+WORDS_STAY = 2600
+
+# The words over the pet's head are measured by the page itself, in the moment they are put there: this is set up before anything is pressed. __words: how big they are and what is said for a
 # screen reader at that moment; null once it was said and is gone again and no such words were over the pet, or nothing came.
 WATCH_WORDS = """() => { window.__words = new Promise((done) => {
   const view = document.querySelector('[data-testid=office3d]');
   let told = false;
-  const end = (what) => { watch.disconnect(); clearTimeout(guard); done(what); };
+  const { set, clear } = window.__timers.real;
+  const end = (what) => { watch.disconnect(); clear(guard); done(what); };
   const look = () => {
     const said = view.querySelector('[data-testid=office3d-pet-said]')?.textContent ?? '', tag = view.querySelector('[data-testid=office3d-pet-tag]');
     if (tag?.style.transform && tag.style.visibility !== 'hidden' && said && tag.textContent === said) {
@@ -1186,9 +1220,13 @@ WATCH_WORDS = """() => { window.__words = new Promise((done) => {
     if (said) told = true;
     else if (told) end(null);
   };
-  const watch = new MutationObserver(look), guard = setTimeout(() => end(null), 20000);
+  const watch = new MutationObserver(look), guard = set(() => end(null), 20000);
   watch.observe(view, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style'] });
 }); }"""
+
+# Whether the words said for a screen reader are over the pet.
+WORDS_THERE = """() => { const at = (name) => document.querySelector(`[data-testid=office3d-pet-${name}]`)?.textContent ?? '';
+  return at('said') !== '' && at('tag') === at('said'); }"""
 
 # Where the pet is once it and the camera stand still: its name is over it as long as its key has the focus. With the size of the
 # words: all that they and the pet below them cover, with the shop and the view at the same moment. A pet is not in the page
@@ -1222,12 +1260,12 @@ def see_the_pet(browser, url, tmp, out):
             {'taskId': f'see-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-see'} for n in range(1200)]})
         for n, item in enumerate(('room.open-plan', 'room.lounge', 'facility.pet-corner', 'pet.corgi')):
             world.call('POST', '/api/world/purchases', {'itemId': item, 'payer': {'kind': 'treasury'}, 'requestId': f'see-buy-{n:03d}'})
-        s = Shop(browser, url, tmp, world, width=1440, script=SAME_HALF_MINUTE)
+        s = Shop(browser, url, tmp, world, width=1440, script=SAME_HALF_MINUTE + HELD_TIMERS)
         page = s.page
         try:
             s.tid('view-tab-3d').click()
             expect(s.tid('office3d-shop-btn')).to_be_visible(timeout=20000)
-            expect(s.tid('office3d-pet-key')).to_have_count(1, timeout=20000)
+            expect(s.tid('office3d-pet-key')).to_have_count(1)
             view, note = s.tid('office3d'), s.tid('office3d-camera-note')
             width = "document.querySelector('[data-testid=office3d]').clientWidth"
 
@@ -1248,7 +1286,7 @@ def see_the_pet(browser, url, tmp, out):
                 window = view_of(wide)
                 view.focus()
                 page.keyboard.press('0')  # from the whole room, so that `free` below is said at the end of the way to the pet
-                expect(view).to_have_attribute('data-camera-zone', 'home', timeout=20000)
+                expect(view).to_have_attribute('data-camera-zone', 'home')
                 s.open('pet')
                 panel, widen = s.tid('shop-panel'), s.tid('shop-widen')
                 if widen.get_attribute('aria-pressed') == 'false':
@@ -1258,10 +1296,19 @@ def see_the_pet(browser, url, tmp, out):
                 # The camera goes to where the pet is going: it is there already, or it would come into the picture later.
                 assert page.evaluate(PET_STANDS, None), ('the pet does not come to rest', wide)
                 page.evaluate(WATCH_WORDS)
+                page.evaluate('() => window.__timers.hold()')
                 s.item('pet.corgi').get_by_test_id('shop-see').click()
+                let_pass = lambda ms: page.evaluate('(ms) => window.__timers.pass(ms)', ms)
+                let_pass(0)
+                let_pass(1500)  # the pet is stroked a little after the press, when the camera is about there
                 words = page.evaluate('() => window.__words')
                 assert words and '柯基' in words['said'], ('no words over the pet', f'view {wide}, window {window}', words)
-                expect(view).to_have_attribute('data-camera-zone', 'free', timeout=20000)
+                let_pass(WORDS_STAY - 100)
+                assert page.evaluate(WORDS_THERE), ('the words over the pet are gone too soon', f'view {wide}, {WORDS_STAY - 100} ms')
+                let_pass(200)
+                assert not page.evaluate(WORDS_THERE), ('the words over the pet stay too long', f'view {wide}, {WORDS_STAY + 100} ms')
+                page.evaluate('() => window.__timers.go()')
+                expect(view).to_have_attribute('data-camera-zone', 'free')
                 on = 'shop-see' if panel.count() else 'office3d-shop-btn'
                 assert s.focus_is(*((on, 'pet.corgi') if on == 'shop-see' else (on,))), (wide, on, s.focused(), s.focused_item())
                 stands = page.evaluate(PET_STANDS, words)
