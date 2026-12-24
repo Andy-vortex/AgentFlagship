@@ -36,6 +36,7 @@ import { MemberProfileHead } from './MemberProfileHead';
 import { goToShop } from './shopEntry.ts';
 import { CharacterPicker } from './CharacterPicker';
 import { HabitPicker } from './HabitPicker';
+import { usePressGate } from './usePressGate.ts';
 import { habitChoices, habitSource } from './habitSeam.ts';
 
 /** Mounted once in App: renders the panel for whichever member an entry point opened. */
@@ -93,6 +94,9 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirming, setConfirming] = useState(false);
   const savingRef = useRef(false);
+  // One press saves once: after a refusal the form could be sent again under a key that is still down.
+  const formRef = useRef<HTMLFormElement>(null);
+  usePressGate(formRef);
   const mounted = useRef(true);
   const firstFieldRef = useRef<HTMLInputElement>(null);
   const tabRef = useRef<HTMLButtonElement>(null);
@@ -228,7 +232,7 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
             ))}
           </div>
           {/* Unsaved text is kept while another page is looked at; the save row then stays in sight. */}
-          <form onSubmit={(e) => void save(e)} className="flex-1 min-h-0 flex flex-col" noValidate>
+          <form ref={formRef} onSubmit={(e) => void save(e)} className="flex-1 min-h-0 flex flex-col" noValidate>
             {/* key: each page starts at its top. */}
             <div key={tab} data-testid="member-profile-scroll" className="flex-1 min-h-0 overflow-y-auto px-4 py-3 ao-panel-scroll" {...tabs.panel()}>
               {tab === 'growth' ? <MemberGrowthTab agentId={agentId} /> : tab === 'position' ? <MemberPositionTab agentId={agentId} onOpenOrg={openOrg} /> : (

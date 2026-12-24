@@ -127,6 +127,9 @@ export class PageElement extends PageNode {
   getAttribute(name: string) { return this.attributes.get(name) ?? null; }
   hasAttribute(name: string) { return this.attributes.has(name); }
   setAttribute(name: string, value: unknown) { this.attributes.set(name.toLowerCase(), String(value)); }
+  /** What the browser takes it for when nothing says so. */
+  get type() { return this.getAttribute('type') ?? (this.localName === 'button' ? 'submit' : this.localName === 'input' ? 'text' : ''); }
+  set type(type: string) { this.setAttribute('type', type); }
   removeAttribute(name: string) { this.attributes.delete(name.toLowerCase()); }
   get inert() { return this.hasAttribute('inert'); }
   set inert(on: boolean) { if (on) { this.setAttribute('inert', ''); if (page.active && this.contains(page.active)) page.active = null; } else this.removeAttribute('inert'); }
@@ -150,6 +153,8 @@ export class PageElement extends PageNode {
 class PageDocument extends PageNode {
   readonly documentElement = new PageElement('html');
   readonly body = new PageElement('body');
+  /** There, React listens to what is written in a field. */
+  oninput = null;
   constructor() { super(9, '#document'); }
   get defaultView() { return page.window; }
   get ownerDocument() { return null as never; }
@@ -192,7 +197,7 @@ export class User {
     const at = page.document.activeElement;
     if (at.dispatchEvent(new PageEvent('keydown', { key, ...more })) && more.isTrusted !== false) {
       if (at.localName === 'textarea') at.value += key === 'Enter' ? '\n' : key === ' ' ? ' ' : '';
-      else if (at.localName === 'input' && key === 'Enter') at.closest('form')?.dispatchEvent(new PageEvent('submit'));
+      else if (at.localName === 'input' && key === 'Enter') this.send(at.closest('form'));
       else if (at.localName === 'button' && key === 'Enter') this.press(at);
       else if (at.localName === 'button' && key === ' ') this.pressing = at;
     }
@@ -222,7 +227,21 @@ export class User {
     await settle();
   }
 
+  /** Writes in a field, as React hears it. */
+  async write(at: PageElement, text: string) {
+    at.focus();
+    at.value = text;
+    at.dispatchEvent(new PageEvent('input'));
+    await settle();
+  }
+
   private press(at: PageElement) {
-    if (!at.hasAttribute('disabled')) at.dispatchEvent(new PageEvent('click', { detail: 0, button: 0 }));
+    if (at.hasAttribute('disabled')) return;
+    if (at.dispatchEvent(new PageEvent('click', { detail: 0, button: 0 })) && at.localName === 'button' && at.type === 'submit') this.send(at.closest('form'));
+  }
+
+  /** A form whose own button is disabled is not sent. */
+  private send(form: PageElement | null) {
+    if (!form?.querySelectorAll('button').find((b) => b.type === 'submit')?.hasAttribute('disabled')) form?.dispatchEvent(new PageEvent('submit'));
   }
 }
