@@ -1209,12 +1209,10 @@ def scene_furniture(s):
         expect(panel).to_be_visible()
         expect(panel.get_by_text('还没有模型，先放在仓库')).to_have_count(0)
         assert panel.get_by_test_id('office3d-arrange-piece').count() >= 65
-        for _ in range(75):
-            put = panel.get_by_role('button', name='摆上')
-            if put.count() == 0:
-                break
+        put = panel.get_by_role('button', name='摆上')
+        for left in range(put.count() - 1, -1, -1):
             put.first.click()
-            s.page.wait_for_timeout(400)
+            expect(put).to_have_count(left)
         expect(panel.get_by_role('button', name='摆上')).to_have_count(0)
         s.page.get_by_role('button', name='关闭布置').click()
         expect(panel).to_have_count(0)
@@ -2058,6 +2056,32 @@ def gear_looks():
     return [{'agentId': who, 'equipment': dict(zip(('chair', 'monitor', 'deskset'), GEAR[i % 4]))} for i, who in enumerate(sorted(ACCESSORY_TEAM))]
 
 
+def drawn(s, frames=3):
+    """The page drew so many more pictures, however long that takes, and nothing of the 3D view is fading in or out any more."""
+    s.page.evaluate('n => new Promise(done => { const next = () => (n-- > 0 ? requestAnimationFrame(next) : done()); next(); })', frames)
+    s.page.wait_for_function("""() => document.querySelector('[data-testid=office3d]').getAnimations({ subtree: true })
+      .every(a => !(a instanceof CSSTransition) || a.playState !== 'running')""")
+
+
+def go_to(s, key, zone):
+    """The camera sent somewhere by key, and there: the view says where it is once a move has ended."""
+    tid(s, 'office3d').focus()
+    s.page.keyboard.press(key)
+    expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', zone)
+    drawn(s)
+
+
+def stands_still(s, who):
+    """This member stopped walking: the name tag stayed where it is for thirty pictures."""
+    s.page.wait_for_function("""who => new Promise(done => {
+      const at = () => document.querySelector(`[data-testid=desk-tag][data-member="${who}"]`).style.transform;
+      const was = at();
+      let n = 30;
+      const next = () => (at() !== was ? done(false) : n-- > 0 ? requestAnimationFrame(next) : done(true));
+      next();
+    })""", arg=who)
+
+
 def closer(s, turns):
     """So many turns of the wheel in the middle of the 3D view."""
     box = tid(s, 'office3d').locator('canvas').bounding_box()
@@ -2065,7 +2089,7 @@ def closer(s, turns):
         s.page.evaluate("""([x, y]) => document.querySelector('[data-testid=office3d] canvas').dispatchEvent(
           new WheelEvent('wheel', { deltaY: -120, clientX: x, clientY: y, bubbles: true, cancelable: true }))""",
           [box['x'] + box['width'] / 2, box['y'] + box['height'] / 2])
-    s.page.wait_for_timeout(900)
+    drawn(s)
 
 
 def turned(s, dx, dy=0):
@@ -2077,7 +2101,7 @@ def turned(s, dx, dy=0):
     s.page.mouse.move(x + dx / 2, y + dy / 2, steps=4)
     s.page.mouse.move(x + dx, y + dy, steps=4)
     s.page.mouse.up()
-    s.page.wait_for_timeout(600)
+    drawn(s, 60)  # it glides on for a while: of each picture's step 91 % is left in the next
 
 
 def scene_pets(s):
@@ -2103,7 +2127,7 @@ def scene_pets(s):
             expect(tid(s, 'office3d-pet-tag')).to_contain_text(label)
             s.page.keyboard.press('Enter')
             expect(tid(s, 'office3d-pet-said')).not_to_be_empty()
-            s.page.wait_for_timeout(500)
+            s.page.wait_for_timeout(500)  # not for anything to be there: the picture is to show the middle of what the pet does
             s.shot(scene, f'office3d-pets-{kind}-stroked-light-1440')
             expect(tid(s, 'office3d-pet-said')).to_be_empty(timeout=5000)
         # Four that go where they like, and everybody's own desk.
@@ -2130,9 +2154,7 @@ def scene_pet_life(s):
         wings_open(s, 2)
 
     def near_the_bar():
-        tid(s, 'office3d').focus()
-        s.page.keyboard.press('5')
-        s.page.wait_for_timeout(500)
+        go_to(s, '5', 'shop')
         closer(s, 3)
 
     def body(scene):
@@ -2140,24 +2162,22 @@ def scene_pet_life(s):
         near_the_bar()
         for n in range(1, 8):
             s.shot(scene, f'office3d-pet-follow-{n}-light-1440')
-            s.page.wait_for_timeout(700)
-        s.page.wait_for_timeout(3000)
+            s.page.wait_for_timeout(700)  # a film: the time between two pictures of it
+        stands_still(s, 'codex')
         s.shot(scene, 'office3d-pet-follow-there-light-1440')
         # The same from the side and in a full office: no name tag hangs before the shiba.
         turned(s, 260)
         s.shot(scene, 'office3d-pet-follow-turned-light-1440')
         life(scene, {'__AO_OFFICE3D_TEAM__': 20, '__AO_OFFICE3D_PETS__': ['orange-cat', 'corgi', 'shiba', 'tuxedo-cat'], '__AO_OFFICE3D_IDLE_CLOCK__': 1800031500000})
         s.shot(scene, 'office3d-pet-company-home-light-1440')
-        for key in ('1', '4', '5'):
-            tid(s, 'office3d').focus()
-            s.page.keyboard.press(key)
-            s.page.wait_for_timeout(700)
+        for key, zone in (('1', 'desks'), ('4', 'lounge'), ('5', 'shop')):
+            go_to(s, key, zone)
             s.shot(scene, f'office3d-pet-company-{key}-light-1440')
         life(scene, {'__AO_OFFICE3D_TEAM__': 8, '__AO_OFFICE3D_IDLE_CLOCK__': 1800030240000, '__AO_OFFICE3D_PET_LOVERS__': ['cursor', 'codex']})
         near_the_bar()
         for n in range(1, 7):
             s.shot(scene, f'office3d-pet-lover-{n}-light-1440')
-            s.page.wait_for_timeout(1200)
+            s.page.wait_for_timeout(1200)  # a film, as above
         close_stage(s)
         s.page.evaluate('() => { for (const k of ["LEVEL", "PETS", "IDLE_CLOCK", "PET_LOVERS"]) delete window[`__AO_OFFICE3D_${k}__`]; }')
     run_scene(s, 'office3d-pet-life', body, console_ok=world_404)
@@ -2183,12 +2203,13 @@ def scene_pets_bought(s):
             row.get_by_test_id('shop-confirm-buy').click()
             expect(row.get_by_test_id('shop-result')).to_be_visible()
             s.pump()
-        s.page.wait_for_timeout(1500)
+        expect(tid(s, 'office3d-pet-key')).to_have_count(1)
+        drawn(s)
         each_theme(s, lambda theme: s.shot(scene, f'shop-pet-bought-{theme}-1440'))
         tid(s, 'shop-result-see').click()
         expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'free')
         expect(tid(s, 'office3d-pet-said')).to_contain_text('柯基')
-        s.page.wait_for_timeout(700)
+        drawn(s)
         s.shot(scene, 'shop-pet-see-light-1440')
         # In a view this narrow the shop made room for the pet.
         expect(tid(s, 'shop-panel')).to_have_count(0)
@@ -2210,7 +2231,6 @@ def scene_pets_bought(s):
         roster.scroll_into_view_if_needed()
         each_theme(s, lambda theme: s.shot(scene, f'shop-pet-roster-{theme}-1440'))
         s.size(900, 720)
-        s.page.wait_for_timeout(400)
         roster.scroll_into_view_if_needed()
         each_theme(s, lambda theme: s.shot(scene, f'shop-pet-roster-{theme}-900'))
         s.size(1440, 900)
@@ -2223,25 +2243,21 @@ def scene_pets_bought(s):
             expect(tid(s, 'office3d-pet-key')).to_have_count(6)
             for kind in ('goldfish', 'parrot'):
                 expect(s.page.locator(f'[data-testid=office3d-pet-key][data-pet="{kind}"]')).to_have_count(1)
-            tid(s, 'office3d').focus()
-            s.page.keyboard.press('4')
-            s.page.wait_for_timeout(900)
+            go_to(s, '4', 'lounge')
             s.shot(scene, f'office3d-pets-day-{day + 1}-light-1440')
         s.page.evaluate('() => { delete window.__AO_OFFICE3D_IDLE_CLOCK__; }')
         # A small team, so that the lap is plain to see: gemini stands at the board, claude sits at the desk.
         close_stage(s)
         s.page.evaluate('() => { window.__AO_OFFICE3D_TEAM__ = 3; }')
         open_3d(s)
-        for who, zone in (('gemini', '2'), ('claude', '1')):
-            tid(s, 'office3d').focus()
-            s.page.keyboard.press(zone)
-            s.page.wait_for_timeout(900)
+        for who, zone in (('gemini', ('2', 'board')), ('claude', ('1', 'desks'))):
+            go_to(s, *zone)
             closer(s, 4)
             s.world.call('POST', '/__fixture/pay', {'runId': f'run-lap-{who}', 'salaries': [
                 {'taskId': f'lap-{who}', 'agentId': who, 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-pets'}]})
             s.pump()
             for n in range(1, 17):
-                s.page.wait_for_timeout(400)
+                s.page.wait_for_timeout(400)  # a film, as above
                 s.shot(scene, f'office3d-pets-payday-{who}-{n:02}-light-1440')
         expect(tid(s, 'office3d-pet-key')).to_have_count(6)
         s.page.reload()
@@ -2275,9 +2291,7 @@ def scene_executive_desk(s):
             expect(row.get_by_test_id('shop-result')).to_contain_text('已经用上了')
             s.pump()
             s.page.get_by_role('button', name='关闭商店').click()
-            tid(s, 'office3d').focus()
-            s.page.keyboard.press('0')
-            s.page.wait_for_timeout(900)
+            go_to(s, '0', 'home')
             wings_key_shot(s, scene, '8', 'executive', f'executive-desk-{item}-light-1440')
             # From the other side, past the bookcase.
             turned(s, 230)
