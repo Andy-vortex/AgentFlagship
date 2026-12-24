@@ -26,7 +26,7 @@
     {
       "method": "PATCH",
       "path": "/api/world/members/{agentId}",
-      "description": "Changes the fields present of a member's profile; displayName or characterKey null restores the default. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet.",
+      "description": "Changes the fields present of a member's profile; displayName or characterKey null restores the default. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase and habit 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet.",
       "pathParameters": [{ "name": "agentId", "type": "string" }],
       "requestBody": "UpdateMemberProfileRequest",
       "responses": { "200": "MemberProfileResponse" },

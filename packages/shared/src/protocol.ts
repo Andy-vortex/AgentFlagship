@@ -129,6 +129,11 @@ export interface PlanPayload {
   skillName?: string;
   /** 本次规划生效的前置技能名称列表 */
   prerequisiteSkills?: string[];
+  /** 只有本地文件夹项目的方案才有：批准后成果会写回用户自己的文件夹。项目登记读不到时也按它处理 */
+  targetKind?: 'localFolder';
+  /** 这个文件夹的名字和完整路径 */
+  targetName?: string;
+  targetPath?: string;
   /** 完善后的 Markdown 技术执行方案书 */
   planMarkdown: string;
   /** 拆解后的子任务清单 */

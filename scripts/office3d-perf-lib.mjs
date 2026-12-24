@@ -121,8 +121,17 @@ export function differs(base, now) {
   return [...new Set(problems)];
 }
 
-/** How many pieces of furniture stand in a room follows the catalog: any number but 0 is N in the list of scenes. */
-const anyPieces = name => name.replace(/\b[1-9]\d* pieces\b/, 'N pieces');
+/**
+ * How many pieces of furniture stand in a furnished room follows the catalog: any number but 0 is N in the list of
+ * scenes. Not at its fullest: the script asks for 80 pieces there, so another number is another scene.
+ */
+const anyPieces = name => name.replace(/^(L\d+) [1-9]\d* pieces\b/, '$1 N pieces');
+
+/** The office at its fullest (level 6, every facility, 80 pieces): the one scene with triangles of its own in the budget file. */
+const FULLEST = 'L6 at its fullest, 80 pieces';
+const capsOf = (name, budget) => name.startsWith('L6 at its fullest, ')
+  ? { ...budget, limits: { ...budget.limits, mainTriangles: budget.crowded.mainTriangles } }
+  : budget;
 
 /** The places the camera can go to on each level; while coming closer every one of them is a scene. */
 const ZONES = {
@@ -162,9 +171,11 @@ export const SCENES = [
     ...closer(level, `L${level} N pieces, full dress and decor, coming closer`, true),
     `L${level} N pieces, full dress and decor, one person selected`,
   ]),
+  ...closer(6, `${FULLEST}, coming closer`, true),
+  FULLEST,
   'baseline after 30 outfits',
   'baseline after 30 decors',
-  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished'].map(page => `page (${page})`),
+  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'fullest'].map(page => `page (${page})`),
 ];
 
 /** What is missing from `names` and what is too many, in any order; a name that is there twice is one too many. */
@@ -182,7 +193,7 @@ export function compareScenes(expected, names) {
 export function reportScenes(report, budget) {
   const scenes = [];
   const note = (name, problems) => scenes.push({ name, problems });
-  const overCaps = values => checkBudget(values, budget).failures;
+  const overCaps = (values, caps = budget) => checkBudget(values, caps).failures;
   const { baseline: { mount, people }, worst } = report;
 
   note(`${report.frame.people} people`, overCaps(measuredValues(report.frame, report.gpuBytesEstimate)));
@@ -204,7 +215,7 @@ export function reportScenes(report, budget) {
   }
 
   for (const c of worst.cases) {
-    const problems = overCaps(c.values);
+    const problems = overCaps(c.values, capsOf(c.name, budget));
     // Furniture that is in the world but not in the picture would leave the count as in the same room without any.
     const level = /^(L\d+) \d+ pieces, full dress and decor$/.exec(c.name)?.[1];
     const bare = level && worst.cases.find(other => other.name === `${level} full dress and decor`);

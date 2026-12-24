@@ -126,17 +126,26 @@ test('office3d perf: every scene prints its start and its time, also when it fai
 // ── The verdict: made from the report alone ──
 
 const budget = JSON.parse(readFileSync(new URL('./office3d-budget.json', import.meta.url), 'utf8'));
-/** Caps may come down, never up; going up needs a reason and a change here. Other keys of the file are not looked at. */
+/** Caps may come down, never up; going up needs a reason and a change here. Of the rest of the file only `crowded` is looked at. */
 const HIGHEST_CAPS = { mainCalls: 160, shadowCalls: 100, mainTriangles: 45000, geometries: 120, textures: 34, programs: 16, textureBytes: 12582912 };
+/** The office at its fullest has triangles of its own; everything else there is under the caps above. */
+const HIGHEST_CROWDED = { mainTriangles: 90000 };
 
 test('office3d perf: no cap is higher than it was', () => {
   for (const [key, highest] of Object.entries(HIGHEST_CAPS)) {
     assert.equal(typeof budget.limits[key], 'number', `${key} has a cap`);
     assert.ok(budget.limits[key] <= highest, `${key}: cap ${budget.limits[key]} is above ${highest}`);
   }
+  const { about, ...crowded } = budget.crowded;
+  assert.equal(typeof about, 'string');
+  assert.deepEqual(Object.keys(crowded), Object.keys(HIGHEST_CROWDED), 'no other cap of its own');
+  assert.equal(typeof crowded.mainTriangles, 'number');
+  assert.ok(crowded.mainTriangles <= HIGHEST_CROWDED.mainTriangles, `crowded: cap ${crowded.mainTriangles} is above ${HIGHEST_CROWDED.mainTriangles}`);
 });
 
-const caps = { limits: HIGHEST_CAPS };
+const caps = { limits: HIGHEST_CAPS, crowded: HIGHEST_CROWDED };
+const FULLEST = 'L6 at its fullest, 80 pieces';
+const capOf = (name, key) => (name.startsWith(FULLEST) && HIGHEST_CROWDED[key]) || HIGHEST_CAPS[key];
 const held = (over = {}) => ({ geometries: 40, textures: 20, programs: 12, glPrograms: 12, leftoverPrograms: 2, shadowsOn: true, ...over });
 /** A report as the script writes it, every number well within its cap; the scenes are written out here a second time on purpose. */
 function goodReport(pieces = 65) {
@@ -157,6 +166,8 @@ function goodReport(pieces = 65) {
     const name = `L${level} ${pieces} pieces, full dress and decor`;
     cases.push({ name, values: values(30000) }, { name: `${name}, coming closer`, values: values(40000), places: [...near, ...party, ...tiles] }, { name: `${name}, one person selected`, values: values(30000) });
   }
+  // More triangles than any other scene may have.
+  cases.push({ name: FULLEST, values: values(60000) }, { name: `${FULLEST}, coming closer`, values: values(80000), places: [...near, ...party, ...zones[6].map(z => 'zone-' + z)] });
   const { textureBytes, ...frame } = values(20000);
   return {
     team: 20,
@@ -167,7 +178,7 @@ function goodReport(pieces = 65) {
       people: { base: held(), steps: [1, 2].flatMap(cycle => [{ cycle, people: 5, counts: held({ geometries: 30 }) }, { cycle, people: 20, counts: held() }]) },
     },
     worst: { cases, changes: ['outfits', 'decors'].map(what => ({ what, turns: 30, before: held({ textureBytes: 5 }), after: held({ textureBytes: 5 }) })) },
-    pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
+    pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'fullest', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
   };
 }
 const judged = (change, report = goodReport()) => { change(report); return judgeReport(report, caps); };
@@ -193,7 +204,7 @@ test('office3d perf: any one scene left out fails and is named, whatever kind it
     assert.deepEqual(judgeReport(report, caps), gone);
     left += 1;
   }
-  assert.equal(left, 2 + 4 + 38 + 2 + 7 + (6 + 10) + (8 + 9 + 11 + 12));
+  assert.equal(left, 2 + 4 + 40 + 2 + 8 + (6 + 10) + (8 + 9 + 11 + 12) + 12);
   // The three that are no part of a list.
   assert.deepEqual(['20 people', 'baseline before unmounting', 'baseline with 20 members'].filter(name => !SCENES.includes(name)), []);
 });
@@ -215,14 +226,25 @@ test('office3d perf: no furniture fails, none standing as well as none in the pi
   }
 });
 
+test('office3d perf: the office at its fullest has exactly 80 pieces, its own triangles and nobody else has them', () => {
+  for (const n of [0, 65, 79, 81]) {
+    const report = goodReport();
+    for (const c of report.worst.cases) if (c.name.startsWith(FULLEST)) c.name = c.name.replace('80', n);
+    const failures = judgeReport(report, caps);
+    assert.ok(failures.includes(`scene not measured: ${FULLEST}`) && failures.includes(`scene not measured: ${FULLEST}, coming closer`), failures.join('\n'));
+  }
+  assert.deepEqual(judged(r => { caseOf(r, 'L6 65 pieces, full dress and decor, coming closer').values.mainTriangles = 45001; }), ['L6 65 pieces, full dress and decor, coming closer: mainTriangles 45001 > 45000']);
+});
+
 test('office3d perf: every number of every scene is held against its cap; the cap itself still passes', () => {
   const names = goodReport().worst.cases.map(c => c.name);
   for (const [key, cap] of Object.entries(HIGHEST_CAPS)) {
     for (const name of names) {
+      const cap = capOf(name, key);
       const over = judged(r => { caseOf(r, name).values[key] = cap + 1; });
       assert.ok(over.includes(`${name}: ${key} ${cap + 1} > ${cap}`), `${name} ${key}: ${over}`);
     }
-    assert.deepEqual(judged(r => { for (const c of r.worst.cases) if (/pieces|closer/.test(c.name) || key !== 'mainTriangles') c.values[key] = cap; }), [], key);
+    assert.deepEqual(judged(r => { for (const c of r.worst.cases) if (/pieces|closer/.test(c.name) || key !== 'mainTriangles') c.values[key] = capOf(c.name, key); }), [], key);
     const first = value => judged(r => { if (key === 'textureBytes') r.gpuBytesEstimate.textures = value; else r.frame[key] = value; });
     assert.deepEqual(first(cap + 1), [`20 people: ${key} ${cap + 1} > ${cap}`]);
     assert.deepEqual(first(cap), []);

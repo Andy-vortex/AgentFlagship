@@ -82,7 +82,7 @@ Once the HTTP server listens, the kernel publishes one message:
 | `uploads/<sessionId>/<attachmentId>_<name>` | 0700 dirs / 0600 files | chat attachments |
 | `mcp/supervisor-mcp.json` | see open-questions.md | MCP client config that points supervisor CLIs at `--mcp-stdio` |
 | `skills/*.md`, `skills/.seeded-defaults.json` | not tightened | skill library and seeded defaults |
-| `local/<id>/` | 0700 dir | internal copy of a local folder project: `mirror/` (a private Git repository holding a copy of the user's files) and `report.json` (the last import report). `DELETE /api/local-projects/{id}` removes the folder |
+| `local/<id>/` | 0700 dir | internal copy of a local folder project: `mirror/` (a private Git repository holding a copy of the user's files) and `report.json` (the last import report). A write-back adds `journal/<id>/` (the one being carried out: its journal and both contents of every file), `history/<id>/` (the same, kept for an undo: 20 per project, 30 days), `replaced/<id>/` (the user's versions an `overwrite` replaced, kept as long) and, while it runs, `mirror.partial-out/`. `DELETE /api/local-projects/{id}` removes the folder |
 | `local-locks/` | 0700 dir | empty files the operating system locks while a process uses a local folder project: `<id>.lock` for whoever changes the copy or dispatches on it, `<id>.run-<hash>.lock` for each run that works. The lock ends with the process that holds it, so a file left by a crash blocks nothing and is removed by the next one to look. Not on a network share: the locks are only as good as the file system's |
 | `worktrees/…` | not tightened | git worktrees of worker threads |
 
@@ -155,7 +155,7 @@ When `AGENT_OFFICE_UI_DIST` (or the `uiDistDir` option) names a folder with `ind
 - `Cache-Control`: `no-cache, no-store, must-revalidate` for `.html`, `public, max-age=31536000, immutable` otherwise. `Content-Type` from a fixed extension table, else `application/octet-stream`.
 - `Content-Security-Policy` on every file:
   - `preview-frame.html`: `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'`.
-  - everything else: `default-src 'self'; script-src 'self' <'sha256-…' of each inline <script> in index.html, computed at start>; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' blob: data: https:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
+  - everything else: `default-src 'self'; script-src 'self' <'sha256-…' of each inline <script> in index.html, computed at start>; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' blob: data:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
 
 ## MCP stdio mode
 

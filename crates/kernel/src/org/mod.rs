@@ -3,10 +3,11 @@
 //! added by sql/010_org.sql.
 //!
 //! The types with their checks (`model`), the stored data with its revision (`store`), what would
-//! go wrong if positions were enforced (`diagnose`) and the `/api/org` routes (`routes`). Nothing
-//! else in the kernel reads it yet: whatever is stored here, every prompt, dispatch and review is
-//! what it was before, and so the routes refuse to switch `enforced` on (`routes::ENFORCEABLE`).
-//! The effective permissions (R3) and the duty text in prompts (R8) come later.
+//! go wrong if positions were enforced (`diagnose`) and the `/api/org` routes (`routes`). What a
+//! member may do at this moment, with the snapshot a run keeps (`effective`), and the duty text for
+//! prompts (`duty_block`) are worked out here too, but nothing outside this folder asks for them yet:
+//! whatever is stored, every prompt, dispatch and review is what it was before, and so the routes
+//! refuse to switch `enforced` on (`routes::ENFORCEABLE`).
 //!
 //! Only the user edits it: the routes take the interface's session token, which members never get,
 //! and there is no MCP tool and no scheduled task for it.
@@ -16,10 +17,22 @@
 //! never reads wallets, the ledger or items, and never logs names or duties.
 
 pub mod diagnose;
+// Called from the orchestrator by R8b.
+#[allow(dead_code)]
+pub mod duty_block;
+// Called from the orchestrator by R3b to R7 and R9; R9 removes the `allow`.
+#[allow(dead_code)]
+pub mod effective;
 pub mod model;
 pub mod routes;
 pub mod store;
 
+#[cfg(test)]
+mod duty_block_tests;
+#[cfg(test)]
+mod effective_tests;
+#[cfg(test)]
+mod effective_way_tests;
 #[cfg(test)]
 mod routes_tests;
 #[cfg(test)]

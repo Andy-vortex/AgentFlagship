@@ -48,6 +48,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { APPEARANCE_REGISTRY } from '../packages/ui/src/office3d/logic/appearance.ts';
+import { FACILITY_IDS } from '../packages/ui/src/office3d/logic/facilities.ts';
 import { DECOR_REGISTRY } from '../packages/ui/src/office3d/logic/decor.ts';
 import { BENCH_CHANGE_EVENT, demoTeam } from '../packages/ui/src/office3d/logic/demoTeam.ts';
 import { checkBudget, measuredValues } from '../packages/ui/src/office3d/logic/frameStats.ts';
@@ -66,6 +67,8 @@ const TEAM = 20;
 /** Noon: daylight, evening lamps off, so the lights (and the programs they compile) are the same on every run. */
 const CLOCK = 720;
 const VIEW = { width: 1440, height: 900 };
+/** A moment of the idle schedule at which three people use facilities (logic/routine.ts); in benchmark mode it stands still. */
+const CROWDED_AT = 241290000;
 /** Coming closer: this many turns of the wheel (from the usual view, and from as far out as it goes, to as close as it goes), and every count is read on this many frames after each. */
 const ZOOM_TICKS = 30;
 const FAR_TICKS = 40;
@@ -400,10 +403,10 @@ const allMixed = turn => TEAM_IDS.map((agentId, i) => ({ agentId, equipment: Obj
  * the people has the furniture in it too, and whose members wear `looks`. The page's own stand-in kernel (world/fixture.ts) sells and answers; places and clothes are written into
  * its snapshot, so the scene does not depend on what a level costs.
  */
-async function furnishedWorld(level, looks) {
+async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities } = {}) {
   const catalog = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
   const world = createFixtureWorld({ agents: TEAM_IDS, catalog, milestones: true });
-  world.paySalaries('run-perf', Array.from({ length: 1000 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
+  world.paySalaries('run-perf', Array.from({ length: facilities ? 3000 : 1000 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
   const pieces = catalog.items.filter(i => i.category === 'furniture');
   const buy = async (itemId, i) => {
     const r = await world.fetch('/api/world/purchases', { method: 'POST', body: JSON.stringify({ itemId, payer: { kind: 'treasury' }, requestId: `perf-buy-${String(i).padStart(3, '0')}` }) });
@@ -418,7 +421,7 @@ async function furnishedWorld(level, looks) {
     if (!owned) throw new Error(`no milestone gave ${itemId}`);
     return owned.id;
   };
-  const { plan } = createOfficePlanner(memberZoneOf)({ level }, demoTeam(TEAM), new Map());
+  const { plan } = createOfficePlanner(memberZoneOf)({ level, facilities }, demoTeam(TEAM), new Map());
   const blocked = blockedCells(plan);
   const placed = [];
   const desks = zoneBounds(plan, 'desks');
@@ -434,6 +437,17 @@ async function furnishedWorld(level, looks) {
       .find(at => !checkPlacement(plan, blocked, placed, { placement: at, footprint: item.footprint }));
     if (placement) placed.push({ placement, footprint: item.footprint, item });
   }
+  // More copies of the small stackable things, heaviest models or not, until `wanted` pieces stand there.
+  const more = pieces.filter(i => i.stackable && !i.reward).sort((a, b) => area(a) - area(b) || (a.id < b.id ? -1 : 1));
+  for (let n = 0, missed = 0; placed.length < wanted && missed < more.length; n++) {
+    const item = more[n % more.length];
+    const at = cells.find(({ col, row }) => !checkPlacement(plan, blocked, placed, { placement: { ownedId: 'try', col, row, turns: 0 }, footprint: item.footprint }));
+    missed = at ? 0 : missed + 1;
+    if (at) placed.push({ placement: { ownedId: await buy(item.id, 400 + n), col: at.col, row: at.row, turns: 0 }, footprint: item.footprint, item });
+  }
+  if (placed.length < wanted) throw new Error(`only ${placed.length} pieces fit at level ${level}`);
+  // Everything else the company can own at once: the facilities, and up to four pets while the catalog has them.
+  if (facilities) for (const [i, id] of ['room.rooftop', 'room.lobby', 'room.executive', ...facilities, ...catalog.items.filter(x => x.category === 'pet' && !x.reward).slice(0, 4).map(x => x.id)].entries()) await buy(id, 700 + i);
   const equipment = new Map(looks.map(l => [l.agentId, Object.fromEntries(Object.entries(l.equipment).map(([slot, assetKey]) => [slot, { ownedId: `own_${slot}`, itemId: `perf.${slot}`, assetKey }]))]));
   return {
     pieces: placed.length,
@@ -642,6 +656,23 @@ try {
     note(`${name}, one person selected`, measuredValues(one.frame, one.gpu));
     await picture(p, `office3d-worst-L${level}-furnished-selected.png`);
     donePage(`L${level} furnished`, p);
+    await cdp.send('Target.closeTarget', { targetId: p.targetId });
+  }
+
+  // ── The office at its fullest: level 6, every facility and three of them in use, 80 pieces of furniture ──
+  // By its name judgeReport gives it the triangles of `crowded` in the budget file; everything else is under the usual caps.
+  {
+    const crowded = await furnishedWorld(6, allIn(worst.heaviest.near), { pieces: 80, facilities: new Set(FACILITY_IDS) });
+    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;`
+      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`, { world: crowded });
+    await clickTab(p, '3d');
+    const name = `L6 at its fullest, ${crowded.pieces} pieces`;
+    const at = await steady(p, TEAM, name);
+    note(name, measuredValues(at.frame, at.gpu));
+    await picture(p, 'office3d-worst-L6-fullest.png');
+    await comeCloser(p, `${name}, coming closer`, { party: true });
+    await picture(p, 'office3d-worst-L6-fullest-close.png');
+    donePage('fullest', p);
     await cdp.send('Target.closeTarget', { targetId: p.targetId });
   }
 

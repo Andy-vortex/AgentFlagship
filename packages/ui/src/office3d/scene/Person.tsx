@@ -53,6 +53,7 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
     // Body and head share one skeleton (one bone texture per person instead of two).
     const skeletons = shareSkeletons(root);
     const holder = new THREE.Group();
+    holder.name = 'person-body'; // turned by scene/SwingRide.tsx
     root.position.copy(loaded.offset);
     holder.add(root);
     const mixer = new THREE.AnimationMixer(root);
