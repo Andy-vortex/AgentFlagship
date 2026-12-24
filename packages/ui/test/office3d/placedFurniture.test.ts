@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
+import { isMadeModel } from '../../src/office3d/logic/furniture.ts';
 import { bakeModel, bulbParts, chairParts, mugParts, placeMatrix, type Part, type PieceView } from '../../src/office3d/scene/instancing.ts';
+import { madeScene } from '../../src/office3d/scene/madeFurniture.ts';
 import { mergePieces, quarterOf } from '../../src/office3d/scene/placedFurniture.ts';
 import { roundedBox } from '../../src/office3d/scene/wingParts.ts';
 
@@ -15,17 +17,21 @@ const facing = (g: THREE.BufferGeometry, t: number) => {
   return b.sub(a).cross(c.sub(a)).normalize();
 };
 
-async function baked(model: string): Promise<THREE.BufferGeometry> {
+async function fileScene(model: string): Promise<THREE.Group> {
   const file = readFileSync(new URL('../../public' + model, import.meta.url));
-  const gltf = await new GLTFLoader().parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), '');
-  const box = new THREE.Box3().setFromObject(gltf.scene);
+  return (await new GLTFLoader().parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), '')).scene;
+}
+
+async function baked(model: string): Promise<THREE.BufferGeometry> {
+  const scene = isMadeModel(model) ? madeScene(model) : await fileScene(model);
+  const box = new THREE.Box3().setFromObject(scene);
   const middle = box.getCenter(new THREE.Vector3());
-  return bakeModel(gltf.scene, new THREE.Vector3(-middle.x, -box.min.y, -middle.z));
+  return bakeModel(scene, new THREE.Vector3(-middle.x, -box.min.y, -middle.z));
 }
 
 test('P1: every kind of furniture at once is at most four meshes, one per quarter, with every piece whole and in its place', async () => {
   const kinds = [...new Set(Object.values(FURNITURE_BY_ASSET_KEY))];
-  assert.ok(kinds.length >= 28, String(kinds.length));
+  assert.ok(kinds.length >= 65, String(kinds.length));
   const models = new Map<string, THREE.BufferGeometry>();
   for (const k of kinds) models.set(k, await baked(k));
   const pieces: PieceView[] = kinds.map((model, i) => ({ id: 'p' + i, model, at: { x: (i % 6) * 1.5 - 4, y: i % 5 ? 0 : 0.4, z: Math.floor(i / 6) * 1.5 - 3.5, rotationY: i * 90 }, scale: i % 3 ? 1 : 0.8 }));

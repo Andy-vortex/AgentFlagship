@@ -184,6 +184,7 @@ fn crash_kind_tag(cp: CrashPoint) -> &'static str {
     match cp {
         CrashPoint::AfterProbeLinked(_) => "AfterProbeLinked",
         CrashPoint::AfterJournal => "AfterJournal",
+        CrashPoint::AfterDirRecorded => "AfterDirRecorded",
         CrashPoint::AfterStaged(_) => "AfterStaged",
         CrashPoint::AfterMovedAside(_) => "AfterMovedAside",
         CrashPoint::AfterPlaced(_) => "AfterPlaced",
@@ -533,7 +534,7 @@ fn crash_op_index(cp: CrashPoint) -> Option<usize> {
         | CrashPoint::InRevert(i)
         | CrashPoint::AfterOp(i)
         | CrashPoint::InRollbackAfter(i) => Some(i),
-        CrashPoint::AfterProbeLinked(_) | CrashPoint::AfterJournal | CrashPoint::BeforeFinish => None,
+        CrashPoint::AfterProbeLinked(_) | CrashPoint::AfterJournal | CrashPoint::AfterDirRecorded | CrashPoint::BeforeFinish => None,
     }
 }
 

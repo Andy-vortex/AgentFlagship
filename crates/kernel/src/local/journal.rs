@@ -176,27 +176,24 @@ pub(crate) fn is_absent(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
 }
 
+impl Journal {
+    /// Not over yet: `recover_each` still has to end it.
+    pub(crate) fn is_open(&self) -> bool {
+        matches!(self.state, JournalState::Probing | JournalState::Prepared | JournalState::RollingBack)
+    }
+}
+
 /// The blob id of the regular file at `path`, not following a final link:
 /// Ok(None) when nothing is there; Err(kind = InvalidInput) when it is a link, a directory or
-/// anything but a regular file.
+/// anything but a regular file. Any other error: a file that cannot be read now, of which nobody can
+/// say what is in it.
 pub(crate) fn blob_id_file(path: &Path) -> io::Result<Option<String>> {
-    match fs::symlink_metadata(path) {
-        Err(e) if is_absent(&e) => return Ok(None),
-        Err(e) => return Err(e),
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
-            }
-        }
+    match workspace_files::try_open_regular(path) {
+        Ok(Some((mut file, len))) => blob_id_reader(&mut file, len).map(Some),
+        Ok(None) => Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")),
+        Err(e) if is_absent(&e) => Ok(None),
+        Err(e) => Err(e),
     }
-    let Some((mut file, len)) = workspace_files::open_regular(path) else {
-        return match fs::symlink_metadata(path) {
-            Err(e) if is_absent(&e) => Ok(None),
-            Err(e) => Err(e),
-            Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")),
-        };
-    };
-    blob_id_reader(&mut file, len).map(Some)
 }
 
 /// Sync a directory on POSIX; no-op on Windows where opening a directory requires a
@@ -279,7 +276,7 @@ pub(crate) fn list_unfinished(journal_root: &Path) -> io::Result<Vec<(PathBuf, i
 pub(crate) fn archive(journal_root: &Path, id: &str, dest_root: &Path) -> io::Result<PathBuf> {
     let src = journal_root.join(id);
     let journal = read(&src)?;
-    if matches!(journal.state, JournalState::Probing | JournalState::Prepared | JournalState::RollingBack) {
+    if journal.is_open() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "journal is not in a final state"));
     }
     fsutil::ensure_private_dir(dest_root)?;

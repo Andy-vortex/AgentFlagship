@@ -1,5 +1,6 @@
 /** 预览只携带核对摘要。客户端不能提交新的执行指令、路径或路由策略。 */
-export type RecoveryAction = 'prepare' | 'resume' | 'publish' | 'end' | 'reassign' | 'dismiss';
+/** `overwrite`：仅本地文件夹，用成员的版本换下冲突的文件，用户的版本先存一份。 */
+export type RecoveryAction = 'prepare' | 'resume' | 'publish' | 'overwrite' | 'end' | 'reassign' | 'dismiss';
 export interface RecoveryRequest {
   action: RecoveryAction;
   revision: number;
@@ -43,4 +44,7 @@ export interface RecoveryPreview {
   tasks: RecoveryTask[];
   actions: RecoveryAction[];
   suggestion?: RecoverySuggestion;
+  /** 只在本地文件夹项目上出现：`publish` 是写回用户的文件夹。 */
+  targetKind?: 'localFolder';
+  writeBack?: import('./delivery.js').WriteBack;
 }

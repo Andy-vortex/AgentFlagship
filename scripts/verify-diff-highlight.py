@@ -316,6 +316,7 @@ def main() -> None:
             env=fixture_env(tmp),
         )
         browser = api.chromium.launch(
+            channel='chrome',
             headless=True,
             args=['--disable-background-networking'],
         )

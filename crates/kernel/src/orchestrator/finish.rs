@@ -152,6 +152,12 @@ fn set_finalizing(state: &Shared, run_id: &str, value: bool) {
     }
 }
 
+fn release(state: &Shared, run_id: &str) {
+    if let Some((_, ctl)) = state.orchestrator.registry().run(run_id) {
+        ctl.reported();
+    }
+}
+
 /// `finishManagedRun`.
 pub async fn finish(state: &Shared, run_ref: RunRef) {
     let mut run = run_ref.lock().await;
@@ -278,7 +284,9 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             )
         }
     };
-    if !candidate_label.is_empty() && keep {
+    // The branch lives in the internal copy, where the user has no business.
+    let local = run.evidence.get("targetKind") == Some(&json!(crate::local::work::LOCAL_FOLDER));
+    if !candidate_label.is_empty() && keep && !local {
         result.push_str(&format!("\n\n{candidate_label}"));
     }
     let mut receipt_lines = Vec::new();
@@ -333,23 +341,25 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     let (mut message, planned) = match saved {
         Ok(Some((message, planned))) => {
             run.feedback_emitted = true;
-            if let Some((_, ctl)) = state.orchestrator.registry().run(&run.run_id) {
-                ctl.reported();
-            }
+            release(state, &run.run_id);
             run.evidence.insert("feedbackId".into(), message["id"].clone());
             (message, planned)
         }
-        Ok(None) => return,
+        // Nothing works for this run any more, whatever could be stored: it must not count as working
+        // until the next start.
+        Ok(None) => return release(state, &run.run_id),
         Err(e) => {
             logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
-            return;
+            return release(state, &run.run_id);
         }
     };
     let resumed = run.evidence.get("resumed") == Some(&json!(true));
+    let local = run.evidence.get("targetKind") == Some(&json!(crate::local::work::LOCAL_FOLDER));
     if let Some(c) = &candidate
         && !(relay && phase == "INTERRUPTED" && !run.cancelled)
         && !retain_for_checks(phase, &run.evidence, planned)
-        && !(resumed && phase == "REVIEWED")
+        // The user's click goes on with it.
+        && !((resumed || local && run.allow_auto_publish) && phase == "REVIEWED")
         && let Err(e) = c.close(keep).await
     {
         logging::warn("REVIEW", "候选工作树未清理", json!({"error": e.to_string()}));

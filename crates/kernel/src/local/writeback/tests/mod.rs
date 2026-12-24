@@ -5,6 +5,7 @@ mod r3_io_matrix;
 mod r3_tamper_and_fixes;
 mod r4_regressions;
 mod r5_cleanup;
+mod r6_left;
 mod recovery;
 mod safety_and_busy;
 mod state_machine;
@@ -17,6 +18,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use crate::util::dir_link as make_dir_link;
+#[cfg(windows)]
+use crate::util::dir_link as make_junction;
 
 fn fast_tuning(ignore_case: Option<bool>) -> Tuning {
     Tuning { busy_delay: Duration::from_millis(1), busy_retries: 3, ignore_case }
@@ -179,30 +184,4 @@ fn busy_error() -> io::Error {
     {
         io::Error::from_raw_os_error(nix::errno::Errno::EBUSY as i32)
     }
-}
-
-#[cfg(windows)]
-fn make_junction(link: &Path, target: &Path) {
-    use std::os::windows::process::CommandExt;
-    // `cmd` reads `x/pre` as the switch `/pre` unless the path is quoted, which it is only when it
-    // has a space in it; with its own separators there is nothing to misread.
-    let own = |path: &Path| path.to_string_lossy().replace('/', "\\");
-    let out = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(own(link))
-        .arg(own(target))
-        .creation_flags(0x0800_0000)
-        .output()
-        .expect("cmd mklink /J must run");
-    assert!(out.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&out.stderr));
-}
-
-#[cfg(unix)]
-fn make_dir_link(link: &Path, target: &Path) {
-    std::os::unix::fs::symlink(target, link).unwrap();
-}
-
-#[cfg(windows)]
-fn make_dir_link(link: &Path, target: &Path) {
-    make_junction(link, target);
 }

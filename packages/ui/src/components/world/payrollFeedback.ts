@@ -189,3 +189,39 @@ export function liveText(previous: string, next: string): string {
   if (previous !== next) return next;
   return next.endsWith('\u00a0') ? next.slice(0, -1) : next + '\u00a0';
 }
+
+/** The part of `document` the clock below needs. */
+export interface VisiblePage {
+  readonly hidden: boolean;
+  addEventListener(name: 'visibilitychange', fn: () => void): void;
+  removeEventListener(name: 'visibilitychange', fn: () => void): void;
+}
+
+/** Runs `done` once the page has been visible for `ms` in all: a hidden page stops the clock. Returns how to call it off. */
+export function whileVisible(ms: number, done: () => void, page: VisiblePage): () => void {
+  let left = ms;
+  let since = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const stop = () => {
+    if (timer === null) return;
+    clearTimeout(timer);
+    timer = null;
+    left -= Date.now() - since;
+  };
+  const run = () => {
+    if (timer !== null || page.hidden) return;
+    since = Date.now();
+    timer = setTimeout(() => {
+      timer = null;
+      page.removeEventListener('visibilitychange', change);
+      done();
+    }, Math.max(0, left));
+  };
+  const change = () => (page.hidden ? stop() : run());
+  page.addEventListener('visibilitychange', change);
+  run();
+  return () => {
+    stop();
+    page.removeEventListener('visibilitychange', change);
+  };
+}

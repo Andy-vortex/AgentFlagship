@@ -161,7 +161,9 @@ pub(super) fn stage_file(
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = match orig_mode {
-            Some(m) => apply_exec_bit(m, target_mode),
+            // Whatever became of the user's file since it was looked at, this one is ours to read again:
+            // one that cannot be read is never removed, and keeps the journal open for ever.
+            Some(m) => apply_exec_bit(m, target_mode) | 0o400,
             None => {
                 if target_mode == MODE_EXEC {
                     0o755
@@ -295,12 +297,15 @@ pub(super) fn check_parents_live(root: &Path, real_root: &Path, rel: &str) -> Re
     Ok(())
 }
 
-pub(super) fn classify_target(op: &JournalOp, target: &Path) -> TargetClass {
+/// What is at the target of `op` now. An error: it is there but cannot be read, so nobody knows whose
+/// content it has. A folder or a link that took its place is the user's doing (`Other`).
+pub(super) fn classify_target(op: &JournalOp, target: &Path) -> io::Result<TargetClass> {
     let hash = match blob_id_file(target) {
         Ok(h) => h,
-        Err(_) => return TargetClass::Other,
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => return Ok(TargetClass::Other),
+        Err(e) => return Err(e),
     };
-    match op.kind {
+    Ok(match op.kind {
         OpKind::Add => {
             if hash == op.new_hash {
                 TargetClass::New
@@ -330,14 +335,12 @@ pub(super) fn classify_target(op: &JournalOp, target: &Path) -> TargetClass {
         }
         OpKind::Chmod => {
             if hash != op.old_hash {
-                return TargetClass::Other;
+                return Ok(TargetClass::Other);
             }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let Ok(meta) = fs::symlink_metadata(target) else {
-                    return TargetClass::Other;
-                };
+                let meta = fs::symlink_metadata(target)?;
                 let has_exec = meta.permissions().mode() & 0o111 != 0;
                 let want_new = op.new_mode == Some(MODE_EXEC);
                 let want_old = op.old_mode == Some(MODE_EXEC);
@@ -354,7 +357,7 @@ pub(super) fn classify_target(op: &JournalOp, target: &Path) -> TargetClass {
                 if op.status == OpStatus::Done { TargetClass::New } else { TargetClass::Old }
             }
         }
-    }
+    })
 }
 
 pub(super) fn fresh_temp_names() -> (String, String, String) {

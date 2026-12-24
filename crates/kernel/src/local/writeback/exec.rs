@@ -16,15 +16,17 @@ impl Writer {
             if !ctx.journal.planned_dirs.iter().any(|d| d == &pr) {
                 continue;
             }
-            if ctx.journal.created_dirs.iter().any(|d| d == &pr) {
-                continue;
-            }
             let dir_path = join_rel(&ctx.journal.root, &pr);
             if dir_path.exists() {
                 continue;
             }
-            ctx.journal.created_dirs.push(pr.clone());
-            journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("record created_dir", e))?;
+            // On record already and not there: cut off right before it was made, or it is gone again.
+            if !ctx.journal.created_dirs.iter().any(|d| d == &pr) {
+                ctx.journal.created_dirs.push(pr.clone());
+                journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("record created_dir", e))?;
+                #[cfg(test)]
+                self.maybe_crash(CrashPoint::AfterDirRecorded)?;
+            }
             match fs::create_dir(&dir_path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -42,6 +44,13 @@ impl Writer {
     }
 
     pub(super) fn execute_op(&self, ctx: &mut JournalCtx<'_>, k: usize, dir: Direction) -> Result<StepResult, WritebackError> {
+        #[cfg(test)]
+        if let Some(act) = &self.hooks.before_op {
+            act(k, &ctx.journal.root);
+        }
+        if !Writer::still_there(ctx) {
+            return Err(io_err("find the folder", io::Error::other("the folder is not where it was")));
+        }
         ctx.journal.ops[k].dir = dir;
         let kind = ctx.journal.ops[k].kind;
         match (kind, dir) {
@@ -94,10 +103,13 @@ impl Writer {
             let _ = self.remove_registered_file(ctx, k, &stage_path);
             return Ok(StepResult::Conflict);
         }
-        let cur_hash = blob_id_file(&target).ok().flatten();
-        if cur_hash != exp_old {
-            let _ = self.remove_registered_file(ctx, k, &stage_path);
-            return Ok(StepResult::Conflict);
+        match self.is_still(&target, &exp_old) {
+            Ok(true) => {}
+            changed => {
+                let _ = self.remove_registered_file(ctx, k, &stage_path);
+                // Not readable is not changed.
+                return Ok(if changed.is_ok() { StepResult::Conflict } else { StepResult::Busy { putback_failed: false } });
+            }
         }
         self.fire_move_aside(k, &target);
         if old_path.exists() {
@@ -164,6 +176,12 @@ impl Writer {
             ctx.journal.ops[k].status = if dir == Direction::Forward { OpStatus::Done } else { OpStatus::RolledBack };
             journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write M4", e))?;
             return Ok(StepResult::Done);
+        }
+        if o_hash.is_none() {
+            // Gone is not changed: nobody knows what was in it, or whether this is still the same folder.
+            // The file stays as it is, and is told, until the next look.
+            let _ = self.remove_registered_file(ctx, k, &stage_path);
+            return Ok(StepResult::Busy { putback_failed: true });
         }
 
         // M5: O != exp_old -> user saved right before move-aside; move T aside to m5_path and verify.
@@ -232,9 +250,10 @@ impl Writer {
         if check_parents_live(&ctx.journal.root, ctx.real_root, &rel).is_err() {
             return Ok(StepResult::Conflict);
         }
-        let cur_hash = blob_id_file(&target).ok().flatten();
-        if cur_hash != exp_old {
-            return Ok(StepResult::Conflict);
+        match self.is_still(&target, &exp_old) {
+            Ok(true) => {}
+            Ok(false) => return Ok(StepResult::Conflict),
+            Err(_) => return Ok(StepResult::Busy { putback_failed: false }),
         }
         self.fire_move_aside(k, &target);
         if old_path.exists() {
@@ -396,8 +415,10 @@ impl Writer {
             if check_parents_live(&ctx.journal.root, ctx.real_root, &rel).is_err() {
                 return Ok(StepResult::Conflict);
             }
-            if blob_id_file(&target).ok().flatten() != exp_hash {
-                return Ok(StepResult::Conflict);
+            match self.is_still(&target, &exp_hash) {
+                Ok(true) => {}
+                Ok(false) => return Ok(StepResult::Conflict),
+                Err(_) => return Ok(StepResult::Busy { putback_failed: false }),
             }
             let meta = fs::symlink_metadata(&target).map_err(|e| io_err("chmod stat", e))?;
             let orig = meta.permissions().mode() & 0o777;
