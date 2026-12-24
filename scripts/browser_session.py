@@ -102,3 +102,8 @@ def connect(page, folder):
         assert url.startswith('http://' + origin.netloc + '/api/')
         return page.request.get(url, headers={'Authorization': 'Bearer ' + token}, max_redirects=0)
     page.kernel_get = read
+
+    def send(url):
+        assert url.startswith('http://' + origin.netloc + '/api/')
+        return page.request.post(url, headers={'Authorization': 'Bearer ' + token}, data={}, max_redirects=0)
+    page.kernel_post = send
