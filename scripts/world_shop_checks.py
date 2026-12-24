@@ -1162,21 +1162,55 @@ def finding(s, out):
     return contrast
 
 
-# All that the pet's tag (the words over its head) and the pet below it cover in the picture during the next pictures. A pet is
-# not in the page itself: a corgi is less than 0.8 long and 0.6 high, and so far off a unit is as many pixels.
-PET_COVERS = """async () => {
-  const view = document.querySelector('[data-testid=office3d]'), seen = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
-  for (let n = 0; n < 30; n++) {
-    await new Promise((done) => requestAnimationFrame(done));
-    const tag = document.querySelector('[data-testid=office3d-pet-tag]');
-    if (!tag || getComputedStyle(tag).visibility === 'hidden') return null;
-    const t = tag.getBoundingClientRect(), unit = view.querySelector('canvas').clientHeight / (2 * Number(view.dataset.cameraDistance) * Math.tan(Math.PI / 12));
-    const middle = (t.left + t.right) / 2;
-    seen.left = Math.min(seen.left, t.left, middle - 0.4 * unit); seen.right = Math.max(seen.right, t.right, middle + 0.4 * unit);
-    seen.top = Math.min(seen.top, t.top); seen.bottom = Math.max(seen.bottom, t.bottom + 0.6 * unit);
-  }
-  return seen;
-}"""
+# The office has a plan for every half minute; a page with this stays in the one it opened in (at noon, `fixed_day`): whoever is
+# on the way arrives, and nobody sets out again, however long the machine takes. Timers run on. And the picture quality stays the
+# one it opened with (the switch for that, logic/demoTeam.ts): at the lowest step, which a slow machine gets to within a minute or
+# so, pets lie in their baskets, and the one that the camera had just gone to would be home at once.
+SAME_HALF_MINUTE = """(() => { window.__AO_OFFICE3D_BENCH__ = true; const Ours = Date, last = Ours.now() + 29000;
+  window.Date = class extends Ours { constructor(...a) { if (a.length) super(...a); else super(window.Date.now()); }
+    static now() { return Math.min(Ours.now(), last); } }; })();"""
+
+# The words over the pet's head stay for 2.6 seconds, whatever the machine does with them. So they are measured by the page itself,
+# in the moment they are put there: this is set up before anything is pressed. __words: how big they are and what is said for a
+# screen reader at that moment; null once it was said and is gone again and no such words were over the pet, or nothing came.
+WATCH_WORDS = """() => { window.__words = new Promise((done) => {
+  const view = document.querySelector('[data-testid=office3d]');
+  let told = false;
+  const end = (what) => { watch.disconnect(); clearTimeout(guard); done(what); };
+  const look = () => {
+    const said = view.querySelector('[data-testid=office3d-pet-said]')?.textContent ?? '', tag = view.querySelector('[data-testid=office3d-pet-tag]');
+    if (tag?.style.transform && tag.style.visibility !== 'hidden' && said && tag.textContent === said) {
+      const { width, height } = tag.getBoundingClientRect();
+      return end({ said, width, height });
+    }
+    if (said) told = true;
+    else if (told) end(null);
+  };
+  const watch = new MutationObserver(look), guard = setTimeout(() => end(null), 20000);
+  watch.observe(view, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style'] });
+}); }"""
+
+# Where the pet is once it and the camera stand still: its name is over it as long as its key has the focus. With the size of the
+# words: all that they and the pet below them cover, with the shop and the view at the same moment. A pet is not in the page
+# itself: a corgi is less than 0.8 long and 0.6 high, and so far off a unit is as many pixels. null: it never stood in the picture.
+PET_STANDS = """(words) => new Promise((done) => {
+  const view = document.querySelector('[data-testid=office3d]'), until = performance.now() + 20000;
+  view.querySelector('[data-testid=office3d-pet-key]').focus({ preventScroll: true });
+  let was = '', same = 0;
+  const box = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+  const look = () => {
+    const tag = view.querySelector('[data-testid=office3d-pet-tag]'), at = tag && tag.style.visibility !== 'hidden' ? tag.style.transform : '';
+    same = at && at === was ? same + 1 : 0;
+    was = at;
+    if (same < 30) return performance.now() > until ? done(null) : requestAnimationFrame(look);
+    const t = tag.getBoundingClientRect(), middle = (t.left + t.right) / 2;
+    const unit = view.querySelector('canvas').clientHeight / (2 * Number(view.dataset.cameraDistance) * Math.tan(Math.PI / 12));
+    const half = Math.max(t.width / 2, (words?.width ?? 0) / 2, 0.4 * unit);
+    done({ pet: { left: middle - half, right: middle + half, top: t.bottom - Math.max(t.height, words?.height ?? 0), bottom: t.bottom + 0.6 * unit },
+      shop: box(document.querySelector('[data-testid=shop-panel]')), view: box(view) });
+  };
+  look();
+})"""
 
 
 def see_the_pet(browser, url, tmp, out):
@@ -1188,7 +1222,7 @@ def see_the_pet(browser, url, tmp, out):
             {'taskId': f'see-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-see'} for n in range(1200)]})
         for n, item in enumerate(('room.open-plan', 'room.lounge', 'facility.pet-corner', 'pet.corgi')):
             world.call('POST', '/api/world/purchases', {'itemId': item, 'payer': {'kind': 'treasury'}, 'requestId': f'see-buy-{n:03d}'})
-        s = Shop(browser, url, tmp, world, width=1440)
+        s = Shop(browser, url, tmp, world, width=1440, script=SAME_HALF_MINUTE)
         page = s.page
         try:
             s.tid('view-tab-3d').click()
@@ -1214,37 +1248,43 @@ def see_the_pet(browser, url, tmp, out):
                 window = view_of(wide)
                 view.focus()
                 page.keyboard.press('0')  # from the whole room, so that `free` below is said at the end of the way to the pet
-                expect(view).to_have_attribute('data-camera-zone', 'home')
+                expect(view).to_have_attribute('data-camera-zone', 'home', timeout=20000)
                 s.open('pet')
                 panel, widen = s.tid('shop-panel'), s.tid('shop-widen')
                 if widen.get_attribute('aria-pressed') == 'false':
                     widen.click()
                 expect(panel).to_have_attribute('data-spread', 'true')
                 expect(s.tid('office3d-pet-said')).to_be_empty()
+                # The camera goes to where the pet is going: it is there already, or it would come into the picture later.
+                assert page.evaluate(PET_STANDS, None), ('the pet does not come to rest', wide)
+                page.evaluate(WATCH_WORDS)
                 s.item('pet.corgi').get_by_test_id('shop-see').click()
-                expect(s.tid('office3d-pet-said')).to_contain_text('柯基')
-                expect(view).to_have_attribute('data-camera-zone', 'free')
-                pet, shop, all_of = page.evaluate(PET_COVERS), panel.bounding_box() if panel.count() else None, view.bounding_box()
+                words = page.evaluate('() => window.__words')
+                assert words and '柯基' in words['said'], ('no words over the pet', f'view {wide}, window {window}', words)
+                expect(view).to_have_attribute('data-camera-zone', 'free', timeout=20000)
+                on = 'shop-see' if panel.count() else 'office3d-shop-btn'
+                assert s.focus_is(*((on, 'pet.corgi') if on == 'shop-see' else (on,))), (wide, on, s.focused(), s.focused_item())
+                stands = page.evaluate(PET_STANDS, words)
                 page.screenshot(path=str(out / f'shop-see-pet-{window}.png'))
-                does = 'closed' if not shop else 'spread' if panel.get_attribute('data-spread') is not None else 'narrow'
-                at = (f'view {wide}, window {window}', does, pet, shop)
-                assert pet, ('no words over the pet', at)
-                assert all_of['x'] <= pet['left'] and pet['right'] <= (shop or {'x': all_of['x'] + all_of['width']})['x'], ('under the shop or out of the view', at)
-                assert all_of['y'] <= pet['top'] and pet['bottom'] <= all_of['y'] + all_of['height'], ('out of the view', at)
+                does = 'closed' if not panel.count() else 'spread' if panel.get_attribute('data-spread') is not None else 'narrow'
+                at = (f'view {wide}, window {window}', does, words, stands)
+                assert stands, ('the pet is not in the picture', at)
+                pet, shop, all_of = stands['pet'], stands['shop'], stands['view']
+                free = (shop['left'] if shop else all_of['right']) - pet['right']
+                assert all_of['left'] <= pet['left'] and free >= 0, ('under the shop or out of the view', at)
+                assert all_of['top'] <= pet['top'] and pet['bottom'] <= all_of['bottom'], ('out of the view', at)
                 assert does == ('closed' if wide < 900 else 'narrow' if wide < 1560 else 'spread'), at
                 if does == 'spread':
                     expect(note).to_be_empty()
-                    expect(s.item('pet.corgi').get_by_test_id('shop-see')).to_be_focused()
                 else:
                     expect(note).to_contain_text('商店先收起来了' if does == 'closed' else '商店先收窄了')
                     # In sight: nothing lies over the words.
                     assert page.evaluate("""() => { const r = document.querySelector('[data-testid=office3d-camera-note]').getBoundingClientRect();
                       return [0.02, 0.5, 0.98].every((k) => document.elementFromPoint(r.left + r.width * k, r.top + r.height / 2)?.closest('[data-testid=office3d-camera-note]')); }"""), ('the note is covered', at)
-                    assert s.focus_is(*(('office3d-shop-btn',) if does == 'closed' else ('shop-see', 'pet.corgi'))), (at, s.focused(), s.focused_item())
                     (s.tid('office3d-shop-btn') if does == 'closed' else widen).click()
                     expect(panel).to_have_attribute('data-spread', 'true')
                     expect(note).to_be_empty()
-                said.append(f'{wide} {does} ({(shop["x"] if shop else all_of["x"] + all_of["width"]) - pet["right"]:.0f} px free)')
+                said.append(f'{wide} {does} ({free:.0f} px free)')
             assert not s.errors, s.errors
         except BaseException:
             page.screenshot(path=str(out / 'shop-see-failed.png'))
