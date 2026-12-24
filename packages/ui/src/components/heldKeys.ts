@@ -33,7 +33,7 @@ function strictOn(e: KeyboardEvent): boolean {
   return on(e.target, e.key === 'Enter' ? 'button, a[href], [role="gridcell"]' : 'button') && inStrict(e);
 }
 
-/** Enter in a one-line field sends its form (from a select too, in Chromium on Windows and Linux). */
+/** Enter in a one-line field sends its form. A select too: some browsers send it from there, Chromium 160 on Windows does not. */
 const sendsForm = (e: KeyboardEvent) => e.key === 'Enter' && on(e.target, 'input, select');
 
 /** The key belongs to the input method. Also for handlers of Enter of a component's own. */

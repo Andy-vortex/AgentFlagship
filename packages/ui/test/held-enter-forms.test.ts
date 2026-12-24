@@ -48,6 +48,7 @@ const { RoutingPolicyTab } = await load('/src/components/RoutingPolicyTab.tsx');
 const { WorldSettingsTab } = await load('/src/components/world/WorldSettingsTab.tsx');
 const { SessionTitleEditor } = await load('/src/components/ConversationHeader.tsx');
 const { PlanApprovalCard } = await load('/src/components/PlanCards.tsx');
+const { CommandPaletteModal } = await load('/src/components/CommandPaletteModal.tsx');
 const { Composer } = await load('/src/components/Composer.tsx');
 const { MemberProfilePanel } = await load('/src/components/world/MemberProfilePanel.tsx');
 const { HabitEditor } = await load('/src/office3d/ui/HabitEditor.tsx');
@@ -353,6 +354,37 @@ test('the message box: held Ctrl+Enter sends once and leaves the draft of a refu
     await user.down('Enter', { ctrlKey: true });
     await user.up('Enter');
     assert.equal(sent.length, 2, 'pressed again');
+  }
+});
+
+test('held Ctrl+Enter that picks who is meant picks only, and held Enter runs a command of the palette once', async () => {
+  for (const says of [true, false]) {
+    await open({ at: '/api/sessions/s/messages', page: () => h(Composer, { onSent() {} }) }, 'saved');
+    useOfficeStore.setState({ agents: [{ id: 'codex', name: 'codex', displayName: 'Codex', kind: 'cli', installed: true, status: 'idle' }] });
+    await settle();
+    const box = tid('composer-textarea');
+    Object.assign(box, { selectionStart: 3 });
+    await user.write(box, '@co');
+    box.focus();
+    await hold('Enter', says, { ctrlKey: true });
+    await user.up('Enter');
+    assert.deepEqual([box.value, sent.length], ['@codex ', 0], 'picked, not sent as well');
+    await user.down('Enter', { ctrlKey: true });
+    await user.up('Enter');
+    assert.equal(sent.length, 1, 'pressed again it sends');
+
+    // A palette that stays open whatever the command does.
+    const { setCommandPaletteOpen } = useOfficeStore.getState();
+    let ran = 0;
+    useOfficeStore.setState({ commandPaletteOpen: true, setCommandPaletteOpen: () => { ran += 1; } });
+    await open({ at: '', page: () => h(CommandPaletteModal) }, 'saved');
+    tid('command-palette-input').focus();
+    await hold('Enter', says);
+    await user.up('Enter');
+    assert.equal(ran, 1, 'the command ran once');
+    await user.tap('Enter');
+    assert.equal(ran, 2, 'and again when pressed again');
+    useOfficeStore.setState({ commandPaletteOpen: false, setCommandPaletteOpen });
   }
 });
 

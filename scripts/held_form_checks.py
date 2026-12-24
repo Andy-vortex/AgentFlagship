@@ -1,7 +1,7 @@
 """Held down, Enter sends a form once (block HK1), in a browser on the production pages.
 
-check_held_forms(browser, start, out): the new conversation, a skill, the routing settings, a memory (from its list of
-kinds: Enter in a <select> sends a form in Chromium too), the message box (Ctrl+Enter) and the quick injection into a
+check_held_forms(browser, start, out): the new conversation, a skill, the routing settings, a memory (from its
+checkbox: Enter sends a form from there too), the message box (Ctrl+Enter) and the quick injection into a
 member's terminal, each with the kernel's answer refused (500), slow and ok. One press is 15 keydowns; a slow answer
 comes in the middle of them. Counts the requests. A refusal has to be in sight, and on top, wherever the page was
 scrolled to. All other forms: packages/ui/test/held-enter-forms.test.ts.
@@ -10,6 +10,8 @@ check_system_text(browser, start, out): the line of a system message against the
 of what is really painted behind the column it scrolls through, at least 4.5:1.
 """
 import base64
+import json
+import re
 
 from held_key_checks import Keyboard
 from playwright.sync_api import expect
@@ -90,11 +92,12 @@ def check_form(page, keys, name, path, ready, told=None, chord=False, shot=None)
     print('PASS held Enter sends once:', name, flush=True)
 
 
-def open_page(browser, url, connect, errors, **more):
+def open_page(browser, url, connect, errors, before=lambda page: None, **more):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN', reduced_motion='reduce', **more)
     page.set_default_timeout(12000)
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
+    before(page)
     page.goto(url, wait_until='domcontentloaded')
     connect(page)
     page.locator('[data-kernel-status=connected]').wait_for()
@@ -144,14 +147,14 @@ def check_held_forms(browser, start, out):
                 field = drawer.get_by_placeholder('输入新会话名称（可选）')
                 field.fill('新的')
                 return field
-            check_form(page, keys, 'conversation', '**/api/sessions', conversation, told=lambda: tid('session-create-error'), shot=shots(page))
+            check_form(page, keys, 'conversation', re.compile(r'/api/sessions\?'), conversation, told=lambda: tid('session-create-error'), shot=shots(page))
 
             def memory(how):
                 opened()
                 if not drawer.get_by_label('记忆分类').count():
                     drawer.get_by_role('button', name='新增').click()
                 drawer.get_by_placeholder('输入跨会话长期有效的规范').fill('先写测试')
-                return drawer.get_by_label('记忆分类')
+                return drawer.get_by_role('checkbox', name='置顶')
             check_form(page, keys, 'memory', '**/api/memories', memory, told=lambda: tid('memory-save-error'), shot=shots(page))
             page.keyboard.press('Escape')
             expect(drawer).to_have_count(0)
@@ -234,10 +237,32 @@ HARDEST = """async ({ shot, color, box }) => {
 def check_system_text(browser, start, out):
     errors, low = [], []
     with start('ADVICE') as (url, connect):
-        page = open_page(browser, url, connect, errors, bypass_csp=True)
+        def with_message(page):
+            # A system message as long as the column is wide: no scenario of the fixture has one.
+            def hear(route):
+                if route.request.method != 'GET':
+                    return route.fallback()
+                answer = route.fetch()
+                body = answer.json()
+                todo = [body]
+                while todo:
+                    detail = todo.pop()
+                    todo.extend(v for v in detail.values() if isinstance(v, dict))
+                    if not isinstance(detail.get('messages'), list) or not detail['messages']:
+                        continue
+                    last = detail['messages'][-1]
+                    detail['messages'].append({**last, 'id': 'system', 'type': 'SYSTEM_EVENT', 'senderId': 'system', 'senderName': 'system',
+                                               'planPayload': None, 'timestamp': last['timestamp'] + 1, 'content': '这一行是系统消息，长到要占满整栏。' * 6})
+                    if detail.get('history'):
+                        detail['history']['ids'].append('system')
+                        detail['history']['total'] += 1
+                route.fulfill(response=answer, body=json.dumps(body))
+            page.route(re.compile(r'/api/(bootstrap|sessions/[^/?]+\?)'), hear)
+        page = open_page(browser, url, connect, errors, before=with_message, bypass_csp=True)
         try:
             line = page.get_by_test_id('system-message').first
             expect(line).to_be_attached()
+            page.add_style_tag(content='[data-unseen] * { visibility: hidden !important; transition: none !important; }')
             for theme in ('light', 'dark'):
                 page.emulate_media(color_scheme=theme)
                 page.wait_for_function('t => document.documentElement.dataset.theme === t', arg=theme)
@@ -249,13 +274,13 @@ def check_system_text(browser, start, out):
                     box = line.evaluate("""el => {
                       let up = el; while (!/auto|scroll/.test(getComputedStyle(up).overflowY)) up = up.parentElement;
                       const a = el.getBoundingClientRect(), b = up.getBoundingClientRect();
-                      up.style.visibility = 'hidden';
+                      up.dataset.unseen = '';
                       return { x: Math.ceil(a.left), y: Math.ceil(b.top), width: Math.floor(a.width) - 1, height: Math.floor(b.height) - 1 };
                     }""")
                     color = line.evaluate('el => getComputedStyle(el).color')
                     shot = base64.b64encode(page.screenshot(animations='disabled')).decode()
                     got = page.evaluate(HARDEST, {'shot': shot, 'color': color, 'box': box})
-                    line.evaluate("el => { let up = el; while (!/auto|scroll/.test(getComputedStyle(up).overflowY)) up = up.parentElement; up.style.visibility = ''; }")
+                    line.evaluate("el => { let up = el; while (!/auto|scroll/.test(getComputedStyle(up).overflowY)) up = up.parentElement; delete up.dataset.unseen; }")
                     print(f"system text {theme} {width}: {got['ratio']:.2f}:1, {color} on rgb{tuple(got['back'])} at {got['x']:.0f},{got['y']}", flush=True)
                     if got['ratio'] < 4.5:
                         low.append((theme, width, round(got['ratio'], 2)))

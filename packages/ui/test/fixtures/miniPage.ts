@@ -216,7 +216,7 @@ export class User {
     const at = page.document.activeElement;
     if (at.dispatchEvent(new PageEvent('keydown', { key, ...more })) && more.isTrusted !== false) {
       if (at.localName === 'textarea') { at.value += key === 'Enter' ? '\n' : key === ' ' ? ' ' : ''; at.dispatchEvent(new PageEvent('input')); }
-      // A select too: so does Chromium on Windows and Linux.
+      // A select too, as in the browsers that do (Chromium 160 on Windows does not).
       else if (['input', 'select'].includes(at.localName) && key === 'Enter') { if (!more.isComposing && more.keyCode !== 229) this.send(at.closest('form')); }
       else if (at.localName === 'input' && key.length === 1 && ['text', 'number'].includes(at.type)) { at.value += key; at.dispatchEvent(new PageEvent('input')); }
       else if (at.localName === 'button' && key === 'Enter') this.press(at);
