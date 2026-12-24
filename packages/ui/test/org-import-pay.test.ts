@@ -101,6 +101,7 @@ test('pay: a preview with nothing but multipliers is imported only when one is t
 const rename: OrgImportChange = { subject: 'department', change: 'added', id: 'dept_1', name: '一部', fields: [{ field: 'name', before: null, after: '一部', wider: false }] };
 const answer: OrgCheckResponse = { revision: 3, changes: [rename], pay: [position(A, 100, 200), position(B, 150, 100)], diagnostics: [] };
 const sent: OrgImportRequest[] = [];
+let asked = 0;
 let refuse = false;
 const no = () => Promise.resolve({ ok: false as const, error: { kind: 'unavailable' as const } });
 const adapter: OrgAdapter = {
@@ -131,8 +132,10 @@ type Box = PageElement & { checked?: boolean; type?: string };
 const boxes = (): Box[] => at('org-import-pay').querySelectorAll('input') as Box[];
 const accepted = () => [A, B].map(({ id }) => at(`org-import-pay-${id}`).getAttribute('data-accepted'));
 async function open() {
-  const input = at('org-import-file') as PageElement & { files?: File[]; type?: string };
+  const input = at('org-import-file') as PageElement & { files?: File[]; type?: string; click?: () => void };
   input.type = 'file';
+  // The system's window for choosing a file: the button behind the dialog opens it.
+  input.click = () => { asked += 1; };
   input.files = [new File(['{}'], 'x.json')];
   input.dispatchEvent(new PageEvent('change'));
   for (let i = 0; i < 5; i++) await settle();
@@ -194,7 +197,7 @@ test('pay: a key held down from elsewhere neither confirms nor reaches a tick; a
       assert.equal(heard, 0, `${JSON.stringify(key)} on ${target.localName}`);
     }
   }
-  assert.equal(sent.length, 0);
+  assert.deepEqual([sent.length, asked], [0, 0]);
   assert.deepEqual(accepted(), ['false', 'false']);
   at('org-import-confirm').focus();
   await user.tap('Enter');
