@@ -102,7 +102,7 @@ export function FolderNotice({ id, folder, onRetry }: { id: string; folder: Fold
   );
 }
 
-/** The user's yes to a plan: never focused by itself, and a key that is held down does not press it. */
+/** The user's yes to a plan: never focused by itself. That a key held down does not press it is heldKeys.ts's work. */
 export function ApproveButton({ label, ready, disabled, describedBy, onApprove }: {
   label: string;
   /** There is a plan to approve; without one the button only asks for another try. */
@@ -116,7 +116,6 @@ export function ApproveButton({ label, ready, disabled, describedBy, onApprove }
       type="button"
       disabled={disabled}
       aria-describedby={describedBy}
-      onKeyDown={(e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); }}
       onClick={onApprove}
       className="h-8 px-4 rounded-lg ao-btn-primary text-ao-body font-medium flex items-center gap-1 disabled:opacity-50 cursor-pointer"
     >

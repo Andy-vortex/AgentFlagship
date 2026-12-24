@@ -687,11 +687,11 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   handleWsEvent: (event) => {
     if (routeWorldEvent(event)) return;
     if (event.type === 'LOCAL_PROJECT_UPDATED') {
+      folderLookup.projectChanged(event);
       useLocalFolders.getState().receive(event);
       return;
     }
     if (routeOrgEvent(event)) return;
-    if (event.type === 'LOCAL_PROJECT_UPDATED') folderLookup.projectChanged(event);
     const state = get();
     if (['SESSION_RESUMED','SESSION_UPDATED','THREAD_UPDATED','MESSAGE_ADDED','MESSAGE_UPDATED','BATCH_REVIEW_UPDATED'].includes(event.type)) {
       refreshBoardSoon();

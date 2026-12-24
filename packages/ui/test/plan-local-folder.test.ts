@@ -1,6 +1,6 @@
 // PA1: the plan card tells what approving means when the project is a local folder. The real card is rendered to
 // HTML in this process, with the kernel's answer (POST /api/local-projects/inspect) put in place of the request.
-// That a held key does not press the button in a real browser is checked in scripts/verify-delivery-browser.py.
+// Keys on the card, mounted: plan-card-page.test.ts; in a real browser: scripts/verify-delivery-browser.py.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -230,6 +230,31 @@ test('a card on screen is asked again when a local folder project changes, throu
   assert.deepEqual([asked.length, folderLookup.get('/on/screen').state], [3, 'asking']);
 });
 
+test('an import elsewhere: how far it is does not ask again for a Git project, its end does', async () => {
+  let asked = 0;
+  apiClient.inspectLocalFolder = async () => { asked += 1; return answer('git'); };
+  const news = (id: string, progress: object | null) =>
+    useOfficeStore.getState().handleWsEvent({ type: 'LOCAL_PROJECT_UPDATED', id, project: { id, path: '/else', progress } as unknown as LocalProject });
+  const leave = folderLookup.watch('/git/card');
+  await folderLookup.ask('/git/card');
+  const states: string[] = [];
+  const quiet = folderLookup.subscribe(() => states.push(folderLookup.get('/git/card').state));
+  for (let files = 0; files < 5; files++) news('elsewhere', { files, bytes: 0 });
+  await new Promise(setImmediate);
+  assert.deepEqual([asked, states], [1, []], 'the button stays as it is');
+  news('elsewhere', null);
+  await new Promise(setImmediate);
+  assert.deepEqual([asked, states], [2, ['asking', 'other']], 'it may be this very folder that is a project now');
+  // A folder that is a project itself is asked about as before.
+  apiClient.inspectLocalFolder = async () => { asked += 1; return answer('localFolder', '/git/card'); };
+  await folderLookup.ask('/git/card');
+  news('p', { files: 1, bytes: 0 });
+  assert.equal(asked, 4);
+  await new Promise(setImmediate);
+  quiet();
+  leave();
+});
+
 test('the retry button asks again', () => {
   let asked = 0;
   const button = (state: string) => {
@@ -252,17 +277,10 @@ test('the retry button asks again', () => {
   assert.deepEqual([button('asking'), button('other')], [undefined, undefined]);
 });
 
-test('the approve button never takes the focus by itself and ignores a key that is held down', () => {
+test('the approve button never takes the focus by itself', () => {
   let approved = 0;
   const { props } = ApproveButton({ label: '确认方案，立即派发', ready: true, disabled: false, onApprove: () => { approved += 1; } });
-  const press = (key: string, repeat: boolean) => {
-    let stopped = false;
-    props.onKeyDown({ key, repeat, preventDefault: () => { stopped = true; } });
-    return stopped;
-  };
   assert.deepEqual([props.type, props.autoFocus], ['button', undefined]);
-  assert.deepEqual([press('Enter', true), press(' ', true)], [true, true]);
-  assert.deepEqual([press('Enter', false), press(' ', false), press('Tab', true)], [false, false, false]);
   props.onClick();
   assert.equal(approved, 1);
 });

@@ -75,10 +75,15 @@ export function createFolderLookup(
         if (!entry.watchers && known.get(workspace) === entry) known.delete(workspace);
       };
     },
-    /** A local folder project was added, changed or deleted: every watched workspace it can concern is asked again. */
-    projectChanged({ id }: LocalProjectServerEvent): void {
+    /**
+     * A local folder project was added, changed or deleted: every watched workspace it can concern is asked again.
+     * An import tells how far it is about once a second. That is no news for a workspace known to be something else,
+     * whose approve button would go off, and lose the focus, each time; the event at its end is.
+     */
+    projectChanged({ id, project }: LocalProjectServerEvent): void {
       for (const [workspace, { answer, watchers }] of known) {
-        if (watchers && (answer.state !== 'local' || answer.id === id)) void ask(workspace);
+        if (!watchers || (answer.state === 'other' && project?.progress)) continue;
+        if (answer.state !== 'local' || answer.id === id) void ask(workspace);
       }
     },
   };
