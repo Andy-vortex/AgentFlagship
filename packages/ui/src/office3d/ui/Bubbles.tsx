@@ -12,7 +12,7 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from 'lucide-react';
-import { MOOD, type Bubble, type MoodIconName, type MoodKey } from '../logic/bubbles.ts';
+import { MOOD, sleepingLabel, type Bubble, type MoodIconName, type MoodKey } from '../logic/bubbles.ts';
 
 const ICONS: Readonly<Record<MoodIconName, LucideIcon>> = {
   Lightbulb,
@@ -62,11 +62,11 @@ export function Bubbles({ active, chips, register }: BubblesProps) {
           data-testid="office3d-mood"
           data-member={c.memberId}
           data-mood={c.mood}
-          title={c.mood === 'lunch' ? '午休中' : undefined}
+          title={sleepingLabel(c.mood) ?? undefined}
           data-hidden=""
           ref={el => register(`c:${c.memberId}:${c.mood}`, el)}
         >
-          {c.mood === 'lunch' ? (
+          {sleepingLabel(c.mood) ? (
             <>
               <MoodIcon mood={c.mood} size={11} />
               <span className="o3d-mood__zz text-ao-caption">Zz</span>

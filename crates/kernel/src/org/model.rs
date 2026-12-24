@@ -214,7 +214,7 @@ fn roles(path: &str, roles: &[TaskRole]) -> Checked {
 }
 
 /// A path prefix a delivery may touch: relative, `/` between folders, ends with `/`.
-fn is_write_scope(prefix: &str) -> bool {
+pub(super) fn is_write_scope(prefix: &str) -> bool {
     let Some(folders) = prefix.strip_suffix('/') else { return false };
     is_clean_text(prefix)
         && !prefix.contains(['\\', ':'])

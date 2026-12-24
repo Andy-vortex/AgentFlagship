@@ -10,6 +10,10 @@
     "programs": 16,
     "textureBytes": 12582912
   },
+  "crowded": {
+    "about": "The office at its fullest (level 6, 20 people in the heaviest things, 80 pieces of furniture, all ten facilities in use, the pets the catalog has, the heaviest decor with snow outside), also coming closer. Only the triangles have a cap of their own (ruling 13, provisional until the owner's computer has shown its frame rate); everything else is under the caps above.",
+    "mainTriangles": 90000
+  },
   "targets": {
     "mainCalls": 160,
     "shadowCalls": 100,

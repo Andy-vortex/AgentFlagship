@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { WorldMilestone } from '@agent-office/shared';
 import {
-  CONFETTI_COUNT, CONFETTI_SECONDS, LEVEL_ZONE, celebrationOf, confettiPieces, confettiPose, showOf, tourStart, type ConfettiPose,
+  CONFETTI_COUNT, CONFETTI_SECONDS, CROWD_SIDE, LEVEL_ZONE, celebrationOf, confettiPieces, confettiPose, crowdArea, showOf, tourStart, type ConfettiPose,
 } from '../../src/office3d/logic/celebration.ts';
 import { ZONE_IDS, planOfficeRoom, type OfficeLevel } from '../../src/office3d/logic/officePlan.ts';
 import * as THREE from 'three';
@@ -67,6 +67,21 @@ test('confetti: over its area, falling, above the floor, gone after two seconds;
     assert.equal(confettiPose(p, 0, pose).scale, 1);
     assert.equal(confettiPose(p, CONFETTI_SECONDS, pose).scale, 0);
   }
+});
+
+test('confetti: falls where most people are, in the middle of them; nobody there: over the desks', () => {
+  assert.equal(crowdArea([]), null);
+  const group = [{ x: 4, z: 3 }, { x: 5, z: 3 }, { x: 4.5, z: 4 }];
+  const area = crowdArea([{ x: -4, z: -3 }, { x: -3.5, z: -3 }, ...group, { x: 0, z: 0 }])!;
+  assert.ok(group.every(p => p.x > area.minX && p.x < area.maxX && p.z > area.minZ && p.z < area.maxZ), JSON.stringify(area));
+  assert.ok(Math.abs((area.minX + area.maxX) / 2 - 4.5) < 1e-9 && Math.abs((area.minZ + area.maxZ) / 2 - 10 / 3) < 1e-9, 'their middle');
+  assert.ok(Math.abs(area.maxX - area.minX - CROWD_SIDE) < 1e-9 && Math.abs(area.maxZ - area.minZ - CROWD_SIDE) < 1e-9);
+  // Two groups of the same size: the one that stands closer together.
+  const close = crowdArea([{ x: -4, z: 0 }, { x: -2.6, z: 0 }, { x: 4, z: 0 }, { x: 4.3, z: 0 }])!;
+  assert.ok(close.minX > 0, JSON.stringify(close));
+  // Where it falls is settled when it begins: people who walk on do not start it over.
+  const hook = readFileSync(new URL('../../src/office3d/hooks/useCelebration.ts', import.meta.url), 'utf8');
+  assert.match(hook, /setParty\(\{ seed: seq\.current, zone: show\.confetti, crowd: show\.level === null \? crowdArea\(now\.current\.places\) : null \}\)/);
 });
 
 test('confetti: goes on when the office is planned anew over the same area (every change of a member does that)', () => {

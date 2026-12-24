@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
+import { parse } from 'yaml';
+import { repoRoot } from '../src/contract.js';
 import { kernelFeatures, startKernel, type Kernel } from '../src/kernel.js';
 
 // Catalog (stage 3): GET /api/world/catalog answers the built-in catalog as the contract says, with
@@ -29,8 +33,14 @@ interface CatalogItem {
 }
 interface Catalog { version: string; currency: { name: string }; items: CatalogItem[]; sets?: Array<{ id: string; name: string; description?: string }> }
 
-/** Items per category: design/stage2-3-world-data.md 8.3, block W7 (8 characters, 20 apparel, 30 furniture, 10 decor, 4 rooms) and 0 for the new categories in 2027.1. */
-const COUNTS: Record<Category, number> = { character: 8, apparel: 20, gear: 0, furniture: 30, decor: 10, room: 4, facility: 0, pet: 0 };
+/**
+ * Items per category, read from the one place that holds the numbers (EXPECTED_COUNTS of the kernel's catalog module).
+ * 并入别的小世界块时由计划方重算。 Sources: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, block K6; facilities, block SW-A).
+ */
+const COUNTS = Object.fromEntries(
+  [...(/EXPECTED_COUNTS[^=]*= \[([^;]*?)\];/.exec(readFileSync(path.join(repoRoot, 'crates/kernel/src/world/catalog/mod.rs'), 'utf8'))?.[1] ?? '').matchAll(/Category::(\w+), (\d+)/g)]
+    .map(m => [m[1]!.toLowerCase(), Number(m[2])]),
+) as Record<Category, number>;
 /** Who pays: apparel and gear the member; furniture, decor, rooms, facilities and pets the treasury; characters are free. */
 const PAYER: Record<Category, CatalogItem['payer']> = { character: 'free', apparel: 'member', gear: 'member', furniture: 'treasury', decor: 'treasury', room: 'treasury', facility: 'treasury', pet: 'treasury' };
 /** Price ranges of world-rulings.md 2 and ext-rulings.md part 3 point 3; characters cost nothing. */
@@ -62,11 +72,12 @@ describe('GET /api/world/catalog', { skip }, () => {
     assert.ok(catalog.items.every(i => typeof i.name === 'string' && i.name.trim().length > 0), 'every item has a name');
   });
 
-  it('holds 8 characters, 20 apparel items, 30 furniture items, 10 decor items, 4 rooms and 0 of the new categories', async t => {
+  it('holds as many items of every category as the kernel says it should: characters, apparel, gear, furniture, decor, rooms, facilities and pets', async t => {
+    assert.equal(Object.keys(COUNTS).length, Object.keys(PAYER).length, 'the table was read');
     const { catalog } = await catalogOf(t);
     const counts = Object.fromEntries(Object.keys(COUNTS).map(c => [c, catalog.items.filter(i => i.category === c).length]));
     assert.deepEqual(counts, COUNTS);
-    assert.equal(catalog.items.length, 72);
+    assert.equal(catalog.items.length, Object.values(COUNTS).reduce((n, c) => n + c, 0));
   });
 
   it('item ids and asset keys are unique; ids are `[a-z0-9]+(.[a-z0-9-]+)+`, asset keys `<slot or category>.<item>.<variant>`', async t => {
@@ -93,7 +104,7 @@ describe('GET /api/world/catalog', { skip }, () => {
     }
   });
 
-  it('only apparel and gear have a slot (apparel in 6 slots, gear in 3); only decor a decor slot; only furniture a footprint', async t => {
+  it('only apparel and gear have a slot (apparel in 6 slots, gear in 3); only decor a decor slot; only furniture a footprint and a zone', async t => {
     const { catalog } = await catalogOf(t);
     for (const item of catalog.items) {
       if (item.category === 'apparel') assert.ok(APPAREL_SLOTS.includes(item.slot!), `slot ${item.slot} of ${item.id}`);
@@ -103,7 +114,8 @@ describe('GET /api/world/catalog', { skip }, () => {
       else assert.equal(item.decorSlot, undefined, item.id + ' has no decor slot');
       if (item.category === 'furniture') {
         assert.ok(item.footprint && [item.footprint.w, item.footprint.d].every(n => Number.isInteger(n) && n > 0), 'footprint of ' + item.id);
-      } else assert.equal(item.footprint, undefined, item.id + ' has no footprint');
+        assert.ok(['work', 'lounge', 'pantry', 'decor'].includes(item.zone!), `zone ${item.zone} of ${item.id}`);
+      } else assert.deepEqual([item.footprint, item.zone], [undefined, undefined], item.id + ' has no footprint and no zone');
     }
     const slots = new Set(catalog.items.filter(i => i.category === 'apparel').map(i => i.slot));
     for (const slot of ROUTE_SLOTS) assert.ok(slots.has(slot), `something to wear in route slot ${slot}`);
@@ -120,6 +132,19 @@ describe('GET /api/world/catalog', { skip }, () => {
       assert.equal(typeof item.stackable, 'boolean');
       if (item.maxOwned !== undefined) assert.ok(Number.isInteger(item.maxOwned) && item.maxOwned >= 1, 'maxOwned of ' + item.id);
     }
+  });
+
+  it('every field of the answer is in the contract (openapi.yaml), and every field the contract requires is in every item', async t => {
+    const { catalog } = await catalogOf(t);
+    const contract = parse(readFileSync(path.join(repoRoot, 'docs', 'kernel-contract', 'openapi.yaml'), 'utf8')) as {
+      components: { schemas: Record<string, { properties: Record<string, unknown>; required: string[] }> };
+    };
+    const { properties, required } = contract.components.schemas.WorldCatalogItem;
+    const served = new Set(catalog.items.flatMap(i => Object.keys(i)));
+    assert.deepEqual([...served].filter(k => !(k in properties)), [], 'served, but not in the contract');
+    for (const item of catalog.items) assert.deepEqual(required.filter(k => !(k in item)), [], item.id);
+    // The other way round: only what no item of this version uses may be missing from the answer.
+    assert.deepEqual(Object.keys(properties).filter(k => !served.has(k)).sort(), ['availability', 'decorative', 'retired', 'sets', 'tags']);
   });
 
   it('requires names existing items the treasury pays for, without cycles; the rooms unlock one after another', async t => {

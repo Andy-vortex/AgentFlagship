@@ -32,14 +32,18 @@ pub const CURRENCY_NAME: &str = "金币";
 const SOURCE: &str = include_str!("../../../assets/world-catalog.json");
 
 /// How many items each category has in this version of the catalog (retired ones included).
+///
+/// The one place where the numbers are written down: the tests here, of the UI (`packages/ui/test/fixtures/catalogCounts.ts`)
+/// and of the contract (`packages/kernel-conformance/test/world-catalog.test.ts`) all read this table.
+/// 并入别的小世界块时由计划方重算。
 pub const EXPECTED_COUNTS: [(Category, usize); 8] = [
     (Category::Character, 8),
-    (Category::Apparel, 20),
+    (Category::Apparel, 67),
     (Category::Gear, 0),
-    (Category::Furniture, 30),
-    (Category::Decor, 10),
-    (Category::Room, 4),
-    (Category::Facility, 0),
+    (Category::Furniture, 65),
+    (Category::Decor, 30),
+    (Category::Room, 6),
+    (Category::Facility, 10),
     (Category::Pet, 0),
 ];
 

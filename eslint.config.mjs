@@ -103,6 +103,13 @@ export default [
       ...jsxA11y.flatConfigs.recommended.rules,
       // Full-width spaces in Chinese display text are intended.
       'no-irregular-whitespace': ['error', { skipJSXText: true }],
+      // Text from models, repositories and the kernel is shown as text. React escapes it; this is the one
+      // way around that (eslint-plugin-react's no-danger, without the plugin).
+      'no-restricted-syntax': ['error', ...[
+        "JSXAttribute[name.name='dangerouslySetInnerHTML']",
+        "Property[key.name='dangerouslySetInnerHTML']",
+        "Property[key.value='dangerouslySetInnerHTML']",
+      ].map((selector) => ({ selector, message: 'dangerouslySetInnerHTML puts unescaped HTML on the page; render elements instead.' }))],
       // Existing debt in UI code that is being rebuilt separately. These stay warnings,
       // and scripts/lint-budget.json caps their count so the debt cannot grow.
       ...Object.fromEntries(uiDebtRules.map((rule) => [rule, 'warn'])),

@@ -24,6 +24,8 @@ pub struct MemberFields {
     pub tone_preset: String,
     pub tone_text: String,
     pub catchphrase: String,
+    /// A small habit in the 3D office, in the user's words. Only drawn: the prompt never mentions it.
+    pub habit: String,
     /// 0 while never edited.
     pub revision: i64,
     /// `None` while never edited.
@@ -38,6 +40,7 @@ impl Default for MemberFields {
             tone_preset: "default".into(),
             tone_text: String::new(),
             catchphrase: String::new(),
+            habit: String::new(),
             revision: 0,
             updated_at: None,
         }
@@ -52,6 +55,7 @@ impl MemberFields {
             && self.tone_preset == other.tone_preset
             && self.tone_text == other.tone_text
             && self.catchphrase == other.catchphrase
+            && self.habit == other.habit
     }
 }
 
@@ -60,7 +64,7 @@ impl MemberFields {
 pub fn stored_member(conn: &Connection, agent_id: &str) -> ApiResult<Option<MemberFields>> {
     Ok(conn
         .query_row(
-            "SELECT display_name, character_key, tone_preset, tone_text, catchphrase, revision, updated_at FROM member_profiles WHERE agent_id = ?",
+            "SELECT display_name, character_key, tone_preset, tone_text, catchphrase, habit, revision, updated_at FROM member_profiles WHERE agent_id = ?",
             [agent_id],
             |r| {
                 Ok(MemberFields {
@@ -69,8 +73,9 @@ pub fn stored_member(conn: &Connection, agent_id: &str) -> ApiResult<Option<Memb
                     tone_preset: r.get(2)?,
                     tone_text: r.get(3)?,
                     catchphrase: r.get(4)?,
-                    revision: r.get(5)?,
-                    updated_at: Some(r.get(6)?),
+                    habit: r.get(5)?,
+                    revision: r.get(6)?,
+                    updated_at: Some(r.get(7)?),
                 })
             },
         )
@@ -125,6 +130,7 @@ fn member_json(conn: &Connection, agent_id: &str, fields: &MemberFields, known: 
         "tonePreset": fields.tone_preset,
         "toneText": fields.tone_text,
         "catchphrase": fields.catchphrase,
+        "habit": fields.habit,
         "equipment": equipment(conn, agent_id)?,
         "revision": fields.revision,
         "updatedAt": fields.updated_at,
@@ -271,6 +277,7 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
     };
     let tone_text = body.get("toneText").map(|v| text_field(v, "语气补充", 0, validate::TONE_TEXT_MAX, INVALID_MEMBER)).transpose()?;
     let catchphrase = body.get("catchphrase").map(|v| text_field(v, "口头禅", 0, validate::CATCHPHRASE_MAX, INVALID_MEMBER)).transpose()?;
+    let habit = body.get("habit").map(|v| text_field(v, "小习惯", 0, validate::HABIT_MAX, INVALID_MEMBER)).transpose()?;
     let expected = requested_revision(body, INVALID_MEMBER)?;
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -298,6 +305,9 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
     if let Some(value) = catchphrase {
         next.catchphrase = value;
     }
+    if let Some(value) = habit {
+        next.habit = value;
+    }
     let changed = !next.same_content(&current);
     if changed {
         let now = util::now_ms();
@@ -310,19 +320,20 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
             next.tone_preset,
             next.tone_text,
             next.catchphrase,
+            next.habit,
             next.revision,
             now
         ];
         if stored.is_some() {
             tx.execute(
                 "UPDATE member_profiles SET display_name = ?2, character_key = ?3, tone_preset = ?4, tone_text = ?5, catchphrase = ?6,
-                 revision = ?7, updated_at = ?8 WHERE agent_id = ?1",
+                 habit = ?7, revision = ?8, updated_at = ?9 WHERE agent_id = ?1",
                 fields,
             )?;
         } else {
             tx.execute(
-                "INSERT INTO member_profiles (agent_id, display_name, character_key, tone_preset, tone_text, catchphrase, revision, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                "INSERT INTO member_profiles (agent_id, display_name, character_key, tone_preset, tone_text, catchphrase, habit, revision, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
                 fields,
             )?;
         }
@@ -446,7 +457,7 @@ mod tests {
             member,
             json!({
                 "agentId": "codex", "displayName": null, "characterKey": null, "tonePreset": "default", "toneText": "",
-                "catchphrase": "", "equipment": {}, "revision": 0, "updatedAt": null, "known": true,
+                "catchphrase": "", "habit": "", "equipment": {}, "revision": 0, "updatedAt": null, "known": true,
             })
         );
         assert_eq!(member_profile(&conn, "ghost", false).unwrap(), None, "unknown, no profile, no wallet");
@@ -497,6 +508,28 @@ mod tests {
         assert_eq!(member["revision"], 4);
         let stored = stored_member(&conn, "codex").unwrap().unwrap();
         assert!(stored.same_content(&MemberFields::default()) && stored.revision == 4);
+    }
+
+    #[test]
+    fn the_habit_is_kept_like_the_other_texts_and_stays_out_of_the_prompt() {
+        let mut conn = util::test_conn("member-profile-habit");
+        let (member, changed) = patch(&mut conn, "codex", json!({ "habit": " 咖啡控 " }), true).unwrap();
+        assert!(changed);
+        assert_eq!((member["habit"].as_str(), member["revision"].as_i64()), (Some("咖啡控"), Some(1)), "stored trimmed");
+        assert_eq!(super::super::persona::block(&conn, "codex"), "", "a habit alone says nothing in the prompt");
+        // An existing row: the habit changes alone, other edits keep it, the same text is no change.
+        let (member, _) = patch(&mut conn, "codex", json!({ "catchphrase": "好嘞" }), true).unwrap();
+        assert_eq!((member["habit"].as_str(), member["catchphrase"].as_str()), (Some("咖啡控"), Some("好嘞")));
+        assert!(!patch(&mut conn, "codex", json!({ "habit": "咖啡控" }), true).unwrap().1);
+        let (member, changed) = patch(&mut conn, "codex", json!({ "habit": "串门王" }), true).unwrap();
+        assert!(changed && member["habit"] == "串门王" && member["catchphrase"] == "好嘞");
+        assert_eq!(member_profile(&conn, "codex", true).unwrap().unwrap(), member);
+        let long = "习".repeat(validate::HABIT_MAX + 1);
+        for value in [json!(null), json!(3), json!(long), json!("咖\n啡"), json!("咖\u{202e}啡")] {
+            assert_eq!(refused(patch(&mut conn, "codex", json!({ "habit": value }), true)), (400, "INVALID_MEMBER_PROFILE"));
+        }
+        let (member, changed) = patch(&mut conn, "codex", json!({ "habit": "" }), true).unwrap();
+        assert!(changed && member["habit"] == "", "emptied: back to the default habit");
     }
 
     #[test]

@@ -40,7 +40,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `containment.rs` | kernel side of process-tree containment (`crates/contain`): shim diversion, process hardening, Linux subreaper & control socket, macOS pipe-mode shim, Windows job objects, adopted-process sweep |
 | `error.rs` | `ApiError` and the `{"error","code"}` body; 500 is generic, the detail goes to the log |
 | `logging.rs` | JSON-lines log in `<data>/logs`, rotation, redaction of secrets |
-| `db.rs` | opening `history.db`, pragmas, migrations 1–10 (`sql/*.sql`, v1–v6 inherited from the TypeScript kernel (removed in D1), v7 small world, v8 local folder registry, v9 world layout and ledger rebuild, v10 organization), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
+| `db.rs` | opening `history.db`, pragmas, migrations 1–11 (`sql/*.sql`, v1–v6 inherited from the TypeScript kernel (removed in D1), v7 small world, v8 local folder registry, v9 world layout and ledger rebuild, v10 organization, v11 local folder turns), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
 | `local/` | folders that are not Git repositories as projects: the `local_projects` registry, the read-only scanner, the internal copy (`mirror.rs`), the `/api/local-projects` routes with their jobs and rules, and `git_workspace` (reached by the orchestrator through `work.rs`; dispatch in such a project is still switched off) |
 | `org/` | the organization: positions with permissions and duties, departments, assignments; the model's checks (`model.rs`), storage with one revision (`store.rs`), the findings (`diagnose.rs`), the export file and what an import would change (`transfer.rs`) and the `/api/org` routes (`routes.rs`); dispatch and review do not read it yet, so it cannot be enforced |
 | `repo/` | reads and writes of sessions, messages, timeline and managed runs (`mod.rs`), memories and consent (`memories.rs`), providers and API agents (`providers.rs`), transcripts, token telemetry and office settings (`telemetry.rs`), app settings, layout, drafts, attachments and context packs (`workbench.rs`); JSON built in the TypeScript field order |
@@ -232,7 +232,7 @@ branch `agentoffice/<thread>`, ported from the former TypeScript `worktree-manag
 3. Add a typed request struct (`#[derive(Deserialize)]`, `#[serde(rename_all = "camelCase")]`,
    `Option` fields) and parse with `server::parse_json(bytes, message, code)`, so a malformed body
    is a 400 with the route's code. Read bodies with `server::read_body` and a limit.
-4. Put SQL in `repo.rs` (or a module of its own) as a function that takes `&Connection`; call it
+4. Put SQL in `repo/` (or a module of its own) as a function that takes `&Connection`; call it
    from the handler with `state.db.call(move |conn| ...)`.
 5. Register the handler in `routes::api`. The access checks run before it in `server::pipeline`;
    do not repeat them.

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { ESLint } from 'eslint';
 import { budgetPath, compareBudget, countWarnings, readBudget, validateBudget } from './lint-budget-lib.mjs';
 
 const cli = fileURLToPath(new URL('./lint-budget.mjs', import.meta.url));
@@ -98,4 +99,17 @@ test('lint budget command runs however its path is written', (t) => {
   } finally {
     unlinkSync(link);
   }
+});
+
+test('the lint configuration refuses dangerouslySetInnerHTML in the interface', async () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const eslint = new ESLint({ cwd: root });
+  const found = async (text) => {
+    const [{ messages }] = await eslint.lintText(text, { filePath: path.join(root, 'packages', 'ui', 'src', 'main.tsx') });
+    return messages.filter((m) => m.ruleId === 'no-restricted-syntax' && m.severity === 2).length;
+  };
+  assert.equal(await found('export const a = <p dangerouslySetInnerHTML={{ __html: "<b>x</b>" }} />;\n'), 1);
+  assert.equal(await found('export const props = { dangerouslySetInnerHTML: { __html: "x" } };\n'), 1);
+  assert.equal(await found('export const props = { "dangerouslySetInnerHTML": { __html: "x" } };\n'), 1);
+  assert.equal(await found('export const a = <p title="x">x</p>;\n'), 0);
 });

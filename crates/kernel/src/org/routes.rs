@@ -80,8 +80,9 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
         .call(move |conn| {
             let sessions = supervised(conn)?;
             let Request { revision, acknowledge, draft } = request;
-            let allow =
-                |old: &Draft, new: &Draft| may_enforce(old, new, &acknowledge, enforceable, || diagnose::diagnose(new, &agents, &sessions));
+            let allow = |old: &Draft, new: &Draft| {
+                may_enforce(old, new, &acknowledge, enforceable, |draft| diagnose::diagnose(draft, &agents, &sessions))
+            };
             Ok(store::replace(conn, revision, draft, allow)
                 .map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
         })
@@ -271,31 +272,46 @@ fn parse(request: Value) -> Result<Request, Problem> {
 
 /// Ruling Q4: `enforced` goes on only by itself (so no template or import brings it along), only
 /// when something applies it, and only after the user accepted every error-level finding by name.
+/// While it is on, a change (a template, say) needs the same for the error-level findings it adds.
 fn may_enforce(
     old: &Draft,
     new: &Draft,
     acknowledge: &[String],
     enforceable: bool,
-    diagnostics: impl FnOnce() -> Vec<Value>,
+    diagnostics: impl Fn(&Draft) -> Vec<Value>,
 ) -> Result<(), OrgError> {
     if !new.enforced {
         return Ok(());
     }
     if !enforceable {
-        return Err(OrgError::NotReady { message: "这一版还不能让职位限制生效，没有保存", diagnostics: diagnostics() });
+        return Err(OrgError::NotReady {
+            message: "这一版还不能让职位限制生效，没有保存", diagnostics: diagnostics(new)
+        });
     }
+    let accepted = |code: &str| acknowledge.iter().any(|known| known == code);
     if old.enforced {
-        return Ok(());
+        let (before, diagnostics) = (diagnostics(old), diagnostics(new));
+        let added: Vec<Value> = diagnostics.iter().filter(|d| !is_known(d, &before)).cloned().collect();
+        if diagnose::error_codes(&added).into_iter().all(accepted) {
+            return Ok(());
+        }
+        return Err(OrgError::NotReady { message: "这样改会带来还没确认的严重问题，没有保存", diagnostics });
     }
     if contents(old) != contents(new) {
         let message = "先保存其他改动，再单独让职位限制生效；套用模板或导入不会顺带打开它".into();
         return Err(OrgError::Invalid(Problem { path: "enforced".into(), message }));
     }
-    let diagnostics = diagnostics();
-    if diagnose::error_codes(&diagnostics).iter().all(|code| acknowledge.iter().any(|known| known == code)) {
+    let diagnostics = diagnostics(new);
+    if diagnose::error_codes(&diagnostics).into_iter().all(accepted) {
         return Ok(());
     }
     Err(OrgError::NotReady { message: "体检还有没确认的问题", diagnostics })
+}
+
+/// Whether `finding` was there `before`, about the same members or more.
+fn is_known(finding: &Value, before: &[Value]) -> bool {
+    let members = |d: &Value| d["agentIds"].as_array().cloned().unwrap_or_default();
+    before.iter().any(|old| old["code"] == finding["code"] && members(finding).iter().all(|id| members(old).contains(id)))
 }
 
 /// A draft without `enforced` and without what the page writes anew each time: the numbers in
