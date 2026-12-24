@@ -1,9 +1,15 @@
 // Parts of scripts/verify-office3d-perf.mjs that need no browser of their own; covered by scripts/office3d-perf.test.mjs.
 // `quietFrames`, `watchQuiet` and `cheapPicture` run in the page (their source is sent there), so they use nothing
-// from outside themselves.
+// from outside themselves. The last part decides pass or fail from the finished report alone (`judgeReport`).
+import { checkBudget, measuredValues } from '../packages/ui/src/office3d/logic/frameStats.ts';
 
 /** The numbers that have to stand still: the ones `settled` in logic/frameStats.ts compares (the test holds the two together). */
 export const STEADY_KEYS = ['mainCalls', 'shadowCalls', 'mainTriangles', 'shadowTriangles', 'geometries', 'textures', 'programs'];
+/** Steady: every frame the same for this long, and for this many frames (the probe estimates the texture bytes anew every 30). */
+export const STEADY_MS = 2500;
+export const STEADY_FRAMES = 31;
+/** What the script and the test give to `quietFrames`. */
+export const STEADY_RULE = { keys: STEADY_KEYS, spanMs: STEADY_MS, frames: STEADY_FRAMES };
 
 /**
  * Tells when the numbers have stood still: every drawn frame is looked at, and all of them have been the same for
@@ -93,4 +99,156 @@ export function sceneTimes(print, now = () => performance.now()) {
       print(`[${seconds(now() - begin)}] ${scene}: ${end} ${seconds(now() - start)}`);
     }
   };
+}
+
+export const RESOURCE_KEYS = ['geometries', 'textures', 'programs'];
+/** Programs the steady scene uses: renderer.info's count without the left-over pre-shadow variants (PROGRAM_PROBE in the script). */
+export const programCount = r => r.programs - r.leftoverPrograms;
+/**
+ * Differences from the baseline, as text; empty when every count is back where it was. Tolerance 0 for
+ * geometries, textures and the programs in use; the census has to agree with renderer.info, otherwise the
+ * left-overs could not be told apart and the program comparison would mean nothing. A count that is no number fails.
+ */
+export function differs(base, now) {
+  const problems = ['geometries', 'textures'].filter(k => now[k] !== base[k]).map(k => `${k} ${base[k]} -> ${now[k]}`);
+  if (programCount(now) !== programCount(base)) {
+    problems.push(`programs in use ${programCount(base)} -> ${programCount(now)} (renderer.info ${base.programs} -> ${now.programs}, left over before shadows ${base.leftoverPrograms} -> ${now.leftoverPrograms})`);
+  }
+  for (const r of [base, now]) {
+    if (r.glPrograms !== r.programs) problems.push(`program census ${r.glPrograms} does not match renderer.info ${r.programs}`);
+    for (const k of [...RESOURCE_KEYS, 'leftoverPrograms']) if (!Number.isFinite(r[k])) problems.push(`${k} not measured`);
+  }
+  return [...new Set(problems)];
+}
+
+/**
+ * How many pieces of furniture stand in a furnished room follows the catalog: any number but 0 is N in the list of
+ * scenes. Not at its fullest: the script asks for 80 pieces there, so another number is another scene.
+ */
+const anyPieces = name => name.replace(/^(L\d+) [1-9]\d* pieces\b/, '$1 N pieces');
+
+/** The office at its fullest (level 6, every facility, 80 pieces): the one scene with triangles of its own in the budget file. */
+const FULLEST = 'L6 at its fullest, 80 pieces';
+const capsOf = (name, budget) => name.startsWith('L6 at its fullest, ')
+  ? { ...budget, limits: { ...budget.limits, mainTriangles: budget.crowded.mainTriangles } }
+  : budget;
+
+/** The places the camera can go to on each level; while coming closer every one of them is a scene. */
+const ZONES = {
+  0: ['zone-desks', 'zone-board', 'zone-lounge', 'zone-shop'],
+  3: ['zone-desks', 'zone-board', 'zone-meeting', 'zone-lounge', 'zone-shop'],
+  5: ['zone-desks', 'zone-board', 'zone-meeting', 'zone-lounge', 'zone-shop', 'zone-terrace', 'zone-lobby'],
+  6: ['zone-desks', 'zone-board', 'zone-meeting', 'zone-lounge', 'zone-shop', 'zone-terrace', 'zone-lobby', 'zone-executive'],
+};
+const placesOf = (level, party) => ['room', 'far out', ...(party ? ['room, celebrating', 'far out, celebrating'] : []), ...ZONES[level]];
+const closer = (level, name, party) => [name, ...placesOf(level, party).map(place => `${name}: ${place}`)];
+
+/**
+ * Every scene the script has to measure, by the names `judgeReport` gives them. Written down here and not taken from the
+ * script, so a scene that is left out there fails; whoever adds or removes one changes this list too.
+ */
+export const SCENES = [
+  '20 people',
+  'baseline before unmounting',
+  'baseline after unmount and mount (cycle 1)',
+  'baseline after unmount and mount (cycle 2)',
+  'baseline with 20 members',
+  'baseline after 20 -> 5 -> 20 people (cycle 1, 5 people)',
+  'baseline after 20 -> 5 -> 20 people (cycle 1, 20 people)',
+  'baseline after 20 -> 5 -> 20 people (cycle 2, 5 people)',
+  'baseline after 20 -> 5 -> 20 people (cycle 2, 20 people)',
+  ...[0, 3, 5, 6].flatMap(level => [
+    `L${level} as built`,
+    `L${level} full dress`,
+    `L${level} everybody different`,
+    `L${level} decor`,
+    `L${level} everybody different and decor`,
+    `L${level} full dress and decor`,
+  ]),
+  ...[0, 6].flatMap(level => closer(level, `L${level} full dress and decor, coming closer`, false)),
+  ...['', ', all with badges'].flatMap(more => [0, 3, 5, 6].flatMap(level => [
+    `L${level} N pieces, full dress and decor${more}`,
+    ...closer(level, `L${level} N pieces, full dress and decor${more}, coming closer`, true),
+    `L${level} N pieces, full dress and decor${more}, one person selected`,
+  ])),
+  ...closer(6, `${FULLEST}, coming closer`, true),
+  FULLEST,
+  'baseline after 30 outfits',
+  'baseline after 30 decors',
+  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest'].map(page => `page (${page})`),
+];
+
+/** What is missing from `names` and what is too many, in any order; a name that is there twice is one too many. */
+export function compareScenes(expected, names) {
+  const left = [...names];
+  const missing = expected.filter(name => {
+    const i = left.indexOf(name);
+    if (i !== -1) left.splice(i, 1);
+    return i === -1;
+  });
+  return [...missing.map(name => `scene not measured: ${name}`), ...left.map(name => `scene not in the list (SCENES in office3d-perf-lib.mjs), or there twice: ${name}`)];
+}
+
+/** Every scene of a report with what is wrong in it, worked out anew from the numbers in the report. */
+export function reportScenes(report, budget) {
+  const scenes = [];
+  const note = (name, problems) => scenes.push({ name, problems });
+  const overCaps = (values, caps = budget) => checkBudget(values, caps).failures;
+  const { baseline: { mount, people }, worst } = report;
+
+  note(`${report.frame.people} people`, overCaps(measuredValues(report.frame, report.gpuBytesEstimate)));
+
+  note('baseline before unmounting', differs(mount.base, mount.base));
+  for (const c of mount.cycles) {
+    const problems = differs(mount.base, c.remounted);
+    // README: the shadow map's own depth programs stay counted until the context goes; geometries and textures must not.
+    const { geometries, textures } = c.afterUnmount;
+    if (geometries !== 0 || textures !== 0) problems.push(`after unmount ${geometries} geometries and ${textures} textures are still held (expected 0)`);
+    note(`baseline after unmount and mount (cycle ${c.cycle})`, problems);
+  }
+
+  note(`baseline with ${report.team} members`, differs(people.base, people.base));
+  for (const s of people.steps) {
+    // Everybody again: back to the first counts. Fewer: the same as the first time with that many.
+    const before = s.people === report.team ? people.base : people.steps.find(first => first.people === s.people).counts;
+    note(`baseline after 20 -> 5 -> 20 people (cycle ${s.cycle}, ${s.people} people)`, differs(before, s.counts));
+  }
+
+  for (const c of worst.cases) {
+    const problems = overCaps(c.values, capsOf(c.name, budget));
+    // Furniture that is in the world but not in the picture would leave the count as in the same room without any.
+    const level = /^(L\d+) \d+ pieces, full dress and decor(?:, all with badges)?$/.exec(c.name)?.[1];
+    const bare = level && worst.cases.find(other => other.name === `${level} full dress and decor`);
+    if (bare && !(c.values.mainTriangles > bare.values.mainTriangles)) {
+      problems.push(`no furniture in the picture: mainTriangles ${c.values.mainTriangles}, without furniture ${bare.values.mainTriangles}`);
+    }
+    note(c.name, problems);
+    for (const place of c.places ?? []) note(`${c.name}: ${place}`, []);
+  }
+
+  for (const { what, turns, before, after } of worst.changes) {
+    const problems = differs(before, after);
+    if (!Number.isFinite(before.textureBytes) || before.textureBytes !== after.textureBytes) problems.push(`texture bytes ${before.textureBytes} -> ${after.textureBytes}`);
+    note(`baseline after ${turns} ${what}`, problems);
+  }
+
+  for (const { name, errors, blocked } of report.pages) {
+    note(`page (${name})`, [
+      ...(errors.length ? ['page errors: ' + errors.join(' | ')] : []),
+      ...(blocked.length ? ['requests outside 127.0.0.1: ' + blocked.join(' ')] : []),
+    ]);
+  }
+  return scenes;
+}
+
+/**
+ * Everything that makes the run fail, as text; empty is a pass. Only the report counts: every number in it is held
+ * against the caps or its baseline again, and its scenes against `expected`.
+ */
+export function judgeReport(report, budget, expected = SCENES) {
+  const scenes = reportScenes(report, budget);
+  return [
+    ...compareScenes(expected, scenes.map(s => anyPieces(s.name))),
+    ...scenes.flatMap(s => s.problems.map(problem => `${s.name}: ${problem}`)),
+  ];
 }
