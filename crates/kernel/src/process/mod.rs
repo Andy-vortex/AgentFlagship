@@ -654,9 +654,12 @@ fn batch_command(
     Err(SpawnError::Resolve(ResolveError::Unsupported(path)))
 }
 
-/// The environment a spec gives its child.
+/// The environment a spec gives its child. Every program the kernel starts, terminals included,
+/// gets its environment here, so none inherits the variables that tie git to one repository
+/// ([`git::LOCAL_VARS`]): an AI CLI that runs git in its work tree would change the repository
+/// they name instead.
 pub fn child_env(spec_env: &Env) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    match spec_env {
+    match &git::without_local_vars(spec_env.clone()) {
         Env::Worker(patch) => env::from_kernel(patch),
         Env::Exact(list) => list.iter().map(|(k, v)| (k.into(), v.into())).collect(),
     }

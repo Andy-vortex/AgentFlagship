@@ -55,6 +55,10 @@ async fn a_write_answers_and_announces_the_whole_organization() {
     );
     assert_eq!((&org["members"][1]["positionName"], &org["members"][1]["rank"]), (&Value::Null, &Value::Null));
     assert_eq!(org["positions"][0]["isPreset"], json!(true));
+    // The badge's shape comes with the position and with the member who holds it.
+    let shapes: Vec<&Value> = org["positions"].as_array().unwrap().iter().map(|p| &p["badgeShape"]).collect();
+    assert_eq!(shapes, [&json!(0), &json!(1), &json!(2), &json!(3), &json!(4)]);
+    assert_eq!((&claude["badgeShape"], &org["members"][1]["badgeShape"]), (&json!(1), &Value::Null));
 
     body["revision"] = json!(2);
     let (status, same, event) = put(&state, &body, ENFORCEABLE).await;

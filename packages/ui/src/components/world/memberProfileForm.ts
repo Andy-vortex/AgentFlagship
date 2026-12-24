@@ -12,6 +12,7 @@ import { TONE_PRESETS } from '@agent-office/shared/world';
 import type { WorldApiError } from '../../world/api.ts';
 import { selectMemberDisplayName, textProblem, TEXT_LIMITS, type TextField, type WorldData, type WorldStatus } from '../../world/model.ts';
 import type { ProfileWriteOutcome } from '../../world/store.ts';
+import { habitSource } from './habitSeam.ts';
 
 export { TONE_PRESETS };
 
@@ -39,6 +40,8 @@ export interface ProfileDraft {
   catchphrase: string;
   /** The character: a catalog item id of category 'character', or null for the default one. */
   characterKey: string | null;
+  /** The little habit's name, '' for none chosen; absent while there is no source of habits (habitSeam.ts). */
+  habit?: string;
 }
 
 export type DraftTextKey = 'displayName' | 'toneText' | 'catchphrase';
@@ -55,7 +58,9 @@ export type ProfilePatch = Omit<UpdateMemberProfileRequest, 'revision'>;
 const length = (text: string) => [...text.trim()].length;
 
 export function draftFromProfile(profile: WorldMemberProfile | null): ProfileDraft {
+  const habits = habitSource();
   return {
+    ...(habits && { habit: profile ? habits.textOf(profile) : '' }),
     displayName: profile?.displayName ?? '',
     tonePreset: profile?.tonePreset ?? 'default',
     toneText: profile?.toneText ?? '',
@@ -66,7 +71,7 @@ export function draftFromProfile(profile: WorldMemberProfile | null): ProfileDra
 
 export function sameDraft(a: ProfileDraft, b: ProfileDraft): boolean {
   return a.displayName === b.displayName && a.tonePreset === b.tonePreset && a.toneText === b.toneText && a.catchphrase === b.catchphrase
-    && a.characterKey === b.characterKey;
+    && a.characterKey === b.characterKey && a.habit === b.habit;
 }
 
 /** Most characters a field takes (after trimming). */
@@ -111,6 +116,8 @@ export function profilePatch(base: WorldMemberProfile, draft: ProfileDraft): Pro
   if (draft.toneText.trim() !== base.toneText) patch.toneText = draft.toneText.trim();
   if (draft.catchphrase.trim() !== base.catchphrase) patch.catchphrase = draft.catchphrase.trim();
   if (draft.characterKey !== (base.characterKey ?? null)) patch.characterKey = draft.characterKey;
+  const habits = habitSource();
+  if (habits && draft.habit !== undefined && draft.habit !== habits.textOf(base)) Object.assign(patch, habits.patchOf(draft.habit));
   return patch;
 }
 
@@ -165,12 +172,13 @@ export function closeNeedsConfirm({ base, draft, saving }: FormState): boolean {
 }
 
 /**
- * The profile changed somewhere else since editing started (an event, or the reload after a conflict).
+ * What this form edits changed somewhere else since editing started (an event, or the reload after a conflict).
+ * The worn badge and the equipment raise the revision too, but are chosen on other pages and lose nothing here.
  * Not while this panel's own save is on its way: the stored copy moves on to the saved revision before
  * the panel takes it as its new starting point, and that change is ours, not someone else's.
  */
 export function changedElsewhere(base: WorldMemberProfile, current: WorldMemberProfile | null, saving = false): boolean {
-  return !saving && !!current && current.revision !== base.revision;
+  return !saving && !!current && current.revision !== base.revision && !sameDraft(draftFromProfile(base), draftFromProfile(current));
 }
 
 // ---- entry points ------------------------------------------------------------------------

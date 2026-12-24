@@ -2106,6 +2106,16 @@
             }
           ]
         },
+        "badgeShape": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
         "departmentName": {
           "anyOf": [
             {
@@ -2139,6 +2149,7 @@
         "positionName",
         "rank",
         "badge",
+        "badgeShape",
         "departmentName",
         "reportsTo"
       ]
@@ -2202,6 +2213,9 @@
         "isPreset": {
           "type": "boolean"
         },
+        "badgeShape": {
+          "type": "number"
+        },
         "createdAt": {
           "type": "number"
         },
@@ -2219,6 +2233,7 @@
         "payMultiplierPct",
         "sortOrder",
         "isPreset",
+        "badgeShape",
         "createdAt",
         "updatedAt"
       ]
@@ -3562,6 +3577,16 @@
               "$ref": "#/$defs/EquippedItem"
             }
           }
+        },
+        "pinnedBadge": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "revision": {
           "type": "number"

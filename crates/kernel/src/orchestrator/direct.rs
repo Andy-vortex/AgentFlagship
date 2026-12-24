@@ -493,4 +493,20 @@ mod tests {
         assert_eq!(classify_spawn_error(process::SpawnError::CommandLineTooLong(too_long)), Some(too_long));
         assert_eq!(classify_spawn_error(process::SpawnError::Start(std::io::Error::new(std::io::ErrorKind::NotFound, "missing"))), None);
     }
+
+    /// See `in_git_hook`: a kernel started from a hook must not send a member's git elsewhere.
+    #[tokio::test]
+    async fn a_direct_member_does_not_get_the_git_variables_of_a_hook() {
+        let Some(probe) =
+            crate::process::git::tests::in_git_hook(concat!(module_path!(), "::a_direct_member_does_not_get_the_git_variables_of_a_hook"))
+                .await
+        else {
+            return;
+        };
+        let own = probe.own();
+        let spec =
+            direct_cli_spec(&probe.cli(), vec![], &own.to_string_lossy(), vec![], Duration::from_secs(60), Output::Capture(64 * 1024));
+        assert!(process::spawn_async(spec).await.unwrap().wait().await.success());
+        probe.check(&own, true);
+    }
 }

@@ -19,9 +19,10 @@ use super::graph::{self, GraphOptions};
 use super::intent::is_exact_plan_approval;
 use super::planner::{self, DraftError, PlanInput, Stream, find_agent, total_limit_draft};
 use super::store::{self, MessagePatch};
-use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, routing};
+use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, plan_gate, routing};
 use crate::error::ApiError;
 use crate::org::effective::{Way, start_facts};
+use crate::org::supervise::planners;
 use crate::server::Shared;
 use crate::{repo, util};
 
@@ -128,7 +129,16 @@ pub(super) struct Routing {
     pub(super) worker_preview: Option<Value>,
 }
 
-pub(super) async fn routing_for(state: &Shared, supervisor: &str, agents: &[Value], level: Level) -> StepResult<Routing> {
+/// `placeholder`: the message that stands for the plan so far, if there is one.
+pub(super) async fn routing_for(
+    state: &Shared,
+    session: &str,
+    supervisor: &str,
+    agents: &[Value],
+    level: Level,
+    placeholder: Option<&str>,
+) -> StepResult<Routing> {
+    let org = plan_gate::may_go_on(state, session, &[supervisor], agents, placeholder).await?;
     let secrets = state.secrets.clone();
     let (policy, providers) =
         state.db.call(move |conn| Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?))).await.map_err(msg)?;
@@ -137,10 +147,10 @@ pub(super) async fn routing_for(state: &Shared, supervisor: &str, agents: &[Valu
     let exhausted = HashSet::new();
     let enabled = policy["enabled"] == true;
     let supervisor_route = (enabled && policy["supervisorUseBestThinking"] == true && level != Level::Low)
-        .then(|| routing::best_supervisor(supervisor, agents, &providers, &policy, &exhausted))
+        .then(|| routing::best_supervisor(supervisor, agents, &providers, &policy, &exhausted, &planners(Some(&org), agents, supervisor)))
         .flatten();
     let worker_preview =
-        enabled.then(|| routing::worker_route(supervisor, agents, &providers, &policy, None, &exhausted)).filter(|v| !v.is_null());
+        enabled.then(|| plan_gate::worker_preview(&org, supervisor, agents, &providers, &policy)).flatten().filter(|v| !v.is_null());
     Ok(Routing { policy, supervisor_route, worker_preview })
 }
 
@@ -173,6 +183,10 @@ pub(super) fn forward_stream(state: Shared, session: String, message: Option<Str
 
 /// `generateExecutionPlanDraft`: `Ok(None)` when the planner was cancelled.
 pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, message: Option<String>) -> StepResult<Option<Planned>> {
+    // The last check before a model is asked.
+    let routed = input.supervisor_route.as_ref().and_then(|r| r["agentId"].as_str()).filter(|a| !a.is_empty());
+    let leads: Vec<&str> = std::iter::once(input.supervisor_id.as_str()).chain(routed).collect();
+    let org = plan_gate::may_go_on(state, session, &leads, &input.agents, message.as_deref()).await?;
     let mut budget = Budget::new(Limits::from_json(&input.policy["planningTimeoutSeconds"]), input.assessment.level);
     let meter = super::usage::PlanMeter::new(state, session);
     // `setAgentThinkingLevel` before planning (ops-directives.ts, ops-approval.ts): the planner
@@ -184,9 +198,9 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
     let total = budget.total();
     let (planner_id, mut cancel) = state.orchestrator.start_planner(session);
     let (tx, rx) = mpsc::channel(256);
-    let forwarder = forward_stream(state.clone(), session.to_string(), message, rx);
+    let forwarder = forward_stream(state.clone(), session.to_string(), message.clone(), rx);
     let outcome = {
-        let work = tokio::time::timeout(total, planner::build_draft(&input, &mut budget, &tx));
+        let work = tokio::time::timeout(total, planner::build_draft(&input, &org, &mut budget, &tx));
         tokio::select! {
             result = work => Some(result),
             // A closed channel means the planner was replaced or stopped as well.
@@ -199,6 +213,9 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
     match outcome {
         None => Ok(None),
         Some(Ok(Ok(planned))) => Ok(Some(planned)),
+        Some(Ok(Err(DraftError::Refused(reason)))) => {
+            Err(plan_gate::stop(state, session, &input.supervisor_id, message.as_deref(), reason).await)
+        }
         Some(Ok(Err(DraftError::Invalid(reason)))) if budget.started.elapsed() < total => Err(reason),
         Some(_) => Ok(Some(total_limit_draft(&mut budget))),
     }

@@ -1,6 +1,5 @@
 //! What positions allow at this moment (ext-roles.md 2 and 3), worked out and nothing else: this
-//! file decides, the orchestrator asks. So far it only writes down what a run began under and how its
-//! tasks came to their members ([`start_facts`]); nothing is refused before R4 to R7 and R9 ask.
+//! file decides. [`start_facts`] writes down what a run began under (R3b), `supervise` asks for planning (R4); R5 to R7 and R9 are to.
 //!
 //! - Positions only narrow. Every answer comes on top of the kernel's own rules, never instead of
 //!   one, and none of them stands in for the user or for `delivery::independent`.
