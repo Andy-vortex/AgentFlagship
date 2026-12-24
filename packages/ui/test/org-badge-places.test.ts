@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { OrgSnapshot } from '@agent-office/shared';
 import { PICTURES, paintedOf, pictureOf } from './fixtures/badgePicture.ts';
-import { openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
@@ -107,6 +107,40 @@ test('the settings page, the chart and the editor show the saved numbers', async
   assert.equal(page.querySelector('[data-testid="org-badge-words"]')!.textContent, '金色尖顶');
 });
 
+const user = new User();
+const at = (testId: string) => {
+  const el = container.querySelector(`[data-testid="${testId}"]`);
+  assert.equal(!!el, true, testId);
+  return el!;
+};
+/** What the editor shows of the position that is open. */
+const edited = () => ({ badge: badgeIn(container.querySelector('[aria-label="职位颜色"]')!, 'editor'), words: at('org-badge-words').textContent, note: at('org-badge-note').textContent });
+const NOTE = '图形由程序分配，每个职位都不一样，改名、换颜色都不会变。';
+
+test('the editor shows the badge of the position that is open, in words too, and it stays when one before it is removed', async () => {
+  await show(h(OrgSettingsTab));
+  for (const p of positions) {
+    await user.mouse(at(`org-position-${p.id}`));
+    assert.deepEqual(edited().badge, expected(p.badgeShape), p.name);
+  }
+  const before = new Map<string, ReturnType<typeof edited>>();
+  for (const p of positions.slice(5)) {
+    await user.mouse(at(`org-position-${p.id}`));
+    before.set(p.id, edited());
+  }
+  assert.deepEqual([...before.values()].map(({ words, note }) => [words, note]), [
+    ['灰色L 形', NOTE],
+    ['白底灰色叉', `${NOTE}自己建的职位超过 16 个后图形会再用一遍，这时改成白底彩色图形来区分。`],
+  ]);
+  await user.mouse(at('org-position-pos.chairman'));
+  await user.mouse(at('org-position-remove'));
+  assert.equal(container.querySelector('[data-testid="org-position-pos.chairman"]') === null, true, 'removed');
+  for (const p of positions.slice(5)) {
+    await user.mouse(at(`org-position-${p.id}`));
+    assert.deepEqual(edited(), before.get(p.id), p.name);
+  }
+});
+
 const members = IDS.map((id) => ({ id, mentionName: id, isSupervisor: false, activity: 'resting', line: '', doing: '歇着', detail: null }));
 const profiles = new Map(IDS.map((id) => [id, buildProfile({ id, toolName: id, kind: 'cli' }, CHARACTER_MODELS[0], { tileBg: '#fff', tileBorder: '#ddd' })]));
 
@@ -122,8 +156,18 @@ test('the name tag and the card in the 3D office show it too', async () => {
 
 test('no size of the name tag hides the badge', () => {
   const css = readFileSync(new URL('../src/office3d/office3d.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selector]) => selector.includes('.o3d-tag__badge'));
-  assert.ok(rules.length >= 2, 'the plain rule and the one for the minimal tag');
+  const all = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  // The badge is an <svg>: nothing in a tag is styled by that, by what it is marked with or by its place.
+  const sideways = all.map(([, selector]) => selector.trim()).filter((s) => s.includes('.o3d-tag') && /\bsvg\b|\*|\[data-(shape|inverse)|:(nth|first|last|only)|\brect\b/.test(s));
+  assert.deepEqual(sideways, []);
+  const rules = all.filter(([, selector]) => selector.includes('.o3d-tag__badge'));
+  assert.equal(rules.length, 2, 'the plain rule and the one for the minimal tag');
+  // Where it stands and what is around it; nothing about its size, its colours or how much of it is seen.
+  const free = ['flex', 'display', 'position', 'left', 'bottom', 'margin', 'margin-right', 'border-radius', 'box-shadow'];
+  for (const [, selector, body] of rules) {
+    const names = body.split(';').map((d) => d.split(':')[0].trim()).filter(Boolean);
+    assert.deepEqual(names.filter((name) => !free.includes(name)), [], selector.trim());
+  }
   for (const [, selector, body] of rules) {
     assert.doesNotMatch(body, /display:\s*none|visibility:\s*(hidden|collapse)|opacity:\s*0?(\.\d+)?\s*[;}]?$|(?:^|[;\s])(?:width|height):\s*0/m, selector.trim());
   }

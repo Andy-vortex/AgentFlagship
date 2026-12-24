@@ -466,15 +466,18 @@ async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities } =
     },
   };
 }
-/** Everybody has the position whose badge takes the most pieces (scene/chestBadge.ts). */
+/** Everybody has the position whose badge takes the most pieces (scene/chestBadge.ts); `badgeTriangles`: what one of them takes from afar, the card and the shape's bars. */
 function everybodyPlaced() {
   const org = createFixtureOrgSnapshot();
   const bars = p => BADGE_SHAPES[badgeLook(p.badgeShape).shape].bars.length;
   const p = org.positions.reduce((a, b) => (bars(b) > bars(a) ? b : a));
-  return { ...org, members: TEAM_IDS.map(agentId => {
+  const placed = { ...org, members: TEAM_IDS.map(agentId => {
     return { agentId, positionId: p.id, positionName: p.name, rank: p.rank, badge: p.badge, badgeShape: p.badgeShape, departmentId: null, departmentName: null, reportsTo: null, personalDuty: '', limits: {}, known: true, createdAt: 0, updatedAt: 0 };
   }) };
+  return { org: placed, badgeTriangles: 2 * (1 + bars(p)) };
 }
+/** Who should wear a badge, and who does by the marks on the name tags; judgeReport compares them. */
+const badgesOn = async (p, placed) => placed && { placed: placed.org.members.length, trianglesEach: placed.badgeTriangles, worn: await p.evaluate(`document.querySelectorAll('[data-testid=desk-tag] svg[data-shape]').length`) };
 const decorKeys = slot => Object.values(DECOR_REGISTRY).filter(e => e.slot === slot).map(e => e.key);
 /** One picture for each surface, the lamps with the most parts, and something falling outside. */
 const HEAVY_DECOR = { floor: 'decor.floor-herringbone.honey', wall: 'decor.wall-bookshelf.oak', light: 'decor.light-lantern.paper', window: 'decor.window-view.snow' };
@@ -581,7 +584,7 @@ try {
    * drawn in full while the room still fills the picture. The wheel goes to the canvas itself: a name tag under the
    * pointer would keep it.
    */
-  const comeCloser = async (p, name, { party = false } = {}) => {
+  const comeCloser = async (p, name, { party = false, placed = null } = {}) => {
     if (!(await p.evaluate('__AO_PERF_PIXELS__(false)'))) throw new Error(`${name}: no WebGL 2 canvas`);
     const { seen, places } = await scene(name, () => p.evaluate(`(async () => {
       const view = document.querySelector('[data-testid=office3d]'), canvas = view.querySelector('canvas'), r = canvas.getBoundingClientRect(), seen = [], places = [];
@@ -623,7 +626,7 @@ try {
       if (f.frame.people !== TEAM) throw new Error(`${name}: ${f.frame.people} people`);
       for (const [k, v] of Object.entries(measuredValues(f.frame, f.gpu))) if (!(v <= most[k])) [most[k], at[k]] = [v, `${f.where} ${f.tick}`];
     }
-    note(name, most, { frames: seen.length, at, places });
+    note(name, most, { frames: seen.length, at, places, badges: await badgesOn(p, placed) });
   };
   const heavy = allIn(worst.heaviest.far);
   for (const level of [0, 3, 5, 6]) {
@@ -649,15 +652,15 @@ try {
   }
 
   // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) ──
-  const furnishedCase = async (level, { org = null, more = '', shot = 'furnished' } = {}) => {
+  const furnishedCase = async (level, { placed = null, more = '', shot = 'furnished' } = {}) => {
     const furnished = await furnishedWorld(level, allIn(worst.heaviest.near));
-    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};`, { world: furnished, org });
+    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};`, { world: furnished, org: placed?.org });
     await clickTab(p, '3d');
     const name = `L${level} ${furnished.pieces} pieces, full dress and decor${more}`;
     const at = await steady(p, TEAM, name);
-    note(name, measuredValues(at.frame, at.gpu));
+    note(name, measuredValues(at.frame, at.gpu), { badges: await badgesOn(p, placed) });
     await picture(p, `office3d-worst-L${level}-${shot}.png`);
-    await comeCloser(p, `${name}, coming closer`, { party: true });
+    await comeCloser(p, `${name}, coming closer`, { party: true, placed });
     await picture(p, `office3d-worst-L${level}-${shot}-close.png`);
     // One person clicked: their ring is drawn on top of all that, and must not need a program of its own.
     await p.evaluate(`(() => {
@@ -666,27 +669,28 @@ try {
     })()`);
     await waitFor('the card of the person clicked', () => p.evaluate(`!!document.querySelector('[data-testid=office3d-card]') && !!document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}][data-selected]')`), 30000);
     const one = await steady(p, TEAM, `${name}, one person selected`);
-    note(`${name}, one person selected`, measuredValues(one.frame, one.gpu));
+    note(`${name}, one person selected`, measuredValues(one.frame, one.gpu), { badges: await badgesOn(p, placed) });
     await picture(p, `office3d-worst-L${level}-${shot}-selected.png`);
     donePage(`L${level} ${shot}`, p);
     await cdp.send('Target.closeTarget', { targetId: p.targetId });
   };
   for (const level of [0, 3, 5, 6]) await furnishedCase(level);
   // ── And with a badge on every chest, each of the most pieces ──
-  for (const level of [0, 3, 5, 6]) await furnishedCase(level, { org: everybodyPlaced(), more: ', all with badges', shot: 'badges' });
+  for (const level of [0, 3, 5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: ', all with badges', shot: 'badges' });
 
   // ── The office at its fullest: level 6, every facility and three of them in use, 80 pieces of furniture, a badge on every chest ──
   // By its name judgeReport gives it the triangles of `crowded` in the budget file; everything else is under the usual caps.
   {
+    const placed = everybodyPlaced();
     const crowded = await furnishedWorld(6, allIn(worst.heaviest.near), { pieces: 80, facilities: new Set(FACILITY_IDS) });
     const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;`
-      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`, { world: crowded, org: everybodyPlaced() });
+      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`, { world: crowded, org: placed.org });
     await clickTab(p, '3d');
     const name = `L6 at its fullest, ${crowded.pieces} pieces`;
     const at = await steady(p, TEAM, name);
-    note(name, measuredValues(at.frame, at.gpu));
+    note(name, measuredValues(at.frame, at.gpu), { badges: await badgesOn(p, placed) });
     await picture(p, 'office3d-worst-L6-fullest.png');
-    await comeCloser(p, `${name}, coming closer`, { party: true });
+    await comeCloser(p, `${name}, coming closer`, { party: true, placed });
     await picture(p, 'office3d-worst-L6-fullest-close.png');
     donePage('fullest', p);
     await cdp.send('Target.closeTarget', { targetId: p.targetId });

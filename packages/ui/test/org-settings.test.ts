@@ -214,13 +214,16 @@ test('wording: what the limits and the duties do is said for the state they are 
   const off = orgText(false);
   const on = orgText(true);
   const claims = /由程序强制执行|不受职位限制|不受限制|(?<!不)会拦|请用下面的权限|做不到就拒绝|写给成员看|作为提示/;
+  // Two sentences may say it, of who has no position; whatever else they say is held to the same.
+  const allowed: Record<string, string> = { noPosition: '还没有职位，也就不受职位限制，', withoutPosition: '没有职位的成员不受职位限制。' };
   for (const [key, text] of Object.entries(off)) {
-    if (key === 'noPosition' || key === 'withoutPosition') continue;
-    assert.doesNotMatch(text, claims, `off: ${key}`);
+    const said = allowed[key] ?? '';
+    assert.ok(text.startsWith(said), `off: ${key}`);
+    assert.doesNotMatch(text.slice(said.length), claims, `off: ${key}`);
   }
   // Who has no position is not limited by one, and it is said at once that nobody else is yet either.
   assert.match(off.noPosition, /^还没有职位，也就不受职位限制，照常干活。职位现在只是记录和展示，有没有都一样。$/);
-  assert.match(off.withoutPosition, /^没有职位的成员不受职位限制。现在有职位的也一样还没有受限制：职位只是记录和展示/);
+  assert.match(off.withoutPosition, /^没有职位的成员不受职位限制。现在有职位的也一样还没有受限制：职位只是记录和展示，有没有职位，干活都一样。$/);
   assert.match(off.body, /只是头衔.*还不会拦住任何事.*不会影响成员怎么干活/);
   assert.match(off.softBody, /还不会告诉成员/);
   assert.match(off.hardTitle, /还不生效/);

@@ -189,6 +189,21 @@ export function compareScenes(expected, names) {
   return [...missing.map(name => `scene not measured: ${name}`), ...left.map(name => `scene not in the list (SCENES in office3d-perf-lib.mjs), or there twice: ${name}`)];
 }
 
+/**
+ * In a scene that is there for the badges everybody wears one: the page says so (the marks on the name tags), and the
+ * chests are in the picture, seen by the triangles it has more than the same scene without. While coming closer the
+ * highest counts of two runs are not of the same frame, and the fullest office has no scene without: there only the first.
+ */
+function badgeProblems({ name, values, badges }, team, cases) {
+  const { placed, worn, trianglesEach } = badges ?? {};
+  if (!(worn > 0 && worn === placed && placed === team)) return [`badges: worn by ${worn}, meant for ${placed}, of ${team} people`];
+  const without = cases.find(other => name.includes(', all with badges') && !name.endsWith('coming closer') && other.name === name.replace(', all with badges', ''));
+  if (!without) return [];
+  const more = values.mainTriangles - without.values.mainTriangles;
+  // A card and one bar are the least a badge is.
+  return more >= worn * Math.max(4, trianglesEach) ? [] : [`badges not in the picture: ${more} triangles more than without, ${worn} badges of ${trianglesEach}`];
+}
+
 /** Every scene of a report with what is wrong in it, worked out anew from the numbers in the report. */
 export function reportScenes(report, budget) {
   const scenes = [];
@@ -222,6 +237,7 @@ export function reportScenes(report, budget) {
     if (bare && !(c.values.mainTriangles > bare.values.mainTriangles)) {
       problems.push(`no furniture in the picture: mainTriangles ${c.values.mainTriangles}, without furniture ${bare.values.mainTriangles}`);
     }
+    if (c.name.includes(', all with badges') || c.name.startsWith('L6 at its fullest, ')) problems.push(...badgeProblems(c, report.team, worst.cases));
     note(c.name, problems);
     for (const place of c.places ?? []) note(`${c.name}: ${place}`, []);
   }

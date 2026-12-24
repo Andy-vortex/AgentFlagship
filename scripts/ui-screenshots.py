@@ -28,6 +28,7 @@ import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time,
 from pathlib import Path
 from urllib.request import Request, urlopen
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from held_key_checks import Keyboard
 from world_shop_checks import COUNTS, fixed_day
 from playwright.sync_api import expect, sync_playwright
 
@@ -1910,7 +1911,8 @@ def scene_badge_places(s, held):
             expect(note).to_contain_text('没有职位的成员不受职位限制')
             both('badge-places-org-note')
             tid(s, 'org-position-' + s.org['members'][0]['positionId']).click()
-            expect(tid(s, 'org-badge-words')).to_contain_text('白底')
+            expect(tid(s, 'org-badge-words')).to_have_text('白底紫色斜着的两点')
+            expect(tid(s, 'org-badge-note')).to_contain_text('自己建的职位超过 16 个后图形会再用一遍，这时改成白底彩色图形来区分。')
             tid(s, 'org-badge-words').scroll_into_view_if_needed()
             both('badge-places-org-inverse')
             close_org(s)
@@ -2044,6 +2046,51 @@ def scene_growth(s):
             expect(button).to_have_attribute('aria-label', '里程碑')
         s.size(1440, 900)
     run_scene(s, 'member-growth', body, allow=[('PATCH', '/api/world/members/codex'), ('PUT', '/api/world/milestones/seen')])
+
+
+def scene_habit_held(s):
+    """SW-D-R4: the kernel refuses to save (500) while Enter stays down in a field: one request for one press, on the member's
+    card in the 3D office and in the profile form; let go and pressed again, the next one."""
+    def body(scene):
+        sent = []
+
+        def refuse(route):
+            if route.request.method != 'PATCH':
+                return route.fallback()
+            sent.append(route.request.post_data)
+            route.fulfill(status=500, content_type='application/json', body='{"error":"boom"}')
+        s.page.route('**/api/world/members/codex', refuse)
+        keys = Keyboard(s.page)
+
+        def held(field, told):
+            for says_so in (True, False):
+                sent.clear()
+                field.focus()
+                keys.down('Enter')
+                expect(told).to_be_visible()  # the refusal is on the page: the form could be sent again
+                keys.keep('Enter', says_so)
+                keys.up('Enter')
+                assert len(sent) == 1, (says_so, sent)
+            keys.tap('Enter')
+            expect(told).to_be_visible()
+            assert len(sent) == 2, ('pressed again', sent)
+
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        s.page.locator('[data-testid=office3d-member-key][data-member=codex]').focus()
+        s.page.keyboard.press('Enter')
+        tid(s, 'habit-edit').click()
+        tid(s, 'habit-text').fill('一到下午就想喝茶')
+        held(tid(s, 'habit-text'), s.page.locator('[data-testid=habit-note][role=alert]'))
+        s.shot(scene, 'member-habit-refused-light-1440')
+        s.page.keyboard.press('Escape')
+        close_stage(s)
+        open_profile(s, 'codex', 'form')
+        tid(s, 'profile-catchphrase').fill('稳了')
+        held(tid(s, 'profile-catchphrase'), tid(s, 'member-profile-error'))
+        s.shot(scene, 'member-form-refused-light-1440')
+        s.page.unroute('**/api/world/members/codex', refuse)
+    run_scene(s, 'member-habit-held', body, console_ok=lambda c: c[1].startswith('Failed to load resource') and c[2].endswith('/api/world/members/codex'))
 
 
 def scene_org_members(s):
@@ -2528,10 +2575,11 @@ with sync_playwright() as api:
             om = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'demo';", 'org-members'); pages.append(om)
             scene_org_members(om)
             om.close()
-        if not only or 'member-growth' in only:
+        if not only or only & {'member-growth', 'member-habit-held'}:
             grown = World(); worlds.append(grown)
             gr = Shots(browser, advice, grown, clock + "window.__AO_ORG_FIXTURE__ = 'titles';", 'member-growth'); pages.append(gr)
             scene_growth(gr)
+            scene_habit_held(gr)
             gr.close()
         if not only or 'office3d-episodes' in only:
             ep = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'episodes'); pages.append(ep)

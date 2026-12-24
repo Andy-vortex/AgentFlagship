@@ -57,6 +57,36 @@ test('a draft shows what the save will give: the saved ones keep theirs, a new o
   assert.equal(draftShapes({ ...draft, positions: draft.positions.filter((p) => p.id !== 'pos.gm') }, saved).get(own(7)), 9);
 });
 
+/** What every number is, for good: organizations are saved with the numbers. Shape, name, the other way round (white ground). */
+const KEPT: readonly (readonly [keyof typeof PICTURES, string, boolean])[] = [
+  ['peak', '尖顶', false], ['diamond', '菱形', false], ['bars3', '三道杠', false], ['bars2', '两道杠', false], ['bar', '一道杠', false],
+  ['dots', '斜着的两点', false], ['triangle', '三角框', false], ['cross', '叉', false], ['step', '台阶', false],
+  ['tee', 'T 形', false], ['pillars', '两道竖杠', false], ['right', '向右的尖角', false], ['corner', '右上折角', false],
+  ['pillars3', '三道竖杠', false], ['teeUp', '倒 T 形', false], ['left', '向左的尖角', false], ['ell', 'L 形', false],
+  ['aitch', 'H 形', false], ['slash', '斜杠', false], ['half', '左半块', false], ['dots3', '三个点', false],
+  ['dots', '斜着的两点', true], ['triangle', '三角框', true], ['cross', '叉', true], ['step', '台阶', true],
+  ['tee', 'T 形', true], ['pillars', '两道竖杠', true], ['right', '向右的尖角', true], ['corner', '右上折角', true],
+  ['pillars3', '三道竖杠', true], ['teeUp', '倒 T 形', true], ['left', '向左的尖角', true], ['ell', 'L 形', true],
+  ['aitch', 'H 形', true], ['slash', '斜杠', true], ['half', '左半块', true], ['dots3', '三个点', true],
+];
+
+test('every number keeps its shape, its name and its ground', () => {
+  assert.equal(KEPT.length, ORG_BADGE_SHAPE_NUMBERS.count);
+  for (const [n, [shape, name, inverse]] of KEPT.entries()) {
+    const look = badgeLook(n);
+    assert.deepEqual([look.shape, BADGE_SHAPES[look.shape].name, look.inverse], [shape, name, inverse], `number ${n}`);
+    const picture = pictureOf(paintedOfHtml(mark(n)));
+    assert.equal(inverse ? picture.replace(/[#.]/g, (c) => (c === '#' ? '.' : '#')) : picture, PICTURES[shape], `number ${n}, ${name}`);
+  }
+});
+
+test('the colours of a mark are its own, the same in the dark: no class or style repaints them', () => {
+  for (const n of NUMBERS) for (const [, attributes] of mark(n).matchAll(/<rect ([^>]*)>/g)) {
+    const names = [...attributes.matchAll(/([\w-]+)="/g)].map(([, name]) => name);
+    assert.deepEqual(names.filter((name) => !['x', 'y', 'width', 'height', 'rx', 'fill', 'transform'].includes(name)), [], `number ${n}: ${attributes}`);
+  }
+});
+
 test('every shape is drawn as what it is called', () => {
   const drawn = Object.fromEntries(NUMBERS.filter((n) => !badgeLook(n).inverse).map((n) => [badgeLook(n).shape, pictureOf(paintedOfHtml(mark(n)))]));
   assert.deepEqual(drawn, PICTURES);

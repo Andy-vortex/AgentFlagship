@@ -165,11 +165,14 @@ function goodReport(pieces = 65) {
     if (level === 0 || level === 6) cases.push({ name: `L${level} full dress and decor, coming closer`, values: values(30000), places: [...near, ...tiles] });
     for (const more of ['', ', all with badges']) {
       const name = `L${level} ${pieces} pieces, full dress and decor${more}`;
-      cases.push({ name, values: values(30000) }, { name: `${name}, coming closer`, values: values(40000), places: [...near, ...party, ...tiles] }, { name: `${name}, one person selected`, values: values(30000) });
+      const badges = more ? { placed: 20, worn: 20, trianglesEach: 8 } : null;
+      const steady = more ? 30160 : 30000;
+      cases.push({ name, values: values(steady), badges }, { name: `${name}, coming closer`, values: values(40000), places: [...near, ...party, ...tiles], badges }, { name: `${name}, one person selected`, values: values(steady), badges });
     }
   }
   // More triangles than any other scene may have.
-  cases.push({ name: FULLEST, values: values(60000) }, { name: `${FULLEST}, coming closer`, values: values(80000), places: [...near, ...party, ...zones[6].map(z => 'zone-' + z)] });
+  const badges = { placed: 20, worn: 20, trianglesEach: 8 };
+  cases.push({ name: FULLEST, values: values(60000), badges }, { name: `${FULLEST}, coming closer`, values: values(80000), places: [...near, ...party, ...zones[6].map(z => 'zone-' + z)], badges });
   const { textureBytes, ...frame } = values(20000);
   return {
     team: 20,
@@ -224,7 +227,29 @@ test('office3d perf: no furniture fails, none standing as well as none in the pi
   assert.ok(none.some(f => f.endsWith(': L0 0 pieces, full dress and decor')));
   for (const level of [0, 3, 5, 6]) for (const more of ['', ', all with badges']) {
     const name = `L${level} 65 pieces, full dress and decor${more}`;
-    assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles = 20000; }), [`${name}: no furniture in the picture: mainTriangles 20000, without furniture 20000`]);
+    assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles = 20000; }), [
+      `${name}: no furniture in the picture: mainTriangles 20000, without furniture 20000`,
+      ...(more ? [`${name}: badges not in the picture: -10000 triangles more than without, 20 badges of 8`] : []),
+    ]);
+  }
+});
+
+test('office3d perf: a scene with badges in which nobody, or not everybody, wears one fails', () => {
+  const meant = goodReport().worst.cases.filter(c => c.badges).map(c => c.name);
+  assert.equal(meant.length, 4 * 3 + 2);
+  for (const name of meant) {
+    const wrong = (badges, said) => assert.deepEqual(judged(r => { caseOf(r, name).badges = badges; }), [`${name}: badges: ${said}`]);
+    const all = { placed: 20, worn: 20, trianglesEach: 8 };
+    wrong({ ...all, worn: 0 }, 'worn by 0, meant for 20, of 20 people');
+    wrong({ ...all, worn: 19 }, 'worn by 19, meant for 20, of 20 people');
+    wrong({ ...all, placed: 0, worn: 0 }, 'worn by 0, meant for 0, of 20 people');
+    wrong({ ...all, placed: 19, worn: 19 }, 'worn by 19, meant for 19, of 20 people');
+    wrong(null, 'worn by undefined, meant for undefined, of 20 people');
+    if (name.endsWith('coming closer') || name === FULLEST) continue;
+    // Marks on the tags alone are not enough: the chests have to be drawn, every one.
+    assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles -= 160; }), [`${name}: badges not in the picture: 0 triangles more than without, 20 badges of 8`]);
+    assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles -= 8; }), [`${name}: badges not in the picture: 152 triangles more than without, 20 badges of 8`]);
+    assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles -= 160; caseOf(r, name).badges.trianglesEach = 0; }), [`${name}: badges not in the picture: 0 triangles more than without, 20 badges of 0`]);
   }
 });
 
@@ -246,7 +271,7 @@ test('office3d perf: every number of every scene is held against its cap; the ca
       const over = judged(r => { caseOf(r, name).values[key] = cap + 1; });
       assert.ok(over.includes(`${name}: ${key} ${cap + 1} > ${cap}`), `${name} ${key}: ${over}`);
     }
-    assert.deepEqual(judged(r => { for (const c of r.worst.cases) if (/pieces|closer/.test(c.name) || key !== 'mainTriangles') c.values[key] = capOf(c.name, key); }), [], key);
+    assert.deepEqual(judged(r => { for (const c of r.worst.cases) if (/pieces|closer/.test(c.name) || key !== 'mainTriangles') c.values[key] = capOf(c.name, key) - (key === 'mainTriangles' && c.badges === null ? 160 : 0); }), [], key);
     const first = value => judged(r => { if (key === 'textureBytes') r.gpuBytesEstimate.textures = value; else r.frame[key] = value; });
     assert.deepEqual(first(cap + 1), [`20 people: ${key} ${cap + 1} > ${cap}`]);
     assert.deepEqual(first(cap), []);
@@ -294,6 +319,10 @@ test('office3d perf: the script waits by the shared rule, judges by the budget f
     "const budget = JSON.parse(readFileSync(path.join(root, 'scripts', 'office3d-budget.json'), 'utf8'));",
     '(${quietFrames})(${JSON.stringify(STEADY_RULE)})',
     'const failures = judgeReport(report, budget);',
+    // The scenes with badges, on the four levels, and the fullest office: the organization in which everybody has a position.
+    "  for (const level of [0, 3, 5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: ', all with badges', shot: 'badges' });\n",
+    '{ world: crowded, org: placed.org }',
+    '{ world: furnished, org: placed?.org }',
     "  if (failures.length) {\n    console.error('office3d perf: FAIL\\n  ' + failures.join('\\n  '));\n  } else {\n    console.log('office3d perf: PASS');\n    failed = false;\n  }\n",
     'process.exitCode = failed ? 1 : 0;',
   ]) assert.equal(script.split(text).length - 1, 1, `once in the script: ${text}`);
