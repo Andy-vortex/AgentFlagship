@@ -236,7 +236,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
         </section>
       </div>
       <div className="px-5 py-4 space-y-2">
-        {ask.duties && tick('duties', '职责文字我都看过了（它们会写进成员收到的说明里）')}
+        {ask.duties && tick('duties', ORG_TEXT.importDuties)}
         {ask.permissions && tick('permissions', `权限和人员安排我都看过了${ask.wider ? `，包括标出的 ${ask.wider} 处（放宽了或要留意的）` : ''}`)}
         {pay.length > 0 && <p data-testid="org-import-pay-count" className="text-ao-body text-ao-secondary">{payCount(pay, accepted)}</p>}
         <div className="flex justify-end gap-2">

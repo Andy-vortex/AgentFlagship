@@ -59,7 +59,7 @@ export function valueLines(field: string, value: OrgImportValue, nameOf: (agentI
     if (key === 'roles' || key === 'focusRoles') return [value.map((r) => ROLE_TEXT[r as OrgTaskRole] ?? r).join('、')];
     return LIST_FIELDS.has(field) ? value : [value.join('、')];
   }
-  if (value === null) return [key === 'timeLimitSecs' ? '跟总设置走' : key === 'maxAttempts' ? '6 次' : '不限'];
+  if (value === null) return [key === 'timeLimitSecs' ? '跟随通用设置' : key === 'maxAttempts' ? '6 次' : '不限'];
   if (key === 'payMultiplierPct') return [`${value}%`];
   if (key === 'timeLimitSecs') return [`${value} 秒`];
   if (key === 'maxTasksPerRun') return [`${value} 个`];

@@ -3,6 +3,9 @@
 // nobody but the supervisor splits work.
 import type { OrgGrantKey, OrgTaskRole } from '@agent-office/shared';
 
+/** An import always leaves the restrictions off, so what its preview says of them is about later. */
+const IMPORT_LATER = '下面写的权限、限制和放宽，都要等以后生效了才起作用。';
+
 export const ORG_TEXT = {
   unavailableTitle: '组织架构暂不可用',
   unavailableBody: '这一版的本地服务还没有组织架构功能，所以这里不能新建或保存职位。所有成员照旧干活，不受影响。',
@@ -18,8 +21,9 @@ export const ORG_TEXT = {
   cannotTitle: '职位管不住的事',
   exportNote: '文件里有职位、职责、权限、部门和全公司规则，可以带上谁担任什么（成员编号、个人职责和个人限制，限制里有项目内的文件夹名）；没有成员的资料、密钥，也没有这台电脑的路径。',
   exportTooLarge: '已导出，但这个文件超过 2 MB，导不回来。减少限制里的文件夹，再导出一次。',
-  importStaysOff: '导入后，职位限制还是关着的（未生效）。',
-  importTurnsOff: '职位限制现在是已生效；导入后会关掉（未生效），要再打开得你自己来。',
+  importStaysOff: `导入后，职位限制还是关着的（未生效）。${IMPORT_LATER}`,
+  importTurnsOff: `职位限制现在是已生效；导入后会关掉（未生效），要再打开得你自己来。${IMPORT_LATER}`,
+  importDuties: '职责文字我都看过了（导入后只作记录；以后限制生效了，会写进成员收到的说明里）',
   imported: '已导入。职位限制：未生效。',
 } as const;
 

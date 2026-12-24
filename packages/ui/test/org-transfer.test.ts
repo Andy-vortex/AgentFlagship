@@ -54,6 +54,7 @@ test('transfer: every permission and duty has a name, and every value is said in
   assert.equal(say('grants.canReview', true), '允许');
   assert.equal(say('rules.subtreeDispatch', false), '关');
   assert.equal(say('limits.timeLimitSecs', null), '跟职位走');
+  assert.equal(say('grants.timeLimitSecs', null), '跟随通用设置', 'as the editor and the profile call it');
   assert.equal(say('positionId', null), '没有职位');
   assert.equal(say('reportsTo', '~user'), '你');
   assert.equal(say('reportsTo', 'codex'), '<codex>');
@@ -94,6 +95,15 @@ test('transfer: the preview says that an import switches limits off that are on 
   assert.equal(enforcementText(false), ORG_TEXT.importStaysOff);
   assert.match(ORG_TEXT.importTurnsOff, /现在是已生效；导入后会关掉/);
   assert.doesNotMatch(ORG_TEXT.importStaysOff, /关掉|已生效/);
+});
+
+test('transfer: the preview claims nothing that holds only while limits are in effect', () => {
+  // Off after every import, so in both states: permissions, limits and duties are about later.
+  for (const enforced of [false, true]) assert.match(enforcementText(enforced), /（未生效）.*权限、限制和放宽，都要等以后生效了才起作用。$/);
+  assert.match(ORG_TEXT.importDuties, /导入后只作记录；以后限制生效了，会写进成员收到的说明里/);
+  const shown = ['OrgTransfer.tsx', 'orgImport.ts', 'orgPay.ts'].map((file) => readFileSync(new URL(`../src/components/org/${file}`, import.meta.url), 'utf8')).join('');
+  assert.match(shown, /tick\('duties', ORG_TEXT\.importDuties\)/);
+  assert.doesNotMatch(shown, /由程序强制执行|会写进成员|做不到就拒绝|总设置/);
 });
 
 test('transfer: an export an import would refuse is told, and the short list keeps every mark', () => {
