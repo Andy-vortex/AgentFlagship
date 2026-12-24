@@ -140,10 +140,8 @@ const UNREADABLE: &str = "上次撤销的记录读不出来了，没法确认撤
 const HALF: &str = "撤销中途出了问题，没有做完，过程都记下来了。";
 
 fn halfway(left: &Held) -> String {
-    format!(
-        "{HALF}{}请再撤销一次，程序会先把没做完的接着理好；下次派工、刷新文件夹或重启程序时也会。",
-        format!("{}{}", half(&left.files), left.place(""))
-    )
+    let (files, place) = (half(&left.files), left.place(""));
+    format!("{HALF}{files}{place}请再撤销一次，程序会先把没做完的接着理好；下次派工、刷新文件夹或重启程序时也会。")
 }
 
 fn done(id: &str, kept: &[String], restored: usize, later: bool, theirs: &Theirs) -> Value {
