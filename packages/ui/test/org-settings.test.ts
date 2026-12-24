@@ -212,7 +212,8 @@ test('wording: the page always shows the state and the two standing facts, also 
   const tab = readFileSync(new URL('OrgSettingsTab.tsx', dir), 'utf8');
   assert.match(tab, /org\.enforced \? ORG_TEXT\.active : ORG_TEXT\.inactive\b/);
   assert.equal(tab.match(/<AlwaysTrue \/>/g)?.length, 2);
-  // Saving never switches enforcement on by itself, and the salary factor waits for its own block.
+  // Saving never switches enforcement on by itself, and the salary factor waits for its own block: only the preview of
+  // an import speaks of it, where the user accepts each change (orgPay.ts).
   assert.match(tab, /await send\(org\.enforced\)/);
-  for (const name of readdirSync(dir)) assert.doesNotMatch(readFileSync(new URL(name, dir), 'utf8'), /工资系数/, name);
+  for (const name of readdirSync(dir).filter((file) => file !== 'orgPay.ts')) assert.doesNotMatch(readFileSync(new URL(name, dir), 'utf8'), /工资系数/, name);
 });

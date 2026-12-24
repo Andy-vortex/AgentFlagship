@@ -1,13 +1,14 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { AlertTriangle, Download, Info, ShieldAlert, Upload } from 'lucide-react';
-import type { OrgCheckResponse, OrgImportChange, OrgImportField } from '@agent-office/shared';
+import { AlertTriangle, Check, Download, Info, Lock, ShieldAlert, Upload } from 'lucide-react';
+import type { OrgCheckResponse, OrgImportChange, OrgImportField, OrgPayChange, OrgPayRow } from '@agent-office/shared';
 import { describeFailure } from '../../api/errors.ts';
 import { getOrgAdapter, type OrgApiError } from '../../org/api.ts';
 import { useOrgStore } from '../../org/store.ts';
 import { Dialog } from '../Dialog';
 import {
-  CHANGE_TEXT, EXPORT_FILE_NAME, SECTIONS, enforcementText, exportText, fieldLabel, fitsImport, markText, markedOnly, mayImport, placeText, readImportFile, summaryOf, toConfirm, valueLines,
+  CHANGE_TEXT, EXPORT_FILE_NAME, SECTIONS, enforcementText, exportText, fieldLabel, fitsImport, introOf, markText, markedOnly, mayImport, placeText, readImportFile, toConfirm, valueLines,
 } from './orgImport.ts';
+import { NOTHING_ACCEPTED, PAY_TEXT, acceptedRows, heldText, payChangeText, payCount, payKey, payMoveText, payStatusText, withPay } from './orgPay.ts';
 import { ORG_TEXT } from './orgText.ts';
 
 const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
@@ -30,6 +31,8 @@ interface Pending { preview: number; fileName: string; text: string; check: OrgC
 /** Why a file cannot be imported: for a fault in it, the place and the kernel's words. */
 function refusal(action: 'checkOrgFile' | 'importOrg', error: OrgApiError): string {
   if (error.kind === 'unavailable') return '本地服务现在没有组织架构功能。';
+  // About the ticks, not about the file.
+  if (error.code === 'INVALID_ORG' && error.path?.startsWith('acceptPay')) return `${error.error.serverMessage ?? PAY_TEXT.refused}。`;
   if (error.code === 'INVALID_ORG') return `这个文件不能导入。${placeText(error.path ?? '')}${error.error.serverMessage ?? '内容不符合要求'}。`;
   const copy = describeFailure(action, error.error);
   return `${copy.headline.replace(/。$/, '')}。${copy.hint}`;
@@ -81,8 +84,8 @@ export const OrgTransfer: React.FC<{
     if (dirtyNow.current) return setProblem('没有导入：核对文件的时候，页面上又有了没保存的改动。先保存或放弃它，再选一次文件。');
     setPending({ preview: ++previews.current, fileName: file.name, text: read.text, check: result.value, problem: null });
   });
-  const onConfirm = (held: Pending) => run(async () => {
-    const outcome = dirtyNow.current ? null : await importFile(held.check.revision, held.text);
+  const onConfirm = (held: Pending, acceptPay: OrgPayRow[]) => run(async () => {
+    const outcome = dirtyNow.current ? null : await importFile(held.check.revision, held.text, acceptPay);
     if (!outcome) return setPending({ ...held, problem: '没有导入：页面上有没保存的改动。先关掉这个窗口，保存或放弃改动，再来导入。' });
     if (outcome.ok) {
       setPending(null);
@@ -137,7 +140,7 @@ interface ImportDialogProps {
   busy: boolean;
   nameOf: (agentId: string) => string;
   onClose: () => void;
-  onConfirm: (held: Pending) => Promise<void>;
+  onConfirm: (held: Pending, acceptPay: OrgPayRow[]) => Promise<void>;
 }
 
 const ImportDialog: React.FC<ImportDialogProps & { opener: RefObject<HTMLElement | null> }> = ({ pending, opener, ...rest }) => {
@@ -157,15 +160,16 @@ const ImportDialog: React.FC<ImportDialogProps & { opener: RefObject<HTMLElement
 
 const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: string }> = ({ pending, titleId, enforced, busy, nameOf, onClose, onConfirm }) => {
   const [seen, setSeen] = useState({ duties: false, permissions: false });
+  // Salary multipliers: row by row, and none is accepted for the user.
+  const [accepted, setAccepted] = useState(NOTHING_ACCEPTED);
   const [short, setShort] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   // A comparison that takes the place of another took the focused control away: start at its text, never at a button.
   useEffect(() => { list.current?.focus({ preventScroll: true }); }, []);
-  const { changes, diagnostics } = pending.check;
-  const ask = toConfirm(changes);
-  const nothing = changes.length === 0;
+  const { changes, pay, diagnostics } = pending.check;
+  const ask = toConfirm(changes, pay);
   const listed = short ? markedOnly(changes) : changes;
-  const ready = mayImport(changes, seen, enforced);
+  const ready = mayImport(pending.check, seen, accepted, enforced);
   const tick = (key: 'duties' | 'permissions', text: string) => (
     <label className="flex items-start gap-2 text-ao-body text-ao-primary cursor-pointer">
       <input
@@ -179,7 +183,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
     <>
       <div className="px-5 pt-5 pb-3 space-y-2">
         <h2 id={titleId} className="text-ao-heading font-semibold text-ao-primary">核对要导入的组织架构</h2>
-        <p className="text-ao-body text-ao-secondary break-words">{pending.fileName}：{nothing ? '和现在的组织架构一样，没有要改的。' : `${summaryOf(changes)}。确认之前什么都不会改。`}</p>
+        <p className="text-ao-body text-ao-secondary break-words">{pending.fileName}：{introOf(changes, pay)}</p>
         <p data-testid="org-import-enforcement" className="flex items-start gap-1.5 text-ao-body text-ao-primary">
           <Info className="mt-0.5 w-3.5 h-3.5 text-ao-accent shrink-0" aria-hidden="true" />
           <span>{enforcementText(enforced)}</span>
@@ -205,17 +209,21 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
         tabIndex={0}
         className="min-h-0 flex-1 overflow-y-auto border-y border-ao-hairline bg-ao-canvas px-5 py-3 space-y-4"
       >
+        {pay.length > 0 && (
+          <PaySection pay={pay} accepted={accepted} busy={busy} nameOf={nameOf} onTick={(row, on) => setAccepted((now) => withPay(now, row, on))} />
+        )}
         {SECTIONS.map(({ subject, title }) => {
           const rows = listed.filter((c) => c.subject === subject);
           return rows.length > 0 && (
             <section key={subject} aria-label={title} className="space-y-2">
               <h3 className="text-ao-body font-medium text-ao-primary">{title}</h3>
-              {rows.map((row) => <ChangeCard key={row.id ?? subject} row={row} title={row.subject === 'member' ? nameOf(row.id ?? '') : row.name ?? title} nameOf={nameOf} />)}
+              {rows.map((row) => <ChangeCard key={row.id ?? subject} row={row} held={heldText(row, pay, accepted)} title={row.subject === 'member' ? nameOf(row.id ?? '') : row.name ?? title} nameOf={nameOf} />)}
             </section>
           );
         })}
         <section aria-label="导入后的体检" className="space-y-1.5">
           <h3 className="text-ao-body font-medium text-ao-primary">导入后的体检</h3>
+          {pay.some((row) => row.subject === 'member') && <p className="text-ao-caption text-ao-secondary">{PAY_TEXT.findings}</p>}
           {diagnostics.length === 0 && <p className="text-ao-body text-ao-secondary">没有发现问题。</p>}
           {diagnostics.map((d, i) => (
             <p key={`${d.code}-${i}`} data-severity={d.severity} className="flex items-start gap-1.5 text-ao-body text-ao-secondary">
@@ -230,12 +238,11 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
       <div className="px-5 py-4 space-y-2">
         {ask.duties && tick('duties', '职责文字我都看过了（它们会写进成员收到的说明里）')}
         {ask.permissions && tick('permissions', `权限和人员安排我都看过了${ask.wider ? `，包括标出的 ${ask.wider} 处（放宽了或要留意的）` : ''}`)}
+        {pay.length > 0 && <p data-testid="org-import-pay-count" className="text-ao-body text-ao-secondary">{payCount(pay.length, accepted.size)}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" data-testid="org-import-cancel" disabled={busy} onClick={onClose} className={button}>不导入</button>
           <button
-            type="button" data-testid="org-import-confirm" disabled={!ready || busy} onClick={() => void onConfirm(pending)}
-            // A key still held down from another control is no yes.
-            onKeyDown={(e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); }}
+            type="button" data-testid="org-import-confirm" disabled={!ready || busy} onClick={() => void onConfirm(pending, acceptedRows(pay, accepted))}
             className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed"
           >
             {busy ? '正在导入…' : '确认导入'}
@@ -246,12 +253,53 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
   );
 };
 
-const ChangeCard: React.FC<{ row: OrgImportChange; title: string; nameOf: (agentId: string) => string }> = ({ row, title, nameOf }) => (
+interface PaySectionProps {
+  pay: readonly OrgPayChange[];
+  accepted: ReadonlySet<string>;
+  busy: boolean;
+  nameOf: (agentId: string) => string;
+  onTick: (row: OrgPayChange, on: boolean) => void;
+}
+
+/** The salary multipliers, apart from every other change. Keys held down tick nothing: ../heldKeys.ts, for the whole page. */
+const PaySection: React.FC<PaySectionProps> = ({ pay, accepted, busy, nameOf, onTick }) => (
+  <section aria-label={PAY_TEXT.title} data-testid="org-import-pay" className="space-y-2">
+    <h3 className="text-ao-body font-medium text-ao-primary">{PAY_TEXT.title}（{pay.length} 处）</h3>
+    <p className="text-ao-body text-ao-primary">{PAY_TEXT.note}</p>
+    <p className="text-ao-caption text-ao-secondary">{PAY_TEXT.rules}</p>
+    {pay.map((row) => {
+      const yes = accepted.has(payKey(row));
+      const move = payMoveText(row);
+      return (
+        <label key={payKey(row)} data-testid={`org-import-pay-${row.id}`} data-accepted={yes} className="flex items-start gap-2 rounded-lg border border-ao-hairline bg-ao-surface p-3 text-ao-body text-ao-primary cursor-pointer">
+          <input type="checkbox" checked={yes} disabled={busy} onChange={(e) => onTick(row, e.target.checked)} className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0" />
+          <span className="min-w-0 flex-1 space-y-0.5">
+            <span className="block font-medium break-words">{row.subject === 'member' ? `成员 ${nameOf(row.id)}` : `职位「${row.name}」`}</span>
+            <span className="block">{payChangeText(row)}</span>
+            {move && <span className="block text-ao-secondary break-words">{move}</span>}
+            {row.wider && (
+              <span className="flex items-start gap-1.5">
+                <ShieldAlert className="mt-0.5 w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />{PAY_TEXT.wider}
+              </span>
+            )}
+            <span className="flex items-start gap-1.5 text-ao-secondary">
+              {yes ? <Check className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" /> : <Lock className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+              <span className="min-w-0 break-words">{payStatusText(row, pay, accepted)}</span>
+            </span>
+          </span>
+        </label>
+      );
+    })}
+  </section>
+);
+
+const ChangeCard: React.FC<{ row: OrgImportChange; held: string | null; title: string; nameOf: (agentId: string) => string }> = ({ row, held, title, nameOf }) => (
   <article aria-label={`${CHANGE_TEXT[row.change]}：${title}`} data-testid={`org-import-change-${row.id ?? row.subject}`} data-change={row.change} className="rounded-lg border border-ao-hairline bg-ao-surface p-3">
     <h4 className="flex items-center gap-2 text-ao-body font-medium text-ao-primary">
       <span className="shrink-0 px-1.5 rounded border border-ao-hairline text-ao-caption text-ao-secondary">{CHANGE_TEXT[row.change]}</span>
       <span className="min-w-0 break-words">{title}</span>
     </h4>
+    {held && <p data-testid="org-import-held" className="mt-1 flex items-start gap-1.5 text-ao-body text-ao-primary"><Lock className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />{held}</p>}
     <dl className="mt-1.5 space-y-1.5">
       {row.fields.map((f) => <FieldRow key={f.field} row={row} field={f} nameOf={nameOf} />)}
     </dl>

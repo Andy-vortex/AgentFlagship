@@ -2,7 +2,7 @@
 // (components/org) and the 3D office (office3d/logic/positions.ts). Never optimistic: a change shows as
 // saved only after the local service answered.
 import { create } from 'zustand';
-import type { OrgCheckResponse, OrgDiagnostic, OrgPreset, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
+import type { OrgCheckResponse, OrgDiagnostic, OrgPayRow, OrgPreset, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
 import type { KernelError } from '../api/errors.ts';
 import { getOrgAdapter, type OrgApiError, type OrgResult } from './api.ts';
 
@@ -32,8 +32,8 @@ export interface OrgStoreState {
   save(request: PutOrgRequest): Promise<OrgSaveOutcome>;
   /** What importing the file would change. Nothing here or in the kernel changes. */
   check(file: string): Promise<OrgResult<OrgCheckResponse>>;
-  /** Imports the checked file over the revision the check answered with. */
-  importFile(revision: number, file: string): Promise<OrgSaveOutcome>;
+  /** Imports the checked file over the revision the check answered with; only the rows in `acceptPay` may change their salary multiplier. */
+  importFile(revision: number, file: string, acceptPay: OrgPayRow[]): Promise<OrgSaveOutcome>;
   /** A snapshot from anywhere (answer or ORG_UPDATED): kept unless it is older than the one held. */
   receive(org: OrgSnapshot): void;
   reset(): void;
@@ -93,7 +93,7 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
 
     save: async (request) => stored(await getOrgAdapter().putOrg(request)),
     check: (file) => getOrgAdapter().checkOrg(file),
-    importFile: async (revision, file) => stored(await getOrgAdapter().importOrg({ revision, file })),
+    importFile: async (revision, file, acceptPay) => stored(await getOrgAdapter().importOrg({ revision, file, acceptPay })),
 
     receive(org) {
       const held = get().org;

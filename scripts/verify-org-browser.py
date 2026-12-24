@@ -4,13 +4,16 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
   1. Every preview starts unticked: another file chosen in the very moment the dialog closes (it is still fading
      out), or while it is open, brings none of the last one's ticks along.
   2. Closed, the dialog gives focus back to the button that opened it, never to the message box behind the settings.
-  3. No key says yes by itself: focus starts on the text, and a key still held down does nothing on 「确认导入」.
+  3. No key says yes by itself: focus starts on the text, and a key still held down does nothing on 「确认导入」
+     (packages/ui/src/components/heldKeys.ts, for the whole page).
   4. Edits are never dropped in silence: made while a file is being checked, no preview opens; with unsaved edits both
      buttons wait, and a yes imports nothing.
   5. Changed elsewhere meanwhile (409): compared again, unticked again, focus goes to the list of changes.
      An import that fails otherwise keeps the preview and its ticks, and focus stays in the dialog, off every button.
   6. What lets somebody do more because of the two rules is marked, in words.
   7. While limits are in effect, the preview says that the import switches them off, also when nothing else changes.
+  8. Salary multipliers are a group of their own, unticked: imported so, they stay; a tick changes its own row and no
+     other; closed and opened again, no tick is left; a key held down makes none. Contrast in both themes, printed.
 """
 import json, os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
@@ -33,6 +36,29 @@ CLOSE_AND_CHOOSE = """([how, text]) => {
     input.dispatchEvent(new Event('change', { bubbles: true }));
     done(!!at('org-import-dialog')?.inert);
   }, 0));
+}"""
+
+# Every word and icon of the salary group with its colour, what is painted behind it and their contrast.
+CONTRAST = """() => {
+  const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const rgba = (text) => { c.clearRect(0, 0, 1, 1); c.fillStyle = text; c.fillRect(0, 0, 1, 1); const d = c.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
+  const over = (a, b) => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3]));
+  const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const found = {};
+  for (const el of document.querySelectorAll('[data-testid=org-import-pay] *, [data-testid=org-import-pay-count]')) {
+    const icon = el.localName === 'svg';
+    if (!icon && ![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+    const layers = [];
+    for (let p = el; p; p = p.parentElement) { const bg = rgba(getComputedStyle(p).backgroundColor); if (bg[3]) layers.push(bg); if (bg[3] === 1) break; }
+    let back = [255, 255, 255];
+    for (const layer of layers.reverse()) back = over(layer, back);
+    const front = over(rgba(getComputedStyle(el).color), back), [a, b] = [lum(front), lum(back)];
+    const hex = (v) => '#' + v.map((x) => Math.round(x).toString(16).padStart(2, '0')).join('');
+    const ratio = Math.round((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) * 100) / 100;
+    const key = `${icon ? 'icon' : 'text'} ${hex(front)} on ${hex(back)}`;
+    found[key] = [ratio, icon ? el.getAttribute('class').split(' ').find((n) => n.startsWith('lucide-')) : el.textContent.trim().slice(0, 14)];
+  }
+  return found;
 }"""
 
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
@@ -309,6 +335,94 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(confirm).to_be_disabled()
         close()
         print('PASS the preview says when an import switches the limits off', flush=True)
+
+        # 8. Salary multipliers.
+        less = json.loads(json.dumps(ruled))
+        next(p for p in less['positions'] if p['id'] == 'pos.gm')['payMultiplierPct'] = 80
+        kernel('POST', '/import', {'revision': kernel('GET', '')['revision'], 'file': json.dumps(less),
+                                   'acceptPay': [{'subject': 'position', 'id': 'pos.gm'}]})
+        paid = json.loads(json.dumps(less))
+        at = {p['id']: p for p in paid['positions']}
+        at['pos.staff'].update(payMultiplierPct=150, name='组员')
+        paid['positions'].append({**at['pos.director'], 'id': 'pos_00000000000000aa', 'name': '顾问', 'payMultiplierPct': 200, 'sortOrder': 9})
+        paid['members'][0]['positionId'] = 'pos.gm'
+        rows = ('pos.staff', 'pos_00000000000000aa', 'codex')
+
+        def box(name):
+            return tid('org-import-pay-' + name).locator('input')
+
+        def ticked_pay():
+            return [name for name in rows if box(name).is_checked()]
+
+        def say_yes():
+            for tick in ticks:
+                if tick.count():
+                    tick.check()
+
+        def pays():
+            org = kernel('GET', '/export')
+            return ({p['name']: p['payMultiplierPct'] for p in org['positions'] if p['id'] in ('pos.gm', *rows)},
+                    {m['agentId']: m['positionId'] for m in org['members']})
+
+        held_before = pays()
+        choose_by_button(paid)
+        group = tid('org-import-pay')
+        expect(group).to_contain_text('默认不改工资系数，要改请逐行勾选')
+        expect(group.locator('input')).to_have_count(len(rows))
+        for name, words in (('pos.staff', '从 100% 变成 150%'), ('pos_00000000000000aa', '从 100% 变成 200%'),
+                            ('codex', '从 100% 变成 80%')):
+            expect(tid('org-import-pay-' + name)).to_contain_text(words)
+            expect(tid('org-import-pay-' + name)).to_contain_text('没勾选')
+        assert ticked_pay() == [], 'a salary multiplier was accepted for the user'
+        # A key held down from elsewhere makes no tick; one pressed on it makes one, however long it is held.
+        for key in ('Space', 'Enter'):
+            tid('org-import-changes').focus()
+            page.keyboard.down(key)
+            box('pos.staff').focus()
+            page.keyboard.down(key); page.keyboard.down(key)
+            page.keyboard.up(key)
+        assert ticked_pay() == [], 'ticked by a key pressed elsewhere'
+        box('pos.staff').focus()
+        for _ in range(4):
+            page.keyboard.down('Space')
+        page.keyboard.up('Space')
+        assert ticked_pay() == ['pos.staff']
+        expect(tid('org-import-pay-pos.staff')).to_contain_text('已勾选：改成 150%')
+        for theme in ('light', 'dark'):
+            page.emulate_media(color_scheme=theme)
+            page.wait_for_function('t => document.documentElement.dataset.theme === t', arg=theme)
+            page.wait_for_function("() => document.getAnimations().every((a) => a.playState !== 'running')")
+            tid('org-import-changes').evaluate('e => { e.scrollTop = 0; }')
+            page.screenshot(path=str(out / f'org-import-pay-{theme}.png'))
+            colours = page.evaluate(CONTRAST)
+            for what, (ratio, sample) in colours.items():
+                print(f'  contrast {theme}: {ratio} {what} ({sample})', flush=True)
+                assert ratio >= (3 if what.startswith('icon') else 4.5), (theme, what, ratio, sample)
+        page.emulate_media(color_scheme='light')
+        close()
+        choose_by_button(paid)
+        expect(group).to_be_visible()
+        assert ticked_pay() == [], 'a tick outlived its preview'
+        assert pays() == held_before
+
+        # Nothing ticked: everything else is imported, every multiplier stays, and codex with its own.
+        say_yes()
+        confirm.click()
+        expect(dialog).to_have_count(0)
+        assert pays() == ({'总经理': 80, '组员': 100, '顾问': 100}, {'codex': 'pos.staff', 'claude': 'pos.staff'}), pays()
+        # One ticked: that row and no other.
+        for name, wanted in (('pos_00000000000000aa', ({'总经理': 80, '组员': 100, '顾问': 200}, {'codex': 'pos.staff', 'claude': 'pos.staff'})),
+                             ('codex', ({'总经理': 80, '组员': 100, '顾问': 200}, {'codex': 'pos.gm', 'claude': 'pos.staff'}))):
+            choose_by_button(paid)
+            expect(group).to_be_visible()
+            box(name).check()
+            if name == 'codex':
+                page.screenshot(path=str(out / 'org-import-pay-member.png'))
+            say_yes()
+            confirm.click()
+            expect(dialog).to_have_count(0)
+            assert pays() == wanted, (name, pays())
+        print('PASS salary multipliers change only where ticked, row by row, and start unticked every time', flush=True)
 
         assert not errors, errors
     except Exception:

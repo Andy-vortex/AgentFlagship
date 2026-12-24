@@ -1,8 +1,9 @@
 // What the export button writes and how the import preview says each change (POST /api/org/check). Pure, so
 // node can test it. Every word that comes out of a file stays plain text: nothing here builds markup or links.
-import type { OrgBadge, OrgExportDocument, OrgGrantKey, OrgImportChange, OrgImportField, OrgImportValue, OrgTaskRole } from '@agent-office/shared';
+import type { OrgBadge, OrgExportDocument, OrgGrantKey, OrgImportChange, OrgImportField, OrgImportValue, OrgPayChange, OrgTaskRole } from '@agent-office/shared';
 import { ORG_LIMITS, ORG_USER_NODE } from '@agent-office/shared/org';
 import { ORG_BADGE_NAME } from '../../org/badges.ts';
+import { PAY_TEXT, payDoes, payIntro } from './orgPay.ts';
 import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT } from './orgText.ts';
 
 export const EXPORT_FILE_NAME = 'agentflagship-org.json';
@@ -27,7 +28,7 @@ export async function readImportFile(file: Blob): Promise<{ text: string } | { p
 }
 
 const FIELD_TEXT: Readonly<Record<string, string>> = {
-  name: '名字', rank: '职级', badge: '徽章颜色', sortOrder: '排列顺序', payMultiplierPct: '发薪比例',
+  name: '名字', rank: '职级', badge: '徽章颜色', sortOrder: '排列顺序', payMultiplierPct: PAY_TEXT.title,
   'duties.summary': '一句话职责', 'duties.items': '具体职责', 'duties.focusRoles': '擅长', 'duties.tags': '展示标签',
   positionId: '职位', departmentId: '部门', reportsTo: '汇报给', personalDuty: '个人职责',
   'rules.subtreeDispatch': '主控只能把活派给自己的下属', 'rules.reviewerOutranks': '复核人的职级要高过所有干活的人',
@@ -77,6 +78,13 @@ export const SECTIONS: readonly { subject: OrgImportChange['subject']; title: st
   { subject: 'member', title: '谁担任什么', unit: '位成员的安排' },
 ];
 
+/** What the file changes, in one sentence. */
+export function introOf(changes: readonly OrgImportChange[], pay: readonly OrgPayChange[]): string {
+  if (!changes.length && !pay.length) return '和现在的组织架构一样，没有要改的。';
+  const rest = changes.length ? summaryOf(changes) : '没有别的改动';
+  return `${rest}${payIntro(pay.length)}。确认之前什么都不会改。`;
+}
+
 /** 「新增 1 个职位、修改 2 个职位、删除 1 位成员的安排」 */
 export function summaryOf(changes: readonly OrgImportChange[]): string {
   const parts = SECTIONS.flatMap(({ subject, unit }) => {
@@ -93,20 +101,26 @@ const isDuty = (field: OrgImportField) => field.field.startsWith('duties.') || f
 /** An empty text that stays empty says nothing to read. */
 const says = (value: OrgImportValue) => value !== null && value !== '' && !(Array.isArray(value) && !value.length);
 
-/** What the user has to say yes to before importing (ruling Q8): the duty texts and the permissions, each on its own. */
-export function toConfirm(changes: readonly OrgImportChange[]): { duties: boolean; permissions: boolean; wider: number } {
+/**
+ * What the user has to say yes to before importing (ruling Q8): the duty texts and the permissions, each on its own. A
+ * member in `pay` may get another position. The multipliers there have ticks of their own and wait for none.
+ */
+export function toConfirm(changes: readonly OrgImportChange[], pay: readonly OrgPayChange[] = []): { duties: boolean; permissions: boolean; wider: number } {
   const fields = changes.flatMap((c) => c.fields);
   return {
     duties: fields.some((f) => isDuty(f) && (says(f.before) || says(f.after))),
-    permissions: changes.some((c) => c.subject !== 'department' && c.fields.some((f) => /^(grants|limits|rules)\.|^(positionId|reportsTo|rank|payMultiplierPct)$/.test(f.field))),
-    wider: fields.filter((f) => f.wider).length,
+    permissions: changes.some((c) => c.subject !== 'department' && c.fields.some((f) => /^(grants|limits|rules)\.|^(positionId|reportsTo|rank|payMultiplierPct)$/.test(f.field))) || pay.some((row) => row.subject === 'member'),
+    wider: fields.filter((f) => f.wider).length + pay.filter((row) => row.wider).length,
   };
 }
 
-/** Whether everything there is to confirm was ticked. A file that changes nothing is imported only to switch the limits off. */
-export function mayImport(changes: readonly OrgImportChange[], seen: { duties: boolean; permissions: boolean }, enforced: boolean): boolean {
-  const ask = toConfirm(changes);
-  return (!ask.duties || seen.duties) && (!ask.permissions || seen.permissions) && (changes.length > 0 || enforced);
+/** Whether everything there is to confirm was ticked. An import that would change nothing is made only to switch the limits off. */
+export function mayImport(
+  { changes, pay }: { changes: readonly OrgImportChange[]; pay: readonly OrgPayChange[] }, seen: { duties: boolean; permissions: boolean },
+  accepted: ReadonlySet<string>, enforced: boolean,
+): boolean {
+  const ask = toConfirm(changes, pay);
+  return (!ask.duties || seen.duties) && (!ask.permissions || seen.permissions) && (changes.length > 0 || payDoes(pay, accepted) || enforced);
 }
 
 /** What the import does to the switch, `enforced` being how it is now. */

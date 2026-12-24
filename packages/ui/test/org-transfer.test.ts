@@ -6,6 +6,7 @@ import type { OrgCheckResponse, OrgImportChange, OrgImportField } from '@agent-o
 import { ORG_GRANT_INFO, ORG_LIMITS, ORG_UNRESTRICTED_GRANTS } from '@agent-office/shared/org';
 import { draftOf, patchPosition, problemsOf, requestOf } from '../src/components/org/orgDraft.ts';
 import { enforcementText, exportText, fieldLabel, fitsImport, markText, markedOnly, mayImport, placeText, readImportFile, summaryOf, toConfirm, valueLines } from '../src/components/org/orgImport.ts';
+import { NOTHING_ACCEPTED } from '../src/components/org/orgPay.ts';
 import { GRANT_TEXT, ORG_TEXT } from '../src/components/org/orgText.ts';
 import { createHttpOrgAdapter, setOrgAdapter } from '../src/org/api.ts';
 import { FIXTURE_ORG_DEMO, FIXTURE_ORG_PRESETS } from '../src/org/fixture.ts';
@@ -77,12 +78,13 @@ test('transfer: nothing is imported before each tick, and an unchanged file only
   const duty = change('position', 'changed', field('duties.items', [], ['写周报']));
   const grant = change('position', 'changed', field('grants.canReview', false, true, true));
   const all = { duties: true, permissions: true };
+  const may = (changes: OrgImportChange[], seen: typeof all, enforced: boolean) => mayImport({ changes, pay: [] }, seen, NOTHING_ACCEPTED, enforced);
   for (const enforced of [false, true]) {
     for (const seen of [{ duties: false, permissions: false }, { duties: true, permissions: false }, { duties: false, permissions: true }, all]) {
-      assert.equal(mayImport([duty, grant], seen, enforced), seen.duties && seen.permissions);
-      assert.equal(mayImport([duty], seen, enforced), seen.duties);
-      assert.equal(mayImport([grant], seen, enforced), seen.permissions);
-      assert.equal(mayImport([], seen, enforced), enforced);
+      assert.equal(may([duty, grant], seen, enforced), seen.duties && seen.permissions);
+      assert.equal(may([duty], seen, enforced), seen.duties);
+      assert.equal(may([grant], seen, enforced), seen.permissions);
+      assert.equal(may([], seen, enforced), enforced);
     }
   }
 });
@@ -128,7 +130,7 @@ test('transfer: a refusal says where in the file', () => {
 test('transfer: the check changes nothing here; the import sends the same text at that revision', async () => {
   const store = () => useOrgStore.getState();
   const sent: [string, unknown][] = [];
-  const answer: OrgCheckResponse = { revision: demo.revision, changes: [], diagnostics: [] };
+  const answer: OrgCheckResponse = { revision: demo.revision, changes: [], pay: [], diagnostics: [] };
   let status = 200;
   setOrgAdapter(createHttpOrgAdapter((path, init) => {
     sent.push([`${init?.method} ${path}`, init?.body === undefined ? null : JSON.parse(String(init.body))]);
@@ -143,14 +145,15 @@ test('transfer: the check changes nothing here; the import sends the same text a
   assert.deepEqual(await store().check(text), { ok: true, value: answer });
   assert.equal(store().org, before);
   status = 409;
-  assert.deepEqual(await store().importFile(answer.revision, text), { ok: false, reason: 'conflict' });
+  assert.deepEqual(await store().importFile(answer.revision, text, []), { ok: false, reason: 'conflict' });
   status = 200;
-  assert.equal((await store().importFile(answer.revision, text)).ok, true);
+  const row = { subject: 'position' as const, id: 'pos.staff' };
+  assert.equal((await store().importFile(answer.revision, text, [row])).ok, true);
   assert.equal(store().org!.enforced, false);
   assert.deepEqual(sent, [
     ['GET /api/org', null], ['POST /api/org/check', { file: text }],
-    ['POST /api/org/import', { revision: demo.revision, file: text }], ['GET /api/org', null],
-    ['POST /api/org/import', { revision: demo.revision, file: text }],
+    ['POST /api/org/import', { revision: demo.revision, file: text, acceptPay: [] }], ['GET /api/org', null],
+    ['POST /api/org/import', { revision: demo.revision, file: text, acceptPay: [row] }],
   ]);
   setOrgAdapter(null);
   store().reset();
@@ -160,14 +163,14 @@ test('transfer: importing hangs on the confirmation alone, and the page then say
   // JSX does not load under node: read it.
   const source = readFileSync(new URL('../src/components/org/OrgTransfer.tsx', import.meta.url), 'utf8');
   assert.equal(source.match(/await importFile\(/g)?.length, 1);
-  assert.match(source, /const onConfirm = [^;]*?await importFile\(held\.check\.revision, held\.text\)/s);
-  assert.equal(source.match(/onConfirm\(pending\)/g)?.length, 1);
-  assert.match(source, /org-import-confirm" disabled=\{!ready \|\| busy\} onClick=\{\(\) => void onConfirm\(pending\)\}/);
+  assert.match(source, /const onConfirm = [^;]*?await importFile\(held\.check\.revision, held\.text, acceptPay\)/s);
+  assert.equal(source.match(/onConfirm\(pending, acceptedRows\(pay, accepted\)\)/g)?.length, 1);
+  assert.match(source, /org-import-confirm" disabled=\{!ready \|\| busy\} onClick=\{\(\) => void onConfirm\(pending, acceptedRows\(pay, accepted\)\)\}/);
   assert.doesNotMatch(source, /dangerouslySetInnerHTML|Markdown/);
   assert.match(source, /const text = exportText\(result\.value\);\s*download\(text\);\s*return fitsImport\(text\) \? undefined : setProblem\(ORG_TEXT\.exportTooLarge\)/);
   assert.match(source, /useEffect\(\(\) => \{ list\.current\?\.focus\(/);
   assert.match(source, /ref=\{list\} role="region"/);
-  assert.match(source, /const ready = mayImport\(changes, seen, enforced\);/);
+  assert.match(source, /const ready = mayImport\(pending\.check, seen, accepted, enforced\);/);
   assert.match(source, /\{enforcementText\(enforced\)\}/);
   // Every comparison has a number of its own and the ticks belong to it (in a real page: scripts/verify-org-browser.py).
   assert.match(source, /<ImportBody key=\{pending\.preview\}/);
@@ -178,7 +181,8 @@ test('transfer: importing hangs on the confirmation alone, and the page then say
   assert.match(source, /data-autofocus="" data-testid="org-import-changes"/);
   assert.doesNotMatch(source, /autoFocus|initialFocus/);
   assert.match(source, /returnFocus=\{\(\) => opener\.current\} reclaimFocus/);
-  assert.match(source, /onKeyDown=\{\(e\) => \{ if \(e\.repeat && /);
+  // Keys held down are judged once, for the whole page (components/heldKeys.ts; pressed for real in org-import-pay.test.ts).
+  assert.doesNotMatch(source, /onKeyDown|\.repeat/);
   // Unsaved edits: both buttons wait, and an answer that comes after an edit imports nothing.
   assert.match(source, /data-testid="org-export" disabled=\{dirty \|\| busy\}/);
   assert.match(source, /data-testid="org-import" disabled=\{dirty \|\| busy\}/);
