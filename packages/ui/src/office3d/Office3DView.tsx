@@ -96,7 +96,7 @@ function webglAvailable(): boolean {
 
 export interface Office3DViewProps {
   /** Opens the profile editor of a member. Without it the card has no 「改资料」 button. */
-  onEditProfile?: (memberId: string) => void;
+  onEditProfile?: (memberId: string, tab?: 'form' | 'growth') => void;
 }
 
 export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
@@ -485,6 +485,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               cameraCommand={cameraCommand}
               onCameraReport={setCameraReport}
               activityToken={activityToken}
+              positions={positions}
               confetti={confetti}
               onConfettiDone={partyOver}
               onPick={id => openCard(id)}
@@ -498,6 +499,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
           <TagLayer
             ref={tagsRef}
             members={shown}
+            marks={positions}
             carrying={carrying}
             asleep={asleep}
             zones={layout.zoneOf}

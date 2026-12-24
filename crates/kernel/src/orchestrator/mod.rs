@@ -32,6 +32,7 @@ pub mod memory;
 pub mod mention;
 pub mod orphans;
 pub mod parse;
+mod plan_gate;
 pub mod plan_json;
 pub mod plan_revise;
 pub mod planner;
@@ -83,7 +84,13 @@ pub(crate) mod local_wait_tests;
 #[cfg(test)]
 mod plan_approval_tests;
 #[cfg(test)]
+mod plan_gate_fixture_tests;
+#[cfg(test)]
+mod plan_gate_tests;
+#[cfg(test)]
 mod recovery_matrix_tests;
+#[cfg(test)]
+mod recovery_questions_tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

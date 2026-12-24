@@ -4,6 +4,7 @@ import { createContext, useContext } from 'react';
 import type * as THREE from 'three';
 import type { CameraFocus } from '../logic/cameraControl.ts';
 import { ZONE_IDS, type ZoneId } from '../logic/officePlan.ts';
+import type { Chest } from './chestBadge';
 import type { ModelCache } from './modelCache';
 
 export interface PersonHandle {
@@ -16,6 +17,8 @@ export class SceneRuntime {
   readonly people = new Map<string, PersonHandle>();
   /** Where the desk ornaments stand, by the id they are known by in `near`. */
   readonly ornaments = new Map<string, { x: number; y: number; z: number }>();
+  /** Where each person's position badge hangs (scene/chestBadge.ts); set by Accessories. */
+  readonly chests = new Map<string, Chest>();
   /** Who and what is drawn in full right now (logic/detail.ts); everything else shows its simple version. */
   private near: ReadonlySet<string> = new Set();
   private readonly nearListeners = new Set<() => void>();
