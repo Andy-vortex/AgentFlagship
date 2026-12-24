@@ -1,14 +1,16 @@
 // The organization page's draft and wording (block R12): components/org/{orgDraft,orgText}.ts.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_POSITION_ID_PATTERN, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import {
   addPosition, applyPreset, assignPosition, canAddPosition, canEnforce, draftAfterSave, draftOf, findingsToAcknowledge, holdersOf, isDirty, limitsChanged,
   movePosition, newPositionId, patchDuties, patchGrants, patchPosition, placeOf, presetLosses, problemsOf, removePosition, requestOf, restrictionCount,
   scopeProblem, toggleRole,
 } from '../src/components/org/orgDraft.ts';
-import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT, presetWarning } from '../src/components/org/orgText.ts';
+import { GRANT_TEXT, ORG_TEXT, orgText, ROLE_TEXT, presetWarning } from '../src/components/org/orgText.ts';
 import { createHttpOrgAdapter, createUnservedOrgAdapter, setOrgAdapter } from '../src/org/api.ts';
 import { FAKE_REFUSAL, createFakeOrg } from '../src/org/fakeServer.ts';
 import { useOrgStore } from '../src/org/store.ts';
@@ -164,8 +166,8 @@ test('draft: a template names who loses the position and how many departments go
   assert.deepEqual(presetLosses(draftOf(demo), preset('small')), { members: ['codex', 'opencode'], departments: demo.departments.length });
   assert.deepEqual(presetLosses(draftOf(createFixtureOrgSnapshot()), preset('small')), { members: [], departments: 0 });
   assert.equal(presetWarning('小团队', ['Codex CLI', 'OpenCode'], 2, false), '换成「小团队」后，Codex CLI、OpenCode 会变成没有职位，2 个部门会去掉。');
-  assert.match(presetWarning('小团队', ['Codex CLI'], 0, true), /^换成「小团队」后，Codex CLI 会变成没有职位。没有职位的成员不受限制。$/);
-  assert.doesNotMatch(presetWarning('小团队', [], 1, true), /不受限制/);
+  assert.match(presetWarning('小团队', ['Codex CLI'], 0, true), /^换成「小团队」后，Codex CLI 会变成没有职位。没有职位的成员不受职位权限限制。$/);
+  assert.doesNotMatch(presetWarning('小团队', [], 1, true), /不受/);
 });
 
 test('draft: roles keep the contract order; the list counts what is limited', () => {
@@ -190,11 +192,12 @@ test('enforcing: every serious finding needs its own tick, warnings do not', () 
 
 test('wording: honest about what is not in effect, who approves and who splits work', () => {
   assert.match(ORG_TEXT.inactive, /未生效/);
-  assert.match(ORG_TEXT.inactiveBody, /只是头衔/);
   assert.match(ORG_TEXT.unavailableBody, /不能新建或保存/);
-  assert.match(ORG_TEXT.onlyYou, /任何职位都不能替你点头.*批准方案.*授权命令和插件.*合并.*花钱.*写回你的文件夹.*董事长/);
+  assert.match(ORG_TEXT.onlyYou, /任何职位都不能替你点头.*董事长.*方案.*命令和插件的授权.*只认你自己的操作/);
+  // Merging and starting without asking are the user's own settings, not a promise the page can make.
+  assert.doesNotMatch(ORG_TEXT.onlyYou, /合并|花钱|写回|始终只有你/);
+  assert.match(ORG_TEXT.yourSwitches, /「先给我看方案」.*关着就会直接分派.*自动合并.*「设置 → 模型调度」.*一项检查都没勾，就不会自动合并.*不再问你.*哪个职位都改不了/);
   assert.match(ORG_TEXT.oneLeader, /只有主控一位.*部门经理.*不会自己再往下拆活/);
-  assert.match(ORG_TEXT.softTitle, /仅作为提示/);
   for (const { key } of ORG_GRANT_INFO) assert.ok(GRANT_TEXT[key].label, key);
   assert.deepEqual(Object.keys(ROLE_TEXT), [...ORG_TASK_ROLES]);
   // Nothing on the page offers a position the user's own decisions.
@@ -207,12 +210,59 @@ test('wording: honest about what is not in effect, who approves and who splits w
   }
 });
 
+test('wording: what the limits and the duties do is said for the state they are in, not for the other one', () => {
+  const off = orgText(false);
+  const on = orgText(true);
+  const claims = /由程序强制执行|不受职位限制|不受限制|(?<!不)会拦|请用下面的权限|做不到就拒绝|写给成员看|作为提示/;
+  // Two sentences may say it, of who has no position; whatever else they say is held to the same.
+  const allowed: Record<string, string> = { noPosition: '还没有职位，也就不受职位限制，', withoutPosition: '没有职位的成员不受职位限制。' };
+  for (const [key, text] of Object.entries(off)) {
+    const said = allowed[key] ?? '';
+    assert.ok(text.startsWith(said), `off: ${key}`);
+    assert.doesNotMatch(text.slice(said.length), claims, `off: ${key}`);
+  }
+  // Who has no position is not limited by one, and it is said at once that nobody else is yet either.
+  assert.match(off.noPosition, /^还没有职位，也就不受职位限制，照常干活。职位现在只是记录和展示，有没有都一样。$/);
+  assert.match(off.withoutPosition, /^没有职位的成员不受职位限制。现在有职位的也一样还没有受限制：职位只是记录和展示，有没有职位，干活都一样。$/);
+  assert.match(off.body, /只是头衔.*还不会拦住任何事.*不会影响成员怎么干活/);
+  assert.match(off.softBody, /还不会告诉成员/);
+  assert.match(off.hardTitle, /还不生效/);
+  for (const [key, text] of Object.entries(on)) assert.doesNotMatch(text, /只是头衔|未生效|还不会|不生效|有没有职位，/, `on: ${key}`);
+  assert.match(on.body, /由程序强制执行.*没有职位的成员不受职位权限限制/);
+  // Not "no limit at all": a member's own limits and the two rules of the company hold without a position too
+  // (crates/kernel/src/org/effective.rs).
+  for (const text of [on.noPosition, on.withoutPosition]) assert.match(text, /不受职位权限限制；单独给他们?设的上限和(下面的)?全公司规则照样有效/);
+  assert.match(on.hardTitle, /由程序强制执行/);
+  assert.match(on.softTitle, /仅作为提示/);
+  assert.match(on.softBody, /要拦住的事请用下面的权限/);
+  assert.deepEqual([off.state, on.state], [ORG_TEXT.inactive, ORG_TEXT.active]);
+  // Every page takes them from the state it was given, and a section is named by the heading people see.
+  const read = (p: string) => readFileSync(new URL(`../src/components/${p}`, import.meta.url), 'utf8');
+  for (const [file, state] of [['org/PositionEditor.tsx', 'enforced'], ['org/OrgSettingsTab.tsx', 'org.enforced'], ['world/MemberPositionTab.tsx', 'enforced']]) {
+    assert.ok(read(file).includes(`const words = orgText(${state});`), file);
+  }
+  const page = read('world/MemberPositionTab.tsx');
+  assert.match(page, /aria-labelledby=\{`\$\{uid\}-grants`\}/);
+  assert.match(page, /id=\{`\$\{uid\}-grants`\}>\{words\.hardTitle\}/);
+  assert.match(page, /id=\{`\$\{uid\}-duties`\}[^>]*>\{words\.softTitle\}/);
+});
+
 test('wording: the page always shows the state and the two standing facts, also when unavailable', () => {
   const dir = new URL('../src/components/org/', import.meta.url);
   const tab = readFileSync(new URL('OrgSettingsTab.tsx', dir), 'utf8');
   assert.match(tab, /org\.enforced \? ORG_TEXT\.active : ORG_TEXT\.inactive\b/);
   assert.equal(tab.match(/<AlwaysTrue \/>/g)?.length, 2);
-  // Saving never switches enforcement on by itself, and the salary factor waits for its own block.
+  // Saving never switches enforcement on by itself, and the salary factor waits for its own block: only the preview of
+  // an import speaks of it, where the user accepts each change (orgPay.ts).
   assert.match(tab, /await send\(org\.enforced\)/);
-  for (const name of readdirSync(dir)) assert.doesNotMatch(readFileSync(new URL(name, dir), 'utf8'), /工资系数/, name);
+  for (const name of readdirSync(dir).filter((file) => file !== 'orgPay.ts')) assert.doesNotMatch(readFileSync(new URL(name, dir), 'utf8'), /工资系数/, name);
+});
+
+test('wording: a position\'s payMultiplierPct is called 工资系数 wherever it is named, never anything else', () => {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const files = ['packages/ui/src', 'packages/shared/src', 'docs', 'crates/kernel/src'].flatMap((dir) =>
+    readdirSync(join(root, dir), { recursive: true, encoding: 'utf8' }).filter((f) => /\.(tsx?|md|ya?ml|json|rs|css)$/.test(f)).map((f) => join(root, dir, f)));
+  assert.ok(files.length > 400, `${files.length} files`);
+  const other = files.filter((f) => /职位系数|发薪(比例|系数)|工资比例|薪资系数/.test(readFileSync(f, 'utf8'))).map((f) => f.slice(root.length));
+  assert.deepEqual(other, []);
 });

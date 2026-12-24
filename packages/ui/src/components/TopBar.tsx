@@ -8,6 +8,8 @@ import { LocalImportPill } from './LocalFolderDialog';
 import { useLocalFolders } from '../localFolder';
 import { useShownWorldName } from './world/useShownWorldName';
 import { WORLD_NAME_FALLBACK } from './world/worldName';
+import { OrgButton } from './org/OrgButton';
+import { MilestoneButton } from './world/MilestoneBook';
 import { WalletChip } from './world/WalletChip';
 import { usePressGate } from './world/usePressGate.ts';
 
@@ -47,6 +49,8 @@ export const TopBar: React.FC = () => {
       <WorldNameLabel />
       <div className="ao-no-drag min-w-0 flex-1 flex items-center">{bootstrapped && <ProjectWorkbench />}</div>
       <LocalImportPill />
+      <OrgButton />
+      <MilestoneButton />
       <WalletChip />
       {inElectron && (
         <button

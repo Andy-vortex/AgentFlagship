@@ -3,8 +3,10 @@ import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import type { OfficeMember } from '../logic/members.ts';
 import type { MemberPosition } from '../logic/positions.ts';
+import { BadgeMark } from '../../components/org/BadgeMark';
 import { nameWithTool, type MemberProfile } from '../logic/profile.ts';
 import { mention, openDeskAction, openProcess } from '../actions';
+import { MemberGrowthLine } from '../../components/world/MemberGrowthLine';
 import { Avatar } from './Avatar';
 import { StatusBadge } from './Lists';
 import { useEscape } from './useEscape';
@@ -18,7 +20,7 @@ interface MemberCardProps {
   connected: boolean;
   onClose: () => void;
   /** Opens the profile editor; the button is hidden when nobody provides one. */
-  onEditProfile?: (memberId: string) => void;
+  onEditProfile?: (memberId: string, tab?: 'form' | 'growth') => void;
   /** Opens the wardrobe on this member (design 2.4); the button is hidden without it (no ready world). */
   onWardrobe?: (memberId: string) => void;
 }
@@ -48,7 +50,7 @@ export function MemberCard({ member, profile, position, connected, onClose, onEd
           <div className="o3d-card__title">{name}</div>
           {position && (
             <div className="o3d-card__position" data-testid="office3d-card-position">
-              <span className="o3d-card__badge" aria-hidden="true" style={{ background: position.badgeColor }} />{position.title}
+              <BadgeMark look={position.badgeLook} color={position.badgeColor} />{position.title}
             </div>
           )}
           <div className="o3d-card__tool">{tool ?? (member.isSupervisor ? '负责拆分和验收' : '执行成员')}</div>
@@ -57,6 +59,7 @@ export function MemberCard({ member, profile, position, connected, onClose, onEd
           <X size={14} aria-hidden="true" />
         </button>
       </div>
+      <MemberGrowthLine agentId={member.id} onOpen={onEditProfile && (() => onEditProfile(member.id, 'growth'))} />
       <div>
         <StatusBadge member={member} className="o3d-chip" />
       </div>
