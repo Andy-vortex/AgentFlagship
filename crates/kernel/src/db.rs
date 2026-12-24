@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde_json::json;
 
 use crate::error::ApiError;
@@ -401,8 +401,13 @@ pub fn open_database(data_dir: &Path) -> Result<Opened, OpenError> {
         // Owner-only before SQLite opens it; -wal and -shm inherit its mode.
         fsutil::write_new_private_file(&path, b"").map_err(|e| OpenError::Io(e.to_string()))?;
     }
-    let conn = Connection::open(&path)?;
+    let mut conn = Connection::open(&path)?;
     configure(&conn)?;
+    // `transaction()` takes the write lock at its start, where SQLite waits (`busy_timeout`) while
+    // another process writes. A deferred one that reads first asks for that lock in the middle, and
+    // there SQLite does not wait: it fails at once with "database is locked". Transactions that only
+    // read ask for `Deferred` themselves.
+    conn.set_transaction_behavior(TransactionBehavior::Immediate);
     // A newer kernel may have upgraded the file since the first look.
     let found = user_version(&conn)?;
     if found > LATEST_SCHEMA_VERSION {

@@ -8,7 +8,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, patch, post, put};
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
 
 use super::profile;
@@ -43,7 +43,8 @@ async fn known_agents(state: &Shared) -> ApiResult<Vec<String>> {
 
 /// The `WorldSnapshot`, read in one transaction so its parts agree with each other.
 fn snapshot(conn: &mut Connection, known: &[String]) -> ApiResult<Value> {
-    let tx = conn.transaction()?;
+    // Only reads, so it never waits for a writer.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let world = profile::world_profile(&tx)?;
     let members = profile::member_profiles(&tx, known)?;
     // `balances`, `inventory`, `catalogVersion`, `ledgerHead`, in this order.
@@ -275,6 +276,18 @@ mod tests {
         assert_eq!(&answer, super::super::catalog::catalog());
         server.abort();
         state.db.close();
+    }
+
+    // The page can be read while another process (the MCP one) is writing.
+    #[test]
+    fn the_snapshot_is_read_while_another_connection_writes() {
+        let dir = util::test_dir("world-read-locked");
+        let mut conn = db::open_database(&dir).unwrap().conn;
+        let holder = db::open_database(&dir).unwrap().conn;
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let read = snapshot(&mut conn, &[]);
+        assert!(read.is_ok(), "{:?}", read.err().map(|e| e.message));
     }
 
     /// A state whose agent list is `cli` (scanned CLIs), with no custom agents.

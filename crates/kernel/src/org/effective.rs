@@ -17,7 +17,7 @@
 //! A member has one position at most (`org_members.agent_id` is the primary key), so there is no
 //! question of adding up or intersecting several.
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -608,7 +608,7 @@ pub(super) fn read_in_force(conn: &Connection, applied: bool, between: impl FnOn
     if !applied {
         return Ok(None);
     }
-    let _tx = if conn.is_autocommit() { Some(conn.unchecked_transaction()?) } else { None };
+    let _tx = if conn.is_autocommit() { Some(Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?) } else { None };
     let on: Option<bool> = conn.query_row("SELECT enforced FROM org_settings WHERE id = 1", [], |r| r.get(0)).optional()?;
     between();
     if on == Some(true) { Ok(Some(store::load(conn)?.draft)) } else { Ok(None) }

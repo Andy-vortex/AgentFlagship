@@ -404,6 +404,32 @@ mod tests {
         assert_eq!(recover(&mut conn).unwrap(), 0, "safe to repeat");
     }
 
+    // A CLI's `--mcp-stdio` process may be writing when the kernel starts again. The check of
+    // interrupted runs waits for it; failing would stop the start.
+    #[test]
+    fn recovery_waits_for_a_write_of_another_process() {
+        use std::cell::RefCell;
+        thread_local!(static WRITER: RefCell<Option<Connection>> = const { RefCell::new(None) });
+
+        let dir = util::test_dir("runs-busy");
+        let mut conn = crate::db::open_database(&dir).unwrap().conn;
+        repo::ensure_default_session(&conn, "/w", "claude").unwrap();
+        let session = repo::list_sessions(&conn).unwrap()[0]["id"].as_str().unwrap().to_string();
+        save_run(&conn, "run_b", &json!({"sessionId": session, "phase": "RUNNING", "threadIds": []})).unwrap();
+
+        let writer = crate::db::open_database(&dir).unwrap().conn;
+        writer.execute_batch("BEGIN IMMEDIATE; UPDATE sessions SET title = 'written meanwhile';").unwrap();
+        WRITER.set(Some(writer));
+        // SQLite calls this only where it is willing to wait: there the other process finishes.
+        conn.busy_handler(Some(|_| WRITER.take().is_some_and(|writer| writer.execute_batch("COMMIT").is_ok()))).unwrap();
+
+        let recovered = recover(&mut conn);
+        assert_eq!(recovered.map_err(|e| e.message), Ok(1));
+        assert!(WRITER.take().is_none(), "the write was in the way");
+        assert_eq!(get_run(&conn, "run_b").unwrap().unwrap()["phase"], "INTERRUPTED");
+        assert_eq!(repo::list_sessions(&conn).unwrap()[0]["title"], "written meanwhile");
+    }
+
     #[test]
     fn recovery_claims_are_idempotent() {
         let conn = db();
