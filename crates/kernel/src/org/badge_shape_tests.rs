@@ -107,6 +107,7 @@ fn a_refused_save_leaves_the_numbers() {
     let mut conn = database();
     save(&mut conn, &[own(1), own(2)]);
     let now = load(&conn).unwrap();
+    let written = row(&conn);
     let mut draft = now.draft.clone();
     draft.positions.remove(0);
     let refused =
@@ -117,4 +118,5 @@ fn a_refused_save_leaves_the_numbers() {
     assert!(store::replace(&mut conn, now.revision, draft, |_, _| Ok(())).is_err());
     let after = load(&conn).unwrap();
     assert_eq!((after.revision, after.badge_shapes, after.draft), (now.revision, now.badge_shapes, now.draft));
+    assert_eq!(row(&conn), written);
 }
