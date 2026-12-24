@@ -285,3 +285,15 @@ test('office3d perf: an error or a request to elsewhere on any page fails', () =
     assert.deepEqual(judged(r => { r.pages[i].blocked.push('https://x/'); }), [`page (${name}): requests outside 127.0.0.1: https://x/`]);
   }
 });
+
+test('office3d perf: the script waits by the shared rule, judges by the budget file and exits with the verdict', () => {
+  const script = readFileSync(new URL('./verify-office3d-perf.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  for (const text of [
+    "const budget = JSON.parse(readFileSync(path.join(root, 'scripts', 'office3d-budget.json'), 'utf8'));",
+    '(${quietFrames})(${JSON.stringify(STEADY_RULE)})',
+    'const failures = judgeReport(report, budget);',
+    "  if (failures.length) {\n    console.error('office3d perf: FAIL\\n  ' + failures.join('\\n  '));\n  } else {\n    console.log('office3d perf: PASS');\n    failed = false;\n  }\n",
+    'process.exitCode = failed ? 1 : 0;',
+  ]) assert.equal(script.split(text).length - 1, 1, `once in the script: ${text}`);
+  assert.deepEqual(script.match(/\bfailed = .*/g), ['failed = true;', 'failed = false;'], 'failed until the verdict is empty');
+});
