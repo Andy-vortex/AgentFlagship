@@ -1579,7 +1579,7 @@ export const InspectorPane: React.FC = () => {
                 className="flex flex-col gap-2"
                 inputClassName="h-6 border-ao-strong focus:border-amber-500/60 text-ao-body"
                 buttonClassName="h-6 px-2 bg-amber-500/20 border-amber-500/40 text-amber-700 dark:text-amber-300"
-                autoFocus
+                focusOnOpen
                 onSent={() => setInterveneOpen(false)}
               />
             </motion.div>

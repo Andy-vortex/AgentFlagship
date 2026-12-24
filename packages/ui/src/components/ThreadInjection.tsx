@@ -19,11 +19,11 @@ interface Props {
   className: string;
   inputClassName: string;
   buttonClassName: string;
-  autoFocus?: boolean;
+  focusOnOpen?: boolean;
   onSent?: () => void;
 }
 
-export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder, className, inputClassName, buttonClassName, autoFocus, onSent }) => {
+export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder, className, inputClassName, buttonClassName, focusOnOpen, onSent }) => {
   const key = `${place}:${threadId}`;
   const { text, sending, failure } = useDrafts((s) => s[key] ?? EMPTY);
   const change = (to: Partial<Draft>) => useDrafts.setState((s) => ({ [key]: { ...(s[key] ?? EMPTY), ...to } }));
@@ -57,7 +57,7 @@ export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder,
           onChange={(e) => change({ text: e.target.value })}
           placeholder={placeholder}
           className={`flex-1 min-w-0 px-2 rounded-md bg-ao-canvas border outline-none text-ao-primary ${inputClassName}`}
-          autoFocus={autoFocus}
+          autoFocus={focusOnOpen}
         />
         {/* Not disabled while it sends: that would take the focus from under who pressed it. */}
         <button type="submit" data-testid={`${testId}-submit`} disabled={!text.trim()} aria-disabled={sending || undefined} className={`rounded-md border text-ao-caption font-medium disabled:opacity-40 cursor-pointer shrink-0 ${buttonClassName}`}>
