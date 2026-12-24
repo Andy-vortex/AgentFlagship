@@ -190,7 +190,7 @@ test('enforcing: every serious finding needs its own tick, warnings do not', () 
 
 test('wording: honest about what is not in effect, who approves and who splits work', () => {
   assert.match(ORG_TEXT.inactive, /未生效/);
-  assert.match(ORG_TEXT.inactiveBody, /只是头衔/);
+  assert.match(ORG_TEXT.inactiveBody, /不会拦住任何事.*派工和复核都和没有职位时一样.*只有小世界里的工资会按职位的工资系数算/);
   assert.match(ORG_TEXT.unavailableBody, /不能新建或保存/);
   assert.match(ORG_TEXT.onlyYou, /任何职位都不能替你点头.*批准方案.*授权命令和插件.*合并.*花钱.*写回你的文件夹.*董事长/);
   assert.match(ORG_TEXT.oneLeader, /只有主控一位.*部门经理.*不会自己再往下拆活/);
@@ -212,7 +212,15 @@ test('wording: the page always shows the state and the two standing facts, also 
   const tab = readFileSync(new URL('OrgSettingsTab.tsx', dir), 'utf8');
   assert.match(tab, /org\.enforced \? ORG_TEXT\.active : ORG_TEXT\.inactive\b/);
   assert.equal(tab.match(/<AlwaysTrue \/>/g)?.length, 2);
-  // Saving never switches enforcement on by itself, and the salary factor waits for its own block.
+  // Saving never switches enforcement on by itself.
   assert.match(tab, /await send\(org\.enforced\)/);
-  for (const name of readdirSync(dir)) assert.doesNotMatch(readFileSync(new URL(name, dir), 'utf8'), /工资系数/, name);
+  // Salaries follow the position whether or not restrictions are in effect, so no text calls it a mere title. The
+  // salary factor is named in these two sentences only: a field for it waits for its own block.
+  const said = [ORG_TEXT.inactiveBody, '派工和复核回到没有职位时的样子，小世界里的工资仍按职位的工资系数算。设好的权限会留着。'];
+  const pages = readdirSync(dir).map((name) => ({ name, text: readFileSync(new URL(name, dir), 'utf8') }));
+  for (const sentence of said) assert.equal(pages.filter((p) => p.text.includes(sentence)).length, 1, sentence);
+  for (const { name, text } of pages) {
+    assert.doesNotMatch(text, /只是头衔/, name);
+    assert.doesNotMatch(said.reduce((rest, sentence) => rest.replace(sentence, ''), text), /工资系数/, name);
+  }
 });

@@ -12,6 +12,9 @@
 //! Only the user edits it: the routes take the interface's session token, which members never get,
 //! and there is no MCP tool and no scheduled task for it.
 //!
+//! One value takes effect already, enforced or not: salaries in the small world are multiplied by the
+//! pay multiplier (工资系数) of the member's position, which `world/payroll.rs` reads by itself.
+//!
 //! A position never stands in for the user: approving plans, granting commands and plugins, and
 //! consenting to read other tools' settings are no permissions and have no field here. This folder
 //! never reads wallets, the ledger or items, and never logs names or duties.

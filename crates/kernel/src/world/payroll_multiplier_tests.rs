@@ -250,6 +250,36 @@ fn a_position_that_cannot_be_read_holds_the_whole_run_until_a_later_start() {
 }
 
 #[test]
+fn one_member_whose_position_cannot_be_read_holds_everybody_of_the_run() {
+    let mut conn = util::test_conn("world-multiplier-one-unreadable");
+    let session = session(&conn);
+    assign(&mut conn, "claude", 150);
+    // codex, who comes first, has no position and can be paid; only what claude holds is no number of percent.
+    conn.execute_batch(
+        "PRAGMA ignore_check_constraints = ON;
+         UPDATE org_positions SET pay_multiplier_pct = 150.5 WHERE id = 'pos.staff';
+         PRAGMA ignore_check_constraints = OFF;",
+    )
+    .unwrap();
+    assert_eq!(pay_multiplier(&conn, "codex").unwrap(), 100);
+    assert!(pay_multiplier(&conn, "claude").is_err());
+    let run = merged(
+        &session,
+        vec![task("a", HIGH), task("b", LOW)],
+        vec![attempt("a", 0, "codex", "passed"), attempt("b", 0, "claude", "passed")],
+    );
+    save(&conn, "run_o", &run);
+    assert!(runs::get_run(&conn, "run_o").unwrap().is_some(), "the run is saved all the same");
+    assert_eq!(count(&conn), 0, "nobody of the run is paid, not even the one before");
+    assert_eq!(ledger::balances(&conn).unwrap(), json!({ "treasury": 0, "members": {} }));
+    assert_eq!(back_pay_now(&mut conn), 0, "still unreadable at the next start");
+    assert_eq!(count(&conn), 0);
+    conn.execute("UPDATE org_positions SET pay_multiplier_pct = 150 WHERE id = 'pos.staff'", []).unwrap();
+    assert_eq!(back_pay_now(&mut conn), 2);
+    assert_eq!(paid(&conn).iter().map(|p| (p.1, p.4)).collect::<Vec<_>>(), [(300, 100), (150, 150)]);
+}
+
+#[test]
 fn a_corrupt_ledger_pays_nothing_whatever_the_multiplier() {
     let _flag = crate::world::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut conn = util::test_conn("world-multiplier-corrupt");
