@@ -367,6 +367,11 @@ export interface OrgPayChange extends OrgPayRow {
   before: number;
   /** Percent, as in the file. A member's can equal `before`: then only the row of its new position decides whether it changes. */
   after: number;
+  /** A position's name now; null for a new one. */
+  nowName?: string | null;
+  /** The members who hold a position now: whom the file leaves on it, and whom it gives another one or none. */
+  stay?: string[];
+  leave?: string[];
   /** A member's position now and in the file; null without one. */
   from?: OrgPayPlace | null;
   to?: OrgPayPlace | null;

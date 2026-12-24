@@ -359,7 +359,7 @@ pub fn changes(old: &Draft, new: &Draft) -> Vec<Value> {
         |m| &m.agent_id,
         member,
         |id, name, before, after| match name {
-            "positionId" => gives_more(old, new, id),
+            "positionId" => moves_up(old, new, id),
             "reportsTo" => subtree && !chain(&above_new, id).is_subset(&chain(&above_old, id)),
             _ => allows_more(name, before, after),
         },
@@ -411,15 +411,9 @@ fn held<'a>(org: &'a Draft, id: &str) -> Option<&'a Position> {
     org.positions.iter().find(|p| p.id == *held)
 }
 
-/// Whether member `id` gets more from its new position than from its old one: a permission, a higher
-/// rank or a higher salary (the usual one without a position).
-fn gives_more(old: &Draft, new: &Draft, id: &str) -> bool {
-    let pay = |org: &Draft| held(org, id).map_or(USUAL_PCT, |p| p.pay_multiplier_pct);
-    pay(new) > pay(old) || moves_up(old, new, id)
-}
-
-/// The same, its salary aside. Without a position nothing is restricted and the rank is the lowest,
-/// which matters only while G2 is on before and after.
+/// Whether member `id` gets more from its new position than from its old one: a permission or a higher
+/// rank. Its salary is told apart (`pay::rows`). Without a position nothing is restricted and the rank
+/// is the lowest, which matters only while G2 is on before and after.
 pub(super) fn moves_up(old: &Draft, new: &Draft, id: &str) -> bool {
     let outranks = old.rules.reviewer_outranks && new.rules.reviewer_outranks;
     let (before, after) = (held(old, id), held(new, id));

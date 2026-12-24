@@ -7724,6 +7724,18 @@ components:
           type: "number"
         after:
           type: "number"
+        nowName:
+          type:
+            - "string"
+            - "null"
+        stay:
+          type: "array"
+          items:
+            type: "string"
+        leave:
+          type: "array"
+          items:
+            type: "string"
         from:
           anyOf:
             - $ref: "#/components/schemas/OrgPayPlace"

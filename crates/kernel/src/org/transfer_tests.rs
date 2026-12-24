@@ -508,10 +508,10 @@ fn marked(base: &Value, edit: &dyn Fn(&mut Value)) -> (String, bool) {
     (fields[0]["field"].as_str().unwrap().into(), fields[0]["wider"] == true)
 }
 
-// R2b's acceptance, must 3: ranks, salaries and reporting lines give somebody more too, some of them
-// only while the rule that reads them is on.
+// R2b's acceptance, must 3: ranks and reporting lines give somebody more too, some of them only while
+// the rule that reads them is on. What a position pays is no permission: it has rows of its own (pay.rs).
 #[test]
-fn ranks_pay_and_reporting_lines_are_marked() {
+fn ranks_and_reporting_lines_are_marked_and_pay_is_not() {
     let rules = |file: &mut Value, on: bool| file["rules"] = json!({ "subtreeDispatch": on, "reviewerOutranks": on });
     let put = |pointer: &'static str, value: Value| move |file: &mut Value| *file.pointer_mut(pointer).unwrap() = value.clone();
     // Three positions that allow the same: the usual one, a higher one and a better paid one.
@@ -538,10 +538,10 @@ fn ranks_pay_and_reporting_lines_are_marked() {
         ("a lower rank", &base, Box::new(put(rank, json!(8))), false, true),
         ("to a higher position", &base, Box::new(put(codex, high)), true, true),
         ("to a lower position", &senior, Box::new(put(codex, plain.clone())), false, true),
-        ("to a better paid position", &base, Box::new(put(codex, rich.clone())), true, true),
+        ("to a better paid position", &base, Box::new(put(codex, rich.clone())), false, false),
         ("to a worse paid position", &paid, Box::new(put(codex, plain.clone())), false, false),
         ("a first position", &base, Box::new(put(gemini, plain)), false, true),
-        ("a first position, better paid", &base, Box::new(put(gemini, rich)), true, true),
+        ("a first position, better paid", &base, Box::new(put(gemini, rich)), false, true),
         ("below somebody", &base, Box::new(put(gemini_to, json!("codex"))), false, true),
         ("below the user", &base, Box::new(put(gemini_to, json!("~user"))), false, false),
         ("below nobody any more", &base, Box::new(put(codex_to, Value::Null)), false, false),

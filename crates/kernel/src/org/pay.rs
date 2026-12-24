@@ -78,13 +78,18 @@ pub struct Change {
 /// Every row whose multiplier importing `file` can change. A member is among them also when only the
 /// answer about its new position decides whether it does.
 pub fn rows(old: &Draft, file: &Draft) -> Vec<Change> {
+    let leaving: HashSet<&str> = moves(old, file).iter().map(|m| m.agent_id).collect();
     let positions = file.positions.iter().filter_map(|p| {
         let before = pct(old, Some(&p.id));
-        let change = if position(old, Some(&p.id)).is_some() { "changed" } else { "added" };
+        let now = position(old, Some(&p.id));
+        let change = if now.is_some() { "changed" } else { "added" };
+        let holders = old.members.iter().filter(|m| m.position_id.as_ref() == Some(&p.id)).map(|m| m.agent_id.as_str());
+        let (leave, stay): (Vec<&str>, Vec<&str>) = holders.partition(|id| leaving.contains(id));
         (before != p.pay_multiplier_pct).then(|| Change {
             row: Row { subject: Subject::Position, id: p.id.clone() },
             json: json!({
-                "subject": "position", "change": change, "id": p.id, "name": p.name, "before": before, "after": p.pay_multiplier_pct
+                "subject": "position", "change": change, "id": p.id, "name": p.name, "before": before, "after": p.pay_multiplier_pct,
+                "nowName": now.map(|p| &p.name), "stay": stay, "leave": leave
             }),
         })
     });

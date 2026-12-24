@@ -109,8 +109,10 @@ async fn only_accepted_rows_change_their_multiplier() {
     assert_eq!(
         answer["pay"],
         json!([
-            { "subject": "position", "change": "changed", "id": A, "name": "甲二", "before": 100, "after": 200 },
-            { "subject": "position", "change": "added", "id": C, "name": "丙", "before": 100, "after": 300 },
+            { "subject": "position", "change": "changed", "id": A, "name": "甲二", "before": 100, "after": 200,
+              "nowName": "甲", "stay": ["claude"], "leave": ["codex"] },
+            { "subject": "position", "change": "added", "id": C, "name": "丙", "before": 100, "after": 300,
+              "nowName": null, "stay": [], "leave": [] },
             { "subject": "member", "change": "changed", "id": "codex", "before": 100, "after": 150,
               "from": { "id": A, "name": "甲" }, "to": { "id": B, "name": "乙" }, "wider": false },
             { "subject": "member", "change": "added", "id": "gemini", "before": 100, "after": 150,
@@ -327,6 +329,104 @@ fn no_multiplier_changes_unless_it_was_accepted() {
         assert!(fields.iter().all(|f| f["field"] == "payMultiplierPct" || f["field"] == "positionId"), "round {round}: {fields:?}");
     }
     assert!(kept > 100, "{kept}");
+}
+
+/// What the page has to say of an import, worked out from what the kernel stores: for `CASES` pairs of
+/// organizations and every set of ticks, how many positions and which members earn another multiplier
+/// afterwards, and which rows of members (by place in `pay`) hold the position of the file.
+fn page_cases() -> String {
+    const CASES: usize = 40;
+    let mut random = Random(0x5eed_1225);
+    let pct = |org: &Draft, id: Option<&str>| {
+        org.positions.iter().find(|p| Some(p.id.as_str()) == id).map_or(USUAL_PCT, |p| p.pay_multiplier_pct)
+    };
+    let held = |org: &Draft, id: &str| org.members.iter().find(|m| m.agent_id == id).and_then(|m| m.position_id.clone());
+    let mut cases = Vec::new();
+    while cases.len() < CASES {
+        let (old, file) = (random.org(), random.org());
+        let found = rows(&old, &file);
+        if !(2..=5).contains(&found.len()) || found.iter().all(|c| c.row.subject == Subject::Member) {
+            continue;
+        }
+        let results: Vec<Value> = (0..1_u32 << found.len())
+            .map(|ticks| {
+                let accepted: Vec<usize> = (0..found.len()).filter(|i| ticks >> i & 1 == 1).collect();
+                let list: Vec<Row> = accepted.iter().map(|i| found[*i].row.clone()).collect();
+                let next = settle(&old, file.clone(), &list).unwrap();
+                let members: Vec<String> = (0..8)
+                    .map(|i| format!("m{i}"))
+                    .filter(|id| pct(&old, held(&old, id).as_deref()) != pct(&next, held(&next, id).as_deref()))
+                    .collect();
+                let moved: Vec<usize> = (0..found.len())
+                    .filter(|i| {
+                        found[*i].row.subject == Subject::Member && held(&next, &found[*i].row.id) == held(&file, &found[*i].row.id)
+                    })
+                    .collect();
+                json!({
+                    "accept": accepted, "members": members, "moved": moved,
+                    "positions": next.positions.iter().filter(|p| p.pay_multiplier_pct != pct(&old, Some(&p.id))).count()
+                })
+            })
+            .collect();
+        cases.push(json!({ "pay": found.iter().map(|c| &c.json).collect::<Vec<_>>(), "results": results }).to_string());
+    }
+    format!("[\n{}\n]\n", cases.join(",\n"))
+}
+
+// packages/ui/test/org-import-pay.test.ts holds the sentence above 「确认导入」 against this file.
+#[test]
+fn the_page_is_tested_against_what_the_kernel_stores() {
+    let cases = page_cases();
+    if cases != include_str!("../../../../packages/ui/test/fixtures/org-pay-cases.json") {
+        let path = std::env::temp_dir().join("org-pay-cases.json");
+        std::fs::write(&path, cases).unwrap();
+        panic!("packages/ui/test/fixtures/org-pay-cases.json is not what the kernel does now; that is in {}", path.display());
+    }
+}
+
+// The third acceptance, must 3: a position that only gets another name and multiplier allows nobody more.
+#[tokio::test]
+async fn a_name_and_a_multiplier_allow_nobody_more() {
+    let (_dir, state) = office("org-pay-named", &file(&[(A, "员工", 100)], &[("claude", Some(A)), ("codex", Some(A))])).await;
+    let mut next = file(&[(A, "顾问", 300)], &[("claude", Some(A)), ("codex", Some(A))]);
+    let marks = |answer: &Value| -> Vec<(String, bool)> {
+        let changes = answer["changes"].as_array().unwrap().iter().filter(|c| c["subject"] == "member");
+        changes.map(|c| (c["fields"][0]["field"].as_str().unwrap().into(), c["fields"][0]["wider"] == true)).collect()
+    };
+    let answer = check(&state, &next).await;
+    assert_eq!(marks(&answer), [("positionId".into(), false), ("positionId".into(), false)]);
+    assert_eq!((&answer["pay"][0]["nowName"], &answer["pay"][0]["stay"]), (&json!("员工"), &json!(["claude", "codex"])));
+    next["positions"][0]["grants"]["canReview"] = json!(true);
+    assert_eq!(marks(&check(&state, &next).await), [("positionId".into(), true), ("positionId".into(), true)]);
+}
+
+// A member that stays only for its multiplier keeps its position and nothing else of its own: the file
+// has no row for it. The preview lists what goes, its limits among it.
+#[tokio::test]
+async fn who_stays_for_the_multiplier_keeps_no_limits() {
+    let mut before = file(&[(A, "甲", 100), (B, "乙", 150)], &[("claude", Some(B)), ("codex", Some(A))]);
+    before["members"][0]["limits"] = json!({ "writeScope": ["src/"], "maxTasksPerRun": 1 });
+    before["members"][0]["personalDuty"] = json!("看管接口");
+    before["members"][0]["reportsTo"] = json!("codex");
+    let (_dir, state) = office("org-pay-limits", &before).await;
+    let next = file(&[(A, "甲", 100)], &[("codex", Some(A))]);
+    let answer = check(&state, &next).await;
+    let gone = answer["changes"].as_array().unwrap().iter().find(|c| c["id"] == "claude").unwrap();
+    let limits: Vec<(&Value, &Value, &Value)> = gone["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["field"].as_str().unwrap().starts_with("limits."))
+        .map(|f| (&f["field"], &f["before"], &f["after"]))
+        .collect();
+    assert_eq!(
+        limits,
+        [(&json!("limits.writeScope"), &json!(["src/"]), &Value::Null), (&json!("limits.maxTasksPerRun"), &json!(1), &Value::Null)]
+    );
+    let (status, ..) = import(&state, 2, &next, json!([])).await;
+    assert_eq!(status, StatusCode::OK);
+    let org = state.db.call(|conn| Ok(store::load(conn)?)).await.unwrap().draft;
+    assert_eq!(export(&org, true)["members"], json!([member("claude", Some(B)), member("codex", Some(A))]));
 }
 
 // Moving up is told beside the money: the position is not among the other changes any more.

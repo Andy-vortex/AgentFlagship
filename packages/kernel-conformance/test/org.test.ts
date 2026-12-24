@@ -195,6 +195,8 @@ describe('the organization', { skip }, () => {
       ['position', 'changed', 'pos.staff', 100, 200], ['position', 'added', 'pos_00000000000000aa', 100, 300],
       ['member', 'changed', MEMBER, 100, 150], ['member', 'added', 'nobody-here', 100, 150],
     ]);
+    assert.deepEqual(checked.body.pay.slice(0, 2).map((r: any) => [r.name, r.nowName, r.stay, r.leave]),
+      [['组员', '员工', [], [MEMBER]], ['测试', null, [], []]], 'who holds the position now');
     const told = checked.body.changes.flatMap((c: any) => c.fields.map((f: any) => f.field));
     assert.ok(!told.includes('payMultiplierPct') && !told.includes('positionId'), 'told once');
 
