@@ -14,6 +14,8 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
   7. While limits are in effect, the preview says that the import switches them off, also when nothing else changes.
   8. Salary multipliers are a group of their own, unticked: imported so, they stay; a tick changes its own row and no
      other; closed and opened again, no tick is left; a key held down makes none. Contrast in both themes, printed.
+     The row of a position names everybody on it, the sentence above the button counts who really changes, and a
+     member's own limits that go are said.
 """
 import json, os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
@@ -45,7 +47,7 @@ CONTRAST = """() => {
   const over = (a, b) => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3]));
   const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const found = {};
-  for (const el of document.querySelectorAll('[data-testid=org-import-pay] *, [data-testid=org-import-pay-count]')) {
+  for (const el of document.querySelectorAll('[data-testid=org-import-pay] *, [data-testid=org-import-pay-count], [data-testid=org-import-limits-lost] *, [data-testid=org-import-findings-note]')) {
     const icon = el.localName === 'svg';
     if (!icon && ![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
     const layers = [];
@@ -422,6 +424,58 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             confirm.click()
             expect(dialog).to_have_count(0)
             assert pays() == wanted, (name, pays())
+        # Six on a position that gets another name and salary; one loses its row, its limits and its position.
+        crowd = json.loads(json.dumps(kernel('GET', '/export')))
+        six = ['codex', 'claude', 'gemini', 'm1', 'm2', 'm3']
+        lead = {**at['pos.staff'], 'id': 'pos_00000000000000bb', 'name': '部门带头人', 'payMultiplierPct': 150, 'sortOrder': 8}
+        next(p for p in crowd['positions'] if p['id'] == 'pos.staff').update(name='员工', payMultiplierPct=100)
+        crowd['positions'].append(lead)
+        crowd['members'] = [{**ruled['members'][0], 'agentId': name, 'positionId': 'pos.staff', 'reportsTo': None} for name in six]
+        crowd['members'].append({**crowd['members'][0], 'agentId': 'm4', 'positionId': lead['id'], 'limits': {'writeScope': ['src/'], 'maxTasksPerRun': 1}})
+        found = kernel('POST', '/check', {'file': json.dumps(crowd)})['pay']
+        kernel('POST', '/import', {'revision': kernel('GET', '')['revision'], 'file': json.dumps(crowd),
+                                   'acceptPay': [{'subject': r['subject'], 'id': r['id']} for r in found]})
+        checked = kernel('POST', '/check', {'file': json.dumps(crowd)})
+        assert (checked['changes'], checked['pay']) == ([], []), checked
+        renamed = json.loads(json.dumps(crowd))
+        next(p for p in renamed['positions'] if p['id'] == 'pos.staff').update(name='顾问二', payMultiplierPct=300)
+        renamed['positions'] = [p for p in renamed['positions'] if p['id'] != lead['id']]
+        renamed['members'] = [m for m in renamed['members'] if m['agentId'] != 'm4']
+        choose_by_button(renamed)
+        staff, count = tid('org-import-pay-pos.staff'), tid('org-import-pay-count')
+        for words in ('现在叫「员工」，文件里改名为「顾问二」', '现在由 6 位成员担任', 'm1、m2、m3', '勾选后这 6 位的系数都从 100% 变成 300%'):
+            expect(staff).to_contain_text(words)
+        cleared = '他原来的个人限制（只收这些文件夹里的改动：src/；每一轮最多接几个任务：1 个）会被清掉。'
+        for card in ('org-import-pay-m4', 'org-import-change-m4'):
+            expect(tid(card)).to_contain_text(cleared)
+        for name in six:  # another name and salary allow nobody more
+            expect(tid('org-import-change-' + name).locator('[data-wider=true]')).to_have_count(0)
+        expect(count).to_have_text('按现在的勾选：工资系数都不变。')
+        staff.locator('input').check()
+        expect(count).to_have_text('按现在的勾选：1 个职位、6 位成员的工资系数会变，其余不变。')
+        for theme in ('light', 'dark', 'grey'):
+            page.emulate_media(color_scheme='dark' if theme == 'dark' else 'light')
+            page.wait_for_function('t => document.documentElement.dataset.theme === t', arg='dark' if theme == 'dark' else 'light')
+            page.evaluate("g => { document.documentElement.style.filter = g ? 'grayscale(1)' : ''; }", theme == 'grey')
+            for name, card in (('crowd', staff), ('limits', tid('org-import-change-m4'))):
+                card.evaluate("e => e.scrollIntoView({ block: 'center' })")
+                page.wait_for_function("() => document.getAnimations().every((a) => a.playState !== 'running')")
+                page.screenshot(path=str(out / f'org-import-pay-{name}-{theme}.png'))
+            if theme != 'grey':
+                for what, (ratio, sample) in page.evaluate(CONTRAST).items():
+                    print(f'  contrast {theme}: {ratio} {what} ({sample})', flush=True)
+                    assert ratio >= (3 if what.startswith('icon') else 4.5), (theme, what, ratio, sample)
+        page.evaluate("() => { document.documentElement.style.filter = ''; }")
+        clipped = tid('org-import-dialog').evaluate("d => [...d.querySelectorAll('span, p')].filter((e) => getComputedStyle(e).display !== 'inline' && e.clientWidth && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.slice(0, 40))")
+        assert clipped == [], clipped
+        say_yes()
+        confirm.click()
+        expect(dialog).to_have_count(0)
+        now = kernel('GET', '/export')
+        pct = {p['id']: p['payMultiplierPct'] for p in now['positions']}
+        assert {m['agentId']: (pct[m['positionId']], m['limits']) for m in now['members']} == {**{name: (300, {}) for name in six}, 'm4': (150, {})}, now['members']
+        print('PASS a position row names who goes along, the count is what the kernel does, cleared limits are said', flush=True)
+
         print('PASS salary multipliers change only where ticked, row by row, and start unticked every time', flush=True)
 
         assert not errors, errors

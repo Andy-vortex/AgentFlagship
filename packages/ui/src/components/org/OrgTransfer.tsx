@@ -6,9 +6,9 @@ import { getOrgAdapter, type OrgApiError } from '../../org/api.ts';
 import { useOrgStore } from '../../org/store.ts';
 import { Dialog } from '../Dialog';
 import {
-  CHANGE_TEXT, EXPORT_FILE_NAME, SECTIONS, enforcementText, exportText, fieldLabel, fitsImport, introOf, markText, markedOnly, mayImport, placeText, readImportFile, toConfirm, valueLines,
+  CHANGE_TEXT, EXPORT_FILE_NAME, SECTIONS, enforcementText, exportText, fieldLabel, fitsImport, introOf, limitsLost, markText, markedOnly, mayImport, placeText, readImportFile, toConfirm, valueLines,
 } from './orgImport.ts';
-import { NOTHING_ACCEPTED, PAY_TEXT, acceptedRows, heldText, payChangeText, payCount, payKey, payMoveText, payStatusText, withPay } from './orgPay.ts';
+import { NOTHING_ACCEPTED, PAY_TEXT, acceptedRows, heldText, payChangeText, payCount, payHolders, payKey, payMoveText, payStatusText, payWiderText, withPay } from './orgPay.ts';
 import { ORG_TEXT } from './orgText.ts';
 
 const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
@@ -210,7 +210,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
         className="min-h-0 flex-1 overflow-y-auto border-y border-ao-hairline bg-ao-canvas px-5 py-3 space-y-4"
       >
         {pay.length > 0 && (
-          <PaySection pay={pay} accepted={accepted} busy={busy} nameOf={nameOf} onTick={(row, on) => setAccepted((now) => withPay(now, row, on))} />
+          <PaySection pay={pay} changes={changes} accepted={accepted} busy={busy} nameOf={nameOf} onTick={(row, on) => setAccepted((now) => withPay(now, row, on))} />
         )}
         {SECTIONS.map(({ subject, title }) => {
           const rows = listed.filter((c) => c.subject === subject);
@@ -223,7 +223,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
         })}
         <section aria-label="导入后的体检" className="space-y-1.5">
           <h3 className="text-ao-body font-medium text-ao-primary">导入后的体检</h3>
-          {pay.some((row) => row.subject === 'member') && <p className="text-ao-caption text-ao-secondary">{PAY_TEXT.findings}</p>}
+          {pay.some((row) => row.subject === 'member') && <p data-testid="org-import-findings-note" className="text-ao-body text-ao-secondary">{PAY_TEXT.findings}</p>}
           {diagnostics.length === 0 && <p className="text-ao-body text-ao-secondary">没有发现问题。</p>}
           {diagnostics.map((d, i) => (
             <p key={`${d.code}-${i}`} data-severity={d.severity} className="flex items-start gap-1.5 text-ao-body text-ao-secondary">
@@ -238,7 +238,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
       <div className="px-5 py-4 space-y-2">
         {ask.duties && tick('duties', '职责文字我都看过了（它们会写进成员收到的说明里）')}
         {ask.permissions && tick('permissions', `权限和人员安排我都看过了${ask.wider ? `，包括标出的 ${ask.wider} 处（放宽了或要留意的）` : ''}`)}
-        {pay.length > 0 && <p data-testid="org-import-pay-count" className="text-ao-body text-ao-secondary">{payCount(pay.length, accepted.size)}</p>}
+        {pay.length > 0 && <p data-testid="org-import-pay-count" className="text-ao-body text-ao-secondary">{payCount(pay, accepted)}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" data-testid="org-import-cancel" disabled={busy} onClick={onClose} className={button}>不导入</button>
           <button
@@ -255,21 +255,32 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
 
 interface PaySectionProps {
   pay: readonly OrgPayChange[];
+  changes: readonly OrgImportChange[];
   accepted: ReadonlySet<string>;
   busy: boolean;
   nameOf: (agentId: string) => string;
   onTick: (row: OrgPayChange, on: boolean) => void;
 }
 
+const Warned: React.FC<{ children: string }> = ({ children }) => (
+  <span className="flex items-start gap-1.5 text-ao-body text-ao-primary">
+    <ShieldAlert className="mt-0.5 w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+    <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+  </span>
+);
+
 /** The salary multipliers, apart from every other change. Keys held down tick nothing: ../heldKeys.ts, for the whole page. */
-const PaySection: React.FC<PaySectionProps> = ({ pay, accepted, busy, nameOf, onTick }) => (
+const PaySection: React.FC<PaySectionProps> = ({ pay, changes, accepted, busy, nameOf, onTick }) => (
   <section aria-label={PAY_TEXT.title} data-testid="org-import-pay" className="space-y-2">
     <h3 className="text-ao-body font-medium text-ao-primary">{PAY_TEXT.title}（{pay.length} 处）</h3>
     <p className="text-ao-body text-ao-primary">{PAY_TEXT.note}</p>
-    <p className="text-ao-caption text-ao-secondary">{PAY_TEXT.rules}</p>
+    <p className="text-ao-body text-ao-secondary">{PAY_TEXT.rules}</p>
     {pay.map((row) => {
       const yes = accepted.has(payKey(row));
       const move = payMoveText(row);
+      const wider = payWiderText(row);
+      const change = row.subject === 'member' && changes.find((c) => c.subject === 'member' && c.id === row.id);
+      const lost = change ? limitsLost(change) : null;
       return (
         <label key={payKey(row)} data-testid={`org-import-pay-${row.id}`} data-accepted={yes} className="flex items-start gap-2 rounded-lg border border-ao-hairline bg-ao-surface p-3 text-ao-body text-ao-primary cursor-pointer">
           <input type="checkbox" checked={yes} disabled={busy} onChange={(e) => onTick(row, e.target.checked)} className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0" />
@@ -277,11 +288,9 @@ const PaySection: React.FC<PaySectionProps> = ({ pay, accepted, busy, nameOf, on
             <span className="block font-medium break-words">{row.subject === 'member' ? `成员 ${nameOf(row.id)}` : `职位「${row.name}」`}</span>
             <span className="block">{payChangeText(row)}</span>
             {move && <span className="block text-ao-secondary break-words">{move}</span>}
-            {row.wider && (
-              <span className="flex items-start gap-1.5">
-                <ShieldAlert className="mt-0.5 w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />{PAY_TEXT.wider}
-              </span>
-            )}
+            {payHolders(row, pay, accepted, nameOf).map((line, i) => <span key={i} className="block [overflow-wrap:anywhere]">{line}</span>)}
+            {wider && <Warned>{wider}</Warned>}
+            {lost && <Warned>{lost}</Warned>}
             <span className="flex items-start gap-1.5 text-ao-secondary">
               {yes ? <Check className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" /> : <Lock className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
               <span className="min-w-0 break-words">{payStatusText(row, pay, accepted)}</span>
@@ -293,18 +302,22 @@ const PaySection: React.FC<PaySectionProps> = ({ pay, accepted, busy, nameOf, on
   </section>
 );
 
-const ChangeCard: React.FC<{ row: OrgImportChange; held: string | null; title: string; nameOf: (agentId: string) => string }> = ({ row, held, title, nameOf }) => (
-  <article aria-label={`${CHANGE_TEXT[row.change]}：${title}`} data-testid={`org-import-change-${row.id ?? row.subject}`} data-change={row.change} className="rounded-lg border border-ao-hairline bg-ao-surface p-3">
-    <h4 className="flex items-center gap-2 text-ao-body font-medium text-ao-primary">
-      <span className="shrink-0 px-1.5 rounded border border-ao-hairline text-ao-caption text-ao-secondary">{CHANGE_TEXT[row.change]}</span>
-      <span className="min-w-0 break-words">{title}</span>
-    </h4>
-    {held && <p data-testid="org-import-held" className="mt-1 flex items-start gap-1.5 text-ao-body text-ao-primary"><Lock className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />{held}</p>}
-    <dl className="mt-1.5 space-y-1.5">
-      {row.fields.map((f) => <FieldRow key={f.field} row={row} field={f} nameOf={nameOf} />)}
-    </dl>
-  </article>
-);
+const ChangeCard: React.FC<{ row: OrgImportChange; held: string | null; title: string; nameOf: (agentId: string) => string }> = ({ row, held, title, nameOf }) => {
+  const lost = limitsLost(row);
+  return (
+    <article aria-label={`${CHANGE_TEXT[row.change]}：${title}`} data-testid={`org-import-change-${row.id ?? row.subject}`} data-change={row.change} className="rounded-lg border border-ao-hairline bg-ao-surface p-3">
+      <h4 className="flex items-center gap-2 text-ao-body font-medium text-ao-primary">
+        <span className="shrink-0 px-1.5 rounded border border-ao-hairline text-ao-caption text-ao-secondary">{CHANGE_TEXT[row.change]}</span>
+        <span className="min-w-0 break-words">{title}</span>
+      </h4>
+      {held && <p data-testid="org-import-held" className="mt-1 flex items-start gap-1.5 text-ao-body text-ao-primary"><Lock className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />{held}</p>}
+      {lost && <div data-testid="org-import-limits-lost" className="mt-1"><Warned>{lost}</Warned></div>}
+      <dl className="mt-1.5 space-y-1.5">
+        {row.fields.map((f) => <FieldRow key={f.field} row={row} field={f} nameOf={nameOf} />)}
+      </dl>
+    </article>
+  );
+};
 
 const FieldRow: React.FC<{ row: OrgImportChange; field: OrgImportField; nameOf: (agentId: string) => string }> = ({ row, field, nameOf }) => {
   const side = (label: string, value: OrgImportField['before'], muted: boolean) => (

@@ -134,6 +134,14 @@ export function markText(row: OrgImportChange, { field, before, after }: OrgImpo
   return '比现在放宽';
 }
 
+/** The limits of one's own that a member loses, each by name: the file has none, or no row for the member at all. */
+export function limitsLost(row: OrgImportChange): string | null {
+  if (row.subject !== 'member') return null;
+  const lost = row.fields.filter((f) => f.field.startsWith('limits.') && f.after === null && says(f.before));
+  const told = lost.map((f) => `${GRANT_TEXT[f.field.split('.')[1] as OrgGrantKey].label.replace('（秒）', '')}：${valueLines(f.field, f.before, String).join('、')}`);
+  return told.length ? `他原来的个人限制（${told.join('；')}）会被清掉。` : null;
+}
+
 /** The marked fields alone, for a list too long to read through. */
 export function markedOnly(changes: readonly OrgImportChange[]): OrgImportChange[] {
   return changes.map((c) => ({ ...c, fields: c.fields.filter((f) => f.wider) })).filter((c) => c.fields.length > 0);
