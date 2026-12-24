@@ -3,11 +3,13 @@
 // once, never one that was backfilled or that a snapshot brought.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { subscribeMilestones } from '../../world/store.ts';
-import { TOUR_HOLD_MS, celebrationOf, showOf, tourStart, type Stage, type TourStart } from '../logic/celebration.ts';
-import type { OfficeLevel, OfficePlan, ZoneId } from '../logic/officePlan.ts';
+import { TOUR_HOLD_MS, celebrationOf, crowdArea, showOf, tourStart, type Stage, type TourStart } from '../logic/celebration.ts';
+import type { Bounds, OfficeLevel, OfficePlan, ZoneId } from '../logic/officePlan.ts';
 import { CLIPS, playEmote } from '../scene/personMotion';
 
 export interface CelebrationInput extends Stage {
+  /** Where everybody is, for the confetti. */
+  places: ReadonlyArray<{ x: number; z: number }>;
   plan: OfficePlan;
   /** What the camera shows (CameraReport.focus); undefined before the first report. */
   focus: string | undefined;
@@ -18,11 +20,14 @@ export interface CelebrationInput extends Stage {
   goHome: () => void;
 }
 
-export function useCelebration(input: CelebrationInput): { party: { seed: number; zone: ZoneId } | null; partyOver: () => void } {
+/** `crowd`: the confetti falls where most people were when it began (they may walk on); null: over `zone`, the new part. */
+export interface Party { seed: number; zone: ZoneId; crowd: Bounds | null }
+
+export function useCelebration(input: CelebrationInput): { party: Party | null; partyOver: () => void } {
   const { plan, focus, touches, commandSeq } = input;
   const now = useRef(input);
   useEffect(() => { now.current = input; });
-  const [party, setParty] = useState<{ seed: number; zone: ZoneId } | null>(null);
+  const [party, setParty] = useState<Party | null>(null);
   const [expansion, setExpansion] = useState<{ seq: number; level: OfficeLevel } | null>(null);
   const seq = useRef(0);
 
@@ -33,7 +38,7 @@ export function useCelebration(input: CelebrationInput): { party: { seed: number
     seq.current += 1;
     for (const id of show.jump) playEmote(id, CLIPS.jump);
     for (const id of show.nod) playEmote(id, CLIPS.yes);
-    if (show.confetti) setParty({ seed: seq.current, zone: show.confetti });
+    if (show.confetti) setParty({ seed: seq.current, zone: show.confetti, crowd: show.level === null ? crowdArea(now.current.places) : null });
     if (show.level !== null) setExpansion({ seq: seq.current, level: show.level });
   }), []);
 

@@ -15,6 +15,8 @@ use super::graph::{self, GraphOptions};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::runs;
 use crate::error::ApiResult;
+use crate::local::publish;
+use crate::local::work::LOCAL_FOLDER;
 use crate::repo;
 use crate::server::Shared;
 use rusqlite::Connection;
@@ -61,8 +63,21 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
     match s(run, "phase") {
         "RUNNING" => live.as_ref().is_some_and(|c| !c.finalizing.load(Ordering::SeqCst)) && !live_cancelled && run["dismissed"] != true,
         "INTERRUPTED" => live.is_none() || (settled && feedback && !live_cancelled),
-        "REVIEWED" => run["resumed"] == true && (live.is_none() || settled),
+        "REVIEWED" => (run["resumed"] == true || run["targetKind"] == LOCAL_FOLDER) && (live.is_none() || settled),
         "PUBLISHED" | "NO_CHANGES" => live.is_none() && !settled && run["schemaVersion"] == 1,
+        "BLOCKED" | "NEEDS_REWORK" => run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true,
+        _ => false,
+    }
+}
+
+/// Whether a stored run on a local folder still waits for its user: its result can be merged, or the
+/// rest of it continued, only while the target stays where the run began.
+pub fn undecided(run: &Value) -> bool {
+    if run["cancelled"] == true {
+        return false;
+    }
+    match s(run, "phase") {
+        "INTERRUPTED" | "REVIEWED" => true,
         "BLOCKED" | "NEEDS_REWORK" => run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true,
         _ => false,
     }
@@ -229,6 +244,13 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
         "workspace": if run["workspaceKey"].is_string() { &run["workspaceKey"] } else { &run["workspace"] },
         "goal": run["goal"], "phase": run["phase"], "revision": run["revision"].as_i64().unwrap_or(0), "expectedSha": expected,
         "candidateBranch": run["candidateBranch"], "tasks": [], "reason": "缺少完整审批或执行记录，仅可查看", "actions": []});
+    let local = run["targetKind"] == LOCAL_FOLDER;
+    if local {
+        preview["targetKind"] = json!(LOCAL_FOLDER);
+        if run["writeBack"].is_object() {
+            preview["writeBack"] = publish::shown(&run["writeBack"]);
+        }
+    }
     if preview["candidateBranch"].is_null() {
         preview.as_object_mut().map(|m| m.remove("candidateBranch"));
     }
@@ -247,7 +269,8 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
     }
     let phase = s(run, "phase");
     let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";
-    if !active && !reviewing {
+    // A run on a local folder can always be ended: until then it keeps the copy where it is.
+    if !active && (!reviewing || local) {
         actions.push("end");
     }
     let mut invalidated: Vec<String> = vec![];
@@ -470,6 +493,14 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
                 }
                 actions.push("publish");
                 preview["reason"] = json!("已通过复核，等待确认合入");
+                if local {
+                    let record = &run["writeBack"];
+                    preview["reason"] =
+                        json!(record["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("已通过复核，等你确认写回文件夹"));
+                    if record["state"] == "conflict" && record["canOverwrite"] == true {
+                        actions.push("overwrite");
+                    }
+                }
             } else {
                 actions.push("resume");
                 preview["reason"] = json!(if all_reuse {
@@ -560,7 +591,13 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
         let inspection = inspect(state, run, &agents, active).await?;
         let preview = inspection.preview;
         let has_prepare = preview["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == "prepare"));
-        if !preview["suggestion"].is_object() && !has_prepare && (active || run["phase"] == "BLOCKED" || run["phase"] == "NEEDS_REWORK") {
+        // A run on a local folder keeps the copy from being updated until the user decided: always shown.
+        let kept = run["targetKind"] == LOCAL_FOLDER && undecided(run);
+        if !kept
+            && !preview["suggestion"].is_object()
+            && !has_prepare
+            && (active || run["phase"] == "BLOCKED" || run["phase"] == "NEEDS_REWORK")
+        {
             continue;
         }
         out.push(preview);

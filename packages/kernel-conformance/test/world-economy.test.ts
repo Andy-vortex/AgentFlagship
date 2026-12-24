@@ -30,7 +30,7 @@ const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not l
 
 interface CatalogItem {
   id: string; category: string; price: number; payer: 'free' | 'member' | 'treasury'; slot?: string; stackable: boolean;
-  maxOwned?: number; requires?: string[]; assetKey: string; retired?: boolean;
+  maxOwned?: number; requires?: string[]; assetKey: string; retired?: boolean; reward?: boolean;
 }
 interface Catalog { version: string; items: CatalogItem[] }
 interface LedgerEntry {
@@ -77,7 +77,7 @@ const writes = (t: PlanTask): WorkerRule => ({ match: `[执行单] ${t.id} `, wr
 
 /** Items that can be bought from the start: not retired, nothing required, not free. */
 const buyable = (catalog: Catalog, payer: 'member' | 'treasury') =>
-  catalog.items.filter(i => i.payer === payer && !i.retired && !(i.requires ?? []).length).sort((a, b) => a.price - b.price || a.id.localeCompare(b.id));
+  catalog.items.filter(i => i.payer === payer && !i.retired && !i.reward && !(i.requires ?? []).length).sort((a, b) => a.price - b.price || a.id.localeCompare(b.id));
 
 /** The cheapest item with an owned limit, per payer, and what reaching the limit costs. */
 function ownedLimitItem(catalog: Catalog): { item: CatalogItem; cost: number } | undefined {
@@ -272,6 +272,23 @@ describe('purchases and equipment', { skip }, () => {
       assert.deepEqual({ status: answer.status, code: answer.body.code }, { status, code }, `${itemId} paid by ${JSON.stringify(payer)}: ${JSON.stringify(answer.body)}`);
     }
     await barrier(kernel, events, sessionId, 'refusals');
+    assert.deepEqual(await state(kernel), before);
+    assert.deepEqual(events.events.filter(e => e.type === 'LEDGER_APPENDED'), []);
+  });
+
+  it('a milestone reward is in the catalog but not for sale: ITEM_NOT_FOR_SALE for whoever would pay; nothing changes', { timeout: 120_000 }, async t => {
+    const { kernel, events, sessionId } = await world(t);
+    const before = await state(kernel);
+    const rewards = catalog.items.filter(i => i.reward);
+    assert.deepEqual(rewards.map(i => i.id).sort(), ['apparel.desk.trophy-100', 'furniture.golden-sign', 'furniture.opening-plaque', 'furniture.statue-1000']);
+    for (const item of rewards) {
+      for (const payer of [memberPayer(), TREASURY]) {
+        const answer = await buy(kernel, item.id, payer);
+        assert.deepEqual({ status: answer.status, code: answer.body.code }, { status: 409, code: 'ITEM_NOT_FOR_SALE' }, `${item.id}: ${JSON.stringify(answer.body)}`);
+        assert.match(answer.body.error, /里程碑/, 'the message says where it comes from');
+      }
+    }
+    await barrier(kernel, events, sessionId, 'rewards');
     assert.deepEqual(await state(kernel), before);
     assert.deepEqual(events.events.filter(e => e.type === 'LEDGER_APPENDED'), []);
   });

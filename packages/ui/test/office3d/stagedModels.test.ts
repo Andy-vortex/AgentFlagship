@@ -14,43 +14,11 @@ import * as assets from '../../../../scripts/assets-notices.mjs';
 const ORIGIN = 'http://127.0.0.1:3001';
 
 const EXPECTED_STAGED_FURNITURE = [
-  '/models/furniture/loungeSofaLong.glb',
-  '/models/furniture/lampSquareTable.glb',
-  '/models/furniture/lampSquareFloor.glb',
   '/models/furniture/chairDesk.glb',
-  '/models/furniture/televisionVintage.glb',
-  '/models/furniture/bookcaseOpenLow.glb',
-  '/models/furniture/bookcaseClosedDoors.glb',
-  '/models/furniture/bookcaseClosed.glb',
-  '/models/furniture/loungeSofaCorner.glb',
-  '/models/furniture/loungeSofaOttoman.glb',
-  '/models/furniture/loungeChairRelax.glb',
-  '/models/furniture/chairRounded.glb',
-  '/models/furniture/tableCoffeeGlass.glb',
-  '/models/furniture/tableCoffeeSquare.glb',
-  '/models/furniture/tableCoffeeGlassSquare.glb',
-  '/models/furniture/tableCloth.glb',
-  '/models/furniture/bench.glb',
-  '/models/furniture/benchCushion.glb',
-  '/models/furniture/sideTableDrawers.glb',
-  '/models/furniture/speakerSmall.glb',
-  '/models/furniture/kitchenBlender.glb',
-  '/models/furniture/toaster.glb',
-  '/models/furniture/kitchenFridgeSmall.glb',
-  '/models/furniture/stoolBarSquare.glb',
-  '/models/furniture/cardboardBoxOpen.glb',
-  '/models/furniture/cardboardBoxClosed.glb',
   '/models/furniture/pillow.glb',
   '/models/furniture/pillowBlue.glb',
   '/models/furniture/pillowLong.glb',
   '/models/furniture/pillowBlueLong.glb',
-  '/models/furniture/rugSquare.glb',
-  '/models/furniture/rugRectangle.glb',
-  '/models/furniture/rugRound.glb',
-  '/models/furniture/rugDoormat.glb',
-  '/models/furniture/plantSmall3.glb',
-  '/models/furniture/chairCushion.glb',
-  '/models/furniture/chairModernCushion.glb',
   '/models/furniture/chairModernFrameCushion.glb',
   '/models/furniture/deskCorner.glb',
 ] as const;
@@ -98,12 +66,12 @@ const manifest = assets.readManifest() as { files: ManifestFileEntry[] };
 const actualAssets = assets.readAssetFacts();
 const readGlbJson = (assets as unknown as { glbJson(buf: Buffer): GlbJsonLike | null }).glbJson;
 
-test('S1: staged model lists match the 39 furniture and 8 characters, the 1 accessory is in use, with no overlap and all allow-listed', () => {
+test('S1: staged model lists match the 7 furniture and 8 characters, the 1 accessory is in use, with no overlap and all allow-listed', () => {
   const stagedFurniture = Object.values(STAGED_FURNITURE_MODELS);
   assert.deepEqual(stagedFurniture, [...EXPECTED_STAGED_FURNITURE]);
   assert.deepEqual([...STAGED_CHARACTER_MODELS], [...EXPECTED_STAGED_CHARACTERS]);
   assert.deepEqual([...ACCESSORY_MODELS], [...EXPECTED_ACCESSORIES]);
-  assert.equal(stagedFurniture.length, 39);
+  assert.equal(stagedFurniture.length, 7);
   assert.equal(STAGED_CHARACTER_MODELS.length, 8);
   assert.equal(ACCESSORY_MODELS.length, 1);
 
@@ -129,14 +97,14 @@ test('S1: staged model lists match the 39 furniture and 8 characters, the 1 acce
 });
 
 test('S2: rendered views are unchanged (furniture keys, active characters and appearance registry untouched)', () => {
-  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 32);
+  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 67);
   assert.equal(CHARACTER_MODELS.length, 8);
   for (const modelPath of STAGED_CHARACTER_MODELS) {
     const name = modelPath.slice(modelPath.lastIndexOf('/') + 1).replace(/^character-/, '').replace(/\.glb$/, '');
     const key = `character.${name}.default`;
     assert.equal(Object.hasOwn(APPEARANCE_REGISTRY, key), false, `${key} must not be in APPEARANCE_REGISTRY`);
   }
-  assert.equal(furnitureModelOf('furniture.lounge-sofa-corner.default'), null);
+  assert.equal(furnitureModelOf('furniture.desk-corner.default'), null);
   const worn = Object.values(APPEARANCE_REGISTRY).flatMap((e) => (e.kind === 'accessory-model' ? [e.model] : []));
   assert.deepEqual(worn, [...ACCESSORY_MODELS], 'each accessory model is worn by exactly one key');
 });

@@ -209,7 +209,9 @@ fn every_operation_that_uses_git_asks_for_it_first() {
     for name in ["create", "refresh", "answer"] {
         let start = routes.find(&format!("async fn {name}(")).unwrap();
         let body = &routes[start..start + routes[start..].find("\n}\n").unwrap()];
-        let (asked, begun) = (body.find("need_git(&state).await?"), body.find("jobs::start("));
+        // `create` hands the start to `register`, which goes on without its caller.
+        let begun = body.find(if name == "create" { "to_the_end(register(" } else { "jobs::start(" });
+        let asked = body.find("need_git(&state).await?");
         assert!(asked.is_some() && asked < begun, "{name}");
     }
 }
@@ -255,7 +257,7 @@ async fn work_on_the_folder_refuses_refresh_delete_and_an_answer() {
     done(&mut w, &project, "/refresh", Value::Null).await;
     assert_eq!(fs::read(mirror_of(&w, &project).join("a.txt")).unwrap(), b"later");
     let row = load(&w.state, &id(&project)).await.unwrap();
-    drop(work::claim(&w.state, &row).await.unwrap());
+    drop(work::claim(&w.state, &row, false).await.unwrap());
     assert_eq!(w.send("DELETE", &url(&project, ""), Value::Null).await.0, 200);
     assert!(!w.data.join("local-locks").join(format!("{}.lock", id(&project))).exists());
 }
@@ -275,4 +277,48 @@ async fn a_refresh_keeps_dispatches_out() {
     assert!(tokio::time::timeout(Duration::from_millis(500), work::hold(&w.state, &folder)).await.is_err());
     jobs::run(&w.state, row, turn, None, &Native).await;
     assert!(work::hold(&w.state, &folder).await.unwrap().is_some());
+}
+
+// Results that never reached the folder go only after the user was told about them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_says_first_what_was_never_written_back() {
+    use crate::orchestrator::local_run_tests::Fixture;
+    let f = Fixture::new("l6-discard").await;
+    f.card("plan_a", json!({})).await;
+    f.approve("plan_a").await.unwrap();
+    f.leave("plan_a", json!({"phase": "REVIEWED", "settled": true})).await;
+    let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
+    let asked = delete(f.state.clone(), project.id.clone(), false).await.unwrap_err();
+    assert_eq!((asked.status, asked.code), (axum::http::StatusCode::CONFLICT, Some("LOCAL_PROJECT_UNMERGED")));
+    assert!(asked.message.contains("1 轮") && asked.message.contains("改说明"), "{}", asked.message);
+    assert!(f.mirror.join(".git").is_dir());
+    delete(f.state.clone(), project.id, true).await.unwrap();
+    assert!(!f.mirror.exists());
+    assert_eq!(std::fs::read_to_string(f.user.join("说明.txt")).unwrap(), "第一版\r\n");
+    f.end().await;
+}
+
+// Deleting the copy deletes the old contents a write-back kept: what is half written goes back first,
+// and while it cannot, nothing is deleted, whatever the user agreed to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_takes_back_first_what_is_half_written() {
+    use crate::local::writeback::{CrashPoint, TestHooks};
+    use crate::orchestrator::local_publish_tests::{contents, three};
+    use crate::orchestrator::local_run_tests::Fixture;
+    let f = Fixture::new("l6-delete-half").await;
+    let before = contents(&f.user);
+    f.delivered(three).await;
+    f.faults(TestHooks { crash: Some(CrashPoint::AfterOp(1)), ..Default::default() });
+    f.click("publish").await.unwrap_err();
+    assert_ne!(contents(&f.user), before, "nothing was half written");
+    let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
+    f.faults(TestHooks { fail_attempt: Some(std::sync::Arc::new(|_, _| Some(std::io::Error::other("held")))), ..Default::default() });
+    let refused = delete(f.state.clone(), project.id.clone(), true).await.unwrap_err();
+    assert_eq!(refused.code, Some("LOCAL_PROJECT_IN_USE"), "{}", refused.message);
+    assert!(f.mirror.join(".git").is_dir());
+    f.faults(TestHooks::default());
+    delete(f.state.clone(), project.id, true).await.unwrap();
+    assert!(!f.mirror.exists());
+    assert_eq!(contents(&f.user), before);
+    f.finished().await;
 }

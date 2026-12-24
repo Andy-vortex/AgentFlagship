@@ -1,6 +1,6 @@
 // The small world (stages 2 and 3): world and member profiles, the ledger, the catalog and
 // owned items. Amounts are whole coins (integers). String lengths count Unicode characters.
-// Text fields (world name, member display name, tone text, catchphrase) are stored trimmed of
+// Text fields (world name, member display name, tone text, catchphrase, habit) are stored trimmed of
 // leading and trailing whitespace, and their length limits apply to the trimmed value.
 // Only the Rust kernel serves these routes and events; see docs/kernel-contract/world-operations.json.
 
@@ -62,6 +62,12 @@ export interface WorldMemberProfile {
   toneText: string;
   /** 0..20 characters, single line, stored trimmed. */
   catchphrase: string;
+  /**
+   * A small habit in the 3D office ("咖啡控"), 0..20 characters, single line, stored trimmed; empty: the UI picks one from
+   * the member id. Looks only: it is never part of a prompt and never changes how work is dispatched.
+   * Always sent by a kernel that knows it; optional here because it came later than the other fields.
+   */
+  habit?: string;
   /** A missing slot means the default appearance for that slot. */
   equipment: Partial<Record<EquipmentSlot, EquippedItem>>;
   /**
@@ -129,16 +135,16 @@ export interface WorldCatalogItem {
   availability?: CatalogAvailability;
   /** Ids of catalog sets this item belongs to. */
   sets?: string[];
-  /** Milestone reward: cannot be bought; written only when true. */
+  /** Milestone reward: listed, given when its milestone is reached, never sold (409 ITEM_NOT_FOR_SALE); written only when true. */
   reward?: boolean;
   /** Purely decorative furniture or desk ornament; written only when true. */
   decorative?: boolean;
-  /** Shop filter zone for furniture items. */
+  /** Shop filter zone; always present when category = 'furniture', never otherwise. */
   zone?: FurnitureZone;
 }
 
 export interface WorldCatalog {
-  /** Version of the catalog content, e.g. 2027.1; changes whenever the content does. */
+  /** Version of the catalog content, e.g. 2027.2; changes whenever the content does. */
   version: string;
   /** The currency name ("金币"). */
   currency: { name: string };
@@ -397,6 +403,7 @@ export interface UpdateMemberProfileRequest {
   tonePreset?: TonePreset;
   toneText?: string;
   catchphrase?: string;
+  habit?: string;
   /** When present and different from the stored revision: 409 REVISION_CONFLICT. */
   revision?: number;
 }

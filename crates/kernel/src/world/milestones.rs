@@ -48,7 +48,7 @@ enum Metric {
     Days,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Scope {
     Company,
@@ -119,13 +119,24 @@ impl Moment {
     }
 }
 
+/// The time of one entry of `which`, `?1` of them skipped. A member's is a statement of its own: with
+/// one condition for both ("no member given, or this one") SQLite reads the whole ledger for each.
+fn nth_sql(which: &str, of_member: bool) -> String {
+    let whose = if of_member { "agent_id = ?2 AND " } else { "" };
+    format!("SELECT created_at FROM world_ledger WHERE {whose}{which} ORDER BY id LIMIT 1 OFFSET ?1")
+}
+
 /// When the company (`agent` `None`) or a member reached `target` of `metric`, or `None` while it
 /// has not. For what the ledger holds, the time of the entry that reached it.
 fn reached_at(conn: &Connection, metric: Metric, target: i64, agent: Option<&str>, moment: Moment, now: i64) -> ApiResult<Option<i64>> {
     let nth = |which: &str| -> ApiResult<Option<i64>> {
-        let sql =
-            format!("SELECT created_at FROM world_ledger WHERE {which} AND (?1 IS NULL OR agent_id = ?1) ORDER BY id LIMIT 1 OFFSET ?2");
-        Ok(conn.query_row(&sql, params![agent, target - 1], |r| r.get(0)).optional()?)
+        let sql = nth_sql(which, agent.is_some());
+        let skip = target - 1;
+        let row = match agent {
+            Some(agent) => conn.query_row(&sql, params![skip, agent], |r| r.get(0)),
+            None => conn.query_row(&sql, params![skip], |r| r.get(0)),
+        };
+        Ok(row.optional()?)
     };
     let one = |sql: &str| -> ApiResult<Option<i64>> { Ok(conn.query_row(sql, [], |r| r.get(0))?) };
     match metric {

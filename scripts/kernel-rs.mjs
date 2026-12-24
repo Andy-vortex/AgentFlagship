@@ -53,6 +53,10 @@ export const FILE_SECONDS = {
   'consent.test.ts': 8,
   'consent-runs.test.ts': 90,
   'local-projects.test.ts': 30,
+  // Not from the runner yet: timed on a busy Windows desktop; the killed one took 88 there and keeps the default.
+  'local-write-back.test.ts': 27,
+  'local-conflict.test.ts': 49,
+  'local-write-back-killed.test.ts': 60,
   'org.test.ts': 10,
   'contract-coverage.test.ts': 1,
   'dev-ui.test.ts': 10,
