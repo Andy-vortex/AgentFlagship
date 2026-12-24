@@ -5,9 +5,9 @@
 //! The types with their checks (`model`), the stored data with its revision (`store`), what would
 //! go wrong if positions were enforced (`diagnose`) and the `/api/org` routes (`routes`). What a
 //! member may do at this moment, with the snapshot a run keeps (`effective`), and the duty text for
-//! prompts (`duty_block`) are worked out here too, but nothing outside this folder asks for them yet:
-//! whatever is stored, every prompt, dispatch and review is what it was before, and so the routes
-//! refuse to switch `enforced` on (`routes::ENFORCEABLE`).
+//! prompts (`duty_block`) are worked out here too. Who may lead a session and whom a plan is drafted
+//! for is asked through `supervise`; dispatch and review do not ask yet, so the routes refuse to switch
+//! `enforced` on (`routes::ENFORCEABLE`), and until then every one of them does what it did before.
 //!
 //! Only the user edits it: the routes take the interface's session token, which members never get,
 //! and there is no MCP tool and no scheduled task for it.
@@ -26,6 +26,7 @@ pub mod effective;
 pub mod model;
 pub mod routes;
 pub mod store;
+pub mod supervise;
 
 #[cfg(test)]
 mod duty_block_tests;
