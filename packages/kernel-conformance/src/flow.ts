@@ -226,20 +226,24 @@ export function killLeftoverStubs(stubLog: string, root: string): void {
     .filter(Boolean)
     .map(line => {
       try {
-        return JSON.parse(line) as { event?: string; pid?: number; startTime?: string | null; kind?: string };
+        return JSON.parse(line) as { event?: string; pid?: number; callId?: string; startTime?: string | null; kind?: string };
       } catch {
         return {};
       }
     });
-  const exited = new Set(lines.filter(l => l.event === 'exit').map(l => l.pid));
-  for (const pid of new Set(lines.filter(l => l.event === 'worker' && !exited.has(l.pid)).map(l => l.pid))) {
+  // By call, not by pid: Windows gives the pid of a worker that exited to a later one, which would
+  // then count as exited too and be left running.
+  const exited = new Set(lines.filter(l => l.event === 'exit').map(l => l.callId));
+  for (const pid of new Set(lines.filter(l => l.event === 'worker' && !exited.has(l.callId)).map(l => l.pid))) {
     if (!pid) continue;
     killByIdentity({ pid, marker: root });
   }
-  const seenSpawned = new Set<number>();
+  const seenSpawned = new Set<string>();
   for (const entry of lines) {
-    if (entry.event !== 'spawned' || !entry.pid || seenSpawned.has(entry.pid)) continue;
-    seenSpawned.add(entry.pid);
+    // One process is a pid and its start time; a reused pid is another process.
+    const key = `${entry.pid} ${entry.startTime ?? ''}`;
+    if (entry.event !== 'spawned' || !entry.pid || seenSpawned.has(key)) continue;
+    seenSpawned.add(key);
     killByIdentity(
       { pid: entry.pid, startToken: entry.startTime ?? undefined, marker: root },
       { sudo: entry.kind === 'sudo' },
