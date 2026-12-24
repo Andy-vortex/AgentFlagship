@@ -34,7 +34,7 @@ export function listSuiteFiles(suiteDir) {
 // the largest value of runs 50404885320, 50409594829, 50423389780, 50428263142 and 50432328589 on
 // Andy-vortex/AgentFlagship (the last three: the windows-2025 parts; 50432328589 is the first with
 // real world-economy, world-salary, world-catalog, flow-delivery and flow-review-integrity cases).
-// flow-usage is still a shell there and carries a guess; so do schedule-turns and schedule-gates, new and not run there yet.
+// flow-usage is still a shell there and carries a guess; so do schedule-turns and schedule-gates, new and not run there yet (the latter: 127-182 s on a busy PC).
 // Refresh it when the parts drift apart; a stale value only costs balance, never a file.
 export const FILE_SECONDS = {
   'access.test.ts': 8,
@@ -60,7 +60,7 @@ export const FILE_SECONDS = {
   'org.test.ts': 10,
   'schedules.test.ts': 30,
   'schedule-turns.test.ts': 90,
-  'schedule-gates.test.ts': 90,
+  'schedule-gates.test.ts': 150,
   'contract-coverage.test.ts': 1,
   'dev-ui.test.ts': 10,
   'flow-answers.test.ts': 25,
