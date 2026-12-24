@@ -17,7 +17,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::skill_use;
 use crate::org::effective::Applied;
 use crate::org::supervise;
-use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, parse_json, read_body};
+use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, parse_json, read_body, to_the_end};
 use crate::{history, logging, repo, uploads, util};
 
 mod memories;
@@ -376,9 +376,13 @@ struct SendMessageRequest {
 async fn send_message(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
     let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
     let request: SendMessageRequest = parse_json(&bytes, "消息内容不能为空", "INVALID_MESSAGE")?;
-    let Some(content) = request.content.filter(|c| !c.trim().is_empty()) else {
+    let Some(content) = request.content.clone().filter(|c| !c.trim().is_empty()) else {
         return Err(ApiError::bad_request("消息内容不能为空", "INVALID_MESSAGE"));
     };
+    to_the_end(take_message(state, id, request, content)).await?
+}
+
+async fn take_message(state: Shared, id: String, request: SendMessageRequest, content: String) -> ApiResult<Response> {
     let session = session_or_404(&state, &id, Some("SESSION_NOT_FOUND")).await?;
     let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
     if let Some(name) = skill_use::requested_name(request.skill_name.as_deref(), &content) {
@@ -560,6 +564,10 @@ async fn enabled_skills(State(state): State<Shared>, Path(id): Path<String>) -> 
 
 /// A forced compaction (`compactSessionHistory({ force: true })`).
 async fn compact(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
+    to_the_end(forced_compaction(state, id)).await?
+}
+
+async fn forced_compaction(state: Shared, id: String) -> ApiResult<Response> {
     session_or_404(&state, &id, Some("SESSION_NOT_FOUND")).await?;
     ok(crate::orchestrator::compact::compact_session(&state, &id, true).await.to_json())
 }
@@ -567,6 +575,10 @@ async fn compact(State(state): State<Shared>, Path(id): Path<String>) -> ApiResu
 /// `stopAll`: cancels the session's runs and stops their workers, then records the event, resets
 /// the plan status and announces both.
 async fn stop_all(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
+    to_the_end(stop_session(state, id)).await?
+}
+
+async fn stop_session(state: Shared, id: String) -> ApiResult<Response> {
     state.orchestrator.cancel_planner(&id);
     crate::orchestrator::control::stop_session(&state, &id).await;
     let stopped = state
@@ -601,4 +613,97 @@ async fn stop_all(State(state): State<Shared>, Path(id): Path<String>) -> ApiRes
         state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store() }));
     }
     ok(json!({ "ok": true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// Polls `handler` once while the database stands still, drops it as axum does when the client goes
+    /// away, and lets the database go on.
+    async fn client_gone(state: &Shared, handler: impl Future<Output = ApiResult<Response>>) {
+        let (go, wait) = mpsc::channel::<()>();
+        let (standing, stands) = tokio::sync::oneshot::channel();
+        let blocked = state.clone();
+        let blocker = tokio::spawn(async move {
+            blocked
+                .db
+                .call(move |_| {
+                    let _ = standing.send(());
+                    let _ = wait.recv();
+                    Ok(())
+                })
+                .await
+        });
+        stands.await.unwrap();
+        {
+            let mut handler = std::pin::pin!(handler);
+            let once = std::future::poll_fn(|cx| std::task::Poll::Ready(handler.as_mut().poll(cx).is_pending()));
+            assert!(once.await);
+        }
+        go.send(()).unwrap();
+        blocker.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_and_a_stop_go_through_after_their_window_closed() {
+        let (_data, state) = crate::orchestrator::exit_confirm::test_state("routes-client-gone");
+        let session = state
+            .db
+            .call(|conn| {
+                let new = repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None };
+                repo::create_session(conn, new, "/work", "claude")
+            })
+            .await
+            .unwrap();
+        let id = session["id"].as_str().unwrap().to_string();
+        let mut events = state.hub.tap_for_test();
+        let mut told = async |text: &str| {
+            let wait = async {
+                while let Some(event) = events.recv().await {
+                    if event["type"] == "MESSAGE_ADDED" && event["message"]["content"].as_str().is_some_and(|c| c.contains(text)) {
+                        return true;
+                    }
+                }
+                false
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(30), wait).await.unwrap_or(false)
+        };
+        client_gone(&state, stop_all(State(state.clone()), Path(id.clone()))).await;
+        assert!(told("已紧急终止").await, "the stop ended halfway");
+        let body = Body::from(json!({ "content": "窗口关了也要记下" }).to_string());
+        client_gone(&state, send_message(State(state.clone()), Path(id.clone()), HeaderMap::new(), body)).await;
+        assert!(told("窗口关了也要记下").await, "the message was lost");
+        state.orchestrator.cancel_planner(&id);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_compaction_goes_through_after_its_window_closed() {
+        let (_data, state) = crate::orchestrator::exit_confirm::test_state("routes-compact-gone");
+        let id = state
+            .db
+            .call(|conn| {
+                let new = repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None };
+                let id = repo::create_session(conn, new, "/work", "nobody")?["id"].as_str().unwrap().to_string();
+                for n in 0..4 {
+                    crate::orchestrator::store::add_message(conn, &id, ("user", "指挥官"), "USER_TEXT", &format!("第 {n} 个要求"))?;
+                }
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        client_gone(&state, compact(State(state.clone()), Path(id.clone()))).await;
+        let kept = async {
+            loop {
+                let sid = id.clone();
+                let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
+                if session["rollingSummary"].as_str().is_some_and(|text| text.contains("个要求")) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), kept).await.expect("the compaction ended halfway");
+    }
 }

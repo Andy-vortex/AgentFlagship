@@ -2,16 +2,19 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::local::journal::{self, Direction, Journal, JournalState, OpStatus, blob_id_file};
+use crate::local::journal::{self, Direction, Journal, JournalState, OpStatus, Phase, blob_id_file};
 use crate::orchestrator::git_run;
 
 #[cfg(test)]
 use super::CrashPoint;
 use super::helpers::{
-    classify_target, collect_residual_temp_ops, discard_dir, io_err, is_initial_phase, is_leftover_journal_dir, join_rel, prune_empty_dirs,
-    rel_beside, validate_journal_names,
+    collect_residual_temp_ops, discard_dir, io_err, is_initial_phase, is_leftover_journal_dir, join_rel, prune_empty_dirs, rel_beside,
+    validate_journal_names,
 };
-use super::{JournalCtx, RecoverLists, Recovered, StepResult, TargetClass, WritebackError, Writer};
+use super::{JournalCtx, RecoverLists, Recovered, StepResult, TargetClass, WritebackError, Writer, half_written};
+
+/// What [`Writer::recover_each`] says of a journal nobody can read.
+pub(crate) const UNREADABLE: &str = "unreadable journal";
 
 impl Writer {
     /// Explicit rollback (never called from Drop). Populates `not_restored` with any path that
@@ -48,9 +51,7 @@ impl Writer {
             if ctx.journal.ops[k].status != OpStatus::Done && is_initial_phase(ctx.journal.ops[k].phase) {
                 continue;
             }
-            let target = join_rel(&ctx.journal.root, &rel);
-            let cls = classify_target(&ctx.journal.ops[k], &target);
-            match cls {
+            match self.class_of(ctx, k) {
                 TargetClass::Old => {
                     if ctx.journal.ops[k].status == OpStatus::Done {
                         ctx.journal.ops[k].status = OpStatus::Kept;
@@ -61,6 +62,19 @@ impl Writer {
                 TargetClass::Other => {
                     ctx.journal.ops[k].status = OpStatus::Kept;
                     self.write_journal_checked(ctx.jdir, ctx.journal).map_err(|e| io_err("write Kept in rollback", e))?;
+                    continue;
+                }
+                TargetClass::Unreadable => {
+                    // It got no further than the new content beside the file, which is gone again: the
+                    // file itself was never moved.
+                    let op = &ctx.journal.ops[k];
+                    let aside = join_rel(&ctx.journal.root, &rel_beside(&rel, &op.old));
+                    let begun = op.status != OpStatus::Pending
+                        || op.phase != Phase::M1
+                        || !fs::symlink_metadata(aside).is_err_and(|e| journal::is_absent(&e));
+                    if begun || !Writer::still_there(ctx) {
+                        not_restored.push(rel);
+                    }
                     continue;
                 }
                 TargetClass::New => {}
@@ -88,6 +102,10 @@ impl Writer {
 
         // Verify no registered tmp/rtmp/old remains on disk before writing a terminal state.
         collect_residual_temp_ops(ctx.journal, not_restored);
+        if not_restored.is_empty() && !Writer::still_there(ctx) {
+            // What it looked like where the folder used to be says nothing about its files.
+            not_restored.extend(ctx.journal.ops.iter().map(|op| op.path.clone()));
+        }
 
         if not_restored.is_empty() {
             let created = ctx.journal.created_dirs.clone();
@@ -150,42 +168,65 @@ impl Writer {
         }
     }
 
+    /// [`Self::recover_each`] with the first problem in place of what the other journals came to.
+    #[cfg(test)]
     pub(crate) fn recover(&self, journal_root: &Path) -> Result<Vec<Recovered>, WritebackError> {
-        let items = journal::list_unfinished(journal_root).map_err(|e| io_err("list unfinished journals", e))?;
         let mut results = Vec::new();
         let mut unreadable = Vec::new();
-
-        for (jdir, loaded) in items {
-            match loaded {
-                Ok(mut journal) => {
-                    if !validate_journal_names(&journal) {
-                        let name = jdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        unreadable.push(name);
-                        continue;
-                    }
-                    let rec = self.recover_one(&jdir, &mut journal)?;
-                    results.push(rec);
-                }
-                Err(_) => {
-                    if is_leftover_journal_dir(&jdir) && discard_dir(&jdir).is_ok() {
-                        crate::logging::info("LOCAL", "清掉一个没开始写回的日志目录", serde_json::json!({ "dir": jdir.to_string_lossy() }));
-                        continue;
-                    }
-                    let name = jdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    unreadable.push(name);
-                }
+        for (id, result) in self.recover_each(journal_root, |_| true)? {
+            match result {
+                Ok(done) => results.push(done),
+                Err(WritebackError::Journal(why)) if why == UNREADABLE => unreadable.push(id),
+                Err(error) => return Err(error),
             }
         }
-
         if !unreadable.is_empty() {
             return Err(WritebackError::Journal(format!("unreadable journals: {}", unreadable.join(", "))));
         }
         Ok(results)
     }
 
-    fn recover_one(&self, jdir: &Path, journal: &mut Journal) -> Result<Recovered, WritebackError> {
-        let real_root =
-            git_run::realpath(&journal.root).map_err(|e| WritebackError::Journal(format!("cannot resolve journal root: {e}")))?;
+    /// Ends every unfinished write-back under `journal_root`, each on its own: one that cannot be read
+    /// or ended says so under its id and keeps none of the others from being told. One that nobody
+    /// `wanted` any more is never carried on, only taken back.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn recover_each(
+        &self,
+        journal_root: &Path,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Result<Vec<(String, Result<Recovered, WritebackError>)>, WritebackError> {
+        let items = journal::list_unfinished(journal_root).map_err(|e| io_err("list unfinished journals", e))?;
+        let mut results = Vec::new();
+
+        for (jdir, loaded) in items {
+            let id = jdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            match loaded {
+                Ok(journal) if !validate_journal_names(&journal) => results.push((id, Err(WritebackError::Journal(UNREADABLE.into())))),
+                Ok(mut journal) => {
+                    let result = self.recover_one(&jdir, &mut journal, wanted(&id));
+                    results.push((id, result));
+                }
+                Err(_) => {
+                    if is_leftover_journal_dir(&jdir) && discard_dir(&jdir).is_ok() {
+                        crate::logging::info("LOCAL", "清掉一个没开始写回的日志目录", serde_json::json!({ "dir": jdir.to_string_lossy() }));
+                        continue;
+                    }
+                    results.push((id, Err(WritebackError::Journal(UNREADABLE.into()))));
+                }
+            }
+        }
+        Ok(results)
+    }
+
+    fn recover_one(&self, jdir: &Path, journal: &mut Journal, wanted: bool) -> Result<Recovered, WritebackError> {
+        let real_root = match git_run::realpath(&journal.root) {
+            Ok(real) if self.is_home(&real) => real,
+            Ok(_) => return Err(WritebackError::Elsewhere(half_written(journal))),
+            Err(_) if fs::metadata(&journal.root).is_err_and(|e| journal::is_absent(&e)) => {
+                return Err(WritebackError::Elsewhere(half_written(journal)));
+            }
+            Err(e) => return Err(WritebackError::Journal(format!("cannot resolve journal root: {e}"))),
+        };
         let mut ctx = JournalCtx { jdir, real_root: &real_root, journal };
 
         let mut state = RecoverLists::default();
@@ -295,13 +336,27 @@ impl Writer {
 
         // Step 2: Classify every op by its forward definition.
         let mut classes: Vec<TargetClass> = Vec::with_capacity(ctx.journal.ops.len());
-        for op in &ctx.journal.ops {
-            let target = join_rel(&ctx.journal.root, &op.path);
-            classes.push(classify_target(op, &target));
+        for k in 0..ctx.journal.ops.len() {
+            classes.push(self.class_of(&ctx, k));
         }
 
         // Step 3: Decide direction (forward vs restore).
-        let should_forward = ctx.journal.state == JournalState::Prepared && !classes.contains(&TargetClass::Other);
+        let should_forward = wanted && ctx.journal.state == JournalState::Prepared && !classes.contains(&TargetClass::Other);
+        if should_forward && classes.contains(&TargetClass::Unreadable) {
+            // Whether it can go on is not known yet: everything stays as it is until the next look.
+            let unread = ctx.journal.ops.iter().zip(&classes).filter(|(_, class)| **class == TargetClass::Unreadable);
+            state.not_restored.extend(unread.map(|(op, _)| op.path.clone()));
+            return Ok(Recovered {
+                id: ctx.journal.id.clone(),
+                forward: false,
+                completed: state.completed,
+                restored: state.restored,
+                kept_user: state.kept_user,
+                not_restored: state.not_restored,
+                tmp_removed: state.tmp_removed,
+                rescued: state.rescued,
+            });
+        }
         let mut went_forward = should_forward;
 
         if should_forward {
@@ -347,6 +402,9 @@ impl Writer {
             }
 
             if !switched_to_restore {
+                if !Writer::still_there(&ctx) {
+                    return Err(WritebackError::Elsewhere(half_written(ctx.journal)));
+                }
                 collect_residual_temp_ops(ctx.journal, &mut state.not_restored);
                 if state.not_restored.is_empty() {
                     ctx.journal.state = JournalState::Recovered;
@@ -427,9 +485,12 @@ impl Writer {
 
         for k in (0..ctx.journal.ops.len()).rev() {
             let rel = ctx.journal.ops[k].path.clone();
-            let target = join_rel(&ctx.journal.root, &rel);
-            let cls = classify_target(&ctx.journal.ops[k], &target);
-            match cls {
+            match self.class_of(&ctx, k) {
+                TargetClass::Unreadable => {
+                    if !state.not_restored.contains(&rel) {
+                        state.not_restored.push(rel);
+                    }
+                }
                 TargetClass::Old => {
                     ctx.journal.ops[k].status = OpStatus::RolledBack;
                 }
@@ -481,6 +542,9 @@ impl Writer {
             }
         }
 
+        if !Writer::still_there(&ctx) {
+            return Err(WritebackError::Elsewhere(half_written(ctx.journal)));
+        }
         collect_residual_temp_ops(ctx.journal, &mut state.not_restored);
         if state.not_restored.is_empty() {
             let created = ctx.journal.created_dirs.clone();
@@ -533,8 +597,8 @@ impl Writer {
         }
 
         // O is "other" (a user version). Check T to distinguish N3a vs N3b (Plan Supplement P1).
-        let t_hash = blob_id_file(&target).ok().flatten();
-        if dir_new.is_some() && t_hash == dir_new {
+        // While T cannot be read nobody knows whose it is: O stays where it is until then.
+        if dir_new.is_some() && self.is_still(&target, &dir_new).map_err(|e| io_err("read target in recover", e))? {
             // N3a: T == new (our placed content), O == user's version -> follow M5/M6 to restore O to T.
             let m5_path = if ctx.journal.ops[k].dir == Direction::Forward { &rtmp_path } else { &tmp_path };
             if fs::symlink_metadata(m5_path).is_ok() {

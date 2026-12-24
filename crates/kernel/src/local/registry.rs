@@ -152,6 +152,19 @@ pub fn normalize(path: &Path) -> PathBuf {
     git_run::realpath(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Whether `real`, a real path (`git_run::realpath`), is the folder registered as `root`. Names that
+/// differ only in case are the same folder on Windows and macOS.
+pub fn is_root(real: &Path, root: &Path) -> bool {
+    real == root
+        || (cfg!(any(windows, target_os = "macos")) && real.to_string_lossy().to_lowercase() == root.to_string_lossy().to_lowercase())
+}
+
+/// The registered path still leads to itself: a folder that is gone, or whose place now leads to
+/// another one through a link anywhere on the way, is not the folder the user agreed to.
+pub fn in_place(root: &Path) -> bool {
+    git_run::realpath(root).is_ok_and(|real| is_root(&real, root))
+}
+
 /// The `.git` (folder or file) of the closest folder at or above `path` (after `normalize`), if
 /// any. Uses `std::fs::symlink_metadata`, so a `.git` symlink counts too. Runs no process.
 pub fn git_marker(path: &Path) -> Option<PathBuf> {

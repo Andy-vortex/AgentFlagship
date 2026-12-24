@@ -1,10 +1,12 @@
 //! Whether the user has changed the files a run changed (design 4.8, `delivery.rs`). Only reads the
 //! user's folder, and never opens a file that is only in the cloud.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use sha1::{Digest, Sha1};
@@ -40,7 +42,7 @@ fn parse(raw: &str) -> Option<Vec<Change>> {
 /// The blob id git gives the file's bytes (sha1 without filters, as every mirror records them).
 /// `None` when nothing is there; an error when it is not a plain file, is only in the cloud, or
 /// cannot be read.
-fn blob_of(path: &Path, source: &dyn Source) -> io::Result<Option<String>> {
+pub(super) fn blob_of(path: &Path, source: &dyn Source) -> io::Result<Option<String>> {
     let stamp = match source.stamp(path) {
         Ok(stamp) => stamp,
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
@@ -68,9 +70,100 @@ fn blob_of(path: &Path, source: &dyn Source) -> io::Result<Option<String>> {
     Ok(Some(crate::util::hex(&sha.finalize())))
 }
 
+/// The user's file at `rel` now.
+#[derive(Debug, PartialEq)]
+pub(super) enum Now {
+    /// Its blob id; `None` when nothing is there.
+    Is(Option<String>),
+    /// A folder or a link stands there, or on the way to it.
+    NoFile,
+    /// It is there, but nobody can say what is in it: held by another program, no permission, only in
+    /// the cloud.
+    Unreadable,
+}
+
+pub(super) fn look(root: &Path, rel: &str) -> Now {
+    if behind_a_link(root, rel) {
+        return Now::NoFile;
+    }
+    let path = rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part));
+    match blob_of(&path, &Native) {
+        Ok(blob) => Now::Is(blob),
+        Err(_) if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) => Now::NoFile,
+        Err(_) => Now::Unreadable,
+    }
+}
+
+/// A blob id is taken as still true this long at most: a receipt is drawn several times a second, and a
+/// file may have 200 MiB. A program that puts back the old size and times after changing a file (seen at
+/// once where the disk keeps a change time) is caught when this is over.
+const KNOWN_FOR: Duration = Duration::from_secs(5);
+/// A file changed this short a time before it was read is read again next time: on some disks
+/// (FAT: two seconds) the next change could leave the same modification time.
+const SETTLED: Duration = Duration::from_secs(3);
+
+/// What a change of a file changes about it.
+#[derive(Debug, Clone, PartialEq)]
+struct Look {
+    len: u64,
+    modified: SystemTime,
+    created: Option<SystemTime>,
+    /// Device, inode, and the time of the last change of any kind, which no program can set.
+    #[cfg(unix)]
+    unix: (u64, u64, i64, i64),
+}
+
+impl Look {
+    fn at(path: &Path) -> Option<Look> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Look {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            unix: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+/// Blob ids of files as they were last read, for drawing receipts only. The write-back never asks it: it
+/// reads every file itself right before it touches one.
+#[derive(Default)]
+struct Known(HashMap<PathBuf, (Look, String, Instant)>);
+
+static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+
+/// `blob_of`, without reading a file again that was read a moment ago and shows no change since.
+fn known_blob(path: &Path, source: &dyn Source, known: &Mutex<Known>, now: Instant) -> io::Result<Option<String>> {
+    let table = || known.lock().unwrap_or_else(|p| p.into_inner());
+    let before = Look::at(path);
+    if let Some(look) = &before
+        && let Some((seen, blob, at)) = table().0.get(path)
+        && seen == look
+        && now.saturating_duration_since(*at) < KNOWN_FOR
+    {
+        return Ok(Some(blob.clone()));
+    }
+    let settled = before.as_ref().is_some_and(|l| SystemTime::now().duration_since(l.modified).is_ok_and(|age| age >= SETTLED));
+    let blob = blob_of(path, source)?;
+    let mut table = table();
+    table.0.retain(|_, (_, _, at)| now.saturating_duration_since(*at) < KNOWN_FOR);
+    match (&blob, before) {
+        (Some(blob), Some(look)) if settled && Look::at(path).as_ref() == Some(&look) => {
+            table.0.insert(path.to_path_buf(), (look, blob.clone(), now));
+        }
+        _ => {
+            table.0.remove(path);
+        }
+    }
+    Ok(blob)
+}
+
 /// Whether a folder on the way from `folder` to `rel` is a link now: what is behind it is not the
 /// user's folder (the scan never follows one), so nothing there is read.
-fn behind_a_link(folder: &Path, rel: &str) -> bool {
+pub(super) fn behind_a_link(folder: &Path, rel: &str) -> bool {
     let mut path = folder.to_path_buf();
     let Some((parents, _)) = rel.rsplit_once('/') else { return false };
     parents.split('/').any(|part| {
@@ -84,7 +177,8 @@ fn behind_a_link(folder: &Path, rel: &str) -> bool {
 fn changed_in(folder: &Path, changes: &[Change], source: &dyn Source) -> Vec<String> {
     let differs = |c: &&Change| {
         let path = c.rel.split('/').fold(folder.to_path_buf(), |p, part| p.join(part));
-        behind_a_link(folder, &c.rel) || blob_of(&path, source).map_or(true, |now| now != c.before && now != c.after)
+        behind_a_link(folder, &c.rel)
+            || known_blob(&path, source, &KNOWN, Instant::now()).map_or(true, |now| now != c.before && now != c.after)
     };
     changes.iter().filter(differs).map(|c| c.rel.clone()).collect()
 }
@@ -195,5 +289,57 @@ mod tests {
         assert!(now(&change(Some(HELLO), None)).is_empty());
         fs::create_dir(dir.join("a.txt")).unwrap();
         assert_eq!(now(&change(Some(HELLO), Some(&other))), ["a.txt"], "a folder took its place");
+    }
+
+    /// Counts how often a file is read.
+    #[derive(Default)]
+    struct Counting(std::sync::atomic::AtomicUsize);
+    impl Probe for Counting {
+        fn open(&self, path: &Path) -> io::Result<()> {
+            Native.open(path)
+        }
+        fn attributes(&self, path: &Path, meta: &fs::Metadata) -> u32 {
+            Native.attributes(path, meta)
+        }
+    }
+    impl Source for Counting {
+        fn read(&self, path: &Path) -> io::Result<fs::File> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            fs::File::open(path)
+        }
+    }
+
+    #[test]
+    fn a_file_is_read_again_only_after_a_change_or_a_moment() {
+        let dir = test_dir("drift-known");
+        let path = dir.join("a.txt");
+        let write = |text: &str, modified: SystemTime| {
+            fs::write(&path, text).unwrap();
+            fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+        };
+        let (source, known, start) = (Counting::default(), Mutex::default(), Instant::now());
+        let blob = |at: Duration| known_blob(&path, &source, &known, start + at).unwrap();
+        let reads = || source.0.swap(0, std::sync::atomic::Ordering::SeqCst);
+        let (zero, long_ago) = (Duration::ZERO, SystemTime::now() - Duration::from_secs(3600));
+
+        write("hello\n", long_ago);
+        let first = blob(zero);
+        assert_eq!(first.as_deref(), Some(HELLO));
+        assert_eq!((blob(zero), reads()), (first.clone(), 1), "nothing changed");
+
+        write("HELLO\n", long_ago + Duration::from_millis(1));
+        let second = blob(zero);
+        assert_ne!(second, first, "the same size, a millisecond later");
+        // The size and the modification time of the old content: seen at once by the change time, and on
+        // Windows when the moment is over.
+        write("hello\n", long_ago + Duration::from_millis(1));
+        assert_eq!(blob(if cfg!(unix) { zero } else { KNOWN_FOR }), first);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(blob(zero), None);
+
+        // Changed just now: another change could still leave the same time, so it is read every time.
+        reads();
+        write("hello\n", SystemTime::now());
+        assert_eq!((blob(zero), blob(zero), reads()), (first.clone(), first, 2));
     }
 }

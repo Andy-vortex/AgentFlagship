@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::{approve, control, delivery, recovery, recovery_ops, teams};
 use crate::repo;
-use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body};
+use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body, to_the_end};
 
 pub fn routes(router: Router<Shared>) -> Router<Shared> {
     router
@@ -22,6 +22,7 @@ pub fn routes(router: Router<Shared>) -> Router<Shared> {
         .route("/api/sessions/{id}/recoveries", get(recoveries))
         .route("/api/sessions/{id}/recoveries/{run_id}", post(confirm_recovery))
         .route("/api/sessions/{id}/deliveries/{run_id}/check", post(check_delivery))
+        .route("/api/sessions/{id}/deliveries/{run_id}/undo", post(undo_write_back))
         .route("/api/sessions/{id}/project-insights", get(project_insights))
         .route("/api/deliveries/pending", get(pending_deliveries))
 }
@@ -64,17 +65,6 @@ async fn session_or_404(state: &Shared, id: &str) -> ApiResult<Value> {
 fn in_workspace(run: &Value, workspace: &Value) -> bool {
     let key = if run["workspaceKey"].is_string() { &run["workspaceKey"] } else { &run["workspace"] };
     key == workspace
-}
-
-/// Runs work that changes a run to its end even when the client goes away: axum drops the handler of a
-/// closed connection wherever it waits, which left an approved run without workers (and a local folder
-/// project taken until the kernel was started again).
-async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> ApiResult<T> {
-    match tokio::spawn(work).await {
-        Ok(done) => Ok(done),
-        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-        Err(_) => Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "内核正在关闭", None)),
-    }
 }
 
 pub(crate) async fn approve_plan(
@@ -188,6 +178,18 @@ async fn check_delivery(
     ok(to_the_end(async move { recovery_ops::check_delivery(&state, &id, &run_id, &input).await }).await?.map_err(conflict)?)
 }
 
+/// Takes a write-back into a local folder back out. The user's click only: nothing in the kernel calls it.
+async fn undo_write_back(
+    State(state): State<Shared>,
+    Path((id, run_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let input = body_json(&headers, body).await?;
+    let conflict = |m: String| ApiError::conflict(m, Some("WRITEBACK_UNDO_FAILED"));
+    ok(to_the_end(async move { recovery_ops::undo_write_back(&state, &id, &run_id, &input).await }).await?.map_err(conflict)?)
+}
+
 async fn project_insights(State(state): State<Shared>, Path(id): Path<String>) -> Response {
     let read = async {
         let session = session_or_404(&state, &id).await?;
@@ -211,20 +213,6 @@ async fn pending_deliveries(State(state): State<Shared>) -> ApiResult<Response> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn work_goes_on_after_its_caller_went_away() {
-        let (go, wait) = tokio::sync::oneshot::channel::<()>();
-        let (tell, told) = tokio::sync::oneshot::channel();
-        let work = async move {
-            wait.await.unwrap();
-            tell.send("done").unwrap();
-        };
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), to_the_end(work)).await.is_err());
-        go.send(()).unwrap();
-        assert_eq!(told.await, Ok("done"));
-        assert!(matches!(to_the_end(async { 7 }).await, Ok(7)));
-    }
 
     #[test]
     fn a_malformed_or_falsy_recovery_body_is_a_missing_request() {
