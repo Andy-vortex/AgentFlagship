@@ -80,7 +80,7 @@ const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ turnOn, diagn
               <Info className="mt-0.5 w-3.5 h-3.5 text-ao-muted shrink-0" aria-hidden="true" />{d.message}
             </p>
           ))}
-          <p className="text-ao-caption text-ao-muted">{ORG_TEXT.onlyYou}</p>
+          <p className="text-ao-caption text-ao-muted">{ORG_TEXT.onlyYou}{ORG_TEXT.yourSwitches}</p>
         </div>
       )}
       {problem && (

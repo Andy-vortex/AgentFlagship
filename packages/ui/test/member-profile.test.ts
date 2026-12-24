@@ -113,7 +113,9 @@ test('profile form: save needs a change, valid fields and no save on its way; cl
   assert.equal(closeNeedsConfirm({ base, draft: changed, saving: false }), true);
   assert.equal(closeNeedsConfirm({ base, draft: same, saving: true }), true);
   assert.equal(changedElsewhere(base, base), false);
-  assert.equal(changedElsewhere(base, { ...base, revision: 1 }), true);
+  assert.equal(changedElsewhere(base, { ...base, revision: 1, catchphrase: '别处改的' }), true);
+  assert.equal(changedElsewhere(base, { ...base, revision: 1, pinnedBadge: 'member-delivery-1' }), false, 'a badge put on from the next page is no edit of this form');
+  assert.equal(changedElsewhere(base, { ...base, revision: 0, catchphrase: '别处改的' }), false, 'not newer');
   assert.equal(changedElsewhere(base, null), false);
 });
 

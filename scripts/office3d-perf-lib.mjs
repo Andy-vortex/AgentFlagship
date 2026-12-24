@@ -166,16 +166,16 @@ export const SCENES = [
     `L${level} full dress and decor`,
   ]),
   ...[0, 6].flatMap(level => closer(level, `L${level} full dress and decor, coming closer`, false)),
-  ...[0, 3, 5, 6].flatMap(level => [
-    `L${level} N pieces, full dress and decor`,
-    ...closer(level, `L${level} N pieces, full dress and decor, coming closer`, true),
-    `L${level} N pieces, full dress and decor, one person selected`,
-  ]),
+  ...['', ', all with badges'].flatMap(more => [0, 3, 5, 6].flatMap(level => [
+    `L${level} N pieces, full dress and decor${more}`,
+    ...closer(level, `L${level} N pieces, full dress and decor${more}, coming closer`, true),
+    `L${level} N pieces, full dress and decor${more}, one person selected`,
+  ])),
   ...closer(6, `${FULLEST}, coming closer`, true),
   FULLEST,
   'baseline after 30 outfits',
   'baseline after 30 decors',
-  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'fullest'].map(page => `page (${page})`),
+  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest'].map(page => `page (${page})`),
 ];
 
 /** What is missing from `names` and what is too many, in any order; a name that is there twice is one too many. */
@@ -187,6 +187,21 @@ export function compareScenes(expected, names) {
     return i === -1;
   });
   return [...missing.map(name => `scene not measured: ${name}`), ...left.map(name => `scene not in the list (SCENES in office3d-perf-lib.mjs), or there twice: ${name}`)];
+}
+
+/**
+ * In a scene that is there for the badges everybody wears one: the page says so (the marks on the name tags), and the
+ * chests are in the picture, seen by the triangles it has more than the same scene without. While coming closer the
+ * highest counts of two runs are not of the same frame, and the fullest office has no scene without: there only the first.
+ */
+function badgeProblems({ name, values, badges }, team, cases) {
+  const { placed, worn, trianglesEach } = badges ?? {};
+  if (!(worn > 0 && worn === placed && placed === team)) return [`badges: worn by ${worn}, meant for ${placed}, of ${team} people`];
+  const without = cases.find(other => name.includes(', all with badges') && !name.endsWith('coming closer') && other.name === name.replace(', all with badges', ''));
+  if (!without) return [];
+  const more = values.mainTriangles - without.values.mainTriangles;
+  // A card and one bar are the least a badge is.
+  return more >= worn * Math.max(4, trianglesEach) ? [] : [`badges not in the picture: ${more} triangles more than without, ${worn} badges of ${trianglesEach}`];
 }
 
 /** Every scene of a report with what is wrong in it, worked out anew from the numbers in the report. */
@@ -217,11 +232,12 @@ export function reportScenes(report, budget) {
   for (const c of worst.cases) {
     const problems = overCaps(c.values, capsOf(c.name, budget));
     // Furniture that is in the world but not in the picture would leave the count as in the same room without any.
-    const level = /^(L\d+) \d+ pieces, full dress and decor$/.exec(c.name)?.[1];
+    const level = /^(L\d+) \d+ pieces, full dress and decor(?:, all with badges)?$/.exec(c.name)?.[1];
     const bare = level && worst.cases.find(other => other.name === `${level} full dress and decor`);
     if (bare && !(c.values.mainTriangles > bare.values.mainTriangles)) {
       problems.push(`no furniture in the picture: mainTriangles ${c.values.mainTriangles}, without furniture ${bare.values.mainTriangles}`);
     }
+    if (c.name.includes(', all with badges') || c.name.startsWith('L6 at its fullest, ')) problems.push(...badgeProblems(c, report.team, worst.cases));
     note(c.name, problems);
     for (const place of c.places ?? []) note(`${c.name}: ${place}`, []);
   }

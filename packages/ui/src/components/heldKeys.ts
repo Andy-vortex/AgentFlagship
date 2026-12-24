@@ -6,7 +6,8 @@
 //   spendHeldKeys), the key does nothing at all until it comes up: no button, no line in a text field, no form sent,
 //   no further layer closed.
 // - A button, a link or a summary is pressed once by a press, however long the key stays down.
-// - Fields keep the repeats of a key that was pressed in them, and all other keys are left alone.
+// - Fields keep the repeats of a key that was pressed in them, and all other keys are left alone. Only inside a container
+//   of oneStepPerPress a held Enter sends the form of a one-line field once, however soon the form could be sent again.
 import { createPressGate, pressesButtons } from './world/pressGate.ts';
 
 const gate = createPressGate<EventTarget | null>();
@@ -20,11 +21,15 @@ function on(target: EventTarget | null, selector: string): boolean {
   return target instanceof Element && !!target.closest(selector);
 }
 
+const inStrict = (e: KeyboardEvent) => [...strict].some((container) => container()?.contains(e.target as Node));
+
 /** Inside a container of oneStepPerPress, on what Enter or Space presses there: Enter an item of the list too. */
 function strictOn(e: KeyboardEvent): boolean {
-  return on(e.target, e.key === 'Enter' ? 'button, a[href], [role="gridcell"]' : 'button')
-    && [...strict].some((container) => container()?.contains(e.target as Node));
+  return on(e.target, e.key === 'Enter' ? 'button, a[href], [role="gridcell"]' : 'button') && inStrict(e);
 }
+
+/** Enter in a one-line field there sends its form. */
+const sendsForm = (e: KeyboardEvent) => e.key === 'Enter' && on(e.target, 'input') && inStrict(e);
 
 function stop(e: KeyboardEvent): void {
   e.preventDefault();
@@ -38,7 +43,7 @@ function onDown(e: KeyboardEvent): void {
   if (e.metaKey && !e.repeat) gate.forget();
   const fresh = gate.down(e.key, e.repeat, e.target);
   const state = gate.state(e.key);
-  if (state === 'spent' || (pressesButtons(e.key) && ((state === 'again' && on(e.target, BUTTONS)) || (!fresh && strictOn(e))))) stop(e);
+  if (state === 'spent' || (pressesButtons(e.key) && ((state === 'again' && (on(e.target, BUTTONS) || sendsForm(e))) || (!fresh && strictOn(e))))) stop(e);
 }
 
 function onUp(e: KeyboardEvent): void {
@@ -69,7 +74,7 @@ export function spendHeldKeys(): void {
   gate.spend();
 }
 
-/** Inside `container`, no key does anything either while another Enter or Space is down. Returns how to end it. */
+/** Inside `container`, no button does anything either while another Enter or Space is down, and a held Enter sends a form once. Returns how to end it. */
 export function oneStepPerPress(container: () => HTMLElement | null): () => void {
   followKeys();
   strict.add(container);
