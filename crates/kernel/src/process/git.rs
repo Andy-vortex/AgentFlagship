@@ -9,6 +9,9 @@
 //!
 //! A test in `git_tests.rs` keeps the program name `git` out of every other file.
 //!
+//! The other programs the kernel starts (AI CLIs, terminals, installers, setup commands) may run
+//! git too; `process::child_env` takes the same variables out of what they inherit.
+//!
 //! Kept on purpose, because they say who the user is or how to reach a server, not which
 //! repository to change: `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `GIT_PROXY_COMMAND`,
 //! `GIT_SSL_*`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, `GIT_EXEC_PATH`, `GIT_CONFIG_GLOBAL`,
@@ -65,4 +68,4 @@ pub fn spec(args: impl IntoIterator<Item = impl Into<String>>, env: Env) -> Spec
 
 #[cfg(test)]
 #[path = "git_tests.rs"]
-mod tests;
+pub(crate) mod tests;

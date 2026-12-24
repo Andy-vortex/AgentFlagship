@@ -81,6 +81,8 @@ pub(crate) mod local_wait_tests;
 mod plan_approval_tests;
 #[cfg(test)]
 mod recovery_matrix_tests;
+#[cfg(test)]
+mod recovery_questions_tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

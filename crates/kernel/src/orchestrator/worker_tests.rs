@@ -951,3 +951,19 @@ async fn skills_of_a_local_folder_run_come_from_the_users_folder() {
         assert!(hint.contains("l7-discipline"), "local={local} hint={hint:?}");
     }
 }
+
+/// See `in_git_hook`: a whole worker run, in the work tree the kernel made for it.
+#[tokio::test]
+async fn a_worker_does_not_get_the_git_variables_of_a_hook() {
+    let Some(probe) =
+        crate::process::git::tests::in_git_hook(concat!(module_path!(), "::a_worker_does_not_get_the_git_variables_of_a_hook")).await
+    else {
+        return;
+    };
+    let (ws, _data_dir, state, run_ref, mut job, _run_id, _tid) = setup_lifecycle_fixture("worker-git-hook").await;
+    job.agent["installed"] = json!(true);
+    job.agent["executablePath"] = json!(probe.cli());
+    tokio::time::timeout(Duration::from_secs(120), lifecycle(&state, run_ref, job)).await.expect("the worker run ends");
+    probe.check(&ws, true);
+    exit_confirm::clear_for_test(&state);
+}

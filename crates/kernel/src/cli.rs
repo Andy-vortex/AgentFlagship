@@ -1013,4 +1013,18 @@ mod tests {
             }
         );
     }
+
+    /// See `in_git_hook`: a CLI may look at the repository also when asked for its version.
+    #[tokio::test]
+    async fn a_version_check_does_not_get_the_git_variables_of_a_hook() {
+        let Some(probe) =
+            crate::process::git::tests::in_git_hook(concat!(module_path!(), "::a_version_check_does_not_get_the_git_variables_of_a_hook"))
+                .await
+        else {
+            return;
+        };
+        let line = first_line_of(&probe.cli(), &["--version"], Duration::from_secs(60)).await;
+        assert_eq!(line.as_deref(), Some("probe 1.0.0"));
+        probe.check(&probe.own(), true);
+    }
 }
