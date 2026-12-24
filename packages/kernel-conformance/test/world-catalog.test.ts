@@ -76,7 +76,6 @@ describe('GET /api/world/catalog', { skip }, () => {
     assert.equal(Object.keys(COUNTS).length, Object.keys(PAYER).length, 'the table was read');
     const { catalog } = await catalogOf(t);
     const counts = Object.fromEntries(Object.keys(COUNTS).map(c => [c, catalog.items.filter(i => i.category === c).length]));
-    assert.equal(Object.keys(COUNTS).length, Object.keys(PAYER).length, 'the table was read');
     assert.deepEqual(counts, COUNTS);
     assert.equal(catalog.items.length, Object.values(COUNTS).reduce((n, c) => n + c, 0));
   });

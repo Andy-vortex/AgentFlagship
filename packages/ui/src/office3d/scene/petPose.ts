@@ -1,6 +1,6 @@
 // How a pet moves: for an activity and a moment, where each part of its body is (scene/petShapes.ts PART). No bones and
 // no clips, only turns about the joints, so a pet is one small list of corners written anew. Pure (three's matrices
-// only, no scene); test/office3d/petPose.test.ts.
+// only, no scene); test/office3d/petShapes.test.ts.
 import * as THREE from 'three';
 import type { PetKind, PetAct } from '../logic/pets.ts';
 import type { Vec3 } from './accessoryShapes.ts';

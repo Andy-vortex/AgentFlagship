@@ -1,6 +1,6 @@
 // All pets of the office as one mesh: every pet, near or far version, posed corner by corner into one shared list
 // (scene/petPose.ts), with the baskets beside them. One draw call per pass however many there are, and no shader
-// program of its own. No React; mounted by scene/Pets.tsx, test/office3d/petHerd.test.ts.
+// program of its own. No React; mounted by scene/Pets.tsx, test/office3d/petShapes.test.ts.
 import * as THREE from 'three';
 import type { Detail } from '../logic/detail.ts';
 import { PET_REGISTRY, type Pet, type PetHome, type PetKind, type PetMotion } from '../logic/pets.ts';

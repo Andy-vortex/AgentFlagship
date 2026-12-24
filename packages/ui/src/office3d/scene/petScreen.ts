@@ -1,5 +1,5 @@
 // Where a pet is in the picture, and which pets no name tag may hang in front of (block U9). Plain numbers and a camera;
-// scene/Pets.tsx uses it after every frame, test/office3d/petTags.test.ts measures with it.
+// scene/Pets.tsx uses it after every frame, test/office3d/petLife.test.ts measures with it.
 import * as THREE from 'three';
 import { PET_REGISTRY, type PetGoal, type PetKind, type PetMotion } from '../logic/pets.ts';
 import type { Rect } from '../logic/tags.ts';
