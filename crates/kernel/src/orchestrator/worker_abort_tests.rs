@@ -502,6 +502,29 @@ async fn a_stop_during_a_merge_that_only_failed_after_it_came_too_late() {
     assert_eq!(b.abort().await.unwrap_err().code, Some("ALREADY_MERGED"));
 }
 
+// Nothing is at work any more: the click was meant for the run whose result has just been posted.
+#[tokio::test]
+async fn a_stop_right_after_the_merge_says_that_it_came_too_late() {
+    let mut b = Bench::new("ab-just-merged").await;
+    let sha = b.deliver().await;
+    let candidate = b.candidate().await;
+    let mut run = b.run.lock().await;
+    assert_eq!(merge(&b.state, &mut run, &candidate, &sha).await.0, "PUBLISHED");
+    // As its finish does: stored first, then no longer at work.
+    super::super::managed::persist(&b.state, &run, "PUBLISHED", None).await.unwrap();
+    b.ctl.reported();
+    let click = async || {
+        let halted = soon("the answer", stop_session(&b.state, &b.sid)).await.unwrap();
+        (halted.stopped, halted.late)
+    };
+    assert_eq!(click().await, (false, vec![Late::Merged]), "while its finish still holds the run");
+    drop(run);
+    assert_eq!(click().await, (false, vec![]), "the session has gone on to something else");
+    let sid = b.sid.clone();
+    b.state.db.call(move |conn| super::super::store::set_status(conn, &sid, "COMPLETED", None)).await.unwrap();
+    assert_eq!(click().await, (false, vec![Late::Merged]));
+}
+
 // The user looks at the candidate's commit in their folder: their branch does not have it.
 #[tokio::test]
 async fn a_result_the_user_only_looks_at_is_not_called_merged() {
