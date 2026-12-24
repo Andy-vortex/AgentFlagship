@@ -365,10 +365,8 @@ async fn a_file_that_is_open_elsewhere_is_named_and_nothing_is_written() {
         ..Default::default()
     });
     let refused = f.click("publish").await.unwrap_err();
-    if cfg!(windows) {
-        assert_eq!(refused.code, Some("WRITEBACK_FILE_BUSY"), "{}", refused.message);
-        assert!(refused.message.contains("正被其他程序打开"), "{}", refused.message);
-    }
+    assert_eq!(refused.code, Some("WRITEBACK_FILE_BUSY"), "{}", refused.message);
+    assert!(refused.message.contains("正被其他程序打开"), "{}", refused.message);
     assert_eq!(files(&f.user).len(), before.len());
     assert_eq!(
         contents(&f.user),

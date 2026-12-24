@@ -18,7 +18,7 @@ Usage: python3 scripts/verify-world-browser.py OUT
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
-from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from browser_session import STOP_ON_STDIN, connect, slowed, still, stop_fixture
 from world_shop_checks import check_shop_money
 from playwright.sync_api import expect, sync_playwright
 
@@ -46,6 +46,14 @@ def route_without_world(url):
     return handle
 
 
+def wait_until(page, fits, what):
+    """Waits for something this script itself keeps (a list, a kernel's answer); a hang is a failure."""
+    for _ in range(50):  # 5 s, as long as an expect waits
+        if fits(): return
+        page.wait_for_timeout(100)
+    raise AssertionError(what)
+
+
 def fixture_env(tmp):
     env = dict(HOME=tmp, TMPDIR=tmp, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
     if os.environ.get('AF_KERNEL_BIN'):
@@ -68,6 +76,7 @@ def check_wallet_hidden(browser, url, tmp):
     try:
         page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
         page.locator('[data-kernel-status=connected]').wait_for()
+        wait_until(page, lambda: world_answers, 'the page did not ask for the world')
         page.wait_for_timeout(1500)  # any world request has settled by now
         expect(page.locator('header').first).to_be_visible()
         expect(page.get_by_test_id('wallet-chip')).to_have_count(0)
@@ -930,6 +939,8 @@ def check_dialog_reopen_at_fade_end(browser, url, tmp):
                     arg=test_id,
                 )
                 info = page.evaluate(reopen_js, [test_id, key])
+                # Drawn since: what is seen now is not the end of the old one.
+                page.evaluate('() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))')
                 try:
                     expect(panel).to_be_visible(timeout=2000)
                     expect(panel).to_have_count(1)
@@ -994,12 +1005,14 @@ def check_p3c_polish(browser, url, tmp, out):
             # Wait for the left rail's width transition (docked->floating at 1440 re-expands it) before measuring.
             expected_rail_w = 260 if width >= 1280 else 52
             page.wait_for_function('w => Math.abs(document.querySelector("[data-testid=left-space-rail]").getBoundingClientRect().width - w) < 1', arg=expected_rail_w)
+            still(page, '[data-testid=left-space-rail]', '[data-testid=floating-workspace-window]', 'main')
             rail = rect('[data-testid=left-space-rail]'); main = rect('main')
             box = rect('[data-testid=floating-workspace-window]')
             assert box[0] >= rail[2] and box[1] >= main[1], (box, rail, main)  # not over the rail, not over the top bar
             page.get_by_test_id('float-maximize-btn').click()
             expect(window).to_have_attribute('data-maximized', 'true')
             expect(window).to_have_attribute('aria-label', '工作台（铺满）：名单')
+            still(page, '[data-testid=left-space-rail]', '[data-testid=floating-workspace-window]', 'main')
             rail = rect('[data-testid=left-space-rail]'); main = rect('main')
             box = rect('[data-testid=floating-workspace-window]')
             assert [round(v) for v in box] == [round(rail[2]), round(main[1]), round(main[2]), round(main[3])], (box, rail, main)
@@ -1038,6 +1051,7 @@ def check_p3c_polish(browser, url, tmp, out):
             cut = first.evaluate('row => [...row.querySelectorAll("[data-testid=ledger-row-headline], [data-testid=ledger-row-money]")]'
                                  '.some(e => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1)')
             assert not cut, 'a ledger row is cut off'
+            still(page, '[data-testid=ledger-drawer]')
             assert rect('[data-testid=ledger-drawer]')[1] == rect('main')[1]
             page.screenshot(path=str(out/f'p3c-ledger-{width}.png'))
             page.keyboard.press('Escape'); expect(drawer).to_have_count(0)
@@ -1047,6 +1061,7 @@ def check_p3c_polish(browser, url, tmp, out):
             panel = page.get_by_test_id('member-profile-panel')
             expect(panel).to_be_visible()
             expect(panel).to_have_accessible_name(re.compile(r'^修改 Claude Code 的资料$'))
+            still(page, '[data-testid=member-profile-panel]')
             assert rect('[data-testid=member-profile-panel]')[1] == rect('main')[1], (rect('[data-testid=member-profile-panel]'), rect('main'))
             page.screenshot(path=str(out/f'p3c-profile-{width}.png'))
             page.keyboard.press('Escape'); expect(panel).to_have_count(0)
@@ -1161,7 +1176,7 @@ def check_world_sound(browser, url, tmp, out):
         expect(toggle).to_be_checked()
         toggle.click()
         expect(toggle).not_to_be_checked()
-        assert audio_log()['closed'] >= 1, audio_log()
+        page.wait_for_function('() => window.__AO_AUDIO_LOG__.closed >= 1')
 
         page.keyboard.press('Escape')
         expect(toggle).to_have_count(0)
@@ -1205,7 +1220,7 @@ def check_shop_by_keyboard(browser, url, tmp, out):
         page.keyboard.type('棒球帽')
         expect(page.get_by_test_id('shop-item')).to_have_count(1)
         press('ArrowDown')
-        assert focused('data-item-id') == 'apparel.head.cap-blue', focused('data-item-id')
+        expect(page.locator(':focus')).to_have_attribute('data-item-id', 'apparel.head.cap-blue')
         assert focused('aria-label') == '蓝色棒球帽，头饰，60 金币，成员钱包付，可以买', focused('aria-label')
         press('Enter')
         expect(page.get_by_test_id('shop-confirm-cancel')).to_be_focused()  # never by itself on a button that spends
@@ -1224,7 +1239,8 @@ def check_shop_by_keyboard(browser, url, tmp, out):
         assert coins() == before - 60, (before, coins())
         press('Enter')
         expect(page.get_by_test_id('shop-result')).to_have_count(0)
-        assert focused('data-item-id') == 'apparel.head.cap-blue' and '已拥有' in focused('aria-label'), focused('aria-label')
+        expect(page.locator(':focus')).to_have_attribute('data-item-id', 'apparel.head.cap-blue')
+        assert '已拥有' in focused('aria-label'), focused('aria-label')
         press('Enter')  # theirs already: nothing to buy
         expect(page.get_by_test_id('shop-confirm')).to_have_count(0)
         # Spread out: the search and what it found stay.
@@ -1257,7 +1273,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
                              'scripts/delivery-fixture.mts', str(port), 'EMPTY', STOP_ON_STDIN], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                             env=fixture_env(tmp))
-    browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking'])
+    browser = slowed(api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking']))
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(12000)
     errors, patches, held, console_errors, world_calls = [], [], [], [], []
@@ -1296,7 +1312,12 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         def saved_title(sid):
             return kernel('GET', '/api/sessions/' + sid)['session']['session']['title']
 
+        def saves(sid, want):
+            """The kernel has this title, as soon as the page's request got there: the page shows it before that."""
+            wait_until(page, lambda: saved_title(sid) == want, ('the kernel does not have the title', want, sid))
+
         # ── 0. World name (B13) on a kernel without world routes: the world UI stays out of sight, quietly ──
+        wait_until(page, lambda: world_calls, 'the page did not ask for the world')
         world_name = page.get_by_test_id('topbar-world-name')
         expect(world_name).to_have_text('AgentFlagship')
         expect(world_name).to_have_attribute('data-source', 'fallback')
@@ -1385,7 +1406,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(box).not_to_have_attribute('aria-invalid', 'true')
         box.press('Enter')
         expect(title).to_have_text(hundred)
-        assert saved_title(active) == hundred
+        saves(active, hundred)
 
         # Blur: an empty box restores the name; a filled one saves.
         page.get_by_test_id('session-rename-header').click()
@@ -1396,7 +1417,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         box = header_editor(); box.fill('失焦也保存')
         page.get_by_test_id('rail-history-button').focus()
         expect(title).to_have_text('失焦也保存')
-        assert saved_title(active) == '失焦也保存'
+        saves(active, '失焦也保存')
 
         # ── Kernel says 400: optimistic title first, then rolled back with a reason ──
         hold['on'] = True
@@ -1442,7 +1463,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         box = page.get_by_test_id('session-title-input-rail'); expect(box).to_be_focused()
         box.fill('左栏改的'); box.press('Enter')
         expect(row).to_contain_text('左栏改的')
-        assert saved_title(side[0]) == '左栏改的'
+        saves(side[0], '左栏改的')
         expect(title).to_have_text('又在别处改了')  # the open conversation is untouched
         # Enter hands focus back to the row's pencil (next animation frame); wait for that before moving it.
         expect(page.locator('#session-rename-rail-' + side[0])).to_be_focused()
@@ -1468,7 +1489,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         box.press('Enter')
         expect(drawer_row).to_contain_text('抽屉改的')
         expect(rail_row(side[1])).to_contain_text('抽屉改的')
-        assert saved_title(side[1]) == '抽屉改的'
+        saves(side[1], '抽屉改的')
         expect(title).to_have_text('又在别处改了')  # renaming in the drawer did not switch conversations
         page.get_by_role('button', name='关闭历史抽屉').click()
 
@@ -1481,7 +1502,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(box).to_have_value('又在别处改了')
         box.fill(LONG); box.press('Enter')
         expect(title).to_have_text(LONG)
-        assert saved_title(active) == LONG
+        saves(active, LONG)
         kernel('PATCH', '/api/sessions/' + side[0], {'title': LONG + '甲'})
         expect(rail_row(side[0])).to_contain_text(LONG[:10])
 
@@ -1506,11 +1527,13 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         for width in (1024, 1440, 1920):
             page.set_viewport_size({'width': width, 'height': 900})
             page.wait_for_timeout(300)
+            still(page, '[data-testid=conversation-header]', '[data-testid=conversation-title]', '[data-testid=left-space-rail]')
             check_layout(str(width))
             page.screenshot(path=str(out/f'rename-long-{width}.png'))
         page.set_viewport_size({'width': 1440, 'height': 900})
         page.get_by_test_id('view-tab-split').click()
         page.wait_for_timeout(600)
+        still(page, '[data-testid=conversation-header]', '[data-testid=conversation-title]', '[data-testid=left-space-rail]')
         check_layout('split-1440')
         page.get_by_test_id('session-rename-header').focus()
         page.keyboard.press('Enter')

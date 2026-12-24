@@ -13,7 +13,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::publish::{
-    AGAIN, AWAY, EARLIER, Fate, Place, Theirs, also, blocking, failed, half, not_back, onto, settle_journals, still, tell, text,
+    AGAIN, AWAY, EARLIER, FREE, Fate, Place, Theirs, also, blocking, failed, half, not_back, onto, settle_journals, still, tell, text,
     unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
 };
 use super::registry::{self, LocalProject};
@@ -69,7 +69,7 @@ pub(super) fn stuck(fates: &HashMap<String, Fate>) -> Option<String> {
     let what = match (away, broken, held) {
         (Some(left), ..) => format!("{AWAY}，程序没有动任何文件。{}请先把文件夹放回原来的位置。", half(&left)),
         (None, broken, Some(left)) => {
-            format!("{}{}请关掉正在用这些文件的程序后再试。", half(&broken.unwrap_or_default()), not_back(&left))
+            format!("{}{}{FREE}然后再试一次。", half(&broken.unwrap_or_default()), not_back(&left))
         }
         (None, Some(left), None) => format!("{}请再试一次。", half(&left)),
         (None, None, None) => return None,
@@ -220,7 +220,7 @@ fn given_up_halfway(record: Value, left: &[String], held: bool) -> Value {
     let id = text(&record, "id").to_string();
     let which = match (left.is_empty(), held) {
         (true, _) => "有的文件可能已经写进去了。".to_string(),
-        (false, true) => format!("{}请关掉正在用这些文件的程序；", not_back(left)),
+        (false, true) => format!("{}{FREE}", not_back(left)),
         (false, false) => half(left),
     };
     let mut record = onto(record, unfinished_stuck(&id, left));

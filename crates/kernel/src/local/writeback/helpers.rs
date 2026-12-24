@@ -153,7 +153,9 @@ pub(super) fn stage_file(src_img: &Path, dst: &Path, orig_mode: Option<u32>, tar
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = match orig_mode {
-            Some(m) => apply_exec_bit(m, target_mode),
+            // Whatever became of the user's file since it was looked at, this one is ours to read again:
+            // one that cannot be read is never removed, and keeps the journal open for ever.
+            Some(m) => apply_exec_bit(m, target_mode) | 0o400,
             None => {
                 if target_mode == MODE_EXEC {
                     0o755

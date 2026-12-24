@@ -11,7 +11,7 @@ use super::local_run_tests::Fixture;
 use super::local_settle_tests::cut;
 use crate::local::journal;
 use crate::local::writeback::{CrashPoint, TestHooks};
-use crate::util::Unreadable;
+use crate::util::{NoRight, Unreadable};
 
 /// Two files, written in this order.
 const FIRST: &str = "别的.txt";
@@ -364,7 +364,8 @@ async fn a_start_does_not_give_up_a_write_back_for_a_file_that_cannot_be_read() 
 }
 
 // Held before anything was written, or right before its turn: told as open in another program, never as
-// changed, for which the user would be asked to give their version up.
+// changed, for which the user would be asked to give their version up. Unix has no such lock: there the
+// file is one without any right, and what is told is that.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_another_program_holds_is_not_a_conflict() {
     for early in [true, false] {
@@ -390,9 +391,57 @@ async fn a_file_another_program_holds_is_not_a_conflict() {
         f.faults(TestHooks::default());
         *held.lock().unwrap() = None;
         let record = f.run(RUN).await.unwrap()["writeBack"].clone();
-        assert_eq!((&record["state"], &record["busy"]), (&json!("busy"), &json!([SECOND])), "{early}: {record}");
+        if cfg!(windows) {
+            assert_eq!((&record["state"], &record["busy"]), (&json!("busy"), &json!([SECOND])), "{early}: {record}");
+        } else {
+            told_as_no_right(&record, early);
+        }
         assert!(!refused.message.contains("你也改了它"), "{early}: {}", refused.message);
         assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "{early}");
+        f.finished().await;
+    }
+}
+
+fn told_as_no_right(record: &Value, early: bool) {
+    let said = record["message"].as_str().unwrap();
+    assert_eq!((&record["state"], record.get("busy"), record.get("conflicts")), (&json!("failed"), None, None), "{early}: {record}");
+    assert!(said.starts_with("没有写回，你的文件夹保持原样。你没有读取“说明.txt”的权限"), "{early}: {said}");
+    assert!(said.contains("请先加上你自己的读取和写入权限"), "{early}: {said}");
+    assert!(!said.contains("只读") && !said.contains("其他程序") && !said.contains("改过"), "{early}: {said}");
+}
+
+// Without the right to read it, before anything was written or right before its turn: neither read-only
+// nor open anywhere, and nothing of the write-back stays behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_the_user_may_not_read_is_told_as_that() {
+    for early in [true, false] {
+        let f = Fixture::new(&format!("l6-no-right-{early}")).await;
+        let before = contents(&f.user);
+        f.delivered(two).await;
+        let denied: Arc<Mutex<Option<NoRight>>> = Arc::default();
+        if early {
+            *denied.lock().unwrap() = Some(NoRight::new(&f.user.join(SECOND)));
+        } else {
+            let (keep, second) = (denied.clone(), f.user.join(SECOND));
+            f.faults(TestHooks {
+                before_move_aside: Some(Arc::new(move |k, _| {
+                    let mut keep = keep.lock().unwrap();
+                    if k == 0 && keep.is_none() {
+                        *keep = Some(NoRight::new(&second));
+                    }
+                })),
+                ..Default::default()
+            });
+        }
+        let refused = f.click("publish").await.unwrap_err();
+        f.faults(TestHooks::default());
+        assert!(denied.lock().unwrap().take().is_some(), "{early}: the right was never taken away");
+        let record = f.run(RUN).await.unwrap()["writeBack"].clone();
+        told_as_no_right(&record, early);
+        assert_eq!(refused.code, Some("WRITEBACK_FAILED"), "{early}: {}", refused.message);
+        assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "{early}");
+        f.click("publish").await.unwrap();
+        assert_eq!(read(f.user.join(SECOND)), "成员写的二\r\n", "{early}");
         f.finished().await;
     }
 }
