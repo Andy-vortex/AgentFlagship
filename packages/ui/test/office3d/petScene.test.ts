@@ -6,12 +6,13 @@ import { readFileSync } from 'node:fs';
 import test, { type TestContext } from 'node:test';
 import { createElement } from 'react';
 import * as THREE from 'three';
-import type { OwnedItem, WorldCatalog } from '@agent-office/shared';
+import type { LedgerEntry, OwnedItem, WorldCatalog } from '@agent-office/shared';
 import { mountScene } from '../fixtures/mountScene.ts';
 import { IDLE_SLOT_MS } from '../../src/office3d/logic/idle.ts';
+import type { FurnitureRow } from '../../src/office3d/logic/companyFurniture.ts';
 import { planOffice } from '../../src/office3d/logic/officePlan.ts';
 import { localDay } from '../../src/office3d/logic/petRoster.ts';
-import { PET_REGISTRY, petCorner, petFloor, petGoals, petHomes, type Pet, type PetGoal, type PetKind, type PetPerson } from '../../src/office3d/logic/pets.ts';
+import { PAYDAY_MS, PET_REGISTRY, onFloor, petCorner, petFloor, petGoals, petHomes, type Pet, type PetGoal, type PetKind, type PetPerson } from '../../src/office3d/logic/pets.ts';
 import { onStroke } from '../../src/office3d/logic/petStroke.ts';
 import type { PetAnchor, PetsProps } from '../../src/office3d/scene/Pets.tsx';
 
@@ -168,6 +169,63 @@ test('the hook hands on who is mad about pets: pets go to them first', async t =
   assert.ok(goals.some(g => g.person === lover && g.why === 'follow' && g.loved), JSON.stringify(goals.map(g => g.name)));
   await mounted.render(createElement(Probe, { who: new Set<string>() }));
   assert.ok(goals.length === 4 && goals.every(g => !g.loved));
+});
+
+test('the hook hears of a salary: a pet runs its lap round whoever was paid, until the news is old', async t => {
+  pageAt(t, T0 + 1000);
+  owns(t, ['orange-cat', 'corgi'], T0 - 40 * 86_400_000);
+  let goals: PetGoal[] = [];
+  const Probe = () => {
+    goals = [...usePets(layout.plan, [], people, true).goals.values()];
+    return null;
+  };
+  const mounted = await mountScene(createElement(Probe));
+  after(t, () => mounted.unmount());
+  const { act } = await import('@react-three/fiber');
+  const laps = () => goals.filter(g => g.why === 'payday').map(g => ({ who: g.person, lap: !!g.round }));
+  const news = (id: number, kind: LedgerEntry['kind'], agentId: string) => act(async () => useWorldStore.getState().receiveEvent({
+    type: 'LEDGER_APPENDED', entries: [{ id, kind, createdAt: T0, agentId, memberDelta: 10, treasuryDelta: 0 } as LedgerEntry], balances: { treasury: 0, members: {} },
+  }));
+  assert.deepEqual(laps(), []);
+  await news(900_001, 'purchase', 'm3');
+  assert.deepEqual(laps(), [], 'bought something: no payday');
+  await news(900_002, 'salary', 'm3');
+  assert.ok(laps().length > 0, `nobody runs round m3: ${JSON.stringify(goals.map(g => g.name))}`);
+  assert.deepEqual(laps(), laps().map(() => ({ who: 'm3', lap: true })));
+  await act(async () => { t.mock.timers.tick(PAYDAY_MS + 1000); });
+  assert.deepEqual(laps(), [], 'the news is old');
+});
+
+test('furniture the company put out is in the way of pets, a rug is not', async t => {
+  pageAt(t, T0 + 1000);
+  owns(t, ['orange-cat', 'goldfish', 'corgi'], T0 - 40 * 86_400_000);
+  let now!: ReturnType<typeof usePets>;
+  const Probe = ({ rows }: { rows: readonly FurnitureRow[] }) => { now = usePets(layout.plan, rows, people, true); return null; };
+  const mounted = await mountScene(createElement(Probe, { rows: [] }));
+  after(t, () => mounted.unmount());
+  const { origin, cell } = layout.plan;
+  const home = now.homes.get('own-0-orange-cat')!;
+  // Two cells by two, right where the cat's basket was.
+  const [col, row] = [Math.floor((home.x - origin.x) / cell), Math.floor((home.z - origin.z) / cell)];
+  const area = { minX: origin.x + col * cell, minZ: origin.z + row * cell, maxX: origin.x + (col + 2) * cell, maxZ: origin.z + (row + 2) * cell };
+  const put = (id: string, more: Partial<FurnitureRow> = {}): FurnitureRow[] => [{
+    ownedId: 'own-piece', item: CATALOG.items.find(i => i.id === id)!, model: null, footprint: { w: 2, d: 2 }, placement: { ownedId: 'own-piece', col, row, turns: 0 }, problem: null, ...more,
+  }];
+  const open = () => {
+    let n = 0;
+    for (let x = area.minX + 0.1; x < area.maxX; x += 0.2) for (let z = area.minZ + 0.1; z < area.maxZ; z += 0.2) if (onFloor(now.floor, x, z)) n++;
+    return n;
+  };
+  const inside = () => [...now.homes.values(), ...now.goals.values()].filter(p => p.x > area.minX && p.x < area.maxX && p.z > area.minZ && p.z < area.maxZ).length;
+  const free = open();
+  assert.ok(free > 0 && inside() > 0);
+  await mounted.render(createElement(Probe, { rows: put('furniture.kitchen-bar') }));
+  assert.equal(open(), 0, 'pets walk through it');
+  assert.equal(inside(), 0, 'and lie in it');
+  for (const rows of [put('furniture.rug-round'), put('furniture.kitchen-bar', { placement: null }), put('furniture.kitchen-bar', { problem: 'blocked' })]) {
+    await mounted.render(createElement(Probe, { rows }));
+    assert.equal(open(), free);
+  }
 });
 
 test('the room shows who is out today and nobody who rests, the same as the shop says', async t => {
