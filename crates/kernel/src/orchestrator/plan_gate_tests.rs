@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::budget::{Budget, Limits};
 use super::complexity::{self, Level};
-use super::plan_gate_fixture::{GOAL, IDLE, LEAD, NAMED, NOBODY, Office, STAFF, answer, every_entrance, plan};
+use super::plan_gate_fixture_tests::{GOAL, IDLE, LEAD, NAMED, NOBODY, Office, STAFF, answer, every_entrance, plan};
 use super::planner::{DraftError, PlanInput, build_draft};
 use super::{plan_gate, plans, routing, runs, store};
 use crate::org::effective::Applied;
@@ -522,7 +522,7 @@ fn every_place_a_supervisor_acts_is_known() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     walk(&src, &src, &mut files);
-    files.retain(|(name, _)| !name.ends_with("tests.rs") && !name.ends_with("fixture.rs"));
+    files.retain(|(name, _)| !name.ends_with("tests.rs"));
     files.sort_unstable();
     let places = |pattern: &str| -> Vec<(&str, usize)> {
         let pattern = regex::Regex::new(pattern).unwrap();

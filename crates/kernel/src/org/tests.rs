@@ -681,7 +681,7 @@ fn nothing_else_reads_the_organization_yet() {
     const READERS: [&str; 9] = [
         "db.rs",
         "orchestrator/plan_gate.rs", // R4: P1 before and during planning, the preview's list
-        "orchestrator/plan_gate_fixture.rs",
+        "orchestrator/plan_gate_fixture_tests.rs",
         "orchestrator/plan_gate_tests.rs",
         "orchestrator/planner.rs", // R4: the list a plan may use, who stands in as its planner
         "orchestrator/plans.rs",   // R4: who may be routed to as the planner
