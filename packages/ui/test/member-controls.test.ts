@@ -143,14 +143,14 @@ test('paused is what the kernel says, not what was pressed; the button resumes t
 test('the receipt of the run does not call a paused member at work', async () => {
   const item = { sessionId: 's', runId: 'r', revision: 1, reason: 'ACTIVE', execution: 'working', review: 'waiting', integration: 'none', completed: 0, total: 1, authorized: [], verified: [], canCheck: false, attention: false };
   const words = () => tid('delivery-card').textContent;
-  useOfficeStore.setState({ activeSession: session, threads: [{ ...thread, runId: 'r' }] });
+  useOfficeStore.setState({ activeSession: session, threads: [thread] });
   app.render(h(DeliveryCard, { item }));
   await settle();
   assert.match(words(), /成员正在工作.*执行进行中/);
-  await told({ runId: 'r', paused: true });
+  await told({ paused: true });
   assert.match(words(), /成员已暂停.*执行已暂停.*恢复后接着做/);
   assert.doesNotMatch(words(), /正在工作|进行中/);
-  await told({ runId: 'r' });
+  await told();
   assert.match(words(), /成员正在工作.*执行进行中/);
 });
 

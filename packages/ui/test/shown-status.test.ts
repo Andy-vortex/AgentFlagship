@@ -84,7 +84,9 @@ test('the receipt of a run: paused when whoever is at it is, not while somebody 
   const paused = thread({ paused: true });
   assert.deepEqual([
     [paused], [paused, thread({ id: 't2', status: 'PENDING' })], [paused, thread({ id: 't2' })], [thread()], [], [thread({ paused: true, status: 'DONE' })], [thread({ paused: true, runId: 'other' })],
-  ].map((threads) => isRunPaused('r', threads)), [true, true, false, false, false, false, false]);
+      // As the kernel sends them, without the run.
+    [thread({ paused: true, runId: undefined })], [thread({ paused: true, runId: undefined }), thread({ id: 't2', runId: undefined })], [thread({ paused: true, runId: undefined, sessionId: 'other' })],
+  ].map((threads) => isRunPaused({ sessionId: 's', runId: 'r' }, threads)), [true, true, false, false, false, false, false, true, false, false]);
 });
 
 test('how long: minutes and seconds, hours when there are any, never less than nothing', () => {

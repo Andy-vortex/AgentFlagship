@@ -19,8 +19,9 @@ export const isAtWork = (t: Pick<ThreadNode, 'status' | 'paused'>): boolean => A
 export const isPaused = (t: Pick<ThreadNode, 'status' | 'paused'>): boolean => shownStatus(t) === 'PAUSED';
 
 /** A run in which nobody goes on because whoever is at it is paused. */
-export function isRunPaused(runId: string, threads: readonly ThreadNode[]): boolean {
-  const own = threads.filter((t) => t.runId === runId);
+export function isRunPaused({ sessionId, runId }: { sessionId: string; runId: string }, threads: readonly ThreadNode[]): boolean {
+  // The kernel does not name the run of a thread: then nobody of the whole conversation may go on.
+  const own = threads.filter((t) => (t.runId ? t.runId === runId : t.sessionId === sessionId));
   return own.some(isPaused) && !own.some(isAtWork);
 }
 

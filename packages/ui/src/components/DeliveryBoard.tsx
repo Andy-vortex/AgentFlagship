@@ -148,7 +148,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const [note,setNote] = useState('');
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
   const openSettings = useOfficeStore(s=>s.openSettings);
-  const paused = useOfficeStore(s=>d.execution==='working' && isRunPaused(d.runId,s.threads));
+  const paused = useOfficeStore(s=>d.execution==='working' && isRunPaused(d,s.threads));
   const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : paused && d.reason==='ACTIVE' ? ['成员已暂停','恢复后接着做，结果回传后再验收。'] : copy[d.reason];
   const configure = d.quality?.state!=='conflict' && ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
   const organize = d.quality?.state!=='conflict' && ['REVIEW_NOT_PERMITTED','REVIEW_RANK'].includes(d.reason);
