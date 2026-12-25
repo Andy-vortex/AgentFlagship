@@ -198,6 +198,29 @@ describe('pausing a worker', () => {
     assert.deepEqual(ev.invalid.map(e => e.message), []);
   });
 
+  // No page is there for a while, and the one that comes back asks for all that it missed.
+  it('a paused worker stays so when the page goes away and comes back', { timeout: 180_000 }, async t => {
+    const w = await working(t, 'page');
+    const { paused, pausedAt } = (await w.act('pause')).body.thread;
+    assert.equal(paused, true);
+    await w.standsStill();
+    const at = w.sizes();
+    await w.ev.close();
+    await w.standsStill();
+    const back = await w.k.ws<any>();
+    back.send({ type: 'SUBSCRIBE_SESSION', sessionId: w.sid, resume: true });
+    const { detail } = await back.waitFor('SESSION_RESUMED');
+    const told = detail.session.threads.find((x: any) => x.id === w.tid);
+    assert.deepEqual([told.paused, told.pausedAt], [true, pausedAt], 'the same pause');
+    await w.standsStill();
+    assert.deepEqual(w.sizes(), at, 'it ran while the page was away or came back' + kernelLogTail(w.k));
+    assert.ok(!('paused' in (await w.act('resume')).body.thread));
+    await until(() => w.sizes().every((n, i) => n > at[i]), 'it goes on once it is resumed', 60_000);
+    assert.equal((await w.act('abort')).status, 200);
+    for (const p of w.probes) await waitForProcessGone(identityOf(p), 'what it started, after its end', 60_000);
+    assert.deepEqual([...w.ev.invalid, ...back.invalid].map(e => e.message), []);
+  });
+
   it('全部停止 ends a paused worker as it stands', { timeout: 180_000 }, async t => {
     const w = await working(t, 'all');
     assert.equal((await w.act('pause')).body.thread.paused, true);
