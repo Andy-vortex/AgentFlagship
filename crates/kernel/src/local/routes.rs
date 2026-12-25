@@ -140,6 +140,14 @@ async fn unsupported(state: &Shared, path: &Path) -> ApiResult<Option<String>> {
     .map_err(|e| ApiError::internal(e.to_string()))
 }
 
+/// What the API and the cards call a folder of this kind.
+pub fn kind_name(kind: &ProjectKind) -> &'static str {
+    match kind {
+        ProjectKind::Git { .. } => "git",
+        ProjectKind::LocalFolder(_) | ProjectKind::Unregistered => work::LOCAL_FOLDER,
+    }
+}
+
 /// `POST /api/local-projects/inspect` → `LocalFolderInspection`. Writes nothing.
 async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
     let request = object(&headers, body).await?;
@@ -151,14 +159,11 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
     let mut kind = "unsupported";
     if reason.is_none() {
         let asked = path.clone();
-        kind = match state.db.call(move |conn| Ok(super::classify(conn, &asked)?)).await? {
-            ProjectKind::Git { .. } => "git",
-            ProjectKind::LocalFolder(row) => {
-                project = Some(view::project(&row, &jobs::live(&row.id)));
-                "localFolder"
-            }
-            ProjectKind::Unregistered => "localFolder",
-        };
+        let found = state.db.call(move |conn| Ok(super::classify(conn, &asked)?)).await?;
+        kind = kind_name(&found);
+        if let ProjectKind::LocalFolder(row) = &found {
+            project = Some(view::project(row, &jobs::live(&row.id)));
+        }
     }
     let git = git(&state).await;
     // A network drive that does not answer must not hold up the other requests.

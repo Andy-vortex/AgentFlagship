@@ -14,8 +14,9 @@ use sha2::{Digest, Sha256};
 use super::lineup::{Crew, Next};
 use super::{approve, store};
 use crate::error::{ApiError, ApiResult};
+use crate::local::routes::kind_name;
 use crate::local::volume::{self, Volume};
-use crate::local::work::{self, LOCAL_FOLDER};
+use crate::local::work;
 use crate::local::{ProjectKind, classify, publish};
 use crate::server::{AppState, Shared};
 use crate::{repo, util};
@@ -100,11 +101,12 @@ fn folder(conn: &Connection, workspace: &str, disk: Option<&Volume>) -> ApiResul
     let (kind, project) = if !std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
         ("unsupported", Value::Null)
     } else {
-        match classify(conn, path)? {
-            ProjectKind::Git { .. } => ("git", Value::Null),
-            ProjectKind::LocalFolder(row) => (LOCAL_FOLDER, json!({"id": row.id, "path": row.root_path.to_string_lossy()})),
-            ProjectKind::Unregistered => (LOCAL_FOLDER, Value::Null),
-        }
+        let found = classify(conn, path)?;
+        let project = match &found {
+            ProjectKind::LocalFolder(row) => json!({"id": row.id, "path": row.root_path.to_string_lossy()}),
+            ProjectKind::Git { .. } | ProjectKind::Unregistered => Value::Null,
+        };
+        (kind_name(&found), project)
     };
     let unknown = Volume { file_system: None, write_back: volume::WriteBack::Unknown, free_bytes: None };
     let disk = disk.filter(|_| !project.is_null()).unwrap_or(&unknown);
