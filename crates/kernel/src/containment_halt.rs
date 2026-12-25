@@ -125,7 +125,11 @@ impl Contained {
         }
         // The group at once, then everyone, until nobody new turns up and all of them stand.
         self.leader.signal_group(contain::posix::Signal::Stop).map_err(|e| e.to_string())?;
-        match contain::posix::stop_members(&self.claim())? {
+        #[cfg(target_os = "macos")]
+        let stopped = contain::posix::stop_members_with(&self.claim(), &self.lineage)?;
+        #[cfg(not(target_os = "macos"))]
+        let stopped = contain::posix::stop_members(&self.claim())?;
+        match stopped {
             0 => Err("没有找到它的进程".into()),
             _ => Ok(()),
         }
@@ -139,7 +143,7 @@ impl Contained {
         }
         let signal = contain::posix::Signal::Cont;
         // Who stands starts nobody: one look at the table is all of them.
-        let (members, _) = contain::posix::members(&self.claim()).map_err(|e| e.to_string())?;
+        let (members, _) = self.members().map_err(|e| e.to_string())?;
         let ids: Vec<_> = members.iter().map(|m| m.id).collect();
         let group = self.leader.signal_group(signal).map_err(|e| e.to_string())?;
         match contain::posix::signal_all(&ids, signal) {

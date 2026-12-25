@@ -12,7 +12,7 @@
 //!    terminal reaches the whole foreground group, and the shim must survive it);
 //! 3. on Linux becomes a child subreaper, so every orphaned descendant of the CLI is re-parented
 //!    to it (macOS has no subreaper; there the shim finds members by subtree, process group,
-//!    session and environment token);
+//!    session, environment token and recorded descent);
 //! 4. connects to the kernel (5 s, every 50 ms), sends `hello` with
 //!    [`crate::common::protocol::PROTOCOL_VERSION`], waits
 //!    for `go` (5 s); any failure ends it with exit code 125 and one line on standard error, and
@@ -93,6 +93,8 @@ mod unix {
     };
     #[cfg(target_os = "macos")]
     use crate::common::{StartTime, Token};
+    #[cfg(target_os = "macos")]
+    use crate::macos::Lineage;
     use crate::posix::control::Address;
     use crate::posix::process_table;
     use crate::posix::{ExitInfo, Signal, children_first, signal_all, stands, stop_within_limit};
@@ -183,6 +185,9 @@ mod unix {
         }
         #[cfg(target_os = "macos")]
         let not_before = start_time(own_pid()).ok().flatten();
+        // Before the CLI: everything that runs now is not a descendant of this process.
+        #[cfg(target_os = "macos")]
+        let lineage = Lineage::before_start();
         let mut shim = Shim {
             link,
             cli: None,
@@ -191,9 +196,13 @@ mod unix {
             token: args.token,
             #[cfg(target_os = "macos")]
             not_before,
+            #[cfg(target_os = "macos")]
+            lineage,
         };
         match cmd.spawn() {
             Ok(child) => {
+                #[cfg(target_os = "macos")]
+                shim.lineage.follow(own_pid());
                 // Reaped below with waitpid(-1); std's `Child` never reaps on drop.
                 shim.cli = Some(child.id());
                 if args.stdio == ShimStdio::Pipes {
@@ -201,6 +210,11 @@ mod unix {
                 }
             }
             Err(e) => {
+                // std's `spawn` (fork and exec, because of `pre_exec`) fails only when there was no
+                // fork, or when the forked child reported that it could not exec and has been
+                // reaped. That child ran nothing but the closure above.
+                #[cfg(target_os = "macos")]
+                shim.lineage.never_started();
                 say(&format!("cannot start {}: {e}", args.program.to_string_lossy()));
                 if args.stdio == ShimStdio::Pipes {
                     release_stdio();
@@ -330,6 +344,8 @@ mod unix {
         token: Token,
         #[cfg(target_os = "macos")]
         not_before: Option<StartTime>,
+        #[cfg(target_os = "macos")]
+        lineage: Lineage,
     }
 
     impl Shim {
@@ -346,14 +362,15 @@ mod unix {
         }
 
         /// The live members belonging to this shim on macOS (the shim itself excluded): live
-        /// descendants, same process group, same session, and any same-user process carrying this
-        /// shim's token that started no earlier than the shim (catches `setsid` / double-forked
-        /// descendants reparented to PID 1).
+        /// descendants, same process group, same session, and any same-user process that started no
+        /// earlier than the shim and carries this shim's token (catches `setsid` / double-forked
+        /// descendants reparented to PID 1) or is known to descend from the shim
+        /// ([`crate::macos::Lineage`]; programs that dropped the token, and the system's own, whose
+        /// environment is withheld with System Integrity Protection on).
         ///
-        /// If a same-user non-zombie process starting at or after `not_before` outside the
-        /// already-claimed subtree/group/session fails `KERN_PROCARGS2` reading (for example during
-        /// an `execve` transition), the scan is marked incomplete so `drain()` keeps polling and
-        /// never falsely reports `drained: true`.
+        /// If such a process has no token, or its environment is not given, and nothing is known
+        /// about its descent, the scan is marked incomplete so `drain()` keeps polling and never falsely
+        /// reports `drained: true`; the process is not signalled.
         #[cfg(target_os = "macos")]
         fn read_subtree(&self) -> io::Result<Reading> {
             let me = own_pid();
@@ -364,15 +381,19 @@ mod unix {
                 .iter()
                 .map(|e| ScanEntry { pid: e.pid, ppid: e.ppid, pgid: e.pgid, sid: e.sid, uid: e.uid, start: e.start, zombie: e.zombie })
                 .collect();
-            let scan = scan_macos_subtree(&entries, table.unreadable, me, uid, self.token, self.not_before, |pid| match read_token(pid) {
-                Ok(Some(t)) => TokenRead::Token(t),
-                Ok(None) => TokenRead::NoToken,
-                Err(err) if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH) => TokenRead::Gone,
-                Err(_) => TokenRead::Error,
-            });
+            let scan = scan_macos_subtree(
+                &entries,
+                table.unreadable,
+                me,
+                uid,
+                self.token,
+                self.not_before,
+                |pid| TokenRead::from_result(read_token(pid)),
+                &mut self.lineage.after_table(),
+            );
             let stopped: std::collections::HashSet<Pid> =
                 table.entries.iter().filter(|e| stands(e, &table.entries)).map(|e| e.pid).collect();
-            Ok(Reading { members: scan.members.into_iter().map(|id| (id, stopped.contains(&id.pid))).collect(), complete: scan.complete })
+            Ok(scan.reading(&stopped))
         }
 
         /// The live members of the subtree and whether they are all of it.

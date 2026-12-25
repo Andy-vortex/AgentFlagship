@@ -403,6 +403,35 @@ async fn a_natural_exit_ends_a_setsid_writer_before_the_exit() {
     descendants_are_gone_at_the_exit("t10", "setsid,same").await;
 }
 
+/// CT1: the same for one of the system's own programs, whose environment macOS withholds with
+/// System Integrity Protection on (then descent finds it, not the token). `sleep` ends on its own
+/// long after the confirmation would have been given up.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_natural_exit_ends_a_setsid_system_program_before_the_exit() {
+    let dir = crate::util::test_dir("pty-system-program");
+    let pid_file = dir.join("sleep.pid");
+    let script = "const fs=require('fs'),cp=require('child_process');\
+                  const c=cp.spawn('/bin/sleep',['300'],{detached:true,stdio:'ignore'});c.unref();\
+                  fs.writeFileSync(process.argv[1]+'.tmp',String(c.pid));fs.renameSync(process.argv[1]+'.tmp',process.argv[1]);\
+                  const t=setInterval(()=>{if(fs.existsSync(process.argv[1]+'.go')){clearInterval(t);process.exit(0)}},20)";
+    let (manager, _, _, _) = manager();
+    let (_, watched) = manager.create_watched(node("t13", script, &[&pid_file.to_string_lossy()])).unwrap();
+    let read = || std::fs::read_to_string(&pid_file).ok().and_then(|t| t.parse::<u32>().ok());
+    if !until(Duration::from_secs(30), || read().is_some()).await {
+        manager.stop("t13").await;
+        panic!("the stand-in did not start: {}", manager.scrollback("t13").unwrap_or_default());
+    }
+    let tracked = Tracked::take(&[read().unwrap()]);
+    std::fs::write(dir.join("sleep.pid.go"), "").unwrap();
+    let (exit, out) = watched.wait().await;
+    let survivors = survivors_at_exit(&tracked).await;
+    tracked.end();
+    assert_eq!(exit.code, Some(0), "{out}");
+    assert!(!exit.abandoned, "confirmed, not abandoned: {exit:?}");
+    assert!(survivors.is_empty(), "alive at the exit: {survivors:?}; {exit:?}");
+}
+
 /// Design 5: pause and resume reach the tree only while the leader runs.
 #[tokio::test]
 async fn pause_and_resume_reach_the_tree_only_while_the_leader_runs() {
