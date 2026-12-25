@@ -96,6 +96,8 @@ interface Tween {
   underway: boolean;
   /** What the camera shows once the move is done. */
   focus: CameraFocus;
+  /** CameraReport.view of the view it was reckoned for. */
+  view: string;
 }
 
 /** What the camera shows after a move, for the view's `data-camera-*` attributes and tests. */
@@ -105,6 +107,11 @@ export interface CameraReport {
   x: number;
   z: number;
   distance: number;
+  /**
+   * The view this was reckoned for: its size and the height the toolbar covers, as in `1440x900+58`. After a resize it stays
+   * the old one until the camera has arrived for the new size, also when it then shows the same as before.
+   */
+  view: string;
 }
 
 interface CameraRigProps {
@@ -145,9 +152,11 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
   const inset = Math.max(0, Math.min(insetRight, size.width * 0.5));
   const top = Math.max(0, Math.min(insetTop, size.height * 0.5));
 
-  const tell = (controls: OrbitControls, focus: CameraFocus) => {
+  const viewNow = `${Math.round(size.width)}x${Math.round(size.height)}+${Math.round(top)}`;
+  const tell = (controls: OrbitControls, focus: CameraFocus, view = viewNow) => {
     report.current?.({
       focus,
+      view,
       x: Math.round(controls.target.x * 100) / 100,
       z: Math.round(controls.target.z * 100) / 100,
       distance: Math.round(camera.position.distanceTo(controls.target) * 100) / 100,
@@ -196,7 +205,7 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
       tell(controls, focus);
       return;
     }
-    tween.current = { fromTarget: controls.target.clone(), toTarget: target, fromPos: camera.position.clone(), toPos: pos, t: 0, seconds, underway: false, focus };
+    tween.current = { fromTarget: controls.target.clone(), toTarget: target, fromPos: camera.position.clone(), toPos: pos, t: 0, seconds, underway: false, focus, view: viewNow };
     runtime.setMoving('camera', true);
     invalidate();
   };
@@ -364,7 +373,7 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
       camera.position.lerpVectors(tw.fromPos, tw.toPos, k);
       if (tw.t >= 1) {
         tween.current = null;
-        tell(controls, tw.focus);
+        tell(controls, tw.focus, tw.view);
       }
     }
     const changed = controls.update();

@@ -35,7 +35,7 @@ async function atTheBoard(t: TestContext) {
   assert.equal(reports.at(-1)!.focus, 'board');
   assert.ok(board.distanceTo(home) > 1);
   return {
-    camera, home, board, reports, send: mounted.send,
+    camera, home, board, reports, send: mounted.send, resize: mounted.resize,
     frame: (seconds: number) => mounted.play(seconds, seconds),
     goHome: () => mounted.render(rig(1, 1)),
   };
@@ -119,4 +119,30 @@ test('a click during a glide holds it up, and it goes on from there, with a fram
   await v.frame(0.7);
   assert.equal(v.reports.at(-1)!.focus, 'home');
   assert.ok(v.camera.position.distanceTo(v.home) < 1e-9);
+});
+
+test('after a resize the camera says it is there for the new size only once it is', async t => {
+  const v = await atTheBoard(t);
+  await v.goHome();
+  for (let n = 0; n < 3; n++) await v.frame(0.7);
+  const said = () => v.reports.at(-1)!;
+  assert.equal(said().view, '1000x700+58');
+  // Wider only: the height decides how far away the camera is, so it goes nowhere and everything else it says is the same.
+  const before = { ...said() };
+  await v.resize(1400, 700);
+  await v.frame(0.02);
+  await v.frame(0.3);
+  assert.equal(said().view, '1000x700+58', 'said while it is under way');
+  await v.frame(0.7);
+  assert.deepEqual(said(), { ...before, view: '1400x700+58' });
+  // And where it has to go somewhere.
+  const from = v.camera.position.clone();
+  await v.resize(500, 700);
+  await v.frame(0.02);
+  await v.frame(0.3);
+  assert.ok(v.camera.position.distanceTo(from) > 0.1);
+  assert.equal(said().view, '1400x700+58', 'said while it is under way');
+  await v.frame(0.7);
+  assert.equal(said().view, '500x700+58');
+  assert.notEqual(said().distance, before.distance);
 });
