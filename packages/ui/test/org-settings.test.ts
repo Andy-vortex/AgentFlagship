@@ -296,6 +296,15 @@ test('wording: a salary factor is typed in one place and ticked in three, and no
     },
     yes: { 'components/org/orgDraft.ts': 8 },
   });
+  // What is told to the kernel as agreed has one source, the yeses of the draft: worked out from the differences, or from
+  // those of a refusal, it would agree in the user's place.
+  const told = files.flatMap((f) => [...readFileSync(new URL(f, src), 'utf8').matchAll(/^.*\bpayChanges\b.*$/gm)].map(([line]) => `${f}: ${line.trim()}`))
+    .filter((line) => !line.startsWith('org/fakeServer.ts'));
+  assert.deepEqual(told, [
+    'components/org/orgDraft.ts: const payChanges = payChangesOf(from);',
+    'components/org/orgDraft.ts: ...(payChanges.length ? { payChanges } : {}),',
+    'components/org/orgDraft.ts: const sent = (d: OrgDraft) => JSON.stringify({ ...requestOf(d, false), revision: 0, payChanges: [] });',
+  ]);
   const dir = new URL('../src/components/org/', import.meta.url);
   const pages = readdirSync(dir).map((name) => ({ name, text: readFileSync(new URL(name, dir), 'utf8') }));
   const having = (what: RegExp) => pages.filter((p) => what.test(p.text)).map((p) => p.name).sort();
