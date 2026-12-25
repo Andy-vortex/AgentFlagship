@@ -952,6 +952,11 @@ async fn a_project_whose_commit_cannot_be_read_leaves_the_approval_to_be_given_a
         }
         f.approve("plan_a").await.unwrap();
         assert_eq!(f.run("run_plan_a").await.unwrap()["phase"], "RUNNING", "{scene}");
+        if scene == "lender gone" {
+            // Beside borrowed objects no remark of Git is set aside, one about this computer's settings neither.
+            std::fs::remove_dir_all(&objects).unwrap();
+            std::fs::rename(&lent, &objects).unwrap();
+        }
         f.end().await;
     }
 }

@@ -418,7 +418,13 @@ async fn a_commit_that_cannot_be_read_is_not_one_that_is_missing() {
     let by_name = answers.commit_of(&repo.dir, "side").await;
     assert!(by_name.as_ref().is_err_and(|e| e.ended == Ended::Exited && !e.words.is_empty()), "{by_name:?}");
     // An id is one the kernel has seen here. It is never told as one that was not, with a complaint or without.
-    for (id, words) in [(side, "error: "), (MISSING, "fatal: ")] {
+    // Nor is a remark about the settings of the computer given for what Git said.
+    let odd = repo.plain.join("odd");
+    std::fs::write(&odd, "[core]\n\tfsyncMethod = no-such-method\n").unwrap();
+    let warned = Answers::never_reused().under(&odd);
+    for (answers, id, words) in
+        [(&answers, side, "error: "), (&answers, MISSING, "fatal: "), (&warned, side, "error: "), (&warned, MISSING, "fatal: ")]
+    {
         for got in
             [answers.are_commits(&repo.dir, &[&repo.first, id]).await.map(|_| ()), answers.commit_of(&repo.dir, id).await.map(|_| ())]
         {
@@ -592,7 +598,10 @@ async fn a_history_with_a_hole_does_not_say_what_is_below() {
     assert_eq!(answers.contains(&repo.dir, &top, &repo.first).await, Ok(true));
     std::fs::remove_file(repo.dir.join(".git/objects").join(&repo.second[..2]).join(&repo.second[2..])).unwrap();
     let count = ["rev-list", "--count", "--max-count=1", &repo.first, &format!("^{top}"), "--"];
-    let printed = answers.raw(&repo.dir, &count, None).await;
+    // Without a remark about the settings of this computer.
+    let none = repo.plain.join("none");
+    std::fs::write(&none, "").unwrap();
+    let printed = Answers::never_reused().under(&none).raw(&repo.dir, &count, None).await;
     assert_eq!((printed.ok, printed.stdout.trim(), printed.stderr.as_str()), (true, "1", ""));
     let got = answers.contains(&repo.dir, &top, &repo.first).await;
     assert!(got.is_err(), "{got:?}");

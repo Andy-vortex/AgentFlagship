@@ -79,8 +79,9 @@ pub struct NoAnswer {
 
 impl NoAnswer {
     /// An object the kernel has seen in this project is not found: that says something is wrong, not that it never was.
-    fn lost(id: &str, words: &str) -> NoAnswer {
-        let git = NoAnswer { ended: Ended::Exited, words: words.into() }.words_told();
+    /// `beside` is what Git complained of when it said "missing", `words` what it said when it was first asked.
+    fn lost(id: &str, beside: &str, words: &str) -> NoAnswer {
+        let git = NoAnswer { ended: Ended::Exited, words: format!("{beside}\n{words}").trim().into() }.words_told();
         let said = if git.is_empty() { git } else { format!("（git 的原话：{git}）") };
         let id = id.get(..12).unwrap_or(id);
         NoAnswer { ended: Ended::Lost, words: format!("提交 {id} 以前在这个项目里，现在 git 找不到了{said}") }
@@ -614,7 +615,7 @@ impl Answers {
         // This one prints what is wrong: another type, or "missing".
         let (kinds, out) = self.batch(cwd, &open.iter().map(|(sha, _)| *sha).collect::<Vec<_>>()).await?;
         if let Some(at) = kinds.iter().position(Option::is_none) {
-            return Err(NoAnswer::lost(open[at].0, if out.complaint.is_empty() { &silent.words } else { &out.complaint }));
+            return Err(NoAnswer::lost(open[at].0, &out.complaint, &silent.words));
         }
         if kinds.iter().any(|kind| kind.as_deref() != Some("commit")) { self.no(cwd, &out, false).await } else { Err(silent) }
     }
@@ -635,7 +636,7 @@ impl Answers {
             return match kinds[0].as_deref() {
                 Some("tree" | "blob") => self.no(cwd, &out, None).await,
                 Some(_) => Err(silent),
-                None => Err(NoAnswer::lost(name, if out.complaint.is_empty() { &silent.words } else { &out.complaint })),
+                None => Err(NoAnswer::lost(name, &out.complaint, &silent.words)),
             };
         }
         if self.beside(cwd, &[&spec], HEAD).await? != [None] {

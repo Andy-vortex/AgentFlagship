@@ -157,6 +157,7 @@ Where the Rust kernel (`crates/kernel`) intentionally differs from the frozen Ty
 - **Git answers, known and left as they are** (`crates/kernel/src/worktree_answers.rs`):
   - What the user told Git not to look at is not seen: files marked `assume-unchanged` or `skip-worktree`, files the user's own exclude rules name, and an edit that left both the size and the time of a file as they were. A folder with only such edits counts as clean.
   - A `commit-graph` file with damaged bytes is believed by Git, and so by the kernel.
+  - In a repository that borrows its objects (`objects/info/alternates`), no remark of Git beside a "no" is set aside, because Git also says at every command that it cannot find the lender. If Git there remarks on something else at every command (a setting it does not know), every "no" stays unanswered and the kernel stops with that remark until its cause is gone.
   - A kernel that ended while the candidate of a run was being made does not know what is there (`creatingCandidate`): that run can only be ended, and the plan made again.
   - A project whose refs and logs are all lost, with its commits still among the objects, is told as one without a commit.
   - `git init` of a test repository failed now and then on a loaded Windows machine; the cause was not looked for.
