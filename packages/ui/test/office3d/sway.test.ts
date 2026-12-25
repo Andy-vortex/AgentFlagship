@@ -24,6 +24,8 @@ test('a lean is small, always moving, and different from plant to plant', () => 
 test('in a quarter of the room only the plants move, around where they stand, and only their part is sent again', () => {
   const box = new THREE.BoxGeometry(0.2, 0.6, 0.2).translate(0, 0.3, 0).toNonIndexed();
   box.deleteAttribute('uv');
+  // A baked model has its colours in its corners (instancing.ts bakeModel); the simple version seen from afar reads them.
+  box.setAttribute('color', new THREE.BufferAttribute(new Float32Array(box.getAttribute('position').count * 3).fill(1), 3));
   const at = (x: number) => ({ x, y: 0, z: 1, rotationY: 0 });
   const [g] = mergePieces([
     { id: 'a', model: FURNITURE_MODELS.bookcaseOpen, at: at(1), scale: 1 }, { id: 'b', model: FURNITURE_MODELS.pottedPlant, at: at(2), scale: 1 },

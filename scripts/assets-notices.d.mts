@@ -107,6 +107,7 @@ export interface AssetRegistry {
 
 export const MODELS_DIR: string;
 export const NOTICES_PATH: string;
+export const MODELS_BUDGET_BYTES: number;
 
 export function listFiles(dir: string): string[];
 export function fileFacts(buf: Buffer): AssetFacts;
