@@ -445,11 +445,15 @@ pub(super) fn is_initial_phase(phase: Phase) -> bool {
     matches!(phase, Phase::M0 | Phase::D0 | Phase::A0 | Phase::C0)
 }
 
+/// The journal has it that the op has not begun.
+pub(super) fn is_ahead(op: &JournalOp) -> bool {
+    op.status == OpStatus::Pending && is_initial_phase(op.phase)
+}
+
 /// The write-back may have touched the op number `k`. One that the journal has as not begun can be a
 /// deletion or a change of the mode that is done, if every op before it was begun.
 pub(super) fn is_begun(ops: &[JournalOp], k: usize) -> bool {
-    let untouched = |op: &JournalOp| op.status == OpStatus::Pending && is_initial_phase(op.phase);
-    !untouched(&ops[k]) || (matches!(ops[k].kind, OpKind::Delete | OpKind::Chmod) && !ops[..k].iter().any(untouched))
+    !is_ahead(&ops[k]) || (matches!(ops[k].kind, OpKind::Delete | OpKind::Chmod) && !ops[..k].iter().any(is_ahead))
 }
 
 /// Find the deepest existing ancestor directory for `rel` under `root` ("" for `root` itself).

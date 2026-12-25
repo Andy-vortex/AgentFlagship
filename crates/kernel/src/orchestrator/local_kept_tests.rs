@@ -410,7 +410,13 @@ async fn a_file_another_program_holds_is_not_a_conflict() {
 fn told_as_no_right(record: &Value, early: bool) {
     let said = record["message"].as_str().unwrap();
     assert_eq!((&record["state"], record.get("busy"), record.get("conflicts")), (&json!("failed"), None, None), "{early}: {record}");
-    assert!(said.starts_with("没有写回，你的文件夹保持原样。你没有读取“说明.txt”的权限"), "{early}: {said}");
+    // Right before its turn the first file had been written, and was put back: that is said, and which one it was.
+    let begins = if early {
+        "没有写回，你的文件夹保持原样。"
+    } else {
+        "没有写回。已经写进去的都恢复了原样（别的.txt）。"
+    };
+    assert!(said.starts_with(&format!("{begins}你没有读取“说明.txt”的权限")), "{early}: {said}");
     assert!(said.contains("请先加上你自己的读取和写入权限"), "{early}: {said}");
     assert!(!said.contains("只读") && !said.contains("其他程序") && !said.contains("改过"), "{early}: {said}");
 }
@@ -466,5 +472,51 @@ async fn the_next_click_tells_what_the_last_try_kept() {
     assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("用户写的\n".into(), "第一版\r\n".into()));
     let record = f.run(RUN).await.unwrap()["writeBack"].clone();
     assert_eq!((&record["state"], &record["kept"]), (&json!("conflict"), &json!([FIRST])), "{record}");
+    f.finished().await;
+}
+
+// All the way through a click: while it is written the user deletes the first file, which is written already, and
+// the second one. The first is put back, and that is said, now and later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_was_put_back_in_a_first_try_is_named_at_the_end() {
+    for no_hard_links in [false, true] {
+        let f = Fixture::new(&format!("l5b-again-{no_hard_links}")).await;
+        f.delivered(two).await;
+        let (first, second) = (f.user.join(FIRST), f.user.join(SECOND));
+        f.faults(TestHooks {
+            no_hard_links,
+            ..before_second(move || {
+                std::fs::remove_file(&first).unwrap();
+                std::fs::remove_file(&second).unwrap();
+            })
+        });
+        let refused = f.click("publish").await.unwrap_err().message;
+        f.faults(TestHooks { no_hard_links, ..Default::default() });
+        assert_eq!((read(f.user.join(FIRST)), f.user.join(SECOND).exists(), f.open_journals()), ("别的\n".into(), false, 0));
+        let named = |said: &str| said.contains(FIRST) && said.contains("可以再删一次") && !said.contains("保持原样");
+        assert!(named(&refused), "{refused}");
+        let again = f.click("publish").await.unwrap_err().message;
+        assert!(named(&again), "{again}");
+        f.click("end").await.unwrap();
+        assert!(named(&f.message().await), "{}", f.message().await);
+        f.finished().await;
+    }
+}
+
+// An undo that had changed a file, and changed it back, does not say either that it did nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undo_that_was_taken_back_says_what_it_had_done() {
+    let f = Fixture::new("l5b-undo-back").await;
+    f.delivered(two).await;
+    f.click("publish").await.unwrap();
+    f.faults(TestHooks {
+        fail_attempt: Some(Arc::new(|k, _| (k == 1).then(|| std::io::Error::from_raw_os_error(if cfg!(windows) { 32 } else { 16 })))),
+        ..Default::default()
+    });
+    let refused = f.undo().await.unwrap_err();
+    f.faults(TestHooks::default());
+    assert!(refused.contains("没有撤销。已经换回去的又都恢复了：别的.txt。") && !refused.contains("保持原样"), "{refused}");
+    assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("成员写的一\n".into(), "成员写的二\r\n".into()));
+    f.undo().await.unwrap();
     f.finished().await;
 }

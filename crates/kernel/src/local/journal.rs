@@ -79,6 +79,34 @@ pub(crate) struct End {
     /// It was set aside, and is not there: whoever took the folder away took it along, under this name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_along: Option<String>,
+    /// Temporary files of ours that went the same way, by their paths in the folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strays: Vec<String>,
+}
+
+/// What was beside a file under our names and is not to be seen there any more: another folder may be in the
+/// place of the one that has it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Away {
+    /// The name the user's file had been given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<String>,
+    /// The names of what was ours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub temps: Vec<String>,
+    /// These were there for certain, and nothing here removed them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sure: bool,
+    /// A recovery found the folder missing: whatever is in its place now is another one, or was away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+}
+
+impl Away {
+    fn is_nothing(&self) -> bool {
+        *self == Away::default()
+    }
 }
 
 /// The last state reached in the per-op state machine of 乙.2 第 3 步 (M0–M7, D0–D3, A0–A4, C0–C1),
@@ -160,6 +188,8 @@ pub(crate) struct JournalOp {
     /// `/` at the end: a folder or a link, which is not ours.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<String>,
+    #[serde(default, skip_serializing_if = "Away::is_nothing")]
+    pub away: Away,
     /// The last look, by which the journal was closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<End>,

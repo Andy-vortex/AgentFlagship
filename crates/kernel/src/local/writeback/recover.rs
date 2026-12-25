@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::local::journal::{self, Direction, Journal, JournalState, Mark, OpKind, OpStatus, Phase, blob_id_file};
+use crate::local::journal::{self, Away, Direction, Journal, JournalState, Mark, OpKind, OpStatus, Phase, blob_id_file};
 use crate::orchestrator::git_run;
 
 #[cfg(test)]
@@ -11,7 +11,7 @@ use super::guard::{content, exists, is_apart};
 use super::helpers::{
     check_parents_live, discard_dir, io_err, is_leftover_journal_dir, join_rel, probe_rel, rel_beside, validate_journal_names,
 };
-use super::look::{Run, begun};
+use super::look::{Run, begun, cut_off};
 use super::{JournalCtx, MODE_FILE, Recovered, StepResult, TargetClass, WritebackError, Writer, half_written};
 
 /// What [`Writer::recover_each`] says of a journal nobody can read.
@@ -120,11 +120,15 @@ impl Writer {
             Err(e) => return Err(WritebackError::Journal(format!("cannot resolve journal root: {e}"))),
         };
         let mut ctx = JournalCtx { jdir, real_root: &real_root, journal };
-        let mut run = Run::default();
+        let mut run = Run { found: Some(ctx.journal.state), ..Run::default() };
 
         // Step 0: Clean any registered pre-write hard-link probe files. There is nothing else before `Prepared`.
+        let mut away = Vec::new();
         for probe in ctx.journal.probes.clone() {
-            if check_parents_live(&ctx.journal.root, ctx.real_root, &probe_rel(&probe.dir, "x")).is_err() {
+            let clear = check_parents_live(&ctx.journal.root, ctx.real_root, &probe_rel(&probe.dir, "x")).is_ok();
+            if !clear || !join_rel(&ctx.journal.root, &probe.dir).is_dir() {
+                // They went with the folder, if they were made: that is told.
+                away.push(probe);
                 continue;
             }
             for name in [&probe.dst, &probe.src] {
@@ -134,6 +138,7 @@ impl Writer {
                 }
             }
         }
+        ctx.journal.probes = away;
         if ctx.journal.state == JournalState::Probing || !wanted {
             // From here on it is only taken back.
             ctx.journal.state = JournalState::RollingBack;
@@ -209,12 +214,47 @@ impl Writer {
         Ok(true)
     }
 
+    /// Puts on record what the op had under our names, if none of it is to be seen. With one of them in its place
+    /// the folder is the one it was.
+    fn note_away(&self, ctx: &mut JournalCtx<'_>, k: usize, live: bool, run: &Run) {
+        let there = Writer::folder_there(ctx, k);
+        if there && Writer::names(ctx, k).iter().any(|path| exists(path)) {
+            ctx.journal.ops[k].away = Away::default();
+            return;
+        }
+        let state = run.found.unwrap_or(ctx.journal.state);
+        let mut may = cut_off(&ctx.journal.ops, k, state);
+        let op = &ctx.journal.ops[k];
+        if live {
+            // It is known what is there: `drop_stage` has it.
+            may.temps.clear();
+            may.old = may.old.filter(|_| !matches!(op.phase, Phase::M1 | Phase::D0));
+        } else if there && state == JournalState::Prepared && op.status == OpStatus::Pending && op.dir == Direction::Forward {
+            // On record after it was made, and nothing was done with it before the next record.
+            let absent = !exists(&join_rel(&ctx.journal.root, &op.path));
+            may.sure = op.phase == Phase::M1 || matches!(op.phase, Phase::A1 | Phase::D0 | Phase::D1) && absent;
+            // One that is there as it was has never been moved.
+            let never = op.phase == Phase::D0 && self.is_still(&join_rel(&ctx.journal.root, &op.path), &op.old_hash).is_ok_and(|same| same);
+            may.old = may.old.filter(|_| !never);
+        } else if there && op.dir == Direction::Restore && op.phase == Phase::A1 {
+            may.sure = !exists(&join_rel(&ctx.journal.root, &op.path));
+        }
+        may.gone = !live && !there && may != Away::default();
+        let away = &mut ctx.journal.ops[k].away;
+        away.old = away.old.take().or(may.old);
+        away.sure |= may.sure;
+        away.gone |= may.gone;
+        let more: Vec<String> = may.temps.into_iter().filter(|name| !away.temps.contains(name)).collect();
+        away.temps.extend(more);
+    }
+
     /// Brings what a step that was cut off left under our names in order. The user's file gets its own name
     /// again if that is free; one that is nowhere is made anew. Nothing here takes the member's content away:
     /// with it in place, the file from before stays where it is until the direction is known. Without its
     /// folder, or behind a link, nothing is touched.
     fn tidy(&self, ctx: &mut JournalCtx<'_>, k: usize, live: bool, run: &mut Run) -> Result<(), WritebackError> {
         let rel = ctx.journal.ops[k].path.clone();
+        self.note_away(ctx, k, live, run);
         if !Writer::folder_there(ctx, k) {
             if begun(&ctx.journal.ops, k, live) && Writer::out_of_sight(ctx, k) {
                 run.stuck.insert(rel);
@@ -234,10 +274,6 @@ impl Writer {
             // It got no further than the new content beside the file: the file itself was never moved.
             ctx.journal.ops[k].phase = Phase::M0;
         }
-        if !has_old && matches!(ctx.journal.ops[k].phase, Phase::M2 | Phase::M3 | Phase::M5 | Phase::D1) {
-            let old = ctx.journal.ops[k].old.clone();
-            run.along.entry(k).or_insert(old);
-        }
         if !has_old && self.make_anew_if_lost(ctx, k, live, &target)? {
             return Ok(());
         }
@@ -245,6 +281,15 @@ impl Writer {
             let mut put = false;
             if !exists(&target) {
                 // N1: T absent, O present -> put O back to T without clobbering.
+                let op = &ctx.journal.ops[k];
+                let placed = op.phase == Phase::M3 || op.phase == Phase::M2 && !exists(&tmp);
+                if op.kind == OpKind::Modify && op.status == OpStatus::Pending && op.dir == Direction::Forward && placed {
+                    // The new content had this name already, and somebody took it away: as in `make_anew_if_lost`
+                    // the file is there again, all is undone, and they are told.
+                    ctx.journal.state = JournalState::RollingBack;
+                    ctx.journal.ops[k].mark = Some(Mark::FromBackup);
+                    journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write deleted file", e))?;
+                }
                 self.fire_place(k, &target);
                 match self.put_back(ctx, k, &old, &target) {
                     Ok(()) => {
@@ -370,7 +415,7 @@ impl Writer {
         self.fire_place(k, target);
         let placed = self.place_no_clobber(ctx, k, &rtmp, target);
         // Only a rename that succeeded has taken it away. What stays is seen before the journal is closed.
-        let _ = self.remove_registered_file(ctx, k, &rtmp);
+        let _ = self.drop_stage(ctx, k, &rtmp, placed.is_ok());
         match placed {
             Ok(()) => crate::logging::warn("LOCAL", "文件不见了，已从备份恢复", fields),
             // Somebody made one meanwhile: that is the user's version.

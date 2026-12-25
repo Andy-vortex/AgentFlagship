@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::local::journal::{
-    self, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, blob_id_file, copy_hashed,
-    sync_dir,
+    self, Away, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, blob_id_file,
+    copy_hashed, sync_dir,
 };
 use crate::local::registry;
 use crate::orchestrator::git_run;
@@ -834,6 +834,7 @@ impl Writer {
                 by_rename: by_rename[idx],
                 mark: None,
                 left: Vec::new(),
+                away: Away::default(),
                 end: None,
             });
         }

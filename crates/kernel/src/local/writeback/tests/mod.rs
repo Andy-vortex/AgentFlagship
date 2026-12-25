@@ -11,6 +11,7 @@ mod r7_folder_away;
 mod recovery;
 mod safety_and_busy;
 mod state_machine;
+mod touch_only;
 mod undo_and_matrix;
 
 use super::*;

@@ -8,7 +8,9 @@
 //!   the step before is on record.
 //! - With the folder gone, or another one in its place, what is in the one that was taken away is not varied:
 //!   from the root nothing of it can be seen, so these are one and the same state. That nobody looks for it
-//!   there either is held by reading it afterwards.
+//!   there either is held by reading it afterwards. What could be in it by the step the journal stopped at is
+//!   told, though, and that is held here ([`Scene::could_be_away`]); that nothing else can be is held by
+//!   `receipt_tests.rs`, where the program really stops there.
 //! - A journal that is being taken back already, at a step forward: one that nobody wants any more becomes
 //!   exactly that with the first thing the recovery writes, and that one is here.
 //! - A journal that is being taken back, and is wanted: the recovery does not ask that any more.
@@ -23,7 +25,7 @@ use std::sync::{Condvar, Mutex};
 
 use serde_json::{Value, json};
 
-use super::journal::{self, Direction, Journal, JournalOp, JournalState, OpKind, OpStatus, Phase, blob_id_bytes};
+use super::journal::{self, Away, Direction, Journal, JournalOp, JournalState, OpKind, OpStatus, Phase, blob_id_bytes};
 use super::publish::{Fate, Place, settle_journals};
 use super::registry::{LocalProject, Status};
 use super::settle::{after, stuck};
@@ -374,6 +376,7 @@ impl Bench {
             by_rename: c.by_rename,
             mark: None,
             left: Vec::new(),
+            away: Away::default(),
             end: None,
         };
         let name = |digit: &str, ext: &str| format!(".agentoffice-{}{ext}", digit.repeat(32));
@@ -595,11 +598,38 @@ impl Scene<'_> {
         !self.was_there(A) || self.c.backup == Backup::Good || names.iter().any(|rel| before.get(rel) == Some(&old))
     }
 
+    /// What can be under our names in the folder that was taken away: one step may be done that the journal does not
+    /// have. Whether the user's file can be there under the name `ASIDE`, and what is ours. Nothing where the
+    /// new place looks as it would if no folder had been moved.
+    fn could_be_away(&self) -> (bool, Vec<&'static str>) {
+        use Phase::*;
+        let c = self.c;
+        let another = match c.sub {
+            Sub::Gone => true,
+            Sub::Another => matches!(c.target, Users | Folder) || c.kind == OpKind::Modify && c.target == Nothing,
+            _ => false,
+        };
+        if !another || matches!(c.stage.status, OpStatus::RolledBack | OpStatus::Kept) {
+            return (false, vec![]);
+        }
+        match (c.stage.dir, c.stage.phase) {
+            (Direction::Forward, M0 | A0 | A1 | A2) => (false, vec![TMP]),
+            (Direction::Forward, M1 | M5) => (true, vec![TMP]),
+            (Direction::Forward, M2 | M3) => (true, vec![TMP, RTMP]),
+            (Direction::Forward, D0 | D1) => (true, vec![]),
+            (Direction::Restore, M1 | M2 | M3 | M5) => (false, vec![TMP, ASIDE, RTMP]),
+            (Direction::Restore, A1 | A2) => (false, vec![RTMP]),
+            (Direction::Restore, D1) => (false, vec![ASIDE]),
+            _ => (false, vec![]),
+        }
+    }
+
     /// Every sentence has to be true, and everything that is not as it was has to be named.
     fn hears(&mut self, said: &str, open: bool) {
         let mut named: HashSet<String> = HashSet::new();
         let mut old_at: HashSet<String> = HashSet::new();
         let mut lost: HashSet<String> = HashSet::new();
+        let (mut theirs_away, mut ours_away) = (false, Vec::new());
         let (mut all_back, mut all_but, mut not_back) = (false, false, false);
         let said_all = said.replace("写回停在了半路：", "写回停在了半路。");
         for sentence in said_all.split(['。', '；']).map(str::trim).filter(|s| !s.is_empty()) {
@@ -675,6 +705,12 @@ impl Scene<'_> {
                 if places() != [(A.to_string(), ASIDE.to_string())] {
                     odd = Some("another name");
                 }
+                theirs_away = true;
+            } else if what.starts_with("如果你把文件所在的文件夹挪走过，里面可能还留着程序的临时文件") {
+                ours_away = files();
+                if !ours_away.iter().all(|rel| [TMP, ASIDE, RTMP].iter().any(|name| *rel == format!("sub/{name}"))) {
+                    odd = Some("another name");
+                }
             } else if what == "这些位置有不是程序放的文件夹或链接，占了临时文件的名字，没有动" {
                 for rel in files() {
                     if self.at(&rel) != &Found::Folder {
@@ -722,6 +758,15 @@ impl Scene<'_> {
         }
         if (all_back || all_but) == (open || self.forward) {
             self.wrong.push(format!("I2: said to be over, or not: {said}"));
+        }
+        if !open && !self.forward {
+            let (theirs, ours) = self.could_be_away();
+            if theirs && !theirs_away {
+                self.wrong.push(format!("I5: nobody says what theirs is called in the folder that was taken away: {said}"));
+            }
+            for name in ours.iter().filter(|name| !ours_away.contains(&format!("sub/{name}"))) {
+                self.wrong.push(format!("I5: nobody says that {name} can be in the folder that was taken away: {said}"));
+            }
         }
         if open && !not_back {
             self.wrong.push(format!("I2: nobody says what is not back: {said}"));
@@ -784,6 +829,7 @@ const FIXED: &[&str] = &[
     "然后再试一次",
     "请先给这个磁盘做一次“检查错误”，再自己删",
     "如果是你自己删的，可以再删一次",
+    "请先看一眼有没有你要的内容，断电或拔过盘的还要先给磁盘做一次“检查错误”，再自己删",
 ];
 
 /// The benches of all these tests together: no more than there are processors, and none left behind.
@@ -903,6 +949,9 @@ fn what_is_said_is_what_is_there() {
     );
     let anew = "这些文件中途不见了，已经用动手之前的备份恢复成原来的内容，那一刻刚存的改动可能不在里面：sub/a.txt。如果是你自己删的，可以再删一次。";
     let along = format!("如果你把文件所在的文件夹挪走过，写回之前的那份可能也在被挪走的文件夹里：“sub/a.txt”的叫“{ASIDE}”。");
+    let stray = format!(
+        "如果你把文件所在的文件夹挪走过，里面可能还留着程序的临时文件：sub/{TMP}、sub/{RTMP}。请先看一眼有没有你要的内容，断电或拔过盘的还要先给磁盘做一次“检查错误”，再自己删。"
+    );
     for (what, combo, told, there) in [
         ("a cut that left two names", base, format!("{over}{twin}"), Old),
         (
@@ -915,7 +964,7 @@ fn what_is_said_is_what_is_there() {
             "another folder with a file of the same name",
             Combo { sub: Sub::Another, target: Users, tmp: Nothing, old: Nothing, ..base },
             format!(
-                "{over}这些文件你在写回过程中改过，保留了你的内容：sub/a.txt。它们写回之前的那份还在备份里，需要时可以拷回来：“sub/a.txt”的在“{backup}”。{along}"
+                "{over}这些文件你在写回过程中改过，保留了你的内容：sub/a.txt。它们写回之前的那份还在备份里，需要时可以拷回来：“sub/a.txt”的在“{backup}”。{along}{stray}"
             ),
             Users,
         ),
@@ -935,5 +984,38 @@ fn what_is_said_is_what_is_there() {
         ["子文件夹“sub”不在原来的位置了", "这些文件跟着它不见了，还没恢复：sub/a.txt。", &format!("“sub/a.txt”的在“{}”", open.display())]
     {
         assert!(said[0].contains(named) && !said[0].contains("保留了你的内容") && !said[0].contains("恢复了原样"), "{}", said[0]);
+    }
+}
+
+// The judge itself: a journal that was closed over something that is not as before is not let pass.
+#[test]
+fn a_journal_that_was_closed_too_early_is_noticed() {
+    let stage = |state, status, phase| Stage { state, status, phase, dir: Direction::Forward, both: false };
+    let base = Combo {
+        kind: OpKind::Modify,
+        by_rename: false,
+        stage: stage(JournalState::RollingBack, OpStatus::Done, Phase::M4),
+        sub: Sub::There,
+        target: New,
+        tmp: Nothing,
+        old: Nothing,
+        backup: Backup::Good,
+        other_changed: false,
+        wanted: true,
+    };
+    let file = |bytes: &[u8]| Some(Found::File(bytes.to_vec()));
+    for (what, c, a, forward, said) in [
+        ("the member's, taken back", base, file(NEW), false, "I4: closed with sub/a.txt"),
+        ("gone, taken back", base, None, false, "I4: closed with sub/a.txt"),
+        ("the old one, carried through", base, file(OLD), true, "I4: closed with sub/a.txt"),
+        ("carried through for nobody", Combo { wanted: false, ..base }, file(NEW), true, "carried through though nobody wants it"),
+        ("out of sight", Combo { sub: Sub::Gone, ..base }, None, false, "I4: closed with sub/a.txt"),
+    ] {
+        let z = Found::File(if forward { b"new z".to_vec() } else { b"old z".to_vec() });
+        let mut now: BTreeMap<String, Found> = [(Z.to_string(), z)].into();
+        now.extend(a.map(|found| (A.to_string(), found)));
+        let mut scene = Scene { c: &c, root: Path::new("nowhere"), now, wrong: Vec::new(), forward };
+        scene.files(&BTreeMap::new(), false, Path::new("nowhere"));
+        assert!(scene.wrong.iter().any(|wrong| wrong.starts_with(said)), "{what}: {:?}", scene.wrong);
     }
 }

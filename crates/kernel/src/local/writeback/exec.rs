@@ -6,7 +6,7 @@ use crate::local::journal::{self, Direction, OpKind, OpStatus, Phase, blob_id_fi
 #[cfg(test)]
 use super::CrashPoint;
 #[cfg(unix)]
-use super::helpers::apply_exec_bit;
+use super::guard::Act;
 use super::helpers::{check_parents_live, io_err, is_busy_error, join_rel, parent_rels, unix_mode};
 use super::{JournalCtx, MODE_FILE, StepResult, WritebackError, Writer};
 
@@ -115,24 +115,24 @@ impl Writer {
 
         // M2: Early check (parents + target hash == exp_old) then move target aside to O.
         if check_parents_live(&ctx.journal.root, ctx.real_root, &rel).is_err() {
-            let _ = self.remove_registered_file(ctx, k, &stage_path);
+            let _ = self.drop_stage(ctx, k, &stage_path, false);
             return Ok(StepResult::Conflict);
         }
         match self.is_still(&target, &exp_old) {
             Ok(true) => {}
             changed => {
-                let _ = self.remove_registered_file(ctx, k, &stage_path);
+                let _ = self.drop_stage(ctx, k, &stage_path, false);
                 // Not readable is not changed.
                 return Ok(if changed.is_ok() { StepResult::Conflict } else { StepResult::Busy { putback_failed: false } });
             }
         }
         self.fire_move_aside(k, &target);
         if old_path.exists() {
-            let _ = self.remove_registered_file(ctx, k, &stage_path);
+            let _ = self.drop_stage(ctx, k, &stage_path, false);
             return Err(io_err("old path unexpectedly exists", io::Error::new(io::ErrorKind::AlreadyExists, "old exists")));
         }
         if let Err(err) = self.move_aside(ctx, k, &target, &old_path) {
-            let _ = self.remove_registered_file(ctx, k, &stage_path);
+            let _ = self.drop_stage(ctx, k, &stage_path, false);
             if is_busy_error(&err) {
                 return Ok(StepResult::Busy { putback_failed: false });
             }
@@ -149,7 +149,7 @@ impl Writer {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                 // M7: T was created in the race window; keep T, clean S and O.
-                let _ = self.remove_registered_file(ctx, k, &stage_path)?;
+                self.drop_stage(ctx, k, &stage_path, false)?;
                 let _ = self.remove_registered_file(ctx, k, &old_path)?;
                 ctx.journal.ops[k].phase = Phase::M7;
                 if dir == Direction::Restore {
@@ -166,7 +166,7 @@ impl Writer {
                     Err(e2) if e2.kind() == io::ErrorKind::AlreadyExists => self.remove_registered_file(ctx, k, &old_path).is_err(),
                     Err(_) => true,
                 };
-                let _ = self.remove_registered_file(ctx, k, &stage_path);
+                let _ = self.drop_stage(ctx, k, &stage_path, false);
                 if busy {
                     return Ok(StepResult::Busy { putback_failed });
                 }
@@ -183,7 +183,7 @@ impl Writer {
         let o_hash = blob_id_file(&old_path).map_err(|e| io_err("verify old file", e))?;
         if o_hash == exp_old {
             self.drop_name(ctx, k, &old_path).map_err(|e| io_err("remove verified old", e))?;
-            let _ = self.remove_registered_file(ctx, k, &stage_path)?;
+            self.drop_stage(ctx, k, &stage_path, true)?;
             #[cfg(test)]
             self.maybe_crash(CrashPoint::AfterOp(k))?;
             ctx.journal.ops[k].phase = Phase::M4;
@@ -194,7 +194,7 @@ impl Writer {
         if o_hash.is_none() {
             // Gone is not changed: nobody knows what was in it, or whether this is still the same folder.
             // The file stays as it is, and is told, until the next look.
-            let _ = self.remove_registered_file(ctx, k, &stage_path);
+            let _ = self.drop_stage(ctx, k, &stage_path, true);
             return Ok(StepResult::Busy { putback_failed: true });
         }
 
@@ -222,7 +222,7 @@ impl Writer {
                     self.drop_name(ctx, k, &old_path).map_err(|e| io_err("M6 remove rescued old", e))?;
                 }
                 Err(e) if is_busy_error(&e) => {
-                    let _ = self.remove_registered_file(ctx, k, &stage_path);
+                    let _ = self.drop_stage(ctx, k, &stage_path, true);
                     return Ok(StepResult::Busy { putback_failed: true });
                 }
                 Err(e) => return Err(io_err("M6 putback", e)),
@@ -241,7 +241,7 @@ impl Writer {
             self.drop_name(ctx, k, &old_path).map_err(|e| io_err("M5 remove rescued old", e))?;
         }
 
-        let _ = self.remove_registered_file(ctx, k, &stage_path)?;
+        self.drop_stage(ctx, k, &stage_path, true)?;
         ctx.journal.ops[k].phase = Phase::M6;
         if dir == Direction::Restore {
             ctx.journal.ops[k].status = OpStatus::Kept;
@@ -359,11 +359,11 @@ impl Writer {
 
         // A2: Early check (parents + T absent) -> place_no_clobber(S, T).
         if check_parents_live(&ctx.journal.root, ctx.real_root, &rel).is_err() {
-            let _ = self.remove_registered_file(ctx, k, &stage_path);
+            let _ = self.drop_stage(ctx, k, &stage_path, false);
             return Ok(StepResult::Conflict);
         }
         if fs::symlink_metadata(&target).is_ok() {
-            let _ = self.remove_registered_file(ctx, k, &stage_path)?;
+            self.drop_stage(ctx, k, &stage_path, false)?;
             ctx.journal.ops[k].phase = Phase::A4;
             if dir == Direction::Restore {
                 ctx.journal.ops[k].status = OpStatus::Kept;
@@ -375,7 +375,7 @@ impl Writer {
         match self.place_no_clobber(ctx, k, &stage_path, &target) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let _ = self.remove_registered_file(ctx, k, &stage_path)?;
+                self.drop_stage(ctx, k, &stage_path, false)?;
                 ctx.journal.ops[k].phase = Phase::A4;
                 if dir == Direction::Restore {
                     ctx.journal.ops[k].status = OpStatus::Kept;
@@ -384,11 +384,11 @@ impl Writer {
                 return Ok(StepResult::Conflict);
             }
             Err(e) if is_busy_error(&e) => {
-                let _ = self.remove_registered_file(ctx, k, &stage_path);
+                let _ = self.drop_stage(ctx, k, &stage_path, false);
                 return Ok(StepResult::Busy { putback_failed: false });
             }
             Err(e) => {
-                let _ = self.remove_registered_file(ctx, k, &stage_path);
+                let _ = self.drop_stage(ctx, k, &stage_path, false);
                 return Err(io_err("A2 place", e));
             }
         }
@@ -418,7 +418,6 @@ impl Writer {
 
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             if check_parents_live(&ctx.journal.root, ctx.real_root, &rel).is_err() {
                 return Ok(StepResult::Conflict);
             }
@@ -427,14 +426,7 @@ impl Writer {
                 Ok(false) => return Ok(StepResult::Conflict),
                 Err(_) => return Ok(StepResult::Busy { putback_failed: false }),
             }
-            let meta = fs::symlink_metadata(&target).map_err(|e| io_err("chmod stat", e))?;
-            let orig = meta.permissions().mode() & 0o777;
-            let next = apply_exec_bit(orig, target_mode);
-            match fs::set_permissions(&target, fs::Permissions::from_mode(next)) {
-                // A volume without hard links often has no modes either: as on Windows, nothing to do.
-                Err(e) if !ctx.journal.ops[k].by_rename => return Err(io_err("chmod set", e)),
-                _ => {}
-            }
+            self.touch(ctx, k, Act::Mode(&target, target_mode)).map_err(|e| io_err("chmod set", e))?;
         }
         #[cfg(not(unix))]
         {

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::local::journal::{self, Journal, Mark, OpKind, OpStatus, Phase, blob_id_bytes, blob_id_file, copy_hashed, is_absent, sync_dir};
 use crate::{fsutil, workspace_files};
 
-use super::guard::Act;
+use super::guard::{Act, exists};
 use super::helpers::{check_parents_live, classify_target, io_err, is_begun, is_busy_error, join_rel, parent_rels, stage_file};
 use super::{JournalCtx, TargetClass, WritebackError, Writer};
 
@@ -148,7 +148,7 @@ impl Writer {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn stage_image(
         &self,
-        ctx: &JournalCtx<'_>,
+        ctx: &mut JournalCtx<'_>,
         op_idx: usize,
         img_rel: &str,
         staged: &Path,
@@ -156,10 +156,16 @@ impl Writer {
         target_mode: u32,
         expect: Option<&str>,
     ) -> Result<(), WritebackError> {
+        if !Writer::way_is_clear(ctx, op_idx) {
+            return Err(io_err("create staged file", io::Error::other("the way to the file is not the one it was")));
+        }
         stage_file(&ctx.jdir.join(img_rel), staged, orig_mode, target_mode, ctx.journal.ops[op_idx].by_rename)?;
         let found = blob_id_file(staged).map_err(|e| io_err("read back staged file", e))?;
         if found.as_deref() != expect {
             let _ = fs::remove_file(staged);
+            if found.is_none() {
+                Writer::went_away(ctx, op_idx, staged);
+            }
             let error = io::Error::new(io::ErrorKind::InvalidData, "the staged file is not the saved image");
             return Err(io_err("read back staged file", error));
         }
@@ -273,6 +279,27 @@ impl Writer {
         self.touch(ctx, op_idx, Act::Drop { path, counted: false }).map_err(|e| io_err("remove registered file", e))
     }
 
+    /// Removes the staged file of a step that did not come to an end. One that is not there although nobody has
+    /// used it is in the folder that was in this place before. `placed`: it had the name of the target already.
+    pub(super) fn drop_stage(&self, ctx: &mut JournalCtx<'_>, op_idx: usize, path: &Path, placed: bool) -> Result<(), WritebackError> {
+        let dropped = self.remove_registered_file(ctx, op_idx, path);
+        let used = placed && ctx.journal.ops[op_idx].by_rename;
+        if !matches!(dropped, Ok(true)) && !used && !(Writer::folder_there(ctx, op_idx) && exists(path)) {
+            Writer::went_away(ctx, op_idx, path);
+        }
+        dropped.map(|_| ())
+    }
+
+    /// Our file `path` was there, and is not any more. In the journal with the next change.
+    fn went_away(ctx: &mut JournalCtx<'_>, op_idx: usize, path: &Path) {
+        let away = &mut ctx.journal.ops[op_idx].away;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        away.sure = true;
+        if !away.temps.contains(&name) {
+            away.temps.push(name);
+        }
+    }
+
     /// Copy `path` into `<jdir>/rescued/<k>-<name>` (verifying hash and syncing) and record it.
     pub(super) fn rescue_file(&self, ctx: &mut JournalCtx<'_>, op_idx: usize, path: &Path) -> Result<String, WritebackError> {
         let rescued_dir = ctx.jdir.join("rescued");
@@ -318,14 +345,15 @@ impl Writer {
     /// `place_no_clobber` for the user's own file. A deletion that lost it on the way back would look
     /// finished, so the journal says before what is going on.
     pub(super) fn put_back(&self, ctx: &mut JournalCtx<'_>, op_idx: usize, old_path: &Path, target: &Path) -> Result<(), io::Error> {
-        if ctx.journal.ops[op_idx].by_rename {
+        let known = ctx.journal.ops[op_idx].mark;
+        if ctx.journal.ops[op_idx].by_rename && known != Some(Mark::FromBackup) {
             ctx.journal.ops[op_idx].mark = Some(Mark::PuttingBack);
             journal::write(ctx.jdir, ctx.journal)?;
         }
         let placed = self.place_no_clobber(ctx, op_idx, old_path, target);
         if placed.is_ok() || matches!(&placed, Err(e) if e.kind() == io::ErrorKind::AlreadyExists) {
             // Written with the next change; until then the target is there and tells the same.
-            ctx.journal.ops[op_idx].mark = None;
+            ctx.journal.ops[op_idx].mark = known.filter(|mark| *mark == Mark::FromBackup);
         }
         placed
     }

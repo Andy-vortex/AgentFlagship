@@ -12,6 +12,7 @@ pub mod lock;
 pub mod mirror;
 mod mirror_config;
 pub mod publish;
+mod receipt;
 pub mod registry;
 pub mod routes;
 mod rules;

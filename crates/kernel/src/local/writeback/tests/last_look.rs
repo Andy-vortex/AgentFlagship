@@ -131,3 +131,86 @@ fn a_file_before_its_turn_is_not_deleted_with_the_stick_out() {
     assert!(plain_writer().recover(&data).unwrap().remove(0).forward);
     assert!(["a.txt", "b.txt"].iter().all(|rel| fs::read(root.join(rel)).unwrap() == b"new"));
 }
+
+// Something of ours is still beside a file that is as it should be. Whoever left it there did not say so.
+#[test]
+fn what_is_left_beside_a_file_keeps_the_journal_open() {
+    for there in [There::Old, There::New, There::Users] {
+        for state in [JournalState::RollingBack, JournalState::Prepared] {
+            for name in 0..3 {
+                for status in [OpStatus::Pending, OpStatus::Done, OpStatus::RolledBack, OpStatus::Kept] {
+                    let label = format!("{there:?} {state:?} {name} {status:?}");
+                    let (base, data, src) = (test_dir("look-b"), test_dir("look-d"), test_dir("look-s"));
+                    let root = base.join("root");
+                    let (s, n) = write_src(&src, "a", b"new");
+                    let change = mk_modify("sub/a.txt", write_file(&root, "sub/a.txt", b"old"), s, n);
+                    plain_writer().apply(&data, &mk_req("look", &root, vec![change])).unwrap();
+                    let jdir = data.join("look");
+                    let mut journal = journal::read(&jdir).unwrap();
+                    journal.state = state;
+                    let op = &mut journal.ops[0];
+                    op.status = status;
+                    let file = root.join("sub/a.txt");
+                    let bytes: &[u8] = match there {
+                        There::Old => b"old",
+                        There::Users => b"users",
+                        _ => b"new",
+                    };
+                    fs::write(&file, bytes).unwrap();
+                    let beside = file.with_file_name([&op.old, &op.tmp, &op.rtmp][name]);
+                    fs::write(&beside, b"something").unwrap();
+                    let real_root = crate::orchestrator::git_run::realpath(&root).unwrap();
+                    let mut ctx = JournalCtx { jdir: &jdir, real_root: &real_root, journal: &mut journal };
+                    let told = plain_writer().conclude(&mut ctx, Run::default(), false, "restored").unwrap();
+                    assert_eq!(told.not_restored, ["sub/a.txt"], "{label}");
+                    assert!(!told.forward && journal::read(&jdir).unwrap().is_open(), "{label}: closed");
+                    // The user has taken care of it: then nothing keeps it open.
+                    fs::remove_file(&beside).unwrap();
+                    let mut ctx = JournalCtx { jdir: &jdir, real_root: &real_root, journal: &mut journal };
+                    let told = plain_writer().conclude(&mut ctx, Run::default(), false, "restored").unwrap();
+                    let closes = if state == JournalState::Prepared { there != There::Old } else { there != There::New };
+                    assert_eq!(told.not_restored.is_empty(), closes, "{label}: {told:?}");
+                }
+            }
+        }
+    }
+}
+
+// Nobody knows whose content a file has that cannot be read. Only in the very process that wrote the journal it is
+// known that the write-back had not come to it.
+#[test]
+fn a_file_that_cannot_be_read_keeps_the_journal_open() {
+    for state in [JournalState::RollingBack, JournalState::Prepared] {
+        for (status, phase) in [
+            (OpStatus::Pending, Phase::M0),
+            (OpStatus::Pending, Phase::M3),
+            (OpStatus::Done, Phase::M4),
+            (OpStatus::RolledBack, Phase::M4),
+            (OpStatus::Kept, Phase::M4),
+        ] {
+            for mark in [None, Some(Mark::FromBackup), Some(Mark::Lost)] {
+                for live in [false, true] {
+                    let label = format!("{state:?} {status:?} {phase:?} {mark:?} live {live}");
+                    let (base, data, src) = (test_dir("look-b"), test_dir("look-d"), test_dir("look-s"));
+                    let root = base.join("root");
+                    let (s, n) = write_src(&src, "a", b"new");
+                    let change = mk_modify("sub/a.txt", write_file(&root, "sub/a.txt", b"old"), s, n);
+                    plain_writer().apply(&data, &mk_req("look", &root, vec![change])).unwrap();
+                    let jdir = data.join("look");
+                    let mut journal = journal::read(&jdir).unwrap();
+                    journal.state = state;
+                    let op = &mut journal.ops[0];
+                    (op.status, op.phase, op.mark) = (status, phase, mark);
+                    let held = crate::util::Unreadable::new(&root.join("sub/a.txt"));
+                    let real_root = crate::orchestrator::git_run::realpath(&root).unwrap();
+                    let mut ctx = JournalCtx { jdir: &jdir, real_root: &real_root, journal: &mut journal };
+                    let told = plain_writer().conclude(&mut ctx, Run::default(), live, "restored").unwrap();
+                    drop(held);
+                    let closes = live && state == JournalState::RollingBack && phase == Phase::M0;
+                    assert_eq!(told.not_restored.is_empty(), closes, "{label}: {told:?}");
+                    assert_eq!(journal::read(&jdir).unwrap().is_open(), !closes, "{label}");
+                }
+            }
+        }
+    }
+}

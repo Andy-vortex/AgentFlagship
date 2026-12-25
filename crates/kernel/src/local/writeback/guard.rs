@@ -1,6 +1,14 @@
-//! The one way out for everything that moves, replaces or removes a file of the user's folder: [`Writer::touch`].
-//! Nothing else in the write-back calls `rename`, `hard_link` or `remove_file` on a target or on a file
-//! beside one.
+//! The one way out for everything that moves, replaces, removes or changes a file of the user's folder:
+//! [`Writer::touch`]. Nothing else in the write-back calls `rename`, `hard_link`, `remove_file` or
+//! `set_permissions` on a target or on a file beside one, but for these (`tests/touch_only.rs` counts them):
+//! - `helpers::stage_file` makes the temporary file, sets its mode, and removes it when it could not be written
+//!   whole; `Writer::stage_image` removes it when it does not read back as it should. The name is new and random,
+//!   `create_new` replaces nothing and follows no link at the end, and `stage_image` looks at the folders on the
+//!   way right before: no file of the user's can be meant.
+//! - `Writer::ensure_planned_parents` and `helpers::prune_empty_dirs` make the folders of new files, and remove
+//!   them empty. `remove_dir` leaves everything alone that has something in it; both look for links before.
+//! - The probe files, empty and with random names of their own, before anything of the user's is touched
+//!   (`Writer::probe_hard_links`, `probe_rename`, `remove_probe_file`).
 
 use std::fs;
 use std::io;
@@ -20,6 +28,10 @@ pub(super) enum Act<'p> {
     Place(&'p Path, &'p Path),
     /// One of our names goes. `counted`: a test may let it fail.
     Drop { path: &'p Path, counted: bool },
+    /// The target can be run, or not (`0o100755`, `0o100644`). Where there are no hard links there are often no
+    /// modes either: then it is as on Windows, nothing to do.
+    #[cfg(unix)]
+    Mode(&'p Path, u32),
 }
 
 /// What `op` has under `name` beside it is not to be touched: the second name of a file, or no file of ours.
@@ -55,6 +67,15 @@ impl Writer {
         }
         let by_rename = ctx.journal.ops[k].by_rename;
         match act {
+            #[cfg(unix)]
+            Act::Mode(target, mode) => {
+                use std::os::unix::fs::PermissionsExt;
+                let now = fs::symlink_metadata(target)?.permissions().mode() & 0o777;
+                let set = fs::set_permissions(target, fs::Permissions::from_mode(super::helpers::apply_exec_bit(now, mode)));
+                if !by_rename {
+                    set?;
+                }
+            }
             Act::Aside(target, aside) if by_rename => self.rename_synced(k, target, aside)?,
             // The only call of fs::rename for a file of the user's.
             Act::Aside(target, aside) => self.retry_io(k, || fs::rename(target, aside))?,

@@ -1,14 +1,15 @@
 //! The last look: what a recovery or a rollback tells, and whether it may close the journal, comes from
 //! what is on the disk after everything was done, never from what was done.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::fs;
 use std::path::Path;
 
-use crate::local::journal::{self, End, Journal, JournalOp, JournalState, Mark, Now, OpKind, OpStatus};
+use crate::local::journal::{self, Away, Direction, End, Journal, JournalOp, JournalState, Mark, Now, OpKind, OpStatus, Phase};
 use crate::orchestrator::git_run;
 
 use super::guard::{content, exists, is_apart};
-use super::helpers::{io_err, is_begun, join_rel, prune_empty_dirs, rel_beside};
+use super::helpers::{check_parents_live, io_err, is_ahead, is_begun, join_rel, probe_rel, prune_empty_dirs, rel_beside};
 use super::{JournalCtx, Recovered, WritebackError, Writer, half_written};
 
 /// What was done on the way.
@@ -19,15 +20,46 @@ pub(super) struct Run {
     pub tmp_removed: Vec<String>,
     /// Files with which something did not work.
     pub stuck: BTreeSet<String>,
-    /// Files whose old version was set aside and was not there any more, with the name it had been given.
-    pub along: BTreeMap<usize, String>,
+    /// How a recovery found the journal.
+    pub found: Option<JournalState>,
 }
 
 /// Whether the write-back got as far as the op number `k`. `live`: this is the very process that wrote the
 /// journal, so it is exact; after a crash see [`is_begun`].
 pub(super) fn begun(ops: &[JournalOp], k: usize, live: bool) -> bool {
-    let touched = |op: &JournalOp| op.status != OpStatus::Pending || !super::helpers::is_initial_phase(op.phase);
-    if live { touched(&ops[k]) } else { is_begun(ops, k) }
+    if live { !is_ahead(&ops[k]) } else { is_begun(ops, k) }
+}
+
+/// What the op number `k` can have under our names beside its file when the program stops at any moment: one
+/// step may be done that the journal does not have yet. `found` is the state the journal was found in.
+pub(super) fn cut_off(ops: &[JournalOp], k: usize, found: JournalState) -> Away {
+    use Direction::{Forward, Restore};
+    let op = &ops[k];
+    let (tmp, old, rtmp) = (&op.tmp, &op.old, &op.rtmp);
+    // The way back goes from the last one to the first.
+    let next_back = found == JournalState::RollingBack && !ops[k + 1..].iter().any(|op| op.status == OpStatus::Done && op.dir == Forward);
+    let (users, ours): (bool, Vec<&String>) = match (op.kind, op.dir, op.phase) {
+        _ if matches!(op.status, OpStatus::RolledBack | OpStatus::Kept) => (false, vec![]),
+        _ if is_ahead(op) && ops[..k].iter().any(|op| op.status == OpStatus::Pending) => (false, vec![]),
+        (OpKind::Modify, Forward, Phase::M0) => (false, vec![tmp]),
+        (OpKind::Modify, Forward, Phase::M1 | Phase::M5) => (true, vec![tmp]),
+        (OpKind::Modify, Forward, Phase::M2 | Phase::M3) => (true, vec![tmp, rtmp]),
+        (OpKind::Modify, Restore, Phase::M1 | Phase::M2 | Phase::M3 | Phase::M5) => (false, vec![rtmp, old, tmp]),
+        (OpKind::Delete, Forward, Phase::D0 | Phase::D1) => (true, vec![]),
+        (OpKind::Delete, Restore, Phase::A1 | Phase::A2) => (false, vec![rtmp]),
+        (OpKind::Add, Forward, Phase::A0 | Phase::A1 | Phase::A2) => (false, vec![tmp]),
+        (OpKind::Add, Restore, Phase::D1) => (false, vec![old]),
+        // Done, and taken back next.
+        (OpKind::Modify | OpKind::Delete, Forward, Phase::M4 | Phase::D2) if next_back => (false, vec![rtmp]),
+        (OpKind::Add, Forward, Phase::A3) if next_back => (false, vec![old]),
+        _ => (false, vec![]),
+    };
+    let mut temps: Vec<String> = ours.into_iter().cloned().collect();
+    // Being made anew from the backup.
+    if op.mark.is_some() && !temps.contains(rtmp) {
+        temps.push(rtmp.clone());
+    }
+    Away { old: users.then(|| old.clone()), temps, sure: false, gone: false }
 }
 
 impl Writer {
@@ -63,6 +95,7 @@ impl Writer {
             aside,
             copy: self.original(ctx, k).ok().flatten(),
             taken_along: None,
+            strays: Vec::new(),
         }
     }
 
@@ -89,8 +122,18 @@ impl Writer {
         for k in 0..ctx.journal.ops.len() {
             let mut end = self.look(ctx, k, live);
             let op = &ctx.journal.ops[k];
-            if op.old_hash.is_some() && (end.now == Now::Other || op.mark == Some(Mark::FromBackup)) {
-                end.taken_along = run.along.get(&k).cloned();
+            // A deleted file is nowhere when all went well, too.
+            let deleted = forward && op.kind == OpKind::Delete;
+            let not_the_same = matches!(end.now, Now::Other | Now::Absent | Now::Unseen) && !(deleted && end.now == Now::Absent)
+                || op.mark == Some(Mark::FromBackup);
+            // The root itself is never another one: see `still_there`.
+            let in_a_folder = op.path.contains('/');
+            let sure = op.away.gone || op.away.sure && !deleted;
+            if op.old_hash.is_some() && (not_the_same || in_a_folder && sure) {
+                end.taken_along = op.away.old.clone();
+            }
+            if in_a_folder && (not_the_same || sure || !Writer::folder_there(ctx, k)) {
+                end.strays = op.away.temps.iter().map(|name| rel_beside(&op.path, name)).collect();
             }
             if Writer::has_residue(ctx, k) {
                 run.stuck.insert(op.path.clone());
@@ -129,6 +172,13 @@ impl Writer {
         if close {
             if !forward {
                 prune_empty_dirs(&ctx.journal.root, &ctx.journal.created_dirs);
+                // What is still there has something of somebody else in it.
+                let (root, real_root) = (ctx.journal.root.clone(), ctx.real_root);
+                let stays = |dir: &String| {
+                    check_parents_live(&root, real_root, &probe_rel(dir, "x")).is_ok()
+                        && fs::symlink_metadata(join_rel(&root, dir)).is_ok_and(|meta| meta.is_dir())
+                };
+                ctx.journal.created_dirs.retain(stays);
             }
             ctx.journal.state = if live { JournalState::RolledBack } else { JournalState::Recovered };
             ctx.journal.outcome = Some(reason.to_string());
