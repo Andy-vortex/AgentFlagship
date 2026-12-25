@@ -399,7 +399,15 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         if checks.is_empty() {
             run.evidence.insert("blockReason".into(), json!("MISSING_DEPENDENCY"));
         }
-        integration.assert_ready().await.map_err(|e| e.to_string())?;
+        if let Err(e) = integration.assert_ready().await {
+            let why = e.to_string();
+            crate::logging::warn("REVIEW", "现场核对未通过，未合入", json!({"error": why}));
+            // The user of a local folder has never heard of a branch.
+            let local = run.evidence.get("targetKind") == Some(&json!(crate::local::work::LOCAL_FOLDER));
+            let kept = if local { "结果都还保留着。" } else { "结果都还在候选分支里。" };
+            let result = format!("动手前又看了一眼现场，没有通过核对，所以未合入。原因：{why}。{kept}");
+            return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
+        }
     }
     let still_approved = |state: &Shared| {
         let (state, key, set, approved) = (state.clone(), key.clone(), set.clone(), approved.clone());

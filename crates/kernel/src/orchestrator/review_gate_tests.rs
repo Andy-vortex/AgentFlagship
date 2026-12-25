@@ -362,14 +362,29 @@ impl Gate {
         self.run.evidence.insert("attempts".into(), json!(attempts));
     }
 
+    /// The next review of the run prepares the dependencies first. The run is called `id` from here on: what is
+    /// to be prepared is kept by run for the whole program, and the other tests review `RUN` meanwhile.
+    async fn prepares(&mut self, id: &'static str) {
+        self.change(Box::new(move |conn| {
+            let mut record = runs::get_run(conn, RUN).unwrap().unwrap();
+            record["runId"] = json!(id);
+            repo::write_setting(conn, &format!("orchestration_run:{id}"), &record).unwrap();
+            conn.execute("DELETE FROM app_settings WHERE key = 'orchestration_run:run_gate'", []).unwrap();
+        }))
+        .await;
+        self.run.run_id = id.into();
+        // Not the lock of this project: the preparation ends before it installs anything.
+        super::super::preflight::set_prepare_lock(id, "another lock");
+    }
+
     /// Ends the run as the last member's exit does and gives how things then are.
     async fn finish(self) -> Ended {
         let Gate { dir, state, repo, user, session, thread, base, sha, run, asked, mut events, server, _abort, .. } = self;
-        let integration = run.integration.clone().unwrap();
+        let (integration, id) = (run.integration.clone().unwrap(), run.run_id.clone());
         finish::finish(&state, Arc::new(tokio::sync::Mutex::new(run))).await;
         let sid = session.clone();
         let (record, messages) =
-            state.db.call(move |conn| Ok((runs::get_run(conn, RUN)?.unwrap(), repo::list_messages(conn, &sid)?))).await.unwrap();
+            state.db.call(move |conn| Ok((runs::get_run(conn, &id)?.unwrap(), repo::list_messages(conn, &sid)?))).await.unwrap();
         let mut seen = Vec::new();
         while let Ok(event) = events.try_recv() {
             seen.push(event);
@@ -800,16 +815,12 @@ async fn a_draft_written_during_the_preparation_ends_the_review() {
         let mut g = Gate::new(BOSS).await;
         let (sha, integration) = (g.sha.clone(), g.run.integration.clone().unwrap());
         let draft = if in_project { &g.repo } else { &integration.execution_path }.join("draft.txt");
-        // Not the lock of this project: the preparation ends before it installs anything.
-        super::super::preflight::set_prepare_lock(RUN, "another lock");
+        g.prepares("run_gate_draft").await;
         std::fs::write(&draft, "mine\n").unwrap();
         let outcome = review_candidate(&g.state, &mut g.run, &sha).await;
-        let said = match &outcome {
-            Ok(Outcome::Done { result, .. }) => format!("went on to: {result}"),
-            Ok(Outcome::Requeued) => "sent back to the members".into(),
-            Err(said) => said.clone(),
-        };
-        assert_eq!((outcome.is_err(), said.as_str()), (true, why));
+        let Ok(Outcome::Done { phase, result, reviewed, keep }) = outcome else { panic!("{why}: no end that says why") };
+        assert_eq!(result, ground_moved(why, "结果都还在候选分支里。"));
+        assert_eq!((phase, reviewed, keep), ("BLOCKED", false, true), "{why}");
         assert_eq!(g.asked.lock().unwrap().len(), 0, "{why}: a reviewer was asked");
         assert_eq!(git(&g.repo, &["rev-parse", "main"]).await, g.base, "{why}: merged");
         assert!(!g.run.evidence.contains_key("review") && !g.run.evidence.contains_key("publishIntent"), "{why}");
@@ -817,6 +828,28 @@ async fn a_draft_written_during_the_preparation_ends_the_review() {
         std::fs::remove_file(&draft).unwrap();
         integration.close(false).await.unwrap();
         g.server.abort();
+    }
+}
+
+fn ground_moved(why: &str, kept: &str) -> String {
+    format!("动手前又看了一眼现场，没有通过核对，所以未合入。原因：{why}。{kept}")
+}
+
+// The user reads the same in the message that ends the run, not only that it ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_user_is_told_why_the_ground_stopped_a_prepared_review() {
+    for (local, in_project, why) in [(false, true, DRAFT_IN_PROJECT), (false, false, DRAFT_IN_CANDIDATE), (true, false, DRAFT_IN_CANDIDATE)]
+    {
+        let mut g = if local { Gate::local(BOSS).await } else { Gate::new(BOSS).await };
+        let at = if in_project { g.repo.clone() } else { g.run.integration.as_ref().unwrap().execution_path.clone() };
+        g.prepares("run_gate_told").await;
+        std::fs::write(at.join("draft.txt"), "mine\n").unwrap();
+        let ended = g.finish().await;
+        let told = ended.told();
+        let kept = if local { "结果都还保留着。" } else { "结果都还在候选分支里。" };
+        assert!(told.starts_with(&ground_moved(why, kept)), "{local}: {told}");
+        assert_eq!(told.contains("候选分支"), !local, "{told}");
+        assert_eq!((&ended.record["phase"], ended.asked.len(), ended.merged, ended.kept), (&json!("BLOCKED"), 0, false, true), "{told}");
     }
 }
 
