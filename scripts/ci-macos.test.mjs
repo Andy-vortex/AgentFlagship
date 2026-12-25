@@ -140,7 +140,7 @@ test('no other job and no other workflow can ask for our own Mac', () => {
 });
 
 test('our own Mac has no sudo and other work, and the log does not name it', () => {
-  assert.deepEqual(ownMac.map(s => [s.id, s.if]), ['own-before', 'own-build'].map(id => [id, "${{ runner.environment != 'github-hosted' }}"]));
+  assert.deepEqual(ownMac.map(s => [s.id, s.if]), ['own-before', 'own-build', 'own-node'].map(id => [id, "${{ runner.environment != 'github-hosted' }}"]));
   const [before] = ownMac;
   assert.deepEqual([all[1], all[2].id], [before, 'checkout']);
   // The first thing it does: every later line of the log has *** in place of the home folder.
@@ -158,8 +158,8 @@ test('our own Mac exchanges little with GitHub', () => {
   assert.equal(cached.length, 8);
   for (const s of cached) assert.ok(s.if.endsWith(' && ' + ON_HOSTED + ' }}'), s.name);
   const node = all.filter(s => action(s) === 'actions/setup-node');
-  assert.equal(node.length, 1);
-  assert.match(node[0].with, /^cache: \$\{\{ runner\.environment == 'github-hosted' && 'pnpm' \|\| '' \}\}$/m);
+  assert.deepEqual(node.map(s => [s.id, s.if, /^cache: /m.test(s.with)]),
+    [['own-node', "${{ runner.environment != 'github-hosted' }}", false], ['node', '${{ ' + ON_HOSTED + ' }}', true]]);
   // The checkouts keep .git, clean the rest and fetch one commit: the defaults, so nothing may be set.
   const checkouts = all.filter(s => action(s) === 'actions/checkout');
   assert.equal(checkouts.length, 4);
@@ -171,6 +171,27 @@ test('our own Mac exchanges little with GitHub', () => {
   // Proxies and mirrors come from the machine; no step sets or names one.
   assert.doesNotMatch(jobs.get('macos').replace(/^ *#.*\n/gm, ''),
     /https?:\/\/|_proxy|RUSTUP_|ELECTRON_|CARGO_HOME|CARGO_REGISTRIES|CARGO_SOURCE|registry[=:]|\.cargo\/config|\.npmrc|--proxy|mirror/i);
+});
+
+test('our own Mac needs no Node of its own', () => {
+  // pnpm/action-setup runs the install script of pnpm, which calls `node`: GitHub's machines bring one, ours does not.
+  const [own, hosted] = all.filter(s => action(s) === 'actions/setup-node');
+  assert.deepEqual([own.id, hosted.id], ['own-node', 'node']);
+  assert.equal(own.uses, hosted.uses);
+  assert.equal(own.with.trim(), 'node-version-file: .node-version');
+  assert.equal(hosted.with.trim().split('\n')[0].trim(), 'node-version-file: .node-version');
+  const at = s => all.indexOf(s);
+  const [pnpm, ...more] = all.filter(s => action(s) === 'pnpm/action-setup');
+  assert.equal(more.length, 0);
+  assert.ok(at(all.find(s => s.id === 'checkout')) < at(own), 'it reads .node-version');
+  const early = all.slice(0, at(own)).filter(s => /\b(node|npm|npx|corepack|pnpm)\b(?!-)/.test(s.run?.replace(/^ *#.*$/gm, '') ?? ''));
+  assert.deepEqual(early.map(s => s.name), []);
+  assert.ok(at(own) < at(pnpm) && at(pnpm) < at(hosted));
+  // Neither machine waits for both.
+  assert.equal(own['timeout-minutes'], hosted['timeout-minutes']);
+  // Nothing may be asked of the machine that it does not have: what is missing there is set up by the workflow.
+  const scripts = all.map(s => s.run ?? '').join('\n').replace(/^ *#.*$/gm, '');
+  assert.doesNotMatch(scripts, /(^|[\s;|&(])(brew|gh|python3?|pip3?|cmake|pkg-config|gtimeout|corepack|npx|wget)\s/m);
 });
 
 // The real scripts, on folders made for this. pkill and pgrep are replaced: they would look at this machine.
@@ -260,11 +281,10 @@ test('only the job macos looks at the branch, and what it does is unchanged', ()
   // The whole job, byte for byte, without its condition and the comment above it. Its result on the
   // integration branches is the acceptance record: change this value only with a deliberate change of the job.
   const text = jobs.get('macos').replace(/^(?: {4}#.*\n)+ {4}if: .+\n/m, '').replace(/\n+(?: {2}#.*\n)*\n*$/, '\n');
-  assert.equal(createHash('sha256').update(text).digest('hex'), '1cc3e0d81ea22e21f4d96519cb5de756c38304055b47a6bc9d9139e05c560c50');
+  assert.equal(createHash('sha256').update(text).digest('hex'), '8f714cae9b080b14615d4c6feecf1c6401b7b0079ce26d324da22612e9377b06');
 });
 
 test('each phase runs every step that the job of its name has for macOS, in the same order', () => {
-  const plain = s => s.with?.replace("cache: ${{ " + ON_HOSTED + " && 'pnpm' || '' }}", 'cache: pnpm');
   const shared = ['actions/checkout', 'pnpm/action-setup', 'actions/setup-node'];
   const runsOnMac = {
     undefined: true, "runner.os == 'macOS'": true, "runner.os == 'Windows'": false, "runner.os == 'Linux'": false,
@@ -277,7 +297,7 @@ test('each phase runs every step that the job of its name has for macOS, in the 
   const what = s => ({
     run: s.run?.replace('${{ matrix.shard }}', '1/1').trimEnd(), shell: s.shell,
     uses: s.uses?.replace('actions/cache/restore@', 'actions/cache@'), // The job macos still saves its debug cache whole, under the name from before.
-    with: plain(s)?.replace('${{ matrix.os }}', MAC).replace('key: rust-debug-v2-', 'key: rust-debug-').trimEnd(),
+    with: s.with?.replace('${{ matrix.os }}', MAC).replace('key: rust-debug-v2-', 'key: rust-debug-').trimEnd(),
   });
   PHASES.forEach(([job], i) => {
     const wanted = steps(job).filter(s => !/ the build cache$/.test(s.name ?? '')).filter(s => {
@@ -349,7 +369,7 @@ test('phases 2 to 4 start from an emptied workspace and a new checkout', () => {
 test('no phase can take longer than the job of its name', () => {
   // Our own Mac runs its own steps, and GitHub's machines the ones for the cache.
   for (const hosted of [true, false]) {
-    checkTimes(s => (hosted ? !ownMac.includes(s) : !/^actions\/cache\//.test(s.uses ?? '')));
+    checkTimes(s => (hosted ? !ownMac.includes(s) : !(s.if ?? '').includes(ON_HOSTED)));
   }
 });
 

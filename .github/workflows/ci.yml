@@ -498,7 +498,7 @@ jobs:
           echo "PHASE_ENDS=$(( $(date +%s) + 40 * 60 ))" >> "$GITHUB_ENV"
       # The steps "[own Mac]" are for the machine that is ours. It is not new for each run, has other work to do,
       # and pays for every byte it exchanges with GitHub. So it keeps what it downloaded and built, and uses no
-      # cache of GitHub's: those steps are skipped there. Their 4 minutes pay for these two.
+      # cache of GitHub's: those steps are skipped there. Their 4 minutes pay for the first two of these.
       - name: '[own Mac] Before the checkout'
         id: own-before
         if: ${{ runner.environment != 'github-hosted' }}
@@ -537,17 +537,27 @@ jobs:
             mkdir -p "$keep/$BUILD"
           fi
           echo "CARGO_TARGET_DIR=$keep/$BUILD" >> "$GITHUB_ENV"
+      # The machine has no Node of its own, and pnpm/action-setup needs one on the PATH: the install script of
+      # pnpm runs it. This is for the whole job, in place of "[setup] Node", with the same limit and no cache.
+      - name: '[own Mac] Node'
+        id: own-node
+        if: ${{ runner.environment != 'github-hosted' }}
+        timeout-minutes: 6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
       - name: '[setup] pnpm'
         id: pnpm
         timeout-minutes: 3
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
       - name: '[setup] Node'
         id: node
+        if: ${{ runner.environment == 'github-hosted' }}
         timeout-minutes: 6
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - name: '[setup] Install the pinned Rust toolchain'
         id: toolchain
