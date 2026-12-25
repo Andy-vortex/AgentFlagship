@@ -23,7 +23,7 @@ use crate::process::pretend::{End, in_dir, pretend};
 use crate::repo;
 use crate::util::{TestDir, now_ms, test_dir};
 use crate::worktree::answers::staged::{self, ENDS, asked_in, stage};
-use crate::worktree::{self, Context, Ended, WorktreeError, Worktrees};
+use crate::worktree::{self, Context, Ended, NoStart, WorktreeError, Worktrees};
 
 const SILENT: &str = "git 没有及时回应";
 
@@ -56,6 +56,43 @@ pub(super) async fn on_git(label: &str) -> (Fixture, TestDir) {
     let (sid, path) = (f.session.clone(), dir.to_string_lossy().into_owned());
     f.state.db.call(move |conn| Ok(conn.execute("UPDATE sessions SET workspace_path = ?2 WHERE id = ?1", [sid, path])?)).await.unwrap();
     (f, dir)
+}
+
+/// A project no run can start on: the user reads which case it is and what to do, and a Git that gave no answer
+/// is told as neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_without_a_start_is_told_as_what_it_is() {
+    let (f, dir) = on_git("silent-no-start").await;
+    let plain = test_dir("silent-no-start-plain");
+    let unborn = test_dir("silent-no-start-unborn");
+    git(&unborn, &["init", "-q"]).await;
+    let cases = [
+        ("run_plain", plain.to_path_buf(), NoStart::NotGit.to_string()),
+        ("run_unborn", unborn.to_path_buf(), NoStart::NoCommit.to_string()),
+        ("run_gone", plain.join("gone"), NoStart::Gone.to_string()),
+        ("run_silent", dir.to_path_buf(), String::new()),
+    ];
+    for (run_id, folder, told) in cases {
+        let silence = told.is_empty().then(|| pretend(End::TimedOut, in_dir(&dir, &["--symbolic-full-name"])));
+        let (sid, path) = (f.session.clone(), folder.to_string_lossy().into_owned());
+        f.state.db.call(move |conn| Ok(conn.execute("UPDATE sessions SET workspace_path = ?2 WHERE id = ?1", [sid, path])?)).await.unwrap();
+        let record = json!({"sessionId": f.session, "phase": "PREPARING", "threadIds": [], "tasks": [task()]});
+        let id = run_id.to_string();
+        f.state.db.call(move |conn| runs::save_run(conn, &id, &record)).await.unwrap();
+        let options = DispatchOptions { run_id: run_id.into(), ..Default::default() };
+        dispatch(&f.state, &f.session, &[task()], "改说明", options).await.unwrap();
+        let ids = f.run(run_id).await.unwrap()["threadIds"].clone();
+        let sid = f.session.clone();
+        let threads = f.state.db.call(move |conn| repo::list_threads(conn, &sid)).await.unwrap();
+        let line = threads.iter().find(|t| t["id"] == ids[0]).and_then(|t| t["latestLine"].as_str()).unwrap();
+        if let Some(silence) = silence {
+            assert!(silence.hits() > 0 && line.contains(SILENT), "{line}");
+            assert!(["不是 git 项目", "任何提交", "找不到"].iter().all(|no| !line.contains(no)), "{line}");
+        } else {
+            assert_eq!(line, format!("未启动：{told}"), "{run_id}");
+        }
+    }
+    f.end().await;
 }
 
 /// What an approval that could not be checked tells the user: true, complete and in their words.
@@ -530,8 +567,8 @@ async fn a_member_gets_its_own_folder_or_none_when_git_is_silent() {
     assert_eq!(git(&dir, &["branch", "--list", "other"]).await, "");
     // The real "no" is still one.
     let plain = test_dir("silent-tree-plain");
-    assert_eq!(trees.prepare(&db, &plain, "s1", "t2", Some(&head)).await, Err(WorktreeError::NotGit));
-    assert_eq!(trees.prepare(&db, &plain, "s1", "t2", None).await, Err(WorktreeError::NotGit));
+    assert_eq!(trees.prepare(&db, &plain, "s1", "t2", Some(&head)).await, Err(WorktreeError::NoStart(NoStart::NotGit)));
+    assert_eq!(trees.prepare(&db, &plain, "s1", "t2", None).await, Err(WorktreeError::NoStart(NoStart::NotGit)));
     db.close();
 }
 

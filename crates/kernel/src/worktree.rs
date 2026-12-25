@@ -303,10 +303,54 @@ pub struct Context {
     pub setup_notes: Vec<String>,
 }
 
+/// Why a member's work cannot start from a folder. Only what is known for certain: a Git that gave no answer is
+/// [`NoAnswer`], never one of these.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NoStart {
+    /// The folder is not there.
+    Gone,
+    /// In no Git project.
+    NotGit,
+    /// No commit yet.
+    NoCommit,
+    /// In the storage of a repository, where there are no files of the project.
+    Storage,
+}
+
+impl NoStart {
+    /// Which case it is, without a way on: for a check that starts nothing.
+    pub fn what(self) -> &'static str {
+        match self {
+            NoStart::Gone => "找不到这个文件夹",
+            NoStart::NotGit => "这个文件夹不是 git 项目",
+            NoStart::NoCommit => "这个项目还没有任何提交，没法给成员准备各自的工作目录",
+            NoStart::Storage => "这个文件夹是 git 存放历史的地方，里面没有项目文件",
+        }
+    }
+}
+
+/// Which case it is, what to do next, and that the folder is as it was.
+impl std::fmt::Display for NoStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let next = match self {
+            NoStart::Gone => "它可能被移动、改名或删除了，也可能所在的磁盘没有连上。请把它放回原处，或者打开它现在的位置，再派工",
+            NoStart::NotGit => "请把它当作本地文件夹项目打开，再派工",
+            NoStart::NoCommit => "请先在这个文件夹里提交一次（哪怕只有一个文件），再派工",
+            NoStart::Storage => "请打开放着项目文件的那个文件夹，再派工",
+        };
+        write!(f, "{}。{next}。没有动你的文件夹。", self.what())
+    }
+}
+
+/// Whether the folder is known not to be there; one that cannot be looked at is not.
+pub fn is_gone(folder: &Path) -> bool {
+    folder.try_exists().is_ok_and(|there| !there)
+}
+
 #[derive(Debug, PartialEq)]
 pub enum WorktreeError {
     InvalidId,
-    NotGit,
+    NoStart(NoStart),
     /// Git gave no answer about the workspace; it is not known to be anything else than a repository.
     NoAnswer(NoAnswer),
     BadBase(String),
@@ -328,9 +372,7 @@ impl std::fmt::Display for WorktreeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WorktreeError::InvalidId => write!(f, "Invalid Git worktree session or thread identifier"),
-            WorktreeError::NotGit => {
-                write!(f, "没有可以开始的提交：项目文件夹不是 git 项目，或者还没有任何提交。没有准备工作目录，也没有动你的文件夹")
-            }
+            WorktreeError::NoStart(why) => write!(f, "{why}"),
             WorktreeError::NoAnswer(silent) => write!(f, "{silent}，没能准备独立的工作目录"),
             WorktreeError::BadBase(e) => write!(f, "派工起点的提交不在这个项目里：{e}"),
             WorktreeError::Exists => write!(f, "The managed Git worktree already exists"),
@@ -500,16 +542,19 @@ impl Worktrees {
         Err(WorktreeError::NoSlot)
     }
 
-    /// `isGitRepoWithHead`.
-    pub async fn is_git_repo_with_head(&self, path: &Path) -> Result<bool, WorktreeError> {
-        if path.try_exists().is_ok_and(|there| !there) {
-            return Ok(false);
+    /// `isGitRepoWithHead`: `Ok` for a work tree with a commit.
+    async fn can_start(path: &Path) -> Result<(), WorktreeError> {
+        if is_gone(path) {
+            return Err(WorktreeError::NoStart(NoStart::Gone));
         }
         let answers = Answers::never_reused();
-        match answers.place(path).await? {
-            Place::Nowhere | Place::Unborn => Ok(false),
-            Place::Detached { .. } | Place::Branch { .. } => Ok(answers.in_work_tree(path).await?),
-        }
+        let why = match answers.place(path).await? {
+            Place::Nowhere => NoStart::NotGit,
+            Place::Unborn => NoStart::NoCommit,
+            Place::Detached { .. } | Place::Branch { .. } if answers.in_work_tree(path).await? => return Ok(()),
+            Place::Detached { .. } | Place::Branch { .. } => NoStart::Storage,
+        };
+        Err(WorktreeError::NoStart(why))
     }
 
     /// `prepareWorktree`. With `base_ref` the work tree starts at that commit and gets neither
@@ -526,9 +571,7 @@ impl Worktrees {
         if !valid_id(session_id) || !valid_id(thread_id) {
             return Err(WorktreeError::InvalidId);
         }
-        if !self.is_git_repo_with_head(workspace).await? {
-            return Err(WorktreeError::NotGit);
-        }
+        Self::can_start(workspace).await?;
         if let Some(base_ref) = base_ref {
             let Some(commit) = Answers::never_reused().commit_of(workspace, base_ref).await? else {
                 return Err(WorktreeError::BadBase(base_ref.into()));

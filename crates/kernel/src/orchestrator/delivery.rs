@@ -325,7 +325,7 @@ async fn look(run: &Value) -> Target {
         Ok(head) => head,
         Err(GitError::NoAnswer(_)) => return Target::Unknown,
         // A detached or replaced target is not a verified target.
-        Err(GitError::Failed(_) | GitError::Unclean { .. } | GitError::DeliveryChanged(_)) => return changed(),
+        Err(GitError::Failed(_) | GitError::NoStart(_) | GitError::Unclean { .. } | GitError::DeliveryChanged(_)) => return changed(),
     };
     if head != base.original_sha {
         // The answer of `verify_landing`, for the commit the target is at.

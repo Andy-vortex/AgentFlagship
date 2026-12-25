@@ -986,6 +986,10 @@ async fn tracked_file_draft_blocks_landing_and_publish_and_preserves_bytes() {
 async fn a_work_tree_and_a_set_of_commits_take_one_command_each() {
     use worktree::started::during;
     let f = GitFixture::new("rc2a-one").await;
+    // The settings of this computer are not what is counted here.
+    let none = util::test_dir("rc2a-one-settings");
+    std::fs::write(none.join("none"), "").unwrap();
+    let anew = || anew().under(&none.join("none"));
     let second = commit_file(&f.workspace, "second.txt", "2").await;
     let third = commit_file(&f.workspace, "third.txt", "3").await;
 
@@ -998,7 +1002,7 @@ async fn a_work_tree_and_a_set_of_commits_take_one_command_each() {
     assert_eq!((checked, asked.len()), (Ok(()), 1));
 
     // Within one check only what is not known yet is asked for, and a refusal is asked again.
-    let answers = Answers::of_one_check(GIT_TIME_LIMIT);
+    let answers = Answers::of_one_check(GIT_TIME_LIMIT).under(&none.join("none"));
     assert_commits(&answers, &f.workspace, &[&f.initial, &second]).await.unwrap();
     let (checked, asked) = during(assert_commits(&answers, &f.workspace, &shas)).await;
     assert_eq!((checked, asked), (Ok(()), vec![(f.workspace.clone(), vec!["rev-parse".to_string(), format!("{third}^{{commit}}")])]));
@@ -1008,6 +1012,30 @@ async fn a_work_tree_and_a_set_of_commits_take_one_command_each() {
         assert_eq!((checked.is_err(), asked.len()), (true, 2));
         let (checked, asked) = during(assert_ancestor(&answers, &f.workspace, &third, &f.initial)).await;
         assert_eq!((checked.is_err(), asked.len()), (true, 1));
+    }
+}
+
+/// Settings that make Git warn at every command cost one question more beside a "no", to know the warning by, and
+/// none beside a "yes".
+#[tokio::test]
+async fn a_warning_at_every_command_costs_one_question_beside_a_no() {
+    use worktree::started::during;
+    let f = GitFixture::new("rc2a-warned").await;
+    let settings = util::test_dir("rc2a-warned-settings");
+    std::fs::write(settings.join("none"), "").unwrap();
+    std::fs::write(settings.join("warns"), "[core]\n\tfsyncMethod = no-such-method\n").unwrap();
+    let missing = "1".repeat(40);
+    for (shas, refused) in [(vec![f.initial.as_str()], false), (vec![&f.initial, &missing], true)] {
+        let quiet = anew().under(&settings.join("none"));
+        let (told, mut asked) = during(assert_commits(&quiet, &f.workspace, &shas)).await;
+        assert_eq!(told.is_err(), refused);
+        let warned = anew().under(&settings.join("warns"));
+        let (same, with_warning) = during(assert_commits(&warned, &f.workspace, &shas)).await;
+        assert_eq!(same, told);
+        if refused {
+            asked.push((f.workspace.clone(), vec!["rev-parse".into(), "--git-dir".into()]));
+        }
+        assert_eq!(with_warning, asked);
     }
 }
 

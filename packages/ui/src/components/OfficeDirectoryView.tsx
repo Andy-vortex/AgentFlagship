@@ -661,7 +661,7 @@ export const OfficeDirectoryView: React.FC = () => {
                         {thr.latestLine && (
                           <>
                             <span>·</span>
-                            <span className="truncate max-w-[320px]">{plainGitStart(thr.latestLine)}</span>
+                            <span className="truncate max-w-[320px]" title={plainGitStart(thr.latestLine)}>{plainGitStart(thr.latestLine)}</span>
                           </>
                         )}
                       </div>

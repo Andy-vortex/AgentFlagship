@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 use super::readback::Blobs;
 use crate::util;
 pub use crate::worktree::Answers;
-use crate::worktree::{self, Context, Ended, NoAnswer, Place};
+use crate::worktree::{self, Context, Ended, NoAnswer, NoStart, Place};
 
 pub(super) const GIT_TIME_LIMIT: Duration = Duration::from_secs(30);
 const PREVIEW_BYTES: usize = 8192;
@@ -23,6 +23,9 @@ pub enum GitError {
     Failed(String),
     /// Git gave no answer, so nothing is known about what was asked. Never to be told as a mismatch.
     NoAnswer(NoAnswer),
+    /// The folder is not one work can start from. As a refusal of a check it only says which case it is; what to
+    /// do next is for the caller that wanted to start (`NoStart` itself tells it).
+    NoStart(NoStart),
     /// `DeliveryChangedError`: a later integration changed files a task delivered.
     DeliveryChanged(Vec<String>),
     /// The original branch is at `head` and its work tree has uncommitted changes.
@@ -36,6 +39,7 @@ impl std::fmt::Display for GitError {
         match self {
             GitError::Failed(m) => f.write_str(m),
             GitError::NoAnswer(silent) => write!(f, "{silent}，没能核对"),
+            GitError::NoStart(why) => f.write_str(why.what()),
             GitError::DeliveryChanged(_) => f.write_str("交付的文件后来又被改动了"),
             GitError::Unclean { .. } => f.write_str("项目文件夹里有没提交的改动"),
         }
@@ -175,8 +179,8 @@ struct Standing {
 async fn standing(answers: &Answers, cwd: &Path) -> R<Standing> {
     match answers.place(cwd).await? {
         Place::Branch { common, branch, sha } => Ok(Standing { repository: text(&realpath(&common)?), branch, sha }),
-        Place::Nowhere => fail("这个文件夹不是 git 项目"),
-        Place::Unborn => fail("项目还没有任何提交"),
+        Place::Nowhere => Err(GitError::NoStart(NoStart::NotGit)),
+        Place::Unborn => Err(GitError::NoStart(NoStart::NoCommit)),
         Place::Detached { .. } => fail("项目没有停在分支上"),
     }
 }
@@ -298,6 +302,9 @@ impl RunIntegration {
 
     /// The project a run can start on, or why it cannot; changes nothing.
     pub async fn target(workspace_path: &Path) -> R<Base> {
+        if worktree::is_gone(workspace_path) {
+            return Err(GitError::NoStart(NoStart::Gone));
+        }
         let answers = anew();
         let at = standing(&answers, &realpath(workspace_path)?).await?;
         let workspace = realpath(&answers.top(workspace_path).await?)?;

@@ -284,6 +284,14 @@ impl Answers {
         Answers { env, settings, ..Answers::within(limit) }
     }
 
+    /// Git reads this file as the user's settings, and no settings of the computer: what a test sees is then the
+    /// same on every computer.
+    #[cfg(test)]
+    pub(crate) fn under(self, settings: &Path) -> Answers {
+        let settings = settings.to_string_lossy();
+        Answers { env: git_env(&[("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", &settings)]), ..self }
+    }
+
     /// Whether an answer may be an earlier one.
     pub fn keeps(&self) -> bool {
         self.given.is_some()

@@ -119,6 +119,7 @@ The kernel believes only what a git command that exited with 0 has printed. One 
 
 - Approving a plan (`POST /api/sessions/{id}/plan/approve`, and a plan that needs no approval): without the state of the project nothing is recorded as approved and nothing is dispatched. The error is a sentence for the user; the card stays `PENDING`, so the same approval can be given again. A plan that would have started at once is kept as a card, with an `ERROR` event.
 - A run whose approval holds no baseline (`originalSha`) is never started.
+- A folder work cannot start from ends the tasks with a `latestLine` that says which case it is (the folder is gone, it is in no Git project, the project has no commit, it is the storage of a repository), what to do next, and that the folder was not touched (`NoStart` in `crates/kernel/src/worktree.rs`). A Git that gave no answer is never told as one of these. No member is given the user's own folder instead.
 - The review of a run: the check commands that could not be read block the run (`BLOCKED`, `INSUFFICIENT_EVIDENCE`) before any check or consent question; a check around which git was silent has no result; `preflight.unread` says that the empty lists of the plan mean nothing. Nothing is merged in any of these cases.
 - A member's work whose changed files could not be read ends `FAILED`, not `NEEDS_REWORK`, and its work tree stays.
 

@@ -756,15 +756,27 @@ async fn prepare_handles_non_git_workspaces_explicit_base_and_invalid_list_ids()
     let unborn = test_dir("wt-unborn");
     assert!(git(&unborn, &["init", "-q"]).await.ok);
     let missing = data.join("does-not-exist");
-    for workspace in [plain.to_path_buf(), unborn.to_path_buf(), missing] {
-        let refused = worktrees.prepare(&db, &workspace, "s1", "t1", None).await.unwrap_err();
-        assert_eq!(refused, WorktreeError::NotGit, "{}", workspace.display());
-        assert!(refused.to_string().contains("没有动你的文件夹"), "{refused}");
+    let storage = test_dir("wt-storage");
+    assert!(git(&storage, &["clone", "-q", "--bare", &repo("wt-stored").await.to_string_lossy(), "."]).await.ok);
+    // Each is told as what it is, with what to do next, and none as another one.
+    let cases = [
+        (plain.to_path_buf(), NoStart::NotGit, "不是 git 项目", "当作本地文件夹项目打开"),
+        (unborn.to_path_buf(), NoStart::NoCommit, "还没有任何提交", "先在这个文件夹里提交一次"),
+        (missing, NoStart::Gone, "找不到这个文件夹", "放回原处"),
+        (storage.to_path_buf(), NoStart::Storage, "没有项目文件", "打开放着项目文件的那个文件夹"),
+    ];
+    for (workspace, why, case, next) in &cases {
+        for base in [None, Some("HEAD")] {
+            let refused = worktrees.prepare(&db, workspace, "s1", "t1", base).await.unwrap_err();
+            assert_eq!(refused, WorktreeError::NoStart(*why), "{}", workspace.display());
+            let told = refused.to_string();
+            for part in [case, next, "再派工", "没有动你的文件夹"] {
+                assert!(told.contains(part), "{part} missing: {told}");
+            }
+            assert!(cases.iter().all(|(_, other, words, _)| other == why || !told.contains(words)), "{told}");
+        }
     }
     assert!(!worktrees.base().join("s1").exists());
-
-    // Explicit base ref on non-git workspace returns NotGit.
-    assert_eq!(worktrees.prepare(&db, &plain, "s1", "t2", Some("HEAD")).await, Err(WorktreeError::NotGit));
 
     // Invalid session id and non-existent base ref on a real git repo.
     let ws = repo("wt-explicit-base").await;

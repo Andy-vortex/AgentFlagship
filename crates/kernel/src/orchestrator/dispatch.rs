@@ -301,14 +301,14 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     let opened = match opts.recovery {
         // A folder no run can start on (not on a Git branch) has no such state to record; that is the reason then.
         _ if unchecked => Err(match RunIntegration::target(std::path::Path::new(&run.workspace)).await {
-            Err(e) => e.to_string(),
-            Ok(_) => "批准时没有记下项目的状态，没法核对，请重新规划".to_string(),
+            Err(e) => refused(&e),
+            Ok(_) => not_isolated("批准时没有记下项目的状态，没法核对，请重新规划"),
         }),
         Some((Some(integration), _)) => Ok(integration),
         _ => match RunIntegration::target(std::path::Path::new(&run.workspace)).await {
-            Ok(target) => RunIntegration::open_at(target, &run.run_id).await.map(Arc::new).map_err(|e| e.to_string()),
+            Ok(target) => RunIntegration::open_at(target, &run.run_id).await.map(Arc::new).map_err(|e| refused(&e)),
             Err(e) => {
-                let told = e.to_string();
+                let told = refused(&e);
                 if let GitError::NoAnswer(silent) = e {
                     unasked = Some(silent);
                 }
@@ -322,7 +322,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
                 || snapshot["originalBranch"] != integration.original_branch.as_str()
                 || snapshot["repository"] != integration.repository.as_str()
         }) {
-            return Err("审批后的仓库或基线已变化".to_string());
+            return Err(not_isolated("审批后的仓库或基线已变化"));
         }
         Ok(integration)
     });
@@ -347,7 +347,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             }
             for task in &sorted {
                 let id = task["id"].as_str().unwrap_or_default();
-                end_unstarted(state, &mut run, id, &format!("未启动：无法建立隔离 Git 工作树（{err}）")).await;
+                end_unstarted(state, &mut run, id, &err).await;
             }
             drop(run);
             let state = state.clone();
@@ -355,6 +355,18 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         }
     }
     Ok(())
+}
+
+fn not_isolated(err: &str) -> String {
+    format!("未启动：无法建立隔离 Git 工作树（{err}）")
+}
+
+/// Why no task of a run was started. A folder no run can start on tells what to do about it.
+fn refused(e: &GitError) -> String {
+    match e {
+        GitError::NoStart(why) => format!("未启动：{why}"),
+        e => not_isolated(&e.to_string()),
+    }
 }
 
 /// The session was stopped after this run was asked for and before it was registered: its record says

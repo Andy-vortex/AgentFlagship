@@ -289,20 +289,30 @@ test('every problem has words of its own, and no text shows an internal word', (
 test('a Git project that cannot be started on says so in plain words; everything else is untouched', () => {
   const failed = (why: string) => plainGitStart(`未启动：无法建立隔离 Git 工作树（${why}）`);
   assert.equal(failed('Cannot start on a detached Git HEAD: git symbolic-ref failed'), '未启动：项目没有停在分支上，先切回一个分支再派工');
-  assert.equal(failed('fatal: Needed a single revision'), '未启动：项目还没有任何提交，先提交一次再派工');
   assert.equal(failed('disk full'), '未启动：无法建立隔离 Git 工作树（disk full）');
   // Both ends of it: the words the kernel really writes, and a member's own sentence.
-  const outer = kernel('orchestrator/dispatch.rs').match(/"(未启动：无法建立隔离 Git 工作树（\{err\}）)"/)?.[1];
-  const gitRun = kernel('orchestrator/git_run.rs');
-  const [detached, unborn] = ['Detached { .. }', 'Unborn'].map(at => gitRun.split(`Place::${at} => fail("`)[1]?.split('"')[0]);
-  assert.ok(outer && detached && unborn, 'the kernel writes this somewhere else now');
+  const dispatch = kernel('orchestrator/dispatch.rs');
+  const outer = dispatch.match(/"(未启动：无法建立隔离 Git 工作树（\{err\}）)"/)?.[1];
+  const detached = kernel('orchestrator/git_run.rs').split('Place::Detached { .. } => fail("')[1]?.split('"')[0];
+  assert.ok(outer && detached && dispatch.includes('GitError::NoStart(why) => format!("未启动：{why}")'), 'the kernel writes this somewhere else now');
+  // What the kernel says of a folder it cannot start on is shown as it is, and an earlier kernel's line as the same.
+  const [, what, next] = kernel('worktree.rs').split(/pub fn what\(self\)|let next = match self/);
+  const sentence = (at: string) => {
+    const [first, then] = [what, next].map(part => part?.match(new RegExp(`NoStart::${at} => "([^"]+)"`))?.[1]);
+    assert.ok(first && then, at);
+    return `未启动：${first}。${then}。没有动你的文件夹。`;
+  };
+  for (const at of ['Gone', 'NotGit', 'NoCommit', 'Storage']) assert.equal(plainGitStart(sentence(at)), sentence(at));
+  assert.equal(failed('fatal: Needed a single revision'), sentence('NoCommit'));
+  assert.equal(failed('项目还没有任何提交'), sentence('NoCommit'));
+  assert.equal(failed('这个文件夹不是 git 项目'), sentence('NotGit'));
   const agent = { id: 'codex', kind: 'cli', name: 'Codex', installed: true, status: 'IDLE' } as unknown as AgentInfo;
   const says = (why: string) => memberPresence({
-    agent, isLeader: false, latestThreads: [{ id: 't', agentId: 'codex', title: '接口', status: 'FAILED', updatedAt: 1, latestLine: outer.replace('{err}', why) } as unknown as ThreadNode],
+    agent, isLeader: false, latestThreads: [{ id: 't', agentId: 'codex', title: '接口', status: 'FAILED', updatedAt: 1, latestLine: why } as unknown as ThreadNode],
   }).sentence;
-  assert.equal(says(detached), '我这步没做成：未启动：项目没有停在分支上，先切回一个分支再派工');
-  assert.equal(says(unborn), '我这步没做成：未启动：项目还没有任何提交，先提交一次再派工');
-  assert.match(readFileSync(new URL('../src/components/OfficeDirectoryView.tsx', import.meta.url), 'utf8'), /\{plainGitStart\(thr\.latestLine\)\}/);
+  assert.equal(says(outer.replace('{err}', detached)), '我这步没做成：未启动：项目没有停在分支上，先切回一个分支再派工');
+  assert.equal(says(sentence('NoCommit')), '我这步没做成：' + sentence('NoCommit'));
+  assert.match(readFileSync(new URL('../src/components/OfficeDirectoryView.tsx', import.meta.url), 'utf8'), /title=\{plainGitStart\(thr\.latestLine\)\}>\{plainGitStart\(thr\.latestLine\)\}/);
   assert.equal(plainGitStart('我在讲 Needed a single revision'), '我在讲 Needed a single revision');
 });
 
