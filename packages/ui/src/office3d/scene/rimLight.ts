@@ -20,9 +20,9 @@ export const rimLight = (): THREE.Color => uRim.value.clone();
 
 const AFTER = '#include <emissivemap_fragment>';
 
-/** Adds the light to a standard material's shader while it is compiled; `on` false: its place only. */
-export function addRimLight(shader: { uniforms: Record<string, THREE.IUniform>; fragmentShader: string }, on = true): void {
+/** Adds the light to a standard material's shader while it is compiled; `on` false: its place only. `where`: how much of it, in GLSL. */
+export function addRimLight(shader: { uniforms: Record<string, THREE.IUniform>; fragmentShader: string }, on = true, where = '1.0'): void {
   shader.uniforms.uRim = on ? uRim : NONE;
   shader.fragmentShader = 'uniform vec3 uRim;\n' + shader.fragmentShader.replace(AFTER,
-    `${AFTER}\n\ttotalEmissiveRadiance += uRim * pow( 1.0 - clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 ), 2.0 );`);
+    `${AFTER}\n\ttotalEmissiveRadiance += uRim * ${where} * pow( 1.0 - clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 ), 2.0 );`);
 }

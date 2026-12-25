@@ -405,7 +405,8 @@ function TagProjector({
   return null;
 }
 
-function SceneRoot(props: OfficeCanvasProps) {
+/** Everything in the canvas; test/office3d/materialTable.test.ts mounts it without one. */
+export function SceneRoot(props: OfficeCanvasProps) {
   const gl = useThree(s => s.gl);
   const scene = useThree(s => s.scene);
   // One runtime per mounted canvas; reduced motion is updated in place so a change never rebuilds the scene.

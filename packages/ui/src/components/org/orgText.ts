@@ -89,9 +89,10 @@ export function orgText(enforced: boolean): OrgStateText {
   return enforced ? IN_EFFECT : NOT_IN_EFFECT;
 }
 
-/** Asked before a template that takes something away replaces the draft. */
+/** Asked before a template replaces the draft, also when it takes nothing away. */
 export function presetWarning(template: string, losing: readonly string[], departments: number, enforced: boolean): string {
   const parts = [losing.length ? `${losing.join('、')} 会变成没有职位` : '', departments ? `${departments} 个部门会去掉` : ''].filter(Boolean);
+  if (!parts.length) return `换成「${template}」后，职位、职责、权限和全公司规则都按模板来，没有人失去职位。`;
   return `换成「${template}」后，${parts.join('，')}。${enforced && losing.length ? '没有职位的成员不受职位权限限制。' : ''}`;
 }
 
