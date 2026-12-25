@@ -423,12 +423,22 @@ def verify_outdated_yes(page, url, width):
     concurrency=page.kernel_get(facts).json()['cost']['workerConcurrency']
     confirm.scroll_into_view_if_needed()
     confirm.hover()
-    place=confirm.bounding_box()
+    # Where the row of the buttons is in every frame from here on. The button itself gets smaller while it is pressed (index.css).
+    page.evaluate('''()=>{ const row=[...document.querySelectorAll('button')].find(b=>b.textContent.includes('确认方案，立即派发')).parentElement;
+        const at=()=>{ const r=row.getBoundingClientRect(); return [r.x,r.y,r.width,r.height].join(); };
+        window.places=[at()]; const look=()=>{ if(!window.places) return; if(window.places.at(-1)!==at()) window.places.push(at()); requestAnimationFrame(look); }; look(); }''')
+    held=[]
+    page.route('**/plan/*/card*',lambda route:held.append(route))
     page.mouse.down()
-    with page.expect_response('**/plan/*/card*'):
+    with page.expect_request('**/plan/*/card*'):
         assert page.kernel_put(url+'api/routing-policy',{'workerConcurrency':concurrency%6+1}).ok
+    expect(page.get_by_test_id('local-folder-asking')).to_be_visible()
+    expect(confirm).to_be_disabled()
+    page.unroute('**/plan/*/card*')
+    for route in held: route.continue_()
     expect(confirm).to_be_enabled()
-    assert confirm.bounding_box()==place,'the button moved away from under the pointer'
+    places=page.evaluate('()=>{ const all=window.places; window.places=null; return all; }')
+    assert len(places)==1,('the buttons moved away from under the pointer',places)
     page.mouse.up()
     expect(told).to_contain_text('这一下没有算数')
     assert approvals==[],approvals

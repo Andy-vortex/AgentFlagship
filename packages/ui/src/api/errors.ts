@@ -46,6 +46,8 @@ const OPEN_IN_EDITOR = '可以在编辑器里直接打开。';
 
 /** Not from the kernel: this UI refuses to send a change to a kernel of another version (api/session.ts). */
 export const OTHER_VERSION = 'KERNEL_OTHER_VERSION';
+/** Likewise when the kernel answers, but not with its version. */
+export const UNREAD_VERSION = 'KERNEL_VERSION_UNREAD';
 
 /** Kernel error code → copy. The one place to add a new code. */
 export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
@@ -80,6 +82,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   TASK_NOT_STOPPABLE: { hint: '在对话里可以看到它现在的状态。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
   [OTHER_VERSION]: { reason: '内核和界面不是同一版，什么都没有做', hint: '请重启应用。' },
+  [UNREAD_VERSION]: { reason: '没有读到内核的版本，什么都没有做', hint: '再试一次；一直这样的话，请重启应用。' },
   // A yes to something the user was not shown, or not any more. Nothing was done.
   SHOWN_CHANGED: { withServer: true, reason: '内容变了，请重新确认', hint: '看过现在的内容，再确认一次。' },
   SHOWN_MISSING: { reason: '没有核对到你看到的内容，什么都没有做', hint: '看过卡片上现在的内容，再确认一次。' },

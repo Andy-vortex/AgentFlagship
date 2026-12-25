@@ -87,10 +87,15 @@ test('stopping what runs, keeping what was typed and reading work with any kerne
 });
 
 test('when the version cannot be read nothing is sent, and the next try asks again', async () => {
-  for (const fails of [() => new Response('', { status: 500 }), () => Promise.reject(new TypeError('fetch failed'))]) {
+  const unread = '没有读到内核的版本，什么都没有做';
+  for (const [fails, says] of [
+    [() => new Response('', { status: 500 }), unread], [() => new Response('<html>', { status: 200 }), unread], [() => Response.json({}), unread],
+    [() => new Response('', { status: 401 }), '本机会话已失效'], [() => Promise.reject(new TypeError('fetch failed')), '连不上本地服务'],
+  ] as const) {
     sent = [];
     health = fails;
-    await assert.rejects(yes());
+    const refused = await yes().then(() => undefined, (err: unknown) => err);
+    assert.equal(describeFailure('approvePlan', refused).headline, '确认方案失败：' + says);
     health = speaks(PROTOCOL_VERSION);
     await assert.doesNotReject(yes());
     assert.deepEqual(sent, ['health', 'health', 'POST /api/sessions/s/plan/approve']);

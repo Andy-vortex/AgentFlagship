@@ -150,7 +150,7 @@ async fn what_changes_while_an_approval_waits_is_found_when_it_is_taken() {
     let take = async |sent: Option<String>| {
         let yes =
             shown::Yes { sent, picked: shown::picked(&json!({})), disk: shown::disk(&f.state, &f.user.to_string_lossy()).await.unwrap() };
-        approve::record_approval(&f.state, &f.session, &card, next.clone(), &Default::default(), Default::default(), vec![], yes).await
+        approve::record_approval(&f.state, &f.session, &card, next.clone(), Default::default(), yes).await
     };
     let head = f.head().await;
     f.policy(json!({"workerConcurrency": 7})).await;

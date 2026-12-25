@@ -38,11 +38,16 @@ const proposed = { ...preview, actions: ['reassign', 'dismiss'], suggestion };
 const state = store.getState;
 const originalFetch = globalThis.fetch;
 const tick = () => new Promise(resolve => setImmediate(resolve));
+// 应答请求的是和界面同一版的内核：版本由它如实回答，其余请求由各条测试给 globalThis.fetch 赋的函数应答。
+const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
+let answer;
+const kernel = async (url, init) => (url === '/api/health' ? Response.json({ ok: true, protocolVersion: PROTOCOL_VERSION }) : answer(url, init));
 beforeEach(() => {
   store.setState({ ...store.getInitialState(), activeSession: session, workspacePath: '/work', wsStatus: 'connected' });
+  Object.defineProperty(globalThis, 'fetch', { configurable: true, get: () => kernel, set: (next) => { answer = next; } });
   globalThis.fetch = async () => { throw new Error('未声明的请求'); };
 });
-afterEach(() => { globalThis.fetch = originalFetch; });
+afterEach(() => { Object.defineProperty(globalThis, 'fetch', { configurable: true, writable: true, value: originalFetch }); });
 
 test('会话仅用于本机 API，保留请求头，禁止跳转；实时连接不把凭据写入 URL', async t => {
   const { kernelFetch, connectKernelSocket } = await vite.ssrLoadModule('/src/api/session.ts');

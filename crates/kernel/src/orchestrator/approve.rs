@@ -205,7 +205,8 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
     if stopping::overtaken(state) {
         return Err(stopping::NOT_STARTED.into());
     }
-    let updated = record_approval(state, session_id, &card, next, &locked, approval, ways, yes).await?;
+    let start = Start { locked: locked.clone(), approval, ways };
+    let updated = record_approval(state, session_id, &card, next, start, yes).await?;
     let Some(updated) = updated else { return Ok(()) };
     emit(state, "MESSAGE_UPDATED", "message", updated);
     let level = plan["thinkingLevel"].as_str().and_then(|l| match l {
@@ -236,6 +237,17 @@ async fn approved_meanwhile(state: &Shared, card: &Value) -> Result<bool, String
     Ok(current.is_some_and(|c| c["planPayload"]["status"] == "APPROVED"))
 }
 
+/// What the run of an approved plan starts with, beside the plan.
+#[derive(Default)]
+pub struct Start {
+    /// Who the user named for which task.
+    pub locked: Map<String, Value>,
+    /// The commit and the folder it was approved on (`approval_workspace`, or the held local folder).
+    pub approval: Map<String, Value>,
+    /// How each task came to its member.
+    pub ways: Vec<(String, Way)>,
+}
+
 /// `persistPlanMessage` with an approval: card and run record in one transaction. `None` when
 /// the card was approved meanwhile.
 pub async fn record_approval(
@@ -243,12 +255,11 @@ pub async fn record_approval(
     session_id: &str,
     card: &Value,
     plan: Value,
-    locked: &Map<String, Value>,
-    approval: Map<String, Value>,
-    ways: Vec<(String, Way)>,
+    start: Start,
     yes: Yes,
 ) -> Result<Option<Value>, Refusal> {
-    let (sid, card_id, locked) = (session_id.to_string(), card["id"].as_str().unwrap_or_default().to_string(), locked.clone());
+    let (sid, card_id) = (session_id.to_string(), card["id"].as_str().unwrap_or_default().to_string());
+    let Start { locked, approval, ways } = start;
     let supervisor = card["senderId"].as_str().unwrap_or_default().to_string();
     state
         .db

@@ -1,5 +1,5 @@
 import { PROTOCOL_VERSION } from '@agent-office/shared';
-import { OTHER_VERSION, KernelError } from './errors.ts';
+import { OTHER_VERSION, UNREAD_VERSION, KernelError, kernelHttpError } from './errors.ts';
 
 // Credentials live only in this page's memory. Never put them in URLs, logs or storage.
 let session = '';
@@ -22,6 +22,16 @@ function told(next: boolean) {
   listeners.forEach((listener) => listener());
 }
 
+/** `null`: a health answer that names no version. `undefined`: no health answer at all. */
+function readVersion(text: string): unknown {
+  try {
+    const health = JSON.parse(text) as { ok?: unknown; protocolVersion?: unknown } | null;
+    return health?.ok === true ? health.protocolVersion ?? null : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export const kernelVersion = {
   /** The kernel has answered, and it is another version. */
   isOther: (): boolean => other,
@@ -33,8 +43,11 @@ export const kernelVersion = {
   forget(): void { asked = undefined; },
   matches(): Promise<boolean> {
     const question = asked ??= send('/api/health', {}).then(async (res) => {
-      if (!res.ok) throw new Error('/api/health ' + res.status);
-      return ((await res.json()) as { protocolVersion?: unknown }).protocolVersion === PROTOCOL_VERSION;
+      if (res.status === 401) throw kernelHttpError(401, undefined, '');
+      const text = await res.text();
+      const says = res.ok ? readVersion(text) : undefined;
+      if (says === undefined) throw new KernelError({ kind: 'http', status: res.status, code: UNREAD_VERSION, raw: `GET /api/health ${res.status} ${text}` });
+      return says === PROTOCOL_VERSION;
     });
     return question.then((same) => {
       // The connection went meanwhile: that was the answer of the kernel before.
