@@ -33,7 +33,7 @@ import { kernelFeatures, type EventSocket, type Kernel } from '../src/kernel.js'
 const features = kernelFeatures();
 const skip = features.includes('world') ? false : 'AO_KERNEL_FEATURES does not list world';
 
-interface SalaryDetail { runId: string; taskId: string; sessionId: string; taskTitle: string; baseTier: number; reworkCount: number; finalTier: number }
+interface SalaryDetail { runId: string; taskId: string; sessionId: string; taskTitle: string; baseTier: number; reworkCount: number; finalTier: number; payMultiplierPct: number }
 interface LedgerEntry {
   id: number; kind: 'salary' | 'purchase' | 'bonus' | 'reward'; createdAt: number; agentId: string | null; gross: number; memberDelta: number; treasuryDelta: number;
   salary?: SalaryDetail; purchase?: unknown; bonus?: { milestoneId: string };
@@ -43,10 +43,13 @@ interface Balances { treasury: number; members: Record<string, number> }
 interface Snapshot { balances: Balances; ledgerHead: number; inventory: unknown[]; catalogVersion: string }
 interface LedgerEvent { type: 'LEDGER_APPENDED'; entries: LedgerEntry[]; balances: Balances; acquired?: unknown[] }
 
-/** Design 3.1 point 5: gross = 100 × final tier; the treasury takes gross × 20 / 100 rounded down; the member the rest. */
-function pay(baseTier: number, reworkCount: number) {
+/**
+ * Design 3.1 point 5 and ruling Q5: gross = 100 × final tier × the position's multiplier; the
+ * treasury takes gross × 20 / 100 rounded down; the member the rest.
+ */
+function pay(baseTier: number, reworkCount: number, multiplier: number) {
   const finalTier = Math.max(1, baseTier - reworkCount);
-  const gross = 100 * finalTier;
+  const gross = Math.floor(100 * finalTier * multiplier / 100);
   const treasury = Math.floor(gross * 20 / 100);
   return { finalTier, gross, treasury, member: gross - treasury };
 }
@@ -99,18 +102,19 @@ async function worldSnapshot(kernel: Kernel): Promise<Snapshot> {
 }
 
 /** Asserts one salary per task of the run, each at the tier the table gives, to the worker (WORKER). */
-function assertSalaries(entries: LedgerEntry[], runId: string, sessionId: string, tasks: PlanTask[], expected: Record<string, { base: 1 | 2 | 3; rework: number }>) {
+function assertSalaries(entries: LedgerEntry[], runId: string, sessionId: string, tasks: PlanTask[], expected: Record<string, { base: 1 | 2 | 3; rework: number }>, multiplier = 100) {
   const paid = entries.filter(e => e.salary?.runId === runId);
   assert.deepEqual(paid.map(e => e.salary!.taskId).sort(), tasks.map(t => t.id).sort(), 'one salary per task');
   for (const entry of paid) {
     const t = tasks.find(x => x.id === entry.salary!.taskId)!;
     const want = expected[t.id];
-    const amounts = pay(want.base, want.rework);
+    const amounts = pay(want.base, want.rework, multiplier);
     assert.equal(entry.kind, 'salary');
     assert.equal(entry.agentId, WORKER, 'paid to the member who delivered');
     assert.equal(entry.purchase, undefined);
     assert.deepEqual(entry.salary, {
       runId, taskId: t.id, sessionId, taskTitle: t.title, baseTier: want.base, reworkCount: want.rework, finalTier: amounts.finalTier,
+      payMultiplierPct: multiplier,
     }, 'salary detail of ' + t.id);
     assert.deepEqual({ gross: entry.gross, member: entry.memberDelta, treasury: entry.treasuryDelta },
       { gross: amounts.gross, member: amounts.member, treasury: amounts.treasury }, 'amounts of ' + t.id);
@@ -235,6 +239,7 @@ describe('salaries', { skip }, () => {
   const retryTasks = [tierTask('retry', 3)];
   const reworkTasks = [tierTask('first', 3), tierTask('next', 3, { dependsOn: ['first'] })];
   const twiceTasks = [tierTask('twice', 2)];
+  const multipliedTasks = [tierTask('multiplied', 2)];
   const blockedTasks = [tierTask('blocked', 3)];
   const stoppedTasks = [tierTask('stopped', 3)];
   const resumedTasks = [tierTask('resumed', 2)];
@@ -333,6 +338,35 @@ describe('salaries', { skip }, () => {
         await plan(f, r, { plan: { tasks: twiceTasks }, review: { verdicts }, workers: twiceTasks.map(t => writes(t.id)) }, ['MERGED']);
         r.verdicts = verdictsSince(f.kernel, reviewsBefore);
         await merged(f, r, from);
+        await close(f, r, from);
+      });
+
+      // The member holds a position at 137 % while the run is paid; then the position goes to 300 %
+      // and is taken away again. Nothing is enforced.
+      await step(f, 'multiplied', multipliedTasks, async r => {
+        const setPosition = async (payMultiplierPct: number, held: boolean) => {
+          const org = (await f.kernel.api<any>('GET /api/org')).body;
+          const only = (value: any, keys: string[]) => Object.fromEntries(keys.map(key => [key, value[key]]));
+          const body = {
+            revision: org.revision, enforced: org.enforced, rules: org.rules, departments: [],
+            positions: org.positions.map((p: any) => ({
+              ...only(p, ['id', 'name', 'rank', 'badge', 'grants', 'duties', 'sortOrder']), payMultiplierPct: p.id === 'pos.staff' ? payMultiplierPct : p.payMultiplierPct,
+            })),
+            members: held ? [{ agentId: WORKER, positionId: 'pos.staff', departmentId: null, reportsTo: null, personalDuty: '', limits: {} }] : [],
+          };
+          const answer = await f.kernel.api<any>('PUT /api/org', { body });
+          assert.equal(answer.status, 200, JSON.stringify(answer.body));
+          return answer.body;
+        };
+        const org = await setPosition(137, true);
+        r.extra.enforced = org.enforced;
+        const from = f.events.events.length;
+        await plan(f, r, { plan: { tasks: multipliedTasks }, workers: multipliedTasks.map(t => writes(t.id)) }, ['MERGED']);
+        await merged(f, r, from);
+        await setPosition(300, true);
+        r.extra.raised = await worldState(f.kernel);
+        await setPosition(100, false);
+        r.extra.removed = await worldState(f.kernel);
         await close(f, r, from);
       });
 
@@ -508,6 +542,20 @@ describe('salaries', { skip }, () => {
     assertSalaries(entries, r.runId, sessionId, twiceTasks, { twice: { base: 2, rework: 2 } });
     assert.equal(entries.length, 1);
     assert.deepEqual(difference(r.before.world.balances, r.after.world.balances), { treasury: 20, members: { [WORKER]: 80 } });
+  });
+
+  it('a member whose position pays 137 % gets 274 for a medium task, the treasury 20% rounded down; changing the position later changes no entry', () => {
+    const r = recordOf('multiplied');
+    assert.equal(r.extra.enforced, false);
+    const entries = added(r);
+    assertSalaries(entries, r.runId, sessionId, multipliedTasks, { multiplied: { base: 2, rework: 0 } }, 137);
+    assert.equal(entries.length, 1);
+    assert.deepEqual(difference(r.before.world.balances, r.after.world.balances), { treasury: 54, members: { [WORKER]: 220 } });
+    assert.deepEqual(r.ledgerEvents.map(e => e.entries), [entries]);
+    for (const later of [r.extra.raised, r.extra.removed] as WorldState[]) {
+      assert.deepEqual(later.ledger, r.after.ledger);
+      assert.deepEqual(later.world.balances, r.after.world.balances);
+    }
   });
 
   it('a run the review blocks is not merged and pays nothing', () => {

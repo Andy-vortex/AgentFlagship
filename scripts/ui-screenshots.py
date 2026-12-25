@@ -568,7 +568,7 @@ def scene_org_real(s):
         s.shot(scene, 'settings-org-real-saved-light-1440')
         close_org(s)
         open_profile(s, 'claude', 'position')
-        expect(tid(s, 'member-position')).to_contain_text('有没有都一样')
+        expect(tid(s, 'member-position')).to_contain_text('有没有职位，干活都一样')
         s.shot(scene, 'member-position-none-light-1440')
         close_profile(s)
         open_org(s)

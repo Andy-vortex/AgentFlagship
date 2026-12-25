@@ -1,5 +1,6 @@
 import { useLayoutEffect, type RefObject } from 'react';
 import { dialogStack } from '../dialogLogic.ts';
+import { focusOrPlace } from '../disabledFocus.ts';
 import { dialogKeyPlan, escapeFocusPlace, escapeReachesPanel, sidePanelYields, type FocusPlace } from './dialogKeys.ts';
 
 const FOCUSABLE = 'button:not([disabled]), select:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
@@ -116,7 +117,7 @@ export function useDialogFocus(
       // or a dialog opened from this one, keeps its focus.
       requestAnimationFrame(() => {
         const active = document.activeElement;
-        if (nowhere(active) || root.contains(active)) opener.current?.focus({ preventScroll: true });
+        if (nowhere(active) || root.contains(active)) focusOrPlace(opener.current);
       });
     };
   }, [container, open, onClose, returnTo, escapeScope]);
