@@ -169,7 +169,7 @@ async fn a_start_stores_the_end_before_it_looks_for_interrupted_runs() {
     assert_eq!((f.said().await.len(), f.files()), (1, 0));
     // The program ended before the file was removed.
     put_down(&f.data, &end).unwrap();
-    f.restart().await;
+    assert_eq!(f.restart().await, (1, 0), "known to be stored");
     assert_eq!((f.said().await.len(), f.run().await["revision"].clone()), (1, run["revision"].clone()));
 }
 
@@ -222,7 +222,7 @@ async fn a_file_that_is_not_whole_is_skipped() {
 async fn an_end_the_database_refuses_is_left_and_stops_nothing() {
     let f = Fixture::new("late-refused").await;
     put_down(&f.data, &f.end().await).unwrap();
-    let refuse = "CREATE TEMP TRIGGER refuse BEFORE UPDATE ON main.app_settings WHEN NEW.key LIKE 'orchestration_run:%' \
+    let refuse = "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.app_settings WHEN NEW.key LIKE 'orchestration_run:%' \
                   BEGIN SELECT RAISE(ABORT, 'refused'); END";
     f.state.db.call(move |conn| Ok(conn.execute_batch(refuse)?)).await.unwrap();
     assert_eq!(replay(&f.data, &f.state.db).await.unwrap(), 0);

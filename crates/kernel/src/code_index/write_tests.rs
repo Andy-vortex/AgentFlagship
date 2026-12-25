@@ -189,7 +189,8 @@ fn a_build_with_nothing_to_store_needs_no_write_lock() {
     let other = crate::db::open_database(&dir).unwrap().conn;
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     conn.busy_timeout(Duration::ZERO).unwrap();
-    assert_eq!(apply(&mut conn, WS, Vec::new(), &keep(&["a.ts", "b.ts", "c.ts"]), 2, true).unwrap(), 0);
+    let removed = apply(&mut conn, WS, Vec::new(), &keep(&["a.ts", "b.ts", "c.ts"]), 2, true);
+    assert!(matches!(removed, Ok(0)), "{removed:?}");
 }
 
 /// Another project's rows, and a folder whose name only begins the same, are not touched.
@@ -261,9 +262,11 @@ fn time_holds() {
             changes.truncate(1);
         }
         let over = AtomicBool::new(false);
+        // Opened beforehand: opening writes too, and would wait for the build.
+        let [asking, waiting] = [(); 2].map(|_| crate::db::open_database(&dir).unwrap().conn);
         std::thread::scope(|scope| {
             let probe = scope.spawn(|| {
-                let conn = crate::db::open_database(&dir).unwrap().conn;
+                let conn = asking;
                 conn.busy_timeout(Duration::ZERO).unwrap();
                 let (mut held, mut longest, mut since) = (Duration::ZERO, Duration::ZERO, None);
                 while !over.load(Ordering::Relaxed) {
@@ -275,10 +278,12 @@ fn time_holds() {
                         since.get_or_insert_with(Instant::now);
                     }
                 }
-                (held, longest)
+                // The build may end with the lock in its hands.
+                let last = since.map_or(Duration::ZERO, |t| t.elapsed());
+                (held + last, longest.max(last))
             });
             let waiter = scope.spawn(|| {
-                let conn = crate::db::open_database(&dir).unwrap().conn;
+                let conn = waiting;
                 let (mut waits, mut refused) = (Vec::new(), 0);
                 while !over.load(Ordering::Relaxed) {
                     let t = Instant::now();

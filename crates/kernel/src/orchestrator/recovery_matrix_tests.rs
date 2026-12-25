@@ -1045,10 +1045,13 @@ async fn nothing_is_merged_when_the_merge_cannot_be_recorded_first() {
         })?)
     };
     state.db.call(refuse).await.unwrap();
+    let mut events = state.hub.tap_for_test();
     let opts = crate::orchestrator::dispatch::DispatchOptions { run_id: RUN_ID.into(), allow_auto_publish: true, ..Default::default() };
     crate::orchestrator::dispatch::dispatch(&state, &f.session_id, &f.tasks, "交付接口", opts).await.unwrap();
-    f.wait_for_feedback_and_phase("REVIEWED").await;
+    let ended = async { while events.recv().await.unwrap()["message"]["type"] != "EXECUTION_FEEDBACK" {} };
+    tokio::time::timeout(RECOVERY_TIMEOUT, ended).await.expect("the run ends");
     assert_eq!(f.reflog(), history, "merged without a record of it");
+    assert_eq!(f.snapshot().await["phase"], "REVIEWED");
     let said = f.messages().await.into_iter().find(|m| m["type"] == "EXECUTION_FEEDBACK").unwrap();
     let branch = f.snapshot().await["candidateBranch"].as_str().unwrap().to_string();
     let told = said["content"].as_str().unwrap();
