@@ -32,8 +32,8 @@ export const SHARDS = [
     integration: true,
     owns: [
       'access::', 'accounting::', 'cli::', 'cli_configs::', 'code_index::', 'consent::',
-      'containment::', 'db::', 'error::', 'external_read::', 'fsutil::', 'history::', 'install::',
-      'logging::', 'mcp::', 'net::', 'orchestrator::', 'org::', 'plan_routes::', 'process::',
+      'containment::', 'db::', 'error::', 'external_read::', 'fsutil::', 'git_version::', 'history::',
+      'install::', 'logging::', 'mcp::', 'net::', 'orchestrator::', 'org::', 'plan_routes::', 'process::',
       'provider_retry::', 'provider_routes::', 'providers::', 'pty::', 'quota::', 'relays::',
       'repo::', 'routes::', 'run_routes::', 'schedule::', 'secret::', 'server::',
       'settings_routes::', 'shutdown::', 'skills::', 'sources::', 'tests::', 'ui::', 'uploads::',
