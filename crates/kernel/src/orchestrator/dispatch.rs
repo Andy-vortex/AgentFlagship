@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, watch};
 
 use super::complexity::{self, Level};
-use super::git_run::RunIntegration;
+use super::git_run::{GitError, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::managed::{
     Run, RunCtl, RunRef, TaskState, attempt_limit, emit, end_unstarted, get_thread, needs_workspace, persist_logged, role_matches,
@@ -160,6 +160,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         candidate_sha: String::new(),
         disable_prerequisites: snapshot["disablePrerequisites"].as_bool().unwrap_or(opts.disable_prerequisites),
         stops: Arc::default(),
+        not_begun: None,
     };
     let run_ref: RunRef = Arc::new(Mutex::new(run));
     let Some(ctl) = registry.insert(run_ref.clone(), |order| RunCtl::new(&opts.run_id, session_id, abort_tx, order).marked(mark)) else {
@@ -286,6 +287,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     persist_logged(state, &run, "PREPARING").await;
     // A run with an approval on record starts only against the state that was approved.
     let unchecked = !snapshot.is_null() && snapshot["originalSha"].as_str().is_none_or(str::is_empty);
+    let mut unasked = None;
     let opened = match opts.recovery {
         // A folder no run can start on (not on a Git branch) has no such state to record; that is the reason then.
         _ if unchecked => Err(match RunIntegration::target(std::path::Path::new(&run.workspace)).await {
@@ -293,7 +295,15 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             Ok(_) => "批准时没有记下项目的状态，没法核对，请重新规划".to_string(),
         }),
         Some((Some(integration), _)) => Ok(integration),
-        _ => RunIntegration::open(std::path::Path::new(&run.workspace), &run.run_id).await.map(Arc::new).map_err(|e| e.to_string()),
+        _ => match RunIntegration::target(std::path::Path::new(&run.workspace)).await {
+            Ok(target) => RunIntegration::open_at(target, &run.run_id).await.map(Arc::new).map_err(|e| e.to_string()),
+            Err(e) => {
+                if let GitError::NoAnswer(ended) = e {
+                    unasked = Some(ended);
+                }
+                Err(e.to_string())
+            }
+        },
     };
     let checked = opened.and_then(|integration| {
         if snapshot["originalSha"].as_str().is_some_and(|sha| {
@@ -317,6 +327,13 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             schedule(state);
         }
         Err(err) => {
+            // Git was only asked where the project is, and said nothing: nothing was made of this run yet, so
+            // an approved one can still be begun, after all the checks a recovery makes.
+            if let Some(ended) = unasked.filter(|_| snapshot["planId"].is_string()) {
+                run.evidence.insert("creatingCandidate".into(), json!(false));
+                run.evidence.insert("interruptedPhase".into(), json!("PREPARING"));
+                run.not_begun = Some(ended);
+            }
             for task in &sorted {
                 let id = task["id"].as_str().unwrap_or_default();
                 end_unstarted(state, &mut run, id, &format!("未启动：无法建立隔离 Git 工作树（{err}）")).await;
@@ -727,6 +744,7 @@ mod tests {
             candidate_sha: String::new(),
             disable_prerequisites: false,
             stops: Arc::default(),
+            not_begun: None,
         }
     }
 

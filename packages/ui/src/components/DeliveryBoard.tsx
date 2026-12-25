@@ -14,7 +14,7 @@ const copy: Record<DeliveryReason, [string,string]> = {
   CHECK_PERMISSION: ['等待验证授权','只在可信项目上授权验证脚本。修改授权不会自动运行检查。'],
   REVIEW_UNAVAILABLE: ['复核成员不可用','检查主控配置与本工作区复核授权。'],
   MISSING_DEPENDENCY: ['隔离环境缺少依赖','工作成果已保留。请在独立环境准备依赖，不能据此判定代码有误。'],
-  INCOMPLETE_DIFF: ['差异未完整覆盖','差异超限、包含二进制或读取不完整。请人工检查或拆成更小阶段。'],
+  INCOMPLETE_DIFF: ['差异未完整覆盖','差异超限、包含二进制，或者 git 没有及时给出全部差异。项目不大时请稍后重新验收；否则请人工检查，或拆成更小阶段。'],
   INSUFFICIENT_EVIDENCE: ['验收证据不足','请核对原始提交和检查结果；不能仅凭成员回传判定通过。'],
   REWORK: ['验收要求返工','先看未通过的标准，再调整任务范围。'],
   TARGET_CHANGED: ['目标已变或无法核对','原候选已保留，请核对分支和提交后重新规划。'],
@@ -196,7 +196,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
           {d.branch && d.integration !== 'merged' && <p>候选分支 · <code>{d.branch}</code></p>}
           <p>审批时允许 · {d.authorized.join('、') || '无记录'}</p>
           <p>同一 SHA 的本地检查通过 · {d.verified.join('、') || '无记录'}</p>
-          {d.canCheck && <p>目标精确匹配才补记，最多生成一张下一阶段待确认卡，不自动开工。</p>}
+          {d.canCheck && <p>目标分支里有验收过的提交才补记，最多生成一张下一阶段待确认卡，不自动开工。</p>}
         </div>
       </details>
       {note && <p role="alert" className="text-amber-700 dark:text-amber-400">{note}</p>}

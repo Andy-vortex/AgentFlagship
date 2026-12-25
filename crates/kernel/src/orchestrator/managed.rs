@@ -105,6 +105,8 @@ pub struct Run {
     pub disable_prerequisites: bool,
     /// Whether it was stopped or has landed, and the tasks the user ended; shared with its `RunCtl`.
     pub stops: Arc<Stops>,
+    /// Git did not even say where the project is: nothing was made of this run, it can still be begun.
+    pub not_begun: Option<Ended>,
 }
 
 impl Run {
@@ -509,7 +511,7 @@ pub fn not_checked(ended: Ended) -> String {
         Ended::Missing => ("电脑上没有找到 git，没法核对项目的当前状态", "方案还在，装好 git 后"),
         Ended::Broken | Ended::Exited => ("git 没能正常运行，没法核对项目的当前状态", "方案还在"),
     };
-    format!("{why}，这次没有开始，项目没有任何改动。{first}，请在方案卡片上再批准一次。")
+    format!("{why}，这次没有开始，项目没有任何改动。{first}，请在方案卡片上点批准。")
 }
 
 /// `approvalWorkspace`: the facts an approval records about the target branch. A folder that is not
@@ -692,6 +694,7 @@ mod tests {
             candidate_sha: "a".repeat(40),
             disable_prerequisites: false,
             stops: Arc::default(),
+            not_begun: None,
         };
         (run, tx)
     }

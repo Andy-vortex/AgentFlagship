@@ -9,8 +9,9 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 
 use super::adjustment::{Adjust, affected, can_resume_with, suggest};
+use super::batch_review::{MERGE_LEFT, NO_ANSWER};
 use super::delivery::{has_review, may_check_target, returned};
-use super::git_run::{self, Answers, Base, RunIntegration};
+use super::git_run::{self, Answers, Base, GitError, Held, In, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::runs;
@@ -310,21 +311,41 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         let approved = facts.approved.clone()?;
         let base = git_base(run)?;
         if !active && (prepare || !reviewing) {
-            let head = answers.check_target(&base).await.map_err(|e| e.to_string())?;
-            facts.policy.clone()?;
-            let intent = s(run, "publishIntent");
-            if !intent.is_empty()
-                && intent == s(run, "candidateSha")
-                && has_review(run)
-                && run["review"]["sha"] == head.as_str()
-                && intent == head
-                && head != base.original_sha
-                && (run["interruptedPhase"] == "PUBLISHING" || phase == "PUBLISHED")
+            let (head, unclean) = match answers.check_target(&base).await {
+                Ok(head) => (head, None),
+                Err(e) => match e.clone() {
+                    GitError::Unclean { head } => (head, Some(e.to_string())),
+                    _ => return Err(e.to_string()),
+                },
+            };
+            if head == base.original_sha
+                && let Some(why) = unclean
             {
-                return Ok(Some("published"));
+                return Err(left_by_a_merge(run, &base).await.unwrap_or(why));
             }
+            facts.policy.clone()?;
             if head != base.original_sha {
-                return Err("原目标已前进，请保留候选并人工核对".into());
+                let candidate = s(run, "candidateSha");
+                let reviewed = has_review(run) && run["review"]["sha"] == candidate && !candidate.is_empty();
+                let stands = if reviewed {
+                    let workspace = Path::new(&base.workspace);
+                    git_run::holds(answers, workspace, &base.original_sha, candidate, &head).await.map_err(|e| e.to_string())?
+                } else {
+                    In::No
+                };
+                return match stands {
+                    In::Yes
+                        if s(run, "publishIntent") == candidate && (run["interruptedPhase"] == "PUBLISHING" || phase == "PUBLISHED") =>
+                    {
+                        Ok(Some("published"))
+                    }
+                    In::Yes if may_check_target(run) && run["allowAutoPublish"] == true => {
+                        Err("原目标已包含验收结果。在交付记录里点“只核对目标”就能补记。".into())
+                    }
+                    In::Yes => Err("原目标已包含验收结果，不用再合入，可以结束这一轮。".into()),
+                    In::Undone => Err(git_run::UNDONE.into()),
+                    In::No => Err(unclean.unwrap_or("原目标已前进，请保留候选并人工核对".into())),
+                };
             }
             if phase == "PUBLISHED" {
                 return Err("当前目标与已记录合入结果不一致".into());
@@ -560,6 +581,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 agents,
                 invalidated: &invalidated,
                 failure,
+                unanswered: run[NO_ANSWER] == true,
                 exit_models: &exit_models,
             });
             if let Some(sg) = suggestion {
@@ -638,8 +660,18 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
     Ok(out)
 }
 
-/// `verifyLanded`: the stored approval, receipts and exact commit all hold; read-only.
-pub async fn verify_landed(state: &Shared, run: &Value) -> Result<(), String> {
+/// The project's files are still as a merge of `run` left them that broke off in the middle; `None` when that
+/// is not so, or Git does not say.
+async fn left_by_a_merge(run: &Value, base: &Base) -> Option<String> {
+    let begun = run[MERGE_LEFT] == true || run["interruptedPhase"] == "PUBLISHING";
+    if !begun || run["targetKind"] == LOCAL_FOLDER {
+        return None;
+    }
+    git_run::left_half(base, s(run, "candidateSha"), s(run, "candidateBranch")).await.ok().flatten()
+}
+
+/// `verifyLanded`: the stored approval and receipts hold, and the target has the commit; read-only.
+pub async fn verify_landed(state: &Shared, run: &Value) -> Result<Held, String> {
     let r = run.clone();
     let checked: Result<Vec<Value>, String> = state
         .db
@@ -697,5 +729,8 @@ pub async fn verify_landed(state: &Shared, run: &Value) -> Result<(), String> {
         original_branch: s(run, "originalBranch").into(),
         original_sha: s(run, "originalSha").into(),
     };
-    git_run::verify_landing(&base, s(run, "candidateSha")).await.map_err(|e| e.to_string())
+    match git_run::verify_landing(&base, s(run, "candidateSha")).await {
+        Ok(held) => Ok(held),
+        Err(e) => Err(left_by_a_merge(run, &base).await.unwrap_or(e.to_string())),
+    }
 }

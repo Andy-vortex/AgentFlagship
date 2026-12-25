@@ -56,6 +56,7 @@ fn resumed(session_id: &str, tasks: &[Value], locks: &Map<String, Value>, attemp
         candidate_sha: String::new(),
         disable_prerequisites: false,
         stops: Default::default(),
+        not_begun: None,
     }
 }
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::delivery::{self, Reason, Verdict};
-use super::git_run::RunIntegration;
+use super::git_run::{Merge, RunIntegration};
 use super::managed::{Run, get_thread, persist, persist_logged};
 use super::preflight::Unprepared;
 use super::review::{self, ReviewInput};
@@ -88,23 +88,24 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
     // The last look: from here a stop waits for the outcome instead of being promised.
     let Some(landing) = run.stops.begin_landing() else { return ("INTERRUPTED", true, "本轮已取消，未合入。".into()) };
     run.evidence.insert("publishIntent".into(), json!(sha));
+    run.evidence.remove(MERGE_LEFT);
     persist_logged(state, run, "PUBLISHING").await;
-    let (merged, note) = integration.publish(sha).await;
-    // A merge that was carried out and could not be confirmed is not "stopped" either.
-    let landed = if merged { Some(true) } else { integration.target_is_at(sha).await };
-    let Some(landed) = landed else {
-        landing.unsure();
-        return ("REVIEWED", true, format!("主控验收通过，但没能确认有没有合入，请看一下项目里的文件。{}", note.unwrap_or_default()));
+    let (cut, aside) = match integration.merge(sha).await {
+        Merge::Merged { cut, aside } => (cut, aside),
+        // Not "stopped" either: it may well have been carried out.
+        Merge::Unknown(why) => {
+            landing.unsure();
+            return ("REVIEWED", true, format!("主控验收通过，但{}", unconfirmed(&why)));
+        }
+        Merge::Refused(why) | Merge::Undone(why) => return not_merged(run, landing, &why),
+        Merge::Half(why) => {
+            run.evidence.insert(MERGE_LEFT.into(), json!(true));
+            return not_merged(run, landing, &why);
+        }
     };
-    if landing.done(landed) {
-        run.cancelled = true;
-        return ("INTERRUPTED", true, format!("本轮已取消，未合入。{}", note.unwrap_or_default()));
-    }
-    if !landed {
-        return ("REVIEWED", true, format!("主控验收通过，尚未合入。{}", note.unwrap_or_default()));
-    }
+    landing.done(true);
     // In the project, whatever failed after it (a hook of the project that takes too long, say).
-    let mut told = if merged {
+    let mut told = if cut.is_none() {
         "主控验收通过，已合入目标工作区。"
     } else {
         "主控验收通过，已合入目标工作区，但合并之后的步骤没有做完。"
@@ -113,8 +114,28 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
     if stop_missed(state, run) {
         told.push_str(&format!("你点停止的时候，{}", Late::Merged.told()));
     }
-    told.push_str(&note.unwrap_or_default());
+    told.push_str(&aside);
+    told.push_str(&cut.unwrap_or_default());
     ("PUBLISHED", false, told)
+}
+
+/// Of a stored run: its merge broke off and left the project's files between two versions.
+pub(super) const MERGE_LEFT: &str = "mergeLeft";
+
+/// Of a stored run: Git gave no answer, so its checks have no result.
+pub(super) const NO_ANSWER: &str = "noAnswer";
+
+/// A merge Git gave no answer about.
+pub(super) fn unconfirmed(why: &str) -> String {
+    format!("没能确认有没有合入，请看一下项目里的文件，或者稍后再核对一次。{why}")
+}
+
+fn not_merged(run: &mut Run, landing: stopping::Landing, why: &str) -> (&'static str, bool, String) {
+    if landing.done(false) {
+        run.cancelled = true;
+        return ("INTERRUPTED", true, format!("本轮已取消，未合入。{why}"));
+    }
+    ("REVIEWED", true, format!("主控验收通过，尚未合入。{why}"))
 }
 
 /// Who gives the supervisor's verdict.
@@ -309,7 +330,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         return Ok(Outcome::Done { phase: "BLOCKED", result: result.into(), reviewed: false, keep: true });
     }
     // Not "there are no commands": what the user would have to agree to is not known.
+    run.evidence.remove(NO_ANSWER);
     if let Some(ended) = unread {
+        run.evidence.insert(NO_ANSWER.into(), json!(true));
         run.evidence.insert("blockReason".into(), json!("INSUFFICIENT_EVIDENCE"));
         let result = format!("候选已保留；{}，没能读到这个项目的检查命令，检查没有运行，也没有合入。请稍后重新发起。", ended.told());
         return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
@@ -376,6 +399,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         )
         .await
     };
+    if checks.iter().any(|c| c.no_answer.is_some()) {
+        run.evidence.insert(NO_ANSWER.into(), json!(true));
+    }
     preflight["results"] = json!(checks
         .iter()
         .map(|c| json!({"name": c.name, "exitCode": c.observed_exit_code.or(c.exit_code), "status": if c.environment_missing { "missing" } else { match c.exit_code { None => "unknown", Some(0) => "passed", _ => "failed" } }}))
@@ -718,6 +744,7 @@ mod tests {
             candidate_sha: String::new(),
             disable_prerequisites: false,
             stops: Arc::default(),
+            not_begun: None,
         }
     }
 

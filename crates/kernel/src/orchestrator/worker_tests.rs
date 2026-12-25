@@ -184,6 +184,7 @@ async fn setup_lifecycle_fixture_with_pty(
         candidate_sha: base.clone(),
         disable_prerequisites: true,
         stops: Arc::default(),
+        not_begun: None,
     };
     {
         let (rid, snap) = (run_id.clone(), run.snapshot("RUNNING", None));

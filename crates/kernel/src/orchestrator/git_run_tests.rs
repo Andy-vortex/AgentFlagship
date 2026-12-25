@@ -1048,3 +1048,60 @@ async fn a_candidate_taken_over_in_a_check_keeps_none_of_its_answers() {
     std::fs::remove_file(run.execution_path.join("draft.txt")).unwrap();
     run.close(false).await.unwrap();
 }
+
+/// A question that failed is not an answer: not clean, and asked again.
+#[tokio::test]
+async fn a_status_that_failed_is_never_clean() {
+    let f = GitFixture::new("rc2a-status").await;
+    let (run, _guard, _) = f.candidate_with_change("status").await;
+    let index = f.workspace.join(".git").join("index");
+    let good = std::fs::read(&index).unwrap();
+    std::fs::write(&index, "broken").unwrap();
+    let base = run.base();
+    let answers = Answers::of_one_check();
+    for _ in 0..2 {
+        let refused = answers.check_target(&base).await.unwrap_err();
+        assert!(matches!(refused, GitError::Failed(_)), "{refused:?}");
+        assert_eq!(before::check_target(&base).await.unwrap_err(), refused);
+        assert!(is_clean(&f.workspace).await.is_err());
+    }
+    std::fs::write(&index, good).unwrap();
+    assert_eq!(answers.check_target(&base).await.unwrap(), f.initial);
+    run.close(false).await.unwrap();
+}
+
+#[tokio::test]
+async fn every_one_of_several_commits_is_looked_at() {
+    let f = GitFixture::new("rc2a-commits").await;
+    let ws = &f.workspace;
+    let two = commit_file(ws, "two.txt", "2").await;
+    let print = async |args: &[&str]| git(ws, args).await.unwrap().trim().to_string();
+    let blob = print(&["hash-object", "-w", "two.txt"]).await;
+    let tree = print(&["rev-parse", "HEAD^{tree}"]).await;
+    git(ws, &["tag", "-a", "-m", "t", "mark"]).await.unwrap();
+    let tag = print(&["rev-parse", "mark"]).await;
+    let missing = "1".repeat(40);
+    // A file whose name is the whole question.
+    std::fs::write(ws.join(format!("{missing}^{{commit}}")), "x").unwrap();
+    let upper = two.to_uppercase();
+    let first = f.initial.as_str();
+    let cases: [(&[&str], bool); 11] = [
+        (&[first, &two], true),
+        (&[&two, &two], true),
+        (&[], true),
+        (&[first, &blob], false),
+        (&[&tree, &two], false),
+        (&[&two, &tag], false),
+        (&[first, &missing], false),
+        (&[first, &missing, &two], false),
+        (&[first, &upper], false),
+        (&["", &two], false),
+        (&[&two, "--all"], false),
+    ];
+    for (set, all) in cases {
+        let kept = Answers::of_one_check();
+        for answers in [&Answers::never_reused(), &kept, &kept] {
+            assert_eq!(answers.assert_commits(ws, set).await.is_ok(), all, "{set:?}");
+        }
+    }
+}

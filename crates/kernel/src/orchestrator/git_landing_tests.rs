@@ -1,0 +1,613 @@
+//! What is said of a merge into the user's project is what is there (GT1-R): cut off in the middle, carried
+//! out and not confirmed, committed on top of, taken back. The silence is pretended, the Git is real.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::git_run::{Base, Merge, RunIntegration, verify_landing};
+use super::git_silence_tests::{commit, git_project, on_git};
+use super::local_publish_tests::RUN;
+use super::local_run_tests::{Fixture, git};
+use super::routing::POLICY_KEY;
+use super::{delivery, recovery_ops, runs};
+use crate::process::Spec;
+use crate::process::pretend::{End, Pretend, in_dir, pretend};
+use crate::util::{TestDir, test_dir};
+use crate::worktree::Worktrees;
+
+/// A project on `main` and a verified candidate that changed `a.txt`, `b.slow` and `c.txt` and added `新.txt`.
+struct Project {
+    dir: TestDir,
+    run: RunIntegration,
+    first: String,
+    sha: String,
+    db: crate::db::Db,
+    _data: TestDir,
+}
+
+const OURS: [&str; 4] = ["a.txt", "b.slow", "c.txt", "新.txt"];
+
+fn sync(dir: &Path, args: &[&str]) {
+    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+impl Project {
+    async fn new(label: &str) -> Project {
+        let dir = git_project(label).await;
+        let hang = dir.join(".git").join("hang").to_string_lossy().replace('\\', "/");
+        // Checking out a *.slow file does not come to an end while `hang` is there; `reached` says it began.
+        let smudge = format!("if test -f '{hang}'; then : > '{hang}.reached'; while test -f '{hang}'; do sleep 1; done; fi; cat");
+        git(&dir, &["config", "filter.hang.smudge", &smudge]).await;
+        git(&dir, &["config", "filter.hang.clean", "cat"]).await;
+        std::fs::write(dir.join(".gitattributes"), "*.slow filter=hang\n").unwrap();
+        std::fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
+        for file in ["a.txt", "b.slow", "z.txt"] {
+            std::fs::write(dir.join(file), "old\n").unwrap();
+        }
+        let first = commit(&dir, "c.txt", "old\n").await;
+        let data = test_dir(&format!("{label}-data"));
+        let db = crate::db::Db::start(crate::db::open_database(&data).unwrap().conn);
+        let run = RunIntegration::open(&dir, "run_m").await.unwrap();
+        let child = Worktrees::new(&data).prepare(&db, &dir, "s1", "t1", Some(&first)).await.unwrap();
+        for file in OURS {
+            std::fs::write(child.execution_path.join(file), "new\n").unwrap();
+        }
+        let sha = run.stage(&child, &first, None, None).await.unwrap().sha;
+        Project { dir, run, first, sha, db, _data: data }
+    }
+
+    fn base(&self) -> Base {
+        Base {
+            workspace: self.run.workspace.to_string_lossy().into_owned(),
+            repository: self.run.repository.clone(),
+            original_branch: self.run.original_branch.clone(),
+            original_sha: self.first.clone(),
+        }
+    }
+
+    async fn git(&self, args: &[&str]) -> String {
+        git(&self.dir, args).await
+    }
+
+    async fn head(&self) -> String {
+        self.git(&["rev-parse", "HEAD"]).await
+    }
+
+    fn read(&self, file: &str) -> Option<String> {
+        std::fs::read_to_string(self.dir.join(file)).ok()
+    }
+
+    /// Fast-forwarded by the user, or by a merge that was carried out.
+    async fn land(&self) {
+        self.git(&["merge", "-q", "--ff-only", &self.sha]).await;
+    }
+
+    async fn check(&self) -> Result<String, String> {
+        verify_landing(&self.base(), &self.sha).await.map(|held| held.told()).map_err(|e| e.to_string())
+    }
+
+    /// The delivery check, the judgement itself and a merge all have to say the same.
+    async fn judged(&self, label: &str) -> &'static str {
+        let before = (self.head().await, self.git(&["status", "--porcelain"]).await);
+        let check = self.check().await;
+        let is_in = self.run.target_is_at(&self.sha).await;
+        let merge = self.run.merge(&self.sha).await;
+        let found = match (&check, is_in, &merge) {
+            (Ok(_), Some(true), Merge::Merged { cut: None, .. }) => "in",
+            (Err(why), Some(false), Merge::Undone(_)) if why.contains("又把它撤回了") => "undone",
+            (Err(_), Some(false), Merge::Refused(_)) => "not in",
+            (Err(_), None, Merge::Unknown(_)) => "unknown",
+            other => panic!("{label}: three judgements: {other:?}"),
+        };
+        assert_eq!((self.head().await, self.git(&["status", "--porcelain"]).await), before, "{label}: something was changed");
+        found
+    }
+
+    async fn end(self) {
+        let _ = self.run.close(false).await;
+        self.db.close();
+    }
+}
+
+/// Git's merge ends without an answer, after `meanwhile` did in the folder what the real one had done by then.
+fn cut_off(dir: &Path, meanwhile: impl Fn(&Path) + Send + Sync + 'static) -> Pretend {
+    let (here, at) = (in_dir(dir, &["merge", "--ff-only"]), dir.to_path_buf());
+    pretend(End::TimedOut, move |s: &Spec| {
+        here(s) && {
+            meanwhile(&at);
+            true
+        }
+    })
+}
+
+/// As [`cut_off`] after the whole merge; from then on Git does not answer `words` in the folder either.
+fn merged_then_silent(dir: &Path, sha: &str, words: &'static [&'static str]) -> Pretend {
+    let (merge, asked) = (in_dir(dir, &["merge", "--ff-only"]), in_dir(dir, words));
+    let (at, sha, done) = (dir.to_path_buf(), sha.to_string(), AtomicBool::new(false));
+    pretend(End::TimedOut, move |s: &Spec| {
+        if merge(s) {
+            sync(&at, &["merge", "-q", "--ff-only", &sha]);
+            done.store(true, Ordering::SeqCst);
+            return true;
+        }
+        done.load(Ordering::SeqCst) && !words.is_empty() && asked(s)
+    })
+}
+
+fn half_way(dir: &Path) {
+    std::fs::write(dir.join("a.txt"), "new\n").unwrap();
+    std::fs::remove_file(dir.join("b.slow")).unwrap();
+    std::fs::write(dir.join(".git/index.lock"), "").unwrap();
+}
+
+/// What has to be said of a folder between two versions, and what must not.
+fn assert_half(told: &str, branch: &str) {
+    for part in ["a.txt", "b.slow", "原来的内容都在 git 里", "index.lock", "恢复到上一次提交", "先另存一份", branch] {
+        assert!(told.contains(part), "{part} missing: {told}");
+    }
+    for wrong in ["草稿", "uncommitted", "已恢复", "保持原样", "c.txt"] {
+        assert!(!told.contains(wrong), "{wrong}: {told}");
+    }
+}
+
+// ---- cut off in the middle ----
+
+// The real thing: Git itself runs out of time in the middle of the files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_that_runs_out_of_time_in_the_middle_says_what_it_left() {
+    let mut p = Project::new("land-real").await;
+    let hang = p.dir.join(".git").join("hang");
+    std::fs::write(&hang, "").unwrap();
+    p.run.merge_within(Duration::from_secs(15));
+    let merge = p.run.merge(&p.sha).await;
+    assert!(p.dir.join(".git").join("hang.reached").exists(), "git never got to the file that hangs: {merge:?}");
+    std::fs::remove_file(&hang).unwrap();
+    assert_eq!((p.head().await, p.read("a.txt").as_deref(), p.read("c.txt").as_deref()), (p.first.clone(), Some("new\n"), Some("old\n")));
+    let Merge::Half(told) = merge else { panic!("{merge:?}") };
+    assert_half(&told, &p.run.candidate_branch);
+    assert!(told.contains("git 没有及时回应"), "{told}");
+    // Exactly what it says to do, and the result can be merged.
+    std::fs::remove_file(p.dir.join(".git/index.lock")).unwrap();
+    p.git(&["reset", "-q", "--hard"]).await;
+    p.git(&["clean", "-fdq"]).await;
+    assert_eq!(p.run.merge(&p.sha).await, Merge::Merged { cut: None, aside: String::new() });
+    assert!(OURS.iter().all(|f| p.read(f).as_deref() == Some("new\n")));
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_merge_cut_off_before_it_changed_anything_is_not_called_half_done() {
+    let p = Project::new("land-before").await;
+    let silence = cut_off(&p.dir, |_| ());
+    let merge = p.run.merge(&p.sha).await;
+    let Merge::Refused(told) = &merge else { panic!("{merge:?}") };
+    assert!(told.contains("git 没有及时回应") && !told.contains("index.lock"), "{told}");
+    drop(silence);
+    // Only the lock is left: nothing is wrong with the files, and nothing can be merged either.
+    let silence = cut_off(&p.dir, |dir| std::fs::write(dir.join(".git/index.lock"), "").unwrap());
+    let merge = p.run.merge(&p.sha).await;
+    let Merge::Refused(told) = &merge else { panic!("{merge:?}") };
+    assert!(told.contains("index.lock") && told.contains("再删掉它"), "{told}");
+    drop(silence);
+    std::fs::remove_file(p.dir.join(".git/index.lock")).unwrap();
+    assert!(matches!(p.run.merge(&p.sha).await, Merge::Merged { cut: None, .. }));
+    p.end().await;
+}
+
+// `git status` does not list a file the project ignores.
+#[tokio::test]
+async fn a_new_file_the_project_ignores_is_named_when_it_is_left_behind() {
+    let p = Project::new("land-ignored").await;
+    let exec = &p.run.execution_path;
+    std::fs::write(exec.join("运行.log"), "new\n").unwrap();
+    git(exec, &["add", "-f", "运行.log"]).await;
+    git(exec, &["commit", "-q", "-m", "log"]).await;
+    let sha = git(exec, &["rev-parse", "HEAD"]).await;
+    let run = RunIntegration::reconnect(&p.base(), exec, &p.run.candidate_branch, &sha).await.unwrap();
+    let silence = cut_off(&p.dir, |dir| std::fs::write(dir.join("运行.log"), "ne").unwrap());
+    let merge = run.merge(&sha).await;
+    drop(silence);
+    let Merge::Half(told) = &merge else { panic!("{merge:?}") };
+    assert!(told.contains("运行.log") && !told.contains("a.txt"), "{told}");
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_folder_nobody_can_look_at_after_a_cut_off_merge_is_not_called_unchanged() {
+    let p = Project::new("land-unseen").await;
+    let _status = {
+        let (silence, begun) = (in_dir(&p.dir, &["status"]), p.dir.join(".git/index.lock"));
+        pretend(End::TimedOut, move |s: &Spec| begun.exists() && silence(s))
+    };
+    let _merge = cut_off(&p.dir, half_way);
+    let merge = p.run.merge(&p.sha).await;
+    let Merge::Half(told) = &merge else { panic!("{merge:?}") };
+    assert!(told.contains("没能查清") && told.contains("index.lock") && told.contains(&p.run.candidate_branch), "{told}");
+    p.end().await;
+}
+
+// ---- carried out, and then no answer ----
+
+#[tokio::test]
+async fn a_merge_that_was_carried_out_is_told_as_merged_whatever_git_does_not_answer_then() {
+    let cases: [(&str, &'static [&'static str], &str); 3] = [
+        ("land-after", &[], ""),
+        ("land-after-status", &["status"], "没能核对项目文件夹里有没有没提交的改动。"),
+        ("land-after-branch", &["symbolic-ref"], ""),
+    ];
+    for (label, words, aside) in cases {
+        let p = Project::new(label).await;
+        let silence = merged_then_silent(&p.dir, &p.sha, words);
+        let merge = p.run.merge(&p.sha).await;
+        drop(silence);
+        assert_eq!(p.head().await, p.sha);
+        let Merge::Merged { cut: Some(cut), aside: said } = &merge else { panic!("{label}: {merge:?}") };
+        assert!(cut.contains("git 没有及时回应") && said == aside, "{label}: {merge:?}");
+        p.end().await;
+    }
+}
+
+#[tokio::test]
+async fn a_merge_nobody_can_ask_about_is_neither_merged_nor_refused() {
+    let p = Project::new("land-unknown").await;
+    for words in [&["--verify", "refs/heads/main"][..], &["merge-base"]] {
+        let silence = merged_then_silent(&p.dir, &p.sha, if words.len() == 2 { &["--verify", "refs/heads/main"] } else { &["merge-base"] });
+        if words.len() == 1 {
+            // Only then is it asked for: the branch is not at the candidate itself.
+            let hook = p.dir.join(".git/hooks/post-merge");
+            hooked(&hook, "git commit -q --allow-empty -m hook");
+        }
+        let merge = p.run.merge(&p.sha).await;
+        drop(silence);
+        assert!(matches!(merge, Merge::Unknown(_)), "{words:?}: {merge:?}");
+        assert_eq!(p.run.target_is_at(&p.sha).await, Some(true), "{words:?}");
+        p.git(&["reset", "-q", "--hard", &p.first]).await;
+    }
+    p.end().await;
+}
+
+fn hooked(hook: &Path, script: &str) {
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
+async fn a_merge_whose_hook_changed_files_is_merged_and_says_so() {
+    let p = Project::new("land-dirty").await;
+    hooked(&p.dir.join(".git/hooks/post-merge"), "echo hook >> c.txt");
+    let silence = merged_then_silent(&p.dir, &p.sha, &[]);
+    let merge = p.run.merge(&p.sha).await;
+    drop(silence);
+    let Merge::Merged { cut: Some(_), aside } = &merge else { panic!("{merge:?}") };
+    assert_eq!(aside, "项目文件夹里另有没提交的改动，请自己看一下。");
+    assert_eq!(p.check().await.as_deref(), Ok(aside.as_str()));
+    p.end().await;
+}
+
+// ---- whether the project has it ----
+
+#[tokio::test]
+async fn a_commit_a_hook_adds_after_the_merge_does_not_undo_it() {
+    let p = Project::new("land-hook").await;
+    assert_eq!(p.run.target_is_at(&p.sha).await, Some(false));
+    hooked(&p.dir.join(".git/hooks/post-merge"), "echo 1 > version.txt; git add version.txt; git commit -q -m version");
+    let merge = p.run.merge(&p.sha).await;
+    assert_eq!(merge, Merge::Merged { cut: None, aside: "合入之后，项目里又有了新的提交。".into() });
+    assert_ne!(p.head().await, p.sha, "the hook did not run");
+    assert_eq!(p.judged("a hook's commit").await, "in");
+    p.end().await;
+}
+
+#[tokio::test]
+async fn more_commits_on_top_leave_it_in() {
+    let p = Project::new("land-ahead").await;
+    p.land().await;
+    assert_eq!((p.judged("exact").await, p.check().await), ("in", Ok(String::new())));
+    commit(&p.dir, "用户.txt", "x\n").await;
+    // One of the delivered files written again, and one taken back alone.
+    commit(&p.dir, "a.txt", "the user's\n").await;
+    commit(&p.dir, "c.txt", "old\n").await;
+    assert_eq!((p.judged("ahead").await, p.check().await), ("in", Ok("合入之后，项目里又有了新的提交。".into())));
+    p.end().await;
+}
+
+#[tokio::test]
+async fn files_the_user_edits_after_the_merge_leave_it_in() {
+    let p = Project::new("land-edited").await;
+    p.land().await;
+    std::fs::write(p.dir.join("a.txt"), "the user's\n").unwrap();
+    assert_eq!(p.judged("edited").await, "in");
+    assert_eq!(p.check().await, Ok("项目文件夹里另有没提交的改动，请自己看一下。".into()));
+    assert_eq!(p.read("a.txt").as_deref(), Some("the user's\n"));
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_delivered_file_that_was_moved_since_is_still_in() {
+    let p = Project::new("land-moved").await;
+    // Everything it did goes to other names.
+    p.land().await;
+    std::fs::create_dir_all(p.dir.join("移")).unwrap();
+    for file in OURS {
+        p.git(&["mv", file, "移/"]).await;
+    }
+    p.git(&["commit", "-q", "-m", "moved"]).await;
+    assert_eq!(p.judged("moved").await, "in");
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_revert_takes_it_out_and_a_revert_of_that_brings_it_back() {
+    let p = Project::new("land-revert").await;
+    p.land().await;
+    p.git(&["revert", "--no-edit", &format!("{}..{}", p.first, p.sha)]).await;
+    commit(&p.dir, "用户.txt", "x\n").await;
+    assert_eq!(p.judged("reverted").await, "undone");
+    // Only a file among them moved back by the revert must not be read as "moved away".
+    for file in OURS {
+        std::fs::write(p.dir.join(file), "new\n").unwrap();
+    }
+    p.git(&["add", "-A"]).await;
+    p.git(&["commit", "-q", "-m", "again"]).await;
+    assert_eq!(p.judged("reverted twice").await, "in");
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_branch_reset_away_from_it_does_not_have_it() {
+    let p = Project::new("land-reset").await;
+    p.land().await;
+    p.git(&["reset", "-q", "--hard", &p.first]).await;
+    assert_eq!(p.check().await.unwrap_err(), "目标仍在基线，请先手动快进到候选提交。");
+    commit(&p.dir, "用户.txt", "x\n").await;
+    assert_eq!(p.judged("reset, then other work").await, "not in");
+    assert!(p.check().await.unwrap_err().contains("目标提交已变化"));
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_branch_of_the_same_name_with_another_history_does_not_have_it() {
+    let p = Project::new("land-other").await;
+    p.land().await;
+    p.git(&["branch", "-m", "main", "old"]).await;
+    p.git(&["checkout", "-q", "--orphan", "main"]).await;
+    // The same files, byte for byte.
+    p.git(&["commit", "-q", "-m", "another beginning"]).await;
+    assert_eq!(p.judged("another history").await, "not in");
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_squashed_or_picked_copy_is_not_the_reviewed_commit() {
+    let p = Project::new("land-squash").await;
+    p.git(&["merge", "-q", "--squash", &p.sha]).await;
+    p.git(&["commit", "-q", "-m", "squashed"]).await;
+    assert_eq!(p.judged("squashed").await, "not in");
+    p.git(&["reset", "-q", "--hard", &p.first]).await;
+    commit(&p.dir, "用户.txt", "x\n").await;
+    p.git(&["merge", "-q", "--squash", &p.sha]).await;
+    p.git(&["commit", "-q", "-m", "picked"]).await;
+    assert_eq!(p.judged("picked").await, "not in");
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_merge_that_kept_nothing_of_it_does_not_count() {
+    let p = Project::new("land-ours").await;
+    commit(&p.dir, "用户.txt", "x\n").await;
+    p.git(&["merge", "-q", "-s", "ours", "--no-edit", &p.sha]).await;
+    assert_eq!(p.judged("-s ours").await, "undone");
+    // A real merge commit of the same two sides does.
+    p.git(&["reset", "-q", "--hard", "HEAD^1"]).await;
+    p.git(&["merge", "-q", "--no-ff", "--no-edit", &p.sha]).await;
+    assert_eq!(p.judged("a merge commit").await, "in");
+    p.end().await;
+}
+
+#[tokio::test]
+async fn another_branch_that_has_it_does_not_count_for_the_original_one() {
+    let p = Project::new("land-elsewhere").await;
+    p.git(&["checkout", "-q", "-b", "side"]).await;
+    p.land().await;
+    assert_eq!(p.judged("on another branch").await, "not in");
+    p.git(&["checkout", "-q", "--detach"]).await;
+    assert_eq!(p.judged("looked at").await, "not in");
+    p.git(&["branch", "-q", "-D", "main"]).await;
+    assert_eq!(p.judged("the branch is gone").await, "unknown");
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_folder_that_is_gone_is_told_as_that() {
+    let p = Project::new("land-gone").await;
+    let base = Base { workspace: p.dir.join("没有").to_string_lossy().into_owned(), ..p.base() };
+    let told = verify_landing(&base, &p.sha).await.unwrap_err().to_string();
+    assert!(told.contains("项目文件夹不在原来的位置了") && !told.contains("git"), "{told}");
+    p.end().await;
+}
+
+// ---- the user's click, the check and the recovery list ----
+
+const FILE: &str = "说明.txt";
+
+/// A run on a Git project whose review passed: it waits for the user.
+async fn delivered(label: &str) -> (Fixture, TestDir, String) {
+    let (f, dir) = on_git(label).await;
+    let policy = json!({"approvedVerificationChecksByWorkspace": {dir.to_string_lossy(): ["test"]}}).to_string();
+    let set = "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?1, ?2, 1)";
+    f.state.db.call(move |conn| Ok(conn.execute(set, [POLICY_KEY, &policy])?)).await.unwrap();
+    f.card("plan_a", json!({})).await;
+    f.approve("plan_a").await.unwrap();
+    let run = f.run(RUN).await.unwrap();
+    let candidate = PathBuf::from(run["candidatePath"].as_str().unwrap());
+    let sha = commit(&candidate, FILE, "成员写的\n").await;
+    let thread = run["taskThreads"]["t1"].as_str().unwrap().to_string();
+    let tid = thread.clone();
+    let done = json!({"status": "DONE", "receipt": {"status": "PASSED"}});
+    f.state.db.call(move |conn| runs::update_thread(conn, &tid, &done)).await.unwrap();
+    let from = run["originalSha"].clone();
+    f.leave(
+        "plan_a",
+        json!({"phase": "REVIEWED", "settled": true, "resumed": true, "candidateSha": sha, "publishIntent": sha, "qualityRequired": false,
+            "review": {"sha": sha, "passed": true, "checks": ["test"], "reasons": ["符合要求"]},
+            "attempts": [{"taskId": "t1", "threadId": thread, "agentId": "codex", "input": from, "before": from, "after": sha,
+                "exitCode": 0, "exitedAt": 1, "receipt": "PASSED", "dependencies": {}, "path": candidate, "branch": ""}]}),
+    )
+    .await;
+    (f, dir, sha)
+}
+
+async fn check_target(f: &Fixture) -> Result<Value, String> {
+    let run = f.run(RUN).await.unwrap();
+    recovery_ops::check_delivery(&f.state, &f.session, RUN, &json!({"revision": run["revision"], "candidate": run["candidateSha"]})).await
+}
+
+fn reason(preview: &Value) -> String {
+    preview["reason"].as_str().unwrap().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_that_stops_half_way_says_the_same_everywhere_until_the_folder_is_put_right() {
+    let (f, dir, sha) = delivered("click-half").await;
+    let silence = cut_off(&dir, |dir| {
+        std::fs::write(dir.join(FILE), "成员").unwrap();
+        std::fs::write(dir.join(".git/index.lock"), "").unwrap();
+    });
+    let said = f.click("publish").await.unwrap_err().message;
+    assert_eq!(silence.hits(), 1);
+    drop(silence);
+    let run = f.run(RUN).await.unwrap();
+    assert_eq!((&run["phase"], &run["mergeLeft"]), (&json!("REVIEWED"), &json!(true)), "{run}");
+    let branch = run["candidateBranch"].as_str().unwrap();
+    for told in [said, check_target(&f).await.unwrap_err(), reason(&f.preview().await)] {
+        assert!(told.contains(FILE) && told.contains("index.lock") && told.contains(branch), "{told}");
+        assert!(!told.contains("草稿") && !told.contains("uncommitted"), "{told}");
+    }
+    assert_eq!(f.preview().await["actions"], json!(["end"]));
+    std::fs::remove_file(dir.join(".git/index.lock")).unwrap();
+    git(&dir, &["reset", "-q", "--hard"]).await;
+    f.click("publish").await.unwrap();
+    let run = f.run(RUN).await.unwrap();
+    assert_eq!((&run["phase"], git(&dir, &["rev-parse", "HEAD"]).await), (&json!("PUBLISHED"), sha));
+    f.finished().await;
+}
+
+// A draft of the user's own is still called that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_is_not_taken_for_what_a_merge_left() {
+    let (f, dir, _) = delivered("click-draft").await;
+    std::fs::write(dir.join(FILE), "用户的草稿\n").unwrap();
+    assert_eq!(check_target(&f).await.unwrap_err(), "原目录有草稿，请先自行保存并清理。");
+    assert_eq!(reason(&f.preview().await), "现场需核对，已暂停操作。Original Git worktree has uncommitted changes");
+    assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "用户的草稿\n");
+    f.finished().await;
+}
+
+// The kernel went away during the merge.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_the_kernel_did_not_survive_is_told_by_what_is_there() {
+    let (f, dir, sha) = delivered("land-restart").await;
+    let mut run = f.run(RUN).await.unwrap();
+    (run["phase"], run["settled"]) = (json!("PUBLISHING"), json!(false));
+    f.state.db.call(move |conn| runs::save_run(conn, RUN, &run)).await.unwrap();
+    std::fs::write(dir.join(FILE), "成员").unwrap();
+    f.restart().await;
+    let told = reason(&f.preview().await);
+    assert!(told.contains("可能是那时留下的半成品") && told.contains(FILE), "{told}");
+    // Carried out, and the project's hook has committed on top: found at the next start.
+    git(&dir, &["reset", "-q", "--hard"]).await;
+    git(&dir, &["merge", "-q", "--ff-only", &sha]).await;
+    commit(&dir, "version.txt", "1\n").await;
+    assert_eq!(reason(&f.preview().await), "原目标已包含验收结果，只需补记");
+    f.restart().await;
+    assert_eq!(f.run(RUN).await.unwrap()["phase"], "PUBLISHED");
+    f.finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_whose_merge_was_carried_out_is_recorded_as_merged() {
+    for (label, words, dirty) in
+        [("click-after", &[][..], false), ("click-after-dirty", &[], true), ("click-after-status", &["status"], false)]
+    {
+        let (f, dir, sha) = delivered(label).await;
+        if dirty {
+            hooked(&dir.join(".git/hooks/post-merge"), &format!("echo hook >> {FILE}"));
+        }
+        let silence = merged_then_silent(&dir, &sha, words);
+        f.click("publish").await.unwrap_or_else(|e| panic!("{label}: {}", e.message));
+        drop(silence);
+        let run = f.run(RUN).await.unwrap();
+        assert_eq!((&run["phase"], &run["settled"]), (&json!("PUBLISHED"), &json!(true)), "{label}: {run}");
+        let told = run["summary"].as_str().unwrap();
+        assert!(told.starts_with("主控验收通过，已确认合入目标工作区。") && told.contains("合并之后的步骤没有做完"), "{label}: {told}");
+        assert_eq!(told.contains("另有没提交的改动"), dirty, "{label}: {told}");
+        f.finished().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_nobody_can_confirm_is_settled_by_the_check_later() {
+    let (f, dir, sha) = delivered("click-unknown").await;
+    let silence = merged_then_silent(&dir, &sha, &["--verify", "refs/heads/main"]);
+    let said = f.click("publish").await.unwrap_err().message;
+    drop(silence);
+    assert!(said.contains("没能确认有没有合入") && !said.contains("没有合入。"), "{said}");
+    // Not lost by a commit on top either: the board still offers the check, the list says where it is.
+    commit(&dir, "version.txt", "1\n").await;
+    let live = delivery::live(&f.run(RUN).await.unwrap()).await;
+    assert_eq!((&live["reason"], &live["canCheck"]), (&json!("AWAITING_MERGE"), &json!(true)), "{live}");
+    let told = reason(&f.preview().await);
+    assert!(told.contains("原目标已包含验收结果") && told.contains("只核对目标"), "{told}");
+    check_target(&f).await.unwrap();
+    let run = f.run(RUN).await.unwrap();
+    assert_eq!(run["phase"], "PUBLISHED");
+    let told = run["summary"].as_str().unwrap();
+    assert!(told.contains("目标分支里有验收过的提交") && told.contains("又有了新的提交") && !told.contains("完全一致"), "{told}");
+    f.finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_that_was_taken_back_is_not_recorded_as_merged() {
+    let (f, dir, sha) = delivered("click-undone").await;
+    git(&dir, &["merge", "-q", "--ff-only", &sha]).await;
+    git(&dir, &["revert", "--no-edit", &sha]).await;
+    let live = delivery::live(&f.run(RUN).await.unwrap()).await;
+    assert_eq!(live["reason"], "TARGET_CHANGED", "{live}");
+    for told in [check_target(&f).await.unwrap_err(), reason(&f.preview().await)] {
+        assert!(told.contains("又把它撤回了"), "{told}");
+    }
+    f.restart().await;
+    assert_eq!(f.run(RUN).await.unwrap()["phase"], "REVIEWED");
+    f.finished().await;
+}
+
+// The list was read a moment ago; what goes on from it looks again before it claims the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_candidate_that_changed_after_it_was_looked_at_is_not_gone_on_with() {
+    let (f, _dir, _) = delivered("click-late").await;
+    let shown = f.preview().await;
+    let candidate = PathBuf::from(f.run(RUN).await.unwrap()["candidatePath"].as_str().unwrap());
+    // The last question the check of the run asks in the candidate; the next one belongs to the second look.
+    let (last, at) = (in_dir(&candidate, &["diff", "--name-only"]), candidate.clone());
+    let rule = pretend(End::TimedOut, move |s: &Spec| {
+        if last(s) {
+            std::fs::write(at.join("后来.txt"), "x").unwrap();
+        }
+        false
+    });
+    let request = json!({"action": "publish", "revision": shown["revision"], "expectedSha": shown["expectedSha"], "idempotencyKey": "k"});
+    let refused = recovery_ops::confirm(&f.state, &f.session, RUN, &request).await.unwrap_err().message;
+    drop(rule);
+    assert!(candidate.join("后来.txt").exists(), "the check never asked");
+    assert!(refused.contains("changed since the last integration") && !refused.contains("没有合入"), "{refused}");
+    let run = f.run(RUN).await.unwrap();
+    assert_eq!((&run["phase"], &run["revision"]), (&json!("REVIEWED"), &shown["revision"]), "the run was claimed");
+    f.finished().await;
+}

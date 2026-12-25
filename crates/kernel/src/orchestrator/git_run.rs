@@ -24,6 +24,10 @@ pub enum GitError {
     NoAnswer(Ended),
     /// `DeliveryChangedError`: a later integration changed files a task delivered.
     DeliveryChanged(Vec<String>),
+    /// The original branch is at `head` and its work tree has uncommitted changes.
+    Unclean {
+        head: String,
+    },
 }
 
 impl std::fmt::Display for GitError {
@@ -32,6 +36,7 @@ impl std::fmt::Display for GitError {
             GitError::Failed(m) => f.write_str(m),
             GitError::NoAnswer(ended) => write!(f, "{}，没能核对", ended.told()),
             GitError::DeliveryChanged(_) => f.write_str("Delivered files changed in a subsequent Git integration"),
+            GitError::Unclean { .. } => f.write_str("Original Git worktree has uncommitted changes"),
         }
     }
 }
@@ -49,7 +54,11 @@ fn fail<T>(m: impl Into<String>) -> R<T> {
 }
 
 async fn git(cwd: &Path, args: &[&str]) -> R<String> {
-    let out = worktree::git_limited(cwd, args, GIT_TIME_LIMIT).await;
+    git_within(cwd, args, GIT_TIME_LIMIT).await
+}
+
+async fn git_within(cwd: &Path, args: &[&str], limit: Duration) -> R<String> {
+    let out = worktree::git_limited(cwd, args, limit).await;
     if let Some(ended) = out.unanswered() {
         Err(GitError::NoAnswer(ended))
     } else if out.ok {
@@ -338,7 +347,7 @@ impl Answers {
         let workspace = realpath(Path::new(&base.workspace))?;
         let current = self.registered_head(base, &workspace, &base.original_branch).await?;
         if !self.is_clean(&workspace).await? {
-            return fail("Original Git worktree has uncommitted changes");
+            return Err(GitError::Unclean { head: current });
         }
         Ok(current)
     }
@@ -387,36 +396,6 @@ pub async fn check_target(base: &Base) -> R<String> {
 /// `targetHead`.
 pub async fn target_head(base: &Base) -> R<String> {
     Answers::never_reused().registered_head(base, &realpath(Path::new(&base.workspace))?, &base.original_branch).await
-}
-
-/// `verifyLanding`: the target branch must sit exactly on `expected`.
-pub async fn verify_landing(base: &Base, expected: &str) -> R<()> {
-    let inner = async {
-        let ws = Path::new(&base.workspace);
-        Answers::never_reused().assert_commits(ws, &[&base.original_sha, expected]).await?;
-        assert_ancestor(ws, &base.original_sha, expected).await?;
-        let head = check_target(base).await?;
-        if head == expected && head != base.original_sha {
-            return Ok(());
-        }
-        if head == base.original_sha {
-            return fail("目标仍在基线，请先手动快进到候选提交。");
-        }
-        fail("目标提交已变化，压缩合并或其他提交不能沿用验收，请重新验证。")
-    };
-    match inner.await {
-        Err(GitError::Failed(m)) if m.starts_with("目标") => fail(m),
-        Err(GitError::NoAnswer(ended)) => fail(format!("{}，没能核对目标分支，什么都没有改动。请再试一次。", ended.told())),
-        Err(e) => {
-            let m = e.to_string();
-            fail(if m.contains("uncommitted") {
-                "原目录有草稿，请先自行保存并清理。"
-            } else {
-                "仓库、分支或提交链不匹配，请重新核对。"
-            })
-        }
-        Ok(()) => Ok(()),
-    }
 }
 
 /// `inspectAttempt`: the files one attempt's work tree changed since `base`, committed or not.
@@ -469,6 +448,8 @@ pub struct RunIntegration {
     pub execution_path: PathBuf,
     scratch: PathBuf,
     state: Mutex<State>,
+    /// How long the merge into the project may take; other than [`GIT_TIME_LIMIT`] in tests only.
+    merge_limit: Duration,
 }
 
 impl RunIntegration {
@@ -492,9 +473,15 @@ impl RunIntegration {
         Ok(Base { workspace: text(&workspace), repository, original_branch, original_sha })
     }
 
-    /// `RunIntegration.open`.
+    /// `RunIntegration.open`: [`RunIntegration::target`] and [`RunIntegration::open_at`].
+    #[cfg(test)]
     pub async fn open(workspace_path: &Path, run_id: &str) -> R<RunIntegration> {
-        let Base { workspace, repository, original_branch, original_sha: original_head } = Self::target(workspace_path).await?;
+        Self::open_at(Self::target(workspace_path).await?, run_id).await
+    }
+
+    /// The second half of [`RunIntegration::open`]: only here something is made in the repository.
+    pub async fn open_at(target: Base, run_id: &str) -> R<RunIntegration> {
+        let Base { workspace, repository, original_branch, original_sha: original_head } = target;
         let workspace = PathBuf::from(workspace);
         let name = format!("agentoffice-run-{}", util::hex(&util::random_bytes::<4>()));
         let made = std::env::temp_dir().join(&name);
@@ -509,7 +496,7 @@ impl RunIntegration {
         let candidate_branch = format!("agentoffice/run-{safe}-{}", &name[name.len() - 6..]);
         if let Err(e) = git(&workspace, &["worktree", "add", "-b", &candidate_branch, &text(&execution_path), &original_head]).await {
             let _ = std::fs::remove_dir(&scratch);
-            return fail(format!("Cannot create Git candidate worktree: {e}"));
+            return Err(meaning(e, "Cannot create Git candidate worktree"));
         }
         Ok(RunIntegration {
             workspace,
@@ -520,6 +507,7 @@ impl RunIntegration {
             execution_path,
             scratch,
             state: Mutex::new(State { integrated: original_head, removed: false, closed: false }),
+            merge_limit: GIT_TIME_LIMIT,
         })
     }
 
@@ -563,6 +551,7 @@ impl RunIntegration {
             execution_path: candidate_path.into(),
             scratch,
             state: Mutex::new(State { integrated: candidate_sha.into(), removed: false, closed: false }),
+            merge_limit: GIT_TIME_LIMIT,
         };
         {
             let state = run.state.lock().await;
@@ -745,63 +734,16 @@ impl RunIntegration {
             if git(exec, &["rev-parse", "--verify", "MERGE_HEAD"]).await.is_ok_and(|o| !o.trim().is_empty()) {
                 let _ = git(exec, &["merge", "--abort"]).await;
             }
-            return fail(format!("Git candidate merge failed for {branch}: {e}"));
+            return Err(meaning(e, &format!("Git candidate merge failed for {branch}")));
         }
         state.integrated = head(exec).await?;
         let files = paths(&git(exec, &["diff", "--name-only", "-z", "--no-renames", &previous, &state.integrated, "--"]).await?);
         Ok(Staged { sha: state.integrated.clone(), before: previous, files })
     }
 
-    /// `publish`: fast-forward the original branch to the verified candidate. Never an error:
-    /// a refusal comes back as the note.
-    pub async fn publish(&self, expected: &str) -> (bool, Option<String>) {
-        let state = self.state.lock().await;
-        let result: R<bool> = async {
-            if expected != state.integrated {
-                return fail("Verified SHA does not match the Git candidate");
-            }
-            self.assert_candidate(&state).await?;
-            let branch = checked_out_branch(&self.workspace).await?;
-            let sha = head(&self.workspace).await?;
-            if branch != self.original_branch || sha != self.original_head {
-                return fail("Original Git branch or HEAD changed since the run started");
-            }
-            if !is_clean(&self.workspace).await? {
-                return fail("Original Git worktree has uncommitted changes");
-            }
-            if sha == expected {
-                return Ok(false);
-            }
-            let merged = git(&self.workspace, &["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", expected]).await;
-            if let Err(e) = merged {
-                // A merge that was cut off may have been carried out all the same: the branch says so.
-                let cut_off = matches!(e, GitError::NoAnswer(_));
-                if !cut_off || head(&self.workspace).await? != expected || !is_clean(&self.workspace).await? {
-                    return Err(e);
-                }
-            }
-            if checked_out_branch(&self.workspace).await? != self.original_branch || head(&self.workspace).await? != expected {
-                return fail("Published Git branch or HEAD does not match the verified candidate");
-            }
-            Ok(true)
-        }
-        .await;
-        match result {
-            Ok(true) => (true, None),
-            Ok(false) => (false, Some("Git candidate has no commits to publish".into())),
-            Err(e) => (false, Some(format!("{e} ({})", self.candidate_branch))),
-        }
-    }
-
-    /// Whether the original branch is at `sha` by now, whatever `publish` could confirm; `None` when Git
-    /// does not say.
-    pub async fn target_is_at(&self, sha: &str) -> Option<bool> {
-        if sha == self.original_head {
-            return Some(false);
-        }
-        // The branch itself: HEAD may be at `sha` on another one, or on none.
-        let now = git(&self.workspace, &["rev-parse", "--verify", &self.original_branch]).await;
-        now.ok().map(|now| now.trim() == sha)
+    #[cfg(test)]
+    pub(super) fn merge_within(&mut self, limit: Duration) {
+        self.merge_limit = limit;
     }
 
     /// Keeps `stage` and `publish` waiting while the answer is held.
@@ -853,6 +795,10 @@ impl RunIntegration {
         Ok(())
     }
 }
+
+#[path = "git_landing.rs"]
+mod landing;
+pub use landing::{Held, In, Merge, UNDONE, holds, left_half, verify_landing};
 
 #[cfg(test)]
 #[path = "git_run_before.rs"]

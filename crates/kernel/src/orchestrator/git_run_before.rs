@@ -65,7 +65,7 @@ pub async fn check_target(base: &Base) -> R<String> {
     let workspace = realpath(Path::new(&base.workspace))?;
     let current = registered_head(base, &workspace, &base.original_branch).await?;
     if !is_clean(&workspace).await? {
-        return fail("Original Git worktree has uncommitted changes");
+        return Err(GitError::Unclean { head: current });
     }
     Ok(current)
 }
@@ -117,6 +117,7 @@ pub async fn reconnect(base: &Base, candidate_path: &Path, candidate_branch: &st
         execution_path: candidate_path.into(),
         scratch,
         state: Mutex::new(State { integrated: candidate_sha.into(), removed: false, closed: false }),
+        merge_limit: super::GIT_TIME_LIMIT,
     };
     {
         let state = run.state.lock().await;

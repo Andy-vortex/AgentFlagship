@@ -26,14 +26,14 @@ use crate::worktree::{self, Context, Ended, WorktreeError, Worktrees};
 
 const SILENT: &str = "git 没有及时回应";
 
-async fn commit(dir: &Path, name: &str, text: &str) -> String {
+pub(super) async fn commit(dir: &Path, name: &str, text: &str) -> String {
     std::fs::write(dir.join(name), text).unwrap();
     git(dir, &["add", "--all"]).await;
     git(dir, &["commit", "-q", "-m", name]).await;
     git(dir, &["rev-parse", "HEAD"]).await
 }
 
-async fn git_project(label: &str) -> TestDir {
+pub(super) async fn git_project(label: &str) -> TestDir {
     let dir = test_dir(label);
     for args in [
         &["init", "-q", "-b", "main"][..],
@@ -49,7 +49,7 @@ async fn git_project(label: &str) -> TestDir {
 }
 
 /// The session of a [`Fixture`], moved to a Git project of its own.
-async fn on_git(label: &str) -> (Fixture, TestDir) {
+pub(super) async fn on_git(label: &str) -> (Fixture, TestDir) {
     let f = Fixture::new(label).await;
     let dir = git_project(&format!("{label}-repo")).await;
     let (sid, path) = (f.session.clone(), dir.to_string_lossy().into_owned());
@@ -59,7 +59,7 @@ async fn on_git(label: &str) -> (Fixture, TestDir) {
 
 /// What an approval that could not be checked tells the user: true, complete and in their words.
 fn assert_told(message: &str) {
-    for part in ["没有开始", "项目没有任何改动", "方案还在", "再批准一次"] {
+    for part in ["没有开始", "项目没有任何改动", "方案还在", "请在方案卡片上点批准"] {
         assert!(message.contains(part), "{part} missing: {message}");
     }
     for word in ["内部副本", "核对不上", "基线", "sha", "SHA", "不一致", "重新规划", "HEAD"] {
@@ -406,17 +406,19 @@ async fn a_run_on_git_tells_silence_from_a_mismatch() {
         original_branch: run.original_branch.clone(),
         original_sha: first.clone(),
     };
-    for word in ["status", "symbolic-ref", "worktree"] {
+    for word in ["status", "--symbolic-full-name", "worktree"] {
         let _silence = pretend(End::TimedOut, in_dir(&dir, &[word]));
         assert_eq!(check_target(&base).await, Err(silent.clone()), "{word}");
     }
+    let id = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+    let result = git(&dir, &[&id[..], &["commit-tree", "HEAD^{tree}", "-p", &first, "-m", "x"]].concat()).await;
     let commits = format!("{first}^{{commit}}");
     for words in [&[commits.as_str()][..], &["merge-base"], &["status"]] {
         let _silence = pretend(End::TimedOut, in_dir(&dir, words));
-        let told = verify_landing(&base, &first).await.unwrap_err().to_string();
+        let told = verify_landing(&base, &result).await.unwrap_err().to_string();
         assert!(told.contains(SILENT) && told.contains("请再试一次") && !told.contains("不匹配"), "{words:?}: {told}");
     }
-    assert_eq!(verify_landing(&base, &first).await.unwrap_err().to_string(), "目标仍在基线，请先手动快进到候选提交。");
+    assert_eq!(verify_landing(&base, &result).await.unwrap_err().to_string(), "目标仍在基线，请先手动快进到候选提交。");
     let _silence = pretend(End::TimedOut, in_dir(&run.execution_path, &["merge-base"]));
     assert_eq!(run.assert_ready().await, Err(silent), "not a history that does not descend");
     drop(_silence);
@@ -553,7 +555,7 @@ async fn a_write_back_that_could_not_be_checked_is_not_called_a_changed_copy() {
     let mut stored: Map<String, Value> = run.as_object().unwrap().clone();
     stored.insert("runId".into(), json!("run_plan_a"));
     let stored = Value::Object(stored);
-    let silence = pretend(End::TimedOut, in_dir(&f.mirror, &["symbolic-ref"]));
+    let silence = pretend(End::TimedOut, in_dir(&f.mirror, &["--symbolic-full-name"]));
     let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, false, || false).await else { panic!("written") };
     assert!(silence.hits() > 0);
     let told = record["message"].as_str().unwrap();
@@ -564,5 +566,238 @@ async fn a_write_back_that_could_not_be_checked_is_not_called_a_changed_copy() {
     let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, false, || false).await else { panic!("written") };
     assert!(record["message"].as_str().unwrap().contains("程序里保存的那一份和派工时不一样了"), "{record}");
     drop(integration);
+    f.finished().await;
+}
+
+// ---- what the acceptance found nobody watching ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preparation_git_did_not_answer_is_not_a_missing_dependency() {
+    let (f, dir) = on_git("silent-prepare").await;
+    let head = git(&dir, &["rev-parse", "HEAD"]).await;
+    f.state.cli_store.write().unwrap().push(
+        json!({"id": "claude", "name": "claude", "displayName": "Claude", "kind": "cli", "installed": true, "executablePath": "/fixture/claude"}),
+    );
+    f.card("plan_a", json!({})).await;
+    f.approve("plan_a").await.unwrap();
+    let (run_ref, _) = f.state.orchestrator.registry().all().remove(0);
+    let mut run = run_ref.lock().await;
+    let candidate = run.integration.as_ref().unwrap().execution_path.to_string_lossy().into_owned();
+    let key = run.workspace_key.clone();
+    run.policy = allow_review(&f, &key).await;
+    run.supervisor_id = "claude".into();
+    run.evidence.insert("attempts".into(), json!([{"id": "a", "taskId": "t1", "agentId": "codex", "exitCode": 0, "receipt": "PASSED"}]));
+    let data = f.state.data_dir.clone();
+    let child = Worktrees::new(&data).prepare(&f.state.db, &dir, &f.session, "t9", Some(&head)).await.unwrap();
+    std::fs::write(child.execution_path.join("新.txt"), "成员写的\n").unwrap();
+    let sha = run.integration.as_ref().unwrap().stage(&child, &head, None, None).await.unwrap().sha;
+    super::preflight::set_prepare_lock(&run.run_id, "any");
+    let silence = pretend(End::TimedOut, move |s: &Spec| s.args.iter().any(|a| a == "clone") && s.args.contains(&candidate));
+    let outcome = review_candidate(&f.state, &mut run, &sha).await.unwrap();
+    let Outcome::Done { phase, result, .. } = outcome else { panic!("sent back to the members") };
+    assert_eq!(silence.hits(), 1, "{result}");
+    drop(silence);
+    assert_eq!(phase, "BLOCKED", "{result}");
+    assert_ne!(run.evidence.get("blockReason"), Some(&json!("MISSING_DEPENDENCY")), "{result}");
+    assert!(result.contains("没有在时限内完成") && !result.contains("缺少已声明的依赖"), "{result}");
+    assert_eq!(run.evidence.get("noAnswer"), Some(&json!(true)));
+    drop(run);
+    drop(run_ref);
+    f.end().await;
+}
+
+/// The receipt of a member that wrote `新.txt` in a work tree of its own; the folder it was in.
+async fn receipt_of_member(label: &str, spoil: impl Fn(&Path) -> Option<crate::process::pretend::Pretend>) -> (Value, bool) {
+    let dir = git_project(label).await;
+    let head = git(&dir, &["rev-parse", "HEAD"]).await;
+    let data = test_dir(&format!("{label}-data"));
+    let db = crate::db::Db::start(crate::db::open_database(&data).unwrap().conn);
+    let trees = Worktrees::new(&data);
+    let ctx = trees.prepare(&db, &dir, "s1", "t1", Some(&head)).await.unwrap();
+    std::fs::write(ctx.execution_path.join("新.txt"), "成员写的\n").unwrap();
+    let _spoilt = spoil(&ctx.execution_path);
+    let input = ReceiptInput {
+        thread: &json!({"id": "t", "title": "写入", "attempt": 1, "maxAttempts": 3}),
+        task: &json!({"role": "implement", "targetFiles": ["新.txt"], "writeScope": ["新.txt"]}),
+        ctx: Some(&ctx),
+        exit: &Exit { code: Some(0), timed_out: false, started: true },
+        log: "写好了",
+        aborted: false,
+        checkpoint: false,
+        started_at: now_ms() - 500,
+        agent: "claude",
+        goal: "写入",
+        prior: &[],
+        assistant: "写好了",
+    };
+    let got = receipt_with(input, &trees, ReceiptMeta { timeout_s: 600, ..Default::default() }).await;
+    db.close();
+    (got, std::fs::read_to_string(ctx.execution_path.join("新.txt")).is_ok_and(|text| text == "成员写的\n"))
+}
+
+#[tokio::test]
+async fn a_members_folder_that_could_not_be_read_is_kept() {
+    let silent = |tree: &Path| Some(pretend(End::TimedOut, in_dir(tree, &["--numstat"])));
+    let (got, kept) = receipt_of_member("silent-member", silent).await;
+    let told = got["summary"].as_str().unwrap();
+    assert!(told.contains(SILENT) && told.contains("改动还留在它的工作目录里"), "{told}");
+    assert!(kept, "said to be kept, and removed");
+}
+
+// Git runs to its end and says that something is wrong: no answer about the files either.
+#[tokio::test]
+async fn a_list_of_changes_git_could_not_make_is_not_no_changes() {
+    let broken = |tree: &Path| {
+        let link = std::fs::read_to_string(tree.join(".git")).unwrap();
+        std::fs::write(Path::new(link.trim().strip_prefix("gitdir: ").unwrap()).join("index"), "broken").unwrap();
+        None
+    };
+    let (got, kept) = receipt_of_member("broken-member", broken).await;
+    let told = got["summary"].as_str().unwrap();
+    assert_eq!(got["status"], "FAILED", "{got}");
+    assert!(told.contains("git 报告了错误，没能核对成员改了哪些文件") && kept, "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_folder_that_is_gone_is_not_called_a_silent_git() {
+    let (f, dir) = on_git("gone-stage").await;
+    let head = git(&dir, &["rev-parse", "HEAD"]).await;
+    f.card("plan_a", json!({"previousStageSha": head})).await;
+    std::fs::remove_dir_all(&*dir).unwrap();
+    let refused = f.approve("plan_a").await.unwrap_err();
+    assert!(refused.contains("不一致") && !refused.contains("git"), "{refused}");
+    assert_nothing_started(&f, "plan_a").await;
+    f.end().await;
+}
+
+#[tokio::test]
+async fn a_branch_is_not_deleted_out_of_turn() {
+    let dir = git_project("silent-delete").await;
+    git(&dir, &["branch", "other"]).await;
+    let silence = pretend(End::TimedOut, in_dir(&dir, &["--git-common-dir"]));
+    let done = worktree::delete_branch(&dir, "other", None, Duration::from_secs(30)).await;
+    assert_eq!((done.ok, done.unanswered(), silence.hits()), (false, Some(Ended::TimedOut), 1));
+    drop(silence);
+    assert_eq!(git(&dir, &["branch", "--list", "other"]).await.trim(), "other");
+    assert!(worktree::delete_branch(&dir, "other", None, Duration::from_secs(30)).await.ok);
+    assert_eq!(git(&dir, &["branch", "--list", "other"]).await, "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_at_the_copy_that_failed_says_why() {
+    let f = Fixture::new("silent-look").await;
+    let run = f.delivered(|dir| std::fs::write(dir.join("说明.txt"), "成员写的\r\n").unwrap()).await;
+    let silence = pretend(End::TimedOut, in_dir(&f.mirror, &["diff", "--raw"]));
+    assert_eq!(crate::local::drift::user_changed(&run).await, Err(SILENT.to_string()));
+    assert_eq!(silence.hits(), 1);
+    drop(silence);
+    // A git that cannot even be started: its folder is not there.
+    let area = crate::local::mirror::Area::new(f.mirror.parent().unwrap(), &f.user).unwrap();
+    let away = f.mirror.with_extension("away");
+    std::fs::rename(&f.mirror, &away).unwrap();
+    let failed = crate::local::mirror::out::export(&area, &["0".repeat(40)].into()).await.unwrap_err();
+    std::fs::rename(&away, &f.mirror).unwrap();
+    assert!(format!("{failed:?}").contains("git cat-file: git 没能正常运行"), "{failed:?}");
+    f.finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_that_was_not_checked_says_nothing_wrong_when_another_one_went_through() {
+    let (f, dir) = on_git("silent-two").await;
+    f.card("plan_a", json!({})).await;
+    // The first click waits for its answer until the second one has started the plan.
+    let (here, asked) = (in_dir(&dir, &["--symbolic-full-name"]), AtomicUsize::new(0));
+    let (state, sid) = (f.state.clone(), f.session.clone());
+    let silence = pretend(End::TimedOut, move |s: &Spec| {
+        here(s)
+            && asked.fetch_add(1, Ordering::SeqCst) == 0
+            && {
+                let conn = rusqlite::Connection::open(state.data_dir.join("history.db")).unwrap();
+                let set = "UPDATE messages SET plan_payload_json = json_set(plan_payload_json, '$.status', 'APPROVED') WHERE session_id = ?1 AND plan_payload_json IS NOT NULL";
+                assert_eq!(conn.execute(set, [&sid]).unwrap(), 1);
+                true
+            }
+    });
+    assert_eq!(f.approve("plan_a").await, Ok(()));
+    assert_eq!(silence.hits(), 1);
+    drop(silence);
+    f.end().await;
+}
+
+// ---- silent at the start of an approved run ----
+
+async fn stored_end(f: &Fixture) -> Value {
+    for _ in 0..600 {
+        let run = f.run("run_plan_a").await.unwrap();
+        if run["settled"] == true {
+            return run;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the run did not end: {}", f.run("run_plan_a").await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_run_that_could_not_ask_where_the_project_is_can_be_gone_on_with() {
+    for moved in [false, true] {
+        let (f, dir) = on_git(&format!("silent-open-{moved}")).await;
+        f.card("plan_a", json!({})).await;
+        let silence = pretend(End::TimedOut, in_dir(&dir, &["--show-toplevel"]));
+        f.approve("plan_a").await.unwrap();
+        let run = stored_end(&f).await;
+        assert_eq!(silence.hits(), 1);
+        drop(silence);
+        assert_eq!((&run["phase"], &run["interruptedPhase"]), (&json!("INTERRUPTED"), &json!("PREPARING")), "{run}");
+        let told = run["summary"].as_str().unwrap();
+        for part in [SILENT, "还没有开始", "项目没有任何改动", "继续剩余任务"] {
+            assert!(told.contains(part), "{part}: {told}");
+        }
+        assert_eq!(git(&dir, &["branch", "--list", "agentoffice/*"]).await, "", "something was made");
+        let shown = f.preview().await;
+        assert_eq!(shown["actions"], json!(["end", "resume"]), "{shown}");
+        if moved {
+            commit(&dir, "用户.txt", "x\n").await;
+            let refused = f.click("resume").await.unwrap_err().message;
+            assert!(refused.contains("原目标已前进"), "{refused}");
+        } else {
+            f.click("resume").await.unwrap();
+            let run = f.run("run_plan_a").await.unwrap();
+            assert_eq!((&run["phase"], &run["originalSha"]), (&json!("RUNNING"), &json!(git(&dir, &["rev-parse", "HEAD"]).await)));
+            assert_eq!(f.state.orchestrator.registry().all().len(), 1);
+        }
+        f.end().await;
+    }
+}
+
+// Cut off while the candidate was being made: something may be there, so it is not offered to go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_candidate_that_may_be_half_made_is_not_gone_on_with() {
+    let (f, dir) = on_git("silent-add").await;
+    f.card("plan_a", json!({})).await;
+    let silence = pretend(End::TimedOut, in_dir(&dir, &["worktree", "add"]));
+    f.approve("plan_a").await.unwrap();
+    let run = stored_end(&f).await;
+    assert_eq!((silence.hits(), &run["phase"]), (1, &json!("BLOCKED")), "{run}");
+    drop(silence);
+    assert!(!f.preview().await["actions"].as_array().unwrap().contains(&json!("resume")));
+    f.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_without_an_answer_is_not_called_a_failed_check_later() {
+    let f = Fixture::new("silent-later").await;
+    f.delivered(|dir| std::fs::write(dir.join("说明.txt"), "成员写的\r\n").unwrap()).await;
+    let blocked = async |silent: bool| {
+        let mut run = f.run("run_plan_a").await.unwrap();
+        for (key, value) in [("phase", json!("BLOCKED")), ("blockReason", json!("INSUFFICIENT_EVIDENCE")), ("noAnswer", json!(silent))] {
+            run[key] = value;
+        }
+        run["review"] = json!({"sha": "x", "passed": false, "checks": [], "reasons": ["停在这里"]});
+        f.state.db.call(move |conn| runs::save_run(conn, "run_plan_a", &run)).await.unwrap();
+        f.preview().await["reason"].as_str().unwrap().to_string()
+    };
+    let told = blocked(true).await;
+    assert!(told.contains("git 没有给出结果") && told.contains("并不是检查没通过"), "{told}");
+    assert!(blocked(false).await.starts_with("检查未通过"));
     f.finished().await;
 }

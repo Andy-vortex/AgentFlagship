@@ -90,6 +90,8 @@ pub struct Adjust<'a> {
     pub agents: &'a [Value],
     pub invalidated: &'a [String],
     pub failure: Option<String>,
+    /// The checks of that failure have no result, because git gave no answer.
+    pub unanswered: bool,
     pub exit_models: &'a HashMap<String, String>,
 }
 
@@ -130,6 +132,9 @@ pub fn suggest(input: Adjust) -> Option<Value> {
     let evidence = |reason: &str| {
         Some(json!({"kind": "evidence", "reason": reason, "affected": affected_ids, "preserved": preserved, "alternatives": []}))
     };
+    if input.failure.is_some() && input.unanswered {
+        return evidence("git 没有给出结果，检查没有得出结论，并不是检查没通过。候选还在，也没有合入，请稍后重新发起。");
+    }
     if input.failure.is_some() {
         return evidence("检查未通过，缺少失败检查与具体任务的对应记录。请核对检查输出和候选提交，暂不重跑。");
     }
@@ -205,7 +210,16 @@ mod tests {
         let locks = locks.as_object().cloned().unwrap_or_default();
         let exits = HashMap::new();
         let tasks = tasks();
-        suggest(Adjust { tasks: &tasks, rows, locks: &locks, agents, invalidated: &invalidated, failure: None, exit_models: &exits })
+        suggest(Adjust {
+            tasks: &tasks,
+            rows,
+            locks: &locks,
+            agents,
+            invalidated: &invalidated,
+            failure: None,
+            unanswered: false,
+            exit_models: &exits,
+        })
     }
 
     #[test]
@@ -302,6 +316,7 @@ mod tests {
             agents: &agents,
             invalidated: &[],
             failure: Some("secret-log: retry D".into()),
+            unanswered: false,
             exit_models: &exits,
         })
         .unwrap();
@@ -339,6 +354,7 @@ mod tests {
             agents: &agents,
             invalidated: &[],
             failure: None,
+            unanswered: false,
             exit_models: &exits,
         })
         .unwrap();

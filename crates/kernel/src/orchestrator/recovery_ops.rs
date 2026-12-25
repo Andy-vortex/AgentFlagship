@@ -8,9 +8,10 @@ use std::sync::atomic::Ordering;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
+use super::batch_review::MERGE_LEFT;
 use super::delivery::has_review;
 use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
-use super::git_run::{self, Base};
+use super::git_run::{self, Base, Merge};
 use super::managed::{TaskState, emit};
 use super::recovery::{agents, assert_approved, assert_policy, inspect, verify_landed, visible};
 use super::runs;
@@ -219,15 +220,30 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     } else if publishing {
         let Some(integration) = integration else { return Err(conflict("未合入，请重新核对目标工作区")) };
         let expected = s(&request, "expectedSha").to_string();
-        let (merged, note) = integration.publish(&expected).await;
+        let (left, refused, note) = match integration.merge(&expected).await {
+            Merge::Merged { cut, aside } => {
+                let cut = cut.map_or(String::new(), |why| format!("合并之后的步骤没有做完：{why}"));
+                (false, None, format!("{aside}{cut}"))
+            }
+            Merge::Refused(why) => (false, Some(format!("没有合入。{why}")), String::new()),
+            Merge::Undone(why) => (false, Some(why), String::new()),
+            Merge::Half(why) => (true, Some(why), String::new()),
+            Merge::Unknown(why) => (false, Some(super::batch_review::unconfirmed(&why)), String::new()),
+        };
         let rid = run_id.to_string();
-        if !merged {
+        if let Some(why) = refused {
             let mut back = run.clone();
+            if let Some(back) = back.as_object_mut() {
+                back.remove(MERGE_LEFT);
+                if left {
+                    back.insert(MERGE_LEFT.into(), json!(true));
+                }
+            }
             back["phase"] = json!("REVIEWED");
             back["publishIntent"] = json!(expected);
             back["settled"] = json!(true);
             let _ = state.db.call(move |conn| runs::save_run(conn, &rid, &back)).await;
-            return Err(conflict(note.unwrap_or_else(|| "未合入，请重新核对目标工作区".into())));
+            return Err(conflict(why));
         }
         let saved = state
             .db
@@ -238,7 +254,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             })
             .await
             .map_err(|e| conflict(e.message))?;
-        settle(state, &saved, "主控验收通过，已确认合入目标工作区。").await;
+        settle(state, &saved, &format!("主控验收通过，已确认合入目标工作区。{note}")).await;
         if let Err(e) = integration.close(false).await {
             crate::logging::warn("REVIEW", "候选工作树未清理", serde_json::json!({"error": e.to_string()}));
         }
@@ -638,8 +654,8 @@ pub async fn reconcile(state: &Shared) {
                 || (phase == "REVIEWED" && runs::truthy(&run["publishIntent"]))
                 || (phase == "INTERRUPTED" && run["interruptedPhase"] == "PUBLISHING")
             {
-                verify_landed(state, &run).await?;
-                settle(state, &run, "原目标已包含验收结果，已核对提交并补记。").await;
+                let held = verify_landed(state, &run).await?;
+                settle(state, &run, &format!("原目标已包含验收结果，已核对提交并补记。{}", held.told())).await;
             }
             Ok(())
         }
@@ -650,7 +666,7 @@ pub async fn reconcile(state: &Shared) {
     }
 }
 
-/// `checkDelivery`: a read-only check that the target sits exactly on the reviewed commit.
+/// `checkDelivery`: a read-only check that the target has the reviewed commit.
 pub async fn check_delivery(state: &Shared, session_id: &str, run_id: &str, input: &Value) -> Result<Value, String> {
     let fields = input.as_object();
     if !fields.is_some_and(|m| m.len() == 2 && m.contains_key("revision") && m.contains_key("candidate")) {
@@ -674,8 +690,9 @@ pub async fn check_delivery(state: &Shared, session_id: &str, run_id: &str, inpu
     {
         return Err("状态已变化，请刷新".into());
     }
-    verify_landed(state, &run).await?;
-    let settled = settle(state, &run, "已核对：目标分支与验收提交完全一致，未执行合入或发布。").await;
+    let held = verify_landed(state, &run).await?;
+    let found = if held.ahead { "目标分支里有验收过的提交" } else { "目标分支与验收提交完全一致" };
+    let settled = settle(state, &run, &format!("已核对：{found}，未执行合入或发布。{}", held.told())).await;
     let rid = run_id.to_string();
     let latest = state.db.call(move |conn| runs::get_run(conn, &rid)).await.map_err(|e| e.message)?.unwrap_or(Value::Null);
     if latest["phase"] != "PUBLISHED" || latest["candidateSha"] != run["candidateSha"] {

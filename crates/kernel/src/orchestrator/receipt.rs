@@ -180,7 +180,7 @@ pub fn prompt(thread: &Value, task: &Value, level: Level, preface: &str, revisio
 }
 
 /// `collectDiff` of worktree-manager.ts: the files a work tree changed against HEAD. `Err` when git
-/// gave no answer: that is not "no file changed".
+/// gave no complete answer: that is not "no file changed".
 async fn collect_files(ctx: &Context) -> Result<Vec<Value>, Ended> {
     let dir = &ctx.execution_path;
     if !ctx.is_git_worktree || !dir.exists() {
@@ -192,14 +192,16 @@ async fn collect_files(ctx: &Context) -> Result<Vec<Value>, Ended> {
     };
     let shared = |p: &str| ctx.shared_links.iter().any(|l| p == l || p.starts_with(&format!("{l}/")));
     let untracked = git(&["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"]).await?;
-    if untracked.ok {
-        for file in untracked.stdout.lines().map(str::trim).filter(|f| !f.is_empty() && !shared(f)) {
-            git(&["add", "-N", "--", file]).await?;
-        }
+    // A list Git broke off, or one too long to be read to its end, is no list of what was changed.
+    if !untracked.ok {
+        return Err(untracked.ended);
+    }
+    for file in untracked.stdout.lines().map(str::trim).filter(|f| !f.is_empty() && !shared(f)) {
+        git(&["add", "-N", "--", file]).await?;
     }
     let numstat = git(&["-c", "core.quotePath=false", "diff", "--no-renames", "--numstat", "HEAD"]).await?;
     if !numstat.ok {
-        return Ok(vec![]);
+        return Err(numstat.ended);
     }
     let status = git(&["-c", "core.quotePath=false", "diff", "--no-renames", "--name-status", "HEAD"]).await?;
     let kind = |path: &str| -> &'static str {

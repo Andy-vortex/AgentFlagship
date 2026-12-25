@@ -20,6 +20,19 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
 }
 
 async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), String> {
+    let mut asked_for = None;
+    match approve_card(state, session_id, req, &mut asked_for).await {
+        // Refused, and meanwhile another click on the same card was not: what the user wanted is under way.
+        Err(why) => match asked_for {
+            Some(card) if approved_meanwhile(state, &card).await.unwrap_or(false) => Ok(()),
+            _ => Err(why),
+        },
+        done => done,
+    }
+}
+
+/// `asked_for`: the card, as long as this approval has not been recorded.
+async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: &mut Option<Value>) -> Result<(), String> {
     let plan_id = req["planId"].as_str().unwrap_or_default().to_string();
     let message_id = req["messageId"].as_str().map(str::to_string);
     let (sid, pid, mid) = (session_id.to_string(), plan_id.clone(), message_id.clone());
@@ -65,6 +78,7 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
             let head = crate::worktree::git_limited(std::path::Path::new(&workspace), &["rev-parse", "HEAD"], limit).await;
             // A folder that is gone is not where the stage before it left the project.
             if let Some(ended) = head.unanswered().filter(|_| std::path::Path::new(&workspace).is_dir()) {
+                *asked_for = Some(card);
                 return Err(not_checked(ended));
             }
             head.stdout.trim() == previous
@@ -148,7 +162,13 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
     }
     next["proposedTasks"] = json!(final_tasks);
     let approval = match &hold {
-        None => approval_workspace(&workspace).await?,
+        None => match approval_workspace(&workspace).await {
+            Ok(facts) => facts,
+            Err(why) => {
+                *asked_for = Some(card);
+                return Err(why);
+            }
+        },
         Some(hold) => {
             let mut facts = hold.sync(state).await?;
             // This function runs for the user's own approval only; a plan that starts without one goes

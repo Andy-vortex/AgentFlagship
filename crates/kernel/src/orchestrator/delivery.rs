@@ -258,7 +258,7 @@ pub fn target_changed(receipt: &Value) -> Value {
 }
 
 /// `liveDelivery`: an awaiting receipt counts only while the target still sits on the baseline
-/// or the candidate.
+/// or has the candidate.
 pub async fn live(run: &Value) -> Value {
     let mut receipt = project(run);
     local_part(run, &mut receipt);
@@ -276,7 +276,7 @@ pub async fn live(run: &Value) -> Value {
     {
         // A deleted, detached or replaced target is not a verified target.
         if let Ok(head) = super::git_run::target_head(&base).await
-            && (head == base.original_sha || head == candidate)
+            && (head == base.original_sha || has_it(&base, candidate, &head).await)
         {
             // A local folder run counts only while the user left its files alone; for a Git run the
             // answer is an empty list, without looking at anything.
@@ -292,6 +292,13 @@ pub async fn live(run: &Value) -> Value {
         }
     }
     target_changed(&receipt)
+}
+
+/// The answer of [`super::git_run::verify_landing`], for the commit the target is at.
+async fn has_it(base: &super::git_run::Base, candidate: &str, head: &str) -> bool {
+    use super::git_run::{Answers, In, holds};
+    let cwd = std::path::Path::new(&base.workspace);
+    holds(&Answers::never_reused(), cwd, &base.original_sha, candidate, head).await == Ok(In::Yes)
 }
 
 /// `liveDeliveries`: at most four Git readers at a time.
