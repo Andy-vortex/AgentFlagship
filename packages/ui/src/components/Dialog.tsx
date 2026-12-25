@@ -6,6 +6,7 @@ import {
   FOCUSABLE_SELECTOR, dialogStack, escapeBelongsToInner, keepContentWhileClosing, keepLayerAfterExit, outsideKeyPlan, pickReturnTarget, portalTarget, resolveReturnTargets, returnChain, tabWrapTarget,
   type ReturnTarget,
 } from './dialogLogic.ts';
+import { focusOrPlace, placeOf } from './disabledFocus.ts';
 import { spendHeldKeys } from './heldKeys.ts';
 
 /** 'anchored': no layout of its own; the panel is placed by `panelStyle` (a popover under its button). */
@@ -69,12 +70,13 @@ function focusables(panel: HTMLElement): HTMLElement[] {
   return [...panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter((el) => el.tabIndex >= 0 && el.getClientRects().length > 0);
 }
 
-/** What had focus when the dialog opened, followed by where the dialog it sat in would have sent focus back. */
+/** What had focus when the dialog opened, followed by where the dialog it sat in would have sent focus back, and the place it was in. */
 function openerChain(): HTMLElement[] {
   const active = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
   if (!active) return [];
   const host = active.closest<HTMLElement>('[data-dialog-panel]');
-  return [active, ...((host && chains.get(host)) ?? [])];
+  const place = placeOf(active);
+  return [active, ...((host && chains.get(host)) ?? []), ...(place ? [place] : [])];
 }
 
 /**
@@ -229,7 +231,7 @@ export const Dialog: React.FC<DialogProps> = ({
         const active = document.activeElement;
         const lost = !active || active === document.body || !active.isConnected || (panel?.contains(active) ?? false);
         if (!lost) return;
-        pickReturnTarget(backTo(), usable, fallbackTarget())?.focus({ preventScroll: true });
+        focusOrPlace(pickReturnTarget(backTo(), usable, fallbackTarget()));
       });
     };
     // The latest onClose is read through closeRef; the rest is stable for the dialog's life.
