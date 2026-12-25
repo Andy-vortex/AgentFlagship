@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { packageDir, repoRoot } from '../src/contract.js';
 import { approveAsShown, kernelLogTail, killLeftoverStubs, seenOn, until, type Script, type StubCall } from '../src/flow.js';
 import { kernelFeatures, kernelStartedIn, startKernel, type Kernel, type StartOptions } from '../src/kernel.js';
-import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, LOCAL_TABLES, ORG_OBJECTS, ORG_TABLES, RUST_ONLY_STEPS, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES, WORLD_V9_OBJECTS, WORLD_V9_TABLES } from '../src/world-db.js';
+import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, LOCAL_TABLES, ORG_OBJECTS, ORG_TABLES, RUST_ONLY_STEPS, SCHEDULE_OBJECTS, SCHEDULE_TABLES, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES, WORLD_V9_OBJECTS, WORLD_V9_TABLES } from '../src/world-db.js';
 
 // Frozen TypeScript-kernel (schema v6) fixtures generated at commit 5cd67ea before D1 removed
 // packages/kernel. Each test copies a fixture into a fresh temp directory (never mutating the
@@ -31,6 +31,9 @@ for (const name of FIXTURE_NAMES) {
     `样本缺失，检查 .gitignore：${fixtureDb}`,
   );
 }
+
+/** An older message row as step 12 leaves it: the two columns it adds, saying the user wrote it. */
+const withColumnsOf12 = (row: string) => JSON.stringify({ ...JSON.parse(row), source_json: null, planning_open: 0 });
 
 function stopOptions(): Pick<StartOptions, 'args' | 'stdinPipe'> {
   if (process.platform === 'win32' && features.includes('exit-when-stdin-closes')) {
@@ -160,10 +163,12 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     assert.deepEqual(splitV7(after).local, LOCAL_OBJECTS, 'exactly the local folder objects were added');
     assert.deepEqual(splitV7(after).world9, WORLD_V9_OBJECTS, 'exactly the version 9 world objects were added');
     assert.deepEqual(splitV7(after).org, ORG_OBJECTS, 'exactly the organization objects were added');
+    assert.deepEqual(splitV7(after).schedule, SCHEDULE_OBJECTS, 'exactly the scheduled task objects were added');
     const upgraded = rows(folders.home);
     const rustSteps = upgraded.schema_migrations.filter(row => !data.schema_migrations.includes(row)).map(row => JSON.parse(row));
     assertRustStepsThrough9(rustSteps, latest);
     data.schema_migrations.push(...rustSteps.map(row => JSON.stringify(row)));
+    data.messages = data.messages.map(withColumnsOf12);
     for (const [table, content] of Object.entries(data)) assert.deepEqual(upgraded[table], sortTableRows(table, content), `rows of ${table} are unchanged`);
     assert.ok(existsSync(dbPath(folders.home) + '.schema-v6.bak'), 'the version 6 database was backed up');
   });
@@ -179,6 +184,7 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     assert.deepEqual(splitV7(schema(other.home)).local, LOCAL_OBJECTS);
     assert.deepEqual(splitV7(schema(other.home)).world9, WORLD_V9_OBJECTS);
     assert.deepEqual(splitV7(schema(other.home)).org, ORG_OBJECTS);
+    assert.deepEqual(splitV7(schema(other.home)).schedule, SCHEDULE_OBJECTS);
     assert.deepEqual(splitV7(legacySchema).added, []);
   });
 });
@@ -774,16 +780,19 @@ describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', ()
     assert.deepEqual(splitV7(schema(kernel.home)).local, LOCAL_OBJECTS);
     assert.deepEqual(splitV7(schema(kernel.home)).world9, WORLD_V9_OBJECTS);
     assert.deepEqual(splitV7(schema(kernel.home)).org, ORG_OBJECTS);
+    assert.deepEqual(splitV7(schema(kernel.home)).schedule, SCHEDULE_OBJECTS);
     assert.ok(existsSync(dbPath(kernel.home) + '.schema-v4.bak'), 'the Rust kernel backed up the version 4 database');
     const ca = contents(frozenTsHome);
     const cb = contents(kernel.home);
     const world = [...V7_TABLES.filter(name => !name.startsWith('sqlite_')), ...WORLD_V9_TABLES];
-    assert.deepEqual(Object.keys(cb).filter(name => !(name in ca)).sort(), [...world, ...LOCAL_TABLES, ...ORG_TABLES].sort(), 'the only extra tables are the world tables, the local folder tables and the organization');
+    assert.deepEqual(Object.keys(cb).filter(name => !(name in ca)).sort(), [...world, ...LOCAL_TABLES, ...ORG_TABLES, ...SCHEDULE_TABLES].sort(), 'the only extra tables are the world tables, the local folder tables, the organization and the scheduled tasks');
     const rustSteps = cb.schema_migrations.filter(row => !ca.schema_migrations.includes(row)).map(row => JSON.parse(String(row)));
     assertRustStepsThrough9(rustSteps, latest);
     for (const table of Object.keys(ca)) {
       const expected: unknown[] = table === 'schema_migrations'
         ? sortTableRows(table, [...(ca[table] as string[]), ...rustSteps.map(r => JSON.stringify(r))])
+        // Version 12 adds two columns: everything said so far is the user's own, and nothing is being planned.
+        : table === 'messages' ? ca[table].map(row => withColumnsOf12(String(row)))
         : ca[table];
       assert.deepEqual(cb[table], expected, `rows of ${table}`);
     }
@@ -792,7 +801,7 @@ describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', ()
     assert.deepEqual([profile[0].id, profile[0].display_name, profile[0].revision], [1, '我的办公室', 1]);
     assert.ok(profile[0].economy_started_at > 0 && profile[0].economy_started_at === profile[0].updated_at);
     for (const table of world.filter(name => name !== 'world_profile')) assert.deepEqual(withoutTeam(table, cb[table]), [], `${table} starts empty`);
-    for (const table of LOCAL_TABLES) assert.deepEqual(cb[table], [], `${table} starts empty`);
+    for (const table of [...LOCAL_TABLES, ...SCHEDULE_TABLES]) assert.deepEqual(cb[table], [], `${table} starts empty`);
   });
 });
 

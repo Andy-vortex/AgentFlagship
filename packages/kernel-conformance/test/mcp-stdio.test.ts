@@ -7,6 +7,7 @@ import { after, before, describe, it } from 'node:test';
 import { contractDir } from '../src/contract.js';
 import { kernelLogTail, policyFor, startFlowKernel, until, WORKER, type FlowKernel } from '../src/flow.js';
 import { kernelCommand, makeBin } from '../src/kernel.js';
+import { startMcp, type McpClient } from '../src/mcp.js';
 
 const toolsFile = path.join(contractDir, 'mcp-tools.json');
 
@@ -80,74 +81,6 @@ it('--mcp-stdio speaks MCP on stdio and lists the documented tools', { timeout: 
   child.stdin.end();
 });
 
-/** A client of a `--mcp-stdio` process: requests by id, frames that are not JSON kept apart. */
-interface McpClient {
-  request(method: string, params: unknown): Promise<any>;
-  call(name: string, args: unknown): Promise<{ isError: boolean; text: string }>;
-  /** Ends stdin; resolves with the exit code, or undefined if the process is still running after `waitMs`. */
-  close(waitMs: number): Promise<number | null | undefined>;
-  kill(): Promise<void>;
-  stray: string[];
-}
-
-/** Starts `--mcp-stdio` on a flow kernel's folders, so it shares that kernel's database, stubs and stub log. */
-function startMcp(kernel: FlowKernel): McpClient {
-  const { argv, cwd } = kernelCommand();
-  const tmp = path.join(kernel.root, 'tmp');
-  const keep = ['SYSTEMROOT', 'SystemRoot', 'WINDIR', 'PATHEXT', 'COMSPEC', 'LANG', 'LC_ALL'];
-  const env: NodeJS.ProcessEnv = {
-    ...Object.fromEntries(keep.filter(k => process.env[k] !== undefined).map(k => [k, process.env[k]])),
-    PATH: makeBin(path.join(kernel.root, 'bin')).join(path.delimiter),
-    HOME: kernel.home, USERPROFILE: kernel.home, AGENT_OFFICE_WORKSPACE: kernel.workspace,
-    AF_STUB_LOG: kernel.stubLog, TMPDIR: tmp, TEMP: tmp, TMP: tmp,
-  };
-  const child = spawn(argv[0], [...argv.slice(1), '--mcp-stdio'], { cwd: cwd ?? kernel.root, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
-  let stderr = '';
-  child.stderr.on('data', b => { stderr = (stderr + b).slice(-20000); });
-  let buffer = '';
-  const pending = new Map<number, (message: any) => void>();
-  const stray: string[] = [];
-  child.stdout.on('data', chunk => {
-    buffer += chunk;
-    let newline: number;
-    while ((newline = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, newline).trim();
-      buffer = buffer.slice(newline + 1);
-      if (!line) continue;
-      let message: any;
-      try { message = JSON.parse(line); } catch { stray.push(line); continue; }
-      pending.get(message.id)?.(message);
-    }
-  });
-  let nextId = 1;
-  const request = (method: string, params: unknown) => new Promise<any>((resolve, reject) => {
-    const id = nextId++;
-    const timer = setTimeout(() => reject(new Error(method + ' timed out\n' + stderr + kernelLogTail(kernel))), 60_000);
-    pending.set(id, message => { clearTimeout(timer); resolve(message); });
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-  });
-  const running = () => child.exitCode === null && child.signalCode === null;
-  return {
-    request,
-    stray,
-    async call(name, args) {
-      const answer = await request('tools/call', { name, arguments: args });
-      assert.ok(answer.result, JSON.stringify(answer));
-      return { isError: answer.result.isError === true, text: answer.result.content?.[0]?.text ?? '' };
-    },
-    async close(waitMs) {
-      child.stdin.end();
-      return Promise.race([exited, new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), waitMs))]);
-    },
-    async kill() {
-      if (!running()) return;
-      child.kill();
-      await exited;
-    },
-  };
-}
-
 // dispatch_worker (parity.md M4): the supervisor's MCP tool that hands one task to a named member.
 // The run is the orchestrator's ordinary one, started in the MCP process beside the running kernel
 // and sharing its database, so the kernel's HTTP routes show it.
@@ -217,7 +150,7 @@ describe('--mcp-stdio dispatch_worker', () => {
 
   it('lists dispatch_worker with its contract schema', async () => {
     const listed = await mcp.request('tools/list', {});
-    const tool = (listed.result.tools as Array<{ name: string; inputSchema: any }>).find(x => x.name === 'dispatch_worker');
+    const tool = (listed.result?.tools ?? []).find(x => x.name === 'dispatch_worker');
     assert.ok(tool, 'dispatch_worker is offered');
     assert.deepEqual(tool.inputSchema.required, ['session_id', 'agent_id', 'task_title', 'execution_spec']);
   });

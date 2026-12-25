@@ -12,6 +12,7 @@ fn input(goal: &str, feedback: Vec<String>) -> PlanInput {
         workspace: "/w".into(),
         supervisor_id: "claude".into(),
         goal: goal.into(),
+        said_by: None,
         attachments: vec![],
         memories: vec![json!({"ruleSummary": "用 pnpm"})],
         agents: vec![
@@ -271,6 +272,14 @@ async fn large_prompt_is_delivered_via_stdin_with_system_arg_and_timeout_discard
     drop(tx2);
     let _ = drain2.await;
     assert!(err.contains("规划超时"), "{err}");
+}
+
+// O4c-R M1: a goal a scheduled task set says so, and does not pose as the user speaking now.
+#[test]
+fn the_prompt_says_when_a_scheduled_task_set_the_goal() {
+    let i = PlanInput { said_by: Some("定时任务「早会」（由用户设定）".into()), ..input("汇报进度", vec![]) };
+    let prompt = planning_prompt(&i, &candidate_workers(&i.agents, "claude"));
+    assert!(prompt.contains("[用户目标]\n（定时任务「早会」（由用户设定）到点发来的话，用户此刻不在说话）\n汇报进度"), "{prompt}");
 }
 
 /// See `in_git_hook`: a kernel started from a hook must not send the planner's git elsewhere.

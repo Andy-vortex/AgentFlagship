@@ -92,6 +92,7 @@ pub fn add_message(conn: &Connection, session_id: &str, sender: (&str, &str), ki
             content: content.into(),
             attachments: Vec::new(),
             skill_used: None,
+            source: None,
         },
     )
 }

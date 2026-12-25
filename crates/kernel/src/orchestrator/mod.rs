@@ -49,6 +49,7 @@ pub mod review;
 pub mod route_sim;
 pub mod routing;
 pub mod runs;
+pub mod scheduled_turn;
 pub mod shown;
 pub mod skill_use;
 pub mod stages;
@@ -60,6 +61,7 @@ pub mod usage;
 pub mod worker;
 pub mod worker_prompt;
 pub mod worker_tap;
+pub mod wrap_up;
 
 #[cfg(test)]
 mod abort_tests;
@@ -69,6 +71,8 @@ mod lineup_flow_tests;
 mod local_away_tests;
 #[cfg(test)]
 mod local_consent_tests;
+#[cfg(test)]
+mod local_early_undo_tests;
 #[cfg(test)]
 mod local_guard_tests;
 #[cfg(test)]

@@ -197,6 +197,8 @@ pub struct Hub {
     pub(crate) announcing: tokio::sync::Mutex<()>,
     /// Where `world::events` hears how many members are available (`watch_team`).
     team: Mutex<Option<mpsc::UnboundedSender<i64>>>,
+    /// Held while a scheduled task hands its message over; shutdown waits for it (`schedule::tick`).
+    pub posting: tokio::sync::Mutex<()>,
     #[cfg(test)]
     taps: Mutex<Vec<mpsc::UnboundedSender<Value>>>,
 }
@@ -455,6 +457,11 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "GET /api/routing-policy/dispatch-logs",
     "DELETE /api/routing-policy/dispatch-logs",
     "POST /api/routing-policy/simulate",
+    "GET /api/schedules/{id}",
+    "PATCH /api/schedules/{id}",
+    "DELETE /api/schedules/{id}",
+    "POST /api/schedules/{id}/run",
+    "GET /api/schedules/{id}/runs",
     "GET /api/sessions",
     "POST /api/sessions",
     "GET /api/sessions/{id}",
@@ -482,6 +489,8 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "GET /api/sessions/{id}/project-insights",
     "GET /api/sessions/{id}/recoveries",
     "POST /api/sessions/{id}/recoveries/{runId}",
+    "GET /api/sessions/{id}/schedules",
+    "POST /api/sessions/{id}/schedules",
     "POST /api/sessions/{id}/stop-all",
     "GET /api/sessions/{id}/timeline",
     "POST /api/sessions/{id}/uploads",
@@ -1026,6 +1035,7 @@ mod tests {
             ("world/routes.rs", include_str!("world/routes.rs")),
             ("local/routes.rs", include_str!("local/routes.rs")),
             ("org/routes.rs", include_str!("org/routes.rs")),
+            ("schedule/routes.rs", include_str!("schedule/routes.rs")),
             ("run_routes.rs", include_str!("run_routes.rs")),
             ("plan_routes.rs", include_str!("plan_routes.rs")),
             ("consent.rs", include_str!("consent.rs")),

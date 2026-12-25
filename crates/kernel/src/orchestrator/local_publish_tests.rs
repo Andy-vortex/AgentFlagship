@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::git_run::RunIntegration;
 use super::local_run_tests::{Fixture, files, git};
 use super::routing::POLICY_KEY;
 use super::{recovery, recovery_ops, runs};
@@ -28,6 +29,11 @@ pub(crate) fn contents(root: &Path) -> Vec<(String, Vec<u8>)> {
 impl Fixture {
     /// A run whose member did `edit` in the candidate and whose review passed: it waits for the user.
     pub(crate) async fn delivered(&self, edit: impl Fn(&Path)) -> Value {
+        self.delivered_as("plan_a", edit).await
+    }
+
+    pub(crate) async fn delivered_as(&self, plan: &str, edit: impl Fn(&Path)) -> Value {
+        let id = format!("run_{plan}");
         let policy = json!({"approvedVerificationChecksByWorkspace": {self.user.to_string_lossy(): ["test"]}}).to_string();
         self.state
             .db
@@ -39,9 +45,9 @@ impl Fixture {
             })
             .await
             .unwrap();
-        self.card("plan_a", json!({})).await;
-        self.approve("plan_a").await.unwrap();
-        let run = self.run(RUN).await.unwrap();
+        self.card(plan, json!({})).await;
+        self.approve(plan).await.unwrap();
+        let run = self.run(&id).await.unwrap();
         let candidate = PathBuf::from(run["candidatePath"].as_str().unwrap());
         edit(&candidate);
         git(&candidate, &["add", "-A"]).await;
@@ -56,31 +62,39 @@ impl Fixture {
             .unwrap();
         let from = run["originalSha"].clone();
         self.leave(
-            "plan_a",
+            plan,
             json!({"phase": "REVIEWED", "settled": true, "candidateSha": sha, "publishIntent": sha, "qualityRequired": false,
                 "review": {"sha": sha, "passed": true, "checks": ["test"], "reasons": ["符合要求"]},
                 "attempts": [{"taskId": "t1", "threadId": thread, "agentId": "codex", "input": from, "before": from, "after": sha,
                     "exitCode": 0, "exitedAt": 1, "receipt": "PASSED", "dependencies": {}, "path": candidate, "branch": ""}]}),
         )
         .await;
-        self.run(RUN).await.unwrap()
+        self.run(&id).await.unwrap()
     }
 
     pub(crate) async fn preview(&self) -> Value {
-        let run = self.run(RUN).await.unwrap();
+        self.preview_of(RUN).await
+    }
+
+    async fn preview_of(&self, run: &str) -> Value {
+        let run = self.run(run).await.unwrap();
         recovery::inspect(&self.state, &run, &[], false).await.map_err(|e| e.message).unwrap().preview
     }
 
     /// The user's click in the recovery list.
     pub(crate) async fn click(&self, action: &str) -> Result<Value, ApiError> {
-        let shown = self.preview().await;
+        self.click_on(RUN, action).await
+    }
+
+    pub(crate) async fn click_on(&self, run: &str, action: &str) -> Result<Value, ApiError> {
+        let shown = self.preview_of(run).await;
         let mut request = json!({"action": action, "revision": shown["revision"], "expectedSha": shown["expectedSha"],
             "idempotencyKey": format!("k{}", shown["revision"])});
         // As the UI does.
         if matches!(action, "publish" | "overwrite" | "resume") {
             request["shown"] = shown["shown"].clone();
         }
-        recovery_ops::confirm(&self.state, &self.session, RUN, &request).await
+        recovery_ops::confirm(&self.state, &self.session, run, &request).await
     }
 
     pub(crate) async fn undo(&self) -> Result<Value, String> {
@@ -120,6 +134,21 @@ pub(crate) fn three(candidate: &Path) {
     std::fs::create_dir_all(candidate.join("新/里")).unwrap();
     std::fs::write(candidate.join("新/里/页.txt"), "新页\n").unwrap();
     std::fs::remove_file(candidate.join("别的.txt")).unwrap();
+}
+
+/// The candidate of a run after its member did `three` in it, and the commit of that.
+pub(crate) async fn worked(opened: &RunIntegration) -> (RunIntegration, String) {
+    three(&opened.execution_path);
+    git(&opened.execution_path, &["add", "-A"]).await;
+    git(&opened.execution_path, &["commit", "-q", "-m", "成员"]).await;
+    let sha = git(&opened.execution_path, &["rev-parse", "HEAD"]).await;
+    let base = super::git_run::Base {
+        workspace: opened.workspace.to_string_lossy().into_owned(),
+        repository: opened.repository.clone(),
+        original_branch: opened.original_branch.clone(),
+        original_sha: opened.original_head.clone(),
+    };
+    (RunIntegration::reconnect(&base, &opened.execution_path, &opened.candidate_branch, &sha).await.unwrap(), sha)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -402,18 +431,7 @@ async fn only_a_plan_the_user_approved_is_written_without_a_further_click() {
         let (live, _) = f.state.orchestrator.registry().all().remove(0);
         let mut run = live.lock().await;
         let opened = run.integration.clone().unwrap();
-        three(&opened.execution_path);
-        git(&opened.execution_path, &["add", "-A"]).await;
-        git(&opened.execution_path, &["commit", "-q", "-m", "成员"]).await;
-        let sha = git(&opened.execution_path, &["rev-parse", "HEAD"]).await;
-        let base = super::git_run::Base {
-            workspace: opened.workspace.to_string_lossy().into_owned(),
-            repository: opened.repository.clone(),
-            original_branch: opened.original_branch.clone(),
-            original_sha: opened.original_head.clone(),
-        };
-        let candidate =
-            super::git_run::RunIntegration::reconnect(&base, &opened.execution_path, &opened.candidate_branch, &sha).await.unwrap();
+        let (candidate, sha) = worked(&opened).await;
         run.candidate_sha = sha.clone();
         let before = contents(&f.user);
         let (phase, told) = super::batch_review::write_back(&f.state, &mut run, &candidate).await;

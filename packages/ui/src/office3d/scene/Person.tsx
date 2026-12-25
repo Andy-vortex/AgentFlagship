@@ -9,6 +9,7 @@ import { Accessories } from './Accessories';
 import { keepHeld, type HeldItem } from './dress';
 import { lightMaterial, litMaterial, setLight, setSurface, whiteCorners } from './materials.ts';
 import { useLoadedModel } from './Model';
+import { OnePerson } from './onePerson.ts';
 import { OneThing, useDisposed } from './OneThing';
 import {
   CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
@@ -87,7 +88,7 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
       if (clip) actions.set(name, mixer.clipAction(clip));
     }
     const bone = (name: string) => skeletons[0]?.bones.find(b => b.name === name) ?? null;
-    return { holder, mixer, actions, skeletons, arms: new TypingArms(bone('arm-left'), bone('arm-right')), holding: new HoldingArm(bone('arm-right')) };
+    return { holder, mixer, actions, skeletons, one: OnePerson.of(root), arms: new TypingArms(bone('arm-left'), bone('arm-right')), holding: new HoldingArm(bone('arm-right')) };
   }, [loaded]);
 
   /** What the person has in the right hand (look slot `hand`), set by Accessories. */
@@ -163,6 +164,7 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
       // The clone shares geometry and materials with the cached model (the cache frees those), but its
       // skeleton is its own: free the bone texture it uploaded.
       for (const skeleton of rig.skeletons) skeleton.dispose();
+      rig.one?.dispose();
     };
     // play reads rig; re-run only when the rig changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -248,6 +250,8 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
       keepHeld(item, rig.holding, g, target, { walking: !!s.walk, gesturing: !!e.action, grip: grip.current });
     }
     runtime.setMoving('grip:' + id, !!item && !e.action && grip.current < 1);
+    // Body, head, hat and cup are drawn as one mesh, as they are now.
+    rig.one?.update(g);
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {

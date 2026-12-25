@@ -22,6 +22,8 @@ export const PAY_TEXT = {
   notConfirmed: '没有保存：有职位的工资系数会变，但没有经过你逐行确认。',
   sameName: '和删掉的那个职位同名，算同一个职位，系数沿用它的；要改就在这里填。',
   conflict: '下面这些职位的工资系数，现在存着的数和你这边的不一样。不勾选就保留现在存着的，勾选才改成你的。',
+  clash: '有冲突没处理，现在不能保存：先在页面上方选「用我的改动盖掉它」或「看最新的，放弃我的改动」。',
+  clashRows: '有冲突没处理，现在不能保存：先在页面上方逐行选好工资系数，再选「用我的改动盖掉它」或「看最新的，放弃我的改动」。',
   presetBlocked: '没勾的成员要留在模板里没有的职位上，但那个职位和模板里的重名，或者加上它就超过数量上限了。勾上这些成员的工资系数，再换。',
 } as const;
 
@@ -69,6 +71,10 @@ export function storedRow(saved: PayOrg['positions'], next: Pick<PayOrg, 'positi
 /** Which saved positions would pay something else if `next` were saved over `saved`. */
 export const storedPay = (saved: PayOrg, next: PayOrg): OrgPayChange[] =>
   payRows(saved, next).filter((row) => row.subject === 'position' && row.change === 'changed');
+
+/** The members whom another position gives another multiplier than they have as saved: said beside the choice, asked of nobody. */
+export const payMoved = (saved: PayOrg, next: PayOrg): OrgPayChange[] =>
+  payRows(saved, next).filter((row) => row.subject === 'member' && row.after !== row.before && !Number.isNaN(row.after));
 
 /** What is typed as a multiplier: digits and nothing else, spaces around them aside. Never made into another number: anything else is NaN. */
 export const readPct = (text: string): number => (/^[1-9][0-9]*$/.test(text.trim()) ? Number(text.trim()) : NaN);
@@ -207,6 +213,9 @@ export function payChangeText(row: OrgPayChange, words = IMPORT_WORDS): string {
   const said = `从 ${row.before}% 变成 ${row.after}%`;
   return row.change === 'added' ? `${said}（新${row.subject === 'position' ? '职位' : '安排'}，默认 ${row.before}%）` : said;
 }
+
+/** 「工资系数从 150% 变成 100%」, for a member the user moves by hand (payMoved): the words an import has for it. */
+export const payMovedText = (row: OrgPayChange): string => PAY_TEXT.title + payChangeText(row);
 
 /** 「从「员工」换到「总监」」, for a member. */
 export const payMoveText = (row: OrgPayChange): string | null =>
