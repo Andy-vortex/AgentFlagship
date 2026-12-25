@@ -58,14 +58,24 @@ def open_3d(page, url, tmp):
     page.locator('[data-testid=desk-tag]:not([data-hidden])').first.wait_for(state='visible', timeout=20000)
 
 
+# True once the picture stands for the view as it is at that moment: the tags were placed for its size, and the camera has arrived
+# for this size and this height of the toolbar (data-camera-view, written on arriving). After a resize the page has its new size
+# at once, the tags follow with the next drawn frame, and then the camera glides for most of a second and takes them along.
+STANDS = """(() => {
+            const view = document.querySelector('[data-testid="office3d"]');
+            const layer = view.querySelector('.o3d-tags');
+            const box = layer.getBoundingClientRect();
+            const size = `${Math.round(box.width)}x${Math.round(box.height)}`;
+            const toolbar = parseFloat(view.style.getPropertyValue('--o3d-top'));
+            return layer.dataset.view === size && view.dataset.cameraView === `${size}+${toolbar}`;
+        })()"""
+
+
 def inspect_bubbles(page, selector):
-    """Measures in one go, and only once the tags and bubbles were placed for the size the view has at that moment: after a
-    resize the page has its new size at once, while the canvas, the tags and the bubbles follow with the next drawn frame."""
+    """Measures in one go, and only while the picture stands (STANDS)."""
     return page.wait_for_function(
         """(sel) => {
-            const layer = document.querySelector('[data-testid="office3d"] .o3d-tags');
-            const size = layer.getBoundingClientRect();
-            if (layer.dataset.view !== `${Math.round(size.width)}x${Math.round(size.height)}`) return null;
+            if (!%s) return null;
             const boxOf = (el) => {
                 const r = el.getBoundingClientRect();
                 return { x: r.left, y: r.top, width: r.width, height: r.height };
@@ -149,7 +159,7 @@ def inspect_bubbles(page, selector):
                 items,
                 tags,
             };
-        }""",
+        }""" % STANDS,
         arg=selector,
         timeout=15000,
     ).json_value()
@@ -328,8 +338,9 @@ def run_page_b(browser, url, tmp):
 def verify_lunch_chips(page):
     sel = '[data-testid=office3d-mood][data-mood=lunch]:not([data-hidden])'
     expect(page.locator(sel)).to_have_count(3, timeout=15000)
-    data = page.evaluate(
+    data = page.wait_for_function(
         """(sel) => {
+            if (!%s) return null;
             const boxOf = (el) => {
                 const r = el.getBoundingClientRect();
                 return { x: r.left, y: r.top, width: r.width, height: r.height };
@@ -355,9 +366,10 @@ def verify_lunch_chips(page):
                 toolbar: toolbarEl ? boxOf(toolbarEl) : null,
                 chips,
             };
-        }""",
-        sel,
-    )
+        }""" % STANDS,
+        arg=sel,
+        timeout=15000,
+    ).json_value()
     view = data['view']
     toolbar = data['toolbar']
     chips = data['chips']
