@@ -4,6 +4,7 @@ import type * as THREE from 'three';
 import { lightingPreset, mixHex, type LightingTheme, type LightState } from '../logic/lighting.ts';
 import type { RoomPlan } from '../logic/layout.ts';
 import { countLights } from './lightCount.ts';
+import { letGoOfPrograms } from './materials.ts';
 
 /**
  * The sun comes from the front, a little from the right (seen from the default camera), so both walls
@@ -59,7 +60,10 @@ export function Lights({ light, shadowMapSize, plan, theme = 'light', lampColor 
   }, [shadowMapSize, casts, reach, invalidate]);
 
   // Before the next frame is drawn, whenever the number of lights or of shadows is another one.
-  useLayoutEffect(() => countLights(gl, scene, camera), [gl, scene, camera, casts, plan.lamps.length]);
+  useLayoutEffect(() => {
+    letGoOfPrograms();
+    countLights(gl, scene, camera);
+  }, [gl, scene, camera, casts, plan.lamps.length]);
 
   return (
     <>

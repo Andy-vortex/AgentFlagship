@@ -36,8 +36,14 @@ const REPLACED: &str = "replaced";
 const KEPT: usize = 20;
 const KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const LISTED: usize = 500;
-const WRITE: &str = "wb-";
+pub(super) const WRITE: &str = "wb-";
 pub(super) const UNDO: &str = "un-";
+
+/// On an undo that is done: the copy has no commit of it yet, so nothing planned on the copy as it is may
+/// start (`Hold::continues`). The next sync makes the commit first (`undo::catch_up`).
+pub const COPY_BEHIND: &str = "copyBehind";
+/// On an undo that a start carried through: the session is not told yet (`undo::record_after_restart`).
+pub const UNTOLD: &str = "untold";
 
 /// How a write-back ended, with what is stored on the run (`writeBack`).
 pub enum Landing {
@@ -129,6 +135,17 @@ impl Place {
             Some(Fate::Forward(theirs) | Fate::Back(theirs)) => theirs,
             _ => Theirs::default(),
         }
+    }
+
+    /// The records that were carried out, by their ids: of write-backs and of undos.
+    pub fn all_carried_out(&self) -> Result<Vec<journal::Journal>, String> {
+        let entries = match std::fs::read_dir(self.base.join(HISTORY)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries.map_err(|e| e.to_string())?,
+        };
+        let ids = entries.map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned()).map_err(|e| e.to_string()));
+        let ids = ids.collect::<Result<Vec<_>, _>>()?;
+        Ok(ids.iter().filter_map(|id| self.carried_out(id)).collect())
     }
 
     pub fn file(&self, id: &str) -> Result<(), String> {
@@ -475,6 +492,10 @@ pub fn shown(record: &Value) -> Value {
     let mut out = record.clone();
     if let Some(out) = out.as_object_mut() {
         out.remove("rescuedFiles");
+    }
+    if let Some(undo) = out.get_mut("undo").and_then(Value::as_object_mut) {
+        undo.remove(COPY_BEHIND);
+        undo.remove(UNTOLD);
     }
     for conflict in out.get_mut("conflicts").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(c) = conflict.as_object_mut() {

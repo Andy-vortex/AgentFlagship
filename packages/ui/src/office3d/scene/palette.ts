@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import type { CharacterModel } from '../logic/profile.ts';
 import type { ScreenLook, ScreenState } from './instancing.ts';
+import { noted } from './materials.ts';
 import { addRimLight } from './rimLight.ts';
 
 /** Bones a rule applies to: U = torso and arms, T = torso only, L = legs. */
@@ -226,7 +227,7 @@ export function createPersonMaterial(base: THREE.Material, uniforms: OutfitUnifo
   uTop: { value: new THREE.Color() }, uBottom: { value: new THREE.Color() }, uTopRef: { value: new THREE.Vector2() }, uBottomRef: { value: new THREE.Vector2() },
   uDressed: { value: 0 },
 }): THREE.Material {
-  const material = base.clone();
+  const material = noted(base.clone());
   const views: ThingUniforms = { uWornView: { value: new THREE.Matrix4() }, uHeldView: { value: new THREE.Matrix4() } };
   things.set(material, views);
   material.onBeforeCompile = shader => {
