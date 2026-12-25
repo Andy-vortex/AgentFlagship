@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { KernelNotice } from '../utils/desktop';
-import { OtherKernel, useOtherKernel } from './OtherKernel';
+import { OtherKernel, useKernelVersion } from './OtherKernel';
 
 /** 桌面端后台服务（内核）重启状态提示：重启中 / 已重新连接 / 已放弃（可重试） */
 export function KernelStatusBanner() {
@@ -23,7 +23,7 @@ export function KernelStatusBanner() {
     };
   }, []);
 
-  const other = useOtherKernel();
+  const other = useKernelVersion() === 'other';
   if (!notice && !other) return null;
   if (!notice) {
     return (

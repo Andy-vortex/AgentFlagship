@@ -20,6 +20,13 @@ export interface RecoverySlice {
   confirmRecovery: (preview: RecoveryPreview, action: RecoveryAction, agentId?: string) => Promise<void>;
 }
 
+/** What the card told of this action: the digest of the member chosen, or of the preview. */
+export function shownFor(preview: RecoveryPreview, action: RecoveryAction, agentId?: string): { shown?: string } {
+  const shown = action === 'reassign' ? preview.suggestion?.alternatives.find(a => a.id === agentId)?.shown
+    : action === 'publish' || action === 'overwrite' || action === 'resume' ? preview.shown : undefined;
+  return shown ? { shown } : {};
+}
+
 const empty = { impactFocus:null, deliveryFocus:null, deliveries: [], recoveries: [], recoveryLoading: false, recoveryPending: null, recoveryError: null, recoveryAskedAgain: false };
 
 export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], RecoverySlice> = (set, get) => {
@@ -97,7 +104,7 @@ export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], Recover
           action, revision, expectedSha, idempotencyKey: crypto.randomUUID(),
           ...(action === 'reassign' || action === 'dismiss' ? { taskId: suggestion?.taskId } : {}),
           ...(action === 'reassign' ? { agentId } : {}),
-          ...((action === 'publish' || action === 'overwrite') && preview.shown ? { shown: preview.shown } : {}),
+          ...shownFor(preview, action, agentId),
         });
       } catch (error) {
         failure = error instanceof Error ? error.message : '操作结果未知，请重新核对';

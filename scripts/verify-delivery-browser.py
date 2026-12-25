@@ -461,10 +461,13 @@ def verify_outdated_yes(page, url, width):
     concurrency=page.kernel_get(facts).json()['cost']['workerConcurrency']
     confirm.scroll_into_view_if_needed()
     confirm.hover()
-    # Where the row of the buttons is in every frame from here on. The button itself gets smaller while it is pressed (index.css).
-    page.evaluate('''()=>{ const row=[...document.querySelectorAll('button')].find(b=>b.textContent.includes('确认方案，立即派发')).parentElement;
-        const at=()=>{ const r=row.getBoundingClientRect(); return [r.x,r.y,r.width,r.height].join(); };
-        window.places=[at()]; const look=()=>{ if(!window.places) return; if(window.places.at(-1)!==at()) window.places.push(at()); requestAnimationFrame(look); }; look(); }''')
+    # Which button the pointer hits in every frame from here on: the same one until the mouse comes up, whatever its size
+    # (it gets smaller while it is pressed, index.css).
+    box=confirm.bounding_box()
+    page.evaluate('''([x,y])=>{ const own=[...document.querySelectorAll('button')].find(b=>b.textContent.includes('确认方案，立即派发'));
+        const at=()=>{ const n=document.elementFromPoint(x,y); const b=n&&n.closest('button'); return b===own?'own':(b||n)?.textContent.slice(0,40)??'nothing'; };
+        window.hits=[at()]; const look=()=>{ if(!window.hits) return; if(window.hits.at(-1)!==at()) window.hits.push(at()); requestAnimationFrame(look); }; look(); }''',
+        [box['x']+box['width']/2,box['y']+box['height']/2])
     held=[]
     page.route('**/plan/*/card*',lambda route:held.append(route))
     page.mouse.down()
@@ -475,8 +478,8 @@ def verify_outdated_yes(page, url, width):
     page.unroute('**/plan/*/card*')
     for route in held: route.continue_()
     expect(confirm).to_be_enabled()
-    places=page.evaluate('()=>{ const all=window.places; window.places=null; return all; }')
-    assert len(places)==1,('the buttons moved away from under the pointer',places)
+    hits=page.evaluate('()=>{ const all=window.hits; window.hits=null; return all; }')
+    assert hits==['own'],('something else came under the pointer',hits)
     page.mouse.up()
     expect(told).to_contain_text('这一下没有算数')
     assert approvals==[],approvals

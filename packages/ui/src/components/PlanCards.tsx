@@ -4,9 +4,9 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChevronDown, CircleAlert, Pencil, ShieldCheck, Terminal, X } from 'lucide-react';
 import { SUPERVISOR_STREAM_THREAD_ID, type ChatMessage, type PlanPayload } from '@agent-office/shared';
-import { RouteStageBadge, ThinkingLevelBadge } from './ThinkingLevelBadge';
+import { ThinkingLevelBadge } from './ThinkingLevelBadge';
 import { DispatchAdvice } from './DispatchAdvice';
-import type { DispatchSelection, ModelRoutingPolicy, TeamPreview } from '@agent-office/shared';
+import type { DispatchSelection, TeamPreview } from '@agent-office/shared';
 import { RoutePreview } from './RunEconomics';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { sanitizePlanMarkdownForDisplay } from './ChatFormatting';
@@ -16,7 +16,10 @@ import { PlanMember } from './PlanMember';
 import { ApproveButton, AskedAgain, FolderNotice, usePlanCard } from './PlanApproval';
 import { cardKey, folderLookup, type Chosen } from '../store/folderLookup';
 import { MemberMessage, messageAction } from './MemberMessage';
-import { OtherKernel, useOtherKernel } from './OtherKernel';
+import { KernelGate, useKernelVersion } from './OtherKernel';
+import { Lineup } from './Lineup';
+import { CardUpdated, useCardNews } from './CardUpdated';
+import { costBasis } from '../store/costBasis';
 import { oneClickPerBurst, useSamePress } from './oneClick';
 import { planLead } from '../utils/teamVoice';
 
@@ -54,12 +57,6 @@ export const StreamingPlanCard: React.FC<{ message: ChatMessage }> = ({ message 
     </MemberMessage>
   );
 };
-
-/** The rules behind what a card says of cost: when they change, the card is another one (shown.rs `COST`). */
-const costBasis = ({ routingPolicy: p }: { routingPolicy: ModelRoutingPolicy }): string => JSON.stringify([
-  p.enabled, p.preferFreeForWorkers, p.fallbackToCheapForWorkers, p.workerCliOnly, p.manualFallback,
-  p.supervisorPreferredModel, p.maxTokensPerModel, p.exhaustedThresholdPercent, p.workerConcurrency,
-]);
 
 /** 方案确认单精密卡片子组件（默认突出展示当前任务拆解，思考与方案详情按需展开） */
 export const PlanApprovalCard: React.FC<{
@@ -113,11 +110,12 @@ export const PlanApprovalCard: React.FC<{
   const folder = usePlanCard(key, useOfficeStore(costBasis));
   const askingFolder = asksForYes && folder.state === 'asking';
   const again = (told: { headline: string; why: string }) => setAskedAgain((last) => ({ ...told, n: (last?.n ?? 0) + 1 }));
-  const samePress = useSamePress(JSON.stringify([key, folder.shown ?? folder.state]), () =>
+  const version = useKernelVersion();
+  const news = useCardNews(key, folder);
+  const samePress = useSamePress(JSON.stringify([key, folder.shown ?? folder.state, version]), () =>
     again({ headline: '内容变了，请重新确认', why: '你按下的时候卡片上还是原来的内容，这一下没有算数，什么都没有做。请看过现在的内容，再按一次。' }));
   const noticeId = useId();
-  const otherKernel = useOtherKernel();
-  const otherKernelId = useId();
+  const gateId = useId();
   const refusedId = useId();
   // Back to the words, unless the user went on to something outside the form: the button that was pressed has given its focus up.
   useEffect(() => {
@@ -160,7 +158,7 @@ export const PlanApprovalCard: React.FC<{
   }
 
   const handlePlanAction = async () => {
-    if(otherKernel || overBudget || checkingTeam || editingTeam || askingFolder) return;
+    if(version!=='same' || overBudget || checkingTeam || editingTeam || askingFolder) return;
     setSubmitting(true);
     try {
       if (plan.proposedTasks.length === 0) {
@@ -226,7 +224,7 @@ export const PlanApprovalCard: React.FC<{
     >
     <p className="mt-1 text-ao-title text-ao-primary leading-relaxed">{lead}</p>
     <div className={`mt-2 rounded-2xl rounded-tl-md bg-ao-surface border overflow-hidden ${isPending ? 'border-ao-strong' : 'border-ao-hairline'}`}>
-      {(!!plan.prerequisiteSkills?.length || plan.revisionCount > 0 || plan.thinkingLevel || plan.workerRoutePreview) && (
+      {(!!plan.prerequisiteSkills?.length || plan.revisionCount > 0 || plan.thinkingLevel) && (
         <div className="px-4 pt-3 flex flex-wrap items-center gap-2 text-ao-caption text-ao-muted">
           {plan.prerequisiteSkills && plan.prerequisiteSkills.length > 0 && (
             <span title={`这次带上的团队规范：${plan.prerequisiteSkills.join('、')}`} className="inline-flex items-center gap-1">
@@ -237,15 +235,6 @@ export const PlanApprovalCard: React.FC<{
           )}
           {plan.revisionCount > 0 && <span>改过 {plan.revisionCount} 次</span>}
           {plan.thinkingLevel && <ThinkingLevelBadge level={plan.thinkingLevel} reason={plan.thinkingReason} testId="plan-thinking-badge" />}
-          {plan.workerRoutePreview && (
-            <RouteStageBadge
-              stage={plan.workerRoutePreview.stage}
-              modelId={plan.workerRoutePreview.modelId}
-              reason={plan.workerRoutePreview.reason}
-              fallbackTrail={plan.workerRoutePreview.fallbackTrail}
-              testId="plan-worker-route-badge"
-            />
-          )}
         </div>
       )}
 
@@ -318,6 +307,7 @@ export const PlanApprovalCard: React.FC<{
                         ))}
                       </div>
                     )}
+                    {asksForYes && news.routes?.[task.id] && <Lineup entries={news.routes[task.id]} className="mt-1 pl-14" />}
                   </div>
                 </div>
               );
@@ -396,7 +386,7 @@ export const PlanApprovalCard: React.FC<{
             {askedAgain && <AskedAgain key={askedAgain.n} headline={askedAgain.headline} why={askedAgain.why} />}
             {asksForYes && <FolderNotice id={noticeId} folder={folder} onRetry={key ? () => void folderLookup.ask(key) : undefined} />}
             <div className="flex flex-wrap items-center gap-2">
-              {otherKernel && <OtherKernel id={otherKernelId} />}
+              {version === 'other' && <KernelGate id={gateId} version={version} />}
               {(selection || team) && <p className="w-full text-ao-body text-ao-primary">确认后生效：{choices.map(c=>c.taskId+' → '+(c.member ?? '默认调度')).join('；')}</p>}
               {lapsed && <p role="alert" data-testid="plan-choice-lapsed" className="w-full text-ao-body text-ao-primary">你的选择已失效：建议的依据变了。现在确认会按默认调度派工；要指定成员，请重新选择。</p>}
               {editingTeam && <p role="status" className="w-full text-ao-body text-amber-700 dark:text-amber-300">请先校验并套用，或清除团队模板后按默认方案派发。</p>}
@@ -404,8 +394,8 @@ export const PlanApprovalCard: React.FC<{
               <ApproveButton
                 label={count ? '确认方案，立即派发' : '重新想一次'}
                 ready={count > 0}
-                disabled={otherKernel || submitting || overBudget || checkingTeam || editingTeam || askingFolder}
-                describedBy={otherKernel ? otherKernelId : asksForYes && folder.state !== 'other' ? noticeId : undefined}
+                disabled={version !== 'same' || submitting || overBudget || checkingTeam || editingTeam || askingFolder}
+                describedBy={version !== 'same' ? gateId : asksForYes && folder.state !== 'other' ? noticeId : undefined}
                 onApprove={() => void handlePlanAction()}
               />
               <button
@@ -426,6 +416,9 @@ export const PlanApprovalCard: React.FC<{
                 <X className="w-3 h-3" />
                 <span>取消</span>
               </button>
+              {/* Below the buttons, which stay where they are when one of these comes or goes. */}
+              {version !== 'other' && <KernelGate id={gateId} version={version} />}
+              {!askedAgain && <CardUpdated news={news} titles={plan.proposedTasks} />}
             </div>
             </div>
           )}

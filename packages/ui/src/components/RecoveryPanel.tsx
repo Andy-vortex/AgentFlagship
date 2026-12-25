@@ -4,7 +4,8 @@ import { History, RefreshCw } from 'lucide-react';
 import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { focusOrPlace } from './disabledFocus';
-import { OtherKernel, useOtherKernel } from './OtherKernel';
+import { KernelGate, useKernelVersion } from './OtherKernel';
+import { Lineup, modelText, useEntryText } from './Lineup';
 import { oneClickPerBurst } from './oneClick';
 import { useMemberNames } from '../world/hooks';
 import { memberNameText, type MemberName } from '../world/model.ts';
@@ -105,6 +106,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   const member = suggestion?.alternatives.find(a => a.id === agentId);
   const memberName = member ? nameOf(member.id) : null;
   const reviewOnly = tasks.every(t => t.status === 'reuse');
+  const entryText = useEntryText();
   return (
     <section aria-label={actionText(preview, action, true)} className="rounded-lg bg-ao-subtle p-3 space-y-2">
       <strong className="text-ao-primary">{actionText(preview, action)} · {preview.goal}</strong>
@@ -120,6 +122,9 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
               <li key={t.id}>
                 {statusLabels[t.status]} · {t.id} {t.title} · {t.agentId ? who(t.agentId) : '成员待定'} · 剩余 {t.remaining} 次
                 {t.status === 'reuse' && t.sha && <code className="block select-text">{t.sha}</code>}
+                {t.agreed && <p data-testid="lineup-changed" className="font-medium text-ao-primary">和你上次同意的不一样：原来{t.agreed.length ? `是 ${t.agreed.map(entryText).join('；')}` : '没有记下用谁、用什么模型'}。现在换成：</p>}
+                {t.routes && t.status === 'reuse' && <p>验收要求返工时才会用到：</p>}
+                {t.routes && <Lineup entries={t.routes} className="pl-4" />}
               </li>
             ))}
           </ul>
@@ -140,6 +145,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
           {preview.phase === 'RUNNING' ? '确认后将按原授权立即继续调度。' : '改派后仍需另行确认续做。'}
         </p>
       )}
+      {action === 'reassign' && member && <Lineup entries={member.routes} />}
       {action === 'dismiss' && <p>忽略本次调整建议，原计划与成员分配不变。</p>}
       <div className="flex flex-wrap gap-2 justify-end">
         <button type="button" className={button} onClick={onCancel}>取消</button>
@@ -161,8 +167,8 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
   const connected = useOfficeStore(s => s.wsStatus === 'connected');
   const [decision, setDecision] = useState<Decision | null>(null);
   const [member, setMember] = useState('');
-  const otherKernel = useOtherKernel();
-  const disabled = loading || !!pending || !connected || otherKernel;
+  const version = useKernelVersion();
+  const disabled = loading || !!pending || !connected || version !== 'same';
   const nameOf = useMemberNames();
   const counts = Object.entries(statusLabels).flatMap(([status, label]) => {
     const count = tasks.filter(task => task.status === status).length;
@@ -199,12 +205,11 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
             <select aria-label="选择改派成员" value={member} onChange={event => { setMember(event.target.value); setDecision(null); }}
               disabled={disabled} className="mt-2 max-w-full min-h-6 bg-ao-surface border border-ao-hairline rounded-md p-1">
               <option value="">选择改派成员</option>
-              {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{alternativeLabel(a, nameOf(a.id))}</option>)}
+              {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{alternativeLabel(a, nameOf(a.id))}{a.routes[0] && ` · ${modelText(a.routes[0])}`}</option>)}
             </select>
           )}
         </section>
       )}
-      {otherKernel && actions.length > 0 && <OtherKernel />}
       {pending === preview ? <p role="status">正在提交确认…</p> : decision?.preview === preview ? (
         <RecoveryConfirmation {...decision} disabled={disabled} onCancel={() => setDecision(null)} />
       ) : actions.length > 0 ? (
@@ -219,6 +224,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
           ))}
         </div>
       ) : <p>仅供查看</p>}
+      {connected && actions.length > 0 && <KernelGate version={version} />}
     </article>
   );
 }

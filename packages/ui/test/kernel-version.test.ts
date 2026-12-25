@@ -80,10 +80,11 @@ test('stopping what runs, keeping what was typed and reading work with any kerne
   await assert.doesNotReject(async () => {
     await apiClient.stopAll('s');
     await apiClient.interveneThread('t', { action: 'abort' });
+    await apiClient.interveneThread('t', { action: 'pause' });
     await apiClient.saveDraft('s', { text: '草稿', revision: 0, attachmentIds: [] });
   });
   await apiClient.getSession('s').catch(() => {});
-  assert.deepEqual(sent.map((x) => x.split('?')[0]), ['POST /api/sessions/s/stop-all', 'POST /api/threads/t/intervene', 'PUT /api/sessions/s/draft', 'GET /api/sessions/s']);
+  assert.deepEqual(sent.map((x) => x.split('?')[0]), ['POST /api/sessions/s/stop-all', 'POST /api/threads/t/intervene', 'POST /api/threads/t/intervene', 'PUT /api/sessions/s/draft', 'GET /api/sessions/s']);
 });
 
 test('when the version cannot be read nothing is sent, and the next try asks again', async () => {

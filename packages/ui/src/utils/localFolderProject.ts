@@ -11,6 +11,8 @@ export type FolderAnswer = (
   shown?: string;
   /** How many members may work at once, as of the same answer. */
   concurrency?: number;
+  /** `PlanCardShown.routes`, as of the same answer. */
+  routes?: NonNullable<PlanCardShown['routes']>;
 };
 
 /** The part of a `PlanCardShown` (and of a `LocalFolderInspection`) that is about the folder, and the rest if it is there. */
@@ -18,15 +20,15 @@ export type FolderFacts = {
   kind: PlanCardShown['kind'];
   project: { id: string; path: string } | null;
   volume?: { writeBack: LocalWriteBack; fileSystem: string | null } | null;
-} & Partial<Pick<PlanCardShown, 'digest' | 'cost'>>;
+} & Partial<Pick<PlanCardShown, 'digest' | 'cost' | 'routes'>>;
 
 const ASKING: FolderAnswer = { state: 'asking' };
 const FAILED: FolderAnswer = { state: 'failed' };
 const OTHER: FolderAnswer = { state: 'other' };
 
 /** A folder that is gone or cannot be read (`unsupported`, a disk that is not plugged in) may still be a registered one. */
-export function readInspection({ kind, project, volume, digest, cost }: FolderFacts): FolderAnswer {
-  const rest = { ...(digest ? { shown: digest } : {}), ...(cost ? { concurrency: cost.workerConcurrency } : {}) };
+export function readInspection({ kind, project, volume, digest, cost, routes }: FolderFacts): FolderAnswer {
+  const rest = { ...(digest ? { shown: digest } : {}), ...(cost ? { concurrency: cost.workerConcurrency } : {}), ...(routes ? { routes } : {}) };
   if (kind === 'unsupported') return { ...FAILED, ...rest };
   if (kind !== 'localFolder' || !project) return { ...OTHER, ...rest };
   return { ...rest, state: 'local', id: project.id, path: project.path, writeBack: volume?.writeBack ?? 'unknown', fileSystem: volume?.fileSystem ?? null };

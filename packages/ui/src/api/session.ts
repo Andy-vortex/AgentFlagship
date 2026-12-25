@@ -14,11 +14,15 @@ export function setKernelSession(value: string) {
  * at what an approval says the user was shown, and would take it. Asked once for each connection.
  */
 let asked: Promise<boolean> | undefined;
-let other = false;
+/** `asking`: the question is on its way. `unread`: not asked on this connection, or without an answer. */
+export type VersionState = 'same' | 'other' | 'asking' | 'unread';
+let state: VersionState = 'unread';
+/** A kernel that does not say its version within this time has not said it. */
+export const VERSION_LIMIT_MS = 15_000;
 const listeners = new Set<() => void>();
-function told(next: boolean) {
-  if (other === next) return;
-  other = next;
+function told(next: VersionState) {
+  if (state === next) return;
+  state = next;
   listeners.forEach((listener) => listener());
 }
 
@@ -34,15 +38,18 @@ function readVersion(text: string): unknown {
 
 export const kernelVersion = {
   /** The kernel has answered, and it is another version. */
-  isOther: (): boolean => other,
+  isOther: (): boolean => state === 'other',
+  /** Without a session there is nobody to ask, and nothing is sent (`send`). */
+  state: (): VersionState => (session ? state : 'same'),
   subscribe(listener: () => void): () => void {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   },
   /** The connection is gone: what comes next can be another kernel. */
-  forget(): void { asked = undefined; },
+  forget(): void { asked = undefined; told('unread'); },
   matches(): Promise<boolean> {
-    const question = asked ??= send('/api/health', {}).then(async (res) => {
+    if (!asked) told('asking');
+    const question = asked ??= send('/api/health', { signal: AbortSignal.timeout(VERSION_LIMIT_MS) }).then(async (res) => {
       if (res.status === 401) throw kernelHttpError(401, undefined, '');
       const text = await res.text();
       const says = res.ok ? readVersion(text) : undefined;
@@ -52,11 +59,11 @@ export const kernelVersion = {
     return question.then((same) => {
       // The connection went meanwhile: that was the answer of the kernel before.
       if (asked !== question) return kernelVersion.matches();
-      told(!same);
+      told(same ? 'same' : 'other');
       return same;
     }, (err: unknown) => {
       // Nobody knows: whoever wants to know next asks again.
-      if (asked === question) asked = undefined;
+      if (asked === question) kernelVersion.forget();
       throw err;
     });
   },
