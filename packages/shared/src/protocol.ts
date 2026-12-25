@@ -634,6 +634,17 @@ export interface InterveneThreadRequest {
   inputId?: string;
 }
 
+/** 干预成功后的回答，字段随动作而定 */
+export interface InterveneThreadResponse {
+  ok: true;
+  /** 只用于 input：已经交到成员的进程手里 */
+  delivery?: 'handed-over';
+  /** 这个编号之前已经交到过，这次没有再打字 */
+  repeated?: true;
+  /** 只和 repeated 一起出现：拿到它的那次运行已经结束，现在的成员没有收到 */
+  earlierRun?: boolean;
+}
+
 /**
  * 新增或更新 Skill 技能请求参数
  */

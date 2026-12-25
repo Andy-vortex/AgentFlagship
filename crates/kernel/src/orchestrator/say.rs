@@ -4,7 +4,8 @@
 //!   that moment, whatever the database is doing. So nobody who gave up waiting gets it typed later.
 //! - A line that carries a number (`inputId`) is typed once per thread, however often it is sent: the
 //!   sender who does not know whether it arrived can send it again. The numbers are kept with the running
-//!   worker, across its attempts, and go with it.
+//!   worker, across its attempts, and go with it. An attempt is a process of its own: when the one that got the
+//!   line is over, the answer says so (`earlier_run`), and only a new number reaches the next one.
 
 use std::collections::VecDeque;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
@@ -16,6 +17,7 @@ use tokio::time::{Instant, timeout_at};
 use super::control::type_to_member;
 use super::managed::get_thread;
 use crate::error::{ApiError, ApiResult};
+use crate::pty::Reader;
 use crate::server::Shared;
 
 /// Counted from the arrival of the request until the write begins. The page waits 15 s for an answer
@@ -38,6 +40,8 @@ pub struct Said {
     pub thread: Value,
     /// It had it before: nothing was typed this time.
     pub repeated: bool,
+    /// The process that had it is over or being stopped; the member as it runs now has not got it.
+    pub earlier_run: bool,
 }
 
 /// The lines a worker's process was given, by number.
@@ -49,6 +53,7 @@ struct Kept {
     text: u64,
     /// The process ended right after the write.
     unconfirmed: bool,
+    reader: Option<Reader>,
 }
 
 fn digest(text: &str) -> u64 {
@@ -60,11 +65,11 @@ impl Lines {
         self.0.iter().find(|kept| kept.id == id)
     }
 
-    fn keep(&mut self, id: &str, text: &str, unconfirmed: bool) {
+    fn keep(&mut self, id: &str, text: &str, unconfirmed: bool, reader: Option<Reader>) {
         if self.0.len() == REMEMBERED {
             self.0.pop_front();
         }
-        self.0.push_back(Kept { id: id.into(), text: digest(text), unconfirmed });
+        self.0.push_back(Kept { id: id.into(), text: digest(text), unconfirmed, reader });
     }
 }
 
@@ -83,7 +88,11 @@ pub async fn say(state: &Shared, thread_id: &str, line: Line<'_>) -> ApiResult<S
     // Held until the outcome is known: the same line sent meanwhile waits here and then finds it. Nothing
     // is written down when nothing was typed, so a line that failed can be sent again.
     let mut lines = match &rt {
-        Some(rt) => Some(rt.lines.lock().await),
+        Some(rt) => match timeout_at(deadline, rt.lines.lock()).await {
+            Ok(lines) => Some(lines),
+            // The line being typed may be this very one: only without a number is it certainly another.
+            Err(_) => return Err(if line.id.is_some() { pending() } else { too_late() }),
+        },
         None => None,
     };
     if let Some(id) = line.id
@@ -95,25 +104,26 @@ pub async fn say(state: &Shared, thread_id: &str, line: Line<'_>) -> ApiResult<S
         if kept.unconfirmed {
             return Err(unconfirmed());
         }
+        let earlier_run = !kept.reader.as_ref().is_some_and(|reader| state.pty.still_at_work(thread_id, reader));
         drop(lines);
         let thread = match read {
             Ok(thread) => thread,
             Err(_) => get_thread(state, thread_id).await,
         };
-        return Ok(Said { thread: seen(state, thread.ok_or_else(missing)?), repeated: true });
+        return Ok(Said { thread: seen(state, thread.ok_or_else(missing)?), repeated: true, earlier_run });
     }
     let Ok(thread) = read else { return Err(too_late()) };
     let thread = thread.ok_or_else(missing)?;
-    let typed = type_to_member(state, &thread, rt.as_deref(), line.text, move || Instant::now() < deadline).await;
+    let (typed, reader) = type_to_member(state, &thread, rt.as_deref(), line.text, move || Instant::now() < deadline).await;
     let is_unconfirmed = typed.as_ref().is_err_and(|e| e.code == Some(UNCONFIRMED));
     if let (Some(id), Some(lines)) = (line.id, lines.as_mut())
         && (typed.is_ok() || is_unconfirmed)
     {
-        lines.keep(id, line.text, is_unconfirmed);
+        lines.keep(id, line.text, is_unconfirmed, reader);
     }
     typed?;
     // As it was read before: typing changes nothing in it, and reading it again could take any time.
-    Ok(Said { thread: seen(state, thread), repeated: false })
+    Ok(Said { thread: seen(state, thread), repeated: false, earlier_run: false })
 }
 
 fn seen(state: &Shared, mut thread: Value) -> Value {
@@ -127,6 +137,11 @@ pub(super) fn unconfirmed() -> ApiError {
     ApiError::conflict("成员随即结束了，不确定有没有读到这条", Some(UNCONFIRMED))
 }
 
+fn pending() -> ApiError {
+    let why = "前面还有一条正在写，这一次没有打字；这句有没有送到，以还在写的那条为准";
+    ApiError::conflict(why, Some("THREAD_INPUT_PENDING"))
+}
+
 pub(super) fn too_late() -> ApiError {
     let why = format!("本地服务太忙，{} 秒内没轮到这条，没有送", TYPE_WITHIN.as_secs());
     ApiError::conflict(why, Some("THREAD_INPUT_TOO_LATE"))
@@ -136,8 +151,8 @@ pub(super) fn too_late() -> ApiError {
 mod tests {
     use std::sync::{Arc, mpsc};
 
-    use super::super::control::tests::{node, stored_thread, working};
     use super::super::exit_confirm::{clear_for_test, test_state};
+    use super::super::member_fixture_tests::{node, stored_thread, working};
     use super::*;
 
     /// Says back every line it gets.
@@ -339,11 +354,98 @@ mod tests {
     fn the_numbers_kept_are_the_latest_and_know_the_uncertain_ones() {
         let mut lines = Lines::default();
         for n in 0..=REMEMBERED {
-            lines.keep(&format!("a-{n}"), "one", n == 5);
+            lines.keep(&format!("a-{n}"), "one", n == 5, None);
         }
         assert!(lines.find("a-0").is_none() && lines.find("a-1").is_some());
         assert!(lines.find("a-5").unwrap().unconfirmed && !lines.find("a-6").unwrap().unconfirmed);
         assert_eq!(lines.0.len(), REMEMBERED);
+    }
+
+    // One line takes long to write; the others wait for it, and none of them longer than the limit.
+    #[tokio::test]
+    async fn behind_a_line_being_written_the_wait_ends_in_time_and_nobody_is_told_more_than_is_known() {
+        let (_dir, state) = test_state("say-behind");
+        let tid = member(&state, "behind").await;
+        let rt = state.orchestrator.registry().runtime(&tid).unwrap();
+        let release = state.pty.hold_input_for_test(&tid);
+        let (st, id) = (state.clone(), tid.clone());
+        let first = tokio::spawn(async move { send(&st, &id, "one", Some("a-1")).await });
+        for tries in 0.. {
+            if rt.lines.try_lock().is_err() {
+                break;
+            }
+            assert!(tries < 5000, "the first line does not get to its write");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        tokio::time::pause();
+        let received = Instant::now();
+        let behind = |text: &'static str, number: Option<&'static str>| {
+            let (st, id) = (state.clone(), tid.clone());
+            tokio::spawn(async move { send_at(&st, &id, text, number, received).await })
+        };
+        let waiting = [behind("one", Some("a-1")), behind("two", Some("a-2")), behind("three", None)];
+        // Whoever has run by now has asked the database, and has the answer when a later question has one. The
+        // clock moves only by hand: the first line's write is at work on a thread of its own.
+        let settle = async || {
+            for _ in 0..3 {
+                for _ in 0..20 {
+                    tokio::task::yield_now().await;
+                }
+                state.db.call(|_| Ok(())).await.unwrap();
+            }
+        };
+        settle().await;
+        tokio::time::advance(TYPE_WITHIN - Duration::from_millis(1)).await;
+        settle().await;
+        assert!(waiting.iter().all(|w| !w.is_finished()), "not before the limit");
+        // The limit itself, and the one tick by which a timer that is not set on a whole millisecond is rounded up.
+        tokio::time::advance(Duration::from_millis(2)).await;
+        settle().await;
+        assert!(waiting.iter().all(|w| w.is_finished()), "while the first one is still being written");
+        let mut answers = vec![];
+        for one in waiting {
+            answers.push(one.await.unwrap());
+        }
+        let refused = |code| Err((409, Some(code)));
+        assert_eq!(answers, [refused("THREAD_INPUT_PENDING"), refused("THREAD_INPUT_PENDING"), refused("THREAD_INPUT_TOO_LATE")]);
+        tokio::time::resume();
+        release.send(()).unwrap();
+        // It had begun to wait for its turn before the clock was moved, so it is given up as well: by its own answer.
+        assert_eq!(first.await.unwrap(), refused("THREAD_INPUT_TOO_LATE"));
+        assert_eq!(send(&state, &tid, "one", Some("a-1")).await, Ok(false), "still to be sent, under its number");
+        for (text, times) in [("one", 1), ("two", 0), ("three", 0)] {
+            assert_eq!(got(&state, &tid, text).await, times, "{text}");
+        }
+        end(&state).await;
+    }
+
+    #[tokio::test]
+    async fn a_line_that_an_earlier_process_got_is_not_typed_again_and_that_is_said() {
+        let (_dir, state) = test_state("say-earlier-run");
+        let tid = member(&state, "earlier").await;
+        let again = async |id: &str| {
+            let line = Line { text: "one", id: Some(id), received: Instant::now() };
+            say(&state, &tid, line).await.map(|s| (s.repeated, s.earlier_run)).map_err(|e| e.code)
+        };
+        assert_eq!(again("a-1").await, Ok((false, false)));
+        assert_eq!(again("a-1").await, Ok((true, false)), "the process that has it is at work");
+        state.pty.stop(&tid).await;
+        assert_eq!(again("a-1").await, Ok((true, true)), "it is over");
+        for tries in 0.. {
+            if !state.pty.has(&tid) {
+                break;
+            }
+            assert!(tries < 3000, "the terminal stays");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The next attempt of the same worker.
+        state.pty.create(node(&tid, ECHO)).unwrap();
+        assert_eq!(again("a-1").await, Ok((true, true)), "another one is at work");
+        assert_eq!(got(&state, &tid, "one").await, 0);
+        assert_eq!(again("a-2").await, Ok((false, false)), "as a new line");
+        assert_eq!(again("a-2").await, Ok((true, false)));
+        assert_eq!(got(&state, &tid, "one").await, 1);
+        end(&state).await;
     }
 
     #[tokio::test]

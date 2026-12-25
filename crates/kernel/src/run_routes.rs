@@ -137,6 +137,7 @@ async fn intervene(State(state): State<Shared>, Path(id): Path<String>, headers:
         let mut answer = json!({"ok": true, "thread": said.thread, "delivery": "handed-over"});
         if said.repeated {
             answer["repeated"] = json!(true);
+            answer["earlierRun"] = json!(said.earlier_run);
         }
         return ok(answer);
     }
