@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use super::complexity::Level;
 use super::dispatch::{DispatchOptions, dispatch};
 use super::graph::{self, GraphOptions};
-use super::managed::{approval_workspace, emit, not_checked};
+use super::managed::{approval_facts, emit, not_checked};
 use super::runs;
 use super::stopping::{self, Asked};
 use crate::error::ApiError;
@@ -175,7 +175,7 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     }
     next["proposedTasks"] = json!(final_tasks);
     let approval = match &hold {
-        None => match approval_workspace(&workspace).await {
+        None => match approval_facts(&workspace).await {
             Ok(facts) => facts,
             Err(why) => {
                 *asked_for = Some(card);

@@ -21,7 +21,7 @@ use crate::local::work;
 use crate::process::Spec;
 use crate::process::pretend::{End, in_dir, pretend};
 use crate::repo;
-use crate::util::{TestDir, now_ms, test_dir};
+use crate::util::{NoRight, TestDir, now_ms, test_dir};
 use crate::worktree::answers::staged::{self, ENDS, asked_in, stage};
 use crate::worktree::{self, Context, Ended, NoStart, WorktreeError, Worktrees};
 
@@ -833,7 +833,7 @@ async fn an_approved_run_that_could_not_ask_where_the_project_is_can_be_gone_on_
         drop(silence);
         assert_eq!((&run["phase"], &run["interruptedPhase"]), (&json!("INTERRUPTED"), &json!("PREPARING")), "{run}");
         let told = run["summary"].as_str().unwrap();
-        for part in [SILENT, "还没有开始", "项目没有任何改动", "继续剩余任务"] {
+        for part in [SILENT, "还没有开始", "项目的文件没有任何改动", "继续剩余任务"] {
             assert!(told.contains(part), "{part}: {told}");
         }
         assert_eq!(git(&dir, &["branch", "--list", "agentoffice/*"]).await, "", "something was made");
@@ -853,17 +853,137 @@ async fn an_approved_run_that_could_not_ask_where_the_project_is_can_be_gone_on_
     }
 }
 
-// Cut off while the candidate was being made: something may be there, so it is not offered to go on.
+// Cut off while the candidate was being made: what may be left of it has a name of its own and is in nobody's way.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_candidate_that_may_be_half_made_is_not_gone_on_with() {
+async fn an_approved_run_whose_candidate_was_cut_off_can_be_gone_on_with() {
     let (f, dir) = on_git("silent-add").await;
     f.card("plan_a", json!({})).await;
     let silence = pretend(End::TimedOut, in_dir(&dir, &["worktree", "add"]));
     f.approve("plan_a").await.unwrap();
     let run = stored_end(&f).await;
-    assert_eq!((silence.hits(), &run["phase"]), (1, &json!("BLOCKED")), "{run}");
+    assert_eq!((silence.hits(), &run["phase"], &run["interruptedPhase"]), (1, &json!("INTERRUPTED"), &json!("PREPARING")), "{run}");
     drop(silence);
-    assert!(!f.preview().await["actions"].as_array().unwrap().contains(&json!("resume")));
+    assert!(run["summary"].as_str().unwrap().contains(SILENT), "{run}");
+    assert_eq!(f.preview().await["actions"], json!(["end", "resume"]));
+    f.click("resume").await.unwrap();
+    assert_eq!(f.run("run_plan_a").await.unwrap()["phase"], "RUNNING");
+    f.end().await;
+}
+
+// ---- an approval is used up only by a run that starts ----
+
+/// The path of a loose object of the project.
+async fn object(dir: &Path, name: &str) -> PathBuf {
+    let id = git(dir, &["rev-parse", name]).await;
+    dir.join(".git/objects").join(&id[..2]).join(&id[2..])
+}
+
+/// Its bytes, after they were taken away.
+fn emptied(file: &Path) -> Vec<u8> {
+    let whole = std::fs::read(file).unwrap();
+    // Git writes them read-only.
+    std::fs::remove_file(file).unwrap();
+    std::fs::write(file, "").unwrap();
+    whole
+}
+
+fn put_back(file: &Path, whole: Vec<u8>) {
+    std::fs::remove_file(file).unwrap();
+    std::fs::write(file, whole).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_whose_commit_cannot_be_read_leaves_the_approval_to_be_given_again() {
+    for scene in ["damaged", "lender gone", "index unread"] {
+        let (f, dir) = on_git("lost-approve").await;
+        f.card("plan_a", json!({})).await;
+        let (objects, lent, away) = (dir.join(".git/objects"), dir.join(".git/lent"), dir.join(".git/away"));
+        let commit = object(&dir, "HEAD").await;
+        let (mut whole, mut denied) = (vec![], None);
+        match scene {
+            "damaged" => whole = emptied(&commit),
+            "lender gone" => {
+                std::fs::rename(&objects, &away).unwrap();
+                std::fs::create_dir_all(objects.join("info")).unwrap();
+                std::fs::write(objects.join("info/alternates"), format!("{}\n", lent.to_string_lossy().replace('\\', "/"))).unwrap();
+            }
+            _ => {
+                git(&dir, &["repack", "-a", "-d", "-q"]).await;
+                let mut files = std::fs::read_dir(objects.join("pack")).unwrap().map(|e| e.unwrap().path());
+                denied = Some(NoRight::new(&files.find(|p| p.extension().is_some_and(|e| e == "idx")).unwrap()));
+            }
+        }
+        for _ in 0..2 {
+            let refused = f.approve("plan_a").await.expect_err(scene);
+            for part in ["没有开始", "项目没有任何改动", "方案还在", "请在方案卡片上点批准"] {
+                assert!(refused.contains(part), "{scene}: {part} missing: {refused}");
+            }
+            assert_nothing_started(&f, "plan_a").await;
+        }
+        match scene {
+            "damaged" => put_back(&commit, whole),
+            "lender gone" => std::fs::rename(&away, &lent).unwrap(),
+            _ => drop(denied),
+        }
+        f.approve("plan_a").await.unwrap();
+        assert_eq!(f.run("run_plan_a").await.unwrap()["phase"], "RUNNING", "{scene}");
+        f.end().await;
+    }
+}
+
+// The commit can be read and a file of it cannot: only making the candidate finds that out, after the approval.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_run_whose_candidate_could_not_be_made_can_be_gone_on_with() {
+    let (f, dir) = on_git("lost-file").await;
+    f.card("plan_a", json!({})).await;
+    let file = object(&dir, "HEAD:说明.txt").await;
+    let whole = emptied(&file);
+    f.approve("plan_a").await.unwrap();
+    for again in [false, true] {
+        if again {
+            // Nothing was put right: the same end, and the way on is still there.
+            f.click("resume").await.unwrap();
+        }
+        let run = stored_end(&f).await;
+        assert_eq!((&run["phase"], &run["interruptedPhase"]), (&json!("INTERRUPTED"), &json!("PREPARING")), "{again}: {run}");
+        let told = run["summary"].as_str().unwrap();
+        for part in ["git worktree 没有做成", "还没有开始", "项目的文件没有任何改动", "继续剩余任务"] {
+            assert!(told.contains(part), "{part}: {told}");
+        }
+        assert_eq!(f.preview().await["actions"], json!(["end", "resume"]));
+    }
+    put_back(&file, whole);
+    f.click("resume").await.unwrap();
+    let run = f.run("run_plan_a").await.unwrap();
+    assert_eq!((&run["phase"], &run["originalSha"]), (&json!("RUNNING"), &json!(git(&dir, &["rev-parse", "HEAD"]).await)));
+    f.end().await;
+}
+
+// No run can start on such a folder, so no approval is used up for it either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_without_a_start_leaves_the_approval_to_be_given_again() {
+    let (f, dir) = on_git("no-start-approve").await;
+    f.card("plan_a", json!({})).await;
+    let store = dir.join(".git");
+    let aside = dir.join("aside");
+    let refused = async |why: &str| {
+        let refused = f.approve("plan_a").await.expect_err(why);
+        for part in [why, "没有开始", "方案还在", "点批准"] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+        assert_nothing_started(&f, "plan_a").await;
+    };
+    git(&dir, &["checkout", "-q", "--detach"]).await;
+    refused("没有停在分支上").await;
+    git(&dir, &["checkout", "-q", "main"]).await;
+    std::fs::rename(&store, &aside).unwrap();
+    refused(&NoStart::NotGit.to_string()).await;
+    git(&dir, &["init", "-q", "-b", "main"]).await;
+    refused(&NoStart::NoCommit.to_string()).await;
+    std::fs::remove_dir_all(&store).unwrap();
+    std::fs::rename(&aside, &store).unwrap();
+    f.approve("plan_a").await.unwrap();
+    assert_eq!(f.run("run_plan_a").await.unwrap()["phase"], "RUNNING");
     f.end().await;
 }
 

@@ -1178,6 +1178,7 @@ mod tests {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["orchestrator::review::tests::crlf_trusted_check_helper_entry", "--exact", "--test-threads=1", "-q"])
             .env(EOL_HELPER_ENV, &repo)
+            .env_remove("GIT_CONFIG_NOSYSTEM")
             .env("GIT_CONFIG_SYSTEM", &system_cfg)
             .env("GIT_CONFIG_GLOBAL", &global_cfg)
             .stdin(std::process::Stdio::null());

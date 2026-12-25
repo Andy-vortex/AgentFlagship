@@ -124,9 +124,17 @@ fn assert_offers_resume(preview: &Value) {
 async fn a_look_at_an_interrupted_run_asks_each_question_once_and_leaves_none_out() {
     let r = Relay::new().await;
     assert_offers_resume(&r.same("as it was left").await);
-    let ask = || started::during(inspect(&r.state, &r.run, &[], false));
+    // What Git says at every command by the settings of this computer is not what is counted here.
+    let counted = |asked: started::Started| -> started::Started {
+        asked.into_iter().filter(|(_, args)| args[..2] != ["rev-parse", "--git-dir"]).collect()
+    };
+    let ask = async || {
+        let (shown, asked) = started::during(inspect(&r.state, &r.run, &[], false)).await;
+        (shown, counted(asked))
+    };
     let (_, asked) = ask().await;
     let (_, asked_before) = started::during(inspect_with(&r.state, &r.run, &[], false, &Answers::as_before())).await;
+    let asked_before = counted(asked_before);
     println!("git commands: {} before, {} now\n{asked:#?}", asked_before.len(), asked.len());
     assert_eq!(asked_before.len(), 42);
     assert!(asked.len() <= 21, "{} commands: {asked:#?}", asked.len());
@@ -310,7 +318,9 @@ async fn a_changed_record_is_reported_as_before() {
         (member, "--all"),
     ] {
         let shown = r.with(&format!("{at} {wrong}"), false, &[(at, json!(wrong))]).await;
-        assert!(reason(&shown).contains(exact), "{at} {wrong}: {shown}");
+        // One the record names and Git does not find was there: that is not told as "there is none".
+        let told = if wrong == missing { "以前在这个项目里，现在 git 找不到了" } else { exact };
+        assert!(reason(&shown).contains(told), "{at} {wrong}: {shown}");
     }
     for (at, wrong) in [("/attempts/0/input", &tag), ("/attempts/0/after", &missing), ("/attempts/0/before", &loose)] {
         assert!(reason(&r.with(at, false, &[(at, json!(wrong))]).await).contains("现场需核对"));

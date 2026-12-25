@@ -297,7 +297,8 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     persist_logged(state, &run, "PREPARING").await;
     // A run with an approval on record starts only against the state that was approved.
     let unchecked = !snapshot.is_null() && snapshot["originalSha"].as_str().is_none_or(str::is_empty);
-    let mut unasked = None;
+    // Why nothing was made of an approval, where that can be put right and tried again.
+    let mut not_begun = None;
     let opened = match opts.recovery {
         // A folder no run can start on (not on a Git branch) has no such state to record; that is the reason then.
         _ if unchecked => Err(match RunIntegration::target(std::path::Path::new(&run.workspace)).await {
@@ -306,13 +307,16 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         }),
         Some((Some(integration), _)) => Ok(integration),
         _ => match RunIntegration::target(std::path::Path::new(&run.workspace)).await {
-            Ok(target) => RunIntegration::open_at(target, &run.run_id).await.map(Arc::new).map_err(|e| refused(&e)),
+            Ok(target) => RunIntegration::open_at(target, &run.run_id).await.map(Arc::new).map_err(|e| {
+                not_begun = Some(format!("没能建好存放成果的工作目录（{e}），可能留下了一个空的候选分支，不影响再开始"));
+                refused(&e)
+            }),
             Err(e) => {
-                let told = refused(&e);
-                if let GitError::NoAnswer(silent) = e {
-                    unasked = Some(silent);
-                }
-                Err(told)
+                not_begun = Some(match &e {
+                    GitError::NoAnswer(silent) => format!("{silent}，没能核对项目的当前状态"),
+                    e => e.to_string(),
+                });
+                Err(refused(&e))
             }
         },
     };
@@ -338,12 +342,12 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             schedule(state);
         }
         Err(err) => {
-            // Git was only asked where the project is, and said nothing: nothing was made of this run yet, so
-            // an approved one can still be begun, after all the checks a recovery makes.
-            if let Some(ended) = unasked.filter(|_| snapshot["planId"].is_string()) {
+            // No member was given anything and the project is as it was. The approval is not used up for that: the run
+            // can still be begun, after all the checks a recovery makes, with a candidate of another name.
+            if let Some(why) = not_begun.filter(|_| snapshot["planId"].is_string()) {
                 run.evidence.insert("creatingCandidate".into(), json!(false));
                 run.evidence.insert("interruptedPhase".into(), json!("PREPARING"));
-                run.not_begun = Some(ended);
+                run.not_begun = Some(why);
             }
             for task in &sorted {
                 let id = task["id"].as_str().unwrap_or_default();

@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::staged::{self, ENDS, asked_in, complain, stage};
 use super::*;
-use crate::util::{NoEntry, TestDir, test_dir};
-use crate::worktree::{git, started};
+use crate::util::{NoEntry, NoRight, TestDir, test_dir};
+use crate::worktree::{git, git_with_env, started};
 
 /// A project on `main`: `first`, then `second`, which adds `new.txt` and changes `a.txt`; `side` leaves from
 /// `first`. In the folder `a.txt` is edited, `staged.txt` is added and `loose.txt` is unknown to Git. `clean` has
@@ -23,6 +23,8 @@ struct Repo {
     first: String,
     second: String,
     side: String,
+    /// What `second` holds: no commit.
+    tree: String,
 }
 
 impl Repo {
@@ -56,11 +58,12 @@ impl Repo {
         act(&["add", "."]).await;
         act(&["commit", "-q", "-m", "second"]).await;
         let second = at().await;
+        let tree = git(&dir, &["rev-parse", "HEAD^{tree}"]).await.stdout.trim().to_string();
         write("a.txt", "three\n");
         write("staged.txt", "s\n");
         act(&["add", "staged.txt"]).await;
         write("loose.txt", "l\n");
-        Repo { dir, plain, clean, unborn, first, second, side }
+        Repo { dir, plain, clean, unborn, first, second, side, tree }
     }
 
     fn holds(&self) -> impl Fn(&Path) -> bool + Clone + Send + Sync + use<> {
@@ -121,10 +124,10 @@ fn table(r: &Repo) -> Vec<Row> {
     row!(rows, contains, |a, r| a.contains(&r.dir, &r.second, &r.first), "true".into());
     row!(rows, contains, "not below", |a, r| a.contains(&r.dir, &r.second, &r.side), "false".into());
     row!(rows, are_commits, |a, r| a.are_commits(&r.dir, &[&r.first, &r.second]), "true".into());
-    row!(rows, are_commits, "not all are commits", |a, r| a.are_commits(&r.dir, &[&r.first, MISSING]), "false".into());
-    row!(rows, object_types, "no such object", |a, r| a.object_types(&r.dir, &[&r.first, MISSING]), shown(&[Some("commit"), None]));
+    row!(rows, are_commits, "not all are commits", |a, r| a.are_commits(&r.dir, &[&r.first, &r.tree]), "false".into());
     row!(rows, commit_of, |a, r| a.commit_of(&r.dir, "side"), shown(&Some(&r.side)));
     row!(rows, commit_of, "no such commit", |a, r| a.commit_of(&r.dir, "gone"), shown(&None::<String>));
+    row!(rows, commit_of, "no such commit", |a, r| a.commit_of(&r.dir, &r.tree), shown(&None::<String>));
     row!(rows, common_ancestor, |a, r| a.common_ancestor(&r.dir, &r.second, &r.side), shown(first));
     row!(rows, between, |a, r| a.between(&r.dir, &r.first, &r.second, 5), shown(&[second]));
     row!(
@@ -228,10 +231,34 @@ fn every_question_is_in_the_table() {
     let cells =
         |line: &'static str| line.strip_prefix("//! | `").map(|l| l.split('|').map(|c| c.trim().trim_matches('`')).collect::<Vec<_>>());
     let signs: Vec<Vec<&str>> = source.lines().filter_map(cells).collect();
-    assert!(signs.iter().all(|row| row.len() == 4 && !row[2].is_empty()), "{signs:?}");
+    assert!(signs.iter().all(|row| row.len() == 6 && ["a", "b", "c"].contains(&row[2]) && !row[4].is_empty()), "{signs:?}");
     let documented: BTreeSet<(&str, &str)> = signs.iter().map(|row| (row[0], row[1])).collect();
     let proved: BTreeSet<(&str, &str)> = table(&repo).iter().filter(|r| !r.no.is_empty()).map(|r| (r.question, r.no)).collect();
     assert_eq!(proved, documented);
+    // The sign that is written there is what Git does print.
+    for row in table(&repo).iter().filter(|r| !r.no.is_empty() && r.no != "in no repository") {
+        let sign = signs.iter().find(|s| (s[0], s[1]) == (row.question, row.no)).unwrap()[3];
+        let sign = if sign == "as for `entry" { "nothing at all, and `<commit>:<file> missing`" } else { sign };
+        let (_, asked) = runtime.block_on(started::during((row.ask)(&Answers::never_reused(), &repo)));
+        // Asked by its input, which is not kept: those are looked at below.
+        let with_input = asked.iter().any(|(_, args)| args[0] == "cat-file");
+        let printed: Vec<String> = (asked.iter().filter(|(_, args)| args[0] != "cat-file"))
+            .map(|(cwd, args)| runtime.block_on(git(cwd, &args.iter().map(String::as_str).collect::<Vec<_>>())).stdout)
+            .collect();
+        let words = sign.trim_start_matches('`').split('`').next().unwrap();
+        let there = match sign {
+            _ if sign.starts_with("nothing at all") || sign.starts_with("no line") => printed.contains(&String::new()),
+            _ if sign.starts_with("the empty line") => printed.contains(&"\n".to_string()),
+            _ if sign.starts_with("the line of the branch") => printed.iter().any(|p| behind_branch(p) == Some("")),
+            _ if sign.starts_with("a list that begins") => {
+                printed.iter().any(|p| p.starts_with(&format!("worktree {}\0", git_path(&repo.dir))))
+            }
+            _ if sign.starts_with("another id") || words.starts_with('<') => with_input,
+            _ => printed.iter().any(|p| p.lines().any(|l| l == words)),
+        };
+        assert!(there, "{}: {sign}: {printed:?}", row.question);
+        assert_eq!(sign.contains(" missing"), with_input && row.question != "are_commits", "{}: {sign}", row.question);
+    }
     // The others can say no "no".
     let only: BTreeSet<&str> = asked.difference(&documented.iter().map(|d| d.0).collect()).copied().collect();
     assert_eq!(only, BTreeSet::from(["common_ancestor", "exclude_file", "head", "top", "version"]));
@@ -388,15 +415,223 @@ async fn a_commit_that_cannot_be_read_is_not_one_that_is_missing() {
     let side = repo.side.as_str();
     let printed = answers.raw(&repo.dir, &["cat-file", "--batch-check=%(objecttype)"], Some(format!("{side}\n").as_bytes())).await;
     assert_eq!((printed.ok, printed.stdout.trim()), (true, format!("{side} missing").as_str()), "{printed:?}");
-    for got in [
-        answers.object_types(&repo.dir, &[side]).await.map(|_| ()),
-        answers.are_commits(&repo.dir, &[side]).await.map(|_| ()),
-        answers.commit_of(&repo.dir, side).await.map(|_| ()),
-        answers.commit_of(&repo.dir, "side").await.map(|_| ()),
-    ] {
-        assert!(got.as_ref().is_err_and(|e| e.ended == Ended::Exited && !e.words.is_empty()), "{got:?}");
+    let by_name = answers.commit_of(&repo.dir, "side").await;
+    assert!(by_name.as_ref().is_err_and(|e| e.ended == Ended::Exited && !e.words.is_empty()), "{by_name:?}");
+    // An id is one the kernel has seen here. It is never told as one that was not, with a complaint or without.
+    for (id, words) in [(side, "error: "), (MISSING, "fatal: ")] {
+        for got in
+            [answers.are_commits(&repo.dir, &[&repo.first, id]).await.map(|_| ()), answers.commit_of(&repo.dir, id).await.map(|_| ())]
+        {
+            let silent = got.unwrap_err();
+            assert_eq!(silent.ended, Ended::Lost);
+            let told = silent.told();
+            assert!(told.starts_with(&format!("提交 {} 以前在这个项目里，现在 git 找不到了（git 的原话：{words}", &id[..12])), "{told}");
+        }
     }
-    assert_eq!(answers.are_commits(&repo.dir, &[MISSING]).await, Ok(false));
+}
+
+/// What a test does to the objects of a repository.
+#[derive(Clone, Copy, Debug)]
+enum Damage {
+    /// They are in one pack, and its index may not be read: Git finds none of them and says nothing.
+    Index,
+    /// They are borrowed from another folder, which is gone: Git says so at every command.
+    LenderGone,
+    /// As above, and the file that names the folder may not be read.
+    LenderUnread,
+}
+
+/// The objects of `dir` cannot be found until this is dropped. With `head`, those of the commit it is at still can.
+async fn lose(dir: &Path, damage: Damage, head: bool) -> Option<NoRight> {
+    let objects = dir.join(".git/objects");
+    let loose = |id: &str| objects.join(&id[..2]).join(&id[2..]);
+    let listed = git(dir, &["rev-list", "--objects", "--no-walk", "HEAD"]).await.stdout;
+    let of_head: Vec<PathBuf> = listed.lines().map(|l| loose(l.split(' ').next().unwrap())).collect();
+    let kept: Vec<(PathBuf, Vec<u8>)> = of_head.into_iter().map(|p| (p.clone(), std::fs::read(&p).unwrap())).collect();
+    let mut denied = None;
+    if let Damage::Index = damage {
+        assert!(git(dir, &["repack", "-a", "-d", "-q"]).await.ok);
+    } else {
+        std::fs::rename(&objects, dir.join(".git/lent")).unwrap();
+        std::fs::create_dir_all(objects.join("info")).unwrap();
+        std::fs::write(objects.join("info/alternates"), git_path(&dir.join(".git/lent")) + "\n").unwrap();
+    }
+    if head {
+        for (path, bytes) in kept.iter().filter(|(path, _)| !path.exists()) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+    assert!(git(dir, &["fsck", "--connectivity-only"]).await.ok, "{damage:?}: broken before it is damaged");
+    match damage {
+        Damage::Index => {
+            let packs = std::fs::read_dir(objects.join("pack")).unwrap().map(|e| e.unwrap().path());
+            let index: Vec<PathBuf> = packs.filter(|p| p.extension().is_some_and(|e| e == "idx")).collect();
+            assert_eq!(index.len(), 1);
+            denied = Some(NoRight::new(&index[0]));
+        }
+        Damage::LenderGone => std::fs::rename(dir.join(".git/lent"), dir.join(".git/away")).unwrap(),
+        Damage::LenderUnread => denied = Some(NoRight::new(&objects.join("info/alternates"))),
+    }
+    denied
+}
+
+// The rule of the table, whatever Git says or does not say: with objects that cannot be found, an answer is the true
+// one or there is none.
+#[tokio::test]
+async fn no_question_is_answered_wrongly_when_objects_cannot_be_found() {
+    for damage in [Damage::Index, Damage::LenderGone, Damage::LenderUnread] {
+        for head in [false, true] {
+            let repo = Repo::new().await;
+            let warns = repo.plain.join("warns");
+            std::fs::write(&warns, "[core]\n\tfsyncMethod = no-such-method\n").unwrap();
+            let _denied = (lose(&repo.dir, damage, head).await, lose(&repo.clean, damage, head).await);
+            for answers in [Answers::never_reused(), Answers::never_reused().under(&warns)] {
+                let mut none = BTreeSet::new();
+                for row in table(&repo) {
+                    match (row.ask)(&answers, &repo).await {
+                        Ok(got) => assert_eq!(got, row.truth, "{damage:?}, head {head}: {} {}", row.question, row.no),
+                        Err(_) => _ = none.insert(row.question),
+                    }
+                }
+                // The scene is what it is meant to be. Without the commit that is a witness, no name is "not there".
+                let lost = ["contains", "are_commits", "between", "changed", "common_ancestor"];
+                assert!(lost.iter().all(|q| none.contains(q)), "{damage:?}, head {head}: {none:?}");
+                for (question, got) in [
+                    ("tip", answers.tip(&repo.dir, "refs/heads/gone").await.map(|_| ())),
+                    ("commit_of", answers.commit_of(&repo.dir, "gone").await.map(|_| ())),
+                    ("is_tracked", answers.is_tracked(&repo.dir, "loose.txt").await.map(|_| ())),
+                    ("head", answers.head(&repo.dir).await.map(|_| ())),
+                ] {
+                    // With one it is still a "no" when Git had nothing to complain of.
+                    let answered = head && (question == "head" || matches!(damage, Damage::Index));
+                    assert_eq!(got.is_ok(), answered, "{damage:?}, head {head}: {question}: {got:?}");
+                }
+                for id in [&repo.first, &repo.side] {
+                    let got = answers.are_commits(&repo.dir, &[id]).await;
+                    assert!(got.as_ref().is_err_and(|e| e.ended == Ended::Lost), "{damage:?}, head {head}: {got:?}");
+                }
+            }
+        }
+    }
+}
+
+// The file with the settings is not the only thing Git says every time: one line is only taken away for the same one.
+#[tokio::test]
+async fn a_complaint_is_only_known_by_the_whole_line() {
+    let repo = Repo::new().await;
+    let answers = Answers::never_reused();
+    let every_time = |args: &[&str]| args.contains(&"--git-dir");
+    for (always, beside) in [
+        ("warning: one thing\n", "warning: another thing\n"),
+        ("warning: one thing\n", "warning: one thing and more\n"),
+        ("warning: one thing and more\n", "warning: one thing\n"),
+    ] {
+        let ours = repo.holds();
+        let _always = complain(always, move |cwd, args| ours(cwd) && every_time(args));
+        let _beside = complain(beside, asked_in(&repo.clean, &["status"]));
+        let silent = answers.status(&repo.clean).await.expect_err(beside);
+        assert_eq!(silent.words, beside.trim());
+        let _same = complain(beside, asked_in(&repo.clean, &["--git-dir"]));
+        assert_eq!(answers.status(&repo.clean).await, Ok(Status(String::new())));
+    }
+    // Not asked what it always says, nothing is taken away.
+    for (end, ..) in ENDS {
+        let _beside = complain("warning: one thing\n", asked_in(&repo.clean, &["status"]));
+        let _silent = stage(staged::end(end), asked_in(&repo.clean, &["--git-dir"]));
+        assert!(answers.status(&repo.clean).await.is_err(), "{end}");
+    }
+}
+
+// The second look: a list that leaves something out without a word is caught by the object itself.
+#[tokio::test]
+async fn a_list_that_leaves_something_out_is_no_answer() {
+    let repo = Repo::new().await;
+    let answers = Answers::never_reused();
+    let empty = |words: &[&str]| {
+        let nothing = Git { ok: true, ended: Ended::Exited, code: Some(0), stdout: String::new(), stderr: String::new() };
+        stage(nothing, asked_in(&repo.dir, words))
+    };
+    {
+        let _rule = empty(&["for-each-ref"]);
+        assert!(answers.tip(&repo.dir, "refs/heads/side").await.is_err());
+        assert!(answers.commit_of(&repo.dir, "side").await.is_ok());
+    }
+    {
+        let _rule = empty(&["ls-tree"]);
+        assert!(answers.entry(&repo.dir, &repo.second, "a.txt").await.is_err());
+        assert!(answers.content(&repo.dir, &repo.second, "a.txt").await.is_err());
+    }
+    {
+        let _rule = empty(&["ls-files"]);
+        assert!(answers.is_tracked(&repo.dir, "a.txt").await.is_err());
+    }
+    {
+        let _rule = empty(&["merge-base"]);
+        assert!(answers.common_ancestor(&repo.dir, &repo.first, &repo.second).await.is_err());
+        assert!(answers.contains(&repo.dir, &repo.second, &repo.side).await.is_err());
+    }
+    // "No commit yet" of a branch that has one.
+    let ours = repo.holds();
+    let _place = stage(staged::end("exit 128, silent"), move |cwd, args| ours(cwd) && args.contains(&"--symbolic-full-name"));
+    let printed = "# branch.oid (initial)\n# branch.head main\n".to_string();
+    let initial = Git { ok: true, ended: Ended::Exited, code: Some(0), stdout: printed, stderr: String::new() };
+    let _status = stage(initial, asked_in(&repo.dir, &["--porcelain=v2"]));
+    let got = answers.place(&repo.dir).await;
+    assert!(got.is_err(), "{got:?}");
+}
+
+// Both commits are there, and one between them is not: Git counts "1" without a word, as if one was not below.
+#[tokio::test]
+async fn a_history_with_a_hole_does_not_say_what_is_below() {
+    let repo = Repo::new().await;
+    let answers = Answers::never_reused();
+    let act = async |args: &[&str]| assert!(git(&repo.dir, args).await.ok, "{args:?}");
+    act(&["commit", "-q", "--allow-empty", "-m", "third"]).await;
+    let top = answers.head(&repo.dir).await.unwrap();
+    assert_eq!(answers.contains(&repo.dir, &top, &repo.first).await, Ok(true));
+    std::fs::remove_file(repo.dir.join(".git/objects").join(&repo.second[..2]).join(&repo.second[2..])).unwrap();
+    let count = ["rev-list", "--count", "--max-count=1", &repo.first, &format!("^{top}"), "--"];
+    let printed = answers.raw(&repo.dir, &count, None).await;
+    assert_eq!((printed.ok, printed.stdout.trim(), printed.stderr.as_str()), (true, "1", ""));
+    let got = answers.contains(&repo.dir, &top, &repo.first).await;
+    assert!(got.is_err(), "{got:?}");
+}
+
+#[tokio::test]
+async fn what_is_below_does_not_depend_on_the_clock() {
+    let repo = Repo::new().await;
+    let answers = Answers::never_reused();
+    let who = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+    let past = [("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")];
+    for _ in 0..12 {
+        let args = [&who[..], &["commit", "-q", "--allow-empty", "-m", "past"]].concat();
+        assert!(git_with_env(&repo.dir, &args, GIT_TIME_LIMIT, &past).await.ok);
+    }
+    let top = answers.head(&repo.dir).await.unwrap();
+    let count = ["rev-list", "--count", "--max-count=1", &repo.second, &format!("^{top}"), "--"];
+    assert_eq!(answers.raw(&repo.dir, &count, None).await.stdout.trim(), "1", "Git is not misled any more");
+    assert_eq!(answers.contains(&repo.dir, &top, &repo.second).await, Ok(true));
+    assert_eq!(answers.contains(&repo.dir, &top, &repo.side).await, Ok(false));
+    // Nothing in common at all.
+    let alone = git(&repo.dir, &[&who[..], &["commit-tree", "-m", "alone", &repo.tree]].concat()).await.stdout;
+    assert_eq!(answers.contains(&repo.dir, &top, alone.trim()).await, Ok(false));
+}
+
+// The settings and attributes of the user may have Git start other programs for a difference, or colour it.
+#[tokio::test]
+async fn no_program_of_the_users_is_started_for_a_difference() {
+    let repo = Repo::new().await;
+    let (settings, attributes) = (repo.plain.join("settings"), repo.plain.join("attributes"));
+    std::fs::write(&attributes, "* diff=own\n").unwrap();
+    let text = "[diff]\n\texternal = no-such-program\n[color]\n\tui = always\n[diff \"own\"]\n\ttextconv = no-such-program\n";
+    std::fs::write(&settings, format!("{text}[core]\n\tattributesFile = {}\n", git_path(&attributes))).unwrap();
+    let answers = Answers::never_reused().under(&settings);
+    let bare = answers.raw(&repo.dir, &["diff", "HEAD"], None).await;
+    assert!(!bare.ok && bare.stderr.contains("no-such-program"), "the settings are not read: {bare:?}");
+    for row in table(&repo) {
+        assert_eq!((row.ask)(&answers, &repo).await.as_deref(), Ok(row.truth.as_str()), "{} {}", row.question, row.no);
+    }
 }
 
 // "In no repository" is said of the disk, and of every folder above.
@@ -470,6 +705,12 @@ async fn a_branch_git_cannot_read_is_not_a_branch_that_is_gone() {
 fn a_reason_names_git_s_own_words() {
     let silent = |ended, words: &str| NoAnswer { ended, words: words.into() }.told();
     assert_eq!(silent(Ended::Exited, "fatal: detected dubious ownership\nTo add"), "git 报告了错误（fatal: detected dubious ownership）");
+    // Remarks about the settings come first.
+    for wrong in ["error: cannot lock ref", "fatal: bad object x"] {
+        let words = format!("warning: unknown value\nhint: one\n{wrong}\nerror: more");
+        assert_eq!(silent(Ended::Exited, &words), format!("git 报告了错误（{wrong}）"));
+    }
+    assert_eq!(silent(Ended::Exited, "warning: unknown value\nhint: one"), "git 报告了错误（warning: unknown value）");
     assert_eq!(silent(Ended::Exited, ""), "git 报告了错误");
     assert_eq!(silent(Ended::TimedOut, "half a word"), "git 没有及时回应");
     assert_eq!(silent(Ended::Unsure, "读不了文件夹 C:\\Git"), "没能确认 git 在不在（读不了文件夹 C:\\Git）");

@@ -18,7 +18,7 @@ use crate::secret::SecretBox;
 use crate::server::{AppState, Hub, Shared};
 use crate::{code_index, install, quota, relays, repo, skills};
 
-use super::recovery_matrix_tests::{SEQ, TempRoot};
+use super::recovery_matrix_tests::{SEQ, TempRoot, git};
 
 struct ApprovalFixture {
     _guard: TempRoot,
@@ -36,6 +36,10 @@ impl ApprovalFixture {
         let workspace = root.join("ws");
         std::fs::create_dir_all(&data_dir).unwrap();
         std::fs::create_dir_all(&workspace).unwrap();
+        // Only a project a run can start on takes an approval.
+        git(&workspace, &["init", "-q", "-b", "main"]);
+        let who = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+        git(&workspace, &[&who[..], &["commit", "-q", "--allow-empty", "-m", "first"]].concat());
         let guard = TempRoot(root);
 
         let opened = db::open_database(&data_dir).unwrap();

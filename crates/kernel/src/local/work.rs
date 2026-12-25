@@ -21,7 +21,7 @@ use super::registry::{self, LocalProject, Status};
 use super::scan::Native;
 use super::{ProjectKind, classify};
 use crate::error::{ApiError, ApiResult};
-use crate::orchestrator::managed::{approval_workspace, not_checked};
+use crate::orchestrator::managed::{approval_facts, approval_workspace, not_checked};
 use crate::orchestrator::recovery;
 use crate::server::Shared;
 use crate::worktree::{Answers, NoAnswer};
@@ -283,7 +283,7 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
 /// The facts to record for a plan that needs no card, with the hold of a local folder project; a Git
 /// project has none. `Err` when it cannot start now.
 pub async fn approve_now(state: &Shared, folder: &str) -> Result<(Option<Hold>, Map<String, Value>), String> {
-    let Some(hold) = hold(state, folder).await? else { return Ok((None, approval_workspace(folder).await?)) };
+    let Some(hold) = hold(state, folder).await? else { return Ok((None, approval_facts(folder).await?)) };
     let facts = hold.sync(state).await?;
     Ok((Some(hold), facts))
 }

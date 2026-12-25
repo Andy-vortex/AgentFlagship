@@ -300,6 +300,8 @@ async fn a_folder_that_is_not_ready_starts_nothing() {
 async fn a_git_project_never_reaches_the_registry() {
     let f = Fixture::new("l7-git").await;
     git(&f.user, &["init", "-q", "-b", "main"]).await;
+    let who = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+    git(&f.user, &[&who[..], &["commit", "-q", "--allow-empty", "-m", "first"]].concat()).await;
     let folder = f.user.to_string_lossy().into_owned();
     let state = f.state.clone();
     tokio::task::spawn_blocking(move || state.db.close()).await.unwrap();

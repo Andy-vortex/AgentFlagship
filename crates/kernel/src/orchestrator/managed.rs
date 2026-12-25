@@ -105,8 +105,8 @@ pub struct Run {
     pub disable_prerequisites: bool,
     /// Whether it was stopped or has landed, and the tasks the user ended; shared with its `RunCtl`.
     pub stops: Arc<Stops>,
-    /// Git did not even say where the project is: nothing was made of this run, it can still be begun.
-    pub not_begun: Option<NoAnswer>,
+    /// Why no candidate could be made for it: no member was given anything, it can still be begun.
+    pub not_begun: Option<String>,
 }
 
 impl Run {
@@ -511,7 +511,7 @@ pub fn not_checked(silent: &NoAnswer) -> String {
         }
         Ended::TimedOut => ("没能在时限内核对项目的当前状态", "方案还在"),
         Ended::Stopped => ("程序正在退出，没来得及核对项目的当前状态", "方案还在，重新打开程序后"),
-        Ended::Unsure => {
+        Ended::Unsure | Ended::Lost => {
             return format!("{silent}，没法核对项目的当前状态，这次没有开始，项目没有任何改动。方案还在，请在方案卡片上点批准。");
         }
         Ended::Missing => ("电脑上没有找到 git，没法核对项目的当前状态", "方案还在，装好 git 后"),
@@ -530,8 +530,17 @@ pub async fn approval_workspace(workspace_key: &str) -> Result<Map<String, Value
     let workspace = real.clone().unwrap_or_else(|_| workspace_key.to_string());
     out.insert("workspace".into(), json!(workspace));
     let Ok(path) = real else { return Ok(out) };
-    let place = Answers::within(std::time::Duration::from_secs(5)).place(std::path::Path::new(&path)).await;
-    let place = place.map_err(|silent| {
+    let (answers, folder) = (Answers::within(std::time::Duration::from_secs(5)), std::path::Path::new(&path));
+    let place = async {
+        let place = answers.place(folder).await?;
+        // Where the branch is, is written in its file. Whether that commit can still be read is asked here, before
+        // the approval is used up.
+        if matches!(place, Place::Branch { .. }) {
+            answers.head(folder).await?;
+        }
+        Ok(place)
+    };
+    let place = place.await.map_err(|silent: NoAnswer| {
         logging::warn("PLAN", "没能核对项目的当前状态，没有批准", json!({"ended": format!("{:?}", silent.ended)}));
         not_checked(&silent)
     })?;
@@ -543,6 +552,23 @@ pub async fn approval_workspace(workspace_key: &str) -> Result<Map<String, Value
         out.insert("originalSha".into(), json!(sha));
     }
     Ok(out)
+}
+
+/// [`approval_workspace`] for an approval that starts a run right away: `Err` too when no run can start there, so that
+/// the plan stays to be approved once that is put right.
+pub async fn approval_facts(workspace_key: &str) -> Result<Map<String, Value>, String> {
+    use super::git_run::GitError;
+    let facts = approval_workspace(workspace_key).await?;
+    if facts.contains_key("originalSha") {
+        return Ok(facts);
+    }
+    let why = match RunIntegration::target(std::path::Path::new(workspace_key)).await {
+        Err(GitError::NoAnswer(silent)) => return Err(not_checked(&silent)),
+        Err(GitError::NoStart(why)) => why.to_string(),
+        Err(why) => format!("{why}。"),
+        Ok(_) => "没能记下项目的状态。".into(),
+    };
+    Err(format!("这次没有开始：{why}方案还在，处理好以后请在方案卡片上点批准。"))
 }
 
 #[cfg(test)]

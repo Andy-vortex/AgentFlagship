@@ -65,7 +65,9 @@ async fn a_thread_gets_its_own_branch_and_folder_and_cleanup_removes_both() {
     assert_eq!(context.execution_path, worktrees.base().join("s1").join("t1"));
     assert_eq!(context.branch_name.as_deref(), Some("agentoffice/t1"));
     assert!(context.execution_path.join("a.txt").exists());
-    assert_eq!(context.shared_links, ["node_modules"]);
+    // Without the right to make such a link, which is up to the computer, the folder is not shared.
+    let may_link = symlink_dir(&ws, &data_dir.join("probe")).is_ok();
+    assert_eq!(context.shared_links, if may_link { vec!["node_modules"] } else { vec![] });
     assert_eq!(worktrees.list("s1"), std::slice::from_ref(&context.execution_path));
     // The shared link is excluded, so the work tree looks clean to git.
     assert_eq!(git(&context.execution_path, &["status", "--porcelain"]).await.stdout, "");

@@ -3,50 +3,60 @@
 //! that was killed or crashed exits with 1 or 128 too, and says nothing.
 //!
 //! A "no" (there is none, it is not one) needs more, for Git also exits with 0 when it could not read what it was
-//! asked about, and then the "no" is only what is left over. It is an answer when all three are there:
+//! asked about, and then the "no" is only what is left over. It does not always complain of that. A "no" is an
+//! answer when all four are there:
 //! 1. the exit code is 0;
-//! 2. Git complained of nothing. A line it says of every command in that folder is about the user's settings and
-//!    does not count ([`Answers::no`] asks);
-//! 3. the output has the sign of the "no" that is in the table.
+//! 2. the output has the sign of the "no" that is in the table;
+//! 3. the witness of the table: something the same question had to read, and that Git printed or could not have
+//!    done without;
+//! 4. Git complained of nothing. A line it says of every command in that folder is about the user's settings and
+//!    does not count, unless the repository borrows its objects from another one ([`Answers::no`] asks).
 //!
 //! One of them missing is [`NoAnswer`]. A "yes" that is printed stands beside any complaint.
 //!
-//! | question | the "no" it can give | its sign |
-//! |---|---|---|
-//! | `place` | in no repository | the disk: no `.git` and no bare repository in the folder nor in any above it, each of which could be looked at |
-//! | `place` | no commit yet | `# branch.oid (initial)`, a branch whose name could be read, and no ref of that name |
-//! | `common_dir` | in no repository | the disk, as for `place` |
-//! | `in_work_tree` | not in a work tree | `false` |
-//! | `tip` | no such branch | no line for the name, and `<name> missing` |
-//! | `contains` | not below | the count `1` |
-//! | `are_commits` | not all are commits | another id, another type or `missing` for one of them |
-//! | `object_types` | no such object | `<id> missing` |
-//! | `commit_of` | no such commit | `<name>^{commit} missing`, and no ref of that name |
-//! | `between` | no commit between | nothing at all |
-//! | `work_trees` | not registered | a list that begins with the main work tree, without it |
-//! | `status` | nothing to commit | the line of the branch, and nothing after it |
-//! | `changed` | no such file | nothing at all |
-//! | `gone` | no such file | nothing at all |
-//! | `changed_on_the_way` | no such file | nothing at all |
-//! | `touched` | no such file | nothing at all |
-//! | `indexed` | no such file | nothing at all |
-//! | `unstaged` | no such file | nothing at all |
-//! | `edited` | no such file | nothing at all |
-//! | `untracked` | no such file | nothing at all |
-//! | `is_tracked` | not in the index | nothing at all, and `:0:<file> missing` |
-//! | `patch` | no difference | nothing at all |
-//! | `patch_of` | no difference | nothing at all |
-//! | `line_counts` | no such file | nothing at all |
-//! | `kinds` | no such file | nothing at all |
-//! | `raw_changes` | no difference | nothing at all |
-//! | `entry` | nothing at that path | nothing at all, and `<commit>:<file> missing` |
-//! | `root` | an empty commit | nothing at all |
-//! | `sizes` | an empty commit | nothing at all |
-//! | `content` | no such file | as for `entry` |
-//! | `setting` | not set | the empty line of `--default` |
+//! What the witness has to be depends on the kind of the "no":
+//! - a: how things stand to each other. Both were read.
+//! - b: whether there is an object the kernel knows from before. No witness is enough: `missing` is never a "no", it
+//!   is told as "was here, and Git does not find it now" ([`Ended::Lost`]).
+//! - c: whether there is something the kernel does not know. The commit `HEAD` is at could be read in the same
+//!   command (`HEAD` in the table); in a project without one it is proved first that there is none.
 //!
-//! "Nothing at all" is the only sign Git has for an empty list; there the first two carry it. The others (`top`,
-//! `head`, `common_ancestor`, `exclude_file`, `version`) can only say what is there.
+//! | question | the "no" it can give | kind | its sign | its witness |
+//! |---|---|---|---|---|
+//! | `place` | in no repository | c | the disk: no `.git` and no bare repository in the folder nor in any above it | each of these folders could be looked at |
+//! | `place` | no commit yet | c | `# branch.oid (initial)`, no line for the ref of the branch, and `<ref> missing` | the name of the branch could be read from `HEAD` |
+//! | `common_dir` | in no repository | c | the disk, as for `place` | as for `place` |
+//! | `in_work_tree` | not in a work tree | c | `false` | Git found the repository, or it fails |
+//! | `tip` | no such branch | c | no line for the name, and `<name> missing` | `HEAD` |
+//! | `contains` | not below | a | `1`, and the first common commit is another one or there is none | both commits: the common one was found from both, or all below both was counted |
+//! | `are_commits` | not all are commits | b | another id or another type; never `missing` | the object itself, of which Git printed the type |
+//! | `commit_of` | no such commit | c | `<name>^{commit} missing`, and no ref of that name; of an id another type, never `missing` | `HEAD`; of an id the object itself |
+//! | `between` | no commit between | a | nothing at all | both commits are walked from, or it fails |
+//! | `work_trees` | not registered | a | a list that begins with the main work tree, without it | the main work tree |
+//! | `status` | nothing to commit | a | the line of the branch, and nothing after it | the commit is compared with, or it fails |
+//! | `changed` | no such file | a | nothing at all | both commits are compared, or it fails |
+//! | `gone` | no such file | a | nothing at all | both commits are compared, or it fails |
+//! | `changed_on_the_way` | no such file | a | nothing at all | both commits are walked from, or it fails |
+//! | `touched` | no such file | a | nothing at all | both commits are walked from, or it fails |
+//! | `indexed` | no such file | a | nothing at all | the commit is compared with, or it fails |
+//! | `unstaged` | no such file | a | nothing at all | the index is read, or it fails |
+//! | `edited` | no such file | a | nothing at all | the commit is compared with, or it fails |
+//! | `untracked` | no such file | a | nothing at all | the index is read, or it fails |
+//! | `is_tracked` | not in the index | c | nothing at all, and `:0:<file> missing` | `HEAD` |
+//! | `patch` | no difference | a | nothing at all | the commit is compared with, or it fails |
+//! | `patch_of` | no difference | a | nothing at all | the commit is compared with, or it fails |
+//! | `line_counts` | no such file | a | nothing at all | the commit is compared with, or it fails |
+//! | `kinds` | no such file | a | nothing at all | the commit is compared with, or it fails |
+//! | `raw_changes` | no difference | a | nothing at all | both commits are compared, or it fails |
+//! | `entry` | nothing at that path | c | nothing at all, and `<commit>:<file> missing` | the commit that was asked about |
+//! | `root` | an empty commit | a | nothing at all | the commit is listed, or it fails |
+//! | `sizes` | an empty commit | a | nothing at all | the commit is listed, or it fails |
+//! | `content` | no such file | c | as for `entry` | as for `entry` |
+//! | `setting` | not set | c | the empty line of `--default` | the settings are read, or it fails |
+//!
+//! "Nothing at all" is the only sign Git has for an empty list; "or it fails" are commands that exit with another code
+//! when they cannot read that, which the tests prove with damaged repositories. The others (`top`, `head`,
+//! `common_ancestor`, `exclude_file`, `version`) can only say what is there.
 //!
 //! The fields of a raw result ([`Git`]) are private to `worktree.rs` and this file, so nobody else can read an
 //! exit code; `scripts/git-answers.test.mjs` guards what the compiler does not see. `worktree_answers_tests.rs`
@@ -68,6 +78,20 @@ pub struct NoAnswer {
 }
 
 impl NoAnswer {
+    /// An object the kernel has seen in this project is not found: that says something is wrong, not that it never was.
+    fn lost(id: &str, words: &str) -> NoAnswer {
+        let git = NoAnswer { ended: Ended::Exited, words: words.into() }.words_told();
+        let said = if git.is_empty() { git } else { format!("（git 的原话：{git}）") };
+        let id = id.get(..12).unwrap_or(id);
+        NoAnswer { ended: Ended::Lost, words: format!("提交 {id} 以前在这个项目里，现在 git 找不到了{said}") }
+    }
+
+    /// The line that says what went wrong; Git may put its remarks about the settings in front of it.
+    fn words_told(&self) -> String {
+        let line = self.words.lines().find(|l| is_error(l)).or(self.words.lines().next());
+        line.unwrap_or_default().trim().chars().take(200).collect()
+    }
+
     /// Git's own words in full, or what ended it.
     pub fn in_full(self) -> String {
         match self.ended {
@@ -78,8 +102,10 @@ impl NoAnswer {
 
     /// For the user, as part of a sentence.
     pub fn told(&self) -> String {
-        let words: String = self.words.lines().next().unwrap_or_default().trim().chars().take(200).collect();
-        if self.ended == Ended::Exited && !words.is_empty() {
+        let words = self.words_told();
+        if self.ended == Ended::Lost && !words.is_empty() {
+            words
+        } else if self.ended == Ended::Exited && !words.is_empty() {
             format!("git 报告了错误（{words}）")
         } else if self.ended == Ended::Unsure && !words.is_empty() {
             format!("{}（{words}）", self.ended.told())
@@ -121,6 +147,11 @@ impl Git {
 struct Heard {
     text: String,
     complaint: String,
+}
+
+/// Whether Git calls this line an error.
+pub(super) fn is_error(line: &str) -> bool {
+    line.starts_with("fatal:") || line.starts_with("error:")
 }
 
 /// It exited with 0 and what it printed cannot be read.
@@ -242,11 +273,18 @@ const NAMES: [&str; 7] = ["diff", "--no-ext-diff", "--no-textconv", "--name-only
 /// exit with 0. Of that and of line ends it would change it also remarks elsewhere, which is no complaint.
 pub(crate) const QUIET: [&str; 4] = ["-c", "core.warnAmbiguousRefs=false", "-c", "core.safecrlf=false"];
 
+/// The witness for what the kernel does not know: the commit the folder is at.
+const HEAD: &str = "HEAD^{commit}";
+
+/// The disk says that there is nothing; not that it could not be looked at.
+fn absent(path: &Path) -> bool {
+    path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// No `.git` and no bare repository in the folder nor in any above it. `false` also when the disk does not say.
 fn outside_of_git(cwd: &Path) -> bool {
-    let absent = |p: PathBuf| p.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     let Ok(real) = std::fs::canonicalize(cwd) else { return false };
-    real.ancestors().all(|dir| absent(dir.join(".git")) && (absent(dir.join("HEAD")) || absent(dir.join("objects"))))
+    real.ancestors().all(|dir| absent(&dir.join(".git")) && (absent(&dir.join("HEAD")) || absent(&dir.join("objects"))))
 }
 
 /// What is behind the line of the branch in a `git status --branch -z`. A Git that cannot read the branch prints
@@ -328,14 +366,83 @@ impl Answers {
     }
 
     /// `no`, if Git complained of nothing beside it. What it also says to a command that looks at nothing but the
-    /// folder and the settings is not about the question.
+    /// folder and the settings is not about the question. With objects borrowed from another repository it is: Git
+    /// then says at every command that it cannot find them.
     async fn no<T>(&self, cwd: &Path, heard: &Heard, no: T) -> Said<T> {
         if heard.complaint.is_empty() {
             return Ok(no);
         }
-        let always = self.anew(cwd, &["rev-parse", "--git-dir"]).await.map(|h| h.complaint).unwrap_or_default();
+        let always = match self.anew(cwd, &["rev-parse", "--git-dir", "--git-path", "objects/info/alternates"]).await {
+            Ok(always) if always.text.lines().last().is_some_and(|file| absent(&cwd.join(file))) => always.complaint,
+            Ok(_) | Err(_) => String::new(),
+        };
         let own: Vec<&str> = heard.complaint.lines().filter(|l| !always.lines().any(|a| a == *l)).collect();
         if own.is_empty() { Ok(no) } else { Err(NoAnswer { ended: Ended::Exited, words: own.join("\n") }) }
+    }
+
+    /// The type of each object, `None` where Git says "missing", which is no "no" yet.
+    async fn batch(&self, cwd: &Path, ids: &[&str]) -> Said<(Vec<Option<String>>, Heard)> {
+        let input = ids.iter().fold(String::new(), |all, id| all + id + "\n");
+        let out = self.raw(cwd, &["cat-file", "--batch-check=%(objecttype)"], Some(input.as_bytes())).await.heard()?;
+        let kind = |(printed, id): (&str, &&str)| match printed {
+            "commit" | "tree" | "blob" | "tag" => Ok(Some(printed.to_string())),
+            _ if printed.strip_prefix(*id) == Some(" missing") => Ok(None),
+            _ => Err(garbled(&out.text)),
+        };
+        if out.text.lines().count() != ids.len() {
+            return Err(garbled(&out.text));
+        }
+        let kinds = out.text.lines().zip(ids).map(kind).collect::<Said<Vec<_>>>()?;
+        Ok((kinds, out))
+    }
+
+    /// As [`Answers::batch`]: `None` is a "no", because `witness` was read by the same command.
+    async fn beside(&self, cwd: &Path, ids: &[&str], witness: &str) -> Said<Vec<Option<String>>> {
+        let (mut kinds, out) = self.batch(cwd, &[ids, &[witness]].concat()).await?;
+        let seen = kinds.pop().flatten();
+        if !kinds.contains(&None) {
+            return Ok(kinds);
+        }
+        self.no(cwd, &out, ()).await?;
+        if seen.as_deref() == Some("commit") || seen.is_none() && witness == HEAD && self.unborn(cwd).await? {
+            Ok(kinds)
+        } else {
+            Err(NoAnswer { ended: Ended::Exited, words: format!("{witness} missing") })
+        }
+    }
+
+    /// The commit a full ref is at by the list of refs. That it is not in it is no "no" yet.
+    async fn listed(&self, cwd: &Path, reference: &str) -> Said<(Option<String>, Heard)> {
+        // A ref Git cannot read is left out with a warning, and the exit code is 0.
+        let out = self.anew(cwd, &["for-each-ref", "--format=%(objectname) %(refname)", reference]).await?;
+        // The pattern also names what is below it.
+        let mut found = None;
+        for row in out.text.lines() {
+            match row.split_once(' ') {
+                Some((sha, name)) if is_id(sha) && name.starts_with("refs/") => found = found.or((name == reference).then_some(sha)),
+                _ => return Err(garbled(&out.text)),
+            }
+        }
+        Ok((found.map(str::to_string), out))
+    }
+
+    /// Whether the folder is on a branch that has no commit yet; `false` is not the opposite.
+    async fn unborn(&self, cwd: &Path) -> Said<bool> {
+        let told = self.anew(cwd, &["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=no"]).await?;
+        let branch = told.text.lines().find_map(|l| l.strip_prefix("# branch.head "));
+        // "(initial)" is also what it prints of a branch whose file is damaged: "(unknown)" is that one's name.
+        let named = branch.filter(|b| !["(unknown)", "(detached)"].contains(b));
+        let Some(branch) = named.filter(|_| told.text.lines().any(|l| l == "# branch.oid (initial)")) else { return Ok(false) };
+        let reference = format!("refs/heads/{branch}");
+        let (found, list) = self.listed(cwd, &reference).await?;
+        let (kinds, out) = self.batch(cwd, &[&reference]).await?;
+        if found.is_some() || kinds != [None] {
+            return Ok(false);
+        }
+        for heard in [&told, &list, &out] {
+            self.no(cwd, heard, ()).await?;
+        }
+        Ok(true)
     }
 
     /// What a command prints that has nothing to say when there is nothing.
@@ -376,14 +483,7 @@ impl Answers {
         if outside_of_git(cwd) {
             return Ok(Place::Nowhere);
         }
-        let told = self.anew(cwd, &["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=no"]).await?;
-        let branch = told.text.lines().find_map(|l| l.strip_prefix("# branch.head "));
-        // "(initial)" is also what it prints of a branch whose file is damaged: "(unknown)" is that one's name.
-        let named = branch.filter(|b| !["(unknown)", "(detached)"].contains(b));
-        match named.filter(|_| told.text.lines().any(|l| l == "# branch.oid (initial)")) {
-            Some(branch) if self.tip(cwd, &format!("refs/heads/{branch}")).await?.is_none() => self.no(cwd, &told, Place::Unborn).await,
-            _ => Err(silent),
-        }
+        if self.unborn(cwd).await? { Ok(Place::Unborn) } else { Err(silent) }
     }
 
     /// The common Git folder, `None` in no repository.
@@ -420,19 +520,10 @@ impl Answers {
 
     /// The commit a full ref (`refs/heads/…`) is at; `None` when there is no such ref.
     pub async fn tip(&self, cwd: &Path, reference: &str) -> Said<Option<String>> {
-        // A ref Git cannot read is left out with a warning, and the exit code is 0.
-        let out = self.anew(cwd, &["for-each-ref", "--format=%(objectname) %(refname)", reference]).await?;
-        // The pattern also names what is below it.
-        let mut found = None;
-        for row in out.text.lines() {
-            match row.split_once(' ') {
-                Some((sha, name)) if is_id(sha) && name.starts_with("refs/") => found = found.or((name == reference).then_some(sha)),
-                _ => return Err(garbled(&out.text)),
-            }
-        }
+        let (found, out) = self.listed(cwd, reference).await?;
         match found {
-            Some(sha) => Ok(Some(sha.into())),
-            None if self.object_types(cwd, &[reference]).await? == [None] => self.no(cwd, &out, None).await,
+            Some(sha) => Ok(Some(sha)),
+            None if self.beside(cwd, &[reference], HEAD).await? == [None] => self.no(cwd, &out, None).await,
             None => Err(garbled(&out.text)),
         }
     }
@@ -451,9 +542,33 @@ impl Answers {
                 self.keep(cwd, &args, &out);
                 Ok(true)
             }
-            "1" => self.no(cwd, &out, false).await,
+            // Also what it prints when a commit on the way cannot be read, without a word.
+            "1" => {
+                self.no(cwd, &out, ()).await?;
+                let below = self.apart(cwd, tip, commit).await?;
+                if below {
+                    self.keep(cwd, &args, &out);
+                }
+                Ok(below)
+            }
             _ => Err(garbled(&out.text)),
         }
+    }
+
+    /// [`Answers::contains`] by the first common commit, which is looked for from both sides.
+    async fn apart(&self, cwd: &Path, tip: &str, commit: &str) -> Said<bool> {
+        let silent = match self.anew(cwd, &["merge-base", tip, commit]).await {
+            Ok(met) if line(&met.text) == commit => return Ok(true),
+            Ok(met) if is_id(line(&met.text)) => return self.no(cwd, &met, false).await,
+            Ok(met) => return Err(garbled(&met.text)),
+            Err(silent) => silent,
+        };
+        if silent.ended != Ended::Exited {
+            return Err(silent);
+        }
+        // None in common, which it has no print for. Counting reads all there is below both.
+        let all = self.anew(cwd, &["rev-list", "--count", tip, commit, "--"]).await?;
+        if line(&all.text).parse::<u64>().is_ok_and(|n| n > 1) { self.no(cwd, &all, false).await } else { Err(garbled(&all.text)) }
     }
 
     /// Whether every one names a commit object by its full id. One command for all that were not confirmed yet.
@@ -484,28 +599,15 @@ impl Answers {
         if silent.ended != Ended::Exited {
             return Err(silent);
         }
-        // This one prints what is wrong: another type, or "missing"; of a damaged one it complains.
-        let kinds = self.object_types(cwd, &open.iter().map(|(sha, _)| *sha).collect::<Vec<_>>()).await?;
-        if kinds.iter().any(|kind| kind.as_deref() != Some("commit")) { Ok(false) } else { Err(silent) }
-    }
-
-    /// The type of each object, `None` where there is none.
-    pub async fn object_types(&self, cwd: &Path, ids: &[&str]) -> Said<Vec<Option<String>>> {
-        let input = ids.iter().fold(String::new(), |all, id| all + id + "\n");
-        let out = self.raw(cwd, &["cat-file", "--batch-check=%(objecttype)"], Some(input.as_bytes())).await.heard()?;
-        let kind = |(printed, id): (&str, &&str)| match printed {
-            "commit" | "tree" | "blob" | "tag" => Ok(Some(printed.to_string())),
-            _ if printed.strip_prefix(*id) == Some(" missing") => Ok(None),
-            _ => Err(garbled(&out.text)),
-        };
-        if out.text.lines().count() != ids.len() {
-            return Err(garbled(&out.text));
+        // This one prints what is wrong: another type, or "missing".
+        let (kinds, out) = self.batch(cwd, &open.iter().map(|(sha, _)| *sha).collect::<Vec<_>>()).await?;
+        if let Some(at) = kinds.iter().position(Option::is_none) {
+            return Err(NoAnswer::lost(open[at].0, if out.complaint.is_empty() { &silent.words } else { &out.complaint }));
         }
-        let kinds = out.text.lines().zip(ids).map(kind).collect::<Said<Vec<_>>>()?;
-        if kinds.contains(&None) { self.no(cwd, &out, kinds).await } else { Ok(kinds) }
+        if kinds.iter().any(|kind| kind.as_deref() != Some("commit")) { self.no(cwd, &out, false).await } else { Err(silent) }
     }
 
-    /// The commit a name stands for, `None` when there is none.
+    /// The commit a name stands for, `None` when there is none. An id is one the kernel has seen.
     pub async fn commit_of(&self, cwd: &Path, name: &str) -> Said<Option<String>> {
         let spec = format!("{name}^{{commit}}");
         let silent = match self.anew(cwd, &["rev-parse", "--verify", "--end-of-options", &spec]).await {
@@ -516,11 +618,16 @@ impl Answers {
         if silent.ended != Ended::Exited || name.contains(['\n', '\r']) {
             return Err(silent);
         }
-        if self.object_types(cwd, &[&spec]).await? != [None] {
-            return Err(silent);
-        }
         if is_id(name) {
-            return Ok(None);
+            let (kinds, out) = self.batch(cwd, &[name]).await?;
+            return match kinds[0].as_deref() {
+                Some("tree" | "blob") => self.no(cwd, &out, None).await,
+                Some(_) => Err(silent),
+                None => Err(NoAnswer::lost(name, if out.complaint.is_empty() { &silent.words } else { &out.complaint })),
+            };
+        }
+        if self.beside(cwd, &[&spec], HEAD).await? != [None] {
+            return Err(silent);
         }
         // Of a branch whose file is all zeros it also says "missing", and complains only here.
         let whole = |kind: &str| if name.starts_with("refs/") { name.to_string() } else { format!("refs/{kind}/{name}") };
@@ -626,7 +733,7 @@ impl Answers {
 
     /// The recorded files of the work tree that are not as in the commit it is at.
     pub async fn edited(&self, cwd: &Path) -> Said<Vec<String>> {
-        self.list(cwd, &["diff", "--name-only", "-z", "--no-renames", "HEAD", "--"]).await
+        self.list(cwd, &["diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--no-renames", "HEAD", "--"]).await
     }
 
     /// The files Git does not know and does not ignore.
@@ -638,7 +745,7 @@ impl Answers {
     pub async fn is_tracked(&self, cwd: &Path, file: &str) -> Said<bool> {
         let out = self.text(cwd, &["--literal-pathspecs", "ls-files", "-z", "--", file]).await?;
         match names(&out).as_slice() {
-            [] if self.object_types(cwd, &[&format!(":0:{file}")]).await? == [None] => Ok(false),
+            [] if self.beside(cwd, &[&format!(":0:{file}")], HEAD).await? == [None] => Ok(false),
             [one] if one == file => Ok(true),
             _ => Err(garbled(&out)),
         }
@@ -658,7 +765,8 @@ impl Answers {
 
     /// The same for one file, with its first `most` bytes at least.
     pub async fn patch_of(&self, cwd: &Path, file: &str) -> Said<String> {
-        let args = ["--literal-pathspecs", "diff", "--unified=3", "HEAD", "--", file];
+        let plain = ["--no-ext-diff", "--no-textconv", "--no-color", "--unified=3"];
+        let args = [&["--literal-pathspecs", "diff"][..], &plain, &["HEAD", "--", file]].concat();
         let out = self.raw(cwd, &args, None).await;
         // Cut off, it still came to its end.
         if out.code == Some(0) && !out.stdout.is_empty() {
@@ -670,7 +778,7 @@ impl Answers {
 
     /// `git diff --numstat -z HEAD`: lines added, lines deleted (`None` for a binary file) and the file.
     pub async fn line_counts(&self, cwd: &Path) -> Said<Vec<(Option<i64>, Option<i64>, String)>> {
-        let out = self.text(cwd, &["diff", "--no-renames", "--numstat", "-z", "HEAD"]).await?;
+        let out = self.text(cwd, &["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", "HEAD"]).await?;
         let row = |row: String| {
             let mut parts = row.splitn(3, '\t');
             let (Some(more), Some(less), Some(file)) = (parts.next(), parts.next(), parts.next()) else { return Err(garbled(&out)) };
@@ -681,7 +789,7 @@ impl Answers {
 
     /// `git diff --name-status -z HEAD`: the letter and the file.
     pub async fn kinds(&self, cwd: &Path) -> Said<HashMap<String, String>> {
-        let out = self.text(cwd, &["diff", "--no-renames", "--name-status", "-z", "HEAD"]).await?;
+        let out = self.text(cwd, &["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", "HEAD"]).await?;
         let fields = names(&out);
         if fields.len() % 2 == 1 {
             return Err(garbled(&out));
@@ -699,7 +807,7 @@ impl Answers {
     pub async fn entry(&self, cwd: &Path, commit: &str, file: &str) -> Said<Option<Entry>> {
         let out = self.text(cwd, &["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", file]).await?;
         let Some(row) = names(&out).into_iter().next() else {
-            let there = self.object_types(cwd, &[&format!("{commit}:{file}")]).await?;
+            let there = self.beside(cwd, &[&format!("{commit}:{file}")], &format!("{commit}^{{commit}}")).await?;
             return if there == [None] { Ok(None) } else { Err(garbled(&out)) };
         };
         let (facts, name) = row.split_once('\t').ok_or_else(|| garbled(&out))?;

@@ -41,6 +41,9 @@ const CODES = [
   { file: 'worktree.rs', has: 'd.code.is_none()', why: 'no exit code: it did not come to its own end' },
   { file: 'worktree.rs', has: 'done.code.filter(', why: 'kept only of a Git that came to its own end' },
   { file: 'worktree.rs', has: 'done.code, done.stderr', why: '`run_setup_commands`: told in a note of the work tree, about a command of the user\'s' },
+  { file: 'worktree.rs', has: 'fed && done.ok', why: 'more is needed than the exit code: it was given all of its input' },
+  { file: 'worktree.rs', has: 'if !list.ok', why: '`delete_branch`: nothing is deleted, and the caller gets this very end' },
+  { file: 'worktree_answers.rs', has: 'if self.ok { Ok(Heard', why: '`heard`: the one place where 0 makes an answer' },
   { file: 'worktree_answers.rs', has: 'out.stdout.len() > most', why: '`patch`: 0, and the text was too long to be kept' },
   { file: 'worktree_answers.rs', has: '!out.stdout.is_empty()', why: '`patch_of`: 0, and the text was cut' },
 ];
@@ -56,7 +59,7 @@ const LOOSE = [
   { file: 'orchestrator/receipt.rs', has: 'collect_files(', why: 'the silence is kept beside the empty list and fails the work' },
   { file: 'orchestrator/recovery.rs', has: '旧工作树不可核对', why: 'the row stays blocked and says that it could not be looked at' },
   { file: 'local/work.rs', has: '这个文件夹正在导入', why: 'the turn was waited for too long, nothing was asked; the planning says that it goes on with the copy as it is' },
-  { file: 'worktree_answers.rs', has: '"--git-dir"', why: '`no`: without an answer every complaint counts, and the "no" is none' },
+  { file: 'worktree_answers.rs', has: 'Ok(_) | Err(_) => String::new()', why: '`no`: without an answer every complaint counts, and the "no" is none' },
   { file: 'worktree.rs', has: '.exclude_file(', why: 'without the ignore rule the shared folders are listed, and left out by name' },
 ];
 
@@ -188,13 +191,13 @@ export function programNamed(file, text) {
     .map(m => `${file}:${line(code, m.index)}: git is started outside of process/git.rs: ${m[0]}`);
 }
 
-/** Rule 2c, inside of the module: an exit code is read in few places, and never judged elsewhere. */
+/** Rule 2c, inside of the module: an exit code, or that it was 0, is read in few places, and never judged elsewhere. */
 export function codesRead(file, text) {
   if (!MODULE.includes(file)) return [];
   const code = blank(text, true);
-  const found = /\.code\b|\bGit\s*\{[^{}]*\bcode\b(?!\s*:)[^{}]*\}\s*=/g;
+  const found = /\.code\b|\.ok\b(?!\s*\()|\bGit\s*\{[^{}]*\bcode\b(?!\s*:)[^{}]*\}\s*=/g;
   return [...code.matchAll(found)].filter(m => !allowed(CODES, file, text, m.index))
-    .map(m => `${file}:${line(code, m.index)}: an exit code is read: ${m[0]}`);
+    .map(m => `${file}:${line(code, m.index)}: how a Git ended is read: ${m[0]}`);
 }
 
 /** Functions whose error may be "no answer". */
@@ -217,11 +220,11 @@ export function silenceTaken(file, text, names) {
   const code = blank(text, true);
   const out = [];
   const call = new RegExp(`\\b(?:${[...names].join('|')})\\s*\\(`, 'g');
-  const swallow = /\.(?:ok|is_ok|is_err|unwrap_or_default)\(\)|\.(?:is_ok_and|is_err_and|unwrap_or|unwrap_or_else|map_or|map_or_else|or_else)\(|\blet Ok\(|\bmatches!\s*\(|\.await\s*[=!]=/;
+  const swallow = /\.(?:ok|is_ok|is_err|unwrap_or_default)\(\)|\.(?:is_ok_and|is_err_and|unwrap_or|unwrap_or_else|map_or|map_or_else|or_else)\(|\blet Ok\(|\blet Err\(\s*_|\bmatches!\s*\(|\.await\s*[=!]=/;
   // The same of the name an answer was given.
   const later = name => new RegExp(
     `(?<![\\w.])${name}\\s*(?:\\.as_ref\\(\\)\\s*|\\.clone\\(\\)\\s*)?(?:\\.(?:ok|is_ok|is_err|unwrap_or_default)\\(\\)|\\.(?:is_ok_and|is_err_and|unwrap_or|unwrap_or_else|map_or|map_or_else|or_else)\\(|[=!]=)`
-    + `|\\blet Ok\\([^=]*=\\s*&?${name}\\b|\\bmatches!\\s*\\(\\s*&?${name}\\b|[=!]=\\s*&?${name}\\b`, 'g');
+    + `|\\blet (?:Ok\\(|Err\\(\\s*_)[^=]*=\\s*&?${name}\\b|\\bmatches!\\s*\\(\\s*&?${name}\\b|[=!]=\\s*&?${name}\\b`, 'g');
   const seen = new Set();
   const report = (at, what) => {
     if (seen.has(line(code, at)) || allowed(LOOSE, file, text, at)) return;
@@ -295,4 +298,20 @@ test('no answer is never taken for one', () => {
   assert.ok(names.size > 40, [...names].join(' '));
   assert.deepEqual(touchesGit.flatMap(([f, t]) => silenceTaken(f, t, names)), []);
   assert.deepEqual(LOOSE.filter(e => !e.used || !e.why).map(e => `${e.file}: ${e.has}`), [], 'entries that name nothing any more, or no reason');
+});
+
+test('the guard sees what it is there for', () => {
+  const asks = 'pub async fn holds() -> Said<bool> { x }\n';
+  const outside = body => silenceTaken('orchestrator/delivery.rs', `async fn x(a: &Answers) -> bool { ${body} }`, new Set(['holds']));
+  assert.equal(answering([['worktree_answers.rs', asks]]).has('holds'), true);
+  for (const body of [
+    'if let Err(_) = holds(a).await { return false; } true',
+    'if let Err(_silent) = holds(a).await { return false; } true',
+    'let found = holds(a).await; if let Err(_) = found { return false; } true',
+    'let found = holds(a).await; if let Err(_) = &found { return false; } true',
+  ]) assert.equal(outside(body).length, 1, body);
+  assert.deepEqual(outside('if let Err(why) = holds(a).await { return told(why); } true'), []);
+  const inside = body => codesRead('worktree_answers.rs', `async fn x(&self) -> Said<bool> { let out = self.raw(c, &["rev-list", "a"], None).await; ${body} }`);
+  for (const body of ['if !out.ok { return Ok(false); } y', 'let went = out.ok; y', 'match out.code { _ => y }']) assert.equal(inside(body).length, 1, body);
+  assert.deepEqual(inside('out.heard().ok().map(y)'), []);
 });

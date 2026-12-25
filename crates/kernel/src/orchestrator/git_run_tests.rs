@@ -1010,8 +1010,9 @@ async fn a_work_tree_and_a_set_of_commits_take_one_command_each() {
         let (checked, asked) = during(assert_commits(&answers, &f.workspace, &[&f.initial, &"1".repeat(40)])).await;
         // The second one prints which of them is missing.
         assert_eq!((checked.is_err(), asked.len()), (true, 2));
+        // That it is not below is asked from both sides.
         let (checked, asked) = during(assert_ancestor(&answers, &f.workspace, &third, &f.initial)).await;
-        assert_eq!((checked.is_err(), asked.len()), (true, 1));
+        assert_eq!((checked.is_err(), asked.len()), (true, 2));
     }
 }
 
@@ -1024,8 +1025,8 @@ async fn a_warning_at_every_command_costs_one_question_beside_a_no() {
     let settings = util::test_dir("rc2a-warned-settings");
     std::fs::write(settings.join("none"), "").unwrap();
     std::fs::write(settings.join("warns"), "[core]\n\tfsyncMethod = no-such-method\n").unwrap();
-    let missing = "1".repeat(40);
-    for (shas, refused) in [(vec![f.initial.as_str()], false), (vec![&f.initial, &missing], true)] {
+    let tree = git(&f.workspace, &["rev-parse", "HEAD^{tree}"]).await.unwrap().trim().to_string();
+    for (shas, refused) in [(vec![f.initial.as_str()], false), (vec![&f.initial, &tree], true)] {
         let quiet = anew().under(&settings.join("none"));
         let (told, mut asked) = during(assert_commits(&quiet, &f.workspace, &shas)).await;
         assert_eq!(told.is_err(), refused);
@@ -1033,7 +1034,10 @@ async fn a_warning_at_every_command_costs_one_question_beside_a_no() {
         let (same, with_warning) = during(assert_commits(&warned, &f.workspace, &shas)).await;
         assert_eq!(same, told);
         if refused {
-            asked.push((f.workspace.clone(), vec!["rev-parse".into(), "--git-dir".into()]));
+            asked.push((
+                f.workspace.clone(),
+                ["rev-parse", "--git-dir", "--git-path", "objects/info/alternates"].map(String::from).to_vec(),
+            ));
         }
         assert_eq!(with_warning, asked);
     }

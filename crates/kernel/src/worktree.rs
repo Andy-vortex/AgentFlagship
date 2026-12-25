@@ -48,6 +48,8 @@ pub enum Ended {
     Unsure,
     /// It could not be started, or something else ended it.
     Broken,
+    /// It ran to its end and did not find an object that was in the project before.
+    Lost,
 }
 
 impl Ended {
@@ -77,6 +79,7 @@ impl Ended {
             Ended::Missing => "电脑上没有找到 git",
             Ended::Unsure => "没能确认 git 在不在",
             Ended::Broken => "git 没能正常运行",
+            Ended::Lost => "以前在这个项目里的提交，现在 git 找不到了",
         }
     }
 }
@@ -126,9 +129,12 @@ impl Git {
     /// Whether the work was done; if not, why. A failure says nothing about the repository: some of the work
     /// may have been done.
     pub fn done(self) -> Result<(), NoAnswer> {
-        // A merge says on its standard output what is in conflict.
-        let said = self.stdout.lines().find(|l| l.starts_with("CONFLICT")).unwrap_or_default().to_string();
-        self.printed().map(drop).map_err(|why| if why.words.is_empty() { NoAnswer { words: said, ..why } } else { why })
+        // A merge says on its standard output what is in conflict; what is beside it may be a remark of every command.
+        let said = self.stdout.lines().find(|l| l.starts_with("CONFLICT")).map(str::to_string);
+        self.printed().map(drop).map_err(|why| match said {
+            Some(words) if !why.words.lines().any(answers::is_error) => NoAnswer { words, ..why },
+            _ => why,
+        })
     }
 }
 
