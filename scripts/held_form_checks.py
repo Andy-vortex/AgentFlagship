@@ -183,7 +183,12 @@ def check_waiting(page, keys, test_id, ready, shot):
     shot(f'{test_id}-arrived')
     for route in others:
         route.fulfill(status=500, content_type='application/json', body='{"error":"boom"}')
-    expect(part('late')).to_contain_text('没有送到')
+        route.request.response().finished()
+    keys.frames()
+    # The same line, asked for again: it is there, so what became of the second time is not told as "not there".
+    expect(part('late')).to_have_count(0)
+    expect(part('error')).to_have_count(0)
+    expect(part('arrived')).to_contain_text('已经交到成员手里了')
     expect(field).to_have_value('新写的')
     field.fill('')
     page.unroute(path, answers.hear)
@@ -396,7 +401,10 @@ def check_live_injection(browser, start, out):
         page.on('websocket', opened)
 
     def echoed(line):
-        return ''.join(f['data'] for f in frames if f.get('type') == 'PTY_DATA').count('stub-echo:' + line)
+        # A Windows console draws the whole screen again (from "home") when its size changes: what counts is what stands
+        # on the screen, and nothing has scrolled off it here.
+        said = ''.join(f['data'] for f in frames if f.get('type') == 'PTY_DATA')
+        return said.split('\x1b[H')[-1].count('stub-echo:' + line)
 
     def heard(line):
         while not echoed(line):
