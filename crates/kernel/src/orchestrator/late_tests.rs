@@ -75,6 +75,7 @@ impl Fixture {
             abort,
             candidate_sha: String::new(),
             disable_prerequisites: false,
+            stops: Default::default(),
         };
         let run: RunRef = Arc::new(Mutex::new(run));
         self.state.orchestrator.registry().insert(run.clone(), |order| RunCtl::new(RUN, &self.session, tx, order)).unwrap();

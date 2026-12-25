@@ -292,6 +292,40 @@ async fn a_stop_during_a_merge_that_fails_holds() {
     assert!(!b.merged());
 }
 
+/// The merge cannot be recorded, so there is none; a stop that came while it was tried holds.
+#[tokio::test]
+async fn a_stop_while_the_merge_cannot_be_recorded_holds() {
+    for stop in [false, true] {
+        let mut b = Bench::new(&format!("ab-unrecorded-{stop}")).await;
+        let sha = b.deliver().await;
+        let refuse = "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.app_settings \
+                      WHEN json_extract(NEW.value_json, '$.phase') = 'PUBLISHING' BEGIN SELECT RAISE(ABORT, 'refused'); END";
+        b.state.db.call(move |conn| Ok(conn.execute_batch(refuse)?)).await.unwrap();
+        // The database answers nothing until the stop is there.
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        let db = b.state.clone();
+        let held = tokio::spawn(async move {
+            let job = move |_: &mut rusqlite::Connection| {
+                let _ = wait.recv();
+                Ok(())
+            };
+            db.db.call(job).await
+        });
+        tokio::task::yield_now().await;
+        let work = merging(&b, &sha).await;
+        if stop {
+            assert_eq!(b.ctl.stops.stop(), Phase::Landing { wanted: true });
+        }
+        go_on.send(()).unwrap();
+        held.await.unwrap().unwrap();
+        let (phase, keep, told) = soon("the merge", work).await.unwrap();
+        let begins = if stop { "本轮已取消，未合入。" } else { "主控验收通过，尚未合入。" };
+        assert_eq!((phase, keep), (if stop { "INTERRUPTED" } else { "REVIEWED" }, true));
+        assert!(told.starts_with(begins) && told.contains("没法先记下这次合入"), "{told}");
+        assert_eq!((b.merged(), b.run.lock().await.cancelled), (false, stop));
+    }
+}
+
 // The merge goes through and Git answers nothing after it (its own hook takes HEAD away): nobody can say
 // that the run was stopped.
 #[tokio::test]
