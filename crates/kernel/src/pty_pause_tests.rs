@@ -456,3 +456,28 @@ async fn a_member_of_whom_a_part_stands_is_ended_without_letting_it_go_on() {
     assert!(!output(&seen, "partly").contains("left:SIG"), "{}", output(&seen, "partly"));
     assert_eq!(manager.partly_paused("partly"), None);
 }
+
+/// The same for one of the system's own programs in a session of its own, whose environment macOS withholds with System
+/// Integrity Protection on: descent finds it, for the pause, the resume and the end. `sleep` ends on its own at some time.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_setsid_system_program_stands_and_goes_on_and_ends_with_its_member() {
+    const SCRIPT: &str = "const c=require('child_process').spawn('/bin/sleep',['300'],{detached:true,stdio:'ignore'});\
+                          console.log('pid:'+c.pid+':ready');setInterval(()=>{},1000)";
+    let (manager, seen, _, _) = manager();
+    let (_, _watched) = manager.create_watched(node("system", SCRIPT, &[])).unwrap();
+    assert!(wait_for_output(&seen, "system", ":ready").await, "{}", output(&seen, "system"));
+    let told = output(&seen, "system");
+    let pid: u32 = told.split(':').nth(1).unwrap().parse().unwrap();
+    let id = contain::posix::identity_of(pid).unwrap().expect("it runs");
+    let tracked = Tracked::take(&[pid]);
+    let stands = || contain::posix::standing_of(&[id]).unwrap() == [pid];
+    let paused = (manager.pause("system"), stands());
+    let resumed = (manager.resume("system"), stands());
+    let again = (manager.pause("system"), stands());
+    let exit = manager.stop("system").await;
+    let survivors = survivors_at_exit(&tracked).await;
+    tracked.end();
+    assert_eq!((paused, resumed, again), ((Halted::Done, true), (Halted::Done, false), (Halted::Done, true)));
+    assert!(survivors.is_empty(), "alive after the end: {survivors:?}; {exit:?}");
+}
