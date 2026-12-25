@@ -315,6 +315,59 @@ async fn a_planning_that_is_stopped_while_the_database_is_busy_ends() {
     o.end().await;
 }
 
+/// A plan, or another version of one, that the database did not take in time: the user is told that it is
+/// kept, and it comes by itself, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_waits_for_a_plan_that_is_stored_late_is_told_that_it_is_kept() {
+    let soon = std::time::Duration::from_secs(60);
+    for again in [false, true] {
+        let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let mut reply = plan("codex");
+        reply.gate = Some(gate.clone());
+        let o = Office::new("api_boss", vec![reply]).await;
+        let old = if again { Some(o.card(json!({})).await) } else { None };
+        o.state.db.call(|conn| Ok(conn.busy_timeout(std::time::Duration::ZERO)?)).await.unwrap();
+        let data = o.state.data_dir.clone();
+        let meanwhile = async {
+            while o.asked().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let other = crate::db::open_database(&data).unwrap().conn;
+            other.busy_timeout(soon).unwrap();
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            gate.add_permits(1);
+            other
+        };
+        let asking = async {
+            match &old {
+                Some(card) => o.revise(card).await.1["error"].as_str().unwrap_or_default().to_string(),
+                None => o.say(GOAL).await.unwrap_err(),
+            }
+        };
+        let both = async { tokio::join!(asking, meanwhile) };
+        let (told, other) = tokio::time::timeout(soon, both).await.expect("the planning does not end");
+        assert!(told.starts_with("方案已经做好，也保住了。") && told.contains("不用重新规划") && !told.contains("内核"), "{again}: {told}");
+        let fresh = async || {
+            let cards = o.cards().await;
+            cards
+                .into_iter()
+                .filter(|c| old.as_ref().is_none_or(|old| c["id"] != old["id"]))
+                .filter(|c| c["planPayload"].is_object())
+                .count()
+        };
+        assert_eq!(fresh().await, 0, "{again}: the lock was not held");
+        other.execute_batch("COMMIT").unwrap();
+        let gone = async {
+            while std::fs::read_dir(data.join("late-verdicts")).unwrap().count() > 0 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(soon, gone).await.expect("the plan is not stored");
+        assert_eq!(fresh().await, 1, "{again}: what was told is not true");
+        o.end().await;
+    }
+}
+
 // ---- the routes ----
 
 #[tokio::test(flavor = "multi_thread")]

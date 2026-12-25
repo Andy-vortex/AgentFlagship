@@ -284,7 +284,7 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| {
         if crate::db::busy::is_busy(&error) {
-            ApiError::internal("数据库正被别的程序占着，稍后再打开。你的数据没有损坏。")
+            ApiError::from(error).retold("数据库正被别的程序占着，稍后再打开。你的数据没有损坏。", "DATABASE_BUSY")
         } else {
             error.into()
         }

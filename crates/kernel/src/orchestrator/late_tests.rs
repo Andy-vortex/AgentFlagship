@@ -206,7 +206,7 @@ async fn an_end_that_is_stored_on_another_try_goes_on_as_usual() {
     let mut f = Fixture::new("late-now").await;
     let (message, planned) = f.keep().await.unwrap();
     assert_eq!((f.said().await, planned, f.files()), (vec![message["id"].clone()], false, 0));
-    assert_eq!(f.told()[0], message, "told and stored are the same message");
+    assert_eq!(f.told(), Vec::<Value>::new(), "the caller tells it, when the candidate is put away");
     assert_eq!(f.run().await["phase"], "PUBLISHED");
 }
 
@@ -310,6 +310,36 @@ async fn an_end_the_database_refuses_is_left_and_stops_nothing() {
     f.state.db.call(|conn| Ok(conn.execute_batch("DROP TRIGGER refuse")?)).await.unwrap();
     f.until_no_file().await;
     assert_eq!((f.said().await.len(), f.run().await["phase"].clone()), (1, json!("PUBLISHED")));
+}
+
+/// A start that cannot mark the interrupted runs says why, in words for the user.
+#[tokio::test(start_paused = true)]
+async fn a_start_that_finds_the_database_busy_says_so() {
+    let f = Fixture::new("late-start-busy").await;
+    let _writer = f.writer();
+    let error = at_start(&f.data, &f.state.db).await.err().expect("the lock is taken");
+    assert_eq!(error.message, "数据库正被别的程序占着，稍后再打开。你的数据没有损坏。");
+    assert!(format!("{error:?}").contains("locked"), "the log says what SQLite said");
+}
+
+/// The note that a run is stored from a snapshot is never there without the run.
+#[tokio::test(start_paused = true)]
+async fn a_run_is_stored_with_its_marks_or_not_at_all() {
+    let f = Fixture::new("late-whole").await;
+    let before = f.run().await;
+    let mut next = before.clone();
+    next["phase"] = json!("BLOCKED");
+    next[STAMP] = json!(["kernel", 7]);
+    let snapshot = next.clone();
+    let failed = f.state.db.call(move |conn| {
+        // The last thing that is written of it.
+        conn.execute_batch("CREATE TEMP TRIGGER no BEFORE INSERT ON delivery_events BEGIN SELECT RAISE(ABORT, 'no'); END")?;
+        let failed = runs::save_run(conn, RUN, &next).is_err();
+        conn.execute_batch("DROP TRIGGER no")?;
+        Ok((failed, Marks::read(conn, RUN)?.hold(&snapshot)))
+    });
+    assert_eq!(failed.await.unwrap(), (true, false), "refused, and not noted as stored");
+    assert_eq!(f.run().await, before);
 }
 
 /// Neither the database nor the disk takes it: the user is told so, with the verdict's own words.

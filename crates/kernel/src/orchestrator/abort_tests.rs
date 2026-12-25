@@ -215,6 +215,7 @@ async fn a_run_is_not_continued_while_a_result_of_it_waits_for_the_database() {
         let refused = f.click("publish").await.unwrap_err();
         assert_eq!(card["reason"], refused.message.as_str());
         assert!(refused.message.contains(why) && refused.message.contains(RUN), "{}", refused.message);
+        assert!(refused.message.contains("“保留现场并结束”"), "{}", refused.message);
         assert_eq!((f.run(RUN).await, contents(&f.user)), before);
     }
     std::fs::remove_file(&file).unwrap();

@@ -124,7 +124,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `git_run.rs` | `pty/run-integration.ts` | the candidate branch and work tree, staging an attempt, publishing (fast-forward only), target checks, recovery reconnection |
 | `orphans.rs` | (none; open-questions.md item 26) | at start, removes `agentoffice-run-*` candidate folders whose repository was deleted and that no run names |
 | `late.rs` | (none) | paid results (run ends, deliveries, reviews, plans, answers, usage): each is put down in a file under `<data>/late-verdicts` before the database is waited for, stored by a task no caller can cancel (retried with growing pauses while the write lock is taken, and at the next start), and the file goes once it is stored; stored once and never over something newer, however often a file is read and by whichever kernel: what is stored is noted in the same transaction (`app_settings`, `late_marks:<run>`); the user's stop, which goes the same way and before any plan of its session; why a run at rest cannot go on (`held_up`); the order of a start's clean-up |
-| `finish.rs` | `ops-scheduling.ts` `finishManagedRun`, `requeueReviewedTasks` | the end of a run: feedback message, merge result, session completion |
+| `finish.rs` | `ops-scheduling.ts` `finishManagedRun`, `requeueReviewedTasks` | the end of a run: feedback message, merge result, session completion; the verdict is stored through `late::keep`, so a busy database does not lose it |
 | `batch_review.rs` | `ops-scheduling.ts` | preflight, coverage, the consent gate, trusted checks and the supervisor review of a candidate |
 | `review.rs` | `run-review.ts`, `coverage.ts` | the review prompt and its validation, trusted checks with bounded output, the review diff |
 | `delivery.rs` | `delivery.ts`, `quality.ts` | delivery receipts (`projectDelivery`, `liveDelivery`), quality report, project insights |
@@ -160,7 +160,7 @@ Managed run phases (`managed_runs.state_json.phase`) and how each is written:
 | `RUNNING` ─▶ `REVIEWING` ─▶ `REVIEWED`/`BLOCKED`/`NEEDS_REWORK` | snapshot with review facts | snapshot merge; repeatable |
 | `NEEDS_REWORK` ─▶ `RUNNING` | attempts invalidated, tasks pending again | snapshot merge; repeatable |
 | `REVIEWED` ─▶ `PUBLISHING` ─▶ `PUBLISHED`/`NO_CHANGES` | snapshot, then `git merge --ff-only`, then snapshot | the merge is checked against the recorded intent, so a repeat finds it landed; an intent that cannot be recorded means no merge |
-| finish | feedback message + `feedbackId` + settled | one transaction |
+| finish | feedback message + `feedbackId` + settled | in a file first (`late.rs`), then one transaction; stored once, however late |
 | start-up: `PREPARING`/`RUNNING`/`REVIEWING`/`PUBLISHING` ─▶ `INTERRUPTED` | runs, their open threads `FAILED`, one system message per run | one transaction |
 | recovery claim (`resume`/`end`/`dismiss`/`reassign`/`publish`) | idempotency key + changed snapshot | one transaction |
 | settle a landed result | feedback message + phase + `settled` | one transaction, guarded by the run's revision |

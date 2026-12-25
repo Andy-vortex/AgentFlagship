@@ -396,6 +396,70 @@ fn another_kernel_reads_every_kind_of_file_again() {
     }
 }
 
+/// The file of an end could not be removed, and the run is taken up again, by the same kernel or the next
+/// one: what is paid for then is stored, though it comes into the file of an end that is stored already.
+#[test]
+fn what_is_paid_for_after_an_end_whose_file_stays_is_stored() {
+    async fn goes_on(mut p: Played, end: &[u8], what: &str) {
+        p.run.lock().await.evidence.insert("feedbackId".into(), json!(""));
+        p.work().await;
+        fs::create_dir_all(p.f.data.join(DIR)).unwrap();
+        fs::write(file_named(&p.f.data, RUN), end).unwrap();
+        p.review().await;
+        let run = p.f.run().await;
+        assert!(ids(&run, "calls").contains(&"r2".to_string()), "{what}: the paid review is not in the database: {run}");
+        assert_eq!((&run["phase"], &run["feedbackId"]), (&json!("REVIEWING"), &json!("")), "{what}");
+        assert_eq!((p.f.said().await.len(), p.f.files()), (1, 0), "{what}: the end was said again");
+        let files = std::mem::take(&mut p.files);
+        p.f.nothing_new(&files, what).await;
+    }
+    for same in [true, false] {
+        let data = Arc::new(util::test_dir("late-end-stays"));
+        let left = kernel(async {
+            let mut p = Played::new(Fixture::on(data.clone()).await).await;
+            p.end().await;
+            let end = p.files[0].clone();
+            if same {
+                goes_on(p, &end, "the same kernel").await;
+                return None;
+            }
+            Some((p.f.session.clone(), end))
+        });
+        let Some((session, end)) = left else { continue };
+        kernel(async {
+            let f = Fixture::again(data.clone(), session).await;
+            let run = f.at_work();
+            {
+                let mut run = run.lock().await;
+                run.finalizing = true;
+                run.threads = vec![("core".into(), "t1".into())];
+                run.thread_ids = vec!["t1".into()];
+            }
+            goes_on(Played { f, run, attempt: 1, files: vec![] }, &end, "the next kernel").await;
+        });
+    }
+}
+
+/// Nothing of the kernel that left a file ever got into the database, and the stored run has done more: the
+/// file adds what was paid for, and takes nothing back.
+#[tokio::test(start_paused = true)]
+async fn a_file_of_a_kernel_the_run_does_not_know_takes_nothing_back() {
+    let f = Fixture::new("late-unknown").await;
+    let mut now = f.run().await;
+    now[STAMP] = json!(["known", 3]);
+    now["calls"] = json!([{"id": "ours"}]);
+    now["candidateSha"] = json!("sha2");
+    let mut snapshot = now.clone();
+    f.state.db.call(move |conn| runs::save_run(conn, RUN, &now)).await.unwrap();
+    snapshot[STAMP] = json!(["unknown", 9]);
+    snapshot["calls"] = json!([{"id": "theirs"}]);
+    snapshot["candidateSha"] = json!("sha1");
+    keep_file(&f.data, &Record::Run { run_id: RUN.into(), snapshot, message: None, threads: vec![] });
+    assert_eq!(replay(&f.data, &f.state.db).await.0, 1);
+    let run = f.run().await;
+    assert_eq!((ids(&run, "calls"), &run["candidateSha"]), (vec!["ours".to_string(), "theirs".into()], &json!("sha2")), "{run}");
+}
+
 // ---- a run held up by a file ----
 
 /// The words and the refusal are one answer: a result that waits, a file that cannot be read, one that has
@@ -403,20 +467,20 @@ fn another_kernel_reads_every_kind_of_file_again() {
 #[tokio::test(start_paused = true)]
 async fn a_run_is_held_up_by_what_is_really_there() {
     let f = Fixture::new("late-held-up").await;
-    assert_eq!(held_up(&f.state, RUN).await, None);
+    assert_eq!(held_up(&f.state, RUN, "这样收场。").await, None);
     let end = f.end().await;
     let writer = f.writer();
     keep_file(&f.data, &end);
-    let why = held_up(&f.state, RUN).await.unwrap();
-    assert!(why.contains(RUN) && why.contains("等着存进数据库") && why.contains("结束"), "{why}");
+    let why = held_up(&f.state, RUN, "这样收场。").await.unwrap();
+    assert!(why.contains(RUN) && why.contains("等着存进数据库") && why.ends_with("这样收场。"), "{why}");
     writer.execute_batch("COMMIT").unwrap();
     // Stored, and the file could not be removed.
     let stored = end.clone();
     f.state.db.call(move |conn| put(conn, &stored)).await.unwrap();
-    assert_eq!((held_up(&f.state, RUN).await, f.files()), (None, 1));
+    assert_eq!((held_up(&f.state, RUN, "这样收场。").await, f.files()), (None, 1));
     fs::write(file_of(&f.data, &end), "{\"kind\":\"run\"").unwrap();
-    let why = held_up(&f.state, RUN).await.unwrap();
-    assert!(why.contains(RUN) && why.contains("补记读不了") && why.contains("结束"), "{why}");
+    let why = held_up(&f.state, RUN, "这样收场。").await.unwrap();
+    assert!(why.contains(RUN) && why.contains("补记读不了") && why.ends_with("这样收场。"), "{why}");
     assert!(!why.contains("数据库") && !why.contains("稍后"), "{why}");
 }
 

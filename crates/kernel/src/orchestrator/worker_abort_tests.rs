@@ -431,7 +431,7 @@ async fn a_delivery_that_waits_for_the_database_is_not_taken_for_a_failure() {
     dispatch::worker_ended(&b.state, &b.run, "task1".into()).await;
     assert_ne!(b.thread().await["status"], "DONE", "the lock was not held");
     assert_eq!(b.run.lock().await.states["task1"], TaskState::Done, "a delivery was taken for a failure");
-    assert!(late::held_up(&b.state, &b.rid).await.is_some());
+    assert!(late::held_up(&b.state, &b.rid, "").await.is_some());
     let receipt = late::waiting_receipt(&b.state, &b.rid, &b.tid).await.unwrap();
     assert_eq!(receipt["status"], "PASSED");
 
@@ -455,6 +455,68 @@ async fn a_delivery_that_waits_for_the_database_is_not_taken_for_a_failure() {
     soon("the run's end", finish(&b.state, b.run.clone())).await;
     let run = b.stored().await;
     assert!(!run["summary"].as_str().unwrap().contains("未交付"), "{run}");
+}
+
+/// The write lock is taken when the run ends, for a moment or for longer than anybody waits: the verdict is
+/// in a file before that, is told once, is stored once, and what stays of its file changes nothing.
+#[tokio::test]
+async fn the_verdict_of_a_run_that_ends_while_the_database_is_busy_is_kept() {
+    for gives_up in [false, true] {
+        let mut b = Bench::new("ab-verdict").await;
+        b.deliver().await;
+        b.run.lock().await.finalizing = false;
+        let mut events = b.state.hub.tap_for_test();
+        let mut told = move || {
+            let all = std::iter::from_fn(|| events.try_recv().ok()).filter(|e| e["type"] == "MESSAGE_ADDED");
+            all.map(|e| e["message"].clone()).filter(|m| m["type"] == "EXECUTION_FEEDBACK").collect::<Vec<_>>()
+        };
+        let file = late::file_named(&b.state.data_dir, &b.rid);
+        let writer = b.locked().await;
+        let meanwhile = async {
+            let verdict = loop {
+                if let Ok(bytes) = std::fs::read(&file)
+                    && bytes.windows(20).any(|w| w == b"\"EXECUTION_FEEDBACK\"")
+                {
+                    break bytes;
+                }
+                tokio::task::yield_now().await;
+            };
+            if !gives_up {
+                writer.execute_batch("COMMIT").unwrap();
+            }
+            verdict
+        };
+        let ending = async { tokio::join!(finish(&b.state, b.run.clone()), meanwhile) };
+        let ((), verdict) = soon("the end of the run", ending).await;
+        assert!(b.ctl.feedback.load(Ordering::SeqCst) && b.run.lock().await.feedback_emitted, "the run is not given back");
+        let first = told();
+        assert_eq!(first.len(), 1, "{gives_up}: told once: {first:?}");
+        assert_eq!(b.stored().await["feedbackId"] == first[0]["id"], !gives_up, "{gives_up}: the lock was not held");
+        if gives_up {
+            assert!(late::held_up(&b.state, &b.rid, "").await.is_some());
+            writer.execute_batch("COMMIT").unwrap();
+        }
+        soon("the verdict in the database", async {
+            while file.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let sid = b.sid.clone();
+        let said = async || {
+            let sid = sid.clone();
+            let all = b.state.db.call(move |conn| crate::repo::list_messages(conn, &sid)).await.unwrap();
+            all.into_iter().filter(|m| m["type"] == "EXECUTION_FEEDBACK").map(|m| m["id"].clone()).collect::<Vec<_>>()
+        };
+        let run = b.stored().await;
+        assert_eq!((said().await, &run["feedbackId"]), (vec![first[0]["id"].clone()], &first[0]["id"]), "{gives_up}: {run}");
+        assert_eq!((&run["phase"], &run["settled"]), (&json!("BLOCKED"), &json!(true)), "{gives_up}: {run}");
+        // The next start finds the file again.
+        std::fs::write(&file, verdict).unwrap();
+        late::at_start(&b.state.data_dir, &b.state.db).await.unwrap();
+        assert!(!file.exists());
+        assert_eq!((b.stored().await, said().await.len()), (run, 1), "{gives_up}: read again, it changed something");
+    }
 }
 
 // The merge goes through and Git answers nothing after it (its own hook takes HEAD away): nobody can say

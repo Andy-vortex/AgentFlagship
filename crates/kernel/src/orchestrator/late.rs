@@ -321,8 +321,9 @@ fn missing(conn: &Connection, run_id: &str, snapshot: &Value, message: Option<&V
     }
     let at_work = at_work(&now);
     let (held, behind) = (marks.hold(snapshot), behind(&marks, &now, snapshot));
-    let end = match message {
-        Some(end) if now["feedbackId"] == end["id"] || end["id"].as_str().is_some_and(|id| marks.has(id)) => return Ok(out),
+    // An end that is stored already says nothing of the rest: when its file stayed, what the run has done
+    // and paid for since came into the same one.
+    let end = match message.filter(|end| now["feedbackId"] != end["id"] && !end["id"].as_str().is_some_and(|id| marks.has(id))) {
         Some(_) if !at_work => {
             out.dropped = Some("运行已经结束了");
             None
@@ -733,12 +734,12 @@ fn dropped(record: &Record, why: &str) {
 /// Why a run at rest cannot go on, in the words the user reads; `None` when it can. A result of it may still
 /// be on its way into the database, and going on from what is stored would have the same work done, and
 /// paid, again. This one answer decides which actions are offered, which are refused, and what is said.
-pub async fn held_up(state: &Shared, run_id: &str) -> Option<String> {
+pub async fn held_up(state: &Shared, run_id: &str, way_out: &str) -> Option<String> {
     let path = file_named(&state.data_dir, run_id);
     let Some(record) = read(&path) else {
         return path.exists().then(|| {
             format!(
-                "这一轮（{run_id}）有一份补记读不了：文件坏了，或者正被别的程序打开着。里面可能有已经做完的结果，所以不能接着做，免得重做一遍。可以点“结束”来收掉这一轮。"
+                "这一轮（{run_id}）有一份补记读不了：文件坏了，或者正被别的程序打开着。里面可能有已经做完的结果，所以不能接着做，免得重做一遍。{way_out}"
             )
         });
     };
@@ -747,7 +748,7 @@ pub async fn held_up(state: &Shared, run_id: &str) -> Option<String> {
         return None;
     }
     Some(format!(
-        "这一轮（{run_id}）还有做完的结果在等着存进数据库，多半是数据库正被别的程序占着；程序会自己接着试。存好之前不能继续，免得重做一遍。不想等的话，可以点“结束”。"
+        "这一轮（{run_id}）还有做完的结果在等着存进数据库，多半是数据库正被别的程序占着；程序会自己接着试。存好之前不能继续，免得重做一遍。{way_out}"
     ))
 }
 
@@ -884,13 +885,15 @@ where
     if let Record::Plan { stopped, .. } = &mut record {
         *stopped |= super::stopping::overtaken(state);
     }
+    // The file may add the end of an earlier attempt, which the user knows.
+    let verdict = if let Record::Run { message, .. } = &record { message.clone() } else { None };
     let (record, placed) = put_down(&state.data_dir, record);
     let kept = placed.map(Kept::File).unwrap_or_else(|error| {
         logging::error("REVIEW", "没能把结果先存成文件", json!({ "record": name_of(&record), "error": error.to_string() }));
         Kept::Memory(Box::new(record.clone()), error)
     });
     let (tell, told) = tokio::sync::oneshot::channel();
-    (carry(state.clone(), record, kept, job, tell), told)
+    (carry(state.clone(), record, verdict, kept, job, tell), told)
 }
 
 /// Where a record is until the database takes it.
@@ -917,9 +920,25 @@ impl Kept {
     }
 }
 
+/// What a user who waits for a plan or an answer reads when it is not stored in time. It is not lost, and
+/// asking again would have it paid twice.
+fn not_yet(record: &Record, on_disk: bool, error: ApiError) -> ApiError {
+    let (what, later) = match record {
+        Record::Plan { .. } => ("方案已经做好", "方案卡片会自己出现，不用重新规划"),
+        Record::Answer { .. } => ("回答已经写好", "回答会自己出现，不用再问一遍"),
+        _ => return error,
+    };
+    let message = if on_disk {
+        format!("{what}，也保住了。数据库现在写不进去，多半是正被别的程序占着；等它空出来，{later}。")
+    } else {
+        format!("{what}，但数据库和磁盘现在都写不进去。程序开着的时候会继续试，请先别关；写得进去以后，{later}。")
+    };
+    error.retold(message, "STORED_LATER")
+}
+
 /// Neither the disk nor the database took the end of a run: the user is told so.
-fn kept_nowhere(state: &Shared, record: &Record, error: &io::Error) {
-    if let Record::Run { message: Some(message), .. } = record {
+fn kept_nowhere(state: &Shared, verdict: Option<&Value>, error: &io::Error) {
+    if let Some(message) = verdict {
         let said = message["content"].as_str().unwrap_or_default();
         let told = format!(
             "这一轮的结论没能保存：数据库和磁盘现在都写不进去（{error}）。程序开着的时候会继续试；要是在这之前关掉了程序，请以下面的原话为准。\n\n{said}"
@@ -930,10 +949,16 @@ fn kept_nowhere(state: &Shared, record: &Record, error: &io::Error) {
     }
 }
 
-/// Stores `record`, tells the caller how the first seconds went, and does not end before it is stored or
-/// the kernel ends.
-async fn carry<T, F>(state: Shared, record: Record, kept: Kept, job: F, tell: tokio::sync::oneshot::Sender<ApiResult<T>>)
-where
+/// Stores `record` and does not end before it is stored or the kernel ends. After the first seconds it tells
+/// the caller how they went, and the user the `verdict` in it, if that is not stored by then.
+async fn carry<T, F>(
+    state: Shared,
+    record: Record,
+    verdict: Option<Value>,
+    kept: Kept,
+    job: F,
+    tell: tokio::sync::oneshot::Sender<ApiResult<T>>,
+) where
     T: Send + 'static,
     F: Fn(&Transaction, &Record) -> ApiResult<T> + Clone + Send + 'static,
 {
@@ -956,10 +981,13 @@ where
             let _ = tell.send(Err(error));
         }
         Err(NotStored::NotNow(error) | NotStored::Refused(error)) => {
-            if let Kept::Memory(_, disk) = &kept {
-                kept_nowhere(&state, &record, disk);
+            if let Some(verdict) = &verdict {
+                emit(&state, "MESSAGE_ADDED", "message", verdict.clone());
             }
-            let _ = tell.send(Err(error));
+            if let Kept::Memory(_, disk) = &kept {
+                kept_nowhere(&state, verdict.as_ref(), disk);
+            }
+            let _ = tell.send(Err(not_yet(&record, matches!(kept, Kept::File(_)), error)));
             later(state, kept, written).await;
         }
     }
@@ -1155,11 +1183,10 @@ pub fn plan(session: &str, sender: (&str, &str), existing: Option<&str>, new_id:
     }
 }
 
-/// The end of `run`, which could not be stored a moment ago. The user is told at once. `Some`, the
-/// message and whether the run belongs to a plan, when it is stored after all: the caller goes on as if
-/// nothing had been. `None` when it is not: this module goes on with it, and the caller only gives the run
-/// back.
-#[cfg_attr(not(test), expect(dead_code, reason = "`finish::finish` calls it once WU1 is merged"))]
+/// Stores the end of `run` with its message, at once or as soon as the database takes it. `Some`, the message
+/// and whether the run belongs to a plan, when it is stored: the caller tells it and goes on. `None` when it
+/// is not: the user has been told all the same, this module goes on with it, and the caller only gives the
+/// run back. `None` without a word when the run or its session is over or gone.
 pub async fn keep(state: &Shared, run: &Run, phase: &str, result: &str, sender: (&str, &str)) -> Option<(Value, bool)> {
     let mut message = repo::message_value(tables::text_message(&run.session_id, sender, "EXECUTION_FEEDBACK", result));
     if let Some(thread) = run.thread_ids.first() {
@@ -1169,7 +1196,6 @@ pub async fn keep(state: &Shared, run: &Run, phase: &str, result: &str, sender: 
     snapshot["feedbackId"] = message["id"].clone();
     let planned = runs::truthy(&snapshot["planId"]);
     let record = Record::Run { run_id: run.run_id.clone(), snapshot, message: Some(message.clone()), threads: Vec::new() };
-    emit(state, "MESSAGE_ADDED", "message", message.clone());
     match store(state, record.clone(), |tx, record| put(tx, record)).await {
         Ok(Put { dropped: None, .. }) => {
             let id = run.run_id.clone();
