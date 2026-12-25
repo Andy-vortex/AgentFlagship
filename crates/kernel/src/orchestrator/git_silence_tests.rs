@@ -256,7 +256,8 @@ async fn the_next_stage_of_a_local_folder_is_not_called_a_mismatch_either() {
     drop(work::approve_now(&f.state, &folder).await.unwrap());
     assert_ne!(f.head().await, delivered);
     let hold = work::hold(&f.state, &folder).await.unwrap().unwrap();
-    for word in ["rev-parse", "rev-list"] {
+    let named = format!("{delivered}^{{commit}}");
+    for word in ["rev-parse", &named, "rev-list"] {
         let silence = pretend(End::TimedOut, in_dir(&f.mirror, &[word]));
         let refused = hold.continues(&f.state, &delivered).await.expect_err(word);
         assert!(silence.hits() > 0, "{word}");

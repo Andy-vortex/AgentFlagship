@@ -57,11 +57,12 @@ impl Repo {
 
 type Shown = Result<String, NoAnswer>;
 type Asked<'a> = Pin<Box<dyn Future<Output = Shown> + 'a>>;
+type Ask = Box<dyn for<'a> Fn(&'a Answers, &'a Repo) -> Asked<'a>>;
 
 /// One situation: the question's name, how it is put, and the answer as it has to read.
 struct Row {
     question: &'static str,
-    ask: Box<dyn for<'a> Fn(&'a Answers, &'a Repo) -> Asked<'a>>,
+    ask: Ask,
     truth: String,
 }
 

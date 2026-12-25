@@ -106,6 +106,8 @@ impl Project {
             other => panic!("{label}: three judgements: {other:?}"),
         };
         assert_eq!((self.head().await, self.git(&["status", "--porcelain"]).await), before, "{label}: something was changed");
+        // A merge that was not begun tells nothing about what an earlier one left behind.
+        assert_eq!(merge.leaves(), (found == "in").then_some(false), "{label}");
         found
     }
 
