@@ -13,6 +13,7 @@ import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
 import { RunningWorkLine } from './RunningWorkLine';
 import { CONNECTION_TEXT } from './connectionText.ts';
+import { Tail } from '../utils/followTail';
 import { useAttachmentUpload } from './useAttachmentUpload';
 import { useTeam } from './useTeam';
 import { useShownWorldName } from './world/useShownWorldName';
@@ -114,7 +115,7 @@ export const GroupChat: React.FC = () => {
   const dragDepth = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
-  const followTail = useRef(true);
+  const [tail] = useState(() => new Tail());
 
   const visibleMessages = useMemo(() => messages.filter(isVisible), [messages]);
   const [historyEnd, setHistoryEnd] = useState<string>();
@@ -161,19 +162,20 @@ export const GroupChat: React.FC = () => {
   }
 
   useLayoutEffect(() => {
-    followTail.current = true;
+    tail.following = true;
   }, [sessionId]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    followTail.current = !browsing;
-    el.scrollTop = browsing ? 0 : el.scrollHeight;
+    tail.following = !browsing;
+    if (browsing) el.scrollTop = 0;
+    else tail.toEnd(el);
   }, [historyEnd, pageKey, browsing, sessionId]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (!browsing && el && followTail.current) el.scrollTop = el.scrollHeight;
+    if (!browsing && el && tail.following) tail.toEnd(el);
   }, [browsing, last?.id, lastLen, recoveryCount, threads.length]);
 
   // Content that grows after it is shown (the delivery board loading, a card opening, the window getting
@@ -185,7 +187,7 @@ export const GroupChat: React.FC = () => {
     const content = contentRef.current;
     if (!el || !content || typeof ResizeObserver === 'undefined') return;
     const keep = () => {
-      if (!browsing && followTail.current) el.scrollTop = el.scrollHeight;
+      if (!browsing && tail.following) tail.toEnd(el);
     };
     const observer = new ResizeObserver(keep);
     observer.observe(content);
@@ -197,7 +199,7 @@ export const GroupChat: React.FC = () => {
     if (!planFocus) return;
     const target = document.getElementById('approval-' + planFocus);
     if (!target) return;
-    followTail.current = false;
+    tail.following = false;
     target.scrollIntoView({ block: 'center' });
     target.focus({ preventScroll: true });
     useOfficeStore.setState({ planFocus: null });
@@ -206,14 +208,14 @@ export const GroupChat: React.FC = () => {
   const onSent = () => {
     if (history && browsing) void turnPage('latest');
     setHistoryEnd(undefined);
-    followTail.current = true;
+    tail.following = true;
     endRef.current?.scrollIntoView({ block: 'end' });
   };
 
   const scrollTo = (selector: string) => {
     const el = scrollRef.current?.querySelector(selector);
     if (!el) return;
-    followTail.current = false;
+    tail.following = false;
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
   };
 
@@ -288,10 +290,13 @@ export const GroupChat: React.FC = () => {
       <div
         ref={scrollRef}
         className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6"
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          followTail.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-        }}
+        onScroll={(e) => tail.scrolled(e.currentTarget)}
+        onWheel={(e) => tail.wheel(e.deltaY)}
+        onTouchMove={() => tail.touch()}
+        onKeyDown={(e) => tail.key(e.key, e.shiftKey)}
+        // The scroll bar is the scroller itself; its release is not always told, the next move without a button is.
+        onPointerDown={(e) => tail.hold(e.target === e.currentTarget || e.button === 1)}
+        onPointerMove={(e) => tail.hold(e.buttons !== 0 && (e.target === e.currentTarget || !getSelection()?.isCollapsed))}
       >
         <div ref={contentRef} className="w-full max-w-[760px] mx-auto min-h-full flex flex-col pb-3">
           {empty ? (

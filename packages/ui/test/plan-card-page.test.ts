@@ -221,6 +221,33 @@ test('a card asks again when the rules behind its cost change, and tells the num
   useOfficeStore.setState({ routingPolicy: policy, agents: [] });
 });
 
+test('while a card asks again, what stood above the buttons keeps its place', async () => {
+  const local = { ...git(), kind: 'localFolder', project: { id: 'p', path: '/keeps' }, volume: { writeBack: 'yes', fileSystem: null } } as PlanCardShown;
+  let answer: (facts: PlanCardShown) => void = () => {};
+  apiClient.planCard = () => new Promise<PlanCardShown>((resolve) => { answer = resolve; });
+  Object.defineProperty(Element.prototype, 'offsetHeight', { configurable: true, value: 190 });
+  const message = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
+  const tasks = [{ id: 'a', title: '改说明', agentId: 'codex', agentName: 'codex', targetFiles: [], dependsOn: [] }];
+  for (const [workspace, facts, quiet] of [['/keeps', local, false], ['/git', git(), true]] as const) {
+    useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: workspace } });
+    const plan = { planId: workspace, planMarkdown: '', revisionCount: 0, status: 'PENDING', proposedTasks: tasks } as unknown as PlanPayload;
+    await mounted(React.createElement(PlanApprovalCard, { message, plan }), async () => {
+      const asking = () => document.querySelector('[data-testid="local-folder-asking"]');
+      const place = () => (asking() as unknown as HTMLElement).parentElement!.parentElement!.parentElement!.style.minHeight || undefined;
+      assert.deepEqual([place(), asking()!.getAttribute('class') === 'sr-only'], [undefined, false], 'the first question says what it does');
+      answer(facts);
+      await settle();
+      assert.equal(asking() === null, true);
+      void folderLookup.ask(cardKey(workspace, 's', plan, 'm'));
+      await settle();
+      assert.deepEqual([place(), asking()!.getAttribute('class') === 'sr-only'], ['190px', quiet]);
+      answer(facts);
+      await settle();
+    });
+  }
+  delete (Element.prototype as { offsetHeight?: number }).offsetHeight;
+});
+
 test('写回文件夹 brings back what the list showed; refused, the list says so and takes the focus from the button that is gone', async () => {
   const { RecoveryPanel } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
   const row = (shown: string) => ({ sessionId: 's', workspace: '/w', runId: 'r', goal: '改说明', phase: 'REVIEWED', revision: 3, expectedSha: 'a', reason: '等你确认',

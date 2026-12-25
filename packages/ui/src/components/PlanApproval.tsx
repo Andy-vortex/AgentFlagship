@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Check, CircleAlert, CircleHelp, FolderPen, FolderX } from 'lucide-react';
 import { folderLookup } from '../store/folderLookup';
 import { useOfficeStore } from '../store/useOfficeStore';
@@ -79,13 +79,21 @@ export function FolderNotice({ id, folder, onRetry }: { id: string; folder: Fold
   // The button stays while its question runs, so a keyboard user does not lose the place.
   const [retried, setRetried] = useState(false);
   const { state } = folder;
+  // The place of the last answer is kept while the same card is asked about again: the buttons below do not move away
+  // from under the pointer, and the chat does not lose its place at the end.
+  const outer = useRef<HTMLDivElement>(null);
+  const [last, setLast] = useState<{ height: number; other: boolean }>();
+  useLayoutEffect(() => {
+    if (state !== 'asking' && outer.current) setLast({ height: outer.current.offsetHeight, other: state === 'other' });
+  }, [folder, state]);
+  const quiet = state === 'asking' && !!last?.other;
   const retry = onRetry && (state === 'failed' || (retried && state === 'asking'));
   return (
-    <div className={state === 'other' ? undefined : 'mb-3'}>
+    <div ref={outer} className={state === 'other' || quiet ? undefined : 'mb-3'} style={state === 'asking' && last?.height ? { minHeight: last.height } : undefined}>
       <div className={state === 'failed' || retry ? box : undefined}>
         {state === 'failed' && <CircleHelp className={icon} aria-hidden="true" />}
         <div role="status" className={state === 'failed' || retry ? words : undefined}>
-          {state === 'asking' && <p id={id} data-testid="local-folder-asking" className="text-ao-body text-ao-secondary">正在确认这个项目的类型</p>}
+          {state === 'asking' && <p id={id} data-testid="local-folder-asking" className={quiet ? 'sr-only' : 'text-ao-body text-ao-secondary'}>正在确认这个项目的类型</p>}
           {state === 'failed' && (
             <div id={id} data-testid="local-folder-unknown" className="space-y-1">
               <p className="font-medium text-ao-primary">没能确认这个项目是不是本地文件夹。</p>

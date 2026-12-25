@@ -1,0 +1,76 @@
+// The chat keeps its newest message in view until the reader goes up: the events in the order a browser sends them.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Tail } from '../src/utils/followTail.ts';
+
+/** A chat 500 high, scrolled to its end; like a browser, it cannot be scrolled past the end. */
+function chat(scrollHeight = 2000) {
+  const tail = new Tail();
+  let top = 0;
+  const el = {
+    clientHeight: 500, scrollHeight,
+    get scrollTop() { return top; },
+    set scrollTop(to: number) { top = Math.max(0, Math.min(to, this.scrollHeight - this.clientHeight)); },
+  };
+  const height = (to: number) => { el.scrollHeight = to; el.scrollTop = top; };
+  tail.toEnd(el);
+  return { tail, el, height, scrolled: () => { tail.scrolled(el); return tail.following; }, by: (delta: number) => { el.scrollTop += delta; } };
+}
+
+test('content that grows by more than 140 before the scroll event comes does not end the following', () => {
+  const { height, scrolled } = chat();
+  height(2190);
+  assert.equal(scrolled(), true);
+});
+
+test('content that gets shorter and longer again, as a card that asks again or a window that is resized, neither', () => {
+  const { el, height, scrolled } = chat();
+  height(1700);
+  height(2190);
+  assert.equal(el.scrollTop, 1200, 'the browser moved it up');
+  assert.equal(scrolled(), true);
+});
+
+test('a reader who goes up is left alone, also while content grows, until they are back at the end', () => {
+  const ways: Record<string, (tail: Tail) => void> = {
+    wheel: (tail) => tail.wheel(-100), finger: (tail) => tail.touch(), 'scroll bar': (tail) => tail.hold(true),
+    PageUp: (tail) => tail.key('PageUp', false), 'Shift+Tab': (tail) => tail.key('Tab', true), 'Shift+Space': (tail) => tail.key(' ', true),
+  };
+  for (const [name, go] of Object.entries(ways)) {
+    const { tail, height, scrolled, by } = chat();
+    go(tail);
+    // A smooth scroll: the first step is still near the end, and a line of the answer comes in between.
+    by(-100);
+    assert.equal(scrolled(), true, name);
+    height(2020);
+    by(-200);
+    assert.equal(scrolled(), false, name);
+    height(2400);
+    by(100);
+    assert.equal(scrolled(), false, name + ', on the way down');
+    by(9999);
+    assert.equal(scrolled(), true, name + ', back at the end');
+  }
+});
+
+test('what the reader does without going up does not count', () => {
+  const { tail, el, height, scrolled, by } = chat();
+  tail.wheel(100);
+  tail.key('ArrowDown', false);
+  tail.key('a', false);
+  tail.hold(true);
+  tail.hold(false);
+  height(1700);
+  height(2190);
+  assert.equal(scrolled(), true);
+  tail.toEnd(el);
+  // Up and down again: that is over when the content moves by itself later.
+  tail.wheel(-100);
+  by(-50);
+  scrolled();
+  by(300);
+  scrolled();
+  height(1700);
+  height(2190);
+  assert.equal(scrolled(), true);
+});

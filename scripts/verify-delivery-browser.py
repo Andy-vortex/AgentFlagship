@@ -423,10 +423,12 @@ def verify_outdated_yes(page, url, width):
     concurrency=page.kernel_get(facts).json()['cost']['workerConcurrency']
     confirm.scroll_into_view_if_needed()
     confirm.hover()
+    place=confirm.bounding_box()
     page.mouse.down()
     with page.expect_response('**/plan/*/card*'):
         assert page.kernel_put(url+'api/routing-policy',{'workerConcurrency':concurrency%6+1}).ok
     expect(confirm).to_be_enabled()
+    assert confirm.bounding_box()==place,'the button moved away from under the pointer'
     page.mouse.up()
     expect(told).to_contain_text('这一下没有算数')
     assert approvals==[],approvals
