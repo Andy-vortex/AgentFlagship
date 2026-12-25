@@ -11,6 +11,7 @@ import { factsBetween } from '../src/office3d/logic/bubbles.ts';
 import { describeChanges, deriveMembers, lineBesideStatus, memberStatus, memberZoneOf, screenToneFor, statusSnapshot } from '../src/office3d/logic/members.ts';
 import { deskSignals } from '../src/utils/deskSignals.ts';
 import { flowSummary } from '../src/utils/flowEvents.ts';
+import { getThreadStatusMeta } from '../src/utils/format.ts';
 import { clockSince, isAgentBusy, isAtWork, isRunPaused, shownStatus } from '../src/utils/shownStatus.ts';
 import { memberPresence, threadEvent, workLine } from '../src/utils/teamVoice.ts';
 
@@ -41,6 +42,18 @@ test('whatever a thread was at, a paused one is said to be paused, everywhere', 
       assert.match(words, /暂停|停在半路/, who);
     }
   }
+  // Ended by the user, one task or all of them: neither at work nor failed, whoever says it.
+  for (const more of [{ reworkReason: '用户手动终止' }, { receipt: { summary: '任务已被用户手动终止' } as ThreadNode['receipt'] }]) {
+    const t = thread({ status: 'FAILED', ...more });
+    assert.deepEqual([shownStatus(t), getThreadStatusMeta(shownStatus(t)).label, isAtWork(t)], ['ENDED', '已中止', false]);
+    const [m] = at([t]);
+    const { sentence, brief } = memberPresence({ agent, isLeader: false, latestThreads: [t], officeMember: m });
+    const words = { sentence, brief, timeline: threadEvent(t).state, desk: deskSignals('s', [], [t], [], true).byThread.get('t1')!.label, flow: flowThreadStatusLabel(shownStatus(t)), office: `${memberStatus(m).label} ${lineBesideStatus(m) ?? ''} ${m.doing}` };
+    for (const [who, said] of Object.entries(words)) assert.doesNotMatch(said, /失败|异常|没做成|出错/, who);
+    for (const who of ['sentence', 'timeline', 'desk', 'flow'] as const) assert.match(words[who], /中止/, who);
+    assert.equal(rosterTaskLine(t, true), null);
+  }
+  assert.equal(shownStatus(thread({ status: 'FAILED', reworkReason: '命令行退出码 1' })), 'FAILED');
   // Over is over: the last word about a pause may come late.
   assert.deepEqual([shownStatus(thread({ status: 'DONE', paused: true })), shownStatus(thread({ status: 'FAILED', paused: true }))], ['DONE', 'FAILED']);
 });
@@ -95,7 +108,7 @@ test('how long: minutes and seconds, hours when there are any, never less than n
 
 /** Where the kernel's own status is looked at, how often, and why a paused thread is right there. */
 const RAW: Record<string, [number, string]> = {
-  'utils/shownStatus.ts': [8, 'the one place that makes the shown state'],
+  'utils/shownStatus.ts': [7, 'the one place that makes the shown state'],
   'utils/format.ts': [5, 'words by shown state; the rest are the states of agents and plans'],
   'components/uiNames.ts': [3, 'words by shown state'],
   'components/ChatTimeline.tsx': [3, 'colours by shown state'],
@@ -105,7 +118,7 @@ const RAW: Record<string, [number, string]> = {
   'utils/teamVoice.ts': [20, 'words by shown state; LIVE: neither over nor given up'],
   'office3d/logic/members.ts': [13, 'paused is taken out first; ACTIVE: whom a queued one waits for'],
   'components/Flow2DView.tsx': [5, 'the status of an edge is the shown one'],
-  'components/AgentTaskNode.tsx': [3, 'the colour of a rework'],
+  'components/AgentTaskNode.tsx': [2, 'the colour of a rework'],
   'components/InspectorPane.tsx': [3, 'whether there is something to pause, resume or end'],
   'components/GroupChat.tsx': [3, 'whether the run is over'],
   'components/OfficeDirectoryView.tsx': [3, 'which threads are not over'],

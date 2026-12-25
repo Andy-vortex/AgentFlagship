@@ -1,4 +1,4 @@
-import { shownStatus, type ShownStatus } from './shownStatus.ts';
+import { ENDED_WORD, endedByUser, shownStatus, type ShownStatus } from './shownStatus.ts';
 import type { ChatMessage, DeliveryReason, DeliveryReceipt, ThreadNode } from '@agent-office/shared';
 
 type Destination =
@@ -8,7 +8,7 @@ type Destination =
 export type DeskAction = Destination & { sessionId: string; key: string; label: string; detail: string };
 interface Signal { label: string; action?: DeskAction }
 const states: Record<ShownStatus, string> = {
-  PAUSED: '已暂停',
+  PAUSED: '已暂停', ENDED: ENDED_WORD,
   PENDING: '排队中', DISPATCHING: '派发中', RUNNING: '执行中', REVIEWING: '复核中',
   REWORKING: '返工中', DONE: '已回传', FAILED: '执行异常',
 };
@@ -19,11 +19,6 @@ const reasons: Record<DeliveryReason, string> = {
   MERGED: '已合入', NO_CODE: '无代码变更', INTERRUPTED: '已中断', CANCELLED: '已取消',
   TASK_ENDED: '有任务被你中止',
 };
-
-/** Whether the user ended this task (the reason the kernel writes then): not an error to look into. */
-export function endedByUser(t: Pick<ThreadNode, 'status' | 'reworkReason'>): boolean {
-  return t.status === 'FAILED' && t.reworkReason === '用户手动终止';
-}
 
 /** Read-only projection. A thread exiting successfully never implies that its batch was merged. */
 export function deskSignals(sessionId: string | undefined, messages: ChatMessage[], threads: ThreadNode[],
@@ -64,7 +59,8 @@ export function deskSignals(sessionId: string | undefined, messages: ChatMessage
     const d = t.runId ? latest.get(t.runId) : undefined;
     const receipt = d && receipts.get(d.runId);
     if (endedByUser(t)) {
-      byThread.set(t.id, {label:'已中止'});
+      // Not an error to look into.
+      byThread.set(t.id, {label:states.ENDED});
     } else if (t.status === 'FAILED') {
       const action: DeskAction = {type:'thread', sessionId, threadId:t.id, key:'log:'+t.id,
         label:states.FAILED, detail:t.agentName+' · '+t.title};

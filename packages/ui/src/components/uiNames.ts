@@ -60,6 +60,7 @@ export const UI_TERMS = Object.freeze({
   flowStatusReviewing: '验收',
   flowStatusReworking: '返工',
   flowStatusFailed: '出错',
+  flowStatusEnded: '中止',
 });
 
 /** Two-character Chinese status label for a supervisor node in the 2D flowchart. */
@@ -94,6 +95,8 @@ export function flowThreadStatusLabel(status: ShownStatus): string {
       return UI_TERMS.flowStatusReworking;
     case 'DONE':
       return UI_TERMS.flowStatusDone;
+    case 'ENDED':
+      return UI_TERMS.flowStatusEnded;
     case 'FAILED':
       return UI_TERMS.flowStatusFailed;
     case 'PENDING':

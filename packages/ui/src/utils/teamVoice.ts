@@ -8,8 +8,7 @@ import type {
 import { UI_TERMS, joinWithName } from '../components/uiNames.ts';
 import { plainGitStart } from './gitStartText.ts';
 import type { OfficeMember } from '../office3d/logic/members.ts';
-import { endedByUser } from './deskSignals.ts';
-import { isPaused, shownStatus, type ShownStatus } from './shownStatus.ts';
+import { ENDED_WORD, isPaused, shownStatus, type ShownStatus } from './shownStatus.ts';
 
 /**
  * 主界面的「人话」投影：只从真实状态推导一句话，不编造。状态不足以支撑时，宁可少说。
@@ -137,8 +136,9 @@ function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidt
       return { sentence: '我做完了，在等验收', tone: 'waiting' };
     case 'PENDING':
       return { sentence: `排着队，还没开始「${title}」`, tone: 'waiting' };
+    case 'ENDED':
+      return { sentence: `你中止了「${title}」，我停下了`, tone: 'idle' };
     case 'FAILED': {
-      if (endedByUser(t)) return { sentence: `你中止了「${title}」，我停下了`, tone: 'idle' };
       const full = shortReason(t.receipt?.summary || t.reworkReason || t.latestLine);
       const reason = reasonWidth ? clipText(full, reasonWidth) : full;
       return { sentence: reason ? `我这步没做成：${reason}` : '我这步没做成', tone: 'failed' };
@@ -288,9 +288,10 @@ export function threadEvent(t: ThreadNode): { text: string; state: string } {
     REVIEWING: '等验收',
     REWORKING: '在重做',
     DONE: '做完了',
+    ENDED: ENDED_WORD,
     FAILED: '没做成',
   };
-  // 还在排队、刚要开始或没做成的，不一定真的接手过，只说这件事归谁
+  // 还在排队、刚要开始、没做成或被中止的，不一定真的接手过，只说这件事归谁
   const picked = t.status !== 'PENDING' && t.status !== 'DISPATCHING' && t.status !== 'FAILED';
   return { text: picked ? `${t.agentName} 接手了「${t.title}」` : `${t.agentName} 负责「${t.title}」`, state: state[shownStatus(t)] };
 }

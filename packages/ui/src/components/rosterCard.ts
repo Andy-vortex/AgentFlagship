@@ -25,7 +25,7 @@ const TASK_WORD: Partial<Record<ShownStatus, string>> = {
  * 「正在执行」 (the chip says 等同事 for it). Without the kernel connection the line is the state from
  * before the disconnect and says so.
  */
-export function rosterTaskLine(thread: Pick<ThreadNode, 'status' | 'paused' | 'title'> | undefined, connected: boolean): string | null {
+export function rosterTaskLine(thread: Pick<ThreadNode, 'status' | 'paused' | 'title' | 'reworkReason' | 'receipt'> | undefined, connected: boolean): string | null {
   if (!thread) return null;
   const word = TASK_WORD[shownStatus(thread)];
   if (!word) return null;

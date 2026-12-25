@@ -123,6 +123,9 @@ test('paused is what the kernel says, not what was pressed; the button resumes t
   none('member-paused');
   await told({ paused: true, pausedAt: Date.now() - 187_000 });
   assert.match(tid('member-paused').textContent, /^已暂停 03:0[78]。它和它启动的程序都停着。.*恢复后才会读到；停着的时间不算进运行时限。$/);
+  // Only what is so: a file may still change by what was under way.
+  assert.match(tid('member-paused').textContent, /不会再开始新的操作；暂停前已经交给系统的文件改动，可能还会落完/);
+  assert.doesNotMatch(document.body.textContent, /文件不会再变|不会再改/);
   // Read out once, not every second.
   assert.equal(tid('member-paused').querySelector('[role="status"]')!.textContent, '已暂停');
   assert.equal(tid('member-paused-for').getAttribute('aria-live'), 'off');
@@ -226,6 +229,62 @@ test('every list that names the state of a thread says 已暂停 for a paused on
     assert.equal(tid('agent-task-node-t1').querySelectorAll('svg').some((svg) => /animate-spin/.test(svg.getAttribute('class') ?? '')), !paused);
   }
   useOfficeStore.setState({ commandPaletteOpen: false, agents: [] });
+});
+
+// The user is colour-blind: that a member is paused is a sign of its own shape, at the member itself.
+test('the avatar in the left rail bears two bars for a paused member, and only for one', async () => {
+  const { LeftRail } = await load('/src/components/LeftRail.tsx');
+  const agent = { id: 'codex', name: 'codex', displayName: 'Codex CLI', kind: 'cli', installed: true, status: 'RUNNING', currentTaskTitle: '任务' };
+  for (const leftRailExpanded of [true, false]) for (const [more, marked] of [[{ paused: true }, true], [{}, false], [{ status: 'DONE' }, false], [{ status: 'FAILED' }, false]] as const) {
+    useOfficeStore.setState({ leftRailExpanded, activeSession: session, sessions: [session], agents: [agent], threads: [{ ...thread, ...more }], wsStatus: 'connected' });
+    app.render(h(LeftRail, { key: opened++ }));
+    await settle();
+    const marks = document.body.querySelectorAll('[data-mark="paused"]');
+    assert.equal(marks.length > 0, marked, JSON.stringify(more));
+    for (const mark of marks) assert.match(mark.querySelector('svg')?.getAttribute('class') ?? '', /lucide-pause/);
+    if (marked) assert.match(leftRailExpanded ? document.body.textContent : tid('rail-cli-slot-codex').getAttribute('title') ?? '', /我被你暂停了/, 'in words too');
+  }
+  useOfficeStore.setState({ agents: [], sessions: [] });
+});
+
+// Ended with 中止 or with 全部停止: the panel, the lists and the rail call it the same, and nobody calls it failed.
+test('a task that the user ended is nowhere called failed', async () => {
+  const { OfficeDirectoryView } = await load('/src/components/OfficeDirectoryView.tsx');
+  const { AgentTaskNode } = await load('/src/components/AgentTaskNode.tsx');
+  const { LeftRail } = await load('/src/components/LeftRail.tsx');
+  const { DispatchEvent, RunSummary } = await load('/src/components/ChatTimeline.tsx');
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const agent = { id: 'codex', name: 'codex', displayName: 'Codex CLI', kind: 'cli', installed: true, status: 'IDLE' };
+  const receipt = { status: 'FAILED', summary: '任务已被用户手动终止', durationMs: 1000, filesChanged: 0, additions: 0, deletions: 0, files: [], checks: [] };
+  const wrong = /失败|异常|没做成|出错|未通过/;
+  const page = async (what: React.ReactElement) => { app.render(what); await settle(); return document.body.textContent; };
+  for (const [more, ended] of [[{ reworkReason: '用户手动终止', receipt }, true], [{ receipt }, true], [{ reworkReason: '命令行退出码 1', receipt: { ...receipt, summary: '退出码 1' } }, false]] as const) {
+    const own = { ...thread, status: 'FAILED', ...more };
+    const batch = { runId: 'r', startedAt: 1, threads: [own] };
+    const check = (words: string, right: RegExp, where: string) => {
+      assert.equal(right.test(words), ended, `${where}: ${words}`);
+      assert.equal(wrong.test(words), !ended, `${where}: ${words}`);
+    };
+    await inspector({ status: 'FAILED', ...more });
+    check(document.body.textContent, /已中止/, 'the panel');
+    useOfficeStore.setState({ inspectorTab: 'receipt' });
+    await settle();
+    check(document.body.textContent, /● 已中止/, 'its changes');
+    useOfficeStore.setState({ inspectorTab: 'spec' });
+    await settle();
+    assert.equal(!!find('spec-ended'), ended);
+    useOfficeStore.setState({ activeSession: session, sessions: [session], agents: [agent], threads: [own], wsStatus: 'connected', leftRailExpanded: true });
+    check(await page(h(LeftRail, { key: opened++ })), /你中止了「任务」/, 'the left rail');
+    await page(h(OfficeDirectoryView, { key: opened++ }));
+    check(tid('directory-thread-row-t1').textContent, /已中止/, 'the list of tasks');
+    await user.mouse(tid('directory-ledger-status-failed'));
+    assert.equal(!!find('directory-thread-row-t1'), !ended, 'among the failed ones');
+    check(await page(h(DispatchEvent, { batch })), /已中止/, 'the conversation');
+    check(await page(h(RunSummary, { batch, leaderName: '主控' })), /做完 0 件，你中止了 1 件。/, 'the end of the run');
+    await page(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, agentKind: 'cli', selected: false } }) }));
+    check(tid('node-status-t1').textContent, /中止/, 'the chart');
+  }
+  useOfficeStore.setState({ agents: [], sessions: [] });
 });
 
 test('what was not done is said below the buttons, and nothing is called paused or running for it', async () => {

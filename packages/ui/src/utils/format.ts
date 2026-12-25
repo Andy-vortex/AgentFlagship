@@ -1,5 +1,5 @@
 import type { AgentStatus, PlanStatus } from '@agent-office/shared';
-import type { ShownStatus } from './shownStatus.ts';
+import { ENDED_WORD, type ShownStatus } from './shownStatus.ts';
 
 /** 信号灯色彩常量（严格遵循 Design Tokens） */
 export const SIGNAL_COLORS = {
@@ -31,6 +31,8 @@ export function getThreadStatusMeta(status: ShownStatus): StatusMeta {
       return { color: SIGNAL_COLORS.error, label: '返工中', isActive: true };
     case 'DONE':
       return { color: SIGNAL_COLORS.running, label: '已落地', isActive: false };
+    case 'ENDED':
+      return { color: 'var(--ao-text-secondary)', label: ENDED_WORD, isActive: false };
     case 'FAILED':
       return { color: SIGNAL_COLORS.error, label: '已失败', isActive: false };
     case 'PENDING':

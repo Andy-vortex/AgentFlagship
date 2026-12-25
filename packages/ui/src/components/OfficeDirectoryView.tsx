@@ -204,7 +204,7 @@ export const OfficeDirectoryView: React.FC = () => {
       return base.filter((t) => t.status === 'DONE');
     }
     if (ledgerStatus === 'failed') {
-      return base.filter((t) => t.status === 'FAILED');
+      return base.filter((t) => shownStatus(t) === 'FAILED');
     }
     return base;
   }, [ledgerScope, ledgerStatus, runBatches, threads]);

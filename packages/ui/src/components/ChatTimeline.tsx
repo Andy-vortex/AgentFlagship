@@ -23,6 +23,7 @@ const STATE_TONE: Record<ShownStatus, string> = {
   REWORKING: 'text-ao-accent',
   REVIEWING: 'text-amber-700 dark:text-amber-300',
   DONE: 'text-emerald-700 dark:text-emerald-400',
+  ENDED: 'text-ao-secondary',
   FAILED: 'text-red-600 dark:text-red-400',
 };
 
@@ -99,12 +100,13 @@ export const DispatchEvent: React.FC<{ batch: ThreadRunBatch; leaderName?: strin
 export const RunSummary: React.FC<{ batch: ThreadRunBatch; leaderId?: string; leaderName: string }> = ({ batch, leaderId, leaderName }) => {
   const selectThread = useOfficeStore((s) => s.selectThread);
   const done = batch.threads.filter((t) => t.status === 'DONE').length;
-  const failed = batch.threads.some((t) => t.status === 'FAILED');
+  const failed = batch.threads.some((t) => shownStatus(t) === 'FAILED');
+  const ended = batch.threads.filter((t) => shownStatus(t) === 'ENDED').length;
   return (
     <MemberMessage senderId={leaderId} name={leaderName} timestamp={batch.threads.reduce((m, t) => Math.max(m, t.updatedAt), batch.startedAt)} testId="synthetic-run-feedback-card">
       <div className="mt-1 rounded-2xl rounded-tl-md bg-ao-surface border border-ao-hairline px-4 py-3 space-y-2">
         <p className="text-ao-title text-ao-primary">
-          {failed ? `这一轮 ${batch.threads.length} 件事，做完 ${done} 件，有没做成的。` : `这一轮 ${batch.threads.length} 件事都做完了。`}
+          {failed || ended > 0 ? `这一轮 ${batch.threads.length} 件事，做完 ${done} 件${ended > 0 ? `，你中止了 ${ended} 件` : ''}${failed ? '，有没做成的' : ''}。` : `这一轮 ${batch.threads.length} 件事都做完了。`}
         </p>
         <ul className="divide-y divide-ao-hairline">
           {batch.threads.map((t) => (

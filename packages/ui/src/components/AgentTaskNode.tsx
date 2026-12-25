@@ -48,6 +48,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const exitView = describeExitConfirmation(thread.exitConfirmation, nowMs);
   const nodeHeight = getTaskNodeHeight(thread);
   const statusShortLabel = flowThreadStatusLabel(shownStatus(thread));
+  const shown = shownStatus(thread);
   const impacted = useOfficeStore(s=>s.impactFocus?.threads.includes(thread.id));
   const selectThread = useOfficeStore((s) => s.selectThread);
   const interveneThread = useOfficeStore((s) => s.interveneThread);
@@ -76,25 +77,22 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const progress =
     thread.status === 'DONE' ? 100 : Math.min(100, Math.max(0, Math.round(thread.progress)));
 
+  const ownColor =
+    shown === 'FAILED'
+      ? '#EF4444'
+      : shown === 'ENDED'
+        ? 'var(--ao-text-secondary)'
+        : thread.status === 'REWORKING'
+          ? '#F97316'
+          : thread.status === 'DONE'
+            ? '#10B981'
+            : cliTheme.brandColor;
   const progressBarColor = exitView
     ? exitView.color
-    : thread.status === 'FAILED'
-      ? '#EF4444'
-      : thread.status === 'REWORKING'
-        ? '#F97316'
-        : thread.status === 'DONE'
-          ? '#10B981'
-          : cliTheme.brandColor;
-
+    : ownColor;
   const statusDotColor = exitView
     ? exitView.color
-    : thread.status === 'FAILED'
-      ? '#EF4444'
-      : thread.status === 'REWORKING'
-        ? '#F97316'
-        : thread.status === 'DONE'
-          ? '#10B981'
-          : cliTheme.brandColor;
+    : ownColor;
 
   const exitTitleLines = exitView
     ? exitView.countdownText
@@ -141,7 +139,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
                   }
                 : {
                     borderColor:
-                      thread.status === 'FAILED'
+                      shown === 'FAILED'
                         ? 'rgba(239, 68, 68, 0.45)'
                         : 'var(--ao-border-hairline)',
                     boxShadow: 'var(--ao-card-shadow)',

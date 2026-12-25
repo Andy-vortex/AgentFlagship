@@ -50,7 +50,7 @@ import {
   describeReceiptQuarantine,
 } from '../utils/exitConfirmation';
 import { useSharedSecondClock } from '../utils/useSharedClock';
-import { isPaused, shownStatus } from '../utils/shownStatus';
+import { ENDED_WORD, endedByUser, isPaused, shownStatus } from '../utils/shownStatus';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import {
   type WorktreeFileNode,
@@ -67,7 +67,6 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { MOTION_BASE } from '../utils/motion';
-import { endedByUser } from '../utils/deskSignals';
 
 const DARK_XTERM_THEME: ITheme = {
   background: '#06070A',
@@ -531,14 +530,18 @@ const CodeWorktreeView: React.FC<{
                     ? 'text-emerald-600 dark:text-emerald-400 font-medium'
                     : receipt.status === 'NEEDS_REWORK'
                       ? 'text-amber-600 dark:text-amber-400 font-medium'
-                      : 'text-red-600 dark:text-red-400 font-medium'
+                      : thread && endedByUser(thread)
+                        ? 'text-ao-primary font-medium'
+                        : 'text-red-600 dark:text-red-400 font-medium'
                 }
               >
                 {receipt.status === 'PASSED'
                   ? '● 验收通过'
                   : receipt.status === 'NEEDS_REWORK'
                     ? '● 需返工'
-                    : '● 执行未通过'}
+                    : thread && endedByUser(thread)
+                      ? `● ${ENDED_WORD}`
+                      : '● 执行未通过'}
               </span>
               <span className="text-ao-muted">|</span>
               <span>耗时 {formatDuration(receipt.durationMs)}</span>
@@ -1297,6 +1300,7 @@ export const InspectorPane: React.FC = () => {
   }
 
   const paused = isPaused(activeThread);
+  const ended = endedByUser(activeThread);
   const meta = getThreadStatusMeta(shownStatus(activeThread));
   const exitView = describeExitConfirmation(activeThread.exitConfirmation, exitNowMs);
   const activeAgentObj = agents.find((a) => a.id === activeThread.agentId);
@@ -1606,7 +1610,7 @@ export const InspectorPane: React.FC = () => {
                 <div className="flex items-center gap-2 min-w-0">
                   <span
                     className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      paused
+                      paused || ended
                         ? 'bg-ao-secondary'
                         : isRunning
                         ? 'bg-emerald-500 animate-pulse'
@@ -1620,6 +1624,8 @@ export const InspectorPane: React.FC = () => {
                       ? '已暂停，没有新输出'
                       : isRunning
                       ? '实时输出传输中'
+                      : ended
+                      ? `${ENDED_WORD}，没有新输出`
                       : activeThread.status === 'FAILED'
                         ? '执行异常结束'
                         : '执行完成'}
@@ -1664,10 +1670,12 @@ export const InspectorPane: React.FC = () => {
 
         {activeTab === 'spec' && (
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {activeThread.reworkReason && (
+            {ended ? (
+              <p data-testid="spec-ended" className="px-3 py-2 rounded-md bg-ao-surface border border-ao-hairline text-ao-body text-ao-primary">你中止了这个任务。</p>
+            ) : activeThread.reworkReason && (
               <div className="px-3 py-2 rounded-md bg-red-500/10 border border-red-500/25 text-ao-body text-red-700 dark:text-red-300 flex items-start gap-2">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{endedByUser(activeThread) ? '你中止了这个任务。' : `返工原因：${activeThread.reworkReason}`}</span>
+                <span>返工原因：{activeThread.reworkReason}</span>
               </div>
             )}
 
