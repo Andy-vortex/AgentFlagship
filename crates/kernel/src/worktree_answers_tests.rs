@@ -618,6 +618,17 @@ async fn what_is_below_does_not_depend_on_the_clock() {
     assert_eq!(answers.contains(&repo.dir, &top, alone.trim()).await, Ok(false));
 }
 
+// A project without a commit has no witness to read; that it has none is proved first.
+#[tokio::test]
+async fn a_project_without_a_commit_can_still_say_no() {
+    let (repo, answers) = (Repo::new().await, Answers::never_reused());
+    assert_eq!(answers.tip(&repo.unborn, "refs/heads/gone").await, Ok(None));
+    assert_eq!(answers.is_tracked(&repo.unborn, "a.txt").await, Ok(false));
+    // Its branch is not one without a commit, only one that cannot be read.
+    std::fs::write(repo.unborn.join(".git/refs/heads/main"), "nonsense\n").unwrap();
+    assert!(answers.tip(&repo.unborn, "refs/heads/gone").await.is_err());
+}
+
 // The settings and attributes of the user may have Git start other programs for a difference, or colour it.
 #[tokio::test]
 async fn no_program_of_the_users_is_started_for_a_difference() {
@@ -711,6 +722,15 @@ fn a_reason_names_git_s_own_words() {
         assert_eq!(silent(Ended::Exited, &words), format!("git 报告了错误（{wrong}）"));
     }
     assert_eq!(silent(Ended::Exited, "warning: unknown value\nhint: one"), "git 报告了错误（warning: unknown value）");
+    // A merge says on its standard output what is in conflict.
+    let ended = |stderr: &str| {
+        let stdout = "Auto-merging a.txt\nCONFLICT (content): in a.txt\n".to_string();
+        Git { ok: false, ended: Ended::Exited, code: Some(1), stdout, stderr: stderr.into() }.done().unwrap_err().words
+    };
+    for (stderr, words) in [("", "CONFLICT (content): in a.txt"), ("warning: x", "CONFLICT (content): in a.txt"), ("error: y", "error: y")]
+    {
+        assert_eq!(ended(stderr), words);
+    }
     assert_eq!(silent(Ended::Exited, ""), "git 报告了错误");
     assert_eq!(silent(Ended::TimedOut, "half a word"), "git 没有及时回应");
     assert_eq!(silent(Ended::Unsure, "读不了文件夹 C:\\Git"), "没能确认 git 在不在（读不了文件夹 C:\\Git）");
