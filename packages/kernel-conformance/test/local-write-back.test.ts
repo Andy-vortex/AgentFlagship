@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { kernelLogTail, waitForDelivery } from '../src/flow.js';
+import { kernelLogTail, receiptOf, startFlowKernel, waitForDelivery } from '../src/flow.js';
+import type { Kernel } from '../src/kernel.js';
 import { contents, openForWork, deliver } from './local.js';
 
 // A passed result goes into the user's folder, and comes out again on their click.
@@ -29,6 +30,19 @@ describe('local folder projects: write back and undo', () => {
     assert.deepEqual([undone.status, undone.body.duplicate, undone.body.writeBack?.undo?.state], [200, false, 'undone'], JSON.stringify(undone.body));
     assert.deepEqual(contents(p.folder), { ...before, '别的.txt': '用户同期改的\n' });
     assert.ok(!existsSync(path.join(p.folder, 'src')));
+    // The undo may come before the end of the run is over: that end must not bring back what the run said before.
+    await p.events.waitFor('SESSION_UPDATED', e => e.session?.id === p.sessionId && e.session.planStatus === 'COMPLETED', 60_000);
+    const staysUndone = async (kernel: Kernel) => {
+      const after = await receiptOf(kernel, p.sessionId, run) as any;
+      assert.deepEqual([after.writeBack.undo?.state, after.writeBack.undoAvailable], ['undone', false], JSON.stringify(after));
+      const again = await kernel.api<any>('POST /api/sessions/{id}/deliveries/{runId}/undo',
+        { params: { id: p.sessionId, runId: run }, body: { revision: receipt.revision, writeBackId: receipt.writeBack.id } });
+      assert.deepEqual([again.status, again.body.duplicate], [200, true], JSON.stringify(again.body));
+      assert.deepEqual(contents(p.folder), { ...before, '别的.txt': '用户同期改的\n' });
+    };
+    await staysUndone(p.kernel);
     assert.deepEqual(p.events.invalid.map(e => e.message), []);
+    await p.kernel.stop();
+    await staysUndone(await startFlowKernel(t, { reuse: { root: p.kernel.root, home: p.kernel.home, workspace: p.kernel.workspace } }));
   });
 });
