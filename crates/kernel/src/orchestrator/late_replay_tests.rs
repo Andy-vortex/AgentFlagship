@@ -460,6 +460,44 @@ async fn a_file_of_a_kernel_the_run_does_not_know_takes_nothing_back() {
     assert_eq!((ids(&run, "calls"), &run["candidateSha"]), (vec!["ours".to_string(), "theirs".into()], &json!("sha2")), "{run}");
 }
 
+/// The kernel was killed before the end of a run was stored. The session does not count as working for ever
+/// by that: nobody could send it a scheduled turn. Neither if the lock is still taken at the start.
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_run_ends_at_a_start_is_at_rest() {
+    for (busy, phase, rests) in
+        [(false, "BLOCKED", "IDLE"), (true, "BLOCKED", "IDLE"), (false, "PUBLISHED", "IDLE"), (false, "at work", "EXECUTING")]
+    {
+        let what = format!("busy: {busy}, {phase}");
+        let mut f = Fixture::new("late-rest").await;
+        f.set_status("EXECUTING").await;
+        let mut end = f.end().await;
+        if let Record::Run { snapshot, .. } = &mut end
+            && phase != "at work"
+        {
+            snapshot["phase"] = json!(phase);
+        }
+        if phase == "at work" {
+            // Another run of the session, whose end is on its way too.
+            let session = f.session.clone();
+            let other = json!({"sessionId": session, "phase": "REVIEWING", "threadIds": [], "goal": "g"});
+            f.state.db.call(move |conn| runs::save_run(conn, "run_other", &other)).await.unwrap();
+        }
+        keep_file(&f.data, &end);
+        let writer = busy.then(|| f.writer());
+        let (stored, waiting, _) = replay(&f.data, &f.state.db).await;
+        assert_eq!((stored, waiting.0.len()), if busy { (0, 1) } else { (1, 0) }, "{what}");
+        if let Some(writer) = writer {
+            assert_eq!(f.status().await, "EXECUTING", "{what}");
+            writer.execute_batch("COMMIT").unwrap();
+            waiting.go_on(&f.state);
+            f.until_no_file().await;
+            let told = std::iter::from_fn(|| f.events.try_recv().ok()).filter(|e| e["type"] == "SESSION_UPDATED");
+            assert_eq!(told.last().unwrap()["session"]["planStatus"], rests, "{what}: the page is told");
+        }
+        assert_eq!((f.status().await, f.said().await.len()), (json!(rests), 1), "{what}");
+    }
+}
+
 // ---- a run held up by a file ----
 
 /// The words and the refusal are one answer: a result that waits, a file that cannot be read, one that has

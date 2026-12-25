@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use super::Overlay;
 use super::complexity::{self, Level};
 use super::intent;
+use super::late::STORED_LATER;
 use super::planner::PlanInput;
 use super::plans::{
     StepResult, Stored, agents_updated, close_cancelled, display_name, emit, generate, has_active_threads, msg, new_plan_id, plan_origin,
@@ -26,13 +27,28 @@ pub struct CardRequest {
 }
 
 /// `revisePlan`: marks the card as revised, records the feedback and plans again. 409 when positions do
-/// not let the session plan, and the card stays; any other failure is 404, as in the TypeScript kernel.
+/// not let the session plan, and the card stays; any other failure is 404, as in the TypeScript kernel. A
+/// plan that is kept and comes later is one too, with a code of its own: it must not be asked for again.
 pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> ApiResult<()> {
     super::plan_gate::may_revise(state, session_id).await?;
-    plan_again(state, session_id, req).await.map_err(|m| ApiError::not_found(m, None))
+    plan_again(state, session_id, req).await.map_err(|failed| match failed {
+        Failed::Said(message) => ApiError::not_found(message, None),
+        Failed::Kept(message) => ApiError::not_found(message, Some(STORED_LATER)),
+    })
 }
 
-async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepResult<()> {
+enum Failed {
+    Said(String),
+    Kept(String),
+}
+
+impl From<String> for Failed {
+    fn from(message: String) -> Failed {
+        Failed::Said(message)
+    }
+}
+
+async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Result<(), Failed> {
     let raw_feedback = req.text.clone().unwrap_or_default();
     let feedback = raw_feedback.trim().to_string();
     // Before the card changes: a project that cannot be read now leaves it as it is.
@@ -220,13 +236,14 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
         let session = store::set_status(tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
         Ok(Stored::InTime(card.unwrap_or_default(), session))
     });
-    let (card, session) = match stored.await.map_err(msg)? {
-        Stored::InTime(card, session) => (card, session),
-        Stored::AfterStop(done, session) => {
-            tell_after_stop(state, &done, session, &supervisor).await;
-            return Ok(());
-        }
-    };
+    let (card, session) =
+        match stored.await.map_err(|e| if e.code == Some(STORED_LATER) { Failed::Kept(e.message) } else { Failed::Said(e.message) })? {
+            Stored::InTime(card, session) => (card, session),
+            Stored::AfterStop(done, session) => {
+                tell_after_stop(state, &done, session, &supervisor).await;
+                return Ok(());
+            }
+        };
     if card.is_object() {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&card, false));
     }

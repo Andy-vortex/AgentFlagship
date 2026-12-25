@@ -547,6 +547,20 @@ fn write(conn: &Connection, record: &Record) -> ApiResult<Put> {
     Ok(put)
 }
 
+/// Stores the end of a run that no kernel works for any more. The kernel that would have told its session
+/// so is gone: as at a start for an interrupted run, the session does not count as working any longer.
+fn put_left_alone(conn: &Connection, record: &Record) -> ApiResult<Put> {
+    let done = put(conn, record)?;
+    if let (Record::Run { .. }, Some((message, true))) = (record, &done.message) {
+        let session = message["sessionId"].as_str().unwrap_or_default();
+        let working = repo::get_session(conn, session)?.is_some_and(|s| s["planStatus"] == "EXECUTING");
+        if working && !works_on(conn, session, &[])? {
+            tables::set_status(conn, session, "IDLE", None)?;
+        }
+    }
+    Ok(done)
+}
+
 /// Whether a run of the session is at work that is not one of the `stopped`.
 fn works_on(conn: &Connection, session_id: &str, stopped: &[String]) -> ApiResult<bool> {
     Ok(repo::list_managed_runs(conn, Some(session_id))?
@@ -819,7 +833,7 @@ async fn replay(data_dir: &Path, db: &Db) -> (usize, Waiting, Vec<String>) {
             Ok(Check::Go) if locked => Err(NotStored::NotNow(ApiError::unavailable())),
             Ok(Check::Go) => {
                 let (record, dir) = (record.clone(), data_dir.to_path_buf());
-                db.write_late(|| false, move |tx| in_order(tx, &dir, &record, || put(tx, &record))).await.map(|(_, done)| done)
+                db.write_late(|| false, move |tx| in_order(tx, &dir, &record, || put_left_alone(tx, &record))).await.map(|(_, done)| done)
             }
         };
         match done {
@@ -920,6 +934,9 @@ impl Kept {
     }
 }
 
+/// The code of an error that says: what was asked for is done and kept, and comes by itself.
+pub const STORED_LATER: &str = "STORED_LATER";
+
 /// What a user who waits for a plan or an answer reads when it is not stored in time. It is not lost, and
 /// asking again would have it paid twice.
 fn not_yet(record: &Record, on_disk: bool, error: ApiError) -> ApiError {
@@ -933,7 +950,7 @@ fn not_yet(record: &Record, on_disk: bool, error: ApiError) -> ApiError {
     } else {
         format!("{what}，但数据库和磁盘现在都写不进去。程序开着的时候会继续试，请先别关；写得进去以后，{later}。")
     };
-    error.retold(message, "STORED_LATER")
+    error.retold(message, STORED_LATER)
 }
 
 /// Neither the disk nor the database took the end of a run: the user is told so.
@@ -1008,6 +1025,8 @@ async fn later(state: Shared, kept: Kept, mut written: Written) {
         written = state.db.written();
         let Some(record) = kept.read() else { return };
         let (to_store, dir) = (record.clone(), state.data_dir.clone());
+        let left_alone = matches!(&record, Record::Run { run_id, .. } if state.orchestrator.registry().run(run_id).is_none());
+        let put = if left_alone { put_left_alone } else { put };
         let (stop, done) = match state.db.write_soon(move |tx| in_order(tx, &dir, &to_store, || put(tx, &to_store))).await {
             Ok(done) => done,
             Err(why) => {
@@ -1064,10 +1083,15 @@ async fn stored_late(state: &Shared, record: &Record, done: Put) {
         // As after a restart for a run whose result is there but not wrapped up; it goes no further than
         // the session's status for a run without a plan or one that did not succeed.
         let content = message["content"].as_str().unwrap_or_default();
-        if !success || !super::recovery_ops::settle(state, &run, content).await {
-            super::finish::recompute(state, &session, Some((run_id, success))).await;
+        if success && super::recovery_ops::settle(state, &run, content).await {
+            return;
         }
-    } else if let Ok(Some(session)) = state.db.call(move |conn| repo::get_session(conn, &session)).await {
+        super::finish::recompute(state, &session, Some((run_id, success))).await;
+        if state.orchestrator.registry().run(run_id).is_some() {
+            return;
+        }
+    }
+    if let Ok(Some(session)) = state.db.call(move |conn| repo::get_session(conn, &session)).await {
         emit(state, "SESSION_UPDATED", "session", session);
     }
 }
@@ -1189,8 +1213,11 @@ pub fn plan(session: &str, sender: (&str, &str), existing: Option<&str>, new_id:
 /// run back. `None` without a word when the run or its session is over or gone.
 pub async fn keep(state: &Shared, run: &Run, phase: &str, result: &str, sender: (&str, &str)) -> Option<(Value, bool)> {
     let mut message = repo::message_value(tables::text_message(&run.session_id, sender, "EXECUTION_FEEDBACK", result));
-    if let Some(thread) = run.thread_ids.first() {
-        message["linkedThreadId"] = json!(thread);
+    if let (Some(thread), Some(fields)) = (run.thread_ids.first(), message.as_object_mut()) {
+        // In the order a stored message is read in: `message_version` is made of its text.
+        let at = fields.shift_remove("timestamp");
+        fields.insert("linkedThreadId".into(), json!(thread));
+        fields.insert("timestamp".into(), json!(at));
     }
     let mut snapshot = run.snapshot(phase, Some(result));
     snapshot["feedbackId"] = message["id"].clone();

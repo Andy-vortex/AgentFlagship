@@ -3879,11 +3879,14 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: "404 Error"
+          description: "404 Error; with the code, the revised plan is made and kept, and its card comes once the database can be written"
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/ApiErrorResponse"
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "STORED_LATER"
         "409":
           description: "Only while the organization is enforced: the supervisor may not lead a session, or nobody may be given a task"
           content:

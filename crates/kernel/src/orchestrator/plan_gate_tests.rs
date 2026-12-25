@@ -340,7 +340,12 @@ async fn who_waits_for_a_plan_that_is_stored_late_is_told_that_it_is_kept() {
         };
         let asking = async {
             match &old {
-                Some(card) => o.revise(card).await.1["error"].as_str().unwrap_or_default().to_string(),
+                Some(card) => {
+                    let (status, body) = o.revise(card).await;
+                    // The code by which the page knows not to say "try again".
+                    assert_eq!((status, &body["code"]), (404, &json!("STORED_LATER")), "{body}");
+                    body["error"].as_str().unwrap().to_string()
+                }
                 None => o.say(GOAL).await.unwrap_err(),
             }
         };
