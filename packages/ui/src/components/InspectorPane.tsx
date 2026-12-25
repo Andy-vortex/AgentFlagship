@@ -1,6 +1,7 @@
 import { previewAsset } from './LocalPreview';
 import { replanFromRun } from './DeliveryBoard';
 import { ThreadInjection } from './ThreadInjection';
+import { PausedNote, useMemberControls } from './MemberControls';
 import React, { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -22,13 +23,11 @@ import {
   Image as ImageIcon,
   MessageSquarePlus,
   PanelRightClose,
-  Pause,
   Play,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
-  Square,
   Terminal as TerminalIcon,
 } from 'lucide-react';
 import {
@@ -1157,6 +1156,7 @@ export const InspectorPane: React.FC = () => {
     activeThread?.exitConfirmation?.state === 'unconfirmed',
   );
   const [copiedExitPath, setCopiedExitPath] = useState(false);
+  const controls = useMemberControls(activeThread);
 
   const isSupervisorStreamSelected =
     (selectedThreadId === SUPERVISOR_STREAM_THREAD_ID && (hasSupervisorStream || threads.length === 0)) ||
@@ -1294,7 +1294,8 @@ export const InspectorPane: React.FC = () => {
     );
   }
 
-  const meta = getThreadStatusMeta(activeThread.status);
+  const paused = !!activeThread.paused;
+  const meta = getThreadStatusMeta(activeThread.status, paused);
   const exitView = describeExitConfirmation(activeThread.exitConfirmation, exitNowMs);
   const activeAgentObj = agents.find((a) => a.id === activeThread.agentId);
   const activeQuota = resolveAgentQuota({
@@ -1429,14 +1430,7 @@ export const InspectorPane: React.FC = () => {
 
           <div className="flex items-center gap-1 shrink-0">
             {isRunning ? (
-              <button
-                type="button"
-                onClick={() => void interveneThread(activeThread.id, { action: 'pause' })}
-                className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
-              >
-                <Pause className="w-2.5 h-2.5" />
-                <span>暂停</span>
-              </button>
+              controls.halt
             ) : (
               <button
                 type="button"
@@ -1475,19 +1469,11 @@ export const InspectorPane: React.FC = () => {
               <span>纠偏</span>
             </button>
 
-            {isRunning && (
-              <button
-                type="button"
-                aria-label="中止当前线程"
-                onClick={() => void interveneThread(activeThread.id, { action: 'abort' })}
-                title="中止当前线程"
-                className="h-6 px-1 rounded-md bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-600 dark:text-red-400 flex items-center cursor-pointer"
-              >
-                <Square className="w-2 h-2 fill-current" />
-              </button>
-            )}
+            {isRunning && controls.abort}
           </div>
         </div>
+        {isRunning && paused && <PausedNote />}
+        {controls.notice}
 
         {/* 退出确认 / 工作区已隔离提示 */}
         {exitView && (
@@ -1618,15 +1604,19 @@ export const InspectorPane: React.FC = () => {
                 <div className="flex items-center gap-2 min-w-0">
                   <span
                     className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      isRunning
+                      paused
+                        ? 'bg-ao-secondary'
+                        : isRunning
                         ? 'bg-emerald-500 animate-pulse'
                         : activeThread.status === 'FAILED'
                           ? 'bg-red-500'
                           : 'bg-emerald-500'
                     }`}
                   />
-                  <span className={isRunning ? 'text-emerald-500 font-medium shrink-0' : 'shrink-0'}>
-                    {isRunning
+                  <span className={isRunning && !paused ? 'text-emerald-500 font-medium shrink-0' : 'shrink-0'}>
+                    {paused
+                      ? '已暂停，没有新输出'
+                      : isRunning
                       ? '实时输出传输中'
                       : activeThread.status === 'FAILED'
                         ? '执行异常结束'

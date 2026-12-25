@@ -156,7 +156,7 @@ export const CommandPaletteModal: React.FC = () => {
 
     // 2. 直达线程终端与 Diff 回执
     for (const t of threads) {
-      const meta = getThreadStatusMeta(t.status);
+      const meta = getThreadStatusMeta(t.status, t.paused);
       const who = paletteMemberName(worldMembers, t.agentId, t.agentName);
       if (t.receipt) {
         list.push({

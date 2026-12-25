@@ -2,7 +2,7 @@ import { replanFromRun } from './DeliveryBoard';
 import { tokenSourceLabel } from '../utils/flowEvents';
 import React from 'react';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
-import { AlertTriangle, FileDiff, Loader2, RotateCcw, ShieldAlert, Terminal } from 'lucide-react';
+import { AlertTriangle, FileDiff, Loader2, Pause, RotateCcw, ShieldAlert, Terminal } from 'lucide-react';
 import type { ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
@@ -21,7 +21,7 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { useMemberDisplayName } from '../world/hooks';
-import { flowThreadStatusLabel } from './uiNames';
+import { UI_TERMS, flowThreadStatusLabel } from './uiNames';
 
 export interface AgentTaskNodeData {
   thread: ThreadNode;
@@ -225,7 +225,9 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-ao-surface flex items-center justify-center border border-ao-hairline"
             aria-hidden="true"
           >
-            {isRunningActive ? (
+            {thread.paused ? (
+              <Pause className="w-2 h-2 text-ao-primary" />
+            ) : isRunningActive ? (
               <Loader2
                 className="w-2 h-2 animate-spin"
                 style={{ color: statusDotColor }}
@@ -256,7 +258,8 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
                 style={{ backgroundColor: statusDotColor }}
                 aria-hidden="true"
               />
-              <span>{statusShortLabel}</span>
+              {!thread.paused && <span>{statusShortLabel}</span>}
+              {thread.paused && <span>{UI_TERMS.flowStatusPaused}</span>}
             </span>
           </div>
           <div

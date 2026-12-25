@@ -429,12 +429,15 @@ export interface OfficeStoreState extends RecoverySlice, DeleteUndoSlice, Sessio
   deleteCustomAgent: (agentId: string) => Promise<void>;
   upsertMemory: (payload: UpsertMemoryRequest) => Promise<ProjectMemory>;
   deleteMemory: (memoryId: string) => Promise<void>;
-  refreshRoutingPolicy: () => Promise<void>;
+  /** What went wrong; what is shown then is worked out from what this page last knew. */
+  refreshRoutingPolicy: () => Promise<UiError | null>;
   updateRoutingPolicy: (patch: UpdateModelRoutingPolicyRequest) => Promise<ModelRoutingPolicy>;
   simulateRoutingPolicy: (override?: UpdateModelRoutingPolicyRequest) => Promise<{
     report: RoutingSimulationReport;
     policy: ModelRoutingPolicy;
     pool: RoutingPoolSummary;
+    /** Worked out here: the kernel did not answer. */
+    estimated?: true;
   }>;
   refreshLocalRelays: (forceScan?: boolean) => Promise<LocalRelaySnapshot | null>;
   importLocalRelay: (payload: ImportLocalRelayRequest) => Promise<void>;
@@ -1423,17 +1426,19 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
           refreshingQuotas: false,
         }));
       }
-    } catch {
-      // 兼容旧版未重启动的内核（404 等），降级重新扫描而不弹出错误横幅
+    } catch (err) {
+      // 兼容旧版未重启动的内核（404），降级重新扫描而不弹出错误横幅；其余失败要说：屏上还是原来的数字
+      const missing = err instanceof KernelError && err.status === 404;
       try {
         const scanRes = await apiClient.scanAgents();
         set({
           agents: scanRes.agents,
           cliStore: scanRes.cliStore,
           refreshingQuotas: false,
+          ...(missing ? {} : failed('refreshUsage', err)),
         });
       } catch {
-        set({ refreshingQuotas: false });
+        set({ refreshingQuotas: false, ...failed('refreshUsage', err) });
       }
     }
   },
@@ -1518,7 +1523,8 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       const res = await apiClient.getRoutingPolicy();
       saveLocalRoutingPolicy(res.policy);
       set({ routingPolicy: res.policy, routingPool: res.pool });
-    } catch {
+      return null;
+    } catch (err) {
       const s = get();
       const pool = summarizeRoutingPool({
         supervisorAgentId: s.activeSession?.supervisorAgentId ?? 'claude',
@@ -1527,6 +1533,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         policy: s.routingPolicy,
       });
       set({ routingPool: pool });
+      return describeFailure('refreshPool', err);
     }
   },
 
@@ -1563,7 +1570,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         providers: s.providers,
         policy: effective,
       });
-      return { report, policy: effective, pool };
+      return { report, policy: effective, pool, estimated: true };
     }
   },
 

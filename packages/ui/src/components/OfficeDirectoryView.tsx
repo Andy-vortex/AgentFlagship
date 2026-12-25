@@ -603,7 +603,7 @@ export const OfficeDirectoryView: React.FC = () => {
         ) : (
           <div className="rounded-lg border border-ao-hairline bg-ao-surface divide-y divide-ao-hairline overflow-hidden">
             {scopedThreads.map((thr) => {
-              const meta = getThreadStatusMeta(thr.status);
+              const meta = getThreadStatusMeta(thr.status, thr.paused);
               const agentObj = agents.find((a) => a.id === thr.agentId);
               const theme = getCliTheme(thr.agentId || thr.agentName, agentObj?.kind);
               const dur =

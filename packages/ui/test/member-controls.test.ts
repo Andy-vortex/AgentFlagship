@@ -1,0 +1,220 @@
+// Block PZ1: a button says what happened. A member is called paused when the kernel says so, never because the button was
+// pressed; what the kernel did not do is said beside the button. 「复制本机路径」 says 「已复制」 only once it is in the
+// clipboard. A routing rehearsal the kernel did not answer is not passed off as its answer. Real components on the small
+// page of fixtures/miniPage.ts; the kernel is a stand-in for fetch.
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { after, afterEach, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import React from 'react';
+import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
+});
+const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
+const vite = await createServer({
+  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
+  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
+  ssr: { noExternal: [/^@xterm\//] },
+  plugins: [{
+    name: 'no-terminal', enforce: 'pre',
+    resolveId: (id: string) => (id.startsWith('@xterm/') ? '\0no-terminal' : undefined),
+    load: (id: string) => (id === '\0no-terminal' ? 'const none = () => new Proxy(() => none(), { get: (_, key) => (key === Symbol.toPrimitive ? () => 0 : none()) }); export class Terminal { constructor() { return none(); } } export class FitAddon { constructor() { return none(); } }' : undefined),
+  }],
+});
+const load = (path: string) => vite.ssrLoadModule(path);
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
+const { window, document } = openMiniPage();
+Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
+Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } });
+class Observer { observe() {} unobserve() {} disconnect() {} }
+Object.assign(globalThis, { ResizeObserver: Observer, MutationObserver: Observer, IntersectionObserver: Observer });
+let clipboard: { writeText: (text: string) => Promise<void> } | undefined;
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'node', platform: 'node', language: 'zh-CN', get clipboard() { return clipboard; } } });
+/** What the page selected for the user, by its test id. */
+let selected: string[] = [];
+Object.assign(window, { getSelection: () => ({ selectAllChildren: (el: PageElement) => { selected.push(el.getAttribute('data-testid') ?? ''); } }) });
+const { createRoot } = await import('react-dom/client');
+await load('/src/components/heldKeys.ts');
+const { setKernelSession } = await load('/src/api/session.ts');
+setKernelSession('A'.repeat(43));
+const { InspectorPane } = await load('/src/components/InspectorPane.tsx');
+const { AttachmentPreviewModal } = await load('/src/components/AttachmentPreviewModal.tsx');
+const { RoutingPolicyTab } = await load('/src/components/RoutingPolicyTab.tsx');
+const { getThreadStatusMeta } = await load('/src/utils/format.ts');
+
+type Reply = { status: number; body: unknown } | 'broken';
+let reply: Reply = { status: 200, body: {} };
+let held: (() => void)[] | null = null;
+let sent: string[] = [];
+let simulated: unknown;
+/** Instead of the usual answer about usage and the pool. */
+let listed: { status: number; body: unknown } | null = null;
+Object.assign(globalThis, {
+  fetch: async (path: string, init: RequestInit = {}) => {
+    const answer = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+    if (path.startsWith('/api/routing-policy/simulate') && reply === 'broken') throw new TypeError('Failed to fetch');
+    if (path.startsWith('/api/routing-policy/simulate')) return answer(simulated);
+    if (listed && (path === '/api/routing-policy' || path.includes('quota'))) return answer(listed.body, listed.status);
+    if (path === '/api/agents' || path.includes('/scan')) return answer({ agents: [], cliStore: [] });
+    if (path.startsWith('/api/routing-policy')) return answer({ policy: useOfficeStore.getState().routingPolicy, pool: useOfficeStore.getState().routingPool, logs: [] });
+    if (path.startsWith('/api/workspace-commands')) return answer({ requests: [] });
+    if (!path.includes('/intervene')) return answer({});
+    sent.push(String(init.body));
+    if (held) await new Promise<void>((go) => held!.push(go));
+    if (reply === 'broken') throw new TypeError('Failed to fetch');
+    return answer(reply.body, reply.status);
+  },
+});
+
+const container = document.createElement('div');
+document.body.appendChild(container);
+const app = createRoot(container as unknown as Element);
+const turn = async () => { for (let n = 0; n < 8; n++) await new Promise((done) => setImmediate(done)); };
+const user = new User(turn);
+const h = React.createElement;
+const find = (id: string) => document.querySelector(`[data-testid="${id}"]`);
+const tid = (id: string): PageElement => { const el = find(id); assert.equal(!!el, true, id); return el!; };
+const none = (id: string) => assert.equal(find(id) === null, true, id);
+const button = (words: string) => { const el = document.body.querySelectorAll('button').find((b) => b.textContent.trim() === words); assert.equal(!!el, true, words); return el!; };
+
+const thread = {
+  id: 't1', sessionId: 's', taskId: 't1', title: '任务', agentId: 'codex', agentName: 'codex', status: 'RUNNING', progress: 20, targetFiles: [], attachments: [],
+  logSnapshot: '', latestLine: '', executionSpec: '', attempt: 1, maxAttempts: 3, createdAt: 1, updatedAt: 1, worktreePath: '/w',
+};
+const session = { id: 's', title: '对话', workspacePath: '/w', supervisorAgentId: 'claude', requirePlanApproval: true, createdAt: 1, updatedAt: 1, status: 'IDLE' };
+/** What the kernel sends when a member was paused or resumed. */
+const told = async (more: object = {}) => { useOfficeStore.getState().handleWsEvent({ type: 'THREAD_UPDATED', thread: { ...thread, ...more } }); await settle(); };
+let opened = 0;
+async function inspector(more: object = {}) {
+  useOfficeStore.setState({ activeSession: session, agents: [], threads: [{ ...thread, ...more }], selectedThreadId: 't1', inspectorTab: 'terminal', inspectorOpen: true });
+  app.render(h(InspectorPane, { key: opened++ }));
+  await settle();
+  sent = [];
+}
+after(async () => { app.unmount(); await settle(); await vite.close(); });
+afterEach(async () => {
+  held?.forEach((go) => go());
+  held = null; listed = null; reply = { status: 200, body: {} }; clipboard = undefined; selected = [];
+  await settle();
+  app.render(null);
+  await settle();
+  useOfficeStore.setState({ errorBanner: null, errorDetail: null, previewAttachment: null, threads: [] });
+});
+
+test('paused is what the kernel says, not what was pressed; the button resumes then, and the focus stays on it', async () => {
+  await inspector();
+  held = [];
+  await user.mouse(tid('member-halt'));
+  assert.deepEqual(sent, ['{"action":"pause"}']);
+  none('member-paused');
+  assert.equal(tid('member-halt').textContent, '暂停', 'pressed, not answered');
+  await user.mouse(tid('member-halt'));
+  assert.equal(sent.length, 1, 'asked once while no answer is there');
+  held.splice(0).forEach((go) => go());
+  held = null;
+  await turn();
+  none('member-paused');
+  await told({ paused: true });
+  assert.match(tid('member-paused').textContent, /^已暂停。它和它启动的程序都停着。.*恢复后才会读到；运行时限照常计时。$/);
+  assert.match(tid('terminal-live-status').textContent, /已暂停，没有新输出/);
+  assert.equal(tid('member-halt').textContent, '恢复');
+  tid('member-halt').focus();
+  await user.tap('Enter');
+  assert.deepEqual(sent.slice(1), ['{"action":"resume"}']);
+  await told();
+  none('member-paused');
+  assert.equal(tid('member-halt').textContent, '暂停');
+  assert.equal(document.activeElement === tid('member-halt'), true, 'the focus is where it was');
+  assert.match(tid('terminal-live-status').textContent, /实时输出传输中/);
+  assert.deepEqual([getThreadStatusMeta('RUNNING', true).label, getThreadStatusMeta('RUNNING').label], ['已暂停', '执行中']);
+});
+
+test('what was not done is said below the buttons, and nothing is called paused or running for it', async () => {
+  for (const [paused, press, code, words] of [
+    [false, 'member-halt', 'THREAD_NOT_PAUSABLE', /^暂停成员失败：这个成员暂停不了：停不住它没有停下，还在继续。/],
+    [true, 'member-halt', 'THREAD_NOT_RESUMED', /^恢复成员失败：这个成员没有恢复：停不住它还停着。/],
+    [false, 'member-halt', 'THREAD_NOT_RUNNING', /^暂停成员失败：停不住看一眼/],
+    [false, 'abort', 'THREAD_NOT_RUNNING', /^中止成员失败：停不住看一眼/],
+  ] as const) {
+    await inspector(paused ? { paused } : {});
+    reply = { status: 409, body: { error: '停不住', code } };
+    await user.mouse(press === 'abort' ? document.querySelector('[aria-label="中止当前线程"]')! : tid(press));
+    assert.match(tid('refusal').textContent, words);
+    assert.equal(!!find('member-paused'), paused, code);
+    assert.equal(tid('member-halt').textContent, paused ? '恢复' : '暂停');
+    assert.equal(useOfficeStore.getState().errorBanner, null, 'said once');
+  }
+  // No answer: neither done nor not done.
+  await inspector();
+  reply = 'broken';
+  await user.mouse(tid('member-halt'));
+  assert.match(tid('refusal').textContent, /^暂停成员没有等到结果：.*可能已经做完了/);
+  none('member-paused');
+  // It works at the next press: the notice goes.
+  reply = { status: 200, body: {} };
+  await user.mouse(tid('member-halt'));
+  none('refusal');
+});
+
+test('「复制本机路径」: copied is said when it is; otherwise the whole path is shown and selected', async () => {
+  const path = 'C:\\资料\\很长的\\文件.md';
+  useOfficeStore.setState({ previewAttachment: { id: 'a', kind: 'document', originalName: '文件.md', size: 3, previewText: '正文', localPath: path } });
+  app.render(h(AttachmentPreviewModal, { key: opened++ }));
+  await settle();
+  for (const broken of [undefined, { writeText: async () => { throw new DOMException('denied', 'NotAllowedError'); } }]) {
+    clipboard = broken;
+    selected = [];
+    await user.mouse(button('复制本机路径'));
+    assert.equal(document.body.textContent.includes('已复制'), false);
+    assert.match(tid('attachment-copy-failed').textContent, /^没有复制成功.*已经选中/);
+    assert.equal(tid('attachment-path').textContent, path);
+    assert.doesNotMatch(tid('attachment-path').getAttribute('class') ?? '', /truncate/);
+    assert.deepEqual(selected, ['attachment-path']);
+  }
+  const written: string[] = [];
+  clipboard = { writeText: async (text) => { written.push(text); } };
+  await user.mouse(button('复制本机路径'));
+  assert.deepEqual(written, [path]);
+  none('attachment-copy-failed');
+  button('已复制路径');
+});
+
+test('a refresh that did not happen is said: the numbers on the screen are the old ones', async () => {
+  const quotas = () => useOfficeStore.getState().refreshAgentQuotas();
+  listed = { status: 500, body: { error: 'boom' } };
+  await quotas();
+  assert.match(useOfficeStore.getState().errorBanner ?? '', /^刷新用量失败：/);
+  useOfficeStore.setState({ errorBanner: null, errorDetail: null });
+  // A kernel of before this route: the scan stands in for it, as ever.
+  listed = { status: 404, body: { error: 'Not found' } };
+  await quotas();
+  assert.equal(useOfficeStore.getState().errorBanner, null);
+  listed = { status: 500, body: { error: 'boom' } };
+  app.render(h(RoutingPolicyTab, { key: opened++ }));
+  await settle();
+  await user.mouse(button('刷新'));
+  assert.match(tid('routing-pool-stale').textContent, /^刷新模型池失败：.*按上次知道的情况算的/);
+  listed = null;
+  await user.mouse(button('刷新'));
+  none('routing-pool-stale');
+});
+
+test('a routing rehearsal without the kernel says that it is an estimate', async () => {
+  reply = 'broken';
+  const { report, policy, pool, estimated } = await useOfficeStore.getState().simulateRoutingPolicy();
+  assert.equal(estimated, true);
+  app.render(h(RoutingPolicyTab, { key: opened++ }));
+  await settle();
+  await user.mouse(button('演练测试'));
+  assert.match(tid('routing-simulation-estimated').textContent, /^没有问到本地服务，下面是这个页面自己估算的/);
+  tid('routing-simulation-results');
+  // The kernel's own answer is not called an estimate.
+  reply = { status: 200, body: {} };
+  simulated = { report, policy, pool };
+  await user.mouse(button('演练测试'));
+  none('routing-simulation-estimated');
+  tid('routing-simulation-results');
+});

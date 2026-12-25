@@ -15,7 +15,8 @@ export interface StatusMeta {
 }
 
 /** 映射子线程状态至信号灯色与极简中文标签 */
-export function getThreadStatusMeta(status: ThreadStatus): StatusMeta {
+export function getThreadStatusMeta(status: ThreadStatus, paused = false): StatusMeta {
+  if (paused) return { color: SIGNAL_COLORS.idle, label: '已暂停', isActive: true };
   switch (status) {
     case 'RUNNING':
       return { color: SIGNAL_COLORS.running, label: '执行中', isActive: true };

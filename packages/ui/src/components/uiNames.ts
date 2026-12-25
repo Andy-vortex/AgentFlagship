@@ -52,6 +52,7 @@ export const UI_TERMS = Object.freeze({
   flowStatusPlanning: '规划',
   flowStatusWaiting: '等你',
   flowStatusWorking: '在做',
+  flowStatusPaused: '暂停',
   flowStatusDone: '完成',
   flowStatusPending: '排队',
   flowStatusDispatching: '派发',
