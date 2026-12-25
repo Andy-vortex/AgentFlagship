@@ -842,16 +842,17 @@ where
             run.candidate_sha = staged.sha.clone();
             let patch = json!({"receipt": rec, "status": "DONE", "progress": 100, "latestLine": rec["summary"]});
             let (id, snapshot, rid) = (tid.clone(), run.snapshot("RUNNING", None), run.run_id.clone());
-            let _ = state
-                .db
-                .call(move |conn| {
-                    let tx = conn.transaction()?;
-                    super::runs::update_thread(&tx, &id, &patch)?;
-                    super::runs::save_run(&tx, &rid, &snapshot)?;
-                    tx.commit()?;
-                    Ok(())
-                })
-                .await;
+            // The member's paid work: without its receipt it would be asked for again.
+            let stored = state.db.write_late(
+                || state.orchestrator.shutting_down(),
+                move |tx| {
+                    super::runs::update_thread(tx, &id, &patch)?;
+                    super::runs::save_run(tx, &rid, &snapshot)
+                },
+            );
+            if let Err(e) = stored.await {
+                crate::logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
+            }
         }
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);

@@ -416,6 +416,12 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
             fail_start(&format!("无法创建默认会话: {}", error.message));
         }
     }
+    // Before anything looks at the runs: verdicts the last kernel reached and could not store.
+    match orchestrator::late::replay(&data_dir, &database).await {
+        Ok(0) => {}
+        Ok(n) => logging::info("RUN", "已补记上次没存进数据库的验收结论", json!({ "count": n })),
+        Err(error) => fail_start(&format!("无法补记上次的验收结论: {}", error.message)),
+    }
     // A write-back into a user's folder that was cut off is ended first: the runs below are told by it.
     if let Err(error) = local::settle::recover_all(&data_dir, &database).await {
         logging::error("LOCAL", "没做完的写回没有处理完", json!({ "error": error }));

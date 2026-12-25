@@ -68,6 +68,8 @@ pub(crate) fn v8(conn: &Connection) -> rusqlite::Result<()> {
 pub(crate) fn v11(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(include_str!("../sql/011_local_turns.sql"))
 }
+#[path = "db_busy.rs"]
+pub mod busy;
 #[path = "db_world_upgrade.rs"]
 mod world_upgrade;
 

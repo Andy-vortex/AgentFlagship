@@ -10,7 +10,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::{repo, util};
 
 /// Fields `updateMessage` may change; `None` keeps the stored value.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MessagePatch {
     pub kind: Option<String>,
     pub content: Option<String>,

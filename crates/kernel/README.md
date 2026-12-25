@@ -121,6 +121,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `control.rs` | `ops-lifecycle.ts` | `interveneThread`, `stopAll`, shutdown of runs and workers |
 | `git_run.rs` | `pty/run-integration.ts` | the candidate branch and work tree, staging an attempt, publishing (fast-forward only), target checks, recovery reconnection |
 | `orphans.rs` | (none; open-questions.md item 26) | at start, removes `agentoffice-run-*` candidate folders whose repository was deleted and that no run names |
+| `late.rs` | (none) | the end of a run that could not be stored: told at once, tried again, kept in `<data>/late-verdicts`, stored later or at the next start |
 | `finish.rs` | `ops-scheduling.ts` `finishManagedRun`, `requeueReviewedTasks` | the end of a run: feedback message, merge result, session completion |
 | `batch_review.rs` | `ops-scheduling.ts` | preflight, coverage, the consent gate, trusted checks and the supervisor review of a candidate |
 | `review.rs` | `run-review.ts`, `coverage.ts` | the review prompt and its validation, trusted checks with bounded output, the review diff |
@@ -156,7 +157,7 @@ Managed run phases (`managed_runs.state_json.phase`) and how each is written:
 | attempt passed ─▶ task `DONE` | thread `DONE` + attempt `after` + run snapshot | one transaction |
 | `RUNNING` ─▶ `REVIEWING` ─▶ `REVIEWED`/`BLOCKED`/`NEEDS_REWORK` | snapshot with review facts | snapshot merge; repeatable |
 | `NEEDS_REWORK` ─▶ `RUNNING` | attempts invalidated, tasks pending again | snapshot merge; repeatable |
-| `REVIEWED` ─▶ `PUBLISHING` ─▶ `PUBLISHED`/`NO_CHANGES` | snapshot, then `git merge --ff-only`, then snapshot | the merge is checked against the recorded intent, so a repeat finds it landed |
+| `REVIEWED` ─▶ `PUBLISHING` ─▶ `PUBLISHED`/`NO_CHANGES` | snapshot, then `git merge --ff-only`, then snapshot | the merge is checked against the recorded intent, so a repeat finds it landed; an intent that cannot be recorded means no merge |
 | finish | feedback message + `feedbackId` + settled | one transaction |
 | start-up: `PREPARING`/`RUNNING`/`REVIEWING`/`PUBLISHING` ─▶ `INTERRUPTED` | runs, their open threads `FAILED`, one system message per run | one transaction |
 | recovery claim (`resume`/`end`/`dismiss`/`reassign`/`publish`) | idempotency key + changed snapshot | one transaction |
@@ -177,10 +178,11 @@ no query blocks the async runtime.
 
 | module | ported from | what it does |
 |---|---|---|
-| `mod.rs` | `indexer/repo-indexer.ts` | walk (TypeScript order, ignored folders, `.gitignore` and `.git/info/exclude` through the `ignore` crate's matcher, no symlinks, sensitive names and large files skipped, 1500-file limit), change detection by mtime and SHA-256, parse on a few threads, one build per workspace, cancellation on shutdown |
+| `mod.rs` | `indexer/repo-indexer.ts` | walk (TypeScript order, ignored folders, `.gitignore` and `.git/info/exclude` through the `ignore` crate's matcher, no symlinks, sensitive names and large files skipped, 1500-file limit), change detection by mtime and SHA-256, parse on a few threads, one build per workspace over all processes (`local::lock::index`), cancellation on shutdown |
 | `lex.rs`, `js.rs`, `js_decl.rs` | `parseTypeScriptOrJsFile` | a small scanner for TypeScript and JavaScript declarations and import edges, instead of the TypeScript compiler |
 | `generic.rs` | `parseGenericFile` | Python, Go, Rust and Java declarations by line rules |
-| `store.rs` | `queries-repo.ts` | the shared tables (`repo_files`, `repo_symbols`, `repo_symbols_fts`, `repo_edges`): one transaction per build, search, in-degrees, blueprint and context pack rows |
+| `store.rs` | `queries-repo.ts` | the shared tables (`repo_files`, `repo_symbols`, `repo_symbols_fts`, `repo_edges`): which key of them is read (`code_index_head:<workspace>`), search, in-degrees, blueprint and context pack rows |
+| `write.rs` | (none) | stores a build in short transactions: a small one in place, a large one under a key of its own that is then switched to |
 | `query.rs` | `repo-map.ts`, `symbol-body.ts`, `references.ts` | repo map, symbol lookup, symbol body (real-path check, sensitive files refused), references |
 | `blueprint.rs` | `project-blueprint.ts` | the project blueprint and its fingerprint |
 | `pack.rs` | `context-pack.ts` | the task context pack and its budgets |

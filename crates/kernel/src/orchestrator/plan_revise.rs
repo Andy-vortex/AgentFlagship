@@ -194,23 +194,22 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     payload.extend(crate::local::work::card_target(state, &workspace).await);
     let sid = session_id.to_string();
     let content = planned.draft.plan_markdown.clone();
-    let (card, session) = state
-        .db
-        .call(move |conn| {
-            let tx = conn.transaction()?;
+    // The plan was paid for: it waits for a database that is busy.
+    let stored = state.db.write_late(
+        || state.orchestrator.shutting_down(),
+        move |tx| {
             let patch = MessagePatch {
                 kind: Some("PLAN_APPROVAL_CARD".into()),
-                content: Some(content),
-                skill_used: skill.map(Some),
-                plan_payload: Some(Value::Object(payload)),
+                content: Some(content.clone()),
+                skill_used: skill.clone().map(Some),
+                plan_payload: Some(Value::Object(payload.clone())),
             };
-            let card = store::update_message(&tx, &placeholder_id, patch)?;
-            let session = store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
-            tx.commit()?;
+            let card = store::update_message(tx, &placeholder_id, patch)?;
+            let session = store::set_status(tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
             Ok((card, session))
-        })
-        .await
-        .map_err(msg)?;
+        },
+    );
+    let (card, session) = stored.await.map_err(msg)?;
     if let Some(card) = card {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&card, false));
     }

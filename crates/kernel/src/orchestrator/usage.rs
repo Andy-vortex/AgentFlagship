@@ -505,7 +505,7 @@ pub async fn attempt_finished(state: &Shared, job: &Job, thread: &Value, attempt
     if super::exit_confirm::is_shutdown_abandoned(state) {
         return;
     }
-    if let Err(error) = state.db.call(move |conn| repo::record_telemetry(conn, &row)).await {
+    if let Err(error) = state.db.write_late(|| state.orchestrator.shutting_down(), move |tx| repo::record_telemetry(tx, &row)).await {
         crate::logging::warn("TELEMETRY", "用量遥测未保存", json!({"error": error.message}));
     }
     if super::exit_confirm::is_shutdown_abandoned(state) {
@@ -578,7 +578,7 @@ pub async fn api_answered(state: &Shared, job: &Job, thread: &Value, usage: &Tel
         (reconcile, row)
     };
     state.quotas.reconcile_telemetry(&reconcile.0, &reconcile.1, usage, reconcile.2, reconcile.3);
-    if let Err(error) = state.db.call(move |conn| repo::record_telemetry(conn, &row)).await {
+    if let Err(error) = state.db.write_late(|| state.orchestrator.shutting_down(), move |tx| repo::record_telemetry(tx, &row)).await {
         crate::logging::warn("TELEMETRY", "用量遥测未保存", json!({"error": error.message}));
     }
     agents_updated(state, s(thread, "sessionId")).await;
@@ -672,7 +672,9 @@ impl PlanMeter {
     /// `recordTelemetryMetric` of phase `planning` for this session.
     pub async fn planning_row(&self, row: TelemetryRow) {
         let row = TelemetryRow { session_id: self.session_id.clone(), phase: "planning".into(), attempt: 1, ..row };
-        if let Err(error) = self.state.db.call(move |conn| repo::record_telemetry(conn, &row)).await {
+        if let Err(error) =
+            self.state.db.write_late(|| self.state.orchestrator.shutting_down(), move |tx| repo::record_telemetry(tx, &row)).await
+        {
             crate::logging::warn("TELEMETRY", "用量遥测未保存", json!({"error": error.message}));
         }
     }

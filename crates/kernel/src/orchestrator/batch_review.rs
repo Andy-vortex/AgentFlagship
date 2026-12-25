@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::delivery::{self, Reason, Verdict};
 use super::git_run::RunIntegration;
-use super::managed::{Run, get_thread, persist, persist_logged};
+use super::managed::{Run, get_thread, persist_logged};
 use super::review::{self, ReviewInput};
 use super::text::js_head;
 use crate::local::publish::{self, Landing};
@@ -438,7 +438,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
                "passed": verdict.verdict == "PASS", "reasons": verdict.reasons.iter().take(12).map(|r| js_head(&r.message, 300).to_string()).collect::<Vec<_>>()}),
     );
     if verdict.verdict == "PASS" {
-        let saved = persist(state, run, "REVIEWING", None).await.map_err(|e| e.message)?;
+        let saved = super::late::persist(state, run, "REVIEWING").await.map_err(|e| e.message)?;
         if !delivery::has_review(&saved) {
             verdict.verdict = "BLOCKED";
             return Err("逐项验收证据未闭合".into());
@@ -507,8 +507,11 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         keep = phase != "PUBLISHED";
     } else if reviewed && run.allow_auto_publish {
         run.evidence.insert("publishIntent".into(), json!(sha));
-        persist_logged(state, run, "PUBLISHING").await;
-        let (merged, note) = integration.publish(sha).await;
+        // Unrecorded, a merge would look like an interrupted review after a crash.
+        let (merged, note) = match super::late::persist(state, run, "PUBLISHING").await {
+            Ok(_) => integration.publish(sha).await,
+            Err(_) => (false, Some("数据库写不进去，没法先记下这次合入，所以没有合入；结果都留在候选分支里。".to_string())),
+        };
         phase = if merged { "PUBLISHED" } else { "REVIEWED" };
         keep = !merged;
         result = if merged {

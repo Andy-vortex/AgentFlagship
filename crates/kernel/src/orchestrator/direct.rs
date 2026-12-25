@@ -145,7 +145,8 @@ pub async fn reply(state: &Shared, ask: Ask<'_>) -> StepResult<Outcome> {
         return Ok(Outcome::Plan(id));
     }
     let patch = MessagePatch { content: Some(answer), ..MessagePatch::default() };
-    if let Some(m) = state.db.call(move |conn| store::update_message(conn, &id, patch)).await.map_err(msg)? {
+    let stored = state.db.write_late(|| state.orchestrator.shutting_down(), move |tx| store::update_message(tx, &id, patch.clone()));
+    if let Some(m) = stored.await.map_err(msg)? {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&m, false));
     }
     let sid = ask.session_id.to_string();

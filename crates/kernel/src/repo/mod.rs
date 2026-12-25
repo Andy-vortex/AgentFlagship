@@ -231,26 +231,46 @@ pub struct NewMessage {
 }
 
 pub fn add_message(conn: &Connection, input: NewMessage) -> ApiResult<Value> {
-    let id = format!("msg_{}", util::uuid_prefix(10));
-    let timestamp = util::now_ms();
-    let attachments = Value::Array(input.attachments);
-    conn.execute(
-        "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
-        params![id, input.session_id, input.sender_id, input.sender_name, input.kind, input.content, attachments.to_string(), input.skill_used, timestamp],
-    )?;
-    conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", params![timestamp, input.session_id])?;
+    let message = message_value(input);
+    insert_message(conn, &message)?;
+    Ok(message)
+}
+
+/// A new message as clients see it, with its id and time; stored by [`insert_message`].
+pub fn message_value(input: NewMessage) -> Value {
     let mut m = Map::new();
-    m.insert("id".into(), json!(id));
+    m.insert("id".into(), json!(format!("msg_{}", util::uuid_prefix(10))));
     m.insert("sessionId".into(), json!(input.session_id));
     m.insert("senderId".into(), json!(input.sender_id));
     put_opt(&mut m, "senderName", input.sender_name);
     m.insert("type".into(), json!(input.kind));
     m.insert("content".into(), json!(input.content));
-    m.insert("attachments".into(), attachments);
+    m.insert("attachments".into(), Value::Array(input.attachments));
     put_opt(&mut m, "skillUsed", input.skill_used);
-    m.insert("timestamp".into(), json!(timestamp));
-    Ok(Value::Object(m))
+    m.insert("timestamp".into(), json!(util::now_ms()));
+    Value::Object(m)
+}
+
+pub fn insert_message(conn: &Connection, m: &Value) -> ApiResult<()> {
+    let text = |key: &str| m[key].as_str();
+    conn.execute(
+        "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+        params![
+            text("id"),
+            text("sessionId"),
+            text("senderId"),
+            text("senderName"),
+            text("type"),
+            text("content"),
+            m["attachments"].to_string(),
+            text("skillUsed"),
+            text("linkedThreadId"),
+            m["timestamp"].as_i64()
+        ],
+    )?;
+    conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", params![m["timestamp"].as_i64(), text("sessionId")])?;
+    Ok(())
 }
 
 #[derive(Default, Clone)]
