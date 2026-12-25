@@ -3,6 +3,9 @@
 // nobody but the supervisor splits work.
 import type { OrgGrantKey, OrgTaskRole } from '@agent-office/shared';
 
+/** An import always leaves the restrictions off, so what its preview says of them is about later. */
+const IMPORT_LATER = '下面写的权限、限制和放宽，都要等以后生效了才起作用。';
+
 export const ORG_TEXT = {
   unavailableTitle: '组织架构暂不可用',
   unavailableBody: '这一版的本地服务还没有组织架构功能，所以这里不能新建或保存职位。所有成员照旧干活，不受影响。',
@@ -10,12 +13,19 @@ export const ORG_TEXT = {
   unavailableList: ['给每位成员安排职位：董事长、总经理、总监、部门经理、员工，或你自己起的名字', '写清每个职位负责什么', '指定每个职位能做什么、不能做什么'],
   inactive: '职位限制：未生效',
   active: '职位限制：已生效',
-  notEnforceable: '这一版还不能让职位限制生效，先当头衔和分工说明用。',
+  notEnforceable: '这一版还不能让职位限制生效，权限和分工说明可以先写好。',
   inactiveTag: '未生效',
   onlyYou: '任何职位都不能替你点头，头衔是「董事长」也一样：等你确认的方案、命令和插件的授权，都只认你自己的操作。',
   yourSwitches: '要不要先给你看方案，由输入框菜单里的「先给我看方案」决定，关着就会直接分派。做完的改动会不会自动合并，由「设置 → 模型调度」里当前工作区的自动验证决定：一项检查都没勾，就不会自动合并；勾了，主控复核和检查都通过后就可以自动合并，不再问你。这两样哪个职位都改不了。',
   oneLeader: '拆任务、出方案的始终只有主控一位。总监、部门经理也不会自己再往下拆活。',
   cannotTitle: '职位管不住的事',
+  exportNote: '文件里有职位、职责、权限、部门和全公司规则，可以带上谁担任什么（成员编号、个人职责和个人限制，限制里有项目内的文件夹名）；没有成员的资料、密钥，也没有这台电脑的路径。',
+  exportTooLarge: '已导出，但这个文件超过 2 MB，导不回来。减少限制里的文件夹，再导出一次。',
+  importStaysOff: `导入后，职位限制还是关着的（未生效）。${IMPORT_LATER}`,
+  importTurnsOff: `职位限制现在是已生效；导入后会关掉（未生效），要再打开得你自己来。${IMPORT_LATER}`,
+  importDuties: '职责文字我都看过了（导入后只作记录；以后限制生效了，会写进成员收到的说明里）',
+  importFindings: '假如以后让限制生效，会是下面这样；现在不会拦住任何事。',
+  imported: '已导入。职位限制：未生效。',
 } as const;
 
 /** What depends on whether the restrictions are in effect (OrgSnapshot.enforced). Each page shows what is true now. */
@@ -45,17 +55,17 @@ const CHART = '拖动卡片改上级，下属会跟着一起走。上级不会�
 
 const NOT_IN_EFFECT: OrgStateText = {
   state: ORG_TEXT.inactive,
-  body: '现在职位只是头衔，只用来记录和展示：还不会拦住任何事，也不会影响成员怎么干活。权限可以先设好，等以后生效。',
+  body: '现在职位还不会拦住任何事，也不会影响成员怎么干活；只有小世界里的工资会按职位的工资系数算。权限可以先设好，等以后生效。',
   hardTitle: '权限（现在还不生效）',
   hardNote: '可以先设好，现在还不会拦住任何事：派工和复核都和没有职位时一样。',
   softTitle: '职责（现在只作记录）',
   softBody: '现在只是记录和展示：还不会告诉成员，也不会影响他怎么干活。',
-  noPosition: '还没有职位，也就不受职位限制，照常干活。职位现在只是记录和展示，有没有都一样。',
-  withoutPosition: '没有职位的成员不受职位限制。现在有职位的也一样还没有受限制：职位只是记录和展示，有没有职位，干活都一样。',
-  afterRemoval: '。现在有没有职位，干活都一样。',
+  noPosition: '还没有职位，也就不受职位限制，照常干活。有没有职位，干活都一样；没有职位时，小世界里的工资按 100% 算。',
+  withoutPosition: '没有职位的成员不受职位限制。现在有职位的也一样还没有受限制：有没有职位，干活都一样。只有小世界里的工资会按职位的工资系数算，没有职位就按 100% 算。',
+  afterRemoval: '。现在有没有职位，干活都一样；小世界里的工资会改成按 100% 算。',
   chartNote: `${CHART}连线现在只表示分工，不影响派工。`,
   cannotBody: `${UNSTOPPABLE}以后权限生效了，文件夹范围也只管哪些改动会被收下。`,
-  roster: `${ORG_TEXT.inactive}。职位现在只是记录和展示，派工照旧。`,
+  roster: `${ORG_TEXT.inactive}。派工照旧，只有小世界里的工资会按职位的工资系数算。`,
   leading: `${ORG_TEXT.inactive}，谁都可以带队`,
 };
 

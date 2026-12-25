@@ -14,6 +14,7 @@
 // The supervisor speaks Claude's stream-json format (system, stream_event text deltas, assistant,
 // result), as the kernel reads it. Workers print plain text lines in their terminal.
 import { spawn as spawnChild } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,13 +22,15 @@ import { fileURLToPath } from 'node:url';
 const args = process.argv.slice(2);
 const name = path.basename(process.argv[1] ?? 'stub', path.extname(process.argv[1] ?? ''));
 const role = process.env.AGENT_OFFICE_ROLE ?? '';
+// Names this call in both logs. The pid does not: Windows gives the pid of an ended process to a later one.
+const callId = randomUUID();
 const flag = (f) => args.includes(f);
 const value = (f) => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : undefined; };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function log(entry) {
   if (!process.env.AF_STUB_LOG) return;
-  try { appendFileSync(process.env.AF_STUB_LOG, JSON.stringify({ name, role, pid: process.pid, cwd: process.cwd(), ...entry }) + '\n'); } catch { /* best effort */ }
+  try { appendFileSync(process.env.AF_STUB_LOG, JSON.stringify({ name, role, pid: process.pid, callId, cwd: process.cwd(), ...entry }) + '\n'); } catch { /* best effort */ }
 }
 
 function readScript() {
@@ -335,10 +338,10 @@ function applySequences(script) {
 
 // Full prompts, opt-in: with AF_STUB_PROMPT_LOG set to a file, every call appends one line with its
 // whole argv, and a call that reads stdin (a plan or review prompt) one more line with that text;
-// lines of one call share its pid. AF_STUB_LOG keeps only the first 80 characters of each argument.
+// lines of one call share its callId, here and in AF_STUB_LOG. AF_STUB_LOG keeps only the first 80 characters of each argument.
 function recordPrompt(entry) {
   if (!process.env.AF_STUB_PROMPT_LOG) return;
-  try { appendFileSync(process.env.AF_STUB_PROMPT_LOG, JSON.stringify({ name, role, pid: process.pid, ...entry }) + '\n'); } catch { /* best effort */ }
+  try { appendFileSync(process.env.AF_STUB_PROMPT_LOG, JSON.stringify({ name, role, pid: process.pid, callId, ...entry }) + '\n'); } catch { /* best effort */ }
 }
 if (!flag('--version') && !flag('-v')) recordPrompt({ args });
 

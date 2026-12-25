@@ -222,9 +222,12 @@ test('wording: what the limits and the duties do is said for the state they are 
     assert.doesNotMatch(text.slice(said.length), claims, `off: ${key}`);
   }
   // Who has no position is not limited by one, and it is said at once that nobody else is yet either.
-  assert.match(off.noPosition, /^还没有职位，也就不受职位限制，照常干活。职位现在只是记录和展示，有没有都一样。$/);
-  assert.match(off.withoutPosition, /^没有职位的成员不受职位限制。现在有职位的也一样还没有受限制：职位只是记录和展示，有没有职位，干活都一样。$/);
-  assert.match(off.body, /只是头衔.*还不会拦住任何事.*不会影响成员怎么干活/);
+  assert.match(off.noPosition, /^还没有职位，也就不受职位限制，照常干活。有没有职位，干活都一样；没有职位时，小世界里的工资按 100% 算。$/);
+  assert.match(off.withoutPosition, /^没有职位的成员不受职位限制。现在有职位的也一样还没有受限制：有没有职位，干活都一样。只有小世界里的工资会按职位的工资系数算，没有职位就按 100% 算。$/);
+  assert.match(off.body, /还不会拦住任何事.*不会影响成员怎么干活.*只有小世界里的工资会按职位的工资系数算/);
+  // Losing or having no position changes the salary, and nothing said for now denies it.
+  for (const text of [off.noPosition, off.withoutPosition, off.afterRemoval]) assert.match(text, /小世界里的工资.*按 100% 算/);
+  assert.match(off.roster, /派工照旧，只有小世界里的工资会按职位的工资系数算/);
   assert.match(off.softBody, /还不会告诉成员/);
   assert.match(off.hardTitle, /还不生效/);
   for (const [key, text] of Object.entries(on)) assert.doesNotMatch(text, /只是头衔|未生效|还不会|不生效|有没有职位，/, `on: ${key}`);
@@ -252,9 +255,30 @@ test('wording: the page always shows the state and the two standing facts, also 
   const tab = readFileSync(new URL('OrgSettingsTab.tsx', dir), 'utf8');
   assert.match(tab, /org\.enforced \? ORG_TEXT\.active : ORG_TEXT\.inactive\b/);
   assert.equal(tab.match(/<AlwaysTrue \/>/g)?.length, 2);
-  // Saving never switches enforcement on by itself, and the salary factor waits for its own block.
+  // Saving never switches enforcement on by itself.
   assert.match(tab, /await send\(org\.enforced\)/);
-  for (const name of readdirSync(dir)) assert.doesNotMatch(readFileSync(new URL(name, dir), 'utf8'), /工资系数/, name);
+});
+
+test('wording: nobody can type a salary factor yet, and no page calls a position a mere title', () => {
+  // Salaries follow the position whether or not restrictions are in effect. The factor may be told of, but a field to
+  // change it waits for its own block (R10c). Two ways lead to such a field, and both are kept to the files that need them.
+  const dir = new URL('../src/components/org/', import.meta.url);
+  const pages = readdirSync(dir).map((name) => ({ name, text: readFileSync(new URL(name, dir), 'utf8') }));
+  const having = (what: RegExp) => pages.filter((p) => what.test(p.text)).map((p) => p.name).sort();
+  // The value: the draft carries it along unseen, and the import page lists what a file changes.
+  assert.deepEqual(having(/payMultiplierPct/), ['orgDraft.ts', 'orgImport.ts']);
+  // The name: the words of the import's own ticks (orgPay.ts) and who shows them. Anywhere else it is only said that
+  // salaries follow it, which is no label.
+  assert.deepEqual(having(/from '\.\/orgPay(\.ts)?'/), ['OrgTransfer.tsx', 'orgImport.ts']);
+  // The import page only ticks rows; the numbers are the file's.
+  const transfer = pages.find((p) => p.name === 'OrgTransfer.tsx')!.text;
+  const inputs = [...transfer.matchAll(/<input\b[^>]*?type="(\w+)"/g)].map((m) => m[1]);
+  assert.equal(inputs.length, transfer.match(/<(input|select|textarea)\b/g)?.length);
+  assert.deepEqual([...new Set(inputs)].sort(), ['checkbox', 'file']);
+  for (const { name, text } of pages) {
+    assert.doesNotMatch(text, /只是头衔|只是记录和展示，|先当头衔/, name);
+    if (name !== 'orgPay.ts') assert.doesNotMatch(text.replace(/小世界里的工资[会仍]按职位的工资系数算/g, ''), /工资系数/, name);
+  }
 });
 
 test('wording: a position\'s payMultiplierPct is called 工资系数 wherever it is named, never anything else', () => {

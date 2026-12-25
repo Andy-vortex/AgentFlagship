@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
 
 use super::publish::{
@@ -120,46 +121,59 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
     let (start, place, found) = (by == By::Start, place.clone(), fates.clone());
     let messages = db
         .call(move |conn| {
+            // The runs to store, each with what its session is told. Only reads.
+            let changed = |conn: &Connection| -> ApiResult<Vec<(Value, String)>> {
+                let mut all = Vec::new();
+                for run in repo::list_managed_runs(conn, None)? {
+                    if !is_of(&run, &mirror) || text(&run, "runId") == own {
+                        continue;
+                    }
+                    // Filed already, but the run was not told any more.
+                    let fate = |id: &str| found.get(id).cloned().or_else(|| place.filed(id));
+                    let before = &run["writeBack"];
+                    let mut record = before.clone();
+                    let (told, silent) = if ["writing", "unfinished"].contains(&text(before, "state")) {
+                        let id = text(before, "id");
+                        let given_up = !wanted.contains(id);
+                        record = after(before.clone(), fate(id).as_ref(), given_up);
+                        // At a start, `runs::recover` or the reconciliation says it, but for a run that is over.
+                        let recovered = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&text(&run, "phase"));
+                        (text(&record, "message").to_string(), start && (!given_up || recovered))
+                    } else if before["undo"]["state"] == "writing" {
+                        let found = fate(text(&before["undo"], "id"));
+                        // The reconciliation leaves out the run of a cancelled batch.
+                        let later = start && run["cancelled"] != true;
+                        let (undo, told) = undo::after(&place, text(before, "id"), &before["undo"], found.as_ref(), later);
+                        record["undo"] = undo;
+                        if let Some(Fate::Back(theirs)) = &found {
+                            also(&mut record, theirs);
+                        }
+                        // Nothing says an undo that gave way later on: there is no record of it left.
+                        (told, later && !record["undo"].is_null())
+                    } else {
+                        continue;
+                    };
+                    let same = |a: &Value, b: &Value| a["state"] == b["state"] && a["message"] == b["message"];
+                    if same(&record, before) && same(&record["undo"], &before["undo"]) {
+                        continue;
+                    }
+                    let mut next = run;
+                    next["writeBack"] = record;
+                    all.push((next, if silent { String::new() } else { told }));
+                }
+                Ok(all)
+            };
+            // At a start there is mostly nothing to store: then no other process that writes is waited for.
+            if changed(&*conn.transaction_with_behavior(TransactionBehavior::Deferred)?)?.is_empty() {
+                return Ok(Vec::new());
+            }
             let tx = conn.transaction()?;
             let mut messages = Vec::new();
-            for run in repo::list_managed_runs(&tx, None)? {
-                if !is_of(&run, &mirror) || text(&run, "runId") == own {
-                    continue;
-                }
-                // Filed already, but the run was not told any more.
-                let fate = |id: &str| found.get(id).cloned().or_else(|| place.filed(id));
-                let before = &run["writeBack"];
-                let mut record = before.clone();
-                let (told, silent) = if ["writing", "unfinished"].contains(&text(before, "state")) {
-                    let id = text(before, "id");
-                    let given_up = !wanted.contains(id);
-                    record = after(before.clone(), fate(id).as_ref(), given_up);
-                    // At a start, `runs::recover` or the reconciliation says it, but for a run that is over.
-                    let recovered = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&text(&run, "phase"));
-                    (text(&record, "message").to_string(), start && (!given_up || recovered))
-                } else if before["undo"]["state"] == "writing" {
-                    let found = fate(text(&before["undo"], "id"));
-                    // The reconciliation leaves out the run of a cancelled batch.
-                    let later = start && run["cancelled"] != true;
-                    let (undo, told) = undo::after(&place, text(before, "id"), &before["undo"], found.as_ref(), later);
-                    record["undo"] = undo;
-                    if let Some(Fate::Back(theirs)) = &found {
-                        also(&mut record, theirs);
-                    }
-                    // Nothing says an undo that gave way later on: there is no record of it left.
-                    (told, later && !record["undo"].is_null())
-                } else {
-                    continue;
-                };
-                let same = |a: &Value, b: &Value| a["state"] == b["state"] && a["message"] == b["message"];
-                if same(&record, before) && same(&record["undo"], &before["undo"]) {
-                    continue;
-                }
-                let mut next = run.clone();
-                next["writeBack"] = record;
-                runs::save_run(&tx, text(&run, "runId"), &next)?;
-                let sid = text(&run, "sessionId");
-                if !silent && !told.is_empty() && repo::get_session(&tx, sid)?.is_some() {
+            // Read again: the runs may have changed while this waited for the write lock.
+            for (next, told) in changed(&tx)? {
+                runs::save_run(&tx, text(&next, "runId"), &next)?;
+                let sid = text(&next, "sessionId");
+                if !told.is_empty() && repo::get_session(&tx, sid)?.is_some() {
                     messages.push(store::add_message(&tx, sid, ("system", "写回"), "SYSTEM_EVENT", &told)?);
                 }
             }

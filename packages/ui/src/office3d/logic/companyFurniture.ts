@@ -6,6 +6,7 @@ import type { OwnedItem, WorldCatalog, WorldCatalogItem } from '@agent-office/sh
 import type { Placement } from './layout.ts';
 import type { OfficePlan } from './officePlan.ts';
 import { CABINET_MODEL, FLAT_HEIGHT, FURNITURE_MODEL_SIZE, ON_CABINET, fitScale, furnitureModelOf } from './catalogArt.ts';
+import { isPlant, plantSize } from './plants.ts';
 import { blockedCells, checkPlacement, placementAt, type Blocked, type Footprint, type GridPlacement, type PlaceProblem } from './furnitureGrid.ts';
 
 export interface FurnitureRow {
@@ -17,6 +18,8 @@ export interface FurnitureRow {
   placement: GridPlacement | null;
   /** Why the stored place does not work in the room now (it is then not drawn); null when it does. */
   problem: PlaceProblem | null;
+  /** When it was bought (ms). */
+  since?: number;
 }
 
 export function companyFurniture(
@@ -39,6 +42,7 @@ export function companyFurniture(
       footprint: { w: item.footprint?.w ?? 1, d: item.footprint?.d ?? 1 },
       placement: placements.find(p => p.ownedId === copy.id) ?? null,
       problem: null,
+      since: copy.acquiredAt,
     });
   }
   // Check in a fixed order (oldest copy first): when two stored places collide, the older piece keeps it.
@@ -51,10 +55,6 @@ export function companyFurniture(
   return rows;
 }
 
-/**
- * The pieces the scene draws for the rows that stand somewhere valid, each sized to stand inside its cells
- * (catalogArt fitScale). A machine that belongs on a counter gets the kitchen cabinet under it.
- */
 type Grid = Pick<OfficePlan, 'origin' | 'cell'> & Partial<Pick<OfficePlan, 'gridCols' | 'gridRows'>>;
 
 /** A rug reaches over the cells it is put on; at the open edge of the office it is moved in, so it does not hang in the air. */
@@ -71,11 +71,16 @@ function onTheFloor(model: string, scale: number, at: Placement, plan: Grid): Pl
   };
 }
 
-export function gridPieces(rows: readonly FurnitureRow[], plan: Grid): Array<{ id: string; model: string; at: Placement; scale: number }> {
+/**
+ * The pieces the scene draws for the rows that stand somewhere valid, each sized to stand inside its cells
+ * (catalogArt fitScale). A machine that belongs on a counter gets the kitchen cabinet under it. With `now`, a potted
+ * plant is as big as the days it has been here let it be (plants.ts plantSize).
+ */
+export function gridPieces(rows: readonly FurnitureRow[], plan: Grid, now?: number): Array<{ id: string; model: string; at: Placement; scale: number }> {
   return rows.flatMap(r => {
     if (!r.model || !r.placement || r.problem) return [];
     const at = placementAt(plan, r.placement, r.footprint);
-    const scale = fitScale(r.model, r.footprint, plan.cell);
+    const scale = fitScale(r.model, r.footprint, plan.cell) * (now !== undefined && r.since !== undefined && isPlant(r.model) ? plantSize(now - r.since) : 1);
     const piece = { id: 'grid:' + r.ownedId, model: r.model, at: onTheFloor(r.model, scale, at, plan), scale };
     if (!ON_CABINET.has(r.model)) return [piece];
     const base = fitScale(CABINET_MODEL, r.footprint, plan.cell);

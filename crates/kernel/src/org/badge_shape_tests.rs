@@ -1,12 +1,17 @@
 use std::collections::{BTreeMap, HashSet};
 
+use axum::http::StatusCode;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::badge_shape::{END, OWN_FIRST, SETTINGS_KEY, Shapes, assign, stored};
 use super::model::{Draft, POSITIONS};
+use super::routes::{ENFORCEABLE, bring_in};
 use super::store::{self, Org, OrgError, load};
+use super::transfer::export;
 use crate::db;
+use crate::orchestrator::exit_confirm::test_state;
+use crate::server::Shared;
 
 fn own(n: usize) -> String {
     format!("pos_{n:016x}")
@@ -99,6 +104,67 @@ fn old_data_gets_its_numbers_on_the_first_read_and_keeps_them() {
         let saved = save(&mut conn, &[own(0), own(1), own(2)]).badge_shapes;
         assert_eq!(saved, Shapes::from([(own(0), 7), (own(1), 5), (own(2), 6)]), "{damaged:?}");
     }
+}
+
+/// Imports a file with these positions, in this order and each under a new name, and codex on `holds`; answers with
+/// the number of every position in the snapshot.
+async fn import(state: &Shared, ids: &[String], holds: &str, accept: Value) -> Shapes {
+    let now = state.db.call(|conn| Ok(load(conn)?)).await.unwrap();
+    let mut file = export(&now.draft, true);
+    let like = file["positions"][0].clone();
+    let named = |(i, id): (usize, &String)| {
+        let mut position = like.clone();
+        (position["id"], position["sortOrder"], position["badge"]) = (json!(id), json!(i), json!("red"));
+        (position["name"], position["payMultiplierPct"]) = (json!(format!("{}版{i}", now.revision)), json!(100));
+        position
+    };
+    file["positions"] = ids.iter().enumerate().map(named).collect();
+    file["members"] =
+        json!([{ "agentId": "codex", "positionId": holds, "departmentId": null, "reportsTo": null, "personalDuty": "", "limits": {} }]);
+    let body = json!({ "revision": now.revision, "file": file.to_string(), "acceptPay": accept }).to_string();
+    let (status, org, event) = bring_in(state, body.as_bytes(), ENFORCEABLE).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{org}");
+    assert_eq!(event.unwrap()["org"], org);
+    let shapes: Shapes = org["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["id"].as_str().unwrap().into(), p["badgeShape"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(shapes.values().collect::<HashSet<_>>().len(), shapes.len(), "two positions look alike: {shapes:?}");
+    assert_eq!(org["members"][0]["badgeShape"], json!(shapes[org["members"][0]["positionId"].as_str().unwrap()]));
+    let after = state.db.call(|conn| Ok((load(conn)?.badge_shapes, stored(conn)?))).await.unwrap();
+    assert_eq!(after, (shapes.clone(), shapes.clone()), "written down as answered");
+    shapes
+}
+
+// An import brings positions, takes some away and renames, recolours and moves the others: who was there keeps its
+// number, also a position that stays beside the file for a member's multiplier, and a new one gets a free number.
+#[tokio::test]
+async fn an_import_keeps_the_numbers_of_those_who_stay() {
+    let (_dir, state) = test_state("org-badge-import");
+    state
+        .db
+        .call(|conn| {
+            save(conn, &[own(1), own(2), own(3)]);
+            let now = load(conn)?;
+            let mut draft = serde_json::to_value(&now.draft).unwrap();
+            draft["positions"][1]["payMultiplierPct"] = json!(150);
+            draft["members"] = json!([{
+                "agentId": "codex", "positionId": own(2), "departmentId": null, "reportsTo": null, "personalDuty": "", "limits": {}
+            }]);
+            store::replace(conn, now.revision, serde_json::from_value(draft).unwrap(), |_, _| Ok(())).unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // 1 goes; 2 is not in the file either, but codex stays on it; 3 is last now; 8 and 9 are new, before it.
+    let first = import(&state, &[own(9), "pos.gm".into(), own(8), own(3)], &own(3), json!([])).await;
+    assert_eq!(first, Shapes::from([(own(9), 5), ("pos.gm".into(), 1), (own(8), 8), (own(3), 7), (own(2), 6)]));
+    // Accepted, so 2 goes after all, and the new 7 gets its number; nobody else's changes though the order does.
+    let accept = json!([{ "subject": "member", "id": "codex" }]);
+    let second = import(&state, &[own(7), own(8), own(3), own(9)], &own(3), accept).await;
+    assert_eq!(second, Shapes::from([(own(7), 6), (own(8), 8), (own(3), 7), (own(9), 5)]));
 }
 
 // The numbers are written with the organization or not at all.

@@ -991,6 +991,8 @@ jobs:
       # Undoable delete and Chinese errors with the kernel gone; screenshots go with the desk ones on failure.
       - name: verify-errors-browser (Rust kernel)
         run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-errors-browser.py "$RUNNER_TEMP/verify-desk/errors-rust"'
+      - name: verify-org-browser (Rust kernel)
+        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-org-browser.py "$RUNNER_TEMP/verify-desk/org-rust"'
       - name: Keep the desk screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

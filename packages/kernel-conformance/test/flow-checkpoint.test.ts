@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -17,6 +17,7 @@ import {
   type PlanTask,
 } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
+import { removeFolder, StepTrace, trackFolder } from '../src/steps.js';
 
 // Worker non-zero exit checkpoints and manual delivery checks through HTTP and WebSocket only
 // (migrated from exit-checkpoint, delivery-drills and managed-run):
@@ -83,13 +84,15 @@ describe('exit checkpoint: restart, reassign, duplicate resume, unverified draft
   let draftFile: string;
   let promptDir: string;
   let promptLog: string;
+  const steps = new StepTrace();
   const cleanups: Array<() => unknown> = [];
   const t = { after: (fn: () => unknown) => { cleanups.push(fn); } };
 
-  before(async () => {
+  before(steps.hook(async () => {
     promptDir = mkdtempSync(path.join(os.tmpdir(), 'af-checkpoint-prompts-'));
     promptLog = path.join(promptDir, 'prompts.jsonl');
-    cleanups.push(() => rmSync(promptDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+    trackFolder(promptDir);
+    cleanups.push(() => removeFolder(promptDir));
     first = await startFlowKernel(t, {
       scriptedClis: [ALT_WORKER],
       env: { AF_STUB_PROMPT_LOG: promptLog },
@@ -102,10 +105,10 @@ describe('exit checkpoint: restart, reassign, duplicate resume, unverified draft
     sessionId = (await first.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
     assert.equal((await first.api<any>('PUT /api/routing-policy', { body: policyFor(first.workspace) })).status, 200);
     await grantTestCommand(first, socket, sessionId);
-  });
+  }));
   after(async () => { for (const fn of cleanups.reverse()) await fn(); });
 
-  it('non-zero exit 17 preserves verified upstream, records checkpoint/remaining/alternatives and keeps unverified draft out of workspace', { timeout: 240_000 }, async () => {
+  it('non-zero exit 17 preserves verified upstream, records checkpoint/remaining/alternatives and keeps unverified draft out of workspace', { timeout: 240_000 }, steps.test(async () => {
     const socket = await first.ws<any>();
     const tasks: PlanTask[] = [
       task('api', 'api.txt'),
@@ -157,9 +160,9 @@ describe('exit checkpoint: restart, reassign, duplicate resume, unverified draft
     assert.equal(existsSync(path.join(first.workspace, 'docs.txt')), false);
     assert.deepEqual(socket.invalid.map(e => e.message), []);
     await first.stop();
-  });
+  }));
 
-  it('after restart: reassign, concurrent duplicate resume, unverified draft excluded from prompt, and publish', { timeout: 240_000 }, async () => {
+  it('after restart: reassign, concurrent duplicate resume, unverified draft excluded from prompt, and publish', { timeout: 240_000 }, steps.test(async () => {
     second = await startFlowKernel(t, {
       reuse: { root: first.root, home: first.home, workspace: first.workspace },
       scriptedClis: [ALT_WORKER],
@@ -282,17 +285,18 @@ describe('exit checkpoint: restart, reassign, duplicate resume, unverified draft
 
     assert.equal(second.git('show', 'HEAD:docs.txt').replace(/\r\n/g, '\n'), 'verified');
     assert.deepEqual(events.invalid.map(e => e.message), []);
-  });
+  }));
 });
 
 describe('exit checkpoint budget: three consecutive non-zero exits leave only end', () => {
   let kernel: FlowKernel;
   let events: EventSocket<any>;
   let sessionId: string;
+  const steps = new StepTrace();
   const cleanups: Array<() => unknown> = [];
   const t = { after: (fn: () => unknown) => { cleanups.push(fn); } };
 
-  before(async () => {
+  before(steps.hook(async () => {
     kernel = await startFlowKernel(t, {
       script: {
         plan: { tasks: [task('solo', 'solo.txt')] },
@@ -302,10 +306,10 @@ describe('exit checkpoint budget: three consecutive non-zero exits leave only en
     events = await kernel.ws<any>();
     sessionId = (await kernel.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
     assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace, { checks: false, review: false }) })).status, 200);
-  });
+  }));
   after(async () => { for (const fn of cleanups.reverse()) await fn(); });
 
-  it('each resume consumes one retry and after the third failure only end is allowed', { timeout: 240_000 }, async () => {
+  it('each resume consumes one retry and after the third failure only end is allowed', { timeout: 240_000 }, steps.test(async () => {
     const runId = await approveNextPlan(kernel, events, sessionId);
     const getPreview = async (): Promise<RecoveryPreview | undefined> => {
       const r = await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId } });
@@ -358,17 +362,18 @@ describe('exit checkpoint budget: three consecutive non-zero exits leave only en
       }
     }
     assert.deepEqual(events.invalid.map(e => e.message), []);
-  });
+  }));
 });
 
 describe('manual delivery check: draft and baseline refusals, AWAITING_MERGE and concurrent check duplicate', () => {
   let kernel: FlowKernel;
   let events: EventSocket<any>;
   let sessionId: string;
+  const steps = new StepTrace();
   const cleanups: Array<() => unknown> = [];
   const t = { after: (fn: () => unknown) => { cleanups.push(fn); } };
 
-  before(async () => {
+  before(steps.hook(async () => {
     kernel = await startFlowKernel(t, {
       script: {
         plan: { tasks: [task('warmup', 'warmup.txt')] },
@@ -379,10 +384,10 @@ describe('manual delivery check: draft and baseline refusals, AWAITING_MERGE and
     sessionId = (await kernel.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
     assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace) })).status, 200);
     await grantTestCommand(kernel, events, sessionId);
-  });
+  }));
   after(async () => { for (const fn of cleanups.reverse()) await fn(); });
 
-  it('refuses check with workspace draft or unmerged baseline, then accepts manual fast-forward with duplicate handling', { timeout: 240_000 }, async () => {
+  it('refuses check with workspace draft or unmerged baseline, then accepts manual fast-forward with duplicate handling', { timeout: 240_000 }, steps.test(async () => {
     const base = kernel.git('rev-parse', 'HEAD');
     const draftPath = path.join(kernel.workspace, 'draft.txt');
     writeFileSync(draftPath, '未保存\n');
@@ -442,5 +447,5 @@ describe('manual delivery check: draft and baseline refusals, AWAITING_MERGE and
     const merged = await waitForDelivery(kernel, sessionId, runId, ['MERGED'], 30_000);
     assert.equal(merged.reason, 'MERGED');
     assert.deepEqual(events.invalid.map(e => e.message), []);
-  });
+  }));
 });
