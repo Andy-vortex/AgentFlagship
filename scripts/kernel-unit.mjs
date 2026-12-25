@@ -44,7 +44,10 @@ export const SHARDS = [
     except: ['orchestrator::local_'],
   },
   // Projects on a local folder: the mirror, the write-back and their crash matrices.
-  { name: 'local', owns: ['local::'] },
+  { name: 'local', owns: ['local::'], except: ['local::small_model_tests::'] },
+  // Every state a stopped write-back can be found in: 450 seconds in run 51692647197, where the shard above
+  // would have come too near the limit with it.
+  { name: 'local-states', owns: ['local::small_model_tests::'] },
   // Whole runs of the orchestrator on such a project.
   { name: 'local-runs', owns: ['orchestrator::local_'] },
 ];
@@ -60,7 +63,7 @@ export function claims(shard, name) {
 
 /** The arguments after `--` that make libtest run `shard`. */
 export function shardFilters(shard, shards = SHARDS) {
-  if (!shard.rest) return [...shard.owns];
+  if (!shard.rest) return [...shard.owns, ...(shard.except ?? []).flatMap(p => ['--skip', p])];
   return shards.filter(s => s !== shard).flatMap(s => s.owns.flatMap(p => ['--skip', p]));
 }
 
