@@ -1249,10 +1249,6 @@ async fn a_process_that_exits_right_after_the_write_is_not_reported_as_having_th
     manager.abandon_all(Duration::from_secs(10)).await;
 }
 
-<<<<<<< HEAD
-#[path = "pty_pause_tests.rs"]
-mod pause;
-=======
 #[tokio::test]
 async fn a_process_that_is_being_stopped_is_no_longer_at_work_although_it_has_not_exited() {
     let manager = with_hooks(TestHooks { check: Some(never_confirmed()), ..Default::default() });
@@ -1270,4 +1266,6 @@ async fn a_process_that_is_being_stopped_is_no_longer_at_work_although_it_has_no
     tokio::join!(manager.stop("type-stop"), looking);
     manager.abandon_all(Duration::from_secs(10)).await;
 }
->>>>>>> 3946a8c99e9ddae2867383471cc0dea1518f863a
+
+#[path = "pty_pause_tests.rs"]
+mod pause;
