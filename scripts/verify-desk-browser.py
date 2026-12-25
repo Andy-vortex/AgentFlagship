@@ -5,6 +5,7 @@ from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, slowed, stop_fixture
 from held_form_checks import check_held_forms, check_held_shortcuts, check_injection_across_runs, check_live_injection, check_system_text
 from held_key_checks import check_held_keys
+from world_name_checks import check_names_hold
 from playwright.sync_api import expect, sync_playwright
 
 def fixture_env(tmp):
@@ -299,4 +300,5 @@ with sync_playwright() as api:
     check_held_shortcuts(browser,fixture,out)
     check_system_text(browser,fixture,out)
     check_idle_motion(browser,root,out)
+    check_names_hold(browser,fixture,out)
     browser.close()
