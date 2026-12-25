@@ -3375,6 +3375,11 @@ paths:
           in: "query"
           schema:
             type: "string"
+        - name: "chosen"
+          in: "query"
+          description: "JSON: what the user chose on the card and the approval will carry (`dispatchSelection`, `teamChoice`, `editedTasks` of `PlanApproveRequest`). It is part of the digest. 400 `INVALID_PLAN_REQUEST` when it is not JSON."
+          schema:
+            type: "string"
       responses:
         "200":
           description: "Success"
@@ -3382,6 +3387,12 @@ paths:
             "application/json":
               schema:
                 $ref: "#/components/schemas/PlanCardShown"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":

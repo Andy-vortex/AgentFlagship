@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { ChatMessage, PlanCardShown, PlanPayload } from '@agent-office/shared';
-import { User, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { PageEvent, User, openMiniPage, settle } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 Object.defineProperty(globalThis, 'localStorage', {
@@ -119,7 +119,7 @@ test('a card that asks again: neither a new Enter nor one that is held approves 
     const answer = async () => { answers.shift()!(); await settle(); assert.equal(approve.hasAttribute('disabled'), false); };
     const askAgain = async () => {
       approve.focus();
-      void folderLookup.ask(cardKey(workspace, 's', 'p', 'm'));
+      void folderLookup.ask(cardKey(workspace, 's', plan, 'm'));
       await settle();
       assert.equal(approve.hasAttribute('disabled'), true);
     };
@@ -331,6 +331,87 @@ test('feedback that is refused stays in its form; a double click sends it once a
   });
 });
 
+// PA1-B's acceptance: the choice was cleared under a button that never went off, and the next Enter approved the default.
+test('a choice of members that lapses turns the button off, is told beside it, and is part of what is agreed to', async () => {
+  const message = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
+  const tasks = [{ id: 'a', title: '改说明', agentId: 'codex', agentName: 'codex', targetFiles: [], dependsOn: [] }];
+  const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status: 'PENDING', proposedTasks: tasks } as unknown as PlanPayload;
+  const asked: unknown[] = [];
+  const sent: unknown[] = [];
+  let stamp = 'one';
+  apiClient.planCard = async (_s: string, _p: string, _m: string, _signal: unknown, chosen?: object) => { asked.push(chosen); return git('digest-' + asked.length); };
+  apiClient.dispatchPreview = async () => ({ stamp, hints: [{ taskId: 'a', suggested: 'gemini', reason: '', samples: [], candidates: ['gemini', 'codex'] }] });
+  apiClient.approvePlan = async (_s: string, body: { shown?: string; dispatchSelection?: object }) => { sent.push([body.shown, body.dispatchSelection]); };
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: '/card/lapse' }, memories: [] });
+  const user = new User();
+  await mounted(React.createElement(PlanApprovalCard, { message, plan }), async () => {
+    const button = (label: string) => document.body.querySelectorAll('button').find((b) => b.textContent.includes(label))!;
+    const lapsed = () => document.querySelector('[data-testid="plan-choice-lapsed"]');
+    const choose = async (value: string) => {
+      const select = document.querySelector('select')!;
+      select.value = value;
+      select.dispatchEvent(new PageEvent('change'));
+      await settle();
+    };
+    await user.mouse(button('刷新建议'));
+    await choose('accept');
+    const choice = { dispatchSelection: { stamp: 'one', choices: [{ taskId: 'a', action: 'accept', member: 'gemini' }] } };
+    assert.deepEqual(asked, [undefined, choice], 'another choice, another question');
+    // The reading is asked for by the mouse; meanwhile the focus is on the approve button.
+    const approve = button('确认方案');
+    let read = () => {};
+    apiClient.dispatchPreview = () => new Promise((done) => { read = () => done({ stamp: 'two', hints: [] }); });
+    await user.mouse(button('刷新建议'));
+    approve.focus();
+    read();
+    await settle();
+    assert.match(lapsed()?.textContent ?? '', /你的选择已失效/);
+    assert.equal(lapsed()!.getAttribute('role'), 'alert');
+    await user.tap('Enter');
+    assert.deepEqual(sent, [], 'a new Enter approved the default instead of the choice');
+    assert.equal(document.activeElement.getAttribute('aria-label'), '确认这个方案');
+    assert.equal(asked.at(-1), undefined);
+    approve.focus();
+    await user.tap('Enter');
+    assert.deepEqual(sent, [['digest-3', undefined]], 'whoever goes back to the button agrees to the default');
+    stamp = 'two';
+  });
+});
+
+// PA1-B's acceptance: 5 of 5 such clicks approved what nobody had read.
+test('a click that began on other content than it ends on agrees to nothing, and says so', async () => {
+  const message = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
+  const tasks = [{ id: 'a', title: '改说明', agentId: 'codex', agentName: 'codex', targetFiles: [], dependsOn: [] }];
+  const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status: 'PENDING', proposedTasks: tasks } as unknown as PlanPayload;
+  const did: string[] = [];
+  let digest = 'one';
+  apiClient.planCard = async () => git(digest);
+  apiClient.approvePlan = async (_s: string, body: { shown?: string }) => { did.push('approve ' + body.shown); };
+  apiClient.cancelPlan = async () => { did.push('cancel'); };
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: '/card/press' } });
+  const user = new User();
+  await mounted(React.createElement(PlanApprovalCard, { message, plan }), async () => {
+    const button = (label: string) => document.body.querySelectorAll('button').find((b) => b.textContent.includes(label))!;
+    const told = () => document.querySelector('[data-testid="plan-asked-again"]');
+    const pressWhile = async (label: string, next: string) => {
+      await user.mouseDown(button(label));
+      digest = next;
+      await folderLookup.ask(cardKey('/card/press', 's', plan, 'm'));
+      await settle();
+      await user.mouseUp(button(label));
+    };
+    for (const label of ['确认方案', '取消']) {
+      await pressWhile(label, label);
+      assert.deepEqual(did, [], label);
+      assert.match(told()?.textContent ?? '', /内容变了，请重新确认.*没有算数/);
+    }
+    await pressWhile('确认方案', digest);
+    assert.deepEqual(did, ['approve 取消'], 'asked again, the same answer: the click counts');
+    await user.mouse(button('取消'));
+    assert.equal(did.at(-1), 'cancel');
+  });
+});
+
 test('in the recovery list the second click of a double click never answers the question that the first one opened', async () => {
   const { RecoveryPanel } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
   const row = { sessionId: 's', workspace: '/w', runId: 'r', goal: '改说明', phase: 'REVIEWED', revision: 3, expectedSha: 'a', reason: '等你确认',
@@ -390,4 +471,63 @@ test('a field that is disabled while it sends is left alone: only buttons give u
   await settle();
   assert.equal(document.activeElement === input, true);
   document.body.removeChild(input);
+});
+
+test('Tab goes on from the button that was left, also while it is off; not where a dialog has decided', async () => {
+  const [place, before, button, dialog] = [document.createElement('section'), document.createElement('button'), document.createElement('button'), document.createElement('button')];
+  place.setAttribute('aria-label', 'place');
+  for (const el of [before, button]) place.appendChild(el);
+  document.body.appendChild(place);
+  document.body.appendChild(dialog);
+  const leave = async (on: boolean) => {
+    button.focus();
+    button.setAttribute('disabled', '');
+    await settle();
+    if (on) button.removeAttribute('disabled');
+    assert.equal(document.activeElement === place, true);
+  };
+  const user = new User();
+  await leave(true);
+  await user.down('Tab');
+  assert.equal(document.activeElement === button, true, 'the browser moves on from the button');
+  await leave(false);
+  await user.down('Tab');
+  const stands = document.activeElement;
+  assert.deepEqual([stands.localName, stands.tabIndex, stands.nextSibling === button, stands.parentNode === place], ['span', -1, true, true], 'or from right before it');
+  stands.dispatchEvent(new PageEvent('blur', { bubbles: false }));
+  assert.equal(place.childNodes.length, 2, 'and nothing of it stays');
+  button.removeAttribute('disabled');
+  await leave(true);
+  const decide = (e: PageEvent) => { e.preventDefault(); dialog.focus(); place.focus(); };
+  window.addEventListener('keydown', decide as never, true);
+  await user.down('Tab');
+  window.removeEventListener('keydown', decide as never, true);
+  assert.equal(document.activeElement === place, true, 'the dialog moved the focus itself');
+  document.body.removeChild(place);
+  document.body.removeChild(dialog);
+});
+
+test('while an item of the shop cannot be bought, the focus waits where Enter asks to buy nothing', async () => {
+  const { ShopItemRow } = await vite.ssrLoadModule('/src/components/world/ShopItemRow.tsx');
+  const item = { id: 'mug', name: '马克杯', category: 'furniture', price: 10, payer: 'member', description: '' };
+  let asked = 0;
+  const row = (inFlight: boolean) => React.createElement(ShopItemRow, { item, index: 0, current: true, tile: false, status: { kind: 'buyable' }, currency: '金币', flow: null, inFlight,
+    onBuy: () => { asked += 1; }, onConfirm() {}, onCancel() {} });
+  let show: (inFlight: boolean) => void = () => {};
+  function Row() { const [off, setOff] = React.useState(false); show = setOff; return row(off); }
+  const user = new User();
+  await mounted(React.createElement(Row), async () => {
+    const buy = document.querySelector('[data-testid="shop-buy"]')!;
+    buy.focus();
+    show(true);
+    await settle();
+    show(false);
+    await settle();
+    assert.equal(document.activeElement.getAttribute('aria-label'), '马克杯的操作');
+    await user.tap('Enter');
+    assert.equal(asked, 0);
+    document.querySelector('[role="gridcell"]')!.focus();
+    await user.tap('Enter');
+    assert.equal(asked, 1, 'on the item itself Enter asks');
+  });
 });

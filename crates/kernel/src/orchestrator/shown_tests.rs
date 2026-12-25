@@ -3,14 +3,14 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::approve::{self, Consent, Refusal};
+use super::approve::{self, Refusal};
 use super::local_publish_tests::{RUN, contents, three};
 use super::local_run_tests::{Fixture, files};
 use super::{recovery_ops, runs, shown, store};
 
 impl Fixture {
     async fn card_shown(&self) -> Value {
-        shown::plan_card(&self.state, &self.session, "plan_a", Some("msg_plan_a")).await.unwrap()
+        shown::plan_card(&self.state, &self.session, "plan_a", Some("msg_plan_a"), &json!({})).await.unwrap()
     }
 
     /// The button of `plan_a`, pressed on a card that showed `digest`.
@@ -101,6 +101,40 @@ async fn a_yes_is_for_the_cost_and_the_plan_the_card_told() {
     f.end().await;
 }
 
+// PA1-B's acceptance: advice was read again, the choice on the card was cleared, and a new Enter on the button
+// that had never been off approved with the default members.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_with_chosen_members_is_none_without_them() {
+    let f = Fixture::new("ap1-chosen").await;
+    f.card("plan_a", json!({})).await;
+    let head = f.head().await;
+    let ask = async |chosen: &Value| shown::plan_card(&f.state, &f.session, "plan_a", None, chosen).await.unwrap()["digest"].clone();
+    let press = async |digest: &Value, chosen: &Value| {
+        let mut request = json!({"planId": "plan_a", "messageId": "msg_plan_a", "revisionCount": 0, "shown": digest});
+        request.as_object_mut().unwrap().extend(chosen.as_object().unwrap().clone());
+        approve::approve(&f.state, &f.session, &request).await
+    };
+    let one = |action: &str, member: &str| json!({"dispatchSelection": {"stamp": "s", "choices": [{"taskId": "a", "action": action, "member": member}]}});
+    let (none, gemini) = (json!({}), one("change", "gemini"));
+    let others = [
+        none.clone(),
+        one("change", "kimi"),
+        one("accept", "gemini"),
+        json!({"teamChoice": {"stamp": "s", "template": {}}}),
+        json!({"editedTasks": [{"id": "a", "agentId": "gemini"}]}),
+    ];
+    for other in &others {
+        for (seen, sent) in [(&gemini, other), (other, &gemini)] {
+            says(&press(&ask(seen).await, sent).await.unwrap_err(), shown::CHANGED, "（你在卡片上选的成员）");
+        }
+    }
+    f.nothing_began(&head).await;
+    // With what the card showed it goes on to the check of the choice itself: "s" is no stamp.
+    assert_eq!(press(&ask(&gemini).await, &gemini).await.unwrap_err().code, None);
+    press(&ask(&none).await, &none).await.unwrap();
+    f.end().await;
+}
+
 // The approval waits for the folder's turn and brings the copy up to date after its first look. What
 // changes meanwhile is found in the transaction that approves.
 #[tokio::test(flavor = "multi_thread")]
@@ -114,8 +148,9 @@ async fn what_changes_while_an_approval_waits_is_found_when_it_is_taken() {
     next["status"] = json!("APPROVED");
     next["runId"] = json!(RUN);
     let take = async |sent: Option<String>| {
-        let consent = Consent { sent, disk: shown::disk(&f.state, &f.user.to_string_lossy()).await.unwrap() };
-        approve::record_approval(&f.state, &f.session, &card, next.clone(), &Default::default(), Default::default(), consent).await
+        let yes =
+            shown::Yes { sent, picked: shown::picked(&json!({})), disk: shown::disk(&f.state, &f.user.to_string_lossy()).await.unwrap() };
+        approve::record_approval(&f.state, &f.session, &card, next.clone(), &Default::default(), Default::default(), vec![], yes).await
     };
     let head = f.head().await;
     f.policy(json!({"workerConcurrency": 7})).await;
@@ -132,7 +167,7 @@ async fn what_changes_while_an_approval_waits_is_found_when_it_is_taken() {
 async fn a_card_nobody_can_approve_has_nothing_to_agree_to() {
     let f = Fixture::new("ap1-none").await;
     f.card("plan_a", json!({"status": "CANCELLED"})).await;
-    let ask = async |session: &str, plan: &str| shown::plan_card(&f.state, session, plan, None).await.unwrap_err().status;
+    let ask = async |session: &str, plan: &str| shown::plan_card(&f.state, session, plan, None, &json!({})).await.unwrap_err().status;
     assert_eq!(ask(&f.session, "plan_a").await, StatusCode::CONFLICT);
     assert_eq!(ask(&f.session, "plan_x").await, StatusCode::NOT_FOUND);
     assert_eq!(ask("s_x", "plan_a").await, StatusCode::NOT_FOUND);

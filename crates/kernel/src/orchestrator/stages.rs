@@ -7,13 +7,14 @@
 
 use std::collections::HashSet;
 
+use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Map, Value, json};
 
 use super::Overlay;
 use super::graph::{self, GraphOptions};
 use super::plans::{agents_updated, display_name, emit, new_plan_id};
 use super::store::{self, MessagePatch};
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiResult};
 use crate::logging;
 use crate::org::effective::Applied;
 use crate::org::supervise;
@@ -105,6 +106,18 @@ enum Offer {
     Refused(Value),
 }
 
+/// The next stage's plan, unless there is none or its card is there already. Only reads.
+fn due(conn: &Connection, sid: &str, pid: &str, sha: &str) -> ApiResult<Option<Value>> {
+    let messages = repo::list_messages(conn, sid)?;
+    let Some(plan) = messages.iter().find(|m| m["planPayload"]["planId"] == pid).map(|m| &m["planPayload"]) else {
+        return Ok(None);
+    };
+    if messages.iter().any(|m| m["planPayload"]["previousPlanId"] == pid) {
+        return Ok(None);
+    }
+    next_payload(plan, pid, sha).map_err(|e| ApiError::conflict(e, None))
+}
+
 async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Result<(), String> {
     let (sid, pid, sha) = (session_id.to_string(), plan_id.to_string(), sha.to_string());
     let Some(session) = state
@@ -126,15 +139,13 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
     let offered = state
         .db
         .call(move |conn| {
-            let tx = conn.transaction()?;
-            let messages = repo::list_messages(&tx, &sid)?;
-            let Some(plan) = messages.iter().find(|m| m["planPayload"]["planId"] == pid.as_str()).map(|m| m["planPayload"].clone()) else {
-                return Ok(None);
-            };
-            if messages.iter().any(|m| m["planPayload"]["previousPlanId"] == pid.as_str()) {
+            // Most plans have one stage: then no other process that writes is waited for.
+            if due(&*conn.transaction_with_behavior(TransactionBehavior::Deferred)?, &sid, &pid, &sha)?.is_none() {
                 return Ok(None);
             }
-            let Some(mut next) = next_payload(&plan, &pid, &sha).map_err(|e| ApiError::conflict(e, None))? else { return Ok(None) };
+            let tx = conn.transaction()?;
+            // Read again: the card may have come while this waited for the write lock.
+            let Some(mut next) = due(&tx, &sid, &pid, &sha)? else { return Ok(None) };
             if let Some(next) = next.as_object_mut() {
                 next.extend(target);
             }

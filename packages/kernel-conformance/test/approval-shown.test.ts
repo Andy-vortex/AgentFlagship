@@ -1,11 +1,43 @@
 import assert from 'node:assert/strict';
-import { realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { it } from 'node:test';
 import { approveAsShown, GOAL, policyFor, requestPlan, shownOn, startFlowKernel, task, waitForDelivery } from '../src/flow.js';
 import { contents, deliver, importFolder, openForWork, recoveryOf } from './local.js';
 
 // A yes counts for what the user was shown: the kernel makes a digest of it, the client brings it back.
+
+// Found by the acceptance of PA1-B: approved with the version alone, this card let the member's result into the user's file.
+it('the card of a Git project approves nothing once the folder is the user\'s own local folder project', { timeout: 180_000 }, async t => {
+  const kernel = await startFlowKernel(t, { script: {
+    plan: { tasks: [task('one', 'note.txt', { writeScope: ['note.txt'] })] }, review: { verdict: 'PASS' },
+    workers: [{ match: 'note.txt', write: { 'note.txt': 'by the member\n' }, lines: ['已写入'] }],
+  } });
+  const events = await kernel.ws<any>();
+  const made = path.join(kernel.root, '我的 资料');
+  mkdirSync(made);
+  const folder = realpathSync.native(made);
+  writeFileSync(path.join(folder, 'note.txt'), 'first\n');
+  for (const args of [['init', '-q'], ['add', '.'], ['commit', '-qm', 'x']]) execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@x', '-C', folder, ...args]);
+  const created = await kernel.api<any>('POST /api/sessions', { body: { title: 'A', workspacePath: folder } });
+  const sessionId = created.body.session.session.id;
+  const { message } = await requestPlan(kernel, events, sessionId, GOAL);
+  const { planId, revisionCount, targetKind } = message.planPayload;
+  assert.equal(targetKind, undefined, 'the card says nothing about writing into a folder');
+  const shown = await shownOn(kernel, sessionId, planId, message.id);
+  assert.ok(shown);
+  rmSync(path.join(folder, '.git'), { recursive: true, force: true, maxRetries: 5 });
+  await importFolder({ kernel, events, folder });
+  for (const [sent, code] of [[{}, 'SHOWN_MISSING'], [{ shown }, 'SHOWN_CHANGED']] as const) {
+    const answer = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: message.id, revisionCount, ...sent } });
+    assert.deepEqual([answer.status, answer.body.code], [409, code], JSON.stringify(answer.body));
+  }
+  const { session } = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body;
+  assert.deepEqual([session.messages.find((m: any) => m.id === message.id).planPayload.status, session.threads], ['PENDING', []]);
+  assert.ok(!kernel.calls().some(c => c.event === 'worker'), 'a member was started');
+  assert.equal(readFileSync(path.join(folder, 'note.txt'), 'utf8'), 'first\n');
+});
 
 it('an approval of what a card said before is refused and starts nothing; of what it says now it is taken', { timeout: 180_000 }, async t => {
   const kernel = await startFlowKernel(t, { script: { plan: { tasks: [task('one', 'src/one.ts')] } } });
@@ -20,10 +52,10 @@ it('an approval of what a card said before is refused and starts nothing; of wha
     assert.equal(card.status, 200, JSON.stringify(card.body));
     return card.body;
   };
-  const approve = (shown?: string) => kernel.api<any>('POST /api/sessions/{id}/plan/approve',
-    { params: { id: sessionId }, body: { planId, messageId: message.id, revisionCount, ...(shown === undefined ? {} : { shown }) } });
-  const refused = async (shown: string | undefined, code: string, about: RegExp) => {
-    const answer = await approve(shown);
+  const approve = (shown?: string, more: object = {}) => kernel.api<any>('POST /api/sessions/{id}/plan/approve',
+    { params: { id: sessionId }, body: { planId, messageId: message.id, revisionCount, ...more, ...(shown === undefined ? {} : { shown }) } });
+  const refused = async (shown: string | undefined, code: string, about: RegExp, more: object = {}) => {
+    const answer = await approve(shown, more);
     assert.deepEqual([answer.status, answer.body.code], [409, code], JSON.stringify(answer.body));
     assert.match(answer.body.error, about);
     const { session } = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body;
@@ -37,6 +69,15 @@ it('an approval of what a card said before is refused and starts nothing; of wha
   await refused(undefined, 'SHOWN_MISSING', /没有带上/);
   await refused('', 'SHOWN_MISSING', /没有带上/);
   await refused(git.digest.slice(1), 'SHOWN_CHANGED', /变了/);
+
+  // A choice of members that the card did not show, and one it showed that does not come.
+  const editedTasks = message.planPayload.proposedTasks.map((x: any) => ({ ...x, agentId: 'gemini', agentName: 'gemini' }));
+  const chosen = await shownOn(kernel, sessionId, planId, message.id, { editedTasks });
+  assert.ok(chosen && chosen !== git.digest);
+  await refused(chosen, 'SHOWN_CHANGED', /你在卡片上选的成员/);
+  await refused(git.digest, 'SHOWN_CHANGED', /你在卡片上选的成员/, { editedTasks });
+  const nonsense = await kernel.api<any>('GET /api/sessions/{id}/plan/{planId}/card', { params: { id: sessionId, planId }, query: { chosen: '{' } });
+  assert.deepEqual([nonsense.status, nonsense.body.code], [400, 'INVALID_PLAN_REQUEST']);
 
   // How many members work at once is part of what the card says of cost.
   assert.equal((await kernel.api('PUT /api/routing-policy', { body: { workerConcurrency: 5 } })).status, 200);

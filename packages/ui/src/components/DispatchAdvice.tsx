@@ -5,9 +5,9 @@ import {useOfficeStore} from '../store/useOfficeStore';
 import {useMemberRefText} from '../org/hooks';
 
 const button='ao-btn rounded-md px-2 py-1 text-ao-primary disabled:opacity-50';
-export function DispatchAdvice({sessionId,plan,selection,onChange,disabled}:{
+export function DispatchAdvice({sessionId,plan,selection,onChange,onLapsed,disabled}:{
   sessionId:string; plan:PlanPayload; selection?:DispatchSelection;
-  onChange:(s?:DispatchSelection)=>void; disabled:boolean;
+  onChange:(s?:DispatchSelection)=>void; onLapsed:()=>void; disabled:boolean;
 }) {
   const refText=useMemberRefText();
   const [stale,setStale]=useState(false);
@@ -31,6 +31,7 @@ export function DispatchAdvice({sessionId,plan,selection,onChange,disabled}:{
       if (selection && result.stamp!==selection.stamp) {
         setStale(true);
         onChange();
+        onLapsed();
       }
     } catch { if (!controller.signal.aborted) setStatus('error'); }
   }
@@ -51,7 +52,7 @@ export function DispatchAdvice({sessionId,plan,selection,onChange,disabled}:{
       <button type="button" className={button} disabled={disabled || status==='loading'} onClick={()=>void load()}>刷新建议</button>
     </div>
     {status==='loading' && <p role="status">正在核对本机记录…</p>}
-    {stale && <p role="alert">建议依据已变化，原选择已清空。请重新选择或使用默认调度。</p>}
+    {stale && <p>建议依据已变化，原选择已清空。请重新选择或使用默认调度。</p>}
     {status==='error' && <p role="alert">读取失败。已选项未更改，确认时仍会复核。</p>}
     {preview?.hints.map((hint,i)=>{
       const row=selection?.choices.find(c=>c.taskId===hint.taskId);

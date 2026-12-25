@@ -83,7 +83,7 @@ async fn a_plan_for_a_git_project_is_still_approved_by_typing() {
     let f = Fixture::new("l6-typed-git").await;
     let _repo = f.on_git("l6-typed-git-repo").await;
     f.card("plan_a", json!({"revisionCount": 2})).await;
-    let card = shown::plan_card(&f.state, &f.session, "plan_a", None).await.unwrap();
+    let card = shown::plan_card(&f.state, &f.session, "plan_a", None, &json!({})).await.unwrap();
     f.type_in_shown("确认方案", card["digest"].as_str()).await.unwrap();
     assert_eq!(f.plan("plan_a").await["status"], "APPROVED");
     assert!(f.run("run_plan_a").await.is_some());

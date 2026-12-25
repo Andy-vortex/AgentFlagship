@@ -267,9 +267,10 @@ export const apiClient = {
       {cache:'no-store',signal});
   },
 
-  /** What a plan that waits for the user has to tell beside the plan, and the digest an approval brings back. */
-  planCard(sessionId: string, planId: string, messageId: string, signal?: AbortSignal): Promise<PlanCardShown> {
-    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/plan/${encodeURIComponent(planId)}/card?messageId=${encodeURIComponent(messageId)}`,
+  /** What a plan that waits for the user has to tell beside the plan, and the digest an approval brings back. `chosen`: the members chosen on the card. */
+  planCard(sessionId: string, planId: string, messageId: string, signal?: AbortSignal, chosen?: object): Promise<PlanCardShown> {
+    const query = new URLSearchParams({ messageId, ...(chosen ? { chosen: JSON.stringify(chosen) } : {}) });
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/plan/${encodeURIComponent(planId)}/card?${query}`,
       { cache: 'no-store', signal });
   },
 

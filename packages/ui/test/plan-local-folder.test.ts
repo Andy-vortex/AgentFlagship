@@ -35,7 +35,7 @@ const inStore = (state: object) => Object.assign(useOfficeStore.getInitialState(
 const answer = (kind: FolderFacts['kind'], path?: string, writeBack: LocalWriteBack = 'yes', fileSystem: string | null = null) =>
   ({ kind, project: path ? { id: 'p', path } : null, volume: { writeBack, fileSystem } }) as FolderFacts;
 /** The question the card of `plan()` in `workspace` asks. */
-const key = (workspace: string) => cardKey(workspace, 's', 'plan-1', 'm');
+const key = (workspace: string) => cardKey(workspace, 's', { planId: 'plan-1', revisionCount: 0 }, 'm');
 
 const plan = (over: Partial<PlanPayload> = {}) => ({
   planId: 'plan-1', planMarkdown: '', revisionCount: 0, status: 'PENDING',

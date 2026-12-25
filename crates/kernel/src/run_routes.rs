@@ -93,7 +93,11 @@ async fn plan_card(
     Path((id, plan_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    match shown::plan_card(&state, &id, &plan_id, query.get("messageId").map(String::as_str)).await {
+    let chosen = query.get("chosen").map_or(Ok(Value::Null), |text| serde_json::from_str::<Value>(text));
+    let Ok(chosen) = chosen else {
+        return with_no_store(ApiError::bad_request("卡片上的选择不是有效的 JSON", "INVALID_PLAN_REQUEST"));
+    };
+    match shown::plan_card(&state, &id, &plan_id, query.get("messageId").map(String::as_str), &chosen).await {
         Ok(card) => stored(card),
         Err(e) => with_no_store(e),
     }

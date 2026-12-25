@@ -14,9 +14,9 @@ import { useSmoothStreamText } from './ChatStreaming';
 import { MemberAvatar } from './MemberAvatar';
 import { PlanMember } from './PlanMember';
 import { ApproveButton, AskedAgain, FolderNotice, usePlanCard } from './PlanApproval';
-import { cardKey, folderLookup } from '../store/folderLookup';
+import { cardKey, folderLookup, type Chosen } from '../store/folderLookup';
 import { MemberMessage, messageAction } from './MemberMessage';
-import { oneClickPerBurst } from './oneClick';
+import { oneClickPerBurst, useSamePress } from './oneClick';
 import { planLead } from '../utils/teamVoice';
 
 /** 方案流式编排中占位卡片（默认仅显示精简状态，按需展开中间思考文本） */
@@ -80,6 +80,9 @@ export const PlanApprovalCard: React.FC<{
   const [showDetails, setShowDetails] = useState(false);
   const [cardExpanded, setCardExpanded] = useState(false);
   const [selection,setSelection]=useState<DispatchSelection>();
+  // The choice was cleared by the page, not by the user: what it was made on has changed.
+  const [lapsed,setLapsed]=useState(false);
+  const choose=(next?:DispatchSelection)=>{setSelection(next); setLapsed(false);};
   const [team,setTeam]=useState<TeamPreview>();
   const [checkingTeam,setCheckingTeam]=useState(false);
   const [editingTeam,setEditingTeam]=useState(false);
@@ -104,9 +107,13 @@ export const PlanApprovalCard: React.FC<{
     (s.activeSession?.id === message.sessionId ? s.activeSession : s.sessions.find((x) => x.id === message.sessionId))?.workspacePath);
   // Only a card that waits for the user's yes has something to tell.
   const asksForYes = isPending && count > 0;
-  const key = asksForYes && workspace ? cardKey(workspace, message.sessionId, plan.planId, message.id) : undefined;
+  const chosen: Chosen | undefined = team ? { teamChoice: { stamp: team.stamp } } : selection && { dispatchSelection: selection };
+  const key = asksForYes && workspace ? cardKey(workspace, message.sessionId, plan, message.id, chosen) : undefined;
   const folder = usePlanCard(key, useOfficeStore(costBasis));
   const askingFolder = asksForYes && folder.state === 'asking';
+  const again = (told: { headline: string; why: string }) => setAskedAgain((last) => ({ ...told, n: (last?.n ?? 0) + 1 }));
+  const samePress = useSamePress(JSON.stringify([key, folder.shown ?? folder.state]), () =>
+    again({ headline: '内容变了，请重新确认', why: '你按下的时候卡片上还是原来的内容，这一下没有算数，什么都没有做。请看过现在的内容，再按一次。' }));
   const noticeId = useId();
   const refusedId = useId();
   // Back to the words, unless the user went on to something outside the form: the button that was pressed has given its focus up.
@@ -157,9 +164,10 @@ export const PlanApprovalCard: React.FC<{
         await revisePlan(plan.planId, '请保留原目标和附件，重新生成可执行方案。', message.id);
         return;
       }
-      const again = await approvePlan(plan.planId, message.id, undefined, plan.revisionCount, selection, team && {stamp:team.stamp,template:team.template}, folder.shown);
-      setAskedAgain((last) => (again ? { ...again, n: (last?.n ?? 0) + 1 } : undefined));
-      if (again && key) void folderLookup.ask(key);
+      const refused = await approvePlan(plan.planId, message.id, undefined, plan.revisionCount, selection, team && {stamp:team.stamp,template:team.template}, folder.shown);
+      if (refused) again(refused);
+      else setAskedAgain(undefined);
+      if (refused && key) void folderLookup.ask(key);
     } finally {
       setSubmitting(false);
     }
@@ -272,13 +280,13 @@ export const PlanApprovalCard: React.FC<{
         <div className="px-4 pb-3">
           {isPending && <RoutePreview key={plan.planId+':'+plan.revisionCount} plan={plan} budget={previewBudget} setBudget={setPreviewBudget} locks={locks} concurrency={folder.concurrency}/>}
           {isPending && plan.proposedTasks.length>0 && <TeamTemplates sessionId={message.sessionId} planId={plan.planId}
-            selected={team} onChange={next=>{setTeam(next); if(next)setSelection(undefined);}} onBusy={setCheckingTeam} onEditing={setEditingTeam} disabled={submitting}/>}
+            selected={team} onChange={next=>{setTeam(next); if(next)choose(undefined);}} onBusy={setCheckingTeam} onEditing={setEditingTeam} disabled={submitting}/>}
           {plan.team && <p className="text-ao-body text-ao-secondary">已使用 {plan.team.template.name} · {plan.team.reviewer} 独立复核 · {plan.team.required.join(' / ')}</p>}
           {isPending && !team && plan.proposedTasks.length>0 && <DispatchAdvice sessionId={message.sessionId} plan={plan}
-            selection={selection} onChange={setSelection} disabled={submitting}/>}
+            selection={selection} onChange={choose} onLapsed={()=>setLapsed(true)} disabled={submitting}/>}
           {isPending && selection && <div role="status" className="mt-2 text-ao-body font-medium text-emerald-700 dark:text-emerald-300">
             待确认：{selection.choices.map(c=>c.taskId+' → '+(c.action==='decline'?'不采纳，默认调度':'锁定 '+c.member)).join('；')}
-            <button type="button" className="ml-2 underline" disabled={submitting} onClick={()=>setSelection(undefined)}>清空选择</button>
+            <button type="button" className="ml-2 underline" disabled={submitting} onClick={()=>choose(undefined)}>清空选择</button>
           </div>}
           {!isPending && plan.dispatchDecisions?.map(d=><p key={d.taskId} className="text-ao-body text-ao-secondary">
             {d.taskId} · 建议 {d.suggested}（一次回传 {d.first}/{d.tasks}） · {d.action==='accept'?'已采纳':d.action==='change'?'改选 '+d.member:'未采纳'}
@@ -380,12 +388,13 @@ export const PlanApprovalCard: React.FC<{
             </form>
           ) : (
             // Where the focus goes when the card asks again (disabledFocus.ts): Tab comes to the approve button from here, past the notice.
-            <div role="group" aria-label="确认这个方案" aria-describedby={asksForYes && folder.state !== 'other' ? noticeId : undefined} data-focus-place tabIndex={-1}
+            <div role="group" aria-label="确认这个方案" aria-describedby={asksForYes && folder.state !== 'other' ? noticeId : undefined} data-focus-place tabIndex={-1} {...samePress}
               className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ao-focus-ring)]">
             {askedAgain && <AskedAgain key={askedAgain.n} headline={askedAgain.headline} why={askedAgain.why} />}
             {asksForYes && <FolderNotice id={noticeId} folder={folder} onRetry={key ? () => void folderLookup.ask(key) : undefined} />}
             <div className="flex flex-wrap items-center gap-2">
               {(selection || team) && <p className="w-full text-ao-body text-ao-primary">确认后生效：{choices.map(c=>c.taskId+' → '+(c.member ?? '默认调度')).join('；')}</p>}
+              {lapsed && <p role="alert" data-testid="plan-choice-lapsed" className="w-full text-ao-body text-ao-primary">你的选择已失效：建议的依据变了。现在确认会按默认调度派工；要指定成员，请重新选择。</p>}
               {editingTeam && <p role="status" className="w-full text-ao-body text-amber-700 dark:text-amber-300">请先校验并套用，或清除团队模板后按默认方案派发。</p>}
               {overBudget && <p role="status" className="w-full text-ao-body text-amber-700 dark:text-amber-300">试算上限不足。请修改方案，或调整、清空上限后再确认。</p>}
               <ApproveButton

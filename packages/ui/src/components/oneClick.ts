@@ -4,7 +4,7 @@
 // The browser itself says which click of a burst it is (`detail`: 2 is the second at the same place, within the time
 // that the user's system takes for a double click), also when the button under the pointer has changed meanwhile.
 // A key press has detail 0 and is not concerned: its button is gone with the focus, and heldKeys.ts stops one that is held.
-import type { MouseEvent } from 'react';
+import { useRef, type MouseEvent } from 'react';
 
 function onLaterClick(e: MouseEvent): void {
   if (e.detail < 2 || !(e.target instanceof Element) || !e.target.closest('button')) return;
@@ -15,3 +15,23 @@ function onLaterClick(e: MouseEvent): void {
 
 /** For the element around such buttons. */
 export const oneClickPerBurst = { onMouseDownCapture: onLaterClick, onClickCapture: onLaterClick };
+
+/**
+ * For the element around buttons that agree to what stands beside them: a click counts only when that was the same as the
+ * mouse or the finger went down. `showing` names it; `onChanged` tells the user that the click did nothing. A key needs
+ * none of this: the button goes off for a moment when `showing` changes, which ends the press (disabledFocus.ts).
+ */
+export function useSamePress(showing: string, onChanged: () => void) {
+  const pressed = useRef<string>();
+  return {
+    onPointerDownCapture: () => { pressed.current = showing; },
+    onClickCapture: (e: MouseEvent) => {
+      const was = pressed.current;
+      pressed.current = undefined;
+      if (!e.detail || was === undefined || was === showing || !(e.target instanceof Element) || !e.target.closest('button')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onChanged();
+    },
+  };
+}

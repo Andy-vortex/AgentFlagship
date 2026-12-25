@@ -140,7 +140,8 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
             )}
           </div>
         </div>
-        <div className="o3d-shop-item__actions">
+        {/* Where the focus waits while 买 is off: Enter on the item itself would ask to buy it. */}
+        <div className="o3d-shop-item__actions" role="group" aria-label={`${item.name}的操作`} data-focus-place tabIndex={-1}>
         {(status.kind === 'owned' || status.kind === 'equipped') ? (
           <span className="o3d-shop-item__badge"><Check size={12} aria-hidden="true" />{ownedLabel ?? '已拥有'}</span>
         ) : status.kind === 'reward' ? (

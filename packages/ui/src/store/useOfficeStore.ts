@@ -470,7 +470,7 @@ function applySessionDetail(
 function cardInFront(session: SessionSummary, messages: ChatMessage[]): { shown?: string } {
   const [card, another] = messages.filter((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
   if (!card?.planPayload || another) return {};
-  const { shown } = folderLookup.get(cardKey(session.workspacePath, session.id, card.planPayload.planId, card.id));
+  const { shown } = folderLookup.get(cardKey(session.workspacePath, session.id, card.planPayload, card.id));
   return shown ? { shown } : {};
 }
 

@@ -118,7 +118,7 @@ async fn x4_two_sessions_approving_the_same_folder_at_once() {
 /// The window is closed or loaded again right after 批准: the request's handler is dropped halfway.
 async fn approve_and_leave(f: &Fixture, plan: &str) -> Value {
     let run_id = format!("run_{plan}");
-    let shown = super::shown::plan_card(&f.state, &f.session, plan, None).await.unwrap()["digest"].clone();
+    let shown = super::shown::plan_card(&f.state, &f.session, plan, None, &json!({})).await.unwrap()["digest"].clone();
     let request = crate::run_routes::approve_plan(
         axum::extract::State(f.state.clone()),
         axum::extract::Path(f.session.clone()),

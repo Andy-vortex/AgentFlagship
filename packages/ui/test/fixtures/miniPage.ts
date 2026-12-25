@@ -94,6 +94,7 @@ class PageNode extends PageTarget {
     child.parentNode = this;
     return child;
   }
+  remove() { (this.parentNode as PageNode | null)?.removeChild(this); }
   appendChild(child: PageNode) { return this.insertBefore(child, null); }
   removeChild(child: PageNode) {
     // As in a browser, the focus of what goes away falls to the body.
@@ -223,7 +224,18 @@ export class User {
 
   /** `nth`: which click of a burst at one place, as the browser counts them. */
   async mouse(at: PageElement, nth = 1) {
+    await this.mouseDown(at, nth);
+    await this.mouseUp(at, nth);
+  }
+
+  /** The first half of a click, for what happens before the button comes up. */
+  async mouseDown(at: PageElement, nth = 1) {
+    at.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse' }));
     if (at.dispatchEvent(new PageEvent('mousedown', { detail: nth, button: 0 }))) at.focus();
+    await settle();
+  }
+
+  async mouseUp(at: PageElement, nth = 1) {
     this.press(at, nth);
     await settle();
   }

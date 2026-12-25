@@ -518,6 +518,13 @@ async function lookAtSession(kernel: RunningRustKernel, sessionId: string): Prom
   return res.body.session;
 }
 
+/** The user's yes to the card as it stands now: with the digest of what it shows. */
+async function approveCard(kernel: RunningRustKernel, sessionId: string, card: { id: string; planPayload?: { planId: string } }) {
+  const planId = card.planPayload!.planId;
+  const shown = await kernel.api<{ digest?: string }>('GET', `/api/sessions/${sessionId}/plan/${planId}/card?messageId=${card.id}`);
+  return kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, { planId, messageId: card.id, shown: shown.body.digest });
+}
+
 /** The pending plan card with exactly `tasks` tasks; a card without them can never become one. */
 async function waitForPlanCard(
   kernel: RunningRustKernel, seed: SeedKernel, sessionId: string, tasks: number, step: string,
@@ -947,10 +954,7 @@ async function seedScenario(
       content: '/plan 请为工作区生成并执行一次验证命令授权探测任务，写入 probe.txt 并提交验收',
     });
     const consentCard = await waitForPlanCard(kernel, seed, consentSessionId, 1, `${scenario} consent plan card`);
-    await kernel.api('POST', `/api/sessions/${consentSessionId}/plan/approve`, {
-      planId: consentCard.planPayload!.planId,
-      messageId: consentCard.id,
-    });
+    await approveCard(kernel, consentSessionId, consentCard);
     const pendingCmd = await waitForPendingCommand(kernel, seed, consentSessionId, consentCard, workspaceKey, `${scenario} pending workspace command`);
     const decided = await kernel.api('POST', `/api/workspace-commands/${pendingCmd.id}/decision`, {
       decision: 'approve',
@@ -1005,7 +1009,7 @@ async function seedScenario(
     const card = await waitForPlanCard(kernel, seed, sessionId, 2, `${scenario} plan card`);
     const planId = card.planPayload!.planId;
     const runId = `run_${planId}`;
-    const approved = await kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, { planId, messageId: card.id });
+    const approved = await approveCard(kernel, sessionId, card);
     if (approved.status !== 200) throw new Error(`${scenario} approve failed (${approved.status}): ${JSON.stringify(approved.body)}`);
 
     const expectedReason = scenario === 'QUALITY_PASS' ? 'MERGED' : 'QUALITY_INCOMPLETE';
@@ -1092,10 +1096,7 @@ async function seedScenario(
       content: '/plan 请为工作区生成并执行一次验证命令授权探测任务，写入 probe.txt 并提交验收',
     });
     const consentCard = await waitForPlanCard(kernel, seed, consentSessionId, 1, `${scenario} consent plan card`);
-    await kernel.api('POST', `/api/sessions/${consentSessionId}/plan/approve`, {
-      planId: consentCard.planPayload!.planId,
-      messageId: consentCard.id,
-    });
+    await approveCard(kernel, consentSessionId, consentCard);
     const pendingCmd = await waitForPendingCommand(kernel, seed, consentSessionId, consentCard, workspaceKey, `${scenario} pending workspace command`);
     const decided = await kernel.api('POST', `/api/workspace-commands/${pendingCmd.id}/decision`, {
       decision: 'approve',
@@ -1198,7 +1199,7 @@ async function seedScenario(
     const card = await waitForPlanCard(kernel, seed, sessionId, 2, `${scenario} plan card`);
     const planId = card.planPayload!.planId;
     const runId = `run_${planId}`;
-    const approved = await kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, { planId, messageId: card.id });
+    const approved = await approveCard(kernel, sessionId, card);
     if (approved.status !== 200) throw new Error(`${scenario} approve failed (${approved.status}): ${JSON.stringify(approved.body)}`);
 
     await waitForSeed(seed, sessionId, `${scenario} delivery (MERGED)`, async () => {
@@ -1271,10 +1272,7 @@ async function seedScenario(
     });
     if (sent.status < 200 || sent.status >= 300) throw new Error(`RELAY plan message failed (${sent.status})`);
     const card = await waitForPlanCard(kernel, seed, sessionId, 2, 'RELAY plan card');
-    const approved = await kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, {
-      planId: card.planPayload!.planId,
-      messageId: card.id,
-    });
+    const approved = await approveCard(kernel, sessionId, card);
     if (approved.status !== 200) throw new Error(`RELAY approve failed (${approved.status})`);
     const relayRunId = `run_${card.planPayload!.planId}`;
     await waitForSeed(seed, sessionId, 'RELAY interrupted recovery preview', async () => {

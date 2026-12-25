@@ -467,6 +467,11 @@ summary:focus-visible,
 [role='separator'][tabindex]:focus-visible {
   outline-offset: 0;
 }
+/* 按钮停用后焦点停在它所在的那一块（disabledFocus.ts）：那一块可能有整页大，用里侧的细虚线，和控件的粗实线靠形状区分 */
+[data-focus-landed]:focus-visible {
+  outline: 1px dashed var(--ao-focus-ring);
+  outline-offset: -2px;
+}
 /* 菜单和列表里的焦点环收在行内，不压到旁边的行 */
 [role='menu'] button:focus-visible,
 [role='listbox'] button:focus-visible,

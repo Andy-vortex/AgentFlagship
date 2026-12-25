@@ -3,7 +3,8 @@
 // stands around it had changed: 「确认方案，立即派发」 while the card asked its folder again (CI runs 51637888254, 51677216588).
 // The focus goes to the place the button is in, never to another button: the nearest [data-focus-place] around it, else
 // the nearest container with a name, which a screen reader reads out. From a place that was named for it, Tab goes through
-// what is in it; from any other, on from the button, as it did before.
+// what is in it; from any other, on from where the button is, whether or not it is enabled again by then. In a modal dialog
+// the dialog decides (Dialog.tsx, useDialogFocus.ts): there Tab goes from the place to its first control, Shift+Tab to its last.
 // heldKeys.ts does the rest: a key that is down when the focus moves does nothing more until it comes up.
 const NAMED = '[data-focus-place], [aria-label], [aria-labelledby], dialog';
 
@@ -22,7 +23,11 @@ export function placeOf(button: HTMLElement): HTMLElement | null {
 export function focusOrPlace(el: HTMLElement | null | undefined): void {
   const to = el?.closest(DISABLED) ? placeOf(el) : el;
   if (!to) return;
-  if (to.tabIndex < 0 && !to.hasAttribute('tabindex')) to.setAttribute('tabindex', '-1');
+  if (to.tabIndex < 0 && !to.hasAttribute('tabindex')) {
+    to.setAttribute('tabindex', '-1');
+    // It may be as large as a page of the settings: index.css draws it another way than a control.
+    to.setAttribute('data-focus-landed', '');
+  }
   to.focus({ preventScroll: true });
 }
 
@@ -42,10 +47,21 @@ function onDisabled(changes: MutationRecord[]): void {
   if (changes.some(({ oldValue, target }) => oldValue === null && target.contains(active))) giveUp(active);
 }
 
-/** Tab goes on from the button that was left: it has the focus for this one event only, and the browser moves on from there. */
+/** Focusable for one event, right before `button`, which cannot have the focus itself while it is off. */
+function standIn(button: HTMLElement): HTMLElement {
+  const mark = document.createElement('span');
+  mark.setAttribute('tabindex', '-1');
+  mark.style.position = 'fixed';
+  mark.addEventListener('blur', () => mark.remove(), { once: true });
+  button.parentNode?.insertBefore(mark, button);
+  return mark;
+}
+
+/** Tab goes on from the button that was left: that place has the focus for this one event only, and the browser moves on from there. */
 function onTab(e: KeyboardEvent): void {
   if (e.key !== 'Tab' || !left) return;
-  if (left.button.isConnected && document.activeElement === left.place) left.button.focus({ preventScroll: true });
+  const { button, place } = left;
+  if (button.isConnected && document.activeElement === place) (button.closest(DISABLED) ? standIn(button) : button).focus({ preventScroll: true });
   left = null;
 }
 

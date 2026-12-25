@@ -357,15 +357,18 @@ def verify_folder_states(page, url, temp, width):
     page.evaluate('''()=>{ const box=document.createElement('section'); box.id='saving'; box.setAttribute('aria-label','保存示例');
         box.innerHTML='<button>前</button><button>保存</button><button>后</button>'; document.body.prepend(box); }''')
     saving=page.locator('#saving')
-    for key,name in (('Tab','后'),('Shift+Tab','前')):
-        save=saving.get_by_role('button',name='保存',exact=True)
-        save.focus()
-        save.evaluate('(b)=>{ b.disabled=true; }')
-        expect(saving).to_be_focused()
-        save.evaluate('(b)=>{ b.disabled=false; }')
-        expect(saving).to_be_focused()
-        page.keyboard.press(key)
-        expect(saving.get_by_role('button',name=name,exact=True)).to_be_focused()
+    for still_off in (False,True):
+        for key,name in (('Tab','后'),('Shift+Tab','前')):
+            save=saving.get_by_role('button',name='保存',exact=True)
+            save.focus()
+            save.evaluate('(b)=>{ b.disabled=true; }')
+            expect(saving).to_be_focused()
+            if not still_off: save.evaluate('(b)=>{ b.disabled=false; }')
+            expect(saving).to_be_focused()
+            page.keyboard.press(key)
+            expect(saving.get_by_role('button',name=name,exact=True)).to_be_focused()
+            save.evaluate('(b)=>{ b.disabled=false; }')
+            assert saving.evaluate('(box)=>box.children.length')==3,'something was left behind'
     saving.evaluate('(box)=>box.remove()')
     mode['now']='ok'
     changed()
@@ -414,8 +417,20 @@ def verify_outdated_yes(page, url, width):
     with page.expect_response('**/plan/approve'):
         confirm.click()
     assert approvals==[now] and now!=before['digest'],approvals
-    page.unroute('**/plan/approve')
     expect(told).to_have_count(0)
+    # The mouse goes down on one content and comes up on another: that click agrees to nothing, and says so.
+    approvals.clear()
+    concurrency=page.kernel_get(facts).json()['cost']['workerConcurrency']
+    confirm.scroll_into_view_if_needed()
+    confirm.hover()
+    page.mouse.down()
+    with page.expect_response('**/plan/*/card*'):
+        assert page.kernel_put(url+'api/routing-policy',{'workerConcurrency':concurrency%6+1}).ok
+    expect(confirm).to_be_enabled()
+    page.mouse.up()
+    expect(told).to_contain_text('这一下没有算数')
+    assert approvals==[],approvals
+    page.unroute('**/plan/approve')
     assert not page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']
     print('PASS outdated yes: refused by the kernel, told, focused, nothing started',width,flush=True)
 

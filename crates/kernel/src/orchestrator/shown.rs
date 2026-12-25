@@ -24,7 +24,7 @@ pub const CHANGED: &str = "SHOWN_CHANGED";
 /// The yes does not say what the user was shown.
 pub const MISSING: &str = "SHOWN_MISSING";
 
-const PLAN: &[&str] = &["方案和派给谁", "文件夹和写回的说明", "派工的费用和并行设置", "职位限制"];
+const PLAN: &[&str] = &["方案和派给谁", "你在卡片上选的成员", "文件夹和写回的说明", "派工的费用和并行设置", "职位限制"];
 const WRITE_BACK: &[&str] = &["要写回的成果", "上次写回的情况", "写到哪个文件夹"];
 
 /// The rules behind what a plan card says of cost: which models are chosen, and how many work at once.
@@ -43,6 +43,16 @@ const COST: &[&str] = &[
 fn digest(parts: &[Value]) -> String {
     let each = parts.iter().map(|part| util::hex(&Sha256::digest(part.to_string().as_bytes()))[..32].to_string());
     each.collect::<Vec<_>>().join("-")
+}
+
+/// What the user chose on the card itself, out of `request`: an approval, or the question of a card for its
+/// digest, which name it alike. The card tells it above the button, and it can go away under the user's
+/// hand: advice read again whose facts have changed clears a choice.
+pub fn picked(request: &Value) -> Value {
+    let choices = request["dispatchSelection"]["choices"].as_array().into_iter().flatten();
+    let choices: Vec<Value> = choices.map(|c| json!([c["taskId"], c["action"], c["member"]])).collect();
+    // The stamp of a team covers its template and who gets what (`teams.rs`).
+    json!([request["dispatchSelection"]["stamp"], choices, request["teamChoice"]["stamp"], request["editedTasks"]])
 }
 
 /// Whether `sent`, which came with the user's yes, is `now`.
@@ -97,14 +107,15 @@ fn folder(conn: &Connection, workspace: &str, disk: Option<&Volume>) -> ApiResul
     Ok(json!({"kind": kind, "project": project, "volume": {"writeBack": disk.write_back.as_str(), "fileSystem": disk.file_system}}))
 }
 
-/// The digest of the plan card `card` as it stands now, and what it is told of its folder and of cost.
-fn plan(conn: &Connection, session: &Value, card: &Value, disk: Option<&Volume>) -> ApiResult<(String, Value, Value)> {
+/// The digest of the plan card `card` as it stands now with `picked` chosen on it, and what it is told of its folder and of cost.
+fn plan(conn: &Connection, session: &Value, card: &Value, picked: &Value, disk: Option<&Volume>) -> ApiResult<(String, Value, Value)> {
     let workspace = session["workspacePath"].as_str().unwrap_or_default();
     let folder = folder(conn, workspace, disk)?;
     let policy = store::read_policy(conn)?;
     let cost: Vec<&Value> = COST.iter().map(|key| &policy[key]).collect();
     let parts = [
         json!([session["id"], card["id"], card["senderId"], session["supervisorAgentId"], card["content"], card["planPayload"]]),
+        picked.clone(),
         json!([workspace, folder]),
         json!(cost),
         // What positions keep a member from is not on the card yet. Its place here is for the card that
@@ -114,14 +125,23 @@ fn plan(conn: &Connection, session: &Value, card: &Value, disk: Option<&Volume>)
     Ok((digest(&parts), folder, json!({"workerConcurrency": policy["workerConcurrency"]})))
 }
 
+/// The user's yes to a plan: the digest that came with it, what it chooses, and the disk of the folder now.
+pub struct Yes {
+    pub sent: Option<String>,
+    pub picked: Value,
+    pub disk: Option<Volume>,
+}
+
 /// Refuses an approval of `card` that was given to anything but what the card says now.
-pub fn check_plan(conn: &Connection, session: &Value, card: &Value, disk: Option<&Volume>, sent: Option<&str>) -> ApiResult<()> {
-    check(sent, &plan(conn, session, card, disk)?.0, PLAN)
+pub fn check_plan(conn: &Connection, session: &Value, card: &Value, yes: &Yes) -> ApiResult<()> {
+    check(yes.sent.as_deref(), &plan(conn, session, card, &yes.picked, yes.disk.as_ref())?.0, PLAN)
 }
 
 /// `GET /api/sessions/{id}/plan/{planId}/card` → `PlanCardShown`: what the card of a plan that waits for the
-/// user has to tell beside the plan itself, and the digest an approval of it brings back.
-pub async fn plan_card(state: &Shared, session_id: &str, plan_id: &str, message_id: Option<&str>) -> ApiResult<Value> {
+/// user has to tell beside the plan itself, and the digest an approval of it brings back. `chosen`: what the
+/// user chose on the card, named as the approval names it.
+pub async fn plan_card(state: &Shared, session_id: &str, plan_id: &str, message_id: Option<&str>, chosen: &Value) -> ApiResult<Value> {
+    let picked = picked(chosen);
     let (sid, pid, mid) = (session_id.to_string(), plan_id.to_string(), message_id.map(str::to_string));
     let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await?.ok_or_else(ApiError::session_not_found)?;
     let disk = disk(state, session["workspacePath"].as_str().unwrap_or_default()).await?;
@@ -134,7 +154,7 @@ pub async fn plan_card(state: &Shared, session_id: &str, plan_id: &str, message_
             if !store::is_pending_card(&card) {
                 return Err(ApiError::conflict("方案不再待确认。", None));
             }
-            plan(conn, &session, &card, disk.as_ref())
+            plan(conn, &session, &card, &picked, disk.as_ref())
         })
         .await?;
     Ok(json!({"digest": digest, "kind": folder["kind"], "project": folder["project"], "volume": folder["volume"],
@@ -164,14 +184,14 @@ mod tests {
 
     #[test]
     fn a_refusal_names_the_parts_that_changed() {
-        let was = digest(&[json!(1), json!("a"), Value::Null, Value::Null]);
+        let was = digest(&[json!(1), Value::Null, json!("a"), Value::Null, Value::Null]);
         assert!(check(Some(&was), &was, PLAN).is_ok());
         let said = |sent: Option<&str>, parts: &[Value]| {
             let refused = check(sent, &digest(parts), PLAN).unwrap_err();
             assert_eq!(refused.status, axum::http::StatusCode::CONFLICT);
             (refused.code.unwrap(), refused.message)
         };
-        let (code, message) = said(Some(&was), &[json!(1), json!("b"), json!(2), Value::Null]);
+        let (code, message) = said(Some(&was), &[json!(1), Value::Null, json!("b"), json!(2), Value::Null]);
         assert_eq!(code, CHANGED);
         assert!(message.contains("（文件夹和写回的说明、派工的费用和并行设置）"), "{message}");
         // Something that is no digest at all changes nothing about the answer.
