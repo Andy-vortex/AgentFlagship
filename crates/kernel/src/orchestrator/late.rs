@@ -399,7 +399,7 @@ where
     }
     match done {
         Err(NotStored::NotNow(error)) => {
-            tokio::spawn(later(state.clone(), kept.unwrap_or(Kept::Memory(record)), written));
+            tokio::spawn(later(state.clone(), kept.unwrap_or(Kept::Memory(Box::new(record))), written));
             Err(error)
         }
         done => {
@@ -417,7 +417,7 @@ where
 /// Where a record is until the database takes it.
 enum Kept {
     File(PathBuf),
-    Memory(Record),
+    Memory(Box<Record>),
 }
 
 /// Puts `record` down, with what is there of its run already. `None`: there is no file.
@@ -464,7 +464,7 @@ async fn later(state: Shared, kept: Kept, mut written: std::pin::Pin<Box<dyn Fut
         written = state.db.written();
         let record = match &kept {
             Kept::File(path) => read(path),
-            Kept::Memory(record) => Some(record.clone()),
+            Kept::Memory(record) => Some(Record::clone(record)),
         };
         // No file: another one's try has stored it.
         let Some(record) = record else { return };
