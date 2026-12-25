@@ -1348,7 +1348,7 @@ paths:
       operationId: "putApiOrg"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "Replaces the whole organization in one transaction, or changes nothing. Checks in this order: the request (400 INVALID_ORG with path, the refused field; unknown and missing fields are refused, and position and department names must differ after trimming); the revision (409 REVISION_CONFLICT, also when nothing would change); then enforced: true. While the kernel does not apply positions that is always 409 ORG_NOT_READY, and enforced reads false whatever the file says. Once it does, switching it on must be the only change of the request (400 INVALID_ORG, path enforced), so a template or an import never brings it along, and every error-level finding must be named in acknowledge (otherwise 409 ORG_NOT_READY with diagnostics). A write that changes nothing keeps the revision and sends no event. Only the user edits the organization: no MCP tool does, and members never get the session token."
+      description: "Replaces the whole organization in one transaction, or changes nothing. Checks in this order: the request (400 INVALID_ORG with path, the refused field; unknown and missing fields are refused, and position and department names must differ after trimming and Unicode composition (NFC), and are stored that way); the revision (409 REVISION_CONFLICT, also when nothing would change); then enforced: true. While the kernel does not apply positions that is always 409 ORG_NOT_READY, and enforced reads false whatever the file says. Once it does, switching it on must be the only change of the request (400 INVALID_ORG, path enforced), so a template or an import never brings it along, and every error-level finding must be named in acknowledge (otherwise 409 ORG_NOT_READY with diagnostics). A write that changes nothing keeps the revision and sends no event. Only the user edits the organization: no MCP tool does, and members never get the session token."
       requestBody:
         required: true
         content:
@@ -1396,6 +1396,134 @@ paths:
                           $ref: "#/components/schemas/OrgDiagnostic"
                 x-codes:
                   - "ORG_NOT_READY"
+                  - "REVISION_CONFLICT"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      x-events:
+        - "ORG_UPDATED"
+  "/api/org/check":
+    post:
+      operationId: "postApiOrgCheck"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "First step of an import: reads an export file (its text, up to 2 MiB) and answers with everything importing it would change against the stored organization, and the findings of the organization in the file. Salary multipliers that would change are listed apart in pay, one row for each position and each member that moves to a position with another one; changes leaves out what pay tells (payMultiplierPct of the position, positionId of the member). Stores nothing and sends no event. The file is untrusted: another format or version, a repeated, unknown, missing or mistyped field, nesting deeper than 8, and everything PUT /api/org refuses is 400 INVALID_ORG; path is the place in the file, and no words of the file are repeated in the answer."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/OrgCheckRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/OrgCheckResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      path:
+                        type: "string"
+                    required:
+                      - "path"
+                x-codes:
+                  - "INVALID_ORG"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/org/export":
+    get:
+      operationId: "getApiOrgExport"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "The stored organization as an export file: rules, positions, departments and, unless members=false, the assignments by member id with duty and limits. It carries neither enforced, revision nor times, and nothing of a member's profile, connection or folders."
+      parameters:
+        - name: "members"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            enum:
+              - "true"
+              - "false"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/OrgExportDocument"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_ORG"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/org/import":
+    post:
+      operationId: "postApiOrgImport"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "Second step of an import, sent only after the user has seen the changes of POST /api/org/check and confirmed them: replaces the organization with the same file in one transaction. revision is the one the check answered with; when the organization is at another by now it is 409 REVISION_CONFLICT and nothing changes. The file is read and refused as by the check. acceptPay names the rows of the check's pay the user accepted one by one, none when it is absent; the kernel compares them with the rows it finds itself, and one that is not among them or is named twice is 400 INVALID_ORG with path acceptPay[i]. A row that is not accepted keeps the multiplier it has now (a new one the default, 100) while everything else comes from the file: a position keeps its number, and a member moves only if the position it goes to pays the same afterwards; otherwise it stays on the one it has, which then stays too when the file does not have it, and a new member gets none. When such a position does not fit beside those of the file (the same name, or too many), it is 400 INVALID_ORG with path acceptPay. Afterwards enforced is false, whatever it was before. A file without members keeps the current assignments, less the positions and departments that go. An import that changes nothing keeps the revision and sends no event."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/OrgImportRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/OrgSnapshot"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      path:
+                        type: "string"
+                    required:
+                      - "path"
+                x-codes:
+                  - "INVALID_ORG"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
                   - "REVISION_CONFLICT"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -7282,6 +7410,35 @@ components:
         - "color"
         - "material"
         - "animation"
+    OrgCheckRequest:
+      type: "object"
+      properties:
+        file:
+          type: "string"
+      required:
+        - "file"
+    OrgCheckResponse:
+      type: "object"
+      properties:
+        revision:
+          type: "number"
+        changes:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgImportChange"
+        pay:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPayChange"
+        diagnostics:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgDiagnostic"
+      required:
+        - "revision"
+        - "changes"
+        - "pay"
+        - "diagnostics"
     OrgDepartment:
       type: "object"
       properties:
@@ -7458,6 +7615,71 @@ components:
         - "timeLimitSecs"
         - "maxTasksPerRun"
         - "maxAttempts"
+    OrgImportChange:
+      type: "object"
+      properties:
+        subject:
+          enum:
+            - "rules"
+            - "position"
+            - "department"
+            - "member"
+        change:
+          enum:
+            - "added"
+            - "changed"
+            - "removed"
+        id:
+          type: "string"
+        name:
+          type: "string"
+        fields:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgImportField"
+      required:
+        - "subject"
+        - "change"
+        - "fields"
+    OrgImportField:
+      type: "object"
+      properties:
+        field:
+          type: "string"
+        before:
+          $ref: "#/components/schemas/OrgImportValue"
+        after:
+          $ref: "#/components/schemas/OrgImportValue"
+        wider:
+          type: "boolean"
+      required:
+        - "field"
+        - "before"
+        - "after"
+        - "wider"
+    OrgImportRequest:
+      type: "object"
+      properties:
+        revision:
+          type: "number"
+        file:
+          type: "string"
+        acceptPay:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPayRow"
+      required:
+        - "revision"
+        - "file"
+    OrgImportValue:
+      anyOf:
+        - type: "string"
+        - type: "number"
+        - type: "boolean"
+        - type: "array"
+          items:
+            type: "string"
+        - type: "null"
     OrgMember:
       type: "object"
       properties:
@@ -7570,6 +7792,76 @@ components:
           type: "number"
         maxTasksPerRun:
           type: "number"
+    OrgPayChange:
+      type: "object"
+      properties:
+        subject:
+          enum:
+            - "position"
+            - "member"
+        id:
+          type: "string"
+        change:
+          enum:
+            - "added"
+            - "changed"
+            - "removed"
+        name:
+          type: "string"
+        before:
+          type: "number"
+        after:
+          type: "number"
+        nowName:
+          type:
+            - "string"
+            - "null"
+        stay:
+          type: "array"
+          items:
+            type: "string"
+        leave:
+          type: "array"
+          items:
+            type: "string"
+        from:
+          anyOf:
+            - $ref: "#/components/schemas/OrgPayPlace"
+            - type: "null"
+        to:
+          anyOf:
+            - $ref: "#/components/schemas/OrgPayPlace"
+            - type: "null"
+        wider:
+          type: "boolean"
+      required:
+        - "subject"
+        - "id"
+        - "change"
+        - "before"
+        - "after"
+    OrgPayPlace:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+      required:
+        - "id"
+        - "name"
+    OrgPayRow:
+      type: "object"
+      properties:
+        subject:
+          enum:
+            - "position"
+            - "member"
+        id:
+          type: "string"
+      required:
+        - "subject"
+        - "id"
     OrgPosition:
       type: "object"
       properties:

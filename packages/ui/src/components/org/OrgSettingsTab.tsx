@@ -10,6 +10,7 @@ import { useMemberNames } from '../../world/hooks';
 import { PositionMark } from './BadgeMark';
 import { EnforceDialog } from './EnforceDialog';
 import { OrgChart } from './OrgChart';
+import { OrgTransfer } from './OrgTransfer';
 import { PositionEditor } from './PositionEditor';
 import {
   addPosition, applyPreset, assignPosition, canAddPosition, draftAfterSave, draftOf, draftShapes, holdersOf, isDirty, limitsChanged, newPositionId, placeOf, presetLosses,
@@ -329,6 +330,11 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
           </ul>
         )}
       </section>
+
+      <OrgTransfer
+        enforced={org.enforced} dirty={dirty} nameOf={nameOf}
+        onImported={() => { setDraft(null); setAsking(false); setTemplate(null); setNotice({ tone: 'ok', text: ORG_TEXT.imported }); }}
+      />
 
       <AlwaysTrue />
       <p className="text-ao-caption text-ao-muted"><span className="font-medium">{ORG_TEXT.cannotTitle}：</span>{words.cannotBody}</p>

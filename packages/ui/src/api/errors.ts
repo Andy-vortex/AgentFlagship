@@ -251,6 +251,9 @@ export const ACTION_LABELS = {
   saveProvider: '保存服务商',
   createMember: '创建虚拟成员',
   saveMemory: '保存记忆',
+  exportOrg: '导出组织架构',
+  checkOrgFile: '核对导入文件',
+  importOrg: '导入组织架构',
 } as const;
 export type ActionId = keyof typeof ACTION_LABELS;
 

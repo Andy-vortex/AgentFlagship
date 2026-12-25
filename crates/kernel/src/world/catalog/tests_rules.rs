@@ -32,14 +32,14 @@ fn join_problems(problems: Vec<String>) -> String {
 
 fn gear_item() -> Value {
     serde_json::json!({
-        "id": "gear.chair.cushion",
+        "id": "gear.chair.sample",
         "category": "gear",
         "name": "工学坐垫",
         "price": 120,
         "payer": "member",
         "slot": "chair",
         "stackable": false,
-        "assetKey": "chair.cushion.default"
+        "assetKey": "chair.sample.default"
     })
 }
 
@@ -58,14 +58,14 @@ fn facility_item() -> Value {
 
 fn pet_item() -> Value {
     serde_json::json!({
-        "id": "pet.cat-orange",
+        "id": "pet.hamster",
         "category": "pet",
-        "name": "橘猫",
+        "name": "仓鼠",
         "price": 1200,
         "payer": "treasury",
         "stackable": false,
         "requires": ["facility.tea-corner"],
-        "assetKey": "pet.cat-orange.default"
+        "assetKey": "pet.hamster.default"
     })
 }
 

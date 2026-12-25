@@ -144,7 +144,7 @@ test('office3d perf: no cap is higher than it was', () => {
 });
 
 const caps = { limits: HIGHEST_CAPS, crowded: HIGHEST_CROWDED };
-const FULLEST = 'L6 at its fullest, 80 pieces';
+const FULLEST = "L6 at its fullest, 80 pieces, 6 pets, everybody's own desk";
 const capOf = (name, key) => (name.startsWith(FULLEST) && HIGHEST_CROWDED[key]) || HIGHEST_CAPS[key];
 const held = (over = {}) => ({ geometries: 40, textures: 20, programs: 12, glPrograms: 12, leftoverPrograms: 2, shadowsOn: true, ...over });
 /** A report as the script writes it, every number well within its cap; the scenes are written out here a second time on purpose. */
@@ -259,6 +259,12 @@ test('office3d perf: the office at its fullest has exactly 80 pieces, its own tr
     for (const c of report.worst.cases) if (c.name.startsWith(FULLEST)) c.name = c.name.replace('80', n);
     const failures = judgeReport(report, caps);
     assert.ok(failures.includes(`scene not measured: ${FULLEST}`) && failures.includes(`scene not measured: ${FULLEST}, coming closer`), failures.join('\n'));
+  }
+  // The same for the pets in the picture.
+  for (const n of [0, 5, 7]) {
+    const report = goodReport();
+    for (const c of report.worst.cases) if (c.name.startsWith(FULLEST)) c.name = c.name.replace('6 pets', `${n} pets`);
+    assert.ok(judgeReport(report, caps).includes(`scene not measured: ${FULLEST}`), `${n} pets`);
   }
   assert.deepEqual(judged(r => { caseOf(r, 'L6 65 pieces, full dress and decor, coming closer').values.mainTriangles = 45001; }), ['L6 65 pieces, full dress and decor, coming closer: mainTriangles 45001 > 45000']);
 });
