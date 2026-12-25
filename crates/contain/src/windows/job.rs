@@ -6,6 +6,7 @@
 //! and only this process holds it: when the last handle closes (drop, or the kernel dies) every
 //! member is ended.
 
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::io;
 use std::mem::{offset_of, size_of};
@@ -24,8 +25,9 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, PROCESS_SUSPEND_RESUME};
 
 use super::process::Process;
+use super::standing::{Waits, still_running};
 use super::sys::{check, owned};
-use crate::common::{HowFound, Member, Pid};
+use crate::common::{HowFound, Member, PAUSE_LIMIT, Pid};
 
 /// The exit code members get when [`Job::terminate`] is used by the containment code.
 pub const TERMINATED_EXIT_CODE: u32 = 1;
@@ -137,23 +139,52 @@ impl Job {
     /// [`Suspended::resume`]. Windows has no documented call that does this for a whole Job.
     ///
     /// A member may start others while the first ones are being stopped, so the list is read again
-    /// until it names nobody new: a stopped process starts nothing. All or nothing: if one member
-    /// cannot be stopped, the others are resumed and this fails.
+    /// until it names nobody new after all of them stood: a stopped process starts nothing. All or
+    /// nothing: if one member cannot be stopped, the others are resumed and this fails.
     pub fn suspend_all(&self) -> io::Result<Suspended> {
-        self.suspend_rounds(|| {}, |pid| Process::open_limited(pid, PROCESS_SUSPEND_RESUME))
+        let start = Instant::now();
+        let again = || {
+            thread::sleep(Duration::from_millis(1));
+            start.elapsed() < PAUSE_LIMIT
+        };
+        let mut waits = Waits::default();
+        let running = |pids: &HashSet<Pid>| still_running(pids, &mut waits, Instant::now());
+        self.suspend_rounds(|| {}, |pid| Process::open_limited(pid, PROCESS_SUSPEND_RESUME), running, again)
     }
 
-    /// `between` runs after each reading of the list (for the test of what starts just then); `open` opens a member.
-    fn suspend_rounds(&self, mut between: impl FnMut(), open: impl Fn(Pid) -> io::Result<Process>) -> io::Result<Suspended> {
+    /// `between` runs after each reading of the list that named somebody new (for the test of what starts just then);
+    /// `open` opens a member; `running` says how many of them do not stand yet; `again`: whether to look once more then.
+    fn suspend_rounds(
+        &self,
+        mut between: impl FnMut(),
+        open: impl Fn(Pid) -> io::Result<Process>,
+        mut running: impl FnMut(&HashSet<Pid>) -> io::Result<usize>,
+        mut again: impl FnMut() -> bool,
+    ) -> io::Result<Suspended> {
         let mut held = Suspended::default();
-        for _ in 0..SUSPEND_ROUNDS {
+        let (mut rounds, mut stood) = (0, false);
+        loop {
             match self.suspend_new(&mut held, &open) {
-                Ok(0) => return Ok(held),
-                Ok(_) => between(),
+                Ok(0) if stood => return Ok(held),
+                Ok(0) => {}
+                Ok(_) => {
+                    rounds += 1;
+                    if rounds == SUSPEND_ROUNDS {
+                        return Err(undo(held, io::Error::other("它一直在生新的进程")));
+                    }
+                    between();
+                }
                 Err(error) => return Err(undo(held, error)),
             }
+            let left = match running(&held.pids().into_iter().collect()) {
+                Ok(left) => left,
+                Err(error) => return Err(undo(held, error)),
+            };
+            stood = left == 0;
+            if !stood && !again() {
+                return Err(undo(held, io::Error::other(format!("有 {left} 个进程没有停下"))));
+            }
         }
-        Err(undo(held, io::Error::other("the Job kept starting processes")))
     }
 
     /// Stops the members `held` does not have yet; how many those were.
@@ -350,6 +381,8 @@ mod tests {
                     }
                 },
                 |pid| Process::open_limited(pid, PROCESS_SUSPEND_RESUME),
+                |_| Ok(0),
+                || true,
             )
             .unwrap();
         assert_eq!(members.len(), 3);
@@ -373,7 +406,7 @@ mod tests {
             let open = |pid| {
                 if pid == one { Err(io::Error::from_raw_os_error(code as i32)) } else { Process::open_limited(pid, PROCESS_SUSPEND_RESUME) }
             };
-            let done = job.suspend_rounds(|| {}, open);
+            let done = job.suspend_rounds(|| {}, open, |_| Ok(0), || true);
             if code == ERROR_INVALID_PARAMETER {
                 // It has exited meanwhile, as far as Windows says: the others are all there is.
                 let mut held = done.unwrap();
@@ -389,6 +422,46 @@ mod tests {
             drop(member.stdin.take());
             assert!(exits(member), "{} was left suspended", member.id());
         }
+    }
+
+    /// Asked to stop is not stopped: until the last thread stands it is not called so, and in the end it is a failure.
+    #[test]
+    fn a_member_that_does_not_stand_yet_is_looked_at_again_and_not_for_ever() {
+        let job = Job::new().unwrap();
+        let mut member = member_of(&job);
+        let open = |pid| Process::open_limited(pid, PROCESS_SUSPEND_RESUME);
+        let mut looks = vec![0, 1, 2];
+        let mut held = job.suspend_rounds(|| {}, open, |_| Ok(looks.pop().unwrap_or(0)), || true).unwrap();
+        assert_eq!((held.pids(), looks.len()), (vec![member.id()], 0));
+        held.resume().unwrap();
+        let mut left = 3;
+        let again = || {
+            left -= 1;
+            left > 0
+        };
+        let why = job.suspend_rounds(|| {}, open, |_| Ok(1), again).unwrap_err();
+        assert_eq!((why.to_string(), left), ("有 1 个进程没有停下".to_string(), 0));
+        assert_eq!(job.suspend_rounds(|| {}, open, |_| Err(io::Error::other("no")), || true).unwrap_err().to_string(), "no");
+        drop(member.stdin.take());
+        assert!(exits(&mut member), "it was left suspended");
+    }
+
+    /// Read from Windows. The member waits for a key, inside the system, and is suspended all the same.
+    #[test]
+    fn whether_a_member_stands_is_read_of_its_threads() {
+        let job = Job::new().unwrap();
+        let mut member = member_of(&job);
+        let (mut waits, later) = (Waits::default(), Duration::from_secs(1));
+        let mut of = |pid: Pid, at| still_running(&HashSet::from([pid]), &mut waits, at).unwrap();
+        let now = Instant::now();
+        assert_eq!((of(std::process::id(), now), of(std::process::id(), now + later)), (1, 1), "this one runs");
+        let mut held = job.suspend_all().unwrap();
+        of(member.id(), now);
+        assert_eq!(of(member.id(), now + later), 0);
+        held.resume().unwrap();
+        drop(member.stdin.take());
+        assert!(exits(&mut member));
+        assert_eq!(of(member.id(), now), 0);
     }
 
     fn exits(member: &mut Child) -> bool {

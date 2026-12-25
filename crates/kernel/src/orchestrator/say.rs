@@ -172,7 +172,7 @@ mod tests {
     use std::sync::{Arc, mpsc};
 
     use super::super::exit_confirm::{clear_for_test, test_state};
-    use super::super::member_fixture_tests::{node, stored_thread, working};
+    use super::super::member_fixture_tests::{HANGS, Stuck, node, stored_thread, working};
     use super::*;
 
     /// Says back every line it gets.
@@ -390,12 +390,11 @@ mod tests {
         let tid = member(&state, "stuck").await;
         for (text, number) in [("one", Some("a-1")), ("two", None)] {
             let input = state.pty.take_input_for_test(&tid);
-            let stuck = super::super::member_fixture_tests::Stuck::put(&state.pty, &tid);
+            let mut stuck = Stuck::put(&state.pty, &tid);
             let received = Instant::now();
             let (st, id) = (state.clone(), tid.clone());
             let sending = tokio::spawn(async move { send_at(&st, &id, text, number, received).await });
-            let begun = tokio::task::spawn_blocking(move || stuck.begun.recv().is_ok());
-            assert!(begun.await.unwrap());
+            stuck.begun().await;
             tokio::time::pause();
             tokio::time::advance(ANSWER_WITHIN - Duration::from_millis(1) - received.elapsed()).await;
             for _ in 0..50 {
@@ -425,17 +424,40 @@ mod tests {
         end(&state).await;
     }
 
+    // Stopped while it takes nothing: nobody waits for the write, and in the end the line is not called handed over.
+    #[tokio::test]
+    async fn a_member_is_aborted_while_a_line_is_being_written_to_it() {
+        let (_dir, state) = test_state("say-aborted");
+        let tid = member(&state, "aborted").await;
+        let mut stuck = Stuck::put(&state.pty, &tid);
+        let (st, id) = (state.clone(), tid.clone());
+        // The limit of the answer is not what this is about: it comes in an hour.
+        let received = Instant::now() + Duration::from_secs(3600);
+        let sending = tokio::spawn(async move { send_at(&st, &id, "one", Some("a-1"), received).await });
+        stuck.begun().await;
+        let ended = async {
+            let thread = super::super::control::intervene(&state, &tid, "abort", None).await.unwrap();
+            assert_eq!(thread["status"], "FAILED");
+            state.pty.stop(&tid).await;
+        };
+        tokio::time::timeout(HANGS / 2, ended).await.expect("it is over while the write goes on");
+        assert_eq!(state.pty.session_of(&tid), None);
+        assert!(!sending.is_finished());
+        stuck.release.send(()).unwrap();
+        assert_eq!(sending.await.unwrap(), Err((409, Some("THREAD_INPUT_UNCONFIRMED"))));
+        end(&state).await;
+    }
+
     // Whoever sent it is gone before the write is over: it is written all the same, and known.
     #[tokio::test]
     async fn a_line_whose_sender_has_gone_keeps_its_number() {
         let (_dir, state) = test_state("say-gone");
         let tid = member(&state, "gone").await;
         let input = state.pty.take_input_for_test(&tid);
-        let stuck = super::super::member_fixture_tests::Stuck::put(&state.pty, &tid);
+        let mut stuck = Stuck::put(&state.pty, &tid);
         let (st, id) = (state.clone(), tid.clone());
         let sending = tokio::spawn(async move { send(&st, &id, "one", Some("a-1")).await });
-        let begun = tokio::task::spawn_blocking(move || stuck.begun.recv().is_ok());
-        assert!(begun.await.unwrap());
+        stuck.begun().await;
         sending.abort();
         assert!(sending.await.unwrap_err().is_cancelled());
         let release = async {

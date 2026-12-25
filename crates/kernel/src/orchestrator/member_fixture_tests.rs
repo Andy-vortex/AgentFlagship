@@ -38,7 +38,11 @@ pub(super) fn node(tid: &str, script: &str) -> crate::pty::PtySpec {
     crate::pty::PtySpec::new(tid, "s1", "node", vec!["-e".into(), script.into()], std::env::temp_dir())
 }
 
-/// The input of a process that takes nothing: whoever writes waits until `release` is used or dropped.
+/// So long a test waits for what does not come when the code is wrong; no test is about this time.
+pub(crate) const HANGS: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The input of a process that takes nothing: whoever writes waits until `release` is used. After [`HANGS`] the write
+/// fails, so that a test that waits for it ends.
 pub(crate) struct StuckInput {
     begun: std::sync::mpsc::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
@@ -46,9 +50,11 @@ pub(crate) struct StuckInput {
 }
 
 pub(crate) struct Stuck {
-    pub begun: std::sync::mpsc::Receiver<()>,
+    begun: Option<std::sync::mpsc::Receiver<()>>,
     pub release: std::sync::mpsc::Sender<()>,
     pub written: Arc<std::sync::Mutex<Vec<u8>>>,
+    /// The real one, kept open: a member whose input is closed may leave by itself.
+    _input: Option<Box<dyn std::io::Write + Send>>,
 }
 
 impl Stuck {
@@ -57,15 +63,22 @@ impl Stuck {
         let (begun, has_begun) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel();
         let written = Arc::<std::sync::Mutex<Vec<u8>>>::default();
+        let _input = pty.take_input_for_test(id);
         pty.give_input_for_test(id, Some(Box::new(StuckInput { begun, release: released, written: written.clone() })));
-        Stuck { begun: has_begun, release, written }
+        Stuck { begun: Some(has_begun), release, written, _input }
+    }
+
+    /// Returns once somebody has begun to write.
+    pub(crate) async fn begun(&mut self) {
+        let begun = self.begun.take().expect("asked once");
+        assert!(tokio::task::spawn_blocking(move || begun.recv_timeout(HANGS).is_ok()).await.unwrap(), "nobody writes");
     }
 }
 
 impl std::io::Write for StuckInput {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let _ = self.begun.send(());
-        let _ = self.release.recv();
+        self.release.recv_timeout(HANGS).map_err(std::io::Error::other)?;
         self.written.lock().unwrap().extend_from_slice(bytes);
         Ok(bytes.len())
     }

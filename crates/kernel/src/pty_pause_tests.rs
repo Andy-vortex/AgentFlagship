@@ -4,6 +4,7 @@
 //! goes on meanwhile, not against the clock.
 
 use super::*;
+use crate::orchestrator::member_fixture_tests::{HANGS, Stuck};
 use std::process::{Child, Command, Stdio};
 
 /// Adds a byte to the file every 20 ms.
@@ -71,7 +72,7 @@ async fn member(id: &str, limit: Option<Duration>) -> Member {
     member_that(id, "goes", limit).await
 }
 
-/// `how`: "goes" when it is asked to, or "stays".
+/// `how`: "goes" when it is asked to, "stays", or "ages": it is given an hour to go.
 async fn member_that(id: &str, how: &str, limit: Option<Duration>) -> Member {
     let dir = crate::util::test_dir("pty-pause");
     let (manager, seen, _, _) = manager();
@@ -79,6 +80,9 @@ async fn member_that(id: &str, how: &str, limit: Option<Duration>) -> Member {
     spec.time_limit = limit;
     if how == "stays" {
         spec.grace = Duration::from_secs(4);
+    }
+    if how == "ages" {
+        spec.grace = Duration::from_secs(3600);
     }
     let (_, watched) = manager.create_watched(spec).unwrap();
     let counting = until(Duration::from_secs(30), || sizes(&dir).iter().all(|&n| n > 0)).await;
@@ -93,6 +97,11 @@ impl Member {
         let at = sizes(&self.dir);
         self.other.counts(50).await;
         assert_eq!(sizes(&self.dir), at, "{COUNTERS:?} went on");
+    }
+
+    /// How it ended.
+    async fn over(&self) -> Arc<PtyExit> {
+        tokio::time::timeout(HANGS, self.watched.wait()).await.expect("it is over").0
     }
 
     async fn runs(&self) {
@@ -160,7 +169,7 @@ async fn a_paused_member_is_ended_as_it_stands() {
             "limit" => m.watched.0.pauses.send_modify(|p| p.since = p.since.map(|(since, at)| (since + limit, at))),
             _ => assert_eq!(m.manager.abandon_all(Duration::from_secs(60)).await, 0),
         }
-        let (exit, _) = m.watched.wait().await;
+        let exit = m.over().await;
         assert_eq!((exit.timed_out, exit.survivors.is_empty()), (way == "limit", true), "{way}: {exit:?}");
         assert!(!m.manager.is_paused(&id), "{way}");
         #[cfg(windows)]
@@ -207,7 +216,7 @@ async fn a_member_that_starts_processes_all_the_time_is_stopped_whole() {
     let at = size(&dir, "hops");
     let exit = manager.stop("pause-hops").await.unwrap();
     assert!(!exit.abandoned && exit.survivors.is_empty(), "{exit:?}");
-    watched.wait().await;
+    tokio::time::timeout(HANGS, watched.wait()).await.expect("it is over");
     other.counts(30).await;
     assert_eq!(size(&dir, "hops"), at, "somebody outlived it");
 }
@@ -255,7 +264,7 @@ async fn the_time_limit_counts_how_long_a_member_ran() {
     let over = tokio::spawn(has_run(limit, asked, state.subscribe()));
     tokio::time::sleep(Duration::from_secs(20)).await;
     state.send_modify(|p| *p = Pauses { since: None, before: p.before + first.elapsed() });
-    over.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(86_400), over).await.expect("it ends").unwrap();
     assert_eq!(asked.elapsed().as_millis(), plain + 20_000);
     // Paused for good: never. No limit: never.
     let never = tokio::time::timeout(Duration::from_secs(86_400), over_after(limit, &[(5, u64::MAX / 1_000_000)])).await;
@@ -289,9 +298,9 @@ async fn a_member_that_is_paused_beyond_its_limit_is_there_and_has_the_rest_of_i
     m.runs().await;
     assert!(!followed.is_finished());
     passes(limit).await;
-    let (exit, _) = m.watched.wait().await;
+    let exit = m.over().await;
     assert!(exit.timed_out && !exit.abandoned && exit.survivors.is_empty(), "{exit:?}");
-    followed.await.unwrap();
+    tokio::time::timeout(HANGS, followed).await.expect("over as well").unwrap();
 }
 
 /// The time limit stops it, and it is given its time to leave: a pause would take that from it.
@@ -303,7 +312,7 @@ async fn a_member_that_the_time_limit_stops_is_not_paused() {
     assert!(wait_for_output(&m.seen, "pause-over", "left:SIG").await, "{}", output(&m.seen, "pause-over"));
     assert_eq!(m.manager.pause("pause-over"), Halted::Ended);
     assert!(!m.manager.is_paused("pause-over"));
-    let (exit, _) = m.watched.wait().await;
+    let exit = m.over().await;
     assert!(exit.timed_out && exit.survivors.is_empty(), "{exit:?}");
 }
 
@@ -316,7 +325,7 @@ async fn a_member_that_is_being_stopped_is_not_paused() {
     assert!(!m.manager.is_paused("pause-late"));
     m.runs().await;
     stop.unwrap().send(()).unwrap();
-    m.watched.wait().await;
+    m.over().await;
 }
 
 /// Without a Job nobody knows all of its processes: it is not paused, and that is the answer.
@@ -330,36 +339,55 @@ async fn a_member_that_cannot_be_paused_as_a_whole_goes_on_and_is_not_called_pau
     assert!(!m.manager.is_paused("pause-degraded"));
     m.runs().await;
     drop(job);
-    m.watched.wait().await;
+    m.over().await;
 }
 
-/// A member that takes nothing of what is typed: whoever stops it does not wait for that write, nor is the write called
-/// handed over in the end.
+/// A member that takes nothing of what is typed: whoever stops it does not wait for that write, nor is it given time
+/// to go when it cannot be asked to, nor is the write called handed over in the end.
 #[tokio::test]
 async fn a_member_that_takes_no_input_is_stopped_all_the_same() {
     for way in ["stop", "limit", "stop_all", "abandon"] {
         let id = format!("stuck-{way}");
         let limit = Duration::from_secs(3600);
-        let m = member_that(&id, "goes", (way == "limit").then_some(limit)).await;
-        let stuck = crate::orchestrator::member_fixture_tests::Stuck::put(&m.manager, &id);
+        let m = member_that(&id, "ages", (way == "limit").then_some(limit)).await;
+        let mut stuck = Stuck::put(&m.manager, &id);
         let (manager, name) = (m.manager.clone(), id.clone());
         let typing = tokio::task::spawn_blocking(move || manager.type_line_if(&name, "hello", &|| true));
-        let begun = tokio::task::spawn_blocking(move || stuck.begun.recv().is_ok());
-        assert!(begun.await.unwrap());
+        stuck.begun().await;
+        m.runs().await;
+        if way == "limit" {
+            passes(limit).await;
+        }
         let ending = async {
             match way {
                 "stop" => drop(m.manager.stop(&id).await.unwrap()),
-                "limit" => passes(limit).await,
+                "limit" => {}
                 "stop_all" => assert_eq!(m.manager.stop_all(Duration::from_secs(60)).await, 0),
                 _ => assert_eq!(m.manager.abandon_all(Duration::from_secs(60)).await, 0),
             }
-            m.watched.wait().await.0
+            m.over().await
         };
-        let exit = tokio::time::timeout(Duration::from_secs(7200), ending).await.expect("it is stopped while the write goes on");
+        let exit = tokio::time::timeout(HANGS / 2, ending).await.expect("it is stopped while the write goes on");
         assert!(exit.survivors.is_empty(), "{way}: {exit:?}");
         assert!(!typing.is_finished(), "{way}");
         stuck.release.send(()).unwrap();
         assert_eq!(typing.await.unwrap(), Typed::LeftMeanwhile, "{way}");
         m.stands_still().await;
     }
+}
+
+/// Asked to leave and not gone yet: what it gets now it may never read.
+#[tokio::test]
+async fn a_line_that_is_written_when_the_member_is_being_stopped_is_not_called_handed_over() {
+    let m = member("stuck-late", None).await;
+    let mut stuck = Stuck::put(&m.manager, "stuck-late");
+    let manager = m.manager.clone();
+    let typing = tokio::task::spawn_blocking(move || manager.type_line_if("stuck-late", "hello", &|| true));
+    stuck.begun().await;
+    let stop = lock(&m.watched.0.stop).take();
+    stuck.release.send(()).unwrap();
+    assert_eq!(typing.await.unwrap(), Typed::LeftMeanwhile);
+    m.runs().await;
+    stop.unwrap().send(()).unwrap();
+    m.over().await;
 }
