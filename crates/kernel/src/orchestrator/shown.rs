@@ -169,7 +169,7 @@ pub fn write_back(conn: &Connection, run: &Value) -> ApiResult<String> {
         ProjectKind::Git { .. } | ProjectKind::Unregistered => Value::Null,
     };
     let record = if run["writeBack"].is_object() { publish::shown(&run["writeBack"]) } else { Value::Null };
-    let result = json!([run["sessionId"], run["runId"], run["revision"], run["goal"], run["candidateBranch"], run["candidateSha"]]);
+    let result = json!([run["sessionId"], run["runId"], run["goal"], run["candidateBranch"], run["candidateSha"]]);
     Ok(digest(&[result, record, json!([workspace, project])]))
 }
 

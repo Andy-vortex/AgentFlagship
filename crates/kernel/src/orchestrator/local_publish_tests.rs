@@ -74,8 +74,12 @@ impl Fixture {
     /// The user's click in the recovery list.
     pub(crate) async fn click(&self, action: &str) -> Result<Value, ApiError> {
         let shown = self.preview().await;
-        let request = json!({"action": action, "revision": shown["revision"], "expectedSha": shown["expectedSha"],
-            "idempotencyKey": format!("k{}", shown["revision"]), "shown": shown["shown"]});
+        let mut request = json!({"action": action, "revision": shown["revision"], "expectedSha": shown["expectedSha"],
+            "idempotencyKey": format!("k{}", shown["revision"])});
+        // As the UI does: only a write-back says what was shown.
+        if matches!(action, "publish" | "overwrite") {
+            request["shown"] = shown["shown"].clone();
+        }
         recovery_ops::confirm(&self.state, &self.session, RUN, &request).await
     }
 

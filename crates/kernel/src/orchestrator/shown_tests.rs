@@ -190,7 +190,7 @@ async fn a_result_is_written_back_only_for_what_the_list_showed() {
     let (user, run) = (contents(&f.user), f.run(RUN).await.unwrap());
     let refused = click("publish", &first, &Value::Null).await.unwrap_err();
     assert_eq!((refused.status, refused.code), (StatusCode::CONFLICT, Some(shown::MISSING)), "{}", refused.message);
-    // The same revision and the same commit, but another text: nothing in the kernel does this, and it would not pass.
+    // The current revision and the same commit, but what was shown is older than the last write-back.
     let mut other = run.clone();
     other["writeBack"] = json!({"state": "conflict", "canOverwrite": true, "message": "说明.txt 冲突", "conflicts": []});
     let save = async |run: Value| f.state.db.call(move |conn| runs::save_run(conn, RUN, &run)).await.unwrap();

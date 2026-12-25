@@ -511,7 +511,7 @@ test('while an item of the shop cannot be bought, the focus waits where Enter as
   const { ShopItemRow } = await vite.ssrLoadModule('/src/components/world/ShopItemRow.tsx');
   const item = { id: 'mug', name: '马克杯', category: 'furniture', price: 10, payer: 'member', description: '' };
   let asked = 0;
-  const row = (inFlight: boolean) => React.createElement(ShopItemRow, { item, index: 0, current: true, tile: false, status: { kind: 'buyable' }, currency: '金币', flow: null, inFlight,
+  const row = (inFlight: boolean) => React.createElement(ShopItemRow as React.FC<Record<string, unknown>>, { item, index: 0, current: true, tile: false, status: { kind: 'buyable' }, currency: '金币', flow: null, inFlight,
     onBuy: () => { asked += 1; }, onConfirm() {}, onCancel() {} });
   let show: (inFlight: boolean) => void = () => {};
   function Row() { const [off, setOff] = React.useState(false); show = setOff; return row(off); }

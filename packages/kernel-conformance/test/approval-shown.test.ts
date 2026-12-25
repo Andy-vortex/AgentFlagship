@@ -71,7 +71,7 @@ it('an approval of what a card said before is refused and starts nothing; of wha
   await refused(git.digest.slice(1), 'SHOWN_CHANGED', /变了/);
 
   // A choice of members that the card did not show, and one it showed that does not come.
-  const editedTasks = message.planPayload.proposedTasks.map((x: any) => ({ ...x, agentId: 'gemini', agentName: 'gemini' }));
+  const editedTasks = (message.planPayload.proposedTasks as any[]).map(x => ({ ...x, agentId: 'gemini', agentName: 'gemini' }));
   const chosen = await shownOn(kernel, sessionId, planId, message.id, { editedTasks });
   assert.ok(chosen && chosen !== git.digest);
   await refused(chosen, 'SHOWN_CHANGED', /你在卡片上选的成员/);

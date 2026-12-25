@@ -366,14 +366,14 @@ export async function waitForDelivery(kernel: Kernel, sessionId: string, runId: 
 
 /** What the card of `planId` shows now, as its approval brings it back; nothing when no card waits for the user. */
 export async function shownOn(kernel: Kernel, sessionId: string, planId: string, messageId?: string, chosen?: Record<string, unknown>): Promise<string | undefined> {
-  const card = await kernel.api<any>('GET /api/sessions/{id}/plan/{planId}/card', { params: { id: sessionId, planId }, query: { ...(messageId ? { messageId } : {}), ...(chosen ? { chosen: JSON.stringify(chosen) } : {}) } });
+  const card = await kernel.api<{ digest?: string }>('GET /api/sessions/{id}/plan/{planId}/card', { params: { id: sessionId, planId }, query: { ...(messageId ? { messageId } : {}), ...(chosen ? { chosen: JSON.stringify(chosen) } : {}) } });
   return card.status === 200 ? card.body.digest : undefined;
 }
 
 /** The user's click on a card they have just looked at. */
 export async function approveAsShown(kernel: Kernel, sessionId: string, body: Record<string, unknown>) {
   const shown = await shownOn(kernel, sessionId, String(body.planId), body.messageId as string | undefined, body);
-  return kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { ...body, ...(shown ? { shown } : {}) } });
+  return kernel.api<{ ok?: boolean; error: string; code?: string }>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { ...body, ...(shown ? { shown } : {}) } });
 }
 
 /** Sends the goal, approves the plan card the supervisor answers with and returns the run id. */
