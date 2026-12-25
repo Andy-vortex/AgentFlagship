@@ -23,6 +23,8 @@ test('desk: a returned worker is not a merge; receipt directs the correct projec
   assert.equal(view([],[done],[{...receipt,reason:'TARGET_UNKNOWN'}]).byThread.get('t').label,'没能核对目标');
   assert.equal(view([],[done],[{...receipt,attention:false,reason:'MERGED'}]).byThread.get('t').label,'已合入');
   assert.equal(view([],[done],[]).byThread.get('t').label,'已回传');
+  assert.equal(view([],[done],[{...receipt,reason:'REVIEW_NOT_PERMITTED'}]).byThread.get('t').label,'职位不允许复核');
+  assert.equal(view([],[done],[{...receipt,reason:'REVIEW_RANK'}]).byThread.get('t').label,'复核职级不够');
 });
 test('desk: failed thread opens logs, a queued dependency stays pending and a disconnected view cannot act',()=>{
   const result=view([],[{...thread,status:'FAILED'},{...thread,id:'p',status:'PENDING'}]);

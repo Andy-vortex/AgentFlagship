@@ -1,6 +1,6 @@
 /** 交接单允许离线保存。禁止添加工作区、目标原文、命令输出或模型消息。 */
 export type DeliveryReason = 'ACTIVE' | 'RETURNED' | 'WORK_INCOMPLETE' | 'CHECK_PERMISSION'
-  | 'REVIEW_UNAVAILABLE' | 'MISSING_DEPENDENCY' | 'INCOMPLETE_DIFF' | 'INSUFFICIENT_EVIDENCE'
+  | 'REVIEW_UNAVAILABLE' | 'REVIEW_NOT_PERMITTED' | 'REVIEW_RANK' | 'MISSING_DEPENDENCY' | 'INCOMPLETE_DIFF' | 'INSUFFICIENT_EVIDENCE'
   | 'REWORK' | 'TARGET_CHANGED'
   /** Git gave no answer: the result may be in the project or not. Never to be shown as not merged. */
   | 'TARGET_UNKNOWN'
