@@ -32,7 +32,7 @@ import { decorLight, decorOverride, officeDecorOf } from './logic/decor.ts';
 import { activePieces, drawnModel } from './logic/furniture.ts';
 import { memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
 import { BENCH_CHANGE_EVENT, benchOverride, demoTeam, teamOverride } from './logic/demoTeam.ts';
-import { initialQuality, nextQuality, type Quality } from './logic/quality.ts';
+import { initialQuality, nextQuality, qualityOverride, type Quality } from './logic/quality.ts';
 import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useOfficePositions } from './hooks/useOfficePositions';
@@ -265,6 +265,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     const reread = () => {
       setDecorChoice(decorOverride(window));
       rereadDemoLooks();
+      setQuality(q => qualityOverride(window, window.devicePixelRatio || 1) ?? q);
     };
     window.addEventListener(BENCH_CHANGE_EVENT, reread);
     return () => window.removeEventListener(BENCH_CHANGE_EVENT, reread);

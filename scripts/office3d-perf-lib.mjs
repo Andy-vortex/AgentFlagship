@@ -173,10 +173,14 @@ export const SCENES = [
   ])),
   ...closer(6, `${FULLEST}, coming closer`, true),
   FULLEST,
+  ...['noon', 'night', 'noon again', 'simplest picture', 'best picture again', 'after 20 times round'].map(state => `switching: ${state}`),
   'baseline after 30 outfits',
   'baseline after 30 decors',
-  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest'].map(page => `page (${page})`),
+  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest', 'switching'].map(page => `page (${page})`),
 ];
+
+/** The office left open: the first state, those it goes through, and how often it goes round all of them before the last look. */
+export const SWITCH_ROUNDS = 20;
 
 /** What is missing from `names` and what is too many, in any order; a name that is there twice is one too many. */
 export function compareScenes(expected, names) {
@@ -240,6 +244,20 @@ export function reportScenes(report, budget) {
     if (c.name.includes(', all with badges') || c.name.startsWith('L6 at its fullest, ')) problems.push(...badgeProblems(c, report.team, worst.cases));
     note(c.name, problems);
     for (const place of c.places ?? []) note(`${c.name}: ${place}`, []);
+  }
+
+  // Left open from day to night and from the best picture to the simplest: the caps are the same in every state, no state
+  // keeps the programs of another one, and the first state is the first state again whenever it comes back.
+  const start = worst.switching.find(s => s.state === 'noon');
+  for (const { state, values, counts } of worst.switching) {
+    const problems = [...overCaps(values, capsOf(FULLEST, budget)), ...differs(counts, counts)];
+    if (counts.leftoverPrograms !== 0) problems.push(`${counts.leftoverPrograms} programs of another state are still held`);
+    // Without the first state the scene is reported as missing, and there is nothing to compare with.
+    if (start && /again$|times round$/.test(state)) problems.push(...differs(start.counts, counts));
+    // The two ends of the switch are in the picture: with shadows, and without.
+    const shadows = !['night', 'simplest picture'].includes(state);
+    if (counts.shadowsOn !== shadows) problems.push(`shadows ${counts.shadowsOn ? 'on' : 'off'}, meant to be ${shadows ? 'on' : 'off'}`);
+    note(`switching: ${state}`, [...new Set(problems)]);
   }
 
   for (const { what, turns, before, after } of worst.changes) {
