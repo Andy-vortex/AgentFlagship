@@ -74,3 +74,27 @@ test('what the reader does without going up does not count', () => {
   height(2190);
   assert.equal(scrolled(), true);
 });
+
+test('the hands are told from the events of the page: a press in the content is no scroll bar', () => {
+  const inside = { name: 'a button' };
+  let collapsed = true;
+  Object.assign(globalThis, { getSelection: () => ({ isCollapsed: collapsed }) });
+  const cases: [string, boolean, object, boolean?][] = [
+    ['wheel', false, { deltaY: -1 }], ['wheel', true, { deltaY: 1 }], ['touchmove', false, {}],
+    ['keydown', false, { key: 'PageUp', shiftKey: false }], ['keydown', true, { key: 'Tab', shiftKey: false }],
+    ['pointerdown', false, { button: 0 }], ['pointerdown', true, { button: 0, over: inside }], ['pointerdown', false, { button: 1, over: inside }],
+    ['pointermove', true, { buttons: 1, over: inside }], ['pointermove', false, { buttons: 1, over: inside }, true],
+    ['pointermove', true, { buttons: 0 }],
+  ];
+  for (const [type, follows, data, selecting] of cases) {
+    const { tail, height, scrolled } = chat();
+    const heard: Record<string, (e: object) => void> = {};
+    const el = { addEventListener: (name: string, then: (e: object) => void) => { heard[name] = then; } };
+    tail.listen(el as unknown as HTMLElement);
+    collapsed = !selecting;
+    heard[type]({ target: 'over' in data ? inside : el, ...data });
+    height(1700);
+    height(2190);
+    assert.equal(scrolled(), follows, `${type} ${JSON.stringify(data)} ${String(selecting)}`);
+  }
+});

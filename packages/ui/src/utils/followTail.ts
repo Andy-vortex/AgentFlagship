@@ -24,6 +24,20 @@ export class Tail {
   key(key: string, shift: boolean): void { if (UP_KEYS.includes(key) || (shift && (key === ' ' || key === 'Tab'))) this.up = true; }
   hold(held: boolean): void { this.held = held; }
 
+  /** Listens to the reader's hands on `el` until the returned function is called. */
+  listen(el: HTMLElement): () => void {
+    const stop = new AbortController();
+    const on = <K extends keyof HTMLElementEventMap>(name: K, then: (e: HTMLElementEventMap[K]) => void) =>
+      el.addEventListener(name, then, { passive: true, signal: stop.signal });
+    on('wheel', (e) => this.wheel(e.deltaY));
+    on('touchmove', () => this.touch());
+    on('keydown', (e) => this.key(e.key, e.shiftKey));
+    // The scroll bar is `el` itself. Its release is not always told; the next move without a button is.
+    on('pointerdown', (e) => this.hold(e.target === el || e.button === 1));
+    on('pointermove', (e) => this.hold(e.buttons !== 0 && (e.target === el || !getSelection()?.isCollapsed)));
+    return () => stop.abort();
+  }
+
   toEnd(el: Scroller): void {
     el.scrollTop = el.scrollHeight;
     this.top = el.scrollTop;
