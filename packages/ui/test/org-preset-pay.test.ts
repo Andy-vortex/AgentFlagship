@@ -8,10 +8,10 @@ import { join } from 'node:path';
 import { after, beforeEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
-import type { OrgPayChange, OrgPreset, OrgSnapshot } from '@agent-office/shared';
+import type { OrgPayChange, OrgPreset, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
 import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
 import { applyPreset, draftOf, patchPosition, presetFits, presetPay, type OrgDraft } from '../src/components/org/orgDraft.ts';
-import { payChanged, payKey, payOutcome, payRows, settlePay, type PayOrg } from '../src/components/org/orgPay.ts';
+import { PAY_TEXT, payChanged, payKey, payOutcome, payRows, settlePay, type PayOrg } from '../src/components/org/orgPay.ts';
 import { FIXTURE_ORG_DEMO, FIXTURE_ORG_PRESETS } from '../src/org/fixture.ts';
 
 const USUAL = 100;
@@ -51,13 +51,12 @@ const OWN = 'pos_00000000000000aa';
 const NOW = [USUAL, 50, 150, 300];
 /** The demo organization with a position of the user's own, `own` percent, held by `m1`, and the template's positions at `pct`. */
 function office(pct: number, own: number): OrgDraft {
-  const draft = draftOf(demo);
-  const staff = draft.positions.find((p) => p.id === 'pos.staff')!;
-  return {
-    ...draft,
-    positions: [...draft.positions.map((p) => ({ ...p, payMultiplierPct: pct })), { ...structuredClone(staff), id: OWN, name: '顾问', payMultiplierPct: own }],
-    members: [...draft.members, { agentId: 'm1', positionId: OWN, departmentId: null, reportsTo: null, personalDuty: '', limits: {} }],
-  };
+  const staff = demo.positions.find((p) => p.id === 'pos.staff')!;
+  return draftOf({
+    ...demo,
+    positions: [...demo.positions.map((p) => ({ ...p, payMultiplierPct: pct })), { ...staff, id: OWN, name: '顾问', payMultiplierPct: own, sortOrder: 50 }],
+    members: [...demo.members, { ...demo.members[0], agentId: 'm1', positionId: OWN, departmentId: null, reportsTo: null }],
+  });
 }
 /** The three templates as they are (100% everywhere), and each with other numbers and one more position. */
 const templates: OrgPreset[] = FIXTURE_ORG_PRESETS.presets.flatMap((preset) => {
@@ -134,7 +133,9 @@ const { OrgSettingsTab } = await vite.ssrLoadModule('/src/components/org/OrgSett
 const plainPage: OrgSnapshot = { ...demo, departments: [], members: demo.members.filter((m) => m.positionId === 'pos.staff').map((m) => ({ ...m, departmentId: null })) };
 const paid = (pct: number, revision = demo.revision): OrgSnapshot =>
   ({ ...plainPage, revision, positions: demo.positions.map((p) => (p.id === 'pos.staff' ? { ...p, payMultiplierPct: pct } : p)) });
-let saves: { positions: { id: string; payMultiplierPct: number }[] }[] = [];
+let saves: PutOrgRequest[] = [];
+/** What the service answers to a save; null: saved. */
+let answer: unknown = null;
 const container = document.createElement('div');
 document.body.appendChild(container);
 const app = createRoot(container as unknown as Element);
@@ -146,17 +147,19 @@ const at = (id: string): PageElement => { const el = find(id); assert.ok(el, id)
 async function show(org: OrgSnapshot) {
   useOrgStore.setState({
     status: 'ready', org, presets: FIXTURE_ORG_PRESETS.presets, enforceable: false, load: () => Promise.resolve(), loadPresets: () => Promise.resolve(),
-    save: (body: (typeof saves)[number]) => { saves.push(body); return Promise.resolve({ ok: true, org }); },
+    save: (body: PutOrgRequest) => { saves.push(body); return Promise.resolve(answer ?? { ok: true, org }); },
   });
   await settle();
 }
 beforeEach(async () => {
   saves = [];
+  answer = null;
   app.render(React.createElement(OrgSettingsTab));
   await settle();
   if (find('org-discard')) await user.mouse(at('org-discard'));
   if (find('org-preset-no')) await user.mouse(at('org-preset-no'));
 });
+const focused = () => document.activeElement.getAttribute('data-testid');
 async function tick(id: string) {
   const [box] = at(id).querySelectorAll('input') as (PageElement & { checked?: boolean; type?: string })[];
   box.type = 'checkbox';
@@ -176,7 +179,7 @@ test('template page: no template is taken without a yes, whether it takes someth
       assert.equal(!!find('org-preset-pay'), name === 'changes a salary', `${name}, ${key}: the salaries only when one would change`);
       await user.mouse(at('org-preset-no'));
       assert.equal(find('org-preset-confirm'), undefined);
-      assert.equal(document.activeElement, at(`org-preset-${key}`), 'focus is back on the template');
+      assert.equal(focused(), `org-preset-${key}`, 'focus is back on the template');
     }
   }
   // With edits that are not saved, too.
@@ -221,4 +224,137 @@ test('template page: a tick is gone with the comparison it was made in', async (
   await user.mouse(at('org-preset-no'));
   await user.mouse(at('org-preset-small'));
   assert.equal(accepted(), 'false', 'opened again');
+});
+
+/** The page's own multipliers, by position, of the last save, and the rows it says the user agreed to. */
+const sentPct = () => Object.fromEntries(saves.at(-1)!.positions.map((p) => [p.id, p.payMultiplierPct]));
+const sentYes = () => (saves.at(-1)!.payChanges ?? []).map((c) => [c.positionId, c.from, c.to]);
+const directorAt = (pct: number, revision = demo.revision): OrgSnapshot =>
+  ({ ...plainPage, revision, positions: demo.positions.map((p) => (p.id === 'pos.director' ? { ...p, payMultiplierPct: pct } : p)) });
+const typeIn = (id: string, text: string) => user.write(at(id), text);
+const field = (id: string) => at(id).value || at(id).getAttribute('value');
+
+test('unsaved steps: one template on another, and a template over a deleted position, still compare with what is saved', async () => {
+  for (const [name, before] of [
+    ['two templates', async () => { await user.mouse(at('org-preset-small')); await user.mouse(at('org-preset-yes')); }],
+    ['deleted first', async () => { await user.mouse(at('org-position-pos.director')); await user.mouse(at('org-position-remove')); }],
+  ] as const) {
+    for (const ticked of [false, true]) {
+      await show(directorAt(150));
+      await before();
+      assert.equal(find('org-position-pos.director'), undefined, `${name}: gone`);
+      await user.mouse(at('org-preset-standard'));
+      assert.match(at('org-preset-pay-pos.director').textContent, /现在 150% · 模板里 100%.*没勾选：不改，保持 150%/, name);
+      if (ticked) await tick('org-preset-pay-pos.director');
+      await user.mouse(at('org-preset-yes'));
+      await user.mouse(at('org-save'));
+      assert.equal(sentPct()['pos.director'], ticked ? 100 : 150, name);
+      assert.deepEqual(sentYes(), ticked ? [['pos.director', 150, 100]] : [], name);
+    }
+  }
+});
+
+test('ticks: the one that is ticked and no other, and nothing is confirmed by the focus', async () => {
+  const org: OrgSnapshot = { ...plainPage, positions: demo.positions.map((p, i) => ({ ...p, payMultiplierPct: 110 + 10 * i })) };
+  for (const { id, payMultiplierPct } of org.positions) {
+    await show(org);
+    await user.mouse(at('org-preset-standard'));
+    assert.equal(focused(), 'org-preset-standard', 'the button to confirm does not take the focus');
+    await tick(`org-preset-pay-${id}`);
+    for (const p of org.positions) assert.equal(at(`org-preset-pay-${p.id}`).getAttribute('data-accepted'), String(p.id === id), `${id}: ${p.id}`);
+    await user.mouse(at('org-preset-yes'));
+    await user.mouse(at('org-save'));
+    assert.deepEqual(sentPct(), Object.fromEntries(org.positions.map((p) => [p.id, p.id === id ? 100 : p.payMultiplierPct])));
+    assert.deepEqual(sentYes(), [[id, payMultiplierPct, 100]]);
+  }
+});
+
+test('position editor: typing changes this position and says so', async () => {
+  await show(directorAt(150));
+  await user.mouse(at('org-position-pos.director'));
+  assert.equal(find('org-position-pay-changed'), undefined);
+  await typeIn('org-position-pay', '120');
+  assert.equal(at('org-position-pay-changed').textContent, '已改动，还没有保存：现在是 150%。');
+  await user.mouse(at('org-save'));
+  assert.deepEqual(sentPct(), { ...Object.fromEntries(demo.positions.map((p) => [p.id, p.payMultiplierPct])), 'pos.director': 120 });
+  assert.deepEqual(sentYes(), [['pos.director', 150, 120]]);
+  // A template replaces what is not saved, and says that first.
+  await typeIn('org-position-pay', '120');
+  await user.mouse(at('org-preset-standard'));
+  assert.match(at('org-preset-drops').textContent, /还没保存的工资系数改动会一起换掉：「总监」150% → 120%/);
+});
+
+test('position editor: what is not a whole number of digits is refused as it stands, never made into another number', async () => {
+  for (const text of ['10.5', '-60', '+60', '1 20', '１２０', '120%', '一百', '1e2', '0120', '49', '301', '1000', '']) {
+    await show(directorAt(150));
+    await user.mouse(at('org-position-pos.director'));
+    await typeIn('org-position-pay', text);
+    assert.equal(field('org-position-pay') ?? '', text, 'what was typed stays');
+    assert.equal(at('org-position-pay').getAttribute('aria-invalid'), 'true', text);
+    assert.ok(at('org-position-editor').textContent.includes(PAY_TEXT.form), text);
+    await user.mouse(at('org-save'));
+    assert.match(at('org-save-bar').textContent, /没有保存/, text);
+    assert.deepEqual(saves, [], text);
+    await user.mouse(at('org-discard'));
+  }
+  for (const [text, pct] of [[' 120 ', 120], ['50', 50], ['300', 300]] as const) {
+    await show(directorAt(150));
+    await user.mouse(at('org-position-pos.director'));
+    await typeIn('org-position-pay', text);
+    await user.mouse(at('org-save'));
+    assert.equal(sentPct()['pos.director'], pct, text);
+  }
+});
+
+test('conflict: a multiplier saved elsewhere meanwhile is told, and overwritten only by its tick', async () => {
+  for (const typed of [null, '120']) for (const ticked of [false, true]) {
+    const where = JSON.stringify({ typed, ticked });
+    await show(directorAt(100));
+    await user.mouse(at('org-position-pos.director'));
+    if (typed) await typeIn('org-position-pay', typed);
+    await typeIn('org-position-name', '主任');
+    await show(directorAt(200, demo.revision + 1));
+    const mine = typed ? 120 : 100;
+    assert.match(at('org-elsewhere-pay-pos.director').textContent, new RegExp(`现在 200% · 我的 ${mine}%`), where);
+    assert.equal(at('org-elsewhere-pay-pos.director').getAttribute('data-accepted'), 'false', where);
+    if (ticked) await tick('org-elsewhere-pay-pos.director');
+    await user.mouse(at('org-keep-mine'));
+    assert.equal(find('org-elsewhere'), undefined, where);
+    await user.mouse(at('org-save'));
+    assert.equal(saves.at(-1)!.revision, demo.revision + 1);
+    assert.equal(saves.at(-1)!.positions.find((p) => p.id === 'pos.director')!.name, '主任', 'the rest is mine');
+    assert.equal(sentPct()['pos.director'], ticked ? mine : 200, where);
+    assert.deepEqual(sentYes(), ticked ? [['pos.director', 200, mine]] : [], where);
+  }
+  // Changed elsewhere, but not this multiplier: the yes still holds and nothing is asked again.
+  await show(directorAt(150));
+  await user.mouse(at('org-position-pos.director'));
+  await typeIn('org-position-pay', '120');
+  await show(directorAt(150, demo.revision + 1));
+  assert.ok(find('org-elsewhere'));
+  assert.equal(find('org-elsewhere-pay'), undefined);
+  await user.mouse(at('org-keep-mine'));
+  await user.mouse(at('org-save'));
+  assert.deepEqual(sentYes(), [['pos.director', 150, 120]]);
+});
+
+test('conflict: ticks go with the numbers they were made beside', async () => {
+  await show(directorAt(100));
+  await user.mouse(at('org-position-pos.director'));
+  await typeIn('org-position-pay', '120');
+  await show(directorAt(200, demo.revision + 1));
+  await tick('org-elsewhere-pay-pos.director');
+  await show(directorAt(250, demo.revision + 2));
+  assert.match(at('org-elsewhere-pay-pos.director').textContent, /现在 250% · 我的 120%/);
+  assert.equal(at('org-elsewhere-pay-pos.director').getAttribute('data-accepted'), 'false');
+});
+
+test('a refusal by the service says which multiplier it was, and keeps the draft', async () => {
+  await show(directorAt(150));
+  await user.mouse(at('org-position-pos.director'));
+  await typeIn('org-position-name', '主任');
+  answer = { ok: false, reason: 'payNotConfirmed', differences: [{ positionId: 'pos.director', name: '主任', stored: 200, requested: 150 }] };
+  await user.mouse(at('org-save'));
+  assert.match(at('org-save-bar').textContent, /没有保存.*「主任」现在是 200%，会变成 150%/);
+  assert.equal(field('org-position-name'), '主任');
 });

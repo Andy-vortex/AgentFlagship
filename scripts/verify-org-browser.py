@@ -19,6 +19,10 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
   9. A template is always asked about first, and never changes a salary multiplier by itself: the same rows, unticked,
      with both numbers; by keyboard alone, one tick changes one row. Who would lose a multiplier with a position stays.
  10. The position editor shows the multiplier and changes it; a number the kernel refuses is not sent.
+ 11. What is typed there is taken as it stands or refused with a reason, never made into another number.
+ 12. Steps that are not saved in between (one template on another, a template after deleting a position) are compared
+     with what is saved: nothing ticked, the kernel has the multiplier it had.
+ 13. Changed elsewhere meanwhile: a multiplier that differs is a row of its own, unticked, and stays unless ticked.
 """
 import json, os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
@@ -50,7 +54,7 @@ CONTRAST = """() => {
   const over = (a, b) => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3]));
   const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const found = {};
-  for (const el of document.querySelectorAll('[data-testid=org-import-pay] *, [data-testid=org-import-pay-count], [data-testid=org-import-limits-lost] *, [data-testid=org-import-findings-note], [data-testid=org-preset-confirm] *, [data-testid=org-position-pay-note], [data-testid=org-position-pay-changed], [data-testid=org-position-pay-changed] *')) {
+  for (const el of document.querySelectorAll('[data-testid=org-import-pay] *, [data-testid=org-import-pay-count], [data-testid=org-import-limits-lost] *, [data-testid=org-import-findings-note], [data-testid=org-preset-confirm] *, [data-testid=org-elsewhere] *, [data-testid=org-position-pay-note], [data-testid=org-position-pay-changed], [data-testid=org-position-pay-changed] *')) {
     const icon = el.localName === 'svg';
     if (!icon && ![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
     const layers = [];
@@ -591,6 +595,93 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(tid('org-position-pay-changed')).to_have_count(0)
         assert salaries() == ({**now, 'pos.staff': 120}, {**earned, **{name: 120 for name in six}}), salaries()
         print('PASS the position editor changes the multiplier, and sends none the kernel refuses', flush=True)
+
+        # 11. Typed as it stands or not at all.
+        puts.clear()
+        for bad in ('10.5', '-60', '+60', '1 20', '１２０', '120%', '0120'):
+            pay.fill(bad)
+            expect(pay).to_have_value(bad)
+            expect(pay).to_have_attribute('aria-invalid', 'true')
+            expect(tid('org-position-editor')).to_contain_text('只用 0-9，不要小数点、正负号、空格或百分号')
+            tid('org-save').click()
+            expect(tid('org-save-bar')).to_contain_text('没有保存')
+        assert puts == [] and salaries()[0]['pos.staff'] == 120, puts
+        tid('org-discard').click()
+        print('PASS a multiplier that is no whole number of digits is refused as it was typed', flush=True)
+
+        # 12. Steps that are not saved in between: every comparison is with what is saved, whatever the draft went through.
+        def pct_of(name):
+            return next(p['payMultiplierPct'] for p in kernel('GET', '')['positions'] if p['id'] == name)
+
+        def store_pct(name, pct):
+            org = kernel('GET', '')
+            fields = ('id', 'name', 'rank', 'badge', 'grants', 'duties', 'payMultiplierPct', 'sortOrder')
+            positions = [{k: p[k] for k in fields} for p in org['positions']]
+            row = next(p for p in positions if p['id'] == name)
+            was, row['payMultiplierPct'] = row['payMultiplierPct'], pct
+            body = {'revision': org['revision'], 'enforced': False, 'rules': org['rules'], 'positions': positions,
+                    'departments': [{k: d[k] for k in ('id', 'name', 'sortOrder')} for d in org['departments']],
+                    'members': [{k: m[k] for k in ('agentId', 'positionId', 'departmentId', 'reportsTo', 'personalDuty', 'limits')} for m in org['members']]}
+            if was != pct:
+                body['payChanges'] = [{'positionId': name, 'from': was, 'to': pct}]
+            kernel('PUT', '', body)
+
+        director = tid('org-preset-pay-pos.director')
+
+        def two_templates():
+            tid('org-preset-small').click()
+            tid('org-preset-yes').click()
+
+        def delete_it():
+            tid('org-position-pos.director').click()
+            tid('org-position-remove').click()
+
+        for step in (two_templates, delete_it):
+            for ticked in (False, True):
+                store_pct('pos.director', 150)
+                open_org()
+                expect(tid('org-position-pos.director')).to_have_count(1)
+                step()
+                expect(tid('org-position-pos.director')).to_have_count(0)
+                tid('org-preset-standard').click()
+                expect(director).to_contain_text('现在 150% · 模板里 100%')
+                expect(director.locator('input')).not_to_be_checked()
+                if ticked:
+                    director.locator('input').check()
+                tid('org-preset-yes').click()
+                expect(tid('org-position-pos.director')).to_have_count(1)
+                saved(lambda: tid('org-save').click())
+                assert pct_of('pos.director') == (100 if ticked else 150), (step.__name__, ticked, pct_of('pos.director'))
+        print('PASS two templates, or a template after deleting a position, change a saved multiplier only where ticked', flush=True)
+
+        # 13. Saved elsewhere meanwhile.
+        clash = tid('org-elsewhere-pay-pos.director')
+        for ticked in (False, True):
+            store_pct('pos.director', 100)
+            open_org()
+            tid('org-position-pos.director').click()
+            tid('org-position-name').fill('主任')
+            store_pct('pos.director', 200)
+            expect(clash).to_contain_text('现在 200% · 我的 100%')
+            expect(clash.locator('input')).not_to_be_checked()
+            expect(tid('org-save')).to_be_disabled()
+            if ticked:
+                clash.locator('input').check()
+            for theme in ('light', 'dark') if not ticked else ():
+                page.emulate_media(color_scheme=theme)
+                page.wait_for_function('t => document.documentElement.dataset.theme === t', arg=theme)
+                page.wait_for_function("() => document.getAnimations().every((a) => a.playState !== 'running')")
+                clash.scroll_into_view_if_needed()
+                page.screenshot(path=str(out / f'org-conflict-pay-{theme}.png'))
+                for what, (ratio, sample) in page.evaluate(CONTRAST).items():
+                    assert ratio >= (3 if what.startswith('icon') else 4.5), (theme, what, ratio, sample)
+            tid('org-keep-mine').click()
+            expect(tid('org-elsewhere')).to_have_count(0)
+            saved(lambda: tid('org-save').click())
+            assert pct_of('pos.director') == (100 if ticked else 200), (ticked, pct_of('pos.director'))
+            now = next(p for p in kernel('GET', '')['positions'] if p['id'] == 'pos.director')
+            assert now['name'] == '主任', 'the rest of the edits is stored'
+        print('PASS a multiplier saved elsewhere meanwhile is a row of the conflict, and stays unless ticked', flush=True)
 
         assert not errors, errors
     except Exception:

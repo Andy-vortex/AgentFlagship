@@ -1,8 +1,9 @@
 // The salary multipliers an import (POST /api/org/check `pay`) or a template would change: each is accepted on its own
 // and none is by default. For an import, what a set of ticks comes to is worked out here only to say it; the kernel
 // decides it again (crates/kernel/src/org/pay.rs). A template changes the page's draft, which the kernel does not know:
-// payRows and settlePay do there what `rows` and `settle` do in the kernel, and are tested against them. Pure, so node can test it.
-import type { OrgPayChange, OrgPayRow } from '@agent-office/shared';
+// payRows and settlePay do there what `rows` and `settle` do in the kernel, and are tested against them. storedPay is the one
+// answer to "which saved positions would pay something else": for a template, for saving and after a conflict. Pure, so node can test it.
+import type { OrgPayChange, OrgPayDifference, OrgPayRow } from '@agent-office/shared';
 import { ORG_LIMITS } from '@agent-office/shared/org';
 
 type Accepted = ReadonlySet<string>;
@@ -17,6 +18,10 @@ export const PAY_TEXT = {
   refused: '勾选的工资系数和核对的结果对不上',
   effect: '小世界里发工资时，按他当时职位的系数算；100% 就是不加不减。保存后从下一次发薪起生效，已发的不改。',
   presetInvalid: '有职位的工资系数没填对，先改好，再换模板。',
+  form: `填 ${ORG_LIMITS.payMultiplierPct.min} 到 ${ORG_LIMITS.payMultiplierPct.max} 的整数，只用 0-9，不要小数点、正负号、空格或百分号`,
+  notConfirmed: '没有保存：有职位的工资系数会变，但没有经过你逐行确认。',
+  sameName: '和删掉的那个职位同名，算同一个职位，系数沿用它的；要改就在这里填。',
+  conflict: '下面这些职位的工资系数，现在存着的数和你这边的不一样。不勾选就保留现在存着的，勾选才改成你的。',
   presetBlocked: '没勾的成员要留在模板里没有的职位上，但那个职位和模板里的重名，或者加上它就超过数量上限了。勾上这些成员的工资系数，再换。',
 } as const;
 
@@ -37,8 +42,40 @@ export interface PayOrg {
   members: readonly { agentId: string; positionId: string | null }[];
 }
 
-/** The rows whose multiplier changes when `next` takes the place of `now`; both have the same members. `rows` of pay.rs. */
-export function payRows(now: PayOrg, next: PayOrg): OrgPayChange[] {
+/** A name as the kernel stores it (crates/kernel/src/org/model.rs): no spaces around it and composed (NFC), so two that look the same are the same name. */
+export const cleanName = (name: string): string => name.normalize('NFC').trim();
+
+/**
+ * `now` with the ids `next` uses: a position that is gone by its id but came back as a new one of the same name is the same
+ * position, and has the new id here. `rekeyed` of pay.rs; whatever compares two organizations by id does so after this.
+ */
+export function rekeyed(now: PayOrg, next: Pick<PayOrg, 'positions'>): PayOrg {
+  const has = (org: Pick<PayOrg, 'positions'>, id: string) => org.positions.some((p) => p.id === id);
+  const added = next.positions.filter((p) => !has(now, p.id));
+  const again = new Map(now.positions.filter((p) => !has(next, p.id))
+    .flatMap((p) => { const n = added.find((x) => cleanName(x.name) === cleanName(p.name)); return n ? [[p.id, n.id] as const] : []; }));
+  if (!again.size) return now;
+  return {
+    positions: now.positions.map((p) => ({ ...p, id: again.get(p.id) ?? p.id })),
+    members: now.members.map((m) => ({ ...m, positionId: again.get(m.positionId ?? '') ?? m.positionId })),
+  };
+}
+
+/** The saved position that position `id` of `next` is; null when it is a new one. */
+export function storedRow(saved: PayOrg['positions'], next: Pick<PayOrg, 'positions'>, id: string): PayOrg['positions'][number] | null {
+  return saved[rekeyed({ positions: saved, members: [] }, next).positions.findIndex((p) => p.id === id)] ?? null;
+}
+
+/** Which saved positions would pay something else if `next` were saved over `saved`. */
+export const storedPay = (saved: PayOrg, next: PayOrg): OrgPayChange[] =>
+  payRows(saved, next).filter((row) => row.subject === 'position' && row.change === 'changed');
+
+/** What is typed as a multiplier: digits and nothing else, spaces around them aside. Never made into another number: anything else is NaN. */
+export const readPct = (text: string): number => (/^[1-9][0-9]*$/.test(text.trim()) ? Number(text.trim()) : NaN);
+
+/** The rows whose multiplier changes when `next` takes the place of `was`; both have the same members. `rows` of pay.rs. */
+export function payRows(was: PayOrg, next: PayOrg): OrgPayChange[] {
+  const now = rekeyed(was, next);
   const find = (org: PayOrg, id: string | null) => org.positions.find((p) => p.id === id);
   const pct = (org: PayOrg, id: string | null) => find(org, id)?.payMultiplierPct ?? ORG_LIMITS.payMultiplierPct.default;
   const place = (org: PayOrg, id: string | null) => { const p = find(org, id); return p ? { id: p.id, name: p.name } : null; };
@@ -72,6 +109,17 @@ export function settlePay<P extends PayOrg['positions'][number], M extends PayOr
   const kept = now.positions.filter((p) => members.some((m) => m.positionId === p.id) && !positions.some((x) => x.id === p.id));
   return { positions: [...positions, ...kept], members };
 }
+
+/** After a change elsewhere: what is saved now, and what the user's draft has. */
+export const CLASH_WORDS: PayWords = { source: '我的', after: '保存后', sides: true, rules: PAY_TEXT.conflict };
+
+/** What a template takes back of the draft, said before it is taken. */
+export const payDropped = (rows: readonly OrgPayChange[]): string =>
+  `还没保存的工资系数改动会一起换掉：${rows.map((r) => `「${r.name}」${r.before}% → ${r.after}%`).join('、')}。要留着就先保存，再换模板。`;
+
+/** What the kernel says would change without a yes (409 ORG_PAY_NOT_CONFIRMED). */
+export const payUnconfirmed = (rows: readonly OrgPayDifference[]): string =>
+  rows.map((r) => `「${r.name}」现在是 ${r.stored}%，会变成 ${r.requested}%。`).join('') + '要改就在职位编辑页重填一次工资系数。';
 
 /** What every preview starts with. */
 export const NOTHING_ACCEPTED: Accepted = new Set();

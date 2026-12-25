@@ -8,7 +8,18 @@ import { assignBadgeShapes, ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS,
 import type { OrgPayChange } from '@agent-office/shared';
 import type { OrgSaveOutcome } from '../../org/store.ts';
 import { hasForbidden } from '../../world/model.ts';
-import { NOTHING_ACCEPTED, payRows, settlePay } from './orgPay.ts';
+import { NOTHING_ACCEPTED, PAY_TEXT, cleanName, payKey, payRows, readPct, rekeyed, settlePay, storedPay, storedRow, type PayOrg } from './orgPay.ts';
+
+export { cleanName };
+
+/** A salary multiplier the user said yes to, in the editor or by a tick: of which saved position, from what was saved then (null: a new one) to what. */
+export interface PayYes {
+  of: string | null;
+  from: number | null;
+  to: number;
+  /** As typed, when it was. */
+  text?: string;
+}
 
 export interface OrgDraft {
   /** The saved revision this draft started from; sent with the save. */
@@ -18,6 +29,10 @@ export interface OrgDraft {
   positions: OrgPositionInput[];
   departments: OrgDepartmentInput[];
   members: OrgMemberInput[];
+  /** The multipliers saved at `revision`. A position keeps its own, whatever is done to the draft, unless ... */
+  saved: PayOrg['positions'];
+  /** ... the user said yes to another one here, by the id of the position in the draft. See `settled`. */
+  yes: Readonly<Record<string, PayYes>>;
 }
 
 const byOrder = (a: { sortOrder: number }, b: { sortOrder: number }) => a.sortOrder - b.sortOrder;
@@ -31,7 +46,69 @@ export function draftOf(org: OrgSnapshot): OrgDraft {
     departments: org.departments.map(({ id, name, sortOrder }) => ({ id, name, sortOrder })),
     members: org.members.map(({ agentId, positionId, departmentId, reportsTo, personalDuty, limits }) =>
       ({ agentId, positionId, departmentId, reportsTo, personalDuty, limits })),
+    saved: savedPay(org), yes: {},
   });
+}
+
+const savedPay = (org: OrgSnapshot): PayOrg['positions'] => org.positions.map(({ id, name, payMultiplierPct }) => ({ id, name, payMultiplierPct }));
+
+type PayBase = Pick<PayYes, 'of' | 'from'>;
+/** What a yes to position `id` of `draft` is given for now. */
+function baseOf(saved: PayOrg['positions'], draft: OrgDraft, id: string): PayBase {
+  const row = storedRow(saved, draft, id);
+  return { of: row?.id ?? null, from: row?.payMultiplierPct ?? null };
+}
+
+/** The yes that holds for position `id`: given for the saved position it is, and the multiplier that is saved. */
+function yesTo(draft: OrgDraft, id: string): PayYes | undefined {
+  const [yes, base] = [draft.yes[id], baseOf(draft.saved, draft, id)];
+  return yes && (base.of === null || (yes.of === base.of && yes.from === base.from)) ? yes : undefined;
+}
+
+/**
+ * The draft with the multipliers it may have, whatever steps led to it: a saved position pays what is saved unless the user
+ * said yes to that row, also when it was deleted and made anew under its name. The page keeps every draft like this, and nothing
+ * else is ever sent (requestOf).
+ */
+export function settled(draft: OrgDraft): OrgDraft {
+  return {
+    ...draft,
+    positions: draft.positions.map((p) => {
+      const payMultiplierPct = yesTo(draft, p.id)?.to ?? baseOf(draft.saved, draft, p.id).from ?? p.payMultiplierPct;
+      return Object.is(payMultiplierPct, p.payMultiplierPct) ? p : { ...p, payMultiplierPct };
+    }),
+  };
+}
+
+/** What the input of the position editor shows: as typed, until that no longer holds. */
+export function payTyped(draft: OrgDraft, position: OrgPositionInput): string {
+  return yesTo(draft, position.id)?.text ?? (Number.isNaN(position.payMultiplierPct) ? '' : String(position.payMultiplierPct));
+}
+
+/** Typing a multiplier is a yes to this position's, from what is saved. */
+export function typePay(draft: OrgDraft, id: string, text: string): OrgDraft {
+  return settled({ ...draft, yes: { ...draft.yes, [id]: { ...baseOf(draft.saved, draft, id), to: readPct(text), text } } });
+}
+
+/**
+ * After a change elsewhere: the multipliers where this draft has another number than what is saved now. Not what the user
+ * already said yes to from that number, and not what is no number at all.
+ */
+export function payClashes(draft: OrgDraft, org: OrgSnapshot): OrgPayChange[] {
+  return storedPay({ positions: savedPay(org), members: org.members }, settled(draft)).filter((row) => {
+    const [yes, base] = [yesTo(draft, row.id), baseOf(savedPay(org), draft, row.id)];
+    return !Number.isNaN(row.after) && !(yes?.of === base.of && yes.from === base.from);
+  });
+}
+
+/** The draft over what was saved elsewhere meanwhile. Of the clashing multipliers only the ticked ones are the draft's. */
+export function overLatest(draft: OrgDraft, org: OrgSnapshot, ticked: ReadonlySet<string> = NOTHING_ACCEPTED): OrgDraft {
+  const yes = { ...draft.yes };
+  for (const row of payClashes(draft, org)) {
+    if (ticked.has(payKey(row))) yes[row.id] = { ...baseOf(savedPay(org), draft, row.id), to: row.after };
+    else if (yes[row.id]?.of !== null) delete yes[row.id];
+  }
+  return settled({ ...draft, revision: org.revision, saved: savedPay(org), yes });
 }
 
 /** The badge shape number of every position of the draft: the saved ones keep theirs, a new one shows what the save will give it. */
@@ -39,15 +116,20 @@ export function draftShapes(draft: OrgDraft, org: Pick<OrgSnapshot, 'positions'>
   return assignBadgeShapes(new Map(org.positions.map((p) => [p.id, p.badgeShape])), draft.positions.map((p) => p.id));
 }
 
-/** A name as the kernel stores it (crates/kernel/src/org/model.rs): no spaces around it and composed (NFC), so two that look the same are the same name. */
-export const cleanName = (name: string): string => name.normalize('NFC').trim();
-
 const trimDuties = (d: OrgDuties): OrgDuties => ({
   summary: d.summary.trim(), items: d.items.map((s) => s.trim()).filter(Boolean), focusRoles: d.focusRoles, tags: d.tags,
 });
 
-/** The body of PUT /api/org. `enforced` is always said by the caller: an ordinary save never changes it. */
-export function requestOf(draft: OrgDraft, enforced: boolean, acknowledge?: OrgDiagnosticCode[]): PutOrgRequest {
+/**
+ * The body of PUT /api/org. `enforced` is always said by the caller: an ordinary save never changes it. `payChanges` are the
+ * user's yeses and not simply what differs, so that the kernel refuses should the two ever not be the same.
+ */
+export function requestOf(from: OrgDraft, enforced: boolean, acknowledge?: OrgDiagnosticCode[]): PutOrgRequest {
+  const draft = settled(from);
+  const payChanges = draft.positions.flatMap((p) => {
+    const yes = yesTo(draft, p.id);
+    return yes && yes.from !== null && yes.from !== yes.to && baseOf(draft.saved, draft, p.id).of !== null ? [{ positionId: p.id, from: yes.from, to: yes.to }] : [];
+  });
   return {
     revision: draft.revision,
     enforced,
@@ -59,6 +141,7 @@ export function requestOf(draft: OrgDraft, enforced: boolean, acknowledge?: OrgD
     departments: draft.departments.map((d) => ({ ...d, name: cleanName(d.name) })),
     members: draft.members.filter((m) => m.positionId || m.departmentId || m.reportsTo || m.personalDuty || Object.keys(m.limits).length > 0),
     ...(acknowledge?.length ? { acknowledge } : {}),
+    ...(payChanges.length ? { payChanges } : {}),
   };
 }
 
@@ -68,12 +151,21 @@ export function requestOf(draft: OrgDraft, enforced: boolean, acknowledge?: OrgD
  */
 export function draftAfterSave(outcome: OrgSaveOutcome, sent: OrgDraft, now: OrgDraft | null): OrgDraft | null {
   if (!outcome.ok) return now;
-  return now === null || now === sent ? null : { ...now, revision: outcome.org.revision };
+  if (now === null || now === sent) return null;
+  // What was sent is what is saved now. A multiplier typed since was typed on top of it; the others are done.
+  const [saved, yes] = [savedPay(outcome.org), { ...now.yes }];
+  for (const [id, one] of Object.entries(now.yes)) {
+    const base = baseOf(saved, now, id);
+    if (base.of === null) continue;
+    if (one.to === sent.yes[id]?.to) delete yes[id];
+    else yes[id] = { ...one, ...base };
+  }
+  return settled({ ...now, revision: outcome.org.revision, saved, yes });
 }
 
 /** Whether saving would change anything (what is sent, not what was typed: a trailing space is no change). */
 export function isDirty(draft: OrgDraft, org: OrgSnapshot): boolean {
-  const sent = (d: OrgDraft) => JSON.stringify({ ...requestOf(d, false), revision: 0 });
+  const sent = (d: OrgDraft) => JSON.stringify({ ...requestOf(d, false), revision: 0, payChanges: [] });
   return sent(draft) !== sent(draftOf(org));
 }
 
@@ -85,6 +177,8 @@ export function limitsChanged(draft: OrgDraft, org: OrgSnapshot): boolean {
   };
   return limits(draft) !== limits(draftOf(org));
 }
+
+const USUAL_PCT = ORG_LIMITS.payMultiplierPct.default;
 
 export function newPositionId(random: () => string = () => crypto.randomUUID()): string {
   return `pos_${random().replace(/-/g, '').slice(0, 16)}`;
@@ -102,9 +196,10 @@ export function addPosition(draft: OrgDraft, id: string): OrgDraft {
   const position: OrgPositionInput = {
     id, name, rank: 5, badge: 'gray', grants: structuredClone(ORG_NEW_POSITION_GRANTS),
     duties: { summary: '按任务要求完成工作', items: [], focusRoles: [], tags: [] },
-    payMultiplierPct: ORG_LIMITS.payMultiplierPct.default, sortOrder: draft.positions.length,
+    payMultiplierPct: USUAL_PCT, sortOrder: draft.positions.length,
   };
-  return { ...draft, positions: [...draft.positions, position] };
+  // Its own number, for as long as it is not a deleted one come back.
+  return { ...draft, positions: [...draft.positions, position], yes: { ...draft.yes, [id]: { of: null, from: null, to: USUAL_PCT } } };
 }
 
 /** Deletes a position; whoever held it has none afterwards. The last one stays. */
@@ -126,8 +221,9 @@ export function movePosition(draft: OrgDraft, id: string, by: -1 | 1): OrgDraft 
   return { ...draft, positions };
 }
 
-export function patchPosition(draft: OrgDraft, id: string, patch: Partial<Omit<OrgPositionInput, 'id'>>): OrgDraft {
-  return { ...draft, positions: draft.positions.map((p) => (p.id === id ? { ...p, ...patch } : p)) };
+/** Everything but the multiplier, which only a yes changes (typePay). Another name can make it a deleted one come back, or no longer. */
+export function patchPosition(draft: OrgDraft, id: string, patch: Partial<Omit<OrgPositionInput, 'id' | 'payMultiplierPct'>>): OrgDraft {
+  return settled({ ...draft, positions: draft.positions.map((p) => (p.id === id ? { ...p, ...patch } : p)) });
 }
 
 export function patchGrants(draft: OrgDraft, id: string, patch: Partial<OrgGrants>): OrgDraft {
@@ -159,22 +255,43 @@ function wholePreset(draft: OrgDraft, preset: OrgPreset): OrgDraft {
   const { rules, positions, departments } = structuredClone(preset.document);
   const has = (list: readonly { id: string }[], id: string | null) => (id !== null && list.some((x) => x.id === id) ? id : null);
   return {
-    revision: draft.revision, rules, positions: positions.sort(byOrder), departments,
+    revision: draft.revision, saved: draft.saved, yes: {}, rules, positions: positions.sort(byOrder), departments,
     members: draft.members.map((m) => ({ ...m, positionId: has(positions, m.positionId), departmentId: has(departments, m.departmentId) })),
   };
 }
 
+/**
+ * What a template is compared with: who holds what in the draft, and for every position the multiplier that is saved. Changes
+ * to one that are not saved go with the rest the template replaces (presetDrops); a position deleted in the draft is still saved.
+ */
+function presetBase(draft: OrgDraft): { positions: OrgPositionInput[]; members: OrgMemberInput[] } {
+  const own = settled({ ...draft, yes: Object.fromEntries(Object.entries(draft.yes).filter(([id]) => baseOf(draft.saved, draft, id).of === null)) }).positions;
+  const deleted = rekeyed({ positions: draft.saved, members: [] }, draft).positions.filter((p) => !own.some((x) => x.id === p.id));
+  // Nobody holds a deleted one, so only its name and multiplier are ever read.
+  return { positions: [...own, ...(deleted as OrgPositionInput[])], members: draft.members };
+}
+
 /** The salary multipliers the template would change: each row is accepted on its own, as in an import. */
 export function presetPay(draft: OrgDraft, preset: OrgPreset): OrgPayChange[] {
-  const limited = (id: string | undefined) => draft.positions.some((p) => p.id === id && restrictionCount(p.grants) > 0);
+  const limited = (agentId: string) => draft.positions.some((p) => p.id === draft.members.find((m) => m.agentId === agentId)?.positionId && restrictionCount(p.grants) > 0);
   // A template gives nobody another position, it only takes some away, and with them what they forbid.
-  return payRows(draft, wholePreset(draft, preset)).map((row) => (row.subject === 'member' ? { ...row, wider: limited(row.from?.id) } : row));
+  return payRows(presetBase(draft), wholePreset(draft, preset)).map((row) => (row.subject === 'member' ? { ...row, wider: limited(row.id) } : row));
 }
+
+/** The multipliers changed in the draft and not saved, which a template takes back to what is saved. */
+export const presetDrops = (draft: OrgDraft): OrgPayChange[] => storedPay({ positions: draft.saved, members: draft.members }, settled(draft));
 
 /** Puts a template in place. Only the salary multipliers in `accepted` change; every position and member keeps the others. */
 export function applyPreset(draft: OrgDraft, preset: OrgPreset, accepted: ReadonlySet<string> = NOTHING_ACCEPTED): OrgDraft {
   const next = wholePreset(draft, preset);
-  return { ...next, ...settlePay(draft, next, accepted) };
+  const after = { ...next, ...settlePay(presetBase(draft), next, accepted) };
+  const yes: Record<string, PayYes> = {};
+  for (const p of after.positions) {
+    const base = baseOf(draft.saved, after, p.id);
+    // A new position has its own number, the usual one unless its row was accepted.
+    if (base.of === null || accepted.has(payKey({ subject: 'position', id: p.id }))) yes[p.id] = { ...base, to: p.payMultiplierPct };
+  }
+  return settled({ ...after, yes });
 }
 
 /** Whether the positions that stay for a member fit beside the template's: the kernel refuses two of one name, and too many. */
@@ -234,7 +351,7 @@ export function problemsOf(draft: OrgDraft): DraftProblem[] {
     const L = ORG_LIMITS;
     add('name', textProblem(cleanName(p.name), L.positionName.min, L.positionName.max) ?? ((names.get(cleanName(p.name)) ?? 0) > 1 ? '和别的职位重名了' : null));
     const pay = L.payMultiplierPct;
-    add('payMultiplierPct', Number.isInteger(p.payMultiplierPct) && p.payMultiplierPct >= pay.min && p.payMultiplierPct <= pay.max ? null : `填 ${pay.min} 到 ${pay.max} 的整数`);
+    add('payMultiplierPct', Number.isInteger(p.payMultiplierPct) && p.payMultiplierPct >= pay.min && p.payMultiplierPct <= pay.max ? null : PAY_TEXT.form);
     add('summary', textProblem(p.duties.summary, L.dutySummary.min, L.dutySummary.max));
     p.duties.items.forEach((item, i) => add(`items.${i}`, item.trim() ? textProblem(item, L.dutyItems.min, L.dutyItems.max) : null));
     const scopes = p.grants.writeScope.filter((s) => s.trim());

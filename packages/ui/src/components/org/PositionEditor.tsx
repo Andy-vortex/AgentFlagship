@@ -4,7 +4,7 @@ import type { OrgGrantKey, OrgPositionInput } from '@agent-office/shared';
 import { ORG_BADGES, ORG_GRANT_INFO, ORG_LIMITS, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import { ORG_BADGE_COLOR, ORG_BADGE_NAME } from '../../org/badges.ts';
 import {
-  holdersOf, movePosition, patchDuties, patchGrants, patchPosition, removePosition, toggleRole, type DraftProblem, type OrgDraft,
+  holdersOf, movePosition, patchDuties, patchGrants, patchPosition, payTyped, removePosition, toggleRole, typePay, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
 import { PAY_TEXT } from './orgPay.ts';
 import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT, orgText } from './orgText.ts';
@@ -22,7 +22,7 @@ interface PositionEditorProps {
   /** The number of the shape on its badge (draftShapes). */
   badgeShape: number;
   problems: readonly DraftProblem[];
-  /** The salary multiplier that is saved; null for a position that is not saved yet. */
+  /** The salary multiplier that is saved, also for a deleted position made anew under its name; null for a new one. */
   savedPct: number | null;
   /** Whether the limits are in effect; when not, each one says so. */
   enforced: boolean;
@@ -193,17 +193,17 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
             <span id={`${uid}-pay-note`} data-testid="org-position-pay-note" className="block text-ao-caption text-ao-muted">{PAY_TEXT.effect}</span>
           </label>
           <input
-            id={`${uid}-pay`} type="text" inputMode="numeric" autoComplete="off" data-testid="org-position-pay" value={Number.isNaN(position.payMultiplierPct) ? '' : String(position.payMultiplierPct)}
+            id={`${uid}-pay`} type="text" inputMode="numeric" autoComplete="off" data-testid="org-position-pay" value={payTyped(draft, position)}
             aria-invalid={problem('payMultiplierPct') ? true : undefined} aria-describedby={`${uid}-pay-note${problem('payMultiplierPct') ? ` ${uid}-pay-bad` : ''}`}
-            onChange={(e) => {
-              const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
-              onChange(patchPosition(draft, id, { payMultiplierPct: digits ? Number(digits) : NaN }));
-            }}
+            onChange={(e) => onChange(typePay(draft, id, e.target.value))}
             className={`${inputClass} !w-20 text-right tabular-nums ${edge(!!problem('payMultiplierPct'))}`}
           />
           <span aria-hidden="true" className="leading-7 text-ao-body text-ao-secondary">%</span>
         </div>
         <Problem id={`${uid}-pay-bad`} text={problem('payMultiplierPct')} />
+        {savedPct !== null && !draft.saved.some((p) => p.id === id) && (
+          <p data-testid="org-position-pay-same" className="mt-1 text-ao-caption text-ao-primary">{PAY_TEXT.sameName}</p>
+        )}
         {savedPct !== null && savedPct !== position.payMultiplierPct && (
           <p data-testid="org-position-pay-changed" className="mt-1 flex items-center gap-1.5 text-ao-caption text-ao-primary">
             <Pencil className="w-3 h-3 shrink-0" aria-hidden="true" />已改动，还没有保存：现在是 {savedPct}%。

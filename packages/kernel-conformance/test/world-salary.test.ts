@@ -347,8 +347,10 @@ describe('salaries', { skip }, () => {
         const setPosition = async (payMultiplierPct: number, held: boolean) => {
           const org = (await f.kernel.api<any>('GET /api/org')).body;
           const only = (value: any, keys: string[]) => Object.fromEntries(keys.map(key => [key, value[key]]));
+          const from = org.positions.find((p: any) => p.id === 'pos.staff').payMultiplierPct;
           const body = {
             revision: org.revision, enforced: org.enforced, rules: org.rules, departments: [],
+            payChanges: [{ positionId: 'pos.staff', from, to: payMultiplierPct }],
             positions: org.positions.map((p: any) => ({
               ...only(p, ['id', 'name', 'rank', 'badge', 'grants', 'duties', 'sortOrder']), payMultiplierPct: p.id === 'pos.staff' ? payMultiplierPct : p.payMultiplierPct,
             })),

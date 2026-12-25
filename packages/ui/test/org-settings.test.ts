@@ -105,8 +105,9 @@ test('draft: what the service would refuse is named by field', () => {
   assert.deepEqual(with_({ grants: { ...gm.grants, writeScope: ['src/', '../x/'], timeLimitSecs: 29, maxTasksPerRun: 13, maxAttempts: 7 } }),
     ['writeScope', 'timeLimitSecs', 'maxTasksPerRun', 'maxAttempts']);
   const { min, max } = ORG_LIMITS.payMultiplierPct;
-  for (const bad of [min - 1, max + 1, 0, NaN, 100.5]) assert.deepEqual(with_({ payMultiplierPct: bad }), ['payMultiplierPct'], `${bad}`);
-  for (const good of [min, 100, 101, max]) assert.deepEqual(with_({ payMultiplierPct: good }), [], `${good}`);
+  const paying = (pct: number) => { const d = draftOf(demo); return problemsOf({ ...d, positions: d.positions.map((p) => (p.id === 'pos.gm' ? { ...p, payMultiplierPct: pct } : p)) }).map((p) => p.field); };
+  for (const bad of [min - 1, max + 1, 0, NaN, 100.5]) assert.deepEqual(paying(bad), ['payMultiplierPct'], `${bad}`);
+  for (const good of [min, 100, 101, max]) assert.deepEqual(paying(good), [], `${good}`);
   for (const bad of ['/src/', 'C:/x/', 'src', 'a\\b/', 'a/../b/']) assert.ok(scopeProblem(bad), bad);
   assert.equal(scopeProblem('packages/ui/src/'), null);
 });
@@ -157,7 +158,8 @@ test('draft: a refused save keeps the draft, a good one keeps only what was type
   assert.ok(saved.ok);
   assert.equal(draftAfterSave(saved, mine, mine), null);
   const later = patchPosition(mine, 'pos.gm', { name: '厂长二' });
-  assert.deepEqual(draftAfterSave(saved, mine, later), { ...later, revision: saved.org.revision });
+  assert.deepEqual(draftAfterSave(saved, mine, later), { ...later, revision: saved.org.revision, saved: draftOf(saved.org).saved });
+  assert.equal(draftOf(saved.org).saved.find((p) => p.id === 'pos.gm')!.name, '厂长');
   // Saving on the page touches the draft in one place only: through draftAfterSave (JSX does not load under node, so read it).
   const tab = readFileSync(new URL('../src/components/org/OrgSettingsTab.tsx', import.meta.url), 'utf8');
   const onSave = tab.slice(tab.indexOf('const onSave ='), tab.indexOf('const onTurn ='));
@@ -265,16 +267,42 @@ test('wording: the page always shows the state and the two standing facts, also 
   assert.match(tab, /await send\(org\.enforced\)/);
 });
 
-test('wording: a salary factor is typed in one place and ticked in two, and no page calls a position a mere title', () => {
-  // Salaries follow the position whether or not restrictions are in effect, so the ways to change the factor are counted:
-  // the field of the position editor, and the ticks of an import and of a template (PaySection.tsx for both).
+test('wording: a salary factor is typed in one place and ticked in three, and no page calls a position a mere title', () => {
+  // Salaries follow the position whether or not restrictions are in effect, so the ways to change the factor are counted, in
+  // every file of the interface: the field of the position editor, and the ticks of an import, a template and a conflict
+  // (PaySection.tsx for all three). One more anywhere, also in a file that has one, needs a yes of its own and a line here.
+  const src = new URL('../src/', import.meta.url);
+  const files = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((f) => /\.(tsx?|jsx?|mjs)$/.test(f)).map((f) => f.replaceAll('\\', '/'));
+  assert.ok(files.length > 200, `${files.length} files`);
+  const ways: Record<string, RegExp> = {
+    // Written as a field or assigned; what only reads it has no ':' or '=' behind it.
+    written: /payMultiplierPct['"`\]]*\??\s*(?::|=(?!=))/g,
+    // Said yes to: typed, ticked, or put in the draft directly.
+    typed: /\btypePay\(/g,
+    ticked: /\bwithPay\(|\bonTick\(row|<PaySection\b/g,
+    yes: /\byes(?:\[[^\]]*\])? = \{|\byes: \{/g,
+  };
+  const found = Object.fromEntries(Object.entries(ways).map(([way, what]) => [way, Object.fromEntries(files.flatMap((f): [string, number][] => {
+    const n = readFileSync(new URL(f, src), 'utf8').match(what)?.length ?? 0;
+    return n ? [[f, n]] : [];
+  }).sort())]));
+  assert.deepEqual(found, {
+    // orgDraft.ts: settled, addPosition and the copies it makes. orgPay.ts: settlePay, and the type it reads. orgImport.ts: a label. fixture.ts: made-up companies.
+    written: { 'components/org/orgDraft.ts': 2, 'components/org/orgImport.ts': 1, 'components/org/orgPay.ts': 2, 'org/fixture.ts': 5 },
+    typed: { 'components/org/PositionEditor.tsx': 1, 'components/org/orgDraft.ts': 1 },
+    ticked: {
+      'components/org/OrgSettingsTab.tsx': 2, 'components/org/OrgTransfer.tsx': 2, 'components/org/PaySection.tsx': 1, 'components/org/PresetConfirm.tsx': 2,
+      'components/org/orgPay.ts': 1,
+    },
+    yes: { 'components/org/orgDraft.ts': 8 },
+  });
   const dir = new URL('../src/components/org/', import.meta.url);
   const pages = readdirSync(dir).map((name) => ({ name, text: readFileSync(new URL(name, dir), 'utf8') }));
   const having = (what: RegExp) => pages.filter((p) => what.test(p.text)).map((p) => p.name).sort();
   // The value. OrgSettingsTab.tsx only hands the saved one to the editor, PresetConfirm.tsx asks whether one is wrong.
   assert.deepEqual(having(/payMultiplierPct/), ['OrgSettingsTab.tsx', 'PositionEditor.tsx', 'PresetConfirm.tsx', 'orgDraft.ts', 'orgImport.ts', 'orgPay.ts']);
-  assert.deepEqual(having(/\{ payMultiplierPct:/), ['PositionEditor.tsx'], 'one field writes it');
-  assert.deepEqual(having(/from '\.\/orgPay(\.ts)?'/), ['OrgTransfer.tsx', 'PaySection.tsx', 'PositionEditor.tsx', 'PresetConfirm.tsx', 'orgDraft.ts', 'orgImport.ts']);
+  assert.deepEqual(having(/\{ payMultiplierPct:/), [], 'no page writes it: a field says yes with typePay');
+  assert.deepEqual(having(/from '\.\/orgPay(\.ts)?'/), ['OrgSettingsTab.tsx', 'OrgTransfer.tsx', 'PaySection.tsx', 'PositionEditor.tsx', 'PresetConfirm.tsx', 'orgDraft.ts', 'orgImport.ts']);
   assert.match(PAY_TEXT.effect, /保存后从下一次发薪起生效，已发的不改。$/);
   // The import and the template only tick rows; the numbers are theirs.
   const inputs = ['OrgTransfer.tsx', 'PaySection.tsx', 'PresetConfirm.tsx'].flatMap((file) => {
