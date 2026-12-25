@@ -47,7 +47,7 @@ test('things on the desk and in a routine have the same shader and no such edge'
 
 test('the clothes and the things on the head have it, and the office switches it with the theme', () => {
   const read = (file: string) => readFileSync(new URL('../../src/office3d/scene/' + file, import.meta.url), 'utf8');
-  assert.match(read('palette.ts'), /addRimLight\(shader\);/);
+  assert.match(read('palette.ts'), /addRimLight\(shader, true, RIM_WHERE\);/);
   assert.match(read('dress.ts'), /wornMaterial\(\{ rim: true \}\)/);
   assert.match(read('OfficeCanvas.tsx'), /setRimLight\(theme === 'dark'\);/);
 });
