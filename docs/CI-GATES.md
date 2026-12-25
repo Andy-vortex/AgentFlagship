@@ -105,6 +105,14 @@ macOS 只有一个任务 `macos (macos-15-intel)`，在一台机器上依次跑�
 
 其余分支不跑，是为了不和集成分支抢 Mac。没有改用 Apple 芯片：截至 2026-12-24，本仓库向 `macos-15` 要过 8 次机器，只拿到 1 次，后三个阶段从来没有在 Apple 芯片上跑过。所以这些分支的 CI 全绿**不包括 macOS**；改动和 macOS 有关时，在该分支上手动运行一次。
 
+**自己的 Mac（`self-hosted`）**：手动运行时把输入 `macos` 选成 `self-hosted`，任务会送到登记了标签 `self-hosted, macOS, ARM64, af-ci` 的机器。
+
+- 只有手动运行（`workflow_dispatch`，要有仓库写权限）能到这台机器；其他任何事件在 `runs-on` 的表达式里都得不到它的标签。`scripts/ci-macos.test.mjs` 核对这一点，也核对别的任务和别的工作流都没有用到它。
+- **`ci.yml` 挡不住 fork 来的 PR**：PR 用的是它自己带来的工作流文件，可以把 `runs-on` 改成这台机器。能挡住的是仓库设置：登记机器之前，把 Settings → Actions → General 里 fork PR 的审批改成 “Require approval for all external contributors”，并且批准前先看 PR 有没有改 `.github/`。
+- 用单独的普通账户，不给 sudo。隔离测试 P3 因此不跑，D1 少跑需要 sudo 的那一段；日志和运行摘要页会写明。这一轮的绿不包含它们。
+- 每轮开头清空上一轮留在工作区里的东西；账户自己的 `~/.cargo`、`~/Library/Caches`、`~/.agenthub` 不动。编译最多用 16 个并行任务（`CARGO_BUILD_JOBS`）。
+- 运行日志是公开的，里面有工作区的完整路径，也就有账户名。账户名和电脑名不要用真名。
+
 - 分支清单写在 `macos` 任务的 `if:` 里，按完整分支名比较；换集成分支时要一起改，`scripts/ci-macos.test.mjs` 核对它。
 - GitHub 用的是被推送的那个提交里的 `ci.yml`：从旧提交开出的分支，合入这条规则之前仍会要 Intel Mac。
 - `scripts/ci-macos.test.mjs` 还记着整个 `macos` 任务（除 `if:` 外）的 SHA-256。有意改这个任务时，把测试报出的新值写进去。

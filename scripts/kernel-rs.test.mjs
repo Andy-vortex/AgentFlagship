@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,8 +11,11 @@ import {
   FILE_TIMEOUT_MULTIPLIER,
   MAX_FILE_TIMEOUT_SECONDS,
   MIN_FILE_TIMEOUT_SECONDS,
+  NEEDS_SUDO,
+  allowedSkips,
   fileTimeoutSeconds,
   listSuiteFiles,
+  noSudoNotice,
   parseShard,
   resolveFileTimeoutMs,
   runCommandWithTimeout,
@@ -214,6 +217,49 @@ test('runner reports TIMEOUT on a hanging test file, continues to the next passi
   assert.equal(res.status, 1, `expected exit 1, got ${res.status}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   assert.match(res.stdout, /^TIMEOUT\s+01-hang\.test\.ts: timed out after/m);
   assert.match(res.stdout, /^ok\s+02-pass\.test\.ts \(tests 1, pass 1, fail 0, skipped 0, exit 0\)/m);
+});
+
+test('without sudo exactly the tests that need it may be skipped, and the log and the summary name them', t => {
+  const posix = 'flow-containment-posix.test.ts';
+  // Nothing changes unless the machine says that it has no sudo.
+  assert.deepEqual([allowedSkips(posix, { platform: 'darwin' }), allowedSkips(posix, { platform: 'darwin', noSudo: true })], [0, 1]);
+  assert.deepEqual([false, true].map(noSudo => allowedSkips('flow-containment.test.ts', { platform: 'darwin', noSudo })), [1, 1]);
+  assert.equal(allowedSkips('health.test.ts', { platform: 'darwin', noSudo: true }), 0);
+
+  // The list is every test that looks at AO_TEST_SUDO.
+  const suite = path.join(root, 'packages', 'kernel-conformance', 'test');
+  const found = listed.flatMap(file => {
+    const tests = readFileSync(path.join(suite, file), 'utf8').split(/^(?= {2}it\()/m).filter(s => s.includes('process.env.AO_TEST_SUDO'));
+    return tests.map(s => file + ': ' + /^ {2}it\(\s*'([^']+)'/.exec(s)?.[1]);
+  });
+  const known = Object.entries(NEEDS_SUDO).flatMap(([file, { skipped = [], reduced = [] }]) => [...skipped, ...reduced].map(name => file + ': ' + name));
+  assert.deepEqual(found.sort(), known.sort());
+  assert.match(noSudoNotice(listed), /^This machine has no sudo\. 1 isolation test\(s\) did NOT run:\n- flow-containment-posix\.test\.ts: P3: /);
+  assert.equal(noSudoNotice(['health.test.ts']), '');
+
+  // The command, on a file with the name of the real one that skips one test.
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'af-kernel-rs-sudo-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, 'test'));
+  const file = 'flow-containment.test.ts';
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
+  writeFileSync(path.join(dir, 'test', file), "import test from 'node:test';\ntest('runs', () => {});\n");
+  const run = extra => {
+    const summary = path.join(dir, 'summary.md');
+    writeFileSync(summary, '');
+    const env = { ...process.env, GITHUB_STEP_SUMMARY: summary, AO_TEST_SUDO: '', AO_TEST_NO_SUDO: '', ...extra };
+    delete env.NODE_TEST_CONTEXT;
+    const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'kernel-rs.mjs'), '--skip-build', '--bin', process.execPath, '--suite-dir', dir],
+      { encoding: 'utf8', env, timeout: 30_000, windowsHide: true });
+    return { status: r.status, output: r.stdout + r.stderr, summary: readFileSync(summary, 'utf8') };
+  };
+  const told = run({ AO_TEST_NO_SUDO: '1' });
+  assert.equal(told.status, 0, told.output);
+  for (const text of [told.output, told.summary]) assert.match(text, /has no sudo\. 1 isolation test\(s\) ran without the part that needs it:\n- flow-containment\.test\.ts: D1: /);
+  const quiet = run({ AO_TEST_SUDO: '1' });
+  assert.deepEqual([quiet.status, quiet.summary], [0, ''], quiet.output);
+  assert.doesNotMatch(quiet.output, /sudo/);
+  assert.equal(run({ AO_TEST_SUDO: '1', AO_TEST_NO_SUDO: '1' }).status, 1);
 });
 
 test('a per-file timeout applies to that file only; --timeout-ms to every file; otherwise the computed ceiling', () => {

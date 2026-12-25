@@ -7,12 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       macos:
-        description: macOS test runner (use arm64 for native Apple Silicon checks)
+        description: macOS test runner (macos-15 and self-hosted are Apple silicon; self-hosted is our own Mac)
         type: choice
         default: macos-15-intel
         options:
           - macos-15-intel
           - macos-15
+          - self-hosted
 
 permissions:
   contents: read
@@ -473,7 +474,11 @@ jobs:
     # A push to a branch not listed here does not ask for a Mac: there are too few, and the integration
     # branches must get theirs. To check such a branch on macOS, run this workflow on it by hand.
     if: ${{ github.event_name != 'push' || contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
-    runs-on: ${{ inputs.macos || 'macos-15-intel' }}
+    # Our own Mac runs only what someone with write access started by hand. The repository is public: a push
+    # or a pull request must not reach that machine, so no other event gets its labels, whatever `inputs` holds.
+    # (A pull request from a fork brings its own copy of this file. What stops that one is the approval of
+    # workflow runs in the settings of the repository; see docs/CI-GATES.md.)
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos == 'self-hosted' && fromJSON('["self-hosted", "macOS", "ARM64", "af-ci"]') || github.event_name == 'workflow_dispatch' && inputs.macos == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
     # 40 + 30 + 45 + 30, the limits of the four jobs.
     timeout-minutes: 145
     env:
@@ -491,6 +496,13 @@ jobs:
         run: |
           echo '===== [1/4 verify] starts, at most 40 minutes ====='
           echo "PHASE_ENDS=$(( $(date +%s) + 40 * 60 ))" >> "$GITHUB_ENV"
+          # GitHub's machines are new for every job. Our own is not, and it has other work to do.
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            # What the last run left in the workspace. The runner itself empties RUNNER_TEMP before each job.
+            pkill -f "$GITHUB_WORKSPACE/" || true
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+            echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-16}" >> "$GITHUB_ENV"
+          fi
       - name: '[setup] Check out'
         id: checkout
         timeout-minutes: 2
@@ -647,7 +659,10 @@ jobs:
           pgrep -fl "$GITHUB_WORKSPACE/" || echo 'no process of an earlier phase is left'
           pkill -f "$GITHUB_WORKSPACE/" || true
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-          rm -rf ~/.cargo/registry ~/.cargo/git ~/Library/Caches/electron ~/Library/Caches/electron-builder ~/.agenthub
+          # On our own Mac these belong to the account, not to this job.
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            rm -rf ~/.cargo/registry ~/.cargo/git ~/Library/Caches/electron ~/Library/Caches/electron-builder ~/.agenthub
+          fi
       - name: '[2/4 rust-kernel] Check out'
         id: kernel-checkout
         if: ${{ !cancelled() && steps.kernel-start.outcome == 'success' }}
@@ -763,7 +778,8 @@ jobs:
           OUTCOME: ${{ steps.kernel-contain.outcome }}
         run: *phase-result
 
-      # AO_TEST_SUDO is set as in the job rust-kernel-conformance, for this phase only.
+      # AO_TEST_SUDO is set as in the job rust-kernel-conformance, for this phase only, and not on our own Mac:
+      # its account has no sudo. AO_TEST_NO_SUDO then lets the suite skip what needs it, and makes it say so.
       - name: '[3/4 rust-kernel-conformance] Start from an empty workspace'
         id: conformance-start
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -830,28 +846,29 @@ jobs:
         if: ${{ !cancelled() && steps.conformance-suite-time.outcome == 'success' }}
         timeout-minutes: ${{ fromJSON(steps.conformance-suite-time.outputs.minutes || '1') }}
         env:
-          AO_TEST_SUDO: '1'
+          AO_TEST_SUDO: ${{ runner.environment == 'github-hosted' && '1' || '' }}
+          AO_TEST_NO_SUDO: ${{ runner.environment != 'github-hosted' && '1' || '' }}
         run: pnpm test:kernel-rs --shard 1/1
       - name: '[3/4 rust-kernel-conformance] Desktop launcher smoke test with the real Rust kernel'
         id: conformance-launcher
         if: ${{ !cancelled() && steps.conformance-suite.outcome == 'success' }}
         timeout-minutes: 2
         env:
-          AO_TEST_SUDO: '1'
+          AO_TEST_SUDO: ${{ runner.environment == 'github-hosted' && '1' || '' }}
         run: node --experimental-strip-types --test packages/desktop/test/kernel-launch.rust-smoke.mjs
       - name: '[3/4 rust-kernel-conformance] Upgrade rehearsal with the real Rust kernel'
         id: conformance-rehearsal
         if: ${{ !cancelled() && steps.conformance-launcher.outcome == 'success' }}
         timeout-minutes: 2
         env:
-          AO_TEST_SUDO: '1'
+          AO_TEST_SUDO: ${{ runner.environment == 'github-hosted' && '1' || '' }}
         run: node --experimental-strip-types --test packages/desktop/test/package-mac.test.mjs
       - name: '[3/4 rust-kernel-conformance] Isolated macOS disk image with the real Rust kernel'
         id: conformance-image
         if: ${{ !cancelled() && steps.conformance-rehearsal.outcome == 'success' }}
         timeout-minutes: 3
         env:
-          AO_TEST_SUDO: '1'
+          AO_TEST_SUDO: ${{ runner.environment == 'github-hosted' && '1' || '' }}
         run: pnpm --filter @agent-office/desktop test:mac-image
       - name: '[3/4 rust-kernel-conformance] Result'
         if: ${{ !cancelled() }}

@@ -3,13 +3,19 @@
 // order, phases that neither depend on each other nor help each other, and no more time than those jobs.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 
 const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const [head, body] = workflow.split(/^jobs:\n/m);
 const jobs = new Map(body.split(/^(?= {2}[\w-]+:\n)/m).map(text => [/^ {2}([\w-]+):\n/.exec(text)?.[1], text]).filter(([name]) => name));
+// What names the machine: in the job's name, its concurrency group and its artifact.
 const MAC = "${{ inputs.macos || 'macos-15-intel' }}";
+// Our own Mac, for a run that was started by hand and asked for it; else one of GitHub's, by its literal name.
+const OWN_MAC = ['self-hosted', 'macOS', 'ARM64', 'af-ci'];
+const RUNS_ON = "${{ github.event_name == 'workflow_dispatch' && inputs.macos == 'self-hosted' && fromJSON('[\"self-hosted\", \"macOS\", \"ARM64\", \"af-ci\"]')"
+  + " || github.event_name == 'workflow_dispatch' && inputs.macos == 'macos-15' && 'macos-15' || 'macos-15-intel' }}";
+const CHOICES = ['macos-15-intel', 'macos-15', 'self-hosted'];
 // The phase, and the prefix of its step ids.
 const PHASES = [['verify', 'verify'], ['rust-kernel', 'kernel'], ['rust-kernel-conformance', 'conformance'], ['desktop-package', 'package']];
 
@@ -39,12 +45,12 @@ const isDynamic = s => s['timeout-minutes'].startsWith('$');
 const action = s => s.uses?.split('@')[0];
 
 test('macOS has one job, and no other job asks for a Mac', () => {
-  assert.equal(own('macos', 'runs-on'), MAC);
+  assert.equal(own('macos', 'runs-on'), RUNS_ON);
   assert.equal(own('macos', 'name'), `macos (${MAC})`);
   for (const [name, text] of jobs) {
     if (name !== 'macos') assert.doesNotMatch(text.replace(/^ *#.*\n/gm, ''), /macos-15|inputs\.macos/, name);
   }
-  assert.match(head, /^ {8}default: macos-15-intel\n {8}options:\n {10}- macos-15-intel\n {10}- macos-15\n/m);
+  assert.match(head, /^ {8}default: macos-15-intel\n {8}options:\n {10}- macos-15-intel\n {10}- macos-15\n {10}- self-hosted\n\n/m);
   assert.ok(head.includes('group: ci-${{ github.workflow }}-${{ github.ref }}-' + MAC + '\n'));
   assert.doesNotMatch(jobs.get('macos'), /continue-on-error:/);
 });
@@ -70,7 +76,78 @@ test('the integration branches and pull requests get an Intel Mac, other branche
   for (const ref of ['refs/heads/integration/next', 'refs/heads/integration/some-block']) {
     assert.equal(machine({ event: 'workflow_dispatch', ref, macos: 'macos-15-intel' }), 'macos-15-intel');
     assert.equal(machine({ event: 'workflow_dispatch', ref, macos: 'macos-15' }), 'macos-15');
+    assert.deepEqual(machine({ event: 'workflow_dispatch', ref, macos: 'self-hosted' }), OWN_MAC);
   }
+});
+
+// The repository is public and that Mac is somebody's own.
+test('only a run started by hand can reach our own Mac', () => {
+  const runsOn = own('macos', 'runs-on');
+  const events = ['push', 'pull_request', 'pull_request_target', 'schedule', 'workflow_call', 'workflow_run', 'repository_dispatch',
+    'merge_group', 'issue_comment', 'release', 'something_new', '', undefined];
+  for (const event of events) {
+    for (const macos of [...CHOICES, 'anything else', '', undefined]) {
+      assert.equal(evaluate(runsOn, { event, ref: 'refs/heads/main', macos }), 'macos-15-intel', `${event} with ${macos}`);
+    }
+  }
+  // An input that is not one of the choices never becomes a label.
+  assert.equal(evaluate(runsOn, { event: 'workflow_dispatch', macos: 'af-ci' }), 'macos-15-intel');
+  // By its structure too: every alternative that names the machine asks for the event first.
+  const alternatives = /^\$\{\{ (.+) \}\}$/.exec(runsOn)[1].split(' || ').filter(a => /self-hosted|af-ci/i.test(a));
+  assert.equal(alternatives.length, 1);
+  assert.ok(alternatives[0].startsWith("github.event_name == 'workflow_dispatch' && inputs.macos == 'self-hosted' && "), alternatives[0]);
+});
+
+test('no other job and no other workflow can ask for our own Mac', () => {
+  const dir = new URL('../.github/workflows/', import.meta.url);
+  // GitHub's machines by name. "macOS" or "ARM64" alone would already match our own.
+  const HOSTED = /^(ubuntu-24\.04|windows-2025|macos-15-intel)$/;
+  let checked = 0;
+  for (const name of readdirSync(dir)) {
+    let text = readFileSync(new URL(name, dir), 'utf8').replaceAll('\r\n', '\n').replace(/^ *#.*\n/gm, '');
+    if (name === 'ci.yml') {
+      for (const known of ['          - self-hosted\n', `    runs-on: ${RUNS_ON}\n`]) {
+        assert.equal(text.split(known).length, 2, known);
+        text = text.replace(known, () => '');
+      }
+      // The description of the input is the one other place.
+      text = text.replace(/^ {8}description: .+\n/m, '');
+    }
+    assert.doesNotMatch(text, /self-hosted|af-ci/i, name);
+    for (const [, value] of text.matchAll(/^ *(?:- )?["']?runs-on["']?\s*:(.*)$/gm)) {
+      checked++;
+      if (value.trim() === '${{ matrix.os }}') continue;
+      assert.match(value.trim(), HOSTED, `${name}: runs-on`);
+    }
+    // Where matrix.os comes from: rows of `include`, or a list.
+    if (text.includes('runs-on: ${{ matrix.os }}')) {
+      const rows = [...text.matchAll(/^ {10}- os: (.+)$/gm)].map(m => m[1]);
+      const lists = [...text.matchAll(/^ {8}os:(.*)\n((?: {10}- .+\n)*)/gm)].flatMap(m => {
+        assert.equal(m[1], '', name);
+        return m[2].trim().split('\n').map(l => l.trim().slice(2));
+      });
+      assert.ok(rows.length + lists.length > 0, name);
+      for (const os of [...rows, ...lists]) assert.match(os, HOSTED, `${name}: matrix.os`);
+    }
+  }
+  assert.ok(checked >= 13, `only ${checked} jobs were looked at`);
+});
+
+test('our own Mac is treated as one that is not new, has no sudo and has other work', () => {
+  const start = all[0].run;
+  const ownOnly = /^if \[ "\$RUNNER_ENVIRONMENT" != github-hosted \]; then\n((?: {2}.*\n)+)fi$/m.exec(start)?.[1];
+  assert.ok(ownOnly, start);
+  // Cleans this job's workspace and nothing else.
+  assert.deepEqual(ownOnly.split('\n').filter(l => /\brm\b|pkill|-delete/.test(l)).map(l => l.trim()),
+    ['pkill -f "$GITHUB_WORKSPACE/" || true', 'find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +']);
+  assert.match(ownOnly, /CARGO_BUILD_JOBS:-16\}" >> "\$GITHUB_ENV"/);
+  assert.equal(workflow.match(/CARGO_BUILD_JOBS=/g).length, 1);
+  // The folders of the account are emptied on GitHub's machines only.
+  for (const n of [2, 3, 4]) assert.match(phase(n)[0].run, /\nif \[ "\$RUNNER_ENVIRONMENT" = github-hosted \]; then\n {2}rm -rf ~\/\.cargo\/registry .*\nfi/);
+  for (const s of all) assert.doesNotMatch(s.run ?? '', /\bsudo\b|\bwhoami\b|\bhostname\b|\bprintenv\b|\bscutil\b|^ *(env|set|id)$/m, s.name);
+  const suite = all.find(s => s.id === 'conformance-suite');
+  assert.match(suite.env, /^AO_TEST_SUDO: \$\{\{ runner\.environment == 'github-hosted' && '1' \|\| '' \}\}$/m);
+  assert.match(suite.env, /^AO_TEST_NO_SUDO: \$\{\{ runner\.environment != 'github-hosted' && '1' \|\| '' \}\}$/m);
 });
 
 test('only the job macos looks at the branch, and what it does is unchanged', () => {
@@ -82,7 +159,7 @@ test('only the job macos looks at the branch, and what it does is unchanged', ()
   // The whole job, byte for byte, without its condition and the comment above it. Its result on the
   // integration branches is the acceptance record: change this value only with a deliberate change of the job.
   const text = jobs.get('macos').replace(/^(?: {4}#.*\n)+ {4}if: .+\n/m, '').replace(/\n+(?: {2}#.*\n)*\n*$/, '\n');
-  assert.equal(createHash('sha256').update(text).digest('hex'), '808afc3ce42b5e2f2936f6721a8398596d2ba50ddf1033779583a86d58344f47');
+  assert.equal(createHash('sha256').update(text).digest('hex'), '7a179e653136e38a596974ec9814c10d0015450a7d2942dfc260870756b8bcb0');
 });
 
 test('each phase runs every step that the job of its name has for macOS, in the same order', () => {
@@ -115,7 +192,7 @@ test('each phase runs every step that the job of its name has for macOS, in the 
   // Every step belongs to a phase or to that setup.
   assert.equal(all.length, setup.length + [1, 2, 3, 4].reduce((n, i) => n + phase(i).length, 0));
   // An environment of its own exists only in the conformance job.
-  for (const s of all) assert.equal(/AO_TEST_SUDO: '1'/.test(s.env ?? ''), s.name.startsWith('[3/4') && /\bnode\b|test/.test(s.run) && !!s.id && !/-(start|time|install)$/.test(s.id), s.name);
+  for (const s of all) assert.equal(/AO_TEST_SUDO: \$\{\{ runner\.environment == 'github-hosted' && '1' \|\| '' \}\}/.test(s.env ?? ''), s.name.startsWith('[3/4') && /\bnode\b|test/.test(s.run) && !!s.id && !/-(start|time|install)$/.test(s.id), s.name);
 });
 
 test('a phase needs only its own steps, and always gives its result', () => {
@@ -153,7 +230,7 @@ test('phases 2 to 4 start from an emptied workspace and a new checkout', () => {
     const [start, checkout, install] = phase(n);
     assert.equal(start['working-directory'], '${{ runner.temp }}');
     assert.match(start.run, /find "\$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf \{\} \+/);
-    assert.match(start.run, /rm -rf ~\/\.cargo\/registry /);
+    assert.match(start.run, /^ {2}rm -rf ~\/\.cargo\/registry /m);
     assert.equal(action(checkout), 'actions/checkout');
     assert.equal(install.run, 'pnpm install --frozen-lockfile');
   }
