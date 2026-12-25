@@ -164,18 +164,10 @@ jobs:
           rustc --version
           cargo --version
       # Downloaded crates and the debug build of the dependencies, keyed by Cargo.lock and the
-      # toolchain. A stale or missing cache only makes the build slower.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: ${{ !matrix.shard || matrix.shard == 'core' }}
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            target
-          key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-      # Only the core shard builds the clippy half of it, so the other shards never save one without.
+      # toolchain. A stale or missing cache only makes the build slower. "Save the build cache"
+      # below says who writes it.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: ${{ matrix.shard && matrix.shard != 'core' }}
+        id: cache
         with:
           path: |
             ~/.cargo/registry/index
@@ -201,6 +193,24 @@ jobs:
         run: cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
         run: cargo test --locked -p contain
+      # Only the integration branches write this cache, by far the largest one: another branch cannot read
+      # what a block branch saved, a block branch seldom ran twice before it was gone, and the 1.6 GB of each
+      # pushed the caches of the integration branches out of the repository's 10 GB (docs/CI-GATES.md).
+      # Our own crates are built anew by every run, so they are left out, with their incremental files.
+      # Only the core shard builds the clippy half of it, so the other shards never save one without.
+      - name: Leave our own crates out of the build cache
+        if: ${{ (!matrix.shard || matrix.shard == 'core') && steps.cache.outputs.cache-hit != 'true' && contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
+        run: cargo clean --locked -p agentflagship-kernel -p contain || echo '::warning::the build cache is saved with our own crates in it'
+        shell: bash
+      - name: Save the build cache
+        if: ${{ (!matrix.shard || matrix.shard == 'core') && steps.cache.outputs.cache-hit != 'true' && contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
   rust-kernel-conformance:
     name: rust-kernel-conformance (${{ matrix.os }}, ${{ matrix.shard }})
