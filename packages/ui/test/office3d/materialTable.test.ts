@@ -175,20 +175,3 @@ test('left open all day, down to the simplest picture and up again, it holds the
   assert.equal(whiteUsers(), 0, 'the white point went with its last material');
   assert.equal(office.gl.info.programs!.length, SHADOW_PROGRAMS);
 });
-
-test('people are drawn after everything else that is solid, also after the furniture was put together anew', async () => {
-  // Where a leg goes through a chair both have the same depth, and the later one is seen.
-  const office = await openWholeOffice({ decor: DECOR });
-  const looks: Array<[string, OfficeLook]> = [['just opened', {}], ['bare', { full: false }], ['furnished again', {}], ['smaller', { level: 0 }], ['larger', { level: 6 }]];
-  const camera = new THREE.PerspectiveCamera(30, 1.6, 0.1, 80);
-  camera.position.set(6, 7, 8);
-  camera.lookAt(0, 0, 0);
-  for (const [what, look] of looks) {
-    await office.show({ decor: DECOR, ...look });
-    office.gl.render(office.scene, camera);
-    const solid = (office.gl.renderLists.get(office.scene, 0) as unknown as { opaque: Array<{ object: THREE.Object3D }> }).opaque.map(i => i.object.name === 'ao-person');
-    const first = solid.indexOf(true);
-    assert.ok(first > 0 && solid.filter(Boolean).length === 20 && solid.slice(first).every(Boolean), `${what}: ${solid.map(p => (p ? 'P' : '.')).join('')}`);
-  }
-  await office.unmount();
-});

@@ -229,10 +229,6 @@ export class OnePerson {
     this.now = { body, head, worn: null, held: null };
     this.mesh = new PersonMesh(new THREE.BufferGeometry(), this.plain);
     this.mesh.name = 'ao-person';
-    // After everything else that hides what is behind it. A leg goes through the seat of a chair, and where the two have
-    // the same depth the later one is seen; left to three.js that is whoever has the younger material, so the leg after
-    // the chair was opened first and the chair after somebody bought a plant.
-    this.mesh.renderOrder = 1;
     this.mesh.position.copy(body.position);
     this.mesh.quaternion.copy(body.quaternion);
     this.mesh.scale.copy(body.scale);
@@ -255,7 +251,7 @@ export class OnePerson {
     const dressed = isOutfit(material);
     this.mesh.material = dressed ? material : this.plain;
     let shown = dressed ? '' : 'plain';
-    const order = this.order(dressed);
+    const order = this.order();
     for (const role of order) if (this.now[role]?.visible) shown += `+${nameOf(role, this.now[role].geometry)}`;
     if (shown === this.shown) return;
     this.shown = shown;
@@ -277,11 +273,15 @@ export class OnePerson {
 
   /**
    * Where two surfaces lie in one another (glasses on a face, headphones in the hair), the one drawn last gets the
-   * pixels both have the same depth for. So the parts always come in the same order, and not in that of their materials,
-   * which hangs on what was loaded first. (The two that cast the shadow have to be next to each other.)
+   * pixels both have the same depth for. So the parts come in the order three.js draws them in as meshes of their own:
+   * the older material first. The clothes are younger than the model they are for. (What is worn between a head and a
+   * younger body is drawn after both: the shadow needs those two next to each other.)
    */
-  private order(dressed: boolean): readonly Role[] {
-    return dressed ? ['worn', 'held', 'head', 'body'] : ['worn', 'held', 'body', 'head'];
+  private order(): readonly Role[] {
+    const age = (mesh: THREE.Mesh | null) => (mesh?.material as THREE.Material | undefined)?.id ?? Infinity;
+    const { body, head, worn, held } = this.now;
+    const person: Role[] = age(head) < age(body) ? ['head', 'body'] : ['body', 'head'];
+    return Math.min(age(worn), age(held)) < age(head ?? body) ? ['worn', 'held', ...person] : [...person, 'worn', 'held'];
   }
 
   /** The mesh of that name hanging on one of the person's bones. */
