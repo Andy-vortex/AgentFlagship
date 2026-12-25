@@ -2,9 +2,10 @@
 //! source files, kept in the shared `repo_*` tables so both kernels read each other's index.
 //!
 //! A build runs off the async threads: the walk, the reads and the parsing on the blocking pool
-//! (parsing on up to four threads), the writes in one transaction on the database thread. Only one
-//! build runs per project at a time; a second request waits for it and then, unless forced, is
-//! answered from the fresh index. A build stops between files when the kernel shuts down.
+//! (parsing on up to four threads), the writes in short transactions on the database thread
+//! ([`write`]). Only one build runs per project at a time, over all processes that share the data
+//! folder; a second request waits for it and then, unless forced, is answered from the fresh index.
+//! A build stops between files, and between two transactions, when the kernel shuts down.
 //!
 //! Differences from the TypeScript kernel, all listed in the README:
 //! - `.gitignore` files inside the project (and `.git/info/exclude`) are honoured, using the
@@ -22,6 +23,7 @@ pub mod pack;
 pub mod query;
 pub mod routes;
 pub mod store;
+pub mod write;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -341,7 +343,7 @@ pub fn parse_file(rel_path: &str, content: &str, language: &str) -> (Vec<Symbol>
 enum Outcome {
     Skipped,
     Unreadable,
-    Change(Box<store::Change>),
+    Change(Box<write::Change>),
 }
 
 fn examine(c: &Candidate, prev: Option<&store::FileRec>, force: bool, now: i64) -> Outcome {
@@ -354,7 +356,7 @@ fn examine(c: &Candidate, prev: Option<&store::FileRec>, force: bool, now: i64) 
     }
     let hash = sha256_hex(&content);
     if !force && prev.is_some_and(|p| p.content_hash == hash) {
-        return Outcome::Change(Box::new(store::Change::Touch { rel_path: c.rel_path.clone(), mtime_ms: c.mtime_ms }));
+        return Outcome::Change(Box::new(write::Change::Touch { rel_path: c.rel_path.clone(), mtime_ms: c.mtime_ms }));
     }
     let (symbols, edges) = parse_file(&c.rel_path, &content, c.language);
     let file = store::FileRec {
@@ -370,11 +372,11 @@ fn examine(c: &Candidate, prev: Option<&store::FileRec>, force: bool, now: i64) 
         summary: symbols.iter().find(|s| !s.doc_summary.is_empty()).map(|s| s.doc_summary.clone()).unwrap_or_default(),
         indexed_at: now,
     };
-    Outcome::Change(Box::new(store::Change::Replace { file, symbols, edges }))
+    Outcome::Change(Box::new(write::Change::Replace { file, symbols, edges }))
 }
 
 pub struct Build {
-    pub changes: Vec<store::Change>,
+    pub changes: Vec<write::Change>,
     pub keep: HashSet<String>,
     pub indexed: usize,
     pub touched: usize,
@@ -418,8 +420,8 @@ pub fn build(root: &Path, existing: &HashMap<String, store::FileRec>, force: boo
             Outcome::Unreadable => {}
             Outcome::Change(change) => {
                 match *change {
-                    store::Change::Touch { .. } => touched += 1,
-                    store::Change::Replace { .. } => indexed += 1,
+                    write::Change::Touch { .. } => touched += 1,
+                    write::Change::Replace { .. } => indexed += 1,
                 }
                 changes.push(*change);
             }
@@ -499,14 +501,46 @@ fn result(root: &str, counts: [usize; 4], stats: &Value, started: i64, cached: b
     out
 }
 
+async fn stats_of(state: &Shared, root: &str) -> ApiResult<Value> {
+    let ws = root.to_string();
+    state.db.call(move |conn| store::stats(&store::View::open(conn, &ws)?)).await
+}
+
+/// Each step is a call of its own, so other work of this process gets on the database thread in
+/// between. Returns how many files were removed.
+async fn store_build(state: &Shared, mut writing: write::Write) -> ApiResult<usize> {
+    while !writing.done() {
+        if state.code_index.cancel.load(Ordering::Relaxed) {
+            return Err(ApiError::internal("code index build cancelled"));
+        }
+        let (back, stored, result) = state
+            .db
+            .call(move |conn| {
+                let stored = writing.stored();
+                let result = writing.step(conn);
+                Ok((writing, stored, result))
+            })
+            .await?;
+        writing = back;
+        match result {
+            // What is left are rows nobody reads: the next build removes them.
+            Err(e) if stored => {
+                crate::logging::warn("code-index", "old index rows left for the next build", json!({"error": e.message}));
+                break;
+            }
+            result => result?,
+        }
+    }
+    Ok(writing.removed())
+}
+
 /// `indexWorkspace`.
 pub async fn index(state: &Shared, workspace: &str, force: bool) -> ApiResult<Value> {
     let root = normalize_root(workspace);
     let started = crate::util::now_ms();
     let lock = state.code_index.lock_for(&root);
-    let _guard = lock.lock().await;
-    let ws = root.clone();
-    let stats = state.db.call(move |conn| store::stats(conn, &ws)).await?;
+    let guard = lock.lock_owned().await;
+    let stats = stats_of(state, &root).await?;
     if !force && started - state.code_index.last_indexed(&root) < INDEX_COOLDOWN_MS && stats["fileCount"].as_i64().unwrap_or(0) > 0 {
         let files = stats["fileCount"].as_u64().unwrap_or(0) as usize;
         return Ok(result(&root, [0, 0, files, 0], &stats, started, true));
@@ -514,9 +548,20 @@ pub async fn index(state: &Shared, workspace: &str, force: bool) -> ApiResult<Va
     if !Path::new(&root).exists() {
         return Ok(result(&root, [0; 4], &json!({"fileCount": 0, "symbolCount": 0, "edgeCount": 0}), started, false));
     }
+    // The kernel and every MCP process index the same folders.
+    let (data_dir, ws) = (state.data_dir.clone(), root.clone());
+    let turn = tokio::task::spawn_blocking(move || crate::local::lock::index(&data_dir, &ws))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| ApiError::internal(e.to_string()))?;
     let ws = root.clone();
-    let existing: HashMap<String, store::FileRec> =
-        state.db.call(move |conn| store::list_files(conn, &ws)).await?.into_iter().map(|f| (f.rel_path.clone(), f)).collect();
+    let existing: HashMap<String, store::FileRec> = state
+        .db
+        .call(move |conn| store::list_files(&store::View::open(conn, &ws)?))
+        .await?
+        .into_iter()
+        .map(|f| (f.rel_path.clone(), f))
+        .collect();
     let now = crate::util::now_ms();
     let cancel = state.code_index.cancel.clone();
     let path = PathBuf::from(&root);
@@ -532,11 +577,17 @@ pub async fn index(state: &Shared, workspace: &str, force: bool) -> ApiResult<Va
         );
     }
     let (indexed, touched, skipped) = (built.indexed, built.touched, built.skipped);
-    let ws = root.clone();
-    let removed = state.db.call(move |conn| store::apply(conn, &ws, built.changes, &built.keep, now, force)).await?;
+    let writing = write::Write::new(&root, built.changes, built.keep, now, force);
+    // To the end even when the caller goes away, or a caller with little patience never gets an index.
+    let writer = state.clone();
+    let removed = tokio::spawn(async move {
+        let _turns = (guard, turn);
+        store_build(&writer, writing).await
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))??;
     state.code_index.mark(&root);
-    let ws = root.clone();
-    let stats = state.db.call(move |conn| store::stats(conn, &ws)).await?;
+    let stats = stats_of(state, &root).await?;
     Ok(result(&root, [indexed, touched, skipped, removed], &stats, started, false))
 }
 

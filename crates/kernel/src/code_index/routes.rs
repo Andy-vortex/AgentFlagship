@@ -95,7 +95,10 @@ fn ok(value: Value) -> Response {
 async fn status(State(state): State<Shared>, Query(p): Params) -> ApiResult<Response> {
     guard(&state, &[q(&p, "workspacePath")]).await?;
     let root = target(&state, q(&p, "sessionId"), q(&p, "workspacePath")).await?;
-    let (version, stats) = state.db.call(move |conn| Ok((crate::db::user_version(conn)?, super::store::stats(conn, &root)?))).await?;
+    let (version, stats) = state
+        .db
+        .call(move |conn| Ok((crate::db::user_version(conn)?, super::store::stats(&super::store::View::open(conn, &root)?)?)))
+        .await?;
     Ok(ok(json!({"schemaVersion": version, "stats": stats})))
 }
 

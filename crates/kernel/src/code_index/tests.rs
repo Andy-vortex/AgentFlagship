@@ -118,7 +118,7 @@ fn minified_files_and_unchanged_content_are_not_reparsed() {
     write(&root, "b.ts", "export const B_C = 2;\n");
     let first = build(&root, &HashMap::new(), false, 1, &AtomicBool::new(false)).unwrap();
     assert_eq!((first.indexed, first.touched, first.skipped), (1, 0, 0));
-    let store::Change::Replace { file, symbols, .. } = &first.changes[0] else { panic!("replace expected") };
+    let write::Change::Replace { file, symbols, .. } = &first.changes[0] else { panic!("replace expected") };
     assert_eq!(file.rel_path, "b.ts");
     assert_eq!(symbols[0].name, "B_C");
     let mut prev = file.clone();
@@ -132,6 +132,75 @@ fn minified_files_and_unchanged_content_are_not_reparsed() {
     let forced = build(&root, &existing, true, 4, &AtomicBool::new(false)).unwrap();
     assert_eq!(forced.indexed, 1);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two processes on one data folder, with a project of three files.
+fn two_processes(label: &str) -> (crate::util::TestDir, crate::util::TestDir, [Shared; 2]) {
+    let (data, root) = (dir(label), dir(&format!("{label}-files")));
+    for name in ["a", "b", "c"] {
+        write(&root, &format!("{name}.ts"), &format!("export function {name}() {{}}\n"));
+    }
+    let states = [0, 1].map(|_| crate::orchestrator::exit_confirm::test_state_in(&data, crate::pty::PtyManager::new));
+    (data, root, states)
+}
+
+fn lock_files(data: &Path) -> Vec<PathBuf> {
+    let files = std::fs::read_dir(data.join("local-locks")).into_iter().flatten().flatten().map(|e| e.path());
+    files.filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("index-"))).collect()
+}
+
+/// While another process builds this folder, a build waits; then it finds everything done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_waits_for_the_one_of_another_process() {
+    let (data, root, [ours, theirs]) = two_processes("index-two");
+    let folder = root.to_string_lossy().into_owned();
+    let turn = crate::local::lock::index(&data, &normalize_root(&folder)).unwrap();
+    let mut waiting = tokio::spawn({
+        let (state, folder) = (ours.clone(), folder.clone());
+        async move { index(&state, &folder, false).await }
+    });
+    // Far more than a whole build of three files needs on this thread.
+    for _ in 0..3000 {
+        ours.db.call(|_| Ok(())).await.unwrap();
+        assert!(!waiting.is_finished(), "built although it is another one's turn");
+    }
+    // The other one's build.
+    let ws = normalize_root(&folder);
+    let built = build(&root, &HashMap::new(), false, 1, &AtomicBool::new(false)).unwrap();
+    let writing = write::Write::new(&ws, built.changes, built.keep, 1, false);
+    store_build(&theirs, writing).await.unwrap();
+    drop(turn);
+    let done = (&mut waiting).await.unwrap().unwrap();
+    assert_eq!((&done["indexedFiles"], &done["skippedFiles"], &done["totalFiles"]), (&json!(0), &json!(3), &json!(3)), "{done}");
+    let rows = ours.db.call(|conn| Ok(conn.query_row("SELECT count(*) FROM repo_symbols", [], |r| r.get::<_, i64>(0))?)).await.unwrap();
+    assert_eq!(rows, 3, "no row twice");
+}
+
+thread_local!(static WRITER: std::cell::RefCell<Option<(rusqlite::Connection, PathBuf)>> = const { std::cell::RefCell::new(None) });
+thread_local!(static WAS_TAKEN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) });
+
+/// The turn lasts until the build is stored, not only until the files are read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_keeps_its_turn_until_it_is_stored() {
+    let (data, root, [ours, _]) = two_processes("index-turn");
+    let folder = data.to_path_buf();
+    // Another process writes; when the build waits for the write lock, it looks whose turn it is.
+    let prepare = move |conn: &mut rusqlite::Connection| {
+        let other = crate::db::open_database(&folder).unwrap().conn;
+        other.execute_batch("BEGIN IMMEDIATE")?;
+        WRITER.set(Some((other, folder)));
+        Ok(conn.busy_handler(Some(|_| {
+            let Some((other, folder)) = WRITER.take() else { return false };
+            let taken = lock_files(&folder).iter().any(|p| std::fs::File::open(p).unwrap().try_lock().is_err());
+            WAS_TAKEN.set(Some(taken));
+            other.execute_batch("COMMIT").is_ok()
+        }))?)
+    };
+    ours.db.call(prepare).await.unwrap();
+    let done = index(&ours, &root.to_string_lossy(), false).await.unwrap();
+    assert_eq!(done["indexedFiles"], 3, "{done}");
+    assert_eq!(ours.db.call(|_| Ok(WAS_TAKEN.get())).await.unwrap(), Some(true));
+    assert!(lock_files(&data).iter().all(|p| std::fs::File::open(p).unwrap().try_lock().is_ok()), "given back");
 }
 
 /// Writes this kernel's parse of every candidate under `CODE_INDEX_DUMP_ROOT` to
@@ -169,10 +238,10 @@ fn time_builds() {
     for force in [false, true, true] {
         let t = std::time::Instant::now();
         let existing: HashMap<String, store::FileRec> =
-            store::list_files(&conn, ws).unwrap().into_iter().map(|f| (f.rel_path.clone(), f)).collect();
+            store::list_files(&store::View::open(&mut conn, ws).unwrap()).unwrap().into_iter().map(|f| (f.rel_path.clone(), f)).collect();
         let built = build(Path::new(ws), &existing, force, crate::util::now_ms(), &AtomicBool::new(false)).unwrap();
         let parsed = t.elapsed();
-        store::apply(&mut conn, ws, built.changes, &built.keep, crate::util::now_ms(), force).unwrap();
+        write::apply(&mut conn, ws, built.changes, &built.keep, crate::util::now_ms(), force).unwrap();
         eprintln!("force={force} parse={parsed:?} total={:?}", t.elapsed());
     }
     let _ = std::fs::remove_dir_all(&dir);
