@@ -11,6 +11,7 @@ use super::plans::{
     StepResult, Stored, agents_updated, close_cancelled, display_name, emit, generate, has_active_threads, msg, new_plan_id, plan_origin,
     put_plan_tail, put_thinking, routing_for, str_of, streaming, tell_after_stop, terminal,
 };
+use super::scheduled_turn;
 use super::skill_use::Role;
 use super::store::{self, MessagePatch};
 use crate::error::{ApiError, ApiResult};
@@ -63,7 +64,10 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
             old["feedbackHistory"] = json!(history);
             let patch = MessagePatch { plan_payload: Some(old), ..MessagePatch::default() };
             let previous = store::update_message(&tx, card["id"].as_str().unwrap_or_default(), patch)?;
-            let note = store::add_message(&tx, &sid, ("user", "指挥官"), "USER_TEXT", &format!("修改意见：{feedback}"))?;
+            let note = store::add_message(&tx, &sid, ("user", "指挥官"), "USER_TEXT", &super::intent::revision_note(&feedback))?;
+            if let Some(origin) = &origin {
+                scheduled_turn::open(&tx, origin)?;
+            }
             let planning = store::set_status(&tx, &sid, "PLANNING", None)?;
             tx.commit()?;
             Ok((session, card, goal, attachments, origin, history, previous, note, planning))
@@ -71,6 +75,8 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
         .await
         .map_err(msg)?;
     let (session, card, goal, attachments, origin, history, previous, note, planning) = prepared;
+    // Until the revised plan is there (or this breaks off), nobody is sent to work for a scheduled turn.
+    let _planning = origin.as_deref().map(|id| scheduled_turn::Planning::new(state, id));
     let note_id = note["id"].as_str().map(str::to_string);
     if let Some(m) = previous {
         emit(state, "MESSAGE_UPDATED", "message", m);
@@ -134,6 +140,7 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     let api = super::plans::api_planner(state, routes.supervisor_route.as_ref(), &agents, &supervisor).await?;
     // A revision always carries feedback, so it is never the local template.
     let (project_blueprint, repo_map) = super::plans::context_blocks(state, &reading, false).await;
+    let said_by = scheduled_turn::said_by(state, origin.as_deref()).await?;
     let input = PlanInput {
         api,
         project_blueprint,
@@ -141,6 +148,7 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
         workspace: reading,
         supervisor_id: supervisor.clone(),
         goal: goal.clone(),
+        said_by,
         attachments: attachments.clone(),
         memories,
         agents,

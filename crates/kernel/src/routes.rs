@@ -29,6 +29,7 @@ pub fn api(router: Router<Shared>) -> Router<Shared> {
         crate::provider_routes::routes(crate::settings_routes::routes(router)),
     ))));
     let router = crate::org::routes::routes(crate::local::routes::routes(crate::world::routes::routes(router)));
+    let router = crate::schedule::routes::routes(router);
     crate::run_routes::routes(crate::plan_routes::routes(crate::consent::routes(router)))
         .route("/api/health", get(health))
         .route("/api/bootstrap", get(bootstrap))
@@ -408,6 +409,7 @@ async fn take_message(state: Shared, id: String, request: SendMessageRequest, co
         target_agent_id: request.target_agent_id.clone(),
         thinking_mode: request.thinking_mode.clone(),
         disable_prerequisites: request.disable_prerequisites.unwrap_or(false),
+        scheduled: false,
     };
     let skill_used = parsed.explicit_skill_name.clone();
     let (message, attachments) = state
@@ -428,13 +430,28 @@ async fn take_message(state: Shared, id: String, request: SendMessageRequest, co
                     content,
                     attachments: attachments.clone(),
                     skill_used,
+                    source: None,
                 },
             )?;
             Ok((message, attachments))
         })
         .await?;
+    begin_turn(&state, session_id, directive, attachments, &message, !parsed.plan_only && !parsed.confirm_plan);
+    Ok(json_response(StatusCode::CREATED, json!({ "message": message })))
+}
+
+/// Announces a stored user message and plans it in the background: the one way in for a message the
+/// user typed and for one a scheduled task says for them (`schedule::tick`).
+pub(crate) fn begin_turn(
+    state: &Shared,
+    session_id: String,
+    directive: crate::orchestrator::plans::UserRequest,
+    attachments: Vec<Value>,
+    message: &Value,
+    refresh_summary: bool,
+) {
     state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
-    if !parsed.plan_only && !parsed.confirm_plan {
+    if refresh_summary {
         // `maybeRefreshSessionRollingSummary`: a background checkpoint refresh.
         let (state, sid) = (state.clone(), session_id.clone());
         tokio::spawn(async move {
@@ -443,7 +460,6 @@ async fn take_message(state: Shared, id: String, request: SendMessageRequest, co
     }
     let message_id = message["id"].as_str().unwrap_or_default().to_string();
     crate::orchestrator::plans::spawn_directive(state.clone(), session_id, directive, attachments, message_id);
-    Ok(json_response(StatusCode::CREATED, json!({ "message": message })))
 }
 
 /// `Number(text ?? fallback)` of a query parameter: an absent parameter is the fallback, an
@@ -595,6 +611,7 @@ async fn stop_session(state: Shared, id: String) -> ApiResult<Response> {
         content: told.into(),
         attachments: Vec::new(),
         skill_used: None,
+        source: None,
     });
     state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
     ok(json!({ "ok": true, "stopping": true, "message": told }))

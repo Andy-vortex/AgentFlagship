@@ -2,7 +2,7 @@
 
 The Rust kernel implementation: a single native binary that publishes the ready file, enforces the
 local access rules (including `--dev-ui` and `--version`), opens and migrates the shared SQLite
-database (versions 1–6 inherited from the TypeScript kernel (removed in D1), plus version 7 for the small world, version 8 for the local folder registry, version 9 for the world layout and ledger rebuild, version 10 for the organization, and version 11 for work on local folder projects),
+database (versions 1–6 inherited from the TypeScript kernel (removed in D1), plus version 7 for the small world, version 8 for the local folder registry, version 9 for the world layout and ledger rebuild, version 10 for the organization, version 11 for work on local folder projects, and version 12 for scheduled tasks),
 serves all HTTP + WebSocket routes (including the small-world routes, settings, providers, local
 relays, skills, workbench, workspace views and code index), runs child processes, terminals and git
 work trees with cross-platform process-tree containment (`crates/contain`), exit confirmation and
@@ -40,9 +40,10 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `containment.rs` | kernel side of process-tree containment (`crates/contain`): shim diversion, process hardening, Linux subreaper & control socket, macOS pipe-mode shim, Windows job objects, adopted-process sweep |
 | `error.rs` | `ApiError` and the `{"error","code"}` body; 500 is generic, the detail goes to the log |
 | `logging.rs` | JSON-lines log in `<data>/logs`, rotation, redaction of secrets |
-| `db.rs` | opening `history.db`, pragmas, migrations 1–11 (`sql/*.sql`, v1–v6 inherited from the TypeScript kernel (removed in D1), v7 small world, v8 local folder registry, v9 world layout and ledger rebuild, v10 organization, v11 local folder turns), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
+| `db.rs` | opening `history.db`, pragmas, migrations 1–12 (`sql/*.sql`, v1–v6 inherited from the TypeScript kernel (removed in D1), v7 small world, v8 local folder registry, v9 world layout and ledger rebuild, v10 organization, v11 work on local folder projects, v12 scheduled tasks), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
 | `local/` | folders that are not Git repositories as projects: the `local_projects` registry, the read-only scanner, the internal copy (`mirror.rs`), the `/api/local-projects` routes with their jobs and rules, and `git_workspace` (reached by the orchestrator through `work.rs`; dispatch in such a project is still switched off) |
 | `org/` | the organization: positions with permissions and duties, departments, assignments; the model's checks (`model.rs`), storage with one revision (`store.rs`), the findings (`diagnose.rs`), the export file and what an import would change (`transfer.rs`), the salary multipliers in it (`pay.rs`) and the `/api/org` routes (`routes.rs`); dispatch and review do not read it yet, so it cannot be enforced |
+| `schedule/` | scheduled tasks: schedule shapes (`spec.rs`), slots and daylight saving (`occurrence.rs`), storage (`store.rs`), what is due and the wait after a wake (`due.rs`), what a run may never do (`gate.rs`), how its words are stored (`words.rs`), the loop that posts through `routes::begin_turn` (`tick.rs`) and the routes (`routes.rs`) |
 | `repo/` | reads and writes of sessions, messages, timeline and managed runs (`mod.rs`), memories and consent (`memories.rs`), providers and API agents (`providers.rs`), transcripts, token telemetry and office settings (`telemetry.rs`), app settings, layout, drafts, attachments and context packs (`workbench.rs`); JSON built in the TypeScript field order |
 | `history.rs` | history search (tokens, date hints, FTS then LIKE, scoring, excerpts) and message detail |
 | `uploads.rs` | streamed multipart uploads with size/count limits, stored names, previews, download lookup |
@@ -95,6 +96,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `compact.rs` | `ops-directives.ts`, `session-memory.ts` | `/compact` and background compaction: deterministic checkpoint, then the supervisor's refinement |
 | `memory/` | `session-memory.ts`, `ops-context.ts` | the session memory block (long-term memories, checkpoint, recall, task ledger, recent turns), the status report, checkpoint compaction rules |
 | `skill_use.rs` | `ops-directives.ts`, `skill-manager.ts` | granted project skills, matching and named skills, prerequisite skills and their prompt sections, usage records |
+| `scheduled_turn.rs` | – | turns posted by scheduled tasks: the mark on the message, the rule that nobody works before the user approved the plan of the turn (also for MCP `dispatch_worker`), notes on turns that broke off, how such a message is named in prompts and memory |
 | `api_model.rs` | `ops-planning.ts`, `ops-scheduling.ts` `getBatchReviewModel`, `resolveAdaptiveApiModel` | the API planner and API reviewer: provider, key and model of the agent, the call through `providers/call.rs` with its retry policy, failure texts |
 | `api_worker.rs` | `ops-workers.ts` `executeApiWorker` | API model worker execution (whole answer, worker timeout, error truncation/redaction) |
 | `store.rs` | `queries-timeline.ts` and others | message patches, session status, plan card lookups, routing policy row |

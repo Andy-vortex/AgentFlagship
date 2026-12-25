@@ -1,6 +1,6 @@
 //! `history.db`: opened with the pragmas of process.md, migrated to the same schema as the
 //! TypeScript kernel (`SCHEMA_MIGRATIONS` in packages/kernel/src/db/database.ts) up to version 6
-//! and then to this kernel's own versions 7 to 11, and used only from one dedicated thread so a slow
+//! and then to this kernel's own versions 7 to 12, and used only from one dedicated thread so a slow
 //! query never blocks the async server.
 
 use std::fs;
@@ -17,8 +17,8 @@ use crate::error::ApiError;
 use crate::{fsutil, logging, util};
 
 /// Highest schema version this kernel knows. Versions 1–6 are shared with the TypeScript kernel
-/// (`LATEST_SCHEMA_VERSION` there is 6); versions 7 (the small world), 8 (local folder projects), 9 (the world's layout and ledger rebuild), 10 (the organization) and 11 (work on local folder projects) exist only here.
-pub const LATEST_SCHEMA_VERSION: i64 = 11;
+/// (`LATEST_SCHEMA_VERSION` there is 6); versions 7 (the small world), 8 (local folder projects), 9 (the world's layout and ledger rebuild), 10 (the organization), 11 (work on local folder projects) and 12 (scheduled tasks) exist only here.
+pub const LATEST_SCHEMA_VERSION: i64 = 12;
 
 pub struct Migration {
     pub version: i64,
@@ -85,10 +85,11 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 9, name: "world_layout_and_ledger_rebuild", up: world_upgrade::up },
     Migration { version: 10, name: "organization", up: crate::org::store::up },
     Migration { version: 11, name: "local_folder_turns", up: v11 },
+    Migration { version: 12, name: "scheduled_tasks", up: crate::schedule::store::up },
 ];
 
 /// Adds a column only when the table lacks it (`ensureColumn` in the TypeScript kernel).
-fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> rusqlite::Result<()> {
+pub(crate) fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let exists = stmt.query_map([], |row| row.get::<_, String>(1))?.flatten().any(|name| name == column);
     if !exists {

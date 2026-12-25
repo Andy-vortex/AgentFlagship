@@ -118,6 +118,7 @@ impl Fixture {
             content: SAID.into(),
             attachments: vec![],
             skill_used: None,
+            source: None,
         };
         let message = repo::message_value(message);
         let run = self.run().await;

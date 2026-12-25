@@ -456,6 +456,39 @@ test('three.js draws a person once, and once for the shadow without what they we
   for (const p of people) p.one.dispose();
 });
 
+test('when somebody goes, the graphics card holds nothing of them: not their geometry, nor the material they had before they were dressed', () => {
+  const { context } = notingContext();
+  const canvas = { width: 64, height: 64, style: {}, addEventListener() {}, removeEventListener() {} } as unknown as HTMLCanvasElement;
+  const gl = new THREE.WebGLRenderer({ canvas, context });
+  const scene = new THREE.Scene();
+  scene.add(new THREE.DirectionalLight());
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 80);
+  camera.position.set(0, 1, 8);
+  camera.lookAt(0, 0, 0);
+  const holds = () => [gl.info.memory.geometries, gl.info.programs!.length];
+  const draw = (p: P) => { p.one.update(p.group); gl.render(scene, camera); };
+  for (const last of ['as they came', 'dressed', 'as they came again']) {
+    const people = [person(), person(CHARACTER_MODELS[2])];
+    const worn: Array<() => void> = [];
+    for (const p of people) {
+      scene.add(p.group);
+      draw(p);
+      const undo = last === 'as they came' ? [] : [dressPerson(p.root, p.model, LOOK), holdInHand(p.root, p.model, keyOf('hand', 'mug'))!.undo];
+      draw(p);
+      if (last !== 'dressed') for (const u of undo.splice(0)) u();
+      draw(p);
+      worn.push(...undo);
+    }
+    assert.ok(holds().every(n => n > 0), `${last}: drawn`);
+    for (const u of worn) u();
+    for (const p of people) {
+      p.group.removeFromParent();
+      p.one.dispose();
+    }
+    assert.deepEqual(holds(), [0, 0], `${last}: geometries and programs`);
+  }
+});
+
 test('Person.tsx puts the person together at the end of every frame, after the thing held has its place', () => {
   const source = readFileSync(new URL('../../src/office3d/scene/Person.tsx', import.meta.url), 'utf8');
   const frame = source.slice(source.indexOf('useFrame((_, rawDelta)'), source.indexOf('const handleClick'));

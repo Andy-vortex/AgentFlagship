@@ -605,6 +605,7 @@ mod tests {
                     content: "secret in B".into(),
                     attachments: Vec::new(),
                     skill_used: None,
+                    source: None,
                 },
             )
             .unwrap()["id"]

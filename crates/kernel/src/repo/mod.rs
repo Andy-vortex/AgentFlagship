@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value, json};
 
 use crate::error::{ApiError, ApiResult};
+use crate::orchestrator::scheduled_turn;
 use crate::util;
 
 mod memories;
@@ -203,6 +204,7 @@ pub fn map_message(row: &Row) -> Value {
     m.insert("content".into(), json!(text(row, "content")));
     m.insert("attachments".into(), parse_json(row, "attachments_json").unwrap_or(json!([])));
     put_opt(&mut m, "skillUsed", opt_text(row, "skill_used"));
+    put_opt(&mut m, "source", opt_text(row, "source_json").map(|raw| scheduled_turn::read_source(&raw)));
     put_opt(&mut m, "planPayload", parse_json(row, "plan_payload_json"));
     put_opt(&mut m, "linkedThreadId", opt_text(row, "linked_thread_id"));
     m.insert("timestamp".into(), number(row, "timestamp", 0));
@@ -228,6 +230,8 @@ pub struct NewMessage {
     pub content: String,
     pub attachments: Vec<Value>,
     pub skill_used: Option<String>,
+    /// Who said it when it was not the user in person (`scheduled_turn::source`).
+    pub source: Option<Value>,
 }
 
 pub fn add_message(conn: &Connection, input: NewMessage) -> ApiResult<Value> {
@@ -251,6 +255,7 @@ pub fn message_value(input: NewMessage) -> Value {
     m.insert("content".into(), json!(input.content));
     m.insert("attachments".into(), Value::Array(input.attachments));
     put_opt(&mut m, "skillUsed", input.skill_used);
+    put_opt(&mut m, "source", input.source);
     m.insert("timestamp".into(), json!(util::now_ms()));
     Value::Object(m)
 }
@@ -258,8 +263,8 @@ pub fn message_value(input: NewMessage) -> Value {
 pub fn insert_message(conn: &Connection, m: &Value) -> ApiResult<()> {
     let text = |key: &str| m[key].as_str();
     conn.execute(
-        "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+        "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp, source_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
         params![
             text("id"),
             text("sessionId"),
@@ -270,7 +275,8 @@ pub fn insert_message(conn: &Connection, m: &Value) -> ApiResult<()> {
             m["attachments"].to_string(),
             text("skillUsed"),
             text("linkedThreadId"),
-            m["timestamp"].as_i64()
+            m["timestamp"].as_i64(),
+            m.get("source").filter(|s| !s.is_null()).map(Value::to_string)
         ],
     )?;
     conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", params![m["timestamp"].as_i64(), text("sessionId")])?;

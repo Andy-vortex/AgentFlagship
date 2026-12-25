@@ -94,6 +94,7 @@ pub fn text_message(session_id: &str, sender: (&str, &str), kind: &'static str, 
         content: content.into(),
         attachments: Vec::new(),
         skill_used: None,
+        source: None,
     }
 }
 
