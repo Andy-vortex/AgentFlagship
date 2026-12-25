@@ -28,6 +28,9 @@ use contain::posix::control::{
 };
 use contain::posix::{self, ExitInfo, Pinned, Signal};
 
+mod support;
+use support::macos::{system_environments_are_given, untouched};
+
 const ROLE_SHIM: &str = "CONTAIN_MACOS_TEST_SHIM_ARGV";
 const ROLE_KERNEL: &str = "CONTAIN_MACOS_TEST_FAKE_KERNEL";
 const ROLE_CLI: &str = "CONTAIN_MACOS_TEST_FAKE_CLI";
@@ -85,8 +88,20 @@ fn role_kernel_entry() {
 #[test]
 fn role_cli_entry() {
     if let Some(mode) = std::env::var_os(ROLE_CLI) {
+        if mode == "idle" {
+            thread::sleep(Duration::from_secs(300)); // ended by the test long before
+            return;
+        }
         let out = PathBuf::from(std::env::var_os("OUT").unwrap());
         write_pid_atomic(&out, "cli", std::process::id());
+        if mode == "cleared" {
+            write_pid_atomic(&out, "gc", idle_without_token().id());
+            std::process::exit(0);
+        }
+        if mode == "double-held" {
+            double_fork_after_go(&out);
+            std::process::exit(0);
+        }
         let mut cmd = Command::new("/bin/sleep");
         cmd.arg("300").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         // SAFETY: `setsid` is async-signal-safe and the closure touches nothing else.
@@ -104,6 +119,39 @@ fn role_cli_entry() {
         }
         std::process::exit(0);
     }
+}
+
+/// This test binary (no system program: its environment can always be read) doing nothing, in a
+/// session of its own and without a containment token.
+fn idle_without_token() -> Child {
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", "role_cli_entry", "--nocapture", "--test-threads=1", "--quiet"]);
+    cmd.env(ROLE_CLI, "idle").env_remove(contain::common::TOKEN_ENV);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // SAFETY: `setsid` is async-signal-safe and the closure touches nothing else.
+    unsafe {
+        cmd.pre_exec(|| if libc::setsid() == -1 { Err(io::Error::last_os_error()) } else { Ok(()) });
+    }
+    cmd.spawn().unwrap()
+}
+
+/// Leaves a double-forked `/bin/sleep` behind, in a session of its own. The `/bin/sh` in between stays
+/// until the file `go` appears.
+fn double_fork_after_go(out: &Path) {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", "/bin/sleep 300 </dev/null >/dev/null 2>&1 & echo $!; read _"]);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // SAFETY: `setsid` is async-signal-safe and the closure touches nothing else.
+    unsafe {
+        cmd.pre_exec(|| if libc::setsid() == -1 { Err(io::Error::last_os_error()) } else { Ok(()) });
+    }
+    let mut between = cmd.spawn().unwrap();
+    let mut line = String::new();
+    io::BufRead::read_line(&mut BufReader::new(between.stdout.take().unwrap()), &mut line).unwrap();
+    write_pid_atomic(out, "gc", line.trim().parse().unwrap());
+    assert!(until(LIMIT, || out.join("go").exists()));
+    drop(between.stdin.take());
+    between.wait().unwrap();
 }
 
 /// Captures a child's stderr asynchronously so diagnostics can snapshot it at any time without
@@ -377,6 +425,114 @@ fn setsid_grandchild_is_killed_by_token_after_cli_exits() {
         format_diag(&out, Some(&shim_err), &[shim_pid, gc])
     );
     assert!(until(LIMIT, || dead(gc)), "setsid grandchild {gc} was killed by token{}", format_diag(&out, Some(&shim_err), &[shim_pid, gc]));
+    assert_eq!(pinned.reap().unwrap().code, Some(0));
+    server.gate().revoke(&launch.key);
+    let _ = shim.wait();
+}
+
+/// CT1: a double-forked system program is ended when the process in between was there long enough to
+/// be seen (for the other case see `tests/macos_shim_double_fork.rs`).
+#[test]
+fn a_double_forked_system_program_is_ended_when_its_parent_was_seen() {
+    system_environments_are_given();
+    let out = scratch("double-held");
+    let mut guard = TreeGuard { kernel: None, identities: Vec::new(), out: out.clone() };
+    let server = server();
+    let (mut shim, launch) = start_pipe_shim_cli(&server, "double-held", &out, true);
+    let shim_pid = shim.id();
+    let shim_err = StderrCapture::start(shim.stderr.take());
+    let pinned = Pinned::group_leader(shim_pid).unwrap();
+    server.gate().bind_pid(&launch.key, shim_pid);
+    let mut link = server.wait_for(shim_pid, SHIM_AUTH_LIMIT).unwrap();
+
+    let gc = read_pid(&out.join("gc"), &shim_err, &[shim_pid]);
+    guard.identities.push(posix::identity_of(gc).unwrap().expect("the double-forked sleep runs"));
+    let listed = link.request(&KernelMessage::List, LIMIT).unwrap();
+    assert!(matches!(&listed, ShimMessage::Members { members, .. } if members.iter().any(|m| m.pid == gc)), "{listed:?}");
+    fs::write(out.join("go"), b"").unwrap();
+    assert_eq!(link.wait_cli_exit(Some(Instant::now() + LIMIT)).unwrap(), Some((Some(0), None)));
+    assert!(!dead(gc), "the sleep outlives the CLI");
+
+    let end = link.finish(LIMIT).unwrap();
+    let diag = format_diag(&out, Some(&shim_err), &[shim_pid, gc]);
+    assert_eq!(end, ShimFinish { code: 0, drained: true, remaining: 0, cli_exit: Some((Some(0), None)) }, "{diag}");
+    assert!(dead(gc), "{diag}");
+    assert_eq!(pinned.reap().unwrap().code, Some(0));
+    server.gate().revoke(&launch.key);
+    let _ = shim.wait();
+}
+
+/// CT1: what the user starts while the CLI runs. It has the same user, a later start and an
+/// environment nobody can read, and it is not a descendant: it is not signalled, and it does not
+/// keep the shim from reporting an empty tree.
+#[test]
+fn a_system_program_the_user_starts_meanwhile_is_left_alone_and_not_in_the_way() {
+    system_environments_are_given();
+    let out = scratch("user-program");
+    let mut guard = TreeGuard { kernel: None, identities: Vec::new(), out: out.clone() };
+    let server = server();
+    let (mut shim, launch) = start_pipe_shim_cli(&server, "exit", &out, true);
+    let shim_pid = shim.id();
+    let shim_err = StderrCapture::start(shim.stderr.take());
+    let pinned = Pinned::group_leader(shim_pid).unwrap();
+    server.gate().bind_pid(&launch.key, shim_pid);
+    let mut link = server.wait_for(shim_pid, SHIM_AUTH_LIMIT).unwrap();
+    let gc = read_pid(&out.join("gc"), &shim_err, &[shim_pid]);
+    if let Ok(Some(id)) = posix::identity_of(gc) {
+        guard.identities.push(id);
+    }
+
+    let mut users = Command::new("/bin/sleep").arg("300").stdin(Stdio::null()).process_group(0).spawn().unwrap();
+    let users_id = posix::identity_of(users.id()).unwrap().unwrap();
+    guard.identities.push(users_id);
+    assert!(users_id.start > posix::start_time(shim_pid).unwrap().unwrap());
+
+    assert_eq!(link.wait_cli_exit(Some(Instant::now() + LIMIT)).unwrap(), Some((Some(0), None)));
+    let end = link.finish(LIMIT).unwrap();
+    let diag = format_diag(&out, Some(&shim_err), &[shim_pid, gc, users.id()]);
+    let left_alone = untouched(&users_id);
+    users.kill().unwrap();
+    users.wait().unwrap();
+    assert!(left_alone, "the user's own program was signalled{diag}");
+    assert_eq!(end, ShimFinish { code: 0, drained: true, remaining: 0, cli_exit: Some((Some(0), None)) }, "{diag}");
+    assert!(dead(gc), "while the CLI's own is ended{diag}");
+    assert_eq!(pinned.reap().unwrap().code, Some(0));
+    server.gate().revoke(&launch.key);
+    let _ = shim.wait();
+}
+
+/// CT1-R: two copies of the same program with a readable environment and no token. The one the CLI
+/// started is ended by its descent; the user's is not signalled and not in the way.
+#[test]
+fn a_descendant_that_dropped_the_token_is_ended_and_the_users_program_is_not() {
+    let out = scratch("cleared-token");
+    let mut guard = TreeGuard { kernel: None, identities: Vec::new(), out: out.clone() };
+    let server = server();
+    let (mut shim, launch) = start_pipe_shim_cli(&server, "cleared", &out, true);
+    let shim_pid = shim.id();
+    let shim_err = StderrCapture::start(shim.stderr.take());
+    let pinned = Pinned::group_leader(shim_pid).unwrap();
+    server.gate().bind_pid(&launch.key, shim_pid);
+    let mut link = server.wait_for(shim_pid, SHIM_AUTH_LIMIT).unwrap();
+    let gc = read_pid(&out.join("gc"), &shim_err, &[shim_pid]);
+    guard.identities.push(posix::identity_of(gc).unwrap().expect("the descendant runs"));
+    let mut users = idle_without_token();
+    let users_id = posix::identity_of(users.id()).unwrap().unwrap();
+    guard.identities.push(users_id);
+    for pid in [gc, users.id()] {
+        assert_eq!(posix::read_token(pid).unwrap(), None, "read, and there is no token");
+    }
+    assert!(users_id.start > posix::start_time(shim_pid).unwrap().unwrap());
+
+    assert_eq!(link.wait_cli_exit(Some(Instant::now() + LIMIT)).unwrap(), Some((Some(0), None)));
+    let end = link.finish(LIMIT).unwrap();
+    let diag = format_diag(&out, Some(&shim_err), &[shim_pid, gc, users.id()]);
+    let left_alone = untouched(&users_id);
+    users.kill().unwrap();
+    users.wait().unwrap();
+    assert!(left_alone, "the user's own program was signalled{diag}");
+    assert_eq!(end, ShimFinish { code: 0, drained: true, remaining: 0, cli_exit: Some((Some(0), None)) }, "{diag}");
+    assert!(dead(gc), "the descendant is ended{diag}");
     assert_eq!(pinned.reap().unwrap().code, Some(0));
     server.gate().revoke(&launch.key);
     let _ = shim.wait();

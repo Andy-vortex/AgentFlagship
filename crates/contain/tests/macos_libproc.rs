@@ -13,6 +13,9 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
+mod support;
+use support::unix::Ends;
+
 fn all_pids() -> io::Result<Vec<libc::pid_t>> {
     // SAFETY: a null buffer asks for the current number of pids.
     let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
@@ -92,6 +95,7 @@ fn bsdinfo_cwd_and_session_of_a_child() {
     let mine = bsdinfo(me).expect("own bsdinfo");
 
     let child = sleeper(&dir, false);
+    let _ends = Ends::of(child.id());
     let pid = child.id() as libc::pid_t;
     assert!(all_pids().unwrap().contains(&pid), "proc_listallpids lists the child");
 
@@ -120,6 +124,7 @@ fn bsdinfo_cwd_and_session_of_a_child() {
     finish(child);
 
     let detached = sleeper(&dir, true);
+    let _detached_ends = Ends::of(detached.id());
     let dpid = detached.id() as libc::pid_t;
     let sid = getsid(dpid);
     eprintln!("V10 setsid child {dpid}: getsid -> {sid:?}; bsdinfo pgid {:?}", bsdinfo(dpid).map(|i| i.pbi_pgid));
