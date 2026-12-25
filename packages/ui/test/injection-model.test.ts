@@ -509,10 +509,23 @@ test('the answer comes while another conversation is open: the field is empty wh
     assert.deepEqual([world.open.length, world.numbers.length, [...world.got.values()]], [length, 1, [1]], before.join());
   }
   // The kernel says in its answer that another run is at work by now: the words stay, and are told when it is in view again.
-  await follow(['发送', '去别的会话', '还在写', '成员换进程', '回到会话'], true);
+  await follow(['发送', '去别的会话', '成员换进程'], true);
+  world.close(world.open[0], { ok: { memberRun: 'r1', thread: { memberRun: 'r2' } }, kind: 'ok' });
+  await settled();
+  assert.equal(draft().text, WORDS, 'the page has heard it from the answer');
+  await step('回到会话');
+  assert.match(noteWords(notes()[0], draft().taken).headline, /在成员上一次运行时已经送到/);
   await follow(['发送', '等到头了', '去别的会话', '成员换进程', '回到会话', '回答到了'], true);
   assert.match(noteWords(notes()[0], draft().taken).headline, /在成员上一次运行时已经送到/);
   assert.equal(draft().text, WORDS);
+});
+
+test('a bar that was cleared stays so, whatever run is at work next', async () => {
+  await follow(['发送', '等到头了', '关掉输入处又打开', '回答到了'], true);
+  assert.match(useOfficeStore.getState().errorBanner!, /已经交到成员手里了/);
+  useOfficeStore.setState({ errorBanner: null });
+  await step('成员换进程');
+  assert.equal(useOfficeStore.getState().errorBanner, null);
 });
 
 // What the acceptor saw: another page had given the words to the run at work, and this one said that it had not got them.
