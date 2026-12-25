@@ -38,17 +38,18 @@ window.__quiet = async ([n, most]) => { let was = '', same = 0;
   return false; };"""
 
 # Of what is shown: does it cover the name it belongs to, how solid is it, its state as a picture and as a word, and what is
-# painted over it anywhere. For that everything of the names meets the pointer for a moment, within one call, so that no
-# frame and no hovering comes in between; only the member's own mood may stand on the corner.
+# painted over it anywhere. For that everything of the names meets the pointer for a moment, and every name is as high as one
+# ever is (3: the one with the keyboard, TagLayer), all within one call, so that no frame and no hovering comes in between.
+# Only the member's own mood may stand on the corner.
 RAISED = """() => { const e = document.querySelector('[data-testid=desk-tag-raised]'), a = e.getBoundingClientRect();
   const b = document.querySelector(`[data-testid=desk-tag][data-member="${e.dataset.member}"]`).getBoundingClientRect();
   const c = document.createElement('canvas').getContext('2d'); c.fillStyle = getComputedStyle(e).backgroundColor; c.fillRect(0, 0, 1, 1);
   const word = e.querySelector('.o3d-status-word');
-  const meets = document.head.appendChild(document.createElement('style')); meets.textContent = '.o3d-tags * { pointer-events: auto !important; }';
+  const meets = document.head.appendChild(document.createElement('style')); meets.textContent = '.o3d-tags * { pointer-events: auto !important; } [data-testid=desk-tag] { z-index: 3 !important; }';
   const hidden = new Set(), round = a.height / 2;
   for (const [y, from] of [[a.top + 1.5, round], [a.top + round, 1.5], [a.bottom - 1.5, round]]) for (let x = a.left + from; x <= a.right - from; x += 3) {
     const top = document.elementFromPoint(x, y);
-    if (!e.contains(top) && top?.closest('.o3d-mood')?.dataset.member !== e.dataset.member) hidden.add(top?.closest('[data-member]')?.dataset.member ?? top?.className ?? 'nothing');
+    if (!e.contains(top) && top?.closest('.o3d-mood')?.dataset.member !== e.dataset.member) hidden.add(top?.closest('[data-member]')?.dataset.member ?? top?.tagName ?? 'nothing');
   }
   meets.remove();
   return { covers: a.left <= b.left + 0.5 && a.top <= b.top + 0.5 && a.right >= b.right - 0.5 && a.bottom >= b.bottom - 0.5,
