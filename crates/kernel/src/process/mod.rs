@@ -74,6 +74,9 @@ pub enum Env {
     Exact(Vec<(String, String)>),
 }
 
+/// Receives stdout as it arrives, byte for byte.
+pub type ByteSink = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 /// Receives decoded output as it arrives (stdout and stderr interleaved).
 pub type OutputSink = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -87,6 +90,9 @@ pub enum Output {
     /// reader (and so the child) back; a dropped receiver makes the rest of that pipe be read and
     /// discarded, so the child never blocks on a pipe nobody reads.
     Channels { stdout: tokio::sync::mpsc::Sender<String>, stderr: tokio::sync::mpsc::Sender<String> },
+    /// Hand stdout to the sink undecoded and keep the start of stderr. What is still in the pipe
+    /// [`DRAIN_AFTER_EXIT`] after the end is lost, so the sink must know what a whole output is.
+    Bytes(ByteSink),
 }
 
 /// What to run and how.
@@ -534,8 +540,20 @@ fn read_pipe<R: AsyncRead + Unpin + Send + 'static>(pipe: Option<R>, output: &Ou
                 }
             }))
         }
-        Output::Capture(limit) => {
-            let limit = *limit;
+        Output::Bytes(sink) if !is_stderr => {
+            let sink = sink.clone();
+            Reader::Stream(tokio::spawn(async move {
+                let mut buffer = vec![0u8; 64 * 1024];
+                while let Ok(n) = pipe.read(&mut buffer).await {
+                    if n == 0 {
+                        break;
+                    }
+                    sink(&buffer[..n]);
+                }
+            }))
+        }
+        Output::Capture(_) | Output::Bytes(_) => {
+            let limit = if let Output::Capture(limit) = output { *limit } else { DEFAULT_CAPTURE_BYTES };
             Reader::Capture(tokio::spawn(async move {
                 let mut capture = Capture::new(limit);
                 let mut buffer = vec![0u8; 16 * 1024];
@@ -636,9 +654,12 @@ fn batch_command(
     Err(SpawnError::Resolve(ResolveError::Unsupported(path)))
 }
 
-/// The environment a spec gives its child.
+/// The environment a spec gives its child. Every program the kernel starts, terminals included,
+/// gets its environment here, so none inherits the variables that tie git to one repository
+/// ([`git::LOCAL_VARS`]): an AI CLI that runs git in its work tree would change the repository
+/// they name instead.
 pub fn child_env(spec_env: &Env) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    match spec_env {
+    match &git::without_local_vars(spec_env.clone()) {
         Env::Worker(patch) => env::from_kernel(patch),
         Env::Exact(list) => list.iter().map(|(k, v)| (k.into(), v.into())).collect(),
     }

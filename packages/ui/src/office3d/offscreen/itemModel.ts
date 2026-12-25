@@ -6,12 +6,19 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 import { isApparelSlot, type CatalogCategory, type WorldCatalogItem } from '@agent-office/shared/world';
 import { lookupAsset, type AppearanceEntry } from '../logic/appearance.ts';
 import { catalogArt, furnitureScale } from '../logic/catalogArt.ts';
+import { facilityPlaces, isFacilityId } from '../logic/facilities.ts';
 import { isCushionModel } from '../logic/furniture.ts';
+import { lookupGear } from '../logic/gear.ts';
+import { petOf } from '../logic/pets.ts';
 import type { CharacterModel } from '../logic/profile.ts';
 import { handParts, mergeParts, ornamentParts, wearableParts } from '../scene/accessoryShapes.ts';
 import { dressPerson, loadAccessoryParts } from '../scene/dress.ts';
-import { bakeModel } from '../scene/instancing.ts';
+import { facilityParts, swingBeam, swingBenchParts } from '../scene/facilityParts.ts';
+import { gearGeometry } from '../scene/gearShapes.ts';
+import { bakeModel, mergeParts as mergeRoomParts } from '../scene/instancing.ts';
 import type { ModelCache } from '../scene/modelCache.ts';
+import { GLAD_SECONDS, petPose, poseMatrices } from '../scene/petPose.ts';
+import { petGeometry } from '../scene/petShapes.ts';
 import type { Soup, View } from './raster.ts';
 
 /** The colour picture the characters share: linear r, g, b at a place (u, v from the top left). */
@@ -44,10 +51,12 @@ export type Drawer = (item: Item, models: Models) => Promise<ItemModel | null>;
  * `NOT_IN_THE_SHOP` as long as the catalog has nothing of it: test/office3d/thumbs.test.ts allows nothing else. Whoever
  * brings the first items of a category writes its drawer from the geometry of the room (`soupOf`) in the same change.
  */
-export const DRAWERS: Readonly<Partial<Record<CatalogCategory, Drawer>>> = { furniture: furnitureItem, character: appearanceItem, apparel: appearanceItem };
+export const DRAWERS: Readonly<Partial<Record<CatalogCategory, Drawer>>> = {
+  furniture: furnitureItem, character: appearanceItem, apparel: appearanceItem, gear: gearItem, pet: petItem, facility: facilityItem,
+};
 
 /** Categories the contract knows and the catalog has no item of yet. */
-export const NOT_IN_THE_SHOP: readonly CatalogCategory[] = ['gear', 'facility', 'pet'];
+export const NOT_IN_THE_SHOP: readonly CatalogCategory[] = [];
 
 /** What an item looks like; null when nobody draws its category or its key (decor, rooms, unknown keys). */
 export async function itemModel(item: Item, models: Models, drawers = DRAWERS): Promise<ItemModel | null> {
@@ -66,6 +75,44 @@ async function furnitureItem(item: Item, models: Models): Promise<ItemModel | nu
   // Cushions are low and have their pattern on top.
   const view: View = flat ? { yaw: 28, pitch: 52 } : { yaw: 28, pitch: isCushionModel(art.model) ? 40 : 20, shadow: true };
   return { soup: soupOf([g]), view };
+}
+
+/** Somebody's own chair, screens or desk. Screens are seen from the side of whoever sits there. */
+async function gearItem(item: Item): Promise<ItemModel | null> {
+  const entry = lookupGear(item.assetKey, item.slot);
+  if (!entry) return null;
+  const yaw = item.slot === 'chair' ? 28 : item.slot === 'monitor' ? 204 : 24;
+  return { soup: soupOf([gearGeometry(entry.shape)]), view: { yaw, pitch: 18, shadow: true } };
+}
+
+/** A pet at rest: sitting, or as it always is when it stays in one place (the tank, the stand). */
+async function petItem(item: Item): Promise<ItemModel | null> {
+  const pet = petOf(item.assetKey);
+  if (!pet) return null;
+  const { geometry, parts, pivots } = petGeometry(pet.kind, 'near');
+  const act = pet.settled ? 'stand' : 'sit';
+  const pose = petPose({ kind: pet.kind, act, glad: GLAD_SECONDS, time: 1, seed: 0, gait: 0 }, pivots, poseMatrices());
+  const [position, normal] = [geometry.getAttribute('position'), geometry.getAttribute('normal')];
+  const v = new THREE.Vector3();
+  // Parts are only turned and scaled as a whole, so a normal turns with its part.
+  for (let i = 0; i < position.count; i++) {
+    const m = pose[parts[i]];
+    v.fromBufferAttribute(position, i).applyMatrix4(m);
+    position.setXYZ(i, v.x, v.y, v.z);
+    v.fromBufferAttribute(normal, i).transformDirection(m);
+    normal.setXYZ(i, v.x, v.y, v.z);
+  }
+  return { soup: soupOf([geometry]), view: { yaw: 30, pitch: 14, shadow: true } };
+}
+
+/** A facility with all its things where they stand. The roof garden is a strip nine units long: its picture is the swing with its bench. */
+async function facilityItem(item: Item): Promise<ItemModel | null> {
+  if (!isFacilityId(item.id)) return null;
+  const all = facilityPlaces(Infinity, new Set([item.id]), { at: (x, z) => ({ x, z }), corridor: 0, aisleZ: 0 });
+  const beam = swingBeam(all);
+  const places = beam ? all.map(p => ({ ...p, things: p.things.filter(t => t.name === 'swing') })) : all;
+  const bench = beam ? swingBenchParts(places).map(p => ({ ...p, geometry: p.geometry.translate(beam.x, beam.y, beam.z) })) : [];
+  return { soup: soupOf(mergeRoomParts([...facilityParts(places), ...bench]).map(g => g.geometry)), view: { yaw: 30, pitch: 30 } };
 }
 
 async function appearanceItem(item: Item, models: Models): Promise<ItemModel | null> {

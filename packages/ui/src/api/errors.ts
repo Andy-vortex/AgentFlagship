@@ -75,17 +75,24 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
   INTERNAL_ERROR: { reason: '本地服务处理时出错了', withServer: true, hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' },
   // Folders that are not Git repositories, opened as projects through an internal copy.
+  INVALID_LOCAL_PROJECT: { reason: '这个文件夹或设置用不了', withServer: true, hint: '按提示改一下再试。' },
   LOCAL_PROJECT_NOT_FOUND: { reason: '没有这个本地文件夹项目', hint: REFRESH },
-  LOCAL_PROJECT_EXISTS: { reason: '这个文件夹已经是项目了', hint: '在项目列表里直接打开它。' },
+  LOCAL_PROJECT_EXISTS: { reason: '这个文件夹已经是项目了', hint: '关掉这个窗口，再打开一次这个文件夹。' },
   LOCAL_PROJECT_BUSY: { reason: '这个文件夹正在导入或刷新', hint: '等它做完，或先取消，再试一次。' },
-  LOCAL_PROJECT_IN_USE: { reason: '这个文件夹正在派工或规划，或者还有一轮任务没结束', hint: '等任务结束，或先取消任务，再试一次；你的文件夹没有动过。' },
+  LOCAL_PROJECT_IN_USE: { hint: '等它结束，或按上面说的处理好，再试一次。' },
   LOCAL_PROJECT_ASK_GONE: { reason: '这个确认已经用过或过期了', hint: '重新导入，再按新的内容确认。' },
-  LOCAL_PROJECT_DELETE_FAILED: { reason: '内部副本没有删干净，你的文件夹没有动过', hint: '关掉正在使用副本的程序，再删一次。' },
-  LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '不用导入，直接当普通项目打开。' },
+  LOCAL_PROJECT_DELETE_FAILED: { reason: '给成员用的那一份没有删干净，你的文件夹没有动过', hint: '关掉可能正在用它的程序，再删一次。' },
+  LOCAL_PROJECT_UNMERGED: { reason: '还有成果没写回你的文件夹，删除后就没有了', withServer: true, hint: '先写回；确定不要了，再确认删除。' },
+  WRITEBACK_CONFLICT: { reason: '有文件你也改过，没有写回，你的文件夹保持原样', hint: '看下面恢复卡片里列出的文件，再决定用谁的版本。' },
+  WRITEBACK_FILE_BUSY: { reason: '文件正被其他程序打开，没有写回', withServer: true, hint: '关掉占用文件的程序，再点「写回文件夹」。' },
+  WRITEBACK_FAILED: { reason: '写回没有完成', withServer: true, hint: '看过恢复卡片里的说明，再试一次。' },
+  WRITEBACK_UNDO_FAILED: { reason: '没有撤销', withServer: true, hint: REFRESH },
+  LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '关掉这个窗口再打开它一次，会按 Git 项目处理。' },
   GIT_MISSING: { reason: '本机没有可用的 Git（需要 2.31 或更新）', hint: '安装或更新 Git 后再试。' },
   // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).
   WORLD_LEDGER_CORRUPT: { reason: '小世界的账本和余额对不上，暂时停用', hint: '其他功能不受影响；重启应用后再看，仍然这样的话展开详情反馈给我们。' },
   INVALID_WORLD_PROFILE: { reason: '办公室名字不符合要求', withServer: true, hint: '名字要 1 到 24 个字，不能换行。' },
+  INVALID_MILESTONES_SEEN: { reason: '看过的里程碑没有记下来', withServer: true, hint: '不影响徽章本身，过一会儿会再试。' },
   INVALID_MEMBER_PROFILE: { reason: '成员资料不符合要求', withServer: true, hint: '检查名字、语气和口头禅的长度，不能换行。' },
   INVALID_EQUIPMENT: { reason: '这件物品装不到这个位置', hint: '刷新后重新选择。' },
   INVALID_LEDGER_QUERY: { reason: '账本筛选条件无效', hint: '清除筛选后再试。' },
@@ -114,7 +121,9 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
+  // Positions (ruling Q9): which limit it was is in the service's own sentence; where to change it is here.
   SUPERVISOR_NOT_PERMITTED: { reason: '这位成员的职位不允许当主控', withServer: true, hint: '换一位主控，或到“设置 → 团队 → 组织架构”里改。' },
+  ORG_NO_WORKERS: { reason: '没有可以接活的成员', withServer: true, hint: '到“设置 → 团队 → 组织架构”里给成员换职位或汇报关系。' },
   ORG_ASSIGNMENT_REFUSED: { reason: '有任务不能派给选定的成员', withServer: true, hint: '换一位成员，或到“设置 → 团队 → 组织架构”里改。' },
 };
 
@@ -238,6 +247,9 @@ export const ACTION_LABELS = {
   loadCatalog: '加载商店',
   loadOrg: '加载组织架构',
   saveOrg: '保存组织架构',
+  exportOrg: '导出组织架构',
+  checkOrgFile: '核对导入文件',
+  importOrg: '导入组织架构',
 } as const;
 export type ActionId = keyof typeof ACTION_LABELS;
 

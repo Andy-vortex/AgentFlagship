@@ -7,6 +7,8 @@
 import { isApparelSlot, type WorldCatalogItem } from '@agent-office/shared/world';
 import { lookupAsset } from './appearance.ts';
 import { lookupDecor, type DecorEntry } from './decor.ts';
+import { lookupGear } from './gear.ts';
+import { petOf } from './pets.ts';
 import { ROOM_CHAIN } from './officeWorld.ts';
 import { CUSHION_MODELS, FURNITURE_MODELS, MADE_MODELS, OPTIONAL_PIECES, SEASON_MODELS, type FurnitureModel } from './furniture.ts';
 
@@ -194,9 +196,20 @@ export type CatalogArt =
   | { kind: 'wearable'; color: string; place: 'head' | 'face' | 'hand' | 'desk' }
   | { kind: 'furniture'; model: FurnitureModel }
   | { kind: 'decor'; decor: DecorEntry }
+  /** A member's desk equipment or a pet: an icon on its main colour. */
+  | { kind: 'thing'; color: string }
+  | { kind: 'facility'; color: string }
   /** A room expansion this build draws: the office itself grows. */
   | { kind: 'room' }
   | { kind: 'placeholder' };
+
+/** The ten facilities scene/facilityParts.ts draws, with the colour behind their icon in the shop. */
+const FACILITY_COLOR: Readonly<Record<string, string>> = {
+  'facility.print-corner.default': '#bcd9ef', 'facility.pet-corner.default': '#f9cdb0', 'facility.reading-corner.default': '#d9cdf0',
+  'facility.tea-room.default': '#bfe0cf', 'facility.nap-pods.default': '#bcd9ef', 'facility.music-corner.default': '#f3b2bd',
+  'facility.game-corner.default': '#d9cdf0', 'facility.gym-corner.default': '#fbe3a2', 'facility.rooftop-garden.default': '#cfe6bd',
+  'facility.front-desk.default': '#fbe3a2',
+};
 
 const DRAWN_ROOMS: ReadonlySet<string> = new Set(ROOM_CHAIN.map(id => `${id}.default`));
 
@@ -221,6 +234,19 @@ export function catalogArt(item: ArtItem): CatalogArt {
   if (item.category === 'decor' && item.decorSlot) {
     const decor = lookupDecor(item.assetKey, item.decorSlot);
     return decor ? { kind: 'decor', decor } : { kind: 'placeholder' };
+  }
+  if (item.category === 'gear') {
+    const gear = lookupGear(item.assetKey, item.slot);
+    return gear ? { kind: 'thing', color: gear.color } : { kind: 'placeholder' };
+  }
+  if (item.category === 'pet') {
+    const pet = petOf(item.assetKey);
+    return pet ? { kind: 'thing', color: pet.color } : { kind: 'placeholder' };
+  }
+  // Drawn in the room as a whole group (logic/facilities.ts); the shop shows an icon on its colour.
+  if (item.category === 'facility') {
+    const color = FACILITY_COLOR[item.assetKey];
+    return color ? { kind: 'facility', color } : { kind: 'placeholder' };
   }
   if (item.category === 'room' && DRAWN_ROOMS.has(item.assetKey)) return { kind: 'room' };
   return { kind: 'placeholder' };

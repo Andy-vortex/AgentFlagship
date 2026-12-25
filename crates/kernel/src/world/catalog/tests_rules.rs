@@ -40,14 +40,14 @@ fn join_problems(problems: Vec<String>) -> String {
 
 fn gear_item() -> Value {
     serde_json::json!({
-        "id": "gear.chair.cushion",
+        "id": "gear.chair.sample",
         "category": "gear",
         "name": "工学坐垫",
         "price": 120,
         "payer": "member",
         "slot": "chair",
         "stackable": false,
-        "assetKey": "chair.cushion.default"
+        "assetKey": "chair.sample.default"
     })
 }
 
@@ -66,14 +66,14 @@ fn facility_item() -> Value {
 
 fn pet_item() -> Value {
     serde_json::json!({
-        "id": "pet.cat-orange",
+        "id": "pet.hamster",
         "category": "pet",
-        "name": "橘猫",
+        "name": "仓鼠",
         "price": 1200,
         "payer": "treasury",
         "stackable": false,
         "requires": ["facility.tea-corner"],
-        "assetKey": "pet.cat-orange.default"
+        "assetKey": "pet.hamster.default"
     })
 }
 
@@ -81,15 +81,17 @@ fn pet_item() -> Value {
 fn the_2027_2_items_use_the_new_fields_where_they_belong() {
     let loaded_catalog = load().unwrap();
     assert!(check(loaded_catalog).is_empty());
-    assert_eq!(loaded_catalog.items.len(), 217);
     assert_eq!(loaded_catalog.sets.as_ref().map(Vec::len), Some(18));
     for item in &loaded_catalog.items {
         assert!(item.decorative.is_none());
         assert_eq!(item.zone.is_some(), item.category == Category::Furniture, "{}", item.id);
     }
-    for cat in [Category::Gear, Category::Facility, Category::Pet] {
-        assert_eq!(loaded_catalog.items.iter().filter(|i| i.category == cat).count(), 0);
+    for (cat, count) in EXPECTED_COUNTS {
+        assert_eq!(loaded_catalog.items.iter().filter(|i| i.category == cat).count(), count);
     }
+    // The facilities (block U10): each needs the expansion whose floor it stands on.
+    let facilities: Vec<_> = loaded_catalog.items.iter().filter(|i| i.category == Category::Facility).collect();
+    assert!(facilities.iter().all(|i| i.requires.as_ref().is_some_and(|r| r.len() == 1 && r[0].starts_with("room."))));
     let rewards: Vec<&str> = loaded_catalog.items.iter().filter(|i| i.is_reward()).map(|i| i.id.as_str()).collect();
     assert_eq!(rewards, ["apparel.desk.trophy-100", "furniture.opening-plaque", "furniture.golden-sign", "furniture.statue-1000"]);
     assert_eq!(serde_json::to_value(builtin()).unwrap(), source_value());

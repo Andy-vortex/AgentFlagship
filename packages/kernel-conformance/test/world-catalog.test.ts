@@ -33,8 +33,14 @@ interface CatalogItem {
 }
 interface Catalog { version: string; currency: { name: string }; items: CatalogItem[]; sets?: Array<{ id: string; name: string; description?: string }> }
 
-/** Items per category: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, blocks K6 and SW-E); 0 for the categories nothing is drawn for yet. */
-const COUNTS: Record<Category, number> = { character: 8, apparel: 87, gear: 0, furniture: 78, decor: 38, room: 6, facility: 0, pet: 0 };
+/**
+ * Items per category, read from the one place that holds the numbers (EXPECTED_COUNTS of the kernel's catalog module).
+ * 并入别的小世界块时由计划方重算。 Sources: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, blocks K6 and SW-E; gear and pets, block SW-B; facilities, block SW-A).
+ */
+const COUNTS = Object.fromEntries(
+  [...(/EXPECTED_COUNTS[^=]*= \[([^;]*?)\];/.exec(readFileSync(path.join(repoRoot, 'crates/kernel/src/world/catalog/mod.rs'), 'utf8'))?.[1] ?? '').matchAll(/Category::(\w+), (\d+)/g)]
+    .map(m => [m[1]!.toLowerCase(), Number(m[2])]),
+) as Record<Category, number>;
 /** Who pays: apparel and gear the member; furniture, decor, rooms, facilities and pets the treasury; characters are free. */
 const PAYER: Record<Category, CatalogItem['payer']> = { character: 'free', apparel: 'member', gear: 'member', furniture: 'treasury', decor: 'treasury', room: 'treasury', facility: 'treasury', pet: 'treasury' };
 /** Price ranges of world-rulings.md 2 and ext-rulings.md part 3 point 3; characters cost nothing. */
@@ -66,11 +72,12 @@ describe('GET /api/world/catalog', { skip }, () => {
     assert.ok(catalog.items.every(i => typeof i.name === 'string' && i.name.trim().length > 0), 'every item has a name');
   });
 
-  it('holds 8 characters, 87 apparel items, 78 furniture items, 38 decor items, 6 rooms and nothing that is not drawn yet', async t => {
+  it('holds as many items of every category as the kernel says it should: characters, apparel, gear, furniture, decor, rooms, facilities and pets', async t => {
+    assert.equal(Object.keys(COUNTS).length, Object.keys(PAYER).length, 'the table was read');
     const { catalog } = await catalogOf(t);
     const counts = Object.fromEntries(Object.keys(COUNTS).map(c => [c, catalog.items.filter(i => i.category === c).length]));
     assert.deepEqual(counts, COUNTS);
-    assert.equal(catalog.items.length, 217);
+    assert.equal(catalog.items.length, Object.values(COUNTS).reduce((n, c) => n + c, 0));
   });
 
   it('item ids and asset keys are unique; ids are `[a-z0-9]+(.[a-z0-9-]+)+`, asset keys `<slot or category>.<item>.<variant>`', async t => {

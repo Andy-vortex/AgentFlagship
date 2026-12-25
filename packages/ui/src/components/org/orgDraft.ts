@@ -4,7 +4,7 @@ import type {
   OrgDepartmentInput, OrgDiagnostic, OrgDiagnosticCode, OrgDuties, OrgGrants, OrgMemberInput, OrgPositionInput, OrgPreset, OrgRules, OrgSnapshot,
   OrgTaskRole, PutOrgRequest,
 } from '@agent-office/shared';
-import { ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_TASK_ROLES } from '@agent-office/shared/org';
+import { assignBadgeShapes, ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import type { OrgSaveOutcome } from '../../org/store.ts';
 import { hasForbidden } from '../../world/model.ts';
 
@@ -32,6 +32,14 @@ export function draftOf(org: OrgSnapshot): OrgDraft {
   });
 }
 
+/** The badge shape number of every position of the draft: the saved ones keep theirs, a new one shows what the save will give it. */
+export function draftShapes(draft: OrgDraft, org: Pick<OrgSnapshot, 'positions'>): Map<string, number> {
+  return assignBadgeShapes(new Map(org.positions.map((p) => [p.id, p.badgeShape])), draft.positions.map((p) => p.id));
+}
+
+/** A name as the kernel stores it (crates/kernel/src/org/model.rs): no spaces around it and composed (NFC), so two that look the same are the same name. */
+export const cleanName = (name: string): string => name.normalize('NFC').trim();
+
 const trimDuties = (d: OrgDuties): OrgDuties => ({
   summary: d.summary.trim(), items: d.items.map((s) => s.trim()).filter(Boolean), focusRoles: d.focusRoles, tags: d.tags,
 });
@@ -43,10 +51,10 @@ export function requestOf(draft: OrgDraft, enforced: boolean, acknowledge?: OrgD
     enforced,
     rules: draft.rules,
     positions: draft.positions.map((p, i) => ({
-      ...p, name: p.name.trim(), sortOrder: i, duties: trimDuties(p.duties),
+      ...p, name: cleanName(p.name), sortOrder: i, duties: trimDuties(p.duties),
       grants: { ...p.grants, writeScope: p.grants.writeScope.map((s) => s.trim()).filter(Boolean) },
     })),
-    departments: draft.departments,
+    departments: draft.departments.map((d) => ({ ...d, name: cleanName(d.name) })),
     members: draft.members.filter((m) => m.positionId || m.departmentId || m.reportsTo || m.personalDuty || Object.keys(m.limits).length > 0),
     ...(acknowledge?.length ? { acknowledge } : {}),
   };
@@ -199,11 +207,11 @@ function numberProblem(value: number | null, min: number, max: number): string |
 export function problemsOf(draft: OrgDraft): DraftProblem[] {
   const out: DraftProblem[] = [];
   const names = new Map<string, number>();
-  for (const p of draft.positions) names.set(p.name.trim(), (names.get(p.name.trim()) ?? 0) + 1);
+  for (const p of draft.positions) names.set(cleanName(p.name), (names.get(cleanName(p.name)) ?? 0) + 1);
   for (const p of draft.positions) {
     const add = (field: string, text: string | null) => { if (text) out.push({ positionId: p.id, field, text }); };
     const L = ORG_LIMITS;
-    add('name', textProblem(p.name, L.positionName.min, L.positionName.max) ?? ((names.get(p.name.trim()) ?? 0) > 1 ? '和别的职位重名了' : null));
+    add('name', textProblem(cleanName(p.name), L.positionName.min, L.positionName.max) ?? ((names.get(cleanName(p.name)) ?? 0) > 1 ? '和别的职位重名了' : null));
     add('summary', textProblem(p.duties.summary, L.dutySummary.min, L.dutySummary.max));
     p.duties.items.forEach((item, i) => add(`items.${i}`, item.trim() ? textProblem(item, L.dutyItems.min, L.dutyItems.max) : null));
     const scopes = p.grants.writeScope.filter((s) => s.trim());

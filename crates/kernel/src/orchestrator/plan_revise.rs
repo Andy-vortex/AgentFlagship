@@ -13,7 +13,7 @@ use super::plans::{
 };
 use super::skill_use::Role;
 use super::store::{self, MessagePatch};
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiResult};
 use crate::repo;
 use crate::server::Shared;
 
@@ -24,8 +24,14 @@ pub struct CardRequest {
     pub text: Option<String>,
 }
 
-/// `revisePlan`: marks the card as revised, records the feedback and plans again.
-pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepResult<()> {
+/// `revisePlan`: marks the card as revised, records the feedback and plans again. 409 when positions do
+/// not let the session plan, and the card stays; any other failure is 404, as in the TypeScript kernel.
+pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> ApiResult<()> {
+    super::plan_gate::may_revise(state, session_id).await?;
+    plan_again(state, session_id, req).await.map_err(|m| ApiError::not_found(m, None))
+}
+
+async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepResult<()> {
     let raw_feedback = req.text.clone().unwrap_or_default();
     let feedback = raw_feedback.trim().to_string();
     // Before the card changes: a project that cannot be read now leaves it as it is.
@@ -106,7 +112,7 @@ pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     } else {
         Vec::new()
     };
-    let routes = routing_for(state, &supervisor, &agents, assessment.level).await?;
+    let routes = routing_for(state, session_id, &supervisor, &agents, assessment.level, None).await?;
     let session_memory = super::memory::session_block(
         state,
         session_id,
@@ -185,6 +191,7 @@ pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     payload.insert("revisionCount".into(), json!(revision));
     payload.insert("feedbackHistory".into(), json!(history));
     put_thinking(&mut payload, &assessment, &routes);
+    payload.extend(crate::local::work::card_target(state, &workspace).await);
     let sid = session_id.to_string();
     let content = planned.draft.plan_markdown.clone();
     let (card, session) = state

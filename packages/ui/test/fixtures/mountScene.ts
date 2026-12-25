@@ -1,0 +1,68 @@
+// Runs React components of the 3D view in Node as the page does, effects, hooks and frames included, without a browser:
+// React Three Fiber draws into nothing. Components (.tsx) and sources that name their neighbours without an ending load
+// through the hooks below, which last until the test process ends.
+import { readFileSync, realpathSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { ReactNode } from 'react';
+import * as THREE from 'three';
+import ts from 'typescript';
+
+/** The build for bundlers: the other one brings a second copy of three. */
+const FIBER = pathToFileURL(realpathSync(new URL('../../node_modules/@react-three/fiber/dist/react-three-fiber.esm.js', import.meta.url))).href;
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === '@react-three/fiber') return { url: FIBER, format: 'module', shortCircuit: true };
+    try {
+      return next(specifier, context);
+    } catch (first) {
+      // packages/shared names its neighbours by what they are built to; a folder is its index.
+      for (const other of [specifier + '.ts', specifier + '.tsx', specifier + '.js', specifier.replace(/\.js$/, '.ts'), specifier + '/index.ts']) {
+        try {
+          return next(other, context);
+        } catch { /* the next name */ }
+      }
+      throw first;
+    }
+  },
+  load(url, context, next) {
+    if (!url.endsWith('.tsx')) return next(url, context);
+    const file = fileURLToPath(url);
+    const { outputText } = ts.transpileModule(readFileSync(file, 'utf8'), { fileName: file, compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
+    return { format: 'module', source: outputText, shortCircuit: true };
+  },
+});
+
+const fiber = await import('@react-three/fiber');
+fiber.extend(THREE as unknown as Parameters<typeof fiber.extend>[0]);
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+export interface MountedScene {
+  render: (element: ReactNode) => Promise<void>;
+  /** The frames of `seconds`, `dt` apart. */
+  play: (seconds: number, dt?: number) => Promise<void>;
+  unmount: () => Promise<void>;
+  scene: THREE.Scene;
+}
+
+export async function mountScene(element: ReactNode, view: { width: number; height: number; camera?: THREE.Camera } = { width: 800, height: 600 }): Promise<MountedScene> {
+  const nothing = () => {};
+  const page = { addEventListener: nothing, removeEventListener: nothing };
+  const canvas = { style: {}, ...page, getRootNode: () => page, ownerDocument: page, width: view.width, height: view.height, clientWidth: view.width, clientHeight: view.height };
+  const gl = { domElement: canvas, render: nothing, setSize: nothing, setPixelRatio: nothing, dispose: nothing, forceContextLoss: nothing, renderLists: { dispose: nothing }, shadowMap: {}, xr: { addEventListener: nothing, removeEventListener: nothing }, info: { memory: {}, render: {} } };
+  const root = fiber.createRoot(canvas as unknown as HTMLCanvasElement);
+  root.configure({ gl: gl as unknown as THREE.WebGLRenderer, frameloop: 'never', dpr: 1, size: { width: view.width, height: view.height, top: 0, left: 0 }, ...(view.camera ? { camera: view.camera as THREE.PerspectiveCamera } : {}) });
+  let at = 0;
+  let scene!: THREE.Scene;
+  const render = (e: ReactNode) => fiber.act(async () => { scene = root.render(e).getState().scene; });
+  await render(element);
+  return {
+    render,
+    play: async (seconds, dt = 0.05) => fiber.act(async () => {
+      for (let t = 0; t < seconds - 1e-9; t += dt) fiber.advance((at += dt), true);
+    }),
+    unmount: () => fiber.act(async () => { root.unmount(); }),
+    scene,
+  };
+}

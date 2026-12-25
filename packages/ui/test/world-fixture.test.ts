@@ -271,3 +271,11 @@ test('fixture: manual delivery holds events until flushed, in order', async () =
   assert.deepEqual(events.map((e) => e.type === 'WORLD_PROFILE_UPDATED' && e.world.displayName), ['一', '二']);
   assert.equal(fx.emitted.length, 2);
 });
+
+test('the habit is a text of the profile like the catchphrase: trimmed, at most 20 characters, one line', async () => {
+  const { api } = setup();
+  const saved = value(await api.updateMemberProfile('a', { habit: ' 咖啡控 ' }));
+  assert.equal(saved.member.habit, '咖啡控');
+  assert.equal(value(await api.updateMemberProfile('a', { catchphrase: '好' })).member.habit, '咖啡控', 'other edits keep it');
+  for (const habit of ['x'.repeat(21), '咖\n啡']) assert.equal(code(await api.updateMemberProfile('a', { habit })), '400 INVALID_MEMBER_PROFILE');
+});

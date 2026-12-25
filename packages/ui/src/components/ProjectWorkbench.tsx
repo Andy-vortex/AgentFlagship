@@ -1,19 +1,11 @@
 import { useEffect, useRef } from 'react';
-import { ChevronRight, FolderGit2, LayoutGrid, X } from 'lucide-react';
+import { ChevronRight, Folder, FolderGit2, LayoutGrid, X } from 'lucide-react';
 import type { ProjectCard } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { useWorkbench, updateBoard } from '../store/workbench';
-
-export async function openProject(path: string) {
-  const store = useOfficeStore.getState();
-  const project = useWorkbench.getState().board?.projects.find(p => p.path === path);
-  const found = project?.lastSessionId ?? store.sessions.find(s => s.workspacePath === path)?.id;
-  if (found) {
-    if (found !== store.activeSession?.id) await store.switchSession(found);
-  } else {
-    await store.createSession({ workspacePath: path, title: (path.split(/[/]/).filter(Boolean).pop() || path) + ' · 协同会话' });
-  }
-}
+import { useLocalFolders } from '../localFolder';
+import { folderName, projectAt, projectLabel } from '../localFolder/model.ts';
+import { usePressGate } from './world/usePressGate.ts';
 
 function Usage({ usage: u }: { usage: ProjectCard['usage'] }) {
   const amounts = Object.entries(u.amounts).map(([key,value]) => key + ' ' + value.toFixed(5));
@@ -24,24 +16,28 @@ function Usage({ usage: u }: { usage: ProjectCard['usage'] }) {
     {amounts.length > 0 && ' · 已定价部分 ' + amounts.join(' / ')}{notes.length > 0 && ' · ' + notes.join(' · ')}
   </p>;
 }
-const name = (path: string) => path.split(/[/]/).filter(Boolean).pop() || path;
 const attention = (p: ProjectCard) => p.approvals.length + p.merges.length;
-function label(path: string, paths: string[]) {
-  const parts = path.split('/');
-  for (let n = 1; n < parts.length; n++) {
-    const suffix = parts.slice(-n).join('/');
-    if (!paths.some(other => other !== path && other.split('/').slice(-n).join('/') === suffix)) return suffix;
-  }
-  return path;
+
+/** A Git project, or an ordinary folder whose members work on a copy of it; the words are for the pointer and screen readers. */
+function ProjectIcon({ local, className }: { local: boolean; className: string }) {
+  const Icon = local ? Folder : FolderGit2;
+  return <Icon className={className} data-project-kind={local ? 'local' : 'git'} aria-hidden="true"/>;
 }
+const LOCAL_HINT = '普通文件夹，成员在另存的一份上改';
 
 export function ProjectWorkbench() {
   const dialog = useRef<HTMLDialogElement>(null);
   const current = useRef<HTMLButtonElement>(null);
+  const overview = useRef<HTMLButtonElement>(null);
+  // The focus comes back here from the overview, and from a report opened there: the same press does not open it again.
+  usePressGate(overview);
   const { board, error } = useWorkbench();
   const active = useOfficeStore(s => s.activeSession);
   const sessions = useOfficeStore(s => s.sessions);
   const switchSession = useOfficeStore(s => s.switchSession);
+  const localProjects = useLocalFolders(s => s.projects);
+  const showReport = useLocalFolders(s => s.showReport);
+  const localAt = (path: string) => projectAt(Object.values(localProjects), path);
   useEffect(() => {
     void updateBoard();
     const sync = () => { if (!document.hidden) void updateBoard(); };
@@ -61,7 +57,7 @@ export function ProjectWorkbench() {
   };
   if (!board && !error) return null;
   return <nav data-testid="project-workbench" aria-label="项目" className="min-w-0 flex-1 flex items-center gap-1 text-ao-body">
-    <button type="button" data-testid="project-overview" title="所有项目" aria-label={pending + merges > 0 ? `所有项目，${pending + merges} 件等你处理` : '所有项目'}
+    <button ref={overview} type="button" data-testid="project-overview" title="所有项目" aria-label={pending + merges > 0 ? `所有项目，${pending + merges} 件等你处理` : '所有项目'}
       onClick={() => { dialog.current?.showModal(); void updateBoard(); }}
       className="h-7 px-2 rounded-md inline-flex items-center gap-1 text-ao-muted hover:text-ao-primary ao-btn-quiet cursor-pointer shrink-0">
       <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true"/>
@@ -72,16 +68,18 @@ export function ProjectWorkbench() {
         const p = projects.find(item => item.path === path);
         if (!p) return null;
         const selected = active?.workspacePath === path;
+        const local = Boolean(localAt(path));
         return <div key={path} className={'group h-7 flex items-center shrink-0 rounded-md transition-colors duration-ao-fast ' + (selected ? 'bg-ao-active text-ao-primary' : 'text-ao-muted hover:bg-ao-hover hover:text-ao-primary')}>
-          <button type="button" title={path} aria-pressed={selected} ref={selected ? current : undefined} data-testid="project-tab"
+          <button type="button" title={local ? path + '\n' + LOCAL_HINT : path} aria-pressed={selected} ref={selected ? current : undefined} data-testid="project-tab"
             className="h-7 flex items-center gap-2 px-2 cursor-pointer" onClick={() => { if (!selected) go(p.lastSessionId); }}>
             {p.activeRuns > 0
               ? <span className="w-1.5 h-1.5 rounded-full bg-ao-accent-dot ao-breathe" aria-label={`${p.activeRuns} 件事在做`}/>
-              : <FolderGit2 className="w-3.5 h-3.5 opacity-70" aria-hidden="true"/>}
-            <span className="max-w-44 truncate">{label(path, paths)}</span>
+              : <ProjectIcon local={local} className="w-3.5 h-3.5 opacity-70"/>}
+            <span className="max-w-44 truncate">{projectLabel(path, paths)}</span>
+            {local && <span className="sr-only">{LOCAL_HINT}</span>}
             {attention(p) > 0 && <span className="text-amber-600 dark:text-amber-400">{attention(p)}</span>}
           </button>
-          {!selected && <button type="button" title="收起标签，任务继续运行" aria-label={'收起 ' + label(path, paths)} className="h-5 w-5 mr-1 rounded flex items-center justify-center hover:bg-ao-hover cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+          {!selected && <button type="button" title="收起标签，任务继续运行" aria-label={'收起 ' + projectLabel(path, paths)} className="h-5 w-5 mr-1 rounded flex items-center justify-center hover:bg-ao-hover cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
             onClick={() => void updateBoard({type:'close',path})}><X className="w-3 h-3"/></button>}
         </div>;
       })}
@@ -94,13 +92,15 @@ export function ProjectWorkbench() {
       </header>
       {error && <button type="button" className="text-amber-600 p-4" onClick={() => void updateBoard()}>总览可能已过期：{error} · 重试</button>}
       <div className="divide-y divide-ao-hairline">
-        {[...projects].sort((a,b) => attention(b) - attention(a)).map(p => <article data-testid="project-card" key={p.path} className="p-4 space-y-2">
+        {[...projects].sort((a,b) => attention(b) - attention(a)).map(p => { const local = localAt(p.path); return <article data-testid="project-card" key={p.path} className="p-4 space-y-2">
           <button type="button" className="flex w-full items-center gap-2 text-left hover:text-sky-600" onClick={() => go(p.lastSessionId)}>
-            <FolderGit2 className="w-3.5 h-3.5 shrink-0"/><strong className="text-ao-title truncate">{name(p.path)}</strong>
+            <ProjectIcon local={Boolean(local)} className="w-3.5 h-3.5 shrink-0"/><strong className="text-ao-title truncate">{folderName(p.path)}</strong>
             <span className="shrink-0 text-ao-muted">{p.path === active?.workspacePath ? '当前' : tabs.includes(p.path) ? '驻留' : '打开'} · {p.sessions} 会话</span>
             <ChevronRight className="ml-auto w-3.5 h-3.5 shrink-0"/>
           </button>
           <p className="text-ao-secondary break-all select-text">{p.path}</p>
+          {local && <p className="text-ao-secondary">{LOCAL_HINT} · <button type="button" data-testid="open-local-report" className="underline underline-offset-2 hover:text-ao-primary cursor-pointer"
+            onClick={() => { dialog.current?.close(); void showReport(local); }}>查看导入情况</button></p>}
           <p className="text-ao-secondary">{p.activeRuns} 轮运行中 · 已回传 {p.returned}/{p.tasks} 项任务</p>
           <Usage usage={p.usage}/>
           {p.pluginUsage && p.pluginUsage.calls + p.pluginUsage.denied > 0 &&
@@ -109,7 +109,7 @@ export function ProjectWorkbench() {
             className="block text-left truncate w-full p-2 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300">待确认 → {title(item.sessionId)} · {item.planId.slice(-8)}</button>)}
           {p.merges.map(item => <button key={item.runId} type="button" data-testid="open-merge" onClick={() => go(item.sessionId,item.runId)}
             className="block text-left truncate w-full p-2 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-300">待合入 → {title(item.sessionId)} · {item.candidate?.slice(0,8)}</button>)}
-        </article>)}
+        </article>; })}
       </div>
       <footer className="px-4 py-3 text-ao-muted border-t border-ao-hairline">收起标签不会停止任务或删除记录。打开待办仅定位原会话，不会自动确认或合入。</footer>
     </dialog>

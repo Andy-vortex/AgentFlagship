@@ -1,0 +1,82 @@
+// The keys that are down, for the whole page (block DM1). A key held on 「取消」 of a dialog went on repeating after the
+// dialog closed and the focus went back, and so pressed what had opened it, 「确认方案，立即派发」 too. What a press may do
+// is judged in one place, world/pressGate.ts; here it is put on the page, once, before anything else hears a key:
+// - Enter, Space and Escape act only where they were pressed. When the focus moves on under a key that is still down (a
+//   dialog, a menu or the browser's own <dialog> opened or closed), or a dialog closes (Dialog.tsx calls
+//   spendHeldKeys), the key does nothing at all until it comes up: no button, no line in a text field, no form sent,
+//   no further layer closed.
+// - A button, a link or a summary is pressed once by a press, however long the key stays down.
+// - Fields keep the repeats of a key that was pressed in them, and all other keys are left alone. Only inside a container
+//   of oneStepPerPress a held Enter sends the form of a one-line field once, however soon the form could be sent again.
+import { createPressGate, pressesButtons } from './world/pressGate.ts';
+
+const gate = createPressGate<EventTarget | null>();
+const strict = new Set<() => HTMLElement | null>();
+
+const BUTTONS = 'button, a[href], summary, [role="button"]';
+
+const followed = (key: string) => pressesButtons(key) || key === 'Escape';
+
+function on(target: EventTarget | null, selector: string): boolean {
+  return target instanceof Element && !!target.closest(selector);
+}
+
+const inStrict = (e: KeyboardEvent) => [...strict].some((container) => container()?.contains(e.target as Node));
+
+/** Inside a container of oneStepPerPress, on what Enter or Space presses there: Enter an item of the list too. */
+function strictOn(e: KeyboardEvent): boolean {
+  return on(e.target, e.key === 'Enter' ? 'button, a[href], [role="gridcell"]' : 'button') && inStrict(e);
+}
+
+/** Enter in a one-line field there sends its form. */
+const sendsForm = (e: KeyboardEvent) => e.key === 'Enter' && on(e.target, 'input') && inStrict(e);
+
+function stop(e: KeyboardEvent): void {
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+
+// Events made by a script (isTrusted false) are no key anybody holds: they come without the key ever going up.
+function onDown(e: KeyboardEvent): void {
+  if (!e.isTrusted || e.isComposing || !followed(e.key)) return;
+  // macOS never says that a key came up while ⌘ was down.
+  if (e.metaKey && !e.repeat) gate.forget();
+  const fresh = gate.down(e.key, e.repeat, e.target);
+  const state = gate.state(e.key);
+  if (state === 'spent' || (pressesButtons(e.key) && ((state === 'again' && (on(e.target, BUTTONS) || sendsForm(e))) || (!fresh && strictOn(e))))) stop(e);
+}
+
+function onUp(e: KeyboardEvent): void {
+  if (!e.isTrusted) return;
+  if (e.key === 'Meta') gate.forget();
+  if (e.isComposing || !followed(e.key)) return;
+  const spent = gate.state(e.key) === 'spent';
+  const pressed = gate.up(e.key, e.target);
+  if (spent || (!pressed && pressesButtons(e.key) && strictOn(e))) stop(e);
+}
+
+let followedIn: Window | null = null;
+
+/** Hears the keys of this window, once. */
+function followKeys(): void {
+  if (typeof window === 'undefined' || window === followedIn) return;
+  followedIn = window;
+  window.addEventListener('keydown', onDown, true);
+  window.addEventListener('keyup', onUp, true);
+  window.addEventListener('blur', gate.forget);
+}
+
+// When the page loads, so that a key already down when a dialog first appears is known.
+followKeys();
+
+/** A dialog closes: a key that is down now does nothing more until it comes up. Nothing down: nothing happens. */
+export function spendHeldKeys(): void {
+  gate.spend();
+}
+
+/** Inside `container`, no button does anything either while another Enter or Space is down, and a held Enter sends a form once. Returns how to end it. */
+export function oneStepPerPress(container: () => HTMLElement | null): () => void {
+  followKeys();
+  strict.add(container);
+  return () => { strict.delete(container); };
+}

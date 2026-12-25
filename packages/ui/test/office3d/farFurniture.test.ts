@@ -121,7 +121,7 @@ test('a quarter draws the simple version until the camera comes near a piece, st
 test('the room draws every quarter that way: nothing else makes a mesh of placed furniture', () => {
   const source = readFileSync(new URL('../../src/office3d/scene/InstancedFurniture.tsx', import.meta.url), 'utf8');
   assert.match(source, /function PlacedQuarter\([^]*?quarterBatch\(geometry\)[^]*?<primitive object=\{batch\.object\} \/>/);
-  assert.match(source, /mergePieces\([^]*?geometries\.map\(g => <PlacedQuarter key=\{g\.uuid\} geometry=\{g\} \/>\)/);
+  assert.match(source, /mergePieces\([^]*?geometries\.map\(g => <PlacedQuarter key=\{g\.uuid\} geometry=\{g\} sway=\{sway\} \/>\)/);
 });
 
 test('close by means close by: from where a piece fills a third of the picture it is drawn in full', () => {

@@ -463,6 +463,46 @@ fn the_snapshot_lists_milestones_and_counts_each_member() {
     assert_eq!(super::event(&conn, &[key("delivery-10", "")]).unwrap(), None);
 }
 
+#[test]
+fn what_the_user_has_seen_is_kept_and_only_grows() {
+    let mut conn = util::test_conn("milestones-seen");
+    let seen = |conn: &Connection| snapshot_fields(conn).unwrap()["milestonesSeen"].clone();
+    assert_eq!(seen(&conn), Value::Null, "never looked");
+    assert_eq!(mark_seen(&mut conn, &json!({ "milestones": [] })).unwrap(), json!([]));
+    assert_eq!(seen(&conn), json!([]), "looked, and there was nothing");
+
+    deliver(&conn, "codex", 1, 3, 0);
+    settle_from(&conn, catalog::builtin(), Moment::Payroll, 78);
+    let company = json!({ "id": "delivery-1", "agentId": null });
+    let member = json!({ "id": "member-delivery-1", "agentId": "codex" });
+    let first =
+        json!({ "milestones": [company, { "id": "delivery-10", "agentId": null }, { "id": "member-delivery-1", "agentId": "claude" }] });
+    assert_eq!(mark_seen(&mut conn, &first).unwrap(), json!([company]), "what was not reached is left out");
+    assert_eq!(mark_seen(&mut conn, &json!({ "milestones": [member, member] })).unwrap(), json!([company, member]), "added, once each");
+    assert_eq!(mark_seen(&mut conn, &json!({ "milestones": [] })).unwrap(), json!([company, member]), "nothing is unseen again");
+    assert_eq!(seen(&conn), json!([company, member]));
+
+    let too_many: Vec<&Value> = std::iter::repeat_n(&company, 5001).collect();
+    for body in [
+        json!({}),
+        json!([]),
+        json!({ "milestones": {} }),
+        json!({ "milestones": ["delivery-1"] }),
+        json!({ "milestones": [{ "agentId": null }] }),
+        json!({ "milestones": [{ "id": "delivery-1", "agentId": 3 }] }),
+        json!({ "milestones": [{ "id": "delivery-1", "agentId": "" }] }),
+        json!({ "milestones": too_many }),
+    ] {
+        let error = mark_seen(&mut conn, &body).unwrap_err();
+        assert_eq!((error.status.as_u16(), error.code), (400, Some("INVALID_MILESTONES_SEEN")));
+    }
+    assert_eq!(seen(&conn), json!([company, member]), "a refused request changes nothing");
+
+    // A row edited by hand: what can still be read is kept, the rest does not stop the user.
+    crate::repo::write_setting(&conn, "world:milestones-seen:v1", &json!([company, 5])).unwrap();
+    assert_eq!(mark_seen(&mut conn, &json!({ "milestones": [] })).unwrap(), json!([company]));
+}
+
 /// Working days until the treasury of the "normal user" (docs of block K6: six tier-2 deliveries a
 /// day, one tier-3 delivery without a rework a day) has paid for each of `items`, bought in this order.
 fn working_days(items: &[&str]) -> Vec<i64> {

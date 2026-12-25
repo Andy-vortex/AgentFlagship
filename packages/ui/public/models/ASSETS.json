@@ -3121,6 +3121,36 @@
     },
     "decor.wall-halloween.lavender": {
       "kind": "procedural"
+    },
+    "facility.print-corner.default": {
+      "kind": "procedural"
+    },
+    "facility.pet-corner.default": {
+      "kind": "procedural"
+    },
+    "facility.reading-corner.default": {
+      "kind": "procedural"
+    },
+    "facility.tea-room.default": {
+      "kind": "procedural"
+    },
+    "facility.nap-pods.default": {
+      "kind": "procedural"
+    },
+    "facility.music-corner.default": {
+      "kind": "procedural"
+    },
+    "facility.game-corner.default": {
+      "kind": "procedural"
+    },
+    "facility.gym-corner.default": {
+      "kind": "procedural"
+    },
+    "facility.rooftop-garden.default": {
+      "kind": "procedural"
+    },
+    "facility.front-desk.default": {
+      "kind": "procedural"
     }
   }
 }

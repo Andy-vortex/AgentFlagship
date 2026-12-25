@@ -32,6 +32,7 @@ pub mod memory;
 pub mod mention;
 pub mod orphans;
 pub mod parse;
+mod plan_gate;
 pub mod plan_json;
 pub mod plan_revise;
 pub mod planner;
@@ -58,13 +59,35 @@ pub mod worker_prompt;
 pub mod worker_tap;
 
 #[cfg(test)]
-mod local_run_tests;
+mod local_away_tests;
+#[cfg(test)]
+mod local_consent_tests;
+#[cfg(test)]
+mod local_guard_tests;
+#[cfg(test)]
+mod local_kept_tests;
+#[cfg(test)]
+mod local_left_tests;
+#[cfg(test)]
+pub(crate) mod local_publish_tests;
+#[cfg(test)]
+pub(crate) mod local_run_tests;
+#[cfg(test)]
+mod local_settle_tests;
 #[cfg(test)]
 mod local_turn_tests;
 #[cfg(test)]
+pub(crate) mod local_wait_tests;
+#[cfg(test)]
 mod plan_approval_tests;
 #[cfg(test)]
+mod plan_gate_fixture_tests;
+#[cfg(test)]
+mod plan_gate_tests;
+#[cfg(test)]
 mod recovery_matrix_tests;
+#[cfg(test)]
+mod recovery_questions_tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

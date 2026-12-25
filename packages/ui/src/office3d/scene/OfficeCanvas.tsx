@@ -9,16 +9,24 @@ import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
 import type { OfficeDecor } from '../logic/decor.ts';
 import type { Placement } from '../logic/furniture.ts';
+import type { DeskGear } from '../logic/gear.ts';
+import type { MemberPosition } from '../logic/positions.ts';
 import type { Quality } from '../logic/quality.ts';
 import type { Rect, TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
+import type { HabitId } from '../logic/habits.ts';
+import type { RoutineAct, RoutineProp } from '../logic/routine.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
 import { Confetti } from './Confetti';
+import { ChestBadges } from './ChestBadges';
 import { DetailDriver } from './DetailDriver';
 import { Lights } from './Lights';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
+import { Pets, type PetsProps } from './Pets';
 import { Room, type DeskView } from './Room';
+import { HabitTokens, RoutineProps } from './RoutineProps';
+import { SwingRide } from './SwingRide';
 import { WALL_H } from './instancing.ts';
 import { roomPalette, type RoomTheme } from './palette.ts';
 import { setRimLight } from './rimLight.ts';
@@ -31,6 +39,9 @@ export interface ScenePerson {
   working: boolean;
   /** Carries a folder to a colleague (logic/handoff.ts, block WU6). */
   carrying?: boolean;
+  /** What the body does where it is, and what is in the right hand for it (logic/routine.ts, block U8). */
+  act?: RoutineAct;
+  prop?: RoutineProp;
 }
 
 export interface OfficeCanvasProps {
@@ -39,6 +50,8 @@ export interface OfficeCanvasProps {
   desks: readonly DeskView[];
   pieces: ReadonlyArray<{ id: string; model: string; at: Placement; scale: number }>;
   light: LightState;
+  /** The little habit of each member (logic/habits.ts): one small thing on their desk. */
+  habits: ReadonlyMap<string, HabitId>;
   /** What is put up in the room, and the sky outside the windows (block U3). */
   decor: OfficeDecor;
   sky: SkyState;
@@ -60,6 +73,8 @@ export interface OfficeCanvasProps {
   onCameraReport?: (report: CameraReport) => void;
   /** Bumped by the view on any change or pointer activity: looping animations run for a while after it. */
   activityToken: string;
+  /** Position badges to wear on the chest, by member id. */
+  positions: ReadonlyMap<string, MemberPosition>;
   /** Confetti over this part of the floor (block U17); null: none. */
   confetti?: { seed: number; area: Bounds } | null;
   onConfettiDone?: () => void;
@@ -72,6 +87,12 @@ export interface OfficeCanvasProps {
   onFrameTiming: (averageMs: number) => void;
   /** The door leaf stands open (hooks/useIdleMotion: somebody comes in or goes out; block WU6b). */
   doorOpen?: boolean;
+  /** The members' own desk equipment (block U12c). */
+  gear?: ReadonlyMap<string, DeskGear>;
+  /** Who has which executive office (L6). */
+  offices?: ReadonlyMap<string, number>;
+  /** The company's pets (block U9); absent: none. */
+  pets?: PetsProps;
 }
 
 /** Looping animations (breathing, sitting) keep running this long after the last change, then rest. */
@@ -435,11 +456,16 @@ function SceneRoot(props: OfficeCanvasProps) {
   return (
     <SceneContext.Provider value={runtime}>
       <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} lampColor={props.decor.light?.lamp} />
-      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
+      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} gear={props.gear} offices={props.offices} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
+      {props.pets && <Pets {...props.pets} />}
+      <ChestBadges people={props.people} positions={props.positions} />
+      <RoutineProps people={props.people} />
+      <SwingRide places={props.plan.facilities} />
+      <HabitTokens desks={props.desks} habits={props.habits} evening={props.light.lamps > 0.5} />
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
