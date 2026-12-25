@@ -11,6 +11,7 @@ use super::delivery::{self, Reason, Verdict};
 use super::git_run::RunIntegration;
 use super::managed::{Run, get_thread, persist, persist_logged};
 use super::review::{self, ReviewInput};
+use super::stopping::{self, Late};
 use super::text::js_head;
 use crate::local::publish::{self, Landing};
 use crate::local::settle;
@@ -40,17 +41,80 @@ pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunI
     persist_logged(state, run, "PUBLISHING").await;
     let mut stored = run.snapshot("PUBLISHING", None);
     stored["runId"] = json!(run.run_id);
-    let (phase, record) = match publish::land(state, integration, &stored, false, || run.aborted()).await {
+    // Taken with the project's lock in hand, as the last thing before the folder is touched: from there a
+    // stop waits for the outcome instead of being promised.
+    let begun: Mutex<Option<stopping::Landing>> = Mutex::new(None);
+    let stopped = || {
+        if run.aborted() {
+            return true;
+        }
+        let landing = run.stops.begin_landing();
+        let refused = landing.is_none();
+        *begun.lock().unwrap_or_else(|p| p.into_inner()) = landing;
+        refused
+    };
+    let landing = publish::land(state, integration, &stored, false, stopped).await;
+    // Files are in the folder, even when the copy did not follow.
+    let landed = matches!(&landing, Landing::Done(r) | Landing::Waiting(r) if r["state"] == "written");
+    let cancelled = match begun.into_inner().unwrap_or_else(|p| p.into_inner()) {
+        Some(begun) => begun.done(landed),
+        None => run.stops.stopped(),
+    };
+    let (mut phase, mut record) = match landing {
         Landing::Done(record) => ("PUBLISHED", record),
         Landing::Waiting(record) if record["state"] == "stopped" => ("INTERRUPTED", record),
         Landing::Waiting(record) => ("REVIEWED", record),
     };
-    // Cancelled while it was written. A kernel that shuts down stops too, but takes nothing back.
-    let cancelled = run.aborted() && !state.orchestrator.shutting_down();
-    let record = if cancelled { settle::cancelled(record) } else { record };
-    let told = format!("主控验收通过。{}", record["message"].as_str().unwrap_or_default());
+    if cancelled {
+        (phase, record) = ("INTERRUPTED", settle::cancelled(record));
+        run.cancelled = true;
+    }
+    let mut told = format!("主控验收通过。{}", record["message"].as_str().unwrap_or_default());
+    if landed && stop_missed(state, run) {
+        told.push_str(&format!("你点停止的时候，{}", Late::Written.told()));
+    }
     run.evidence.insert("writeBack".into(), record);
     (phase, told)
+}
+
+/// Whether the user's stop came after the result had begun to land. (A kernel that shuts down aborts too.)
+fn stop_missed(state: &Shared, run: &Run) -> bool {
+    run.aborted() && !state.orchestrator.shutting_down()
+}
+
+/// The end of a passed run on a Git project that may merge by itself: phase, whether the candidate is
+/// kept, and what the user is told.
+pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegration, sha: &str) -> (&'static str, bool, String) {
+    // The last look: from here a stop waits for the outcome instead of being promised.
+    let Some(landing) = run.stops.begin_landing() else { return ("INTERRUPTED", true, "本轮已取消，未合入。".into()) };
+    run.evidence.insert("publishIntent".into(), json!(sha));
+    persist_logged(state, run, "PUBLISHING").await;
+    let (merged, note) = integration.publish(sha).await;
+    // A merge that was carried out and could not be confirmed is not "stopped" either.
+    let landed = if merged { Some(true) } else { integration.target_is_at(sha).await };
+    let Some(landed) = landed else {
+        landing.unsure();
+        return ("REVIEWED", true, format!("主控验收通过，但没能确认有没有合入，请看一下项目里的文件。{}", note.unwrap_or_default()));
+    };
+    if landing.done(landed) {
+        run.cancelled = true;
+        return ("INTERRUPTED", true, format!("本轮已取消，未合入。{}", note.unwrap_or_default()));
+    }
+    if !landed {
+        return ("REVIEWED", true, format!("主控验收通过，尚未合入。{}", note.unwrap_or_default()));
+    }
+    // In the project, whatever failed after it (a hook of the project that takes too long, say).
+    let mut told = if merged {
+        "主控验收通过，已合入目标工作区。"
+    } else {
+        "主控验收通过，已合入目标工作区，但合并之后的步骤没有做完。"
+    }
+    .to_string();
+    if stop_missed(state, run) {
+        told.push_str(&format!("你点停止的时候，{}", Late::Merged.told()));
+    }
+    told.push_str(&note.unwrap_or_default());
+    ("PUBLISHED", false, told)
 }
 
 /// Who gives the supervisor's verdict.
@@ -549,16 +613,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         (phase, result) = write_back(state, run, &integration).await;
         keep = phase != "PUBLISHED";
     } else if reviewed && run.allow_auto_publish {
-        run.evidence.insert("publishIntent".into(), json!(sha));
-        persist_logged(state, run, "PUBLISHING").await;
-        let (merged, note) = integration.publish(sha).await;
-        phase = if merged { "PUBLISHED" } else { "REVIEWED" };
-        keep = !merged;
-        result = if merged {
-            "主控验收通过，已合入目标工作区。".into()
-        } else {
-            format!("主控验收通过，尚未合入。{}", note.unwrap_or_default())
-        };
+        (phase, keep, result) = merge(state, run, &integration, sha).await;
     } else if reviewed {
         phase = "REVIEWED";
         result = if is_local(run) && run.evidence.get("resumed") == Some(&json!(true)) {
@@ -680,6 +735,7 @@ mod tests {
             abort,
             candidate_sha: String::new(),
             disable_prerequisites: false,
+            stops: Arc::default(),
         }
     }
 

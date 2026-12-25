@@ -282,6 +282,7 @@ impl Gate {
             abort,
             candidate_sha: sha.clone(),
             disable_prerequisites: false,
+            stops: Arc::default(),
         };
         let events = state.hub.tap_for_test();
         Gate {
