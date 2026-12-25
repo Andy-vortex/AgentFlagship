@@ -237,14 +237,34 @@ async fn a_position_that_goes_stays_for_those_who_do_not_move() {
         import(&state, 3, file, accept(&["codex"])).await;
         assert_eq!(stored(&state).await.0, pays(&[("甲", 100)]), "{name}");
     }
-    // It cannot stay beside a new one of the same name: nothing is stored, and the user is told what to do.
+    // It cannot stay beside another one that has its name now: nothing is stored, and the user is told what to do.
     let (_dir, state) = office("org-pay-name", &before).await;
-    let twin = file(&[(A, "甲", 100), (C, "乙", 100)], &[("claude", Some(C)), ("codex", Some(C)), ("gemini", Some(A))]);
+    let twin = file(&[(A, "乙", 100)], &[("claude", Some(A)), ("codex", Some(A)), ("gemini", Some(A))]);
     let (status, answer, _) = import(&state, 2, &twin, accept(&["claude"])).await;
     assert_eq!((status, &answer["path"]), (StatusCode::BAD_REQUEST, &json!("acceptPay")));
     assert_eq!(stored(&state).await.0, pays(&[("甲", 100), ("乙", 150)]));
     assert_eq!(import(&state, 2, &twin, accept(&["claude", "codex"])).await.0, StatusCode::OK);
-    assert_eq!(stored(&state).await.0, pays(&[("甲", 100), ("乙", 100)]));
+    assert_eq!(stored(&state).await.0, pays(&[("乙", 100)]));
+}
+
+// A position that is gone and back under another id, by its name, is the same one: it keeps its multiplier
+// unless its row is ticked, and who held it is not somebody who moves.
+#[tokio::test]
+async fn a_position_made_anew_under_its_name_keeps_its_multiplier() {
+    let before = file(&[(A, "甲", 100), (B, "caf\u{e9}", 150)], &[("claude", Some(B)), ("codex", Some(B)), ("gemini", Some(A))]);
+    let next = file(&[(A, "甲", 100), (C, " cafe\u{301} ", 100)], &[("claude", Some(C)), ("codex", Some(A)), ("gemini", Some(A))]);
+    for (ticks, left, codex) in [(&[] as &[&str], 150, C), (&[C], 100, C), (&["codex"], 150, A), (&[C, "codex"], 100, A)] {
+        let (_dir, state) = office("org-pay-anew", &before).await;
+        let listed = check(&state, &next).await["pay"].clone();
+        assert_eq!(
+            listed.as_array().unwrap().iter().map(|r| json!([r["id"], r["change"], r["before"], r["after"]])).collect::<Vec<_>>(),
+            [json!([C, "changed", 150, 100]), json!(["codex", "changed", 150, 100])],
+        );
+        let (status, answer, _) = import(&state, 2, &next, accept(ticks)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let held = holds(&[("claude", Some(C)), ("codex", Some(codex)), ("gemini", Some(A))]);
+        assert_eq!(stored(&state).await, (pays(&[("甲", 100), ("caf\u{e9}", left)]), held), "{ticks:?}");
+    }
 }
 
 // A move counts with what the new position really pays afterwards, which hangs on that one's own row.
@@ -282,13 +302,21 @@ impl Random {
         if ids.is_empty() {
             ids.push(0);
         }
-        let ids: Vec<String> = ids.into_iter().map(|i| format!("pos_{i:016x}")).collect();
-        let positions: Vec<(&str, &str, i64)> = ids.iter().map(|id| (id.as_str(), &id[14..], [50, 100, 100, 200][self.below(4)])).collect();
+        // Now and then one that was deleted and made anew: another id, the same name (the last digits).
+        let ids: Vec<String> = ids.into_iter().map(|i| format!("pos_{:014x}{i:02x}", usize::from(self.below(4) == 0))).collect();
+        let positions: Vec<(&str, &str, i64)> = ids.iter().map(|id| (id.as_str(), &id[18..], [50, 100, 100, 200][self.below(4)])).collect();
         let names: Vec<String> = (0..8).filter(|_| self.below(4) > 0).map(|i| format!("m{i}")).collect();
         let members: Vec<(&str, Option<&str>)> =
             names.iter().map(|m| (m.as_str(), (self.below(4) > 0).then(|| ids[self.below(ids.len())].as_str()))).collect();
         draft(&file(&positions, &members))
     }
+}
+
+/// The stored position that `id` of the file is: by id, else by name when its own id is gone.
+fn same(old: &Draft, file: &Draft, id: &str) -> String {
+    let name = |org: &Draft| org.positions.iter().find(|p| p.id == id).map(|p| p.name.clone());
+    let gone = |p: &&super::model::Position| Some(&p.name) == name(file).as_ref() && file.positions.iter().all(|n| n.id != p.id);
+    if name(old).is_some() { id.to_owned() } else { old.positions.iter().find(gone).map_or(id.to_owned(), |p| p.id.clone()) }
 }
 
 // Whatever is stored, in the file and ticked: no multiplier changes that was not accepted.
@@ -299,7 +327,7 @@ fn no_multiplier_changes_unless_it_was_accepted() {
         org.positions.iter().find(|p| Some(p.id.as_str()) == id).map_or(USUAL_PCT, |p| p.pay_multiplier_pct)
     };
     let held = |org: &Draft, id: &str| org.members.iter().find(|m| m.agent_id == id).and_then(|m| m.position_id.clone());
-    let mut kept = 0;
+    let (mut kept, mut anew) = (0, 0);
     for round in 0..2000 {
         let (old, file) = (random.org(), random.org());
         let all: Vec<Row> = rows(&old, &file).into_iter().map(|c| c.row).collect();
@@ -307,15 +335,17 @@ fn no_multiplier_changes_unless_it_was_accepted() {
         let accepted: Vec<Row> = all.iter().filter(|_| random.below(2) == 1).cloned().collect();
         let next = settle(&old, file.clone(), &accepted).unwrap();
         for p in &next.positions {
-            let wanted = if accepted.contains(&row(Subject::Position, &p.id)) { &file } else { &old };
-            assert_eq!(p.pay_multiplier_pct, pct(wanted, Some(&p.id)), "round {round}: {}", p.id);
+            let was = same(&old, &next, &p.id);
+            anew += usize::from(was != p.id);
+            let wanted = if accepted.contains(&row(Subject::Position, &p.id)) { pct(&file, Some(&p.id)) } else { pct(&old, Some(&was)) };
+            assert_eq!(p.pay_multiplier_pct, wanted, "round {round}: {}", p.id);
         }
         for i in 0..8 {
             let id = format!("m{i}");
             let (was, is) = (held(&old, &id), held(&next, &id));
             if accepted.contains(&row(Subject::Member, &id)) {
                 assert_eq!(is, held(&file, &id), "round {round}: {id}");
-            } else if was != is {
+            } else if was != is && is.as_deref().map(|id| same(&old, &next, id)) != was {
                 assert_eq!(pct(&old, was.as_deref()), pct(&next, is.as_deref()), "round {round}: {id}");
             } else if was != held(&file, &id) {
                 kept += 1;
@@ -329,7 +359,7 @@ fn no_multiplier_changes_unless_it_was_accepted() {
             .collect();
         assert!(fields.iter().all(|f| f["field"] == "payMultiplierPct" || f["field"] == "positionId"), "round {round}: {fields:?}");
     }
-    assert!(kept > 100, "{kept}");
+    assert!(kept > 100 && anew > 100, "{kept} {anew}");
 }
 
 /// What is stored and what is in the file, for each of the cases below.
@@ -350,6 +380,7 @@ fn page_pairs() -> Vec<(Draft, Draft)> {
 /// What the page has to say of an import, worked out from what the kernel stores: for `CASES` pairs of
 /// organizations and every set of ticks, how many positions and which members earn another multiplier
 /// afterwards, and which rows of members (by place in `pay`) hold the position of the file.
+/// `old` and `file` are what the page works the same out from for a template (`payRows`, `settlePay`).
 fn page_cases() -> String {
     let pct = |org: &Draft, id: Option<&str>| {
         org.positions.iter().find(|p| Some(p.id.as_str()) == id).map_or(USUAL_PCT, |p| p.pay_multiplier_pct)
@@ -374,16 +405,23 @@ fn page_cases() -> String {
                     .collect();
                 json!({
                     "accept": accepted, "members": members, "moved": moved,
-                    "positions": next.positions.iter().filter(|p| p.pay_multiplier_pct != pct(&old, Some(&p.id))).count()
+                    "positions": next.positions.iter().filter(|p| p.pay_multiplier_pct != pct(&old, Some(&same(&old, &file, &p.id)))).count()
                 })
             })
             .collect();
-        cases.push(json!({ "pay": found.iter().map(|c| &c.json).collect::<Vec<_>>(), "results": results }).to_string());
+        let short = |org: &Draft| {
+            json!({
+                "positions": org.positions.iter().map(|p| json!([p.id, p.name, p.pay_multiplier_pct])).collect::<Vec<_>>(),
+                "members": org.members.iter().map(|m| json!([m.agent_id, m.position_id])).collect::<Vec<_>>()
+            })
+        };
+        let pay: Vec<&Value> = found.iter().map(|c| &c.json).collect();
+        cases.push(json!({ "old": short(&old), "file": short(&file), "pay": pay, "results": results }).to_string());
     }
     format!("[\n{}\n]\n", cases.join(",\n"))
 }
 
-// packages/ui/test/org-import-pay.test.ts holds the sentence above 「确认导入」 against this file.
+// packages/ui/test/org-import-pay.test.ts holds the sentence above 「确认导入」 against this file, org-preset-pay.test.ts a template.
 #[test]
 fn the_page_is_tested_against_what_the_kernel_stores() {
     let cases = page_cases();

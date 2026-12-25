@@ -327,7 +327,20 @@ export interface PutOrgRequest {
    * template or an import never brings it along. While nothing applies positions it is always 409 ORG_NOT_READY.
    */
   acknowledge?: OrgDiagnosticCode[];
+  /**
+   * The stored positions whose salary multiplier this request changes: exactly those, each with the multiplier stored now
+   * and the one it gets. Otherwise 409 ORG_PAY_NOT_CONFIRMED with OrgPayDifference[] and nothing is stored. A client puts a
+   * row here only after the user said yes to it. A stored position is the one of the same id; when that id is gone, the new
+   * one of its name (compared as names are, after trimming and NFC): deleting and adding it again is no way around. Any
+   * other new position may have any multiplier and is not listed.
+   */
+  payChanges?: OrgPayConfirmation[];
 }
+
+/** One row of PutOrgRequest.payChanges; percent. `positionId` is the id in the request. Named twice: 400 INVALID_ORG. */
+export interface OrgPayConfirmation { positionId: string; from: number; to: number }
+/** Body detail `payDifferences` of 409 ORG_PAY_NOT_CONFIRMED: every stored multiplier the refused request would have changed. */
+export interface OrgPayDifference { positionId: string; name: string; stored: number; requested: number }
 
 export const ORG_EXPORT_FORMAT = 'agentflagship-org-v1';
 /** Export and import file (≤ ORG_LIMITS.exportBytes, unknown and repeated fields refused). Never carries enforced, revision or timestamps. */
@@ -468,6 +481,7 @@ export const ORG_ERROR_CODES = [
   'INVALID_ORG',               // 400, with `path` (the field)
   'REVISION_CONFLICT',         // 409
   'ORG_NOT_READY',             // 409, enforcing with unacknowledged error diagnostics
+  'ORG_PAY_NOT_CONFIRMED',     // 409, with `payDifferences`: a stored salary multiplier would change without its row in `payChanges`
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id
   'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again
   'ORG_NO_WORKERS',            // 409, plan/revise when no member may be given a task of the plan

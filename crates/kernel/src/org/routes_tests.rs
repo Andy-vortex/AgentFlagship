@@ -452,3 +452,148 @@ async fn a_change_while_enforced_needs_its_new_findings_acknowledged() {
     off["members"] = json!([staff("claude"), staff("codex")]);
     assert_eq!(put(&state, &off, true).await.0, StatusCode::OK);
 }
+
+/// `[{ positionId, from, to }]`.
+fn rows(list: &[(&str, i64, i64)]) -> Value {
+    json!(list.iter().map(|(id, from, to)| json!({ "positionId": id, "from": from, "to": to })).collect::<Vec<_>>())
+}
+
+// OT1: this is about money, so the kernel does not leave it to a page. The multiplier of a stored position
+// changes only with a row that says from what to what; anything else is refused with what is true.
+#[tokio::test]
+async fn a_stored_multiplier_changes_only_with_its_row() {
+    const ANEW: &str = "pos_00000000000000aa";
+    let (_dir, state) = test_state("org-pay-guard");
+    let mut start = request(&state).await;
+    assert_eq!((&start["positions"][2]["id"], &start["positions"][2]["name"]), (&json!("pos.director"), &json!("总监")));
+    start["positions"][2]["payMultiplierPct"] = json!(150);
+    start["payChanges"] = rows(&[("pos.director", 100, 150)]);
+    let (status, answer, _) = put(&state, &start, ENFORCEABLE).await;
+    assert_eq!((status, &answer["positions"][2]["payMultiplierPct"]), (StatusCode::OK, &json!(150)), "{answer}");
+
+    let good = request(&state).await;
+    let before = stored(&state).await;
+    type Change = fn(&mut Value);
+    let less: Change = |b| b["positions"][2]["payMultiplierPct"] = json!(100);
+    let anew: Change = |b| {
+        b["positions"][2]["id"] = json!(ANEW);
+        b["positions"][2]["name"] = json!(" 总监 ");
+        b["positions"][2]["payMultiplierPct"] = json!(100);
+    };
+    let same: Change = |_| {};
+    let one = |id: &str| json!([{ "positionId": id, "name": "总监", "stored": 150, "requested": 100 }]);
+    let refused: [(&str, Change, Option<Value>, Value); 9] = [
+        ("no list", less, None, one("pos.director")),
+        ("an empty list", less, Some(rows(&[])), one("pos.director")),
+        ("not what is stored", less, Some(rows(&[("pos.director", 200, 100)])), one("pos.director")),
+        ("not what is asked for", less, Some(rows(&[("pos.director", 150, 120)])), one("pos.director")),
+        ("another position", less, Some(rows(&[("pos.staff", 150, 100)])), one("pos.director")),
+        ("a row too many", less, Some(rows(&[("pos.director", 150, 100), ("pos.staff", 100, 100)])), one("pos.director")),
+        ("made anew under its name", anew, None, one(ANEW)),
+        ("made anew, the row of the old one", anew, Some(rows(&[("pos.director", 150, 100)])), one(ANEW)),
+        ("a row and no change", same, Some(rows(&[("pos.director", 150, 100)])), json!([])),
+    ];
+    for (what, change, said, differences) in refused {
+        let mut body = good.clone();
+        // Something else in the same request is not stored either.
+        body["positions"][0]["name"] = json!("老板");
+        change(&mut body);
+        if let Some(said) = said {
+            body["payChanges"] = said;
+        }
+        let (status, answer, event) = put(&state, &body, ENFORCEABLE).await;
+        assert_eq!((status, &answer["code"]), (StatusCode::CONFLICT, &json!("ORG_PAY_NOT_CONFIRMED")), "{what}: {answer}");
+        assert_eq!((&answer["payDifferences"], event), (&differences, None), "{what}");
+        assert_eq!(stored(&state).await, before, "{what}");
+    }
+    for (path, said) in [
+        ("payChanges", Value::Null),
+        ("payChanges[0]", json!([{ "positionId": "pos.director", "from": 150 }])),
+        ("payChanges[0]", json!([{ "positionId": "pos.director", "from": 150, "to": 100, "all": true }])),
+        ("payChanges[1]", rows(&[("pos.director", 150, 100), ("pos.director", 150, 100)])),
+    ] {
+        let mut body = good.clone();
+        less(&mut body);
+        body["payChanges"] = said;
+        let (status, answer, _) = put(&state, &body, ENFORCEABLE).await;
+        assert_eq!((status, &answer["code"], &answer["path"]), (StatusCode::BAD_REQUEST, &json!("INVALID_ORG"), &json!(path)), "{answer}");
+    }
+
+    // The right row, for a position made anew too; none for a new position or for one that keeps its multiplier.
+    let mut body = good.clone();
+    body["positions"][2]["name"] = json!("主管");
+    body["positions"].as_array_mut().unwrap().push(json!(null));
+    body["positions"][5] = good["positions"][4].clone();
+    (body["positions"][5]["id"], body["positions"][5]["name"]) = (json!("pos_00000000000000bb"), json!("总监"));
+    (body["positions"][5]["payMultiplierPct"], body["positions"][5]["sortOrder"]) = (json!(300), json!(9));
+    let (status, answer, _) = put(&state, &body, ENFORCEABLE).await;
+    assert_eq!(status, StatusCode::OK, "the director is still there under another name, so this one is new: {answer}");
+    let mut body = good;
+    anew(&mut body);
+    body["revision"] = json!(3);
+    body["positions"][2]["name"] = json!("主管");
+    body["payChanges"] = rows(&[(ANEW, 150, 100)]);
+    let (status, answer, _) = put(&state, &body, ENFORCEABLE).await;
+    assert_eq!((status, &answer["positions"][2]["payMultiplierPct"]), (StatusCode::OK, &json!(100)), "{answer}");
+}
+
+// Whatever a request without a list does to the positions, no stored one pays another multiplier afterwards;
+// and one with the list the refusal gave is stored.
+#[tokio::test]
+async fn no_request_without_a_list_changes_a_stored_multiplier() {
+    let (_dir, state) = test_state("org-pay-random");
+    let mut seed = 0x5eed_1226_u64;
+    let mut below = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % n as u64).unwrap()
+    };
+    let (mut refused, mut saved, mut anew) = (0, 0, 0);
+    for round in 0..600 {
+        let before = stored(&state).await;
+        let mut body = request(&state).await;
+        let positions = body["positions"].as_array_mut().unwrap();
+        for step in 0..=below(3) {
+            let at = below(positions.len());
+            let fresh = json!(format!("pos_{:016x}", round * 8 + step));
+            match below(5) {
+                0 if positions.len() > 2 => drop(positions.remove(at)),
+                1 if positions.len() < 12 => {
+                    let mut position = positions[at].clone();
+                    (position["id"], position["name"]) = (fresh, json!(format!("新{round}-{step}")));
+                    position["payMultiplierPct"] = json!(50 + below(251));
+                    positions.push(position);
+                }
+                2 => positions[at]["name"] = json!(format!("改{round}-{step}")),
+                3 => positions[at]["id"] = fresh,
+                _ => positions[at]["payMultiplierPct"] = json!([100, 150, 200][below(3)]),
+            }
+        }
+        // A position is the stored one of its id, or else of its name if that one's id is gone.
+        let wanted = body["positions"].as_array().unwrap().clone();
+        let stored_pct = |p: &Value| {
+            let old = &before.draft.positions;
+            let by_id = old.iter().find(|o| p["id"] == json!(o.id));
+            let by_name = || old.iter().find(|o| p["name"] == json!(o.name) && wanted.iter().all(|w| w["id"] != json!(o.id)));
+            by_id.or_else(by_name).map(|o| o.pay_multiplier_pct)
+        };
+        let changes = wanted.iter().any(|p| stored_pct(p).is_some_and(|pct| p["payMultiplierPct"] != json!(pct)));
+        anew +=
+            usize::from(wanted.iter().any(|p| stored_pct(p).is_some() && before.draft.positions.iter().all(|o| p["id"] != json!(o.id))));
+        let (status, answer, _) = put(&state, &body, ENFORCEABLE).await;
+        assert_eq!(status, if changes { StatusCode::CONFLICT } else { StatusCode::OK }, "round {round}: {answer}");
+        if !changes {
+            saved += 1;
+            continue;
+        }
+        refused += 1;
+        assert_eq!(stored(&state).await, before, "round {round}");
+        let told = answer["payDifferences"].as_array().unwrap();
+        body["payChanges"] =
+            told.iter().map(|d| json!({ "positionId": d["positionId"], "from": d["stored"], "to": d["requested"] })).collect();
+        let (status, answer, _) = put(&state, &body, ENFORCEABLE).await;
+        assert_eq!(status, StatusCode::OK, "round {round}: {answer}");
+    }
+    assert!(refused > 100 && saved > 100 && anew > 50, "{refused} {saved} {anew}");
+}

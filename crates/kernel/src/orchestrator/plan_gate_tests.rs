@@ -120,7 +120,9 @@ async fn a_plan_waits_until_its_members_were_told() {
         }
         drop(turn);
     };
-    let (ended, ()) = tokio::join!(o.say(GOAL), watch);
+    // Only against a test that hangs: an event that does not come, or a plan that waits for itself.
+    let both = async { tokio::join!(o.say(GOAL), watch) };
+    let (ended, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), both).await.expect("the plan or its events do not come");
     ended.unwrap();
     let events = o.events();
     let card = events.iter().position(|e| e["message"]["type"] == "PLAN_APPROVAL_CARD").unwrap();

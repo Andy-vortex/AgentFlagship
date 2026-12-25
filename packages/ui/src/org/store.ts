@@ -2,7 +2,7 @@
 // (components/org) and the 3D office (office3d/logic/positions.ts). Never optimistic: a change shows as
 // saved only after the local service answered.
 import { create } from 'zustand';
-import type { OrgCheckResponse, OrgDiagnostic, OrgPayRow, OrgPreset, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
+import type { OrgCheckResponse, OrgDiagnostic, OrgPayDifference, OrgPayRow, OrgPreset, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
 import type { KernelError } from '../api/errors.ts';
 import { getOrgAdapter, type OrgApiError, type OrgResult } from './api.ts';
 
@@ -15,6 +15,8 @@ export type OrgSaveOutcome =
   | { ok: false; reason: 'conflict' }
   /** Enforcing was refused: these findings are not acknowledged. */
   | { ok: false; reason: 'notReady'; diagnostics: OrgDiagnostic[] }
+  /** A saved salary multiplier would have changed without the user's yes; the store holds the newest. */
+  | { ok: false; reason: 'payNotConfirmed'; differences: OrgPayDifference[] }
   | { ok: false; reason: 'unavailable' }
   /** `path`: the refused field of the request, when the kernel named one. */
   | { ok: false; reason: 'failed'; error: KernelError; path?: string };
@@ -68,6 +70,10 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
     if (error.code === 'ORG_NOT_READY') {
       if (!error.diagnostics) await get().load();
       return { ok: false, reason: 'notReady', diagnostics: error.diagnostics ?? get().org?.diagnostics ?? [] };
+    }
+    if (error.code === 'ORG_PAY_NOT_CONFIRMED') {
+      await get().load();
+      return { ok: false, reason: 'payNotConfirmed', differences: error.payDifferences ?? [] };
     }
     return { ok: false, reason: 'failed', error: error.error, ...(error.path ? { path: error.path } : {}) };
   };
