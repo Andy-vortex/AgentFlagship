@@ -305,6 +305,11 @@ async fn reconcile_local(state: &Shared, run: &Value) -> Result<(), String> {
     if record["state"] != "written" || !(landing || run["phase"] == "PUBLISHED") || run["settled"] == true && !landing {
         return Ok(());
     }
+    // Undone before the end of the run was recorded: the copy is past the result, and nothing is brought in again.
+    if run["phase"] == "PUBLISHED" && record["undo"]["state"] == "undone" {
+        settle(state, run, s(record, "message")).await;
+        return Ok(());
+    }
     if verify_landed(state, run).await.is_err() {
         let base = Base {
             workspace: s(run, "workspace").into(),

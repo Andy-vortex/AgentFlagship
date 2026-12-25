@@ -13,6 +13,7 @@ use super::local_publish_tests::{RUN, contents, read, three};
 use super::local_run_tests::{Fixture, git};
 use super::wrap_up::{At, Pause};
 use super::{batch_review, delivery, finish, recovery_ops, runs};
+use crate::local::work;
 
 /// Who starts the write-back: the end of a run the user approved, or their click in the recovery list.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,7 +100,10 @@ impl Fixture {
         assert_eq!((&run["phase"], &run["settled"]), (&json!("PUBLISHED"), &json!(true)), "{label}: {run}");
         assert_eq!(run["writeBack"]["undo"]["state"], "undone", "{label}: the run forgot the undo: {run}");
         assert_eq!(delivery::live(&run).await["writeBack"]["undoAvailable"], false, "{label}");
-        assert_eq!(read(self.mirror.join("说明.txt")), "第一版\r\n", "{label}: the copy did not follow");
+        // As before the next dispatch: a commit the undo could not make in the copy is made up for here.
+        let hold = work::hold(&self.state, run["workspaceKey"].as_str().unwrap()).await.unwrap().unwrap();
+        hold.sync(&self.state).await.unwrap();
+        assert_eq!(read(self.mirror.join("说明.txt")), "第一版\r\n", "{label}: the next run would not start from the folder");
     }
 }
 
@@ -154,6 +158,24 @@ async fn an_undo_while_the_candidate_is_put_away_is_not_forgotten_by_the_end_of_
         assert!(!PathBuf::from(run["candidatePath"].as_str().unwrap()).exists(), "{by:?}: the candidate was left");
         over(f).await;
     }
+}
+
+// The kernel stops after the undo and before the end of the run is over: the next start ends the run, and
+// neither writes the result a second time nor offers it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_between_the_undo_and_the_end_of_the_run_leaves_it_undone() {
+    let f = Arc::new(Fixture::new("wu1-stopped").await);
+    let before = contents(&f.user);
+    let (end, pause, seen) = f.offered(By::Plan, At::PutAway).await;
+    f.undo_seen(&seen).await.unwrap();
+    end.abort();
+    assert!(end.await.unwrap_err().is_cancelled());
+    drop(pause);
+    f.restart().await;
+    assert_eq!(contents(&f.user), before);
+    f.is_undone("restarted").await;
+    assert_eq!(f.undo_seen(&seen).await.unwrap()["duplicate"], true);
+    Arc::into_inner(f).unwrap().end().await;
 }
 
 // Not only undos: a run that was turned down is ended by the user while its candidate is put away, and
