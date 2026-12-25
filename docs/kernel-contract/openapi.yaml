@@ -3355,6 +3355,51 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/plan/{planId}/card":
+    get:
+      operationId: "getApiSessionsIdPlanPlanIdCard"
+      x-kernel: "rust-only"
+      description: "What the card of a plan that waits for the user has to tell beside the plan, and the digest of it all, which its approval brings back. 409 when the plan does not wait any more."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "planId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "messageId"
+          in: "query"
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PlanCardShown"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/plan/{planId}/dispatch-preview":
     get:
       operationId: "getApiSessionsIdPlanPlanIdDispatchPreview"
@@ -3509,6 +3554,16 @@ paths:
             "application/json":
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SHOWN_CHANGED"
+                  - "SHOWN_MISSING"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/plan/cancel":
@@ -3838,6 +3893,8 @@ paths:
                   - "WRITEBACK_CONFLICT"
                   - "WRITEBACK_FILE_BUSY"
                   - "WRITEBACK_FAILED"
+                  - "SHOWN_CHANGED"
+                  - "SHOWN_MISSING"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/stop-all":
@@ -8067,6 +8124,60 @@ components:
         - "row"
         - "rotation"
         - "revision"
+    PlanCardShown:
+      type: "object"
+      properties:
+        digest:
+          type: "string"
+          description: "No meaning to a client."
+        kind:
+          enum:
+            - "git"
+            - "localFolder"
+            - "unsupported"
+        project:
+          anyOf:
+            - type: "object"
+              properties:
+                id:
+                  type: "string"
+                path:
+                  type: "string"
+              required:
+                - "id"
+                - "path"
+            - type: "null"
+        volume:
+          type: "object"
+          properties:
+            writeBack:
+              enum:
+                - "unknown"
+                - "yes"
+                - "no"
+            fileSystem:
+              anyOf:
+                - type: "string"
+                - type: "null"
+          required:
+            - "writeBack"
+            - "fileSystem"
+        cost:
+          type: "object"
+          properties:
+            workerConcurrency:
+              type: "number"
+          required:
+            - "workerConcurrency"
+        limits:
+          type: "null"
+      required:
+        - "digest"
+        - "kind"
+        - "project"
+        - "volume"
+        - "cost"
+        - "limits"
     PlanApproveRequest:
       type: "object"
       properties:
@@ -8085,6 +8196,9 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/ProposedTask"
+        shown:
+          type: "string"
+          description: "`digest` of the card the user said yes to (`GET /api/sessions/{id}/plan/{planId}/card`), brought back untouched. Without it, or when it is not what holds now, nothing is approved."
       required:
         - "planId"
     PlanCancelRequest:
@@ -8922,6 +9036,9 @@ components:
           const: "localFolder"
         writeBack:
           $ref: "#/components/schemas/WriteBack"
+        shown:
+          type: "string"
+          description: "Only for a result that can be written into the user's folder: the digest a `publish` or `overwrite` brings back."
       required:
         - "sessionId"
         - "workspace"
@@ -8955,6 +9072,9 @@ components:
           type: "string"
         agentId:
           type: "string"
+        shown:
+          type: "string"
+          description: "Required with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown`, brought back untouched."
       required:
         - "action"
         - "revision"
@@ -9278,6 +9398,9 @@ components:
             - "medium"
             - "high"
             - "auto"
+        shown:
+          type: "string"
+          description: "`digest` of the one plan card that waits, for a message that approves it (\"确认方案\"). Without it such a message approves nothing."
       required:
         - "content"
     SessionDetail:

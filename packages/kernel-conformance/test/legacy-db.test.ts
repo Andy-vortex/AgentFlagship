@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { packageDir, repoRoot } from '../src/contract.js';
-import { kernelLogTail, killLeftoverStubs, until, type Script, type StubCall } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, killLeftoverStubs, until, type Script, type StubCall } from '../src/flow.js';
 import { kernelFeatures, kernelStartedIn, startKernel, type Kernel, type StartOptions } from '../src/kernel.js';
 import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, LOCAL_TABLES, ORG_OBJECTS, ORG_TABLES, RUST_ONLY_STEPS, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES, WORLD_V9_OBJECTS, WORLD_V9_TABLES } from '../src/world-db.js';
 
@@ -600,7 +600,7 @@ async function receipt(kernel: Kernel, sessionId: string, runId: string): Promis
 const shape = (p: Preview) => ({ runId: p.runId, phase: p.phase, actions: [...p.actions].sort(), tasks: p.tasks.map(t => [t.id, t.status]) });
 
 async function approve(kernel: Kernel, run: RunSession): Promise<void> {
-  const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: run.sessionId }, body: { planId: run.planId, messageId: run.messageId } });
+  const approved = await approveAsShown(kernel, run.sessionId, { planId: run.planId, messageId: run.messageId });
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
 }
 

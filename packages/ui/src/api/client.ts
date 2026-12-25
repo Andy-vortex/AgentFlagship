@@ -23,6 +23,7 @@ import type {
   Office3DDiyConfig,
   PlanApproveRequest,
   PlanCancelRequest,
+  PlanCardShown,
   PlanReviseRequest,
   ProjectMemory,
   ProviderConfig,
@@ -264,6 +265,12 @@ export const apiClient = {
   dispatchPreview(sessionId:string, planId:string, signal:AbortSignal):Promise<import('@agent-office/shared').DispatchPreview> {
     return requestJson('/api/sessions/'+encodeURIComponent(sessionId)+'/plan/'+encodeURIComponent(planId)+'/dispatch-preview',
       {cache:'no-store',signal});
+  },
+
+  /** What a plan that waits for the user has to tell beside the plan, and the digest an approval brings back. */
+  planCard(sessionId: string, planId: string, messageId: string, signal?: AbortSignal): Promise<PlanCardShown> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/plan/${encodeURIComponent(planId)}/card?messageId=${encodeURIComponent(messageId)}`,
+      { cache: 'no-store', signal });
   },
 
   projectInsights(sessionId: string, signal: AbortSignal): Promise<ProjectInsights> {

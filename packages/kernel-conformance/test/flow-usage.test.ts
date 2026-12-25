@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { startFakeProvider } from '../src/fake-provider.js';
-import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type PlanTask, type Script } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type PlanTask, type Script } from '../src/flow.js';
 import { type EventSocket } from '../src/kernel.js';
 
 // Usage, call records and dispatch transcripts (stage 1 gaps B12, P13, N2): the quota each agent
@@ -42,7 +42,7 @@ describe('usage: quota, telemetry and dispatch transcripts of a supervised run',
     kernel.setScript({ plan: { tasks }, workers, review: { verdict: 'PASS' } });
     const card = await requestPlan(kernel, events, sessionId);
     const planId = card.message.planPayload.planId;
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+    const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id });
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     for (const t of tasks) {
       await until(async () => {
@@ -206,7 +206,7 @@ describe('usage: unit prices of API planning calls (AF_UNIT_PRICES)', () => {
       { match: 'src/priced.ts', write: { 'src/priced.ts': 'export const priced = 1;\n' } },
     ] });
     const approve = async (planCard: typeof card) => {
-      const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: priced }, body: { planId: planCard.message.planPayload.planId, messageId: planCard.message.id } });
+      const approved = await approveAsShown(kernel, priced, { planId: planCard.message.planPayload.planId, messageId: planCard.message.id });
       assert.equal(approved.status, 200, JSON.stringify(approved.body));
     };
     await approve(card);
@@ -266,7 +266,7 @@ describe('usage: a member whose usage is exhausted is not started', () => {
     assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: { ...policyFor(kernel.workspace), maxTokensPerModel: 1000 } })).status, 200);
     kernel.setScript({ plan: { tasks: [task('spent', 'src/spent.ts')] }, workers: [{ write: { 'src/spent.ts': 'x\n' } }] });
     const card = await requestPlan(kernel, events, sessionId);
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId: card.message.planPayload.planId, messageId: card.message.id } });
+    const approved = await approveAsShown(kernel, sessionId, { planId: card.message.planPayload.planId, messageId: card.message.id });
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     const ended = await events.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sessionId && e.thread.status === 'FAILED', 60_000);
     assert.equal(ended.thread.latestLine, '当前路由暂无可用模型，请检查成员配置或模型额度');
@@ -295,7 +295,7 @@ describe('usage: a member whose usage is exhausted is not started', () => {
       workers: [{ write: { 'src/spent-a.ts': 'a\n', 'src/spent-b.ts': 'b\n' } }],
     });
     const card = await requestPlan(kernel, events, sessionId);
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId: card.message.planPayload.planId, messageId: card.message.id } });
+    const approved = await approveAsShown(kernel, sessionId, { planId: card.message.planPayload.planId, messageId: card.message.id });
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     const failedA = await events.waitFor(
       'THREAD_UPDATED',

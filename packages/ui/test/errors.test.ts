@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ACTION_LABELS, ERROR_COPY, KernelError, NOT_CONNECTED, describeFailure, explainAny, kernelHttpError, kernelTransportError,
+  ACTION_LABELS, ERROR_COPY, asksAgain, KernelError, NOT_CONNECTED, describeFailure, explainAny, kernelHttpError, kernelTransportError,
 } from '../src/api/errors.ts';
 
 const CJK = /[\u4e00-\u9fff]/;
@@ -61,6 +61,10 @@ test('errors: specific kernel copy', () => {
   const internalZh = describeFailure('sendMessage', kernelHttpError(500, { error: '数据库写入失败', code: 'INTERNAL_ERROR' }, ''));
   assert.equal(internalZh.headline, '发送消息失败：本地服务处理时出错了：数据库写入失败');
   assert.ok(Object.keys(ERROR_COPY).length >= 20);
+  // A yes that did not count is told where it was given (asksAgain), with these words.
+  assert.deepEqual(asksAgain(kernelHttpError(409, { error: '变了（文件夹）', code: 'SHOWN_CHANGED' }, '')), { headline: '内容变了，请重新确认', why: '变了（文件夹）' });
+  assert.ok(asksAgain(kernelHttpError(409, { error: '没带', code: 'SHOWN_MISSING' }, '')));
+  assert.equal(asksAgain(kernelHttpError(409, { error: '恢复版本已变化', code: 'RECOVERY_CONFLICT' }, '')), undefined);
 });
 
 test('errors: an unknown code falls back to copy by status and keeps the original text', () => {

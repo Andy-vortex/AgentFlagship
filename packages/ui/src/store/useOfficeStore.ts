@@ -45,12 +45,12 @@ import { connectKernelSocket } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
 import { createSessionRenameSlice, type SessionRenameSlice } from './sessionRename';
 import { createDeleteUndoSlice, withoutPending, type DeleteUndoSlice } from './deleteUndo';
-import { KernelError, describeFailure, type ActionId, type UiError } from '../api/errors';
+import { KernelError, asksAgain, describeFailure, type ActionId, type UiError } from '../api/errors';
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 import { routeWorldEvent } from '../world/events';
 import { useLocalFolders } from '../localFolder';
 import { routeOrgEvent } from '../org/store';
-import { folderLookup } from './folderLookup';
+import { cardKey, folderLookup } from './folderLookup';
 
 // The old 3D engine kept a scene theme and a quality level in localStorage. The new office has
 // neither setting; drop the two keys once, quietly, so nothing stale is left behind.
@@ -407,8 +407,10 @@ export interface OfficeStoreState extends RecoverySlice, DeleteUndoSlice, Sessio
   updateActiveSession: (payload: UpdateSessionRequest) => Promise<void>;
   sendMessage: (payload: SendMessageRequest) => Promise<void>;
   uploadAttachment: (file: File) => Promise<Attachment>;
-  approvePlan: (planId: string, messageId?: string, editedTasks?: ProposedTask[], revisionCount?: number, dispatchSelection?: DispatchSelection, teamChoice?:TeamChoice) => Promise<void>;
-  revisePlan: (planId: string, feedback: string, messageId?: string) => Promise<void>;
+  /** Resolves to why the user has to confirm again, when what was shown on the card (`shown`) does not hold any more. */
+  approvePlan: (planId: string, messageId?: string, editedTasks?: ProposedTask[], revisionCount?: number, dispatchSelection?: DispatchSelection, teamChoice?:TeamChoice, shown?: string) => Promise<{ headline: string; why: string } | undefined>;
+  /** Whether the kernel took it; when not, the banner says why. */
+  revisePlan: (planId: string, feedback: string, messageId?: string) => Promise<boolean>;
   cancelPlan: (planId: string, messageId?: string, reason?: string) => Promise<void>;
   stopAll: () => Promise<void>;
   interveneThread: (threadId: string, payload: InterveneThreadRequest) => Promise<void>;
@@ -464,6 +466,14 @@ function applySessionDetail(
 }
 
 /** Error banner state for a failed action: 「<动作>失败：<原因>」 plus the next step and the original text. */
+/** For a typed 「确认方案」: what the one card that waits shows. With none or more than one the words are about nothing. */
+function cardInFront(session: SessionSummary, messages: ChatMessage[]): { shown?: string } {
+  const [card, another] = messages.filter((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
+  if (!card?.planPayload || another) return {};
+  const { shown } = folderLookup.get(cardKey(session.workspacePath, session.id, card.planPayload.planId, card.id));
+  return shown ? { shown } : {};
+}
+
 function failed(action: ActionId, err: unknown): Pick<OfficeStoreState, 'errorBanner' | 'errorDetail'> {
   const error = describeFailure(action, err);
   return { errorBanner: error.headline, errorDetail: error };
@@ -1304,6 +1314,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       await apiClient.sendMessage(active.id, {
         ...payload,
         thinkingMode: payload.thinkingMode ?? get().thinkingMode,
+        ...cardInFront(active, get().messages),
       });
     } catch (err) {
       if (get().activeSession?.id === active.id) set(failed('sendMessage', err));
@@ -1318,24 +1329,33 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     return res.attachment;
   },
 
-  approvePlan: async (planId, messageId, editedTasks, revisionCount, dispatchSelection, teamChoice) => {
+  approvePlan: async (planId, messageId, editedTasks, revisionCount, dispatchSelection, teamChoice, shown) => {
     const active = get().activeSession;
     if (!active) return;
     set({ manualThreadLock: false, selectedRunId: 'latest' });
     try {
-      await apiClient.approvePlan(active.id, { planId, messageId, editedTasks, revisionCount, dispatchSelection, teamChoice });
+      await apiClient.approvePlan(active.id, { planId, messageId, editedTasks, revisionCount, dispatchSelection, teamChoice, shown });
     } catch (err) {
+      const again = asksAgain(err);
+      if (again) {
+        // The card says it. It asks for the rest itself; the plan comes with the session's messages.
+        const fresh = await apiClient.getSession(active.id).then((d) => d.messages.find((m) => m.id === messageId), () => undefined);
+        if (fresh) set((s) => ({ messages: s.messages.map((m) => (m.id === fresh.id ? fresh : m)) }));
+        return again;
+      }
       set(failed('approvePlan', err));
     }
   },
 
   revisePlan: async (planId, feedback, messageId) => {
     const active = get().activeSession;
-    if (!active) return;
+    if (!active) return false;
     try {
       await apiClient.revisePlan(active.id, { planId, feedback, messageId });
+      return true;
     } catch (err) {
       set(failed('revisePlan', err));
+      return false;
     }
   },
 

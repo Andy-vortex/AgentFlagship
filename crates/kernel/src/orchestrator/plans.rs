@@ -81,6 +81,8 @@ pub struct UserRequest {
     pub target_agent_id: Option<String>,
     pub thinking_mode: Option<String>,
     pub disable_prerequisites: bool,
+    /// What the card showed that "approve it" is about (`shown.rs`).
+    pub shown: Option<String>,
 }
 
 /// `emitSupervisorTerminal`.

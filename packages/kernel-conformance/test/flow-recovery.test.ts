@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 import { captureProcessIdentity, waitForProcessGone, type ProcessIdentity } from '../src/process.js';
 
@@ -34,7 +34,7 @@ describe('interrupted run: restart on the same data folder, then resume', () => 
     const card = await requestPlan(first, socket, sessionId);
     const planId = card.message.planPayload.planId;
     runId = 'run_' + planId;
-    const approved = await first.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+    const approved = await approveAsShown(first, sessionId, { planId, messageId: card.message.id });
     assert.equal(approved.status, 200);
     await socket.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sessionId && e.thread.status === 'RUNNING' && e.thread.agentId === WORKER, 60_000);
     const hung = await until(() => first.calls().find(c => c.event === 'hang'), 'worker stub waiting');

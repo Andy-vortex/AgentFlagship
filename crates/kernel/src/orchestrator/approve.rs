@@ -7,14 +7,43 @@ use super::complexity::Level;
 use super::dispatch::{DispatchOptions, dispatch};
 use super::graph::{self, GraphOptions};
 use super::managed::{approval_workspace, emit};
-use super::runs;
+use super::{runs, shown};
 use crate::error::ApiError;
+use crate::local::volume::Volume;
 use crate::local::work::{self, Hold};
 use crate::repo;
 use crate::server::Shared;
 
-/// `approvePlan`: marks the card approved, records the run and dispatches it.
-pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<(), String> {
+/// Why an approval was not taken. With a `code` the user agreed to something else than what holds now
+/// (`shown.rs`), and has to be asked again.
+#[derive(Debug)]
+pub struct Refusal {
+    pub message: String,
+    pub code: Option<&'static str>,
+}
+
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Refusal { message, code: None }
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
+}
+
+impl From<ApiError> for Refusal {
+    fn from(error: ApiError) -> Self {
+        let code = error.code.filter(|_| shown::is_refusal(&error));
+        Refusal { message: error.message, code }
+    }
+}
+
+/// `approvePlan`: marks the card approved, records the run and dispatches it. `req["shown"]` is the digest
+/// the card came with; it is compared before anything is begun, and again in the transaction that approves.
+pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<(), Refusal> {
     let plan_id = req["planId"].as_str().unwrap_or_default().to_string();
     let message_id = req["messageId"].as_str().map(str::to_string);
     let (sid, pid, mid) = (session_id.to_string(), plan_id.clone(), message_id.clone());
@@ -45,12 +74,17 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
     if plan["proposedTasks"].as_array().is_none_or(Vec::is_empty) {
         return Err("方案没有可执行任务，请在受阻卡片上点击“重新规划”。".into());
     }
+    let sent = req["shown"].as_str().map(str::to_string);
+    let disk = shown::disk(state, &workspace).await?;
+    let (session_now, card_now, sent_now) = (session.clone(), card.clone(), sent.clone());
+    state.db.call(move |conn| shown::check_plan(conn, &session_now, &card_now, disk.as_ref(), sent_now.as_deref())).await?;
     let (goal, attachments, _) = origin.map_err(|e| e.message)?;
     // A local folder project (never a Git one) is held from here until its run is dispatched.
     let hold = work::hold(state, &workspace).await?;
     if hold.is_some() && approved_meanwhile(state, &card).await? {
         return Ok(());
     }
+    let folder = workspace.clone();
     let workspace = hold.as_ref().map_or(workspace, Hold::git_folder);
     if let Some(previous) = plan["previousStageSha"].as_str() {
         let continues = if let Some(hold) = &hold {
@@ -153,7 +187,9 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
             facts
         }
     };
-    let updated = record_approval(state, session_id, &card, next, &locked, approval).await?;
+    // The hold may have waited for long: what the user agreed to has to be so at this moment.
+    let consent = Consent { sent, disk: shown::disk(state, &folder).await? };
+    let updated = record_approval(state, session_id, &card, next, &locked, approval, consent).await?;
     let Some(updated) = updated else { return Ok(()) };
     emit(state, "MESSAGE_UPDATED", "message", updated);
     let level = plan["thinkingLevel"].as_str().and_then(|l| match l {
@@ -173,7 +209,13 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
         disable_prerequisites: false,
         hold,
     };
-    dispatch(state, session_id, &final_tasks, &goal, opts).await
+    Ok(dispatch(state, session_id, &final_tasks, &goal, opts).await?)
+}
+
+/// What the user agreed to, and the disk of the folder as it is now.
+pub struct Consent {
+    pub(super) sent: Option<String>,
+    pub(super) disk: Option<Volume>,
 }
 
 /// Whether the card was approved while this approval waited for the project.
@@ -192,7 +234,8 @@ pub async fn record_approval(
     plan: Value,
     locked: &Map<String, Value>,
     approval: Map<String, Value>,
-) -> Result<Option<Value>, String> {
+    consent: Consent,
+) -> Result<Option<Value>, Refusal> {
     let (sid, card_id, locked) = (session_id.to_string(), card["id"].as_str().unwrap_or_default().to_string(), locked.clone());
     let supervisor = card["senderId"].as_str().unwrap_or_default().to_string();
     state
@@ -215,6 +258,7 @@ pub async fn record_approval(
             if current["planPayload"]["status"] != "PENDING" {
                 return Err(ApiError::conflict("此方案已取消或已被修订，不能执行。", None));
             }
+            shown::check_plan(&tx, &session, &current, consent.disk.as_ref(), consent.sent.as_deref())?;
             let message = super::store::update_message(
                 &tx,
                 &card_id,
@@ -231,7 +275,17 @@ pub async fn record_approval(
             Ok(Some(message))
         })
         .await
-        .map_err(|e| e.message)
+        .map_err(Refusal::from)
+}
+
+/// The user's yes to the card as it stands now, for the tests of everything that comes after it.
+#[cfg(test)]
+pub async fn as_shown(state: &Shared, session_id: &str, req: &Value) -> Result<(), String> {
+    let mut req = req.clone();
+    if let Ok(card) = shown::plan_card(state, session_id, req["planId"].as_str().unwrap_or_default(), req["messageId"].as_str()).await {
+        req["shown"] = card["digest"].clone();
+    }
+    approve(state, session_id, &req).await.map_err(|refused| refused.message)
 }
 
 /// The run record an approval writes with its card (`persistPlanMessage`).

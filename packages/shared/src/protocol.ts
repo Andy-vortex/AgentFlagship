@@ -580,12 +580,34 @@ export interface SendMessageRequest {
   disablePrerequisites?: boolean;
   /** 思考强度模式（默认 auto 自适应，也可手动锁定 low/medium/high） */
   thinkingMode?: ThinkingMode;
+  /** 只对“确认方案”这类话有用：待确认的那张卡片的 `PlanCardShown.digest`，原样带回。没有它，打字不能批准方案 */
+  shown?: string;
+}
+
+/** 批准或写回被拒绝的错误码：用户点头的内容已经不是现在的内容 / 请求没说明用户看到的是什么。两种都什么也没做 */
+export const SHOWN_ERROR_CODES = ['SHOWN_CHANGED', 'SHOWN_MISSING'] as const;
+
+/** 待确认的方案卡片除方案本身以外要告诉用户的，和批准时要原样带回的摘要（GET /api/sessions/{id}/plan/{planId}/card） */
+export interface PlanCardShown {
+  /** 内核算的“所见摘要”。界面不解释、不自己拼，只在批准时带回 */
+  digest: string;
+  /** 与 `LocalFolderInspection.kind` 相同 */
+  kind: 'git' | 'localFolder' | 'unsupported';
+  /** 登记过的本地文件夹项目 */
+  project: { id: string; path: string } | null;
+  volume: { writeBack: import('./local-projects.js').LocalWriteBack; fileSystem: string | null };
+  /** 派工试算用的并行上限，和摘要来自同一次读取 */
+  cost: { workerConcurrency: number };
+  /** 职位限制的提示，留位：现在总是 null */
+  limits: null;
 }
 
 /**
  * 确认方案并派发执行请求参数
  */
 export interface PlanApproveRequest {
+  /** 用户点头时卡片的 `PlanCardShown.digest`，原样带回。没有它，或者和现在的内容对不上，都不批准 */
+  shown?: string;
   teamChoice?: import('./team.js').TeamChoice;
   dispatchSelection?: import('./dispatch.js').DispatchSelection;
   /** 可选的乐观并发校验，旧客户端按独立方案 ID 确认 */

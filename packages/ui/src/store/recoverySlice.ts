@@ -1,6 +1,7 @@
 import type { DeliveryReceipt, RecoveryAction, RecoveryPreview } from '@agent-office/shared';
 import type { StateCreator } from 'zustand';
 import { apiClient } from '../api/client';
+import { asksAgain } from '../api/errors';
 import type { OfficeStoreState } from './useOfficeStore';
 
 export interface RecoverySlice {
@@ -11,13 +12,15 @@ export interface RecoverySlice {
   recoveryLoading: boolean;
   recoveryPending: RecoveryPreview | null;
   recoveryError: string | null;
+  /** The kernel did not take the last click: what the user agreed to had changed. */
+  recoveryAskedAgain: boolean;
   resetRecoveries: () => void;
   refreshRecoveries: () => Promise<void>;
   scheduleRecoveryRefresh: () => void;
   confirmRecovery: (preview: RecoveryPreview, action: RecoveryAction, agentId?: string) => Promise<void>;
 }
 
-const empty = { impactFocus:null, deliveryFocus:null, deliveries: [], recoveries: [], recoveryLoading: false, recoveryPending: null, recoveryError: null };
+const empty = { impactFocus:null, deliveryFocus:null, deliveries: [], recoveries: [], recoveryLoading: false, recoveryPending: null, recoveryError: null, recoveryAskedAgain: false };
 
 export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], RecoverySlice> = (set, get) => {
   let generation = 0;
@@ -51,7 +54,7 @@ export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], Recover
       const { id, workspacePath } = activeSession;
       const current = () => version === generation && get().activeSession?.id === id &&
         get().activeSession?.workspacePath === workspacePath;
-      set({ recoveryLoading: true, recoveryError: null });
+      set({ recoveryLoading: true, recoveryError: null, recoveryAskedAgain: false });
       try {
         const snapshot = await apiClient.listRecoveries(id);
         if (!current()) return;
@@ -88,20 +91,23 @@ export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], Recover
       invalidate();
       set({ recoveryPending: preview, recoveryError: null });
       let failure: string | null = null;
+      let askedAgain = false;
       try {
         await apiClient.confirmRecovery(sessionId, runId, {
           action, revision, expectedSha, idempotencyKey: crypto.randomUUID(),
           ...(action === 'reassign' || action === 'dismiss' ? { taskId: suggestion?.taskId } : {}),
           ...(action === 'reassign' ? { agentId } : {}),
+          ...((action === 'publish' || action === 'overwrite') && preview.shown ? { shown: preview.shown } : {}),
         });
       } catch (error) {
         failure = error instanceof Error ? error.message : '操作结果未知，请重新核对';
+        askedAgain = !!asksAgain(error);
       }
       if (get().recoveryPending !== preview) return;
       set({ recoveryPending: null, recoveryLoading: true });
       await get().refreshRecoveries();
       if (failure && get().activeSession?.id === sessionId && get().activeSession?.workspacePath === workspace) {
-        set({ recoveryError: failure });
+        set({ recoveryError: failure, recoveryAskedAgain: askedAgain });
       }
     },
   };

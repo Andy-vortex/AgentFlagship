@@ -1,21 +1,22 @@
 import { TeamTemplates } from './TeamTemplates';
-import React, { useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ChevronDown, Pencil, ShieldCheck, Terminal, X } from 'lucide-react';
+import { ChevronDown, CircleAlert, Pencil, ShieldCheck, Terminal, X } from 'lucide-react';
 import { SUPERVISOR_STREAM_THREAD_ID, type ChatMessage, type PlanPayload } from '@agent-office/shared';
 import { RouteStageBadge, ThinkingLevelBadge } from './ThinkingLevelBadge';
 import { DispatchAdvice } from './DispatchAdvice';
-import type { DispatchSelection, TeamPreview } from '@agent-office/shared';
+import type { DispatchSelection, ModelRoutingPolicy, TeamPreview } from '@agent-office/shared';
 import { RoutePreview } from './RunEconomics';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { sanitizePlanMarkdownForDisplay } from './ChatFormatting';
 import { useSmoothStreamText } from './ChatStreaming';
 import { MemberAvatar } from './MemberAvatar';
 import { PlanMember } from './PlanMember';
-import { ApproveButton, FolderNotice, useLocalFolder } from './PlanApproval';
-import { folderLookup } from '../store/folderLookup';
+import { ApproveButton, AskedAgain, FolderNotice, usePlanCard } from './PlanApproval';
+import { cardKey, folderLookup } from '../store/folderLookup';
 import { MemberMessage, messageAction } from './MemberMessage';
+import { oneClickPerBurst } from './oneClick';
 import { planLead } from '../utils/teamVoice';
 
 /** 方案流式编排中占位卡片（默认仅显示精简状态，按需展开中间思考文本） */
@@ -53,6 +54,12 @@ export const StreamingPlanCard: React.FC<{ message: ChatMessage }> = ({ message 
   );
 };
 
+/** The rules behind what a card says of cost: when they change, the card is another one (shown.rs `COST`). */
+const costBasis = ({ routingPolicy: p }: { routingPolicy: ModelRoutingPolicy }): string => JSON.stringify([
+  p.enabled, p.preferFreeForWorkers, p.fallbackToCheapForWorkers, p.workerCliOnly, p.manualFallback,
+  p.supervisorPreferredModel, p.maxTokensPerModel, p.exhaustedThresholdPercent, p.workerConcurrency,
+]);
+
 /** 方案确认单精密卡片子组件（默认突出展示当前任务拆解，思考与方案详情按需展开） */
 export const PlanApprovalCard: React.FC<{
   message: ChatMessage;
@@ -64,7 +71,12 @@ export const PlanApprovalCard: React.FC<{
 
   const [reviseMode, setReviseMode] = useState(false);
   const [feedback, setFeedback] = useState('');
+  // How often the kernel did not take the feedback that stands in the form.
+  const [refusals, setRefusals] = useState(0);
+  const reviseForm = useRef<HTMLFormElement>(null);
   const [submitting, setSubmitting] = useState(false);
+  // Why the kernel did not take the last yes; `n` tells two refusals apart that say the same.
+  const [askedAgain, setAskedAgain] = useState<{ headline: string; why: string; n: number }>();
   const [showDetails, setShowDetails] = useState(false);
   const [cardExpanded, setCardExpanded] = useState(false);
   const [selection,setSelection]=useState<DispatchSelection>();
@@ -92,14 +104,22 @@ export const PlanApprovalCard: React.FC<{
     (s.activeSession?.id === message.sessionId ? s.activeSession : s.sessions.find((x) => x.id === message.sessionId))?.workspacePath);
   // Only a card that waits for the user's yes has something to tell.
   const asksForYes = isPending && count > 0;
-  const folder = useLocalFolder(asksForYes ? workspace : undefined);
+  const key = asksForYes && workspace ? cardKey(workspace, message.sessionId, plan.planId, message.id) : undefined;
+  const folder = usePlanCard(key, useOfficeStore(costBasis));
   const askingFolder = asksForYes && folder.state === 'asking';
   const noticeId = useId();
+  const refusedId = useId();
+  // Back to the words, unless the user went on to something outside the form: the button that was pressed has given its focus up.
+  useEffect(() => {
+    const form = reviseForm.current;
+    const now = document.activeElement;
+    if (refusals && form && (!now || now.contains(form) || form.contains(now))) form.querySelector('textarea')?.focus();
+  }, [refusals]);
   const lead = planLead(plan, hasDetails);
   const statusWord = isPending ? (
     <span className="text-ao-caption text-amber-700 dark:text-amber-300">{count ? '等你点头' : '没拆出来'}</span>
   ) : null;
-  const author = { senderId: message.senderId, name: message.senderName || '带队的成员', timestamp: message.timestamp };
+  const author = { senderId: message.senderId, name: message.senderName || '带队的成员', timestamp: message.timestamp, mouse: oneClickPerBurst };
 
   // 已经处理过的方案收成一段话，不和后面的回答抢位置
   if (!isPending && !cardExpanded) {
@@ -137,7 +157,9 @@ export const PlanApprovalCard: React.FC<{
         await revisePlan(plan.planId, '请保留原目标和附件，重新生成可执行方案。', message.id);
         return;
       }
-      await approvePlan(plan.planId, message.id, undefined, plan.revisionCount, selection, team && {stamp:team.stamp,template:team.template});
+      const again = await approvePlan(plan.planId, message.id, undefined, plan.revisionCount, selection, team && {stamp:team.stamp,template:team.template}, folder.shown);
+      setAskedAgain((last) => (again ? { ...again, n: (last?.n ?? 0) + 1 } : undefined));
+      if (again && key) void folderLookup.ask(key);
     } finally {
       setSubmitting(false);
     }
@@ -145,10 +167,14 @@ export const PlanApprovalCard: React.FC<{
 
   const handleSubmitRevise = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!feedback.trim()) return;
+    if (submitting || !feedback.trim()) return;
     setSubmitting(true);
     try {
-      await revisePlan(plan.planId, feedback.trim(), message.id);
+      if (!await revisePlan(plan.planId, feedback.trim(), message.id)) {
+        setRefusals((n) => n + 1);
+        return;
+      }
+      setRefusals(0);
       setFeedback('');
       setReviseMode(false);
     } finally {
@@ -244,7 +270,7 @@ export const PlanApprovalCard: React.FC<{
 
       {plan.proposedTasks.length > 0 && (
         <div className="px-4 pb-3">
-          {isPending && <RoutePreview key={plan.planId+':'+plan.revisionCount} plan={plan} budget={previewBudget} setBudget={setPreviewBudget} locks={locks}/>}
+          {isPending && <RoutePreview key={plan.planId+':'+plan.revisionCount} plan={plan} budget={previewBudget} setBudget={setPreviewBudget} locks={locks} concurrency={folder.concurrency}/>}
           {isPending && plan.proposedTasks.length>0 && <TeamTemplates sessionId={message.sessionId} planId={plan.planId}
             selected={team} onChange={next=>{setTeam(next); if(next)setSelection(undefined);}} onBusy={setCheckingTeam} onEditing={setEditingTeam} disabled={submitting}/>}
           {plan.team && <p className="text-ao-body text-ao-secondary">已使用 {plan.team.template.name} · {plan.team.reviewer} 独立复核 · {plan.team.required.join(' / ')}</p>}
@@ -315,10 +341,11 @@ export const PlanApprovalCard: React.FC<{
       {isPending && (
         <div className="px-4 py-3 border-t border-ao-hairline">
           {reviseMode ? (
-            <form onSubmit={handleSubmitRevise} className="space-y-2">
+            <form ref={reviseForm} onSubmit={handleSubmitRevise} className="space-y-2">
               <textarea
                 data-testid="plan-feedback-textarea"
                 aria-label="修改意见"
+                aria-describedby={refusals ? refusedId : undefined}
                 value={feedback}
                 onChange={(e) => setFeedback(e.target.value)}
                 rows={2}
@@ -326,7 +353,8 @@ export const PlanApprovalCard: React.FC<{
                 className="w-full p-2 rounded-md bg-ao-surface border border-ao-strong focus:border-amber-500/60 outline-none text-ao-body text-ao-primary resize-none"
                 autoFocus
               />
-              <div className="flex items-center justify-end gap-2">
+              {/* Clear of the right edge: 「取消」, which cancels the whole plan, stands there when this form closes. */}
+              <div className="flex items-center justify-end gap-2 pr-20">
                 <button
                   type="button"
                   onClick={() => setReviseMode(false)}
@@ -342,12 +370,20 @@ export const PlanApprovalCard: React.FC<{
                   把意见交给它
                 </button>
               </div>
+              {/* Below the buttons, which stay where they are for the second click of a double click. */}
+              {refusals > 0 && (
+                <p id={refusedId} data-testid="plan-feedback-refused" className="flex items-center gap-1 text-ao-body text-ao-primary">
+                  <CircleAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  没有提交成功。你写的意见还在这里，可以再交一次。
+                </p>
+              )}
             </form>
           ) : (
             // Where the focus goes when the card asks again (disabledFocus.ts): Tab comes to the approve button from here, past the notice.
             <div role="group" aria-label="确认这个方案" aria-describedby={asksForYes && folder.state !== 'other' ? noticeId : undefined} data-focus-place tabIndex={-1}
               className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ao-focus-ring)]">
-            {asksForYes && <FolderNotice id={noticeId} folder={folder} onRetry={workspace ? () => void folderLookup.ask(workspace) : undefined} />}
+            {askedAgain && <AskedAgain key={askedAgain.n} headline={askedAgain.headline} why={askedAgain.why} />}
+            {asksForYes && <FolderNotice id={noticeId} folder={folder} onRetry={key ? () => void folderLookup.ask(key) : undefined} />}
             <div className="flex flex-wrap items-center gap-2">
               {(selection || team) && <p className="w-full text-ao-body text-ao-primary">确认后生效：{choices.map(c=>c.taskId+' → '+(c.member ?? '默认调度')).join('；')}</p>}
               {editingTeam && <p role="status" className="w-full text-ao-body text-amber-700 dark:text-amber-300">请先校验并套用，或清除团队模板后按默认方案派发。</p>}
@@ -362,7 +398,7 @@ export const PlanApprovalCard: React.FC<{
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => setReviseMode(true)}
+                onClick={() => { setRefusals(0); setReviseMode(true); }}
                 className="h-8 px-3 rounded-lg text-ao-primary text-ao-body flex items-center gap-1 disabled:opacity-50 cursor-pointer ao-btn"
               >
                 <Pencil className="w-2.5 h-2.5" />

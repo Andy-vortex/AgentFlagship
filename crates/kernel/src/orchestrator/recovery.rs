@@ -181,6 +181,8 @@ struct Facts {
     approved: Result<Vec<Value>, String>,
     policy: Result<(), String>,
     threads: HashMap<String, Value>,
+    /// The digest of what is shown of a result that can be written into the user's folder.
+    shown: Option<String>,
 }
 
 async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
@@ -199,7 +201,8 @@ async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
                     threads.insert(id, t);
                 }
             }
-            Ok(Facts { approved: assert_approved(conn, &run).map(|(t, _)| t), policy: assert_policy(conn, &run), threads })
+            let shown = if run["targetKind"] == LOCAL_FOLDER { Some(super::shown::write_back(conn, &run)?) } else { None };
+            Ok(Facts { approved: assert_approved(conn, &run).map(|(t, _)| t), policy: assert_policy(conn, &run), threads, shown })
         })
         .await
 }
@@ -512,6 +515,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 actions.push("publish");
                 preview["reason"] = json!("已通过复核，等待确认合入");
                 if local {
+                    preview["shown"] = json!(facts.shown);
                     let record = &run["writeBack"];
                     preview["reason"] =
                         json!(record["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("已通过复核，等你确认写回文件夹"));

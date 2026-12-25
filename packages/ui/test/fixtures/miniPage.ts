@@ -221,9 +221,10 @@ export class User {
     for (let n = 0; n < times; n++) await this.down(key, { repeat: says });
   }
 
-  async mouse(at: PageElement) {
-    at.focus();
-    this.press(at);
+  /** `nth`: which click of a burst at one place, as the browser counts them. */
+  async mouse(at: PageElement, nth = 1) {
+    if (at.dispatchEvent(new PageEvent('mousedown', { detail: nth, button: 0 }))) at.focus();
+    this.press(at, nth);
     await settle();
   }
 
@@ -235,9 +236,9 @@ export class User {
     await settle();
   }
 
-  private press(at: PageElement) {
+  private press(at: PageElement, detail = 0) {
     if (at.hasAttribute('disabled')) return;
-    if (at.dispatchEvent(new PageEvent('click', { detail: 0, button: 0 })) && at.localName === 'button' && at.type === 'submit') this.send(at.closest('form'));
+    if (at.dispatchEvent(new PageEvent('click', { detail, button: 0 })) && at.localName === 'button' && at.type === 'submit') this.send(at.closest('form'));
   }
 
   /** A form whose own button is disabled is not sent. */

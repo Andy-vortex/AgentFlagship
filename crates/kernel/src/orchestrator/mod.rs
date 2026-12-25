@@ -48,6 +48,7 @@ pub mod review;
 pub mod route_sim;
 pub mod routing;
 pub mod runs;
+pub mod shown;
 pub mod skill_use;
 pub mod stages;
 pub mod store;
@@ -88,6 +89,8 @@ mod plan_gate_tests;
 mod recovery_matrix_tests;
 #[cfg(test)]
 mod recovery_questions_tests;
+#[cfg(test)]
+mod shown_tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

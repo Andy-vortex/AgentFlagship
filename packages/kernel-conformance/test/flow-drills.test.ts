@@ -9,6 +9,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
 import {
+  approveAsShown,
   grantTestCommand, policyFor, receiptOf, requestPlan, startFlowKernel, task, until, waitForDelivery, WORKER,
   type FlowKernel, type PlanTask, type WorkerRule,
 } from '../src/flow.js';
@@ -81,10 +82,7 @@ async function boot(k: FlowKernel, policy: object): Promise<{ ev: EventSocket<an
 async function approve(k: FlowKernel, ev: EventSocket<any>, sid: string, edited?: PlanTask[]): Promise<string> {
   const card = await requestPlan(k, ev, sid);
   const planId = card.message.planPayload.planId;
-  const res = await k.api<any>('POST /api/sessions/{id}/plan/approve', {
-    params: { id: sid },
-    body: { planId, messageId: card.message.id, ...(edited ? { editedTasks: edited } : {}) },
-  });
+  const res = await approveAsShown(k, sid, { planId, messageId: card.message.id, ...(edited ? { editedTasks: edited } : {}) });
   assert.equal(res.status, 200, JSON.stringify(res.body));
   return 'run_' + planId;
 }

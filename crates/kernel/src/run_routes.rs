@@ -1,21 +1,24 @@
 //! Routes of approval, dispatch, worker intervention, recovery and delivery (server.ts).
 
+use std::collections::HashMap;
+
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
-use crate::orchestrator::{approve, control, delivery, recovery, recovery_ops, teams};
+use crate::orchestrator::{approve, control, delivery, recovery, recovery_ops, shown, teams};
 use crate::repo;
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body, to_the_end};
 
 pub fn routes(router: Router<Shared>) -> Router<Shared> {
     router
         .route("/api/sessions/{id}/plan/approve", post(approve_plan))
+        .route("/api/sessions/{id}/plan/{plan_id}/card", get(plan_card))
         .route("/api/sessions/{id}/plan/{plan_id}/teams", get(team_catalog).post(team_preview))
         .route("/api/sessions/{id}/plan/{plan_id}/dispatch-preview", get(dispatch_preview))
         .route("/api/threads/{id}/intervene", post(intervene))
@@ -77,8 +80,23 @@ pub(crate) async fn approve_plan(
     if !body["planId"].as_str().is_some_and(|p| !p.is_empty()) {
         return Err(ApiError::bad_request("缺少 planId", "INVALID_PLAN_REQUEST"));
     }
-    to_the_end(async move { approve::approve(&state, &id, &body).await }).await?.map_err(|m| ApiError::not_found(m, None))?;
+    to_the_end(async move { approve::approve(&state, &id, &body).await }).await?.map_err(|refused| match refused.code {
+        Some(code) => ApiError::conflict(refused.message, Some(code)),
+        None => ApiError::not_found(refused.message, None),
+    })?;
     ok(json!({"ok": true}))
+}
+
+/// What a plan card has to tell beside the plan, with the digest its approval brings back.
+async fn plan_card(
+    State(state): State<Shared>,
+    Path((id, plan_id)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    match shown::plan_card(&state, &id, &plan_id, query.get("messageId").map(String::as_str)).await {
+        Ok(card) => stored(card),
+        Err(e) => with_no_store(e),
+    }
 }
 
 async fn team_catalog(State(state): State<Shared>, Path((id, plan_id)): Path<(String, String)>) -> Response {

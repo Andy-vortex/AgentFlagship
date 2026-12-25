@@ -8,6 +8,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
+  approveAsShown,
   grantTestCommand, policyFor, requestPlan, startFlowKernel, SUPERVISOR, task, until, waitForDelivery, withFlowDiagnostics, WORKER, WORKING_REASONS,
   type FlowKernel, type PlanTask, type WorkerRule,
 } from '../src/flow.js';
@@ -82,7 +83,7 @@ describe('review, quality gate and self-repair', () => {
     k.setScript({ plan: { tasks }, workers });
     const card = await requestPlan(k, ev, sid);
     const planId = card.message.planPayload.planId;
-    const res = await k.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid }, body: { planId, messageId: card.message.id, ...extra } });
+    const res = await approveAsShown(k, sid, { planId, messageId: card.message.id, ...extra });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     return 'run_' + planId;
   };
@@ -140,8 +141,7 @@ describe('review, quality gate and self-repair', () => {
     const solo = catalog.body.builtins.find((b: any) => b.template.mode === 'solo');
     const shown = await k.api<any>('POST /api/sessions/{id}/plan/{planId}/teams', { params: { id: sid, planId }, body: solo.template });
     assert.equal(shown.status, 200, JSON.stringify(shown.body));
-    const res = await k.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid },
-      body: { planId, messageId: card.message.id, revisionCount: 0, teamChoice: { stamp: shown.body.stamp, template: shown.body.template } } });
+    const res = await approveAsShown(k, sid, { planId, messageId: card.message.id, revisionCount: 0, teamChoice: { stamp: shown.body.stamp, template: shown.body.template } });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     const receipt = await endsWith(k, sid, 'run_' + planId, 'MERGED');
     const stored = (await detail(sid)).messages.find((m: any) => m.planPayload?.planId === planId).planPayload.team;

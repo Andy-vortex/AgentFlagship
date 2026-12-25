@@ -226,6 +226,11 @@ impl Kernel {
         (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
     }
 
+    /// What the card shows now, as its approval brings it back.
+    async fn shown(&self, session_id: &str, plan_id: &str) -> Value {
+        self.get(&format!("/api/sessions/{session_id}/plan/{plan_id}/card")).await["digest"].clone()
+    }
+
     async fn get(&self, path: &str) -> Value {
         let (status, body) = self.call(reqwest::Method::GET, path, None).await;
         assert_eq!(status, 200, "GET {path}: {body}");
@@ -319,7 +324,9 @@ async fn message_to_merged_result_with_a_restart_in_between() {
     let (status, body) = first.call(reqwest::Method::POST, &messages_path, Some(json!({ "content": GOAL }))).await;
     assert_eq!(status, 201, "{body}");
     let card = pending_card(&first, &detail_path).await;
-    let approve = json!({ "planId": card["planPayload"]["planId"], "messageId": card["id"] });
+    let plan_id = card["planPayload"]["planId"].as_str().unwrap();
+    let shown = first.shown(&session_id, plan_id).await;
+    let approve = json!({ "planId": plan_id, "messageId": card["id"], "shown": shown });
     let (status, body) = first.call(reqwest::Method::POST, &approve_path, Some(approve)).await;
     assert_eq!(status, 200, "{body}\nplan card: {card}");
     let commands_path = format!("/api/workspace-commands?workspacePath={}", urlencode(&ws));
@@ -355,7 +362,9 @@ async fn message_to_merged_result_with_a_restart_in_between() {
     assert_eq!(pending[0]["id"], card["id"]);
 
     // 3. Approval dispatches the task; the worker writes in its own work tree.
-    let approve = json!({ "planId": card["planPayload"]["planId"], "messageId": card["id"] });
+    let plan_id = card["planPayload"]["planId"].as_str().unwrap();
+    let shown = second.shown(&session_id, plan_id).await;
+    let approve = json!({ "planId": plan_id, "messageId": card["id"], "shown": shown });
     let (status, body) = second.call(reqwest::Method::POST, &approve_path, Some(approve)).await;
     assert_eq!(status, 200, "{body}");
 

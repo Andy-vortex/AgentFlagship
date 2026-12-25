@@ -1,22 +1,25 @@
-import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { Check, CircleHelp, FolderPen, FolderX } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Check, CircleAlert, CircleHelp, FolderPen, FolderX } from 'lucide-react';
 import { folderLookup } from '../store/folderLookup';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { folderName, type FolderAnswer } from '../utils/localFolderProject';
+import { focusOrPlace } from './disabledFocus';
 
 const NO_WORKSPACE: FolderAnswer = { state: 'failed' };
 
 /**
- * Whether `workspace` is a local folder project. Asked when the card appears, when the connection is back and,
- * through the lookup, when a local folder project changes. A session whose workspace is not known cannot be asked about.
+ * What the card `key` (`cardKey`) has to tell beside its plan: whether its workspace is a local folder project, and the
+ * digest of it all. Asked when the card appears, when the connection is back, when `basis` (what else the card tells)
+ * changes and, through the lookup, when a local folder project changes. A session whose workspace is not known cannot be
+ * asked about.
  */
-export function useLocalFolder(workspace: string | undefined): FolderAnswer {
+export function usePlanCard(key: string | undefined, basis: string): FolderAnswer {
   const connected = useOfficeStore((s) => s.wsStatus === 'connected');
-  useEffect(() => (workspace ? folderLookup.watch(workspace) : undefined), [workspace]);
+  useEffect(() => (key ? folderLookup.watch(key) : undefined), [key]);
   useEffect(() => {
-    if (workspace && connected) void folderLookup.ask(workspace);
-  }, [workspace, connected]);
-  const read = useCallback(() => (workspace ? folderLookup.get(workspace) : NO_WORKSPACE), [workspace]);
+    if (key && connected) void folderLookup.ask(key);
+  }, [key, connected, basis]);
+  const read = useCallback(() => (key ? folderLookup.get(key) : NO_WORKSPACE), [key]);
   return useSyncExternalStore(folderLookup.subscribe, read, read);
 }
 
@@ -98,6 +101,30 @@ export function FolderNotice({ id, folder, onRetry }: { id: string; folder: Fold
         )}
       </div>
       {state === 'local' && <LocalFolderNotice id={id} folder={folder} />}
+    </div>
+  );
+}
+
+/**
+ * The kernel did not take the yes: it was given to something else than what holds now. Stands before the notice, so that
+ * who goes on from here comes past what is new. It takes the focus only from the card's own button or from nowhere,
+ * never from what the user went on to do meanwhile.
+ */
+export function AskedAgain({ headline, why }: { headline: string; why: string }) {
+  const sentence = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const now = document.activeElement;
+    const own = sentence.current?.closest('[data-focus-place]:not([data-testid="plan-asked-again"])');
+    if (!now || now === document.body || own?.contains(now)) focusOrPlace(sentence.current);
+  }, []);
+  return (
+    <div ref={sentence} role="alert" tabIndex={-1} data-focus-place data-testid="plan-asked-again"
+      className={`${box} mb-3 outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ao-focus-ring)]`}>
+      <CircleAlert className={icon} aria-hidden="true" />
+      <div className={words}>
+        <p className="font-medium text-ao-primary">{headline}</p>
+        <p>{why}</p>
+      </div>
     </div>
   );
 }

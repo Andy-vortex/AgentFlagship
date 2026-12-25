@@ -9,6 +9,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
 import {
+  approveAsShown,
+  shownOn,
   GOAL,
   TEST_SCRIPT,
   approveNextPlan,
@@ -226,7 +228,7 @@ describe('worker outcomes and planning carried over from the TypeScript kernel t
     assert.deepEqual(cardAAgain.planPayload.attachmentIds, [original]);
     assert.equal(cardAAgain.planPayload.originalGoal, '只做方案，不要执行：' + GOAL);
 
-    await send(kernel, s2.id, '开始执行方案');
+    await send(kernel, s2.id, '开始执行方案', { shown: await shownOn(kernel, s2.id, cardA.planPayload.planId) });
     const approved = await until(
       async () => (await messages(kernel, s2.id)).find((m: any) => m.id === cardA.id && m.planPayload.status === 'APPROVED'),
       'card A approved',
@@ -275,10 +277,7 @@ describe('worker outcomes and planning carried over from the TypeScript kernel t
     assert.deepEqual((await deliveries(kernel, s5.id)).filter(d => d.runId === 'run_' + card.planPayload.planId), []);
     assert.deepEqual(await threads(kernel, s5.id), []);
 
-    const approve = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', {
-      params: { id: s5.id },
-      body: { planId: card.planPayload.planId, messageId: card.id },
-    });
+    const approve = await approveAsShown(kernel, s5.id, { planId: card.planPayload.planId, messageId: card.id });
     assert.equal(approve.status, 404);
     assert.match(approve.body.error, /没有可执行任务/);
     assert.equal(kernel.calls().filter(c => c.event === 'worker').length, w0);

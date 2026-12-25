@@ -364,11 +364,23 @@ export async function waitForDelivery(kernel: Kernel, sessionId: string, runId: 
   }
 }
 
+/** What the card of `planId` shows now, as its approval brings it back; nothing when no card waits for the user. */
+export async function shownOn(kernel: Kernel, sessionId: string, planId: string, messageId?: string): Promise<string | undefined> {
+  const card = await kernel.api<any>('GET /api/sessions/{id}/plan/{planId}/card', { params: { id: sessionId, planId }, query: messageId ? { messageId } : undefined });
+  return card.status === 200 ? card.body.digest : undefined;
+}
+
+/** The user's click on a card they have just looked at. */
+export async function approveAsShown(kernel: Kernel, sessionId: string, body: Record<string, unknown>) {
+  const shown = await shownOn(kernel, sessionId, String(body.planId), body.messageId as string | undefined);
+  return kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { ...body, ...(shown ? { shown } : {}) } });
+}
+
 /** Sends the goal, approves the plan card the supervisor answers with and returns the run id. */
 export async function approveNextPlan(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string, content = GOAL): Promise<string> {
   const card = await requestPlan(kernel, events, sessionId, content);
   const planId = card.message.planPayload.planId;
-  const approved = await kernel.api('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id, revisionCount: card.message.planPayload.revisionCount } });
+  const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id, revisionCount: card.message.planPayload.revisionCount });
   if (approved.status !== 200) throw new Error('plan approval refused: ' + JSON.stringify(approved.body));
   return 'run_' + planId;
 }
@@ -388,7 +400,7 @@ export function deliveryOf(kernel: Kernel, sessionId: string, runId: string, mat
 export async function planAndApprove(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string, content = GOAL): Promise<string> {
   const card = await requestPlan(kernel, events, sessionId, content);
   const planId = card.message.planPayload.planId;
-  const approved = await kernel.api<unknown>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id, revisionCount: card.message.planPayload.revisionCount } });
+  const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id, revisionCount: card.message.planPayload.revisionCount });
   if (approved.status !== 200) throw new Error('plan approval refused: ' + JSON.stringify(approved.body));
   return 'run_' + planId;
 }

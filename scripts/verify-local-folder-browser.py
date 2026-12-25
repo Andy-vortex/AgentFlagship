@@ -251,8 +251,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         agree('local-folder-answer')
         step('report')
         # The yes holds up to that size; one file more asks again.
+        # Its end is held until the page has shown that it runs: five files are read faster than a page is looked at.
+        held['on'] = True
         page.get_by_test_id('local-folder-refresh').click()
         step('running')
+        release()
         step('report')
         (large / '6.txt').write_bytes(b'6')
         before[large] = snapshot(large)

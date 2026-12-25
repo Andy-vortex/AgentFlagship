@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
-import type { ChatMessage, LocalFolderInspection, PlanPayload } from '@agent-office/shared';
+import type { ChatMessage, PlanCardShown, PlanPayload } from '@agent-office/shared';
 import { User, openMiniPage, settle } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -43,8 +43,13 @@ await vite.ssrLoadModule('/src/components/heldKeys.ts');
 (await vite.ssrLoadModule('/src/components/disabledFocus.ts')).followDisabledButtons();
 const { PlanApprovalCard } = await vite.ssrLoadModule('/src/components/PlanCards.tsx');
 const { ApproveButton } = await vite.ssrLoadModule('/src/components/PlanApproval.tsx');
-const { folderLookup } = await vite.ssrLoadModule('/src/store/folderLookup.ts');
+const { cardKey, folderLookup } = await vite.ssrLoadModule('/src/store/folderLookup.ts');
 const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
+const { kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
+
+/** What the kernel answers for the card of a Git project, with `digest` to bring back. */
+const git = (digest = 'd', workerConcurrency = 3) =>
+  ({ digest, kind: 'git', project: null, volume: { writeBack: 'unknown', fileSystem: null }, cost: { workerConcurrency }, limits: null }) as PlanCardShown;
 
 async function mounted(node: React.ReactNode, run: () => Promise<void>) {
   const container = document.createElement('div');
@@ -57,16 +62,13 @@ async function mounted(node: React.ReactNode, run: () => Promise<void>) {
 
 test('only a card that waits for the yes asks what its folder is; one that is dealt with asks nothing', async () => {
   const asked: string[] = [];
-  apiClient.inspectLocalFolder = async (path: string) => {
-    asked.push(path);
-    return { kind: 'git', reason: null, project: null, volume: null } as unknown as LocalFolderInspection;
-  };
+  apiClient.planCard = async (_session: string, planId: string) => { asked.push(planId); return git(); };
   const tasks = [{ id: 'a', title: '改说明', agentId: 'codex', agentName: 'codex', targetFiles: [], dependsOn: [] }];
   for (const [status, proposedTasks, times] of [['PENDING', tasks, 1], ['APPROVED', tasks, 0], ['REJECTED', tasks, 0], ['PENDING', [], 0]] as const) {
     const workspace = `/card/${status}/${proposedTasks.length}`;
     useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: workspace } });
     const message = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
-    const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status, proposedTasks } as unknown as PlanPayload;
+    const plan = { planId: workspace, planMarkdown: '', revisionCount: 0, status, proposedTasks } as unknown as PlanPayload;
     await mounted(React.createElement(PlanApprovalCard, { message, plan }), async () => {
       assert.equal(asked.filter((path) => path === workspace).length, times, workspace);
     });
@@ -103,8 +105,7 @@ test('the approve button ignores a key that is held down', async () => {
 test('a card that asks again: neither a new Enter nor one that is held approves when the button is back at once', async () => {
   const workspace = '/card/again';
   const answers: (() => void)[] = [];
-  const git = { kind: 'git', reason: null, project: null, volume: null } as unknown as LocalFolderInspection;
-  apiClient.inspectLocalFolder = () => new Promise<LocalFolderInspection>((done) => { answers.push(() => done(git)); });
+  apiClient.planCard = () => new Promise<PlanCardShown>((done) => { answers.push(() => done(git())); });
   let approved = 0;
   apiClient.approvePlan = async () => { approved += 1; };
   useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: workspace } });
@@ -118,7 +119,7 @@ test('a card that asks again: neither a new Enter nor one that is held approves 
     const answer = async () => { answers.shift()!(); await settle(); assert.equal(approve.hasAttribute('disabled'), false); };
     const askAgain = async () => {
       approve.focus();
-      void folderLookup.ask(workspace);
+      void folderLookup.ask(cardKey(workspace, 's', 'p', 'm'));
       await settle();
       assert.equal(approve.hasAttribute('disabled'), true);
     };
@@ -141,6 +142,218 @@ test('a card that asks again: neither a new Enter nor one that is held approves 
     approve.focus();
     await user.tap('Enter');
     assert.equal(approved, 1, 'who goes to the button and presses it approves');
+  });
+});
+
+// The kernel's gate behind all of this: the approval carries the digest of the card, and is refused when that is outdated.
+test('an approval brings back what the card showed; refused, the card says so, takes the focus and shows what holds now', async () => {
+  const message = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
+  const tasks = [{ id: 'a', title: '改说明', agentId: 'codex', agentName: 'codex', targetFiles: [], dependsOn: [] }];
+  const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status: 'PENDING', proposedTasks: tasks } as unknown as PlanPayload;
+  const sent: unknown[] = [];
+  let asked = 0;
+  let refusal: unknown;
+  let whileSending = () => {};
+  apiClient.planCard = async () => git('digest-' + ++asked);
+  apiClient.approvePlan = async (_session: string, payload: { shown?: string }) => { sent.push(payload.shown); whileSending(); if (refusal) throw refusal; };
+  apiClient.getSession = async () => ({ messages: [{ ...message, content: 'fresh' }] });
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: '/card/refused' }, messages: [message], errorBanner: null });
+  const user = new User();
+  const elsewhere = React.createElement('button', { id: 'elsewhere' });
+  await mounted(React.createElement('div', null, React.createElement(PlanApprovalCard, { message, plan }), elsewhere), async () => {
+    const approve = document.body.querySelectorAll('button').find((b) => b.textContent.includes('确认方案'))!;
+    const told = () => document.querySelector('[data-testid="plan-asked-again"]');
+    const press = async () => { approve.focus(); await user.tap('Enter'); await settle(); await settle(); };
+    refusal = kernelHttpError(409, { code: 'SHOWN_CHANGED', error: '你确认的内容在你看过以后变了（文件夹和写回的说明），什么都没有做。' }, '');
+    await press();
+    assert.deepEqual([sent, asked], [['digest-1'], 2]);
+    assert.match(told()!.textContent, /^内容变了，请重新确认你确认的内容在你看过以后变了（文件夹和写回的说明）/);
+    assert.equal(told()!.getAttribute('role'), 'alert');
+    assert.equal(document.activeElement === told(), true, 'the focus is on the sentence');
+    assert.equal(useOfficeStore.getState().errorBanner, null, 'said once, on the card');
+    assert.equal(useOfficeStore.getState().messages[0].content, 'fresh', 'the plan of the card is the kernel\'s, too');
+    await user.tap('Enter');
+    assert.equal(sent.length, 1, 'Enter on the sentence approves nothing');
+
+    refusal = kernelHttpError(409, { code: 'SHOWN_MISSING', error: '这次确认没有带上卡片当时显示的内容。' }, '');
+    await press();
+    assert.deepEqual([sent.at(-1), asked], ['digest-2', 3], 'the next yes is for what the card shows now');
+    assert.match(told()!.textContent, /^没有核对到你看到的内容/);
+    assert.equal(document.activeElement === told(), true, 'refused again: told again');
+
+    // Who went on to something else while it was sent is not called back.
+    const other = document.querySelector('[id="elsewhere"]')!;
+    whileSending = () => other.focus();
+    await press();
+    assert.equal(document.activeElement === other, true);
+    whileSending = () => {};
+
+    // Anything else that goes wrong is told as before.
+    refusal = kernelHttpError(404, { error: '此方案已取消或已被修订，不能执行。' }, '');
+    await press();
+    assert.equal(told() === null, true);
+    assert.match(useOfficeStore.getState().errorBanner, /已被修订/);
+    refusal = undefined;
+    await press();
+    assert.equal(told() === null, true);
+  });
+});
+
+test('a card asks again when the rules behind its cost change, and tells the number of the same answer', async () => {
+  const asked: number[] = [];
+  apiClient.planCard = async () => { asked.push(asked.length); return git('d', 1); };
+  const message = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
+  const tasks = [{ id: 'a', title: '改说明', agentId: 'codex', agentName: 'codex', targetFiles: [], dependsOn: [] }];
+  const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status: 'PENDING', proposedTasks: tasks } as unknown as PlanPayload;
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: '/card/cost' } });
+  const policy = useOfficeStore.getState().routingPolicy;
+  useOfficeStore.setState({ agents: [{ id: 'codex', name: 'codex', displayName: 'codex', kind: 'cli', installed: true, status: 'IDLE', executablePath: '/codex' }] });
+  await mounted(React.createElement(PlanApprovalCard, { message, plan }), async () => {
+    assert.equal(asked.length, 1);
+    assert.match(document.querySelector('[data-testid="route-preview"]')!.textContent, /并发上限为 1/, 'the page itself still believes ' + policy.workerConcurrency);
+    useOfficeStore.setState({ routingPolicy: { ...policy, updatedAt: 5, planningTimeoutSeconds: 99 } });
+    await settle();
+    assert.equal(asked.length, 1, 'nothing the card tells');
+    useOfficeStore.setState({ routingPolicy: { ...policy, workerConcurrency: 6 } });
+    await settle();
+    assert.equal(asked.length, 2);
+  });
+  useOfficeStore.setState({ routingPolicy: policy, agents: [] });
+});
+
+test('写回文件夹 brings back what the list showed; refused, the list says so and takes the focus from the button that is gone', async () => {
+  const { RecoveryPanel } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+  const row = (shown: string) => ({ sessionId: 's', workspace: '/w', runId: 'r', goal: '改说明', phase: 'REVIEWED', revision: 3, expectedSha: 'a', reason: '等你确认',
+    tasks: [], actions: ['publish', 'end'], targetKind: 'localFolder', shown });
+  const sent: Array<{ action: string; shown?: string }> = [];
+  let refusal: unknown = kernelHttpError(409, { code: 'SHOWN_CHANGED', error: '你确认的内容在你看过以后变了（写到哪个文件夹）。' }, '');
+  apiClient.confirmRecovery = async (_s: string, _r: string, payload: { action: string; shown?: string }) => { sent.push(payload); if (refusal) throw refusal; return { ok: true, duplicate: false }; };
+  apiClient.listRecoveries = async () => [row('now')];
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: '/w' }, recoveries: [row('then')], deliveries: [] });
+  const user = new User();
+  await mounted(React.createElement(RecoveryPanel), async () => {
+    const press = async (label: string) => {
+      document.body.querySelectorAll('button').find((b) => b.textContent === label)!.focus();
+      await user.tap('Enter');
+      await settle();
+      await settle();
+    };
+    await press('写回文件夹');
+    await press('确认写回');
+    const alert = document.querySelector('[role="alert"]')!;
+    assert.match(alert.textContent, /内容变了，请重新确认/);
+    assert.equal(document.activeElement === alert, true);
+    refusal = kernelHttpError(409, { code: 'RECOVERY_CONFLICT', error: '恢复版本已变化，请刷新后重试' }, '');
+    await press('写回文件夹');
+    await press('确认写回');
+    assert.equal(useOfficeStore.getState().recoveryAskedAgain, false);
+    refusal = undefined;
+    await press('保留现场并结束');
+    await press('确认结束');
+    assert.deepEqual(sent.map((r) => [r.action, r.shown]), [['publish', 'then'], ['publish', 'now'], ['end', undefined]]);
+  });
+});
+
+// HK1, finding 3: the form closed although nothing had been taken, and the second click of a double click cancelled the plan.
+test('feedback that is refused stays in its form; a double click sends it once and never presses what comes in its place', async () => {
+  const message = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
+  const tasks = [{ id: 'a', title: '改说明', agentId: 'codex', agentName: 'codex', targetFiles: [], dependsOn: [] }];
+  const plan = (more: object = {}) => ({ planId: 'p', planMarkdown: '', revisionCount: 0, status: 'PENDING', proposedTasks: tasks, ...more }) as unknown as PlanPayload;
+  const did: string[] = [];
+  let refusal: unknown;
+  let whileSending = () => {};
+  apiClient.planCard = async () => git();
+  apiClient.revisePlan = async (_s: string, payload: { feedback: string }) => { did.push(payload.feedback); whileSending(); if (refusal) throw refusal; };
+  apiClient.cancelPlan = async () => { did.push('CANCEL'); };
+  apiClient.approvePlan = async () => { did.push('APPROVE'); };
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: '/card/feedback' }, errorBanner: null });
+  const user = new User();
+  let show: (next: PlanPayload) => void = () => {};
+  function Card() {
+    const [now, setNow] = React.useState(plan());
+    show = setNow;
+    return React.createElement('div', null, React.createElement(PlanApprovalCard, { message, plan: now }), React.createElement('button', { id: 'elsewhere' }));
+  }
+  await mounted(React.createElement(Card), async () => {
+    const button = (label: string) => document.body.querySelectorAll('button').find((b) => b.textContent.includes(label))!;
+    const field = () => document.querySelector('textarea');
+    const note = () => document.querySelector('[data-testid="plan-feedback-refused"]');
+    await user.mouse(button('提出修改意见'));
+    assert.equal(note() === null, true);
+    await user.write(field()!, '测试单独交给一位');
+    for (const status of [500, 409]) {
+      did.length = 0;
+      refusal = kernelHttpError(status, { error: 'no' }, '');
+      await user.mouse(button('把意见交给它'));
+      assert.equal(!!field(), true, 'the form stays');
+      await user.mouse(button('把意见交给它'), 2);
+      assert.deepEqual(did, ['测试单独交给一位'], 'one double click, sent once');
+      assert.equal(field()?.value, '测试单独交给一位', 'the words are still there');
+      assert.equal(document.activeElement === field(), true, 'the focus is on the words');
+      assert.match(note()?.textContent ?? '', /没有提交成功/);
+      assert.equal(field()!.getAttribute('aria-describedby'), note()!.getAttribute('id'), 'read out with the field');
+    }
+    const elsewhere = document.querySelector('[id="elsewhere"]')!;
+    whileSending = () => elsewhere.focus();
+    await user.mouse(button('把意见交给它'));
+    assert.equal(document.activeElement === elsewhere, true, 'who went on is not called back');
+    whileSending = () => {};
+
+    did.length = 0;
+    refusal = undefined;
+    await user.mouse(button('把意见交给它'));
+    assert.equal(field() === null, true, 'taken: the form closes');
+    await user.mouse(button('取消'), 2);
+    await user.mouse(button('确认方案'), 2);
+    assert.deepEqual(did, ['测试单独交给一位'], 'the second click cancels and approves nothing');
+    await user.mouse(button('取消'));
+    assert.equal(did.at(-1), 'CANCEL', 'a click of its own does');
+    await user.mouse(button('提出修改意见'));
+    assert.deepEqual([field()!.value, note() === null], ['', true]);
+    await user.mouse(button('先不改了'));
+
+    // An empty plan is thought over again, and the new one is there before the second click.
+    show(plan({ proposedTasks: [] }));
+    await settle();
+    did.length = 0;
+    await user.mouse(button('重新想一次'));
+    show(plan({ revisionCount: 1 }));
+    await settle();
+    await user.mouse(button('确认方案'), 2);
+    assert.equal(did.length, 1);
+    // Approved: the card folds up, and is not opened again by the same double click.
+    show(plan({ status: 'APPROVED' }));
+    await settle();
+    await user.mouse(button('看完整方案'), 2);
+    assert.equal(!!button('看完整方案'), true);
+    await user.mouse(button('看完整方案'));
+    assert.equal(!!button('收起方案'), true);
+  });
+});
+
+test('in the recovery list the second click of a double click never answers the question that the first one opened', async () => {
+  const { RecoveryPanel } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+  const row = { sessionId: 's', workspace: '/w', runId: 'r', goal: '改说明', phase: 'REVIEWED', revision: 3, expectedSha: 'a', reason: '等你确认',
+    tasks: [], actions: ['publish', 'end'], targetKind: 'localFolder', shown: 'x' };
+  const sent: string[] = [];
+  apiClient.confirmRecovery = async (_s: string, _r: string, payload: { action: string }) => { sent.push(payload.action); return { ok: true, duplicate: false }; };
+  apiClient.listRecoveries = async () => [row];
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: '/w' }, recoveries: [row], deliveries: [], recoveryError: null });
+  const user = new User();
+  await mounted(React.createElement(RecoveryPanel), async () => {
+    const button = (label: string) => document.body.querySelectorAll('button').find((b) => b.textContent === label)!;
+    for (const [first, second, action] of [['写回文件夹', '确认写回', 'publish'], ['保留现场并结束', '确认结束', 'end']]) {
+      sent.length = 0;
+      await user.mouse(button(first));
+      await user.mouse(button(second), 2);
+      assert.deepEqual(sent, [], second);
+      await user.mouse(button(second));
+      await settle();
+      assert.deepEqual(sent, [action]);
+      // Sent, and the row is back: the same double click opens nothing again.
+      await user.mouse(button(first), 2);
+      assert.equal(!!button(first), true);
+    }
   });
 });
 

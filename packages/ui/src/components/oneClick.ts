@@ -1,0 +1,17 @@
+// The second click of a double click presses nothing on the cards where a button gives way to another one in the same
+// place. 「把意见交给它」 was refused, the form closed, and the second click fell on 「取消」, which cancelled the plan;
+// 「写回文件夹」 gives way to its question, a plan that was dealt with to 「看完整方案」, 「重新想一次」 to 「确认方案」.
+// The browser itself says which click of a burst it is (`detail`: 2 is the second at the same place, within the time
+// that the user's system takes for a double click), also when the button under the pointer has changed meanwhile.
+// A key press has detail 0 and is not concerned: its button is gone with the focus, and heldKeys.ts stops one that is held.
+import type { MouseEvent } from 'react';
+
+function onLaterClick(e: MouseEvent): void {
+  if (e.detail < 2 || !(e.target instanceof Element) || !e.target.closest('button')) return;
+  // Not the form of a submit button either; and the button does not take the focus from where the first click brought it.
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+/** For the element around such buttons. */
+export const oneClickPerBurst = { onMouseDownCapture: onLaterClick, onClickCapture: onLaterClick };

@@ -13,7 +13,7 @@ use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
 use super::git_run::{self, Base};
 use super::managed::{TaskState, emit};
 use super::recovery::{agents, assert_approved, assert_policy, inspect, verify_landed, visible};
-use super::runs;
+use super::{runs, shown};
 use crate::error::ApiError;
 use crate::local::publish::{self, Landing};
 use crate::local::work::LOCAL_FOLDER;
@@ -43,6 +43,9 @@ pub fn read_request(value: &Value) -> Result<Value, String> {
     }
     if action == "reassign" {
         fields.push("agentId");
+    }
+    if action == "publish" || action == "overwrite" {
+        fields.push("shown");
     }
     let sha = value["expectedSha"].as_str();
     let sha_ok = sha.is_some_and(|x| {
@@ -146,8 +149,12 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
         .db
         .call(move |conn: &mut Connection| {
             let tx = conn.transaction()?;
+            let before = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
             if !runs::claim(&tx, &sid, &rid, &req)? {
                 return Ok(Ok((false, None)));
+            }
+            if publishing && before["targetKind"] == LOCAL_FOLDER {
+                shown::check_write_back(&tx, &before, req["shown"].as_str())?;
             }
             let run = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
             let result = claim_change(&st, &tx, &run, &act, &tid, &aid, &roster_tx, still_pending, &expected_tx);
@@ -171,7 +178,7 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
             Ok(result.map(|_| (true, said)))
         })
         .await
-        .map_err(|e| conflict(e.message))?
+        .map_err(|e| if shown::is_refusal(&e) { e } else { conflict(e.message) })?
         .map_err(conflict)?;
     drop(put_away);
     if !claimed {

@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { DeliveryBoard } from './DeliveryBoard';
 import { History, RefreshCw } from 'lucide-react';
 import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { focusOrPlace } from './disabledFocus';
+import { oneClickPerBurst } from './oneClick';
 import { useMemberNames } from '../world/hooks';
 import { memberNameText, type MemberName } from '../world/model.ts';
 
@@ -222,13 +224,19 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
   const snapshots = useOfficeStore(s => s.recoveries);
   const error = useOfficeStore(s => s.recoveryError);
   const refresh = useOfficeStore(s => s.refreshRecoveries);
+  const askedAgain = useOfficeStore(s => s.recoveryAskedAgain);
+  const told = useRef<HTMLDivElement>(null);
+  // The button that was pressed is gone. Who went on to something else is left there.
+  useEffect(() => {
+    if (askedAgain && document.activeElement === document.body) focusOrPlace(told.current);
+  }, [askedAgain]);
   const items = snapshots.filter(item => !runId || runId === 'all' || item.runId === runId);
   const deliveries = useOfficeStore(s => s.deliveries).filter(d => !runId || runId === 'all' || d.runId === runId);
   if (!deliveries.length && !items.length && !error) return null;
   const content = (
-    <div className="space-y-2">
+    <div className="space-y-2" {...oneClickPerBurst}>
       {error && (
-        <div role="alert" className="bg-ao-surface rounded-md p-2 text-ao-body text-ao-primary break-words">
+        <div ref={told} role="alert" data-focus-place className="bg-ao-surface rounded-md p-2 text-ao-body text-ao-primary break-words">
           恢复核对提示 · {error} <button className={button} type="button" onClick={() => void refresh()}>重新核对</button>
         </div>
       )}

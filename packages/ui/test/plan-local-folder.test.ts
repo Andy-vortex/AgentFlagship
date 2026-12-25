@@ -1,5 +1,5 @@
 // PA1: the plan card tells what approving means when the project is a local folder. The real card is rendered to
-// HTML in this process, with the kernel's answer (POST /api/local-projects/inspect) put in place of the request.
+// HTML in this process, with the kernel's answer (GET /api/sessions/{id}/plan/{planId}/card) put in place of the request.
 // Keys on the card, mounted: plan-card-page.test.ts; in a real browser: scripts/verify-delivery-browser.py.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
@@ -7,8 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { ChatMessage, LocalFolderInspection, LocalProject, LocalWriteBack, PlanPayload } from '@agent-office/shared';
-import { createFolderLookup, folderName } from '../src/utils/localFolderProject.ts';
+import type { ChatMessage, LocalProject, LocalWriteBack, PlanPayload } from '@agent-office/shared';
+import { createFolderLookup, folderName, type FolderFacts } from '../src/utils/localFolderProject.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const memory = new Map<string, string>();
@@ -25,15 +25,17 @@ const vite = await createServer({
 after(() => vite.close());
 const { PlanApprovalCard } = await vite.ssrLoadModule('/src/components/PlanCards.tsx');
 const { ApproveButton, FolderNotice } = await vite.ssrLoadModule('/src/components/PlanApproval.tsx');
-const { folderLookup } = await vite.ssrLoadModule('/src/store/folderLookup.ts');
+const { cardKey, folderLookup } = await vite.ssrLoadModule('/src/store/folderLookup.ts');
 const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
 const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
 const { useLocalFolders } = await vite.ssrLoadModule('/src/localFolder/index.ts');
 /** A server render reads the store's initial state, so that is the one to change. */
 const inStore = (state: object) => Object.assign(useOfficeStore.getInitialState(), state);
 
-const answer = (kind: LocalFolderInspection['kind'], path?: string, writeBack: LocalWriteBack = 'yes', fileSystem: string | null = null) =>
-  ({ kind, reason: null, project: path ? { id: 'p', path } as LocalProject : null, volume: { writeBack, fileSystem } }) as LocalFolderInspection;
+const answer = (kind: FolderFacts['kind'], path?: string, writeBack: LocalWriteBack = 'yes', fileSystem: string | null = null) =>
+  ({ kind, project: path ? { id: 'p', path } : null, volume: { writeBack, fileSystem } }) as FolderFacts;
+/** The question the card of `plan()` in `workspace` asks. */
+const key = (workspace: string) => cardKey(workspace, 's', 'plan-1', 'm');
 
 const plan = (over: Partial<PlanPayload> = {}) => ({
   planId: 'plan-1', planMarkdown: '', revisionCount: 0, status: 'PENDING',
@@ -47,9 +49,9 @@ function shown(workspace: string, over: Partial<PlanPayload> = {}): string {
   return renderToStaticMarkup(React.createElement(PlanApprovalCard, { message, plan: plan(over) }));
 }
 /** The same, after the kernel said what that folder is. */
-async function card(workspace: string, inspection: LocalFolderInspection, over: Partial<PlanPayload> = {}): Promise<string> {
-  apiClient.inspectLocalFolder = async (path: string) => { assert.equal(path, workspace); return inspection; };
-  await folderLookup.ask(workspace);
+async function card(workspace: string, inspection: FolderFacts, over: Partial<PlanPayload> = {}): Promise<string> {
+  apiClient.planCard = async (...which: string[]) => { assert.deepEqual(which.slice(0, 3), ['s', 'plan-1', 'm']); return inspection; };
+  await folderLookup.ask(key(workspace));
   return shown(workspace, over);
 }
 
@@ -101,7 +103,7 @@ test('a disk nobody knows about: the full notice and what happens when it cannot
   assert.equal(unknown.replace(extra, ''), known);
   assert.notEqual(unknown, known);
   // A kernel that says nothing about the disk is not a kernel that says yes.
-  assert.equal(notice(await card('/a/notes', { ...answer('localFolder', '/a/notes'), volume: undefined } as unknown as LocalFolderInspection))!.text, unknown);
+  assert.equal(notice(await card('/a/notes', { ...answer('localFolder', '/a/notes'), volume: undefined } as unknown as FolderFacts))!.text, unknown);
 });
 
 test('no word of the program\'s inside in any of the texts', async () => {
@@ -122,8 +124,8 @@ test('while the kernel is asked: the approve button cannot be pressed and a stat
 });
 
 test('when nobody could tell: the careful notice, another try, and the button can be pressed', async () => {
-  apiClient.inspectLocalFolder = () => Promise.reject(new Error('500'));
-  await folderLookup.ask('/fails');
+  apiClient.planCard = () => Promise.reject(new Error('500'));
+  await folderLookup.ask(key('/fails'));
   for (const html of [shown('/fails'), await card('/unplugged', answer('unsupported')), shown('')]) {
     assert.ok(words(html).includes(UNKNOWN), words(html));
     const id = /<div id="([^"]+)" data-testid="local-folder-unknown"/.exec(html)![1];
@@ -171,7 +173,7 @@ test('the name is the last part of the path, by the rules of its own system', ()
 });
 
 test('every question starts over: asking, then the latest answer only, told to the cards', async () => {
-  const replies: Array<(reply: LocalFolderInspection | Error) => void> = [];
+  const replies: Array<(reply: FolderFacts | Error) => void> = [];
   const lookup = createFolderLookup(() => new Promise((resolve, reject) => {
     replies.push(reply => (reply instanceof Error ? reject(reply) : resolve(reply)));
   }));
@@ -205,16 +207,16 @@ test('a kernel that does not answer in time counts as failed', async () => {
 test('a card on screen is asked again when a local folder project changes, through the office event', async () => {
   const asked: string[] = [];
   let reply = answer('localFolder');
-  apiClient.inspectLocalFolder = async (path: string) => { asked.push(path); return reply; };
+  apiClient.planCard = async (session: string) => { asked.push(session); return reply; };
   const changed = async (id: string, path: string) => {
     useOfficeStore.getState().handleWsEvent({ type: 'LOCAL_PROJECT_UPDATED', id, project: null });
-    const now = folderLookup.get(path).state;
+    const now = folderLookup.get(key(path)).state;
     await new Promise(setImmediate);
     return now;
   };
-  const leave = folderLookup.watch('/on/screen');
-  await folderLookup.ask('/on/screen');
-  assert.equal(folderLookup.get('/on/screen').state, 'other');
+  const leave = folderLookup.watch(key('/on/screen'));
+  await folderLookup.ask(key('/on/screen'));
+  assert.equal(folderLookup.get(key('/on/screen')).state, 'other');
   // Registered while the card is there: the button waits, then the notice is there.
   reply = answer('localFolder', '/on/screen');
   assert.equal(await changed('p', '/on/screen'), 'asking');
@@ -224,22 +226,22 @@ test('a card on screen is asked again when a local folder project changes, throu
   assert.equal(asked.length, 2);
   reply = answer('localFolder');
   await changed('p', '/on/screen');
-  assert.equal(folderLookup.get('/on/screen').state, 'other');
+  assert.equal(folderLookup.get(key('/on/screen')).state, 'other');
   leave();
   // Nobody looks any more: not asked, and the next card does not start from an old answer.
   await changed('p', '/on/screen');
-  assert.deepEqual([asked.length, folderLookup.get('/on/screen').state], [3, 'asking']);
+  assert.deepEqual([asked.length, folderLookup.get(key('/on/screen')).state], [3, 'asking']);
 });
 
 test('an import elsewhere: how far it is does not ask again for a Git project, its end does', async () => {
   let asked = 0;
-  apiClient.inspectLocalFolder = async () => { asked += 1; return answer('git'); };
+  apiClient.planCard = async () => { asked += 1; return answer('git'); };
   const news = (id: string, progress: object | null) =>
     useOfficeStore.getState().handleWsEvent({ type: 'LOCAL_PROJECT_UPDATED', id, project: { id, path: '/else', progress } as unknown as LocalProject });
-  const leave = folderLookup.watch('/git/card');
-  await folderLookup.ask('/git/card');
+  const leave = folderLookup.watch(key('/git/card'));
+  await folderLookup.ask(key('/git/card'));
   const states: string[] = [];
-  const quiet = folderLookup.subscribe(() => states.push(folderLookup.get('/git/card').state));
+  const quiet = folderLookup.subscribe(() => states.push(folderLookup.get(key('/git/card')).state));
   for (let files = 0; files < 5; files++) news('elsewhere', { files, bytes: 0 });
   await new Promise(setImmediate);
   assert.deepEqual([asked, states], [1, []], 'the button stays as it is');
@@ -248,12 +250,42 @@ test('an import elsewhere: how far it is does not ask again for a Git project, i
   await new Promise(setImmediate);
   assert.deepEqual([asked, states], [2, ['asking', 'other']], 'it may be this very folder that is a project now');
   // A folder that is a project itself is asked about as before.
-  apiClient.inspectLocalFolder = async () => { asked += 1; return answer('localFolder', '/git/card'); };
-  await folderLookup.ask('/git/card');
+  apiClient.planCard = async () => { asked += 1; return answer('localFolder', '/git/card'); };
+  await folderLookup.ask(key('/git/card'));
   news('p', { files: 1, bytes: 0 });
   assert.equal(asked, 4);
   await new Promise(setImmediate);
   quiet();
+  leave();
+});
+
+test('the digest of the answer is kept with it whatever the folder is, and goes with the next question', async () => {
+  const lookup = createFolderLookup(async (workspace) => ({ ...answer(workspace === '/gone' ? 'unsupported' : 'git'), digest: 'd' + workspace, cost: { workerConcurrency: 5 } }));
+  await lookup.ask('/git');
+  await lookup.ask('/gone');
+  assert.deepEqual(lookup.get('/git'), { state: 'other', shown: 'd/git', concurrency: 5 });
+  assert.deepEqual(lookup.get('/gone'), { state: 'failed', shown: 'd/gone', concurrency: 5 });
+  const again = lookup.ask('/git');
+  assert.equal(lookup.get('/git').shown, undefined, 'an old digest is no answer to a new question');
+  await again;
+});
+
+test('typing 确认方案 sends what the one card that waits shows; with two cards, or before its answer, nothing', async () => {
+  const sent: Array<{ content: string; shown?: string }> = [];
+  apiClient.sendMessage = async (_session: string, payload: { content: string }) => { sent.push(payload); };
+  apiClient.planCard = async () => ({ ...answer('git'), digest: 'seen' });
+  const message = (id: string, status: string) => ({ id, sessionId: 's', type: 'PLAN_APPROVAL_CARD', planPayload: plan({ status } as Partial<PlanPayload>) });
+  const type = async (...messages: object[]) => {
+    useOfficeStore.setState({ activeSession: { id: 's', workspacePath: '/typed' }, messages });
+    await useOfficeStore.getState().sendMessage({ content: '确认方案' });
+    return sent.at(-1)!.shown;
+  };
+  assert.equal(await type(message('m', 'PENDING')), undefined);
+  const leave = folderLookup.watch(key('/typed'));
+  await folderLookup.ask(key('/typed'));
+  assert.equal(await type(message('old', 'APPROVED'), message('m', 'PENDING')), 'seen');
+  assert.equal(await type(message('m', 'PENDING'), message('m2', 'PENDING')), undefined);
+  assert.equal(await type(message('m', 'APPROVED')), undefined);
   leave();
 });
 

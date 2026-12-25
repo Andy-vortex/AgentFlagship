@@ -108,7 +108,7 @@ async fn x4_two_sessions_approving_the_same_folder_at_once() {
     let sid = other.clone();
     f.state.db.call(move |conn| Ok(conn.execute("UPDATE messages SET session_id = ?1 WHERE id = 'msg_plan_b'", [sid])?)).await.unwrap();
     let request = json!({"planId": "plan_b", "revisionCount": 0});
-    let (a, b) = tokio::join!(f.approve("plan_a"), approve::approve(&f.state, &other, &request));
+    let (a, b) = tokio::join!(f.approve("plan_a"), approve::as_shown(&f.state, &other, &request));
     assert_eq!([&a, &b].iter().filter(|r| r.is_ok()).count(), 1, "{a:?} {b:?}");
     assert!([a, b].into_iter().find_map(Result::err).unwrap().contains("还有一轮任务没结束"));
     assert_eq!(f.state.orchestrator.registry().all().len(), 1);
@@ -118,11 +118,12 @@ async fn x4_two_sessions_approving_the_same_folder_at_once() {
 /// The window is closed or loaded again right after 批准: the request's handler is dropped halfway.
 async fn approve_and_leave(f: &Fixture, plan: &str) -> Value {
     let run_id = format!("run_{plan}");
+    let shown = super::shown::plan_card(&f.state, &f.session, plan, None).await.unwrap()["digest"].clone();
     let request = crate::run_routes::approve_plan(
         axum::extract::State(f.state.clone()),
         axum::extract::Path(f.session.clone()),
         axum::http::HeaderMap::new(),
-        axum::body::Body::from(json!({"planId": plan, "revisionCount": 0}).to_string()),
+        axum::body::Body::from(json!({"planId": plan, "revisionCount": 0, "shown": shown}).to_string()),
     );
     let registered = async {
         while f.state.orchestrator.registry().run(&run_id).is_none() {

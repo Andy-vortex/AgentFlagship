@@ -75,7 +75,7 @@ impl Fixture {
     pub(crate) async fn click(&self, action: &str) -> Result<Value, ApiError> {
         let shown = self.preview().await;
         let request = json!({"action": action, "revision": shown["revision"], "expectedSha": shown["expectedSha"],
-            "idempotencyKey": format!("k{}", shown["revision"])});
+            "idempotencyKey": format!("k{}", shown["revision"]), "shown": shown["shown"]});
         recovery_ops::confirm(&self.state, &self.session, RUN, &request).await
     }
 

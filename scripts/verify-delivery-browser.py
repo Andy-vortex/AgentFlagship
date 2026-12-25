@@ -274,7 +274,7 @@ def verify_folder_states(page, url, temp, width):
     def refuse(route):
         approvals.append(1)
         route.fulfill(status=409,json={'error':'fixture stop'})
-    page.route('**/api/local-projects/inspect',inspect)
+    page.route('**/plan/*/card*',inspect)
     page.route('**/plan/approve',refuse)
     page.reload()
     connect(page,temp)
@@ -326,9 +326,9 @@ def verify_folder_states(page, url, temp, width):
     assert not confirm.evaluate('(b)=>b===document.activeElement'),'the approve button took the focus back'
     # An answer that is there before the next frame: a browser takes the focus from a disabled button only with that frame.
     page.evaluate('''()=>{ const ask=window.fetch; window.fetch=(url,how)=>{
-        if(!String(url.url||url).includes('/api/local-projects/inspect')) return ask(url,how);
+        if(!/\\/plan\\/[^/]+\\/card/.test(String(url.url||url))) return ask(url,how);
         window.fetch=ask; window.answeredAtOnce=true;
-        return Promise.resolve(new Response(JSON.stringify({kind:'git',reason:null,project:null,volume:null}),{headers:{'content-type':'application/json'}}));
+        return Promise.resolve(new Response(JSON.stringify({digest:'fixture',kind:'git',project:null,volume:{writeBack:'unknown',fileSystem:null},cost:{workerConcurrency:3},limits:null}),{headers:{'content-type':'application/json'}}));
     }; }''')
     confirm.focus()
     changed()
@@ -373,8 +373,101 @@ def verify_folder_states(page, url, temp, width):
     page.wait_for_timeout(300)
     assert approvals==[],approvals
     page.unroute('**/plan/approve')
-    page.unroute('**/api/local-projects/inspect')
+    page.unroute('**/plan/*/card*')
     print('PASS local folder plan: asking, unknown, retry, no write-back, changed on screen',width,flush=True)
+
+def verify_outdated_yes(page, url, width):
+    """The kernel's own gate: a yes to what the card said before is refused, the card says so and asks for a new one."""
+    confirm=page.get_by_role('button',name='确认方案，立即派发')
+    told=page.get_by_test_id('plan-asked-again')
+    session=page.kernel_get(url+'api/bootstrap').json()['activeSession']
+    card=next(m for m in session['messages'] if (m.get('planPayload') or {}).get('status')=='PENDING')
+    plan=card['planPayload']['planId']
+    facts=url+f"api/sessions/{session['session']['id']}/plan/{plan}/card?messageId={card['id']}"
+    before=page.kernel_get(facts).json()
+    # The page is kept on the old answer while the rules behind the cost change in the kernel.
+    page.route('**/plan/*/card*',lambda route:route.fulfill(json=before))
+    with page.expect_response('**/plan/*/card*'):
+        assert page.kernel_put(url+'api/routing-policy',{'workerConcurrency':before['cost']['workerConcurrency']%6+1}).ok
+    expect(confirm).to_be_enabled()
+    page.unroute('**/plan/*/card*')
+    confirm.focus()
+    with page.expect_response('**/plan/approve') as refused:
+        page.keyboard.press('Enter')
+    assert (refused.value.status,refused.value.json()['code'])==(409,'SHOWN_CHANGED'),refused.value.text()
+    expect(told).to_contain_text('内容变了，请重新确认')
+    expect(told).to_contain_text('派工的费用和并行设置')
+    expect(told).to_be_focused()
+    expect(confirm).to_be_enabled()
+    page.keyboard.press('Enter')
+    assert told.evaluate('(n)=>n===document.activeElement'),'the approve button took the focus'
+    assert told.bounding_box()['y']+told.bounding_box()['height']<=confirm.bounding_box()['y']
+    assert told.evaluate('(n)=>n.scrollWidth<=n.clientWidth')
+    picture_plan(page,'asked-again',width)
+    # The next yes is for what holds now. It is stopped here: it would start a member.
+    now=page.kernel_get(facts).json()['digest']
+    approvals=[]
+    def stop(route):
+        approvals.append(route.request.post_data_json['shown'])
+        route.fulfill(status=409,json={'error':'fixture stop'})
+    page.route('**/plan/approve',stop)
+    with page.expect_response('**/plan/approve'):
+        confirm.click()
+    assert approvals==[now] and now!=before['digest'],approvals
+    page.unroute('**/plan/approve')
+    expect(told).to_have_count(0)
+    assert not page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']
+    print('PASS outdated yes: refused by the kernel, told, focused, nothing started',width,flush=True)
+
+def verify_feedback(page, url, width):
+    """Feedback that is refused keeps its form; a double click sends it once, and never presses what comes in its place."""
+    did=[]
+    answer={}
+    def hear(route):
+        did.append(route.request.url.split('/plan/')[1])
+        route.fulfill(**answer)
+    for path in ('revise','cancel','approve'): page.route('**/plan/'+path,hear)
+    field=page.get_by_test_id('plan-feedback-textarea')
+    send=page.get_by_role('button',name='把意见交给它')
+    # What a mouse press meets, before anybody can stop it.
+    page.evaluate("""window.met=[];window.addEventListener('click',(e)=>window.met.push([e.detail,e.target.closest('button')?.innerText.trim()??'']),true)""")
+    page.get_by_role('button',name='提出修改意见').click()
+    field.fill('接口测试单独交给一位成员')
+    for status in (500,409):
+        answer.update(status=status,json={'error':'fixture stop'})
+        for gap in (30,60,150,350):
+            did.clear()
+            send.scroll_into_view_if_needed()
+            # Two clicks as one double click; `delay` is how long each half of a click takes, so twice that lies between them.
+            send.click(click_count=2,delay=gap/2)
+            expect(page.get_by_test_id('plan-feedback-refused')).to_be_visible()
+            expect(send).to_be_enabled()
+            expect(field).to_have_value('接口测试单独交给一位成员')
+            expect(field).to_be_focused()
+            assert did==['revise'],(status,gap,did)
+    expect(field).to_have_accessible_description('没有提交成功。你写的意见还在这里，可以再交一次。')
+    assert page.get_by_test_id('plan-feedback-refused').evaluate('(n)=>n.scrollWidth<=n.clientWidth')
+    page.screenshot(path=str(out/f'feedback-refused-{width}.png'))
+    # Taken: the form closes. Nothing that comes is where the button was.
+    answer.clear(); answer.update(json={'ok':True})
+    cancel=page.get_by_role('button',name='取消',exact=True)
+    was=send.bounding_box()
+    send.click()
+    expect(cancel).to_be_enabled()
+    now=cancel.bounding_box()
+    assert was['x']+was['width']<=now['x'],(was,now)
+    # Even right under the pointer, the second click of a burst does not cancel the plan; one of its own does.
+    did.clear()
+    page.evaluate('window.met.length=0')
+    page.mouse.move(now['x']+now['width']/2,now['y']+now['height']/2)
+    page.mouse.down(click_count=2)
+    page.mouse.up(click_count=2)
+    assert page.evaluate('window.met')==[[2,'取消']] and did==[],(page.evaluate('window.met'),did)
+    with page.expect_response('**/plan/cancel'):
+        cancel.click()
+    assert did==['cancel'],did
+    for path in ('revise','cancel','approve'): page.unroute('**/plan/'+path)
+    print('PASS feedback: refused keeps the words, a double click sends once and cancels nothing',width,flush=True)
 
 def verify_local_plan(page, url, width):
     """The plan card of a local folder: what approving does is told above the button; no key pressed elsewhere approves."""
@@ -462,6 +555,8 @@ def verify(browser, case):
                 if case=='LOCAL_PLAN':
                     verify_local_plan(page,url,width)
                     verify_folder_states(page,url,temp,width)
+                    verify_outdated_yes(page,url,width)
+                    verify_feedback(page,url,width)
                     assert not issues,issues
                     page.close()
                     continue

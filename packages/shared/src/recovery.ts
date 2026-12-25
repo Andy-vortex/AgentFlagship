@@ -8,6 +8,8 @@ export interface RecoveryRequest {
   idempotencyKey: string;
   taskId?: string;
   agentId?: string;
+  /** 写回文件夹（`publish` / `overwrite`）时必须带：`RecoveryPreview.shown`，原样带回。 */
+  shown?: string;
 }
 export interface RecoveryTask {
   id: string;
@@ -47,4 +49,6 @@ export interface RecoveryPreview {
   /** 只在本地文件夹项目上出现：`publish` 是写回用户的文件夹。 */
   targetKind?: 'localFolder';
   writeBack?: import('./delivery.js').WriteBack;
+  /** 能写回文件夹时才有：内核算的“所见摘要”，确认写回时原样带回。 */
+  shown?: string;
 }

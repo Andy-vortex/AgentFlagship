@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
 import {
+  approveAsShown,
   policyFor, requestPlan, SUPERVISOR, startFlowKernel, task, TEST_SCRIPT, until, waitForDelivery, withFlowDiagnostics, WORKER, WORKING_REASONS,
   type FlowKernel, type PlanTask, type StubCall, type WorkerRule,
 } from '../src/flow.js';
@@ -115,8 +116,7 @@ describe('scheduling across sessions and repositories', () => {
     k.setScript({ plan: { tasks }, workers });
     const card = await requestPlan(k, ev, sid);
     const planId = card.message.planPayload.planId;
-    const res = await k.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid },
-      body: { planId, messageId: card.message.id, ...(edited ? { editedTasks: edited } : {}) } });
+    const res = await approveAsShown(k, sid, { planId, messageId: card.message.id, ...(edited ? { editedTasks: edited } : {}) });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     return 'run_' + planId;
   };
@@ -235,8 +235,7 @@ describe('scheduling across sessions and repositories', () => {
     k.setScript({ plan: { tasks: [one, two] }, workers: [
       { match: '[执行单] ord1 ', write: { 'ord1.txt': 'first\n' } }, { match: '[执行单] ord2 ', write: { 'ord1.txt': 'second\n' }, waitForFile: 'go/ord2' }] });
     const card = await requestPlan(k, ev, sid);
-    const approve = (editedTasks: PlanTask[]) => k.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid },
-      body: { planId: card.message.planPayload.planId, messageId: card.message.id, editedTasks } });
+    const approve = (editedTasks: PlanTask[]) => approveAsShown(k, sid, { planId: card.message.planPayload.planId, messageId: card.message.id, editedTasks });
     const clash = { ...two, targetFiles: ['ord1.txt'], writeScope: ['ord1.txt'] };
     const refused = await approve([one, clash]);
     assert.equal(refused.status, 404);
@@ -285,7 +284,7 @@ describe('workbench: two projects of the same name', () => {
       return requestPlan(k, ev, p.sid);
     };
     const approve = async (sid: string, c: Awaited<ReturnType<typeof card>>) => {
-      const res = await k.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid }, body: { planId: c.message.planPayload.planId, messageId: c.message.id } });
+      const res = await approveAsShown(k, sid, { planId: c.message.planPayload.planId, messageId: c.message.id });
       assert.equal(res.status, 200, JSON.stringify(res.body));
       return 'run_' + c.message.planPayload.planId;
     };

@@ -73,6 +73,9 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   API_KEY_REQUIRED: { hint: '在设置里填写这个服务商的 API Key 后再试。' },
   DELIVERY_CONFLICT: { hint: '交付的现场已经变化，刷新后重新核对。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
+  // A yes to something the user was not shown, or not any more. Nothing was done.
+  SHOWN_CHANGED: { withServer: true, reason: '内容变了，请重新确认', hint: '看过现在的内容，再确认一次。' },
+  SHOWN_MISSING: { reason: '没有核对到你看到的内容，什么都没有做', hint: '看过卡片上现在的内容，再确认一次。' },
   INTERNAL_ERROR: { reason: '本地服务处理时出错了', withServer: true, hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' },
   // Folders that are not Git repositories, opened as projects through an internal copy.
   INVALID_LOCAL_PROJECT: { reason: '这个文件夹或设置用不了', withServer: true, hint: '按提示改一下再试。' },
@@ -270,6 +273,12 @@ export function explainAny(err: unknown): Explained {
     return { reason: '出现了意外错误', hint: UNKNOWN_HINT, raw: clip(raw, MAX_RAW), known: false };
   }
   return { reason: '出现了意外错误', hint: UNKNOWN_HINT, raw: clip(String(err), MAX_RAW), known: false };
+}
+
+/** The kernel did nothing, because the yes was not for what holds now: the user is asked again where they said it. */
+export function asksAgain(err: unknown): { headline: string; why: string } | undefined {
+  if (!(err instanceof KernelError) || (err.code !== 'SHOWN_CHANGED' && err.code !== 'SHOWN_MISSING')) return undefined;
+  return { headline: ERROR_COPY[err.code].reason!, why: err.serverMessage ?? '' };
 }
 
 export function describeFailure(action: ActionId, err: unknown): UiError {

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
 import { type EventSocket } from '../src/kernel.js';
 
 // The workspace-command gate in real runs, through HTTP and WebSocket only (moved from the
@@ -82,8 +82,7 @@ describe('workspace commands gate real runs', () => {
     kernel.setScript({ plan: { tasks: [task(id, id + '.txt')] }, workers: [{ match: `[执行单] ${id} `, write: { [id + '.txt']: id + '\n' }, ...worker }] });
     const card = await requestPlan(kernel, events, sessionId);
     const from = events.events.length;
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId },
-      body: { planId: card.message.planPayload.planId, messageId: card.message.id } });
+    const approved = await approveAsShown(kernel, sessionId, { planId: card.message.planPayload.planId, messageId: card.message.id });
     assert.equal(approved.status, 200);
     const runId = 'run_' + card.message.planPayload.planId;
     const feedback = async () => (await events.waitFor('MESSAGE_ADDED', e => e.message.type === 'EXECUTION_FEEDBACK' &&
@@ -155,8 +154,7 @@ describe('workspace commands gate real runs', () => {
       { match: '[执行单] docs ', write: { 'docs.txt': 'docs\n' } }] });
     const card = await requestPlan(kernel, events, sessionId);
     const runId = 'run_' + card.message.planPayload.planId;
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId },
-      body: { planId: card.message.planPayload.planId, messageId: card.message.id, editedTasks: [tasks[0], { ...tasks[1], agentId: OFFLINE }] } });
+    const approved = await approveAsShown(kernel, sessionId, { planId: card.message.planPayload.planId, messageId: card.message.id, editedTasks: [tasks[0], { ...tasks[1], agentId: OFFLINE }] });
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     const threads = async () => (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session.threads as
       Array<{ title: string; latestLine?: string }>;
