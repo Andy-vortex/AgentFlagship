@@ -12,7 +12,7 @@
 //!    terminal reaches the whole foreground group, and the shim must survive it);
 //! 3. on Linux becomes a child subreaper, so every orphaned descendant of the CLI is re-parented
 //!    to it (macOS has no subreaper; there the shim finds members by subtree, process group,
-//!    session, environment token and, where the environment is withheld, recorded descent);
+//!    session, environment token and recorded descent);
 //! 4. connects to the kernel (5 s, every 50 ms), sends `hello` with
 //!    [`crate::common::protocol::PROTOCOL_VERSION`], waits
 //!    for `go` (5 s); any failure ends it with exit code 125 and one line on standard error, and
@@ -361,12 +361,12 @@ mod unix {
         /// The live members belonging to this shim on macOS (the shim itself excluded): live
         /// descendants, same process group, same session, and any same-user process that started no
         /// earlier than the shim and carries this shim's token (catches `setsid` / double-forked
-        /// descendants reparented to PID 1) or, when its environment is not given, is known to
-        /// descend from the shim ([`crate::macos::Lineage`]; the system's own programs with System
-        /// Integrity Protection on).
+        /// descendants reparented to PID 1) or is known to descend from the shim
+        /// ([`crate::macos::Lineage`]; programs that dropped the token, and the system's own, whose
+        /// environment is withheld with System Integrity Protection on).
         ///
-        /// If the environment of such a process is not given and nothing is known about its descent
-        /// either, the scan is marked incomplete so `drain()` keeps polling and never falsely
+        /// If such a process has no token, or its environment is not given, and nothing is known
+        /// about its descent, the scan is marked incomplete so `drain()` keeps polling and never falsely
         /// reports `drained: true`; the process is not signalled.
         #[cfg(target_os = "macos")]
         fn subtree(&self) -> (Vec<Identity>, bool) {

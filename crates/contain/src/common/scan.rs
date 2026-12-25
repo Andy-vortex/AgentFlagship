@@ -76,30 +76,35 @@ pub enum Attribution {
 
 /// The one rule for processes outside the subtree, group and session, used by the macOS shim
 /// ([`scan_macos_subtree`]) and by the kernel's own scan (`posix::collect_claims_with`). `read` is
-/// `None` for a process whose environment is not even asked for (another user's). `kin` is only
-/// asked when the environment does not decide.
+/// `None` for a process whose environment is not even asked for (another user's).
+///
+/// - Our token, or descent, is evidence that it is ours. Descent also counts when the environment
+///   was read and our token is not in it: a program may drop the variable for what it starts.
+/// - That it is not ours takes evidence as well: known descent from someone else, or the token of
+///   another containment. An environment without any token is none, unless nobody records descent
+///   ([`Kin::NoRecord`]).
+/// - Another user's process of unknown descent is ignored (`open-questions.md` 30).
 pub fn attribute(read: Option<TokenRead>, ours: impl Fn(&Token) -> bool, kin: impl FnOnce() -> Kin) -> Attribution {
     match read {
-        Some(TokenRead::Token(t)) if ours(&t) => Attribution::Ours,
-        Some(TokenRead::Token(_) | TokenRead::NoToken | TokenRead::Gone) => Attribution::NotOurs,
-        Some(TokenRead::Error) => match kin() {
-            Kin::Ours => Attribution::Ours,
-            Kin::Stranger | Kin::Gone => Attribution::NotOurs,
-            Kin::Unknown => Attribution::Unknown,
-        },
-        None => match kin() {
-            Kin::Ours => Attribution::Ours,
-            Kin::Stranger | Kin::Gone | Kin::Unknown => Attribution::NotOurs,
-        },
+        Some(TokenRead::Token(t)) if ours(&t) => return Attribution::Ours,
+        Some(TokenRead::Gone) => return Attribution::NotOurs,
+        _ => {}
+    }
+    match (kin(), read) {
+        (Kin::Ours, _) => Attribution::Ours,
+        (Kin::Stranger | Kin::Gone, _) => Attribution::NotOurs,
+        (Kin::Unknown | Kin::NoRecord, None | Some(TokenRead::Token(_))) => Attribution::NotOurs,
+        (Kin::NoRecord, Some(TokenRead::NoToken)) => Attribution::NotOurs,
+        (Kin::Unknown | Kin::NoRecord, _) => Attribution::Unknown,
     }
 }
 
-/// What a decided token read says about the descent of the process, for its children.
+/// What a token read says about the descent of the process, for its children.
 pub fn kin_by_token(read: TokenRead, ours: impl Fn(&Token) -> bool) -> Option<Kin> {
     match read {
         TokenRead::Token(t) if ours(&t) => Some(Kin::Ours),
-        TokenRead::Token(_) | TokenRead::NoToken => Some(Kin::Stranger),
-        TokenRead::Gone | TokenRead::Error => None,
+        TokenRead::Token(_) => Some(Kin::Stranger),
+        TokenRead::NoToken | TokenRead::Gone | TokenRead::Error => None,
     }
 }
 
@@ -111,8 +116,8 @@ pub struct SubtreeScan {
     /// True only when the whole process table was readable (`table_unreadable == 0`) AND
     /// `unreadable` is empty.
     pub complete: bool,
-    /// Unclaimed same-user non-zombie candidates whose environment was not given and about whose
-    /// descent nothing is known. Never signalled, but their presence prevents the scan from being
+    /// Unclaimed same-user non-zombie candidates without a token (none in the environment, or the
+    /// environment was not given) and about whose descent nothing is known. Never signalled, but their presence prevents the scan from being
     /// reported as complete.
     pub unreadable: Vec<Identity>,
 }
@@ -127,12 +132,12 @@ pub struct SubtreeScan {
 /// - Any remaining live process with `e.uid == uid`, a known start time (`e.start != StartTime(0)`)
 ///   not earlier than `not_before` is checked via `read_token`:
 ///   - `TokenRead::Token(t)` matching `token` claims it as a member.
-///   - `TokenRead::Token(_)` (different token), `TokenRead::NoToken`, and `TokenRead::Gone`
-///     neither claim it nor affect completeness.
-///   - `TokenRead::Error` leaves it to `kinship`: a descendant is a member, a process known not to
-///     be one is ignored, and one nothing is known about is recorded in `unreadable` (never
-///     signalled) and makes `complete = false`, so the shim keeps polling within its drain budget
-///     instead of falsely reporting `drained: true`.
+///   - `TokenRead::Gone` neither claims it nor affects completeness.
+///   - Anything else leaves it to `kinship` ([`attribute`]): a descendant is a member, a process
+///     known not to be one is ignored, and one nothing is known about is recorded in `unreadable`
+///     (never signalled) and makes `complete = false`, so the shim keeps polling within its drain
+///     budget instead of falsely reporting `drained: true`. With another containment's token it is
+///     ignored instead; without a record of descent ([`Kin::NoRecord`]) also with no token.
 /// - A process of another user is a member when `kinship` says it is a descendant (it cannot be
 ///   signalled, so it keeps the tree from being reported empty), and ignored otherwise.
 #[allow(clippy::too_many_arguments)]
@@ -227,7 +232,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::common::lineage::{Ledger, NoKinship, Sight};
+    use crate::common::lineage::{Ledger, Look, NoKinship, Sight};
     use crate::common::procargs::token_in;
 
     /// The scan without any evidence of descent.
@@ -391,6 +396,8 @@ mod tests {
         rows: Vec<ScanEntry>,
         procargs: HashMap<Pid, Vec<u8>>,
         sights: HashMap<Pid, Sight>,
+        /// Processes whose numbers cannot be read, with the error.
+        refused: HashMap<Pid, i32>,
         ledger: Ledger,
     }
 
@@ -401,7 +408,12 @@ mod tests {
             }
         }
         fn kin(&mut self, id: &Identity) -> Kin {
-            self.ledger.verdict(id, self.sights.get(&id.pid))
+            let look = match (self.refused.get(&id.pid), self.sights.get(&id.pid)) {
+                (Some(&errno), _) => Look::failed(&io::Error::from_raw_os_error(errno)),
+                (None, Some(sight)) => Look::Seen(*sight),
+                (None, None) => Look::failed(&io::Error::from_raw_os_error(3)),
+            };
+            self.ledger.verdict(id, &look)
         }
     }
 
@@ -411,7 +423,13 @@ mod tests {
     impl Mac {
         /// The user's shell, the shim and its CLI, all seen while they ran.
         fn new() -> Self {
-            let mut mac = Mac { rows: Vec::new(), procargs: HashMap::new(), sights: HashMap::new(), ledger: Ledger::new(Some(7)) };
+            let mut mac = Mac {
+                rows: Vec::new(),
+                procargs: HashMap::new(),
+                sights: HashMap::new(),
+                refused: HashMap::new(),
+                ledger: Ledger::new(Some(7)),
+            };
             mac.start(SHELL, 1, 500);
             mac.start(SHIM, SHELL, 1_000);
             mac.start(CLI, SHIM, 1_001);
@@ -438,6 +456,13 @@ mod tests {
                 coalition: Some(7),
             };
             self.sights.insert(pid, sight);
+        }
+
+        /// The environment of `pid` can be read and is this.
+        fn give_environment(&mut self, pid: Pid, env: &str) {
+            let read = self.procargs.get_mut(&pid).unwrap();
+            read.extend_from_slice(env.as_bytes());
+            read.extend_from_slice(b"\0ptr_munge=\0");
         }
 
         /// `pid` exits; its children go to launchd.
@@ -534,20 +559,77 @@ mod tests {
     }
 
     #[test]
-    fn an_environment_that_was_read_decides_and_places_the_children() {
+    fn a_token_that_was_read_decides_and_places_the_children() {
         let mut mac = Mac::new();
-        // Two orphans whose parent nobody saw: one carries the token, one an environment without.
-        for (pid, env) in [(400, Some(tok(0xAA).env_entry())), (410, None)] {
+        // Two orphans whose parent nobody saw: one carries the token, one that of another worker.
+        for (pid, env) in [(400, tok(0xAA).env_entry()), (410, tok(0xBB).env_entry())] {
             mac.start(pid, 399, 1_030);
             mac.start(pid + 1, pid, 1_031);
-            let read = mac.procargs.get_mut(&pid).unwrap();
-            read.extend_from_slice(env.unwrap_or_default().as_bytes());
-            read.extend_from_slice(b"\0ptr_munge=\0");
+            mac.give_environment(pid, &env);
         }
         mac.exit(399);
         mac.exit(CLI);
         let scan = mac.scan();
         assert_eq!(pids(&scan.members), [400, 401]);
+        assert!(scan.complete, "{scan:?}");
+    }
+
+    #[test]
+    fn a_descendant_without_the_token_is_a_member_and_the_users_program_is_not() {
+        let mut mac = Mac::new();
+        mac.start(200, CLI, 1_010); // cleared its environment
+        mac.start(201, CLI, 1_011); // runs under a containment of its own
+        mac.start(300, SHELL, 1_020);
+        mac.give_environment(200, "");
+        mac.give_environment(201, &tok(0xBB).env_entry());
+        mac.give_environment(300, "");
+        mac.exit(CLI);
+        let scan = mac.scan();
+        assert_eq!(pids(&scan.members), [200, 201]);
+        assert!(scan.complete, "{scan:?}");
+    }
+
+    #[test]
+    fn an_environment_without_a_token_does_not_make_a_process_someone_elses() {
+        let mut mac = Mac::new();
+        mac.start(410, 399, 1_030);
+        mac.start(411, 410, 1_031);
+        mac.give_environment(410, "");
+        mac.exit(399);
+        mac.exit(CLI);
+        let scan = mac.scan();
+        assert!(scan.members.is_empty(), "never signalled");
+        assert_eq!(pids(&scan.unreadable), [410, 411]);
+        assert!(!scan.complete);
+        assert_eq!(attribute(Some(TokenRead::NoToken), |_| true, || Kin::NoRecord), Attribution::NotOurs);
+        assert_eq!(attribute(Some(TokenRead::Error), |_| true, || Kin::NoRecord), Attribution::Unknown);
+    }
+
+    #[test]
+    fn a_live_process_whose_numbers_cannot_be_read_keeps_the_tree_from_being_empty() {
+        let mut mac = Mac::new();
+        mac.start(200, CLI, 1_010);
+        mac.exit(CLI);
+        mac.refused.insert(200, 22);
+        let scan = mac.scan();
+        assert!(scan.members.is_empty(), "{scan:?}");
+        assert_eq!(pids(&scan.unreadable), [200]);
+        assert!(!scan.complete, "a call that fails does not mean that the process is gone");
+
+        mac.refused.insert(200, 3);
+        assert!(mac.scan().complete, "it exited after the table was read");
+    }
+
+    #[test]
+    fn a_member_of_the_group_places_what_it_started() {
+        let mut mac = Mac::new();
+        mac.start(500, 499, 1_030); // its parent was never seen, but it stayed in the group
+        mac.start(501, 500, 1_031);
+        mac.exit(499);
+        mac.exit(CLI);
+        mac.rows.iter_mut().find(|r| r.pid == 500).unwrap().pgid = SHIM;
+        let scan = mac.scan();
+        assert_eq!(pids(&scan.members), [500, 501]);
         assert!(scan.complete, "{scan:?}");
     }
 

@@ -5,8 +5,8 @@
 //!
 //! - `proc_pidinfo(PROC_PIDUNIQIDENTIFIERINFO)` and `PROC_PIDCOALITIONINFO` give them for every
 //!   process, whoever owns it and whatever it is, without privileges. Both are declared in Apple's
-//!   private header `sys/proc_info_private.h` only. When a call fails, nothing is known, which means
-//!   "not confirmed", never "ours" or "gone".
+//!   private header `sys/proc_info_private.h` only. When a call fails with anything but "no such
+//!   process", nothing is known, which means "not confirmed", never "ours" or "gone".
 //! - A kqueue reports every `fork` and `exec` of the processes in the root's coalition (macOS has no
 //!   `NOTE_TRACK`, so each new process is added when its parent's `NOTE_FORK` arrives). Following
 //!   the processes that are not ours just as closely is what lets their orphans be recognised as
@@ -14,8 +14,11 @@
 //! - A pass over the whole process list every [`PASS_EVERY`], and before every scan, finds the rest
 //!   and forgets the dead.
 //!
-//! What this misses is a process that forks and exits before the event is handled and that was
-//! never in a list either. The child is then an orphan of an unknown parent: [`Kin::Unknown`].
+//! What this misses is a process that forks and is reaped before the event is handled and that was
+//! never in a list either, or that was only seen before its last `exec` (a shell started for one
+//! command: the child carries the version from after the `exec`). That is a window of up to the few
+//! milliseconds such a process lives. The child is then an orphan of an unknown parent:
+//! [`Kin::Unknown`].
 
 use std::collections::HashSet;
 use std::io;
@@ -26,8 +29,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{all_pids, bsdinfo, gone, raw_pid, shortinfo, start_of};
-use crate::common::lineage::{Kin, Kinship, Ledger, Sight};
+use super::{all_pids, bsdinfo, gone, pid_info, raw_pid, shortinfo, start_of};
+use crate::common::lineage::{Kin, Kinship, Ledger, Look, Sight};
 use crate::common::{Identity, Pid, StartTime};
 
 /// How often the whole process list is read while nothing else asks for it.
@@ -62,22 +65,16 @@ struct CoalitionInfo {
 const _: () = assert!(size_of::<UniqueInfo>() == 56 && size_of::<CoalitionInfo>() == 40);
 
 fn unique_info(pid: libc::pid_t) -> io::Result<UniqueInfo> {
-    // SAFETY: all-zero integers are a valid value.
-    let mut info: UniqueInfo = unsafe { zeroed() };
-    let size = size_of::<UniqueInfo>() as libc::c_int;
     // The argument 1 includes a process that has exited but is not reaped yet.
-    // SAFETY: the buffer is `info`, writable for exactly `size` bytes, and outlives the call.
-    let got = unsafe { libc::proc_pidinfo(pid, PROC_PIDUNIQIDENTIFIERINFO, 1, (&raw mut info).cast(), size) };
-    if got == size { Ok(info) } else { Err(io::Error::last_os_error()) }
+    // SAFETY: `UniqueInfo` is integers only.
+    unsafe { pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, 1) }
 }
 
+/// `None` (for any failure) proves nothing: only two known, different coalitions do.
 fn coalition(pid: libc::pid_t) -> Option<u64> {
-    // SAFETY: all-zero integers are a valid value.
-    let mut info: CoalitionInfo = unsafe { zeroed() };
-    let size = size_of::<CoalitionInfo>() as libc::c_int;
-    // SAFETY: the buffer is `info`, writable for exactly `size` bytes, and outlives the call.
-    let got = unsafe { libc::proc_pidinfo(pid, PROC_PIDCOALITIONINFO, 0, (&raw mut info).cast(), size) };
-    (got == size && info.ids[0] != 0).then_some(info.ids[0])
+    // SAFETY: `CoalitionInfo` is integers only.
+    let info: CoalitionInfo = unsafe { pid_info(pid, PROC_PIDCOALITIONINFO, 0) }.ok()?;
+    (info.ids[0] != 0).then_some(info.ids[0])
 }
 
 /// The current parent, the start time (0: another user's process) and whether it is being debugged.
@@ -100,19 +97,28 @@ fn live_parent(pid: libc::pid_t, ppid: u32, traced: bool) -> Option<u64> {
     (again == ppid && !traced).then_some(parent.unique)
 }
 
-/// Everything about the process `pid` names now; `None` when it is gone or could not be read as one
-/// process.
-fn sight(pid: Pid) -> Option<Sight> {
-    let raw = raw_pid(pid).ok()?;
-    let before = unique_info(raw).ok()?;
+/// Everything about the process `pid` names now.
+fn look(pid: Pid) -> Look {
+    let Ok(raw) = raw_pid(pid) else { return Look::Unreadable };
+    let before = match unique_info(raw) {
+        Ok(info) => info,
+        Err(e) => return Look::failed(&e),
+    };
     let row = row(raw);
     let (start, live_parent) = match &row {
         Ok((ppid, start, traced)) => (*start, live_parent(raw, *ppid, *traced)),
         Err(_) => (StartTime(0), None),
     };
     let coalition = coalition(raw);
-    let after = unique_info(raw).ok()?;
-    (after.unique == before.unique).then_some(Sight {
+    let after = match unique_info(raw) {
+        Ok(info) => info,
+        Err(e) => return Look::failed(&e),
+    };
+    if after.unique != before.unique {
+        // The process that had the pid until a moment ago has been reaped.
+        return Look::Gone;
+    }
+    Look::Seen(Sight {
         start,
         exited: row.is_err_and(|e| gone(&e)),
         unique: after.unique,
@@ -123,7 +129,7 @@ fn sight(pid: Pid) -> Option<Sight> {
     })
 }
 
-/// The processes whose parent is `pid` now.
+/// The processes whose parent is `pid` now, as far as they can be listed; the next pass finds others.
 fn children(pid: Pid) -> Vec<Pid> {
     let mut pids = vec![0 as libc::pid_t; 256];
     loop {
@@ -170,7 +176,7 @@ impl Shared {
             data: 0,
             udata: std::ptr::null_mut(),
         };
-        // An error means the process is gone.
+        // Without the watch (the process is gone, or any other error) the passes are left.
         // SAFETY: one valid change, no room for events, no timeout; nothing is written.
         unsafe { libc::kevent(events.as_raw_fd(), &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
     }
@@ -178,7 +184,7 @@ impl Shared {
     /// Notes `pids` and, for the ones that are new, everything they started so far.
     fn observe(&self, ledger: &mut Ledger, mut pids: Vec<Pid>) {
         while let Some(pid) = pids.pop() {
-            let Some(seen) = sight(pid) else { continue };
+            let Some(seen) = look(pid).seen() else { continue };
             if ledger.refresh(seen.unique, seen.version).is_none() && ledger.note(&seen) != Kin::Unknown {
                 pids.extend(self.begin(ledger, pid, &seen));
             }
@@ -192,7 +198,7 @@ impl Shared {
             return Vec::new();
         }
         self.watch(pid);
-        if let Some(now) = sight(pid) {
+        if let Some(now) = look(pid).seen() {
             ledger.note(&now);
         }
         children(pid)
@@ -203,11 +209,18 @@ impl Shared {
         let Ok(pids) = all_pids() else { return };
         let mut seen = HashSet::new();
         let mut open = Vec::new();
+        let mut whole = true;
         for pid in pids {
-            let Ok(info) = unique_info(pid) else { continue };
+            let info = match unique_info(pid) {
+                Ok(info) => info,
+                Err(e) => {
+                    whole &= gone(&e);
+                    continue;
+                }
+            };
             seen.insert(info.unique);
             if ledger.refresh(info.unique, info.version as u32).is_none()
-                && let Some(sight) = sight(pid as Pid)
+                && let Some(sight) = look(pid as Pid).seen()
             {
                 open.push((pid as Pid, sight));
             }
@@ -227,7 +240,10 @@ impl Shared {
                 break;
             }
         }
-        ledger.end_pass(&seen);
+        // A process that could not be read is not missing: forget nobody by such a list.
+        if whole {
+            ledger.end_pass(&seen);
+        }
     }
 
     /// Waits until `deadline` for forks and execs and returns the processes they happened in.
@@ -256,7 +272,7 @@ impl Shared {
         while !self.stop.load(Ordering::Relaxed) {
             for pid in self.wait(next) {
                 let mut ledger = self.ledger();
-                if let Some(now) = sight(pid) {
+                if let Some(now) = look(pid).seen() {
                     ledger.note(&now);
                 }
                 let started = children(pid);
@@ -291,7 +307,7 @@ impl Lineage {
             let mut ledger = shared.ledger();
             for pid in all_pids().unwrap_or_default() {
                 let pid = pid as Pid;
-                if let Some(seen) = sight(pid) {
+                if let Some(seen) = look(pid).seen() {
                     ledger.stranger(&seen);
                     if ledger.same_coalition(&seen) {
                         shared.watch(pid);
@@ -304,11 +320,12 @@ impl Lineage {
 
     /// `root` has started (or is this process, which has just started its first child): it and what
     /// it starts are ours from now on. Follows them on a thread of its own until this value is
-    /// dropped; without one, only what a scan finds alive is recorded.
+    /// dropped; without one, only what a scan finds alive is recorded. When the root cannot be read,
+    /// every process stays [`Kin::Unknown`].
     pub fn follow(&self, root: Pid) {
         {
             let mut ledger = self.shared.ledger();
-            if let Some(seen) = sight(root) {
+            if let Some(seen) = look(root).seen() {
                 ledger.root(&seen);
                 let started = self.shared.begin(&mut ledger, root, &seen);
                 self.shared.observe(&mut ledger, started);
@@ -344,13 +361,13 @@ pub struct LineageScan<'a> {
 
 impl Kinship for LineageScan<'_> {
     fn learn(&mut self, id: &Identity, kin: Kin) {
-        if let Some(seen) = sight(id.pid).filter(|s| !s.exited && s.start == id.start) {
+        if let Some(seen) = look(id.pid).seen().filter(|s| !s.exited && s.start == id.start) {
             self.shared.ledger().learn(&seen, kin);
         }
     }
 
     fn kin(&mut self, id: &Identity) -> Kin {
-        let seen = sight(id.pid);
-        self.shared.ledger().verdict(id, seen.as_ref())
+        let look = look(id.pid);
+        self.shared.ledger().verdict(id, &look)
     }
 }

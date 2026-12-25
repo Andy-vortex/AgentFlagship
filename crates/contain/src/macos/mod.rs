@@ -44,31 +44,39 @@ fn all_pids() -> io::Result<Vec<libc::pid_t>> {
     Ok(pids)
 }
 
+/// `proc_pidinfo` into a structure of integers and byte arrays. An answer of another length than `T`
+/// is an error without a system error number: libproc sets `errno` only when the call fails, so an
+/// older `ESRCH` left there must not make a live process look gone.
+///
+/// # Safety
+/// All-zero bytes, and whatever the system writes for `flavor`, must be valid values of `T`.
+unsafe fn pid_info<T>(pid: libc::pid_t, flavor: libc::c_int, arg: u64) -> io::Result<T> {
+    // SAFETY: the caller vouches for all-zero bytes.
+    let mut info: T = unsafe { zeroed() };
+    let size = size_of::<T>() as libc::c_int;
+    // SAFETY: `__error` points to this thread's `errno`.
+    unsafe { *libc::__error() = 0 };
+    // SAFETY: the buffer is `info`, writable for exactly `size` bytes, and outlives the call.
+    let got = unsafe { libc::proc_pidinfo(pid, flavor, arg, (&raw mut info).cast(), size) };
+    let errno = io::Error::last_os_error();
+    match got {
+        _ if got == size => Ok(info),
+        ..=0 if errno.raw_os_error() != Some(0) => Err(errno),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "process information of an unexpected length")),
+    }
+}
+
 /// `proc_pidinfo(PROC_PIDTBSDINFO)`: same-user processes only (`EPERM` otherwise, K1v V10).
 fn bsdinfo(pid: libc::pid_t) -> io::Result<libc::proc_bsdinfo> {
-    // SAFETY: an all-zero `proc_bsdinfo` (integers and byte arrays) is a valid value.
-    let mut info: libc::proc_bsdinfo = unsafe { zeroed() };
-    let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    // SAFETY: the buffer is `info`, writable for exactly `size` bytes, and outlives the call.
-    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
-    if got != size {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(info)
+    // SAFETY: `proc_bsdinfo` is integers and byte arrays.
+    unsafe { pid_info(pid, libc::PROC_PIDTBSDINFO, 0) }
 }
 
 /// `proc_pidinfo(PROC_PIDT_SHORTBSDINFO)`: ppid, pgid, uid and status without the start time;
 /// used for processes `bsdinfo` refuses (another user's), which are reported but never signalled.
 fn shortinfo(pid: libc::pid_t) -> io::Result<libc::proc_bsdshortinfo> {
-    // SAFETY: an all-zero `proc_bsdshortinfo` is a valid value.
-    let mut info: libc::proc_bsdshortinfo = unsafe { zeroed() };
-    let size = size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
-    // SAFETY: the buffer is `info`, writable for exactly `size` bytes, and outlives the call.
-    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, (&raw mut info).cast(), size) };
-    if got != size {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(info)
+    // SAFETY: `proc_bsdshortinfo` is integers and byte arrays.
+    unsafe { pid_info(pid, libc::PROC_PIDT_SHORTBSDINFO, 0) }
 }
 
 fn start_of(info: &libc::proc_bsdinfo) -> StartTime {

@@ -127,10 +127,9 @@ fn an_orphan_of_an_unseen_parent_is_never_a_member_and_keeps_the_tree_unconfirme
     let (found, complete) = posix::members_with(&claim, &lineage).unwrap();
     assert!(found.iter().all(|m| m.id != left.0), "{found:?}");
     if given {
-        assert_eq!(posix::read_token(left.0.pid).unwrap(), None, "read, and not ours");
-    } else {
-        assert!(!complete, "unknown is not empty");
+        assert_eq!(posix::read_token(left.0.pid).unwrap(), None, "read, and there is no token");
     }
+    assert!(!complete, "unknown is not empty, whether the environment was read or not");
     let ids: Vec<Identity> = found.iter().map(|m| m.id).collect();
     posix::signal_all(&ids, Signal::Stop);
     assert!(untouched(&left.0));

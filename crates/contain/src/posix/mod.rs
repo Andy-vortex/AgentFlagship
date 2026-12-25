@@ -552,8 +552,8 @@ pub struct Claims {
     /// Processes that passed every filter of the token rule (this user, not older than the
     /// attempt, and on Linux adopted by the kernel when `adopted_by` is set) but whose environment
     /// could not be read — typically a process that made itself non-dumpable
-    /// (`PR_SET_DUMPABLE 0`), or on macOS one of the system's own programs whose descent is unknown
-    /// too ([`Kin::Unknown`]). They cannot be attributed, so they are never signalled; while any is
+    /// (`PR_SET_DUMPABLE 0`) — or, where descent is recorded (macOS), processes without a token,
+    /// readable or not, of unknown descent ([`Kin::Unknown`]). They cannot be attributed, so they are never signalled; while any is
     /// alive the tree is **not** confirmed dead (H3).
     pub unattributed: Vec<Identity>,
 }
@@ -564,8 +564,7 @@ pub fn collect_claims(entries: &[ProcEntry], claim: &Claim, token_of: impl FnMut
     collect_claims_with(entries, claim, token_of, &mut NoKinship)
 }
 
-/// [`collect_claims`] with evidence of descent for the processes whose environment does not decide
-/// ([`attribute`]). A member found by it is reported as [`HowFound::Subtree`].
+/// [`collect_claims`] with evidence of descent for the processes without our token ([`attribute`]). A member found by it is reported as [`HowFound::Subtree`].
 pub fn collect_claims_with(
     entries: &[ProcEntry],
     claim: &Claim,
@@ -609,13 +608,11 @@ pub fn collect_claims_with(
             if let Some(kin) = kin_by_token(read, ours) {
                 kinship.learn(&e.identity(), kin);
             }
-            match attribute(Some(read), ours, || Kin::Unknown) {
-                Attribution::Ours => Some(HowFound::Token),
-                Attribution::NotOurs => None,
-                Attribution::Unknown => {
-                    open.push((e, Some(read)));
-                    None
-                }
+            if matches!(&read, TokenRead::Token(t) if ours(t)) {
+                Some(HowFound::Token)
+            } else {
+                open.push((e, Some(read)));
+                None
             }
         } else {
             if claim.uid.is_some_and(|u| u != e.uid) {
@@ -845,36 +842,50 @@ mod tests {
 
     #[test]
     fn a_process_nothing_is_known_about_keeps_a_direct_start_unconfirmed() {
-        struct Descent;
+        #[derive(Default)]
+        struct Descent(Vec<(Pid, Kin)>);
         impl Kinship for Descent {
-            fn learn(&mut self, _: &Identity, _: Kin) {}
+            fn learn(&mut self, id: &Identity, kin: Kin) {
+                self.0.push((id.pid, kin));
+            }
             fn kin(&mut self, id: &Identity) -> Kin {
                 match id.pid {
-                    410 => Kin::Ours,
+                    410 | 413 | 415 => Kin::Ours,
                     411 => Kin::Stranger,
-                    413 => Kin::Ours,
                     _ => Kin::Unknown,
                 }
             }
         }
-        let token = Token::generate().unwrap();
+        let (token, other) = (Token::generate().unwrap(), Token::generate().unwrap());
         let table = ProcTable {
             entries: vec![
+                entry(409, 1, 300, 300, 49),                         // in the leader's group
                 entry(410, 1, 410, 410, 50),                         // a descendant
                 entry(411, 1, 411, 411, 51),                         // someone else's
                 entry(412, 1, 412, 412, 52),                         // nobody knows
                 ProcEntry { uid: 0, ..entry(413, 1, 413, 413, 53) }, // a descendant, now root
                 ProcEntry { uid: 0, ..entry(414, 1, 414, 414, 54) }, // any daemon
+                entry(415, 1, 415, 415, 55),                         // a descendant with another token
+                entry(416, 1, 416, 416, 56),                         // another worker's
             ],
             unreadable: 0,
         };
-        let claim = Claim { tokens: vec![token], not_before: Some(StartTime(10)), uid: Some(1000), ..Claim::default() };
-        let withheld = |_| Err(io::Error::from(io::ErrorKind::PermissionDenied));
-        let found = collect_claims_with(&table.entries, &claim, withheld, &mut Descent);
-        assert_eq!(found.unattributed.iter().map(|i| i.pid).collect::<Vec<_>>(), [412]);
-        let (members, complete) = judge_claims(&table, &claim, found);
-        assert_eq!(members.iter().map(|m| m.id.pid).collect::<Vec<_>>(), [410, 413]);
-        assert!(!complete, "a token that could not be read is not a token that is not there");
+        let claim = Claim { group: Some(300), tokens: vec![token], not_before: Some(StartTime(10)), uid: Some(1000), ..Claim::default() };
+        // Withheld, and read but without a token: the same.
+        for withheld in [true, false] {
+            let read = |pid| match pid {
+                415 | 416 => Ok(Some(other)),
+                _ if withheld => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+                _ => Ok(None),
+            };
+            let mut descent = Descent::default();
+            let found = collect_claims_with(&table.entries, &claim, read, &mut descent);
+            assert_eq!(descent.0, [(409, Kin::Ours), (415, Kin::Stranger), (416, Kin::Stranger)]);
+            assert_eq!(found.unattributed.iter().map(|i| i.pid).collect::<Vec<_>>(), [412]);
+            let (members, complete) = judge_claims(&table, &claim, found);
+            assert_eq!(members.iter().map(|m| m.id.pid).collect::<Vec<_>>(), [409, 410, 413, 415]);
+            assert!(!complete, "no token is not proof that it is someone else's (withheld: {withheld})");
+        }
     }
 
     #[test]

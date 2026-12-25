@@ -909,7 +909,7 @@ pub(crate) struct Contained {
     key: Option<contain::common::ShimKey>,
     #[cfg(target_os = "linux")]
     link: Mutex<LinkState>,
-    /// Descent from the leader, for members whose environment macOS withholds.
+    /// Descent from the leader, for members whose environment macOS withholds or has no token.
     #[cfg(target_os = "macos")]
     lineage: contain::macos::Lineage,
 }
@@ -1097,7 +1097,7 @@ impl Contained {
     }
 
     /// The live processes [`Contained::claim`] finds, and whether the list is complete: on macOS a
-    /// process that cannot be attributed (no environment given, descent unknown) makes it incomplete.
+    /// process that cannot be attributed (no token to be seen, descent unknown) makes it incomplete.
     #[cfg(unix)]
     fn members(&self) -> io::Result<(Vec<contain::common::Member>, bool)> {
         #[cfg(target_os = "macos")]

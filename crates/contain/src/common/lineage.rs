@@ -22,8 +22,13 @@
 //! [`Kin::Stranger`]. A process gets its verdict from its parent's, so an orphan can be placed as
 //! long as its parent was seen at any time. A process whose parent was never seen stays
 //! [`Kin::Unknown`]: it is never signalled and keeps the tree unconfirmed.
+//!
+//! Every answer other than "unknown" needs evidence, the negative ones too: a process is gone only
+//! when the system says that there is no such process ([`Look::failed`]), and nobody is a stranger
+//! while the root itself is not on record.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 
 use super::identity::{Identity, StartTime};
 
@@ -38,6 +43,8 @@ pub enum Kin {
     Unknown,
     /// It has exited.
     Gone,
+    /// Nobody keeps a record of descent here ([`NoKinship`]): the environment decides alone.
+    NoRecord,
 }
 
 /// Where a scan asks for descent.
@@ -49,14 +56,14 @@ pub trait Kinship {
     fn kin(&mut self, id: &Identity) -> Kin;
 }
 
-/// No evidence of descent (Linux, where the subreaper keeps descendants in the subtree).
+/// No record of descent (Linux, where the subreaper keeps descendants in the subtree).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoKinship;
 
 impl Kinship for NoKinship {
     fn learn(&mut self, _: &Identity, _: Kin) {}
     fn kin(&mut self, _: &Identity) -> Kin {
-        Kin::Unknown
+        Kin::NoRecord
     }
 }
 
@@ -76,6 +83,32 @@ pub struct Sight {
     pub coalition: Option<u64>,
 }
 
+/// What looking at a pid gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Seen(Sight),
+    /// The system says that there is no such process, or the pid passed on while looking.
+    Gone,
+    /// The numbers could not be read. The process may well be alive.
+    Unreadable,
+}
+
+impl Look {
+    /// What a failed call says: only `ESRCH` means that the process is gone.
+    pub fn failed(e: &io::Error) -> Self {
+        /// `ESRCH`, the same on Linux and macOS.
+        const NO_SUCH_PROCESS: i32 = 3;
+        if e.raw_os_error() == Some(NO_SUCH_PROCESS) { Look::Gone } else { Look::Unreadable }
+    }
+
+    pub fn seen(self) -> Option<Sight> {
+        match self {
+            Look::Seen(sight) => Some(sight),
+            Look::Gone | Look::Unreadable => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Entry {
     kin: Kin,
@@ -92,6 +125,8 @@ pub struct Ledger {
     versions: HashMap<u32, u64>,
     /// The coalition of the root.
     coalition: Option<u64>,
+    /// The root is on record. Until then its descendants look like its parent's.
+    rooted: bool,
     /// The version of the first process noted, see [`Ledger::check_wrap`].
     first_version: Option<u32>,
     /// Versions may repeat from here on, so they prove nothing any more.
@@ -113,6 +148,7 @@ impl Ledger {
     pub fn root(&mut self, sight: &Sight) {
         self.entries.remove(&sight.unique);
         self.put(sight, Kin::Ours);
+        self.rooted = true;
     }
 
     /// A process already in the ledger was seen again, perhaps after an `exec`. `None` when it is
@@ -147,14 +183,16 @@ impl Ledger {
         }
     }
 
-    /// The verdict for the process a table listed as `listed`, of which `sight` is what its pid names
+    /// The verdict for the process a table listed as `listed`, of which `look` is what its pid names
     /// now. Another start time means the pid was reused: nothing is known about the listed process.
-    pub fn verdict(&mut self, listed: &Identity, sight: Option<&Sight>) -> Kin {
-        match sight {
-            None => Kin::Gone,
-            Some(s) if s.exited => Kin::Gone,
-            Some(s) if s.start != listed.start => Kin::Unknown,
-            Some(s) => self.note(s),
+    pub fn verdict(&mut self, listed: &Identity, look: &Look) -> Kin {
+        match look {
+            Look::Gone => Kin::Gone,
+            Look::Unreadable => Kin::Unknown,
+            Look::Seen(s) if s.exited => Kin::Gone,
+            Look::Seen(s) if s.start != listed.start => Kin::Unknown,
+            Look::Seen(_) if !self.rooted => Kin::Unknown,
+            Look::Seen(s) => self.note(s),
         }
     }
 
@@ -329,11 +367,49 @@ mod tests {
         let (mut ledger, _, root) = ledger();
         let ours = child(101, 1002, &root);
         let listed = Identity::new(4242, ours.start);
-        assert_eq!(ledger.verdict(&listed, Some(&ours)), Kin::Ours);
+        assert_eq!(ledger.verdict(&listed, &Look::Seen(ours)), Kin::Ours);
         let earlier = Identity::new(4242, StartTime(ours.start.0 - 1));
-        assert_eq!(ledger.verdict(&earlier, Some(&ours)), Kin::Unknown, "the pid names another process now");
-        assert_eq!(ledger.verdict(&listed, Some(&Sight { exited: true, ..ours })), Kin::Gone);
-        assert_eq!(ledger.verdict(&listed, None), Kin::Gone);
+        assert_eq!(ledger.verdict(&earlier, &Look::Seen(ours)), Kin::Unknown, "the pid names another process now");
+        assert_eq!(ledger.verdict(&listed, &Look::Seen(Sight { exited: true, ..ours })), Kin::Gone);
+        assert_eq!(ledger.verdict(&listed, &Look::Gone), Kin::Gone);
+    }
+
+    #[test]
+    fn only_no_such_process_means_gone() {
+        let (mut ledger, _, root) = ledger();
+        let ours = child(101, 1002, &root);
+        ledger.note(&ours);
+        let listed = Identity::new(4242, ours.start);
+        assert_eq!(ledger.verdict(&listed, &Look::failed(&io::Error::from_raw_os_error(3))), Kin::Gone);
+        // EPERM, ENOMEM (the structure grew), EINVAL (no such call any more), and no errno at all.
+        for e in [1, 12, 22].map(io::Error::from_raw_os_error).into_iter().chain([io::Error::from(io::ErrorKind::InvalidData)]) {
+            assert_eq!(ledger.verdict(&listed, &Look::failed(&e)), Kin::Unknown, "{e}");
+        }
+    }
+
+    #[test]
+    fn nobody_is_a_stranger_before_the_root_is_on_record() {
+        let mut ledger = Ledger::new(Some(APP));
+        let shell = orphan(50, 500, 2);
+        ledger.stranger(&shell);
+        let cli = child(100, 1000, &shell);
+        let listed = Identity::new(4242, cli.start);
+        assert_eq!(ledger.verdict(&listed, &Look::Seen(cli)), Kin::Unknown, "it may be the root");
+        ledger.root(&cli);
+        assert_eq!(ledger.verdict(&listed, &Look::Seen(cli)), Kin::Ours);
+    }
+
+    #[test]
+    fn a_version_two_processes_had_names_nobody() {
+        let (mut ledger, shell, root) = ledger();
+        let cli = child(101, 1002, &root);
+        ledger.note(&cli);
+        assert_eq!(ledger.note(&orphan(102, 1003, cli.version)), Kin::Ours);
+        // The user's program shows the version the CLI had: its orphans must not become ours, nor
+        // the CLI's orphans strangers.
+        ledger.note(&Sight { version: cli.version, ..child(110, 0, &shell) });
+        assert_eq!(ledger.note(&orphan(111, 1101, cli.version)), Kin::Unknown);
+        assert_eq!(ledger.note(&child(103, 1102, &cli)), Kin::Ours, "a live parent still counts");
     }
 
     #[test]
