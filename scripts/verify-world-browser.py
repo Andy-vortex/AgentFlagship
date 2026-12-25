@@ -12,6 +12,7 @@ top bar, the maximized workspace window covering exactly the workspace, and Esc 
 P1 (check_dialogs, check_palette_world_names): the dialogs and drawers keep focus inside, close the top layer only
 on Escape and hand focus back; the command palette names members by their world name.
 SW-G-R (world_shop_checks.py): buying in the shop, one key press for one step, on the whole catalog.
+NP1 (world_name_checks.py): a name in the 3D view stays under a pointer that rests on it, with 20, 5 and 1 people.
 WU11 (check_world_sound): office sounds are off by default with zero AudioContext created, preview creates one and
 synthesizes oscillators when enabled, turning off closes it, and light/dark settings screenshots are captured.
 Usage: python3 scripts/verify-world-browser.py OUT
@@ -19,6 +20,7 @@ Usage: python3 scripts/verify-world-browser.py OUT
 import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, slowed, still, stop_fixture
+from world_name_checks import check_names_hold
 from world_shop_checks import check_shop_money
 from playwright.sync_api import expect, sync_playwright
 
@@ -1574,6 +1576,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_shop_escape_in_view(browser, url, tmp, out)
         check_shop_by_keyboard(browser, url, tmp, out)
         check_shop_money(browser, url, tmp, out)
+        check_names_hold(browser, url, tmp, out)
         check_world_dialogs(browser, url, tmp, out)
         check_habit_on_card(browser, url, tmp, out)
         check_escape_layers(browser, url, tmp)
