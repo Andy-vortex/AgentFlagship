@@ -1,5 +1,5 @@
 """先 pnpm build；使用 Python Playwright 和本机 Chrome 在临时目录验证合成数据。"""
-import os, sys, shutil, json, subprocess, tempfile, socket
+import os, sys, shutil, json, subprocess, tempfile, socket, time
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import sync_playwright, expect
@@ -208,9 +208,45 @@ def verify_quality(page, case, width):
     assert report['state']==('passed' if passed else 'incomplete')
     print('PASS',case,width,'matrix, gaps, graph, file paths, redacted export',flush=True)
 
+LIST,CONFIRM=r'/recoveries$',r'/recoveries/[^/]+$'
+LIMIT=6000  # ms, for one step of the page or the kernel
+
+def threads(page, url):
+    return page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']
+
+def states(rows):
+    return [(t['agentId'],t['title'],t['status']) for t in rows]
+
+def answered(page, url, path, since=0):
+    """Returns once the page has the kernel's answer to a request for `path` it made after `since` (its own clock), with
+    the time of the answer. The kernel reads the project with Git for it: what the page gets to show it starts here.
+    The limit counts from `since`, so a click made after it is inside, as with expect_response."""
+    seen=page.evaluate("""([path,since,limit])=>new Promise(done=>{
+      const late=setTimeout(()=>done(null),since?Math.max(0,since+limit-performance.now()):limit);
+      new PerformanceObserver((list,me)=>{
+        const e=list.getEntries().find(e=>e.startTime>=since&&new RegExp(path).test(new URL(e.name).pathname));
+        if(e){me.disconnect();clearTimeout(late);done([e.responseStatus,e.responseEnd]);}
+      }).observe({type:'resource',buffered:true});
+    })""",[path,since,LIMIT])
+    assert seen,f'the kernel did not answer the request for {path} within {LIMIT} ms; its threads: {states(threads(page,url))}'
+    assert seen[0]==200,(path,seen[0])
+    return seen[1]
+
+def watch_threads(page):
+    """`page.moves` gets every change of a thread's state the kernel sends to the page: (kernel's ms, member, title, state)."""
+    page.moves,last=[],{}
+    def look(frame):
+        event=json.loads(frame)
+        thread=event.get('thread') if isinstance(event,dict) else None
+        if isinstance(thread,dict) and 'status' in thread and last.get(thread['id'])!=thread['status']:
+            last[thread['id']]=thread['status']
+            page.moves.append((thread['updatedAt'],thread['agentId'],thread['title'],thread['status']))
+    page.on('websocket',lambda ws:ws.on('framereceived',look))
+
 def verify_relay(page, url, width):
     worker1, worker2 = ('codex', 'gemini')
     card=page.locator('article:visible').filter(has=page.get_by_role('heading',name='断点接力'))
+    answered(page,url,LIST)
     expect(card).to_have_count(1)
     expect(card).to_contain_text('已核对 1 项 · 待执行 1 项')
     expect(card).to_contain_text(f'{worker1} 退出码 17')
@@ -221,23 +257,25 @@ def verify_relay(page, url, width):
     card.screenshot(path=str(out/f'relay-{width}.png'))
     card.get_by_role('button',name='改派成员',exact=True).click()
     expect(card).to_contain_text('改派后仍需另行确认续做')
-    with page.expect_response('**/recoveries/*') as response:
-        card.get_by_role('button',name='确认改派').click()
-    assert response.value.ok
+    now=page.evaluate('performance.now()')
+    card.get_by_role('button',name='确认改派').click()
+    answered(page,url,CONFIRM,now)
     expect(card).to_contain_text(f'接手人 {worker2}')
     assert len(page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads'])==2
     card.get_by_role('button',name='继续剩余任务').click()
     expect(card).to_contain_text('合入需要单独确认')
     card.screenshot(path=str(out/f'confirm-{width}.png'))
-    with page.expect_response('**/recoveries/*') as response:
-        card.get_by_role('button',name='确认继续').click()
-    assert response.value.ok
+    now=page.evaluate('performance.now()')
+    pressed=time.time()*1000
+    card.get_by_role('button',name='确认继续').click()
+    answered(page,url,CONFIRM,now)
     expect(card).to_have_count(0)
     for _ in range(80):
         rows=page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']
         if len(rows)==3 and any(t['agentId']==worker2 and t['status']=='DONE' for t in rows):break
         page.wait_for_timeout(100)
-    assert len(rows)==3 and sum(t['status']=='DONE' for t in rows)==2
+    moves=[f'{(at-pressed)/1000:.1f} s {who} {title}: {state}' for at,who,title,state in page.moves if at>=pressed]
+    assert len(rows)==3 and sum(t['status']=='DONE' for t in rows)==2,f'{states(rows)}; {(time.time()*1000-pressed)/1000:.1f} s after 确认继续; changes since then: {moves}'
     assert sum(t['title']=='实现预约接口' for t in rows)==1
     print('PASS relay browser → reassign only → confirm continuation → 1 reused / 1 new',width,flush=True)
 
@@ -562,10 +600,11 @@ def verify(browser, case):
             assert any(line.startswith('AF_READY') for line in proc.stdout),'fixture did not start'
             for width in ([1280] if case=='RELAY' else [1440,900,390] if case=='LOCAL_PLAN' else [1280,1440]):
                 page=browser.new_page(viewport={'width':width,'height':860},locale='zh-CN',color_scheme='light')
-                page.set_default_timeout(6000)
+                page.set_default_timeout(LIMIT)
                 issues=[]
                 page.on('pageerror',lambda e:issues.append(str(e)))
                 page.route('**/*',lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
+                if case=='RELAY':watch_threads(page)
                 page.goto(url,wait_until='domcontentloaded')
                 connect(page, temp)
                 page.locator('[data-kernel-status=connected]').wait_for()

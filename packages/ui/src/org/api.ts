@@ -1,7 +1,7 @@
 // Client for the organization routes (packages/shared/src/org.ts ORG_ROUTES). The only place that
 // decides between the real local service, "not served yet" and the fake one in fakeServer.ts.
 import type {
-  ApiErrorResponse, OrgCheckResponse, OrgDiagnostic, OrgExportDocument, OrgImportRequest, OrgPresetCatalog, OrgSnapshot, PutOrgRequest,
+  ApiErrorResponse, OrgCheckResponse, OrgDiagnostic, OrgExportDocument, OrgImportRequest, OrgPayDifference, OrgPresetCatalog, OrgSnapshot, PutOrgRequest,
 } from '@agent-office/shared';
 import { ORG_ROUTES } from '@agent-office/shared/org';
 import { kernelHttpError, kernelTransportError, type KernelError } from '../api/errors.ts';
@@ -27,7 +27,7 @@ export type OrgApiError =
   /** No organization routes: ORG_SERVED is false, or a kernel without them (404 without a code, 501). */
   | { kind: 'unavailable' }
   /** Anything else, ready for describeFailure(). `code` and `path` (400 INVALID_ORG: which field of what was sent) are the kernel's. */
-  | { kind: 'failed'; code: string | null; error: KernelError; path?: string; diagnostics?: OrgDiagnostic[] };
+  | { kind: 'failed'; code: string | null; error: KernelError; path?: string; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] };
 
 export type OrgResult<T> = { ok: true; value: T } | { ok: false; error: OrgApiError };
 
@@ -46,11 +46,11 @@ export interface OrgAdapter {
 
 export type OrgFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
-const failed = (error: KernelError, more: { path?: string; diagnostics?: OrgDiagnostic[] } = {}): OrgApiError =>
+const failed = (error: KernelError, more: { path?: string; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] } = {}): OrgApiError =>
   ({ kind: 'failed', code: error.code ?? null, error, ...more });
 
 async function readError(res: Response): Promise<OrgApiError> {
-  let body: (Partial<ApiErrorResponse> & { path?: unknown; diagnostics?: unknown }) | undefined;
+  let body: (Partial<ApiErrorResponse> & { path?: unknown; diagnostics?: unknown; payDifferences?: unknown }) | undefined;
   try {
     body = (await res.json()) as typeof body;
   } catch {
@@ -62,6 +62,7 @@ async function readError(res: Response): Promise<OrgApiError> {
   return failed(kernelHttpError(res.status, body, ''), {
     ...(typeof body?.path === 'string' ? { path: body.path } : {}),
     ...(Array.isArray(body?.diagnostics) ? { diagnostics: body.diagnostics as OrgDiagnostic[] } : {}),
+    ...(Array.isArray(body?.payDifferences) ? { payDifferences: body.payDifferences as OrgPayDifference[] } : {}),
   });
 }
 

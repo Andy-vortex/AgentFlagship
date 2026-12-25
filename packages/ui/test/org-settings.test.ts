@@ -10,6 +10,7 @@ import {
   movePosition, newPositionId, patchDuties, patchGrants, patchPosition, placeOf, presetLosses, problemsOf, removePosition, requestOf, restrictionCount,
   scopeProblem, toggleRole,
 } from '../src/components/org/orgDraft.ts';
+import { PAY_TEXT } from '../src/components/org/orgPay.ts';
 import { GRANT_TEXT, ORG_TEXT, orgText, ROLE_TEXT, presetWarning } from '../src/components/org/orgText.ts';
 import { createHttpOrgAdapter, createUnservedOrgAdapter, setOrgAdapter } from '../src/org/api.ts';
 import { FAKE_REFUSAL, createFakeOrg } from '../src/org/fakeServer.ts';
@@ -103,6 +104,10 @@ test('draft: what the service would refuse is named by field', () => {
   assert.deepEqual(with_({ duties: { ...gm.duties, summary: '两\n行', items: ['好', 'x'.repeat(61)] } }), ['summary', 'items.1']);
   assert.deepEqual(with_({ grants: { ...gm.grants, writeScope: ['src/', '../x/'], timeLimitSecs: 29, maxTasksPerRun: 13, maxAttempts: 7 } }),
     ['writeScope', 'timeLimitSecs', 'maxTasksPerRun', 'maxAttempts']);
+  const { min, max } = ORG_LIMITS.payMultiplierPct;
+  const paying = (pct: number) => { const d = draftOf(demo); return problemsOf({ ...d, positions: d.positions.map((p) => (p.id === 'pos.gm' ? { ...p, payMultiplierPct: pct } : p)) }).map((p) => p.field); };
+  for (const bad of [min - 1, max + 1, 0, NaN, 100.5]) assert.deepEqual(paying(bad), ['payMultiplierPct'], `${bad}`);
+  for (const good of [min, 100, 101, max]) assert.deepEqual(paying(good), [], `${good}`);
   for (const bad of ['/src/', 'C:/x/', 'src', 'a\\b/', 'a/../b/']) assert.ok(scopeProblem(bad), bad);
   assert.equal(scopeProblem('packages/ui/src/'), null);
 });
@@ -120,6 +125,7 @@ test('draft: the kernel\'s path finds the input it is about, or none', () => {
   assert.deepEqual(place('positions[1].grants.writeScope[0]'), { positionId: second.id, field: 'writeScope' });
   assert.deepEqual(place('positions[0].name'), { positionId: draft.positions[0].id, field: 'name' });
   assert.deepEqual(place('positions[1].duties.summary'), { positionId: second.id, field: 'summary' });
+  assert.deepEqual(place('positions[1].payMultiplierPct'), { positionId: second.id, field: 'payMultiplierPct' });
   assert.deepEqual(place('positions[1].grants.maxAttempts'), { positionId: second.id, field: 'maxAttempts' });
   assert.deepEqual(place('positions[1].duties.items[1]'), { positionId: second.id, field: 'items.3' }, 'blank lines were not sent');
   for (const none of ['positions', 'positions[99].name', 'positions[1].duties.items[2]', 'positions[1].duties.tags[0]', 'members[0].reportsTo', 'departments[0].name', '']) {
@@ -152,7 +158,8 @@ test('draft: a refused save keeps the draft, a good one keeps only what was type
   assert.ok(saved.ok);
   assert.equal(draftAfterSave(saved, mine, mine), null);
   const later = patchPosition(mine, 'pos.gm', { name: '厂长二' });
-  assert.deepEqual(draftAfterSave(saved, mine, later), { ...later, revision: saved.org.revision });
+  assert.deepEqual(draftAfterSave(saved, mine, later), { ...later, revision: saved.org.revision, saved: draftOf(saved.org).saved });
+  assert.equal(draftOf(saved.org).saved.find((p) => p.id === 'pos.gm')!.name, '厂长');
   // Saving on the page touches the draft in one place only: through draftAfterSave (JSX does not load under node, so read it).
   const tab = readFileSync(new URL('../src/components/org/OrgSettingsTab.tsx', import.meta.url), 'utf8');
   const onSave = tab.slice(tab.indexOf('const onSave ='), tab.indexOf('const onTurn ='));
@@ -168,6 +175,7 @@ test('draft: a template names who loses the position and how many departments go
   assert.equal(presetWarning('小团队', ['Codex CLI', 'OpenCode'], 2, false), '换成「小团队」后，Codex CLI、OpenCode 会变成没有职位，2 个部门会去掉。');
   assert.match(presetWarning('小团队', ['Codex CLI'], 0, true), /^换成「小团队」后，Codex CLI 会变成没有职位。没有职位的成员不受职位权限限制。$/);
   assert.doesNotMatch(presetWarning('小团队', [], 1, true), /不受/);
+  assert.equal(presetWarning('小团队', [], 0, false), '换成「小团队」后，职位、职责、权限和全公司规则都按模板来，没有人失去职位。');
 });
 
 test('draft: roles keep the contract order; the list counts what is limited', () => {
@@ -259,21 +267,50 @@ test('wording: the page always shows the state and the two standing facts, also 
   assert.match(tab, /await send\(org\.enforced\)/);
 });
 
-test('wording: nobody can type a salary factor yet, and no page calls a position a mere title', () => {
-  // Salaries follow the position whether or not restrictions are in effect. The factor may be told of, but a field to
-  // change it waits for its own block (R10c). Two ways lead to such a field, and both are kept to the files that need them.
+test('wording: a salary factor is typed in one place and ticked in three, and no page calls a position a mere title', () => {
+  // Salaries follow the position whether or not restrictions are in effect, so the ways to change the factor are counted, in
+  // every file of the interface: the field of the position editor, and the ticks of an import, a template and a conflict
+  // (PaySection.tsx for all three). One more anywhere, also in a file that has one, needs a yes of its own and a line here.
+  const src = new URL('../src/', import.meta.url);
+  const files = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((f) => /\.(tsx?|jsx?|mjs)$/.test(f)).map((f) => f.replaceAll('\\', '/'));
+  assert.ok(files.length > 200, `${files.length} files`);
+  const ways: Record<string, RegExp> = {
+    // Written as a field or assigned; what only reads it has no ':' or '=' behind it.
+    written: /payMultiplierPct['"`\]]*\??\s*(?::|=(?!=))/g,
+    // Said yes to: typed, ticked, or put in the draft directly.
+    typed: /\btypePay\(/g,
+    ticked: /\bwithPay\(|\bonTick\(row|<PaySection\b/g,
+    yes: /\byes(?:\[[^\]]*\])? = \{|\byes: \{/g,
+  };
+  const found = Object.fromEntries(Object.entries(ways).map(([way, what]) => [way, Object.fromEntries(files.flatMap((f): [string, number][] => {
+    const n = readFileSync(new URL(f, src), 'utf8').match(what)?.length ?? 0;
+    return n ? [[f, n]] : [];
+  }).sort())]));
+  assert.deepEqual(found, {
+    // orgDraft.ts: settled, addPosition and the copies it makes. orgPay.ts: settlePay, and the type it reads. orgImport.ts: a label. fixture.ts: made-up companies.
+    written: { 'components/org/orgDraft.ts': 2, 'components/org/orgImport.ts': 1, 'components/org/orgPay.ts': 2, 'org/fixture.ts': 5 },
+    typed: { 'components/org/PositionEditor.tsx': 1, 'components/org/orgDraft.ts': 1 },
+    ticked: {
+      'components/org/OrgSettingsTab.tsx': 2, 'components/org/OrgTransfer.tsx': 2, 'components/org/PaySection.tsx': 1, 'components/org/PresetConfirm.tsx': 2,
+      'components/org/orgPay.ts': 1,
+    },
+    yes: { 'components/org/orgDraft.ts': 8 },
+  });
   const dir = new URL('../src/components/org/', import.meta.url);
   const pages = readdirSync(dir).map((name) => ({ name, text: readFileSync(new URL(name, dir), 'utf8') }));
   const having = (what: RegExp) => pages.filter((p) => what.test(p.text)).map((p) => p.name).sort();
-  // The value: the draft carries it along unseen, and the import page lists what a file changes.
-  assert.deepEqual(having(/payMultiplierPct/), ['orgDraft.ts', 'orgImport.ts']);
-  // The name: the words of the import's own ticks (orgPay.ts) and who shows them. Anywhere else it is only said that
-  // salaries follow it, which is no label.
-  assert.deepEqual(having(/from '\.\/orgPay(\.ts)?'/), ['OrgTransfer.tsx', 'orgImport.ts']);
-  // The import page only ticks rows; the numbers are the file's.
-  const transfer = pages.find((p) => p.name === 'OrgTransfer.tsx')!.text;
-  const inputs = [...transfer.matchAll(/<input\b[^>]*?type="(\w+)"/g)].map((m) => m[1]);
-  assert.equal(inputs.length, transfer.match(/<(input|select|textarea)\b/g)?.length);
+  // The value. OrgSettingsTab.tsx only hands the saved one to the editor, PresetConfirm.tsx asks whether one is wrong.
+  assert.deepEqual(having(/payMultiplierPct/), ['OrgSettingsTab.tsx', 'PositionEditor.tsx', 'PresetConfirm.tsx', 'orgDraft.ts', 'orgImport.ts', 'orgPay.ts']);
+  assert.deepEqual(having(/\{ payMultiplierPct:/), [], 'no page writes it: a field says yes with typePay');
+  assert.deepEqual(having(/from '\.\/orgPay(\.ts)?'/), ['OrgSettingsTab.tsx', 'OrgTransfer.tsx', 'PaySection.tsx', 'PositionEditor.tsx', 'PresetConfirm.tsx', 'orgDraft.ts', 'orgImport.ts']);
+  assert.match(PAY_TEXT.effect, /保存后从下一次发薪起生效，已发的不改。$/);
+  // The import and the template only tick rows; the numbers are theirs.
+  const inputs = ['OrgTransfer.tsx', 'PaySection.tsx', 'PresetConfirm.tsx'].flatMap((file) => {
+    const { text } = pages.find((p) => p.name === file)!;
+    const typed = [...text.matchAll(/<input\b[^>]*?type="(\w+)"/g)].map((m) => m[1]);
+    assert.equal(typed.length, text.match(/<(input|select|textarea)\b/g)?.length ?? 0, file);
+    return typed;
+  });
   assert.deepEqual([...new Set(inputs)].sort(), ['checkbox', 'file']);
   for (const { name, text } of pages) {
     assert.doesNotMatch(text, /只是头衔|只是记录和展示，|先当头衔/, name);
