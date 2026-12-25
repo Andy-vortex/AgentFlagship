@@ -142,8 +142,9 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   THREAD_INPUT_UNCONFIRMED: { reason: '成员随即结束了，不确定有没有读到这条', hint: '先看终端里的说明；需要接着做的话，点上面的「重新规划」。' },
   // Pausing, resuming and stopping it (the other actions of the same route).
   THREAD_NOT_RUNNING: { hint: '看一眼它现在的状态，再决定下一步。' },
-  THREAD_NOT_PAUSABLE: { reason: '这个成员暂停不了', withServer: true, hint: '它没有全部停住，别当作已经暂停。不想让它继续，就中止它。' },
-  THREAD_NOT_RESUMED: { reason: '这个成员没有恢复', withServer: true, hint: '它可能还有程序停着。再点一次「恢复」；还是不行，就中止它再重新规划。' },
+  THREAD_NOT_PAUSABLE: { reason: '这个成员暂停不了', withServer: true, hint: '它没有停下，还在继续。不想让它继续，就中止它。' },
+  THREAD_NOT_RESUMED: { reason: '这个成员没有恢复', withServer: true, hint: '它没有继续。再点一次「恢复」；还是不行，就中止它再重新规划。' },
+  THREAD_PARTLY_PAUSED: { reason: '这个成员只有一部分在跑', withServer: true, hint: '点「再恢复一次」；还是不行，就中止它再重新规划。' },
   // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },

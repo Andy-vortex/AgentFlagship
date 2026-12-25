@@ -650,6 +650,8 @@ impl Start {
                 containment,
                 leader_gone: AtomicBool::new(false),
                 halted: AtomicBool::new(false),
+                #[cfg(unix)]
+                stopped: Mutex::default(),
                 released: AtomicBool::new(false),
                 process,
                 job: Mutex::new(self.job),
@@ -682,6 +684,8 @@ impl Start {
                     containment,
                     leader_gone: AtomicBool::new(false),
                     halted: AtomicBool::new(false),
+                    #[cfg(unix)]
+                    stopped: Mutex::default(),
                     released: AtomicBool::new(false),
                     leader,
                     not_before,
@@ -698,6 +702,8 @@ impl Start {
                     containment: Containment::Group,
                     leader_gone: AtomicBool::new(false),
                     halted: AtomicBool::new(false),
+                    #[cfg(unix)]
+                    stopped: Mutex::default(),
                     released: AtomicBool::new(false),
                     leader,
                     not_before,
@@ -907,6 +913,9 @@ pub(crate) struct Contained {
     job: Mutex<Option<contain::windows::Job>>,
     /// Whether a pause stands, or went only halfway.
     halted: AtomicBool,
+    /// Whom a pause stopped, until all of them were let go.
+    #[cfg(unix)]
+    stopped: Mutex<Vec<contain::common::Identity>>,
     /// The members a pause stopped, to resume just those.
     #[cfg(windows)]
     suspended: Mutex<contain::windows::Suspended>,
@@ -1435,7 +1444,7 @@ pub(crate) fn link_loop(
 
 #[path = "containment_halt.rs"]
 mod halt;
-pub(crate) use halt::Halt;
+pub(crate) use halt::{Halt, Partly};
 
 #[cfg(test)]
 #[path = "containment_tests.rs"]

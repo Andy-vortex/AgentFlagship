@@ -342,6 +342,12 @@ export interface ExitConfirmation {
   quarantinedPath?: string;
 }
 
+/** 成员只有一部分停着：哪些进程（没能看清时为空）、为什么 */
+export interface PartlyPaused {
+  pids: number[];
+  reason: string;
+}
+
 /**
  * 2D 拓扑流与 3D 办公室共享的子任务线程节点
  */
@@ -411,6 +417,8 @@ export interface ThreadNode {
   paused?: boolean;
   /** 从什么时候起停着（毫秒，和 paused 同时有） */
   pausedAt?: number;
+  /** 恢复（或暂停后撤回）只成了一部分：有的进程还停着，其余的已经放开。和 paused 不会同时有，不入库 */
+  partlyPaused?: PartlyPaused;
   /** 现在这次运行的代号：重试、退回重派、内核重启后都会变；没有进程在跑时没有，不入库 */
   memberRun?: string;
   /** 执行器退出未确认期间的确认状态（确认完成后去掉） */

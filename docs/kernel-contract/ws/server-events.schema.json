@@ -2473,6 +2473,24 @@
         "ledgerId"
       ]
     },
+    "PartlyPaused": {
+      "type": "object",
+      "properties": {
+        "pids": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pids",
+        "reason"
+      ]
+    },
     "PlanPayload": {
       "type": "object",
       "properties": {
@@ -3784,6 +3802,9 @@
         },
         "pausedAt": {
           "type": "number"
+        },
+        "partlyPaused": {
+          "$ref": "#/$defs/PartlyPaused"
         },
         "memberRun": {
           "type": "string"

@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::io;
 
-use super::Identity;
+use super::{Identity, Pid};
 
 /// What one reading of the process table says about the tree.
 #[derive(Debug, Clone, Default)]
@@ -62,10 +62,54 @@ pub fn stop_tree(
     }
 }
 
+/// What came of letting a stopped tree go on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LetGo {
+    /// How many were let go.
+    pub went_on: usize,
+    /// Who still stands.
+    pub left: Vec<Pid>,
+    /// Somebody was not let go, and it could not be seen whether that one stands.
+    pub unsure: bool,
+    /// Why not all of them.
+    pub why: String,
+}
+
+impl LetGo {
+    pub fn all(&self) -> bool {
+        self.left.is_empty() && !self.unsure
+    }
+}
+
+/// Lets go whoever is a member `now` or was `stopped` as one, each once. Who stands starts nobody, so together these are
+/// all of them; the second list is for a member that cannot be told to be one any more (its parent is gone, say).
+///
+/// `send` signals one: `Ok(false)` when it is gone. `stands`: whether one that got no signal stands, if that can be seen.
+pub fn let_go(
+    now: &[Identity],
+    stopped: &[Identity],
+    mut send: impl FnMut(&Identity) -> io::Result<bool>,
+    stands: impl Fn(&Identity) -> Option<bool>,
+) -> LetGo {
+    let mut done = LetGo::default();
+    let mut seen = HashSet::new();
+    for id in now.iter().chain(stopped).filter(|id| seen.insert(**id)) {
+        let Err(error) = send(id).map(|sent| done.went_on += usize::from(sent)) else { continue };
+        match stands(id) {
+            // It never stood.
+            Some(false) => continue,
+            Some(true) => done.left.push(id.pid),
+            None => done.unsure = true,
+        }
+        done.why = format!("有进程没有收到继续的信号：{error}");
+    }
+    done
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{Pid, StartTime};
+    use crate::common::StartTime;
     use std::cell::RefCell;
 
     /// A tree whose members run until they were signalled and the table is read once more; a running one may start another.
@@ -140,6 +184,36 @@ mod tests {
             assert_eq!(done, Ok(tree.members.len()), "{births:?}");
             assert!(tree.members.iter().all(|&(_, state)| state == STANDS), "{births:?}: {:?}", tree.members);
         }
+    }
+
+    #[test]
+    fn who_could_not_be_let_go_is_named_and_everybody_else_goes_on() {
+        let sent = RefCell::new(Vec::new());
+        let go = |refused: &[Pid], stands: fn(&Identity) -> Option<bool>| {
+            sent.borrow_mut().clear();
+            let send = |i: &Identity| {
+                sent.borrow_mut().push(i.pid);
+                match i.pid {
+                    pid if refused.contains(&pid) => Err(io::Error::other("no")),
+                    9 => Ok(false),
+                    _ => Ok(true),
+                }
+            };
+            // 3 was stopped and is not recognised any more; 9 has gone meanwhile.
+            let_go(&[id(1), id(2)], &[id(1), id(2), id(3), id(9)], send, stands)
+        };
+        assert_eq!(go(&[], |_| panic!("nobody was refused")), LetGo { went_on: 3, ..LetGo::default() });
+        assert_eq!(*sent.borrow(), [1, 2, 3, 9], "each once");
+        let part = go(&[2], |_| Some(true));
+        assert_eq!((part.went_on, &part.left[..], part.unsure, part.all()), (2, &[2][..], false, false));
+        assert!(part.why.contains("no"));
+        let unseen = go(&[3], |_| None);
+        assert_eq!((unseen.went_on, &unseen.left[..], unseen.unsure, unseen.all()), (2, &[][..], true, false));
+        // Another user's, say: it was never stopped.
+        assert!(go(&[2], |_| Some(false)).all());
+        let none = go(&[1, 2, 3], |_| Some(true));
+        assert_eq!((none.went_on, &none.left[..]), (0, &[1, 2, 3][..]));
+        assert_eq!(*sent.borrow(), [1, 2, 3, 9], "nobody is left out because of another one");
     }
 
     #[test]

@@ -60,7 +60,7 @@ const PAUSED_LINE: &str = "线程已暂停：它不会再开始新的操作，�
 
 /// Pauses or resumes a member. `Ok` means that its processes are stopped (or run) now; the line in the
 /// terminal and the event that says so come after that. What could not be done is an error, and then the
-/// member is as it was.
+/// member is as it was, or, where that is the answer, partly paused (told in the same ways).
 async fn halt_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, pause: bool) -> ApiResult<()> {
     let Some(rt) = rt.filter(|rt| !rt.aborted_by_user.load(Ordering::SeqCst)) else {
         let waiting = matches!(thread["status"].as_str(), Some("PENDING" | "DISPATCHING"));
@@ -83,6 +83,15 @@ async fn halt_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, pause
         pty::Halted::NoTerminal if !pause => Ok(()),
         pty::Halted::NoTerminal => {
             Err(ApiError::conflict("成员现在没有能暂停的进程（还没启动、正在收尾，或者用的是 API 模型）", Some("THREAD_NOT_PAUSABLE")))
+        }
+        // Neither paused nor running: told as it is, to everybody, and to whoever asked as not done.
+        pty::Halted::Partly(partly) => {
+            let what = if pause { "线程没有暂停成" } else { "线程只恢复了一部分" };
+            rt.append(state, &format!("\r\n[指挥官干预] {what}，可能有进程还停着：{}\r\n", partly.why));
+            emit_thread(state, get_thread(state, &rt.thread_id).await);
+            state.orchestrator.set_paused(thread["agentId"].as_str().unwrap_or_default(), false);
+            let _ = state.announce_agents_of(&rt.session_id).await;
+            Err(ApiError::conflict(partly.why, Some("THREAD_PARTLY_PAUSED")))
         }
         pty::Halted::Failed(why) if pause => Err(ApiError::conflict(why, Some("THREAD_NOT_PAUSABLE"))),
         pty::Halted::Failed(why) => Err(ApiError::conflict(why, Some("THREAD_NOT_RESUMED"))),
@@ -120,7 +129,11 @@ pub(super) async fn type_to_member(
     let told = match typed {
         Typed::HandedOver => {
             // A paused member has it waiting in its terminal.
-            let later = if state.pty.is_paused(&rt.thread_id) { "·成员暂停着，恢复后才会读到" } else { "" };
+            let later = match state.pty.partly_paused(&rt.thread_id) {
+                Some(_) => "·成员可能有一部分还停着，不一定会马上读到",
+                None if state.pty.is_paused(&rt.thread_id) => "·成员暂停着，恢复后才会读到",
+                None => "",
+            };
             rt.append(state, &format!("\r\n[指挥官纠偏输入{later}] {text}\r\n"));
             Ok(())
         }
@@ -848,7 +861,7 @@ mod tests {
     #[tokio::test]
     async fn a_pause_or_resume_that_failed_is_an_answer_and_not_told_as_done() {
         let hooks = crate::pty::TestHooks {
-            halt: Some(Arc::new(|pause| Some(if pause { "停不住" } else { "动不了" }.into()))),
+            halt: Some(Arc::new(|pause| Some(crate::containment::Halt::Failed(if pause { "停不住" } else { "动不了" }.into())))),
             ..Default::default()
         };
         let make = |events| crate::pty::PtyManager::with_test_tuning(events, crate::pty::ConfirmTiming::DEFAULT, hooks);
@@ -862,6 +875,71 @@ mod tests {
         assert_eq!(act(&state, &tid, "resume").await.unwrap_err(), (409, Some("THREAD_NOT_RESUMED"), "动不了".into()));
         assert!(state.pty.is_paused(&tid), "it still stands");
         assert_eq!(told(&mut events), (vec![], String::new()));
+        state.pty.abandon_all(Duration::from_secs(10)).await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    /// Done in part: that is what everybody is told, neither paused nor running, until it is done whole.
+    #[tokio::test]
+    async fn a_member_of_whom_a_part_stands_is_called_so_until_all_of_it_goes_on() {
+        use crate::containment::{Halt, Partly};
+        let next: Arc<std::sync::Mutex<Option<Halt>>> = Arc::default();
+        let said = next.clone();
+        let hooks = crate::pty::TestHooks { halt: Some(Arc::new(move |_| said.lock().unwrap().take())), ..Default::default() };
+        let make = |events| crate::pty::PtyManager::with_test_tuning(events, crate::pty::ConfirmTiming::DEFAULT, hooks);
+        let (_dir, state) = super::super::exit_confirm::test_state_with_pty("control-partly", make);
+        let (tid, mut events) = stored_thread(&state, "partly", "RUNNING").await;
+        working(&state, &tid);
+        state.pty.create(node(&tid, STAYS)).unwrap();
+        let part = |left: &[u32], why: &str| *next.lock().unwrap() = Some(Halt::Partly(Partly { left: left.to_vec(), why: why.into() }));
+        let shown = || async {
+            let mut thread = get_thread(&state, &tid).await.unwrap();
+            super::super::exit_confirm::overlay_thread(&state, &mut thread);
+            (thread.get("paused").cloned(), thread.get("partlyPaused").cloned())
+        };
+        for asked in ["resume", "pause"] {
+            if asked == "resume" {
+                act(&state, &tid, "pause").await.unwrap();
+            }
+            told(&mut events);
+            part(&[12, 34], "没放开");
+            assert_eq!(act(&state, &tid, asked).await.unwrap_err(), (409, Some("THREAD_PARTLY_PAUSED"), "没放开".into()));
+            assert_eq!(shown().await, (None, Some(json!({"pids": [12, 34], "reason": "没放开"}))), "{asked}");
+            let (paused, line) = told(&mut events);
+            assert!(
+                paused == [false] && line.contains("可能有进程还停着：没放开") && !line.contains("已恢复"),
+                "{asked}: {paused:?} {line}"
+            );
+            type_it(&state, &tid).await.unwrap();
+            assert!(told(&mut events).1.contains("不一定会马上读到"));
+            // Once more, and again a part of it.
+            part(&[34], "还是没放开");
+            act(&state, &tid, "resume").await.unwrap_err();
+            assert_eq!(shown().await.1, Some(json!({"pids": [34], "reason": "还是没放开"})));
+            // Nobody at all this time: it is as it was.
+            *next.lock().unwrap() = Some(Halt::Failed("动不了".into()));
+            assert_eq!(act(&state, &tid, "resume").await.unwrap_err().1, Some("THREAD_PARTLY_PAUSED"));
+            assert_eq!(shown().await.1, Some(json!({"pids": [34], "reason": "还是没放开"})));
+            // Nor is it said to be done already.
+            assert!(act(&state, &tid, "resume").await.unwrap().get("partlyPaused").is_none());
+            assert_eq!(shown().await, (None, None), "{asked}");
+            assert!(told(&mut events).1.contains("线程已恢复运行"));
+        }
+        // From there it can be paused as a whole, too; and a pause that failed and was taken back whole leaves nobody.
+        for whole in [true, false] {
+            part(&[], "没看清");
+            act(&state, &tid, "pause").await.unwrap_err();
+            assert_eq!(shown().await.1, Some(json!({"pids": [], "reason": "没看清"})));
+            if whole {
+                assert_eq!(act(&state, &tid, "pause").await.unwrap()["paused"], true);
+                assert_eq!(shown().await, (Some(json!(true)), None));
+                act(&state, &tid, "resume").await.unwrap();
+            } else {
+                *next.lock().unwrap() = Some(Halt::Failed("停不住".into()));
+                act(&state, &tid, "pause").await.unwrap_err();
+                assert_eq!(shown().await, (None, None));
+            }
+        }
         state.pty.abandon_all(Duration::from_secs(10)).await;
         super::super::exit_confirm::clear_for_test(&state);
     }

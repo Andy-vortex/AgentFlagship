@@ -143,6 +143,35 @@ test('paused is what the kernel says, not what was pressed; the button resumes t
   assert.deepEqual([getThreadStatusMeta('PAUSED').label, getThreadStatusMeta('RUNNING').label], ['已暂停', '执行中']);
 });
 
+test('a member of whom a part stands is called neither paused nor running, and the rest can be let go', async () => {
+  await inspector({ paused: true });
+  held = [];
+  await user.mouse(tid('member-halt'));
+  // What the kernel tells everybody comes before its answer.
+  await told({ partlyPaused: { pids: [12, 34], reason: '有进程没有收到继续的信号' } });
+  reply = { status: 409, body: { error: '有进程没有收到继续的信号', code: 'THREAD_PARTLY_PAUSED' } };
+  held.splice(0).forEach((go) => go());
+  held = null;
+  await settle();
+  none('member-paused');
+  none('refusal');
+  assert.match(tid('member-partly-paused').textContent, /^有一部分还停着。没恢复的进程有 2 个（进程号 12、34），其余的已经放开（有进程没有收到继续的信号）。点「再恢复一次」/);
+  assert.doesNotMatch(tid('member-partly-paused').textContent, /都停着|已暂停|已恢复/);
+  assert.equal(tid('member-halt').textContent, '再恢复一次');
+  await user.mouse(tid('member-halt'));
+  assert.deepEqual(sent, ['{"action":"resume"}', '{"action":"resume"}']);
+  assert.match(tid('refusal').textContent, /只有一部分在跑.*再恢复一次/, 'still so: said beside the button');
+  // Not seen who: no number is made up.
+  await told({ partlyPaused: { pids: [], reason: '收容垫片没有回应' } });
+  assert.match(tid('member-partly-paused').textContent, /^可能有一部分还停着。没能看清是哪些进程（收容垫片没有回应）。/);
+  await told();
+  none('member-partly-paused');
+  none('refusal');
+  assert.equal(tid('member-halt').textContent, '暂停');
+  await told({ status: 'FAILED', partlyPaused: { pids: [1], reason: 'x' } });
+  none('member-partly-paused');
+});
+
 test('the receipt of the run does not call a paused member at work', async () => {
   const item = { sessionId: 's', runId: 'r', revision: 1, reason: 'ACTIVE', execution: 'working', review: 'waiting', integration: 'none', completed: 0, total: 1, authorized: [], verified: [], canCheck: false, attention: false };
   const words = () => tid('delivery-card').textContent;
@@ -187,7 +216,7 @@ test('what was said about one state of a member goes with that state', async () 
   reply = { status: 409, body: { error: '停不住', code: 'THREAD_NOT_PAUSABLE' } };
   await inspector();
   await user.mouse(tid('member-halt'));
-  assert.match(tid('refusal').textContent, /没有全部停住/);
+  assert.match(tid('refusal').textContent, /还在继续/);
   await told({ paused: true });
   tid('member-paused');
   none('refusal');
@@ -289,8 +318,8 @@ test('a task that the user ended is nowhere called failed', async () => {
 
 test('what was not done is said below the buttons, and nothing is called paused or running for it', async () => {
   for (const [paused, press, code, words] of [
-    [false, 'member-halt', 'THREAD_NOT_PAUSABLE', /^暂停成员失败：这个成员暂停不了：停不住它没有全部停住，别当作已经暂停。/],
-    [true, 'member-halt', 'THREAD_NOT_RESUMED', /^恢复成员失败：这个成员没有恢复：停不住它可能还有程序停着。/],
+    [false, 'member-halt', 'THREAD_NOT_PAUSABLE', /^暂停成员失败：这个成员暂停不了：停不住它没有停下，还在继续。/],
+    [true, 'member-halt', 'THREAD_NOT_RESUMED', /^恢复成员失败：这个成员没有恢复：停不住它没有继续。/],
     [false, 'member-halt', 'THREAD_NOT_RUNNING', /^暂停成员失败：停不住看一眼/],
     [false, 'abort', 'TASK_NOT_STOPPABLE', /^中止成员失败：停不住在对话里可以看到/],
   ] as const) {

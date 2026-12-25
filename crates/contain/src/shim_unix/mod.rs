@@ -408,7 +408,7 @@ mod unix {
         fn signal_tree(&self, signal: Signal) -> (u32, u32) {
             match signal {
                 // A member may start others while it is being stopped; all of them, or the kernel lets them go on.
-                Signal::Stop => match stop_within_limit(|| self.read_subtree()) {
+                Signal::Stop => match stop_within_limit(&mut Vec::new(), || self.read_subtree()) {
                     Ok(members) => (u32::try_from(members).unwrap_or(u32::MAX), 0),
                     Err(_) => (0, 1),
                 },

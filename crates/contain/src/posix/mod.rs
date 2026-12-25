@@ -30,7 +30,7 @@ use nix::unistd::Pid as NixPid;
 use crate::common::lineage::{Kin, Kinship, NoKinship};
 use crate::common::protocol::TreeSignal;
 use crate::common::scan::{Attribution, TokenRead, attribute, kin_by_token};
-use crate::common::stop::Reading;
+use crate::common::stop::{LetGo, Reading};
 use crate::common::{DirUse, HowFound, Identity, IdentityStrength, Member, Pid, StartTime, Stop, Token, same_process};
 
 #[cfg(target_os = "linux")]
@@ -477,9 +477,10 @@ pub(crate) fn stands(entry: &ProcEntry, table: &[ProcEntry]) -> bool {
 }
 
 /// Stops every process that `claim` finds until it is sent `SIGCONT` ([`crate::common::stop::stop_tree`]), for at most
-/// [`crate::common::PAUSE_LIMIT`]. A process that could be a member and cannot be told is not passed over.
-pub fn stop_members(claim: &Claim) -> Result<usize, String> {
-    stop_within_limit(|| {
+/// [`crate::common::PAUSE_LIMIT`]. A process that could be a member and cannot be told is not passed over. Whoever is
+/// signalled is added to `stopped`, also when it fails in the end.
+pub fn stop_members(claim: &Claim, stopped: &mut Vec<Identity>) -> Result<usize, String> {
+    stop_within_limit(stopped, || {
         let table = process_table()?;
         let found = collect_claims(&table.entries, claim, read_token);
         Ok(standing(&table, found, stands))
@@ -488,8 +489,8 @@ pub fn stop_members(claim: &Claim) -> Result<usize, String> {
 
 /// [`stop_members`] with the evidence of descent that `lineage` has gathered ([`members_with`]).
 #[cfg(target_os = "macos")]
-pub fn stop_members_with(claim: &Claim, lineage: &crate::macos::Lineage) -> Result<usize, String> {
-    stop_within_limit(|| {
+pub fn stop_members_with(claim: &Claim, lineage: &crate::macos::Lineage, stopped: &mut Vec<Identity>) -> Result<usize, String> {
+    stop_within_limit(stopped, || {
         let table = process_table()?;
         let found = collect_claims_with(&table.entries, claim, read_token, &mut lineage.after_table());
         Ok(standing(&table, found, stands))
@@ -505,12 +506,35 @@ fn standing(table: &ProcTable, found: Claims, stands: impl Fn(&ProcEntry, &[Proc
     }
 }
 
-/// [`crate::common::stop::stop_tree`] with `SIGSTOP` and the clock.
-pub(crate) fn stop_within_limit(read: impl FnMut() -> io::Result<Reading>) -> Result<usize, String> {
+/// Lets go whoever is a member `now` or was `stopped` as one ([`crate::common::stop::let_go`]).
+pub fn let_go(now: &[Identity], stopped: &[Identity]) -> LetGo {
+    let send = |id: &Identity| Verified::open(id).and_then(|v| v.map_or(Ok(false), |v| v.signal(Signal::Cont)));
+    let table = std::cell::OnceCell::new();
+    crate::common::stop::let_go(now, stopped, send, |id| {
+        let table = table.get_or_init(|| process_table().ok()).as_ref()?;
+        match table.entries.iter().find(|e| e.identity() == *id) {
+            Some(e) => Some(stands(e, &table.entries)),
+            // Gone, unless it is one of those that could not be read.
+            None => (table.unreadable == 0).then_some(false),
+        }
+    })
+}
+
+/// Which of `ids` stand now.
+pub fn standing_of(ids: &[Identity]) -> io::Result<Vec<Pid>> {
+    let table = process_table()?;
+    Ok(table.entries.iter().filter(|e| ids.contains(&e.identity()) && stands(e, &table.entries)).map(|e| e.pid).collect())
+}
+
+/// [`crate::common::stop::stop_tree`] with `SIGSTOP` and the clock; `stopped` as in [`stop_members`].
+pub(crate) fn stop_within_limit(stopped: &mut Vec<Identity>, read: impl FnMut() -> io::Result<Reading>) -> Result<usize, String> {
     let deadline = std::time::Instant::now() + crate::common::PAUSE_LIMIT;
     crate::common::stop::stop_tree(
         read,
-        |ids| signal_all(ids, Signal::Stop).1,
+        |ids| {
+            stopped.extend_from_slice(ids);
+            signal_all(ids, Signal::Stop).1
+        },
         |new| {
             if !new {
                 std::thread::sleep(std::time::Duration::from_millis(5));

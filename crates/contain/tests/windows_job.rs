@@ -27,7 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use contain::common::{HowFound, Pid};
-use contain::windows::{CREATE_NO_WINDOW, CREATE_SUSPENDED, Job, Process, degraded, toolhelp};
+use contain::windows::{CREATE_NO_WINDOW, CREATE_SUSPENDED, Job, Process, Suspended, degraded, toolhelp};
 use support::win::{self, ConPty};
 use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GENERIC_READ, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -276,7 +276,8 @@ fn a_suspended_job_stands_still_with_what_it_was_just_starting_until_resumed_and
     assert!(until(LIMIT, || grown(&writes) > 0 && grown(&starts) > 0), "both write");
 
     for _ in 0..10 {
-        let mut held = job.suspend_all().expect("suspend every member");
+        let mut held = Suspended::default();
+        job.suspend_all(&mut held).expect("suspend every member");
         assert!(held.pids().len() >= 2, "{:?}", member_names(&job));
         goes_on(2);
         let at = (grown(&writes), grown(&starts));
@@ -288,7 +289,8 @@ fn a_suspended_job_stands_still_with_what_it_was_just_starting_until_resumed_and
     }
 
     // What a kernel that is killed leaves behind: its Job closes while the members are suspended.
-    let held = job.suspend_all().unwrap();
+    let mut held = Suspended::default();
+    job.suspend_all(&mut held).unwrap();
     let members: Vec<Process> = held.pids().into_iter().filter_map(|pid| Process::open(pid).ok()).collect();
     assert!(members.len() >= 2);
     drop(job);
@@ -375,7 +377,8 @@ fn a_suspended_member_starts_nothing_new_but_what_the_system_had_from_it_may_sti
     let mut member = spawn_cmd(&format!("echo new>\"{}\"& echo.>\"{}\"", kept.display(), next.display()), CREATE_SUSPENDED);
     job.adopt_suspended(&pinned(&member)).unwrap();
     holder.somebody_waits();
-    let mut held = job.suspend_all().expect("it stands, inside its call");
+    let mut held = Suspended::default();
+    job.suspend_all(&mut held).expect("it stands, inside its call");
     assert_eq!(fs::metadata(&kept).unwrap().len(), 20, "nothing has come of it yet");
     holder.lets_go();
     assert!(until(LIMIT, || grown(&kept) == 0), "the call that it was in did not end: {} bytes", grown(&kept));

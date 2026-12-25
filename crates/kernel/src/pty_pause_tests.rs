@@ -430,3 +430,29 @@ async fn a_line_that_is_written_when_the_member_is_being_stopped_is_not_called_h
     stop.unwrap().send(()).unwrap();
     m.over().await;
 }
+
+/// A part of it stands: whoever ends it does not ask it to go first, since the end of one that runs may let go one that
+/// stands. What it runs counts for its limit.
+#[tokio::test]
+async fn a_member_of_whom_a_part_stands_is_ended_without_letting_it_go_on() {
+    let partly = || Halt::Partly(Partly { left: vec![7], why: "part".into() });
+    let hook = Arc::new(move |pause: bool| (!pause).then(partly));
+    let (manager, seen, _, _) = tuned_manager(ConfirmTiming::DEFAULT, TestHooks { halt: Some(hook), ..Default::default() });
+    let dir = crate::util::test_dir("pty-partly");
+    let mut spec = node("partly", MEMBER, &[&dir.to_string_lossy(), COUNT, "stays"]);
+    spec.grace = Duration::from_secs(3600);
+    let (_, watched) = manager.create_watched(spec).unwrap();
+    assert!(until(Duration::from_secs(30), || sizes(&dir).iter().all(|&n| n > 0)).await && wait_for_output(&seen, "partly", "ready").await);
+    assert_eq!(manager.pause("partly"), Halted::Done);
+    let Halted::Partly(told) = manager.resume("partly") else { panic!("all of it goes on") };
+    assert_eq!(manager.partly_paused("partly"), Some(told));
+    assert!(!manager.is_paused("partly"));
+    assert!(watched.0.pauses.borrow().since.is_none(), "its clock goes on");
+    let at = sizes(&dir);
+    // Within the hour that it would be given to go.
+    let exit = tokio::time::timeout(HANGS, manager.stop("partly")).await.expect("at once").unwrap();
+    assert!(exit.survivors.is_empty(), "{exit:?}");
+    assert_eq!(sizes(&dir), at, "nobody was let go for it");
+    assert!(!output(&seen, "partly").contains("left:SIG"), "{}", output(&seen, "partly"));
+    assert_eq!(manager.partly_paused("partly"), None);
+}

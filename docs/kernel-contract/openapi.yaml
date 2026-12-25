@@ -4644,6 +4644,7 @@ paths:
                   - "THREAD_NOT_RUNNING"
                   - "THREAD_NOT_PAUSABLE"
                   - "THREAD_NOT_RESUMED"
+                  - "THREAD_PARTLY_PAUSED"
                   - "THREAD_INPUT_TOO_LATE"
                   - "THREAD_INPUT_PENDING"
                   - "THREAD_INPUT_WRITING"
@@ -10462,6 +10463,19 @@ components:
       required:
         - "ok"
         - "message"
+    PartlyPaused:
+      type: "object"
+      properties:
+        pids:
+          description: "The processes that still stand; empty when that could not be seen."
+          type: "array"
+          items:
+            type: "number"
+        reason:
+          type: "string"
+      required:
+        - "pids"
+        - "reason"
     ThreadNode:
       type: "object"
       properties:
@@ -10560,6 +10574,9 @@ components:
           type: "boolean"
         pausedAt:
           type: "number"
+        partlyPaused:
+          description: "A pause or a resume that was done in part: some processes of the member still stand, the others run. Never together with paused, never stored."
+          $ref: "#/components/schemas/PartlyPaused"
         memberRun:
           description: "Names the run of the member that is at work: another one after a retry, a rework or a new start of the kernel, none while no process is there. Never stored."
           type: "string"

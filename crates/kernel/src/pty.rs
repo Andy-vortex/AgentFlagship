@@ -48,7 +48,7 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde_json::json;
 use tokio::sync::{oneshot, watch};
 
-use crate::containment::{self, Check, Contained, Halt, LeaderExit};
+use crate::containment::{self, Check, Contained, Halt, LeaderExit, Partly};
 use crate::logging;
 use crate::numbers::Numbers;
 use crate::process::output::{Tail, Utf8Stream};
@@ -267,8 +267,11 @@ pub enum Halted {
     Ended,
     /// There is no such terminal.
     NoTerminal,
-    /// Not done, and why: a tree that could not be paused goes on running, all of it.
+    /// Not done, and why: a tree that could not be paused goes on running, all of it, and one that could not be
+    /// resumed is as it was.
     Failed(String),
+    /// Some of it stand and the others run ([`Halt::Partly`]).
+    Partly(Partly),
 }
 
 /// One run of a member: the process behind its terminal at one time. A member that is tried again, or whose task is
@@ -353,6 +356,8 @@ struct Terminal {
     /// Held while the tree is paused or resumed, so that the two never overlap.
     pausing: Mutex<()>,
     pauses: watch::Sender<Pauses>,
+    /// Only a part of it stands: then it is not paused, and what it runs counts for its limit. Set with `pausing` held.
+    partly: Mutex<Option<Partly>>,
     scrollback: Mutex<Tail>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     leader: watch::Receiver<Option<Arc<PtyExit>>>,
@@ -400,7 +405,7 @@ pub(crate) struct TestHooks {
     /// Runs in `type_line` between the write and the second look at the process.
     pub after_typing: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Asked before a pause (`true`) or resume: why it fails.
-    pub halt: Option<Arc<dyn Fn(bool) -> Option<String> + Send + Sync>>,
+    pub halt: Option<Arc<dyn Fn(bool) -> Option<Halt> + Send + Sync>>,
 }
 
 #[cfg(test)]
@@ -632,6 +637,7 @@ impl PtyManager {
             input_closed_logged: AtomicBool::new(false),
             pausing: Mutex::default(),
             pauses: watch::channel(Pauses::default()).0,
+            partly: Mutex::default(),
             scrollback: Mutex::new(Tail::new(SCROLLBACK_CHARS)),
             stop: Mutex::new(Some(stop_sender)),
             leader,
@@ -856,32 +862,58 @@ impl PtyManager {
             return Halted::Ended;
         }
         let pauses = *terminal.pauses.borrow();
-        if pauses.since.is_some() == pause {
+        if pauses.since.is_some() == pause && lock(&terminal.partly).is_none() {
             return Halted::Already;
-        }
-        #[cfg(test)]
-        if let Some(why) = self.hooks.halt.as_ref().and_then(|hook| hook(pause)) {
-            return Halted::Failed(why);
         }
         // From when all of it stands until it is let go: what a process runs meanwhile counts for its limit.
         let let_go = tokio::time::Instant::now();
         let not_stopped = || lock(&terminal.stop).is_some();
-        match if pause { terminal.contained.pause(&not_stopped) } else { terminal.contained.resume() } {
+        let really = || if pause { terminal.contained.pause(&not_stopped) } else { terminal.contained.resume() };
+        #[cfg(test)]
+        let became = self.hooks.halt.as_ref().and_then(|hook| hook(pause)).unwrap_or_else(really);
+        #[cfg(not(test))]
+        let became = really();
+        let running = || Pauses {
+            since: None,
+            before: pauses.before + pauses.since.map_or(Duration::ZERO, |(since, _)| let_go.duration_since(since)),
+        };
+        let warn = |what: &str, why: &str| logging::warn("PTY", what, json!({ "id": id, "error": why }));
+        match became {
             Halt::Done => {
-                terminal.pauses.send_replace(match pauses.since {
-                    None => Pauses { since: Some((tokio::time::Instant::now(), crate::util::now_ms())), ..pauses },
-                    Some((since, _)) => Pauses { since: None, before: pauses.before + let_go.duration_since(since) },
+                *lock(&terminal.partly) = None;
+                terminal.pauses.send_replace(if pause {
+                    Pauses { since: Some((tokio::time::Instant::now(), crate::util::now_ms())), ..pauses }
+                } else {
+                    running()
                 });
                 Halted::Done
             }
             Halt::LeaderGone => Halted::Ended,
             // Somebody stops it, which is more than a pause.
-            Halt::Failed(_) if !not_stopped() => Halted::Ended,
+            Halt::Failed(_) | Halt::Partly(_) if !not_stopped() => Halted::Ended,
             Halt::Failed(why) => {
-                logging::warn("PTY", if pause { "终端没有暂停成" } else { "终端没有恢复成" }, json!({ "id": id, "error": why }));
+                // Nobody was let go. Of one that stands in part that is still so, and still what is said.
+                if !pause && let Some(partly) = lock(&terminal.partly).clone() {
+                    return Halted::Partly(partly);
+                }
+                *lock(&terminal.partly) = None;
+                warn(if pause { "终端没有暂停成" } else { "终端没有恢复成" }, &why);
                 Halted::Failed(why)
             }
+            Halt::Partly(partly) => {
+                terminal.pauses.send_replace(running());
+                *lock(&terminal.partly) = Some(partly.clone());
+                warn("终端只有一部分停着", &partly.why);
+                Halted::Partly(partly)
+            }
         }
+    }
+
+    /// Who of the terminal's tree still stands while the others run, if it was paused or resumed in part.
+    pub fn partly_paused(&self, id: &str) -> Option<Partly> {
+        let terminal = self.get(id)?;
+        let partly = lock(&terminal.partly).clone();
+        partly.filter(|_| !terminal.leader_left())
     }
 
     /// Whether the terminal's process is there and paused.
@@ -1157,7 +1189,8 @@ async fn stop_terminal(
     // A pause that is under way decides it.
     let paused = blocking(move || {
         let _one_at_a_time = lock(&this.pausing);
-        this.pauses.borrow().since.is_some()
+        // Also in part: the end of one that runs would let go one that stands.
+        this.pauses.borrow().since.is_some() || lock(&this.partly).is_some()
     });
     // One that does not take what is typed cannot be asked to leave there either: nobody waits for that.
     let asked = paused.await != Some(true)

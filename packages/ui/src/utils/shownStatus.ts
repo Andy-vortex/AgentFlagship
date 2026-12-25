@@ -28,6 +28,9 @@ export function shownStatus(t: Told): ShownStatus {
 /** Somebody is doing it right now: not queued, not over, not paused. */
 export const isAtWork = (t: Told): boolean => AT_WORK.has(shownStatus(t));
 
+/** Some of its processes stand and the others go on: a pause or a resume that was done in part. It is at work, too. */
+export const isPartlyPaused = (t: Pick<ThreadNode, 'status' | 'partlyPaused'>): boolean => !!t.partlyPaused && AT_WORK.has(t.status);
+
 export const isPaused = (t: Told): boolean => shownStatus(t) === 'PAUSED';
 
 /** A run in which nobody goes on because whoever is at it is paused. */

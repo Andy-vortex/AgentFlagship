@@ -1,7 +1,7 @@
 import { previewAsset } from './LocalPreview';
 import { replanFromRun } from './DeliveryBoard';
 import { ThreadInjection } from './ThreadInjection';
-import { PausedNote, useMemberControls } from './MemberControls';
+import { PartlyPausedNote, PausedNote, useMemberControls } from './MemberControls';
 import React, { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -50,7 +50,7 @@ import {
   describeReceiptQuarantine,
 } from '../utils/exitConfirmation';
 import { useSharedSecondClock } from '../utils/useSharedClock';
-import { ENDED_WORD, endedByUser, isPaused, shownStatus } from '../utils/shownStatus';
+import { ENDED_WORD, endedByUser, isPartlyPaused, isPaused, shownStatus } from '../utils/shownStatus';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import {
   type WorktreeFileNode,
@@ -1479,6 +1479,7 @@ export const InspectorPane: React.FC = () => {
           </div>
         </div>
         {paused && <PausedNote since={activeThread.pausedAt} />}
+        {isPartlyPaused(activeThread) && <PartlyPausedNote partly={activeThread.partlyPaused!} />}
         {controls.notice}
 
         {/* 退出确认 / 工作区已隔离提示 */}
