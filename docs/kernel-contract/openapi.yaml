@@ -9249,6 +9249,8 @@ components:
             - 2
             - 1
             - 3
+        payMultiplierPct:
+          type: "number"
       required:
         - "runId"
         - "taskId"
