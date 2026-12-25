@@ -144,9 +144,7 @@ async fn intervene(State(state): State<Shared>, Path(id): Path<String>, headers:
         return Err(ApiError::bad_request("缺少干预动作 action", "INVALID_INTERVENE"));
     };
     let (action, input) = (action.to_string(), body["input"].as_str().map(str::to_string));
-    let thread = to_the_end(async move { control::intervene(&state, &id, &action, input.as_deref()).await })
-        .await?
-        .map_err(|m| ApiError::not_found(m, None))?;
+    let thread = to_the_end(async move { control::intervene(&state, &id, &action, input.as_deref()).await }).await??;
     ok(json!({"ok": true, "thread": thread}))
 }
 

@@ -268,8 +268,10 @@ pub(super) fn has_active_threads(conn: &Connection, session: &str) -> Result<boo
 /// `handleUserMessage` after the user message is stored: plans the directive and reports a
 /// failure as an `ERROR` event.
 pub fn spawn_directive(state: Shared, session: String, request: UserRequest, attachments: Vec<Value>, message_id: String) {
+    let asked = super::stopping::Asked::now(&state, &session);
     tokio::spawn(async move {
-        if let Err(message) = super::chat::orchestrate(&state, &session, request, attachments, &message_id).await {
+        let work = super::chat::orchestrate(&state, &session, request, attachments, &message_id);
+        if let Err(message) = super::stopping::on_behalf(asked, work).await {
             state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": session}));
         }
     });

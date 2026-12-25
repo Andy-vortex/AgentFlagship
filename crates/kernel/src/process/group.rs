@@ -6,7 +6,9 @@
 //!
 //! - **Windows**: the child is created suspended, put into its own kill-on-close Job Object and
 //!   only then resumed, so every descendant is in the Job (grandchildren whose parent already
-//!   exited, detached and new-console processes included). Ending the tree is `TerminateJobObject`;
+//!   exited, detached and new-console processes included). Before it is in that Job it is already in
+//!   the kernel's own one (`contain::windows::tie_children`), in which it was created, so it ends with
+//!   the kernel at any moment. Ending the tree is `TerminateJobObject`;
 //!   no process id is involved. If no Job can be set up the tree is degraded: it is ended through a
 //!   pinned snapshot walk (`contain::windows::degraded`) and a warning is logged.
 //! - **POSIX**: the child leads its own process group and is pinned (`waitid … WNOWAIT`, reaped only

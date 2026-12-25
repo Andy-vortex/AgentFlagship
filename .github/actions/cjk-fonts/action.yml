@@ -1,0 +1,34 @@
+name: Install CJK fonts
+description: >-
+  Installs the Chinese fonts the browser checks need (the UI is Chinese; the Ubuntu image has none), from the
+  cache when it has the package, and fails unless fontconfig finds them. Give the step that uses this a timeout-minutes.
+runs:
+  using: composite
+  steps:
+    - name: Name the cache entry
+      id: names
+      shell: bash
+      run: |
+        echo "dir=$HOME/cjk-fonts" >> "$GITHUB_OUTPUT"
+        echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+    # The package of another image version is as good: the installer checks its SHA-256.
+    - name: Restore the package
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.names.outputs.dir }}
+        key: cjk-fonts-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/cjk-fonts/font-package.json') }}-${{ steps.names.outputs.image }}
+        restore-keys: |
+          cjk-fonts-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/cjk-fonts/font-package.json') }}-
+    - name: Install and check
+      shell: bash
+      env:
+        FONT_DIR: ${{ steps.names.outputs.dir }}
+      run: node scripts/ci-timed.mjs "install CJK fonts" node scripts/ci-cjk-fonts.mjs "$FONT_DIR"
+    # Now, not at the end of the job: a job whose checks fail keeps the package too.
+    - name: Save the package
+      if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.names.outputs.dir }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}

@@ -25,7 +25,7 @@ export interface LedgerTextContext {
 export interface LedgerLine {
   /** "小林 完成了《修登录页》，得 300 金币；其中金库 60" */
   title: string;
-  /** "难度 3 档 · 返工 1 次，按 2 档发" or "个人钱包付款" */
+  /** "难度 3 档 · 返工 1 次，按 2 档发 · 工资系数 ×1.5" or "个人钱包付款" */
   detail: string;
   kind: '薪水' | '购买' | '里程碑奖金' | '里程碑奖励' | '其他';
   /** Signed amount for the list's side: "+270", "−60". */
@@ -57,6 +57,12 @@ export function salaryTierText(salary: Pick<SalaryDetail, 'baseTier' | 'reworkCo
   const rework = Number.isFinite(salary.reworkCount) ? Math.max(0, Math.trunc(salary.reworkCount)) : 0;
   if (rework === 0) return base;
   return `${base} · 返工 ${rework} 次，按 ${salary.finalTier} 档发`;
+}
+
+/** "工资系数 ×1.5" for a salary paid with a multiplier; empty at 100 % and when the kernel sent none. */
+export function salaryMultiplierText(salary: Pick<SalaryDetail, 'payMultiplierPct'>): string {
+  const pct = salary.payMultiplierPct;
+  return pct === undefined || !Number.isFinite(pct) || pct === 100 ? '' : `工资系数 ×${pct / 100}`;
 }
 
 /** 《修登录页》, or 一个任务 when the title is empty. */
@@ -127,7 +133,7 @@ function describeLedgerEntryText(entry: LedgerEntry, ctx: LedgerTextContext): Om
     if (salary) idParts.push(`任务 ${salary.taskId}`, `运行 ${salary.runId}`);
     return {
       title: salary ? salarySentence(who, salary, entry.gross, entry.treasuryDelta, currency) : `${who} 领到薪水 ${formatCoinAmount(entry.gross, currency)}`,
-      detail: salary ? salaryTierText(salary) : '薪水',
+      detail: salary ? [salaryTierText(salary), salaryMultiplierText(salary)].filter(Boolean).join(' · ') : '薪水',
       kind: '薪水',
       headline: salary ? joinWithName([who, '完成了', taskName(salary.taskTitle)]) : joinWithName([who, '领到薪水']),
       money: salaryMoney(entry, currency),

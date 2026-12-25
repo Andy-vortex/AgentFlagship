@@ -66,7 +66,7 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     const pid = kernel.calls().filter(c => c.event === 'hang').at(-1)?.pid;
     assert.ok(pid);
     await until(() => !alive(pid), 'the worker process exited', 30_000);
-    const receipt = await waitDelivery(runId, d => d.reason === 'CANCELLED');
+    const receipt = await waitDelivery(runId, d => d.reason === 'TASK_ENDED');
     assert.equal(receipt.integration, 'none');
   });
 
