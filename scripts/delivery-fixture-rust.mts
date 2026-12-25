@@ -1291,6 +1291,10 @@ async function seedScenario(
     initGitRepo(workspace, gitEnv);
     writeScript(homeDir, {
       workers: [
+        // Asked for by check_injection_across_runs (held_form_checks.py): the first run leaves an empty file, so that the
+        // member runs once more; both say back what they are told.
+        { match: '强制回读：', lines: ['第二次运行'], hang: true },
+        { match: '整理预约说明', write: { 'docs/empty.txt': '' }, lines: ['等着'], hang: true, leaveAt: '收工' },
         // Asked for by check_live_injection (held_form_checks.py): waits and says back what it is told. First, since its
         // prompt also names the task before it.
         { match: '改写预约接口', lines: ['等着'], hang: true },

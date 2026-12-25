@@ -3,7 +3,7 @@ import os, shutil, socket, subprocess, sys, tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, slowed, stop_fixture
-from held_form_checks import check_held_forms, check_held_shortcuts, check_live_injection, check_system_text
+from held_form_checks import check_held_forms, check_held_shortcuts, check_injection_across_runs, check_live_injection, check_system_text
 from held_key_checks import check_held_keys
 from playwright.sync_api import expect, sync_playwright
 
@@ -295,6 +295,7 @@ with sync_playwright() as api:
     check_held_keys(browser,fixture,out)
     check_held_forms(browser,fixture,out)
     check_live_injection(browser,fixture,out)
+    check_injection_across_runs(browser,fixture,out)
     check_held_shortcuts(browser,fixture,out)
     check_system_text(browser,fixture,out)
     check_idle_motion(browser,root,out)

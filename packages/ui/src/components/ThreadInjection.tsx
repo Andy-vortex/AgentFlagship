@@ -45,8 +45,8 @@ export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder,
     const { tone, headline, hint, offer } = noteWords(of, taken);
     const mine = text.trim() === of.text && !sending;
     const send = mine && offer && (
-      <button type="button" data-testid={`${testId}-${offer}`} onClick={thenField(() => void sendInjection(key, threadId, offer))} className={SMALL}>
-        {offer === 'again' ? '再发一次' : '作为新的一句发送'}
+      <button type="button" data-testid={`${testId}-${offer.how}`} onClick={thenField(() => void sendInjection(key, threadId, offer))} className={SMALL}>
+        {offer.how === 'again' ? '再发一次' : '作为新的一句发送'}
       </button>
     );
     if (tone === 'arrived') return (

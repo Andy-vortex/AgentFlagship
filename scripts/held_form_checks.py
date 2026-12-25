@@ -14,6 +14,9 @@ does not close it again, Escape closes one layer. The other shortcuts: packages/
 check_live_injection(browser, start, out): nothing stands in for the kernel. A line written in the page is said back by the
 member's process, once; also when its answer is lost and it is sent again.
 
+check_injection_across_runs(browser, start, out): the same, and the member's process ends and another one goes on: a line
+that the first one had is sent anew, the answer is lost, and sent again it is there once.
+
 check_system_text(browser, start, out): the line of a system message against the darkest (dark theme: the lightest) spot
 of what is really painted behind the column it scrolls through, at least 4.5:1.
 """
@@ -493,6 +496,90 @@ def check_live_injection(browser, start, out):
             print('PASS a line from the page reaches the member itself, once; in doubt, the bar says so', flush=True)
         except Exception:
             page.screenshot(path=str(out / 'live-injection-failed.png'))
+            raise
+        finally:
+            page.close()
+
+
+def check_injection_across_runs(browser, start, out):
+    errors, sockets, frames = [], [], []
+
+    def listen(page):
+        def opened(ws):
+            sockets.append(ws)
+            ws.on('framereceived', lambda frame: frames.append(json.loads(frame)))
+        page.on('websocket', opened)
+
+    def said(since=0):
+        return ''.join(f['data'] for f in frames[since:] if f.get('type') == 'PTY_DATA')
+
+    def until(words, since=0):
+        while words not in said(since):
+            sockets[-1].wait_for_event('framereceived')
+
+    with start('DESK_FAILURE') as (url, connect):
+        page = open_page(browser, url, connect, errors, before=listen)
+        tid = page.get_by_test_id
+        part = lambda name: tid('terminal-quick-inject-' + name)
+        sent, lost = [], {1, 4}
+
+        def hear(route):
+            sent.append(route.request.post_data_json)
+            response = route.fetch()
+            if len(sent) not in lost:
+                route.fulfill(response=response)
+
+        try:
+            box = tid('composer-textarea')
+            box.fill('@codex 整理预约说明')
+            box.press('Control+Enter')
+            until('等着')
+            tid('view-tab-list').click()
+            page.get_by_role('button', name='终端', exact=True).first.click()
+            field = part('input')
+            page.route('**/api/threads/*/intervene', hear)
+            page.clock.install()
+            # The first run gets it, and its answer is lost.
+            field.fill('甲甲甲')
+            field.press('Enter')
+            until('stub-echo:甲甲甲')
+            page.clock.fast_forward(15000)
+            expect(part('unsure')).to_contain_text('可以放心原样再发一次')
+            first = len(frames)
+            field.fill('收工')
+            field.press('Enter')
+            until('第二次运行', first)
+            second = next(n for n in range(first, len(frames)) if '第二次运行' in frames[n].get('data', ''))
+            # The next run has not got it: that is what the kernel says to its number.
+            field.fill('甲甲甲')
+            field.press('Enter')
+            part('again').click()
+            expect(part('arrived')).to_contain_text('在成员上一次运行时已经送到')
+            field.press('Enter')
+            part('submit').click()
+            assert len(sent) == 3, ('a new line that nobody asked for', sent)
+            # Sent anew it gets it, and that answer is lost too.
+            part('anew').click()
+            until('stub-echo:甲甲甲', second)
+            page.clock.fast_forward(15000)
+            expect(part('unsure')).to_contain_text('成员也不会因此多收到一遍')
+            page.screenshot(path=str(out / 'injection-across-runs.png'))
+            field.press('Enter')
+            part('submit').click()
+            assert len(sent) == 4, ('Enter sent what nobody knows about', sent)
+            part('again').click()
+            expect(field).to_have_value('')
+            numbers = [s['inputId'] for s in sent if s['input'] == '甲甲甲']
+            assert [numbers.index(n) for n in numbers] == [0, 0, 2, 2], numbers
+            field.fill('说完了')
+            field.press('Enter')
+            until('stub-echo:说完了', second)
+            # A Windows console may draw its whole screen again: what stands on it at the end counts.
+            assert said(second).split('\x1b[H')[-1].count('stub-echo:甲甲甲') == 1, said(second)
+            assert not errors, errors
+            print('PASS a line sent anew to the next run of a member reaches it once, also when that answer is lost', flush=True)
+        except Exception:
+            page.screenshot(path=str(out / 'injection-across-runs-failed.png'))
             raise
         finally:
             page.close()
