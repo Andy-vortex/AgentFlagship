@@ -97,7 +97,8 @@ test('each phase runs every step that the job of its name has for macOS, in the 
   };
   const what = s => ({
     run: s.run?.replace('${{ matrix.shard }}', '1/1').trimEnd(), shell: s.shell,
-    uses: s.uses?.replace('actions/cache/restore@', 'actions/cache@'), with: s.with?.replace('${{ matrix.os }}', MAC).trimEnd(),
+    uses: s.uses?.replace('actions/cache/restore@', 'actions/cache@'), // The job macos still saves its debug cache whole, under the name from before.
+    with: s.with?.replace('${{ matrix.os }}', MAC).replace('key: rust-debug-v2-', 'key: rust-debug-').trimEnd(),
   });
   PHASES.forEach(([job], i) => {
     const wanted = steps(job).filter(s => !/ the build cache$/.test(s.name ?? '')).filter(s => {

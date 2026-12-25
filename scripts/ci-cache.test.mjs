@@ -13,16 +13,19 @@ const steps = text => text.split(/^ {4}steps:\n/m)[1].split(/^ {6}- /m).slice(1)
 const debugCache = step => /key: rust-debug-/.test(step);
 const WRITERS = ['main', 'integration/stage1-merged', 'integration/next'];
 
-/** Whether a step with this text runs, all steps before it having passed. */
-function runs(step, { ref, shard, hit }) {
+/** Whether a step with this text runs; `tested` is the outcome of the kernel tests of this job. */
+function runs(step, { ref, shard, hit, tested = 'success', cancelled = false }) {
   const code = /^ {8}if: \$\{\{ (.+) \}\}$/m.exec(step)?.[1];
   assert.ok(code, 'the step has no condition');
   const contains = (list, item) => {
     assert.ok(Array.isArray(list), 'contains() on a string would also match a part of a branch name');
     return list.includes(item);
   };
-  return Boolean(new Function('github', 'matrix', 'steps', 'contains', 'fromJSON', `return (${code.replace('.cache-hit', "['cache-hit']")});`)(
-    { ref }, { shard }, { cache: { outputs: { 'cache-hit': hit } } }, contains, JSON.parse));
+  return Boolean(new Function('github', 'matrix', 'steps', 'contains', 'fromJSON', 'cancelled', `return (${code.replace(/\.(cache-hit|test-shard)\b/g, "['$1']")});`)(
+    { ref }, { shard }, {
+      cache: { outputs: { 'cache-hit': hit } },
+      test: { outcome: shard ? 'skipped' : tested }, 'test-shard': { outcome: shard ? tested : 'skipped' },
+    }, contains, JSON.parse, () => cancelled));
 }
 
 test('only the integration branches write the debug build cache, once, from the job that has all of it', () => {
@@ -34,13 +37,21 @@ test('only the integration branches write the debug build cache, once, from the 
     assert.equal(writers.length, name === 'rust-kernel' ? 1 : 0, name);
   }
   const all = steps(jobs.get('rust-kernel'));
+  // The last two steps: after them nothing of our own is there any more, and a check would build it again.
   const save = all.at(-1), prune = all.at(-2);
+  assert.match(all.find(s => /^ {8}id: test$/m.test(s)) ?? '', /^ {8}run: cargo test --locked -p agentflagship-kernel$/m);
+  assert.match(all.find(s => /^ {8}id: test-shard$/m.test(s)) ?? '', /^ {8}run: node scripts\/kernel-unit\.mjs --shard /m);
   assert.match(save, /^name: Save the build cache\n[^]*uses: actions\/cache\/save@/);
   assert.match(prune, /^name: Leave our own crates out of the build cache\n[^]*run: cargo clean --locked -p agentflagship-kernel -p contain /);
   for (const step of [save, prune]) {
     const on = (branch, shard, hit = '') => runs(step, { ref: 'refs/heads/' + branch, shard, hit });
     for (const branch of WRITERS) {
       assert.deepEqual([on(branch), on(branch, 'core'), on(branch, 'local'), on(branch, 'local-runs')], [true, true, false, false], branch);
+      // After red tests too, but not before they were built, and not when the job is stopped.
+      for (const shard of [undefined, 'core']) {
+        const after = more => runs(step, { ref: 'refs/heads/' + branch, shard, hit: '', ...more });
+        assert.deepEqual([after({ tested: 'failure' }), after({ tested: 'skipped' }), after({ cancelled: true })], [true, false, false], branch);
+      }
       // Nothing to write when it was restored.
       assert.equal(on(branch, undefined, 'true'), false, branch);
     }
@@ -61,6 +72,9 @@ test('every shard reads the debug build cache that is written', () => {
   assert.match(restore, /^uses: actions\/cache\/restore@.+\n {8}id: cache\n {8}with:\n/);
   const what = step => step.split(/^ {8}with:\n/m)[1].trimEnd();
   assert.equal(what(save), what(restore));
+  // The version keeps apart what was saved under the same Cargo.lock with other contents (v1: 1.6 GB).
+  const key = "key: rust-debug-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}";
+  for (const step of [restore, save]) assert.ok(step.includes(key), step);
 });
 
 test('a cache that any branch writes is one of the small ones', () => {

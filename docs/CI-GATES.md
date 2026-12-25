@@ -66,11 +66,13 @@ GitHub 给整个仓库 10 GB，超过就先删最久没用的。一个分支只�
 
 | 缓存 | 约多大 | 谁写 |
 | --- | --- | --- |
-| `rust-debug`（`rust-kernel` 用） | 改动前 1.6 GB | 只有 `main`、`integration/stage1-merged`、`integration/next`；写之前用 `cargo clean -p` 去掉本仓库自己的两个包和它们的增量编译文件（每次都会重编，存了没用） |
+| `rust-debug-v2`（`rust-kernel` 用） | 改动前 1.6 GB | 只有 `main`、`integration/stage1-merged`、`integration/next`；写之前用 `cargo clean -p` 去掉本仓库自己的两个包和它们的增量编译文件（每次都会重编，存了没用） |
 | `rust-release` | 200 MB | 每个分支：同一轮里先编完的任务存，后面的十几个任务用 |
-| pnpm 依赖、中文字体 | 80 MB、61 MB | 每个分支 |
+| pnpm 依赖、中文字体 | 80 MB、61 MB | 每个分支：很小，不值得限制 |
 
 - 块分支的 `rust-kernel` 每次都从头编依赖。改动前它们也几乎如此：2026-12-24 的 22 轮块分支里，88 次读 `rust-debug` 只命中 6 次。没有缓存时最慢的一次是 1241 秒，时限 30 分钟。
+- 测试红了也存，否则连续红几轮就一直没有缓存；测试还没编译就失败的不存，免得存下缺一半的。
+- 键里的 `v2` 是内容版本：改了存什么就加一，旧的不再被读到，由 GitHub 自己删掉。`macos` 任务仍用没有版本的旧键。
 - 规则由 `scripts/ci-cache.test.mjs` 核对；换集成分支时，和 `macos` 任务的 `if:` 一起改。
 - `macos` 任务只在集成分支、PR 和手动运行时跑，它自己存的缓存没有去掉本仓库的包。
 
