@@ -20,6 +20,7 @@ use crate::error::ApiError;
 use crate::local::publish::{self, Landing};
 use crate::local::work::LOCAL_FOLDER;
 use crate::local::{settle, undo};
+use crate::org::effective::{Way, stamp_ways};
 use crate::repo;
 use crate::server::Shared;
 
@@ -432,6 +433,9 @@ fn claim_change(
                 return Err("改派成员或任务状态已变化".into());
             }
             next["lockedAgentIds"][task_id] = json!(agent_id);
+            if let Some(next) = next.as_object_mut() {
+                stamp_ways(next, [(task_id, Way::Recovery)]);
+            }
         }
         "end" => {
             next["cancelled"] = json!(true);
@@ -492,6 +496,7 @@ async fn resume(
         recovery: Some((integration, rows)),
         disable_prerequisites: false,
         hold: None,
+        way: None, // the record's
     };
     dispatch(state, session_id, &tasks, s(run, "goal"), options).await
 }

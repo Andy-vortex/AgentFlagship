@@ -86,6 +86,8 @@ mod local_turn_tests;
 #[cfg(test)]
 pub(crate) mod local_wait_tests;
 #[cfg(test)]
+mod org_stamp_tests;
+#[cfg(test)]
 mod plan_approval_tests;
 #[cfg(test)]
 mod plan_gate_fixture_tests;
