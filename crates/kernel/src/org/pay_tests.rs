@@ -10,6 +10,7 @@ use super::store;
 use super::transfer::{FORMAT, changes, export};
 use crate::orchestrator::exit_confirm::test_state;
 use crate::server::Shared;
+use crate::world::payroll;
 
 const A: &str = "pos_000000000000000a";
 const B: &str = "pos_000000000000000b";
@@ -331,23 +332,32 @@ fn no_multiplier_changes_unless_it_was_accepted() {
     assert!(kept > 100, "{kept}");
 }
 
+/// What is stored and what is in the file, for each of the cases below.
+fn page_pairs() -> Vec<(Draft, Draft)> {
+    const CASES: usize = 40;
+    let mut random = Random(0x5eed_1225);
+    let mut pairs = Vec::new();
+    while pairs.len() < CASES {
+        let (old, file) = (random.org(), random.org());
+        let found = rows(&old, &file);
+        if (2..=5).contains(&found.len()) && found.iter().any(|c| c.row.subject == Subject::Position) {
+            pairs.push((old, file));
+        }
+    }
+    pairs
+}
+
 /// What the page has to say of an import, worked out from what the kernel stores: for `CASES` pairs of
 /// organizations and every set of ticks, how many positions and which members earn another multiplier
 /// afterwards, and which rows of members (by place in `pay`) hold the position of the file.
 fn page_cases() -> String {
-    const CASES: usize = 40;
-    let mut random = Random(0x5eed_1225);
     let pct = |org: &Draft, id: Option<&str>| {
         org.positions.iter().find(|p| Some(p.id.as_str()) == id).map_or(USUAL_PCT, |p| p.pay_multiplier_pct)
     };
     let held = |org: &Draft, id: &str| org.members.iter().find(|m| m.agent_id == id).and_then(|m| m.position_id.clone());
     let mut cases = Vec::new();
-    while cases.len() < CASES {
-        let (old, file) = (random.org(), random.org());
+    for (old, file) in page_pairs() {
         let found = rows(&old, &file);
-        if !(2..=5).contains(&found.len()) || found.iter().all(|c| c.row.subject == Subject::Member) {
-            continue;
-        }
         let results: Vec<Value> = (0..1_u32 << found.len())
             .map(|ticks| {
                 let accepted: Vec<usize> = (0..found.len()).filter(|i| ticks >> i & 1 == 1).collect();
@@ -382,6 +392,101 @@ fn the_page_is_tested_against_what_the_kernel_stores() {
         std::fs::write(&path, cases).unwrap();
         panic!("packages/ui/test/fixtures/org-pay-cases.json is not what the kernel does now; that is in {}", path.display());
     }
+}
+
+/// Merges a run in which each of `members` delivered one small task, and says at how many percent the
+/// ledger booked each of these salaries.
+async fn payday(state: &Shared, run: &str, members: &[&str]) -> Vec<(String, i64)> {
+    let (run, members): (String, Vec<String>) = (run.into(), members.iter().map(|m| (*m).into()).collect());
+    state
+        .db
+        .call(move |conn| {
+            let tasks = members.iter().map(|m| payroll::task(m, payroll::LOW)).collect();
+            let attempts = members.iter().map(|m| payroll::attempt(m, 0, m, "passed")).collect();
+            payroll::save(conn, &run, &payroll::merged(&payroll::session(conn), tasks, attempts));
+            let mut stmt = conn
+                .prepare("SELECT agent_id, pay_multiplier_pct, gross FROM world_ledger WHERE kind = 'salary' AND run_id = ? ORDER BY id")?;
+            let paid = stmt.query_map([&run], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+            assert!(paid.iter().all(|(_, pct, gross)| pct == gross), "100 coins at 100%: {paid:?}");
+            Ok(paid.into_iter().map(|(agent, pct, _)| (agent, pct)).collect())
+        })
+        .await
+        .unwrap()
+}
+
+// R2b with R10b, from the import to the coins: a ticked row is paid from the next salary on, the rest as before.
+#[tokio::test]
+async fn the_next_salary_follows_the_rows_that_were_accepted() {
+    let before = file(&[(A, "甲", 100), (B, "乙", 150)], &[("claude", Some(A)), ("codex", Some(A)), ("gemini", Some(B))]);
+    let next = file(&[(A, "甲", 200), (B, "乙", 50)], &[("claude", Some(A)), ("codex", Some(B)), ("gemini", Some(B))]);
+    let team = ["claude", "codex", "gemini", "nobody"];
+    for (n, (ticks, claude, codex, gemini)) in [
+        (&[] as &[&str], 100, 100, 150),
+        // codex, not ticked, stays on that position and goes along.
+        (&[A], 200, 200, 150),
+        (&["codex"], 100, 150, 150),
+        (&[A, "codex"], 200, 150, 150),
+        (&[B], 100, 100, 50),
+        (&[A, B, "codex"], 200, 50, 50),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_dir, state) = office(&format!("org-pay-day-{n}"), &before).await;
+        let was = pays(&[("claude", 100), ("codex", 100), ("gemini", 150), ("nobody", 100)]);
+        assert_eq!(payday(&state, "run_before", &team).await, was);
+        let (status, answer, _) = import(&state, 2, &next, accept(ticks)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let is = pays(&[("claude", claude), ("codex", codex), ("gemini", gemini), ("nobody", 100)]);
+        assert_eq!(payday(&state, "run_after", &team).await, is, "{ticks:?}");
+        // What was paid stays paid, also when its run is saved again.
+        assert_eq!(payday(&state, "run_before", &team).await, was, "{ticks:?}");
+    }
+}
+
+// The sentence above 「确认导入」 (「X 个职位、Y 位成员的工资系数会变，其余不变」) is held against org-pay-cases.json by
+// packages/ui/test/org-import-pay.test.ts. Here the same file is held against the salaries: whoever it
+// names is paid at another multiplier after the import, nobody else is.
+#[tokio::test]
+async fn who_the_page_says_changes_is_who_the_next_salary_changes() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!("../../../../packages/ui/test/fixtures/org-pay-cases.json")).unwrap();
+    let pairs = page_pairs();
+    assert_eq!(cases.len(), pairs.len());
+    let team = ["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7"];
+    let (_dir, state) = test_state("org-pay-said");
+    let mut changed = 0;
+    for (n, (case, (old, file))) in cases.iter().zip(pairs).enumerate() {
+        let results = case["results"].as_array().unwrap();
+        // Nothing ticked, everything ticked, and one set between them, another one in each case.
+        for pick in [0, 1 + n % (results.len() - 2), results.len() - 1] {
+            let start = old.clone();
+            let revision = state
+                .db
+                .call(move |conn| {
+                    let revision = store::load(conn)?.revision;
+                    Ok(store::replace(conn, revision, start, |_, _| Ok(())).unwrap_or_else(|_| panic!("stored")).0.revision)
+                })
+                .await
+                .unwrap();
+            let was = payday(&state, &format!("run_{n}_{pick}_before"), &team).await;
+            let result = &results[pick];
+            let ticks: Vec<Value> = result["accept"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| &case["pay"][usize::try_from(i.as_u64().unwrap()).unwrap()])
+                .map(|row| json!({ "subject": row["subject"], "id": row["id"] }))
+                .collect();
+            let (status, answer, _) = import(&state, revision, &export(&file, true), json!(ticks)).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            let is = payday(&state, &format!("run_{n}_{pick}_after"), &team).await;
+            assert_eq!((was.len(), is.len()), (team.len(), team.len()));
+            let other: Vec<&String> = was.iter().zip(&is).filter(|(was, is)| was != is).map(|(was, _)| &was.0).collect();
+            assert_eq!(json!(other), result["members"], "case {n}, ticks {pick}");
+            changed += other.len();
+        }
+    }
+    assert!(changed > 50, "{changed}");
 }
 
 // The third acceptance, must 3: a position that only gets another name and multiplier allows nobody more.
