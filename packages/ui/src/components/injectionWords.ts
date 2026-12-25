@@ -50,9 +50,9 @@ export const quoted = (text: string) => `「${text.length > 40 ? `${text.slice(0
 export const unconfirmed = (o: Pick<Outcome, 'error'>) => !!o.error?.raw.includes('THREAD_INPUT_UNCONFIRMED');
 /** The kernel typed nothing: another run than the one that the number is for is at work. */
 const runChanged = (o: Outcome) => !!o.error?.raw.includes('THREAD_RUN_CHANGED');
-/** Why nobody knows yet, where the kernel says why. */
+/** Why nobody knows yet, where the kernel says why. As it was then: what it waited for may be over while the words stand. */
 const LEADS = [
-  ['THREAD_INPUT_PENDING', '前面还有一条没写完，这一次没有打字'],
+  ['THREAD_INPUT_PENDING', '当时前面还有一条没写完，这一次没有打字'],
   ['THREAD_INPUT_WRITING', '成员没能及时把这一句收完，当时还在往它那边写'],
 ];
 export const inDoubt = (past: readonly Outcome[]) => past.some((o) => o.result === 'unknown') && !past.some((o) => o.result === 'arrived');

@@ -154,6 +154,7 @@ test('why nobody knows yet is said in the same words by the bar and beside the f
     const { reason } = ERROR_COPY[code]!;
     assert.ok(reason && of(refused(code, '写入还没结束')).startsWith(reason), of(refused(code, '写入还没结束')));
     // It may be over by the time that it is read.
-    assert.doesNotMatch(reason.replaceAll('当时还在', ''), /还在|正在/);
+    assert.match(reason, /当时/);
+    assert.doesNotMatch(reason.replace(/当时(前面还有|还在)/g, ''), /还在|正在|还有/);
   }
 });

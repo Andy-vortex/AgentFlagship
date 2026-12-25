@@ -132,11 +132,12 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   LAYOUT_CONFLICT: { reason: '办公室的布置刚在别处改过', hint: '看过最新的样子再摆一次。' },
   PLACEMENT_OUT_OF_ROOM: { reason: '这里放不下', hint: '换一个没有桌椅、墙和走道的地方。' },
   PLACEMENT_LIMIT: { reason: '办公室里的家具已经摆满了', hint: '最多摆 120 件，先收起别的。' },
-  // What the user says to a member at work (POST /api/threads/{id}/intervene, action input).
-  THREAD_ENDED: { reason: '成员已经结束', claim: '这条没有送到', hint: '需要接着做的话，点上面的「重新规划」，或在对话里告诉主控。' },
-  THREAD_NOT_RECEIVING: { reason: '成员现在收不到', claim: '这条没有送到', withServer: true, hint: '等成员开始干活后再发，或在对话里告诉主控。' },
+  // What the user says to a member at work (POST /api/threads/{id}/intervene, action input). The words stay beside the line
+  // while the member goes on, so they say how it was then.
+  THREAD_ENDED: { reason: '成员当时已经结束', claim: '这条没有送到', hint: '需要接着做的话，点上面的「重新规划」，或在对话里告诉主控。' },
+  THREAD_NOT_RECEIVING: { reason: '成员当时收不到', claim: '这条没有送到', withServer: true, hint: '等成员开始干活后再发，或在对话里告诉主控。' },
   THREAD_INPUT_TOO_LATE: { reason: '本地服务太忙，10 秒内没轮到这条', claim: '没有送', hint: '这一次不会再补送，要送到就再发一次。' },
-  THREAD_INPUT_PENDING: { reason: '前面还有一条没写完，这一次没有打字', hint: '先看终端里有没有这一句，再决定要不要重发。' },
+  THREAD_INPUT_PENDING: { reason: '当时前面还有一条没写完，这一次没有打字', hint: '先看终端里有没有这一句，再决定要不要重发。' },
   THREAD_INPUT_WRITING: { reason: '成员没能及时把这一句收完，当时还在往它那边写', hint: '先看终端里有没有这一句，再决定要不要重发。' },
   THREAD_RUN_CHANGED: { reason: '成员已经换了一次运行（或程序重启过）', claim: '这一次没有打字', hint: '要发给现在这次运行，请点「作为新的一句发送」。' },
   THREAD_INPUT_UNCONFIRMED: { reason: '成员随即结束了，不确定有没有读到这条', hint: '先看终端里的说明；需要接着做的话，点上面的「重新规划」。' },

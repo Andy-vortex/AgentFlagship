@@ -257,7 +257,7 @@ test('an answer that comes late: refused, it says that it did not arrive, and th
   await waitingFor('改一下');
   await pass(ANSWER_LIMIT_MS);
   await answer(0, { status: 409, body: { error: '成员已经结束，这条没有送到', code: 'THREAD_ENDED' } });
-  assert.match(tid(`${ID}-late`).textContent, /^刚才那条「改一下」没有送到。发送纠偏说明失败：成员已经结束，这条没有送到.*重新规划.*写的内容还在。$/);
+  assert.match(tid(`${ID}-late`).textContent, /^刚才那条「改一下」没有送到。发送纠偏说明失败：成员当时已经结束，这条没有送到.*重新规划.*写的内容还在。$/);
   assert.deepEqual(state(), ['改一下', false]);
   field().focus();
   await user.tap('Enter');
@@ -267,7 +267,7 @@ test('an answer that comes late: refused, it says that it did not arrive, and th
 test('a member that has ended, one that cannot listen, and one nobody can be sure about', async () => {
   await show(form());
   for (const [code, error, words] of [
-    ['THREAD_ENDED', '成员已经结束，这条没有送到', /成员已经结束，这条没有送到.*重新规划/],
+    ['THREAD_ENDED', '成员已经结束，这条没有送到', /成员当时已经结束，这条没有送到.*重新规划/],
     ['THREAD_NOT_RECEIVING', '成员还没有开始这个任务', /这条没有送到：成员还没有开始这个任务/],
   ] as const) {
     reply = { status: 409, body: { error, code } };
@@ -350,7 +350,7 @@ test('sent again and refused, with the first time still open: nobody is told tha
   await pass(ANSWER_LIMIT_MS);
   await user.mouse(tid(`${ID}-again`));
   await answer(1, { status: 409, body: { error: '成员已经结束，这条没有送到', code: 'THREAD_ENDED' } });
-  assert.match(tid(`${ID}-error`).textContent, /^这一次没有送（成员已经结束）；更早那次还不知道「改一下」有没有送到需要接着做的话.*写的内容还在。再发一次$/);
+  assert.match(tid(`${ID}-error`).textContent, /^这一次没有送（成员当时已经结束）；更早那次还不知道「改一下」有没有送到需要接着做的话.*写的内容还在。再发一次$/);
   // Enter does not send it: it may be there.
   field().focus();
   await user.tap('Enter');
@@ -377,14 +377,14 @@ test('the form is closed: the bar goes by everything that is known, too', async 
   // What the acceptor saw: the first time arrived, its answer was lost, and the member has ended by the second.
   await lost();
   await answer(1, ENDED);
-  assert.equal(bar(), '这一次没有送（成员已经结束）；更早那次还不知道「改一下」有没有送到');
+  assert.equal(bar(), '这一次没有送（成员当时已经结束）；更早那次还不知道「改一下」有没有送到');
   await answer(0, 'done');
   assert.match(bar(), /^刚才那条「改一下」已经交到成员手里了/, 'known in the end');
   // The second one is refused only after its own wait was over.
   await lost();
   await pass(ANSWER_LIMIT_MS);
   await answer(1, ENDED);
-  assert.equal(bar(), '这一次没有送（成员已经结束）；更早那次还不知道「改一下」有没有送到');
+  assert.equal(bar(), '这一次没有送（成员当时已经结束）；更早那次还不知道「改一下」有没有送到');
   await answer(0, ENDED);
   assert.match(bar(), /^刚才那条「改一下」没有送到。/, 'both were refused');
   // It arrives with the second: what the bar said before is taken back.
@@ -414,7 +414,7 @@ test('it arrived, but at the member as it ran before: that is said, and the word
   assert.deepEqual(runs(), ['r1', 'r1', 'r2'], 'each number for its run');
   // Refused, that is all that is said about this time; the other time is still what it was.
   await answer(1, ENDED);
-  assert.match(tid(`${ID}-error`).textContent, /^「改一下」在成员之前一次运行时已经送到了；后来这次没有送（成员已经结束）/);
+  assert.match(tid(`${ID}-error`).textContent, /^「改一下」在成员之前一次运行时已经送到了；后来这次没有送（成员当时已经结束）/);
   field().focus();
   await user.tap('Enter');
   assert.equal(numbers()[3], numbers()[2], 'nothing came of that number: it is still the one of the new line');
@@ -586,14 +586,14 @@ test('nobody can be sure whether the member read it before it ended: asked again
   await user.mouse(tid(`${ID}-anew`));
   assert.notEqual(numbers()[1], numbers()[0]);
   await answer(0, ENDED);
-  assert.match(tid(`${ID}-error`).textContent, /^这一次没有送（成员已经结束）；更早那次还不知道「改一下」有没有送到/);
+  assert.match(tid(`${ID}-error`).textContent, /^这一次没有送（成员当时已经结束）；更早那次还不知道「改一下」有没有送到/);
 });
 
 test('behind a line that is still being written: nothing was typed for this one, and nobody knows', async () => {
   await show(form());
   await waitingFor('改一下');
   await answer(0, PENDING);
-  assert.match(tid(`${ID}-unsure`).textContent, /^前面还有一条没写完，这一次没有打字，还不知道「改一下」有没有送到可以放心原样再发一次/);
+  assert.match(tid(`${ID}-unsure`).textContent, /^当时前面还有一条没写完，这一次没有打字，还不知道「改一下」有没有送到可以放心原样再发一次/);
   await user.mouse(tid(`${ID}-again`));
   assert.equal(numbers()[1], numbers()[0]);
   await answer(0, 'done');
@@ -621,6 +621,22 @@ const settledAs = async (inputId: string, outcome: string, more: object = {}) =>
   useOfficeStore.getState().handleWsEvent({ type: 'THREAD_INPUT_SETTLED', sessionId: 's1', threadId: 't1', inputId, outcome, ...more } as never);
   await turn();
 };
+
+test('the line before it came to its end: what is said of the one that waited behind it is still true', async () => {
+  await show(form());
+  await waitingFor('第一句');
+  await answer(0, WRITING);
+  await user.write(field(), '第二句');
+  await user.tap('Enter');
+  await answer(0, PENDING);
+  for (const outcome of ['handed-over', 'not-typed']) {
+    await settledAs(numbers()[0], outcome);
+    const said = tid(`${ID}-unsure`).textContent;
+    assert.match(said, /当时前面还有一条没写完，这一次没有打字，还不知道「第二句」有没有送到/);
+    assert.doesNotMatch(said.replaceAll('当时前面还有', ''), /还有一条|还在|正在/);
+  }
+  assert.equal(numbers().length, 2, 'nothing was sent for it');
+});
 
 test('the write that went on is over: the words about it go, in the form and in the bar, without a second try', async () => {
   await atWork('r1');
