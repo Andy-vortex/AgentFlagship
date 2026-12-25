@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { MADE_MODELS, isCushionModel, isSeasonModel, type CushionModel, type MadeModel, type SeasonModel } from '../logic/furniture.ts';
 import { lighten, mergeParts, part, shade, solidStar, type Part, type Vec3 } from './accessoryShapes.ts';
 import { cushionParts } from './cushions.ts';
+import { litMaterial } from './materials.ts';
 import { seasonFurnitureParts } from './seasonFurniture.ts';
 import { roundedBox } from './wingParts.ts';
 
@@ -176,7 +177,7 @@ export function madeGeometry(model: MadeModel): THREE.BufferGeometry {
 
 /** The same as a scene with one mesh, the way a loaded file looks (modelCache.ts). */
 export function madeScene(model: MadeModel): THREE.Group {
-  const mesh = new THREE.Mesh(madeGeometry(model), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 }));
+  const mesh = new THREE.Mesh(madeGeometry(model), litMaterial());
   mesh.name = model;
   return new THREE.Group().add(mesh);
 }

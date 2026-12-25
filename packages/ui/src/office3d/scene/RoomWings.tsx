@@ -9,6 +9,8 @@ import { useWorldDisplayName } from '../../world/hooks.ts';
 import { fitNameplate, type RoomDressing } from '../logic/roomDressing.ts';
 import { useBatch } from './InstancedFurniture';
 import { C, IDENTITY, bulbIntensity, partsBatch } from './instancing.ts';
+import { makeGlass, pictureMaterial, whiteCorners } from './materials.ts';
+import { OneThing } from './OneThing';
 import { WING, wingGlassParts, wingGlowParts, wingSolidParts } from './wingParts.ts';
 
 function drawNameplate(ctx: CanvasRenderingContext2D, w: number, h: number, name: string, texture: THREE.CanvasTexture): void {
@@ -52,10 +54,9 @@ function Nameplate({ spec }: { spec: NonNullable<RoomDressing['nameplate']> }) {
     c.height = 128;
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
-    const m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.9, metalness: 0 });
-    return { canvas: c, texture: t, material: m };
+    return { canvas: c, texture: t, material: pictureMaterial(t, 0.9) };
   }, []);
-  const geometry = useMemo(() => new THREE.PlaneGeometry(spec.width, spec.height), [spec.width, spec.height]);
+  const geometry = useMemo(() => whiteCorners(new THREE.PlaneGeometry(spec.width, spec.height)), [spec.width, spec.height]);
   useEffect(() => () => {
     texture.dispose();
     material.dispose();
@@ -69,13 +70,13 @@ function Nameplate({ spec }: { spec: NonNullable<RoomDressing['nameplate']> }) {
   const r = spec.rotationY;
   return (
     <>
-      <mesh
+      <OneThing
         position={[spec.x, spec.y, spec.z]}
         rotation={[0, r, 0]}
         geometry={geometry}
         material={material}
       />
-      <mesh
+      <OneThing
         position={[spec.x - NAMEPLATE_BACK * Math.sin(r), spec.y, spec.z - NAMEPLATE_BACK * Math.cos(r)]}
         rotation={[0, r + Math.PI, 0]}
         geometry={geometry}
@@ -95,11 +96,7 @@ export function RoomWingsShell({ dressing }: { dressing: RoomDressing }) {
     const parts = wingGlassParts(dressing);
     if (parts.length === 0) return null;
     const batch = partsBatch(parts, 1);
-    for (const m of batch.owned.materials) {
-      m.transparent = true;
-      m.opacity = 0.35;
-      m.depthWrite = false;
-    }
+    makeGlass(batch.owned.materials, 0.35);
     return batch;
   }, [dressing]);
   useBatch(solid, IDENTITY);
