@@ -41,8 +41,7 @@ fn non_blank(body: &Value, key: &str) -> Option<String> {
 
 async fn refresh_quota(State(state): State<Shared>) -> ApiResult<Response> {
     quota::refresh_all(&state).await?;
-    let agents = state.agents(None).await?;
-    state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store() }));
+    let agents = state.announce_agents(None).await?;
     ok(json!({ "ok": true, "agents": agents }))
 }
 
@@ -77,7 +76,7 @@ async fn announce_providers(state: &Shared, refresh: bool) -> ApiResult<(Vec<Val
         quota::refresh_providers(state).await?;
     }
     state.hub.broadcast(&json!({ "type": "PROVIDERS_UPDATED", "providers": providers, "customAgents": custom_agents }));
-    state.broadcast_agents().await?;
+    state.announce_agents(None).await?;
     Ok((providers, custom_agents))
 }
 
