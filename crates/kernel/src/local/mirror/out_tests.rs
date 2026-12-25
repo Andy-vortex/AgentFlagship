@@ -101,3 +101,42 @@ async fn a_replaced_content_never_leaves_the_copy() {
     assert!(matches!(wrong.take(format!("{real} blob 7\nanother\n").as_bytes()), Err(MirrorError::Git(_))));
     drop_export(&area).unwrap();
 }
+
+// The end of a run takes its candidate's folder out of `.git/worktrees` while an undo looks for links.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_goes_while_the_copy_is_looked_through_stops_nothing() {
+    let (_user, _data, area) = copy_with("out-gone", &[("a.txt".into(), b"a".to_vec())]).await;
+    let git_dir = area.mirror().join(".git");
+    let going = git_dir.join("worktrees").join("checkout");
+    fs::create_dir_all(going.join("logs")).unwrap();
+    let mut met = false;
+    let looked = area.free_of_links_by(&mut |dir| {
+        if dir == going {
+            met = true;
+            fs::remove_dir_all(dir)?;
+        }
+        fs::read_dir(dir)
+    });
+    looked.unwrap();
+    assert!(met);
+    // A folder in it that is there but cannot be read is not one that is gone.
+    let shut = git_dir.join("worktrees").join("shut");
+    fs::create_dir_all(&shut).unwrap();
+    for shut in [shut, git_dir.join("refs")] {
+        let mut met = false;
+        let looked = area.free_of_links_by(&mut |dir| {
+            if dir == shut {
+                met = true;
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            fs::read_dir(dir)
+        });
+        assert!(met && looked.is_err(), "{}", shut.display());
+    }
+    // The copy itself, and any other trouble, still counts.
+    for lost in [area.mirror(), git_dir] {
+        let kind = if lost.ends_with(".git") { io::ErrorKind::NotFound } else { io::ErrorKind::PermissionDenied };
+        let looked = area.free_of_links_by(&mut |dir| if dir == lost { Err(kind.into()) } else { fs::read_dir(dir) });
+        assert!(looked.is_err(), "{}", lost.display());
+    }
+}

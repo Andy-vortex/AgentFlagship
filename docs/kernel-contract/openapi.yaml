@@ -3170,7 +3170,7 @@ paths:
       operationId: "postApiSessionsIdDeliveriesRunIdUndo"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/delivery.ts"
-      description: "Takes a write-back out of the user's local folder again. Only the UI sends it, on the user's click; no MCP tool does. A file the user changed since the write-back is left alone and named in writeBack.undo.kept. The internal copy gets a commit of its own on top; its branch never goes back. Asking again after it is done answers duplicate: true."
+      description: "Takes a write-back out of the user's local folder again. Only the UI sends it, on the user's click; no MCP tool does. A file the user changed since the write-back is left alone and named in writeBack.undo.kept. The internal copy gets a commit of its own on top; its branch never goes back. Asking again after it is done answers duplicate: true. Asked for before the end of the run is recorded, it waits for that, half a minute at most. The revision may be that of any receipt that showed the write-back as it is now."
       parameters:
         - name: "id"
           in: "path"
