@@ -333,7 +333,7 @@ async fn a_commit_a_hook_adds_after_the_merge_does_not_undo_it() {
     assert_eq!(p.run.target_is_at(&p.sha).await, Some(false));
     hooked(&p.dir.join(".git/hooks/post-merge"), "echo 1 > version.txt; git add version.txt; git commit -q -m version");
     let merge = p.run.merge(&p.sha).await;
-    assert_eq!(merge, Merge::Merged { cut: None, aside: "合入之后，项目里又有了新的提交。".into() });
+    assert_eq!(merge, Merge::Merged { cut: None, aside: format!("{AHEAD}{ALL_THERE}") });
     assert_ne!(p.head().await, p.sha, "the hook did not run");
     assert_eq!(p.judged("a hook's commit").await, "in");
     p.end().await;
@@ -348,7 +348,8 @@ async fn more_commits_on_top_leave_it_in() {
     // One of the delivered files written again, and one taken back alone.
     commit(&p.dir, "a.txt", "the user's\n").await;
     commit(&p.dir, "c.txt", "old\n").await;
-    assert_eq!((p.judged("ahead").await, p.check().await), ("in", Ok("合入之后，项目里又有了新的提交。".into())));
+    const MIXED: &str = "这一轮动过的文件，现在在目标分支上：和这一轮的结果一样：b.slow、新.txt；和这一轮的结果不一样：a.txt、c.txt。";
+    assert_eq!((p.judged("ahead").await, p.check().await), ("in", Ok(format!("{AHEAD}{MIXED}"))));
     p.end().await;
 }
 
@@ -377,26 +378,31 @@ async fn a_delivered_file_that_was_moved_since_is_still_in() {
     p.end().await;
 }
 
-const PUT_BACK: &str = "之后的提交把这次改动的文件都改回去了。";
+const AHEAD: &str = "合入之后，项目里又有了新的提交。";
+const BACK: &str = "这一轮动过的文件之后又改回去了，和这一轮之前完全一样。";
+const ALL_THERE: &str = "这一轮动过的文件，现在在目标分支上：和这一轮的结果一样：a.txt、b.slow、c.txt、新.txt。";
 
 #[tokio::test]
-async fn a_revert_leaves_it_in_and_is_told_as_long_as_nothing_of_it_is_back() {
+async fn a_revert_leaves_it_in_and_is_told_by_what_is_there() {
     let p = Project::new("land-revert").await;
     p.land().await;
     p.git(&["revert", "--no-edit", &format!("{}..{}", p.first, p.sha)]).await;
+    assert_eq!((p.judged("reverted").await, p.check().await), ("in", Ok(format!("{AHEAD}{BACK}"))));
     commit(&p.dir, "用户.txt", "x\n").await;
-    assert_eq!((p.judged("reverted").await, p.check().await), ("in", Ok(PUT_BACK.into())));
+    let left = "这一轮动过的文件，现在在目标分支上：和这一轮的结果不一样：a.txt、b.slow、c.txt；这个路径现在不在：新.txt。";
+    assert_eq!((p.judged("and other work").await, p.check().await), ("in", Ok(format!("{AHEAD}{left}"))));
     // Said only when it is known.
-    let silence = pretend(End::TimedOut, in_dir(&p.dir, &["diff", "--name-only"]));
-    assert_eq!(p.check().await, Ok("合入之后，项目里又有了新的提交。".into()));
-    assert!(silence.hits() > 0);
-    drop(silence);
+    for words in [&["diff", "--name-only"][..], &["--diff-filter=D"], &[&p.first, "--name-only"], &[&p.sha, "--name-only"]] {
+        let silence = pretend(End::TimedOut, in_dir(&p.dir, words));
+        assert_eq!(p.check().await, Ok(AHEAD.into()), "{words:?}");
+        assert!(silence.hits() > 0, "{words:?}");
+    }
     for file in OURS {
         std::fs::write(p.dir.join(file), "new\n").unwrap();
     }
     p.git(&["add", "-A"]).await;
     p.git(&["commit", "-q", "-m", "again"]).await;
-    assert_eq!((p.judged("reverted twice").await, p.check().await), ("in", Ok("合入之后，项目里又有了新的提交。".into())));
+    assert_eq!((p.judged("reverted twice").await, p.check().await), ("in", Ok(format!("{AHEAD}{ALL_THERE}"))));
     p.end().await;
 }
 
@@ -443,7 +449,8 @@ async fn a_merge_commit_has_it_even_when_it_kept_nothing_of_it() {
     let p = Project::new("land-ours").await;
     commit(&p.dir, "用户.txt", "x\n").await;
     p.git(&["merge", "-q", "-s", "ours", "--no-edit", &p.sha]).await;
-    assert_eq!((p.judged("-s ours").await, p.check().await), ("in", Ok(PUT_BACK.into())));
+    assert_eq!(p.judged("-s ours").await, "in");
+    assert!(p.check().await.unwrap().contains("和这一轮的结果不一样：a.txt、b.slow、c.txt；这个路径现在不在：新.txt"));
     // A real merge commit of the same two sides does.
     p.git(&["reset", "-q", "--hard", "HEAD^1"]).await;
     p.git(&["merge", "-q", "--no-ff", "--no-edit", &p.sha]).await;
@@ -635,7 +642,7 @@ async fn a_result_that_was_put_back_is_recorded_as_merged_and_says_so() {
     check_target(&f).await.unwrap();
     let run = f.run(RUN).await.unwrap();
     assert_eq!((&run["phase"], paid(&f).await), (&json!("PUBLISHED"), 1));
-    assert!(run["summary"].as_str().unwrap().contains(PUT_BACK), "{run}");
+    assert!(run["summary"].as_str().unwrap().contains(BACK), "{run}");
     f.finished().await;
 }
 

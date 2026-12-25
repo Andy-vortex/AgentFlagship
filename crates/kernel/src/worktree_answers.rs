@@ -457,6 +457,14 @@ impl Answers {
         Ok(names(&self.anew(cwd, &[&NAMES[..], &[from, to, "--"]].concat()).await?))
     }
 
+    /// The files one commit has and another has not, whatever became of them.
+    pub async fn gone(&self, cwd: &Path, from: &str, to: &str) -> Said<Vec<String>> {
+        if from == to {
+            return Ok(vec![]);
+        }
+        Ok(names(&self.anew(cwd, &[&NAMES[..], &["--diff-filter=D", from, to, "--"]].concat()).await?))
+    }
+
     /// The files any commit on the way from one commit to another changed, along the first parents of merges.
     pub async fn changed_on_the_way(&self, cwd: &Path, from: &str, to: &str) -> Said<Vec<String>> {
         if from == to {

@@ -19,12 +19,29 @@ pub async fn holds(answers: &Answers, cwd: &Path, base: &str, candidate: &str, t
     Ok(tip == candidate || answers.contains(cwd, tip, candidate).await?)
 }
 
-/// Whether every file the candidate changed is at `tip` byte for byte what it was at `base`: a new one is gone,
-/// a deleted one is back. Only something to add to "merged".
-async fn put_back(answers: &Answers, cwd: &Path, base: &str, candidate: &str, tip: &str) -> R<bool> {
+/// What is at `tip` under the names the candidate changed, in one sentence; `None` when it changed none. Only what
+/// was compared byte for byte, and nothing about why: a name that is gone may have been moved.
+async fn paths_now(answers: &Answers, cwd: &Path, base: &str, candidate: &str, tip: &str) -> R<Option<String>> {
     let ours = answers.changed(cwd, base, candidate).await?;
-    let now: BTreeSet<String> = answers.changed(cwd, base, tip).await?.into_iter().collect();
-    Ok(!ours.is_empty() && !ours.iter().any(|f| now.contains(f)))
+    if ours.is_empty() {
+        return Ok(None);
+    }
+    let of_ours = |found: Vec<String>| -> Vec<String> { ours.iter().filter(|f| found.contains(f)).cloned().collect() };
+    let since = answers.changed(cwd, base, tip).await?;
+    // Where the candidate made a file, "as before" is an empty place, and so is what a move leaves. That is only
+    // known to be all when nothing else is different either.
+    let back = since.is_empty() || of_ours(since).is_empty() && answers.gone(cwd, candidate, base).await?.is_empty();
+    if back {
+        return Ok(Some("这一轮动过的文件之后又改回去了，和这一轮之前完全一样。".into()));
+    }
+    let differs = of_ours(answers.changed(cwd, candidate, tip).await?);
+    let gone = of_ours(answers.gone(cwd, candidate, tip).await?);
+    let same: Vec<String> = ours.iter().filter(|f| !differs.contains(f)).cloned().collect();
+    let other: Vec<String> = differs.into_iter().filter(|f| !gone.contains(f)).collect();
+    let parts = [("和这一轮的结果一样", same), ("和这一轮的结果不一样", other), ("这个路径现在不在", gone)];
+    let told: Vec<String> =
+        parts.iter().filter(|(_, files)| !files.is_empty()).map(|(what, files)| format!("{what}：{}", named(files))).collect();
+    Ok(Some(format!("这一轮动过的文件，现在在目标分支上：{}。", told.join("；"))))
 }
 
 /// What was found of a candidate that is in the project.
@@ -32,8 +49,8 @@ async fn put_back(answers: &Answers, cwd: &Path, base: &str, candidate: &str, ti
 pub struct Held {
     /// The branch has more commits by now.
     pub ahead: bool,
-    /// Later commits changed every file back. `false` also when nobody can say.
-    pub put_back: bool,
+    /// What later commits left of its files; `None` also when nobody can say.
+    pub paths: Option<String>,
     /// The folder has changes that are not committed; `None` when Git did not say.
     pub edited: Option<bool>,
 }
@@ -44,18 +61,18 @@ impl Held {
             Ok(status) => Some(!status.is_clean()),
             Err(_) => None,
         };
+        let ahead = tip != candidate;
         // Said only when it is certain.
-        let put_back = matches!(put_back(answers, ws, base, candidate, tip).await, Ok(true));
-        Held { ahead: tip != candidate, put_back, edited }
+        let paths = if ahead { paths_now(answers, ws, base, candidate, tip).await.unwrap_or(None) } else { None };
+        Held { ahead, paths, edited }
     }
 
     pub fn told(&self) -> String {
         let mut told = String::new();
-        if self.put_back {
-            told.push_str("之后的提交把这次改动的文件都改回去了。");
-        } else if self.ahead {
+        if self.ahead {
             told.push_str("合入之后，项目里又有了新的提交。");
         }
+        told.push_str(self.paths.as_deref().unwrap_or_default());
         match self.edited {
             Some(false) => {}
             Some(true) => told.push_str("项目文件夹里另有没提交的改动，请自己看一下。"),

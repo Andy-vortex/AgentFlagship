@@ -1,5 +1,5 @@
 //! What counts as merged (GT1-R): the candidate is in the history of the target branch, and nothing else does or
-//! undoes it. That later commits changed every file back is only added to it, and only when it is so.
+//! undoes it. What is there now under the names it changed is only added to it, as far as it was compared.
 
 use std::path::Path;
 
@@ -15,7 +15,14 @@ const HALF: &str = "l1\nl2\nl3\nl4\nx5\nx6\nx7\nx8\nx9\nx10\nx11\nx12\n";
 const INTO: &str = "AAA\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
 
 const AHEAD: &str = "合入之后，项目里又有了新的提交。";
-const PUT_BACK: &str = "之后的提交把这次改动的文件都改回去了。";
+const BACK: &str = "这一轮动过的文件之后又改回去了，和这一轮之前完全一样。";
+
+/// The sentence about the names, by what is there: as delivered, something else, nothing.
+fn now(same: &str, other: &str, gone: &str) -> String {
+    let parts = [("和这一轮的结果一样", same), ("和这一轮的结果不一样", other), ("这个路径现在不在", gone)];
+    let told: Vec<String> = parts.iter().filter(|(_, files)| !files.is_empty()).map(|(what, files)| format!("{what}：{files}")).collect();
+    format!("这一轮动过的文件，现在在目标分支上：{}。", told.join("；"))
+}
 
 /// One thing done to the project before a commit.
 #[derive(Clone, Copy)]
@@ -65,33 +72,48 @@ async fn told(dir: &Path, base: &str, candidate: &str, tip: &str) -> String {
 #[tokio::test]
 async fn whatever_comes_after_it_a_result_in_the_history_is_merged() {
     let later = [Write("user.txt", "x\n")];
-    let cases: [(&str, &[Do], &[Do], &str); 20] = [
-        ("a new file, deleted", &[Write("n.txt", TEN)], &[Remove("n.txt")], PUT_BACK),
-        // Nothing is at the old name, as before it: said by the rule, though the content is still there.
-        ("a new file, renamed", &[Write("n.txt", TEN)], &[Move("n.txt", "m.txt")], PUT_BACK),
-        ("a new file, renamed and rewritten", &[Write("n.txt", TEN)], &[Remove("n.txt"), Write("m.txt", HALF)], PUT_BACK),
-        ("a new file, put into another one", &[Write("n.txt", TEN)], &[Remove("n.txt"), Write("a.txt", INTO)], PUT_BACK),
-        ("two files, one back", &[Write("a.txt", NEW), Write("b.txt", NEW)], &[Write("a.txt", TEN)], AHEAD),
-        ("two files, both back", &[Write("a.txt", NEW), Write("b.txt", NEW)], &[Write("a.txt", TEN), Write("b.txt", TEN)], PUT_BACK),
-        ("back and done again by hand", &[Write("a.txt", NEW)], &[Write("a.txt", TEN), Commit, Write("a.txt", NEW)], AHEAD),
-        ("a rename, reverted", &[Move("a.txt", "renamed.txt")], &[Move("renamed.txt", "a.txt")], PUT_BACK),
+    let cases: [(&str, &[Do], &[Do], String); 24] = [
+        ("a new file, deleted", &[Write("n.txt", TEN)], &[Remove("n.txt")], BACK.into()),
+        // Nothing is at the old name, as before it, but the content is still there: not "changed back".
+        ("a new file, renamed", &[Write("n.txt", TEN)], &[Move("n.txt", "m.txt")], now("", "", "n.txt")),
+        ("a new file, renamed and rewritten", &[Write("n.txt", TEN)], &[Remove("n.txt"), Write("m.txt", HALF)], now("", "", "n.txt")),
+        ("a new file, put into another one", &[Write("n.txt", TEN)], &[Remove("n.txt"), Write("a.txt", INTO)], now("", "", "n.txt")),
+        ("two files, one back", &[Write("a.txt", NEW), Write("b.txt", NEW)], &[Write("a.txt", TEN)], now("b.txt", "a.txt", "")),
+        ("two files, both back", &[Write("a.txt", NEW), Write("b.txt", NEW)], &[Write("a.txt", TEN), Write("b.txt", TEN)], BACK.into()),
+        ("back and done again by hand", &[Write("a.txt", NEW)], &[Write("a.txt", TEN), Commit, Write("a.txt", NEW)], now("a.txt", "", "")),
+        ("a rename, reverted", &[Move("a.txt", "renamed.txt")], &[Move("renamed.txt", "a.txt")], BACK.into()),
         (
             "a rename with a change, reverted",
             &[Move("a.txt", "renamed.txt"), Write("renamed.txt", NEW)],
             &[Move("renamed.txt", "a.txt"), Write("a.txt", TEN)],
-            PUT_BACK,
+            BACK.into(),
         ),
-        ("a deleted file, back", &[Remove("a.txt")], &[Write("a.txt", TEN)], PUT_BACK),
-        ("a new file like another, deleted", &[Write("copy.txt", NEW)], &[Remove("copy.txt")], PUT_BACK),
-        ("deleted, and one like it of the user's", &[Write("n.txt", NEW)], &[Remove("n.txt"), Write("user.txt", LIKE)], PUT_BACK),
-        ("an empty commit", &[], &later, AHEAD),
-        ("line ends, back", &[Write("lf.txt", "one\r\ntwo\r\n")], &[Write("lf.txt", "one\ntwo\n")], PUT_BACK),
-        ("line ends, then other work", &[Write("lf.txt", "one\r\ntwo\r\n")], &later, AHEAD),
-        ("the mode, back", &[Mode("--chmod=+x")], &[Mode("--chmod=-x")], PUT_BACK),
-        ("the mode, then other work", &[Mode("--chmod=+x")], &[Write("user.txt", "x\n"), Mode("--chmod=+x")], AHEAD),
-        ("a binary file, back", &[Write("bin.dat", "\0\u{1}NEW\0")], &[Write("bin.dat", "\0\u{1}\0")], PUT_BACK),
-        ("the case of a name, back", &[Move("a.txt", "A.txt")], &[Move("A.txt", "a.txt")], PUT_BACK),
-        ("a new file, the case of its name changed", &[Write("n.txt", TEN)], &[Move("n.txt", "N.txt")], PUT_BACK),
+        ("a deleted file, back", &[Remove("a.txt")], &[Write("a.txt", TEN)], BACK.into()),
+        ("a new file like another, deleted", &[Write("copy.txt", NEW)], &[Remove("copy.txt")], BACK.into()),
+        (
+            "deleted, and one like it of the user's",
+            &[Write("n.txt", NEW)],
+            &[Remove("n.txt"), Write("user.txt", LIKE)],
+            now("", "", "n.txt"),
+        ),
+        ("an empty commit", &[], &later, String::new()),
+        ("line ends, back", &[Write("lf.txt", "one\r\ntwo\r\n")], &[Write("lf.txt", "one\ntwo\n")], BACK.into()),
+        ("line ends, then other work", &[Write("lf.txt", "one\r\ntwo\r\n")], &later, now("lf.txt", "", "")),
+        ("the mode, back", &[Mode("--chmod=+x")], &[Mode("--chmod=-x")], BACK.into()),
+        ("the mode, then other work", &[Mode("--chmod=+x")], &[Write("user.txt", "x\n"), Mode("--chmod=+x")], now("a.txt", "", "")),
+        ("a binary file, back", &[Write("bin.dat", "\0\u{1}NEW\0")], &[Write("bin.dat", "\0\u{1}\0")], BACK.into()),
+        ("the case of a name, back", &[Move("a.txt", "A.txt")], &[Move("A.txt", "a.txt")], BACK.into()),
+        ("a new file, the case of its name changed", &[Write("n.txt", TEN)], &[Move("n.txt", "N.txt")], now("", "", "n.txt")),
+        // Which of the two it was cannot be told apart once there is other work.
+        ("a new file, deleted, and other work", &[Write("n.txt", TEN)], &[Remove("n.txt"), Write("user.txt", "x\n")], now("", "", "n.txt")),
+        ("a file back, and other work", &[Write("a.txt", NEW)], &[Write("a.txt", TEN), Write("user.txt", "x\n")], BACK.into()),
+        ("a deleted file, another one there", &[Remove("a.txt")], &[Write("a.txt", LIKE)], now("", "a.txt", "")),
+        (
+            "one of each",
+            &[Write("a.txt", NEW), Write("b.txt", NEW), Write("n.txt", TEN)],
+            &[Write("b.txt", LIKE), Remove("n.txt")],
+            now("a.txt", "b.txt", "n.txt"),
+        ),
     ];
     for (i, (what, candidate, later, note)) in cases.into_iter().enumerate() {
         let dir = git_project(&format!("held-{i}")).await;
@@ -101,7 +123,7 @@ async fn whatever_comes_after_it_a_result_in_the_history_is_merged() {
         let base = commit(&dir, "z.txt", "z\n").await;
         let candidate = carry_out(&dir, candidate).await;
         let tip = carry_out(&dir, later).await;
-        assert_eq!(told(&dir, &base, &candidate, &tip).await, note, "{what}");
+        assert_eq!(told(&dir, &base, &candidate, &tip).await, format!("{AHEAD}{note}"), "{what}");
     }
 }
 
@@ -117,7 +139,7 @@ async fn a_submodule_that_was_moved_on_is_merged_too() {
         carry_out(&dir, &[]).await
     };
     let (base, candidate, back) = (at(&one).await, at(&two).await, at(&one).await);
-    assert_eq!(told(&dir, &base, &candidate, &back).await, PUT_BACK);
+    assert_eq!(told(&dir, &base, &candidate, &back).await, format!("{AHEAD}{BACK}"));
     let again = at(&two).await;
-    assert_eq!(told(&dir, &base, &candidate, &again).await, AHEAD);
+    assert_eq!(told(&dir, &base, &candidate, &again).await, format!("{AHEAD}{}", now("sm", "", "")));
 }

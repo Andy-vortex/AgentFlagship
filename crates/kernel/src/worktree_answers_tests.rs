@@ -115,6 +115,7 @@ fn table(r: &Repo) -> Vec<Row> {
     );
     row!(rows, status, |a, r| a.status(&r.dir), shown(&Status(" M a.txt\0A  staged.txt\0?? loose.txt\0".into())));
     row!(rows, changed, |a, r| a.changed(&r.dir, &r.first, &r.second), shown(&["a.txt", "new.txt"]));
+    row!(rows, gone, |a, r| a.gone(&r.dir, &r.second, &r.first), shown(&["new.txt"]));
     row!(rows, changed_on_the_way, |a, r| a.changed_on_the_way(&r.dir, &r.first, &r.second), shown(&["a.txt", "new.txt"]));
     row!(rows, touched, |a, r| a.touched(&r.dir, &r.first, &r.second), shown(&["a.txt", "new.txt"]));
     row!(rows, indexed, |a, r| a.indexed(&r.dir, "HEAD"), shown(&["staged.txt"]));
@@ -243,6 +244,7 @@ async fn what_cannot_be_read_is_no_answer() {
     let free = [
         "status",
         "changed",
+        "gone",
         "changed_on_the_way",
         "touched",
         "indexed",

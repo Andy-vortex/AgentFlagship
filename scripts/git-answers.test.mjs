@@ -40,6 +40,7 @@ const ACTIONS = [
 const LOOSE = [
   { file: 'orchestrator/coverage.rs', has: '.sizes(', why: 'the inventory stays unreadable, which never authorizes a merge' },
   { file: 'orchestrator/delivery.rs', has: 'Err(_) => return Target::Unknown', why: '`holds` has no other error than no answer, and "not known" is what is shown' },
+  { file: 'orchestrator/git_landing.rs', has: 'paths_now(answers', why: 'only a remark beside "merged": without an answer it is left out, and nothing is said in its place' },
   { file: 'orchestrator/git_landing.rs', has: 'Err(_) => None', why: '`edited: None` is told as "could not be looked at"' },
   { file: 'orchestrator/receipt.rs', has: 'collect_files(', why: 'the silence is kept beside the empty list and fails the work' },
   { file: 'orchestrator/recovery.rs', has: '旧工作树不可核对', why: 'the row stays blocked and says that it could not be looked at' },

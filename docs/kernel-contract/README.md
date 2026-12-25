@@ -124,7 +124,7 @@ The kernel believes only what a git command that exited with 0 has printed. One 
 
 ### Whether a result is merged
 
-A result is merged exactly when its commit is in the history of the target branch. More commits after it, edits in the folder and a revert change nothing about that: the run is recorded `PUBLISHED` and paid. When every file the result changed is at the head of the branch again as it was before (a new one gone, a deleted one back), the summary adds that later commits changed them back; when that cannot be told, nothing is added. A branch that was reset to before it, or has another history, does not have it, and it can be merged again. A squashed or picked copy is another commit and does not count.
+A result is merged exactly when its commit is in the history of the target branch. More commits after it, edits in the folder and a revert change nothing about that: the run is recorded `PUBLISHED` and paid. When the branch went on, the summary adds what is at its head under the names the result changed: which are as in the result, which are not, and which names are gone, without a reason (a moved file leaves its name too). "Changed back" is only said when every one is byte for byte as before; for a result that made new files that takes a branch whose files are all as before it. When Git does not say, nothing is added. A branch that was reset to before it, or has another history, does not have it, and it can be merged again. A squashed or picked copy is another commit and does not count.
 
 A merge into the project ends in one of these ways (`Merge` in `crates/kernel/src/orchestrator/git_landing.rs`):
 
