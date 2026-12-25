@@ -276,13 +276,25 @@ async fn a_start_with_the_lock_taken_leaves_the_run_alone_and_stores_its_end_lat
     let end = f.end().await;
     put_down(&f.data, &end).unwrap();
     let writer = f.writer();
-    let waiting = at_start(&f.data, &f.state.db).await.expect("the kernel starts");
+    let started = at_start(&f.data, &f.state.db).await;
+    assert!(started.is_ok(), "the kernel starts: {:?}", started.err());
+    let waiting = started.unwrap_or_default();
     assert_eq!((waiting.0.len(), f.files(), f.run().await["phase"].clone()), (1, 1, json!("REVIEWING")));
     writer.execute_batch("COMMIT").unwrap();
     waiting.go_on(&f.state);
     f.write().await;
     f.until_no_file().await;
     assert_eq!((f.run().await["phase"].clone(), f.said().await), (json!("PUBLISHED"), vec![id_of(&end)]));
+}
+
+/// What a start does not get to store stays in its file, and its run is named to be left alone.
+#[tokio::test(start_paused = true)]
+async fn what_a_start_cannot_store_stays_and_is_named() {
+    let f = Fixture::new("late-named").await;
+    put_down(&f.data, &f.end().await).unwrap();
+    let _writer = f.writer();
+    let (stored, waiting, runs_left) = replay(&f.data, &f.state.db).await;
+    assert_eq!((stored, waiting.0.len(), f.files(), runs_left), (0, 1, 1, vec![RUN.to_string()]));
 }
 
 /// A run without an end is still called interrupted when another one waits.
@@ -309,7 +321,9 @@ async fn an_outdated_file_goes_while_the_lock_is_taken() {
     newer["phase"] = json!("PUBLISHED");
     let newer = f.state.db.call(move |conn| runs::save_run(conn, RUN, &newer)).await.unwrap();
     let _writer = f.writer();
-    let waiting = at_start(&f.data, &f.state.db).await.expect("the kernel starts");
+    let started = at_start(&f.data, &f.state.db).await;
+    assert!(started.is_ok(), "the kernel starts: {:?}", started.err());
+    let waiting = started.unwrap_or_default();
     assert_eq!((waiting.0.len(), f.files(), f.run().await, f.said().await.len()), (0, 0, newer, 0));
 }
 
