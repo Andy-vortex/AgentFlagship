@@ -266,7 +266,7 @@ async fn install_with(state: Shared, cli_id: String, limit: Duration, plan: impl
             send_progress(&state, event(&cli_id, "FAILED", 0, &log_line, Some(&error)));
         }
     }
-    if let Err(error) = state.broadcast_agents().await {
+    if let Err(error) = state.announce_agents(None).await {
         crate::logging::warn("CLI", "安装后刷新智能体列表失败", json!({ "error": error.message }));
     }
 }
@@ -445,7 +445,7 @@ mod tests {
     async fn a_failed_refresh_of_the_members_leaves_the_install_finished() {
         let (_dir, state) = crate::orchestrator::exit_confirm::test_state("install-refresh-fails");
         state.db.close();
-        assert!(state.broadcast_agents().await.is_err(), "the refresh must fail in this test");
+        assert!(state.announce_agents(None).await.is_err(), "the refresh must fail in this test");
         for (exit, last) in [(0, "COMPLETED"), (3, "FAILED")] {
             let mut rx = state.hub.tap_for_test();
             let install = install_with(state.clone(), "pf3-fake".into(), Duration::from_secs(15), |_| Plan::InApp {

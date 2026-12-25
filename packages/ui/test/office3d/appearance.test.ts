@@ -134,7 +134,7 @@ test('every registry key is well formed, its prefix names its place, and the lis
   }
   const count = (place: LookPlace) => entries.filter(([, e]) => e.place === place).length;
   assert.deepEqual(['character', ...LOOK_SLOTS].map(p => [p, count(p as LookPlace)]),
-    [['character', 8], ['top', 12], ['bottom', 8], ['head', 22], ['face', 13], ['desk', 4], ['hand', 8]]);
+    [['character', 8], ['top', 14], ['bottom', 9], ['head', 25], ['face', 14], ['desk', 9], ['hand', 16]]);
   assert.deepEqual(LOOK_SLOTS, [...SLOTS, 'hand'], 'the hand comes on top of the apparel slots');
   assert.deepEqual(entries.filter(([, e]) => e.kind === 'model').map(([, e]) => e.kind === 'model' && e.model).sort(), [...CHARACTER_MODELS].sort());
   assert.equal(new Set(entries.map(([, e]) => e.label)).size, entries.length, 'labels are unique');

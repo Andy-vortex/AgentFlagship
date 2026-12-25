@@ -29,6 +29,7 @@ import { HabitTokens, RoutineProps } from './RoutineProps';
 import { SwingRide } from './SwingRide';
 import { WALL_H } from './instancing.ts';
 import { roomPalette, type RoomTheme } from './palette.ts';
+import { setRimLight } from './rimLight.ts';
 import { SceneContext, SceneRuntime, useSceneRuntime } from './sceneContext';
 
 export interface ScenePerson {
@@ -415,8 +416,9 @@ function SceneRoot(props: OfficeCanvasProps) {
   const exposure = roomPalette(theme).exposure;
   useEffect(() => {
     setExposure(gl, exposure);
+    setRimLight(theme === 'dark');
     invalidate();
-  }, [gl, invalidate, exposure]);
+  }, [gl, invalidate, exposure, theme]);
   const peak = useRef({ geometries: 0, textures: 0 });
   // Test-only benchmark switch, read once per mounted canvas (see logic/demoTeam.ts).
   const [bench] = useState(() => benchOverride(window));

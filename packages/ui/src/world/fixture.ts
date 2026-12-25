@@ -29,6 +29,7 @@ import type {
   WorldServerEvent,
   WorldSnapshot,
 } from '@agent-office/shared';
+import { isInSeason, localDay, seasonDates, type LocalDay } from '@agent-office/shared/world-season';
 // world.ts has no imports of its own, so node can load `@agent-office/shared/world` directly.
 import { DECOR_SLOTS, EQUIPMENT_SLOTS as SLOTS, MAX_FURNITURE_PLACEMENTS, MILESTONES, TONE_PRESETS as TONES, WORLD_ROUTES } from '@agent-office/shared/world';
 import { cleanText, mergeSeen, milestoneKey } from './model.ts';
@@ -82,6 +83,8 @@ export interface FixtureWorldOptions {
   /** Start with a few paid salaries so members and the treasury have money. Default true. */
   seed?: boolean;
   now?: () => number;
+  /** The day the shop takes for today, as AGENTHUB_WORLD_TEST_DAY for the kernel; the local day of `now` without it. */
+  today?: () => LocalDay | null;
   /**
    * 'sync' (default): events go out when the change commits, before the response resolves.
    * 'manual': events wait in a queue until flushEvents(), to test arrival orders.
@@ -542,6 +545,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       return { status: 200, body: { ...clone(previous.response), duplicate: true } };
     }
     const ownerKey: OwnedItem['owner'] = payer.kind === 'member' ? `member:${payer.agentId}` : 'treasury';
+    if (!isInSeason(item, options.today?.() ?? localDay(new Date(now())))) return fail(409, 'ITEM_OUT_OF_SEASON', `这件只在 ${seasonDates(item)}出售`);
     if ((item.requires ?? []).some((id) => !owned.some((o) => o.owner === 'treasury' && o.itemId === id))) {
       return fail(409, 'ITEM_LOCKED', '还没解锁');
     }

@@ -20,7 +20,7 @@ import { RoomWingsGlow, RoomWingsShell } from './RoomWings';
 import { Facilities } from './Facilities';
 import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
 import { gearInOffices } from './officeGear.ts';
-import { DecorLayer } from './DecorLayer';
+import { DecorLayer, LampGlow } from './DecorLayer';
 import { lightMaterial, setSurface, whiteCorners } from './materials.ts';
 import { OneThing, useDisposed, usePictureMaterial } from './OneThing';
 import { FLOOR_PX, paintFloor } from './decorPaint.ts';
@@ -255,6 +255,7 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
         sway={particles}
       />
       <PlacedFurniture pieces={pieces} sway={particles} />
+      <LampGlow pieces={pieces} lamps={light.lamps} theme={theme} />
       <DeskOrnaments desks={desks} />
     </group>
   );

@@ -322,6 +322,25 @@ test('the ball the renderer looks for in the picture holds the whole person in e
   }
 });
 
+test('the edge of light is on what is worn and on clothes, not on a head and not on somebody as the model came', () => {
+  const p = person();
+  const compiled = () => {
+    p.one.update(p.group);
+    const shader = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+    (p.one.mesh.material as THREE.Material).onBeforeCompile(shader as never, null as never);
+    return shader;
+  };
+  const plain = compiled();
+  const undress = dressPerson(p.root, p.model, LOOK);
+  const dressed = compiled();
+  assert.deepEqual([plain.uniforms.uDressed.value, dressed.uniforms.uDressed.value], [0, 1]);
+  assert.equal(plain.fragmentShader, dressed.fragmentShader);
+  assert.ok(dressed.fragmentShader.includes('uRim * float( isWorn || ( uDressed > 0.5 && vOutfit > -0.5 ) ) * pow('));
+  assert.ok(REGION.head < -0.5 && REGION.other > -0.5);
+  undress();
+  p.one.dispose();
+});
+
 test('three.js draws a person once, and once for the shadow without what they wear; one program for everybody', () => {
   const { context, programs } = notingContext();
   const canvas = { width: 64, height: 64, style: {}, addEventListener() {}, removeEventListener() {} } as unknown as HTMLCanvasElement;

@@ -23,7 +23,7 @@ mod tests;
 mod tests_rules;
 
 pub use check::check;
-pub use season::{Availability, month_day};
+pub use season::{Availability, Day, month_day, today};
 
 /// Display name of the currency.
 pub const CURRENCY_NAME: &str = "金币";
@@ -38,10 +38,10 @@ const SOURCE: &str = include_str!("../../../assets/world-catalog.json");
 /// 并入别的小世界块时由计划方重算。
 pub const EXPECTED_COUNTS: [(Category, usize); 8] = [
     (Category::Character, 8),
-    (Category::Apparel, 67),
+    (Category::Apparel, 87),
     (Category::Gear, 12),
-    (Category::Furniture, 65),
-    (Category::Decor, 30),
+    (Category::Furniture, 78),
+    (Category::Decor, 38),
     (Category::Room, 6),
     (Category::Facility, 10),
     (Category::Pet, 6),

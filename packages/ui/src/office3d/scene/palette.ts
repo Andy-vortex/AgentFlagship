@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import type { CharacterModel } from '../logic/profile.ts';
 import type { ScreenLook, ScreenState } from './instancing.ts';
+import { addRimLight } from './rimLight.ts';
 
 /** Bones a rule applies to: U = torso and arms, T = torso only, L = legs. */
 export type BoneGroup = 'U' | 'T' | 'L';
@@ -171,6 +172,8 @@ interface OutfitUniforms {
   uBottom: { value: THREE.Color };
   uTopRef: { value: THREE.Vector2 };
   uBottomRef: { value: THREE.Vector2 };
+  /** 1 when there are colours for the clothes, else 0. */
+  uDressed: { value: number };
 }
 
 const VERTEX_HEAD = `uniform mat4 uWornView;\nuniform mat4 uHeldView;\nattribute float ${REGION_ATTRIBUTE};\nattribute vec3 ${PAINT_ATTRIBUTE};\nvarying float vOutfit;\nvarying vec3 vPaint;\n`;
@@ -180,7 +183,7 @@ if ( ${REGION_ATTRIBUTE} > 4.5 ) {
   gl_Position = projectionMatrix * mvPosition;
 }
 `;
-const FRAGMENT_HEAD = 'uniform vec3 uTop;\nuniform vec3 uBottom;\nuniform vec2 uTopRef;\nuniform vec2 uBottomRef;\nvarying float vOutfit;\nvarying vec3 vPaint;\n';
+const FRAGMENT_HEAD = 'uniform vec3 uTop;\nuniform vec3 uBottom;\nuniform vec2 uTopRef;\nuniform vec2 uBottomRef;\nuniform float uDressed;\nvarying float vOutfit;\nvarying vec3 vPaint;\n';
 const FRAGMENT_RECOLOUR = /* glsl */ `
 bool isWorn = vOutfit > 4.5;
 if ( isWorn && ! gl_FrontFacing ) discard;
@@ -209,8 +212,11 @@ if ( isWorn ) normal = nonPerturbedNormal = wornFace;
 `;
 const LIGHTS = THREE.ShaderChunk.lights_fragment_begin.replaceAll('&& receiveShadow', '&& receiveShadow && ! isWorn');
 
+/** The edge of light (scene/rimLight.ts): on what is worn and held, and on a body in clothes of its own; never on a head. */
+const RIM_WHERE = 'float( isWorn || ( uDressed > 0.5 && vOutfit > -0.5 ) )';
+
 /** One program for everybody, dressed or not (the colours are uniforms). */
-const PROGRAM_KEY = 'ao-person-2';
+const PROGRAM_KEY = 'ao-person-3';
 
 /**
  * The material of a whole person (scene/onePerson.ts): a copy of the model's, sharing its palette texture, that knows
@@ -218,6 +224,7 @@ const PROGRAM_KEY = 'ao-person-2';
  */
 export function createPersonMaterial(base: THREE.Material, uniforms: OutfitUniforms = {
   uTop: { value: new THREE.Color() }, uBottom: { value: new THREE.Color() }, uTopRef: { value: new THREE.Vector2() }, uBottomRef: { value: new THREE.Vector2() },
+  uDressed: { value: 0 },
 }): THREE.Material {
   const material = base.clone();
   const views: ThingUniforms = { uWornView: { value: new THREE.Matrix4() }, uHeldView: { value: new THREE.Matrix4() } };
@@ -232,6 +239,7 @@ export function createPersonMaterial(base: THREE.Material, uniforms: OutfitUnifo
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + WORN_ROUGHNESS)
       .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n' + WORN_NORMAL)
       .replace('#include <lights_fragment_begin>', LIGHTS);
+    addRimLight(shader, true, RIM_WHERE);
   };
   material.customProgramCacheKey = () => PROGRAM_KEY;
   return material;
@@ -248,6 +256,7 @@ export function createOutfitMaterial(base: THREE.Material, model: CharacterModel
     uBottom: { value: new THREE.Color(bottom) },
     uTopRef: { value: referenceUv(regions.top[0]) },
     uBottomRef: { value: referenceUv(regions.bottom[0]) },
+    uDressed: { value: 1 },
   };
   const material = createPersonMaterial(base, uniforms);
   material.userData.outfit = uniforms;
