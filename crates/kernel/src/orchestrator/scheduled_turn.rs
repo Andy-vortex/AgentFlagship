@@ -11,6 +11,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
+use super::intent::is_revision_note;
 use crate::error::ApiResult;
 use crate::server::Shared;
 use crate::{logging, repo};
@@ -105,15 +106,20 @@ pub fn waits_for_user(conn: &Connection, session_id: &str) -> ApiResult<bool> {
         return Ok(true);
     }
     // By rowid: the order they were written in, whatever the clock did.
-    let last: Option<(String, bool)> = conn
-        .query_row(
-            "SELECT id, source_json IS NOT NULL FROM messages
-             WHERE session_id = ? AND type = 'USER_TEXT' AND content NOT LIKE '修改意见：%' ORDER BY rowid DESC LIMIT 1",
-            [session_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((message_id, true)) = last else { return Ok(false) };
+    let mut said = conn.prepare(
+        "SELECT id, source_json IS NOT NULL, content FROM messages WHERE session_id = ? AND type = 'USER_TEXT' ORDER BY rowid DESC",
+    )?;
+    let mut said = said.query([session_id])?;
+    let message_id: String = loop {
+        let Some(row) = said.next()? else { return Ok(false) };
+        // What a task says begins a turn however it reads (`schedule::gate` refuses to post a note).
+        if row.get(1)? {
+            break row.get(0)?;
+        }
+        if !is_revision_note(&row.get::<_, String>(2)?) {
+            return Ok(false);
+        }
+    };
     // The turn's newest plan: a revision or a next stage waits for the user again. A plan the kernel
     // started without asking is a SUPERVISOR_PLAN and never counts.
     let approved: Option<bool> = conn
@@ -130,8 +136,13 @@ pub fn waits_for_user(conn: &Connection, session_id: &str) -> ApiResult<bool> {
 }
 
 /// At start: turns whose planning the last kernel took down with it. Their runs say so, and nothing
-/// counts as planning any more. How many there were.
+/// counts as planning any more. How many there were. Most starts find none; those only read, so another
+/// process that writes for long cannot hold them up.
 pub fn settle_cut_off(conn: &mut Connection) -> ApiResult<usize> {
+    if !conn.query_row("SELECT EXISTS (SELECT 1 FROM messages WHERE planning_open > 0)", [], |r| r.get(0))? {
+        return Ok(0);
+    }
+    // Everything is read again below: it may have changed while this waited for the write lock.
     let tx = conn.transaction()?;
     let open: Vec<String> = tx
         .prepare(

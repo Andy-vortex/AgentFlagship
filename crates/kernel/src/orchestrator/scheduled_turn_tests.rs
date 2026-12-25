@@ -13,6 +13,8 @@ use super::super::{batch_review, chat, direct, recovery, recovery_ops};
 use super::*;
 use crate::db;
 use crate::mcp::tools::dispatch_worker;
+use crate::schedule::gate::{Facts, refused_text};
+use crate::schedule::model::Reason;
 
 const SCHEDULED: &str = r#"{"kind":"schedule","scheduleId":"sch_gone","name":"早会"}"#;
 
@@ -119,6 +121,9 @@ async fn the_turn_lasts_until_the_user_speaks_in_person() {
     sql(&f, "UPDATE messages SET planning_open = 0;".into()).await;
     say("m_damaged", "汇报", "'not json'").await;
     assert!(waits(&f).await, "a damaged mark is a mark");
+    say("m_own2", "你好", "NULL").await;
+    say("m_posing", &super::super::intent::revision_note("再细一点"), &format!("'{SCHEDULED}'")).await;
+    assert!(waits(&f).await, "what a task says begins a turn, even if it reads like a note");
     f.end().await;
 }
 
@@ -242,6 +247,56 @@ async fn a_scheduled_task_is_reassigned_by_the_user_only() {
     assert_eq!(holder().await, "gemini");
     assert!(f.state.orchestrator.registry().all().is_empty(), "work goes on by another click");
     f.finished().await;
+}
+
+// What the sessions keep of a revision is exactly what no task may say: the note `revise` stores is the
+// one `waits_for_user` passes over and the one the gate refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_note_of_a_revision_is_what_no_task_may_say() {
+    let f = scheduled_turn("turn-note").await;
+    f.card("plan_n", json!({})).await;
+    let request = CardRequest { plan_id: "plan_n".into(), message_id: None, text: Some("再细一点".into()) };
+    revise(&f.state, &f.session, request).await.unwrap();
+    let sid = f.session.clone();
+    let (session, note) = f
+        .state
+        .db
+        .call(move |conn| {
+            let said = "SELECT content FROM messages WHERE session_id = ? AND type = 'USER_TEXT' ORDER BY rowid DESC LIMIT 1";
+            Ok((repo::get_session(conn, &sid)?.unwrap(), conn.query_row(said, [&sid], |r| r.get::<_, String>(0))?))
+        })
+        .await
+        .unwrap();
+    assert!(note.ends_with("再细一点") && super::super::intent::is_revision_note(&note), "{note}");
+    for text in [note.clone(), format!("  {note}"), format!("/plan {note}")] {
+        let facts = Facts::read(&f.state, &session, &text).await.unwrap();
+        assert_eq!(refused_text(&text, &facts), Some(Reason::RevisionPrefix), "{text}");
+    }
+    f.end().await;
+}
+
+// A process of the MCP server may write for long when the kernel starts: with nothing cut off, the start
+// asks for no write lock; with something, it waits for it.
+#[test]
+fn a_start_with_no_turn_cut_off_needs_no_write_lock() {
+    let dir = crate::util::test_dir("turn-idle");
+    let mut conn = db::open_database(&dir).unwrap().conn;
+    repo::ensure_default_session(&conn, "/w", "claude").unwrap();
+    let session = repo::list_sessions(&conn).unwrap()[0]["id"].as_str().unwrap().to_string();
+    conn.execute_batch(&format!(
+        "INSERT INTO messages (id, session_id, sender_id, type, content, timestamp, source_json) VALUES ('m1', '{session}', 'user', 'USER_TEXT', 'c', 1, '{SCHEDULED}');"
+    ))
+    .unwrap();
+    let writer = db::open_database(&dir).unwrap().conn;
+    conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(settle_cut_off(&mut conn).map_err(|e| e.message), Ok(0));
+    assert_eq!(crate::schedule::store::mark_stopped_before_start(&conn), Ok(0));
+    writer.execute_batch("UPDATE messages SET planning_open = 1; COMMIT; BEGIN IMMEDIATE;").unwrap();
+    assert!(settle_cut_off(&mut conn).is_err(), "a turn cut off is written down, so this asks for the lock");
+    writer.execute_batch("COMMIT").unwrap();
+    assert_eq!(settle_cut_off(&mut conn).map_err(|e| e.message), Ok(0), "no run to note it on");
+    assert_eq!(conn.query_row("SELECT sum(planning_open) FROM messages", [], |r| r.get::<_, i64>(0)), Ok(0));
 }
 
 // M2: a turn the end of the kernel cut off says so on its run; one that has its plan does not.

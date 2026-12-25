@@ -366,11 +366,13 @@ pub fn turn_failed(conn: &mut Connection, message_id: &str, detail: &str) -> cra
     Ok(get(conn, run["scheduleId"].as_str().unwrap_or_default())?.map(|schedule| (run, schedule)))
 }
 
-/// At start: posted runs whose planning never began say so. They are not posted again.
+/// At start: posted runs whose planning never began say so. They are not posted again. Most starts find
+/// none; those only read, as an `UPDATE` waits for other processes that write even if it changes no row.
 pub fn mark_stopped_before_start(conn: &Connection) -> rusqlite::Result<usize> {
+    const CUT: &str = "status = 'posted' AND started_at IS NULL AND reason_code IS NULL";
+    if !conn.query_row(&format!("SELECT EXISTS (SELECT 1 FROM schedule_runs WHERE {CUT})"), [], |r| r.get(0))? {
+        return Ok(0);
+    }
     let reason = Reason::StoppedBeforeStart;
-    conn.execute(
-        "UPDATE schedule_runs SET reason_code = ?, reason = ? WHERE status = 'posted' AND started_at IS NULL AND reason_code IS NULL",
-        params![reason.code(), reason.text(1)],
-    )
+    conn.execute(&format!("UPDATE schedule_runs SET reason_code = ?, reason = ? WHERE {CUT}"), params![reason.code(), reason.text(1)])
 }

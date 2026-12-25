@@ -64,7 +64,7 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
             old["feedbackHistory"] = json!(history);
             let patch = MessagePatch { plan_payload: Some(old), ..MessagePatch::default() };
             let previous = store::update_message(&tx, card["id"].as_str().unwrap_or_default(), patch)?;
-            let note = store::add_message(&tx, &sid, ("user", "指挥官"), "USER_TEXT", &format!("修改意见：{feedback}"))?;
+            let note = store::add_message(&tx, &sid, ("user", "指挥官"), "USER_TEXT", &super::intent::revision_note(&feedback))?;
             if let Some(origin) = &origin {
                 scheduled_turn::open(&tx, origin)?;
             }

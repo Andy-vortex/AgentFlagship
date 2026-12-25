@@ -76,7 +76,8 @@ pub fn refused_text(content: &str, facts: &Facts) -> Option<Reason> {
     if directive.confirm_plan || intent::is_exact_plan_approval(content) || intent::is_exact_plan_approval(goal) {
         return Some(Reason::ApprovalPhrase);
     }
-    let revises = |text: &str| ["修改意见：", "修改意见:"].iter().any(|prefix| text.trim_start().starts_with(prefix));
+    // Also with the narrow colon, which is no note to anybody yet reads like one.
+    let revises = |text: &str| intent::is_revision_note(text.trim_start()) || text.trim_start().starts_with("修改意见:");
     if revises(content) || revises(goal) {
         return Some(Reason::RevisionPrefix);
     }

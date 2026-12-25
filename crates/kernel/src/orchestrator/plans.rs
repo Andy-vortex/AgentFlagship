@@ -16,7 +16,7 @@ use super::budget::{Budget, Limits, Planned};
 use super::claude_stream::partial_plan_markdown;
 use super::complexity::{Assessment, Level};
 use super::graph::{self, GraphOptions};
-use super::intent::is_exact_plan_approval;
+use super::intent::{is_exact_plan_approval, is_revision_note};
 use super::planner::{self, DraftError, PlanInput, Stream, find_agent, total_limit_draft};
 use super::store::{self, MessagePatch};
 use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, plan_gate, routing, scheduled_turn};
@@ -476,7 +476,7 @@ pub(crate) fn plan_origin(conn: &Connection, card: &Value) -> Result<(String, Ve
                 .rev()
                 .find(|m| {
                     let content = m["content"].as_str().unwrap_or_default();
-                    m["type"] == "USER_TEXT" && !is_exact_plan_approval(content) && !content.starts_with("修改意见：")
+                    m["type"] == "USER_TEXT" && !is_exact_plan_approval(content) && !is_revision_note(content)
                 })
                 .cloned()
         }
