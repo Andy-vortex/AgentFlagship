@@ -1,7 +1,11 @@
 //! macOS: libproc process table, `waitid` through libc (nix 0.28 has none for Apple targets), the
 //! environment of another process through `KERN_PROCARGS2`, and the current directory through
 //! `PROC_PIDVNODEPATHINFO`. Owned by K1a (design `stage1-process-containment.md` 2.3, 8.2; K1v V6,
-//! V9, V10).
+//! V9, V10). [`Lineage`] keeps track of who descends from a containment's root (CT1).
+
+pub mod lineage;
+
+pub use lineage::Lineage;
 
 use std::ffi::CStr;
 use std::io;
@@ -9,7 +13,7 @@ use std::mem::{size_of, zeroed};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-use crate::common::{Pid, StartTime};
+use crate::common::{Pid, StartTime, Token};
 use crate::posix::{ExitInfo, ProcEntry, ProcTable};
 
 fn raw_pid(pid: Pid) -> io::Result<libc::pid_t> {
@@ -131,10 +135,10 @@ fn argmax() -> io::Result<usize> {
     Ok(value.max(4096) as usize)
 }
 
-/// The strings of `pid` from `KERN_PROCARGS2` (K1v V9): the environment, together with the
-/// arguments and Apple's strings, because an empty `argv[0]` cannot be told apart from padding
-/// ([`crate::common::procargs`]). Callers only look for `NAME=` entries.
-pub(crate) fn environ(pid: Pid) -> io::Result<Vec<Vec<u8>>> {
+/// The token in the environment of `pid` from `KERN_PROCARGS2` (K1v V9). With System Integrity
+/// Protection on, the call succeeds for the system's own programs but leaves the environment out;
+/// that is an error here ([`crate::common::procargs::token_in`]).
+pub(crate) fn token(pid: Pid) -> io::Result<Option<Token>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, raw_pid(pid)?];
     let mut buf = vec![0u8; argmax()?];
     let mut len = buf.len();
@@ -144,7 +148,7 @@ pub(crate) fn environ(pid: Pid) -> io::Result<Vec<Vec<u8>>> {
         return Err(io::Error::last_os_error());
     }
     buf.truncate(len);
-    Ok(crate::common::procargs::procargs_strings(&buf).map(|(_, strings)| strings).unwrap_or_default())
+    crate::common::procargs::token_in(&buf)
 }
 
 /// `pvi_cdir` of `proc_pidinfo(PROC_PIDVNODEPATHINFO)`: the real path (symbolic links resolved,

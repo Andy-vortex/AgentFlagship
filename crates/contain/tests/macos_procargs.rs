@@ -1,6 +1,8 @@
 //! K1v V9 (design `stage1-process-containment.md` 9.1, 2.3): `sysctl(KERN_PROCARGS2)` returns the
 //! environment of a same-user process, so the `AGENT_OFFICE_CONTAIN_TOKEN` of a child is readable,
-//! also after the child moved to a new session with `setsid`.
+//! also after the child moved to a new session with `setsid`. That holds for the system's own
+//! programs only with System Integrity Protection off (CT1): with it on, the call succeeds and leaves
+//! their environment out. Which of the two this Mac does is read off, printed, and asserted.
 #![cfg(target_os = "macos")]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
@@ -79,7 +81,16 @@ fn the_token_of_a_same_user_child_is_readable_also_after_setsid() {
         let wanted = format!("{TOKEN_KEY}={token}");
         eprintln!("V9 setsid={new_session}: exec {exec} argv {argv:?}, {} env entries, token found: {}", env.len(), env.contains(&wanted));
         assert_eq!(argv, ["/bin/sleep", "30"]);
-        assert!(env.contains(&wanted), "token in the environment");
+        // An environment left out is empty; one that was given holds the token. Containment must
+        // tell the two apart: only the second may answer "no token".
+        let read = contain::posix::read_token(child.id());
+        if env.is_empty() {
+            eprintln!("V9 setsid={new_session}: this Mac withholds the environment of its own programs");
+            assert_eq!(read.unwrap_err().kind(), io::ErrorKind::PermissionDenied, "withheld is not \"no token\"");
+        } else {
+            assert!(env.contains(&wanted), "token in the environment");
+            assert_eq!(read.unwrap(), None, "read; the value is not in the form of a containment token");
+        }
         finish(child);
     }
 }

@@ -16,6 +16,22 @@ use std::time::{Duration, Instant};
 use contain::common::{DirUse, HowFound, Identity, IdentityStrength, StartTime, TOKEN_ENV, Token};
 use contain::posix::{self, Claim, ExitInfo, Pinned, Signal, Verified};
 
+#[cfg(target_os = "macos")]
+mod support;
+
+/// Whether the environment of `/bin/sleep` can be read at all (macOS withholds it with System
+/// Integrity Protection on).
+fn system_environments_are_given() -> bool {
+    #[cfg(target_os = "macos")]
+    return support::macos::system_environments_are_given();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+fn assert_withheld(pid: u32) {
+    assert_eq!(posix::read_token(pid).unwrap_err().kind(), io::ErrorKind::PermissionDenied, "withheld is not \"no token\"");
+}
+
 const LIMIT: Duration = Duration::from_secs(10);
 
 fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -166,11 +182,16 @@ fn token_of(pid: u32) -> Option<Token> {
 
 #[test]
 fn table_token_and_current_directory_of_a_child() {
+    let given = system_environments_are_given();
     let dir = scratch("table");
     let token = Token::generate().unwrap();
     let child = sleeper_with(Some(&token), &dir, true);
     let pid = child.id();
-    assert_eq!(token_of(pid), Some(token), "token read from another process's environment");
+    if given {
+        assert_eq!(token_of(pid), Some(token), "token read from another process's environment");
+    } else {
+        assert_withheld(pid);
+    }
 
     let table = posix::process_table().unwrap();
     let row = *table.entries.iter().find(|e| e.pid == pid).expect("child listed");
@@ -188,8 +209,12 @@ fn table_token_and_current_directory_of_a_child() {
     assert_eq!(posix::dir_use(&dir).unwrap(), DirUse::InUse { pids: inside.iter().map(|i| i.pid).collect() });
 
     let none = sleeper_with(None, &std::env::temp_dir(), false);
-    assert!(until(LIMIT, || posix::read_token(none.id()).is_ok()));
-    assert_eq!(posix::read_token(none.id()).unwrap(), None);
+    if given {
+        assert!(until(LIMIT, || posix::read_token(none.id()).is_ok()));
+        assert_eq!(posix::read_token(none.id()).unwrap(), None);
+    } else {
+        assert_withheld(none.id());
+    }
 
     finish(child);
     finish(none);
@@ -201,6 +226,7 @@ fn table_token_and_current_directory_of_a_child() {
 
 #[test]
 fn members_are_found_by_group_session_and_token_and_strangers_are_left_alone() {
+    let given = system_environments_are_given();
     let dir = scratch("members");
     let token = Token::generate().unwrap();
     let (leader, group_member) = leader_with_member();
@@ -208,7 +234,11 @@ fn members_are_found_by_group_session_and_token_and_strangers_are_left_alone() {
     pinned.wait_exit().unwrap();
     let detached = sleeper_with(Some(&token), &dir, true); // setsid, carries the token
     let stranger = sleeper_with(None, &dir, true); // setsid, no token: an outsider
-    assert_eq!(token_of(detached.id()), Some(token));
+    if given {
+        assert_eq!(token_of(detached.id()), Some(token));
+    } else {
+        assert_withheld(detached.id());
+    }
     let leader_start = posix::process_table().unwrap().entries.iter().find(|e| e.pid == leader.id()).map(|e| e.start);
 
     let claim = Claim {
@@ -219,17 +249,25 @@ fn members_are_found_by_group_session_and_token_and_strangers_are_left_alone() {
         skip: vec![std::process::id()],
         ..Claim::default()
     };
-    let (found, _complete) = posix::members(&claim).unwrap();
+    let (found, complete) = posix::members(&claim).unwrap();
     let how = |pid: u32| found.iter().find(|m| m.id.pid == pid).map(|m| m.how_found);
     assert_eq!(how(group_member), Some(HowFound::ProcessGroup));
-    assert_eq!(how(detached.id()), Some(HowFound::Token));
+    if given {
+        assert_eq!(how(detached.id()), Some(HowFound::Token));
+    } else {
+        // Nothing but the token was asked for here (descent: tests/macos_lineage.rs), so nobody
+        // knows whose it is: not a member, and the list is not complete.
+        assert_eq!(how(detached.id()), None);
+        assert!(!complete);
+    }
     assert_eq!(how(stranger.id()), None, "no token, own session: not ours");
     assert_eq!(how(leader.id()), None, "the pinned leader is a zombie, not a live member");
 
     let ids: Vec<Identity> = found.iter().map(|m| m.id).collect();
     let (signalled, failed) = posix::signal_all(&ids, Signal::Kill);
     assert_eq!((signalled as usize, failed), (ids.len(), 0));
-    assert!(until(LIMIT, || dead(group_member) && dead(detached.id())));
+    assert!(until(LIMIT, || dead(group_member) && (dead(detached.id()) || !given)));
+    assert_eq!(dead(detached.id()), given, "a process that cannot be attributed is not signalled");
     assert!(!dead(stranger.id()), "the outsider was not touched");
     let outsiders = posix::processes_inside(&dir).unwrap();
     assert!(outsiders.iter().any(|i| i.pid == stranger.id()), "but it is reported as being inside");
