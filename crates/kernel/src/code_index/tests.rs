@@ -168,12 +168,37 @@ async fn a_build_waits_for_the_one_of_another_process() {
     let ws = normalize_root(&folder);
     let built = build(&root, &HashMap::new(), false, 1, &AtomicBool::new(false)).unwrap();
     let writing = write::Write::new(&ws, built.changes, built.keep, 1, false);
-    store_build(&theirs, writing).await.unwrap();
+    store_build(&theirs, writing, tokio::time::sleep).await.unwrap();
     drop(turn);
     let done = (&mut waiting).await.unwrap().unwrap();
     assert_eq!((&done["indexedFiles"], &done["skippedFiles"], &done["totalFiles"]), (&json!(0), &json!(3), &json!(3)), "{done}");
     let rows = ours.db.call(|conn| Ok(conn.query_row("SELECT count(*) FROM repo_symbols", [], |r| r.get::<_, i64>(0))?)).await.unwrap();
     assert_eq!(rows, 3, "no row twice");
+}
+
+/// A long build leaves the lock free between two batches, for longer than SQLite's longest sleep between
+/// two looks; another process that waits writes then.
+#[tokio::test]
+async fn another_process_writes_between_two_batches_of_a_build() {
+    let (data, root, [ours, _]) = two_processes("index-fair");
+    let ws = normalize_root(&root.to_string_lossy());
+    let built = build(&root, &HashMap::new(), false, 1, &AtomicBool::new(false)).unwrap();
+    let mut writing = write::Write::new(&ws, built.changes, built.keep, 1, false);
+    (writing.hold, writing.turn) = (Duration::ZERO, Duration::ZERO);
+    let other = crate::db::open_database(&data).unwrap().conn;
+    other.busy_timeout(Duration::ZERO).unwrap();
+    let before_the_end = std::cell::Cell::new(0);
+    let rest = |pause: Duration| {
+        assert!(pause > Duration::from_millis(100), "{pause:?}");
+        other.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
+        let mut look = crate::db::open_database(&data).unwrap().conn;
+        if store::stats(&store::View::open(&mut look, &ws).unwrap()).unwrap()["fileCount"] == 0 {
+            before_the_end.set(before_the_end.get() + 1);
+        }
+        std::future::ready(())
+    };
+    store_build(&ours, writing, rest).await.unwrap();
+    assert!(before_the_end.get() > 3, "{}", before_the_end.get());
 }
 
 thread_local!(static WRITER: std::cell::RefCell<Option<(rusqlite::Connection, PathBuf)>> = const { std::cell::RefCell::new(None) });

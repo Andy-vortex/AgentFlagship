@@ -7,10 +7,14 @@
 //! 1. look, without the write lock: what goes, what stays, where every import leads;
 //! 2. store the change where the index is, in one transaction, given up when it takes longer than
 //!    [`HOLD`]; most builds change a few files and end here;
-//! 3. otherwise write the whole index anew under a key of its own, in as many transactions as it
-//!    takes, each ended after [`HOLD`]. Nobody reads that key;
+//! 3. otherwise remove what builds that were stopped have left, so that there is never more than one
+//!    whole index beside the one that is read, however often a build is stopped; then write the whole
+//!    index anew under a key of its own, in as many transactions as it takes, each ended after
+//!    [`HOLD`]. Nobody reads that key;
 //! 4. make it the key that is read, in one small transaction;
 //! 5. remove, again in short transactions, every key that is not read.
+//!
+//! Between two steps the caller leaves the write lock free for as long as [`Write::pause`] says.
 //!
 //! A reader therefore sees the build before or the build after, never a part, and a build that is
 //! stopped anywhere leaves the one before; the next build removes what it had written. The caller
@@ -28,6 +32,15 @@ use crate::error::ApiResult;
 
 /// How long a transaction goes on taking more rows. What follows (the commit) comes on top.
 const HOLD: Duration = Duration::from_millis(100);
+
+/// After this much work the lock is left free for [`GAP`]. Together they bound how long another writer
+/// waits: about half a second, well below the second that one try of `Db::write_late` waits.
+const TURN: Duration = Duration::from_millis(400);
+
+/// SQLite does not queue writers: one that waits looks again after a sleep of up to 100 ms (the last value
+/// of `sqliteDefaultBusyCallback`), and a shorter gap can fall between two looks every time. Windows
+/// sleeps up to 16 ms longer.
+const GAP: Duration = Duration::from_millis(120);
 
 /// One file's new index rows, or a newer modification time for unchanged content.
 pub enum Change {
@@ -64,10 +77,22 @@ enum Next {
     Look,
     Change(Found),
     Copy(Found),
-    Fill { key: String, files: Vec<Whole>, file: usize, row: usize },
+    Fill {
+        key: String,
+        files: Vec<Whole>,
+        file: usize,
+        row: usize,
+    },
     Switch(String),
-    LookForUnread,
-    Remove { keys: VecDeque<String>, texts: Option<Vec<(i64, String)>> },
+    /// `then`: what is still to be written afterwards, or nothing when the build is stored.
+    LookForUnread {
+        then: Option<Found>,
+    },
+    Remove {
+        keys: VecDeque<String>,
+        texts: Option<Vec<(i64, String)>>,
+        then: Option<Found>,
+    },
     Done,
 }
 
@@ -77,7 +102,10 @@ pub struct Write {
     keep: HashSet<String>,
     now: i64,
     resolve: bool,
-    hold: Duration,
+    pub(super) hold: Duration,
+    pub(super) turn: Duration,
+    /// Work since the lock was last left free.
+    worked: Duration,
     removed: usize,
     next: Next,
 }
@@ -86,7 +114,18 @@ impl Write {
     /// `keep`: every file the project has now. `resolve`: look at where imports lead even when no
     /// file changed.
     pub fn new(ws: &str, changes: Vec<Change>, keep: HashSet<String>, now: i64, resolve: bool) -> Write {
-        Write { ws: ws.to_string(), changes, keep, now, resolve, hold: HOLD, removed: 0, next: Next::Look }
+        Write {
+            ws: ws.to_string(),
+            changes,
+            keep,
+            now,
+            resolve,
+            hold: HOLD,
+            turn: TURN,
+            worked: Duration::ZERO,
+            removed: 0,
+            next: Next::Look,
+        }
     }
 
     /// Files that were in the index and are gone.
@@ -100,26 +139,42 @@ impl Write {
 
     /// The build is what readers get; only rows nobody reads are left to remove.
     pub fn stored(&self) -> bool {
-        matches!(self.next, Next::LookForUnread | Next::Remove { .. } | Next::Done)
+        matches!(self.next, Next::LookForUnread { then: None } | Next::Remove { then: None, .. } | Next::Done)
+    }
+
+    /// How long to leave the write lock free before the next step.
+    pub fn pause(&mut self) -> Option<Duration> {
+        let due = !self.done() && self.worked >= self.turn;
+        due.then(|| {
+            self.worked = Duration::ZERO;
+            GAP
+        })
     }
 
     /// The next step: at most one write transaction. After an error the write is over.
     pub fn step(&mut self, conn: &mut Connection) -> ApiResult<()> {
+        let begun = Instant::now();
+        let done = self.go_on(conn);
+        self.worked += begun.elapsed();
+        done
+    }
+
+    fn go_on(&mut self, conn: &mut Connection) -> ApiResult<()> {
         self.next = match std::mem::replace(&mut self.next, Next::Done) {
             Next::Look => {
                 let found = self.look(conn)?;
                 self.removed = found.stale.len();
                 if self.changes.is_empty() && found.stale.is_empty() && found.moved.is_empty() {
-                    Next::LookForUnread
+                    Next::LookForUnread { then: None }
                 } else {
                     Next::Change(found)
                 }
             }
             Next::Change(found) => {
                 if self.change(conn, &found)? {
-                    Next::LookForUnread
+                    Next::LookForUnread { then: None }
                 } else {
-                    Next::Copy(found)
+                    Next::LookForUnread { then: Some(found) }
                 }
             }
             Next::Copy(found) => Next::Fill { key: store::new_key(&self.ws), files: self.whole(conn, &found)?, file: 0, row: 0 },
@@ -131,14 +186,14 @@ impl Write {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 store::set_head(&tx, &self.ws, &key, self.now)?;
                 tx.commit()?;
-                Next::LookForUnread
+                Next::LookForUnread { then: None }
             }
-            Next::LookForUnread => Next::Remove { keys: store::unread_keys(conn, &self.ws)?.into(), texts: None },
-            Next::Remove { mut keys, texts } => match (keys.front(), texts) {
-                (None, _) => Next::Done,
+            Next::LookForUnread { then } => Next::Remove { keys: store::unread_keys(conn, &self.ws)?.into(), texts: None, then },
+            Next::Remove { mut keys, texts, then } => match (keys.front(), texts) {
+                (None, _) => then.map_or(Next::Done, Next::Copy),
                 (Some(key), None) => {
                     let texts = texts_of(conn, key, |_| true)?;
-                    Next::Remove { keys, texts: Some(texts) }
+                    Next::Remove { keys, texts: Some(texts), then }
                 }
                 (Some(key), Some(mut texts)) => {
                     let texts = if self.remove(conn, key, &mut texts)? {
@@ -147,7 +202,7 @@ impl Write {
                     } else {
                         Some(texts)
                     };
-                    Next::Remove { keys, texts }
+                    Next::Remove { keys, texts, then }
                 }
             },
             Next::Done => Next::Done,

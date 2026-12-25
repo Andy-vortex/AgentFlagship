@@ -307,3 +307,73 @@ fn time_holds() {
         });
     }
 }
+
+/// Stopped again and again while the new index is being written, there is one unread key at most beside
+/// the one that is read, and room for the one that is begun next.
+#[test]
+fn builds_stopped_again_and_again_do_not_pile_up() {
+    let dir = crate::util::test_dir("index-write-pile");
+    let mut conn = crate::db::open_database(&dir).unwrap().conn;
+    first(&mut conn);
+    let old = seen(&mut conn);
+    let mut most = 0;
+    for _ in 0..12 {
+        let mut write = second(Duration::ZERO);
+        while !matches!(write.next, Next::Fill { file, row, .. } if file + row > 0) {
+            assert!(!write.done());
+            write.step(&mut conn).unwrap();
+            most = most.max(store::unread_keys(&conn, WS).unwrap().len());
+        }
+    }
+    assert_eq!((most, seen(&mut conn)), (1, old));
+    let left = store::unread_keys(&conn, WS).unwrap().len();
+    assert_eq!(left, 1);
+}
+
+/// The full text of many symbols goes in short transactions too, and an index that is in use is not
+/// changed in place when that alone takes too long.
+#[test]
+fn removing_the_text_of_symbols_is_cut_short_too() {
+    let dir = crate::util::test_dir("index-write-texts");
+    let mut conn = crate::db::open_database(&dir).unwrap().conn;
+    first(&mut conn);
+    let old = seen(&mut conn);
+    let texts = texts_of(&conn, WS, |_| true).unwrap();
+    assert!(texts.len() > 1);
+    let write = second(Duration::ZERO);
+    let mut left = texts.clone();
+    assert!(!write.remove(&mut conn, WS, &mut left).unwrap());
+    assert!(!left.is_empty() && left.len() < texts.len(), "{} of {}", left.len(), texts.len());
+
+    let dir = crate::util::test_dir("index-write-texts-in-place");
+    let mut conn = crate::db::open_database(&dir).unwrap().conn;
+    first(&mut conn);
+    let write = Write::new(WS, vec![], HashSet::new(), 9, false);
+    let mut found = write.look(&mut conn).unwrap();
+    found.stale.clear();
+    let write = Write { hold: Duration::ZERO, ..write };
+    assert!(!found.texts.is_empty());
+    assert!(!write.change(&mut conn, &found).unwrap(), "the texts alone take too long");
+    assert_eq!(seen(&mut conn), old);
+}
+
+/// In place: files that did not change get to know that what they import is there now, or gone.
+#[test]
+fn a_change_in_place_updates_the_imports_of_other_files() {
+    let dir = crate::util::test_dir("index-write-moved");
+    let mut conn = crate::db::open_database(&dir).unwrap().conn;
+    let run = |conn: &mut Connection, changes, files: &[&str]| {
+        let mut write = Write::new(WS, changes, keep(files), 1, false);
+        write.hold = Duration::MAX;
+        while !write.done() {
+            write.step(conn).unwrap();
+        }
+        assert_eq!(View::open(conn, WS).unwrap().key(), WS, "in place");
+    };
+    run(&mut conn, vec![replace("a.ts", &["alpha"], "./b")], &["a.ts"]);
+    assert!(seen(&mut conn).contains("a.ts>./b=None"));
+    run(&mut conn, vec![replace("b.ts", &["beta"], "./z")], &["a.ts", "b.ts"]);
+    assert!(seen(&mut conn).contains(r#"a.ts>./b=Some(\"b.ts\")"#), "{}", seen(&mut conn));
+    run(&mut conn, vec![], &["a.ts"]);
+    assert!(seen(&mut conn).contains("a.ts>./b=None"), "{}", seen(&mut conn));
+}

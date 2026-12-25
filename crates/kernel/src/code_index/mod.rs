@@ -30,6 +30,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde_json::{Value, json};
@@ -507,8 +508,9 @@ async fn stats_of(state: &Shared, root: &str) -> ApiResult<Value> {
 }
 
 /// Each step is a call of its own, so other work of this process gets on the database thread in
-/// between. Returns how many files were removed.
-async fn store_build(state: &Shared, mut writing: write::Write) -> ApiResult<usize> {
+/// between; `rest` is waited for when it is time to let other processes write. Returns how many files
+/// were removed.
+async fn store_build<R: Future<Output = ()>>(state: &Shared, mut writing: write::Write, rest: impl Fn(Duration) -> R) -> ApiResult<usize> {
     while !writing.done() {
         if state.code_index.cancel.load(Ordering::Relaxed) {
             return Err(ApiError::internal("code index build cancelled"));
@@ -529,6 +531,9 @@ async fn store_build(state: &Shared, mut writing: write::Write) -> ApiResult<usi
                 break;
             }
             result => result?,
+        }
+        if let Some(pause) = writing.pause() {
+            rest(pause).await;
         }
     }
     Ok(writing.removed())
@@ -582,7 +587,7 @@ pub async fn index(state: &Shared, workspace: &str, force: bool) -> ApiResult<Va
     let writer = state.clone();
     let removed = tokio::spawn(async move {
         let _turns = (guard, turn);
-        store_build(&writer, writing).await
+        store_build(&writer, writing, tokio::time::sleep).await
     })
     .await
     .map_err(|e| ApiError::internal(e.to_string()))??;
