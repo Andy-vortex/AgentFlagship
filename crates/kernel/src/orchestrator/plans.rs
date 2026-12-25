@@ -112,9 +112,7 @@ pub(super) fn emit(state: &Shared, kind: &str, key: &str, value: Value) {
 
 /// `broadcastAgentsUpdated(sessionId)`.
 pub(crate) async fn agents_updated(state: &Shared, supervisor: &str) {
-    if let Ok(agents) = state.agents(Some(supervisor.to_string())).await {
-        state.hub.broadcast(&json!({"type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store()}));
-    }
+    let _ = state.announce_agents(Some(supervisor.to_string())).await;
 }
 
 pub(super) fn display_name(agents: &[Value], id: &str) -> String {
@@ -197,7 +195,7 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
     let route = input.supervisor_route.as_ref();
     let planner = route.and_then(|r| r["agentId"].as_str()).filter(|a| !a.is_empty()).unwrap_or(&input.supervisor_id);
     meter.thinking(planner, input.assessment.level.as_str(), route.and_then(|r| r["modelId"].as_str()));
-    budget.meter = Some(meter);
+    budget.meter = Some(meter.clone());
     let total = budget.total();
     let (planner_id, mut cancel) = state.orchestrator.start_planner(session);
     let (tx, rx) = mpsc::channel(256);
@@ -212,6 +210,8 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
     };
     drop(tx);
     let _ = forwarder.await;
+    // What the planner used is told before what became of its plan.
+    meter.told().await;
     state.orchestrator.end_planner(session, planner_id);
     match outcome {
         None => Ok(None),

@@ -114,10 +114,27 @@ impl AppState {
         Ok(agents)
     }
 
-    pub async fn broadcast_agents(&self) -> ApiResult<()> {
-        let agents = self.agents(None).await?;
+    /// Tells everybody the members (`AGENTS_UPDATED`), as [`AppState::agents`] has them. One at a time, from
+    /// before they are read until they are told: read by two tasks at once, the older list could be told
+    /// last, and a member would be shown at work after he has finished until something else is told.
+    pub async fn announce_agents(&self, supervisor: Option<String>) -> ApiResult<Vec<Value>> {
+        let _turn = self.hub.announcing.lock().await;
+        self.tell_agents(supervisor).await
+    }
+
+    /// [`AppState::announce_agents`] with whoever leads the session when its turn has come.
+    pub async fn announce_agents_of(&self, session_id: &str) -> ApiResult<Vec<Value>> {
+        let _turn = self.hub.announcing.lock().await;
+        let sid = session_id.to_string();
+        let session = self.db.call(move |conn| repo::get_session(conn, &sid)).await?;
+        self.tell_agents(session.and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string))).await
+    }
+
+    /// Only for the holder of `Hub::announcing`.
+    async fn tell_agents(&self, supervisor: Option<String>) -> ApiResult<Vec<Value>> {
+        let agents = self.agents(supervisor).await?;
         self.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": self.cli_store() }));
-        Ok(())
+        Ok(agents)
     }
 }
 
@@ -141,6 +158,8 @@ struct Client {
 pub struct Hub {
     clients: Mutex<HashMap<u64, Client>>,
     next: AtomicU64,
+    /// Held while the members are read and told (`AppState::announce_agents`).
+    pub(crate) announcing: tokio::sync::Mutex<()>,
     /// Where `world::events` hears how many members are available (`watch_team`).
     team: Mutex<Option<mpsc::UnboundedSender<i64>>>,
     /// Held while a scheduled task hands its message over; shutdown waits for it (`schedule::tick`).
@@ -746,6 +765,59 @@ mod tests {
             relays: crate::relays::Cache::default(),
             code_index: crate::code_index::Indexer::default(),
         })
+    }
+
+    /// Polls `work` once: it gets as far as it can without the database's answer or another's turn.
+    async fn begin(work: std::pin::Pin<&mut impl Future>) {
+        let mut work = Some(work);
+        std::future::poll_fn(|cx| {
+            assert!(work.take().unwrap().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_members_are_read_and_told_in_one_turn() {
+        let data = crate::util::test_dir("server-announce");
+        let state = minimal_state(&data);
+        *state.cli_store.write().unwrap() = vec![json!({"id": "claude", "name": "claude", "displayName": "c", "installed": true})];
+        let mut told = state.hub.tap_for_test();
+        let mut progress = || {
+            let events: Vec<Value> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+            events.iter().map(|e| e["agents"][0]["progress"].as_i64().unwrap()).collect::<Vec<_>>()
+        };
+        let at = |progress| {
+            state.orchestrator.set_overlay("claude", Some(crate::orchestrator::Overlay { status: "PLANNING", progress, title: None }))
+        };
+        // Whoever waits for his turn has not read the members yet.
+        let turn = state.hub.announcing.lock().await;
+        at(20);
+        let mut waiting = Box::pin(state.announce_agents(None));
+        let mut of_session = Box::pin(state.announce_agents_of("sess_none"));
+        for _ in 0..5 {
+            begin(waiting.as_mut()).await;
+            begin(of_session.as_mut()).await;
+            state.db.call(|_| Ok(())).await.unwrap();
+        }
+        assert_eq!(progress(), [0i64; 0], "told out of turn");
+        at(25);
+        drop(turn);
+        let (one, other) = tokio::join!(waiting, of_session);
+        assert!(one.is_ok() && other.is_ok());
+        assert_eq!(progress(), [25, 25]);
+        // The turn lasts until they are told.
+        let (go, wait) = std::sync::mpsc::channel::<bool>();
+        let mut busy = Box::pin(state.db.call(move |_| Ok(wait.recv().unwrap())));
+        begin(busy.as_mut()).await;
+        let mut reading = Box::pin(state.announce_agents(None));
+        begin(reading.as_mut()).await;
+        assert!(state.hub.announcing.try_lock().is_err(), "another could be told in between");
+        go.send(true).unwrap();
+        assert!(busy.await.unwrap());
+        reading.await.unwrap();
+        assert!(state.hub.announcing.try_lock().is_ok());
+        assert_eq!(progress(), [25]);
     }
 
     /// Every operation in CONTRACT_OPERATIONS must match a registered route handler in
