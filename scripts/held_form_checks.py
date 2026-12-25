@@ -39,13 +39,14 @@ class Answers:
     refused (500), slow (kept, then the kernel)."""
 
     def __init__(self, page, path):
-        self.page, self.how, self.sent, self.kept = page, 'ok', [], []
+        self.page, self.how, self.sent, self.kept, self.asked = page, 'ok', [], [], []
         page.route(path, self.hear)
 
     def hear(self, route):
         if route.request.method == 'GET':
             return route.fallback()
         self.sent.append(route.request.method + ' ' + route.request.url.split('/', 3)[3])
+        self.asked.append(route.request)
         if self.how == 'refused':
             return route.fulfill(status=500, content_type='application/json', body='{"error":"boom"}')
         if self.how == 'taken':
@@ -59,10 +60,19 @@ class Answers:
         for route in kept:
             route.fallback()
 
+    def arrived(self):
+        """Returns once the page has every answer, the kept ones too: until then a form lets nothing new out."""
+        self.go()
+        while self.asked:
+            answer = self.asked.pop(0).response()
+            if answer:
+                answer.finished()
+        self.page.wait_for_load_state('networkidle')
+        self.page.evaluate('() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))')
+
 
 def press(keys, answers, says_so, chord=False):
     """One long press of Enter; the page has every answer before the second half of the repeats."""
-    page = keys.page
     keys.modifiers = 2 if chord else 0
     before = len(answers.sent)
     keys.down('Enter')
@@ -71,12 +81,11 @@ def press(keys, answers, says_so, chord=False):
             break
         keys.frames()
     keys.keep('Enter', says_so, AGAIN)
-    answers.go()
-    page.wait_for_load_state('networkidle')
+    answers.arrived()
     keys.keep('Enter', says_so, AGAIN)
     keys.up('Enter')
     keys.modifiers = 0
-    page.wait_for_load_state('networkidle')
+    answers.arrived()
 
 
 def check_form(page, keys, name, path, ready, told=None, chord=False, shot=None):
@@ -111,7 +120,7 @@ def check_button(page, keys, button, name, path):
             keys.down(key)
             keys.keep(key, says_so, 2 * AGAIN)
             keys.up(key)
-            page.wait_for_load_state('networkidle')
+            answers.arrived()
             assert len(answers.sent) == 1, (name, key, 'repeats that say so' if says_so else 'repeats that do not', answers.sent)
     page.unroute(path, answers.hear)
     print('PASS a held button presses once:', name, flush=True)

@@ -1578,7 +1578,7 @@ export const InspectorPane: React.FC = () => {
                 placeholder="输入纠偏说明，直接发给这位成员…"
                 className="flex flex-col gap-2 px-1 pb-1"
                 inputClassName="h-6 border-ao-strong focus:border-amber-500/60 text-ao-body"
-                buttonClassName="h-6 px-2 bg-amber-500/20 border-amber-500/40 text-amber-700 dark:text-amber-300"
+                buttonClassName="h-6 px-2 bg-amber-500/20 border-amber-500/40 text-amber-800 dark:text-amber-300"
                 focusOnOpen
                 onSent={() => setInterveneOpen(false)}
               />
@@ -1664,7 +1664,7 @@ export const InspectorPane: React.FC = () => {
               placeholder={`输入纠偏指令，直接注入 ${activeThread.agentName} PTY 上下文...`}
               className="shrink-0 px-3 py-2 bg-ao-surface border-t border-ao-hairline flex flex-col gap-2"
               inputClassName="h-7 border-ao-hairline focus:border-ao-accent text-ao-caption placeholder:text-ao-muted"
-              buttonClassName="h-7 px-3 bg-ao-elevated hover:bg-ao-active border-ao-accent text-ao-accent transition-colors"
+              buttonClassName="h-7 px-3 bg-ao-elevated hover:bg-ao-active border-ao-accent text-ao-primary transition-colors"
             />
           </div>
           );
