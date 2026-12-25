@@ -12,8 +12,8 @@ import type { RoomDressing } from '../logic/roomDressing.ts';
 import { WALL_H, WALL_T } from './instancing.ts';
 import { PANE_PX, WALL_PX, paintView, paintWall, type Paint } from './decorPaint.ts';
 import { fallBatch, fixtureGeometry, wallGeometry } from './decorParts.ts';
-import { lightMaterial, litBothSides, pictureMaterial, setLight, setSurface, whiteCorners } from './materials.ts';
-import { OneThing, useDisposed } from './OneThing';
+import { lightMaterial, litBothSides, setLight, setSurface, whiteCorners } from './materials.ts';
+import { OneThing, useDisposed, usePictureMaterial } from './OneThing';
 import type { RoomTheme } from './palette.ts';
 import { useSceneRuntime } from './sceneContext';
 
@@ -61,9 +61,8 @@ function WallPicture({ decor, faces, theme }: { decor: WallDecor; faces: readonl
   const paint = useMemo(() => (c: Paint) => paintWall(c, WALL_PX.width, WALL_PX.height, decor), [decor]);
   const texture = usePainted(WALL_PX.width, WALL_PX.height, true, paint);
   const geometry = useMemo(() => whiteCorners(wallGeometry(faces, WALL_H)), [faces]);
-  const material = useMemo(() => pictureMaterial(texture, 0.95), [texture]);
+  const material = usePictureMaterial(texture, 0.95);
   useDisposed(geometry);
-  useDisposed(material);
   const invalidate = useThree(s => s.invalidate);
   const color = wallTint(decor, theme);
   useLayoutEffect(() => {
@@ -91,23 +90,26 @@ function Fixture({ decor, faces, windows, lamps, theme }: { decor: LightDecor; f
     parts?.halo?.dispose();
   }, [parts]);
   const halo = usePainted(64, 64, false, paintHalo);
-  const made = useMemo(() => ({ solid: litBothSides(0.7), glow: lightMaterial('solid'), halo: lightMaterial('added', halo) }), [halo]);
-  useEffect(() => () => {
-    for (const m of Object.values(made)) m.dispose();
-  }, [made]);
+  const has = { solid: !!parts?.solid, glow: !!parts?.glow, halo: !!parts?.halo && lamps > 0 };
+  const solid = useMemo(() => (has.solid ? litBothSides(0.7) : null), [has.solid]);
+  const light = useMemo(() => (has.glow ? lightMaterial('solid') : null), [has.glow]);
+  const around = useMemo(() => (has.halo ? lightMaterial('added', halo) : null), [has.halo, halo]);
+  useDisposed(solid);
+  useDisposed(light);
+  useDisposed(around);
   const invalidate = useThree(s => s.invalidate);
   const glow = fixtureGlow(lamps, theme);
   useLayoutEffect(() => {
-    setLight(made.glow, { color: [glow, glow, glow] });
-    setLight(made.halo, { opacity: (theme === 'dark' ? 0.5 : 0.62) * lamps });
+    if (light) setLight(light, { color: [glow, glow, glow] });
+    if (around) setLight(around, { opacity: (theme === 'dark' ? 0.5 : 0.62) * lamps });
     invalidate();
-  }, [made, glow, theme, lamps, invalidate]);
+  }, [light, around, glow, theme, lamps, invalidate]);
   if (!parts) return null;
   return (
     <group name="decor-light">
-      {parts.solid && <mesh geometry={parts.solid} material={made.solid} />}
-      {parts.glow && <mesh geometry={parts.glow} material={made.glow} />}
-      {parts.halo && lamps > 0 && <mesh geometry={parts.halo} material={made.halo} renderOrder={2} />}
+      {parts.solid && solid && <mesh geometry={parts.solid} material={solid} />}
+      {parts.glow && light && <mesh geometry={parts.glow} material={light} />}
+      {parts.halo && around && <mesh geometry={parts.halo} material={around} renderOrder={2} />}
     </group>
   );
 }

@@ -21,8 +21,8 @@ import { Facilities } from './Facilities';
 import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
 import { gearInOffices } from './officeGear.ts';
 import { DecorLayer } from './DecorLayer';
-import { lightMaterial, pictureMaterial, setSurface, whiteCorners } from './materials.ts';
-import { OneThing, useDisposed } from './OneThing';
+import { lightMaterial, setSurface, whiteCorners } from './materials.ts';
+import { OneThing, useDisposed, usePictureMaterial } from './OneThing';
 import { FLOOR_PX, paintFloor } from './decorPaint.ts';
 import { roomPalette, shellMeshTint, themedScreenLook, type RoomPalette, type RoomTheme } from './palette.ts';
 
@@ -171,8 +171,7 @@ function Floor({ plan, footprint, palette, decor, theme }: { plan: OfficePlan; f
     return whiteCorners(g);
   }, [multi, footprint, plan.origin.x, plan.origin.z, w, d]);
   useDisposed(geometry);
-  const material = useMemo(() => pictureMaterial(texture, 1), [texture]);
-  useDisposed(material);
+  const material = usePictureMaterial(texture, 1);
   useLayoutEffect(() => {
     setSurface(material, { roughness });
     invalidate();
