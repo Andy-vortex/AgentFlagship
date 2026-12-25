@@ -408,7 +408,9 @@ pub async fn run_trusted_checks(
         let matches_candidate =
             async || Ok::<_, NoAnswer>(answers.head(&cwd).await? == candidate && answers.status(&cwd).await?.is_clean());
         match answers.place(&cwd).await? {
-            Place::Nowhere | Place::Unborn => return Ok(names.iter().map(|n| record(n, "检查路径不是 Git 工作区根目录。")).collect()),
+            Place::Nowhere | Place::Unborn | Place::Adrift => {
+                return Ok(names.iter().map(|n| record(n, "检查路径不是 Git 工作区根目录。")).collect());
+            }
             Place::Detached { .. } | Place::Branch { .. } => {}
         }
         if super::git_run::realpath(&answers.top(&cwd).await?).ok().as_deref() != Some(cwd.as_path()) {

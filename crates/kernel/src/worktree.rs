@@ -315,10 +315,14 @@ pub struct Context {
 pub enum NoStart {
     /// The folder is not there.
     Gone,
+    /// It may not be looked into, so nothing is known of it.
+    Unread,
     /// In no Git project.
     NotGit,
     /// No commit yet.
     NoCommit,
+    /// No commit on the branch it is on, and some elsewhere: a commit made now would begin a second history.
+    Adrift,
     /// In the storage of a repository, where there are no files of the project.
     Storage,
 }
@@ -328,8 +332,10 @@ impl NoStart {
     pub fn what(self) -> &'static str {
         match self {
             NoStart::Gone => "找不到这个文件夹",
+            NoStart::Unread => "读不了这个文件夹",
             NoStart::NotGit => "这个文件夹不是 git 项目",
             NoStart::NoCommit => "这个项目还没有任何提交，没法给成员准备各自的工作目录",
+            NoStart::Adrift => "当前分支指不到任何提交，但这个项目里有历史",
             NoStart::Storage => "这个文件夹是 git 存放历史的地方，里面没有项目文件",
         }
     }
@@ -340,17 +346,28 @@ impl std::fmt::Display for NoStart {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let next = match self {
             NoStart::Gone => "它可能被移动、改名或删除了，也可能所在的磁盘没有连上。请把它放回原处，或者打开它现在的位置，再派工",
+            NoStart::Unread => "请检查它的权限，或者所在的磁盘是不是正常，再派工",
             NoStart::NotGit => "请把它当作本地文件夹项目打开，再派工",
             NoStart::NoCommit => "请先在这个文件夹里提交一次（哪怕只有一个文件），再派工",
+            NoStart::Adrift => {
+                "请先切回原来的分支，再派工。找不到原来的分支时，先不要在这里提交，否则会另起一条接不上的历史：以前的提交可以用 git reflog 找，或者请人看看"
+            }
             NoStart::Storage => "请打开放着项目文件的那个文件夹，再派工",
         };
         write!(f, "{}。{next}。没有动你的文件夹。", self.what())
     }
 }
 
-/// Whether the folder is known not to be there; one that cannot be looked at is not.
-pub fn is_gone(folder: &Path) -> bool {
-    folder.try_exists().is_ok_and(|there| !there)
+/// Refused when the folder is known not to be there, and as something else when it cannot be looked into.
+pub fn can_look(folder: &Path) -> Result<(), NoStart> {
+    match folder.try_exists() {
+        Ok(false) => Err(NoStart::Gone),
+        Err(_) => Err(NoStart::Unread),
+        // What a file there is, Git says.
+        Ok(true) if folder.is_file() => Ok(()),
+        Ok(true) if std::fs::canonicalize(folder).is_err() || std::fs::read_dir(folder).is_err() => Err(NoStart::Unread),
+        Ok(true) => Ok(()),
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -550,13 +567,12 @@ impl Worktrees {
 
     /// `isGitRepoWithHead`: `Ok` for a work tree with a commit.
     async fn can_start(path: &Path) -> Result<(), WorktreeError> {
-        if is_gone(path) {
-            return Err(WorktreeError::NoStart(NoStart::Gone));
-        }
+        can_look(path).map_err(WorktreeError::NoStart)?;
         let answers = Answers::never_reused();
         let why = match answers.place(path).await? {
             Place::Nowhere => NoStart::NotGit,
             Place::Unborn => NoStart::NoCommit,
+            Place::Adrift => NoStart::Adrift,
             Place::Detached { .. } | Place::Branch { .. } if answers.in_work_tree(path).await? => return Ok(()),
             Place::Detached { .. } | Place::Branch { .. } => NoStart::Storage,
         };

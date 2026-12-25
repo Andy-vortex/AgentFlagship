@@ -1,5 +1,5 @@
 use super::*;
-use crate::util::test_dir;
+use crate::util::{NoEntry, test_dir};
 use serde_json::json;
 
 async fn repo(label: &str) -> crate::util::TestDir {
@@ -758,6 +758,9 @@ async fn prepare_handles_non_git_workspaces_explicit_base_and_invalid_list_ids()
     let unborn = test_dir("wt-unborn");
     assert!(git(&unborn, &["init", "-q"]).await.ok);
     let missing = data.join("does-not-exist");
+    let (adrift, shut) = (repo("wt-adrift").await, repo("wt-shut").await);
+    assert!(git(&adrift, &["checkout", "-q", "--orphan", "own"]).await.ok);
+    let _denied = NoEntry::new(&shut);
     let storage = test_dir("wt-storage");
     assert!(git(&storage, &["clone", "-q", "--bare", &repo("wt-stored").await.to_string_lossy(), "."]).await.ok);
     // Each is told as what it is, with what to do next, and none as another one.
@@ -765,6 +768,8 @@ async fn prepare_handles_non_git_workspaces_explicit_base_and_invalid_list_ids()
         (plain.to_path_buf(), NoStart::NotGit, "不是 git 项目", "当作本地文件夹项目打开"),
         (unborn.to_path_buf(), NoStart::NoCommit, "还没有任何提交", "先在这个文件夹里提交一次"),
         (missing, NoStart::Gone, "找不到这个文件夹", "放回原处"),
+        (shut.to_path_buf(), NoStart::Unread, "读不了这个文件夹", "请检查它的权限"),
+        (adrift.to_path_buf(), NoStart::Adrift, "这个项目里有历史", "先不要在这里提交"),
         (storage.to_path_buf(), NoStart::Storage, "没有项目文件", "打开放着项目文件的那个文件夹"),
     ];
     for (workspace, why, case, next) in &cases {

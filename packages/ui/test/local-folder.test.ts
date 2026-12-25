@@ -298,13 +298,16 @@ test('a Git project that cannot be started on says so in plain words; everything
   // What the kernel says of a folder it cannot start on is shown as it is, and an earlier kernel's line as the same.
   const [, what, next] = kernel('worktree.rs').split(/pub fn what\(self\)|let next = match self/);
   const sentence = (at: string) => {
-    const [first, then] = [what, next].map(part => part?.match(new RegExp(`NoStart::${at} => "([^"]+)"`))?.[1]);
+    const [first, then] = [what, next].map(part => part?.match(new RegExp(`NoStart::${at} => (?:\\{\\s*)?"([^"]+)"`))?.[1]);
     assert.ok(first && then, at);
     return `未启动：${first}。${then}。没有动你的文件夹。`;
   };
-  for (const at of ['Gone', 'NotGit', 'NoCommit', 'Storage']) assert.equal(plainGitStart(sentence(at)), sentence(at));
-  assert.equal(failed('fatal: Needed a single revision'), sentence('NoCommit'));
-  assert.equal(failed('项目还没有任何提交'), sentence('NoCommit'));
+  for (const at of ['Gone', 'Unread', 'NotGit', 'NoCommit', 'Adrift', 'Storage']) assert.equal(plainGitStart(sentence(at)), sentence(at));
+  // An earlier kernel did not look whether there is a history elsewhere: its line must not advise a first commit.
+  for (const old of ['fatal: Needed a single revision', '项目还没有任何提交']) {
+    assert.match(failed(old), /^未启动：当前分支上还没有提交.*请重新派工.*没有动你的文件夹。$/);
+    assert.doesNotMatch(failed(old), /提交一次|任何提交/);
+  }
   assert.equal(failed('这个文件夹不是 git 项目'), sentence('NotGit'));
   const agent = { id: 'codex', kind: 'cli', name: 'Codex', installed: true, status: 'IDLE' } as unknown as AgentInfo;
   const says = (why: string) => memberPresence({

@@ -24,7 +24,7 @@
 //! | question | the "no" it can give | kind | its sign | its witness |
 //! |---|---|---|---|---|
 //! | `place` | in no repository | c | the disk: no `.git` and no bare repository in the folder nor in any above it | each of these folders could be looked at |
-//! | `place` | no commit yet | c | `# branch.oid (initial)`, no line for the ref of the branch, and `<ref> missing` | the name of the branch could be read from `HEAD` |
+//! | `place` | no commit yet | c | `# branch.oid (initial)`, no line for the ref of the branch, `<ref> missing`, and no commit in all refs and logs | the name of the branch could be read from `HEAD`, and every ref and log, or it fails |
 //! | `common_dir` | in no repository | c | the disk, as for `place` | as for `place` |
 //! | `in_work_tree` | not in a work tree | c | `false` | Git found the repository, or it fails |
 //! | `tip` | no such branch | c | no line for the name, and `<name> missing` | `HEAD` |
@@ -179,8 +179,11 @@ fn is_id(text: &str) -> bool {
 pub enum Place {
     /// In no repository: there is none in it nor above it.
     Nowhere,
-    /// In a repository, on a branch that has no commit yet.
+    /// In a repository that has no commit yet.
     Unborn,
+    /// On a branch that is at no commit, in a repository that has some: the file of the branch is gone, `HEAD` names
+    /// another one, or a history of its own was to begin.
+    Adrift,
     Detached {
         sha: String,
     },
@@ -404,7 +407,8 @@ impl Answers {
             return Ok(kinds);
         }
         self.no(cwd, &out, ()).await?;
-        if seen.as_deref() == Some("commit") || seen.is_none() && witness == HEAD && self.unborn(cwd).await? {
+        if seen.as_deref() == Some("commit") || seen.is_none() && witness == HEAD && self.without_commit(cwd).await? == Some(Place::Unborn)
+        {
             Ok(kinds)
         } else {
             Err(NoAnswer { ended: Ended::Exited, words: format!("{witness} missing") })
@@ -426,23 +430,31 @@ impl Answers {
         Ok((found.map(str::to_string), out))
     }
 
-    /// Whether the folder is on a branch that has no commit yet; `false` is not the opposite.
-    async fn unborn(&self, cwd: &Path) -> Said<bool> {
+    /// [`Place::Unborn`] or [`Place::Adrift`] of a folder on a branch that is at no commit; `None` when it is not known
+    /// to be on one.
+    async fn without_commit(&self, cwd: &Path) -> Said<Option<Place>> {
         let told = self.anew(cwd, &["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=no"]).await?;
         let branch = told.text.lines().find_map(|l| l.strip_prefix("# branch.head "));
         // "(initial)" is also what it prints of a branch whose file is damaged: "(unknown)" is that one's name.
         let named = branch.filter(|b| !["(unknown)", "(detached)"].contains(b));
-        let Some(branch) = named.filter(|_| told.text.lines().any(|l| l == "# branch.oid (initial)")) else { return Ok(false) };
+        let Some(branch) = named.filter(|_| told.text.lines().any(|l| l == "# branch.oid (initial)")) else { return Ok(None) };
         let reference = format!("refs/heads/{branch}");
         let (found, list) = self.listed(cwd, &reference).await?;
         let (kinds, out) = self.batch(cwd, &[&reference]).await?;
         if found.is_some() || kinds != [None] {
-            return Ok(false);
+            return Ok(None);
         }
         for heard in [&told, &list, &out] {
             self.no(cwd, heard, ()).await?;
         }
-        Ok(true)
+        // That is one branch. What was committed on others, or before the file of this one was lost, is in the refs or
+        // in the logs.
+        let any = self.anew(cwd, &["rev-list", "--all", "--reflog", "--max-count=1"]).await?;
+        match line(&any.text) {
+            "" => self.no(cwd, &any, Some(Place::Unborn)).await,
+            sha if is_id(sha) => Ok(Some(Place::Adrift)),
+            _ => Err(garbled(&any.text)),
+        }
     }
 
     /// What a command prints that has nothing to say when there is nothing.
@@ -483,7 +495,7 @@ impl Answers {
         if outside_of_git(cwd) {
             return Ok(Place::Nowhere);
         }
-        if self.unborn(cwd).await? { Ok(Place::Unborn) } else { Err(silent) }
+        self.without_commit(cwd).await?.ok_or(silent)
     }
 
     /// The common Git folder, `None` in no repository.

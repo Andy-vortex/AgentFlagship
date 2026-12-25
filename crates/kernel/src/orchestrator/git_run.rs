@@ -181,6 +181,7 @@ async fn standing(answers: &Answers, cwd: &Path) -> R<Standing> {
         Place::Branch { common, branch, sha } => Ok(Standing { repository: text(&realpath(&common)?), branch, sha }),
         Place::Nowhere => Err(GitError::NoStart(NoStart::NotGit)),
         Place::Unborn => Err(GitError::NoStart(NoStart::NoCommit)),
+        Place::Adrift => Err(GitError::NoStart(NoStart::Adrift)),
         Place::Detached { .. } => fail("项目没有停在分支上"),
     }
 }
@@ -302,11 +303,13 @@ impl RunIntegration {
 
     /// The project a run can start on, or why it cannot; changes nothing.
     pub async fn target(workspace_path: &Path) -> R<Base> {
-        if worktree::is_gone(workspace_path) {
-            return Err(GitError::NoStart(NoStart::Gone));
-        }
+        worktree::can_look(workspace_path).map_err(GitError::NoStart)?;
         let answers = anew();
         let at = standing(&answers, &realpath(workspace_path)?).await?;
+        // There is no top to ask for in the storage of a repository.
+        if !answers.in_work_tree(workspace_path).await? {
+            return Err(GitError::NoStart(NoStart::Storage));
+        }
         let workspace = realpath(&answers.top(workspace_path).await?)?;
         Ok(Base { workspace: text(&workspace), repository: at.repository, original_branch: at.branch, original_sha: at.sha })
     }

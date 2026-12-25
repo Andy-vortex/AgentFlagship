@@ -21,7 +21,7 @@ use crate::local::work;
 use crate::process::Spec;
 use crate::process::pretend::{End, in_dir, pretend};
 use crate::repo;
-use crate::util::{NoRight, TestDir, now_ms, test_dir};
+use crate::util::{NoEntry, NoRight, TestDir, now_ms, test_dir};
 use crate::worktree::answers::staged::{self, ENDS, asked_in, stage};
 use crate::worktree::{self, Context, Ended, NoStart, WorktreeError, Worktrees};
 
@@ -66,7 +66,16 @@ async fn a_project_without_a_start_is_told_as_what_it_is() {
     let plain = test_dir("silent-no-start-plain");
     let unborn = test_dir("silent-no-start-unborn");
     git(&unborn, &["init", "-q"]).await;
+    let (adrift, shut) = (git_project("silent-no-start-adrift").await, git_project("silent-no-start-shut").await);
+    std::fs::remove_file(adrift.join(".git/refs/heads/main")).unwrap();
+    let _denied = NoEntry::new(&shut);
+    let bare = test_dir("silent-no-start-bare");
+    git(&bare, &["clone", "-q", "--bare", &dir.to_string_lossy(), "."]).await;
     let cases = [
+        ("run_adrift", adrift.to_path_buf(), NoStart::Adrift.to_string()),
+        ("run_shut", shut.to_path_buf(), NoStart::Unread.to_string()),
+        ("run_bare", bare.to_path_buf(), NoStart::Storage.to_string()),
+        ("run_store", dir.join(".git"), NoStart::Storage.to_string()),
         ("run_plain", plain.to_path_buf(), NoStart::NotGit.to_string()),
         ("run_unborn", unborn.to_path_buf(), NoStart::NoCommit.to_string()),
         ("run_gone", plain.join("gone"), NoStart::Gone.to_string()),
@@ -741,6 +750,22 @@ async fn a_project_folder_that_is_gone_is_not_called_a_silent_git() {
     f.end().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_stage_in_a_folder_that_cannot_be_read_waits_for_it() {
+    let (f, dir) = on_git("shut-stage").await;
+    let head = git(&dir, &["rev-parse", "HEAD"]).await;
+    f.card("plan_a", json!({"previousStageSha": head})).await;
+    {
+        let _denied = NoEntry::new(&dir);
+        let refused = f.approve("plan_a").await.unwrap_err();
+        assert!(refused.contains(&NoStart::Unread.to_string()) && !refused.contains("重新规划"), "{refused}");
+        assert_nothing_started(&f, "plan_a").await;
+    }
+    f.approve("plan_a").await.unwrap();
+    assert_eq!(f.run("run_plan_a").await.unwrap()["phase"], "RUNNING");
+    f.end().await;
+}
+
 #[tokio::test]
 async fn a_branch_is_not_deleted_out_of_turn() {
     let dir = git_project("silent-delete").await;
@@ -976,6 +1001,22 @@ async fn a_project_without_a_start_leaves_the_approval_to_be_given_again() {
     git(&dir, &["checkout", "-q", "--detach"]).await;
     refused("没有停在分支上").await;
     git(&dir, &["checkout", "-q", "main"]).await;
+    {
+        let _denied = NoEntry::new(&dir);
+        refused(&NoStart::Unread.to_string()).await;
+    }
+    let branch = store.join("refs/heads/main");
+    let whole = std::fs::read(&branch).unwrap();
+    std::fs::remove_file(&branch).unwrap();
+    refused(&NoStart::Adrift.to_string()).await;
+    std::fs::write(&branch, whole).unwrap();
+    let to = async |folder: PathBuf| {
+        let (sid, path) = (f.session.clone(), folder.to_string_lossy().into_owned());
+        f.state.db.call(move |conn| Ok(conn.execute("UPDATE sessions SET workspace_path = ?2 WHERE id = ?1", [sid, path])?)).await.unwrap();
+    };
+    to(store.clone()).await;
+    refused(&NoStart::Storage.to_string()).await;
+    to(dir.to_path_buf()).await;
     std::fs::rename(&store, &aside).unwrap();
     refused(&NoStart::NotGit.to_string()).await;
     git(&dir, &["init", "-q", "-b", "main"]).await;

@@ -20,7 +20,7 @@ use super::{runs, worker};
 use crate::error::ApiError;
 use crate::logging;
 use crate::server::Shared;
-use crate::worktree::{Answers, Ended, NoAnswer, Place};
+use crate::worktree::{Answers, Ended, NoAnswer, NoStart, Place, can_look};
 
 /// `MAX_DELIVERY_ATTEMPTS`.
 pub const MAX_ATTEMPTS: i64 = 6;
@@ -558,17 +558,24 @@ pub async fn approval_workspace(workspace_key: &str) -> Result<Map<String, Value
 /// the plan stays to be approved once that is put right.
 pub async fn approval_facts(workspace_key: &str) -> Result<Map<String, Value>, String> {
     use super::git_run::GitError;
+    let folder = std::path::Path::new(workspace_key);
+    can_look(folder).map_err(not_startable)?;
     let facts = approval_workspace(workspace_key).await?;
     if facts.contains_key("originalSha") {
-        return Ok(facts);
+        let inside = Answers::within(std::time::Duration::from_secs(5)).in_work_tree(folder).await;
+        return if inside.map_err(|silent| not_checked(&silent))? { Ok(facts) } else { Err(not_startable(NoStart::Storage)) };
     }
-    let why = match RunIntegration::target(std::path::Path::new(workspace_key)).await {
-        Err(GitError::NoAnswer(silent)) => return Err(not_checked(&silent)),
-        Err(GitError::NoStart(why)) => why.to_string(),
-        Err(why) => format!("{why}。"),
-        Ok(_) => "没能记下项目的状态。".into(),
-    };
-    Err(format!("这次没有开始：{why}方案还在，处理好以后请在方案卡片上点批准。"))
+    Err(match RunIntegration::target(folder).await {
+        Err(GitError::NoAnswer(silent)) => not_checked(&silent),
+        Err(GitError::NoStart(why)) => not_startable(why),
+        Err(why) => not_startable(format!("{why}。")),
+        Ok(_) => not_startable("没能记下项目的状态。"),
+    })
+}
+
+/// Why an approval did not start anything: no run can start on the project as it is. The plan stays on its card.
+pub fn not_startable(why: impl std::fmt::Display) -> String {
+    format!("这次没有开始：{why}方案还在，处理好以后请在方案卡片上点批准。")
 }
 
 #[cfg(test)]

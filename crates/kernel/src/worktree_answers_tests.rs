@@ -629,6 +629,39 @@ async fn a_project_without_a_commit_can_still_say_no() {
     assert!(answers.tip(&repo.unborn, "refs/heads/gone").await.is_err());
 }
 
+// "No commit yet" is said of the whole project: the branch it is on may be at none for many reasons.
+#[tokio::test]
+async fn a_project_with_a_history_is_not_one_without_a_commit() {
+    let answers = Answers::never_reused();
+    for scene in ["branch file gone", "packed refs gone", "HEAD names no branch", "a branch of its own"] {
+        let repo = Repo::new().await;
+        let act = async |args: &[&str]| assert!(git(&repo.dir, args).await.ok, "{args:?}");
+        let store = repo.dir.join(".git");
+        match scene {
+            // The other branch goes too: only the logs know of the history then.
+            "branch file gone" => {
+                std::fs::remove_file(store.join("refs/heads/main")).unwrap();
+                std::fs::remove_file(store.join("refs/heads/side")).unwrap();
+                assert_eq!(git(&repo.dir, &["for-each-ref"]).await.stdout, "");
+            }
+            "packed refs gone" => {
+                act(&["pack-refs", "--all"]).await;
+                std::fs::remove_file(store.join("packed-refs")).unwrap();
+            }
+            "HEAD names no branch" => act(&["symbolic-ref", "HEAD", "refs/heads/no-such"]).await,
+            _ => act(&["checkout", "-q", "--orphan", "own"]).await,
+        }
+        assert_eq!(answers.place(&repo.dir).await, Ok(Place::Adrift), "{scene}");
+        // Nor when it cannot be told.
+        for (end, ended, ..) in ENDS {
+            let _silent = stage(staged::end(end), asked_in(&repo.dir, &["--reflog"]));
+            assert_eq!(answers.place(&repo.dir).await.unwrap_err().ended, ended, "{scene}: {end}");
+        }
+        // Such a branch is no witness that there is nothing.
+        assert!(answers.commit_of(&repo.dir, "gone").await.is_err(), "{scene}");
+    }
+}
+
 // The settings and attributes of the user may have Git start other programs for a difference, or colour it.
 #[tokio::test]
 async fn no_program_of_the_users_is_started_for_a_difference() {
@@ -687,7 +720,8 @@ async fn a_folder_is_placed_by_what_is_printed() {
     assert_eq!(answers.place(&repo.dir).await, Ok(on_main));
     act(&["update-ref", "-d", "refs/tags/HEAD"]).await;
     act(&["symbolic-ref", "HEAD", "refs/heads/empty"]).await;
-    assert_eq!(answers.place(&repo.dir).await, Ok(Place::Unborn));
+    // A history of its own is to begin; the project is not one without a commit.
+    assert_eq!(answers.place(&repo.dir).await, Ok(Place::Adrift));
     // Nothing that Git trips over is "no repository".
     let head = repo.dir.join(".git/HEAD");
     std::fs::write(&head, "nonsense\n").unwrap();

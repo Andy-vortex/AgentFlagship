@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use super::complexity::Level;
 use super::dispatch::{DispatchOptions, dispatch};
 use super::graph::{self, GraphOptions};
-use super::managed::{approval_facts, emit, not_checked};
+use super::managed::{approval_facts, emit, not_checked, not_startable};
 use super::runs;
 use super::stopping::{self, Asked};
 use crate::error::ApiError;
@@ -14,7 +14,7 @@ use crate::local::work::{self, Hold};
 use crate::org::effective::{Way, start_facts};
 use crate::repo;
 use crate::server::Shared;
-use crate::worktree::{Answers, Place};
+use crate::worktree::{Answers, NoStart, Place, can_look};
 
 /// `approvePlan`: marks the card approved, records the run and dispatches it.
 pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<(), String> {
@@ -77,18 +77,21 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
             hold.continues(state, previous).await?
         } else {
             let folder = std::path::Path::new(&workspace);
-            // A folder that is gone is not where the stage before it left the project.
-            if !folder.is_dir() {
-                false
-            } else {
-                match Answers::within(std::time::Duration::from_secs(5)).place(folder).await {
+            match can_look(folder) {
+                Err(NoStart::Unread) => {
+                    *asked_for = Some(card);
+                    return Err(not_startable(NoStart::Unread));
+                }
+                // A folder that is gone is not where the stage before it left the project.
+                _ if !folder.is_dir() => false,
+                _ => match Answers::within(std::time::Duration::from_secs(5)).place(folder).await {
                     Ok(Place::Detached { sha } | Place::Branch { sha, .. }) => sha == previous,
-                    Ok(Place::Nowhere | Place::Unborn) => false,
+                    Ok(Place::Nowhere | Place::Unborn | Place::Adrift) => false,
                     Err(silent) => {
                         *asked_for = Some(card);
                         return Err(not_checked(&silent));
                     }
-                }
+                },
             }
         };
         if !continues {
