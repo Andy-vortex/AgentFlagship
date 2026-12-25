@@ -18,7 +18,8 @@ mod support;
 
 use std::fs;
 use std::io::Write;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -28,7 +29,12 @@ use std::time::{Duration, Instant};
 use contain::common::{HowFound, Pid};
 use contain::windows::{CREATE_NO_WINDOW, CREATE_SUSPENDED, Job, Process, degraded, toolhelp};
 use support::win::{self, ConPty};
-use windows_sys::Win32::System::Threading::{PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GENERIC_READ, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+use windows_sys::Win32::System::Threading::{CreateEventW, PROCESS_SET_QUOTA, PROCESS_TERMINATE, WaitForSingleObject};
 
 const LONG_PING: &str = "ping -n 60 127.0.0.1 >nul";
 const LIMIT: Duration = Duration::from_secs(30);
@@ -294,6 +300,93 @@ fn a_suspended_job_stands_still_with_what_it_was_just_starting_until_resumed_and
     }
     other_job.terminate(1).unwrap();
     other.wait().unwrap();
+}
+
+/// Another program has the file, as scanners and backups do (a batch oplock): who opens it to write waits inside that very
+/// call until it lets go.
+struct Holder(OwnedHandle, Box<OVERLAPPED>, OwnedHandle);
+
+impl Holder {
+    fn of(file: &std::path::Path) -> Holder {
+        const FSCTL_REQUEST_BATCH_OPLOCK: u32 = 0x0009_0008;
+        let name: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        // SAFETY: `name` ends with a zero; the handles are checked below and owned from then on.
+        let (raw, event) = unsafe {
+            let raw = CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ,
+                share,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                std::ptr::null_mut(),
+            );
+            (raw, CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()))
+        };
+        assert!(raw != INVALID_HANDLE_VALUE && !event.is_null(), "{}", std::io::Error::last_os_error());
+        // SAFETY: both are open, and nobody else has them.
+        let (handle, told) = unsafe { (OwnedHandle::from_raw_handle(raw), OwnedHandle::from_raw_handle(event)) };
+        let mut overlapped = Box::new(OVERLAPPED { hEvent: event, ..Default::default() });
+        // SAFETY: `overlapped` is boxed and lives until the handle is closed, which ends the request.
+        let done = unsafe {
+            DeviceIoControl(
+                raw,
+                FSCTL_REQUEST_BATCH_OPLOCK,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut *overlapped,
+            )
+        };
+        let error = std::io::Error::last_os_error();
+        assert!(done == 0 && error.raw_os_error() == Some(ERROR_IO_PENDING as i32), "the file is not held: {error}");
+        Holder(handle, overlapped, told)
+    }
+
+    /// Returns once somebody is inside the call that opens it.
+    fn somebody_waits(&self) {
+        // SAFETY: the event is open.
+        let told = unsafe { WaitForSingleObject(self.2.as_raw_handle(), LIMIT.as_millis() as u32) };
+        assert_eq!(told, WAIT_OBJECT_0, "nobody opens it");
+    }
+
+    fn lets_go(self) {
+        let Holder(file, overlapped, told) = self;
+        drop(file);
+        // SAFETY: the event is open; closing the file ended the request, which sets it.
+        unsafe { WaitForSingleObject(told.as_raw_handle(), LIMIT.as_millis() as u32) };
+        drop(overlapped);
+    }
+}
+
+/// What may be said of members that are suspended (platforms.md 16): they start nothing new. Not that no file changes any
+/// more: a call that the system had from them before ends when it can, here once another program lets go of the file.
+#[test]
+fn a_suspended_member_starts_nothing_new_but_what_the_system_had_from_it_may_still_end() {
+    let scratch = Scratch::new("suspend-inside");
+    let [kept, next] = ["kept", "next"].map(|name| scratch.0.join(name));
+    fs::write(&kept, "the text of the user").unwrap();
+    let holder = Holder::of(&kept);
+    let job = Job::new().unwrap();
+    // Empties the file and writes it anew, then writes another one.
+    let mut member = spawn_cmd(&format!("echo new>\"{}\"& echo.>\"{}\"", kept.display(), next.display()), CREATE_SUSPENDED);
+    job.adopt_suspended(&pinned(&member)).unwrap();
+    holder.somebody_waits();
+    let mut held = job.suspend_all().expect("it stands, inside its call");
+    assert_eq!(fs::metadata(&kept).unwrap().len(), 20, "nothing has come of it yet");
+    holder.lets_go();
+    assert!(until(LIMIT, || grown(&kept) == 0), "the call that it was in did not end: {} bytes", grown(&kept));
+    // As much of the same work as it has left, done by somebody who is not suspended.
+    let other = scratch.0.join("other");
+    assert!(spawn_cmd(&format!("echo new>\"{0}\"& echo.>\"{0}2\"", other.display()), 0).wait().unwrap().success());
+    assert!(grown(&other) > 0);
+    assert_eq!((grown(&kept), next.exists()), (0, false), "it went on");
+    held.resume().unwrap();
+    assert!(until(LIMIT, || next.exists()) && member.wait().unwrap().success());
+    assert_eq!(fs::read_to_string(&kept).unwrap().trim(), "new");
 }
 
 /// More members than the first buffer of the process id list holds (64).

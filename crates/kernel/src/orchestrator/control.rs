@@ -54,6 +54,10 @@ fn not_at_work(why: &str) -> ApiError {
     ApiError::conflict(why, Some("THREAD_NOT_RUNNING"))
 }
 
+/// Told in the terminal. Not that no file changes any more: what the member had handed to the system before may still end
+/// (platforms.md 16), and nothing tells for certain that there is no such thing.
+const PAUSED_LINE: &str = "线程已暂停：它不会再开始新的操作，暂停前已经交给系统的文件改动可能还会落完（暂停期间不计运行时限）";
+
 /// Pauses or resumes a member. `Ok` means that its processes are stopped (or run) now; the line in the
 /// terminal and the event that says so come after that. What could not be done is an error, and then the
 /// member is as it was.
@@ -66,7 +70,7 @@ async fn halt_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, pause
     let halted = tokio::task::spawn_blocking(move || if pause { pty.pause(&id) } else { pty.resume(&id) }).await;
     match halted.map_err(|e| ApiError::internal(format!("pausing a member: {e}")))? {
         pty::Halted::Done => {
-            let line = if pause { "线程已暂停（暂停期间不计运行时限）" } else { "线程已恢复运行" };
+            let line = if pause { PAUSED_LINE } else { "线程已恢复运行" };
             rt.append(state, &format!("\r\n[指挥官干预] {line}\r\n"));
             emit_thread(state, get_thread(state, &rt.thread_id).await);
             state.orchestrator.set_paused(thread["agentId"].as_str().unwrap_or_default(), pause);
@@ -779,7 +783,7 @@ mod tests {
         assert_eq!(told(&mut events), (vec![], String::new()));
         assert_eq!(act(&state, &tid, "pause").await.unwrap()["paused"], true);
         assert!(state.pty.is_paused(&tid));
-        assert_eq!(told(&mut events), (vec![true], "\r\n[指挥官干预] 线程已暂停（暂停期间不计运行时限）\r\n".into()));
+        assert_eq!(told(&mut events), (vec![true], format!("\r\n[指挥官干预] {PAUSED_LINE}\r\n")));
         // Again: it is so already.
         assert_eq!(act(&state, &tid, "pause").await.unwrap()["paused"], true);
         assert_eq!(told(&mut events), (vec![], String::new()));
@@ -814,7 +818,7 @@ mod tests {
 
     /// A pause stops the clock of the time limit: nothing but the request of a person may lead to one.
     #[test]
-    fn only_the_intervene_request_pauses_a_member() {
+    fn only_the_intervene_request_pauses_or_resumes_a_member() {
         fn sources(dir: &std::path::Path, found: &mut Vec<(String, String)>) {
             for entry in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
                 if entry.is_dir() {
@@ -834,6 +838,10 @@ mod tests {
             at.join(" ")
         };
         assert_eq!(naming("pty.pause("), "control.rs");
+        // Nor may anything else let a paused member go on (`nothing_but_the_request_for_it_resumes_a_member`).
+        assert_eq!(naming("pty.resume("), "control.rs");
+        assert_eq!(naming("contained.resume("), "pty.rs");
+        assert_eq!(files.iter().map(|(_, code)| code.matches("pty.resume(").count()).sum::<usize>(), 1, "in halt_member");
         assert_eq!(naming("control::intervene("), "run_routes.rs");
     }
 

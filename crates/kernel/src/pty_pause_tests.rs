@@ -303,6 +303,45 @@ async fn a_member_that_is_paused_beyond_its_limit_is_there_and_has_the_rest_of_i
     tokio::time::timeout(HANGS, followed).await.expect("over as well").unwrap();
 }
 
+/// Every pause counts, not the last one only.
+#[tokio::test]
+async fn a_member_that_was_paused_twice_has_the_rest_of_its_limit_after() {
+    let limit = Duration::from_secs(3600);
+    let m = member("pause-twice", Some(limit)).await;
+    for (pause, all) in [(limit * 3, limit * 3), (Duration::from_secs(1), limit * 3 + Duration::from_secs(1))] {
+        assert_eq!(m.manager.pause("pause-twice"), Halted::Done);
+        passes(pause).await;
+        assert_eq!(m.manager.resume("pause-twice"), Halted::Done);
+        let before = m.watched.0.pauses.borrow().before;
+        assert!(before >= all, "{before:?} of {all:?}");
+    }
+    m.runs().await;
+    assert!(m.watched.0.done.borrow().is_none(), "it had run for less than its limit");
+    passes(limit).await;
+    let exit = m.over().await;
+    assert!(exit.timed_out && exit.survivors.is_empty(), "{exit:?}");
+}
+
+/// Somebody else ended its process while it was paused, and its exit is not confirmed yet: the terminal is there, a paused
+/// member is not.
+#[tokio::test]
+async fn a_member_whose_process_was_ended_while_paused_is_not_called_paused() {
+    let check: CheckHook = Arc::new(|_| crate::containment::Check { confirmed: false, pids: vec![1] });
+    let (manager, seen, _, _) = tuned_manager(ConfirmTiming::DEFAULT, TestHooks { check: Some(check), ..Default::default() });
+    let (_, watched) = manager.create_watched(node("pause-left", "console.log('ready');setInterval(()=>{},1000)", &[])).unwrap();
+    assert!(wait_for_output(&seen, "pause-left", "ready").await, "{}", output(&seen, "pause-left"));
+    let leader = Tracked::take(&[watched.pid().unwrap()]);
+    assert_eq!(manager.pause("pause-left"), Halted::Done);
+    assert!(manager.is_paused("pause-left") && manager.paused_at("pause-left").is_some());
+    leader.end();
+    tokio::time::timeout(HANGS, watched.leader_exited()).await.expect("its process is over").expect("told");
+    assert!(manager.has("pause-left"), "the terminal is still there");
+    assert!(!manager.is_paused("pause-left"));
+    assert_eq!(manager.paused_at("pause-left"), None);
+    assert_eq!(manager.resume("pause-left"), Halted::Ended);
+    manager.abandon_all(Duration::from_secs(10)).await;
+}
+
 /// The time limit stops it, and it is given its time to leave: a pause would take that from it.
 #[tokio::test]
 async fn a_member_that_the_time_limit_stops_is_not_paused() {

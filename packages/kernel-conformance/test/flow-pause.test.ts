@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
-  assertDescendantDead, identityOf, kernelLogTail, policyFor, requestPlan, spawnedCalls, startFlowKernel, task, until, waitForProcessGone, type FlowKernel,
+  approveNextPlan, assertDescendantDead, GOAL, grantTestCommand, identityOf, kernelLogTail, policyFor, requestPlan, spawnedCalls, startFlowKernel, task, until, waitForDelivery,
+  waitForProcessGone, type FlowKernel,
 } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 
@@ -118,6 +119,80 @@ describe('pausing a worker', () => {
     const odd = await w.act('freeze');
     assert.deepEqual([odd.status, odd.body.code], [400, 'INVALID_INTERVENE']);
     assert.deepEqual(w.ev.invalid.map(e => e.message), []);
+  });
+
+  // Whatever goes on beside it: another card approved, its task given back by the review and worked on anew, that new worker
+  // paused and resumed, its run merged, a scheduled task posted. The pause ends with the request for this very worker only.
+  it('a paused worker stays so while another card is approved, given back, merged, and a scheduled task runs', { timeout: 300_000 }, async t => {
+    const goesOn = other(t);
+    const k = await startFlowKernel(t, {
+      script: { plan: { tasks: [task('first', 'src/first.ts')] }, workers: [{ match: '[执行单] first ', write: { 'src/first.ts': 'export const first = 1;\n' } }] },
+    });
+    const ev: EventSocket<any> = await k.ws<any>();
+    const sid = (await k.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
+    assert.equal((await k.api<any>('PUT /api/routing-policy', { body: { ...policyFor(k.workspace), workerConcurrency: 3 } })).status, 200);
+    await grantTestCommand(k, ev, sid);
+    const halted = { match: '[执行单] halted ', spawn: [{ name: 'beside', kind: 'same-group' as const, writeEveryMs: 50 }], hang: true };
+    k.setScript({ plan: { tasks: [task('halted', 'src/halted.ts')] }, workers: [halted] });
+    const act = (id: string, action: string, input?: string) => k.api<any>('POST /api/threads/{id}/intervene', { params: { id }, body: { action, ...(input === undefined ? {} : { input }) } });
+    const hangs = (n: number) => until(() => k.calls().filter(c => c.event === 'hang').length >= n, `worker ${n} waits` + kernelLogTail(k), 90_000);
+    const atWork = async (file: string) => (await ev.waitFor('THREAD_UPDATED', e => e.thread.title === '写入 ' + file && e.thread.status === 'RUNNING' && e.thread.memberRun, 60_000)).thread;
+
+    await approveNextPlan(k, ev, sid);
+    await hangs(1);
+    const probe = await until(() => spawnedCalls(k, 'beside').at(-1), 'what the worker started');
+    await until(() => size(probe.probeFile) > 0, 'it writes');
+    const own = await atWork('src/halted.ts');
+    const since = (await act(own.id, 'pause')).body.thread.pausedAt;
+    assert.ok(since > 0);
+    await goesOn(3);
+    const at = size(probe.probeFile);
+    /** The same pause as at first, not another one. */
+    const stands = async (after: string) => {
+      const { threads } = (await k.api<any>('GET /api/sessions/{id}', { params: { id: sid } })).body.session;
+      const now = threads.find((x: any) => x.id === own.id);
+      assert.deepEqual([now.paused, now.pausedAt, now.memberRun], [true, since, own.memberRun], `after ${after}` + kernelLogTail(k));
+      await goesOn(20);
+      assert.equal(size(probe.probeFile), at, `it went on after ${after}` + kernelLogTail(k));
+    };
+    await stands('the pause');
+
+    const made = await k.api<any>('POST /api/sessions', { body: { title: '另一张卡', workspacePath: k.workspace } });
+    const beside: string = made.body.session.session.id;
+    k.setScript({
+      plan: { tasks: [task('again', 'src/again.ts')] },
+      review: { verdicts: ['NEEDS_REWORK', 'PASS'] },
+      workers: [halted, {
+        match: '[执行单] again ',
+        attempts: [{ write: { 'src/again.ts': 'export const again = 1;\n' } }, { write: { 'src/again.ts': 'export const again = 2;\n' }, hang: true, leaveAt: '收工' }],
+      }],
+    });
+    const runId = await approveNextPlan(k, ev, beside);
+    await stands('another card was approved');
+    // Given back by the review: the task has a new worker, which is not paused, and can be.
+    await hangs(2);
+    const anew = await atWork('src/again.ts');
+    assert.ok(!anew.paused && anew.attempt > 1, JSON.stringify(anew));
+    await stands('another task was given back');
+    assert.equal((await act(anew.id, 'pause')).body.thread.paused, true);
+    await stands('another member was paused');
+    assert.ok(!('paused' in (await act(anew.id, 'resume')).body.thread));
+    await stands('another member was resumed');
+    assert.equal((await act(anew.id, 'input', '收工')).status, 200);
+    await waitForDelivery(k, beside, runId, ['MERGED'], 120_000);
+    await stands('another run was merged');
+
+    const set = await k.api<any>('POST /api/sessions/{id}/schedules', { params: { id: beside }, body: { name: '早会', content: GOAL, spec: { kind: 'daily', time: '09:00' }, costAck: true } });
+    assert.equal(set.status, 201, JSON.stringify(set.body));
+    const ran = await k.api<any>('POST /api/schedules/{id}/run', { params: { id: set.body.schedule.id } });
+    assert.deepEqual([ran.status, ran.body.run.status], [200, 'posted'], JSON.stringify(ran.body));
+    await stands('a scheduled task ran');
+
+    assert.ok(!('paused' in (await act(own.id, 'resume')).body.thread));
+    await until(() => size(probe.probeFile) > at, 'it goes on once it is resumed', 60_000);
+    assert.equal((await act(own.id, 'abort')).status, 200);
+    await waitForProcessGone(identityOf(probe), 'what it started, after its end', 60_000);
+    assert.deepEqual(ev.invalid.map(e => e.message), []);
   });
 
   it('全部停止 ends a paused worker as it stands', { timeout: 180_000 }, async t => {

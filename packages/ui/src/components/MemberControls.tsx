@@ -82,7 +82,7 @@ export const PausedNote: React.FC<{ since?: number }> = ({ since }) => {
         {since !== undefined && (
           <span role="timer" aria-live="off" data-testid="member-paused-for" className="font-medium font-mono-tabular text-ao-primary"> {clockSince(since, now)}</span>
         )}
-        。它和它启动的程序都停着。现在发给它的话，恢复后才会读到；停着的时间不算进运行时限。
+        。它和它启动的程序都停着。它们不会再开始新的操作；暂停前已经交给系统的文件改动，可能还会落完。现在发给它的话，恢复后才会读到；停着的时间不算进运行时限。
       </p>
     </div>
   );
