@@ -145,11 +145,12 @@ fn half_way(dir: &Path) {
     std::fs::write(dir.join(".git/index.lock"), "").unwrap();
 }
 
-/// What has to be said of a folder between two versions, and what must not.
-fn assert_half(told: &str, branch: &str) {
-    for part in ["a.txt", "b.slow", "原来的内容都在 git 里", "index.lock", "恢复到上一次提交", "先另存一份", branch] {
+/// What has to be said of a folder between two versions, and what must not. `locked`: Git's lock is there.
+fn assert_half(told: &str, branch: &str, locked: bool) {
+    for part in ["a.txt", "b.slow", "原来的内容都在 git 里", "恢复到上一次提交", "先另存一份", branch] {
         assert!(told.contains(part), "{part} missing: {told}");
     }
+    assert_eq!(told.contains("index.lock"), locked, "{told}");
     for wrong in ["草稿", "uncommitted", "已恢复", "保持原样", "c.txt"] {
         assert!(!told.contains(wrong), "{wrong}: {told}");
     }
@@ -165,18 +166,49 @@ async fn a_merge_that_runs_out_of_time_in_the_middle_says_what_it_left() {
     std::fs::write(&hang, "").unwrap();
     p.run.merge_within(Duration::from_secs(15));
     let merge = p.run.merge(&p.sha).await;
+    // Windows ends git at once and its lock stays. Elsewhere git is asked to end first, and takes its lock away.
+    let lock = p.dir.join(".git/index.lock");
+    let locked = lock.exists();
+    assert!(locked || cfg!(unix), "{merge:?}");
     assert!(p.dir.join(".git").join("hang.reached").exists(), "git never got to the file that hangs: {merge:?}");
     std::fs::remove_file(&hang).unwrap();
     assert_eq!((p.head().await, p.read("a.txt").as_deref(), p.read("c.txt").as_deref()), (p.first.clone(), Some("new\n"), Some("old\n")));
     let Merge::Half(told) = merge else { panic!("{merge:?}") };
-    assert_half(&told, &p.run.candidate_branch);
+    assert_half(&told, &p.run.candidate_branch, locked);
     assert!(told.contains("git 没有及时回应"), "{told}");
     // Exactly what it says to do, and the result can be merged.
-    std::fs::remove_file(p.dir.join(".git/index.lock")).unwrap();
+    if locked {
+        std::fs::remove_file(&lock).unwrap();
+    }
     p.git(&["reset", "-q", "--hard"]).await;
     p.git(&["clean", "-fdq"]).await;
     assert_eq!(p.run.merge(&p.sha).await, Merge::Merged { cut: None, aside: String::new() });
     assert!(OURS.iter().all(|f| p.read(f).as_deref() == Some("new\n")));
+    p.end().await;
+}
+
+// The same on every system, whichever way git is ended there.
+#[tokio::test]
+async fn the_lock_of_a_merge_cut_off_half_way_is_named_when_it_is_there_and_only_then() {
+    let p = Project::new("land-lock").await;
+    for locked in [true, false] {
+        let lock = p.dir.join(".git/index.lock");
+        let silence = cut_off(&p.dir, move |dir| {
+            half_way(dir);
+            if !locked {
+                std::fs::remove_file(dir.join(".git/index.lock")).unwrap();
+            }
+        });
+        let merge = p.run.merge(&p.sha).await;
+        drop(silence);
+        let Merge::Half(told) = &merge else { panic!("{merge:?}") };
+        assert_eq!(lock.exists(), locked);
+        assert_half(told, &p.run.candidate_branch, locked);
+        if locked {
+            std::fs::remove_file(&lock).unwrap();
+        }
+        p.git(&["reset", "-q", "--hard"]).await;
+    }
     p.end().await;
 }
 
