@@ -21,7 +21,7 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import type { WorldCatalog, WorldCatalogItem } from '@agent-office/shared';
-import { localDay, type LocalDay } from '@agent-office/shared/world-season';
+import { localDay, type LocalDay } from '../packages/shared/src/world-season.ts';
 import { createFixtureWorld, type FixtureSalary } from '../packages/ui/src/world/fixture.ts';
 
 const agents = (process.argv[2] ?? 'claude,codex,gemini').split(',').filter(Boolean);
