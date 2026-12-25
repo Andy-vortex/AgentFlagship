@@ -119,6 +119,20 @@ async fn a_folder_that_goes_while_the_copy_is_looked_through_stops_nothing() {
     });
     looked.unwrap();
     assert!(met);
+    // A folder in it that is there but cannot be read is not one that is gone.
+    let shut = git_dir.join("worktrees").join("shut");
+    fs::create_dir_all(&shut).unwrap();
+    for shut in [shut, git_dir.join("refs")] {
+        let mut met = false;
+        let looked = area.free_of_links_by(&mut |dir| {
+            if dir == shut {
+                met = true;
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            fs::read_dir(dir)
+        });
+        assert!(met && looked.is_err(), "{}", shut.display());
+    }
     // The copy itself, and any other trouble, still counts.
     for lost in [area.mirror(), git_dir] {
         let kind = if lost.ends_with(".git") { io::ErrorKind::NotFound } else { io::ErrorKind::PermissionDenied };
