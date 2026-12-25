@@ -179,12 +179,8 @@ test('another shirt is another colour and the same geometry; another hat leaves 
   const before = read;
   p.one.update(p.group);
   assert.notEqual(p.one.mesh.geometry, geometry);
+  assert.equal(read, before, 'the body was read again');
   assertSamePlaces(p, 'a crown');
-  // Two readings are assertSamePlaces' own.
-  assert.ok(read - before <= 2 + corners(p.body.geometry), 'the body was read again');
-  const again = read;
-  p.one.update(p.group);
-  assert.equal(read, again);
   undress();
   p.one.dispose();
 });
@@ -300,6 +296,11 @@ test('Person.tsx puts the person together at the end of every frame, after the t
   const source = readFileSync(new URL('../../src/office3d/scene/Person.tsx', import.meta.url), 'utf8');
   const frame = source.slice(source.indexOf('useFrame((_, rawDelta)'), source.indexOf('const handleClick'));
   assert.ok(frame.indexOf('rig.one?.update(g)') > frame.indexOf('keepHeld(item'));
+  // The zone that is clicked goes where the group goes, as the one mesh does.
+  const start = source.indexOf('<group ref={group}');
+  const drawn = source.slice(start, source.indexOf('</group>', start));
+  assert.ok(drawn.includes("name={'hit:' + id}") && drawn.includes('object={rig.holder}') && drawn.includes('onClick={handleClick}'));
+  assert.match(frame, /g\.position\.set\(s\.pos\.x, s\.y, s\.pos\.z\)/);
   assert.match(source, /one: OnePerson\.of\(root\)/);
   assert.match(source, /rig\.one\?\.dispose\(\)/);
 });
