@@ -75,7 +75,9 @@ test('the integration branches and pull requests get an Intel Mac, other branche
 
 test('only the job macos looks at the branch, and what it does is unchanged', () => {
   for (const [name, text] of jobs) {
-    if (name !== 'macos') assert.doesNotMatch(text.replace(/^ *#.*\n/gm, ''), /github\.(ref|event_name|head_ref|base_ref)|^ {4}if:/m, name);
+    // Except for saving the debug build cache, which scripts/ci-cache.test.mjs holds to its branches.
+    const checks = text.replace(/^ *#.*\n/gm, '').replace(/^ {6}- name: (Leave our own crates out of|Save) the build cache\n {8}if: .+\n/gm, '');
+    if (name !== 'macos') assert.doesNotMatch(checks, /github\.(ref|event_name|head_ref|base_ref)|^ {4}if:/m, name);
   }
   // The whole job, byte for byte, without its condition and the comment above it. Its result on the
   // integration branches is the acceptance record: change this value only with a deliberate change of the job.
@@ -95,10 +97,11 @@ test('each phase runs every step that the job of its name has for macOS, in the 
   };
   const what = s => ({
     run: s.run?.replace('${{ matrix.shard }}', '1/1').trimEnd(), shell: s.shell,
-    uses: s.uses?.replace('actions/cache/restore@', 'actions/cache@'), with: s.with?.replace('${{ matrix.os }}', MAC).trimEnd(),
+    uses: s.uses?.replace('actions/cache/restore@', 'actions/cache@'), // The job macos still saves its debug cache whole, under the name from before.
+    with: s.with?.replace('${{ matrix.os }}', MAC).replace('key: rust-debug-v2-', 'key: rust-debug-').trimEnd(),
   });
   PHASES.forEach(([job], i) => {
-    const wanted = steps(job).filter(s => {
+    const wanted = steps(job).filter(s => !/ the build cache$/.test(s.name ?? '')).filter(s => {
       assert.ok(String(s.if) in runsOnMac, `${job}: does a step with this condition run on macOS? ${s.if}`);
       return runsOnMac[s.if] && !shared.includes(action(s)) && !s.run?.includes('rustup toolchain install');
     });
