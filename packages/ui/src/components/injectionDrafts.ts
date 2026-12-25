@@ -192,7 +192,7 @@ export async function sendInjection(key: string, threadId: string, asked?: Act) 
     const { offer, enter } = injectionWords(text, past, run);
     // What was known when the button was drawn may be over by now.
     act = asked ? (isSame(asked, offer) ? asked : null) : enter;
-    if (!act) return say(key, { id: past[past.length - 1].id, thread: threadId, text, past, late: false }, { earlier: otherWords(draft.earlier, text) });
+    if (!act) return say(key, { id: past[past.length - 1].id, thread: threadId, text, past, late: false }, { earlier: draft.earlier?.text === text ? null : draft.earlier });
   } else if (asked) return;
   takeBack(key, text);
   const id = ++ids;
@@ -254,7 +254,7 @@ function arrived(key: string, one: Sent) {
     const taken = draft.sending.id;
     if (over) {
       // The member as it runs now has not got it: the words stay, to be sent anew.
-      say(key, { ...note, id: taken }, { sending: null, slow: false, taken, lines: [...others, line], earlier: otherWords(draft.earlier, one.text) });
+      say(key, { ...note, id: taken }, { sending: null, slow: false, taken, lines: [...others, line] });
       return sayInBar(key, { ...note, id: taken });
     }
     // What is cleared is what was sent: the field could not be written in. An earlier line that arrived too is still told.
@@ -267,7 +267,8 @@ function arrived(key: string, one: Sent) {
     else takeBack(key, one.text);
     return;
   }
-  // The same words are on their way under another number: that answer will tell, and what is known by then.
+  // The same words are on their way under another number: that answer will tell, and what is known by then. Told now, this
+  // would stand beside it.
   if (draft.sending?.text === one.text) return change(key, { lines: [...others, line] });
   // Under another number it is open: that one has to know it.
   const lines = isWaiting(line) || !isDone(past, run) ? [...others, line] : others;
@@ -276,14 +277,11 @@ function arrived(key: string, one: Sent) {
   tellLate(key, note, { lines, text });
 }
 
-/** What is told of a line takes back what was told of it before. */
-const otherWords = (earlier: Note | null, text: string) => (earlier?.text === text ? null : earlier);
-
 /** Beside what is told about other words, not in its place. */
 function tellLate(key: string, note: Note, to: Partial<InjectionDraft>) {
   const draft = now(key);
   if (draft.sending || (draft.note && draft.note.text !== note.text)) change(key, { earlier: note, ...to });
-  else say(key, note, { earlier: otherWords(draft.earlier, note.text), ...to });
+  else say(key, note, { earlier: draft.earlier?.text === note.text ? null : draft.earlier, ...to });
   sayInBar(key, note);
 }
 
@@ -297,6 +295,6 @@ function tell(key: string, one: Sent, outcome: Ended, waited: boolean) {
   if (!waited && draft.sending?.text === one.text) return change(key, { lines });
   const note: Note = { id: one.id, thread: threadOf(key), text: one.text, past: known(line), late: !waited };
   if (!waited) return tellLate(key, note, { lines });
-  say(key, note, { sending: null, slow: false, lines, earlier: otherWords(draft.earlier, one.text) });
+  say(key, note, { sending: null, slow: false, lines });
   sayInBar(key, note);
 }
