@@ -127,6 +127,19 @@ describe('a turn a scheduled task begins', { skip }, () => {
     await events.waitFor('SCHEDULE_RUN_ADDED', e => e.run.id === run.id && e.run.reasonCode === 'turn_failed');
   });
 
+  it('that the user stops while it is planned sends nobody, and the run says why', { timeout: 120_000 }, async t => {
+    const kernel = await startFlowKernel(t, { script: { plan: { hang: true } } });
+    const events = await kernel.ws<any>();
+    const sessionId = await session(kernel);
+    const turn = await begin(kernel, sessionId);
+    await planning(kernel);
+    assert.equal((await kernel.api<any>('POST /api/sessions/{id}/stop-all', { params: { id: sessionId } })).status, 200);
+    const { run } = await events.waitFor('SCHEDULE_RUN_ADDED', e => e.run.id === turn.run.id && e.run.reasonCode, 20_000);
+    assert.deepEqual([run.status, run.reasonCode, run.reason], ['posted', 'turn_failed', '已经发出，但主控没能完成规划：规划已取消。请到会话里重新发送。']);
+    const after = await detail(kernel, sessionId);
+    assert.deepEqual([after.threads, after.messages.filter((m: any) => m.planPayload), workers(kernel)], [[], [], 0]);
+  });
+
   it('is told to the supervisor as a scheduled one; what nobody can see is refused by name', { timeout: 300_000 }, async t => {
     const folder = mkdtempSync(path.join(os.tmpdir(), 'af-conformance-prompts-'));
     t.after(() => rmSync(folder, { recursive: true, force: true }));

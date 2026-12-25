@@ -9,6 +9,7 @@ use super::super::local_publish_tests::{RUN, contents, worked};
 use super::super::local_run_tests::{Fixture, proposal, task};
 use super::super::plan_revise::{CardRequest, revise};
 use super::super::plans::{UserRequest, propose};
+use super::super::stopping::{Asked, NOT_STARTED, on_behalf};
 use super::super::{batch_review, chat, direct, recovery, recovery_ops};
 use super::*;
 use crate::db;
@@ -160,6 +161,23 @@ async fn a_scheduled_message_only_ever_plans() {
     }
     assert_eq!(f.plan("plan_a").await["status"], "PENDING");
     assert!(f.state.orchestrator.registry().all().is_empty());
+    f.end().await;
+}
+
+// A stop that came after somebody was asked for and before the work began: nobody is sent, and the plan
+// goes on waiting for the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_in_a_scheduled_turn_leaves_the_plan_waiting() {
+    let f = scheduled_turn("turn-stopped").await;
+    f.card("plan_s", json!({})).await;
+    let asked = Asked::now(&f.state, &f.session);
+    f.state.orchestrator.registry().stops.stop(&f.session);
+    let refused = on_behalf(asked.clone(), f.approve("plan_s")).await.unwrap_err();
+    assert_eq!(refused, NOT_STARTED);
+    let refused = on_behalf(asked, dispatch_worker(&f.state, &work(), &f.session)).await.unwrap_err();
+    assert_eq!(refused.code, Some(NEEDS_APPROVAL), "who may be sent is asked before the stop is");
+    assert_eq!(f.plan("plan_s").await["status"], "PENDING");
+    assert!(waits(&f).await && f.state.orchestrator.registry().all().is_empty());
     f.end().await;
 }
 
