@@ -49,8 +49,9 @@ fn stand_in_kernel_entry() {
         Some("init_process") => {
             use std::os::windows::process::CommandExt;
             crate::containment::init_process();
-            let child = child().creation_flags(contain::windows::CREATE_NO_WINDOW | contain::windows::CREATE_SUSPENDED).spawn().unwrap();
+            let mut child = child().creation_flags(contain::windows::CREATE_NO_WINDOW | contain::windows::CREATE_SUSPENDED).spawn().unwrap();
             hold_after_creation(child.id());
+            let _ = child.wait();
         }
         other => panic!("unknown way {other:?}"),
     }
