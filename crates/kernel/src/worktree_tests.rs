@@ -82,6 +82,25 @@ async fn a_thread_gets_its_own_branch_and_folder_and_cleanup_removes_both() {
 }
 
 #[tokio::test]
+async fn a_work_tree_git_did_not_make_is_never_the_users_folder_instead() {
+    use answers::staged::{self, ENDS, asked_in, stage};
+    let ws = repo("wt-not-made").await;
+    let data = test_dir("wt-not-made-data");
+    let worktrees = private(&data);
+    let (db, _db_dir) = db("wt-not-made-db");
+    for (end, ended, ..) in ENDS {
+        for base in [None, Some("HEAD")] {
+            let _silence = stage(staged::end(end), asked_in(&ws, &["worktree", "add"]));
+            let got = worktrees.prepare(&db, &ws, "s1", "t1", base).await;
+            let why = got.expect_err("a folder was handed out");
+            let silent = matches!(&why, WorktreeError::NoAnswer(no) if no.ended == ended);
+            assert!(silent || matches!(why, WorktreeError::Create(_)), "{end}: {why:?}");
+        }
+    }
+    db.close();
+}
+
+#[tokio::test]
 async fn unsafe_ids_paths_and_bases_are_refused() {
     let ws = repo("wt-repo2").await;
     let data_dir = test_dir("wt-data2");
@@ -732,19 +751,17 @@ async fn prepare_handles_non_git_workspaces_explicit_base_and_invalid_list_ids()
     let worktrees = private(&data);
     let (db, _db_dir) = db("wt-nongit-db");
 
-    // Existing non-git workspace: falls back to workspace itself without creating a worktree.
+    // Nothing to start from: no folder is handed out, neither the user's own nor an empty one.
     let plain = test_dir("wt-plain");
-    let ctx = worktrees.prepare(&db, &plain, "s1", "t1", None).await.unwrap();
-    assert!(!ctx.is_git_worktree);
-    assert_eq!(ctx.execution_path, plain.to_path_buf());
-    assert_eq!(ctx.branch_name, None);
-
-    // Non-existent workspace: creates a thread folder under worktrees base.
+    let unborn = test_dir("wt-unborn");
+    assert!(git(&unborn, &["init", "-q"]).await.ok);
     let missing = data.join("does-not-exist");
-    let created = worktrees.prepare(&db, &missing, "s1", "t_missing", None).await.unwrap();
-    assert!(!created.is_git_worktree);
-    assert_eq!(created.execution_path, worktrees.base().join("s1").join("t_missing"));
-    assert!(created.execution_path.is_dir());
+    for workspace in [plain.to_path_buf(), unborn.to_path_buf(), missing] {
+        let refused = worktrees.prepare(&db, &workspace, "s1", "t1", None).await.unwrap_err();
+        assert_eq!(refused, WorktreeError::NotGit, "{}", workspace.display());
+        assert!(refused.to_string().contains("没有动你的文件夹"), "{refused}");
+    }
+    assert!(!worktrees.base().join("s1").exists());
 
     // Explicit base ref on non-git workspace returns NotGit.
     assert_eq!(worktrees.prepare(&db, &plain, "s1", "t2", Some("HEAD")).await, Err(WorktreeError::NotGit));

@@ -76,6 +76,28 @@ async fn assert_nothing_started(f: &Fixture, plan: &str) {
 
 // ---- 1: the facts of an approval ----
 
+// Git's own "no" about a project it could not read: the approval is not used up for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_git_cannot_read_leaves_the_approval_to_be_given_again() {
+    let (f, dir) = on_git("damaged-approve").await;
+    f.card("plan_a", json!({})).await;
+    let branch = dir.join(".git/refs/heads/main");
+    let whole = std::fs::read(&branch).unwrap();
+    for damage in [String::new(), "0".repeat(40) + "\n", "nonsense\n".into()] {
+        std::fs::write(&branch, &damage).unwrap();
+        let refused = f.approve("plan_a").await.expect_err("approved without the state of the project");
+        assert!(!refused.contains("还没有任何提交"), "{damage:?}: {refused}");
+        for part in ["没有开始", "项目没有任何改动", "方案还在", "请在方案卡片上点批准"] {
+            assert!(refused.contains(part), "{damage:?}: {part} missing: {refused}");
+        }
+        assert_nothing_started(&f, "plan_a").await;
+    }
+    std::fs::write(&branch, whole).unwrap();
+    f.approve("plan_a").await.unwrap();
+    assert_eq!(f.run("run_plan_a").await.unwrap()["phase"], "RUNNING");
+    f.end().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approval_without_an_answer_records_and_starts_nothing_and_can_be_given_again() {
     let (f, dir) = on_git("silent-approve").await;
@@ -84,6 +106,7 @@ async fn an_approval_without_an_answer_records_and_starts_nothing_and_can_be_giv
         (End::TimedOut, "没能在时限内核对项目的当前状态"),
         (End::Stopped, "程序正在退出"),
         (End::NotFound, "没有找到 git"),
+        (End::Unreadable, "没能确认 git 在不在（读不了文件夹 /shut）"),
         (End::NotStarted, "git 没能正常运行"),
     ];
     for (end, why) in ends {
@@ -508,7 +531,7 @@ async fn a_member_gets_its_own_folder_or_none_when_git_is_silent() {
     // The real "no" is still one.
     let plain = test_dir("silent-tree-plain");
     assert_eq!(trees.prepare(&db, &plain, "s1", "t2", Some(&head)).await, Err(WorktreeError::NotGit));
-    assert_eq!(trees.prepare(&db, &plain, "s1", "t2", None).await.unwrap().execution_path, plain.to_path_buf());
+    assert_eq!(trees.prepare(&db, &plain, "s1", "t2", None).await, Err(WorktreeError::NotGit));
     db.close();
 }
 

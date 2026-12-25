@@ -18,6 +18,8 @@ pub enum End {
     Stopped,
     /// No such program on this computer.
     NotFound,
+    /// None was found, and a folder where it could be cannot be read.
+    Unreadable,
     /// The program is there and the system refused to start it.
     NotStarted,
 }
@@ -82,6 +84,7 @@ pub(super) fn ending(spec: &Spec) -> Option<Result<Arc<Finished>, SpawnError>> {
         End::TimedOut => Ok(Arc::new(Finished { timed_out: true, ..Finished::default() })),
         End::Stopped => Ok(Arc::new(Finished { stopped: true, ..Finished::default() })),
         End::NotFound => Err(SpawnError::Resolve(ResolveError::NotFound(spec.program.clone()))),
+        End::Unreadable => Err(SpawnError::Resolve(ResolveError::Unreadable { name: spec.program.clone(), folder: "/shut".into() })),
         End::NotStarted => Err(SpawnError::Start(std::io::Error::other("refused"))),
     })
 }

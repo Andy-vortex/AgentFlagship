@@ -16,9 +16,10 @@ use crate::worktree::{Worktrees, started};
 
 type Questions = BTreeSet<(PathBuf, String)>;
 
-const STANDING: &str = "-c core.warnAmbiguousRefs=false rev-parse --path-format=absolute --git-common-dir HEAD --symbolic-full-name HEAD";
+const STANDING: &str = "rev-parse --path-format=absolute --git-common-dir HEAD --symbolic-full-name HEAD";
 const LIST: &str = "worktree list --porcelain -z";
-const STATUS: &str = "--no-optional-locks status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none";
+const STATUS: &str =
+    "--no-optional-locks status --porcelain=v1 -z --branch --no-ahead-behind --untracked-files=all --ignore-submodules=none";
 const COMMIT: &str = "rev-parse --verify --end-of-options ";
 
 /// What the commands asked, one entry per fact, however many facts one command answered.
@@ -132,7 +133,7 @@ async fn a_look_at_an_interrupted_run_asks_each_question_once_and_leaves_none_ou
 
     let (ws, candidate, attempt) = (&r.f.workspace, &r.candidate, &r.attempt);
     let (base, sha) = (r.f.baseline.as_str(), r.run["candidateSha"].as_str().unwrap());
-    let ancestor = |a: &str, b: &str| format!("rev-list --max-count=1 {a} ^{b} --");
+    let ancestor = |a: &str, b: &str| format!("rev-list --count --max-count=1 {a} ^{b} --");
     let diff = "diff --no-ext-diff --no-textconv --name-only -z --no-renames --ignore-submodules=none";
     let mut expected = Questions::new();
     for (folder, more) in [

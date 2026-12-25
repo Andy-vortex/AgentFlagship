@@ -237,6 +237,12 @@ async fn a_silent_git_is_not_a_missing_one() {
         (End::TimedOut, "noAnswer", "GIT_NOT_RESPONDING", "git 没有及时回应，这次没有开始，你的文件夹没有改动，请再试一次"),
         (End::NotStarted, "noAnswer", "GIT_NOT_RESPONDING", "git 没能正常运行，这次没有开始，你的文件夹没有改动，请再试一次"),
         (End::Stopped, "noAnswer", "GIT_NOT_RESPONDING", "程序正在退出，没有等到 git 的结果，这次没有开始，你的文件夹没有改动，请再试一次"),
+        (
+            End::Unreadable,
+            "noAnswer",
+            "GIT_NOT_RESPONDING",
+            "没能确认 git 在不在（读不了文件夹 /shut），这次没有开始，你的文件夹没有改动，请再试一次",
+        ),
         (End::NotFound, "missing", "GIT_MISSING", "需要先安装 Git（2.31 或更新）才能导入或刷新本地文件夹"),
     ];
     for (end, state, error, told) in cases {

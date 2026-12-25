@@ -305,6 +305,45 @@ async fn a_merge_nobody_can_ask_about_is_neither_merged_nor_refused() {
     p.end().await;
 }
 
+// It was not begun, and whether an earlier one was carried out cannot be asked: "not merged" is not known.
+#[tokio::test]
+async fn a_merge_not_begun_is_not_refused_when_the_branch_cannot_be_asked() {
+    let p = Project::new("land-before").await;
+    std::fs::write(p.dir.join("z.txt"), "the user's\n").unwrap();
+    assert!(matches!(p.run.merge(&p.sha).await, Merge::Refused { looked: false, .. }));
+    for (end, ..) in ENDS {
+        let silence = stage(staged::end(end), asked_in(&p.dir, &["for-each-ref"]));
+        let merge = p.run.merge(&p.sha).await;
+        drop(silence);
+        let Merge::Unknown { why, begun: false } = &merge else { panic!("{end}: {merge:?}") };
+        assert!(why.contains("这次合入还没有开始") && !why.contains("没有合入"), "{end}: {why}");
+        assert_eq!(p.head().await, p.first);
+    }
+    p.end().await;
+}
+
+// The user's settings make Git warn at every command: the whole way goes as ever.
+#[tokio::test]
+async fn a_git_that_always_warns_is_worked_with_as_ever() {
+    let p = Project::new("land-warns").await;
+    p.git(&["config", "core.fsyncMethod", "no-such-method"]).await;
+    let warned = crate::worktree::git(&p.dir, &["status", "--porcelain"]).await;
+    assert!(warned.ok && warned.stderr.contains("fsyncMethod"), "{warned:?}");
+    let run = RunIntegration::open(&p.dir, "run_w").await.unwrap();
+    let child = Worktrees::new(&p._data).prepare(&p.db, &p.dir, "s1", "t2", Some(&p.first)).await.unwrap();
+    std::fs::write(child.execution_path.join("a.txt"), "warned\n").unwrap();
+    let sha = run.stage(&child, &p.first, Some(&["a.txt".into()]), None).await.unwrap().sha;
+    run.assert_ready().await.unwrap();
+    let base = p.base();
+    let refused = verify_landing(&base, &sha).await.unwrap_err().to_string();
+    assert_eq!(refused, "目标仍在基线，请先手动快进到候选提交。");
+    assert_eq!(run.publish(&sha).await, (true, None));
+    assert_eq!(verify_landing(&base, &sha).await.unwrap().told(), "");
+    assert_eq!(p.judged("another one is in").await, "not in");
+    run.close(false).await.unwrap();
+    p.end().await;
+}
+
 fn hooked(hook: &Path, script: &str) {
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
     std::fs::write(hook, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -732,7 +771,9 @@ fn assert_never_a_draft(told: &str) {
 // The click was not told whether it was merged; the run keeps that it was begun, whatever is asked later.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merge_that_was_begun_is_kept_with_the_run_through_every_silence() {
-    for (label, lock) in [("left-index", "index.lock"), ("left-head", "HEAD.lock"), ("left-ref", "refs/heads/main.lock")] {
+    for (label, lock) in
+        [("left-index", "index.lock"), ("left-head", "HEAD.lock"), ("left-orig", "ORIG_HEAD.lock"), ("left-ref", "refs/heads/main.lock")]
+    {
         let (f, dir, sha) = delivered(label).await;
         let half = half_file(lock);
         let (merge, asked, at, begun) =

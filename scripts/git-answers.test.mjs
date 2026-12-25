@@ -36,15 +36,27 @@ const ACTIONS = [
   { file: 'orchestrator/preflight.rs', has: 'process::git::spec(', why: 'clones the candidate for its dependencies; a failure stops the preparation' },
 ];
 
+/** Where the module reads an exit code itself; everything else goes through `printed` and `heard`. */
+const CODES = [
+  { file: 'worktree.rs', has: 'd.code.is_none()', why: 'no exit code: it did not come to its own end' },
+  { file: 'worktree.rs', has: 'done.code.filter(', why: 'kept only of a Git that came to its own end' },
+  { file: 'worktree.rs', has: 'done.code, done.stderr', why: '`run_setup_commands`: told in a note of the work tree, about a command of the user\'s' },
+  { file: 'worktree_answers.rs', has: 'out.stdout.len() > most', why: '`patch`: 0, and the text was too long to be kept' },
+  { file: 'worktree_answers.rs', has: '!out.stdout.is_empty()', why: '`patch_of`: 0, and the text was cut' },
+];
+
 /** Places that go on without an answer. Each says why nothing false is concluded. */
 const LOOSE = [
   { file: 'orchestrator/coverage.rs', has: '.sizes(', why: 'the inventory stays unreadable, which never authorizes a merge' },
+  { file: 'orchestrator/delivery.rs', has: 'Err(GitError::NoAnswer(_)) => return Target::Unknown', why: '"not known" is what is shown' },
   { file: 'orchestrator/delivery.rs', has: 'Err(_) => return Target::Unknown', why: '`holds` has no other error than no answer, and "not known" is what is shown' },
   { file: 'orchestrator/git_landing.rs', has: 'paths_now(answers', why: 'only a remark beside "merged": without an answer it is left out, and nothing is said in its place' },
   { file: 'orchestrator/git_landing.rs', has: 'Err(_) => None', why: '`edited: None` is told as "could not be looked at"' },
+  { file: 'orchestrator/git_landing.rs', has: 'Err(NoAnswer { .. })', why: 'the merge is known to be in; that the branch could not be looked at is said beside it' },
   { file: 'orchestrator/receipt.rs', has: 'collect_files(', why: 'the silence is kept beside the empty list and fails the work' },
   { file: 'orchestrator/recovery.rs', has: '旧工作树不可核对', why: 'the row stays blocked and says that it could not be looked at' },
   { file: 'local/work.rs', has: '这个文件夹正在导入', why: 'the turn was waited for too long, nothing was asked; the planning says that it goes on with the copy as it is' },
+  { file: 'worktree_answers.rs', has: '"--git-dir"', why: '`no`: without an answer every complaint counts, and the "no" is none' },
   { file: 'worktree.rs', has: '.exclude_file(', why: 'without the ignore rule the shared folders are listed, and left out by name' },
 ];
 
@@ -91,6 +103,9 @@ function production(text) {
   };
   for (const m of [...code.matchAll(/#\[(?:cfg\(test\)|(?:tokio::)?test[^\]]*)\]/g)]) {
     const rest = code.slice(m.index);
+    // A field ends with its comma; what comes after it is the program's.
+    const field = rest.slice(m[0].length).match(/^\s*(?:pub(?:\([^)]*\))?\s+)?\w+\s*:(?!:)[^,{};]*,/);
+    if (field) { wipe(m.index, m.index + m[0].length + field[0].length); continue; }
     const block = rest.search(/[{;]/);
     if (block >= 0) wipe(m.index, rest[block] === ';' ? m.index + block + 1 : close(code, m.index + m[0].length));
   }
@@ -124,6 +139,18 @@ function closing(code, from) {
   return i;
 }
 
+/** The end of what an arm of a `match` does. */
+function armEnd(code, from) {
+  let depth = 0, i = from;
+  for (; i < code.length; i++) {
+    if (depth === 0 && code[i] === ',') break;
+    if ('([{'.includes(code[i])) depth++;
+    else if (')]}'.includes(code[i]) && --depth < 0) break;
+    else if (depth === 0 && code[i] === '}' && /^\s*\{/.test(code.slice(from))) return i + 1;
+  }
+  return i;
+}
+
 const line = (code, at) => code.slice(0, at).split('\n').length;
 const allowed = (list, file, code, at) => {
   const text = code.split('\n').slice(line(code, at) - 1, line(code, at) + 1).join(' ').replace(/\s+/g, ' ');
@@ -153,6 +180,23 @@ export function questionsOutside(file, text) {
     .map(m => `${file}:${line(code, m.index)}: git is asked outside of worktree_answers.rs: ${m[0]}`);
 }
 
+/** Rule 2b, everywhere: the name of the program is in one file, so nothing else can start it. */
+export function programNamed(file, text) {
+  if (file === 'process/git.rs') return [];
+  const code = blank(text, false);
+  return [...code.matchAll(/\bnew\(\s*(?:"|r#*")(?:[^"\n]*[\\/])?git(?:\.exe)?"|\b(?:let|const|static)\s+[^=;]*=\s*"git(?:\.exe)?"/g)]
+    .map(m => `${file}:${line(code, m.index)}: git is started outside of process/git.rs: ${m[0]}`);
+}
+
+/** Rule 2c, inside of the module: an exit code is read in few places, and never judged elsewhere. */
+export function codesRead(file, text) {
+  if (!MODULE.includes(file)) return [];
+  const code = blank(text, true);
+  const found = /\.code\b|\bGit\s*\{[^{}]*\bcode\b(?!\s*:)[^{}]*\}\s*=/g;
+  return [...code.matchAll(found)].filter(m => !allowed(CODES, file, text, m.index))
+    .map(m => `${file}:${line(code, m.index)}: an exit code is read: ${m[0]}`);
+}
+
 /** Functions whose error may be "no answer". */
 export function answering(files) {
   const names = new Set();
@@ -173,7 +217,11 @@ export function silenceTaken(file, text, names) {
   const code = blank(text, true);
   const out = [];
   const call = new RegExp(`\\b(?:${[...names].join('|')})\\s*\\(`, 'g');
-  const swallow = /\.(?:ok|is_ok|is_err|unwrap_or_default)\(\)|\.(?:is_ok_and|is_err_and|unwrap_or|unwrap_or_else|map_or|map_or_else|or_else)\(|\blet Ok\(/;
+  const swallow = /\.(?:ok|is_ok|is_err|unwrap_or_default)\(\)|\.(?:is_ok_and|is_err_and|unwrap_or|unwrap_or_else|map_or|map_or_else|or_else)\(|\blet Ok\(|\bmatches!\s*\(|\.await\s*[=!]=/;
+  // The same of the name an answer was given.
+  const later = name => new RegExp(
+    `(?<![\\w.])${name}\\s*(?:\\.as_ref\\(\\)\\s*|\\.clone\\(\\)\\s*)?(?:\\.(?:ok|is_ok|is_err|unwrap_or_default)\\(\\)|\\.(?:is_ok_and|is_err_and|unwrap_or|unwrap_or_else|map_or|map_or_else|or_else)\\(|[=!]=)`
+    + `|\\blet Ok\\([^=]*=\\s*&?${name}\\b|\\bmatches!\\s*\\(\\s*&?${name}\\b|[=!]=\\s*&?${name}\\b`, 'g');
   const seen = new Set();
   const report = (at, what) => {
     if (seen.has(line(code, at)) || allowed(LOOSE, file, text, at)) return;
@@ -194,6 +242,15 @@ export function silenceTaken(file, text, names) {
       // `contains` and `head` are also names of what is no question: that one is not awaited.
       if (taken && (/^\s*\.await/.test(after) || /\basync\b/.test(said))) report(start + m.index, `${m[0]}…) ${taken[0]}`);
     }
+    // Given a name with its silence still in it: what is then asked of the name.
+    for (const m of asks) {
+      const end = closing(body, m.index + m[0].length);
+      const name = /^\s*\.await\s*;/.test(body.slice(end)) && statement(code, start + m.index).match(/\blet\s+(?:mut\s+)?(\w+)[^=]*=/)?.[1];
+      if (!name) continue;
+      // Until the name is given to something else.
+      const rest = body.slice(end).split(new RegExp(`\\blet\\s+(?:mut\\s+)?${name}\\b`))[0];
+      for (const use of rest.matchAll(later(name))) report(start + end + use.index, `${m[0]}…), then ${use[0]}`);
+    }
     // A `match` over the answer, or over the name it was given.
     const given = asks.map(m => statement(code, start + m.index).match(/\blet\s+(?:mut\s+)?(\w+)[^=]*=/)?.[1]).filter(Boolean);
     const over = new RegExp(`\\b(?:(?:${[...names].join('|')})\\s*\\(|(?:${['-', ...given].join('|')})\\b)`);
@@ -201,7 +258,17 @@ export function silenceTaken(file, text, names) {
       const open = m.index + statement(body.slice(m.index), 0).length;
       if (!over.test(body.slice(m.index, open))) continue;
       const block = body.slice(open, close(body, open));
-      for (const arm of block.matchAll(/\bErr\(\s*(?:_|\.\.)\s*\)/g)) report(start + open + arm.index, `${body.slice(m.index, open).replace(/\s+/g, ' ')}… ${arm[0]}`);
+      const asked = body.slice(m.index, open).replace(/\s+/g, ' ');
+      for (const arm of block.matchAll(/\bErr\(((?:[^()]|\([^()]*\))*)\)[\s)]*((?:\s*if\b(?:(?!=>)[\s\S])*)?)\s*=>/g)) {
+        // It has a name, and somebody looks at it: in the condition of the arm, in what the arm does, or in a text there.
+        const from = arm.index + arm[0].length;
+        const does = arm[2] + block.slice(from, armEnd(block, from)) + text.slice(start + open + from, start + open + armEnd(block, from));
+        // Another error by its own name, which is no silence.
+        if (/^\w+(?:::\w+)+/.test(arm[1]) && !/NoAnswer/.test(arm[1])) continue;
+        const names = arm[1].match(/(?<![\w:])[a-z]\w*(?!\s*:)/g) ?? [];
+        if (names.length && names.every(n => new RegExp(`\\b${n}\\b`).test(does))) continue;
+        report(start + open + arm.index, `${asked}… Err(${arm[1]})`);
+      }
     }
   }
   return out;
@@ -218,7 +285,9 @@ test('no Git command whose exit code is the answer', () => {
 
 test('Git is asked in one place only', () => {
   assert.deepEqual(files.flatMap(([f, t]) => questionsOutside(f, t)), []);
-  assert.deepEqual(ACTIONS.filter(e => !e.used || !e.why).map(e => `${e.file}: ${e.has}`), [], 'entries that name nothing any more, or no reason');
+  assert.deepEqual(files.flatMap(([f, t]) => programNamed(f, t)), []);
+  assert.deepEqual(files.flatMap(([f, t]) => codesRead(f, t)), []);
+  assert.deepEqual([...ACTIONS, ...CODES].filter(e => !e.used || !e.why).map(e => `${e.file}: ${e.has}`), [], 'entries that name nothing any more, or no reason');
 });
 
 test('no answer is never taken for one', () => {

@@ -208,6 +208,38 @@ impl Drop for NoRight {
     }
 }
 
+/// The user may not look into the folder at `path` until this is dropped (which does not stop root).
+#[cfg(test)]
+pub struct NoEntry(std::path::PathBuf);
+
+#[cfg(test)]
+impl NoEntry {
+    pub fn new(path: &std::path::Path) -> NoEntry {
+        #[cfg(windows)]
+        NoRight::icacls(path, &["/deny", "*S-1-1-0:(RD)", "*S-1-1-0:(OI)(CI)(IO)(R)"]);
+        #[cfg(unix)]
+        NoEntry::mode(path, 0o000);
+        assert!(std::fs::read_dir(path).is_err(), "can still be read: {}", path.display());
+        NoEntry(path.to_path_buf())
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+#[cfg(test)]
+impl Drop for NoEntry {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        NoRight::icacls(&self.0, &["/remove:d", "*S-1-1-0"]);
+        #[cfg(unix)]
+        NoEntry::mode(&self.0, 0o755);
+    }
+}
+
 /// A database in its own [`TestDir`]; the connection closes before the folder is removed.
 #[cfg(test)]
 pub struct TestConn {

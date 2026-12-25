@@ -44,6 +44,8 @@ pub enum Ended {
     Stopped,
     /// There is no git on this computer.
     Missing,
+    /// None was found, and not every folder where one could be was readable.
+    Unsure,
     /// It could not be started, or something else ended it.
     Broken,
 }
@@ -61,6 +63,7 @@ impl Ended {
     pub(crate) fn of_start(error: &process::SpawnError) -> Ended {
         match error {
             process::SpawnError::Resolve(process::resolve::ResolveError::NotFound(_)) => Ended::Missing,
+            process::SpawnError::Resolve(process::resolve::ResolveError::Unreadable { .. }) => Ended::Unsure,
             _ => Ended::Broken,
         }
     }
@@ -72,6 +75,7 @@ impl Ended {
             Ended::TimedOut => "git 没有及时回应",
             Ended::Stopped => "程序正在退出，没有等到 git 的结果",
             Ended::Missing => "电脑上没有找到 git",
+            Ended::Unsure => "没能确认 git 在不在",
             Ended::Broken => "git 没能正常运行",
         }
     }
@@ -110,7 +114,13 @@ impl Git {
     }
 
     fn not_started(error: &process::SpawnError) -> Git {
-        Git { ok: false, ended: Ended::of_start(error), code: None, stdout: String::new(), stderr: error.to_string() }
+        let stderr = match error {
+            process::SpawnError::Resolve(process::resolve::ResolveError::Unreadable { folder, .. }) => {
+                format!("读不了文件夹 {}", folder.display())
+            }
+            _ => error.to_string(),
+        };
+        Git { ok: false, ended: Ended::of_start(error), code: None, stdout: String::new(), stderr }
     }
 
     /// Whether the work was done; if not, why. A failure says nothing about the repository: some of the work
@@ -179,11 +189,12 @@ pub(crate) mod started {
     thread_local!(static LOG: RefCell<Option<Started>> = const { RefCell::new(None) });
 
     pub(super) fn note(cwd: &Path, args: &[&str]) {
+        let args = args.strip_prefix(&super::answers::QUIET).unwrap_or(args);
         let command = || (cwd.to_path_buf(), args.iter().map(|a| a.to_string()).collect());
         LOG.with_borrow_mut(|log| log.iter_mut().for_each(|l| l.push(command())));
     }
 
-    /// What `work` answers and the commands it started. Awaited by the test itself, it stays on one thread.
+    /// What `work` answers and the commands it started, without the settings every question has in front. Awaited by the test itself, it stays on one thread.
     pub(crate) async fn during<T>(work: impl Future<Output = T>) -> (T, Started) {
         LOG.set(Some(vec![]));
         let answer = work.await;
@@ -198,13 +209,13 @@ async fn run_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Op
         return end;
     }
     let spec = git_spec(cwd, args, limit, env);
-    if let Some(input) = input {
-        return feed(spec.with_stdin(), input).await;
-    }
-    match process::run(spec).await {
-        Ok(done) => Git::of(&done),
-        Err(error) => Git::not_started(&error),
-    }
+    let done = match input {
+        Some(input) => feed(spec.with_stdin(), input).await,
+        None => process::run(spec).await.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done)),
+    };
+    #[cfg(test)]
+    let done = answers::staged::complaining(cwd, args, done);
+    done
 }
 
 async fn feed(spec: Spec, input: &[u8]) -> Git {
@@ -317,7 +328,9 @@ impl std::fmt::Display for WorktreeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WorktreeError::InvalidId => write!(f, "Invalid Git worktree session or thread identifier"),
-            WorktreeError::NotGit => write!(f, "An explicit base ref requires a Git worktree with a valid HEAD"),
+            WorktreeError::NotGit => {
+                write!(f, "没有可以开始的提交：项目文件夹不是 git 项目，或者还没有任何提交。没有准备工作目录，也没有动你的文件夹")
+            }
             WorktreeError::NoAnswer(silent) => write!(f, "{silent}，没能准备独立的工作目录"),
             WorktreeError::BadBase(e) => write!(f, "派工起点的提交不在这个项目里：{e}"),
             WorktreeError::Exists => write!(f, "The managed Git worktree already exists"),
@@ -489,7 +502,7 @@ impl Worktrees {
 
     /// `isGitRepoWithHead`.
     pub async fn is_git_repo_with_head(&self, path: &Path) -> Result<bool, WorktreeError> {
-        if !path.exists() {
+        if path.try_exists().is_ok_and(|there| !there) {
             return Ok(false);
         }
         let answers = Answers::never_reused();
@@ -500,7 +513,8 @@ impl Worktrees {
     }
 
     /// `prepareWorktree`. With `base_ref` the work tree starts at that commit and gets neither
-    /// shared folders nor setup commands (managed runs).
+    /// shared folders nor setup commands (managed runs); without, it starts at the commit the project is at.
+    /// Where there is no commit to start from there is no folder either: never the user's own instead.
     pub async fn prepare(
         &self,
         db: &crate::db::Db,
@@ -512,10 +526,10 @@ impl Worktrees {
         if !valid_id(session_id) || !valid_id(thread_id) {
             return Err(WorktreeError::InvalidId);
         }
+        if !self.is_git_repo_with_head(workspace).await? {
+            return Err(WorktreeError::NotGit);
+        }
         if let Some(base_ref) = base_ref {
-            if !self.is_git_repo_with_head(workspace).await? {
-                return Err(WorktreeError::NotGit);
-            }
             let Some(commit) = Answers::never_reused().commit_of(workspace, base_ref).await? else {
                 return Err(WorktreeError::BadBase(base_ref.into()));
             };
@@ -535,17 +549,6 @@ impl Worktrees {
                 base_commit: Some(commit),
                 ..Context::default()
             });
-        }
-
-        if !self.is_git_repo_with_head(workspace).await? {
-            let execution_path = if workspace.exists() {
-                workspace.to_path_buf()
-            } else {
-                let (dir, _) = self.pick_slot(workspace, session_id, thread_id).await?;
-                let _ = std::fs::create_dir_all(&dir);
-                dir
-            };
-            return Ok(Context { workspace_path: workspace.into(), execution_path, ..Context::default() });
         }
 
         let (dir, branch) = self.pick_slot(workspace, session_id, thread_id).await?;

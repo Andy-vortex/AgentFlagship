@@ -1,22 +1,25 @@
-//! Every question of `worktree_answers.rs`: what it answers in a real repository, and that no way for a Git to
-//! end without an answer is ever taken for one. The table is compared with the source, so a new question that is
-//! not in it fails here.
+//! Every question of `worktree_answers.rs`: what it answers in a real repository, that no way for a Git to end
+//! without an answer is ever taken for one, and that a "no" beside a complaint is none. The rows here are compared
+//! with the source and with the table at its top, so a new question or a new "no" fails here.
 
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::staged::{self, ENDS, stage};
+use super::staged::{self, ENDS, asked_in, complain, stage};
 use super::*;
-use crate::util::{TestDir, test_dir};
+use crate::util::{NoEntry, TestDir, test_dir};
 use crate::worktree::{git, started};
 
 /// A project on `main`: `first`, then `second`, which adds `new.txt` and changes `a.txt`; `side` leaves from
-/// `first`. In the folder `a.txt` is edited, `staged.txt` is added and `loose.txt` is unknown to Git.
+/// `first`. In the folder `a.txt` is edited, `staged.txt` is added and `loose.txt` is unknown to Git. `clean` has
+/// one commit without a file, `unborn` none, and `plain` is no repository.
 struct Repo {
     dir: TestDir,
     plain: TestDir,
+    clean: TestDir,
+    unborn: TestDir,
     first: String,
     second: String,
     side: String,
@@ -25,6 +28,12 @@ struct Repo {
 impl Repo {
     async fn new() -> Repo {
         let (dir, plain) = (test_dir("answers"), test_dir("answers-plain"));
+        let (clean, unborn) = (test_dir("answers-clean"), test_dir("answers-unborn"));
+        let who = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+        let empty = [&who[..], &["commit", "-q", "--allow-empty", "-m", "empty"]].concat();
+        for (dir, args) in [(&clean, &["init", "-q", "-b", "main"][..]), (&clean, &empty), (&unborn, &["init", "-q", "-b", "main"])] {
+            assert!(git(dir, args).await.ok, "{args:?}");
+        }
         let act = async |args: &[&str]| assert!(git(&dir, args).await.ok, "{args:?}");
         act(&["init", "-q", "-b", "main"]).await;
         for (key, value) in
@@ -51,7 +60,12 @@ impl Repo {
         write("staged.txt", "s\n");
         act(&["add", "staged.txt"]).await;
         write("loose.txt", "l\n");
-        Repo { dir, plain, first, second, side }
+        Repo { dir, plain, clean, unborn, first, second, side }
+    }
+
+    fn holds(&self) -> impl Fn(&Path) -> bool + Clone + Send + Sync + use<> {
+        let dirs = [&self.dir, &self.plain, &self.clean, &self.unborn].map(|d| d.to_path_buf());
+        move |cwd| dirs.iter().any(|d| cwd.starts_with(d))
     }
 }
 
@@ -62,14 +76,20 @@ type Ask = Box<dyn for<'a> Fn(&'a Answers, &'a Repo) -> Asked<'a>>;
 /// One situation: the question's name, how it is put, and the answer as it has to read.
 struct Row {
     question: &'static str,
+    /// The "no" of the table at the top of `worktree_answers.rs` this one is; empty when it is none.
+    no: &'static str,
     ask: Ask,
     truth: String,
 }
 
 macro_rules! row {
     ($rows:ident, $question:ident, |$a:ident, $r:ident| $ask:expr, $truth:expr) => {
+        row!($rows, $question, "", |$a, $r| $ask, $truth)
+    };
+    ($rows:ident, $question:ident, $no:literal, |$a:ident, $r:ident| $ask:expr, $truth:expr) => {
         $rows.push(Row {
             question: stringify!($question),
+            no: $no,
             ask: Box::new(|$a, $r| {
                 Box::pin(async move {
                     let _named = Answers::$question;
@@ -90,26 +110,27 @@ fn table(r: &Repo) -> Vec<Row> {
     let common = git_path(&r.dir.join(".git"));
     let on = |branch: &str, sha: &str| Place::Branch { common: common.clone().into(), branch: branch.into(), sha: sha.into() };
     row!(rows, place, |a, r| a.place(&r.dir), shown(&on("refs/heads/main", second)));
-    row!(rows, place, |a, r| a.place(&r.plain), shown(&Place::Nowhere));
+    row!(rows, place, "in no repository", |a, r| a.place(&r.plain), shown(&Place::Nowhere));
     row!(rows, common_dir, |a, r| a.common_dir(&r.dir), shown(&Some(&common)));
-    row!(rows, common_dir, |a, r| a.common_dir(&r.plain), shown(&None::<String>));
+    row!(rows, common_dir, "in no repository", |a, r| a.common_dir(&r.plain), shown(&None::<String>));
     row!(rows, top, |a, r| a.top(&r.dir), shown(&PathBuf::from(git_path(&r.dir))));
     row!(rows, in_work_tree, |a, r| a.in_work_tree(&r.dir), "true".into());
     row!(rows, head, |a, r| a.head(&r.dir), shown(second));
     row!(rows, tip, |a, r| a.tip(&r.dir, "refs/heads/side"), shown(&Some(&r.side)));
-    row!(rows, tip, |a, r| a.tip(&r.dir, "refs/heads/gone"), shown(&None::<String>));
+    row!(rows, tip, "no such branch", |a, r| a.tip(&r.dir, "refs/heads/gone"), shown(&None::<String>));
     row!(rows, contains, |a, r| a.contains(&r.dir, &r.second, &r.first), "true".into());
-    row!(rows, contains, |a, r| a.contains(&r.dir, &r.second, &r.side), "false".into());
+    row!(rows, contains, "not below", |a, r| a.contains(&r.dir, &r.second, &r.side), "false".into());
     row!(rows, are_commits, |a, r| a.are_commits(&r.dir, &[&r.first, &r.second]), "true".into());
-    row!(rows, are_commits, |a, r| a.are_commits(&r.dir, &[&r.first, MISSING]), "false".into());
-    row!(rows, object_types, |a, r| a.object_types(&r.dir, &[&r.first, MISSING]), shown(&[Some("commit"), None]));
+    row!(rows, are_commits, "not all are commits", |a, r| a.are_commits(&r.dir, &[&r.first, MISSING]), "false".into());
+    row!(rows, object_types, "no such object", |a, r| a.object_types(&r.dir, &[&r.first, MISSING]), shown(&[Some("commit"), None]));
     row!(rows, commit_of, |a, r| a.commit_of(&r.dir, "side"), shown(&Some(&r.side)));
-    row!(rows, commit_of, |a, r| a.commit_of(&r.dir, "gone"), shown(&None::<String>));
+    row!(rows, commit_of, "no such commit", |a, r| a.commit_of(&r.dir, "gone"), shown(&None::<String>));
     row!(rows, common_ancestor, |a, r| a.common_ancestor(&r.dir, &r.second, &r.side), shown(first));
     row!(rows, between, |a, r| a.between(&r.dir, &r.first, &r.second, 5), shown(&[second]));
     row!(
         rows,
         work_trees,
+        "not registered",
         |a, r| a.work_trees(&r.dir, true),
         shown(&[WorkTree { path: git_path(&r.dir), head: second.clone(), branch: Some("refs/heads/main".into()) }])
     );
@@ -123,7 +144,7 @@ fn table(r: &Repo) -> Vec<Row> {
     row!(rows, edited, |a, r| a.edited(&r.dir), shown(&["a.txt", "staged.txt"]));
     row!(rows, untracked, |a, r| a.untracked(&r.dir), shown(&["loose.txt"]));
     row!(rows, is_tracked, |a, r| a.is_tracked(&r.dir, "a.txt"), "true".into());
-    row!(rows, is_tracked, |a, r| a.is_tracked(&r.dir, "loose.txt"), "false".into());
+    row!(rows, is_tracked, "not in the index", |a, r| a.is_tracked(&r.dir, "loose.txt"), "false".into());
     row!(
         rows,
         patch,
@@ -151,13 +172,13 @@ fn table(r: &Repo) -> Vec<Row> {
         |a, r| async { Ok::<_, NoAnswer>(a.entry(&r.dir, &r.second, "a.txt").await?.map(|e| (e.mode, e.kind))) },
         shown(&Some(("100644", "blob")))
     );
-    row!(rows, entry, |a, r| a.entry(&r.dir, &r.first, "new.txt"), shown(&None::<Entry>));
+    row!(rows, entry, "nothing at that path", |a, r| a.entry(&r.dir, &r.first, "new.txt"), shown(&None::<Entry>));
     row!(rows, root, |a, r| a.root(&r.dir, &r.second), shown(&["a.txt", "new.txt"]));
     row!(rows, sizes, |a, r| async { Ok::<_, NoAnswer>(a.sizes(&r.dir, &r.second).await?.contains("\tnew.txt")) }, "true".into());
     row!(rows, content, |a, r| a.content(&r.dir, &r.second, "new.txt"), shown(&Some("new\n")));
-    row!(rows, content, |a, r| a.content(&r.dir, &r.first, "new.txt"), shown(&None::<String>));
+    row!(rows, content, "no such file", |a, r| a.content(&r.dir, &r.first, "new.txt"), shown(&None::<String>));
     row!(rows, setting, |a, r| a.setting(&r.dir, "core.autocrlf"), shown(&Some("false")));
-    row!(rows, setting, |a, r| a.setting(&r.dir, "agentflagship.unset"), shown(&None::<String>));
+    row!(rows, setting, "not set", |a, r| a.setting(&r.dir, "agentflagship.unset"), shown(&None::<String>));
     row!(rows, exclude_file, |a, r| a.exclude_file(&r.dir), shown(&r.dir.join(".git/info/exclude")));
     row!(
         rows,
@@ -165,6 +186,26 @@ fn table(r: &Repo) -> Vec<Row> {
         |a, r| async { Ok::<_, NoAnswer>(a.version(&r.dir).await?.starts_with(|c: char| c.is_ascii_digit())) },
         "true".into()
     );
+    // Nothing there, and each says so.
+    row!(rows, place, "no commit yet", |a, r| a.place(&r.unborn), shown(&Place::Unborn));
+    row!(rows, in_work_tree, "not in a work tree", |a, r| async { a.in_work_tree(&r.dir.join(".git")).await }, "false".into());
+    row!(rows, between, "no commit between", |a, r| a.between(&r.dir, &r.second, &r.first, 5), shown(&[""; 0]));
+    row!(rows, status, "nothing to commit", |a, r| a.status(&r.clean), shown(&Status(String::new())));
+    row!(rows, changed, "no such file", |a, r| a.changed(&r.dir, &r.first, &r.side), shown(&[""; 0]));
+    row!(rows, gone, "no such file", |a, r| a.gone(&r.dir, &r.first, &r.second), shown(&[""; 0]));
+    row!(rows, changed_on_the_way, "no such file", |a, r| a.changed_on_the_way(&r.dir, &r.first, &r.side), shown(&[""; 0]));
+    row!(rows, touched, "no such file", |a, r| a.touched(&r.dir, &r.first, &r.side), shown(&[""; 0]));
+    row!(rows, indexed, "no such file", |a, r| a.indexed(&r.clean, "HEAD"), shown(&[""; 0]));
+    row!(rows, unstaged, "no such file", |a, r| a.unstaged(&r.clean), shown(&[""; 0]));
+    row!(rows, edited, "no such file", |a, r| a.edited(&r.clean), shown(&[""; 0]));
+    row!(rows, untracked, "no such file", |a, r| a.untracked(&r.clean), shown(&[""; 0]));
+    row!(rows, patch, "no difference", |a, r| a.patch(&r.clean, "HEAD", 10), shown(&Some("")));
+    row!(rows, patch_of, "no difference", |a, r| a.patch_of(&r.clean, "a.txt"), shown(&""));
+    row!(rows, line_counts, "no such file", |a, r| a.line_counts(&r.clean), shown(&[""; 0]));
+    row!(rows, kinds, "no such file", |a, r| a.kinds(&r.clean), "{}".into());
+    row!(rows, raw_changes, "no difference", |a, r| a.raw_changes(&r.dir, &r.first, &r.side), shown(&""));
+    row!(rows, root, "an empty commit", |a, r| a.root(&r.clean, "HEAD"), shown(&[""; 0]));
+    row!(rows, sizes, "an empty commit", |a, r| a.sizes(&r.clean, "HEAD"), shown(&""));
     rows
 }
 
@@ -183,6 +224,17 @@ fn every_question_is_in_the_table() {
     let listed: BTreeSet<&str> = table(&repo).iter().map(|row| row.question).collect();
     assert!(asked.len() > 30, "{asked:?}");
     assert_eq!(listed, asked);
+    // Every "no" of the table is put to the proof, and none is given that has no sign there.
+    let cells =
+        |line: &'static str| line.strip_prefix("//! | `").map(|l| l.split('|').map(|c| c.trim().trim_matches('`')).collect::<Vec<_>>());
+    let signs: Vec<Vec<&str>> = source.lines().filter_map(cells).collect();
+    assert!(signs.iter().all(|row| row.len() == 4 && !row[2].is_empty()), "{signs:?}");
+    let documented: BTreeSet<(&str, &str)> = signs.iter().map(|row| (row[0], row[1])).collect();
+    let proved: BTreeSet<(&str, &str)> = table(&repo).iter().filter(|r| !r.no.is_empty()).map(|r| (r.question, r.no)).collect();
+    assert_eq!(proved, documented);
+    // The others can say no "no".
+    let only: BTreeSet<&str> = asked.difference(&documented.iter().map(|d| d.0).collect()).copied().collect();
+    assert_eq!(only, BTreeSet::from(["common_ancestor", "exclude_file", "head", "top", "version"]));
 }
 
 #[tokio::test]
@@ -209,8 +261,7 @@ async fn no_other_end_of_git_is_ever_an_answer() {
         for printed in ["", "true\n", "1111111111111111111111111111111111111111\n"] {
             for (end, ended, ..) in ENDS {
                 let failed = Git { stdout: printed.into(), ..staged::end(end) };
-                let inside = [repo.dir.to_path_buf(), repo.plain.to_path_buf()];
-                let ours = move |cwd: &Path| inside.iter().any(|d| cwd.starts_with(d));
+                let ours = repo.holds();
                 let all = stage(failed.clone(), {
                     let ours = ours.clone();
                     move |cwd, _| ours(cwd)
@@ -242,7 +293,6 @@ async fn no_other_end_of_git_is_ever_an_answer() {
 async fn what_cannot_be_read_is_no_answer() {
     let repo = Repo::new().await;
     let free = [
-        "status",
         "changed",
         "gone",
         "changed_on_the_way",
@@ -261,11 +311,119 @@ async fn what_cannot_be_read_is_no_answer() {
     ];
     for row in table(&repo).into_iter().filter(|row| !free.contains(&row.question)) {
         let garbled = Git { ok: true, ended: Ended::Exited, code: Some(0), stdout: "?!\n".into(), stderr: String::new() };
-        let dirs = [repo.dir.to_path_buf(), repo.plain.to_path_buf()];
-        let _rule = stage(garbled, move |cwd, _| dirs.iter().any(|d| cwd.starts_with(d)));
+        let ours = repo.holds();
+        let _rule = stage(garbled, move |cwd, _| ours(cwd));
         let got = (row.ask)(&Answers::never_reused(), &repo).await;
         assert!(got.is_err(), "{}: {got:?}", row.question);
     }
+}
+
+// Exit 0, the usual output, and a complaint beside it: enough for a "yes", not for a "no".
+#[tokio::test]
+async fn a_no_beside_a_complaint_is_no_answer_and_a_yes_is_one() {
+    let repo = Repo::new().await;
+    for row in table(&repo) {
+        // The disk says it, whatever Git does.
+        let on_disk = row.no == "in no repository";
+        let ours = repo.holds();
+        let about_it = complain("error: object file is empty\n", move |cwd, args| ours(cwd) && !args.contains(&"--git-dir"));
+        let got = (row.ask)(&Answers::never_reused(), &repo).await;
+        drop(about_it);
+        if row.no.is_empty() || on_disk {
+            assert_eq!(got.as_deref(), Ok(row.truth.as_str()), "{}", row.question);
+        } else {
+            let silent = got.expect_err(row.question);
+            assert!(silent.ended == Ended::Exited && silent.words.contains("object file is empty"), "{}: {silent:?}", row.question);
+        }
+    }
+}
+
+// The user's own settings make Git warn at every command. The children read them, and nothing is different.
+#[tokio::test]
+async fn a_setting_that_makes_git_warn_every_time_changes_no_answer() {
+    let repo = Repo::new().await;
+    let settings = repo.plain.join("settings");
+    std::fs::write(&settings, "[core]\n\tfsyncMethod = no-such-method\n[agentflagship]\n\tseen = yes\n").unwrap();
+    let settings = settings.to_string_lossy().into_owned();
+    let env = || git_env(&[("GIT_CONFIG_GLOBAL", settings.as_str())]);
+    let answers = Answers::with(env(), vec![], GIT_TIME_LIMIT);
+    assert_eq!(answers.setting(&repo.dir, "agentflagship.seen").await, Ok(Some("yes".into())), "the settings are not read");
+    let plain = answers.raw(&repo.clean, &STATUS, None).await;
+    assert!(plain.ok && plain.stderr.contains("fsyncMethod"), "it does not warn: {plain:?}");
+    for row in table(&repo) {
+        assert_eq!((row.ask)(&answers, &repo).await.as_deref(), Ok(row.truth.as_str()), "{} {}", row.question, row.no);
+    }
+    // What it says beside that warning still counts.
+    let _more = complain("error: object file is empty\n", asked_in(&repo.clean, &["status"]));
+    let silent = answers.status(&repo.clean).await.unwrap_err();
+    assert_eq!(silent.words, "error: object file is empty");
+}
+
+// The file of the branch is damaged: Git calls that "(initial)" too, and exits with 0.
+#[tokio::test]
+async fn a_damaged_branch_is_not_a_project_without_a_commit() {
+    let repo = Repo::new().await;
+    let (answers, branch) = (Answers::never_reused(), repo.dir.join(".git/refs/heads/main"));
+    let zeros = "0".repeat(40) + "\n";
+    for damage in ["", "\n", zeros.as_str(), "nonsense\n", "0123\n"] {
+        std::fs::write(&branch, damage).unwrap();
+        let got = answers.place(&repo.dir).await;
+        assert!(got.as_ref().is_err_and(|e| e.ended == Ended::Exited), "{damage:?}: {got:?}");
+        let got = answers.status(&repo.dir).await;
+        assert!(got.is_err(), "{damage:?}: {got:?}");
+        let got = answers.commit_of(&repo.dir, "main").await;
+        assert!(got.is_err(), "{damage:?}: {got:?}");
+    }
+}
+
+// The commit is recorded and cannot be read: Git prints "missing", complains and exits with 0.
+#[tokio::test]
+async fn a_commit_that_cannot_be_read_is_not_one_that_is_missing() {
+    let repo = Repo::new().await;
+    let answers = Answers::never_reused();
+    let file = repo.dir.join(".git/objects").join(&repo.side[..2]).join(&repo.side[2..]);
+    // Git writes them read-only.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, "").unwrap();
+    let side = repo.side.as_str();
+    let printed = answers.raw(&repo.dir, &["cat-file", "--batch-check=%(objecttype)"], Some(format!("{side}\n").as_bytes())).await;
+    assert_eq!((printed.ok, printed.stdout.trim()), (true, format!("{side} missing").as_str()), "{printed:?}");
+    for got in [
+        answers.object_types(&repo.dir, &[side]).await.map(|_| ()),
+        answers.are_commits(&repo.dir, &[side]).await.map(|_| ()),
+        answers.commit_of(&repo.dir, side).await.map(|_| ()),
+        answers.commit_of(&repo.dir, "side").await.map(|_| ()),
+    ] {
+        assert!(got.as_ref().is_err_and(|e| e.ended == Ended::Exited && !e.words.is_empty()), "{got:?}");
+    }
+    assert_eq!(answers.are_commits(&repo.dir, &[MISSING]).await, Ok(false));
+}
+
+// "In no repository" is said of the disk, and of every folder above.
+#[tokio::test]
+async fn a_folder_is_outside_only_when_every_one_above_it_was_looked_at() {
+    let answers = Answers::never_reused();
+    let (bare, broken, shut) = (test_dir("answers-bare"), test_dir("answers-broken"), test_dir("answers-shut"));
+    assert!(git(&bare, &["init", "-q", "--bare", "-b", "main"]).await.ok);
+    assert!(git(&broken, &["init", "-q"]).await.ok);
+    std::fs::remove_file(broken.join(".git/HEAD")).unwrap();
+    for (top, below) in [(&bare, "refs/heads"), (&broken, "one/two")] {
+        let folder = top.join(below);
+        std::fs::create_dir_all(&folder).unwrap();
+        for cwd in [top.to_path_buf(), folder] {
+            assert!(!outside_of_git(&cwd), "{}", cwd.display());
+            let got = answers.place(&cwd).await;
+            assert!(got.is_err(), "{}: {got:?}", cwd.display());
+        }
+    }
+    assert!(answers.common_dir(&broken.join("one/two")).await.is_err());
+    // A `.git` the disk does not tell about.
+    std::fs::create_dir_all(shut.join(".git")).unwrap();
+    assert!(!outside_of_git(&shut));
+    let _denied = NoEntry::new(&shut);
+    let told = shut.join(".git").symlink_metadata();
+    assert!(told.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound), "{told:?}");
+    assert!(std::fs::canonicalize(&shut).is_ok() && !outside_of_git(&shut));
 }
 
 #[tokio::test]
@@ -314,4 +472,5 @@ fn a_reason_names_git_s_own_words() {
     assert_eq!(silent(Ended::Exited, "fatal: detected dubious ownership\nTo add"), "git 报告了错误（fatal: detected dubious ownership）");
     assert_eq!(silent(Ended::Exited, ""), "git 报告了错误");
     assert_eq!(silent(Ended::TimedOut, "half a word"), "git 没有及时回应");
+    assert_eq!(silent(Ended::Unsure, "读不了文件夹 C:\\Git"), "没能确认 git 在不在（读不了文件夹 C:\\Git）");
 }

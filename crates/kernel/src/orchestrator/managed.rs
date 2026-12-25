@@ -511,6 +511,9 @@ pub fn not_checked(silent: &NoAnswer) -> String {
         }
         Ended::TimedOut => ("没能在时限内核对项目的当前状态", "方案还在"),
         Ended::Stopped => ("程序正在退出，没来得及核对项目的当前状态", "方案还在，重新打开程序后"),
+        Ended::Unsure => {
+            return format!("{silent}，没法核对项目的当前状态，这次没有开始，项目没有任何改动。方案还在，请在方案卡片上点批准。");
+        }
         Ended::Missing => ("电脑上没有找到 git，没法核对项目的当前状态", "方案还在，装好 git 后"),
         Ended::Broken | Ended::Exited => ("git 没能正常运行，没法核对项目的当前状态", "方案还在"),
     };
