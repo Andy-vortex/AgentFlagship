@@ -155,7 +155,10 @@ async function waitingFor(text: string) {
   await user.tap('Enter');
 }
 async function answer(nth: number, with_: Reply) { held!.splice(nth, 1)[0](with_); await turn(); await turn(); }
-const UNSURE = /^没等到回音，「改一下」可能已经送到先看终端里有没有出现，再决定要不要重发。/;
+const UNSURE = /^没等到回音，还不知道「改一下」有没有送到可以放心原样再发一次：要是它其实已经送到，成员也不会收到第二遍。/;
+/** The number of each line sent: the kernel types a number once (crates/kernel/src/orchestrator/say.rs). */
+const numbers = () => sent.map((s) => JSON.parse(s.slice(s.indexOf('{'))).inputId as string);
+const TOO_LATE = { status: 409, body: { error: '没有送', code: 'THREAD_INPUT_TOO_LATE' } };
 
 test('no answer: after the set time the field can be written in again, with the words in it, and nothing is sent again', async () => {
   taken = 0;
@@ -186,6 +189,8 @@ test('no answer: after the set time the field can be written in again, with the 
   assert.equal(scrolledTo.length > said, true, 'said again');
   await user.mouse(tid(`${ID}-again`));
   assert.equal(sent.length, 2);
+  assert.match(numbers()[0], /^[0-9a-f]{32}$/);
+  assert.equal(numbers()[1], numbers()[0], 'the same line, by its number');
   focused(field(), 'its button is gone');
   await user.tap('Enter');
   assert.equal(sent.length, 2, 'on its way');
@@ -278,7 +283,7 @@ test('a member that has ended, one that cannot listen, and one nobody can be sur
     sent = [];
     await user.tap('Enter');
     none(`${ID}-error`, 'never called a failure');
-    assert.match(tid(`${ID}-unsure`).textContent, unsure === 'broken' ? /可能已经送到/ : /不确定有没有读到/);
+    assert.match(tid(`${ID}-unsure`).textContent, unsure === 'broken' ? /还不知道.*有没有送到/ : /不确定有没有读到/);
     await user.tap('Enter');
     assert.equal(sent.length, 1);
   }
@@ -290,10 +295,104 @@ test('nobody looks at the field any more: the bar says that no answer came', asy
   app.render(null);
   await settle();
   await pass(ANSWER_LIMIT_MS);
-  assert.equal(useOfficeStore.getState().errorBanner, '没等到回音，「改一下」可能已经送到');
+  assert.equal(useOfficeStore.getState().errorBanner, '没等到回音，还不知道「改一下」有没有送到');
   await show(form());
   assert.deepEqual(state(), ['改一下', false]);
   assert.match(tid(`${ID}-unsure`).textContent, UNSURE);
+});
+
+test('sent again, and the first time is answered after all while the second is on its way: it arrived, once', async () => {
+  taken = 0;
+  await show(form());
+  for (const second of ['done', TOO_LATE, { status: 409, body: { error: '成员已经结束', code: 'THREAD_ENDED' } }, 'broken'] as Reply[]) {
+    sent = [];
+    const before = taken;
+    await waitingFor('改一下');
+    await pass(ANSWER_LIMIT_MS);
+    await user.mouse(tid(`${ID}-again`));
+    assert.deepEqual([sent.length, ...state()], [2, '改一下', true]);
+    await answer(0, 'done');
+    assert.deepEqual([...state(), taken - before], ['', false, 1], 'done with, whatever comes of the second');
+    await user.write(field(), '新写的');
+    await answer(0, second);
+    assert.deepEqual([...state(), taken - before], ['新写的', false, 1]);
+    for (const about of ['error', 'late', 'unsure', 'arrived']) none(`${ID}-${about}`, `${about}: ${JSON.stringify(second)}`);
+    await pass(10 * ANSWER_LIMIT_MS);
+    none(`${ID}-unsure`, 'its clock was stopped');
+  }
+});
+
+test('sent again, and the first time is refused while the second is on its way: only the second tells', async () => {
+  await show(form());
+  await waitingFor('改一下');
+  await pass(ANSWER_LIMIT_MS);
+  await user.mouse(tid(`${ID}-again`));
+  await answer(0, TOO_LATE);
+  assert.deepEqual(state(), ['改一下', true]);
+  none(`${ID}-late`);
+  await answer(0, TOO_LATE);
+  assert.match(tid(`${ID}-error`).textContent, /10 秒内没轮到这条，没有送它不会再送了，可以放心再发。写的内容还在。$/);
+  // Given up by the kernel: Enter sends it, still under its number.
+  const [number] = numbers();
+  sent = [];
+  field().focus();
+  await user.tap('Enter');
+  assert.deepEqual(numbers(), [number]);
+});
+
+test('sent again and refused, with the first time still open: nobody is told that it did not arrive', async () => {
+  await show(form());
+  await waitingFor('改一下');
+  await pass(ANSWER_LIMIT_MS);
+  await user.mouse(tid(`${ID}-again`));
+  await answer(1, { status: 409, body: { error: '成员已经结束，这条没有送到', code: 'THREAD_ENDED' } });
+  assert.match(tid(`${ID}-error`).textContent, /更早发的那次有没有送到，还不知道。写的内容还在。$/);
+  await answer(0, 'done');
+  assert.deepEqual(state(), ['', false]);
+  none(`${ID}-error`);
+  assert.match(tid(`${ID}-arrived`).textContent, /「改一下」已经交到成员手里/);
+});
+
+test('other words were sent instead, and the first line arrived too: that is said, whichever is answered first', async () => {
+  const BOTH = /^上一句「改一下」其实也送到了，它和后来发的那句都在成员手里。/;
+  for (const first of [0, 1]) {
+    taken = 0;
+    sent = [];
+    await show(form());
+    await waitingFor('改一下');
+    await pass(ANSWER_LIMIT_MS);
+    await waitingFor('换一句');
+    assert.notEqual(numbers().at(-1), numbers().at(-2), 'another line');
+    await answer(first, 'done');
+    await answer(0, 'done');
+    assert.deepEqual(state(), ['', false]);
+    assert.match(tid(`${ID}-arrived`).textContent, BOTH);
+    assert.match(tid(`${ID}-status`).textContent, BOTH, 'read out too');
+    // A form that closes once its line was taken stays open to say it.
+    assert.equal(taken, first === 0 ? 0 : 1);
+    await user.mouse(document.querySelector(`[data-testid="${ID}-note-dismiss"]`) ?? tid(`${ID}-earlier-dismiss`));
+    none(`${ID}-arrived`);
+  }
+  // The form is gone by then: the bar says it.
+  await waitingFor('改一下');
+  await pass(ANSWER_LIMIT_MS);
+  await waitingFor('换一句');
+  await answer(1, 'done');
+  app.render(null);
+  await settle();
+  await answer(0, 'done');
+  assert.match(useOfficeStore.getState().errorBanner ?? '', BOTH);
+});
+
+test('the time is up while the focus is on 「取消等待」: the button goes, the focus is in the field', async () => {
+  await show(form());
+  await waitingFor('改一下');
+  await pass(SLOW_AFTER_MS);
+  tid(`${ID}-stop`).focus();
+  focused(tid(`${ID}-stop`), 'before');
+  await pass(ANSWER_LIMIT_MS);
+  none(`${ID}-stop`);
+  focused(field(), 'after');
 });
 
 // ---- (2) 「展开详情」
