@@ -9,8 +9,9 @@
 //! at this moment, with the snapshot a run keeps (`effective`), and the duty text for prompts
 //! (`duty_block`) are worked out here too. A run that begins writes down that snapshot and how its tasks
 //! came to their members, which decides nothing. Who may lead a session and whom a plan is drafted for is
-//! asked through `supervise`; dispatch and review do not ask yet, so the routes refuse to switch
-//! `enforced` on (`routes::ENFORCEABLE`), and until then every one of them does what it did before.
+//! asked through `supervise`, and the batch review asks whether its reviewer may review; dispatch does
+//! not ask yet, so the routes refuse to switch `enforced` on (`routes::ENFORCEABLE`), and until then
+//! every one of them does what it did before.
 //!
 //! Only the user edits it: the routes take the interface's session token, which members never get,
 //! and there is no MCP tool and no scheduled task for it.
