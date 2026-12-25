@@ -44,6 +44,9 @@ export interface ErrorCopy {
 const REFRESH = '刷新列表后再试。';
 const OPEN_IN_EDITOR = '可以在编辑器里直接打开。';
 
+/** Not from the kernel: this UI refuses to send a change to a kernel of another version (api/session.ts). */
+export const OTHER_VERSION = 'KERNEL_OTHER_VERSION';
+
 /** Kernel error code → copy. The one place to add a new code. */
 export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   SESSION_NOT_FOUND: { reason: '这段对话已经不存在（可能在别处删掉了）', hint: '换一段对话继续，或刷新页面更新对话列表。' },
@@ -76,6 +79,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   ALREADY_MERGED: { hint: '交付回执里有这一轮的结果。' },
   TASK_NOT_STOPPABLE: { hint: '在对话里可以看到它现在的状态。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
+  [OTHER_VERSION]: { reason: '内核和界面不是同一版，什么都没有做', hint: '请重启应用。' },
   // A yes to something the user was not shown, or not any more. Nothing was done.
   SHOWN_CHANGED: { withServer: true, reason: '内容变了，请重新确认', hint: '看过现在的内容，再确认一次。' },
   SHOWN_MISSING: { reason: '没有核对到你看到的内容，什么都没有做', hint: '看过卡片上现在的内容，再确认一次。' },

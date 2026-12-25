@@ -2,7 +2,7 @@
 openapi: "3.1.0"
 info:
   title: "AgentFlagship kernel HTTP interface"
-  version: "1"
+  version: "2"
   description: "Normative HTTP interface specification, frozen from baseline commit 5cd67ea and maintained by hand since the TypeScript kernel was removed. Routes are implemented by the Rust kernel and verified by CONTRACT_OPERATIONS in crates/kernel/src/server.rs and packages/kernel-conformance. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md."
 servers:
   - url: "http://127.0.0.1:{port}"

@@ -4,6 +4,7 @@ import { History, RefreshCw } from 'lucide-react';
 import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { focusOrPlace } from './disabledFocus';
+import { OtherKernel, useOtherKernel } from './OtherKernel';
 import { oneClickPerBurst } from './oneClick';
 import { useMemberNames } from '../world/hooks';
 import { memberNameText, type MemberName } from '../world/model.ts';
@@ -160,7 +161,8 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
   const connected = useOfficeStore(s => s.wsStatus === 'connected');
   const [decision, setDecision] = useState<Decision | null>(null);
   const [member, setMember] = useState('');
-  const disabled = loading || !!pending || !connected;
+  const otherKernel = useOtherKernel();
+  const disabled = loading || !!pending || !connected || otherKernel;
   const nameOf = useMemberNames();
   const counts = Object.entries(statusLabels).flatMap(([status, label]) => {
     const count = tasks.filter(task => task.status === status).length;
@@ -202,6 +204,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
           )}
         </section>
       )}
+      {otherKernel && actions.length > 0 && <OtherKernel />}
       {pending === preview ? <p role="status">正在提交确认…</p> : decision?.preview === preview ? (
         <RecoveryConfirmation {...decision} disabled={disabled} onCancel={() => setDecision(null)} />
       ) : actions.length > 0 ? (

@@ -84,7 +84,7 @@ export interface TokenEfficiencySummaryDto {
 }
 
 /** 统一 REST 请求封装：处理 JSON 解析与服务端错误抛出 */
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(url: string, init?: RequestInit, anyKernel = false): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!(init?.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -95,7 +95,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     res = await kernelFetch(url, {
       ...init,
       headers,
-    });
+    }, anyKernel);
   } catch (err) {
     // Offline kernel, timeout, cancellation: a KernelError whose message is already Chinese (api/errors.ts).
     throw kernelTransportError(err);
@@ -188,7 +188,7 @@ export const apiClient = {
   },
   saveDraft(id: string, patch: { text: string; revision: number; attachmentIds: string[] }) {
     return requestJson<{ revision: number }>('/api/sessions/' + encodeURIComponent(id) + '/draft',
-      { method: 'PUT', body: JSON.stringify(patch), keepalive: patch.text.length < 12000 });
+      { method: 'PUT', body: JSON.stringify(patch), keepalive: patch.text.length < 12000 }, true);
   },
   /** 获取启动初始化全量数据（历史会话、活跃会话、智能体、CLI 商店、Skill、Provider、记忆） */
   bootstrap(): Promise<BootstrapPayload> {
@@ -373,7 +373,7 @@ export const apiClient = {
   stopAll(sessionId: string): Promise<unknown> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/stop-all`, {
       method: 'POST',
-    });
+    }, true);
   },
 
   /** 对单个子任务线程执行人工干预（暂停/恢复/纠偏插话/中止/重试） */
@@ -381,7 +381,7 @@ export const apiClient = {
     return requestJson(`/api/threads/${encodeURIComponent(threadId)}/intervene`, {
       method: 'POST',
       body: JSON.stringify(payload),
-    });
+    }, payload.action === 'abort' || payload.action === 'pause');
   },
 
   /** 获取 Skill 技能库列表 */

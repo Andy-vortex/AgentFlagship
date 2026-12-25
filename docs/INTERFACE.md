@@ -64,7 +64,7 @@ grep -cE '^    (get|post|put|delete|patch):' docs/kernel-contract/openapi.yaml
 
 ## 协议版本
 
-`GET /api/health` 返回 `protocolVersion`，当前为 **1**，也是 `openapi.yaml` 的 `info.version`。只增加内容（新路由、新事件、新的可选字段）时不变；任何可能让现有客户端出错的改动都要加一。客户端发现版本不符时不应默默配对，应该停下并提示用户。当前界面还没有做这项检查（契约 README 已记录）。
+`GET /api/health` 返回 `protocolVersion`，当前为 **2**，也是 `openapi.yaml` 的 `info.version`。只增加内容（新路由、新事件、新的可选字段）时不变；任何可能让现有客户端出错的改动都要加一。客户端发现版本不符时不应默默配对，应该停下并提示用户。界面每次连上都会核对：版本不符时除了停止、暂停和保存草稿，什么改动都不发，并提示“内核和界面不是同一版，请重启应用”。
 
 ## 怎么核对一个内核
 

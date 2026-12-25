@@ -41,7 +41,7 @@ import {
   type WsServerEvent,
 } from '@agent-office/shared';
 import { apiClient } from '../api/client';
-import { connectKernelSocket } from '../api/session';
+import { connectKernelSocket, kernelVersion } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
 import { createSessionRenameSlice, type SessionRenameSlice } from './sessionRename';
 import { createDeleteUndoSlice, withoutPending, type DeleteUndoSlice } from './deleteUndo';
@@ -616,6 +616,8 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       if (wsInstance !== ws) return;
       const resume = wsAttempt > 0;
       wsAttempt = 0;
+      // Told on the screen before the user agrees to anything (OtherKernel.tsx).
+      kernelVersion.matches().catch(() => {});
       set({ wsStatus: 'connected' });
       const activeId = get().activeSession?.id;
       if (activeId) {
@@ -652,6 +654,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
     ws.onclose = () => {
       if (wsInstance !== ws) return;
+      kernelVersion.forget();
       get().resetRecoveries();
       if (wsHeartbeatTimer !== null) {
         window.clearInterval(wsHeartbeatTimer);

@@ -16,6 +16,7 @@ import { PlanMember } from './PlanMember';
 import { ApproveButton, AskedAgain, FolderNotice, usePlanCard } from './PlanApproval';
 import { cardKey, folderLookup, type Chosen } from '../store/folderLookup';
 import { MemberMessage, messageAction } from './MemberMessage';
+import { OtherKernel, useOtherKernel } from './OtherKernel';
 import { oneClickPerBurst, useSamePress } from './oneClick';
 import { planLead } from '../utils/teamVoice';
 
@@ -115,6 +116,8 @@ export const PlanApprovalCard: React.FC<{
   const samePress = useSamePress(JSON.stringify([key, folder.shown ?? folder.state]), () =>
     again({ headline: '内容变了，请重新确认', why: '你按下的时候卡片上还是原来的内容，这一下没有算数，什么都没有做。请看过现在的内容，再按一次。' }));
   const noticeId = useId();
+  const otherKernel = useOtherKernel();
+  const otherKernelId = useId();
   const refusedId = useId();
   // Back to the words, unless the user went on to something outside the form: the button that was pressed has given its focus up.
   useEffect(() => {
@@ -157,7 +160,7 @@ export const PlanApprovalCard: React.FC<{
   }
 
   const handlePlanAction = async () => {
-    if(overBudget || checkingTeam || editingTeam || askingFolder) return;
+    if(otherKernel || overBudget || checkingTeam || editingTeam || askingFolder) return;
     setSubmitting(true);
     try {
       if (plan.proposedTasks.length === 0) {
@@ -393,6 +396,7 @@ export const PlanApprovalCard: React.FC<{
             {askedAgain && <AskedAgain key={askedAgain.n} headline={askedAgain.headline} why={askedAgain.why} />}
             {asksForYes && <FolderNotice id={noticeId} folder={folder} onRetry={key ? () => void folderLookup.ask(key) : undefined} />}
             <div className="flex flex-wrap items-center gap-2">
+              {otherKernel && <OtherKernel id={otherKernelId} />}
               {(selection || team) && <p className="w-full text-ao-body text-ao-primary">确认后生效：{choices.map(c=>c.taskId+' → '+(c.member ?? '默认调度')).join('；')}</p>}
               {lapsed && <p role="alert" data-testid="plan-choice-lapsed" className="w-full text-ao-body text-ao-primary">你的选择已失效：建议的依据变了。现在确认会按默认调度派工；要指定成员，请重新选择。</p>}
               {editingTeam && <p role="status" className="w-full text-ao-body text-amber-700 dark:text-amber-300">请先校验并套用，或清除团队模板后按默认方案派发。</p>}
@@ -400,8 +404,8 @@ export const PlanApprovalCard: React.FC<{
               <ApproveButton
                 label={count ? '确认方案，立即派发' : '重新想一次'}
                 ready={count > 0}
-                disabled={submitting || overBudget || checkingTeam || editingTeam || askingFolder}
-                describedBy={asksForYes && folder.state !== 'other' ? noticeId : undefined}
+                disabled={otherKernel || submitting || overBudget || checkingTeam || editingTeam || askingFolder}
+                describedBy={otherKernel ? otherKernelId : asksForYes && folder.state !== 'other' ? noticeId : undefined}
                 onApprove={() => void handlePlanAction()}
               />
               <button

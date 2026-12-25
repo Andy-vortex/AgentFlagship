@@ -35,11 +35,12 @@ The WS schema generator lives in `scripts/contract/` (`generate.mts`, `type-sche
 
 ## Protocol version
 
-`PROTOCOL_VERSION` in `packages/shared/src/protocol.ts` (now **1**) is reported by `GET /api/health` as `protocolVersion` and is `info.version` of `openapi.yaml`.
+`PROTOCOL_VERSION` in `packages/shared/src/protocol.ts` (now **2**) is reported by `GET /api/health` as `protocolVersion` and is `info.version` of `openapi.yaml`.
 
 - Keep it for additive changes: a new route, event, query parameter, optional request field or response field.
 - Bump it by one for anything that can break an existing client: removing or renaming a route, event or field; changing a type, a status code or an error `code`; making a request field required; changing auth, the ready message or the data directory layout.
-- A kernel and a UI with different versions must not be paired silently; checking the value is the client's job and is not done by the current UI.
+- A kernel and a UI with different versions must not be paired silently; checking the value is the client's job. The UI asks once for each connection (`packages/ui/src/api/session.ts`): to a kernel of another version it sends no change at all, only a stop, a pause and the draft of a message, and it says so on the plan card, in the recovery list and at the top of the window.
+- Version 2: `shown` is required to approve a plan and to write a result back. An older kernel would not look at it and approve.
 
 ## Running the suite
 
@@ -121,7 +122,7 @@ An approval counts for what the user was shown, and for nothing else (`crates/ke
 - `POST /api/sessions/{id}/plan/approve` compares `shown` before anything is begun and again in the transaction that approves. Differs: 409 `SHOWN_CHANGED`, the message names what changed. Absent: 409 `SHOWN_MISSING`. Either way nothing is synced, dispatched or written, and the card still waits. A card that is approved already answers `ok` as before. The other refusals (version, revised, cancelled, unknown) stay 404 without a code and come first.
 - A typed approval ("确认方案") carries `shown` in `SendMessageRequest`; without it the message approves nothing and an `ERROR` event points to the card.
 - `publish` and `overwrite` in `POST /api/sessions/{id}/recoveries/{runId}` carry `RecoveryPreview.shown` when the result goes into the user's own folder: the run, its commit, what is told of the last write-back, and the folder. Refused with the same two codes, in the transaction that claims the click. An outdated `revision` or `expectedSha` is still `RECOVERY_CONFLICT` and comes first.
-- `PROTOCOL_VERSION` stays 1: kernel and UI are released together, and a client that leaves `shown` out is refused with a code that says so.
+- This is version 2 of the interface. A client that leaves `shown` out is refused with a code that says so; an older kernel would not look at `shown`, so the UI refuses to approve anything with one.
 
 ## Local folder projects (Rust kernel only)
 

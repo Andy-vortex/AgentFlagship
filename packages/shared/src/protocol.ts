@@ -40,8 +40,9 @@ export const DEFAULT_KERNEL_PORT = 3001 as const;
  * reported by GET /api/health. Additive changes (a new route, event or optional field) keep it.
  * Bump it by one when a change can break an existing client: a removed or renamed route, event
  * or field, a changed type or meaning, or a field that becomes required. See docs/kernel-contract.
+ * 2: an approval brings back what the card showed. The UI sends no change to a kernel of another version (session.ts).
  */
-export const PROTOCOL_VERSION: number = 1;
+export const PROTOCOL_VERSION: number = 2;
 
 /**
  * 皇冠主控在右侧实时终端中使用的虚拟流式线程 ID
