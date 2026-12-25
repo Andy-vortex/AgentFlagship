@@ -17,7 +17,7 @@ import {
   addPosition, assignPosition, canAddPosition, draftAfterSave, draftOf, draftShapes, holdersOf, isDirty, limitsChanged, newPositionId, overLatest, payClashes,
   placeOf, problemsOf, requestOf, restrictionCount, settled, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
-import { CLASH_WORDS, NOTHING_ACCEPTED, PAY_TEXT, payUnconfirmed, storedRow, withPay } from './orgPay.ts';
+import { CLASH_WORDS, NOTHING_ACCEPTED, PAY_TEXT, payMoved, payMovedText, payUnconfirmed, storedRow, withPay } from './orgPay.ts';
 import { ORG_TEXT, orgText } from './orgText.ts';
 import { PaySection } from './PaySection';
 
@@ -134,6 +134,8 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const shapes = draftShapes(draft, org);
   const dirty = held !== null && isDirty(held, org);
   const elsewhere = dirty && draft.revision !== org.revision;
+  /** Why saving is off, said beside the button. */
+  const blocked = elsewhere ? (payClashes(draft, org).length ? PAY_TEXT.clashRows : PAY_TEXT.clash) : null;
   const problems = problemsOf(draft);
   const shown = refused?.draft === draft ? [...problems, refused.problem] : problems;
   const selected = draft.positions.find((p) => p.id === selectedId) ?? draft.positions[0];
@@ -200,6 +202,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const words = orgText(org.enforced);
   const people = [...agents.filter((a) => a.installed).map((a) => a.id)];
   for (const m of draft.members) if ((m.positionId || m.departmentId || m.reportsTo) && !people.includes(m.agentId)) people.push(m.agentId);
+  const moved = new Map(dirty ? payMoved(org, draft).map((row) => [row.id, payMovedText(row)]) : []);
   const inList = new Set(agents.filter((a) => a.installed).map((a) => a.id));
 
   return (
@@ -288,7 +291,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
             <Plus className="w-3 h-3" aria-hidden="true" />新建职位
           </button>
         </div>
-        <PositionEditor key={selected.id} draft={draft} position={selected} badgeShape={shapes.get(selected.id)!} savedPct={storedRow(org.positions, draft, selected.id)?.payMultiplierPct ?? null} problems={shown} enforced={org.enforced} nameOf={nameOf} onChange={edit} />
+        <PositionEditor key={selected.id} draft={draft} position={selected} badgeShape={shapes.get(selected.id)!} savedPct={storedRow(org.positions, draft, selected.id)?.payMultiplierPct ?? null} stored={org} problems={shown} enforced={org.enforced} nameOf={nameOf} onChange={edit} />
       </section>
 
       <section aria-label="谁担任什么职位" className="pt-4 border-t border-ao-hairline">
@@ -298,18 +301,23 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
           {people.map((id) => {
             const name = memberName(id);
             return (
-              <li key={id} className="flex items-center gap-2">
+              <li key={id} className="flex flex-wrap items-center gap-x-2">
                 <span className="min-w-0 flex-1 truncate text-ao-body text-ao-secondary">
                   {name.name}{name.tool && <span className="text-ao-muted"> · {name.tool}</span>}{!inList.has(id) && <span className="text-ao-muted">（不在名单）</span>}
                 </span>
                 <select
-                  aria-label={`${name.name} 的职位`} data-testid={`org-member-${id}`} value={draft.members.find((m) => m.agentId === id)?.positionId ?? ''}
+                  aria-label={`${name.name} 的职位`} data-testid={`org-member-${id}`} aria-describedby={moved.has(id) ? `org-member-pay-${id}` : undefined} value={draft.members.find((m) => m.agentId === id)?.positionId ?? ''}
                   onChange={(e) => edit(assignPosition(draft, id, e.target.value || null))}
                   className="w-32 h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary"
                 >
                   <option value="">没有职位</option>
                   {draft.positions.map((p) => <option key={p.id} value={p.id}>{p.name.trim() || '未命名'}</option>)}
                 </select>
+                {moved.has(id) && (
+                  <p id={`org-member-pay-${id}`} data-testid={`org-member-pay-${id}`} className="w-full mt-0.5 flex items-center gap-1.5 text-ao-caption text-ao-primary">
+                    <Info className="w-3 h-3 text-ao-muted shrink-0" aria-hidden="true" />保存后{moved.get(id)}
+                  </p>
+                )}
               </li>
             );
           })}
@@ -363,8 +371,8 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
 
       {(dirty || notice || asking) && (
         <div className="sticky -bottom-4 -mx-5 -mb-4 px-5 py-3 border-t border-ao-hairline bg-ao-surface flex items-center gap-2" data-testid="org-save-bar">
-          <p role={notice?.tone === 'bad' ? 'alert' : 'status'} className={`min-w-0 flex-1 text-ao-body ${notice?.tone === 'bad' ? 'text-red-600 dark:text-red-400' : 'text-ao-secondary'}`}>
-            {asking ? '已保存，但限制还没有生效。要现在让它生效吗？' : notice ? `${notice.text}${notice.hint ?? ''}` : '有改动还没有保存。'}
+          <p id="org-save-why" role={notice?.tone === 'bad' ? 'alert' : 'status'} className={`min-w-0 flex-1 text-ao-body ${notice?.tone === 'bad' ? 'text-red-600 dark:text-red-400' : 'text-ao-secondary'}`}>
+            {asking ? '已保存，但限制还没有生效。要现在让它生效吗？' : blocked ? `${notice?.tone === 'bad' ? notice.text : ''}${blocked}` : notice ? `${notice.text}${notice.hint ?? ''}` : '有改动还没有保存。'}
           </p>
           {asking ? (
             <>
@@ -374,7 +382,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
           ) : dirty && (
             <>
               <button type="button" data-testid="org-discard" disabled={busy} onClick={() => { setDraft(null); setNotice(null); }} className={button}>放弃改动</button>
-              <button type="button" data-testid="org-save" disabled={busy || elsewhere} onClick={() => void onSave()} className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed">
+              <button type="button" data-testid="org-save" disabled={busy || elsewhere} aria-describedby={blocked ? 'org-save-why' : undefined} onClick={() => void onSave()} className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed">
                 {busy ? '正在保存…' : '保存'}
               </button>
             </>
