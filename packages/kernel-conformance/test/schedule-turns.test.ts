@@ -134,7 +134,9 @@ describe('a turn a scheduled task begins', { skip }, () => {
     const turn = await begin(kernel, sessionId);
     await planning(kernel);
     assert.equal((await kernel.api<any>('POST /api/sessions/{id}/stop-all', { params: { id: sessionId } })).status, 200);
-    const { run } = await events.waitFor('SCHEDULE_RUN_ADDED', e => e.run.id === turn.run.id && e.run.reasonCode, 20_000);
+    // The run is noted before the session is told.
+    await events.waitFor('MESSAGE_UPDATED', e => e.message.sessionId === sessionId && e.message.content === '规划已取消，未派发任务。', 30_000);
+    const run = (await kernel.api<any>('GET /api/schedules/{id}/runs', { params: { id: turn.scheduleId } })).body.runs[0];
     assert.deepEqual([run.status, run.reasonCode, run.reason], ['posted', 'turn_failed', '已经发出，但主控没能完成规划：规划已取消。请到会话里重新发送。']);
     const after = await detail(kernel, sessionId);
     assert.deepEqual([after.threads, after.messages.filter((m: any) => m.planPayload), workers(kernel)], [[], [], 0]);

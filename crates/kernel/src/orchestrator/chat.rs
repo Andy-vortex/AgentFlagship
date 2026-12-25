@@ -236,12 +236,12 @@ async fn plan_directive(
         session_memory,
     };
     let Some(planned) = generate(state, &session_id, input, placeholder.clone()).await? else {
-        close_cancelled(state, placeholder).await;
-        // Nobody reads the session of a task as it runs: its run says so too. The next start notes a
-        // turn that the end of the kernel cut off.
+        // Nobody reads the session of a task as it runs: its run says so too, before the session does.
+        // The next start notes a turn that the end of the kernel cut off.
         if scheduled && !state.orchestrator.shutting_down() {
             super::scheduled_turn::failed(state, message_id, "规划已取消").await;
         }
+        close_cancelled(state, placeholder).await;
         return Ok(());
     };
     if live {
