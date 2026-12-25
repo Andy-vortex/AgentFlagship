@@ -543,7 +543,7 @@ async fn a_stop_while_the_scheduler_holds_a_merged_run_says_that_it_came_too_lat
     // One thread: the scheduler runs now, up to the lock, and gets it with the drop.
     tokio::task::yield_now().await;
     drop(run);
-    assert!(b.run.try_lock().is_err(), "the scheduler does not have the run");
+    assert!(b.run.try_lock().is_err(), "the scheduler should be holding the run by now");
     // The click is carried through without letting any other task run.
     let mut click = std::pin::pin!(tokio::task::unconstrained(stop_session(&b.state, &b.sid)));
     let begun = std::time::Instant::now();
