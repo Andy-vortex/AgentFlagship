@@ -11,11 +11,13 @@ import { contrastRatio, hexToRgb } from '../../src/office3d/logic/contrast.ts';
 import { ACCESSORY_MODELS } from '../../src/office3d/logic/furniture.ts';
 import { SEAT_Y } from '../../src/office3d/logic/layout.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
-import { handParts, mergeParts, modelPart, wearableParts } from '../../src/office3d/scene/accessoryShapes.ts';
+import { DEFAULT_POLAR } from '../../src/office3d/logic/cameraControl.ts';
+import { EYE_X, EYE_Y, FACE_Z, handParts, mergeParts, modelPart, wearableParts } from '../../src/office3d/scene/accessoryShapes.ts';
 import { accessoryResourceCount, dressMounted, dressPerson, holdInHand, keepHeld, loadAccessoryParts, wearOnHead, type AccessoryParts } from '../../src/office3d/scene/dress.ts';
+import { farWearableParts } from '../../src/office3d/scene/farShapes.ts';
 import { SKULL_Y } from '../../src/office3d/scene/hiddenPieces.ts';
-import { DESK_TOP } from '../../src/office3d/scene/instancing.ts';
-import { HOLD_TURN, HoldingArm, shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
+import { DESK_TOP, chairParts } from '../../src/office3d/scene/instancing.ts';
+import { CLIPS, HOLD_TURN, HoldingArm, WORK_LEAN, shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
 
 /** A shipped model; the colour texture is not needed (and Node has no image decoder), so it loads as an empty one. */
 function loadModel(modelPath: string) {
@@ -25,7 +27,12 @@ function loadModel(modelPath: string) {
 }
 
 const scenes = new Map<string, THREE.Object3D>();
-for (const model of CHARACTER_MODELS) scenes.set(model, (await loadModel(model)).scene);
+const sitting = new Map<string, THREE.AnimationClip>();
+for (const model of CHARACTER_MODELS) {
+  const { scene, animations } = await loadModel(model);
+  scenes.set(model, scene);
+  sitting.set(model, animations.find(a => a.name === CLIPS.sit)!);
+}
 function person(model: string) {
   const root = cloneSkinned(scenes.get(model)!);
   shareSkeletons(root);
@@ -50,7 +57,7 @@ function geometryOf(e: Worn): THREE.BufferGeometry {
 const triangles = (g: THREE.BufferGeometry) => (g.index?.count ?? g.getAttribute('position').count) / 3;
 
 test('everything worn or held is at most 300 triangles, coloured per vertex, without a texture, and fits a head or a hand', () => {
-  assert.equal(worn.length, 22 + 13 + 8);
+  assert.equal(worn.length, 25 + 14 + 16);
   for (const e of worn) {
     const g = geometryOf(e);
     assert.ok(triangles(g) >= 20 && triangles(g) <= 300, `${e.key}: ${triangles(g)} triangles`);
@@ -97,8 +104,8 @@ test('a hat hides the hair above its rim on every character, buns and the police
     const { root, head } = person(model);
     const before = drawnBox(head);
     const full = head.geometry;
-    const hats = entries.filter(e => e.kind === 'procedural' && e.place === 'head' && ['cap', 'beanie', 'bucket-hat', 'beret', 'chef-hat', 'santa-hat', 'pumpkin-hat', 'crown'].includes(e.shape));
-    assert.equal(hats.length, 14);
+    const hats = entries.filter(e => e.kind === 'procedural' && e.place === 'head' && ['cap', 'beanie', 'bucket-hat', 'beret', 'chef-hat', 'santa-hat', 'pumpkin-hat', 'crown', 'tiger-hat', 'straw-hat'].includes(e.shape));
+    assert.equal(hats.length, 16);
     for (const hat of hats) {
       const off = wearOnHead(root, hat.key, null)!;
       const after = drawnBox(head);
@@ -144,6 +151,62 @@ test('hair bands and headphones take off the police cap and the hair band but le
   assert.deepEqual(CHARACTER_MODELS.map(m => [nameOf(m), left(nameOf(m), mask)]).filter(([, n]) => n !== 0).sort(), [['male-b', 92], ['male-c', 24]]);
   assert.equal(left('male-a', [null, 'face.blush.pink']), 0, 'a blush hides nothing');
 });
+
+test('from the usual view the eyes, and the star glasses of the same set, look out from under the straw hat', () => {
+  const { shape, color, accent } = worn.find(e => e.key.startsWith('head.straw-hat')) as Extract<Worn, { place: 'head' }>;
+  const glasses = geometryOf(worn.find(e => e.key === 'face.glasses.star')!);
+  const spots = [-1, 1].flatMap(s => [-0.03, 0, 0.03].map(dy => new THREE.Vector3(s * EYE_X, EYE_Y + dy, FACE_Z + 0.002)));
+  const at = glasses.getAttribute('position');
+  for (let i = 0; i < at.count; i += 3) {
+    const p = new THREE.Vector3().fromBufferAttribute(at, i);
+    if (p.z > FACE_Z) spots.push(p);
+  }
+  for (const parts of [wearableParts(shape, color, accent), farWearableParts(shape, color, accent, 'light')]) {
+    const hat = new THREE.Mesh(mergeParts(parts), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    // Whoever faces the front of the room, or half to either side, is seen like this.
+    for (const turn of [-0.65, -0.3, 0, 0.3, 0.65]) {
+      const towards = new THREE.Vector3().setFromSphericalCoords(1, DEFAULT_POLAR, turn);
+      const hidden = spots.filter(p => new THREE.Raycaster(p, towards).intersectObject(hat).length > 0);
+      assert.equal(hidden.length, 0, `${hidden.length} of ${spots.length} spots behind the brim, turned by ${turn}`);
+    }
+  }
+});
+
+for (const detail of ['near', 'far'] as const) {
+  test(`the ${detail} straw hat stays clear of the back of the chair its owner sits on, and is still a wide hat`, () => {
+    const back = chairParts()[1].geometry.clone();
+    back.computeBoundingBox();
+    // The person's feet are at 0 here. A little more on top: a padded chair has a slightly higher back.
+    const chair = back.boundingBox!.clone().translate(new THREE.Vector3(0, -SEAT_Y, 0));
+    chair.max.y += 0.02;
+    for (const model of CHARACTER_MODELS) {
+      const { root } = person(model);
+      // Placed as in the room (scene/modelCache.ts): the middle of the model on the seat.
+      const box = new THREE.Box3().setFromObject(root);
+      const middle = box.getCenter(new THREE.Vector3());
+      root.position.set(-middle.x, -box.min.y, -middle.z);
+      const holder = new THREE.Group().add(root);
+      const off = wearOnHead(root, 'head.straw-hat.natural', null, {}, { model, detail })!;
+      const hat = root.getObjectByName('ao-wearable') as THREE.Mesh;
+      const mixer = new THREE.AnimationMixer(root);
+      mixer.clipAction(sitting.get(model)!).play();
+      mixer.setTime(0);
+      for (const lean of [0, WORK_LEAN / 2, WORK_LEAN]) {
+        holder.rotation.x = lean;
+        holder.updateMatrixWorld(true);
+        const at = hat.geometry.getAttribute('position');
+        const corner = (i: number) => new THREE.Vector3().fromBufferAttribute(at, i).applyMatrix4(hat.matrixWorld);
+        let through = 0;
+        for (let i = 0; i < at.count; i += 3) if (chair.intersectsTriangle(new THREE.Triangle(corner(i), corner(i + 1), corner(i + 2)))) through++;
+        assert.equal(through, 0, `${nameOf(model)} leaning ${lean}: ${through} triangles of the hat in the back of the chair`);
+      }
+      hat.geometry.computeBoundingBox();
+      const size = hat.geometry.boundingBox!.getSize(new THREE.Vector3());
+      assert.ok(size.x > 0.6 && size.z > 0.5, `${size.x} x ${size.z}`);
+      off();
+    }
+  });
+}
 
 test('what is worn sits on the head: the head frame follows the head bone through a nod', () => {
   for (const model of CHARACTER_MODELS) {

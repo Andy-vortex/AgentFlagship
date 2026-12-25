@@ -15,10 +15,6 @@ const ORIGIN = 'http://127.0.0.1:3001';
 
 const EXPECTED_STAGED_FURNITURE = [
   '/models/furniture/chairDesk.glb',
-  '/models/furniture/pillow.glb',
-  '/models/furniture/pillowBlue.glb',
-  '/models/furniture/pillowLong.glb',
-  '/models/furniture/pillowBlueLong.glb',
   '/models/furniture/chairModernFrameCushion.glb',
   '/models/furniture/deskCorner.glb',
 ] as const;
@@ -66,12 +62,12 @@ const manifest = assets.readManifest() as { files: ManifestFileEntry[] };
 const actualAssets = assets.readAssetFacts();
 const readGlbJson = (assets as unknown as { glbJson(buf: Buffer): GlbJsonLike | null }).glbJson;
 
-test('S1: staged model lists match the 7 furniture and 8 characters, the 1 accessory is in use, with no overlap and all allow-listed', () => {
+test('S1: staged model lists match the 3 furniture and 8 characters, the 1 accessory is in use, with no overlap and all allow-listed', () => {
   const stagedFurniture = Object.values(STAGED_FURNITURE_MODELS);
   assert.deepEqual(stagedFurniture, [...EXPECTED_STAGED_FURNITURE]);
   assert.deepEqual([...STAGED_CHARACTER_MODELS], [...EXPECTED_STAGED_CHARACTERS]);
   assert.deepEqual([...ACCESSORY_MODELS], [...EXPECTED_ACCESSORIES]);
-  assert.equal(stagedFurniture.length, 7);
+  assert.equal(stagedFurniture.length, 3);
   assert.equal(STAGED_CHARACTER_MODELS.length, 8);
   assert.equal(ACCESSORY_MODELS.length, 1);
 
@@ -97,7 +93,7 @@ test('S1: staged model lists match the 7 furniture and 8 characters, the 1 acces
 });
 
 test('S2: rendered views are unchanged (furniture keys, active characters and appearance registry untouched)', () => {
-  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 67);
+  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 80);
   assert.equal(CHARACTER_MODELS.length, 8);
   for (const modelPath of STAGED_CHARACTER_MODELS) {
     const name = modelPath.slice(modelPath.lastIndexOf('/') + 1).replace(/^character-/, '').replace(/\.glb$/, '');

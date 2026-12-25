@@ -2,7 +2,7 @@ Kenney 3D assets — CC0 1.0 Universal (public domain dedication)
 
 This directory holds exactly these files:
 
-- ./furniture/ — 74 GLB models from Kenney's Furniture Kit (2.0):
+- ./furniture/ — 70 GLB models from Kenney's Furniture Kit (2.0):
   bear, bench, benchCushion, bookcaseClosed, bookcaseClosedDoors, bookcaseClosedWide, bookcaseOpen,
   bookcaseOpenLow, books, cabinetTelevision, cardboardBoxClosed, cardboardBoxOpen, chairCushion,
   chairDesk, chairModernCushion, chairModernFrameCushion, chairRounded, coatRackStanding,
@@ -10,7 +10,7 @@ This directory holds exactly these files:
   kitchenCabinet, kitchenCoffeeMachine, kitchenFridge, kitchenFridgeSmall, kitchenMicrowave,
   lampRoundFloor, lampRoundTable, lampSquareFloor, lampSquareTable, laptop, loungeChair,
   loungeChairRelax, loungeDesignChair, loungeDesignSofa, loungeSofa, loungeSofaCorner,
-  loungeSofaLong, loungeSofaOttoman, pillow, pillowBlue, pillowBlueLong, pillowLong, plantSmall1,
+  loungeSofaLong, loungeSofaOttoman, plantSmall1,
   plantSmall2, plantSmall3, pottedPlant, radio, rugDoormat, rugRectangle, rugRound, rugRounded,
   rugSquare, sideTable, sideTableDrawers, speaker, speakerSmall, stoolBar, stoolBarSquare,
   tableCloth, tableCoffee, tableCoffeeGlass, tableCoffeeGlassSquare, tableCoffeeSquare, tableCross,

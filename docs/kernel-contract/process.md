@@ -28,6 +28,7 @@ The kernel supports `--dev-ui` (`dev-ui.test.ts`) and `--mcp-stdio` (details in 
 | `AGENT_OFFICE_WORKSPACE` | Default workspace (project folder) for the default session. Falls back to `INIT_CWD`, then the process cwd. |
 | `INIT_CWD` | See above (set by npm/pnpm). |
 | `AGENTHUB_LOCAL_TEST_FILE_LIMITS` | For tests of the finished program: `<direct>,<confirm>` lowers (never raises) how many files a local folder may hold before the kernel asks the user, and before it refuses. |
+| `AGENTHUB_WORLD_TEST_DAY` | For tests of the finished program: `MM-DD`, the day the shop takes for today when it checks the season of an item (`crates/kernel/src/world/catalog/season.rs`). It changes nothing else; anything that is not a day of the year is ignored. |
 | `AGENT_OFFICE_UI_DIST` | Folder with the built UI. When it holds `index.html`, the kernel serves it (see "Static UI"). |
 | `HOME` (POSIX) / `USERPROFILE` (Windows) | Resolved by `fsutil::home_dir` (`crates/kernel/src/fsutil.rs:14`, called from `crates/kernel/src/main.rs:329`): `HOME` on POSIX, `USERPROFILE` on Windows (falling back to the other, then cwd). The data directory is `<home>/.agenthub`; the CLI scanner also looks in folders under home. |
 | `PATH` | Where the CLI scanner looks for AI CLIs (see "CLIs"). |
