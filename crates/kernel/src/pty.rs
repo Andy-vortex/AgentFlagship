@@ -266,6 +266,9 @@ pub enum Halted {
     Failed(String),
 }
 
+/// The process behind a terminal at one time: a member that is tried again gets another one.
+pub struct Reader(std::sync::Weak<Terminal>);
+
 struct Terminal {
     session_id: String,
     pid: Option<u32>,
@@ -699,29 +702,37 @@ impl PtyManager {
     /// Writes typed input. `false` for an unknown or finished terminal or a closed input; the
     /// first failure is logged (pty-manager.ts).
     pub fn write(&self, id: &str, data: &str) -> bool {
-        self.write_if(id, data, &|| true).unwrap_or(false)
-    }
-
-    /// `None`: `wanted` said no when it was this write's turn.
-    fn write_if(&self, id: &str, data: &str, wanted: &dyn Fn() -> bool) -> Option<bool> {
-        let Some(terminal) = self.get(id) else { return Some(false) };
-        if terminal.done.borrow().is_some() {
-            return Some(false);
-        }
-        let data = if cfg!(windows) { enter_keys(data) } else { std::borrow::Cow::Borrowed(data) };
-        write_raw_if(&terminal, Some(id), data.as_bytes(), wanted)
+        let Some(terminal) = self.get(id) else { return false };
+        write_line(&terminal, id, data, &|| true).unwrap_or(false)
     }
 
     /// Types one line for the member and says what became of it. Unlike [`PtyManager::write`] it does not
     /// take a terminal for a reader: the terminal outlives its process (the exit confirmation of design 3.2)
     /// and still takes what is written into it then. May block while the process reads nothing.
-    /// `wanted` is asked once nobody else is writing, right before the first byte.
+    /// `wanted` is asked once nobody else is writing, right before the first byte. Also says which process was
+    /// meant ([`PtyManager::still_at_work`]).
+    pub fn type_line_for(&self, id: &str, line: &str, wanted: &dyn Fn() -> bool) -> (Typed, Option<Reader>) {
+        let Some(terminal) = self.get(id) else { return (Typed::NoTerminal, None) };
+        let typed = self.type_into(&terminal, id, line, wanted);
+        (typed, Some(Reader(Arc::downgrade(&terminal))))
+    }
+
+    #[cfg(test)]
     pub fn type_line_if(&self, id: &str, line: &str, wanted: &dyn Fn() -> bool) -> Typed {
-        let Some(terminal) = self.get(id) else { return Typed::NoTerminal };
+        self.type_line_for(id, line, wanted).0
+    }
+
+    /// Whether `reader` is the process that terminal `id` has now, and neither gone nor being stopped.
+    pub fn still_at_work(&self, id: &str, reader: &Reader) -> bool {
+        let Some(terminal) = self.get(id) else { return false };
+        std::ptr::eq(reader.0.as_ptr(), Arc::as_ptr(&terminal)) && !terminal.leader_left() && lock(&terminal.stop).is_some()
+    }
+
+    fn type_into(&self, terminal: &Terminal, id: &str, line: &str, wanted: &dyn Fn() -> bool) -> Typed {
         if terminal.leader_left() || lock(&terminal.stop).is_none() {
             return Typed::Ended;
         }
-        match self.write_if(id, &format!("{line}\n"), wanted) {
+        match write_line(terminal, id, &format!("{line}\n"), wanted) {
             None => return Typed::TooLate,
             Some(true) => {}
             Some(false) => return if terminal.leader_left() { Typed::Ended } else { Typed::InputClosed },
@@ -915,6 +926,15 @@ impl PtyManager {
 /// Writes bytes to the terminal's input; the first failure closes the input and is logged.
 fn write_raw(terminal: &Terminal, id: Option<&str>, bytes: &[u8]) -> bool {
     write_raw_if(terminal, id, bytes, &|| true).unwrap_or(false)
+}
+
+/// Typed input for a terminal that has not finished. `None` as in [`write_raw_if`].
+fn write_line(terminal: &Terminal, id: &str, data: &str, wanted: &dyn Fn() -> bool) -> Option<bool> {
+    if terminal.done.borrow().is_some() {
+        return Some(false);
+    }
+    let data = if cfg!(windows) { enter_keys(data) } else { std::borrow::Cow::Borrowed(data) };
+    write_raw_if(terminal, Some(id), data.as_bytes(), wanted)
 }
 
 /// `None`: `wanted` said no when it was this write's turn.

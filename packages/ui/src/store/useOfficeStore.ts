@@ -18,6 +18,7 @@ import {
   type ImportLocalRelayRequest,
   type ImportSkillRequest,
   type InterveneThreadRequest,
+  type InterveneThreadResponse,
   type LocalRelaySnapshot,
   type ModelRoutingPolicy,
   type ProjectMemory,
@@ -414,7 +415,7 @@ export interface OfficeStoreState extends RecoverySlice, DeleteUndoSlice, Sessio
   cancelPlan: (planId: string, messageId?: string, reason?: string) => Promise<void>;
   stopAll: () => Promise<void>;
   /** Whether the kernel took it. `sayHere` gets the reason first: true when it says it itself, then the bar under the top bar does not. */
-  interveneThread: (threadId: string, payload: InterveneThreadRequest, sayHere?: (failure: UiError) => boolean) => Promise<boolean>;
+  interveneThread: (threadId: string, payload: InterveneThreadRequest, sayHere?: (failure: UiError) => boolean) => Promise<InterveneThreadResponse | null>;
 
   // 系统管理动作（扫描、刷新额度、CLI 安装、Skill、Provider、自定义成员、记忆）
   scanAgents: () => Promise<void>;
@@ -1385,12 +1386,11 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
   interveneThread: async (threadId, payload, sayHere) => {
     try {
-      await apiClient.interveneThread(threadId, payload);
-      return true;
+      return await apiClient.interveneThread(threadId, payload);
     } catch (err) {
       const failure = describeFailure(payload.action === 'input' ? 'inject' : 'intervene', err);
       if (!sayHere?.(failure)) set({ errorBanner: failure.headline, errorDetail: failure });
-      return false;
+      return null;
     }
   },
 

@@ -12,7 +12,7 @@ use super::managed::{RunCtl, TaskState, emit_thread, get_thread};
 use super::stopping::{self, Late, Phase};
 use super::worker::Runtime;
 use crate::error::{ApiError, ApiResult};
-use crate::pty::{self, Typed};
+use crate::pty::{self, Reader, Typed};
 use crate::server::Shared;
 
 /// `interveneThread`: pause, resume, input, abort and retry of a worker thread.
@@ -85,27 +85,32 @@ async fn halt_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, pause
 
 /// Types what the user says into the member's terminal. `Ok` means the member's process has it, not that it was
 /// read or followed. The line that shows it in the terminal comes after the write, so that a line nobody got
-/// is never shown as said. `in_time` is asked when the write is about to begin.
+/// is never shown as said. `in_time` is asked when the write is about to begin. The answer is given with the
+/// process that was meant, if there was one.
 pub(super) async fn type_to_member(
     state: &Shared,
     thread: &Value,
     rt: Option<&Runtime>,
     text: &str,
     in_time: impl Fn() -> bool + Send + 'static,
-) -> ApiResult<()> {
+) -> (ApiResult<()>, Option<Reader>) {
     let ended = || Err(ApiError::conflict("成员已经结束，这条没有送到", Some("THREAD_ENDED")));
     let nobody = |why: &str| Err(ApiError::conflict(why, Some("THREAD_NOT_RECEIVING")));
     let Some(rt) = rt else {
         let waiting = matches!(thread["status"].as_str(), Some("PENDING" | "DISPATCHING"));
-        return if waiting { nobody("成员还没有开始这个任务") } else { ended() };
+        return (if waiting { nobody("成员还没有开始这个任务") } else { ended() }, None);
     };
     if rt.aborted_by_user.load(Ordering::SeqCst) {
-        return ended();
+        return (ended(), None);
     }
     let (pty, id, line) = (state.pty.clone(), rt.thread_id.clone(), text.to_string());
     // On a blocking thread: a process that reads nothing can hold the write up.
-    let typed = tokio::task::spawn_blocking(move || pty.type_line_if(&id, &line, &in_time)).await;
-    match typed.map_err(|e| ApiError::internal(format!("typing for a member: {e}")))? {
+    let typed = tokio::task::spawn_blocking(move || pty.type_line_for(&id, &line, &in_time)).await;
+    let (typed, reader) = match typed {
+        Ok(typed) => typed,
+        Err(e) => return (Err(ApiError::internal(format!("typing for a member: {e}"))), None),
+    };
+    let told = match typed {
         Typed::HandedOver => {
             // A paused member has it waiting in its terminal.
             let later = if state.pty.is_paused(&rt.thread_id) { "·成员暂停着，恢复后才会读到" } else { "" };
@@ -120,7 +125,8 @@ pub(super) async fn type_to_member(
         Typed::TooLate => Err(super::say::too_late()),
         Typed::InputClosed => nobody("成员的输入通道已经关闭"),
         Typed::NoTerminal => nobody("成员现在没有能输入的进程（还没启动、正在收尾，或者用的是 API 模型）"),
-    }
+    };
+    (told, reader)
 }
 
 /// Ends one member's task and nothing else of its run (the others go on; nothing of the run is merged).
@@ -412,10 +418,11 @@ fn record_lifecycle_wait(state: &Shared, limit: Duration, waitable: usize, skipp
 fn record_lifecycle_wait(_state: &Shared, _limit: Duration, _waitable: usize, _skipped: usize, _entered_timeout: bool, _timed_out: bool) {}
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
+    use super::super::member_fixture_tests::{node, stored_thread, working};
     use super::*;
 
     // The shutdown's two waits, scaled down: an exit recorded after the first wait is still awaited by the second.
@@ -632,37 +639,6 @@ pub(super) mod tests {
         crate::orchestrator::exit_confirm::clear_for_test(&state);
     }
 
-    /// A thread of a stored session with this status, and what is broadcast from now on.
-    pub(in crate::orchestrator) async fn stored_thread(
-        state: &Shared,
-        tag: &str,
-        status: &str,
-    ) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
-        let tid = format!("t-{tag}-{}", crate::util::uuid_prefix(8));
-        let (id, status, ws) = (tid.clone(), status.to_string(), state.workspace.clone());
-        let session = crate::repo::NewSession {
-            title: Some("s".into()),
-            workspace_path: Some(ws.clone()),
-            supervisor_agent_id: None,
-            require_plan_approval: None,
-        };
-        let store = move |conn: &mut rusqlite::Connection| {
-            let session = crate::repo::create_session(conn, session, &ws, "claude")?;
-            let thread =
-                json!({"id": id, "sessionId": session["id"], "agentId": "claude", "agentName": "Claude", "title": "t", "status": status});
-            crate::orchestrator::runs::create_thread(conn, &thread)?;
-            Ok(())
-        };
-        state.db.call(store).await.unwrap();
-        (tid, state.hub.tap_for_test())
-    }
-
-    pub(in crate::orchestrator) fn working(state: &Shared, tid: &str) -> Arc<Runtime> {
-        let rt = Arc::new(Runtime::test_runtime(tid, "s1"));
-        state.orchestrator.registry().runtimes.lock().unwrap().insert(tid.into(), rt.clone());
-        rt
-    }
-
     /// Everything the terminal was sent that is the kernel's own word about the line.
     fn shown(events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> String {
         std::iter::from_fn(|| events.try_recv().ok())
@@ -676,10 +652,6 @@ pub(super) mod tests {
     }
 
     const STAYS: &str = "console.log('ready');process.stdin.resume();setInterval(()=>{},1000)";
-
-    pub(in crate::orchestrator) fn node(tid: &str, script: &str) -> crate::pty::PtySpec {
-        crate::pty::PtySpec::new(tid, "s1", "node", vec!["-e".into(), script.into()], std::env::temp_dir())
-    }
 
     #[tokio::test]
     async fn what_nobody_can_receive_is_refused_and_not_shown_as_said() {

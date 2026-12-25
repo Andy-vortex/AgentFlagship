@@ -74,6 +74,7 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     const twice = [...await Promise.all([1, 2].map(() => kernel.api<any>('POST /api/threads/{id}/intervene', again))), await kernel.api<any>('POST /api/threads/{id}/intervene', again)];
     assert.deepEqual(twice.map(r => [r.status, r.body.delivery]), Array(3).fill([200, 'handed-over']));
     assert.deepEqual(twice.map(r => r.body.repeated ?? false).sort(), [false, true, true]);
+    assert.deepEqual(twice.filter(r => r.body.repeated).map(r => r.body.earlierRun), [false, false]);
     await kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id: thread.id }, body: { action: 'input', input: '说完了' } });
     await events.waitFor('PTY_DATA', e => e.threadId === thread.id && e.data.includes('[指挥官纠偏输入] 说完了'));
     const told = events.events.filter(e => e.type === 'PTY_DATA' && e.data.includes('[指挥官纠偏输入] 只说一次'));

@@ -6,9 +6,11 @@
 // - it goes out again under its own number, of which the kernel types only one (crates/kernel/src/orchestrator/say.rs), so
 //   that nobody has to find out first whether it arrived;
 // - an answer that comes after all is still taken in: it says what became of that line and touches nothing newer.
+// Every line keeps how each time it was sent ended, and what is said about it goes by all of that: injectionWords.ts.
 import { create } from 'zustand';
 import type { UiError } from '../api/errors.ts';
 import { useOfficeStore } from '../store/useOfficeStore.ts';
+import { inDoubt, injectionWords, type Outcome } from './injectionWords.ts';
 
 /**
  * How long the field waits for an answer. The kernel gives a line up, and says so, when it could not begin to type it
@@ -27,13 +29,12 @@ export const injectionClock: { after: (ms: number, run: () => void) => unknown; 
 /** One time that a line was sent: `id` counts them, `line` is the number of the line itself, the same each time. */
 export interface Sent { id: number; line: string; text: string }
 
-export type Note = Sent & (
-  /** The kernel said no. `late`: only after the field had been given back. `doubt`: it was sent before, and that time is still open. */
-  | { kind: 'refused'; error: UiError; late: boolean; doubt: boolean }
-  /** Nobody knows whether it arrived. `error`: what broke, if anything did. */
-  | { kind: 'unsure'; error: UiError | null }
-  /** It arrived after all; with the member's process, not necessarily read. */
-  | { kind: 'arrived' });
+/** `result` is `waiting` until its answer, or the end of the wait. */
+type Attempt = Omit<Outcome, 'result'> & { id: number; result: Outcome['result'] | 'waiting' };
+interface Line { line: string; text: string; past: Attempt[] }
+
+/** What is known about a line when it is told. `late`: by an answer that came after the field had been given back. */
+export interface Note { id: number; line: string; text: string; past: Outcome[]; late: boolean }
 
 export interface InjectionDraft {
   text: string;
@@ -43,15 +44,15 @@ export interface InjectionDraft {
   note: Note | null;
   /** About an earlier line than `note`. */
   earlier: Note | null;
-  /** Lines that may have arrived; none of them goes out again without being asked for. */
-  open: Sent[];
+  /** The lines that something is still to be known or said about. One in doubt does not go out again without being asked for. */
+  lines: Line[];
   /** The latest one that the kernel took while the field waited for it. */
   taken: number;
   /** Counts how often `note` was said, so that it is read out and shown again. */
   said: number;
 }
 
-const EMPTY: InjectionDraft = { text: '', sending: null, slow: false, note: null, earlier: null, open: [], taken: 0, said: 0 };
+const EMPTY: InjectionDraft = { text: '', sending: null, slow: false, note: null, earlier: null, lines: [], taken: 0, said: 0 };
 export const useInjectionDrafts = create<Record<string, InjectionDraft>>(() => ({}));
 export const draftAt = (all: Record<string, InjectionDraft>, key: string) => all[key] ?? EMPTY;
 
@@ -73,21 +74,16 @@ function stopClock(id: number) {
   timers.delete(id);
 }
 
-export const quoted = (text: string) => `「${text.length > 40 ? `${text.slice(0, 39)}…` : text}」`;
-export function unsureWords({ text, error }: { text: string; error: UiError | null }) {
-  // Answered, but by a kernel that does not know either.
-  if (error?.raw.includes('THREAD_INPUT_UNCONFIRMED')) return { headline: `成员随即结束了，不确定有没有读到${quoted(text)}`, hint: error.hint };
-  return { headline: `没等到回音，还不知道${quoted(text)}有没有送到`, hint: '可以放心原样再发一次：要是它其实已经送到，成员也不会收到第二遍。' };
-}
+/** The words for a note, wherever they are shown. */
+export const noteWords = (note: Note, taken: number) => injectionWords(note.text, note.past, { late: note.late, newer: taken > note.id });
 
 /** Where the form is not on the screen, the bar under the top bar says it. */
-function sayInBar(key: string, error: UiError) {
-  if (!shown.has(key)) useOfficeStore.setState({ errorBanner: error.headline, errorDetail: error });
+function sayInBar(key: string, note: Note) {
+  if (shown.has(key)) return;
+  const { tone, headline, hint } = noteWords(note, now(key).taken);
+  const { raw = '', known = true, report = false } = note.past[note.past.length - 1].error ?? {};
+  useOfficeStore.setState({ errorBanner: headline, errorDetail: { headline, hint, raw, known, report, unsure: tone === 'unknown' } });
 }
-
-export const arrivedWords = ({ id, text }: Sent, taken: number) => taken > id
-  ? `上一句${quoted(text)}其实也送到了，它和后来发的那句都在成员手里。`
-  : `刚才那条${quoted(text)}已经交到成员手里了，不用重发。`;
 
 export function writeInjection(key: string, text: string) {
   change(key, { text });
@@ -103,29 +99,37 @@ export function stopWaiting(key: string) {
   if (!sending) return;
   stopClock(sending.id);
   shown.get(key)?.before();
-  const note: Note = { kind: 'unsure', ...sending, error: null };
-  say(key, note, { sending: null, slow: false, open: [...now(key).open, sending] });
-  sayInBar(key, { ...unsureWords(note), raw: '', known: true, report: false, unsure: true });
+  tell(key, sending, { result: 'unknown', error: null }, true);
 }
 
 let ids = 0;
 const newLine = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 
-/** Sends what is in the field. `again`: the user has asked for a line that may have arrived already. */
-export async function sendInjection(key: string, threadId: string, again = false) {
+/** Everything that is known about a line so far. */
+const known = (line: Line) => line.past.filter((a): a is Attempt & Outcome => a.result !== 'waiting');
+/** The line that this time belongs to. Sent anew it has another number, and keeps what became of it before. */
+const lineOf = (draft: InjectionDraft, id: number) => draft.lines.find((l) => l.past.some((a) => a.id === id));
+
+/**
+ * Sends what is in the field. `again`: the user has asked for a line that may have arrived already; it goes out under its
+ * number. `anew`: the user wants the member to get these words whatever became of them before.
+ */
+export async function sendInjection(key: string, threadId: string, how: 'plain' | 'again' | 'anew' = 'plain') {
   const draft = now(key);
   const text = draft.text.trim();
   if (!text || draft.sending) return;
-  const maybe = draft.open.find((line) => line.text === text);
-  if (maybe && !again) {
-    say(key, draft.note?.kind === 'unsure' && draft.note.text === text ? draft.note : { kind: 'unsure', ...maybe, error: null });
+  const before = [...draft.lines].reverse().find((l) => l.text === text);
+  const past = before ? known(before) : [];
+  if (before && inDoubt(past) && how === 'plain') {
+    say(key, { id: past[past.length - 1].id, line: before.line, text, past, late: false });
     return;
   }
   const id = ++ids;
   // Refused, it keeps its number as well: whatever went wrong, the kernel then types it once.
-  const refused = [draft.note, draft.earlier].find((n) => n?.kind === 'refused' && n.text === text);
-  const one: Sent = { id, line: (maybe ?? refused)?.line ?? newLine(), text };
-  change(key, { sending: one, slow: false, note: null, earlier: null });
+  const same = before && how !== 'anew' && !past.some((a) => a.result === 'arrived');
+  const line: Line = { line: same ? before.line : newLine(), text, past: [...past, { id, result: 'waiting', error: null }] };
+  const one: Sent = { id, line: line.line, text };
+  change(key, { sending: one, slow: false, note: null, earlier: null, lines: [...draft.lines.filter((l) => l !== before && inDoubt(known(l))), line] });
   timers.set(id, [
     injectionClock.after(SLOW_AFTER_MS, () => { if (now(key).sending?.id === id) change(key, { slow: true }); }),
     injectionClock.after(ANSWER_LIMIT_MS, () => { if (now(key).sending?.id === id) stopWaiting(key); }),
@@ -133,52 +137,64 @@ export async function sendInjection(key: string, threadId: string, again = false
   let why: UiError | null = null;
   const taken = await useOfficeStore.getState().interveneThread(threadId, { action: 'input', input: text, inputId: one.line }, (failure) => { why = failure; return true; });
   stopClock(id);
-  settle(key, one, taken ? null : why);
+  settle(key, one, taken ? null : why, !!taken?.earlierRun);
 }
 
-function settle(key: string, one: Sent, why: UiError | null) {
+function settle(key: string, one: Sent, why: UiError | null, earlierRun: boolean) {
   const draft = now(key);
   const waited = draft.sending?.id === one.id;
   // Another time that this line was sent has already said that it arrived.
-  if (!waited && !draft.open.some((o) => o.id === one.id)) return;
+  if (!lineOf(draft, one.id)) return;
   shown.get(key)?.before();
-  if (!why) arrived(key, one);
+  if (!why) arrived(key, one, earlierRun);
   // Nobody knows any better than before; without a wait to end there is nothing new to say.
-  else if (waited || !why.unsure) failed(key, one, why, waited);
+  else if (waited || !why.unsure) tell(key, one, { result: why.unsure ? 'unknown' : 'not', error: why }, waited);
 }
 
-function arrived(key: string, one: Sent) {
+function arrived(key: string, one: Sent, earlierRun: boolean) {
   const draft = now(key);
-  const open = draft.open.filter((o) => o.line !== one.line);
+  const line = lineOf(draft, one.id)!;
+  const past: Attempt[] = [...known(line).filter((a) => a.id !== one.id), { id: one.id, result: 'arrived', error: null, earlierRun }];
+  const note: Note = { id: one.id, line: one.line, text: one.text, past: past as Outcome[], late: true };
+  const others = draft.lines.filter((l) => l !== line);
   if (draft.sending?.line === one.line) {
     // The field waits for this line, be it for the answer to another time that it was sent: it is there, once.
     stopClock(draft.sending.id);
+    const taken = draft.sending.id;
+    if (earlierRun) {
+      // The member as it runs now has not got it: the words stay, to be sent anew.
+      say(key, { ...note, id: taken }, { sending: null, slow: false, taken, lines: [...others, { ...line, past }] });
+      return sayInBar(key, { ...note, id: taken });
+    }
     // What is cleared is what was sent: the field could not be written in. An earlier line that arrived too is still told.
-    const [note = null, earlier = null] = [draft.note, draft.earlier].filter((n) => n?.kind === 'arrived');
-    change(key, { ...EMPTY, open, note, earlier, taken: draft.sending.id, said: draft.said });
+    const [first = null, second = null] = [draft.note, draft.earlier].filter((n) => n?.past[n.past.length - 1].result === 'arrived');
+    change(key, { ...EMPTY, lines: others, note: first, earlier: second, taken, said: draft.said });
     // A form that closes would take that with it.
-    if (!note) shown.get(key)?.sent();
+    if (!first) shown.get(key)?.sent();
+    // The bar has said that nobody knows.
+    if (inDoubt(known(line))) sayInBar(key, { ...note, id: taken });
     return;
   }
-  const note: Note = { kind: 'arrived', ...one };
+  // Sent anew and on its way: that one has to know it.
+  const lines = draft.sending?.line === line.line ? [...others, { ...line, past: line.past.map((a) => (a.id === one.id ? past[past.length - 1] : a)) }] : others;
   // Cleared only if the field still holds just that line and nothing is on its way.
   const text = !draft.sending && draft.text.trim() === one.text ? '' : draft.text;
-  if (draft.sending || (draft.note && draft.note.line !== one.line)) change(key, { earlier: note, open, text });
-  else say(key, note, { open, text });
-  if (draft.taken > one.id) sayInBar(key, { headline: arrivedWords(one, draft.taken), hint: '', raw: '', known: true, report: false, unsure: false });
+  if (draft.sending || (draft.note && draft.note.line !== line.line)) change(key, { earlier: note, lines, text });
+  else say(key, note, { lines, text });
+  sayInBar(key, note);
 }
 
-function failed(key: string, one: Sent, why: UiError, waited: boolean) {
+/** Takes in how one time ended that did not bring the line to the member for certain, and says what is known now. */
+function tell(key: string, one: Sent, outcome: Outcome, waited: boolean) {
   const draft = now(key);
-  const others = draft.open.filter((o) => o.id !== one.id);
-  // The same line is on its way once more: that answer will tell.
-  if (!waited && draft.sending?.line === one.line) return change(key, { open: others });
-  const open = why.unsure ? [...others, one] : others;
-  const note: Note = why.unsure
-    ? { kind: 'unsure', ...one, error: why }
-    : { kind: 'refused', ...one, error: why, late: !waited, doubt: others.some((o) => o.line === one.line) };
-  if (waited) say(key, note, { sending: null, slow: false, open });
-  else if (draft.sending || (draft.note && draft.note.line !== one.line)) change(key, { earlier: note, open });
-  else say(key, note, { open });
-  sayInBar(key, note.kind === 'unsure' ? { ...why, ...unsureWords(note) } : why);
+  const held = lineOf(draft, one.id)!;
+  const line: Line = { ...held, past: held.past.map((a) => (a.id === one.id ? { id: a.id, ...outcome } : a)) };
+  const lines = draft.lines.map((l) => (l === held ? line : l));
+  // The same words are on their way once more: that answer will tell.
+  if (!waited && draft.sending?.line === line.line) return change(key, { lines });
+  const note: Note = { id: one.id, line: line.line, text: one.text, past: known(line), late: !waited };
+  if (waited) say(key, note, { sending: null, slow: false, lines });
+  else if (draft.sending || (draft.note && draft.note.line !== line.line)) change(key, { earlier: note, lines });
+  else say(key, note, { lines });
+  sayInBar(key, note);
 }

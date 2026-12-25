@@ -530,7 +530,7 @@ pub async fn approval_workspace(workspace_key: &str) -> Map<String, Value> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -645,7 +645,7 @@ pub(super) mod tests {
         drop(b);
     }
 
-    pub(in crate::orchestrator) fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
+    fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
         let (tx, rx) = watch::channel(false);
         let run = Run {
             run_id: run_id.into(),
