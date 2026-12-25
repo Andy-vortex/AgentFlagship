@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { anyOverlap, estimateRoomRect, headFaceRect, layoutTags, rectHitsCircle, roomCoverage, TAG_PRIORITY, type PreviousTag, type Rect, type TagInput, type TagPlacement, type TagPriority } from '../../src/office3d/logic/tags.ts';
+import { anyOverlap, estimateRoomRect, headFaceRect, layoutTags, raisedPlace, rectHitsCircle, roomCoverage, TAG_PRIORITY, type PreviousTag, type Rect, type TagInput, type TagPlacement, type TagPriority } from '../../src/office3d/logic/tags.ts';
 import { contrastRatio, hexToRgb, worstContrast } from '../../src/office3d/logic/contrast.ts';
 
 const view = { viewWidth: 800, viewHeight: 600 };
@@ -1044,4 +1044,25 @@ test('U-P6 #1: extreme narrow stage (inspector open at 346px and min 220px) keep
     assert.ok(box.left >= room220.left && box.right <= room220.right, `${p.id} stays inside 220px room X`);
     assert.ok(box.top >= room220.top && box.bottom <= room220.bottom, `${p.id} stays inside 220px room Y`);
   }
+});
+
+test('NP1: the whole tag of the hovered member covers their own tag wherever that is, inside the view and off the controls where it can be', () => {
+  const v = { viewWidth: 560, viewHeight: 420 };
+  const bar: Rect = { left: 0, top: 0, right: 560, bottom: 90 };
+  const full = { width: 180, height: 41 };
+  for (const own of [{ width: 30, height: 30 }, { width: 120, height: 24 }, { ...full }]) {
+    for (let left = 8; left + own.width <= 552; left += 7) {
+      for (let top = 92; top + own.height <= 412; top += 5) {
+        for (const down of [false, true]) {
+          const p = raisedPlace({ left, top, ...own }, full, { ...v, obstacles: [bar], down });
+          assert.ok(p.left <= left && p.top <= top && p.left + full.width >= left + own.width && p.top + full.height >= top + own.height, `covers ${left},${top}`);
+          assert.ok(p.left >= 8 && p.left + full.width <= 552 && p.top >= 90 && p.top + full.height <= 412, `inside at ${left},${top}: ${p.left},${p.top}`);
+        }
+      }
+    }
+  }
+  // A view too small for it: covering comes first.
+  assert.deepEqual(raisedPlace({ left: 8, top: 8, width: 30, height: 30 }, full, { viewWidth: 100, viewHeight: 40 }), { left: 8, top: 8 });
+  assert.deepEqual(raisedPlace({ left: 200, top: 200, width: 30, height: 30 }, full, v), { left: 125, top: 189 }, 'over the middle, upwards');
+  assert.deepEqual(raisedPlace({ left: 200, top: 200, width: 30, height: 30 }, full, { ...v, down: true }), { left: 125, top: 200 }, 'downwards below a coin');
 });

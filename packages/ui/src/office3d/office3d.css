@@ -192,6 +192,10 @@
 .o3d-tag[data-focused] { box-shadow: 0 0 0 2px var(--ao-surface, #fff), 0 0 0 4px var(--ao-accent); }
 .o3d-tag[data-impacted] { border-color: #d97706; }
 .o3d-tag[data-hidden] { visibility: hidden; }
+/* The whole tag of the hovered member (ui/TagLayer.tsx RaisedTag). Only drawn: the pointer goes through to the tags,
+   which stay as they are. Opaque, as it may lie over other tags. Their own tag is not seen under it but still met. */
+.o3d-tag--raised { z-index: 4; pointer-events: none; background: var(--ao-bg-surface); border-color: var(--ao-border-accent); }
+.o3d-tag[data-raised] { opacity: 0; }
 .o3d-tag__text { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
 .o3d-tag__name { font-size: var(--ao-fs-body); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .o3d-tag__row { display: flex; align-items: center; gap: 6px; min-width: 0; }

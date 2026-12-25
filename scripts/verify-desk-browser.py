@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from held_key_checks import check_held_keys
+from world_name_checks import check_names_hold
 from playwright.sync_api import expect, sync_playwright
 
 def fixture_env(tmp):
@@ -293,4 +294,5 @@ with sync_playwright() as api:
                 stop_fixture(proc,tmp)
     check_held_keys(browser,fixture,out)
     check_idle_motion(browser,root,out)
+    check_names_hold(browser,fixture,out)
     browser.close()
