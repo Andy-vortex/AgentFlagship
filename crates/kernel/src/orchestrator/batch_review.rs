@@ -88,20 +88,21 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
     // The last look: from here a stop waits for the outcome instead of being promised.
     let Some(landing) = run.stops.begin_landing() else { return ("INTERRUPTED", true, "本轮已取消，未合入。".into()) };
     run.evidence.insert("publishIntent".into(), json!(sha));
-    run.evidence.remove(MERGE_LEFT);
     persist_logged(state, run, "PUBLISHING").await;
-    let (cut, aside) = match integration.merge(sha).await {
+    let merge = integration.merge(sha).await;
+    match merge.leaves() {
+        Some(true) => drop(run.evidence.insert(MERGE_LEFT.into(), json!(true))),
+        Some(false) => drop(run.evidence.insert(MERGE_LEFT.into(), Value::Null)),
+        None => {}
+    }
+    let (cut, aside) = match merge {
         Merge::Merged { cut, aside } => (cut, aside),
         // Not "stopped" either: it may well have been carried out.
-        Merge::Unknown(why) => {
+        Merge::Unknown { why, .. } => {
             landing.unsure();
             return ("REVIEWED", true, format!("主控验收通过，但{}", unconfirmed(&why)));
         }
-        Merge::Refused(why) | Merge::Undone(why) => return not_merged(run, landing, &why),
-        Merge::Half(why) => {
-            run.evidence.insert(MERGE_LEFT.into(), json!(true));
-            return not_merged(run, landing, &why);
-        }
+        Merge::Refused { why, .. } | Merge::Half(why) => return not_merged(run, landing, &why),
     };
     landing.done(true);
     // In the project, whatever failed after it (a hook of the project that takes too long, say).
@@ -119,7 +120,8 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
     ("PUBLISHED", false, told)
 }
 
-/// Of a stored run: its merge broke off and left the project's files between two versions.
+/// Of a stored run: a merge of it was begun and has not come to an end anybody knows of, so the project's files may
+/// be between two versions. Kept until a merge is carried out or a look at the folder finds nothing of it; saving a run with `null` here takes it away.
 pub(super) const MERGE_LEFT: &str = "mergeLeft";
 
 /// Of a stored run: Git gave no answer, so its checks have no result.
@@ -279,8 +281,10 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     let approved = checks_of(&run.policy, &run.workspace_key);
     let key = run.workspace_key.clone();
     let read = if approved.is_empty() { Ok(vec![]) } else { review::trusted_commands(&cwd, &base, &approved).await };
-    let unread = read.as_ref().err().copied();
-    let commands = read.unwrap_or_default();
+    let (commands, unread) = match read {
+        Ok(commands) => (commands, None),
+        Err(silent) => (vec![], Some(silent)),
+    };
     let set = (!commands.is_empty()).then(|| consent::CommandSet {
         workspace_key: key.clone(),
         source: consent::PACKAGE_SCRIPTS_SOURCE.into(),
@@ -331,10 +335,10 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     }
     // Not "there are no commands": what the user would have to agree to is not known.
     run.evidence.remove(NO_ANSWER);
-    if let Some(ended) = unread {
+    if let Some(silent) = unread {
         run.evidence.insert(NO_ANSWER.into(), json!(true));
         run.evidence.insert("blockReason".into(), json!("INSUFFICIENT_EVIDENCE"));
-        let result = format!("候选已保留；{}，没能读到这个项目的检查命令，检查没有运行，也没有合入。请稍后重新发起。", ended.told());
+        let result = format!("候选已保留；{silent}，没能读到这个项目的检查命令，检查没有运行，也没有合入。请稍后重新发起。");
         return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
     }
     if let Some(reason) = unsafe_commands {

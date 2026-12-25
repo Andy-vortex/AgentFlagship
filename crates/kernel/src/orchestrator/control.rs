@@ -144,6 +144,9 @@ async fn not_running(state: &Shared, ctl: Option<&RunCtl>, thread: Value) -> Api
     if landed && !undone {
         return Err(ApiError::conflict(Late::of(&run).told(), Some("ALREADY_MERGED")));
     }
+    if ctl.is_some_and(|c| c.stops.phase() == Phase::Unsure) {
+        return Err(ApiError::conflict(Late::Unsure.told(), Some("ALREADY_MERGED")));
+    }
     let at_work = ctl.is_some_and(|c| !c.feedback.load(Ordering::SeqCst));
     let why = if at_work && now["status"] == "DONE" {
         "这个任务已经做完、交回来了，不能再单独中止。要停下整轮，请用“全部停止”。"

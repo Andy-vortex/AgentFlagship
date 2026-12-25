@@ -27,6 +27,10 @@ const copy: Record<DeliveryReason, [string,string]> = {
   TASK_ENDED: ['你中止了其中的任务','其他任务照常做完了，但这一轮不会合入。被中止的任务不会自己重做，需要的话请重新规划。'],
 };
 
+/** 上次合入可能停在一半时，不能再说“先保存草稿”：那些文件也许是只写了一半的成果。 */
+const HALF_MERGED: [string,string] = ['上次合入没有做完','项目文件夹里可能留着只写了一半的内容，先不要提交，也不要当成草稿保存。点「只核对目标」或到恢复核对里看具体是哪些文件、怎么恢复。'];
+const summaryOf = (d: DeliveryReceipt) => d.mergeLeft && ['AWAITING_MERGE','TARGET_UNKNOWN','TARGET_CHANGED'].includes(d.reason) ? HALF_MERGED : copy[d.reason];
+
 export async function replanFromRun(runId?: string, fallback = '') {
   const state = useOfficeStore.getState();
   const plan = runId ? state.messages.find(m => m.planPayload?.runId === runId)?.planPayload : undefined;
@@ -57,7 +61,7 @@ export async function replanFromRun(runId?: string, fallback = '') {
 function exportReceipt(d: DeliveryReceipt) {
   const {sessionId,runId,revision,reason,execution,review,integration,completed,total,baseline,candidate,
     branch,target,authorized,verified} = d;
-  const data = {version:1,sessionId,runId,revision,reason,summary:copy[reason],execution,review,integration,
+  const data = {version:1,sessionId,runId,revision,reason,summary:summaryOf(d),execution,review,integration,
     completed,total,baseline,candidate,branch,target,authorized,verified,
     ...(d.quality ? {quality:qualitySummary(d.quality)} : {}),
     ...(d.usage ? {usage:{...d.usage,...usageBreakdown(d.usage.rows),rows:d.usage.rows.map(({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs})=>
@@ -147,7 +151,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const [note,setNote] = useState('');
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
   const openSettings = useOfficeStore(s=>s.openSettings);
-  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : copy[d.reason];
+  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : summaryOf(d);
   const configure = d.quality?.state!=='conflict' && ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
   const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','TARGET_CHANGED','TASK_ENDED'].includes(d.reason);
   const check = async () => {
@@ -254,7 +258,7 @@ export function PendingList() {
     {pending.map(d=><div key={d.runId} className="border border-ao-hairline rounded-lg p-2">
       <button className="text-left w-full hover:underline" onClick={()=>void switchSession(d.sessionId,d.runId)}>
         <span className="block truncate">{sessions.find(s=>s.id===d.sessionId)?.title || '查看会话'}</span>
-        <span className="text-ao-primary">{copy[d.reason][0]} <ArrowUpRight className="inline" size={13}/></span>
+        <span className="text-ao-primary">{summaryOf(d)[0]} <ArrowUpRight className="inline" size={13}/></span>
       </button>
       <div className="flex items-center flex-wrap gap-1 mt-1">
         <code>{d.candidate?.slice(0,12)}</code>

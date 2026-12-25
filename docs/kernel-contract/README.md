@@ -115,12 +115,28 @@ World and member profiles, a ledger with salaries and purchases, a catalog, equi
 
 ## Git that does not answer (Rust kernel only)
 
-A git command that hits its time limit, is stopped, or cannot be started says nothing about the project. The kernel keeps it apart from a git command that ran and said "no" (`Ended` in `crates/kernel/src/worktree.rs`), never retries it by itself, and a check that needs the answer refuses:
+The kernel believes only what a git command that exited with 0 has printed. One that exits with anything else, hits its time limit, is stopped, or cannot be started says nothing about the project, whatever its exit code usually means: a killed git exits with 1 as well. Every question is therefore put in a form whose "no" is printed too, in one module (`Answers` in `crates/kernel/src/worktree_answers.rs`; `scripts/git-answers.test.mjs` keeps others out). The one thing taken from the disk instead is that a folder is in no repository: no `.git` in it nor above it. Nothing is retried, and a check that needs the answer refuses:
 
 - Approving a plan (`POST /api/sessions/{id}/plan/approve`, and a plan that needs no approval): without the state of the project nothing is recorded as approved and nothing is dispatched. The error is a sentence for the user; the card stays `PENDING`, so the same approval can be given again. A plan that would have started at once is kept as a card, with an `ERROR` event.
 - A run whose approval holds no baseline (`originalSha`) is never started.
 - The review of a run: the check commands that could not be read block the run (`BLOCKED`, `INSUFFICIENT_EVIDENCE`) before any check or consent question; a check around which git was silent has no result; `preflight.unread` says that the empty lists of the plan mean nothing. Nothing is merged in any of these cases.
 - A member's work whose changed files could not be read ends `FAILED`, not `NEEDS_REWORK`, and its work tree stays.
+
+### Whether a result is merged
+
+A result is merged exactly when its commit is in the history of the target branch. More commits after it, edits in the folder and a revert change nothing about that: the run is recorded `PUBLISHED` and paid. When every file the result changed is at the head of the branch again as it was before (a new one gone, a deleted one back), the summary adds that later commits changed them back; when that cannot be told, nothing is added. A branch that was reset to before it, or has another history, does not have it, and it can be merged again. A squashed or picked copy is another commit and does not count.
+
+A merge into the project ends in one of these ways (`Merge` in `crates/kernel/src/orchestrator/git_landing.rs`):
+
+| End | Run | What is said |
+|---|---|---|
+| Merged | `PUBLISHED` | merged, and what failed after the merge, if anything |
+| Refused before it began | `REVIEWED` | why |
+| Failed, and the folder was looked at: nothing is half done | `REVIEWED` | why, and the lock files that are in the way |
+| Cut off half way | `REVIEWED`, `mergeLeft: true` | which files, and how to put them right |
+| Git did not say | `REVIEWED`, `mergeLeft: true` once the merge had begun | that it is not known whether it was merged |
+
+`mergeLeft` stays with the run until a merge is carried out or a look after another one finds nothing half done; no later silence removes it. A delivery receipt that is not merged carries it as `mergeLeft: true`. While it is there, no text may ask the user to save or commit what is in the folder.
 
 ## Local folder projects (Rust kernel only)
 

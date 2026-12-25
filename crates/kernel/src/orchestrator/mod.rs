@@ -62,6 +62,8 @@ pub mod worker_tap;
 #[cfg(test)]
 mod abort_tests;
 #[cfg(test)]
+mod git_held_tests;
+#[cfg(test)]
 mod git_landing_tests;
 #[cfg(test)]
 mod git_silence_tests;

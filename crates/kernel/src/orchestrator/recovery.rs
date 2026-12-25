@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::adjustment::{Adjust, affected, can_resume_with, suggest};
 use super::batch_review::{MERGE_LEFT, NO_ANSWER};
 use super::delivery::{has_review, may_check_target, returned};
-use super::git_run::{self, Answers, Base, GitError, Held, In, RunIntegration};
+use super::git_run::{self, Answers, Base, GitError, Held, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::runs;
@@ -21,7 +21,6 @@ use crate::local::publish;
 use crate::local::work::LOCAL_FOLDER;
 use crate::repo;
 use crate::server::Shared;
-use crate::worktree::Ended;
 use rusqlite::Connection;
 
 /// `MAX_RELAY_ATTEMPTS`.
@@ -219,7 +218,7 @@ fn set(row: &mut Value, status: &str, reason: &str) {
 /// `RunRecovery.inspect`.
 pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool) -> ApiResult<Inspection> {
     // Of this one check of this one run, and gone with it: the next one asks Git again.
-    inspect_with(state, run, agents, active, &Answers::of_one_check()).await
+    inspect_with(state, run, agents, active, &Answers::of_one_check(git_run::GIT_TIME_LIMIT)).await
 }
 
 /// Nothing below may change a repository: what Git answered once is taken to hold until the end.
@@ -312,7 +311,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         let approved = facts.approved.clone()?;
         let base = git_base(run)?;
         if !active && (prepare || !reviewing) {
-            let (head, unclean) = match answers.check_target(&base).await {
+            let (head, unclean) = match git_run::check_target_in(answers, &base).await {
                 Ok(head) => (head, None),
                 Err(e) => match e.clone() {
                     GitError::Unclean { head } => (head, Some(e.to_string())),
@@ -332,20 +331,17 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     let workspace = Path::new(&base.workspace);
                     git_run::holds(answers, workspace, &base.original_sha, candidate, &head).await.map_err(|e| e.to_string())?
                 } else {
-                    In::No
+                    false
                 };
                 return match stands {
-                    In::Yes
-                        if s(run, "publishIntent") == candidate && (run["interruptedPhase"] == "PUBLISHING" || phase == "PUBLISHED") =>
-                    {
+                    true if s(run, "publishIntent") == candidate && (run["interruptedPhase"] == "PUBLISHING" || phase == "PUBLISHED") => {
                         Ok(Some("published"))
                     }
-                    In::Yes if may_check_target(run) && run["allowAutoPublish"] == true => {
+                    true if may_check_target(run) && run["allowAutoPublish"] == true => {
                         Err("原目标已包含验收结果。在交付记录里点“只核对目标”就能补记。".into())
                     }
-                    In::Yes => Err("原目标已包含验收结果，不用再合入，可以结束这一轮。".into()),
-                    In::Undone => Err(git_run::UNDONE.into()),
-                    In::No => Err(unclean.unwrap_or("原目标已前进，请保留候选并人工核对".into())),
+                    true => Err("原目标已包含验收结果，不用再合入，可以结束这一轮。".into()),
+                    false => Err(unclean.unwrap_or("原目标已前进，请保留候选并人工核对".into())),
                 };
             }
             if phase == "PUBLISHED" {
@@ -665,17 +661,17 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
 /// whether they are; `None` when they are not.
 async fn left_by_a_merge(run: &Value, base: &Base) -> Option<String> {
     let begun = run[MERGE_LEFT] == true || run["interruptedPhase"] == "PUBLISHING";
-    if !begun || run["targetKind"] == LOCAL_FOLDER {
+    // A folder that is not there is told as that.
+    if !begun || run["targetKind"] == LOCAL_FOLDER || !Path::new(&base.workspace).is_dir() {
         return None;
     }
-    git_run::left_half(base, s(run, "candidateSha"), s(run, "candidateBranch")).await.unwrap_or_else(|e| {
+    match git_run::left_half(base, s(run, "candidateSha"), s(run, "candidateBranch")).await {
+        Ok(left) => left,
         // Taken for the user's own changes, half a result would be committed.
-        let ended = if let GitError::NoAnswer(ended) = e { ended } else { Ended::Exited };
-        Some(format!(
-            "{}，没能查清项目文件夹里有没有上次没做完的合入留下的半成品。请先不要提交项目里的改动，稍后再核对一次。",
-            ended.told()
-        ))
-    })
+        Err(why) => {
+            Some(format!("{why}。上次合入没有做完，没能查清项目文件夹里有没有那时留下的半成品。请先不要提交项目里的改动，稍后再核对一次。"))
+        }
+    }
 }
 
 /// `verifyLanded`: the stored approval and receipts hold, and the target has the commit; read-only.
@@ -739,6 +735,10 @@ pub async fn verify_landed(state: &Shared, run: &Value) -> Result<Held, String> 
     };
     match git_run::verify_landing(&base, s(run, "candidateSha")).await {
         Ok(held) => Ok(held),
-        Err(e) => Err(left_by_a_merge(run, &base).await.unwrap_or(e.to_string())),
+        Err(e) => Err(left_by_a_merge(run, &base).await.unwrap_or(match e {
+            GitError::Unclean { .. } => "原目录有草稿，请先自行保存并清理。".into(),
+            GitError::NoAnswer(silent) => format!("{silent}，没能核对目标分支。这次核对没有改动任何东西，请再试一次。"),
+            e => e.to_string(),
+        })),
     }
 }

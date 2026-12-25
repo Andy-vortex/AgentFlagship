@@ -308,10 +308,11 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         _ => match RunIntegration::target(std::path::Path::new(&run.workspace)).await {
             Ok(target) => RunIntegration::open_at(target, &run.run_id).await.map(Arc::new).map_err(|e| e.to_string()),
             Err(e) => {
-                if let GitError::NoAnswer(ended) = e {
-                    unasked = Some(ended);
+                let told = e.to_string();
+                if let GitError::NoAnswer(silent) = e {
+                    unasked = Some(silent);
                 }
-                Err(e.to_string())
+                Err(told)
             }
         },
     };

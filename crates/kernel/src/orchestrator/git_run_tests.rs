@@ -1,5 +1,18 @@
 use super::*;
 
+/// What a command of a test's own printed.
+async fn git(cwd: &Path, args: &[&str]) -> R<String> {
+    Ok(worktree::git(cwd, args).await.printed()?)
+}
+
+async fn is_clean(cwd: &Path) -> R<bool> {
+    Ok(anew().status(cwd).await?.is_clean())
+}
+
+async fn head(cwd: &Path) -> R<String> {
+    Ok(anew().head(cwd).await?)
+}
+
 async fn repo() -> util::TestDir {
     let dir = util::test_dir("git-run");
     for args in [
@@ -39,7 +52,7 @@ async fn a_task_is_staged_into_the_candidate_and_published() {
     std::fs::write(child.execution_path.join("b.txt"), "b\n").unwrap();
     // Outside the scope: refused, nothing merged.
     let err = run.stage(&child, &base, Some(&["src".into()]), None).await.unwrap_err();
-    assert!(err.to_string().contains("Path outside write scope"), "{err}");
+    assert!(err.to_string().contains("改动超出了写入范围"), "{err}");
     let staged = run.stage(&child, &base, None, None).await.unwrap();
     assert!(!staged.files.is_empty());
     assert_eq!(staged.files, ["b.txt"]);
@@ -47,7 +60,7 @@ async fn a_task_is_staged_into_the_candidate_and_published() {
     // A dirty target is refused.
     std::fs::write(ws.join("dirty.txt"), "x").unwrap();
     let (merged, note) = run.publish(&staged.sha).await;
-    assert!(!merged && note.unwrap().contains("uncommitted"));
+    assert!(!merged && note.unwrap().contains("没提交的改动"));
     std::fs::remove_file(ws.join("dirty.txt")).unwrap();
     assert_eq!(run.publish(&staged.sha).await, (true, None));
     assert_eq!(head(&ws).await.unwrap(), staged.sha);
@@ -77,9 +90,9 @@ async fn a_moved_base_is_refused_and_a_kept_candidate_reconnects() {
     std::fs::write(ws.join("c.txt"), "c\n").unwrap();
     git(&ws, &["add", "."]).await.unwrap();
     git(&ws, &["commit", "-qm", "moved"]).await.unwrap();
-    assert!(again.assert_ready().await.unwrap_err().to_string().contains("HEAD changed"));
+    assert!(again.assert_ready().await.unwrap_err().to_string().contains("项目分支又有了新的提交"));
     let (merged, note) = again.publish(&run.original_head).await;
-    assert!(!merged && note.unwrap().contains("changed since the run started"));
+    assert!(!merged && note.unwrap().contains("换了分支或者又有了新的提交"));
     assert!(RunIntegration::reconnect(&base, &ws, &run.candidate_branch, &run.original_head).await.is_err());
     run.close(false).await.unwrap();
     let _ = std::fs::remove_dir_all(&ws);
@@ -100,7 +113,7 @@ async fn a_moved_candidate_branch_is_not_deleted() {
     git(&ws, &["update-ref", &reference, &moved]).await.unwrap();
 
     let err = run.close(false).await.unwrap_err();
-    assert!(err.to_string().contains("candidate branch changed"), "{err}");
+    assert!(err.to_string().contains("又变过了，没有删除"), "{err}");
     assert_eq!(git(&ws, &["rev-parse", "--verify", &reference]).await.unwrap().trim(), moved);
     let config = std::fs::read_to_string(ws.join(".git").join("config")).unwrap();
     assert!(!config.contains("[branch"), "{config}");
@@ -126,7 +139,7 @@ async fn a_delivery_changed_after_its_read_back_is_not_staged() {
     std::fs::write(&file, "changed content").unwrap();
     let err = run.stage(&child, &base, None, Some(blobs.clone())).await.unwrap_err();
     assert_eq!(err, GitError::DeliveryChanged(vec!["report.txt".into()]));
-    assert_eq!(err.to_string(), "Delivered files changed in a subsequent Git integration");
+    assert_eq!(err.to_string(), "交付的文件后来又被改动了");
     assert_eq!(run.source_ref().await, base);
     assert_eq!(head(&ws).await.unwrap(), base);
 
@@ -375,7 +388,7 @@ async fn checks_child_checkout_matches_context_before_changing_index() {
     expected.execution_path = other.execution_path.clone();
 
     let err = run.stage(&expected, &f.initial, None, None).await.unwrap_err().to_string();
-    assert!(err.to_lowercase().contains("worktree") || err.to_lowercase().contains("branch"), "{err}");
+    assert!(err.contains("工作目录或分支"), "{err}");
     assert_eq!(git(&other.execution_path, &["status", "--porcelain"]).await.unwrap().trim(), "?? other.txt");
     assert_eq!(run.source_ref().await, f.initial);
     run.close(false).await.unwrap();
@@ -395,7 +408,7 @@ async fn rejects_child_whose_history_does_not_descend_from_declared_base() {
     stale.base_commit = Some(sha.clone());
 
     let err = run.stage(&stale, &sha, None, None).await.unwrap_err().to_string();
-    assert!(err.to_lowercase().contains("base"), "{err}");
+    assert!(err.contains("原来的起点不在它的历史里"), "{err}");
     assert_eq!(git(&stale.execution_path, &["status", "--porcelain"]).await.unwrap().trim(), "?? stale.txt");
     assert_eq!(run.source_ref().await, sha);
     run.close(false).await.unwrap();
@@ -417,7 +430,7 @@ async fn enforces_write_scope_for_untracked_files_before_staging() {
     std::fs::write(outside_dir.join(bad_name), "outside\n").unwrap();
 
     let err = run.stage(&ctx, &f.initial, Some(&["scope".into()]), None).await.unwrap_err().to_string();
-    assert!(err.to_lowercase().contains("scope"), "{err}");
+    assert!(err.contains("超出了写入范围"), "{err}");
     assert!(git(&ctx.execution_path, &["diff", "--cached", "--name-only"]).await.unwrap().trim().is_empty());
     assert_eq!(run.source_ref().await, f.initial);
     run.close(false).await.unwrap();
@@ -435,7 +448,7 @@ async fn rejects_out_of_scope_content_in_child_commits_even_after_removal() {
     std::fs::write(ctx.execution_path.join("allowed.txt"), "allowed\n").unwrap();
 
     let err = run.stage(&ctx, &f.initial, Some(&["allowed.txt".into()]), None).await.unwrap_err().to_string();
-    assert!(err.to_lowercase().contains("scope"), "{err}");
+    assert!(err.contains("超出了写入范围"), "{err}");
     assert_eq!(run.source_ref().await, f.initial);
     run.close(false).await.unwrap();
 }
@@ -472,7 +485,7 @@ async fn refuses_merge_that_redirects_scoped_edit_outside_authorized_path() {
 
     let sha = run.stage(&rename, &f.initial, Some(&["base.txt".into(), "renamed.txt".into()]), None).await.unwrap().sha;
     let err = run.stage(&edit, &f.initial, Some(&["base.txt".into()]), None).await.unwrap_err().to_string();
-    assert!(err.to_lowercase().contains("scope"), "{err}");
+    assert!(err.contains("超出了写入范围"), "{err}");
     assert_eq!(run.source_ref().await, sha);
     assert!(is_clean(&run.execution_path).await.unwrap());
     assert_eq!(git(&run.execution_path, &["show", &format!("{sha}:renamed.txt")]).await.unwrap(), "original\n");
@@ -826,12 +839,12 @@ async fn verify_landing_rejects_draft_baseline_diverged_target_and_accepts_exact
     };
 
     // 1. Uncommitted draft: target_head still sees baseline (AWAITING_MERGE, not drift),
-    //    while verify_landing refuses with 草稿 and leaves draft untouched.
+    //    while verify_landing refuses and leaves draft untouched.
     let draft = f.workspace.join("draft.txt");
     std::fs::write(&draft, "未保存\n").unwrap();
     assert_eq!(target_head(&base).await.unwrap(), f.initial);
     let err = verify_landing(&base, &sha).await.unwrap_err().to_string();
-    assert!(err.contains("草稿"), "{err}");
+    assert!(err.contains("没提交的改动"), "{err}");
     assert_eq!(std::fs::read_to_string(&draft).unwrap(), "未保存\n");
     std::fs::remove_file(&draft).unwrap();
 
@@ -844,10 +857,10 @@ async fn verify_landing_rejects_draft_baseline_diverged_target_and_accepts_exact
     let err = verify_landing(&base, &sha).await.unwrap_err().to_string();
     assert!(err.contains("目标提交已变化"), "{err}");
 
-    // 4. Switched branch: refused with 仓库、分支或提交链不匹配.
+    // 4. Switched branch: refused, whatever that branch has.
     git(&f.workspace, &["switch", "-c", "other-branch"]).await.unwrap();
     let err = verify_landing(&base, &sha).await.unwrap_err().to_string();
-    assert!(err.contains("仓库、分支或提交链不匹配"), "{err}");
+    assert!(err.contains("和恢复记录对不上"), "{err}");
     git(&f.workspace, &["switch", "main"]).await.unwrap();
     git(&f.workspace, &["reset", "--hard", &f.initial]).await.unwrap();
 
@@ -871,7 +884,7 @@ async fn refuses_publication_after_target_branch_has_advanced() {
     let (merged, note) = run.publish(&sha).await;
     assert!(!merged, "publish must refuse when target branch advanced");
     let reason = note.expect("refusal must include a reason");
-    assert!(reason.contains("changed since the run started"), "{reason}");
+    assert!(reason.contains("换了分支或者又有了新的提交"), "{reason}");
     assert_eq!(head(&f.workspace).await.unwrap(), advanced);
 
     run.close(false).await.unwrap();
@@ -954,12 +967,12 @@ async fn tracked_file_draft_blocks_landing_and_publish_and_preserves_bytes() {
     std::fs::write(&tracked, bytes).unwrap();
 
     let err = verify_landing(&base, &sha).await.unwrap_err().to_string();
-    assert!(err.contains("草稿"), "{err}");
+    assert!(err.contains("没提交的改动"), "{err}");
     assert_eq!(std::fs::read(&tracked).unwrap(), bytes);
 
     let (merged, note) = run.publish(&sha).await;
     assert!(!merged);
-    assert!(note.unwrap_or_default().contains("uncommitted"));
+    assert!(note.unwrap_or_default().contains("没提交的改动"));
     assert_eq!(std::fs::read(&tracked).unwrap(), bytes);
 
     run.close(false).await.unwrap();
@@ -976,23 +989,24 @@ async fn a_work_tree_and_a_set_of_commits_take_one_command_each() {
     let second = commit_file(&f.workspace, "second.txt", "2").await;
     let third = commit_file(&f.workspace, "third.txt", "3").await;
 
-    let (at, asked) = during(Answers::never_reused().standing(&f.workspace)).await;
+    let (at, asked) = during(standing(&anew(), &f.workspace)).await;
     let at = at.unwrap();
     assert_eq!((at.branch.as_str(), &at.sha, asked.len()), ("refs/heads/main", &third, 1));
     assert_eq!(at.repository, text(&realpath(&f.workspace.join(".git")).unwrap()));
     let shas = [f.initial.as_str(), &third, &second, &third];
-    let (checked, asked) = during(Answers::never_reused().assert_commits(&f.workspace, &shas)).await;
+    let (checked, asked) = during(assert_commits(&anew(), &f.workspace, &shas)).await;
     assert_eq!((checked, asked.len()), (Ok(()), 1));
 
     // Within one check only what is not known yet is asked for, and a refusal is asked again.
-    let answers = Answers::of_one_check();
-    answers.assert_commits(&f.workspace, &[&f.initial, &second]).await.unwrap();
-    let (checked, asked) = during(answers.assert_commits(&f.workspace, &shas)).await;
+    let answers = Answers::of_one_check(GIT_TIME_LIMIT);
+    assert_commits(&answers, &f.workspace, &[&f.initial, &second]).await.unwrap();
+    let (checked, asked) = during(assert_commits(&answers, &f.workspace, &shas)).await;
     assert_eq!((checked, asked), (Ok(()), vec![(f.workspace.clone(), vec!["rev-parse".to_string(), format!("{third}^{{commit}}")])]));
     for _ in 0..2 {
-        let (checked, asked) = during(answers.assert_commits(&f.workspace, &[&f.initial, &"1".repeat(40)])).await;
-        assert_eq!((checked.is_err(), asked.len()), (true, 1));
-        let (checked, asked) = during(answers.assert_ancestor(&f.workspace, &third, &f.initial)).await;
+        let (checked, asked) = during(assert_commits(&answers, &f.workspace, &[&f.initial, &"1".repeat(40)])).await;
+        // The second one prints which of them is missing.
+        assert_eq!((checked.is_err(), asked.len()), (true, 2));
+        let (checked, asked) = during(assert_ancestor(&answers, &f.workspace, &third, &f.initial)).await;
         assert_eq!((checked.is_err(), asked.len()), (true, 1));
     }
 }
@@ -1004,27 +1018,27 @@ async fn only_a_refusal_with_a_reason_is_looked_into() {
     use worktree::started::during;
     let f = GitFixture::new("rc2a-silent").await;
     let silence = pretend(End::TimedOut, in_dir(&f.workspace, &["rev-parse"]));
-    let (at, asked) = during(Answers::never_reused().standing(&f.workspace)).await;
-    assert_eq!((at.err(), asked.len()), (Some(GitError::NoAnswer(Ended::TimedOut)), 1), "{asked:?}");
+    let (at, asked) = during(standing(&anew(), &f.workspace)).await;
+    assert_eq!((at.err(), asked.len()), (Some(GitError::NoAnswer(Ended::TimedOut.into())), 1), "{asked:?}");
     drop(silence);
     git(&f.workspace, &["checkout", "-q", "--detach"]).await.unwrap();
-    let (at, asked) = during(Answers::never_reused().standing(&f.workspace)).await;
-    assert_eq!((at.err(), asked.len()), (Some(GitError::Failed("git symbolic-ref failed".into())), 3), "{asked:?}");
+    let (at, asked) = during(standing(&anew(), &f.workspace)).await;
+    assert_eq!((at.err(), asked.len()), (Some(GitError::Failed("项目没有停在分支上".into())), 1), "{asked:?}");
 }
 
 #[tokio::test]
 async fn an_earlier_list_of_work_trees_confirms_but_does_not_refuse() {
     let f = GitFixture::new("rc2a-list").await;
     let (run, _guard, base, child) = f.open_recovery("list").await;
-    let answers = Answers::of_one_check();
-    answers.check_target(&base).await.unwrap();
+    let answers = Answers::of_one_check(GIT_TIME_LIMIT);
+    check_target_in(&answers, &base).await.unwrap();
     // The member's work tree gets a commit while the run is being checked.
     commit_file(&child, "done.txt", "done").await;
     let (files, _) = inspect_attempt(&answers, &base, &child, "agentoffice/task", &f.initial).await.unwrap();
     assert_eq!(files, ["done.txt"]);
     // Unregistered it is refused, though its folder still says the same.
     let wrong = inspect_attempt(&answers, &base, &child, "agentoffice/other", &f.initial).await.unwrap_err();
-    assert!(wrong.to_string().contains("does not match the recovery record"), "{wrong}");
+    assert!(wrong.to_string().contains("和恢复记录对不上"), "{wrong}");
     git(&f.workspace, &["worktree", "remove", &text(&child)]).await.unwrap();
     run.close(false).await.unwrap();
 }
@@ -1034,17 +1048,17 @@ async fn a_candidate_taken_over_in_a_check_keeps_none_of_its_answers() {
     let f = GitFixture::new("rc2a-fresh").await;
     let (run, _guard, sha) = f.candidate_with_change("fresh").await;
     let base = run.base();
-    let answers = Answers::of_one_check();
+    let answers = Answers::of_one_check(GIT_TIME_LIMIT);
     let again = RunIntegration::reconnect_in(&answers, &base, &run.execution_path, &run.candidate_branch, &sha).await.unwrap();
     again.assert_ready().await.unwrap();
     std::fs::write(f.workspace.join("draft.txt"), "x").unwrap();
-    assert!(again.assert_ready().await.unwrap_err().to_string().contains("uncommitted"));
+    assert!(again.assert_ready().await.unwrap_err().to_string().contains("没提交的改动"));
     std::fs::remove_file(f.workspace.join("draft.txt")).unwrap();
     std::fs::write(run.execution_path.join("draft.txt"), "x").unwrap();
-    assert!(again.assert_ready().await.unwrap_err().to_string().contains("changed since the last integration"));
+    assert!(again.assert_ready().await.unwrap_err().to_string().contains("上次收进成果以后又变过了"));
     // A delivery is not believed while the candidate it is in has changed.
-    let refused = again.verify_delivery(&Answers::of_one_check(), &f.initial, &f.initial, &sha, None).await.unwrap_err();
-    assert!(refused.to_string().contains("changed since the last integration"), "{refused}");
+    let refused = again.verify_delivery(&Answers::of_one_check(GIT_TIME_LIMIT), &f.initial, &f.initial, &sha, None).await.unwrap_err();
+    assert!(refused.to_string().contains("上次收进成果以后又变过了"), "{refused}");
     std::fs::remove_file(run.execution_path.join("draft.txt")).unwrap();
     run.close(false).await.unwrap();
 }
@@ -1058,15 +1072,15 @@ async fn a_status_that_failed_is_never_clean() {
     let good = std::fs::read(&index).unwrap();
     std::fs::write(&index, "broken").unwrap();
     let base = run.base();
-    let answers = Answers::of_one_check();
+    let answers = Answers::of_one_check(GIT_TIME_LIMIT);
     for _ in 0..2 {
-        let refused = answers.check_target(&base).await.unwrap_err();
-        assert!(matches!(refused, GitError::Failed(_)), "{refused:?}");
+        let refused = check_target_in(&answers, &base).await.unwrap_err();
+        assert!(matches!(&refused, GitError::NoAnswer(no) if no.ended == Ended::Exited), "{refused:?}");
         assert_eq!(before::check_target(&base).await.unwrap_err(), refused);
-        assert!(is_clean(&f.workspace).await.is_err());
+        assert!(anew().status(&f.workspace).await.is_err());
     }
     std::fs::write(&index, good).unwrap();
-    assert_eq!(answers.check_target(&base).await.unwrap(), f.initial);
+    assert_eq!(check_target_in(&answers, &base).await.unwrap(), f.initial);
     run.close(false).await.unwrap();
 }
 
@@ -1108,9 +1122,9 @@ async fn every_one_of_several_commits_is_looked_at() {
         (&[&two, "--all"], false),
     ];
     for (set, all) in cases {
-        let kept = Answers::of_one_check();
+        let kept = Answers::of_one_check(GIT_TIME_LIMIT);
         for answers in [&Answers::never_reused(), &kept, &kept] {
-            assert_eq!(answers.assert_commits(ws, set).await.is_ok(), all, "{set:?}");
+            assert_eq!(assert_commits(answers, ws, set).await.is_ok(), all, "{set:?}");
         }
     }
 }

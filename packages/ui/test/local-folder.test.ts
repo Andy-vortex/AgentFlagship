@@ -294,16 +294,14 @@ test('a Git project that cannot be started on says so in plain words; everything
   // Both ends of it: the words the kernel really writes, and a member's own sentence.
   const outer = kernel('orchestrator/dispatch.rs').match(/"(未启动：无法建立隔离 Git 工作树（\{err\}）)"/)?.[1];
   const gitRun = kernel('orchestrator/git_run.rs');
-  const what = gitRun.match(/checked_out_branch\(&workspace\)\.await\.map_err\(\|e\| meaning\(e, "([^"]+)"\)\)/)?.[1];
-  // `meaning` puts git's own words behind it.
-  const inner = what && gitRun.includes('e => GitError::Failed(format!("{what}: {e}"))') ? `${what}: ` : undefined;
-  assert.ok(outer && inner, 'the kernel writes this somewhere else now');
+  const [detached, unborn] = ['Detached { .. }', 'Unborn'].map(at => gitRun.split(`Place::${at} => fail("`)[1]?.split('"')[0]);
+  assert.ok(outer && detached && unborn, 'the kernel writes this somewhere else now');
   const agent = { id: 'codex', kind: 'cli', name: 'Codex', installed: true, status: 'IDLE' } as unknown as AgentInfo;
   const says = (why: string) => memberPresence({
     agent, isLeader: false, latestThreads: [{ id: 't', agentId: 'codex', title: '接口', status: 'FAILED', updatedAt: 1, latestLine: outer.replace('{err}', why) } as unknown as ThreadNode],
   }).sentence;
-  assert.equal(says(inner + 'git symbolic-ref failed'), '我这步没做成：未启动：项目没有停在分支上，先切回一个分支再派工');
-  assert.equal(says('fatal: Needed a single revision'), '我这步没做成：未启动：项目还没有任何提交，先提交一次再派工');
+  assert.equal(says(detached), '我这步没做成：未启动：项目没有停在分支上，先切回一个分支再派工');
+  assert.equal(says(unborn), '我这步没做成：未启动：项目还没有任何提交，先提交一次再派工');
   assert.match(readFileSync(new URL('../src/components/OfficeDirectoryView.tsx', import.meta.url), 'utf8'), /\{plainGitStart\(thr\.latestLine\)\}/);
   assert.equal(plainGitStart('我在讲 Needed a single revision'), '我在讲 Needed a single revision');
 });

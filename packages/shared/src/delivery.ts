@@ -31,6 +31,11 @@ export interface DeliveryReceipt {
   verified: string[];
   canCheck: boolean;
   attention: boolean;
+  /**
+   * A merge of it was begun and nobody knows that it came to an end: files in the project's folder may be half
+   * done. Never to be shown with advice to save or commit what is there. Only while the result is not merged.
+   */
+  mergeLeft?: true;
   /** Local folder projects: files of this delivery that the user has changed since the plan was approved. */
   userChanged?: string[];
   /** Only on a run of a local folder project. */

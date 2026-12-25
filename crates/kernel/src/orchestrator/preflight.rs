@@ -15,7 +15,7 @@ use super::review::{self, Check};
 use crate::consent::Command;
 use crate::process::{self, Env, Output, Spec};
 use crate::util;
-use crate::worktree::Ended;
+use crate::worktree::{Answers, NoAnswer};
 
 /// Lock file → package manager (`managers`), in the TypeScript kernel's key order.
 const MANAGERS: [(&str, &str); 6] = [
@@ -73,15 +73,19 @@ enum Stop {
     /// The project is not one that can be prepared; the note says so.
     No,
     /// Git gave no answer, so nothing is known about the project.
-    Silent(Ended),
+    Silent(NoAnswer),
 }
 
-async fn git(cwd: &Path, args: &[&str]) -> Result<String, Stop> {
-    let out = crate::worktree::git_limited(cwd, args, GIT_LIMIT).await;
-    if let Some(ended) = out.unanswered() {
-        return Err(Stop::Silent(ended));
+impl From<NoAnswer> for Stop {
+    fn from(silent: NoAnswer) -> Stop {
+        Stop::Silent(silent)
     }
-    if out.ok && out.stdout.len() <= GIT_BYTES { Ok(out.stdout) } else { Err(Stop::No) }
+}
+
+/// A file of a commit; one that is not there, or is too long, ends the plan.
+async fn text_of(cwd: &Path, commit: &str, file: &str) -> Result<String, Stop> {
+    let text = Answers::within(GIT_LIMIT).content(cwd, commit, file).await?;
+    text.filter(|t| t.len() <= GIT_BYTES).ok_or(Stop::No)
 }
 
 /// `preflight`: whether the candidate can be checked after an offline `npm ci`. Only a single
@@ -92,19 +96,20 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<String, Stop> {
 pub async fn preflight(cwd: &Path, base: &str, sha: &str) -> Value {
     let mut plan =
         json!({"sha": sha, "manager": "未知", "scripts": [], "locks": [], "eligible": false, "note": "缺少可核对的可信清单，需人工准备"});
-    if let Err(Stop::Silent(ended)) = fill(cwd, base, sha, &mut plan).await {
+    if let Err(Stop::Silent(silent)) = fill(cwd, base, sha, &mut plan).await {
         plan["unread"] = json!(true);
-        plan["note"] = json!(format!("{}，没能核对依赖清单和锁文件", ended.told()));
+        plan["note"] = json!(format!("{silent}，没能核对依赖清单和锁文件"));
     }
     plan
 }
 
 async fn fill(cwd: &Path, base: &str, sha: &str, plan: &mut Value) -> Result<(), Stop> {
-    let listing = git(cwd, &["ls-tree", "-z", "--name-only", base]).await?;
-    let files: Vec<&str> = listing.split('\0').collect();
+    let answers = Answers::within(GIT_LIMIT);
+    let listing = answers.root(cwd, base).await?;
+    let files: Vec<&str> = listing.iter().map(String::as_str).collect();
     let locks: Vec<&str> = files.iter().copied().filter(|f| manager_of(f).is_some()).collect();
     plan["locks"] = json!(locks);
-    let manifest: Value = serde_json::from_str(&git(cwd, &["show", &format!("{base}:package.json")]).await?).map_err(|_| Stop::No)?;
+    let manifest: Value = serde_json::from_str(&text_of(cwd, base, "package.json").await?).map_err(|_| Stop::No)?;
     // `manifest.packageManager` of `null` throws in the TypeScript kernel.
     if manifest.is_null() {
         return Err(Stop::No);
@@ -136,13 +141,14 @@ async fn fill(cwd: &Path, base: &str, sha: &str, plan: &mut Value) -> Result<(),
     {
         return Err(Stop::No);
     }
-    let lock = git(cwd, &["show", &format!("{base}:package-lock.json")]).await?;
+    let lock = text_of(cwd, base, "package-lock.json").await?;
     plan["lockHash"] = json!(util::hex(&Sha256::digest(lock.as_bytes())));
     plan["note"] = json!("清单、锁或安装配置变化，需重新确认基线");
-    let mut diff = vec!["diff", "--name-only", base, sha, "--", "package.json"];
-    diff.extend(MANAGERS.iter().map(|(f, _)| *f));
-    diff.extend([".npmrc", "node_modules"]);
-    if !git(cwd, &diff).await?.is_empty() {
+    let fixed = |file: &str| {
+        let is = |name: &str| file == name || file.strip_prefix(name).is_some_and(|rest| rest.starts_with('/'));
+        ["package.json", ".npmrc", "node_modules"].into_iter().chain(MANAGERS.iter().map(|(f, _)| *f)).any(is)
+    };
+    if answers.changed(cwd, base, sha).await?.iter().any(|f| fixed(f)) {
         return Err(Stop::No);
     }
     let parsed: Value = serde_json::from_str(&lock).map_err(|_| Stop::No)?;
@@ -490,7 +496,8 @@ mod tests {
         assert_eq!((plan["eligible"].clone(), plan["note"].clone()), (json!(false), json!("清单、锁或安装配置变化，需重新确认基线")));
         assert!(plan["lockHash"].is_string(), "the hash of the base lock is kept");
         let missing = preflight(&dir, &"0".repeat(40), &sha).await;
-        assert_eq!(missing["note"], "缺少可核对的可信清单，需人工准备", "a failing git leaves the default plan");
+        assert_eq!((&missing["eligible"], &missing["unread"]), (&json!(false), &json!(true)), "an error of git says nothing: {missing}");
+        assert!(missing["note"].as_str().unwrap().contains("没能核对依赖清单和锁文件"), "{missing}");
     }
 
     #[test]
@@ -560,8 +567,9 @@ mod tests {
     #[tokio::test]
     async fn a_silent_git_is_not_a_project_that_needs_manual_preparation() {
         let (dir, base, sha) = eligible_repo("preflight-silent").await;
-        let (manifest, lock_file) = (format!("{base}:package.json"), format!("{base}:package-lock.json"));
-        for words in [&["ls-tree"][..], &["show", &manifest], &["show", &lock_file], &["diff"]] {
+        for words in
+            [&["--name-only", "ls-tree"][..], &["ls-tree", "package.json"], &["cat-file"], &["ls-tree", "package-lock.json"], &["diff"]]
+        {
             let silence = pretend(End::TimedOut, in_dir(&dir, words));
             let plan = preflight(&dir, &base, &sha).await;
             assert_eq!(silence.hits(), 1, "{words:?}");

@@ -22,6 +22,7 @@ use crate::process::Spec;
 use crate::process::pretend::{End, in_dir, pretend};
 use crate::repo;
 use crate::util::{TestDir, now_ms, test_dir};
+use crate::worktree::answers::staged::{self, ENDS, asked_in, stage};
 use crate::worktree::{self, Context, Ended, WorktreeError, Worktrees};
 
 const SILENT: &str = "git 没有及时回应";
@@ -187,7 +188,7 @@ async fn a_run_whose_approval_has_no_baseline_is_not_started() {
         ("run_empty", json!(""), "批准时没有记下项目的状态"),
         ("run_moved", json!("0".repeat(40)), "审批后的仓库或基线已变化"),
         // Such a project has no baseline to record; it keeps its own reason.
-        ("run_detached", Value::Null, "Cannot start on a detached Git HEAD"),
+        ("run_detached", Value::Null, "项目没有停在分支上"),
     ];
     for (run_id, sha, why) in cases {
         if run_id == "run_detached" {
@@ -222,14 +223,22 @@ async fn the_next_stage_is_not_called_a_mismatch_when_git_is_silent() {
     let (f, dir) = on_git("silent-stage").await;
     let head = git(&dir, &["rev-parse", "HEAD"]).await;
     f.card("plan_a", json!({"previousStageSha": head})).await;
-    let here = in_dir(&dir, &["rev-parse", "HEAD"]);
-    let silence = pretend(End::TimedOut, move |s: &Spec| here(s) && !s.args.iter().any(|a| a == "--symbolic-full-name"));
-    let refused = f.approve("plan_a").await.unwrap_err();
-    assert_eq!(silence.hits(), 1);
-    assert_told(&refused);
-    assert!(refused.contains("没能在时限内核对"), "{refused}");
-    assert_nothing_started(&f, "plan_a").await;
-    drop(silence);
+    // Asked twice of the same folder: for the facts of the approval, and for the stage before.
+    for nth in 0..2 {
+        let (here, seen) = (in_dir(&dir, &["--symbolic-full-name"]), AtomicUsize::new(0));
+        let silence = pretend(End::TimedOut, move |s: &Spec| here(s) && seen.fetch_add(1, Ordering::SeqCst) == nth);
+        let refused = f.approve("plan_a").await.unwrap_err();
+        assert_eq!(silence.hits(), 1);
+        assert_told(&refused);
+        assert!(refused.contains("没能在时限内核对"), "{refused}");
+        assert_nothing_started(&f, "plan_a").await;
+    }
+    for (end, ..) in ENDS {
+        let _silence = stage(staged::end(end), asked_in(&dir, &[]));
+        let refused = f.approve("plan_a").await.unwrap_err();
+        assert!(!refused.contains("不一致") && refused.contains("没有任何改动"), "{end}: {refused}");
+        assert_nothing_started(&f, "plan_a").await;
+    }
     f.approve("plan_a").await.unwrap();
     assert_eq!(f.run("run_plan_a").await.unwrap()["phase"], "RUNNING");
     // A real mismatch is still one.
@@ -247,7 +256,7 @@ async fn the_next_stage_of_a_local_folder_is_not_called_a_mismatch_either() {
     drop(work::approve_now(&f.state, &folder).await.unwrap());
     assert_ne!(f.head().await, delivered);
     let hold = work::hold(&f.state, &folder).await.unwrap().unwrap();
-    for word in ["rev-parse", "merge-base", "rev-list"] {
+    for word in ["rev-parse", "rev-list"] {
         let silence = pretend(End::TimedOut, in_dir(&f.mirror, &[word]));
         let refused = hold.continues(&f.state, &delivered).await.expect_err(word);
         assert!(silence.hits() > 0, "{word}");
@@ -299,9 +308,10 @@ async fn a_review_that_cannot_read_the_commands_is_blocked_and_merges_nothing() 
         assert_eq!((phase, reviewed, keep), ("BLOCKED", false, true), "{result}");
         result
     };
-    let silence = pretend(End::TimedOut, in_dir(&candidate, &["cat-file"]));
+    let silence = pretend(End::TimedOut, in_dir(&candidate, &["ls-tree", "package.json"]));
     let result = blocked(&mut run).await;
-    assert_eq!(silence.hits(), 1, "a check ran although its command could not be read");
+    // Once for the plan of the preparation and once for the commands.
+    assert_eq!(silence.hits(), 2, "a check ran although its command could not be read");
     assert!(result.contains(SILENT) && result.contains("没有合入") && result.contains("没能读到这个项目的检查命令"), "{result}");
     assert_eq!(run.evidence["blockReason"], "INSUFFICIENT_EVIDENCE");
     drop(silence);
@@ -324,7 +334,7 @@ async fn commands_that_could_not_be_read_are_not_no_commands() {
     assert_eq!(trusted_commands(&dir, &with, &names).await.unwrap().len(), 1);
     for (end, ended) in [(End::TimedOut, Ended::TimedOut), (End::NotFound, Ended::Missing), (End::NotStarted, Ended::Broken)] {
         let _silence = pretend(end, in_dir(&dir, &["cat-file"]));
-        assert_eq!(trusted_commands(&dir, &with, &names).await.unwrap_err(), ended);
+        assert_eq!(trusted_commands(&dir, &with, &names).await.unwrap_err().ended, ended);
     }
 }
 
@@ -394,9 +404,9 @@ async fn a_check_around_a_silent_git_has_no_result_and_says_why() {
 async fn a_run_on_git_tells_silence_from_a_mismatch() {
     let dir = git_project("silent-run").await;
     let first = git(&dir, &["rev-parse", "HEAD"]).await;
-    let silent = GitError::NoAnswer(Ended::TimedOut);
+    let silent = GitError::NoAnswer(Ended::TimedOut.into());
     {
-        let _silence = pretend(End::TimedOut, in_dir(&dir, &["symbolic-ref"]));
+        let _silence = pretend(End::TimedOut, in_dir(&dir, &["--symbolic-full-name"]));
         assert_eq!(RunIntegration::open(&dir, "run_a").await.err(), Some(silent.clone()), "not a detached HEAD");
     }
     let run = RunIntegration::open(&dir, "run_a").await.unwrap();
@@ -413,13 +423,13 @@ async fn a_run_on_git_tells_silence_from_a_mismatch() {
     let id = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
     let result = git(&dir, &[&id[..], &["commit-tree", "HEAD^{tree}", "-p", &first, "-m", "x"]].concat()).await;
     let commits = format!("{first}^{{commit}}");
-    for words in [&[commits.as_str()][..], &["merge-base"], &["status"]] {
+    for words in [&[commits.as_str()][..], &["rev-list"], &["status"]] {
         let _silence = pretend(End::TimedOut, in_dir(&dir, words));
         let told = verify_landing(&base, &result).await.unwrap_err().to_string();
-        assert!(told.contains(SILENT) && told.contains("请再试一次") && !told.contains("不匹配"), "{words:?}: {told}");
+        assert!(told.contains(SILENT) && told.contains("没能核对") && !told.contains("对不上"), "{words:?}: {told}");
     }
     assert_eq!(verify_landing(&base, &result).await.unwrap_err().to_string(), "目标仍在基线，请先手动快进到候选提交。");
-    let _silence = pretend(End::TimedOut, in_dir(&run.execution_path, &["merge-base"]));
+    let _silence = pretend(End::TimedOut, in_dir(&run.execution_path, &["rev-list"]));
     assert_eq!(run.assert_ready().await, Err(silent), "not a history that does not descend");
     drop(_silence);
     assert_eq!(target_head(&base).await, Ok(first));
@@ -435,7 +445,7 @@ async fn a_read_back_that_git_did_not_answer_is_not_a_changed_delivery() {
     for word in ["diff", "ls-tree"] {
         let _silence = pretend(End::TimedOut, in_dir(&dir, &[word]));
         let got = super::readback::verify_staged(&dir, &first, &second, &blobs).await;
-        assert_eq!(got, Err(GitError::NoAnswer(Ended::TimedOut)), "{word}");
+        assert_eq!(got, Err(GitError::NoAnswer(Ended::TimedOut.into())), "{word}");
     }
     assert_eq!(super::readback::verify_staged(&dir, &first, &second, &blobs).await, Ok(()));
 }
@@ -478,7 +488,7 @@ async fn a_member_gets_its_own_folder_or_none_when_git_is_silent() {
     let data = test_dir("silent-tree-data");
     let db = crate::db::Db::start(crate::db::open_database(&data).unwrap().conn);
     let trees = Worktrees::new(&data);
-    for words in [&["--is-inside-work-tree"][..], &["--verify", "HEAD"], &["--git-common-dir"]] {
+    for words in [&["--is-inside-work-tree"][..], &["--symbolic-full-name"], &["--git-common-dir"]] {
         for base in [Some(head.as_str()), None] {
             let silence = pretend(End::TimedOut, in_dir(&dir, words));
             let got = trees.prepare(&db, &dir, "s1", "t1", base).await;
@@ -491,7 +501,7 @@ async fn a_member_gets_its_own_folder_or_none_when_git_is_silent() {
     // A change of the metadata whose turn is not known does not run beside another one.
     let silence = pretend(End::TimedOut, in_dir(&dir, &["--git-common-dir"]));
     let made = worktree::git(&dir, &["branch", "other"]).await;
-    assert_eq!((made.ok, made.unanswered(), silence.hits()), (false, Some(Ended::TimedOut), 1));
+    assert_eq!((made.ok, Some(made.ended), silence.hits()), (false, Some(Ended::TimedOut), 1));
     drop(silence);
     assert_eq!(git(&dir, &["branch", "--list", "other"]).await, "");
     // The real "no" is still one.
@@ -655,7 +665,7 @@ async fn a_list_of_changes_git_could_not_make_is_not_no_changes() {
     let (got, kept) = receipt_of_member("broken-member", broken).await;
     let told = got["summary"].as_str().unwrap();
     assert_eq!(got["status"], "FAILED", "{got}");
-    assert!(told.contains("git 报告了错误，没能核对成员改了哪些文件") && kept, "{told}");
+    assert!(told.contains("git 报告了错误") && told.contains("没能核对成员改了哪些文件") && kept, "{told}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -676,7 +686,7 @@ async fn a_branch_is_not_deleted_out_of_turn() {
     git(&dir, &["branch", "other"]).await;
     let silence = pretend(End::TimedOut, in_dir(&dir, &["--git-common-dir"]));
     let done = worktree::delete_branch(&dir, "other", None, Duration::from_secs(30)).await;
-    assert_eq!((done.ok, done.unanswered(), silence.hits()), (false, Some(Ended::TimedOut), 1));
+    assert_eq!((done.ok, Some(done.ended), silence.hits()), (false, Some(Ended::TimedOut), 1));
     drop(silence);
     assert_eq!(git(&dir, &["branch", "--list", "other"]).await.trim(), "other");
     assert!(worktree::delete_branch(&dir, "other", None, Duration::from_secs(30)).await.ok);
@@ -831,7 +841,7 @@ async fn a_preview_git_gave_no_answer_to_is_not_a_failed_one() {
     assert!(look().await.unwrap().1.contains("第二版"));
     for (end, ended) in [(End::TimedOut, Ended::TimedOut), (End::Stopped, Ended::Stopped), (End::NotStarted, Ended::Broken)] {
         let silence = pretend(end, in_dir(&attempt, &["diff", "--no-color"]));
-        assert_eq!(look().await, Err(GitError::NoAnswer(ended)));
+        assert!(matches!(look().await, Err(GitError::NoAnswer(no)) if no.ended == ended));
         assert_eq!(silence.hits(), 1);
     }
 }

@@ -1,5 +1,5 @@
 //! What is said of a merge into the user's project is what is there (GT1-R): cut off in the middle, carried
-//! out and not confirmed, committed on top of, taken back. The silence is pretended, the Git is real.
+//! out and not confirmed, committed on top of, put back. The silence is pretended, the Git is real.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::git_run::{Answers, Base, GitError, In, Merge, RunIntegration, holds, verify_landing};
+use super::git_run::{Answers, Base, GitError, Merge, RunIntegration, holds, verify_landing};
 use super::git_silence_tests::{commit, git_project, on_git};
 use super::local_publish_tests::RUN;
 use super::local_run_tests::{Fixture, git};
@@ -17,7 +17,9 @@ use super::{delivery, recovery_ops, runs};
 use crate::process::Spec;
 use crate::process::pretend::{End, Pretend, in_dir, pretend};
 use crate::util::{TestDir, test_dir};
-use crate::worktree::{Ended, Worktrees};
+use crate::worktree::answers::staged::{self, ENDS, asked_in, stage};
+use crate::worktree::{Ended, NoAnswer, Worktrees};
+use crate::world::{MoneyState, payroll};
 
 /// A project on `main` and a verified candidate that changed `a.txt`, `b.slow` and `c.txt` and added `新.txt`.
 struct Project {
@@ -31,7 +33,7 @@ struct Project {
 
 const OURS: [&str; 4] = ["a.txt", "b.slow", "c.txt", "新.txt"];
 
-fn sync(dir: &Path, args: &[&str]) {
+pub(super) fn sync(dir: &Path, args: &[&str]) {
     let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
@@ -99,9 +101,8 @@ impl Project {
         let merge = self.run.merge(&self.sha).await;
         let found = match (&check, is_in, &merge) {
             (Ok(_), Some(true), Merge::Merged { cut: None, .. }) => "in",
-            (Err(why), Some(false), Merge::Undone(_)) if why.contains("又把它撤回了") => "undone",
-            (Err(_), Some(false), Merge::Refused(_)) => "not in",
-            (Err(_), None, Merge::Unknown(_)) => "unknown",
+            (Err(_), Some(false), Merge::Refused { looked: false, .. }) => "not in",
+            (Err(_), None, Merge::Unknown { begun: false, .. }) => "unknown",
             other => panic!("{label}: three judgements: {other:?}"),
         };
         assert_eq!((self.head().await, self.git(&["status", "--porcelain"]).await), before, "{label}: something was changed");
@@ -217,13 +218,13 @@ async fn a_merge_cut_off_before_it_changed_anything_is_not_called_half_done() {
     let p = Project::new("land-before").await;
     let silence = cut_off(&p.dir, |_| ());
     let merge = p.run.merge(&p.sha).await;
-    let Merge::Refused(told) = &merge else { panic!("{merge:?}") };
+    let Merge::Refused { why: told, looked: true } = &merge else { panic!("{merge:?}") };
     assert!(told.contains("git 没有及时回应") && !told.contains("index.lock"), "{told}");
     drop(silence);
     // Only the lock is left: nothing is wrong with the files, and nothing can be merged either.
     let silence = cut_off(&p.dir, |dir| std::fs::write(dir.join(".git/index.lock"), "").unwrap());
     let merge = p.run.merge(&p.sha).await;
-    let Merge::Refused(told) = &merge else { panic!("{merge:?}") };
+    let Merge::Refused { why: told, looked: true } = &merge else { panic!("{merge:?}") };
     assert!(told.contains("index.lock") && told.contains("再删掉它"), "{told}");
     drop(silence);
     std::fs::remove_file(p.dir.join(".git/index.lock")).unwrap();
@@ -270,7 +271,7 @@ async fn a_merge_that_was_carried_out_is_told_as_merged_whatever_git_does_not_an
     let cases: [(&str, &'static [&'static str], &str); 3] = [
         ("land-after", &[], ""),
         ("land-after-status", &["status"], "没能核对项目文件夹里有没有没提交的改动。"),
-        ("land-after-branch", &["symbolic-ref"], ""),
+        ("land-after-branch", &["--symbolic-full-name"], ""),
     ];
     for (label, words, aside) in cases {
         let p = Project::new(label).await;
@@ -287,16 +288,15 @@ async fn a_merge_that_was_carried_out_is_told_as_merged_whatever_git_does_not_an
 #[tokio::test]
 async fn a_merge_nobody_can_ask_about_is_neither_merged_nor_refused() {
     let p = Project::new("land-unknown").await;
-    for words in [&["--verify", "refs/heads/main"][..], &["merge-base"]] {
-        let silence = merged_then_silent(&p.dir, &p.sha, if words.len() == 2 { &["--verify", "refs/heads/main"] } else { &["merge-base"] });
-        if words.len() == 1 {
+    for words in [&["for-each-ref"], &["rev-list"]] {
+        if words == &["rev-list"] {
             // Only then is it asked for: the branch is not at the candidate itself.
-            let hook = p.dir.join(".git/hooks/post-merge");
-            hooked(&hook, "git commit -q --allow-empty -m hook");
+            hooked(&p.dir.join(".git/hooks/post-merge"), "git commit -q --allow-empty -m hook");
         }
+        let silence = merged_then_silent(&p.dir, &p.sha, words);
         let merge = p.run.merge(&p.sha).await;
         drop(silence);
-        assert!(matches!(merge, Merge::Unknown(_)), "{words:?}: {merge:?}");
+        assert!(matches!(merge, Merge::Unknown { begun: true, .. }), "{words:?}: {merge:?}");
         assert_eq!(p.run.target_is_at(&p.sha).await, Some(true), "{words:?}");
         p.git(&["reset", "-q", "--hard", &p.first]).await;
     }
@@ -375,36 +375,26 @@ async fn a_delivered_file_that_was_moved_since_is_still_in() {
     p.end().await;
 }
 
-// With only new files in it there is nothing left at the old names: as after a revert, but the files are there.
-#[tokio::test]
-async fn a_new_file_that_was_moved_since_is_in_until_it_is_deleted() {
-    let dir = git_project("land-moved-new").await;
-    let base = git(&dir, &["rev-parse", "HEAD"]).await;
-    let text = "one line\nanother line\na third line\n";
-    let candidate = commit(&dir, "新.txt", text).await;
-    let id = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "later"];
-    for (step, found) in [(&["mv", "新.txt", "改名.txt"][..], In::Yes), (&["rm", "-q", "改名.txt"], In::Undone)] {
-        git(&dir, step).await;
-        git(&dir, &id).await;
-        let tip = git(&dir, &["rev-parse", "HEAD"]).await;
-        assert_eq!(super::git_run::holds(&Answers::never_reused(), &dir, &base, &candidate, &tip).await, Ok(found), "{step:?}");
-    }
-}
+const PUT_BACK: &str = "之后的提交把这次改动的文件都改回去了。";
 
 #[tokio::test]
-async fn a_revert_takes_it_out_and_a_revert_of_that_brings_it_back() {
+async fn a_revert_leaves_it_in_and_is_told_as_long_as_nothing_of_it_is_back() {
     let p = Project::new("land-revert").await;
     p.land().await;
     p.git(&["revert", "--no-edit", &format!("{}..{}", p.first, p.sha)]).await;
     commit(&p.dir, "用户.txt", "x\n").await;
-    assert_eq!(p.judged("reverted").await, "undone");
-    // Only a file among them moved back by the revert must not be read as "moved away".
+    assert_eq!((p.judged("reverted").await, p.check().await), ("in", Ok(PUT_BACK.into())));
+    // Said only when it is known.
+    let silence = pretend(End::TimedOut, in_dir(&p.dir, &["diff", "--name-only"]));
+    assert_eq!(p.check().await, Ok("合入之后，项目里又有了新的提交。".into()));
+    assert!(silence.hits() > 0);
+    drop(silence);
     for file in OURS {
         std::fs::write(p.dir.join(file), "new\n").unwrap();
     }
     p.git(&["add", "-A"]).await;
     p.git(&["commit", "-q", "-m", "again"]).await;
-    assert_eq!(p.judged("reverted twice").await, "in");
+    assert_eq!((p.judged("reverted twice").await, p.check().await), ("in", Ok("合入之后，项目里又有了新的提交。".into())));
     p.end().await;
 }
 
@@ -447,11 +437,11 @@ async fn a_squashed_or_picked_copy_is_not_the_reviewed_commit() {
 }
 
 #[tokio::test]
-async fn a_merge_that_kept_nothing_of_it_does_not_count() {
+async fn a_merge_commit_has_it_even_when_it_kept_nothing_of_it() {
     let p = Project::new("land-ours").await;
     commit(&p.dir, "用户.txt", "x\n").await;
     p.git(&["merge", "-q", "-s", "ours", "--no-edit", &p.sha]).await;
-    assert_eq!(p.judged("-s ours").await, "undone");
+    assert_eq!((p.judged("-s ours").await, p.check().await), ("in", Ok(PUT_BACK.into())));
     // A real merge commit of the same two sides does.
     p.git(&["reset", "-q", "--hard", "HEAD^1"]).await;
     p.git(&["merge", "-q", "--no-ff", "--no-edit", &p.sha]).await;
@@ -468,7 +458,7 @@ async fn another_branch_that_has_it_does_not_count_for_the_original_one() {
     p.git(&["checkout", "-q", "--detach"]).await;
     assert_eq!(p.judged("looked at").await, "not in");
     p.git(&["branch", "-q", "-D", "main"]).await;
-    assert_eq!(p.judged("the branch is gone").await, "unknown");
+    assert_eq!(p.judged("the branch is gone").await, "not in");
     p.end().await;
 }
 
@@ -553,7 +543,7 @@ async fn a_draft_is_not_taken_for_what_a_merge_left() {
     let (f, dir, _) = delivered("click-draft").await;
     std::fs::write(dir.join(FILE), "用户的草稿\n").unwrap();
     assert_eq!(check_target(&f).await.unwrap_err(), "原目录有草稿，请先自行保存并清理。");
-    assert_eq!(reason(&f.preview().await), "现场需核对，已暂停操作。Original Git worktree has uncommitted changes");
+    assert_eq!(reason(&f.preview().await), "现场需核对，已暂停操作。项目文件夹里有没提交的改动");
     assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "用户的草稿\n");
     f.finished().await;
 }
@@ -601,38 +591,49 @@ async fn a_click_whose_merge_was_carried_out_is_recorded_as_merged() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_click_nobody_can_confirm_is_settled_by_the_check_later() {
-    let (f, dir, sha) = delivered("click-unknown").await;
-    let silence = merged_then_silent(&dir, &sha, &["--verify", "refs/heads/main"]);
-    let said = f.click("publish").await.unwrap_err().message;
-    drop(silence);
-    assert!(said.contains("没能确认有没有合入") && !said.contains("没有合入。"), "{said}");
-    // Not lost by a commit on top either: the board still offers the check, the list says where it is.
-    commit(&dir, "version.txt", "1\n").await;
-    let live = delivery::live(&f.run(RUN).await.unwrap()).await;
-    assert_eq!((&live["reason"], &live["canCheck"]), (&json!("AWAITING_MERGE"), &json!(true)), "{live}");
-    let told = reason(&f.preview().await);
-    assert!(told.contains("原目标已包含验收结果") && told.contains("只核对目标"), "{told}");
-    check_target(&f).await.unwrap();
-    let run = f.run(RUN).await.unwrap();
-    assert_eq!(run["phase"], "PUBLISHED");
-    let told = run["summary"].as_str().unwrap();
-    assert!(told.contains("目标分支里有验收过的提交") && told.contains("又有了新的提交") && !told.contains("完全一致"), "{told}");
-    f.finished().await;
+async fn a_click_nobody_can_confirm_is_settled_by_the_check_or_the_next_start() {
+    for restart in [false, true] {
+        let (f, dir, sha) = delivered(&format!("click-unknown-{restart}")).await;
+        let silence = merged_then_silent(&dir, &sha, &["for-each-ref"]);
+        let said = f.click("publish").await.unwrap_err().message;
+        drop(silence);
+        assert!(said.contains("没能确认有没有合入") && !said.contains("没有合入。"), "{said}");
+        // Not lost by a commit on top either: the board still offers the check, the list says where it is.
+        commit(&dir, "version.txt", "1\n").await;
+        let live = delivery::live(&f.run(RUN).await.unwrap()).await;
+        assert_eq!((&live["reason"], &live["canCheck"]), (&json!("AWAITING_MERGE"), &json!(true)), "{live}");
+        let told = reason(&f.preview().await);
+        assert!(told.contains("原目标已包含验收结果") && told.contains("只核对目标"), "{told}");
+        if restart {
+            // Settled at a start only when the user let the program merge by itself.
+            let mut run = f.run(RUN).await.unwrap();
+            run["allowAutoPublish"] = json!(true);
+            f.state.db.call(move |conn| runs::save_run(conn, RUN, &run)).await.unwrap();
+            f.restart().await;
+        } else {
+            check_target(&f).await.unwrap();
+        }
+        let run = f.run(RUN).await.unwrap();
+        assert_eq!((&run["phase"], run.get("mergeLeft"), paid(&f).await), (&json!("PUBLISHED"), None, 1), "restart: {restart}: {run}");
+        let told = run["summary"].as_str().unwrap();
+        assert!(told.contains("又有了新的提交") && !told.contains("完全一致"), "{told}");
+        f.finished().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_result_that_was_taken_back_is_not_recorded_as_merged() {
+async fn a_result_that_was_put_back_is_recorded_as_merged_and_says_so() {
     let (f, dir, sha) = delivered("click-undone").await;
     git(&dir, &["merge", "-q", "--ff-only", &sha]).await;
     git(&dir, &["revert", "--no-edit", &sha]).await;
     let live = delivery::live(&f.run(RUN).await.unwrap()).await;
-    assert_eq!(live["reason"], "TARGET_CHANGED", "{live}");
-    for told in [check_target(&f).await.unwrap_err(), reason(&f.preview().await)] {
-        assert!(told.contains("又把它撤回了"), "{told}");
-    }
-    f.restart().await;
-    assert_eq!(f.run(RUN).await.unwrap()["phase"], "REVIEWED");
+    assert_eq!(live["reason"], "AWAITING_MERGE", "{live}");
+    let told = reason(&f.preview().await);
+    assert!(told.contains("原目标已包含验收结果") && told.contains("只核对目标"), "{told}");
+    check_target(&f).await.unwrap();
+    let run = f.run(RUN).await.unwrap();
+    assert_eq!((&run["phase"], paid(&f).await), (&json!("PUBLISHED"), 1));
+    assert!(run["summary"].as_str().unwrap().contains(PUT_BACK), "{run}");
     f.finished().await;
 }
 
@@ -654,13 +655,13 @@ async fn a_candidate_that_changed_after_it_was_looked_at_is_not_gone_on_with() {
     let refused = recovery_ops::confirm(&f.state, &f.session, RUN, &request).await.unwrap_err().message;
     drop(rule);
     assert!(candidate.join("后来.txt").exists(), "the check never asked");
-    assert!(refused.contains("changed since the last integration") && !refused.contains("没有合入"), "{refused}");
+    assert!(refused.contains("上次收进成果以后又变过了") && !refused.contains("没有合入"), "{refused}");
     let run = f.run(RUN).await.unwrap();
     assert_eq!((&run["phase"], &run["revision"]), (&json!("REVIEWED"), &shown["revision"]), "the run was claimed");
     f.finished().await;
 }
 
-// ---- git's "no" is its exit code, and no answer is not a "no" ----
+// ---- a "no" is what git printed, and no answer is not a "no" ----
 
 /// As [`delivered`], with the project one commit on, beside the candidate.
 async fn passed_by(label: &str) -> (Fixture, TestDir, String) {
@@ -670,23 +671,18 @@ async fn passed_by(label: &str) -> (Fixture, TestDir, String) {
 }
 
 #[tokio::test]
-async fn a_no_with_a_warning_is_a_no_and_an_error_is_none() {
+async fn a_no_is_what_git_printed_and_no_exit_code_is_one() {
     let p = Project::new("land-exit-code").await;
     commit(&p.dir, "z.txt", "the user's\n").await;
-    // Git warns about this file on every look at the history.
-    std::fs::create_dir_all(p.dir.join(".git/info")).unwrap();
-    std::fs::write(p.dir.join(".git/info/grafts"), "\n").unwrap();
-    let raw = crate::worktree::git(&p.dir, &["merge-base", "--is-ancestor", &p.sha, "HEAD"]).await;
-    assert_eq!((raw.code, raw.stderr.is_empty()), (Some(1), false), "{raw:?}");
     let (base, tip) = (p.base(), p.head().await);
     let asked = async |candidate: &str| holds(&Answers::never_reused(), &p.dir, &base.original_sha, candidate, &tip).await;
-    assert_eq!(asked(&p.sha).await, Ok(In::No));
+    assert_eq!(asked(&p.sha).await, Ok(false));
     // A commit that is not there: Git exits with 128.
-    assert_eq!(asked(&"1".repeat(40)).await, Err(GitError::NoAnswer(Ended::Exited)));
-    for (end, ended) in [(End::TimedOut, Ended::TimedOut), (End::Stopped, Ended::Stopped), (End::NotStarted, Ended::Broken)] {
-        let silence = pretend(end, in_dir(&p.dir, &["merge-base", "--is-ancestor"]));
-        assert_eq!(asked(&p.sha).await, Err(GitError::NoAnswer(ended)));
-        assert_eq!(silence.hits(), 1);
+    let Err(GitError::NoAnswer(NoAnswer { ended: Ended::Exited, words })) = asked(&"1".repeat(40)).await else { panic!("an answer") };
+    assert!(words.contains("bad object"), "{words}");
+    for (end, ended, ..) in ENDS {
+        let _silence = stage(staged::end(end), asked_in(&p.dir, &["rev-list"]));
+        assert!(matches!(asked(&p.sha).await, Err(GitError::NoAnswer(no)) if no.ended == ended), "{end}");
     }
     p.end().await;
 }
@@ -706,7 +702,7 @@ async fn a_target_git_does_not_tell_about_is_unknown_on_every_board() {
     let (live, merges) = shown().await;
     assert_eq!((&live["reason"], &live["integration"]), (&json!("TARGET_CHANGED"), &json!("none")), "{live}");
     assert!(merges.is_empty(), "{merges:?}");
-    for words in [&["merge-base", "--is-ancestor"][..], &["worktree", "list"]] {
+    for words in [&["rev-list"][..], &["worktree", "list"]] {
         for end in [End::TimedOut, End::Stopped, End::NotStarted] {
             let silence = pretend(end, in_dir(&dir, words));
             let (live, merges) = shown().await;
@@ -741,7 +737,7 @@ async fn a_folder_nobody_can_look_through_may_still_have_half_a_merge() {
     assert!(silence.hits() > 0);
     drop(silence);
     assert!(told.contains("git 没有及时回应") && told.contains("没能查清") && told.contains("先不要提交"), "{told}");
-    assert!(!told.contains("uncommitted"), "{told}");
+    assert!(!told.contains("草稿"), "{told}");
     f.finished().await;
 }
 
@@ -757,9 +753,19 @@ async fn files_put_back_without_a_commit_leave_it_in() {
     p.end().await;
 }
 
-/// What the ledger has for the run.
+/// What the ledger has for the run, once a start-up check has found it sound.
 async fn paid(f: &Fixture) -> i64 {
-    f.state.db.call(|conn| Ok(conn.query_row("SELECT count(*) FROM world_ledger WHERE run_id = ?1", [RUN], |r| r.get(0))?)).await.unwrap()
+    f.state
+        .db
+        .call(|conn| {
+            let run = runs::get_run(conn, RUN)?.unwrap();
+            if delivery::project(&run)["reason"] == "MERGED" {
+                payroll::pay_merged(conn, RUN, &run, MoneyState::Sound);
+            }
+            Ok(conn.query_row("SELECT count(*) FROM world_ledger WHERE run_id = ?1", [RUN], |r| r.get(0))?)
+        })
+        .await
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -775,15 +781,78 @@ async fn a_result_taken_back_after_it_was_recorded_stays_recorded() {
     f.finished().await;
 }
 
+// ---- half done, and then silent ----
+
+/// What a merge of the delivered file has done by the time it is cut off; the lock Git leaves is `lock`.
+fn half_file(lock: &'static str) -> impl Fn(&Path) + Send + Sync + 'static {
+    move |dir| {
+        std::fs::write(dir.join(FILE), "成员").unwrap();
+        std::fs::write(dir.join(".git").join(lock), "").unwrap();
+    }
+}
+
+fn assert_never_a_draft(told: &str) {
+    assert!(["草稿", "自行保存", "请先提交"].iter().all(|wrong| !told.contains(wrong)), "{told}");
+}
+
+// The click was not told whether it was merged; the run keeps that it was begun, whatever is asked later.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_result_taken_back_before_it_was_recorded_can_be_recorded_once_it_is_back() {
-    let (f, dir, sha) = delivered("undone-back").await;
-    git(&dir, &["merge", "-q", "--ff-only", &sha]).await;
-    git(&dir, &["revert", "--no-edit", &sha]).await;
-    assert!(f.click("publish").await.is_err());
-    assert_eq!((&f.run(RUN).await.unwrap()["phase"], paid(&f).await), (&json!("REVIEWED"), 0));
-    git(&dir, &["revert", "--no-edit", "HEAD"]).await;
-    check_target(&f).await.unwrap();
-    assert_eq!(f.run(RUN).await.unwrap()["phase"], "PUBLISHED");
+async fn a_merge_that_was_begun_is_kept_with_the_run_through_every_silence() {
+    for (label, lock) in [("left-index", "index.lock"), ("left-head", "HEAD.lock"), ("left-ref", "refs/heads/main.lock")] {
+        let (f, dir, sha) = delivered(label).await;
+        let half = half_file(lock);
+        let (merge, asked, at, begun) =
+            (in_dir(&dir, &["merge", "--ff-only"]), in_dir(&dir, &["for-each-ref"]), dir.to_path_buf(), AtomicBool::new(false));
+        let silence = pretend(End::TimedOut, move |s: &Spec| {
+            if merge(s) {
+                half(&at);
+                begun.store(true, Ordering::SeqCst);
+                return true;
+            }
+            begun.load(Ordering::SeqCst) && asked(s)
+        });
+        let said = f.click("publish").await.unwrap_err().message;
+        drop(silence);
+        assert!(said.contains("没能确认有没有合入") && said.contains(lock), "{label}: {said}");
+        let left = async || f.run(RUN).await.unwrap()["mergeLeft"].clone();
+        assert_eq!(left().await, true, "{label}");
+        // Git answers again, then it does not, then the kernel starts anew: the mark stays, and so do the words.
+        let told = async || [check_target(&f).await.unwrap_err(), reason(&f.preview().await)];
+        for words in [&["no such command"][..], &["status"], &["worktree", "list"], &["for-each-ref"]] {
+            let _silence = pretend(End::TimedOut, in_dir(&dir, words));
+            told().await.iter().for_each(|t| assert_never_a_draft(t));
+            // A click that does not get as far as the merge tells nothing new about it.
+            assert_never_a_draft(&f.click("publish").await.unwrap_err().message);
+            assert_eq!(left().await, true, "{label}: {words:?}");
+        }
+        f.restart().await;
+        assert_eq!(left().await, true, "{label}");
+        for told in told().await {
+            assert!(told.contains("可能是那时留下的半成品") && told.contains(FILE) && told.contains(lock), "{label}: {told}");
+            assert_never_a_draft(&told);
+        }
+        let live = delivery::live(&f.run(RUN).await.unwrap()).await;
+        assert_eq!((&live["reason"], &live["mergeLeft"]), (&json!("AWAITING_MERGE"), &json!(true)), "{live}");
+        // Put right, it is merged, and nothing is left to be said.
+        std::fs::remove_file(dir.join(".git").join(lock)).unwrap();
+        git(&dir, &["reset", "-q", "--hard"]).await;
+        f.click("publish").await.unwrap_or_else(|e| panic!("{label}: {}", e.message));
+        let run = f.run(RUN).await.unwrap();
+        assert_eq!((&run["phase"], run.get("mergeLeft"), git(&dir, &["rev-parse", "HEAD"]).await), (&json!("PUBLISHED"), None, sha));
+        f.finished().await;
+    }
+}
+
+// A merge that failed and was looked at: nothing is half done, so the mark of an earlier one goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_finds_nothing_half_done_takes_the_mark_away() {
+    let (f, dir, _) = delivered("left-clean").await;
+    let mut run = f.run(RUN).await.unwrap();
+    run["mergeLeft"] = json!(true);
+    f.state.db.call(move |conn| runs::save_run(conn, RUN, &run)).await.unwrap();
+    let silence = cut_off(&dir, |_| ());
+    assert!(f.click("publish").await.unwrap_err().message.contains("没有合入"));
+    drop(silence);
+    assert_eq!(f.run(RUN).await.unwrap().get("mergeLeft"), None);
     f.finished().await;
 }

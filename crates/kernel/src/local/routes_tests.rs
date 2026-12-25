@@ -781,10 +781,10 @@ async fn cloud_and_unreadable_files_have_lists_of_their_own() {
 #[test]
 fn small_rules() {
     use crate::local::rules::include_rule;
-    assert_eq!(git_version("git version 2.47.0.windows.1\n"), Some(("2.47.0.windows.1".into(), true)));
-    assert_eq!(git_version("git version 2.31"), Some(("2.31".into(), true)));
-    assert_eq!(git_version("git version 2.30.9 (Apple Git-1)"), Some(("2.30.9".into(), false)));
-    assert_eq!(git_version("git version 3.0.0"), Some(("3.0.0".into(), true)));
+    assert_eq!(git_version("2.47.0.windows.1"), Some(("2.47.0.windows.1".into(), true)));
+    assert_eq!(git_version("2.31"), Some(("2.31".into(), true)));
+    assert_eq!(git_version("2.30.9 (Apple Git-1)"), Some(("2.30.9".into(), false)));
+    assert_eq!(git_version("3.0.0"), Some(("3.0.0".into(), true)));
     assert_eq!((git_version(""), git_version("xcode-select: note")), (None, None));
 
     assert_eq!(include_rule("a b/[x]*.txt"), r"!/a\ b/\[x\]\*.txt");

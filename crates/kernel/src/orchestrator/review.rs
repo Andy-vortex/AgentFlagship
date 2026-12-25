@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::delivery::{Reason, Verdict};
 use crate::consent::{self, CHECK_OUTPUT_BYTES, Command};
 use crate::process::{self, Env, Output, Spec};
-use crate::worktree::Ended;
+use crate::worktree::{Answers, NoAnswer, Place};
 use crate::{logging, util};
 
 pub const MAX_REVIEW_DIFF_BYTES: usize = 64 * 1024;
@@ -304,7 +304,6 @@ where
 }
 
 struct Ran {
-    ended: Ended,
     code: Option<i64>,
     output: String,
     truncated: bool,
@@ -325,11 +324,9 @@ async fn run(spec: Spec, cwd: &Path, limit: Duration) -> Ran {
                 truncated = true;
             }
             let code = if f.timed_out || f.stopped { None } else { f.code.map(i64::from) };
-            Ran { ended: Ended::of(&f), code, output, truncated }
+            Ran { code, output, truncated }
         }
-        Err(error) => {
-            Ran { ended: Ended::of_start(&error), code: None, output: format!("无法启动 {program}: {error}"), truncated: false }
-        }
+        Err(error) => Ran { code: None, output: format!("无法启动 {program}: {error}"), truncated: false },
     }
 }
 
@@ -341,21 +338,10 @@ fn package_script(manifest: &str, name: &str) -> Option<String> {
 /// The commands a check run would start, read from the trusted base commit
 /// (`trustedScriptCommandSet`). `Err` when git gave no answer: that is not "no command", which would
 /// also pass over the user's consent to them.
-pub async fn trusted_commands(cwd: &Path, base: &str, names: &[String]) -> Result<Vec<Command>, Ended> {
-    let git = crate::worktree::git_limited(
-        cwd,
-        &["-c", "core.fsmonitor=false", "cat-file", "blob", &format!("{base}:package.json")],
-        Duration::from_secs(10),
-    )
-    .await;
-    if let Some(ended) = git.unanswered() {
-        return Err(ended);
-    }
-    if !git.ok {
-        return Ok(vec![]);
-    }
+pub async fn trusted_commands(cwd: &Path, base: &str, names: &[String]) -> Result<Vec<Command>, NoAnswer> {
+    let Some(manifest) = Answers::within(Duration::from_secs(10)).content(cwd, base, "package.json").await? else { return Ok(vec![]) };
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    Ok(consent::package_script_commands(&git.stdout, &names))
+    Ok(consent::package_script_commands(&manifest, &names))
 }
 
 /// The line-ending settings the candidate was checked out with, as `-c` arguments for the
@@ -363,15 +349,12 @@ pub async fn trusted_commands(cwd: &Path, base: &str, names: &[String]) -> Resul
 /// `core.autocrlf=true` in its system configuration, so the kernel's checkout has CRLF files;
 /// judged without that setting, files written just now (racily clean) read as modified and a
 /// clean candidate looked changed. These two settings only convert line endings; they run nothing.
-async fn checkout_line_endings(cwd: &Path, limit: Duration) -> Result<Vec<String>, Ended> {
+async fn checkout_line_endings(cwd: &Path, limit: Duration) -> Result<Vec<String>, NoAnswer> {
+    let answers = Answers::within(limit);
     let mut args = Vec::new();
     for (key, allowed) in [("core.autocrlf", &["true", "false", "input"][..]), ("core.eol", &["lf", "crlf", "native"][..])] {
-        let got = crate::worktree::git_limited(cwd, &["config", "--get", key], limit).await;
-        if let Some(ended) = got.unanswered() {
-            return Err(ended);
-        }
-        let value = got.stdout.trim().to_ascii_lowercase();
-        if got.ok && allowed.contains(&value.as_str()) {
+        let value = answers.setting(cwd, key).await?.unwrap_or_default().to_ascii_lowercase();
+        if allowed.contains(&value.as_str()) {
             args.extend(["-c".to_string(), format!("{key}={value}")]);
         }
     }
@@ -402,8 +385,8 @@ pub async fn run_trusted_checks(
     if !names.iter().any(|n| allowed(n)) {
         return names.iter().map(|n| record(n, "检查未获授权或不在允许列表内。")).collect();
     }
-    let silent = |name: &str, ended: Ended| {
-        let reason = format!("{}，没能核对候选，检查没有得到有效结果。请重试。", ended.told());
+    let silent = |name: &str, silent: &NoAnswer| {
+        let reason = format!("{silent}，没能核对候选，检查没有得到有效结果。请重试。");
         Check { no_answer: Some(reason.clone()), ..record(name, &reason) }
     };
     let Ok(cwd) = super::git_run::realpath(cwd) else { return names.iter().map(|n| record(n, "无法启动可信检查。")).collect() };
@@ -415,45 +398,31 @@ pub async fn run_trusted_checks(
     let git_limit = limit.min(Duration::from_secs(10));
     let line_endings = match checkout_line_endings(&cwd, git_limit).await {
         Ok(found) => found,
-        Err(ended) => {
+        Err(no) => {
             let _ = std::fs::remove_dir_all(&scratch);
-            return names.iter().map(|n| silent(n, ended)).collect();
+            return names.iter().map(|n| silent(n, &no)).collect();
         }
     };
-    let git = |args: Vec<String>| {
-        let (cwd, env, line_endings) = (cwd.clone(), env.clone(), line_endings.clone());
-        async move {
-            let mut all = vec!["-c".to_string(), "core.fsmonitor=false".into()];
-            all.extend(line_endings);
-            all.extend(args);
-            let ran = run(process::git::spec(all, env), &cwd, git_limit).await;
-            if ran.ended == Ended::Exited { Ok(ran) } else { Err(ran.ended) }
+    let answers = Answers::with(env.clone(), line_endings, git_limit);
+    let results: Result<Vec<Check>, NoAnswer> = async {
+        let matches_candidate =
+            async || Ok::<_, NoAnswer>(answers.head(&cwd).await? == candidate && answers.status(&cwd).await?.is_clean());
+        match answers.place(&cwd).await? {
+            Place::Nowhere | Place::Unborn => return Ok(names.iter().map(|n| record(n, "检查路径不是 Git 工作区根目录。")).collect()),
+            Place::Detached { .. } | Place::Branch { .. } => {}
         }
-    };
-    let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-    let results: Result<Vec<Check>, Ended> = async {
-        let matches_candidate = || async {
-            let head = git(v(&["rev-parse", "--verify", "HEAD^{commit}"])).await?;
-            if head.code != Some(0) || head.output.trim() != candidate {
-                return Ok(false);
-            }
-            let status = git(v(&["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).await?;
-            Ok::<_, Ended>(status.code == Some(0) && status.output.is_empty() && !status.truncated)
-        };
-        let root = git(v(&["rev-parse", "--show-toplevel"])).await?;
-        if root.code != Some(0) || super::git_run::realpath(Path::new(root.output.trim())).ok() != Some(cwd.clone()) {
+        if super::git_run::realpath(&answers.top(&cwd).await?).ok().as_deref() != Some(cwd.as_path()) {
             return Ok(names.iter().map(|n| record(n, "检查路径不是 Git 工作区根目录。")).collect());
         }
-        let verified = git(v(&["rev-parse", "--verify", &format!("{base}^{{commit}}")])).await?;
-        if verified.code != Some(0) || verified.output.trim() != base {
+        if !answers.are_commits(&cwd, &[base]).await? {
             return Ok(names.iter().map(|n| record(n, "无法验证可信基础提交。")).collect());
         }
-        let manifest = git(v(&["cat-file", "blob", &format!("{base}:package.json")])).await?;
-        if manifest.code != Some(0) || manifest.truncated {
+        let manifest = answers.content(&cwd, base, "package.json").await?.filter(|m| m.len() <= CHECK_OUTPUT_BYTES);
+        let Some(manifest) = manifest else {
             return Ok(names.iter().map(|n| record(n, "可信基础提交缺少完整的 package.json。")).collect());
-        }
+        };
         let wanted: Vec<&str> = names.iter().map(String::as_str).filter(|n| allowed(n)).collect();
-        let commands = consent::package_script_commands(&manifest.output, &wanted);
+        let commands = consent::package_script_commands(&manifest, &wanted);
         if !commands.is_empty() && !approved(&commands) {
             return Ok(names.iter().map(|n| record(n, "这些工作区命令还没有得到你的确认，未执行。")).collect());
         }
@@ -465,8 +434,8 @@ pub async fn run_trusted_checks(
             }
             let same = match matches_candidate().await {
                 Ok(same) => same,
-                Err(ended) => {
-                    out.push(silent(name, ended));
+                Err(no) => {
+                    out.push(silent(name, &no));
                     continue;
                 }
             };
@@ -474,21 +443,21 @@ pub async fn run_trusted_checks(
                 out.push(record(name, "候选工作区不干净、SHA 已变化或检查已取消。"));
                 continue;
             }
-            let tracked = match git(v(&["ls-files", "--error-unmatch", "--", "package.json"])).await {
+            let tracked = match answers.is_tracked(&cwd, "package.json").await {
                 Ok(tracked) => tracked,
-                Err(ended) => {
-                    out.push(silent(name, ended));
+                Err(no) => {
+                    out.push(silent(name, &no));
                     continue;
                 }
             };
             let path = cwd.join("package.json");
-            let trusted = package_script(&manifest.output, name);
+            let trusted = package_script(&manifest, name);
             let current = std::fs::symlink_metadata(&path)
                 .ok()
                 .filter(|m| m.is_file() && (m.len() as usize) <= CHECK_OUTPUT_BYTES)
                 .and_then(|_| std::fs::read_to_string(&path).ok())
                 .and_then(|m| package_script(&m, name));
-            if tracked.code != Some(0) || trusted.is_none() || current != trusted {
+            if !tracked || trusted.is_none() || current != trusted {
                 out.push(record(name, "候选检查脚本缺失，或与可信基础提交不一致。"));
                 continue;
             }
@@ -496,7 +465,7 @@ pub async fn run_trusted_checks(
             let result = run(check, &cwd, limit).await;
             // Without an answer the result is not known to be the candidate's: it does not count.
             let after = if result.code.is_some() { matches_candidate().await } else { Ok(false) };
-            let no_answer = after.err().and_then(|ended| silent(name, ended).no_answer);
+            let no_answer = after.as_ref().err().and_then(|no| silent(name, no).no_answer);
             let stable = after == Ok(true);
             let script = trusted.unwrap_or_default();
             let bin = re(r"^([a-zA-Z0-9_-]+)(?:\s|$)").captures(&script).map(|c| c[1].to_string());
@@ -521,7 +490,7 @@ pub async fn run_trusted_checks(
                 && !result.output.contains("ERR_ASSERTION")
                 && let Some(pkg) = absent
             {
-                let parsed: Value = serde_json::from_str(&manifest.output).unwrap_or(Value::Null);
+                let parsed: Value = serde_json::from_str(&manifest).unwrap_or(Value::Null);
                 if ["dependencies", "devDependencies"].iter().any(|k| parsed[k].get(&pkg).is_some()) {
                     environment_missing = std::fs::symlink_metadata(cwd.join("node_modules").join(&pkg))
                         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
@@ -541,7 +510,7 @@ pub async fn run_trusted_checks(
         Ok(out)
     }
     .await;
-    let results = results.unwrap_or_else(|ended| names.iter().map(|n| silent(n, ended)).collect());
+    let results = results.unwrap_or_else(|no| names.iter().map(|n| silent(n, &no)).collect());
     let _ = std::fs::remove_dir_all(&scratch);
     for check in results.iter().filter(|c| c.exit_code.is_none() && !c.environment_missing) {
         let start = check.output.char_indices().rev().nth(599).map_or(0, |(i, _)| i);

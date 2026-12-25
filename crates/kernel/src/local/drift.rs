@@ -13,7 +13,7 @@ use sha1::{Digest, Sha1};
 
 use super::mirror::Source;
 use super::scan::Native;
-use crate::worktree;
+use crate::worktree::Answers;
 
 const GIT_LIMIT: Duration = Duration::from_secs(15);
 
@@ -200,12 +200,11 @@ pub async fn user_changed(run: &Value) -> Result<Vec<String>, Unseen> {
     }
     let text = |key: &str| run[key].as_str().unwrap_or_default();
     let (base, candidate) = (text("originalSha"), text("candidateSha"));
-    let args = ["diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", base, candidate, "--"];
-    let out = worktree::git_limited(Path::new(text("workspace")), &args, GIT_LIMIT).await;
-    if !out.ok {
-        return Err(Unseen::NoAnswer(out.why().to_string()));
-    }
-    let changes = parse(&out.stdout).ok_or_else(|| Unseen::NoAnswer("git diff --raw: unexpected output".into()))?;
+    let out = match Answers::within(GIT_LIMIT).raw_changes(Path::new(text("workspace")), base, candidate).await {
+        Ok(out) => out,
+        Err(silent) => return Err(Unseen::NoAnswer(silent.told())),
+    };
+    let changes = parse(&out).ok_or_else(|| Unseen::NoAnswer("git diff --raw: unexpected output".into()))?;
     let folder = PathBuf::from(text("workspaceKey"));
     tokio::task::spawn_blocking(move || {
         if !fs::metadata(&folder).is_ok_and(|m| m.is_dir()) {

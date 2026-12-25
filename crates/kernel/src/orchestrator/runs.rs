@@ -6,6 +6,7 @@
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 
+use super::batch_review::MERGE_LEFT;
 use super::delivery;
 use super::text::js_tail;
 use crate::error::{ApiError, ApiResult};
@@ -130,6 +131,10 @@ pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Val
         for (k, v) in patch {
             snapshot.insert(k.clone(), v.clone());
         }
+    }
+    // A half done merge that was put right leaves nothing behind.
+    if snapshot.get(MERGE_LEFT).is_some_and(Value::is_null) {
+        snapshot.remove(MERGE_LEFT);
     }
     let prev = previous.as_ref();
     let mut set = |key: &str, value: Option<Value>| match value {

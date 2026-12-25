@@ -19,6 +19,10 @@ use crate::consent::{self, Command, CommandSet};
 use crate::process::{self, Env, Output, Spec};
 use crate::worktree_quarantine::{Quarantine, Target};
 
+#[path = "worktree_answers.rs"]
+pub mod answers;
+pub use answers::{Answers, NoAnswer, Place};
+
 pub(crate) const GIT_TIME_LIMIT: Duration = Duration::from_secs(15);
 const GIT_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
 const SETUP_TIME_LIMIT: Duration = Duration::from_secs(30);
@@ -73,13 +77,28 @@ impl Ended {
     }
 }
 
+/// A git command that has ended. Nobody outside can read more of it than whether the work it was started for was
+/// done: what Git has to say about a repository is asked through [`Answers`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
 pub struct Git {
+    #[cfg(not(test))]
+    ok: bool,
+    #[cfg(test)]
     pub ok: bool,
+    #[cfg(not(test))]
+    ended: Ended,
+    #[cfg(test)]
     pub ended: Ended,
     /// Git's own exit code; `None` when it did not run to its end, whatever the system calls that.
-    pub code: Option<i32>,
+    code: Option<i32>,
+    #[cfg(not(test))]
+    stdout: String,
+    #[cfg(test)]
     pub stdout: String,
+    #[cfg(not(test))]
+    stderr: String,
+    #[cfg(test)]
     pub stderr: String,
 }
 
@@ -94,14 +113,12 @@ impl Git {
         Git { ok: false, ended: Ended::of_start(error), code: None, stdout: String::new(), stderr: error.to_string() }
     }
 
-    /// Why there is no answer; `None` when git ran to its end, whatever it said.
-    pub fn unanswered(&self) -> Option<Ended> {
-        (self.ended != Ended::Exited).then_some(self.ended)
-    }
-
-    /// Why it failed: that git did not answer, or git's own words.
-    pub fn why(&self) -> &str {
-        self.unanswered().map_or(self.stderr.trim(), |ended| ended.told())
+    /// Whether the work was done; if not, why. A failure says nothing about the repository: some of the work
+    /// may have been done.
+    pub fn done(self) -> Result<(), NoAnswer> {
+        // A merge says on its standard output what is in conflict.
+        let said = self.stdout.lines().find(|l| l.starts_with("CONFLICT")).unwrap_or_default().to_string();
+        self.printed().map(drop).map_err(|why| if why.words.is_empty() { NoAnswer { words: said, ..why } } else { why })
     }
 }
 
@@ -119,8 +136,13 @@ pub async fn git_limited(cwd: &Path, args: &[&str], limit: Duration) -> Git {
 /// The variables of `process::git::LOCAL_VARS` cannot be set this way; they are always removed.
 pub async fn git_with_env(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Git {
     if !matches!(args.first(), Some(&"worktree") | Some(&"branch") | Some(&"update-ref")) {
-        return run_git(cwd, args, limit, vars).await;
+        return run_git(cwd, args, limit, worker_env(vars), None).await;
     }
+    in_turn(cwd, args, limit, worker_env(vars)).await
+}
+
+/// One command that reads or changes the metadata of work trees, in the queue of its common git folder.
+async fn in_turn(cwd: &Path, args: &[&str], limit: Duration, env: Env) -> Git {
     let lock = match metadata_lock(cwd, limit).await {
         Ok(lock) => lock,
         Err(silent) => return silent,
@@ -129,17 +151,21 @@ pub async fn git_with_env(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&
         Some(lock) => Some(lock.lock().await),
         None => None,
     };
-    run_git(cwd, args, limit, vars).await
+    run_git(cwd, args, limit, env, None).await
 }
 
-fn git_spec(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Spec {
+fn worker_env(vars: &[(&str, &str)]) -> Env {
+    let mut env = vec![("GIT_TERMINAL_PROMPT".to_string(), Some("0".to_string()))];
+    env.extend(vars.iter().map(|(name, value)| (name.to_string(), Some(value.to_string()))));
+    Env::Worker(env)
+}
+
+fn git_spec(cwd: &Path, args: &[&str], limit: Duration, env: Env) -> Spec {
     #[cfg(test)]
     started::note(cwd, args);
     let mut argv = vec!["-c", "core.fsmonitor=false"];
     argv.extend_from_slice(args);
-    let mut env = vec![("GIT_TERMINAL_PROMPT".to_string(), Some("0".to_string()))];
-    env.extend(vars.iter().map(|(name, value)| (name.to_string(), Some(value.to_string()))));
-    process::git::spec(argv, Env::Worker(env)).cwd(cwd).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES))
+    process::git::spec(argv, env).cwd(cwd).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES))
 }
 
 /// The git commands a test's own task starts, in order.
@@ -165,11 +191,33 @@ pub(crate) mod started {
     }
 }
 
-async fn run_git(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Git {
-    match process::run(git_spec(cwd, args, limit, vars)).await {
+/// One git command; with `input`, it reads that to its end.
+async fn run_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Option<&[u8]>) -> Git {
+    #[cfg(test)]
+    if let Some(end) = answers::staged::ending(cwd, args) {
+        return end;
+    }
+    let spec = git_spec(cwd, args, limit, env);
+    if let Some(input) = input {
+        return feed(spec.with_stdin(), input).await;
+    }
+    match process::run(spec).await {
         Ok(done) => Git::of(&done),
         Err(error) => Git::not_started(&error),
     }
+}
+
+async fn feed(spec: Spec, input: &[u8]) -> Git {
+    let running = match process::spawn_async(spec).await {
+        Ok(running) => running,
+        Err(error) => return Git::not_started(&error),
+    };
+    // The output is read meanwhile, so neither side waits for the other.
+    let fed = running.write(input).await;
+    running.close_input().await;
+    let done = running.wait().await;
+    let done = Git::of(&done);
+    Git { ok: fed && done.ok, ..done }
 }
 
 /// One git command that reads `input` to its end, with these variables set; its output goes to `sink`
@@ -183,30 +231,18 @@ pub async fn git_fed(
     sink: Option<process::ByteSink>,
 ) -> Git {
     let output = sink.map_or(Output::Capture(GIT_OUTPUT_BYTES), Output::Bytes);
-    let running = match process::spawn_async(git_spec(cwd, args, limit, vars).output(output).with_stdin()).await {
-        Ok(running) => running,
-        Err(error) => return Git::not_started(&error),
-    };
-    // The output is read meanwhile, so neither side waits for the other.
-    let fed = running.write(input).await;
-    running.close_input().await;
-    let done = running.wait().await;
-    let done = Git::of(&done);
-    Git { ok: fed && done.ok, ..done }
+    feed(git_spec(cwd, args, limit, worker_env(vars)).output(output).with_stdin(), input).await
 }
 
 /// withWorktreeMetadata: one metadata change at a time per common git folder. `None` outside a
 /// repository; `Err` (git's own result) when git did not say which folder it is, and then the change
 /// must not run: it would run beside another one.
 async fn metadata_lock(cwd: &Path, limit: Duration) -> Result<Option<Arc<tokio::sync::Mutex<()>>>, Git> {
-    let common = run_git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], limit, &[]).await;
-    if common.unanswered().is_some() {
-        return Err(common);
-    }
-    if !common.ok {
-        return Ok(None);
-    }
-    let key = common.stdout.trim_end_matches(['\r', '\n']).to_string();
+    let key = match Answers::within(limit).common_dir(cwd).await {
+        Ok(Some(common)) => common,
+        Ok(None) => return Ok(None),
+        Err(NoAnswer { ended, words }) => return Err(Git { ok: false, ended, code: None, stdout: String::new(), stderr: words }),
+    };
     let key = std::fs::canonicalize(&key).unwrap_or_else(|_| PathBuf::from(key));
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     let mut map = LOCKS.get_or_init(Mutex::default).lock().unwrap_or_else(|p| p.into_inner());
@@ -230,7 +266,7 @@ pub async fn delete_branch(cwd: &Path, branch: &str, expected_sha: Option<&str>,
         Some(lock) => Some(lock.lock().await),
         None => None,
     };
-    let list = run_git(cwd, &["worktree", "list", "--porcelain", "-z"], limit, &[]).await;
+    let list = run_git(cwd, &["worktree", "list", "--porcelain", "-z"], limit, worker_env(&[]), None).await;
     if !list.ok {
         return list;
     }
@@ -241,7 +277,7 @@ pub async fn delete_branch(cwd: &Path, branch: &str, expected_sha: Option<&str>,
     }
     let mut args = vec!["update-ref", "-d", "--end-of-options", reference.as_str()];
     args.extend(expected_sha);
-    run_git(cwd, &args, limit, &[]).await
+    run_git(cwd, &args, limit, worker_env(&[]), None).await
 }
 
 /// `WorktreeContext`.
@@ -261,7 +297,7 @@ pub enum WorktreeError {
     InvalidId,
     NotGit,
     /// Git gave no answer about the workspace; it is not known to be anything else than a repository.
-    NoAnswer(Ended),
+    NoAnswer(NoAnswer),
     BadBase(String),
     Exists,
     Create(String),
@@ -282,10 +318,10 @@ impl std::fmt::Display for WorktreeError {
         match self {
             WorktreeError::InvalidId => write!(f, "Invalid Git worktree session or thread identifier"),
             WorktreeError::NotGit => write!(f, "An explicit base ref requires a Git worktree with a valid HEAD"),
-            WorktreeError::NoAnswer(ended) => write!(f, "{}，没能准备独立的工作目录", ended.told()),
-            WorktreeError::BadBase(e) => write!(f, "Invalid Git worktree base ref: {e}"),
+            WorktreeError::NoAnswer(silent) => write!(f, "{silent}，没能准备独立的工作目录"),
+            WorktreeError::BadBase(e) => write!(f, "派工起点的提交不在这个项目里：{e}"),
             WorktreeError::Exists => write!(f, "The managed Git worktree already exists"),
-            WorktreeError::Create(e) => write!(f, "Cannot create Git worktree from the explicit base: {e}"),
+            WorktreeError::Create(e) => write!(f, "没能建好成员独立的工作目录：{e}"),
             WorktreeError::NotApproved { refused: true, .. } => write!(f, "你之前选择了不执行这个工作区的初始化命令，本次没有执行"),
             WorktreeError::NotApproved { refused: false, .. } => write!(f, "这个工作区的初始化命令需要你确认后才会执行，本次没有执行"),
             WorktreeError::CommandCheck(reason) => write!(f, "{reason}"),
@@ -294,10 +330,9 @@ impl std::fmt::Display for WorktreeError {
     }
 }
 
-fn answered(out: Git) -> Result<Git, WorktreeError> {
-    match out.unanswered() {
-        Some(ended) => Err(WorktreeError::NoAnswer(ended)),
-        None => Ok(out),
+impl From<NoAnswer> for WorktreeError {
+    fn from(silent: NoAnswer) -> WorktreeError {
+        WorktreeError::NoAnswer(silent)
     }
 }
 
@@ -457,8 +492,11 @@ impl Worktrees {
         if !path.exists() {
             return Ok(false);
         }
-        let inside = answered(git(path, &["rev-parse", "--is-inside-work-tree"]).await)?;
-        Ok(inside.ok && inside.stdout.trim() == "true" && answered(git(path, &["rev-parse", "--verify", "HEAD"]).await)?.ok)
+        let answers = Answers::never_reused();
+        match answers.place(path).await? {
+            Place::Nowhere | Place::Unborn => Ok(false),
+            Place::Detached { .. } | Place::Branch { .. } => Ok(answers.in_work_tree(path).await?),
+        }
     }
 
     /// `prepareWorktree`. With `base_ref` the work tree starts at that commit and gets neither
@@ -478,12 +516,9 @@ impl Worktrees {
             if !self.is_git_repo_with_head(workspace).await? {
                 return Err(WorktreeError::NotGit);
             }
-            let spec = format!("{base_ref}^{{commit}}");
-            let base = answered(git(workspace, &["rev-parse", "--verify", "--end-of-options", &spec]).await)?;
-            if !base.ok {
-                return Err(WorktreeError::BadBase(base.stderr.trim().to_string()));
-            }
-            let commit = base.stdout.trim().to_string();
+            let Some(commit) = Answers::never_reused().commit_of(workspace, base_ref).await? else {
+                return Err(WorktreeError::BadBase(base_ref.into()));
+            };
             let (dir, branch) = self.pick_slot(workspace, session_id, thread_id).await?;
             let dir_text = dir.to_string_lossy().to_string();
             if dir.exists() {
@@ -491,9 +526,7 @@ impl Worktrees {
             }
             let _ = std::fs::create_dir_all(self.base.join(session_id));
             let added = git(workspace, &["worktree", "add", "-b", &branch, &dir_text, &commit]).await;
-            if !added.ok {
-                return Err(WorktreeError::Create(added.why().to_string()));
-            }
+            added.done().map_err(|why| WorktreeError::Create(why.told()))?;
             return Ok(Context {
                 is_git_worktree: true,
                 workspace_path: workspace.into(),
@@ -519,20 +552,21 @@ impl Worktrees {
         let dir_text = dir.to_string_lossy().to_string();
         // A leftover from an earlier run (idle: pick_slot checked) is removed first.
         if dir.exists() {
-            git(workspace, &["worktree", "remove", "--force", &dir_text]).await;
+            let _ = git(workspace, &["worktree", "remove", "--force", &dir_text]).await;
             if dir.exists() {
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }
         // A missing branch is fine here.
-        delete_branch(workspace, &branch, None, GIT_TIME_LIMIT).await;
+        let _ = delete_branch(workspace, &branch, None, GIT_TIME_LIMIT).await;
         let _ = std::fs::create_dir_all(self.base.join(session_id));
         let added = git(workspace, &["worktree", "add", "-b", &branch, &dir_text, "HEAD"]).await;
-        // Never the workspace itself because of git's silence.
-        let added = answered(added)?;
-        if !added.ok || !dir.exists() {
-            // As in the TypeScript kernel: fall back to the workspace itself.
-            return Ok(Context { workspace_path: workspace.into(), execution_path: workspace.into(), ..Context::default() });
+        // Never the workspace itself instead: a member would work among the user's own files.
+        match added.done() {
+            Err(why) if why.ended != Ended::Exited => return Err(why.into()),
+            Err(why) => return Err(WorktreeError::Create(why.told())),
+            Ok(()) if !dir.exists() => return Err(WorktreeError::Create("目录没有出现".into())),
+            Ok(()) => {}
         }
         let mut context = Context {
             is_git_worktree: true,
@@ -608,12 +642,12 @@ impl Worktrees {
         }
         unlink_shared_dirs(context);
         let dir = context.execution_path.to_string_lossy().to_string();
-        git(&context.workspace_path, &["worktree", "remove", "--force", &dir]).await;
+        let _ = git(&context.workspace_path, &["worktree", "remove", "--force", &dir]).await;
         if context.execution_path.exists() {
             let _ = std::fs::remove_dir_all(&context.execution_path);
         }
         if let Some(branch) = &context.branch_name {
-            delete_branch(&context.workspace_path, branch, None, GIT_TIME_LIMIT).await;
+            let _ = delete_branch(&context.workspace_path, branch, None, GIT_TIME_LIMIT).await;
         }
     }
 
@@ -654,7 +688,7 @@ impl Worktrees {
             }
             if thread.join(".git").exists() {
                 let text = thread.to_string_lossy().to_string();
-                git(thread, &["worktree", "remove", "--force", &text]).await;
+                let _ = git(thread, &["worktree", "remove", "--force", &text]).await;
             }
         }
         if kept.is_empty() {
@@ -714,12 +748,8 @@ impl Worktrees {
 }
 
 async fn append_to_exclude(worktree: &Path, rels: &[String]) {
-    let res = git(worktree, &["rev-parse", "--git-path", "info/exclude"]).await;
-    let path = res.stdout.trim();
-    if !res.ok || path.is_empty() {
-        return;
-    }
-    let exclude = worktree.join(path);
+    // Without it the shared folders are listed as new files; `Context::shared_links` leaves them out again.
+    let Ok(exclude) = Answers::never_reused().exclude_file(worktree).await else { return };
     if let Some(parent) = exclude.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

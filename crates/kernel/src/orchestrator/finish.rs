@@ -219,11 +219,10 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     persist_logged(state, &run, "REVIEWING").await;
     let outcome: Result<Outcome, String> = if run.cancelled || run.aborted() {
         Ok(Outcome::Done { phase: "INTERRUPTED", result: CANCELLED.into(), reviewed: false, keep: changed })
-    } else if let Some(ended) = run.not_begun {
+    } else if let Some(silent) = run.not_begun.clone() {
         run.evidence.remove("blockReason");
         let result = format!(
-            "{}，没能核对项目的当前状态。这一轮还没有开始，项目没有任何改动。请在恢复区点“继续剩余任务”，会重新核对后再开始。",
-            ended.told()
+            "{silent}，没能核对项目的当前状态。这一轮还没有开始，项目没有任何改动。请在恢复区点“继续剩余任务”，会重新核对后再开始。"
         );
         Ok(Outcome::Done { phase: "INTERRUPTED", result, reviewed: false, keep: false })
     } else if candidate.is_some() && !sha.is_empty() && relay {

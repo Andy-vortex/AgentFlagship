@@ -16,8 +16,7 @@ use crate::worktree::{Worktrees, started};
 
 type Questions = BTreeSet<(PathBuf, String)>;
 
-const STANDING: &str = "rev-parse --path-format=absolute --git-common-dir HEAD --symbolic-full-name HEAD";
-const IDENTITY: [&str; 3] = ["rev-parse --path-format=absolute --git-common-dir", "symbolic-ref --quiet HEAD", "rev-parse --verify HEAD"];
+const STANDING: &str = "-c core.warnAmbiguousRefs=false rev-parse --path-format=absolute --git-common-dir HEAD --symbolic-full-name HEAD";
 const LIST: &str = "worktree list --porcelain -z";
 const STATUS: &str = "--no-optional-locks status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none";
 const COMMIT: &str = "rev-parse --verify --end-of-options ";
@@ -27,9 +26,7 @@ fn questions(started: &started::Started) -> Questions {
     let mut out = Questions::new();
     for (cwd, args) in started {
         let command = args.join(" ");
-        if command == STANDING {
-            out.extend(IDENTITY.map(|q| (cwd.clone(), q.to_string())));
-        } else if args[0] == "rev-parse" && args[1].ends_with("^{commit}") {
+        if args[0] == "rev-parse" && args[1].ends_with("^{commit}") {
             out.extend(args[1..].iter().map(|spec| (cwd.clone(), format!("{COMMIT}{spec}"))));
         } else {
             out.insert((cwd.clone(), command));
@@ -56,7 +53,7 @@ async fn same(state: &Shared, run: &Value, active: bool, label: &str) -> Value {
     assert_eq!(now, before, "{label}");
     let left_out: Vec<_> = questions(&asked_before).difference(&questions(&asked)).cloned().collect();
     // Of several commits the check before asked for the good ones first; one name that is no SHA refuses them all.
-    let refused = now.0["reason"].as_str().unwrap().contains("exact Git commit SHA");
+    let refused = now.0["reason"].as_str().unwrap().contains("提交记录对不上");
     assert!(left_out.iter().all(|(_, q)| refused && q.starts_with(COMMIT)), "{label}: not asked any more: {left_out:#?}");
     now.0
 }
@@ -130,16 +127,16 @@ async fn a_look_at_an_interrupted_run_asks_each_question_once_and_leaves_none_ou
     let (_, asked) = ask().await;
     let (_, asked_before) = started::during(inspect_with(&r.state, &r.run, &[], false, &Answers::as_before())).await;
     println!("git commands: {} before, {} now\n{asked:#?}", asked_before.len(), asked.len());
-    assert_eq!(asked_before.len(), 54);
+    assert_eq!(asked_before.len(), 42);
     assert!(asked.len() <= 21, "{} commands: {asked:#?}", asked.len());
 
     let (ws, candidate, attempt) = (&r.f.workspace, &r.candidate, &r.attempt);
     let (base, sha) = (r.f.baseline.as_str(), r.run["candidateSha"].as_str().unwrap());
-    let ancestor = |a: &str, b: &str| format!("merge-base --is-ancestor {a} {b}");
+    let ancestor = |a: &str, b: &str| format!("rev-list --max-count=1 {a} ^{b} --");
     let diff = "diff --no-ext-diff --no-textconv --name-only -z --no-renames --ignore-submodules=none";
     let mut expected = Questions::new();
     for (folder, more) in [
-        (ws, vec![LIST.to_string(), STATUS.into()]),
+        (ws, vec![LIST.to_string(), STATUS.into(), "rev-parse --path-format=absolute --git-common-dir".into()]),
         (
             candidate,
             vec![
@@ -167,7 +164,7 @@ async fn a_look_at_an_interrupted_run_asks_each_question_once_and_leaves_none_ou
             ],
         ),
     ] {
-        expected.extend(IDENTITY.iter().map(|q| q.to_string()).chain(more).map(|q| (folder.clone(), q)));
+        expected.extend([STANDING.to_string()].into_iter().chain(more).map(|q| (folder.clone(), q)));
     }
     assert_eq!(questions(&asked), expected);
     assert_eq!(questions(&asked_before), expected);
@@ -177,7 +174,7 @@ async fn a_look_at_an_interrupted_run_asks_each_question_once_and_leaves_none_ou
     assert_eq!(again, asked);
     std::fs::write(ws.join("draft.txt"), "x").unwrap();
     let (changed, _) = ask().await;
-    assert!(reason(&changed.map_err(|e| e.message).unwrap().preview).contains("uncommitted changes"));
+    assert!(reason(&changed.map_err(|e| e.message).unwrap().preview).contains("没提交的改动"));
     r.end().await;
 }
 
@@ -186,7 +183,7 @@ async fn a_changed_original_repository_is_reported_as_before() {
     let r = Relay::new().await;
     let ws = r.f.workspace.clone();
     let dot_git = ws.join(".git");
-    let mismatch = "does not match the recovery record";
+    let mismatch = "和恢复记录对不上";
 
     // Names that could be taken for HEAD change nothing.
     git(&ws, &["update-ref", "refs/tags/HEAD", &r.f.baseline]);
@@ -194,20 +191,20 @@ async fn a_changed_original_repository_is_reported_as_before() {
     git(&ws, &["update-ref", "-d", "refs/tags/HEAD"]);
 
     std::fs::write(ws.join("HEAD"), "x").unwrap();
-    assert!(reason(&r.same("an untracked file called HEAD").await).contains("uncommitted"));
+    assert!(reason(&r.same("an untracked file called HEAD").await).contains("没提交的改动"));
     std::fs::remove_file(ws.join("HEAD")).unwrap();
     std::fs::write(ws.join("check.cjs"), "changed").unwrap();
-    assert!(reason(&r.same("a changed file").await).contains("uncommitted"));
+    assert!(reason(&r.same("a changed file").await).contains("没提交的改动"));
     git(&ws, &["add", "."]);
-    assert!(reason(&r.same("a staged file").await).contains("uncommitted"));
+    assert!(reason(&r.same("a staged file").await).contains("没提交的改动"));
     git(&ws, &["reset", "-q", "--hard"]);
 
     git(&ws, &["checkout", "-q", "--detach"]);
-    assert!(reason(&r.same("a detached HEAD").await).contains("git symbolic-ref failed"));
+    assert!(reason(&r.same("a detached HEAD").await).contains("项目没有停在分支上"));
     git(&ws, &["switch", "-q", "-c", "other"]);
     assert!(reason(&r.same("another branch").await).contains(mismatch));
     git(&ws, &["switch", "-q", "--orphan", "empty"]);
-    assert!(reason(&r.same("a branch without a commit").await).contains("Needed a single revision"));
+    assert!(reason(&r.same("a branch without a commit").await).contains("项目还没有任何提交"));
     git(&ws, &["switch", "-q", "main"]);
     git(&ws, &["commit", "-q", "--allow-empty", "-m", "moved"]);
     assert!(reason(&r.same("the branch moved on").await).contains("原目标已前进"));
@@ -222,7 +219,7 @@ async fn a_changed_original_repository_is_reported_as_before() {
 
     let away = ws.join("away");
     std::fs::rename(&dot_git, &away).unwrap();
-    assert!(reason(&r.same("no repository").await).contains("not a git repository"));
+    assert!(reason(&r.same("no repository").await).contains("不是 git 项目"));
     std::fs::rename(&away, &dot_git).unwrap();
     for (label, at) in [("a missing folder", ws.join("gone")), ("the candidate as the original", r.candidate.clone())] {
         assert!(reason(&r.with(label, false, &[("/workspace", json!(at))]).await).contains("现场需核对"));
@@ -237,14 +234,14 @@ async fn a_changed_original_repository_is_reported_as_before() {
 async fn a_changed_candidate_or_attempt_is_reported_as_before() {
     let r = Relay::new().await;
     let sha = r.run["candidateSha"].as_str().unwrap();
-    let mismatch = "does not match the recovery record";
+    let mismatch = "和恢复记录对不上";
     let (candidate_branch, attempt_branch) = (r.run["candidateBranch"].as_str().unwrap(), r.run["attempts"][1]["branch"].as_str().unwrap());
 
     std::fs::write(r.candidate.join("draft.txt"), "x").unwrap();
-    assert!(reason(&r.same("a draft in the candidate").await).contains("changed since the last integration"));
+    assert!(reason(&r.same("a draft in the candidate").await).contains("上次收进成果以后又变过了"));
     std::fs::remove_file(r.candidate.join("draft.txt")).unwrap();
     git(&r.candidate, &["commit", "-q", "--allow-empty", "-m", "moved"]);
-    assert!(reason(&r.same("the candidate moved on").await).contains("changed since the last integration"));
+    assert!(reason(&r.same("the candidate moved on").await).contains("上次收进成果以后又变过了"));
     git(&r.candidate, &["reset", "-q", "--hard", sha]);
 
     // The member's work tree: with drafts all along, then with a commit, elsewhere, detached.
@@ -252,12 +249,12 @@ async fn a_changed_candidate_or_attempt_is_reported_as_before() {
     git(&r.attempt, &["commit", "-q", "-m", "by the member"]);
     assert_offers_resume(&r.same("a commit in the attempt").await);
     git(&r.attempt, &["reset", "-q", "--soft", &r.f.baseline]);
-    assert!(reason(&r.same("an attempt behind its input").await).contains("does not descend"));
+    assert!(reason(&r.same("an attempt behind its input").await).contains("提交历史对不上"));
     git(&r.attempt, &["reset", "-q", "--soft", sha]);
     git(&r.attempt, &["switch", "-q", "-c", "elsewhere"]);
     assert!(reason(&r.same("another branch in the attempt").await).contains(mismatch));
     git(&r.attempt, &["checkout", "-q", "--detach"]);
-    assert!(reason(&r.same("a detached attempt").await).contains("git symbolic-ref failed"));
+    assert!(reason(&r.same("a detached attempt").await).contains("项目没有停在分支上"));
     git(&r.attempt, &["switch", "-q", attempt_branch]);
     let not_exited = ("/attempts/1/exitedAt", Value::Null);
     let shown = r.with("nobody knows whether the member ended", false, std::slice::from_ref(&not_exited)).await;
@@ -278,12 +275,12 @@ async fn a_changed_candidate_or_attempt_is_reported_as_before() {
     assert!(shown["tasks"][1]["reason"].as_str().unwrap().contains("旧工作树不可核对"), "{shown}");
 
     git(&r.candidate, &["checkout", "-q", "--detach"]);
-    assert!(reason(&r.same("a detached candidate").await).contains("git symbolic-ref failed"));
+    assert!(reason(&r.same("a detached candidate").await).contains("项目没有停在分支上"));
     git(&r.candidate, &["switch", "-q", candidate_branch]);
     git(&r.f.workspace, &["worktree", "remove", "--force", &r.candidate.to_string_lossy()]);
     assert!(reason(&r.same("a removed candidate").await).contains("现场需核对"));
     std::fs::create_dir_all(&r.candidate).unwrap();
-    assert!(reason(&r.same("an empty folder for the candidate").await).contains("not a git repository"));
+    assert!(reason(&r.same("an empty folder for the candidate").await).contains("不是 git 项目"));
     r.end().await;
 }
 
@@ -296,7 +293,7 @@ async fn a_changed_record_is_reported_as_before() {
     let loose = git(ws, &["commit-tree", "-m", "on no branch", &tree]);
     let missing = "1".repeat(40);
     let (short, broken) = (&sha[..12], format!("{sha}\n"));
-    let exact = "Expected an exact Git commit SHA";
+    let exact = "提交记录对不上";
     let member = "/attempts/1/input";
     let delivery = "/attempts/0/before";
     for (at, wrong) in [
@@ -318,7 +315,7 @@ async fn a_changed_record_is_reported_as_before() {
         assert!(reason(&r.with(at, false, &[(at, json!(wrong))]).await).contains("现场需核对"));
     }
     let unreachable = r.with("a commit on no branch", false, &[("/attempts/1/input", json!(loose))]).await;
-    assert!(reason(&unreachable).contains("does not descend"), "{unreachable}");
+    assert!(reason(&unreachable).contains("提交历史对不上"), "{unreachable}");
     for (at, wrong) in [("/originalSha", &missing), ("/candidateSha", &missing), ("/candidateSha", &r.f.baseline)] {
         r.with(at, false, &[(at, json!(wrong))]).await;
     }
@@ -364,14 +361,14 @@ async fn a_run_on_a_local_folder_is_reported_as_before() {
     std::fs::write(f.user.join("说明.txt"), "又改了\n").unwrap();
     assert!(check("the user went on", &run).await["actions"].as_array().unwrap().contains(&json!("publish")));
     std::fs::write(copy.join("draft.txt"), "x").unwrap();
-    assert!(reason(&check("a file in the copy", &run).await).contains("uncommitted"));
+    assert!(reason(&check("a file in the copy", &run).await).contains("没提交的改动"));
     std::fs::remove_file(copy.join("draft.txt")).unwrap();
     git(&copy, &["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "moved"]);
     assert!(reason(&check("the copy moved on", &run).await).contains("原目标已前进"));
     git(&copy, &["reset", "-q", "--hard", run["originalSha"].as_str().unwrap()]);
     let candidate = PathBuf::from(run["candidatePath"].as_str().unwrap());
     std::fs::write(candidate.join("draft.txt"), "x").unwrap();
-    assert!(reason(&check("a draft in the candidate", &run).await).contains("changed since the last integration"));
+    assert!(reason(&check("a draft in the candidate", &run).await).contains("上次收进成果以后又变过了"));
     std::fs::remove_dir_all(candidate.parent().unwrap()).unwrap();
     assert!(reason(&check("no candidate", &run).await).contains("现场需核对"));
     let mut gone = run.clone();

@@ -221,24 +221,22 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     } else if publishing {
         let Some(integration) = integration else { return Err(conflict("未合入，请重新核对目标工作区")) };
         let expected = s(&request, "expectedSha").to_string();
-        let (left, refused, note) = match integration.merge(&expected).await {
+        let merge = integration.merge(&expected).await;
+        let left = merge.leaves();
+        let (refused, note) = match merge {
             Merge::Merged { cut, aside } => {
                 let cut = cut.map_or(String::new(), |why| format!("合并之后的步骤没有做完：{why}"));
-                (false, None, format!("{aside}{cut}"))
+                (None, format!("{aside}{cut}"))
             }
-            Merge::Refused(why) => (false, Some(format!("没有合入。{why}")), String::new()),
-            Merge::Undone(why) => (false, Some(why), String::new()),
-            Merge::Half(why) => (true, Some(why), String::new()),
-            Merge::Unknown(why) => (false, Some(super::batch_review::unconfirmed(&why)), String::new()),
+            Merge::Refused { why, .. } => (Some(format!("没有合入。{why}")), String::new()),
+            Merge::Half(why) => (Some(why), String::new()),
+            Merge::Unknown { why, .. } => (Some(super::batch_review::unconfirmed(&why)), String::new()),
         };
         let rid = run_id.to_string();
         if let Some(why) = refused {
             let mut back = run.clone();
-            if let Some(back) = back.as_object_mut() {
-                back.remove(MERGE_LEFT);
-                if left {
-                    back.insert(MERGE_LEFT.into(), json!(true));
-                }
+            if let Some(left) = left {
+                back[MERGE_LEFT] = if left { json!(true) } else { Value::Null };
             }
             back["phase"] = json!("REVIEWED");
             back["publishIntent"] = json!(expected);
@@ -534,6 +532,7 @@ pub async fn settle(state: &Shared, run: &Value, content: &str) -> bool {
             next["summary"] = json!(text);
             if phase == "PUBLISHED" {
                 next["publishIntent"] = current["candidateSha"].clone();
+                next[MERGE_LEFT] = Value::Null;
             }
             if let Some(m) = &message {
                 next["feedbackId"] = m["id"].clone();

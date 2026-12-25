@@ -892,7 +892,7 @@ impl Worktrees {
         let workspace = PathBuf::from(entry.workspace_path());
         let repository = workspace.is_dir();
         if repository {
-            worktree::git(&workspace, &["worktree", "remove", "--force", &text(path)]).await;
+            let _ = worktree::git(&workspace, &["worktree", "remove", "--force", &text(path)]).await;
         }
         if std::fs::symlink_metadata(path).is_ok() {
             let _ = std::fs::remove_dir_all(path);
@@ -920,7 +920,7 @@ impl Worktrees {
                 let own = path.file_name().map(|n| format!("agentoffice/{}", n.to_string_lossy()));
                 if repository {
                     if remove_missing_registration {
-                        worktree::git(&workspace, &["worktree", "remove", "--force", &text(path)]).await;
+                        let _ = worktree::git(&workspace, &["worktree", "remove", "--force", &text(path)]).await;
                     }
                     if self.quarantine_list().is_shutting_down() {
                         return;
@@ -928,7 +928,7 @@ impl Worktrees {
                     if let Some(branch) = entry.branch_name()
                         && own.as_deref() == Some(branch)
                     {
-                        worktree::delete_branch(&workspace, branch, None, worktree::GIT_TIME_LIMIT).await;
+                        let _ = worktree::delete_branch(&workspace, branch, None, worktree::GIT_TIME_LIMIT).await;
                     }
                 }
             }

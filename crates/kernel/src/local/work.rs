@@ -24,7 +24,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::managed::{approval_workspace, not_checked};
 use crate::orchestrator::recovery;
 use crate::server::Shared;
-use crate::worktree::Git;
+use crate::worktree::{Answers, NoAnswer};
 use crate::{logging, repo};
 
 /// `targetKind` of a run on a local folder project; a Git run has no such key.
@@ -322,24 +322,20 @@ impl Hold {
         if !crate::orchestrator::git_run::is_full_sha(previous) {
             return Ok(false);
         }
-        let git = async |args: &[&str]| crate::worktree::git_limited(&self.project.mirror_path, args, GIT_LIMIT).await;
+        let (answers, copy) = (Answers::within(GIT_LIMIT), self.project.mirror_path.as_path());
         // No answer is not a "no": the plan stays as it is and can be approved again.
-        let answered = |out: Git| match out.unanswered() {
-            Some(ended) => Err(not_checked(ended)),
-            None => Ok(out),
-        };
-        let head = answered(git(&["rev-parse", "--verify", "HEAD"]).await)?;
-        let head = head.stdout.trim();
+        let silent = |silent: NoAnswer| not_checked(&silent);
+        let head = answers.head(copy).await.map_err(silent)?;
         if head == previous {
             return Ok(true);
         }
-        if !answered(git(&["merge-base", "--is-ancestor", previous, "HEAD"]).await)?.ok {
+        if !answers.are_commits(copy, &[previous]).await.map_err(silent)?
+            || !answers.contains(copy, &head, previous).await.map_err(silent)?
+        {
             return Ok(false);
         }
-        let (most, range) = (format!("--max-count={}", MAX_SYNCS + 1), format!("{previous}..{head}"));
-        let between = answered(git(&["rev-list", &most, &range]).await)?;
-        let shas: Vec<String> = between.stdout.lines().map(str::to_string).collect();
-        if !between.ok || shas.is_empty() || shas.len() > MAX_SYNCS {
+        let shas = answers.between(copy, previous, &head, MAX_SYNCS + 1).await.map_err(silent)?;
+        if shas.is_empty() || shas.len() > MAX_SYNCS {
             return Ok(false);
         }
         let id = self.project.id.clone();

@@ -23,7 +23,7 @@ use super::js_syntax;
 use super::managed::Run;
 use super::receipt::ReceiptInput;
 use super::text::{js_trim, re};
-use crate::worktree::{self, Context};
+use crate::worktree::{Answers, Context};
 
 /// Git blob id of each file a task delivered, or `deleted` (`Map<string,string>` of readback.ts).
 pub type Blobs = BTreeMap<String, String>;
@@ -467,37 +467,19 @@ fn json_line_column(text: &str, offset: usize) -> (usize, usize) {
 /// The staged commit `snapshot` must change exactly the files that were read back, with the same
 /// content (`DeliveryChangedError` otherwise). Read-only Git calls in `cwd`.
 pub async fn verify_staged(cwd: &Path, expected_base: &str, snapshot: &str, blobs: &Blobs) -> Result<(), GitError> {
-    let git = |args: Vec<String>| async move {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = worktree::git_limited(cwd, &args, GIT_TIME_LIMIT).await;
-        if let Some(ended) = out.unanswered() {
-            Err(GitError::NoAnswer(ended))
-        } else if out.ok {
-            Ok(out.stdout)
-        } else {
-            let detail = out.stderr.trim();
-            Err(GitError::Failed(if detail.is_empty() {
-                format!("git {} failed", args.first().unwrap_or(&""))
-            } else {
-                detail.to_string()
-            }))
-        }
-    };
-    let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let changed = git(owned(&["diff", "--no-renames", "--name-only", "-z", expected_base, snapshot, "--"])).await?;
-    let actual: Vec<String> = changed.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
+    let answers = Answers::within(GIT_TIME_LIMIT);
+    let actual = answers.changed(cwd, expected_base, snapshot).await?;
     if actual.len() != blobs.len() {
         return Err(GitError::DeliveryChanged(actual));
     }
-    static ENTRY: LazyLock<Regex> = LazyLock::new(|| re(r"^100(?:644|755) blob ([a-f0-9]+)\t"));
     for file in actual {
-        let entry = git(owned(&["--literal-pathspecs", "ls-tree", "-z", snapshot, "--", &file])).await?;
-        let expected = blobs.get(&file).map(String::as_str);
-        if entry.is_empty() && expected == Some("deleted") {
-            continue;
-        }
-        let blob = ENTRY.captures(&entry).map(|c| c[1].to_string());
-        if blob.is_none() || blob.as_deref() != expected {
+        let entry = answers.entry(cwd, snapshot, &file).await?;
+        let same = match (&entry, blobs.get(&file).map(String::as_str)) {
+            (None, Some("deleted")) => true,
+            (Some(entry), Some(blob)) => matches!(entry.mode.as_str(), "100644" | "100755") && entry.kind == "blob" && entry.id == blob,
+            _ => false,
+        };
+        if !same {
             return Err(GitError::DeliveryChanged(vec![file]));
         }
     }

@@ -14,6 +14,7 @@ use crate::local::work::{self, Hold};
 use crate::org::effective::{Way, start_facts};
 use crate::repo;
 use crate::server::Shared;
+use crate::worktree::{Answers, Place};
 
 /// `approvePlan`: marks the card approved, records the run and dispatches it.
 pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<(), String> {
@@ -75,14 +76,20 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
         let continues = if let Some(hold) = &hold {
             hold.continues(state, previous).await?
         } else {
-            let limit = std::time::Duration::from_secs(5);
-            let head = crate::worktree::git_limited(std::path::Path::new(&workspace), &["rev-parse", "HEAD"], limit).await;
+            let folder = std::path::Path::new(&workspace);
             // A folder that is gone is not where the stage before it left the project.
-            if let Some(ended) = head.unanswered().filter(|_| std::path::Path::new(&workspace).is_dir()) {
-                *asked_for = Some(card);
-                return Err(not_checked(ended));
+            if !folder.is_dir() {
+                false
+            } else {
+                match Answers::within(std::time::Duration::from_secs(5)).place(folder).await {
+                    Ok(Place::Detached { sha } | Place::Branch { sha, .. }) => sha == previous,
+                    Ok(Place::Nowhere | Place::Unborn) => false,
+                    Err(silent) => {
+                        *asked_for = Some(card);
+                        return Err(not_checked(&silent));
+                    }
+                }
             }
-            head.stdout.trim() == previous
         };
         if !continues {
             return Err("工作区与上阶段交付提交不一致，请重新规划。".into());

@@ -880,7 +880,7 @@ async fn landed(state: &Shared, hold: &Hold, integration: &RunIntegration, run: 
     if let Err(error) = integration.assert_ready().await {
         logging::warn("LOCAL", "写回前核对没有通过", json!({ "run": run_id, "error": error.to_string() }));
         return Err(match error {
-            GitError::NoAnswer(ended) => not_begun(run, format!("{}，没能核对程序里保存的那一份，请再试一次。", ended.told())),
+            GitError::NoAnswer(silent) => not_begun(run, format!("{silent}，没能核对程序里保存的那一份，请再试一次。")),
             _ => not_begun(run, "程序里保存的那一份和派工时不一样了，请重新核对。"),
         });
     }

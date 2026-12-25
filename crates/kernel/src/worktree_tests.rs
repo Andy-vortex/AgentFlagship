@@ -600,7 +600,7 @@ async fn a_candidate_in_use_is_quarantined_and_kept_on_close() {
     let path = run.execution_path.clone();
     let outsider = Outsider::start(&path);
     let err = run.close(false).await.unwrap_err().to_string();
-    assert!(err.contains("quarantined") && err.contains(&run.candidate_branch), "{err}");
+    assert!(err.contains("还有程序在运行") && err.contains(&run.candidate_branch), "{err}");
     assert!(path.exists(), "the candidate stays");
     assert!(branch_exists(&ws, &run.candidate_branch).await, "with its branch");
     let global = Quarantine::global();

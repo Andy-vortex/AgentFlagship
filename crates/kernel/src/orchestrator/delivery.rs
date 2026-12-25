@@ -218,6 +218,10 @@ pub fn project(run: &Value) -> Value {
         Vec::new()
     };
     out.insert("verified".into(), json!(verified));
+    // A merge was begun and may have left the project's folder half done: nobody may be told to commit there.
+    if !merged && run[super::batch_review::MERGE_LEFT] == true {
+        out.insert("mergeLeft".into(), json!(true));
+    }
     out.insert(
         "canCheck".into(),
         json!(reason == "AWAITING_MERGE" && may_check_target(run) && !run["planId"].is_null() && run["allowAutoPublish"] == true),
@@ -297,7 +301,7 @@ pub async fn live(run: &Value) -> Value {
 }
 
 async fn look(run: &Value) -> Target {
-    use super::git_run::{Answers, Base, GitError, In, holds, target_head};
+    use super::git_run::{Answers, Base, GitError, holds, target_head};
     use crate::local::drift::{Unseen, user_changed};
     let changed = || Target::Changed(Vec::new());
     let base = Base {
@@ -310,17 +314,24 @@ async fn look(run: &Value) -> Target {
     if [&base.workspace, &base.repository, &base.original_branch, &base.original_sha].iter().any(|v| v.is_empty()) || candidate.is_empty() {
         return changed();
     }
+    // A folder that is gone is seen on the disk; one the disk does not tell about is not.
+    match std::fs::metadata(&base.workspace) {
+        Ok(folder) if folder.is_dir() => {}
+        Ok(_) => return changed(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return changed(),
+        Err(_) => return Target::Unknown,
+    }
     let head = match target_head(&base).await {
         Ok(head) => head,
-        Err(GitError::NoAnswer(_)) if std::path::Path::new(&base.workspace).is_dir() => return Target::Unknown,
-        // A deleted, detached or replaced target is not a verified target.
-        Err(_) => return changed(),
+        Err(GitError::NoAnswer(_)) => return Target::Unknown,
+        // A detached or replaced target is not a verified target.
+        Err(GitError::Failed(_) | GitError::Unclean { .. } | GitError::DeliveryChanged(_)) => return changed(),
     };
     if head != base.original_sha {
         // The answer of `verify_landing`, for the commit the target is at.
         match holds(&Answers::never_reused(), std::path::Path::new(&base.workspace), &base.original_sha, candidate, &head).await {
-            Ok(In::Yes) => {}
-            Ok(In::No | In::Undone) => return changed(),
+            Ok(true) => {}
+            Ok(false) => return changed(),
             Err(_) => return Target::Unknown,
         }
     }

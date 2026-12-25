@@ -6038,6 +6038,8 @@ components:
           type: "boolean"
         attention:
           type: "boolean"
+        mergeLeft:
+          const: true
         targetKind:
           const: "localFolder"
         writeBack:

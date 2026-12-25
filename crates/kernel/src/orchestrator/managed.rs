@@ -20,7 +20,7 @@ use super::{runs, worker};
 use crate::error::ApiError;
 use crate::logging;
 use crate::server::Shared;
-use crate::worktree::Ended;
+use crate::worktree::{Answers, Ended, NoAnswer, Place};
 
 /// `MAX_DELIVERY_ATTEMPTS`.
 pub const MAX_ATTEMPTS: i64 = 6;
@@ -106,7 +106,7 @@ pub struct Run {
     /// Whether it was stopped or has landed, and the tasks the user ended; shared with its `RunCtl`.
     pub stops: Arc<Stops>,
     /// Git did not even say where the project is: nothing was made of this run, it can still be begun.
-    pub not_begun: Option<Ended>,
+    pub not_begun: Option<NoAnswer>,
 }
 
 impl Run {
@@ -504,8 +504,11 @@ pub(crate) async fn end_unstarted(state: &Shared, run: &mut Run, task: &str, rea
 
 /// Why an approval did not start anything: git gave no answer about the project. The plan stays on
 /// its card, so the way on is always to approve it again.
-pub fn not_checked(ended: Ended) -> String {
-    let (why, first) = match ended {
+pub fn not_checked(silent: &NoAnswer) -> String {
+    let (why, first) = match silent.ended {
+        Ended::Exited if !silent.words.is_empty() => {
+            return format!("{silent}，没法核对项目的当前状态，这次没有开始，项目没有任何改动。方案还在，请在方案卡片上点批准。");
+        }
         Ended::TimedOut => ("没能在时限内核对项目的当前状态", "方案还在"),
         Ended::Stopped => ("程序正在退出，没来得及核对项目的当前状态", "方案还在，重新打开程序后"),
         Ended::Missing => ("电脑上没有找到 git，没法核对项目的当前状态", "方案还在，装好 git 后"),
@@ -524,25 +527,13 @@ pub async fn approval_workspace(workspace_key: &str) -> Result<Map<String, Value
     let workspace = real.clone().unwrap_or_else(|_| workspace_key.to_string());
     out.insert("workspace".into(), json!(workspace));
     let Ok(path) = real else { return Ok(out) };
-    let git = crate::worktree::git_limited(
-        std::path::Path::new(&path),
-        &["rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD", "--symbolic-full-name", "HEAD"],
-        std::time::Duration::from_secs(5),
-    )
-    .await;
-    if let Some(ended) = git.unanswered() {
-        logging::warn("PLAN", "没能核对项目的当前状态，没有批准", json!({"ended": format!("{ended:?}")}));
-        return Err(not_checked(ended));
-    }
-    if !git.ok {
-        return Ok(out);
-    }
-    let lines: Vec<&str> = git.stdout.trim_end().lines().map(|l| l.trim_end_matches('\r')).collect();
-    if let [common, sha, branch, ..] = lines[..]
-        && std::path::Path::new(common).is_absolute()
-        && super::git_run::is_full_sha(sha)
-        && branch.starts_with("refs/heads/")
-        && let Ok(repository) = super::git_run::realpath(std::path::Path::new(common))
+    let place = Answers::within(std::time::Duration::from_secs(5)).place(std::path::Path::new(&path)).await;
+    let place = place.map_err(|silent| {
+        logging::warn("PLAN", "没能核对项目的当前状态，没有批准", json!({"ended": format!("{:?}", silent.ended)}));
+        not_checked(&silent)
+    })?;
+    if let Place::Branch { common, branch, sha } = place
+        && let Ok(repository) = super::git_run::realpath(&common)
     {
         out.insert("repository".into(), json!(repository.to_string_lossy()));
         out.insert("originalBranch".into(), json!(branch));

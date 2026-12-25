@@ -616,11 +616,10 @@ async fn run_git(cwd: &Path, args: &[&str], limit: Duration) -> Result<String, M
     let out = worktree::git_with_env(cwd, args, limit, IDENTITY_ENV).await;
     #[cfg(test)]
     config_tests::git_ended(cwd, args);
-    if out.ok {
-        Ok(out.stdout)
-    } else {
-        Err(MirrorError::Git(format!("git {}: {}", args.iter().find(|a| !a.starts_with("--")).copied().unwrap_or(""), out.why())))
-    }
+    out.printed().map_err(|why| {
+        let name = args.iter().find(|a| !a.starts_with("--")).copied().unwrap_or("");
+        MirrorError::Git(format!("git {name}: {}", why.in_full()))
+    })
 }
 
 /// One git command on the repository at `repo`, which is named explicitly (`--git-dir`,

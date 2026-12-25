@@ -24,7 +24,7 @@ use super::view::Problem;
 use super::{ProjectKind, files, settle, view, volume, work};
 use crate::error::{ApiError, ApiResult};
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body, to_the_end};
-use crate::worktree::{self, Ended};
+use crate::worktree::{Answers, Ended, NoAnswer};
 use crate::{logging, util};
 
 const GIT_CHECK_LIMIT: Duration = Duration::from_secs(8);
@@ -101,9 +101,9 @@ fn body_of(row: &LocalProject) -> Value {
     json!({ "project": view::project(row, &jobs::live(&row.id)) })
 }
 
-/// `git version 2.47.0.windows.1` → the version text and whether it is new enough.
+/// `2.47.0.windows.1` → the version text and whether it is new enough.
 fn git_version(output: &str) -> Option<(String, bool)> {
-    let version = output.trim().strip_prefix("git version ")?.split_whitespace().next()?.to_string();
+    let version = output.split_whitespace().next()?.to_string();
     let mut parts = version.split('.').map_while(|p| p.parse::<u32>().ok());
     let enough = (parts.next()?, parts.next().unwrap_or(0)) >= MIN_GIT;
     Some((version, enough))
@@ -115,19 +115,20 @@ enum Installed {
     TooOld(String),
     Missing,
     /// It gave no answer: there may well be a good one.
-    NoAnswer(Ended),
+    NoAnswer(NoAnswer),
 }
 
 async fn git(state: &Shared) -> Installed {
-    let out = worktree::git_limited(&state.data_dir, &["--version"], GIT_CHECK_LIMIT).await;
-    match out.unanswered() {
-        Some(ended) if ended != Ended::Missing => return Installed::NoAnswer(ended),
-        _ => {}
-    }
-    match git_version(&out.stdout).filter(|_| out.ok) {
+    let version = match Answers::within(GIT_CHECK_LIMIT).version(&state.data_dir).await {
+        Ok(version) => version,
+        // The system has no such program: that is not said by a Git.
+        Err(silent) if silent.ended == Ended::Missing => return Installed::Missing,
+        Err(silent) => return Installed::NoAnswer(silent),
+    };
+    match git_version(&version) {
         Some((version, true)) => Installed::Ready(version),
         Some((version, false)) => Installed::TooOld(version),
-        None => Installed::Missing,
+        None => Installed::NoAnswer(NoAnswer { ended: Ended::Exited, words: version }),
     }
 }
 
@@ -135,8 +136,8 @@ async fn git(state: &Shared) -> Installed {
 async fn need_git(state: &Shared) -> ApiResult<()> {
     match git(state).await {
         Installed::Ready(_) => Ok(()),
-        Installed::NoAnswer(ended) => {
-            let message = format!("{}，这次没有开始，你的文件夹没有改动，请再试一次", ended.told());
+        Installed::NoAnswer(silent) => {
+            let message = format!("{silent}，这次没有开始，你的文件夹没有改动，请再试一次");
             Err(ApiError::conflict(message, Some("GIT_NOT_RESPONDING")))
         }
         Installed::TooOld(_) | Installed::Missing => {

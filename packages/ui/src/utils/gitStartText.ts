@@ -1,7 +1,7 @@
-// A Git project the kernel could not start on (its reason carries Git's own English): the two
-// cases a user can put right, in plain words. Every other text stays as it is.
-const DETACHED = /Cannot start on a detached Git HEAD/i;
-const NO_COMMIT = /Needed a single revision|unknown revision or path not in the working tree/i;
+// A Git project the kernel could not start on: the two cases a user can put right, in plain words. Lines
+// stored by earlier kernels carry Git's own English. Every other text stays as it is.
+const DETACHED = /项目没有停在分支上|Cannot start on a detached Git HEAD/i;
+const NO_COMMIT = /项目还没有任何提交|Needed a single revision|unknown revision or path not in the working tree/i;
 
 export function plainGitStart(line: string): string {
   if (!line.startsWith('未启动')) return line;

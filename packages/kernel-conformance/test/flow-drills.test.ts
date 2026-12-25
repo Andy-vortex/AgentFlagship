@@ -284,7 +284,7 @@ async function drill(t: TestContext, route: Route): Promise<void> {
     const refused = await recover(k, sid, runId, publish);
     assert.equal(refused.status, 409, JSON.stringify(refused.body));
     assert.equal(refused.body.code, 'RECOVERY_CONFLICT');
-    assert.equal(refused.body.error, '现场需核对，已暂停操作。Original Git worktree has uncommitted changes');
+    assert.equal(refused.body.error, '现场需核对，已暂停操作。项目文件夹里有没提交的改动');
     assert.equal(git('rev-parse', 'HEAD'), base);
     assert.deepEqual(readFileSync(draftPath), bytes);
   }
@@ -483,7 +483,7 @@ describe('exit checkpoints', () => {
     writeFileSync(foreign, 'keep');
     const drifted = await previewOf(k, sid, runId);
     assert.deepEqual(drifted.actions, ['end']);
-    assert.equal(drifted.reason, '现场需核对，已暂停操作。Git candidate HEAD or worktree changed since the last integration');
+    assert.equal(drifted.reason, '现场需核对，已暂停操作。存放成果的工作目录在上次收进成果以后又变过了');
     for (const body of [{ ...req(drifted, 'reassign'), taskId: 'api', agentId: alt }, req(drifted, 'resume', 'resume-drift')]) {
       const r = await recover(k, sid, runId, body);
       assert.equal(r.status, 409);
