@@ -11,6 +11,8 @@ use super::*;
 use std::path::Path;
 use std::time::Instant;
 
+pub(super) mod killed_parent;
+
 fn node(script: &str, args: &[&str]) -> Spec {
     let mut all = vec!["-e".to_string(), script.to_string()];
     all.extend(args.iter().map(|a| a.to_string()));

@@ -582,6 +582,23 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         clicks_on('project-overview')
         held_close(close, page.get_by_test_id('project-overview'), lambda: page.evaluate('window.__on'), 'overview')
         expect(overview).to_be_hidden()
+        # Closed while its report is still on the way: the button that has the focus stays the same when the report comes.
+        asked = []
+        page.route('**/api/local-projects/' + real['id'], asked.append)
+        page.get_by_test_id('project-overview').click()
+        overview.get_by_test_id('project-card').filter(has_text=small.name).get_by_test_id('open-local-report').click()
+        step('report')
+        expect(page.get_by_test_id('local-folder-report')).to_have_count(0)
+        close.focus()
+        page.wait_for_function('() => document.activeElement?.dataset.testid === "local-folder-close"')
+        for request in asked:
+            request.continue_()
+        expect(page.get_by_test_id('local-folder-report')).to_be_visible()
+        expect(close).to_be_focused()
+        clicks_on('project-overview')
+        held_close(close, page.get_by_test_id('project-overview'), lambda: page.evaluate('window.__on'), 'report on its way')
+        expect(dialog).to_have_count(0)
+        page.unroute('**/api/local-projects/' + real['id'])
         # The ledger, closed the same way, gives it back to the wallet.
         wallet = page.get_by_test_id('wallet-chip')
         wallet.click()
