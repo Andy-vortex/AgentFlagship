@@ -37,7 +37,10 @@ test('template pay: the page finds the rows the kernel finds, and a set of ticks
     for (const { accept, members, moved, positions } of results) {
       const yes = new Set(accept.map((i) => payKey(pay[i])));
       const after = settlePay(now, next, yes), where = JSON.stringify({ old, file, accept });
-      assert.equal(after.positions.filter((p) => p.payMultiplierPct !== pctOf(now, p.id)).length, positions, where);
+      // Gone by its id and back under its name: compared with the one it was.
+      const was = (p: { id: string; name: string }) => now.positions.some((x) => x.id === p.id) ? p.id
+        : now.positions.find((x) => x.name === p.name && !next.positions.some((n) => n.id === x.id))?.id;
+      assert.equal(after.positions.filter((p) => p.payMultiplierPct !== pctOf(now, was(p))).length, positions, where);
       assert.deepEqual(now.members.map((m) => m.agentId).filter((id) => earns(now, id) !== earns(after, id)).sort(), members, where);
       assert.deepEqual(pay.flatMap((row, i) => (row.subject === 'member' && heldBy(after, row.id) === heldBy(next, row.id) ? [i] : [])), moved, where);
     }

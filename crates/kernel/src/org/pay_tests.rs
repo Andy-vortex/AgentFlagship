@@ -312,6 +312,13 @@ impl Random {
     }
 }
 
+/// The stored position that `id` of the file is: by id, else by name when its own id is gone.
+fn same(old: &Draft, file: &Draft, id: &str) -> String {
+    let name = |org: &Draft| org.positions.iter().find(|p| p.id == id).map(|p| p.name.clone());
+    let gone = |p: &&super::model::Position| Some(&p.name) == name(file).as_ref() && file.positions.iter().all(|n| n.id != p.id);
+    if name(old).is_some() { id.to_owned() } else { old.positions.iter().find(gone).map_or(id.to_owned(), |p| p.id.clone()) }
+}
+
 // Whatever is stored, in the file and ticked: no multiplier changes that was not accepted.
 #[test]
 fn no_multiplier_changes_unless_it_was_accepted() {
@@ -320,12 +327,6 @@ fn no_multiplier_changes_unless_it_was_accepted() {
         org.positions.iter().find(|p| Some(p.id.as_str()) == id).map_or(USUAL_PCT, |p| p.pay_multiplier_pct)
     };
     let held = |org: &Draft, id: &str| org.members.iter().find(|m| m.agent_id == id).and_then(|m| m.position_id.clone());
-    // The stored position that `id` of the file is: by id, else by name when its own id is gone.
-    let same = |old: &Draft, file: &Draft, id: &str| {
-        let name = |org: &Draft| org.positions.iter().find(|p| p.id == id).map(|p| p.name.clone());
-        let gone = |p: &&super::model::Position| Some(&p.name) == name(file).as_ref() && file.positions.iter().all(|n| n.id != p.id);
-        if name(old).is_some() { id.to_owned() } else { old.positions.iter().find(gone).map_or(id.to_owned(), |p| p.id.clone()) }
-    };
     let (mut kept, mut anew) = (0, 0);
     for round in 0..2000 {
         let (old, file) = (random.org(), random.org());
@@ -404,7 +405,7 @@ fn page_cases() -> String {
                     .collect();
                 json!({
                     "accept": accepted, "members": members, "moved": moved,
-                    "positions": next.positions.iter().filter(|p| p.pay_multiplier_pct != pct(&old, Some(&p.id))).count()
+                    "positions": next.positions.iter().filter(|p| p.pay_multiplier_pct != pct(&old, Some(&same(&old, &file, &p.id)))).count()
                 })
             })
             .collect();

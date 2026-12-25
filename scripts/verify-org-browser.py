@@ -656,11 +656,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         # 13. Saved elsewhere meanwhile.
         clash = tid('org-elsewhere-pay-pos.director')
-        for ticked in (False, True):
+        for ticked, name in ((False, '主任'), (True, '主管')):
             store_pct('pos.director', 100)
             open_org()
             tid('org-position-pos.director').click()
-            tid('org-position-name').fill('主任')
+            tid('org-position-name').fill(name)
             store_pct('pos.director', 200)
             expect(clash).to_contain_text('现在 200% · 我的 100%')
             expect(clash.locator('input')).not_to_be_checked()
@@ -680,7 +680,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             saved(lambda: tid('org-save').click())
             assert pct_of('pos.director') == (100 if ticked else 200), (ticked, pct_of('pos.director'))
             now = next(p for p in kernel('GET', '')['positions'] if p['id'] == 'pos.director')
-            assert now['name'] == '主任', 'the rest of the edits is stored'
+            assert now['name'] == name, 'the rest of the edits is stored'
         print('PASS a multiplier saved elsewhere meanwhile is a row of the conflict, and stays unless ticked', flush=True)
 
         assert not errors, errors
