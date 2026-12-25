@@ -50,7 +50,8 @@ export function useCardNews(key: string | undefined, { shown, routes }: FolderAn
 
 /** Says that the card is not the one the user has read. */
 export const CardUpdated: React.FC<{ news: News; titles: { id: string; title: string }[] }> = ({ news: { changed }, titles }) => (
-  <div role="status" className="w-full">
+  // Always there, so that it is read out when it gets words; without them it takes no room in the row of the buttons.
+  <div role="status" className={changed ? 'w-full' : 'w-full -mt-2'}>
     {changed && (
       <p data-testid="card-updated" className="flex items-start gap-2 text-ao-body text-ao-primary">
         <RefreshCw className="mt-0.5 w-4 h-4 shrink-0" aria-hidden="true" />

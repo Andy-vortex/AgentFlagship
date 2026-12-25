@@ -13,7 +13,7 @@ import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
 import { RunningWorkLine } from './RunningWorkLine';
 import { CONNECTION_TEXT } from './connectionText.ts';
-import { Tail } from '../utils/followTail';
+import { Tail, readFirst } from '../utils/followTail';
 import { useAttachmentUpload } from './useAttachmentUpload';
 import { useTeam } from './useTeam';
 import { useShownWorldName } from './world/useShownWorldName';
@@ -169,13 +169,13 @@ export const GroupChat: React.FC = () => {
     const el = scrollRef.current;
     if (!el) return;
     tail.current.following = !browsing;
-    if (browsing) el.scrollTop = 0;
-    else tail.current.toEnd(el);
+    el.scrollTop = 0;
+    if (!browsing) tail.current.toEnd(el, readFirst(el));
   }, [historyEnd, pageKey, browsing, sessionId]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (!browsing && el && tail.current.following) tail.current.toEnd(el);
+    if (!browsing && el && tail.current.following) tail.current.toEnd(el, readFirst(el));
   }, [browsing, last?.id, lastLen, recoveryCount, threads.length]);
 
   // Content that grows after it is shown (the delivery board loading, a card opening, the window getting
@@ -188,7 +188,7 @@ export const GroupChat: React.FC = () => {
     const content = contentRef.current;
     if (!el || !content || typeof ResizeObserver === 'undefined') return;
     const keep = () => {
-      if (!browsing && tail.current.following) tail.current.toEnd(el);
+      if (!browsing && tail.current.following) tail.current.toEnd(el, readFirst(el));
     };
     const observer = new ResizeObserver(keep);
     observer.observe(content);

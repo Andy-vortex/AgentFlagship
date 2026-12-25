@@ -527,7 +527,7 @@ def verify_feedback(page, url, width):
     # Even right under the pointer, the second click of a burst does not cancel the plan; one of its own does.
     did.clear()
     page.evaluate('window.met.length=0')
-    page.mouse.move(now['x']+now['width']/2,now['y']+now['height']/2)
+    cancel.hover()
     page.mouse.down(click_count=2)
     page.mouse.up(click_count=2)
     assert page.evaluate('window.met')==[[2,'取消']] and did==[],(page.evaluate('window.met'),did)

@@ -5,6 +5,17 @@ const NEAR = 140;
 const UP_KEYS = ['ArrowUp', 'PageUp', 'Home'];
 
 /**
+ * Where in `el` the last [data-read-first] begins, with a little air above: what a plan card says before its buttons.
+ * Nothing once something was said after it.
+ */
+export function readFirst(el: HTMLElement): number | undefined {
+  const last = [...el.querySelectorAll('[data-read-first]')].at(-1)?.getBoundingClientRect();
+  if (!last) return undefined;
+  const above = el.scrollTop - el.getBoundingClientRect().top;
+  return el.scrollHeight - (last.bottom + above) < NEAR ? last.top + above - 8 : undefined;
+}
+
+/**
  * Whether the chat keeps its end in view. Only the reader leaves the end: by going up with the wheel, a finger, a key or
  * the scroll bar. A scroll event alone does not tell: it comes a frame later, when the content can have grown, and the
  * browser also moves the content up itself when it gets shorter.
@@ -38,8 +49,12 @@ export class Tail {
     return () => stop.abort();
   }
 
-  toEnd(el: Scroller): void {
-    el.scrollTop = el.scrollHeight;
+  /**
+   * `first`: where in the content something begins that has to be read before what is at the end. When both do not fit,
+   * the chat stops there and the reader goes on; it never goes back up for it.
+   */
+  toEnd(el: Scroller, first?: number): void {
+    el.scrollTop = first === undefined ? el.scrollHeight : Math.max(el.scrollTop, Math.min(el.scrollHeight - el.clientHeight, first));
     this.top = el.scrollTop;
   }
 

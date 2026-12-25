@@ -1,7 +1,7 @@
 // The chat keeps its newest message in view until the reader goes up: the events in the order a browser sends them.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Tail } from '../src/utils/followTail.ts';
+import { Tail, readFirst } from '../src/utils/followTail.ts';
 
 /** A chat 500 high, scrolled to its end; like a browser, it cannot be scrolled past the end. */
 function chat(scrollHeight = 2000) {
@@ -29,6 +29,31 @@ test('content that gets shorter and longer again, as a card that asks again or a
   height(2190);
   assert.equal(el.scrollTop, 1200, 'the browser moved it up');
   assert.equal(scrolled(), true);
+});
+
+test('what has to be read before the end is not passed over; the reader is never taken back up to it', () => {
+  const { tail, el, height } = chat();
+  height(2600);
+  tail.toEnd(el, 1900);
+  assert.equal(el.scrollTop, 1900, 'taller than the chat: it begins at the top');
+  el.scrollTop = 2050;
+  tail.toEnd(el, 1900);
+  assert.equal(el.scrollTop, 2050, 'read on');
+  height(2700);
+  tail.toEnd(el, 2300);
+  assert.equal(el.scrollTop, 2200, 'all of it fits: the end');
+});
+
+test('only what is at the end of the chat has to be read first', () => {
+  const box = (top: number, bottom: number) => ({ getBoundingClientRect: () => ({ top, bottom }) });
+  const at = (all: object[], scrollHeight: number) =>
+    readFirst({ scrollTop: 1000, scrollHeight, ...box(80, 580), querySelectorAll: () => all } as unknown as HTMLElement);
+  const card = box(300, 900);
+  // The card ends 1820 from the top of the content.
+  assert.equal(at([box(0, 50), card], 1900), 1212);
+  assert.equal(at([card], 1959), 1212);
+  assert.equal(at([card], 1960), undefined, 'something was said after it');
+  assert.equal(at([], 1900), undefined);
 });
 
 test('a reader who goes up is left alone, also while content grows, until they are back at the end', () => {

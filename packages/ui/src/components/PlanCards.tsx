@@ -381,7 +381,7 @@ export const PlanApprovalCard: React.FC<{
             </form>
           ) : (
             // Where the focus goes when the card asks again (disabledFocus.ts): Tab comes to the approve button from here, past the notice.
-            <div role="group" aria-label="确认这个方案" aria-describedby={asksForYes && folder.state !== 'other' ? noticeId : undefined} data-focus-place tabIndex={-1} {...samePress}
+            <div role="group" aria-label="确认这个方案" aria-describedby={asksForYes && folder.state !== 'other' ? noticeId : undefined} data-focus-place data-read-first={asksForYes || undefined} tabIndex={-1} {...samePress}
               className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ao-focus-ring)]">
             {askedAgain && <AskedAgain key={askedAgain.n} headline={askedAgain.headline} why={askedAgain.why} />}
             {asksForYes && <FolderNotice id={noticeId} folder={folder} onRetry={key ? () => void folderLookup.ask(key) : undefined} />}
