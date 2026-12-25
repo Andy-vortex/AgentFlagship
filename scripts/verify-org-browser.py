@@ -23,8 +23,11 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
  12. Steps that are not saved in between (one template on another, a template after deleting a position) are compared
      with what is saved: nothing ticked, the kernel has the multiplier it had.
  13. Changed elsewhere meanwhile: a multiplier that differs is a row of its own, unticked, and stays unless ticked.
+ 14. What a save tells the kernel as agreed is what was ticked, read from the request itself: with nothing ticked there is
+     none, a refusal (409) stores nothing and shows the conflict or the number, and why saving is off is said beside it.
+ 15. A member who gets another multiplier because the position is deleted or changed is told so, from what to what.
 """
-import json, os, shutil, socket, subprocess, sys, tempfile
+import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import expect, sync_playwright
@@ -54,7 +57,7 @@ CONTRAST = """() => {
   const over = (a, b) => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3]));
   const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const found = {};
-  for (const el of document.querySelectorAll('[data-testid=org-import-pay] *, [data-testid=org-import-pay-count], [data-testid=org-import-limits-lost] *, [data-testid=org-import-findings-note], [data-testid=org-preset-confirm] *, [data-testid=org-elsewhere] *, [data-testid=org-position-pay-note], [data-testid=org-position-pay-changed], [data-testid=org-position-pay-changed] *')) {
+  for (const el of document.querySelectorAll('[data-testid=org-import-pay] *, [data-testid=org-import-pay-count], [data-testid=org-import-limits-lost] *, [data-testid=org-import-findings-note], [data-testid=org-preset-confirm] *, [data-testid=org-elsewhere] *, [data-testid=org-save-bar] p, [data-testid^=org-member-pay-], [data-testid^=org-member-pay-] *, [data-testid=org-position-remove-confirm] *, [data-testid=org-position-pay-note], [data-testid=org-position-pay-changed], [data-testid=org-position-pay-changed] *')) {
     const icon = el.localName === 'svg';
     if (!icon && ![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
     const layers = [];
@@ -682,6 +685,89 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             now = next(p for p in kernel('GET', '')['positions'] if p['id'] == 'pos.director')
             assert now['name'] == name, 'the rest of the edits is stored'
         print('PASS a multiplier saved elsewhere meanwhile is a row of the conflict, and stays unless ticked', flush=True)
+
+        # 14. Nothing is told to the kernel as agreed that was not ticked: the request itself, as the kernel gets it.
+        def both_themes(name, at):
+            for theme in ('light', 'dark'):
+                page.emulate_media(color_scheme=theme)
+                page.wait_for_function('t => document.documentElement.dataset.theme === t', arg=theme)
+                page.wait_for_function("() => document.getAnimations().every((a) => a.playState !== 'running')")
+                at.scroll_into_view_if_needed()
+                page.screenshot(path=str(out / f'{name}-{theme}.png'))
+                for what, (ratio, sample) in page.evaluate(CONTRAST).items():
+                    assert ratio >= (3 if what.startswith('icon') else 4.5), (theme, what, ratio, sample)
+
+        sent = []
+
+        def on_the_way(change):
+            def handle(route):
+                body = json.loads(route.request.post_data)
+                sent.append(body.get('payChanges'))
+                route.continue_(post_data=json.dumps(change(body)))
+            page.route('**/api/org', lambda r: handle(r) if r.request.method == 'PUT' else r.fallback())
+
+        def saved_meanwhile(body):
+            store_pct('pos.director', 200)
+            return body
+
+        store_pct('pos.director', 150)
+        open_org()
+        tid('org-preset-small').click()
+        tid('org-preset-yes').click()
+        tid('org-preset-standard').click()
+        expect(director.locator('input')).not_to_be_checked()
+        tid('org-preset-yes').click()
+        on_the_way(saved_meanwhile)
+        with page.expect_response(lambda r: r.url.endswith('/api/org') and r.request.method == 'PUT') as answer:
+            tid('org-save').click()
+        assert answer.value.status == 409 and answer.value.json()['code'] == 'REVISION_CONFLICT', answer.value.text()
+        assert sent == [None], sent
+        expect(clash).to_contain_text('现在 200% · 我的 150%')
+        expect(clash.locator('input')).not_to_be_checked()
+        page.unroute('**/api/org')
+        assert pct_of('pos.director') == 200
+        # Why saving is off is said beside it.
+        expect(tid('org-save')).to_be_disabled()
+        expect(tid('org-save')).to_have_accessible_description(re.compile('有冲突没处理，现在不能保存：先在页面上方逐行选好工资系数'))
+        both_themes('org-save-off', tid('org-save'))
+        tid('org-keep-mine').click()
+        expect(tid('org-save')).to_be_enabled()
+
+        # Should the page ever send another number without a yes, the kernel refuses and the page says which.
+        def another_number(body):
+            next(p for p in body['positions'] if p['id'] == 'pos.director')['payMultiplierPct'] = 80
+            return body
+
+        on_the_way(another_number)
+        with page.expect_response(lambda r: r.url.endswith('/api/org') and r.request.method == 'PUT') as answer:
+            tid('org-save').click()
+        assert answer.value.status == 409 and answer.value.json()['code'] == 'ORG_PAY_NOT_CONFIRMED', answer.value.text()
+        assert sent == [None, None], sent
+        expect(tid('org-save-bar')).to_contain_text('现在是 200%，会变成 80%')
+        assert pct_of('pos.director') == 200
+        page.unroute('**/api/org')
+        tid('org-discard').click()
+        print('PASS a save names only what was ticked: refused, it is a conflict to choose in and nothing is stored', flush=True)
+
+        # 15. Members moved by hand: from what to what, said and not asked.
+        store_pct('pos.director', 150)
+        open_org()
+        member = 'codex'
+        tid(f'org-member-{member}').select_option('pos.director')
+        saved(lambda: tid('org-save').click())
+        tid('org-position-pos.director').click()
+        tid('org-position-remove').click()
+        expect(tid(f'org-position-remove-pay-{member}')).to_contain_text('工资系数从 150% 变成 100%')
+        both_themes('org-remove-pay', tid(f'org-position-remove-pay-{member}'))
+        tid('org-position-remove-yes').click()
+        tid('org-position-add').click()
+        tid('org-position-name').fill('总监2')
+        tid(f'org-member-{member}').select_option(label='总监2')
+        expect(tid(f'org-member-{member}')).to_have_accessible_description('保存后工资系数从 150% 变成 100%')
+        both_themes('org-member-pay', tid(f'org-member-{member}'))
+        saved(lambda: tid('org-save').click())
+        expect(tid(f'org-member-pay-{member}')).to_have_count(0)
+        print('PASS a member moved to another multiplier by hand is told from what to what', flush=True)
 
         assert not errors, errors
     except Exception:

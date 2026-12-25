@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { OrgPayChange, OrgPreset, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
 import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
-import { applyPreset, draftOf, patchPosition, presetFits, presetPay, type OrgDraft } from '../src/components/org/orgDraft.ts';
+import { applyPreset, draftOf, patchPosition, presetFits, presetPay, typePay, type OrgDraft } from '../src/components/org/orgDraft.ts';
 import { PAY_TEXT, payChanged, payKey, payOutcome, payRows, settlePay, type PayOrg } from '../src/components/org/orgPay.ts';
 import { FIXTURE_ORG_DEMO, FIXTURE_ORG_PRESETS } from '../src/org/fixture.ts';
 
@@ -106,6 +106,15 @@ test('template pay: whatever is stored and whatever the template says, a multipl
     }
   }
   assert.ok(kept > 1000 && changed > 1000 && sets > 1000, JSON.stringify({ kept, changed, sets }));
+});
+
+test('template pay: a multiplier typed and not saved holds nobody back on a position that goes', () => {
+  const draft = typePay(office(USUAL, USUAL), OWN, '130');
+  const preset = templates[0];
+  assert.deepEqual(presetPay(draft, preset).filter((r) => r.id === 'm1'), [], 'compared with what is saved, m1 earns the same afterwards');
+  const after = applyPreset(draft, preset);
+  assert.equal(heldBy(after, 'm1'), null);
+  assert.equal(after.positions.some((p) => p.id === OWN), false);
 });
 
 test('template pay: a position that stays for a member must fit beside the template', () => {
@@ -287,6 +296,59 @@ test('position editor: typing changes this position and says so', async () => {
   assert.match(at('org-preset-drops').textContent, /还没保存的工资系数改动会一起换掉：「总监」150% → 120%/);
 });
 
+test('position editor: made anew under a deleted one\'s name, it says whose multiplier it has', async () => {
+  await show(directorAt(150));
+  await user.mouse(at('org-position-pos.director'));
+  assert.equal(find('org-position-pay-same'), undefined);
+  await user.mouse(at('org-position-remove'));
+  await user.mouse(at('org-position-add'));
+  assert.equal(find('org-position-pay-same'), undefined, 'a new one');
+  await typeIn('org-position-name', '总监');
+  assert.equal(at('org-position-pay-same').textContent, PAY_TEXT.sameName);
+  assert.equal(field('org-position-pay'), '150');
+  await typeIn('org-position-name', '总监2');
+  assert.equal(find('org-position-pay-same'), undefined, 'another name');
+});
+
+/** plainPage with its first two members on 总监 at 150%. */
+const directors = (): [OrgSnapshot, string, string] => {
+  const org = directorAt(150), [a, b] = org.members.map((m) => m.agentId);
+  return [{ ...org, members: org.members.map((m) => ([a, b].includes(m.agentId) ? { ...m, positionId: 'pos.director' } : m)) }, a, b];
+};
+async function assign(agentId: string, positionId: string) {
+  const box = at(`org-member-${agentId}`);
+  box.value = positionId;
+  box.dispatchEvent(new PageEvent('change'));
+  await settle();
+}
+
+test('members: whom a deleted or another position gives another multiplier is told so, from what to what, and nothing is asked', async () => {
+  const [org, a, b] = directors();
+  await show(org);
+  await user.mouse(at('org-position-pos.director'));
+  await user.mouse(at('org-position-remove'));
+  for (const id of [a, b]) assert.match(at(`org-position-remove-pay-${id}`).textContent, /：工资系数从 150% 变成 100%$/);
+  assert.equal(find(`org-member-pay-${a}`), undefined, 'not deleted yet');
+  await user.mouse(at('org-position-remove-yes'));
+  await user.mouse(at('org-position-add'));
+  await typeIn('org-position-name', '总监2');
+  const made = container.querySelectorAll('button').map((x) => x.getAttribute('data-testid') ?? '').find((x) => x.startsWith('org-position-pos_'))!;
+  await assign(a, made.slice('org-position-'.length));
+  for (const id of [a, b]) {
+    assert.equal(at(`org-member-pay-${id}`).textContent, '保存后工资系数从 150% 变成 100%');
+    assert.equal(at(`org-member-${id}`).getAttribute('aria-describedby'), at(`org-member-pay-${id}`).getAttribute('id'));
+  }
+  assert.equal(container.querySelectorAll('[data-testid]').filter((x) => x.getAttribute('data-testid')!.startsWith('org-member-pay-')).length, 2, 'nobody else');
+  await user.mouse(at('org-save'));
+  assert.equal(saves.length, 1, 'said, not asked');
+  // Whose multiplier stays has no line.
+  await show(directorAt(150));
+  await user.mouse(at('org-position-pos.staff'));
+  await user.mouse(at('org-position-remove'));
+  assert.ok(find('org-position-remove-confirm'));
+  assert.equal(find(`org-position-remove-pay-${a}`), undefined);
+});
+
 test('position editor: what is not a whole number of digits is refused as it stands, never made into another number', async () => {
   for (const text of ['10.5', '-60', '+60', '1 20', '１２０', '120%', '一百', '1e2', '0120', '49', '301', '1000', '']) {
     await show(directorAt(150));
@@ -339,6 +401,27 @@ test('conflict: a multiplier saved elsewhere meanwhile is told, and overwritten 
   await user.mouse(at('org-keep-mine'));
   await user.mouse(at('org-save'));
   assert.deepEqual(sentYes(), [['pos.director', 150, 120]]);
+});
+
+test('conflict: a save refused for it says nothing was agreed, and why saving is off', async () => {
+  await show(directorAt(150));
+  await user.mouse(at('org-position-pos.director'));
+  await typeIn('org-position-name', '主任');
+  assert.equal(at('org-save').getAttribute('aria-describedby'), null);
+  answer = { ok: false, reason: 'conflict' };
+  await user.mouse(at('org-save'));
+  assert.equal(saves.at(-1)!.payChanges, undefined, 'no row: nobody ticked one');
+  await show(directorAt(200, demo.revision + 1));
+  assert.equal(at('org-elsewhere-pay-pos.director').getAttribute('data-accepted'), 'false');
+  assert.ok(at('org-save').hasAttribute('disabled'));
+  const why = container.querySelectorAll('p').find((p) => p.getAttribute('id') === at('org-save').getAttribute('aria-describedby'));
+  assert.equal(why?.textContent, `没有保存：组织架构刚在别处被改过。${PAY_TEXT.clashRows}`);
+  // Without a multiplier among it there is no row to choose.
+  await show(directorAt(150, demo.revision + 2));
+  assert.ok(at('org-save-bar').textContent.includes(PAY_TEXT.clash));
+  await user.mouse(at('org-keep-mine'));
+  assert.equal(at('org-save').getAttribute('aria-describedby'), null);
+  assert.equal(at('org-save').hasAttribute('disabled'), false);
 });
 
 test('conflict: ticks go with the numbers they were made beside', async () => {

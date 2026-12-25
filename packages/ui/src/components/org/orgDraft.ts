@@ -5,7 +5,7 @@ import type {
   OrgTaskRole, PutOrgRequest,
 } from '@agent-office/shared';
 import { assignBadgeShapes, ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_TASK_ROLES } from '@agent-office/shared/org';
-import type { OrgPayChange } from '@agent-office/shared';
+import type { OrgPayChange, OrgPayConfirmation } from '@agent-office/shared';
 import type { OrgSaveOutcome } from '../../org/store.ts';
 import { hasForbidden } from '../../world/model.ts';
 import { NOTHING_ACCEPTED, PAY_TEXT, cleanName, payKey, payRows, readPct, rekeyed, settlePay, storedPay, storedRow, type PayOrg } from './orgPay.ts';
@@ -121,15 +121,20 @@ const trimDuties = (d: OrgDuties): OrgDuties => ({
 });
 
 /**
- * The body of PUT /api/org. `enforced` is always said by the caller: an ordinary save never changes it. `payChanges` are the
- * user's yeses and not simply what differs, so that the kernel refuses should the two ever not be the same.
+ * The rows the user said yes to, each from what was saved then. Taken from the yeses alone and never worked out from what
+ * differs: a difference nobody agreed to is not in here, so the kernel refuses it (409) instead of being told it was agreed to.
  */
+export function payChangesOf(draft: OrgDraft): OrgPayConfirmation[] {
+  return draft.positions.flatMap(({ id }) => {
+    const yes = yesTo(draft, id);
+    return yes && yes.from !== null && yes.from !== yes.to && baseOf(draft.saved, draft, id).of !== null ? [{ positionId: id, from: yes.from, to: yes.to }] : [];
+  });
+}
+
+/** The body of PUT /api/org. `enforced` is always said by the caller: an ordinary save never changes it. */
 export function requestOf(from: OrgDraft, enforced: boolean, acknowledge?: OrgDiagnosticCode[]): PutOrgRequest {
   const draft = settled(from);
-  const payChanges = draft.positions.flatMap((p) => {
-    const yes = yesTo(draft, p.id);
-    return yes && yes.from !== null && yes.from !== yes.to && baseOf(draft.saved, draft, p.id).of !== null ? [{ positionId: p.id, from: yes.from, to: yes.to }] : [];
-  });
+  const payChanges = payChangesOf(from);
   return {
     revision: draft.revision,
     enforced,
