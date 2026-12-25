@@ -20,7 +20,6 @@ import { acquireGeometry, geometryName, releaseGeometry } from './sharedGeometry
 
 type Role = 'body' | 'head' | 'worn' | 'held';
 const ROLES: readonly Role[] = ['body', 'head', 'worn', 'held'];
-const THINGS_FIRST: readonly Role[] = ['worn', 'held', 'body', 'head'];
 /** These cast the shadow and are next to each other in the index; what is worn and held never did (scene/dress.ts). */
 const CASTS: ReadonlySet<Role> = new Set(['body', 'head']);
 
@@ -213,12 +212,14 @@ export class OnePerson {
   /**
    * Where two surfaces lie in one another (glasses on a face, headphones in the hair), the one drawn last gets the
    * pixels both have the same depth for. So the parts come in the order three.js draws them in as meshes of their own:
-   * the older material first.
+   * the older material first. The clothes are younger than the model they are for. (What is worn between a head and a
+   * younger body is drawn after both: the shadow needs those two next to each other.)
    */
   private order(): readonly Role[] {
     const age = (mesh: THREE.Mesh | null) => (mesh?.material as THREE.Material | undefined)?.id ?? Infinity;
-    const things = Math.min(age(this.now.worn), age(this.now.held));
-    return things < age(this.now.head ?? this.now.body) ? THINGS_FIRST : ROLES;
+    const { body, head, worn, held } = this.now;
+    const person: Role[] = age(head) < age(body) ? ['head', 'body'] : ['body', 'head'];
+    return Math.min(age(worn), age(held)) < age(head ?? body) ? ['worn', 'held', ...person] : [...person, 'worn', 'held'];
   }
 
   /** The mesh of that name hanging on one of the person's bones. */

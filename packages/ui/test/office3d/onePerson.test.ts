@@ -13,7 +13,7 @@ import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { chestOf } from '../../src/office3d/scene/chestBadge.ts';
 import { dressPerson, holdInHand, type HeldItem } from '../../src/office3d/scene/dress.ts';
 import { OnePerson } from '../../src/office3d/scene/onePerson.ts';
-import { PAINT_ATTRIBUTE, REGION, REGION_ATTRIBUTE, thingViews } from '../../src/office3d/scene/palette.ts';
+import { PAINT_ATTRIBUTE, REGION, REGION_ATTRIBUTE, isOutfit, thingViews } from '../../src/office3d/scene/palette.ts';
 import { CLIPS, HoldingArm, shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
 import { HandProp } from '../../src/office3d/scene/routineHand.ts';
 import { sharedGeometryCount } from '../../src/office3d/scene/sharedGeometry.ts';
@@ -57,7 +57,9 @@ type P = ReturnType<typeof person>;
 
 const partsOf = (p: P, thingsFirst = false): THREE.Mesh[] => {
   const found: THREE.Mesh[] = [];
-  for (const name of thingsFirst ? ['ao-wearable', 'ao-held', 'body-mesh', 'head-mesh'] : ['body-mesh', 'head-mesh', 'ao-wearable', 'ao-held']) {
+  // Clothes are younger than the model they are for.
+  const own = isOutfit(p.body.material as THREE.Material) ? ['head-mesh', 'body-mesh'] : ['body-mesh', 'head-mesh'];
+  for (const name of thingsFirst ? ['ao-wearable', 'ao-held', ...own] : [...own, 'ao-wearable', 'ao-held']) {
     const mesh = p.group.getObjectByName(name) as THREE.Mesh | undefined;
     if (mesh) found.push(mesh);
   }
@@ -186,7 +188,7 @@ test('hat and head are drawn in the order of the age of their materials, as mesh
     near(all, partsOf(p, thingsFirst).flatMap(drawnAt), `${thingsFirst} picture`);
     (mesh.onBeforeShadow as () => void)();
     const { start, count } = mesh.geometry.drawRange;
-    near(all.slice(start, start + count), [p.body, p.head].flatMap(drawnAt), `${thingsFirst} shadow`);
+    near(all.slice(start, start + count), [p.head, p.body].flatMap(drawnAt), `${thingsFirst} shadow`);
     (mesh.onAfterShadow as () => void)();
     assert.deepEqual(mesh.geometry.drawRange, { start: 0, count: Infinity });
   }
