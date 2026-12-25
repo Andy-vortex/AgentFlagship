@@ -13,7 +13,7 @@ import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { chestOf } from '../../src/office3d/scene/chestBadge.ts';
 import { dressPerson, holdInHand, type HeldItem } from '../../src/office3d/scene/dress.ts';
 import { OnePerson } from '../../src/office3d/scene/onePerson.ts';
-import { PAINT_ATTRIBUTE, REGION, REGION_ATTRIBUTE } from '../../src/office3d/scene/palette.ts';
+import { PAINT_ATTRIBUTE, REGION, REGION_ATTRIBUTE, thingViews } from '../../src/office3d/scene/palette.ts';
 import { CLIPS, HoldingArm, shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
 import { HandProp } from '../../src/office3d/scene/routineHand.ts';
 import { sharedGeometryCount } from '../../src/office3d/scene/sharedGeometry.ts';
@@ -35,7 +35,7 @@ const BOTTOM = Object.values(APPEARANCE_REGISTRY).find(e => e.place === 'bottom'
 const LOOK = { top: RED, bottom: BOTTOM, head: keyOf('head', 'cap'), face: keyOf('face', 'glasses-round') };
 
 /** A person as Person.tsx has them: a group in the room, the character in it. */
-function person(model: string = CHARACTER_MODELS[0]) {
+function person(model: string = CHARACTER_MODELS[0], own?: THREE.Material) {
   const gltf = files.get(model)!;
   const root = cloneSkinned(gltf.scene);
   shareSkeletons(root);
@@ -44,6 +44,7 @@ function person(model: string = CHARACTER_MODELS[0]) {
   group.rotation.y = 0.7;
   group.add(root);
   const mesh = (name: string) => root.getObjectByName(name) as THREE.SkinnedMesh;
+  if (own) mesh('body-mesh').material = mesh('head-mesh').material = own;
   const one = OnePerson.of(root)!;
   const pose = (clip: string, at = 0.3) => {
     const mixer = new THREE.AnimationMixer(root);
@@ -54,20 +55,41 @@ function person(model: string = CHARACTER_MODELS[0]) {
 }
 type P = ReturnType<typeof person>;
 
-const partsOf = (p: P): THREE.Mesh[] => {
+const partsOf = (p: P, thingsFirst = false): THREE.Mesh[] => {
   const found: THREE.Mesh[] = [];
-  for (const name of ['body-mesh', 'head-mesh', 'ao-wearable', 'ao-held']) {
+  for (const name of thingsFirst ? ['ao-wearable', 'ao-held', 'body-mesh', 'head-mesh'] : ['body-mesh', 'head-mesh', 'ao-wearable', 'ao-held']) {
     const mesh = p.group.getObjectByName(name) as THREE.Mesh | undefined;
     if (mesh) found.push(mesh);
   }
   return found;
 };
+/** The corners of the triangles: how many, and the n-th of them. */
 const corners = (g: THREE.BufferGeometry) => g.index?.count ?? g.getAttribute('position').count;
+const cornerOf = (g: THREE.BufferGeometry, n: number) => (g.index ? g.index.getX(n) : n);
+const camera = new THREE.PerspectiveCamera();
+camera.position.set(4, 5, 6);
+camera.lookAt(0, 0, 0);
+camera.updateMatrixWorld();
 /** Where the renderer puts the corner of each triangle, in the room. */
 function drawnAt(mesh: THREE.Mesh): number[][] {
   const g = mesh.geometry;
+  const region = g.getAttribute(REGION_ATTRIBUTE);
+  if (mesh.name === 'ao-person') {
+    // As the shader does (scene/palette.ts): the body by its bones, a thing by the matrix it got before the drawing.
+    (mesh as THREE.SkinnedMesh).skeleton.update();
+    const material = mesh.material as THREE.Material;
+    (mesh.onBeforeRender as (...a: unknown[]) => void)(null, null, camera, g, material, null);
+    const views = thingViews(material)!;
+    return Array.from({ length: corners(g) }, (_, i) => {
+      const v = cornerOf(g, i);
+      const view = { [REGION.worn]: views.uWornView.value, [REGION.held]: views.uHeldView.value }[region.getX(v)];
+      return (view
+        ? new THREE.Vector3().fromBufferAttribute(g.getAttribute('position'), v).applyMatrix4(view).applyMatrix4(camera.matrixWorld)
+        : mesh.getVertexPosition(v, new THREE.Vector3()).applyMatrix4(mesh.matrixWorld)).toArray();
+    });
+  }
   if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) (mesh as THREE.SkinnedMesh).skeleton.update();
-  return Array.from({ length: corners(g) }, (_, i) => mesh.getVertexPosition(g.index ? g.index.getX(i) : i, new THREE.Vector3()).applyMatrix4(mesh.matrixWorld).toArray());
+  return Array.from({ length: corners(g) }, (_, i) => mesh.getVertexPosition(cornerOf(g, i), new THREE.Vector3()).applyMatrix4(mesh.matrixWorld).toArray());
 }
 function assertSamePlaces(p: P, what: string): void {
   p.group.updateMatrixWorld(true);
@@ -125,6 +147,54 @@ test('what is held goes to the desk and back, and a balloon floats, without anot
   }
 });
 
+test('a thing is put in front of the camera by the very numbers its own mesh would have, whichever person is drawn', () => {
+  const people = [person(), person(CHARACTER_MODELS[3])];
+  people[1].group.position.set(-3, 0, 1);
+  const undo = people.flatMap(p => [dressPerson(p.root, p.model, LOOK), holdInHand(p.root, p.model, keyOf('hand', 'notebook'))!.undo]);
+  for (const p of people) {
+    p.pose(CLIPS.walk);
+    p.one.update(p.group);
+    p.group.updateMatrixWorld(true);
+  }
+  for (const p of people) drawnAt(p.one.mesh);
+  for (const p of people) {
+    const views = thingViews(p.one.mesh.material as THREE.Material)!;
+    for (const [name, view] of [['ao-wearable', views.uWornView], ['ao-held', views.uHeldView]] as const) {
+      const own = p.group.getObjectByName(name)!;
+      assert.deepEqual(view.value.elements, new THREE.Matrix4().multiplyMatrices(camera.matrixWorldInverse, own.matrixWorld).elements, name);
+    }
+  }
+  for (const u of undo) u();
+  for (const p of people) p.one.dispose();
+});
+
+test('hat and head are drawn in the order of the age of their materials, as meshes of their own are; the shadow is the body and the head', () => {
+  const old = person();
+  const undo = [dressPerson(old.root, old.model, LOOK)];
+  // The file of this one came later than the first hat of the scene.
+  const late = person(CHARACTER_MODELS[1], new THREE.MeshStandardMaterial());
+  undo.push(dressPerson(late.root, late.model, LOOK), holdInHand(late.root, late.model, keyOf('hand', 'mug'))!.undo);
+  for (const [p, thingsFirst] of [[old, false], [late, true]] as const) {
+    p.one.update(p.group);
+    p.group.updateMatrixWorld(true);
+    const { mesh } = p.one;
+    const near = (got: number[][], want: number[][], what: string) => {
+      assert.equal(got.length, want.length, what);
+      assert.ok(got.every((g, i) => Math.hypot(...g.map((v, k) => v - want[i][k])) < 1e-5), what);
+    };
+    const all = drawnAt(mesh);
+    near(all, partsOf(p, thingsFirst).flatMap(drawnAt), `${thingsFirst} picture`);
+    (mesh.onBeforeShadow as () => void)();
+    const { start, count } = mesh.geometry.drawRange;
+    near(all.slice(start, start + count), [p.body, p.head].flatMap(drawnAt), `${thingsFirst} shadow`);
+    (mesh.onAfterShadow as () => void)();
+    assert.deepEqual(mesh.geometry.drawRange, { start: 0, count: Infinity });
+  }
+  for (const u of undo) u();
+  old.one.dispose();
+  late.one.dispose();
+});
+
 test('the shader is told what each corner is: head, clothes, thing; and a thing keeps its own colours', () => {
   const p = person();
   const undress = dressPerson(p.root, p.model, LOOK);
@@ -139,15 +209,15 @@ test('the shader is told what each corner is: head, clothes, thing; and a thing 
     const own = part.geometry.getAttribute(REGION_ATTRIBUTE);
     const color = part.geometry.getAttribute('color');
     for (let i = 0; i < corners(part.geometry); i++, at++) {
-      const v = part.geometry.index ? part.geometry.index.getX(i) : i;
-      const w = g.index!.getX(at);
-      const want = part === p.body ? own.getX(v) : part === p.head ? REGION.head : REGION.worn;
+      const v = cornerOf(part.geometry, i);
+      const w = cornerOf(g, at);
+      const want = part === p.body ? own.getX(v) : part === p.head ? REGION.head : part.name === 'ao-held' ? REGION.held : REGION.worn;
       assert.equal(region.getX(w), want, `${part.name} ${i}`);
-      if (want === REGION.worn) assert.deepEqual([paint.getX(w), paint.getY(w), paint.getZ(w)], [color.getX(v), color.getY(v), color.getZ(v)]);
+      if (want >= REGION.worn) assert.deepEqual([paint.getX(w), paint.getY(w), paint.getZ(w)], [color.getX(v), color.getY(v), color.getZ(v)]);
       seen.set(want, (seen.get(want) ?? 0) + 1);
     }
   }
-  assert.deepEqual([...seen.keys()].sort(), [REGION.head, REGION.other, REGION.top, REGION.bottom, REGION.worn].sort());
+  assert.deepEqual([...seen.keys()].sort(), [REGION.head, REGION.other, REGION.top, REGION.bottom, REGION.worn, REGION.held].sort());
   held.undo();
   undress();
   p.one.update(p.group);
@@ -277,7 +347,7 @@ test('three.js draws a person once, and once for the shadow without what they we
     gl.render(scene, camera);
   }
   assert.equal(gl.info.render.calls, 2 * people.length);
-  const main = people.flatMap(partsOf).reduce((n, m) => n + corners(m.geometry) / 3, 0);
+  const main = people.flatMap(p => partsOf(p)).reduce((n, m) => n + corners(m.geometry) / 3, 0);
   const shadow = people.flatMap(p => [p.body, p.head]).reduce((n, m) => n + corners(m.geometry) / 3, 0);
   assert.equal(gl.info.render.triangles, main + shadow);
   const lit = programs.filter(sources => sources.some(s => /#define SHADER_TYPE MeshStandardMaterial/.test(s)));
@@ -285,6 +355,9 @@ test('three.js draws a person once, and once for the shadow without what they we
   assert.equal(new Set(lit.map(s => s.join())).size, lit.length);
   assert.equal(lit.filter(sources => sources.some(s => /#define USE_SHADOWMAP/.test(s))).length, 1);
   const fragment = lit[0].find(s => /gl_FragColor|pc_fragColor/.test(s) && /isWorn/.test(s))!;
+  const vertex = lit[0].find(s => /gl_Position/.test(s) && /uWornView/.test(s))!;
+  assert.match(vertex, /mvPosition = \( aOutfit > 5\.5 \? uHeldView : uWornView \) \* vec4\( position, 1\.0 \);\s*gl_Position = projectionMatrix \* mvPosition;/);
+  assert.ok(vertex.indexOf('uHeldView : uWornView') < vertex.indexOf('vViewPosition = - mvPosition.xyz'), 'before the light looks at it');
   for (const line of ['if ( isWorn && ! gl_FrontFacing ) discard;', 'diffuseColor.rgb = diffuse * vPaint', 'roughnessFactor = 0.62', 'normal = nonPerturbedNormal = wornFace', 'receiveShadow && ! isWorn']) {
     assert.ok(fragment.includes(line), line);
   }

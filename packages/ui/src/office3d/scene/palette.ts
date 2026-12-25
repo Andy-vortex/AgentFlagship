@@ -71,8 +71,8 @@ function referenceUv([col, row]: CellRule): THREE.Vector2 {
 
 export const REGION_ATTRIBUTE = 'aOutfit';
 /** What a corner of a person is, for the shader. 3 and 4 are free for more kinds of cloth. */
-export const REGION = { head: -1, other: 0, top: 1, bottom: 2, worn: 5 } as const;
-/** The colour of a corner of something worn or held (REGION.worn); of no meaning anywhere else. */
+export const REGION = { head: -1, other: 0, top: 1, bottom: 2, worn: 5, held: 6 } as const;
+/** The colour of a corner of something worn or held; of no meaning anywhere else. */
 export const PAINT_ATTRIBUTE = 'aPaint';
 
 /**
@@ -153,6 +153,19 @@ export function ensureOutfitRegions(mesh: THREE.SkinnedMesh, model: CharacterMod
   return true;
 }
 
+/**
+ * From the frame of the thing worn, and of the thing held, straight to the camera: what three.js gives a mesh of its own
+ * as modelViewMatrix. The way round by the body's bones ends a rounding error away, and a label lying on a notebook, or
+ * glasses on a face, then win or lose other pixels.
+ */
+interface ThingUniforms {
+  uWornView: { value: THREE.Matrix4 };
+  uHeldView: { value: THREE.Matrix4 };
+}
+const things = new WeakMap<THREE.Material, ThingUniforms>();
+/** Where a person's material (createPersonMaterial) draws what they wear and hold; to be set before each drawing. */
+export const thingViews = (material: THREE.Material): ThingUniforms | undefined => things.get(material);
+
 interface OutfitUniforms {
   uTop: { value: THREE.Color };
   uBottom: { value: THREE.Color };
@@ -160,7 +173,13 @@ interface OutfitUniforms {
   uBottomRef: { value: THREE.Vector2 };
 }
 
-const VERTEX_HEAD = `attribute float ${REGION_ATTRIBUTE};\nattribute vec3 ${PAINT_ATTRIBUTE};\nvarying float vOutfit;\nvarying vec3 vPaint;\n`;
+const VERTEX_HEAD = `uniform mat4 uWornView;\nuniform mat4 uHeldView;\nattribute float ${REGION_ATTRIBUTE};\nattribute vec3 ${PAINT_ATTRIBUTE};\nvarying float vOutfit;\nvarying vec3 vPaint;\n`;
+const VERTEX_PLACE = /* glsl */ `
+if ( ${REGION_ATTRIBUTE} > 4.5 ) {
+  mvPosition = ( ${REGION_ATTRIBUTE} > 5.5 ? uHeldView : uWornView ) * vec4( position, 1.0 );
+  gl_Position = projectionMatrix * mvPosition;
+}
+`;
 const FRAGMENT_HEAD = 'uniform vec3 uTop;\nuniform vec3 uBottom;\nuniform vec2 uTopRef;\nuniform vec2 uBottomRef;\nvarying float vOutfit;\nvarying vec3 vPaint;\n';
 const FRAGMENT_RECOLOUR = /* glsl */ `
 bool isWorn = vOutfit > 4.5;
@@ -191,7 +210,7 @@ if ( isWorn ) normal = nonPerturbedNormal = wornFace;
 const LIGHTS = THREE.ShaderChunk.lights_fragment_begin.replaceAll('&& receiveShadow', '&& receiveShadow && ! isWorn');
 
 /** One program for everybody, dressed or not (the colours are uniforms). */
-const PROGRAM_KEY = 'ao-person-1';
+const PROGRAM_KEY = 'ao-person-2';
 
 /**
  * The material of a whole person (scene/onePerson.ts): a copy of the model's, sharing its palette texture, that knows
@@ -201,9 +220,13 @@ export function createPersonMaterial(base: THREE.Material, uniforms: OutfitUnifo
   uTop: { value: new THREE.Color() }, uBottom: { value: new THREE.Color() }, uTopRef: { value: new THREE.Vector2() }, uBottomRef: { value: new THREE.Vector2() },
 }): THREE.Material {
   const material = base.clone();
+  const views: ThingUniforms = { uWornView: { value: new THREE.Matrix4() }, uHeldView: { value: new THREE.Matrix4() } };
+  things.set(material, views);
   material.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = VERTEX_HEAD + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n\tvOutfit = ${REGION_ATTRIBUTE};\n\tvPaint = ${PAINT_ATTRIBUTE};`);
+    Object.assign(shader.uniforms, uniforms, views);
+    shader.vertexShader = VERTEX_HEAD + shader.vertexShader
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n\tvOutfit = ${REGION_ATTRIBUTE};\n\tvPaint = ${PAINT_ATTRIBUTE};`)
+      .replace('#include <project_vertex>', '#include <project_vertex>\n' + VERTEX_PLACE);
     shader.fragmentShader = FRAGMENT_HEAD + shader.fragmentShader
       .replace('#include <map_fragment>', '#include <map_fragment>\n' + FRAGMENT_RECOLOUR)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + WORN_ROUGHNESS)
