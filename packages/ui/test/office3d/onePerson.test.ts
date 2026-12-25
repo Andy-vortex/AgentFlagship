@@ -55,11 +55,10 @@ function person(model: string = CHARACTER_MODELS[0], own?: THREE.Material) {
 }
 type P = ReturnType<typeof person>;
 
-const partsOf = (p: P, thingsFirst = false): THREE.Mesh[] => {
+const partsOf = (p: P): THREE.Mesh[] => {
   const found: THREE.Mesh[] = [];
-  // Clothes are younger than the model they are for.
   const own = isOutfit(p.body.material as THREE.Material) ? ['head-mesh', 'body-mesh'] : ['body-mesh', 'head-mesh'];
-  for (const name of thingsFirst ? ['ao-wearable', 'ao-held', ...own] : [...own, 'ao-wearable', 'ao-held']) {
+  for (const name of ['ao-wearable', 'ao-held', ...own]) {
     const mesh = p.group.getObjectByName(name) as THREE.Mesh | undefined;
     if (mesh) found.push(mesh);
   }
@@ -170,13 +169,15 @@ test('a thing is put in front of the camera by the very numbers its own mesh wou
   for (const p of people) p.one.dispose();
 });
 
-test('hat and head are drawn in the order of the age of their materials, as meshes of their own are; the shadow is the body and the head', () => {
+test('hat and head are always drawn in the same order, whichever was loaded first; the shadow is the body and the head', () => {
   const old = person();
   const undo = [dressPerson(old.root, old.model, LOOK)];
   // The file of this one came later than the first hat of the scene.
   const late = person(CHARACTER_MODELS[1], new THREE.MeshStandardMaterial());
   undo.push(dressPerson(late.root, late.model, LOOK), holdInHand(late.root, late.model, keyOf('hand', 'mug'))!.undo);
-  for (const [p, thingsFirst] of [[old, false], [late, true]] as const) {
+  const older = (p: P) => (p.head.material as THREE.Material).id < ((p.group.getObjectByName('ao-wearable') as THREE.Mesh).material as THREE.Material).id;
+  assert.deepEqual([older(old), older(late)], [true, false], 'one head is older than its hat, the other younger');
+  for (const [p, who] of [[old, 'old'], [late, 'late']] as const) {
     p.one.update(p.group);
     p.group.updateMatrixWorld(true);
     const { mesh } = p.one;
@@ -185,10 +186,10 @@ test('hat and head are drawn in the order of the age of their materials, as mesh
       assert.ok(got.every((g, i) => Math.hypot(...g.map((v, k) => v - want[i][k])) < 1e-5), what);
     };
     const all = drawnAt(mesh);
-    near(all, partsOf(p, thingsFirst).flatMap(drawnAt), `${thingsFirst} picture`);
+    near(all, partsOf(p).flatMap(drawnAt), `${who} picture`);
     (mesh.onBeforeShadow as () => void)();
     const { start, count } = mesh.geometry.drawRange;
-    near(all.slice(start, start + count), [p.head, p.body].flatMap(drawnAt), `${thingsFirst} shadow`);
+    near(all.slice(start, start + count), [p.head, p.body].flatMap(drawnAt), `${who} shadow`);
     (mesh.onAfterShadow as () => void)();
     assert.deepEqual(mesh.geometry.drawRange, { start: 0, count: Infinity });
   }
