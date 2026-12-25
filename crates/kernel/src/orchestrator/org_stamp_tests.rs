@@ -529,7 +529,10 @@ async fn a_task_of_an_old_record_given_away_is_the_only_one_named() {
 async fn a_start_adds_nothing_to_a_record() {
     let s = Started::new("stamp-given").await;
     s.organize(organization("员工", 5)).await;
-    let record = json!({ "sessionId": s.f.session, "phase": "PREPARING", "threadIds": [] });
+    // The state it was approved against, as every approval stores it: no run starts without.
+    let mut record = managed::approval_workspace(&s.folder()).await.unwrap();
+    record.extend(json!({ "sessionId": s.f.session, "phase": "PREPARING", "threadIds": [] }).as_object().unwrap().clone());
+    let record = Value::Object(record);
     s.f.state.db.call(move |conn| runs::save_run(conn, "run_given", &record)).await.unwrap();
     let options = DispatchOptions { run_id: "run_given".into(), way: Some(org::effective::Way::Mention), ..Default::default() };
     dispatch(&s.f.state, &s.f.session, &three(), "改说明", options).await.unwrap();
