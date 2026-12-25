@@ -129,8 +129,9 @@ pub struct SubtreeScan {
 ///   unreadable; it runs no code and holds no working directory).
 /// - Live processes in `shim_pid`'s descendant tree, process group, or session are claimed
 ///   directly without reading their environment.
-/// - Any remaining live process with `e.uid == uid`, a known start time (`e.start != StartTime(0)`)
-///   not earlier than `not_before` is checked via `read_token`:
+/// - Any remaining live process with `e.uid == uid` that did not start earlier than `not_before`, or
+///   whose start time could not be read (`StartTime(0)`, never signalled), is checked via
+///   `read_token`:
 ///   - `TokenRead::Token(t)` matching `token` claims it as a member.
 ///   - `TokenRead::Gone` neither claims it nor affects completeness.
 ///   - Anything else leaves it to `kinship` ([`attribute`]): a descendant is a member, a process
@@ -171,7 +172,7 @@ pub fn scan_macos_subtree(
             found.push((e.identity(), Found::Claimed));
         } else if e.uid != uid {
             found.push((e.identity(), Found::Open(None)));
-        } else if e.start != StartTime(0) && not_before.is_none_or(|t| e.start >= t) {
+        } else if e.start == StartTime(0) || not_before.is_none_or(|t| e.start >= t) {
             let read = read_token(e.pid);
             if let Some(kin) = kin_by_token(read, ours) {
                 kinship.learn(&e.identity(), kin);
@@ -344,8 +345,6 @@ mod tests {
             proc_row(302, 1, 302, Some(302), UID, 999, false),
             // Another user's process started after T0: must be ignored.
             proc_row(303, 1, 303, Some(303), 0, 1_020, false),
-            // Unknown start time (0): must be ignored.
-            proc_row(304, 1, 304, Some(304), UID, 0, false),
         ];
 
         let scan = scan_macos_subtree(&entries, 0, SHIM, UID, mine, Some(T0), |pid| {
@@ -618,6 +617,32 @@ mod tests {
 
         mac.refused.insert(200, 3);
         assert!(mac.scan().complete, "it exited after the table was read");
+    }
+
+    #[test]
+    fn a_process_whose_start_time_cannot_be_read_is_not_taken_for_an_older_one() {
+        let mut mac = Mac::new();
+        for (pid, parent) in [(200, CLI), (300, SHELL), (411, 399)] {
+            mac.start(pid, parent, 0);
+        }
+        mac.exit(399);
+        mac.exit(CLI);
+        let scan = mac.scan();
+        assert_eq!(pids(&scan.members), [200], "reported; without a start time it is never signalled");
+        assert_eq!(pids(&scan.unreadable), [411], "300 is known to be the user's");
+        assert!(!scan.complete);
+    }
+
+    #[test]
+    fn a_cli_that_never_started_left_nothing() {
+        let mut mac = Mac::new();
+        mac.exit(CLI);
+        mac.ledger = Ledger::new(Some(7));
+        mac.start(411, 399, 1_030);
+        mac.exit(399);
+        assert!(!mac.scan().complete, "no root on record, for whatever reason");
+        mac.ledger.never_started();
+        assert_eq!(mac.scan(), SubtreeScan { complete: true, ..SubtreeScan::default() });
     }
 
     #[test]

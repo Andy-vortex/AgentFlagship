@@ -15,24 +15,17 @@ use contain::posix::{self, Claim, Signal};
 
 mod support;
 use support::macos::{system_environments_are_given, untouched};
-
-/// Ends a process this test started and nobody else may have ended.
-struct Ends(Identity);
-
-impl Drop for Ends {
-    fn drop(&mut self) {
-        posix::signal_all(&[self.0], Signal::Kill);
-    }
-}
+use support::unix::Ends;
 
 /// `/bin/sh` in a session of its own that says it is ready (it runs the program it will stay, and
-/// can be looked at) and, told to go on, leaves a `/bin/sleep` behind and exits.
+/// can be looked at) and, told to go on, leaves a `/bin/sleep` behind and exits. Never told (the test
+/// failed), it just exits.
 struct Shell(Child, BufReader<ChildStdout>);
 
 impl Shell {
     fn start(token: Option<&Token>) -> Self {
         let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", "echo ready; read _; /bin/sleep 300 </dev/null >/dev/null 2>&1 & echo $!"]);
+        cmd.args(["-c", "echo ready; read _ || exit 1; /bin/sleep 300 </dev/null >/dev/null 2>&1 & echo $!"]);
         cmd.env_remove(TOKEN_ENV).stdin(Stdio::piped()).stdout(Stdio::piped());
         if let Some(token) = token {
             cmd.env(TOKEN_ENV, token.to_hex());
@@ -54,7 +47,7 @@ impl Shell {
         let mut line = String::new();
         self.1.read_line(&mut line).unwrap();
         let pid = line.trim().parse().unwrap();
-        let left = Ends(posix::identity_of(pid).unwrap().expect("the sleep runs"));
+        let left = Ends::of(pid);
         assert!(self.0.wait().unwrap().success());
         let row = *posix::process_table().unwrap().entries.iter().find(|e| e.pid == pid).unwrap();
         assert_eq!(row.ppid, 1, "an orphan");
@@ -62,10 +55,10 @@ impl Shell {
     }
 }
 
-fn own_sleep() -> (Child, Identity) {
+fn own_sleep() -> (Child, Ends) {
     let child = Command::new("/bin/sleep").arg("300").env_remove(TOKEN_ENV).stdin(Stdio::null()).process_group(0).spawn().unwrap();
-    let id = posix::identity_of(child.id()).unwrap().unwrap();
-    (child, id)
+    let ends = Ends::of(child.id());
+    (child, ends)
 }
 
 #[test]
@@ -78,13 +71,13 @@ fn an_orphan_of_the_root_is_ours_and_the_users_own_program_is_not() {
 
     let mut scan = lineage.after_table();
     assert_eq!(scan.kin(&left.0), Kin::Ours);
-    assert_eq!(scan.kin(&users_id), Kin::Stranger, "started by this test, not by the root");
+    assert_eq!(scan.kin(&users_id.0), Kin::Stranger, "started by this test, not by the root");
     let reused = Identity::new(left.0.pid, StartTime(left.0.start.0 - 1));
     assert_eq!(scan.kin(&reused), Kin::Unknown, "same pid, another start time: not claimed");
 
     users.kill().unwrap();
     users.wait().unwrap();
-    assert_eq!(scan.kin(&users_id), Kin::Gone);
+    assert_eq!(scan.kin(&users_id.0), Kin::Gone);
 }
 
 /// The token rule and descent together, as the executor terminals use them.
@@ -103,11 +96,11 @@ fn members_with_descent_claims_the_orphan_by_whatever_this_mac_shows() {
     let (found, _) = posix::members_with(&claim, &lineage).unwrap();
     let how = |id: &Identity| found.iter().find(|m| m.id == *id).map(|m| m.how_found);
     assert_eq!(how(&left.0), Some(if given { HowFound::Token } else { HowFound::Subtree }));
-    assert_eq!(how(&users_id), None);
+    assert_eq!(how(&users_id.0), None);
     assert_eq!(found.len(), 1, "{found:?}");
     let ids: Vec<Identity> = found.iter().map(|m| m.id).collect();
     assert_eq!(posix::signal_all(&ids, Signal::Kill), (1, 0));
-    assert!(untouched(&users_id));
+    assert!(untouched(&users_id.0));
     users.kill().unwrap();
     users.wait().unwrap();
 }

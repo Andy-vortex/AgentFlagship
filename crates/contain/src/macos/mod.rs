@@ -13,6 +13,7 @@ use std::mem::{size_of, zeroed};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
+use crate::common::lineage::answered;
 use crate::common::{Pid, StartTime, Token};
 use crate::posix::{ExitInfo, ProcEntry, ProcTable};
 
@@ -44,9 +45,7 @@ fn all_pids() -> io::Result<Vec<libc::pid_t>> {
     Ok(pids)
 }
 
-/// `proc_pidinfo` into a structure of integers and byte arrays. An answer of another length than `T`
-/// is an error without a system error number: libproc sets `errno` only when the call fails, so an
-/// older `ESRCH` left there must not make a live process look gone.
+/// `proc_pidinfo` into a structure of integers and byte arrays ([`answered`]).
 ///
 /// # Safety
 /// All-zero bytes, and whatever the system writes for `flavor`, must be valid values of `T`.
@@ -54,16 +53,10 @@ unsafe fn pid_info<T>(pid: libc::pid_t, flavor: libc::c_int, arg: u64) -> io::Re
     // SAFETY: the caller vouches for all-zero bytes.
     let mut info: T = unsafe { zeroed() };
     let size = size_of::<T>() as libc::c_int;
-    // SAFETY: `__error` points to this thread's `errno`.
-    unsafe { *libc::__error() = 0 };
     // SAFETY: the buffer is `info`, writable for exactly `size` bytes, and outlives the call.
-    let got = unsafe { libc::proc_pidinfo(pid, flavor, arg, (&raw mut info).cast(), size) };
-    let errno = io::Error::last_os_error();
-    match got {
-        _ if got == size => Ok(info),
-        ..=0 if errno.raw_os_error() != Some(0) => Err(errno),
-        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "process information of an unexpected length")),
-    }
+    let call = || unsafe { libc::proc_pidinfo(pid, flavor, arg, (&raw mut info).cast(), size) };
+    answered(size, nix::errno::Errno::clear, call, nix::errno::Errno::last_raw)?;
+    Ok(info)
 }
 
 /// `proc_pidinfo(PROC_PIDTBSDINFO)`: same-user processes only (`EPERM` otherwise, K1v V10).
@@ -226,6 +219,15 @@ mod tests {
         assert_eq!(Some(row.start), start_time(me).unwrap());
         assert!(row.start != StartTime(0));
         assert_eq!(row.uid, nix::unistd::geteuid().as_raw());
+    }
+
+    #[test]
+    fn an_answer_of_another_length_is_no_missing_process() {
+        nix::errno::Errno::set_raw(libc::ESRCH);
+        // Room for more than the system has to say about a process.
+        // SAFETY: any bytes are valid.
+        let long = unsafe { pid_info::<[u8; 1024]>(std::process::id() as libc::pid_t, libc::PROC_PIDTBSDINFO, 0) };
+        assert!(!gone(&long.unwrap_err()));
     }
 
     #[test]

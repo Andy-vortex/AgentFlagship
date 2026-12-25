@@ -579,6 +579,9 @@ pub fn collect_claims_with(
     let mut out = Claims::default();
     let mut claimed: HashSet<Pid> = HashSet::new();
     let ours = |t: &Token| claim.tokens.contains(t);
+    // Members by evidence read after the table, without a start time that ties it to the row. They
+    // are reported and never signalled; that must hold for the children listed under their pid too.
+    let mut loose: HashSet<Pid> = HashSet::new();
     // Decided last, so that descent can build on everything group, session and tokens say.
     let mut open: Vec<(&ProcEntry, Option<TokenRead>)> = Vec::new();
     for e in entries {
@@ -601,8 +604,7 @@ pub fn collect_claims_with(
             None
         } else if !claim.tokens.is_empty()
             && claim.uid.is_none_or(|u| u == e.uid)
-            && e.start != StartTime(0)
-            && claim.not_before.is_none_or(|t| e.start >= t)
+            && claim.not_before.is_none_or(|t| e.start == StartTime(0) || e.start >= t)
         {
             let read = TokenRead::from_result(token_of(e.pid));
             if let Some(kin) = kin_by_token(read, ours) {
@@ -624,6 +626,8 @@ pub fn collect_claims_with(
             claimed.insert(e.pid);
             if how_found != HowFound::Token {
                 kinship.learn(&e.identity(), Kin::Ours);
+            } else if e.start == StartTime(0) {
+                loose.insert(e.pid);
             }
             out.members.push(Member { id: e.identity(), how_found });
         }
@@ -633,6 +637,9 @@ pub fn collect_claims_with(
         match attribute(read, ours, || kinship.kin(&id)) {
             Attribution::Ours => {
                 claimed.insert(e.pid);
+                if e.start == StartTime(0) {
+                    loose.insert(e.pid);
+                }
                 out.members.push(Member { id, how_found: HowFound::Subtree });
             }
             Attribution::NotOurs => {}
@@ -647,7 +654,7 @@ pub fn collect_claims_with(
     // a child spawned by `sudo` in a new session/pty while `sudo` itself stays in our process
     // group on macOS).
     if !claimed.is_empty() {
-        let roots: Vec<Pid> = out.members.iter().map(|m| m.id.pid).collect();
+        let roots: Vec<Pid> = out.members.iter().map(|m| m.id.pid).filter(|pid| !loose.contains(pid)).collect();
         let derived: HashSet<Pid> = crate::common::descendants_of_any(&roots, &records).iter().map(|r| r.pid).collect();
         if !derived.is_empty() {
             for e in entries {
@@ -886,6 +893,27 @@ mod tests {
             assert_eq!(members.iter().map(|m| m.id.pid).collect::<Vec<_>>(), [409, 410, 413, 415]);
             assert!(!complete, "no token is not proof that it is someone else's (withheld: {withheld})");
         }
+    }
+
+    #[test]
+    fn a_process_without_a_start_time_is_judged_but_places_nobody() {
+        struct Descent;
+        impl Kinship for Descent {
+            fn learn(&mut self, _: &Identity, _: Kin) {}
+            fn kin(&mut self, id: &Identity) -> Kin {
+                if id.pid == 500 { Kin::Ours } else { Kin::Unknown }
+            }
+        }
+        let entries = [
+            entry(500, 1, 500, 500, 0),    // a descendant, says a look at the pid after the table
+            entry(501, 500, 501, 501, 60), // child of whoever had the pid in the table
+            entry(502, 1, 502, 502, 0),    // nobody knows
+        ];
+        let claim =
+            Claim { tokens: vec![Token::generate().unwrap()], not_before: Some(StartTime(10)), uid: Some(1000), ..Claim::default() };
+        let found = collect_claims_with(&entries, &claim, |_| Ok(None), &mut Descent);
+        assert_eq!(found.members.iter().map(|m| m.id.pid).collect::<Vec<_>>(), [500]);
+        assert_eq!(found.unattributed.iter().map(|i| i.pid).collect::<Vec<_>>(), [501, 502]);
     }
 
     #[test]

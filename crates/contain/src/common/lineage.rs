@@ -117,6 +117,49 @@ struct Entry {
     missing: u8,
 }
 
+/// What is known about the root of the containment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Root {
+    /// Not on record (yet, or it could not be read): its descendants look like its parent's.
+    #[default]
+    Unrecorded,
+    Recorded,
+    /// It never ran, so nobody descends from it.
+    NeverStarted,
+}
+
+/// One pass over the whole process list.
+#[derive(Debug, Default)]
+pub struct Pass {
+    seen: HashSet<u64>,
+    unread: bool,
+}
+
+impl Pass {
+    pub fn saw(&mut self, unique: u64) {
+        self.seen.insert(unique);
+    }
+
+    /// A listed process could not be read. Unless it is gone, somebody of this list is not in `seen`.
+    pub fn failed(&mut self, e: &io::Error) {
+        self.unread |= Look::failed(e) != Look::Gone;
+    }
+}
+
+/// Runs a system call that returns the number of bytes written, and says whether it filled all of
+/// `size`. Such calls (libproc) set `errno` only when they fail: an older `ESRCH` left there must not
+/// make a live process look gone, so `errno` is cleared first, and an answer of another length is
+/// an error without a system error number.
+pub fn answered(size: i32, clear_errno: impl FnOnce(), call: impl FnOnce() -> i32, errno: impl FnOnce() -> i32) -> io::Result<()> {
+    clear_errno();
+    let got = call();
+    match errno() {
+        _ if got == size => Ok(()),
+        e if got <= 0 && e != 0 => Err(io::Error::from_raw_os_error(e)),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "an answer of an unexpected length")),
+    }
+}
+
 /// The verdicts, by `unique`.
 #[derive(Debug, Default)]
 pub struct Ledger {
@@ -125,8 +168,7 @@ pub struct Ledger {
     versions: HashMap<u32, u64>,
     /// The coalition of the root.
     coalition: Option<u64>,
-    /// The root is on record. Until then its descendants look like its parent's.
-    rooted: bool,
+    root: Root,
     /// The version of the first process noted, see [`Ledger::check_wrap`].
     first_version: Option<u32>,
     /// Versions may repeat from here on, so they prove nothing any more.
@@ -148,7 +190,12 @@ impl Ledger {
     pub fn root(&mut self, sight: &Sight) {
         self.entries.remove(&sight.unique);
         self.put(sight, Kin::Ours);
-        self.rooted = true;
+        self.root = Root::Recorded;
+    }
+
+    /// The root could not be started. Only for a caller that knows this for a fact.
+    pub fn never_started(&mut self) {
+        self.root = Root::NeverStarted;
     }
 
     /// A process already in the ledger was seen again, perhaps after an `exec`. `None` when it is
@@ -176,8 +223,12 @@ impl Ledger {
         kin
     }
 
-    /// Keeps a verdict that came from other evidence, unless there already is one.
+    /// Keeps a verdict that came from other evidence, unless there already is one. Without a start
+    /// time nothing shows that `sight` is still the process the evidence was about.
     pub fn learn(&mut self, sight: &Sight, kin: Kin) {
+        if sight.start == StartTime(0) {
+            return;
+        }
         if self.note(sight) == Kin::Unknown && matches!(kin, Kin::Ours | Kin::Stranger) {
             self.put(sight, kin);
         }
@@ -188,10 +239,11 @@ impl Ledger {
     pub fn verdict(&mut self, listed: &Identity, look: &Look) -> Kin {
         match look {
             Look::Gone => Kin::Gone,
+            _ if self.root == Root::NeverStarted => Kin::Stranger,
             Look::Unreadable => Kin::Unknown,
             Look::Seen(s) if s.exited => Kin::Gone,
             Look::Seen(s) if s.start != listed.start => Kin::Unknown,
-            Look::Seen(_) if !self.rooted => Kin::Unknown,
+            Look::Seen(_) if self.root == Root::Unrecorded => Kin::Unknown,
             Look::Seen(s) => self.note(s),
         }
     }
@@ -201,13 +253,17 @@ impl Ledger {
         !matches!((self.coalition, sight.coalition), (Some(ours), Some(theirs)) if ours != theirs)
     }
 
-    /// Ends one pass over the whole process list, in which the processes `seen` were alive. A
-    /// process missing from two lists in a row is forgotten: all its children existed before the
-    /// second list was made and got their own verdict from that one.
-    pub fn end_pass(&mut self, seen: &HashSet<u64>) {
+    /// Ends one pass over the whole process list. A process missing from two lists in a row is
+    /// forgotten: all its children existed before the second list was made and got their own verdict
+    /// from that one. One that could not be read is not missing, so an incomplete pass forgets
+    /// nobody.
+    pub fn end_pass(&mut self, pass: &Pass) {
+        if pass.unread {
+            return;
+        }
         let versions = &mut self.versions;
         self.entries.retain(|unique, entry| {
-            if seen.contains(unique) {
+            if pass.seen.contains(unique) {
                 entry.missing = 0;
                 return true;
             }
@@ -294,6 +350,12 @@ mod tests {
         (ledger, shell, root)
     }
 
+    fn pass(seen: &[u64]) -> Pass {
+        let mut pass = Pass::default();
+        seen.iter().for_each(|&unique| pass.saw(unique));
+        pass
+    }
+
     #[test]
     fn an_orphan_is_ours_when_its_parent_was_seen() {
         let (mut ledger, _, root) = ledger();
@@ -310,9 +372,9 @@ mod tests {
         ledger.note(&cli);
         let left = orphan(102, 1010, cli.version);
         // First list without the CLI: it is kept, because this list may be older than the orphan.
-        ledger.end_pass(&HashSet::from([1, 50, 100]));
+        ledger.end_pass(&pass(&[1, 50, 100]));
         assert_eq!(ledger.note(&left), Kin::Ours);
-        ledger.end_pass(&HashSet::from([1, 50, 100, 102]));
+        ledger.end_pass(&pass(&[1, 50, 100, 102]));
         assert_eq!(ledger.refresh(101, 1002), None, "forgotten after the second list");
         assert_eq!(ledger.note(&left), Kin::Ours);
         assert_eq!(ledger.note(&orphan(103, 1020, left.version)), Kin::Ours, "and so are its children");
@@ -385,6 +447,63 @@ mod tests {
         for e in [1, 12, 22].map(io::Error::from_raw_os_error).into_iter().chain([io::Error::from(io::ErrorKind::InvalidData)]) {
             assert_eq!(ledger.verdict(&listed, &Look::failed(&e)), Kin::Unknown, "{e}");
         }
+    }
+
+    #[test]
+    fn a_process_that_could_not_be_read_is_not_missing_from_a_pass() {
+        let (mut ledger, _, root) = ledger();
+        let cli = child(101, 1002, &root);
+        ledger.note(&cli);
+        for _ in 0..3 {
+            let mut unread = pass(&[1, 50, 100]);
+            unread.failed(&io::Error::from_raw_os_error(22));
+            ledger.end_pass(&unread);
+        }
+        assert_eq!(ledger.note(&orphan(102, 1010, cli.version)), Kin::Ours, "the CLI was not forgotten");
+        for _ in 0..2 {
+            let mut gone = pass(&[1, 50, 100, 102]);
+            gone.failed(&io::Error::from_raw_os_error(3));
+            ledger.end_pass(&gone);
+        }
+        assert_eq!(ledger.refresh(101, 1002), None, "one that exited is");
+    }
+
+    #[test]
+    fn only_the_calls_own_error_counts() {
+        use std::cell::Cell;
+        // `ESRCH` is what an earlier call left behind.
+        let ask = |got: i32, fails_with: Option<i32>| {
+            let errno = Cell::new(3);
+            let call = || {
+                fails_with.into_iter().for_each(|e| errno.set(e));
+                got
+            };
+            answered(56, || errno.set(0), call, || errno.get())
+        };
+        ask(56, None).unwrap();
+        assert_eq!(Look::failed(&ask(0, Some(3)).unwrap_err()), Look::Gone);
+        assert_eq!(Look::failed(&ask(0, Some(12)).unwrap_err()), Look::Unreadable);
+        assert_eq!(Look::failed(&ask(0, None).unwrap_err()), Look::Unreadable, "nothing written, and no error either");
+        assert_eq!(Look::failed(&ask(48, None).unwrap_err()), Look::Unreadable, "a shorter structure");
+    }
+
+    #[test]
+    fn nobody_descends_from_a_root_that_never_ran() {
+        let mut ledger = Ledger::new(Some(APP));
+        let users = orphan(120, 1200, 1005);
+        let listed = Identity::new(4242, users.start);
+        assert_eq!(ledger.verdict(&listed, &Look::Seen(users)), Kin::Unknown);
+        ledger.never_started();
+        assert_eq!(ledger.verdict(&listed, &Look::Seen(users)), Kin::Stranger);
+        assert_eq!(ledger.verdict(&listed, &Look::Unreadable), Kin::Stranger);
+    }
+
+    #[test]
+    fn evidence_about_a_process_without_a_start_time_is_not_kept() {
+        let (mut ledger, ..) = ledger();
+        let left = Sight { start: StartTime(0), ..orphan(103, 1011, 1005) };
+        ledger.learn(&left, Kin::Ours);
+        assert_eq!(ledger.note(&orphan(104, 1012, left.version)), Kin::Unknown, "the pid may have passed on");
     }
 
     #[test]

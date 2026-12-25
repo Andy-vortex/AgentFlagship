@@ -20,7 +20,6 @@
 //! milliseconds such a process lives. The child is then an orphan of an unknown parent:
 //! [`Kin::Unknown`].
 
-use std::collections::HashSet;
 use std::io;
 use std::mem::{size_of, zeroed};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -30,7 +29,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{all_pids, bsdinfo, gone, pid_info, raw_pid, shortinfo, start_of};
-use crate::common::lineage::{Kin, Kinship, Ledger, Look, Sight};
+use crate::common::lineage::{Kin, Kinship, Ledger, Look, Pass, Sight};
 use crate::common::{Identity, Pid, StartTime};
 
 /// How often the whole process list is read while nothing else asks for it.
@@ -207,18 +206,17 @@ impl Shared {
     /// One pass over the whole process list.
     fn pass(&self, ledger: &mut Ledger) {
         let Ok(pids) = all_pids() else { return };
-        let mut seen = HashSet::new();
+        let mut pass = Pass::default();
         let mut open = Vec::new();
-        let mut whole = true;
         for pid in pids {
             let info = match unique_info(pid) {
                 Ok(info) => info,
                 Err(e) => {
-                    whole &= gone(&e);
+                    pass.failed(&e);
                     continue;
                 }
             };
-            seen.insert(info.unique);
+            pass.saw(info.unique);
             if ledger.refresh(info.unique, info.version as u32).is_none()
                 && let Some(sight) = look(pid as Pid).seen()
             {
@@ -240,10 +238,7 @@ impl Shared {
                 break;
             }
         }
-        // A process that could not be read is not missing: forget nobody by such a list.
-        if whole {
-            ledger.end_pass(&seen);
-        }
+        ledger.end_pass(&pass);
     }
 
     /// Waits until `deadline` for forks and execs and returns the processes they happened in.
@@ -333,6 +328,11 @@ impl Lineage {
         }
         let shared = self.shared.clone();
         let _ = thread::Builder::new().name("af-lineage".into()).spawn(move || shared.run());
+    }
+
+    /// Instead of [`Lineage::follow`], when the root could not be started: nobody descends from it.
+    pub fn never_started(&self) {
+        self.shared.ledger().never_started();
     }
 
     /// Ends the thread that follows the processes; scans still work, without what it would see.

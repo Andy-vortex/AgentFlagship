@@ -89,9 +89,8 @@ fn role_kernel_entry() {
 fn role_cli_entry() {
     if let Some(mode) = std::env::var_os(ROLE_CLI) {
         if mode == "idle" {
-            loop {
-                thread::sleep(Duration::from_secs(60));
-            }
+            thread::sleep(Duration::from_secs(300)); // ended by the test long before
+            return;
         }
         let out = PathBuf::from(std::env::var_os("OUT").unwrap());
         write_pid_atomic(&out, "cli", std::process::id());

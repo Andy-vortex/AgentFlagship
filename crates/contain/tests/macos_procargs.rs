@@ -11,6 +11,9 @@ use std::mem::size_of;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
+mod support;
+use support::unix::Ends;
+
 const TOKEN_KEY: &str = "AGENT_OFFICE_CONTAIN_TOKEN";
 
 fn argmax() -> usize {
@@ -66,6 +69,7 @@ fn the_token_of_a_same_user_child_is_readable_also_after_setsid() {
     for new_session in [false, true] {
         let token = format!("k1v-{}-{new_session}", std::process::id());
         let child = sleeper(&token, new_session);
+        let _ends = Ends::of(child.id());
         let pid = child.id() as libc::pid_t;
         // The environment is in place once exec has happened; retry briefly.
         let mut found = None;

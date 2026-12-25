@@ -209,6 +209,11 @@ mod unix {
                 }
             }
             Err(e) => {
+                // std's `spawn` (fork and exec, because of `pre_exec`) fails only when there was no
+                // fork, or when the forked child reported that it could not exec and has been
+                // reaped. That child ran nothing but the closure above.
+                #[cfg(target_os = "macos")]
+                shim.lineage.never_started();
                 say(&format!("cannot start {}: {e}", args.program.to_string_lossy()));
                 if args.stdio == ShimStdio::Pipes {
                     release_stdio();
