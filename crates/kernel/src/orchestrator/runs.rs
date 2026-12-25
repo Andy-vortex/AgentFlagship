@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use super::delivery;
 use super::text::js_tail;
 use crate::error::{ApiError, ApiResult};
+use crate::local::publish::is_over;
 use crate::{repo, util};
 
 /// `MAX_PERSISTED_LOG_SNAPSHOT_CHARS`.
@@ -163,7 +164,8 @@ pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Val
             snapshot.remove("cancelled");
         }
     }
-    let snapshot = Value::Object(snapshot);
+    let mut snapshot = Value::Object(snapshot);
+    note_undo_from(prev, &mut snapshot);
     repo::write_setting(conn, &run_key(run_id), &snapshot)?;
     let changed = |key: &dyn Fn(&Value) -> Value| prev.map(key) != Some(key(&snapshot));
     let receipt = delivery::project(&snapshot);
@@ -194,6 +196,39 @@ pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Val
         crate::world::payroll::on_merged(conn, run_id, &snapshot, &receipt);
     }
     Ok(snapshot)
+}
+
+/// Changes a few fields of the stored run as it is now, whatever others stored since it ended in `phase`
+/// with the message `feedback`; nothing when it is not at that end any more. The caller's transaction.
+pub fn amend(conn: &Connection, run_id: &str, phase: &str, feedback: &Value, change: impl FnOnce(&mut Value)) -> ApiResult<()> {
+    if let Some(mut run) = get_run(conn, run_id)?.filter(|run| run["phase"] == phase && run["feedbackId"] == *feedback) {
+        change(&mut run);
+        save_run(conn, run_id, &run)?;
+    }
+    Ok(())
+}
+
+/// The first revision of a run that shows the write-back it shows now, while that can be undone. Later ones
+/// only wrap the run up, so an undo asked for from any of them means the same write-back.
+const UNDO_FROM: &str = "undoFrom";
+
+fn note_undo_from(prev: Option<&Value>, next: &mut Value) {
+    if !is_over(next) {
+        if let Some(next) = next.as_object_mut() {
+            next.remove(UNDO_FROM);
+        }
+        return;
+    }
+    let same = prev.filter(|p| is_over(p) && p["writeBack"] == next["writeBack"]);
+    // Stored by an earlier version, a run has no such field yet.
+    next[UNDO_FROM] = same.map_or(&next["revision"], |p| if p[UNDO_FROM].is_i64() { &p[UNDO_FROM] } else { &p["revision"] }).clone();
+}
+
+/// Whether `run` showed the write-back it shows now at its `revision` already.
+pub fn shows_write_back(run: &Value, revision: &Value) -> bool {
+    let last = run["revision"].as_i64();
+    let first = run[UNDO_FROM].as_i64().or(last);
+    revision.as_i64().is_some_and(|r| first.is_some_and(|first| first <= r) && last.is_some_and(|last| r <= last))
 }
 
 /// A JavaScript truthiness test for the JSON values a snapshot holds.

@@ -255,6 +255,8 @@ async fn write_back(
         Landing::Done(record) => (record, true),
         Landing::Waiting(record) => (record, false),
     };
+    // From the next lines on the user may click on the undo: it waits until the end is recorded.
+    let turn = state.orchestrator.registry().wrap_ups.turn(run_id).await;
     let (rid, stored, intent) = (run_id.to_string(), record.clone(), run["candidateSha"].clone());
     let saved = state
         .db
@@ -278,7 +280,12 @@ async fn write_back(
         };
         return Err(ApiError::conflict(message, Some(code)));
     }
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Stored).await;
     settle(state, &saved.map_err(|e| conflict(e.message))?, message).await;
+    drop(turn);
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::PutAway).await;
     if let Some(integration) = integration
         && let Err(e) = integration.close(false).await
     {
@@ -328,6 +335,24 @@ pub async fn undo_write_back(state: &Shared, session_id: &str, run_id: &str, inp
     if !fields.is_some_and(|m| m.len() == 2 && m.contains_key("revision") && m.contains_key("writeBackId")) {
         return Err("撤销参数不完整".into());
     }
+    // What cannot be undone is refused at once. A click that counts may have to wait until the end of the
+    // run is recorded, or for another click; then the run is looked at again.
+    to_undo(state, session_id, run_id, input).await?;
+    let Some(_turn) = state.orchestrator.registry().wrap_ups.turn_of_click(run_id).await else {
+        return Err("这次写回还在收尾，或者正在撤销，等了半分钟还没有完。这次点击没有动你的文件夹。请过一会儿刷新，再撤销一次；一直这样的话，请重启程序。".into());
+    };
+    let run = to_undo(state, session_id, run_id, input).await?;
+    let record = &run["writeBack"];
+    if record["undo"]["state"] == "undone" {
+        return Ok(json!({"ok": true, "duplicate": true, "writeBack": publish::shown(record)}));
+    }
+    let record = undo::undo(state, &run).await?;
+    undo::tell(state, &run, &record).await;
+    Ok(json!({"ok": true, "duplicate": false, "writeBack": publish::shown(&record)}))
+}
+
+/// The run whose write-back `input` asks to take back, as it is now: undone already, or as it was shown.
+async fn to_undo(state: &Shared, session_id: &str, run_id: &str, input: &Value) -> Result<Value, String> {
     let rid = run_id.to_string();
     let run = state.db.call(move |conn| runs::get_run(conn, &rid)).await.map_err(|e| e.message)?;
     let Some(run) = run.filter(|r| r["sessionId"] == session_id && r["targetKind"] == LOCAL_FOLDER && !state.orchestrator.shutting_down())
@@ -338,15 +363,10 @@ pub async fn undo_write_back(state: &Shared, session_id: &str, run_id: &str, inp
     if !input["writeBackId"].is_string() || record["id"] != input["writeBackId"] || record["state"] != "written" {
         return Err("没有可以撤销的写回，请刷新".into());
     }
-    if record["undo"]["state"] == "undone" {
-        return Ok(json!({"ok": true, "duplicate": true, "writeBack": publish::shown(record)}));
-    }
-    if run["revision"] != input["revision"] || !publish::is_over(&run) {
+    if record["undo"]["state"] != "undone" && !(publish::is_over(&run) && runs::shows_write_back(&run, &input["revision"])) {
         return Err("状态已变化，请刷新".into());
     }
-    let record = undo::undo(state, &run).await?;
-    undo::tell(state, &run, &record).await;
-    Ok(json!({"ok": true, "duplicate": false, "writeBack": publish::shown(&record)}))
+    Ok(run)
 }
 
 /// The stored change a claimed recovery makes, checked again inside the claim's transaction.

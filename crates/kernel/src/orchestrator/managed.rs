@@ -267,6 +267,8 @@ pub struct Registry {
     slots: StdMutex<Slots>,
     lifecycles: StdMutex<Vec<(Option<String>, tokio::task::JoinHandle<()>)>>,
     next: AtomicU64,
+    /// The ends of runs and the undos of their write-backs take turns.
+    pub(crate) wrap_ups: super::wrap_up::WrapUps,
 }
 
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
