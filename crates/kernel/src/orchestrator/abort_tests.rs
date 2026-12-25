@@ -192,6 +192,25 @@ async fn a_stop_before_the_write_back_leaves_the_folder_alone() {
     f.end().await;
 }
 
+/// A result of the run still waits for the database: going on from what is stored could have it done, and
+/// paid, a second time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_is_not_continued_while_a_result_of_it_waits_for_the_database() {
+    let f = Fixture::new("ab-waits").await;
+    f.delivered(three).await;
+    let file = super::late::file_named(&f.state.data_dir, RUN);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    let before = (f.run(RUN).await, contents(&f.user));
+    let refused = f.click("publish").await.unwrap_err();
+    assert!(refused.message.contains("等着存进数据库"), "{}", refused.message);
+    assert_eq!((f.run(RUN).await, contents(&f.user)), before);
+    std::fs::remove_file(&file).unwrap();
+    f.click("publish").await.unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(f.run(RUN).await.unwrap()["phase"], "PUBLISHED");
+    f.finished().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_does_not_offer_an_ended_task_again() {
     let f = Fixture::new("ab-restart").await;

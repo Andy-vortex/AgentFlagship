@@ -196,7 +196,7 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
     for (_, ctl) in runs.into_iter().filter(|(_, c)| !c.feedback.load(Ordering::SeqCst)) {
         match ctl.stops.stop() {
             Phase::Stopped => stopped.push(ctl.clone()),
-            Phase::Landing { .. } => landing.push(ctl.clone()),
+            Phase::Recording { .. } | Phase::Landing { .. } => landing.push(ctl.clone()),
             Phase::Landed => landed.push(ctl.clone()),
             Phase::Unsure => unsure = true,
             // It has ended by itself, without a merge.

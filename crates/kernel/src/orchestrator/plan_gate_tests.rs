@@ -133,6 +133,66 @@ async fn a_plan_waits_until_its_members_were_told() {
     o.end().await;
 }
 
+/// The planner has answered, and is paid, while another process holds the database's write lock; then the
+/// user stops everything, or the kernel ends. Its usage is there in the end, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planner_that_is_stopped_while_its_usage_waits_is_still_paid() {
+    let soon = std::time::Duration::from_secs(60);
+    for ends in [false, true] {
+        let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let mut reply = plan("codex");
+        reply.gate = Some(gate.clone());
+        let o = Office::new("api_boss", vec![reply]).await;
+        o.state.db.call(|conn| Ok(conn.busy_timeout(std::time::Duration::ZERO)?)).await.unwrap();
+        let data = o.state.data_dir.clone();
+        let files = |kind: &str| {
+            let all = std::fs::read_dir(data.join("late-verdicts")).into_iter().flatten().flatten().map(|f| f.path());
+            let whole = all.filter(|f| f.extension().is_some_and(|e| e == "json")).filter_map(|f| std::fs::read_to_string(f).ok());
+            whole.filter(|text| text.contains(kind)).count()
+        };
+        let kept = || files("");
+        let usage = async || {
+            let sql = "SELECT count(*) FROM task_token_telemetry WHERE phase = 'planning'";
+            o.state.db.call(move |conn| Ok(conn.query_row(sql, [], |r| r.get::<_, i64>(0))?)).await.unwrap()
+        };
+        let meanwhile = async {
+            while o.asked().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let other = crate::db::open_database(&data).unwrap().conn;
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            gate.add_permits(1);
+            while files(r#""phase":"planning""#) == 0 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(usage().await, 0);
+            if ends {
+                o.state.orchestrator.shut_down();
+            }
+            o.state.orchestrator.cancel_planner(&o.session);
+            other
+        };
+        let both = async { tokio::join!(o.say(GOAL), meanwhile) };
+        let (_, other) = tokio::time::timeout(soon, both).await.expect("the planning does not end");
+        // The plan may have come before the stop: then it is paid for, and kept, as well.
+        let plans = kept() - 1;
+        assert_eq!((usage().await, files(r#""phase":"planning""#)), (0, 1), "the lock was not held");
+        other.execute_batch("COMMIT").unwrap();
+        if ends {
+            super::late::at_start(&data, &o.state.db).await.unwrap();
+        }
+        let gone = async {
+            while kept() > 0 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(soon, gone).await.expect("nobody stores the usage");
+        assert_eq!((usage().await, o.asked().len()), (1, 1), "ends: {ends}");
+        assert_eq!(o.cards().await.len(), plans);
+        o.end().await;
+    }
+}
+
 // ---- the routes ----
 
 #[tokio::test(flavor = "multi_thread")]

@@ -127,10 +127,11 @@ pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Val
     }
     let mut snapshot: Map<String, Value> = previous.as_ref().and_then(|p| p.as_object().cloned()).unwrap_or_default();
     if let Some(patch) = state.as_object() {
-        for (k, v) in patch {
+        for (k, v) in patch.iter().filter(|(k, _)| *k != super::late::STAMP) {
             snapshot.insert(k.clone(), v.clone());
         }
     }
+    super::late::note_stored(conn, run_id, state)?;
     let prev = previous.as_ref();
     let mut set = |key: &str, value: Option<Value>| match value {
         Some(v) if !v.is_null() || key == "cancelled" => {

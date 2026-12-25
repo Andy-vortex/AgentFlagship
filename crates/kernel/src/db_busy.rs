@@ -20,6 +20,9 @@ pub const BUSY_BACKOFF: [Duration; 4] =
 /// (matching the connection's default timeout).
 pub const ATTEMPT_BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// What one of many tries waits for the lock: the database thread is wanted by others meanwhile.
+const SOON: Duration = Duration::from_millis(250);
+
 /// Fallback timeout restored if reading the connection's prior `PRAGMA busy_timeout` fails.
 pub const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -108,6 +111,15 @@ impl Db {
                 _ => return Err(NotStored::NotNow(busy)),
             }
         }
+    }
+
+    /// One short try, for a caller that comes again.
+    pub async fn write_soon<T, F>(&self, job: F) -> Result<T, NotStored>
+    where
+        T: Send + 'static,
+        F: Fn(&Transaction) -> ApiResult<T> + Send + 'static,
+    {
+        self.write_once(SOON, job).await
     }
 
     /// The one try of a kernel that ends.

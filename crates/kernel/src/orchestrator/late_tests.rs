@@ -7,10 +7,24 @@ use super::*;
 use crate::orchestrator::managed::{RunCtl, RunRef};
 
 const RUN: &str = "run_late";
+/// The reasons logged since the last call for records that were not stored.
+fn dropped_for() -> Vec<String> {
+    let lines = logging::taken_for_test().into_iter().filter(|l| l["message"] == "晚到的记录没有补记");
+    lines.map(|l| l["fields"]["reason"].as_str().unwrap().to_string()).collect()
+}
+
+/// A record as a kernel that was killed left it.
+fn keep_file(data: &Path, record: &Record) {
+    place(data, &file_of(data, record), record).unwrap();
+}
+
 const SAID: &str = "主控验收通过，已合入目标工作区。";
 
+#[path = "late_matrix_tests.rs"]
+mod matrix;
+
 struct Fixture {
-    data: util::TestDir,
+    data: Arc<util::TestDir>,
     state: Shared,
     events: tokio::sync::mpsc::UnboundedReceiver<Value>,
     session: String,
@@ -24,7 +38,10 @@ fn id_of(end: &Record) -> Value {
 impl Fixture {
     /// A session with a run in review, which works in this process.
     async fn new(label: &str) -> Fixture {
-        let data = util::test_dir(label);
+        Fixture::on(Arc::new(util::test_dir(label))).await
+    }
+
+    async fn on(data: Arc<util::TestDir>) -> Fixture {
         let state = crate::orchestrator::exit_confirm::test_state_in(&data, crate::pty::PtyManager::new);
         let events = state.hub.tap_for_test();
         let workspace = data.to_string_lossy().into_owned();
@@ -85,7 +102,7 @@ impl Fixture {
     async fn keep(&self) -> Option<(Value, bool)> {
         let run = self.at_work();
         let run = run.lock().await;
-        keep(&self.state, &run, "PUBLISHED", SAID, ("claude", "主控")).await
+        self.answered(keep(&self.state, &run, "PUBLISHED", SAID, ("claude", "主控"))).await
     }
 
     /// As the end is put down for the next start.
@@ -104,7 +121,7 @@ impl Fixture {
         let mut snapshot = run.clone();
         snapshot["phase"] = json!("PUBLISHED");
         snapshot["feedbackId"] = message["id"].clone();
-        Record::Run { run_id: RUN.into(), base: run["revision"].as_i64(), snapshot, message: Some(message), threads: vec![] }
+        Record::Run { run_id: RUN.into(), snapshot, message: Some(message), threads: vec![] }
     }
 
     async fn run(&self) -> Value {
@@ -141,11 +158,41 @@ impl Fixture {
         self.state.db.call(job).await.unwrap();
     }
 
-    /// Waits for the background to have dealt with every file.
+    /// Waits for the background to have dealt with every file, without a write of its own.
     async fn until_no_file(&self) {
-        while self.files() > 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        self.until("every record is stored", || self.files() == 0).await;
+    }
+
+    /// Fails after some minutes of the test's own clock, instead of hanging. The database's thread, which
+    /// that clock does not know, gets its turn in every round.
+    async fn until(&self, what: &str, done: impl Fn() -> bool) {
+        for _ in 0..4000 {
+            if done() {
+                return;
+            }
+            self.tick().await;
         }
+        panic!("did not happen: {what}");
+    }
+
+    /// 50 ms. The test's clock runs on whenever nothing but the database's thread is at work; so that no
+    /// time passes without it, that thread first finishes what it was asked for.
+    async fn tick(&self) {
+        self.state.db.call(|_| Ok(())).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    /// The answer of `work`, which has minutes for it as in [`Self::until`].
+    async fn answered<T>(&self, work: impl Future<Output = T>) -> T {
+        let mut work = std::pin::pin!(work);
+        for _ in 0..4000 {
+            tokio::select! {
+                biased;
+                answer = &mut work => return answer,
+                () = self.tick() => {}
+            }
+        }
+        panic!("no answer");
     }
 }
 
@@ -181,40 +228,46 @@ async fn an_end_that_cannot_be_stored_is_told_put_down_and_stored_after_the_next
 async fn a_start_stores_the_end_before_it_looks_for_interrupted_runs() {
     let f = Fixture::new("late-start").await;
     let end = f.end().await;
-    put_down(&f.data, &end).unwrap();
+    keep_file(&f.data, &end);
     assert_eq!(f.restart().await, (1, 0), "stored, and nothing interrupted");
     let run = f.run().await;
     assert_eq!((&run["phase"], &run["feedbackId"]), (&json!("PUBLISHED"), &id_of(&end)));
     assert_eq!((f.said().await.len(), f.files()), (1, 0));
     // The program ended before the file was removed.
-    put_down(&f.data, &end).unwrap();
+    keep_file(&f.data, &end);
     assert_eq!(f.restart().await, (1, 0), "known to be stored");
     assert_eq!((f.said().await.len(), f.run().await["revision"].clone()), (1, run["revision"].clone()));
 }
 
+/// Only another end of the run is newer than its end. That the record was written since is not: every step
+/// of the run does that. What was stored meanwhile stays.
 #[tokio::test(start_paused = true)]
-async fn an_end_never_replaces_anything_newer() {
-    // Ended by the user; changed while it is still at work; at the same revision, but not at work.
-    for (n, phase) in ["ENDED", "REVIEWING"].into_iter().enumerate() {
-        let f = Fixture::new(&format!("late-newer-{n}")).await;
-        let mut end = f.end().await;
-        put_down(&f.data, &end).unwrap();
+async fn an_end_gives_way_to_another_end_only() {
+    for (phase, stored) in [("ENDED", 0), ("REVIEWING", 1)] {
+        let f = Fixture::new(&format!("late-newer-{stored}")).await;
+        let end = f.end().await;
+        keep_file(&f.data, &end);
         let mut newer = f.run().await;
         newer["phase"] = json!(phase);
+        newer["endedTasks"] = json!(["t9"]);
+        newer["cancelled"] = json!(true);
         let newer = f.state.db.call(move |conn| runs::save_run(conn, RUN, &newer)).await.unwrap();
-        assert_eq!(replay(&f.data, &f.state.db).await.0, 0);
-        assert_eq!((f.run().await, f.said().await.len(), f.files()), (newer.clone(), 0, 0), "{phase}");
-        let Record::Run { base, .. } = &mut end else { unreachable!() };
-        *base = newer["revision"].as_i64();
-        put_down(&f.data, &end).unwrap();
-        assert_eq!(replay(&f.data, &f.state.db).await.0, usize::from(phase == "REVIEWING"));
+        logging::taken_for_test();
+        assert_eq!(replay(&f.data, &f.state.db).await.0, stored, "{phase}");
+        assert_eq!((f.said().await.len(), f.files()), (stored, 0), "{phase}");
+        let run = f.run().await;
+        assert_eq!((&run["endedTasks"], &run["cancelled"]), (&json!(["t9"]), &json!(true)), "{phase}");
+        if stored == 0 {
+            assert_eq!(run, newer);
+        }
+        assert_eq!(dropped_for(), if stored == 0 { vec!["运行已经结束了"] } else { vec![] }, "{phase}");
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_end_whose_run_is_gone_is_dropped() {
     let f = Fixture::new("late-gone").await;
-    put_down(&f.data, &f.end().await).unwrap();
+    keep_file(&f.data, &f.end().await);
     f.state.db.call(|conn| Ok(conn.execute("DELETE FROM app_settings WHERE key LIKE 'orchestration_run:%'", [])?)).await.unwrap();
     assert_eq!(f.restart().await, (0, 0));
     assert_eq!((f.run().await, f.said().await.len(), f.files()), (Value::Null, 0, 0));
@@ -225,7 +278,7 @@ async fn an_end_whose_run_is_gone_is_dropped() {
 async fn a_file_that_is_not_whole_is_skipped() {
     let f = Fixture::new("late-torn").await;
     let end = f.end().await;
-    put_down(&f.data, &end).unwrap();
+    keep_file(&f.data, &end);
     let whole = fs::read(file_of(&f.data, &end)).unwrap();
     let torn = f.data.join(DIR).join("0.json");
     for cut in (0..whole.len()).step_by(7) {
@@ -241,12 +294,17 @@ async fn a_file_that_is_not_whole_is_skipped() {
 #[tokio::test(start_paused = true)]
 async fn an_end_the_database_refuses_is_left_and_stops_nothing() {
     let f = Fixture::new("late-refused").await;
-    put_down(&f.data, &f.end().await).unwrap();
+    keep_file(&f.data, &f.end().await);
     let refuse = "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.app_settings WHEN NEW.key LIKE 'orchestration_run:%' \
                   BEGIN SELECT RAISE(ABORT, 'refused'); END";
     f.state.db.call(move |conn| Ok(conn.execute_batch(refuse)?)).await.unwrap();
-    assert_eq!(replay(&f.data, &f.state.db).await.0, 0);
-    assert_eq!((f.said().await.len(), f.files()), (0, 1));
+    let waiting = at_start(&f.data, &f.state.db).await.unwrap();
+    assert_eq!((f.said().await.len(), f.files(), waiting.0.len()), (0, 1, 1));
+    // It is tried again, also when nothing else is written.
+    waiting.go_on(&f.state);
+    f.state.db.call(|conn| Ok(conn.execute_batch("DROP TRIGGER refuse")?)).await.unwrap();
+    f.until_no_file().await;
+    assert_eq!((f.said().await.len(), f.run().await["phase"].clone()), (1, json!("PUBLISHED")));
 }
 
 /// Neither the database nor the disk takes it: the user is told so, with the verdict's own words.
@@ -263,9 +321,13 @@ async fn a_verdict_that_can_be_kept_nowhere_is_said_to_be_unsaved() {
     // It is still in memory, and stored when the lock is free.
     writer.execute_batch("COMMIT").unwrap();
     f.write().await;
-    while f.said().await.is_empty() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    for _ in 0..400 {
+        if !f.said().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    assert_eq!(f.said().await.len(), 1);
     assert_eq!(f.run().await["phase"], "PUBLISHED");
 }
 
@@ -275,7 +337,7 @@ async fn a_verdict_that_can_be_kept_nowhere_is_said_to_be_unsaved() {
 async fn a_start_with_the_lock_taken_leaves_the_run_alone_and_stores_its_end_later() {
     let f = Fixture::new("late-start-locked").await;
     let end = f.end().await;
-    put_down(&f.data, &end).unwrap();
+    keep_file(&f.data, &end);
     let writer = f.writer();
     let started = at_start(&f.data, &f.state.db).await;
     assert!(started.is_ok(), "the kernel starts: {:?}", started.err());
@@ -292,7 +354,7 @@ async fn a_start_with_the_lock_taken_leaves_the_run_alone_and_stores_its_end_lat
 #[tokio::test(start_paused = true)]
 async fn what_a_start_cannot_store_stays_and_is_named() {
     let f = Fixture::new("late-named").await;
-    put_down(&f.data, &f.end().await).unwrap();
+    keep_file(&f.data, &f.end().await);
     let _writer = f.writer();
     let (stored, waiting, runs_left) = replay(&f.data, &f.state.db).await;
     assert_eq!((stored, waiting.0.len(), f.files(), runs_left), (0, 1, 1, vec![RUN.to_string()]));
@@ -303,7 +365,7 @@ async fn what_a_start_cannot_store_stays_and_is_named() {
 async fn a_start_ends_what_was_put_down_before_it_marks_the_interrupted_runs() {
     let f = Fixture::new("late-order").await;
     let end = f.end().await;
-    put_down(&f.data, &end).unwrap();
+    keep_file(&f.data, &end);
     let session = f.session.clone();
     let other = json!({"sessionId": session, "phase": "REVIEWING", "threadIds": [], "goal": "g"});
     f.state.db.call(move |conn| runs::save_run(conn, "run_other", &other)).await.unwrap();
@@ -317,7 +379,7 @@ async fn a_start_ends_what_was_put_down_before_it_marks_the_interrupted_runs() {
 #[tokio::test(start_paused = true)]
 async fn an_outdated_file_goes_while_the_lock_is_taken() {
     let f = Fixture::new("late-outdated-locked").await;
-    put_down(&f.data, &f.end().await).unwrap();
+    keep_file(&f.data, &f.end().await);
     let mut newer = f.run().await;
     newer["phase"] = json!("PUBLISHED");
     let newer = f.state.db.call(move |conn| runs::save_run(conn, RUN, &newer)).await.unwrap();
@@ -349,7 +411,7 @@ async fn an_ending_kernel_puts_down_what_it_cannot_store() {
     let f = Fixture::new("late-ending").await;
     f.state.orchestrator.shut_down();
     let writer = f.writer();
-    assert!(usage(&f.state, row(&f)).await.is_err());
+    assert!(f.answered(usage(&f.state, row(&f))).await.is_err());
     assert_eq!((f.files(), paid(&f).await), (1, 0));
     let file = fs::read_dir(f.data.join(DIR)).unwrap().next().unwrap().unwrap().path();
     let record = read(&file).unwrap();
@@ -358,7 +420,7 @@ async fn an_ending_kernel_puts_down_what_it_cannot_store() {
         assert_eq!(f.restart().await.0, 1);
         assert_eq!((f.files(), paid(&f).await), (0, 1));
         // The program ended before the file was removed.
-        put_down(&f.data, &record).unwrap();
+        keep_file(&f.data, &record);
     }
 }
 
@@ -376,7 +438,7 @@ async fn an_ending_kernel_has_the_file_before_its_long_last_try() {
         let waits: i64 = tx.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
         Ok((waits, fs::read_dir(&dir).map_or(0, |d| d.count())))
     };
-    assert_eq!(store(&f.state, record, job).await.unwrap(), (5000, 1));
+    assert_eq!(f.answered(store(&f.state, record, job)).await.unwrap(), (5000, 1));
     assert_eq!((f.files(), paid(&f).await), (0, 1));
 }
 
@@ -391,21 +453,25 @@ async fn a_later_record_of_the_run_takes_an_earlier_one_along() {
     let writer = f.writer();
     let receipt = json!({"summary": "done"});
     let delivered = ("t1".to_string(), json!({"receipt": receipt, "status": "DONE"}));
-    assert!(keep_run(&f.state, &run, "RUNNING", Some(delivered)).await.is_err());
+    assert!(f.answered(keep_run(&f.state, &run, "RUNNING", Some(delivered))).await.is_err());
     assert_eq!(f.files(), 1);
     writer.execute_batch("COMMIT").unwrap();
-    keep_run(&f.state, &run, "REVIEWING", None).await.unwrap();
+    f.answered(keep_run(&f.state, &run, "REVIEWING", None)).await.unwrap();
     let thread = f.state.db.call(|conn| runs::get_thread(conn, "t1")).await.unwrap().unwrap();
     assert_eq!((&thread["receipt"], &thread["status"], f.files()), (&receipt, &json!("DONE"), 0));
 }
 
-/// A plan that comes after the user has said something else is dropped; else it is a card, once.
+/// A plan that comes after the user has said something else is no card any more: its place says so, once,
+/// and the log says why. Else it is a card, once.
 #[tokio::test(start_paused = true)]
 async fn a_plan_is_stored_late_unless_the_user_went_on() {
-    for went_on in [false, true] {
-        let f = Fixture::new(&format!("late-plan-{went_on}")).await;
+    for (went_on, placeholder) in [(false, false), (true, false), (true, true)] {
+        let f = Fixture::new(&format!("late-plan-{went_on}-{placeholder}")).await;
         let payload = json!({"planId": "p1", "status": "APPROVED", "runId": "r", "planMarkdown": "# p", "proposedTasks": []});
-        let mut record = plan(&f.session, ("claude", "主控"), None, "msg_plan", &payload, None);
+        let session = f.session.clone();
+        let waits = move |conn: &mut Connection| tables::add_message(conn, &session, ("claude", "主控"), "SUPERVISOR_PLAN", "正在深度思考");
+        let waits = if placeholder { f.state.db.call(waits).await.unwrap()["id"].as_str().map(str::to_string) } else { None };
+        let mut record = plan(&f.session, ("claude", "主控"), waits.as_deref(), "msg_plan", &payload, None);
         let Record::Plan { at, .. } = &mut record else { unreachable!() };
         *at = 1;
         if went_on {
@@ -413,14 +479,20 @@ async fn a_plan_is_stored_late_unless_the_user_went_on() {
             let said = move |conn: &mut Connection| tables::add_message(conn, &session, ("user", "u"), "USER_TEXT", "other");
             f.state.db.call(said).await.unwrap();
         }
-        for _ in 0..2 {
-            put_down(&f.data, &record).unwrap();
-            assert_eq!(f.restart().await.0, usize::from(!went_on));
+        logging::taken_for_test();
+        for again in [false, true] {
+            keep_file(&f.data, &record);
+            assert_eq!(f.restart().await.0, usize::from(!went_on || again));
         }
+        assert_eq!(dropped_for(), vec!["用户后来又发了消息"; usize::from(went_on)]);
         let session = f.session.clone();
         let all = f.state.db.call(move |conn| repo::list_messages(conn, &session)).await.unwrap();
         let cards: Vec<&Value> = all.iter().filter(|m| m["type"] == "PLAN_APPROVAL_CARD").collect();
         assert_eq!((cards.len(), f.files()), (usize::from(!went_on), 0));
         assert!(cards.iter().all(|c| c["planPayload"]["status"] == "PENDING"), "it does not start by itself");
+        let void: Vec<&Value> = all.iter().filter(|m| m["content"] == VOID_PLAN).collect();
+        assert_eq!(void.len(), usize::from(went_on), "{all:?}");
+        assert!(void.iter().all(|m| m["id"] == waits.as_deref().unwrap_or("msg_plan") && !m["planPayload"].is_object()), "{void:?}");
+        assert!(!all.iter().any(|m| m["content"] == "正在深度思考"), "still said to be thinking: {all:?}");
     }
 }

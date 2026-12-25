@@ -88,7 +88,8 @@ impl<'a> Live<'a> {
             self.saved = Some(Instant::now());
             let (id, content) = (self.message.clone(), self.text.clone());
             let patch = MessagePatch { content: Some(content), ..MessagePatch::default() };
-            let _ = self.state.db.call(move |conn| store::update_message(conn, &id, patch)).await;
+            // Only a preview: the answer must not wait for it while the database is busy.
+            let _ = self.state.db.write_soon(move |tx| store::update_message(tx, &id, patch.clone())).await;
         }
     }
 }

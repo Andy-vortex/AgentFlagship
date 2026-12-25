@@ -161,6 +161,7 @@ impl Run {
         if !ended.is_empty() {
             s.insert("endedTasks".into(), json!(ended));
         }
+        s.insert(super::late::STAMP.into(), super::late::stamp());
         s.insert("qualityRequired".into(), json!(true));
         s.insert("taskThreads".into(), Value::Object(self.threads.iter().map(|(t, th)| (t.clone(), json!(th))).collect()));
         s.insert("lockedAgentIds".into(), Value::Object(self.locks.clone()));

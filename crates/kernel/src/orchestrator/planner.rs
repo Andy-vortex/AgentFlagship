@@ -637,7 +637,7 @@ pub async fn build_draft(input: &PlanInput, org: &Applied, budget: &mut Budget, 
                             prefix_hash: prefix.hash,
                             ..Default::default()
                         };
-                        m.plan.planning_row(row).await;
+                        m.plan.planning_row(row);
                     }
                     Some(Answer::from(answer))
                 }

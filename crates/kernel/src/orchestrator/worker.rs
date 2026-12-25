@@ -741,13 +741,14 @@ where
     if exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
+    let now = util::now_ms();
+    let row = super::usage::attempt_ended(state, job, thread, attempt_no, &exit, aborted).await;
     {
         let mut run = run_ref.lock().await;
         if exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
         }
         let (feedback, finalizing) = (run.feedback_emitted, run.finalizing);
-        let now = util::now_ms();
         if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str())
             && a.get("exitedAt").is_none_or(Value::is_null)
         {
@@ -768,7 +769,7 @@ where
     if exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
-    super::usage::attempt_finished(state, job, thread, attempt_no, &exit, aborted).await;
+    super::usage::attempt_finished(state, job, attempt_no, &exit, aborted, row).await;
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
@@ -890,7 +891,7 @@ where
             }
             run.commits.insert(task_id.clone(), staged.sha.clone());
             run.candidate_sha = staged.sha.clone();
-            let patch = json!({"receipt": rec, "status": "DONE", "progress": 100, "latestLine": rec["summary"]});
+            let patch = json!({"receipt": rec, "status": "DONE", "progress": 100, "latestLine": rec["summary"], "attempt": attempt_no});
             // The member's paid work: without its receipt it would be asked for again.
             if let Err(e) = super::late::keep_run(state, &run, "RUNNING", Some((tid.clone(), patch))).await {
                 crate::logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
