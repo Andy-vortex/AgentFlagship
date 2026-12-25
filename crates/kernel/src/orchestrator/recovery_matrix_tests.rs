@@ -854,6 +854,9 @@ async fn point_1_approved_not_dispatched() {
     run_point_test(Point::ApprovedNotDispatched).await;
 }
 
+#[path = "last_look_tests.rs"]
+pub(in crate::orchestrator) mod last_look;
+
 // PF2: claim 落盘后、派发前崩溃，重启后仍可再次续做到 REVIEWED
 #[tokio::test(flavor = "multi_thread")]
 async fn point_1_claimed_then_crashed_before_dispatch_can_resume_again() {

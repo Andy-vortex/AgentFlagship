@@ -15,6 +15,7 @@ use super::local_run_tests::{Fixture, git};
 use super::managed::{self, SlotGuard};
 use super::plan_json::Draft;
 use super::plans::{Proposal, Routing, propose};
+use super::recovery_matrix_tests::last_look::{DRAFT_IN_CANDIDATE, DRAFT_IN_PROJECT};
 use super::{approve, delivery, finish, intent, mention, plugins, recovery, recovery_ops, runs, store, teams};
 use crate::mcp::tools;
 use crate::org;
@@ -429,6 +430,38 @@ async fn a_task_given_away_on_a_recovery_card_keeps_that_way() {
     s.save(&id).await;
     s.rework(&id, "mention").await;
     check("saved and reworked after that").await;
+    s.f.end().await;
+}
+
+// While the run works, its recovery card looks at neither folder: the look before the task is given away is
+// the only one. Afterwards nothing is kept of the click, so the same one is good once the draft is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_is_not_given_away_over_a_draft() {
+    let s = Started::new("stamp-draft").await;
+    let id = misnamed(&s).await;
+    s.f.state.cli_store.write().unwrap().iter_mut().filter(|c| c["id"] == "kimi").for_each(|c| c["installed"] = json!(false));
+    let run = s.stored(&id).await;
+    let request = json!({ "action": "reassign", "taskId": "direct", "agentId": "qwen", "revision": run["revision"],
+        "expectedSha": run["candidateSha"], "idempotencyKey": "k-draft" });
+    let candidate = std::path::PathBuf::from(run["candidatePath"].as_str().unwrap());
+    let thread = run["taskThreads"]["direct"].as_str().unwrap().to_string();
+    let live = s.f.state.orchestrator.registry().run(&id).unwrap().0;
+    let locks = live.lock().await.locks.clone();
+    assert_eq!(locks["direct"], "kimi");
+    let as_it_was = managed::get_thread(&s.f.state, &thread).await.unwrap();
+    for (folder, why) in [(s.repo.to_path_buf(), DRAFT_IN_PROJECT), (candidate, DRAFT_IN_CANDIDATE)] {
+        std::fs::write(folder.join("draft.txt"), "mine\n").unwrap();
+        let answer = recovery_ops::confirm(&s.f.state, &s.f.session, &id, &request).await;
+        assert!(answer.is_err(), "given away over a draft: {answer:?}");
+        let refused = answer.unwrap_err();
+        assert_eq!((refused.status.as_u16(), refused.code, refused.message.as_str()), (409, Some("RECOVERY_CONFLICT"), why));
+        assert_eq!(s.stored(&id).await, run, "{why}");
+        assert_eq!(live.lock().await.locks, locks, "{why}");
+        assert_eq!(managed::get_thread(&s.f.state, &thread).await.unwrap(), as_it_was, "{why}");
+        std::fs::remove_file(folder.join("draft.txt")).unwrap();
+    }
+    let given = recovery_ops::confirm(&s.f.state, &s.f.session, &id, &request).await.unwrap();
+    assert_eq!((&given["duplicate"], &live.lock().await.locks["direct"]), (&json!(false), &json!("qwen")));
     s.f.end().await;
 }
 

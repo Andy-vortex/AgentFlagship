@@ -12,6 +12,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::super::git_run::RunIntegration;
 use super::super::local_run_tests::files;
 use super::super::managed::{Run, TaskState};
+use super::super::recovery_matrix_tests::last_look::{DRAFT_IN_CANDIDATE, DRAFT_IN_PROJECT};
 use super::super::{exit_confirm, finish, runs, store};
 use super::{Outcome, org_refusal, review_candidate};
 use crate::consent::{self, Command, CommandSet};
@@ -785,6 +786,36 @@ async fn a_record_that_cannot_be_read_allows_no_review() {
         assert_eq!(result, "候选已保留，未合入。这一轮的记录不完整，核对不了开始时的组织架构规定，没有继续。请重新规划。");
         assert_eq!((&g.run.evidence["blockReason"], g.asked.lock().unwrap().len()), (&json!("INSUFFICIENT_EVIDENCE"), 0));
         g.run.integration.as_ref().unwrap().close(false).await.unwrap();
+        g.server.abort();
+    }
+}
+
+// ---- the ground after an offline preparation ----
+
+// Preparing takes minutes: the project and the candidate are looked at again before anybody is asked for a
+// verdict. Only a prepared review does so; every other merge asks `publish` itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_written_during_the_preparation_ends_the_review() {
+    for (in_project, why) in [(true, DRAFT_IN_PROJECT), (false, DRAFT_IN_CANDIDATE)] {
+        let mut g = Gate::new(BOSS).await;
+        let (sha, integration) = (g.sha.clone(), g.run.integration.clone().unwrap());
+        let draft = if in_project { &g.repo } else { &integration.execution_path }.join("draft.txt");
+        // Not the lock of this project: the preparation ends before it installs anything.
+        super::super::preflight::set_prepare_lock(RUN, "another lock");
+        std::fs::write(&draft, "mine\n").unwrap();
+        let outcome = review_candidate(&g.state, &mut g.run, &sha).await;
+        let said = match &outcome {
+            Ok(Outcome::Done { result, .. }) => format!("went on to: {result}"),
+            Ok(Outcome::Requeued) => "sent back to the members".into(),
+            Err(said) => said.clone(),
+        };
+        assert_eq!((outcome.is_err(), said.as_str()), (true, why));
+        assert_eq!(g.asked.lock().unwrap().len(), 0, "{why}: a reviewer was asked");
+        assert_eq!(git(&g.repo, &["rev-parse", "main"]).await, g.base, "{why}: merged");
+        assert!(!g.run.evidence.contains_key("review") && !g.run.evidence.contains_key("publishIntent"), "{why}");
+        assert_eq!((integration.source_ref().await, std::fs::read_to_string(&draft).unwrap()), (sha, "mine\n".into()));
+        std::fs::remove_file(&draft).unwrap();
+        integration.close(false).await.unwrap();
         g.server.abort();
     }
 }

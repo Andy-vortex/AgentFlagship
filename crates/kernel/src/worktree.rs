@@ -70,11 +70,13 @@ fn git_spec(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -
     process::git::spec(argv, Env::Worker(env)).cwd(cwd).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES))
 }
 
-/// The git commands a test's own task starts, in order.
+/// The git commands a test's own task starts, in order, and a word before each one the kernel starts.
 #[cfg(test)]
 pub(crate) mod started {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     pub(crate) type Started = Vec<(PathBuf, Vec<String>)>;
 
@@ -83,6 +85,29 @@ pub(crate) mod started {
     pub(super) fn note(cwd: &Path, args: &[&str]) {
         let command = || (cwd.to_path_buf(), args.iter().map(|a| a.to_string()).collect());
         LOG.with_borrow_mut(|log| log.iter_mut().for_each(|l| l.push(command())));
+        ACTS.lock().unwrap_or_else(|p| p.into_inner()).iter().for_each(|(_, act)| act(cwd, args));
+    }
+
+    type Act = Box<dyn Fn(&Path, &[&str]) + Send + Sync>;
+
+    static ACTS: Mutex<Vec<(u64, Act)>> = Mutex::new(Vec::new());
+
+    /// In force until it is dropped.
+    pub(crate) struct Before(u64);
+
+    impl Drop for Before {
+        fn drop(&mut self) {
+            ACTS.lock().unwrap_or_else(|p| p.into_inner()).retain(|a| a.0 != self.0);
+        }
+    }
+
+    /// `act` runs right before every command, on whatever thread it starts and for whatever test: it has to look
+    /// at the folder. So the ground can change between two questions, without a clock.
+    pub(crate) fn before_each(act: impl Fn(&Path, &[&str]) + Send + Sync + 'static) -> Before {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        ACTS.lock().unwrap_or_else(|p| p.into_inner()).push((id, Box::new(act)));
+        Before(id)
     }
 
     /// What `work` answers and the commands it started. Awaited by the test itself, it stays on one thread.
