@@ -66,9 +66,11 @@ async fn halt_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, pause
     let halted = tokio::task::spawn_blocking(move || if pause { pty.pause(&id) } else { pty.resume(&id) }).await;
     match halted.map_err(|e| ApiError::internal(format!("pausing a member: {e}")))? {
         pty::Halted::Done => {
-            let line = if pause { "线程已暂停（运行时限照常计时）" } else { "线程已恢复运行" };
+            let line = if pause { "线程已暂停（暂停期间不计运行时限）" } else { "线程已恢复运行" };
             rt.append(state, &format!("\r\n[指挥官干预] {line}\r\n"));
             emit_thread(state, get_thread(state, &rt.thread_id).await);
+            state.orchestrator.set_paused(thread["agentId"].as_str().unwrap_or_default(), pause);
+            let _ = state.announce_agents_of(&rt.session_id).await;
             Ok(())
         }
         pty::Halted::Already => Ok(()),
@@ -772,17 +774,62 @@ mod tests {
         assert_eq!(told(&mut events), (vec![], String::new()));
         assert_eq!(act(&state, &tid, "pause").await.unwrap()["paused"], true);
         assert!(state.pty.is_paused(&tid));
-        assert_eq!(told(&mut events), (vec![true], "\r\n[指挥官干预] 线程已暂停（运行时限照常计时）\r\n".into()));
+        assert_eq!(told(&mut events), (vec![true], "\r\n[指挥官干预] 线程已暂停（暂停期间不计运行时限）\r\n".into()));
         // Again: it is so already.
         assert_eq!(act(&state, &tid, "pause").await.unwrap()["paused"], true);
         assert_eq!(told(&mut events), (vec![], String::new()));
         // What is said to it now is not called read.
         assert_eq!(type_it(&state, &tid).await.unwrap()["paused"], true);
         assert_eq!(told(&mut events).1, "\r\n[指挥官纠偏输入·成员暂停着，恢复后才会读到] 换一种写法\r\n");
+        // The list of members says so too, and since when is told with the thread.
+        *state.cli_store.write().unwrap() = vec![json!({"id": "claude", "name": "Claude", "installed": true})];
+        state.orchestrator.set_overlay("claude", Some(crate::orchestrator::Overlay { status: "RUNNING", progress: 25, title: None }));
+        act(&state, &tid, "resume").await.unwrap();
+        let since = act(&state, &tid, "pause").await.unwrap()["pausedAt"].as_i64().expect("since when");
+        assert!(since > 0 && since <= crate::util::now_ms(), "{since}");
+        let listed = || async {
+            let agents = state.agents(None).await.unwrap();
+            agents.iter().find(|a| a["id"] == "claude").expect("listed")["currentTaskPaused"] == true
+        };
+        assert!(listed().await);
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).filter(|e| e["type"] == "AGENTS_UPDATED").count() >= 2);
+        // Shown to get further only while it runs.
+        let mut stored = get_thread(&state, &tid).await.unwrap();
+        stored["progress"] = json!(20);
+        assert_eq!(super::super::worker::next_progress(&state, &stored), None);
         assert_eq!(act(&state, &tid, "resume").await.unwrap().get("paused"), None);
         assert_eq!(told(&mut events), (vec![false], "\r\n[指挥官干预] 线程已恢复运行\r\n".into()));
+        assert_eq!(super::super::worker::next_progress(&state, &stored), Some(23));
+        assert!(!listed().await);
+        stored["progress"] = json!(82);
+        assert_eq!(super::super::worker::next_progress(&state, &stored), None);
         state.pty.abandon_all(Duration::from_secs(10)).await;
         super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    /// A pause stops the clock of the time limit: nothing but the request of a person may lead to one.
+    #[test]
+    fn only_the_intervene_request_pauses_a_member() {
+        fn sources(dir: &std::path::Path, found: &mut Vec<(String, String)>) {
+            for entry in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if entry.is_dir() {
+                    sources(&entry, found);
+                } else if entry.extension().is_some_and(|e| e == "rs") && !entry.to_string_lossy().ends_with("tests.rs") {
+                    let text = std::fs::read_to_string(&entry).unwrap();
+                    let code = text.split("\nmod tests {").next().unwrap().to_string();
+                    found.push((entry.file_name().unwrap().to_string_lossy().into_owned(), code));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let naming = |what: &str| {
+            let mut at: Vec<_> = files.iter().filter(|(_, code)| code.contains(what)).map(|(name, _)| name.as_str()).collect();
+            at.sort_unstable();
+            at.join(" ")
+        };
+        assert_eq!(naming("pty.pause("), "control.rs");
+        assert_eq!(naming("control::intervene("), "run_routes.rs");
     }
 
     #[tokio::test]

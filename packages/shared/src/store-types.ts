@@ -90,6 +90,8 @@ export interface AgentInfo {
   progress: number;
   /** 正在执行的任务标题 */
   currentTaskTitle?: string;
+  /** 这个任务被用户暂停着（不在暂停时没有这一项） */
+  currentTaskPaused?: boolean;
   /** 角色标签（如架构师、测试工程师等） */
   roleTag?: string;
   /** 对应的 npm/pip 包名（仅 CLI 类型） */

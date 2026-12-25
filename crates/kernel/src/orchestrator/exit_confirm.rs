@@ -426,14 +426,15 @@ pub fn is_shutdown_abandoned(state: &Shared) -> bool {
     store.find_instance_id(state).is_some_and(|inst| store.shutdown_states.contains(&inst))
 }
 
-/// Lays per-thread usage (`usage::overlay_thread`), `paused` and `exitConfirmation` over a `ThreadNode`.
+/// Lays per-thread usage (`usage::overlay_thread`), `paused`, `pausedAt` and `exitConfirmation` over a `ThreadNode`.
 /// Called from `managed::emit_thread` (`THREAD_UPDATED`), `control::intervene`, and
 /// [`overlay_session`] (`routes.rs` & `server.rs` `session_detail` call sites).
 pub fn overlay_thread(state: &Shared, thread: &mut Value) {
     super::usage::overlay_thread(thread);
     let Some(id) = thread["id"].as_str().map(str::to_string) else { return };
-    if state.pty.is_paused(&id) {
+    if let Some(since) = state.pty.paused_at(&id) {
         thread["paused"] = json!(true);
+        thread["pausedAt"] = json!(since);
     }
     let overlay = {
         let mut store = lock_store();

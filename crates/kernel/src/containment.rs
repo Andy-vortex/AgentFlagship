@@ -646,6 +646,7 @@ impl Start {
                 pid,
                 containment,
                 leader_gone: AtomicBool::new(false),
+                halted: AtomicBool::new(false),
                 released: AtomicBool::new(false),
                 process,
                 job: Mutex::new(self.job),
@@ -677,6 +678,7 @@ impl Start {
                     pid,
                     containment,
                     leader_gone: AtomicBool::new(false),
+                    halted: AtomicBool::new(false),
                     released: AtomicBool::new(false),
                     leader,
                     not_before,
@@ -691,6 +693,7 @@ impl Start {
                     pid,
                     containment: Containment::Group,
                     leader_gone: AtomicBool::new(false),
+                    halted: AtomicBool::new(false),
                     released: AtomicBool::new(false),
                     leader,
                     not_before,
@@ -897,6 +900,8 @@ pub(crate) struct Contained {
     process: contain::windows::Process,
     #[cfg(windows)]
     job: Mutex<Option<contain::windows::Job>>,
+    /// Whether a pause stands, or went only halfway.
+    halted: AtomicBool,
     /// The members a pause stopped, to resume just those.
     #[cfg(windows)]
     suspended: Mutex<contain::windows::Suspended>,
@@ -908,17 +913,6 @@ pub(crate) struct Contained {
     key: Option<contain::common::ShimKey>,
     #[cfg(target_os = "linux")]
     link: Mutex<LinkState>,
-}
-
-/// What became of [`Contained::pause`] or [`Contained::resume`].
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Halt {
-    /// The whole tree, as far as containment can tell.
-    Done,
-    /// The leader has exited: there is nothing to pause any more (design 5).
-    LeaderGone,
-    /// Not done, and why. A pause that reached only a part of the tree was taken back.
-    Failed(String),
 }
 
 /// Sends one request over a shim link channel; `None` when the link thread has exited or the
@@ -1118,85 +1112,6 @@ impl Contained {
         }
     }
 
-    /// Stops the whole tree from running until [`Contained::resume`] (platforms.md 16): Windows
-    /// suspends every member of the Job, POSIX sends `SIGSTOP`. Not twice in a row without a resume.
-    pub(crate) fn pause(&self) -> Halt {
-        if self.released.load(Ordering::SeqCst) || self.leader_left() {
-            return Halt::LeaderGone;
-        }
-        #[cfg(windows)]
-        let done = match &*lock(&self.job) {
-            Some(job) => job.suspend_all().map(|members| *lock(&self.suspended) = members).map_err(|e| e.to_string()),
-            // Degraded: the snapshot misses members whose parent has exited, and those would go on.
-            None => Err("它的进程没有收进 Windows 作业，没法保证全部停住".to_string()),
-        };
-        #[cfg(unix)]
-        let done = self.signal_everyone(TreeSignal::Pause);
-        if done.is_err() || self.leader_left() {
-            let _ = self.run_again();
-        }
-        self.halted(done)
-    }
-
-    /// As if the process had not been put into a Job (design 2.1, degraded). Keep the Job: closing it
-    /// ends the members.
-    #[cfg(all(test, windows))]
-    pub(crate) fn degrade_for_test(&self) -> Option<contain::windows::Job> {
-        lock(&self.job).take()
-    }
-
-    /// Undoes [`Contained::pause`].
-    pub(crate) fn resume(&self) -> Halt {
-        if self.released.load(Ordering::SeqCst) || self.leader_left() {
-            return Halt::LeaderGone;
-        }
-        let done = self.run_again();
-        self.halted(done)
-    }
-
-    fn halted(&self, done: Result<(), String>) -> Halt {
-        match done {
-            _ if self.leader_left() => Halt::LeaderGone,
-            Ok(()) => Halt::Done,
-            Err(why) => Halt::Failed(why),
-        }
-    }
-
-    fn run_again(&self) -> Result<(), String> {
-        #[cfg(windows)]
-        {
-            lock(&self.suspended).resume().map_err(|e| e.to_string())
-        }
-        #[cfg(unix)]
-        {
-            self.signal_everyone(TreeSignal::Resume)
-        }
-    }
-
-    /// Pause or resume for every member: Linux through the shim; without one the leader's group and
-    /// whatever carries the token (a member in a session of its own is not in the group).
-    #[cfg(unix)]
-    fn signal_everyone(&self, signal: TreeSignal) -> Result<(), String> {
-        let missed = |failed: u32| if failed == 0 { Ok(()) } else { Err(format!("有 {failed} 个进程没有收到信号")) };
-        #[cfg(target_os = "linux")]
-        if self.uses_shim() {
-            use contain::common::protocol::{KernelMessage, ShimMessage};
-            // The shim leads the group: signalling that instead would stop the shim itself.
-            return match self.ask(KernelMessage::Signal { signal }) {
-                Some(ShimMessage::Signalled { signalled: 0, failed: 0 }) => Err("没有找到它的进程".into()),
-                Some(ShimMessage::Signalled { failed, .. }) => missed(failed),
-                _ => Err("收容垫片没有回应".into()),
-            };
-        }
-        let signal = contain::posix::Signal::from(signal);
-        if !self.leader.signal_group(signal).map_err(|e| e.to_string())? {
-            return Err("没有找到它的进程".into());
-        }
-        let (members, _) = contain::posix::members(&self.claim()).map_err(|e| e.to_string())?;
-        let ids: Vec<_> = members.iter().map(|m| m.id).collect();
-        missed(contain::posix::signal_all(&ids, signal).1)
-    }
-
     /// Sends a stop step to the whole tree. `false` when nothing was signalled: always on Windows
     /// (the polite step is `\x03` on the terminal, which `pty.rs` writes; the forced step is
     /// [`Contained::kill_tree`]).
@@ -1253,12 +1168,13 @@ impl Contained {
             #[cfg(not(target_os = "linux"))]
             let through_shim = false;
             if !through_shim {
+                // A stopped tree: whoever stands in a group of its own before the leader, whose end would let it go on.
+                if self.halted.load(Ordering::SeqCst) {
+                    let _ = contain::posix::kill_members(&self.claim());
+                }
                 let _ = self.leader.signal_group(contain::posix::Signal::Kill);
             }
-            if let Ok((members, _)) = contain::posix::members(&self.claim()) {
-                let ids: Vec<_> = members.iter().map(|m| m.id).collect();
-                contain::posix::signal_all(&ids, contain::posix::Signal::Kill);
-            }
+            let _ = contain::posix::kill_members(&self.claim());
         }
     }
 
@@ -1487,6 +1403,10 @@ pub(crate) fn link_loop(
     }
     link.close();
 }
+
+#[path = "containment_halt.rs"]
+mod halt;
+pub(crate) use halt::Halt;
 
 #[cfg(test)]
 #[path = "containment_tests.rs"]

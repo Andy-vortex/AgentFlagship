@@ -95,6 +95,7 @@ pub(crate) fn process_table() -> io::Result<ProcTable> {
                 uid: info.pbi_uid,
                 start: start_of(&info),
                 zombie: info.pbi_status == libc::SZOMB,
+                stopped: info.pbi_status == libc::SSTOP,
             },
             Err(e) if gone(&e) => continue,
             Err(_) => match shortinfo(pid) {
@@ -106,6 +107,7 @@ pub(crate) fn process_table() -> io::Result<ProcTable> {
                     uid: info.pbsi_uid,
                     start: StartTime(0),
                     zombie: info.pbsi_status == libc::SZOMB,
+                    stopped: info.pbsi_status == libc::SSTOP,
                 },
                 Err(e) if gone(&e) => continue,
                 Err(_) => {

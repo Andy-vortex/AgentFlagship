@@ -25,6 +25,11 @@ use crate::server::Shared;
 /// the way back: a Windows console takes about 1.3 MB/s, so 5 s are millions of characters.
 pub const TYPE_WITHIN: Duration = Duration::from_secs(10);
 
+/// Counted from the arrival of the request until its answer, when the member's process does not take what is written: then
+/// nobody knows whether it gets the line. The write itself cannot be taken back; until it is over the worker takes no
+/// other line, and the line keeps its number. One second is left of the 15 s of the page for the way.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(14);
+
 /// Numbers remembered per worker. A line is sent again right after it was given up, not 64 lines later.
 const REMEMBERED: usize = 64;
 
@@ -88,7 +93,7 @@ pub async fn say(state: &Shared, thread_id: &str, line: Line<'_>) -> ApiResult<S
     // Held until the outcome is known: the same line sent meanwhile waits here and then finds it. Nothing
     // is written down when nothing was typed, so a line that failed can be sent again.
     let mut lines = match &rt {
-        Some(rt) => match timeout_at(deadline, rt.lines.lock()).await {
+        Some(rt) => match timeout_at(deadline, rt.lines.clone().lock_owned()).await {
             Ok(lines) => Some(lines),
             // The line being typed may be this very one: only without a number is it certainly another.
             Err(_) => return Err(if line.id.is_some() { pending() } else { too_late() }),
@@ -114,14 +119,24 @@ pub async fn say(state: &Shared, thread_id: &str, line: Line<'_>) -> ApiResult<S
     }
     let Ok(thread) = read else { return Err(too_late()) };
     let thread = thread.ok_or_else(missing)?;
-    let (typed, reader) = type_to_member(state, &thread, rt.as_deref(), line.text, move || Instant::now() < deadline).await;
-    let is_unconfirmed = typed.as_ref().is_err_and(|e| e.code == Some(UNCONFIRMED));
-    if let (Some(id), Some(lines)) = (line.id, lines.as_mut())
-        && (typed.is_ok() || is_unconfirmed)
-    {
-        lines.keep(id, line.text, is_unconfirmed, reader);
+    // On a task of its own: it goes on, and keeps `lines`, when the sender has gone or has been answered.
+    let typing = tokio::spawn({
+        let (state, thread, text, id) = (state.clone(), thread.clone(), line.text.to_string(), line.id.map(str::to_string));
+        async move {
+            let (typed, reader) = type_to_member(&state, &thread, rt.as_deref(), &text, move || Instant::now() < deadline).await;
+            let is_unconfirmed = typed.as_ref().is_err_and(|e| e.code == Some(UNCONFIRMED));
+            if let (Some(id), Some(lines)) = (id, lines.as_mut())
+                && (typed.is_ok() || is_unconfirmed)
+            {
+                lines.keep(&id, &text, is_unconfirmed, reader);
+            }
+            typed
+        }
+    });
+    match timeout_at(line.received + ANSWER_WITHIN, typing).await {
+        Ok(typed) => typed.map_err(|e| ApiError::internal(format!("typing for a member: {e}")))??,
+        Err(_) => return Err(being_written()),
     }
-    typed?;
     // As it was read before: typing changes nothing in it, and reading it again could take any time.
     Ok(Said { thread: seen(state, thread), repeated: false, earlier_run: false })
 }
@@ -140,6 +155,11 @@ pub(super) fn unconfirmed() -> ApiError {
 fn pending() -> ApiError {
     let why = "前面还有一条正在写，这一次没有打字；这句有没有送到，以还在写的那条为准";
     ApiError::conflict(why, Some("THREAD_INPUT_PENDING"))
+}
+
+fn being_written() -> ApiError {
+    let why = "成员还没有把这条收下，写入还没结束；这句有没有送到，以这次写入为准";
+    ApiError::conflict(why, Some("THREAD_INPUT_WRITING"))
 }
 
 pub(super) fn too_late() -> ApiError {
@@ -362,6 +382,72 @@ mod tests {
     }
 
     // One line takes long to write; the others wait for it, and none of them longer than the limit.
+    // The answer does not wait for a process that takes nothing. The write goes on: until it is over the line keeps its
+    // number and its place, so that it is not typed a second time.
+    #[tokio::test]
+    async fn a_line_that_the_member_does_not_take_is_answered_in_time_and_typed_once() {
+        let (_dir, state) = test_state("say-stuck");
+        let tid = member(&state, "stuck").await;
+        for (text, number) in [("one", Some("a-1")), ("two", None)] {
+            let input = state.pty.take_input_for_test(&tid);
+            let stuck = super::super::member_fixture_tests::Stuck::put(&state.pty, &tid);
+            let received = Instant::now();
+            let (st, id) = (state.clone(), tid.clone());
+            let sending = tokio::spawn(async move { send_at(&st, &id, text, number, received).await });
+            let begun = tokio::task::spawn_blocking(move || stuck.begun.recv().is_ok());
+            assert!(begun.await.unwrap());
+            tokio::time::pause();
+            tokio::time::advance(ANSWER_WITHIN - Duration::from_millis(1) - received.elapsed()).await;
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            assert!(!sending.is_finished(), "{text}: not before the limit");
+            tokio::time::advance(Duration::from_millis(2)).await;
+            assert_eq!(sending.await.unwrap(), Err((409, Some("THREAD_INPUT_WRITING"))), "{text}");
+            tokio::time::resume();
+            // Sent again, it waits for the write that is under way, and finds that the member has it.
+            let again = send(&state, &tid, text, Some("a-1"));
+            let release = async {
+                tokio::task::yield_now().await;
+                stuck.release.send(()).unwrap();
+            };
+            if number.is_some() {
+                assert_eq!(tokio::join!(again, release).0, Ok(true));
+            } else {
+                release.await;
+                let rt = state.orchestrator.registry().runtime(&tid).unwrap();
+                drop(rt.lines.lock().await);
+            }
+            let written = String::from_utf8(stuck.written.lock().unwrap().clone()).unwrap();
+            assert_eq!(written.matches(text).count(), 1, "{written:?}");
+            state.pty.give_input_for_test(&tid, input);
+        }
+        end(&state).await;
+    }
+
+    // Whoever sent it is gone before the write is over: it is written all the same, and known.
+    #[tokio::test]
+    async fn a_line_whose_sender_has_gone_keeps_its_number() {
+        let (_dir, state) = test_state("say-gone");
+        let tid = member(&state, "gone").await;
+        let input = state.pty.take_input_for_test(&tid);
+        let stuck = super::super::member_fixture_tests::Stuck::put(&state.pty, &tid);
+        let (st, id) = (state.clone(), tid.clone());
+        let sending = tokio::spawn(async move { send(&st, &id, "one", Some("a-1")).await });
+        let begun = tokio::task::spawn_blocking(move || stuck.begun.recv().is_ok());
+        assert!(begun.await.unwrap());
+        sending.abort();
+        assert!(sending.await.unwrap_err().is_cancelled());
+        let release = async {
+            tokio::task::yield_now().await;
+            stuck.release.send(()).unwrap();
+        };
+        assert_eq!(tokio::join!(send(&state, &tid, "one", Some("a-1")), release).0, Ok(true));
+        state.pty.give_input_for_test(&tid, input);
+        assert_eq!(got(&state, &tid, "one").await, 0, "only into the stand-in");
+        end(&state).await;
+    }
+
     #[tokio::test]
     async fn behind_a_line_being_written_the_wait_ends_in_time_and_nobody_is_told_more_than_is_known() {
         let (_dir, state) = test_state("say-behind");

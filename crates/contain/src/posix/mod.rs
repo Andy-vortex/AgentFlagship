@@ -18,7 +18,7 @@
 
 pub mod control;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -28,6 +28,7 @@ use nix::sys::signal::{self as nsig, Signal as NixSignal};
 use nix::unistd::Pid as NixPid;
 
 use crate::common::protocol::TreeSignal;
+use crate::common::stop::Reading;
 use crate::common::{DirUse, HowFound, Identity, IdentityStrength, Member, Pid, StartTime, Stop, Token, same_process};
 
 #[cfg(target_os = "linux")]
@@ -422,6 +423,73 @@ pub fn signal_all(ids: &[Identity], signal: Signal) -> (u32, u32) {
     (signalled, failed)
 }
 
+/// `ids` (parents first) the other way round, as a tree is ended: once a process has gone, the system lets a stopped
+/// process group that has nobody left to continue it run again (`SIGHUP`, `SIGCONT`). By then it has its `SIGKILL`.
+pub fn children_first(mut ids: Vec<Identity>) -> Vec<Identity> {
+    ids.reverse();
+    ids
+}
+
+/// Ends every process that `claim` finds, children before their parents ([`children_first`]).
+pub fn kill_members(claim: &Claim) -> io::Result<()> {
+    let table = process_table()?;
+    let found = collect_members(&table.entries, claim, |pid| read_token(pid).ok().flatten());
+    let records: Vec<_> = table.entries.iter().map(ProcEntry::record).collect();
+    let parents: HashMap<Pid, Pid> = records.iter().map(|r| (r.pid, r.ppid)).collect();
+    let depth = |pid: Pid| std::iter::successors(Some(pid), |p| parents.get(p).copied().filter(|up| up != p)).take(records.len()).count();
+    let mut ids: Vec<Identity> = found.iter().map(|m| m.id).collect();
+    ids.sort_by_key(|id| depth(id.pid));
+    signal_all(&children_first(ids), Signal::Kill);
+    Ok(())
+}
+
+/// Whether nothing of the process runs: the table shows the state of its first thread only, and the others stop on
+/// their own (Linux).
+///
+/// Linux: one that was stopped while it starts another (`vfork`) waits inside the system for that one, which is stopped
+/// itself. It is not shown as stopped, and does nothing before the other goes on.
+pub(crate) fn stands(entry: &ProcEntry, table: &[ProcEntry]) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let for_child = table.iter().any(|child| child.ppid == entry.pid && child.stopped);
+        (entry.stopped || for_child) && sys::every_thread_stopped(entry.pid, for_child)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = table;
+        entry.stopped
+    }
+}
+
+/// Stops every process that `claim` finds until it is sent `SIGCONT` ([`crate::common::stop::stop_tree`]), for at most
+/// [`crate::common::PAUSE_LIMIT`]. A process that could be a member and cannot be told is not passed over.
+pub fn stop_members(claim: &Claim) -> Result<usize, String> {
+    stop_within_limit(|| {
+        let table = process_table()?;
+        let claims = collect_claims(&table.entries, claim, read_token);
+        let stopped: HashSet<Pid> = table.entries.iter().filter(|e| stands(e, &table.entries)).map(|e| e.pid).collect();
+        Ok(Reading {
+            members: claims.members.iter().map(|m| (m.id, stopped.contains(&m.id.pid))).collect(),
+            complete: table.unreadable == 0 && claims.unattributed.is_empty(),
+        })
+    })
+}
+
+/// [`crate::common::stop::stop_tree`] with `SIGSTOP` and the clock.
+pub(crate) fn stop_within_limit(read: impl FnMut() -> io::Result<Reading>) -> Result<usize, String> {
+    let deadline = std::time::Instant::now() + crate::common::PAUSE_LIMIT;
+    crate::common::stop::stop_tree(
+        read,
+        |ids| signal_all(ids, Signal::Stop).1,
+        |new| {
+            if !new {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            std::time::Instant::now() < deadline
+        },
+    )
+}
+
 /// One row of the process table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProcEntry {
@@ -437,6 +505,8 @@ pub struct ProcEntry {
     pub start: StartTime,
     /// Exited but not reaped yet.
     pub zombie: bool,
+    /// Stopped by a signal (`SIGSTOP`), or by a debugger.
+    pub stopped: bool,
 }
 
 impl ProcEntry {
@@ -704,7 +774,7 @@ mod tests {
     use super::*;
 
     fn entry(pid: Pid, ppid: Pid, pgid: Pid, sid: Pid, start: u64) -> ProcEntry {
-        ProcEntry { pid, ppid, pgid, sid: Some(sid), uid: 1000, start: StartTime(start), zombie: false }
+        ProcEntry { pid, ppid, pgid, sid: Some(sid), uid: 1000, start: StartTime(start), zombie: false, stopped: false }
     }
 
     #[test]
@@ -871,10 +941,10 @@ mod tests {
         let token = Token::generate().unwrap();
         let entries = [
             ProcEntry { zombie: true, ..entry(200, 100, 200, 200, 10) },
-            ProcEntry { pid: 700, ppid: 1, pgid: 200, sid: Some(200), uid: 0, start: StartTime(0), zombie: false },
-            ProcEntry { pid: 701, ppid: 700, pgid: 701, sid: Some(701), uid: 0, start: StartTime(0), zombie: false },
-            ProcEntry { pid: 702, ppid: 701, pgid: 701, sid: Some(701), uid: 0, start: StartTime(0), zombie: true },
-            ProcEntry { pid: 800, ppid: 1, pgid: 800, sid: Some(800), uid: 0, start: StartTime(0), zombie: false },
+            ProcEntry { pid: 700, ppid: 1, pgid: 200, sid: Some(200), uid: 0, start: StartTime(0), zombie: false, stopped: false },
+            ProcEntry { pid: 701, ppid: 700, pgid: 701, sid: Some(701), uid: 0, start: StartTime(0), zombie: false, stopped: false },
+            ProcEntry { pid: 702, ppid: 701, pgid: 701, sid: Some(701), uid: 0, start: StartTime(0), zombie: true, stopped: false },
+            ProcEntry { pid: 800, ppid: 1, pgid: 800, sid: Some(800), uid: 0, start: StartTime(0), zombie: false, stopped: false },
         ];
         let claim = Claim {
             subtree: None,

@@ -140,14 +140,14 @@ impl Job {
     /// until it names nobody new: a stopped process starts nothing. All or nothing: if one member
     /// cannot be stopped, the others are resumed and this fails.
     pub fn suspend_all(&self) -> io::Result<Suspended> {
-        self.suspend_rounds(|| {})
+        self.suspend_rounds(|| {}, |pid| Process::open_limited(pid, PROCESS_SUSPEND_RESUME))
     }
 
-    /// `between` runs after each reading of the list (for the test of what starts just then).
-    fn suspend_rounds(&self, mut between: impl FnMut()) -> io::Result<Suspended> {
+    /// `between` runs after each reading of the list (for the test of what starts just then); `open` opens a member.
+    fn suspend_rounds(&self, mut between: impl FnMut(), open: impl Fn(Pid) -> io::Result<Process>) -> io::Result<Suspended> {
         let mut held = Suspended::default();
         for _ in 0..SUSPEND_ROUNDS {
-            match self.suspend_new(&mut held) {
+            match self.suspend_new(&mut held, &open) {
                 Ok(0) => return Ok(held),
                 Ok(_) => between(),
                 Err(error) => return Err(undo(held, error)),
@@ -157,13 +157,13 @@ impl Job {
     }
 
     /// Stops the members `held` does not have yet; how many those were.
-    fn suspend_new(&self, held: &mut Suspended) -> io::Result<usize> {
+    fn suspend_new(&self, held: &mut Suspended, open: &impl Fn(Pid) -> io::Result<Process>) -> io::Result<usize> {
         let before = held.members.len();
         for pid in self.process_ids()? {
             if held.members.iter().any(|p| p.pid() == pid) {
                 continue;
             }
-            let process = match Process::open_limited(pid, PROCESS_SUSPEND_RESUME) {
+            let process = match open(pid) {
                 Ok(process) => process,
                 // It has exited since it was listed.
                 Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => continue,
@@ -343,11 +343,14 @@ mod tests {
         let job = Job::new().unwrap();
         let mut members = vec![member_of(&job)];
         let held = job
-            .suspend_rounds(|| {
-                if members.len() < 3 {
-                    members.push(member_of(&job));
-                }
-            })
+            .suspend_rounds(
+                || {
+                    if members.len() < 3 {
+                        members.push(member_of(&job));
+                    }
+                },
+                |pid| Process::open_limited(pid, PROCESS_SUSPEND_RESUME),
+            )
             .unwrap();
         assert_eq!(members.len(), 3);
         for member in &members {
@@ -357,5 +360,43 @@ mod tests {
         for member in &mut members {
             member.wait().unwrap();
         }
+    }
+
+    /// Nobody may be passed over, and what stands already goes on: it is not paused then.
+    #[test]
+    fn one_member_that_cannot_be_stopped_is_a_failure_and_lets_the_others_go_on() {
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        let job = Job::new().unwrap();
+        let mut members: Vec<Child> = (0..3).map(|_| member_of(&job)).collect();
+        for (at, code) in [(0, ERROR_ACCESS_DENIED), (2, ERROR_ACCESS_DENIED), (1, ERROR_INVALID_PARAMETER)] {
+            let one = members[at].id();
+            let open = |pid| {
+                if pid == one { Err(io::Error::from_raw_os_error(code as i32)) } else { Process::open_limited(pid, PROCESS_SUSPEND_RESUME) }
+            };
+            let done = job.suspend_rounds(|| {}, open);
+            if code == ERROR_INVALID_PARAMETER {
+                // It has exited meanwhile, as far as Windows says: the others are all there is.
+                let mut held = done.unwrap();
+                let held_of = |at: usize| held.pids().contains(&members[at].id());
+                assert_eq!([held_of(0), held_of(1), held_of(2)], [true, false, true]);
+                held.resume().unwrap();
+                continue;
+            }
+            assert_eq!(done.unwrap_err().raw_os_error(), Some(code as i32), "{at}");
+        }
+        // Each runs: it takes the key it waits for and exits. A suspended one would not.
+        for member in &mut members {
+            drop(member.stdin.take());
+            assert!(exits(member), "{} was left suspended", member.id());
+        }
+    }
+
+    fn exits(member: &mut Child) -> bool {
+        let gone = Process::from_raw_pinned(member.as_raw_handle(), member.id()).unwrap().wait(Duration::from_secs(20));
+        if !gone {
+            member.kill().unwrap();
+        }
+        member.wait().unwrap();
+        gone
     }
 }

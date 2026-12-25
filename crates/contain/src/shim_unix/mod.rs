@@ -86,6 +86,7 @@ mod unix {
     use crate::common::scan::DrainConfirm;
     #[cfg(target_os = "macos")]
     use crate::common::scan::{ScanEntry, TokenRead, scan_macos_subtree};
+    use crate::common::stop::Reading;
     use crate::common::{
         Identity, Pid, SHIM_CONNECT_LIMIT, SHIM_CONNECT_RETRY, SHIM_DRAIN_LIMIT, SHIM_GO_LIMIT, SHIM_KERNEL_GONE, SHIM_SETUP_FAILED,
         ShimKey, ShimLine, ShimStdio,
@@ -94,7 +95,7 @@ mod unix {
     use crate::common::{StartTime, Token};
     use crate::posix::control::Address;
     use crate::posix::process_table;
-    use crate::posix::{ExitInfo, Signal, signal_all};
+    use crate::posix::{ExitInfo, Signal, children_first, signal_all, stands, stop_within_limit};
     #[cfg(target_os = "macos")]
     use crate::posix::{own_pid, own_uid, read_token, start_time};
 
@@ -212,9 +213,6 @@ mod unix {
         }
         shim.serve()
     }
-
-    /// How often a pause looks again for members that were started meanwhile.
-    const STOP_ROUNDS: usize = 64;
 
     fn cli_exited(exit: ExitInfo) -> ShimMessage {
         ShimMessage::Exited { code: exit.code, signal: exit.signal }
@@ -335,19 +333,16 @@ mod unix {
     }
 
     impl Shim {
-        /// The live members of the subtree (the shim itself excluded) and whether the table was
-        /// read completely.
+        /// The live members of the subtree (the shim itself excluded), parents first, each with whether it is
+        /// stopped, and whether the table was read completely.
         #[cfg(target_os = "linux")]
-        fn subtree(&self) -> (Vec<Identity>, bool) {
-            match process_table() {
-                Ok(table) => {
-                    let records: Vec<_> = table.entries.iter().map(|e| e.record()).collect();
-                    let tree: std::collections::HashSet<Pid> = descendants(std::process::id(), &records).iter().map(|r| r.pid).collect();
-                    let live = table.entries.iter().filter(|e| tree.contains(&e.pid) && !e.zombie).map(|e| e.identity()).collect();
-                    (live, table.unreadable == 0)
-                }
-                Err(_) => (Vec::new(), false),
-            }
+        fn read_subtree(&self) -> io::Result<Reading> {
+            let table = process_table()?;
+            let records: Vec<_> = table.entries.iter().map(|e| e.record()).collect();
+            let live: std::collections::HashMap<Pid, _> = table.entries.iter().filter(|e| !e.zombie).map(|e| (e.pid, e)).collect();
+            let tree = descendants(std::process::id(), &records);
+            let members = tree.iter().filter_map(|r| live.get(&r.pid)).map(|e| (e.identity(), stands(e, &table.entries))).collect();
+            Ok(Reading { members, complete: table.unreadable == 0 })
         }
 
         /// The live members belonging to this shim on macOS (the shim itself excluded): live
@@ -360,55 +355,45 @@ mod unix {
         /// an `execve` transition), the scan is marked incomplete so `drain()` keeps polling and
         /// never falsely reports `drained: true`.
         #[cfg(target_os = "macos")]
-        fn subtree(&self) -> (Vec<Identity>, bool) {
+        fn read_subtree(&self) -> io::Result<Reading> {
             let me = own_pid();
             let uid = own_uid();
-            match process_table() {
-                Ok(table) => {
-                    let entries: Vec<ScanEntry> = table
-                        .entries
-                        .iter()
-                        .map(|e| ScanEntry {
-                            pid: e.pid,
-                            ppid: e.ppid,
-                            pgid: e.pgid,
-                            sid: e.sid,
-                            uid: e.uid,
-                            start: e.start,
-                            zombie: e.zombie,
-                        })
-                        .collect();
-                    let scan =
-                        scan_macos_subtree(&entries, table.unreadable, me, uid, self.token, self.not_before, |pid| match read_token(pid) {
-                            Ok(Some(t)) => TokenRead::Token(t),
-                            Ok(None) => TokenRead::NoToken,
-                            Err(err) if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH) => TokenRead::Gone,
-                            Err(_) => TokenRead::Error,
-                        });
-                    (scan.members, scan.complete)
-                }
+            let table = process_table()?;
+            let entries: Vec<ScanEntry> = table
+                .entries
+                .iter()
+                .map(|e| ScanEntry { pid: e.pid, ppid: e.ppid, pgid: e.pgid, sid: e.sid, uid: e.uid, start: e.start, zombie: e.zombie })
+                .collect();
+            let scan = scan_macos_subtree(&entries, table.unreadable, me, uid, self.token, self.not_before, |pid| match read_token(pid) {
+                Ok(Some(t)) => TokenRead::Token(t),
+                Ok(None) => TokenRead::NoToken,
+                Err(err) if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH) => TokenRead::Gone,
+                Err(_) => TokenRead::Error,
+            });
+            let stopped: std::collections::HashSet<Pid> =
+                table.entries.iter().filter(|e| stands(e, &table.entries)).map(|e| e.pid).collect();
+            Ok(Reading { members: scan.members.into_iter().map(|id| (id, stopped.contains(&id.pid))).collect(), complete: scan.complete })
+        }
+
+        /// The live members of the subtree and whether they are all of it.
+        fn subtree(&self) -> (Vec<Identity>, bool) {
+            match self.read_subtree() {
+                Ok(reading) => (reading.members.into_iter().map(|(id, _)| id).collect(), reading.complete),
                 Err(_) => (Vec::new(), false),
             }
         }
 
+        /// How many were signalled, and how many were not that should have been.
         fn signal_tree(&self, signal: Signal) -> (u32, u32) {
-            if !matches!(signal, Signal::Stop) {
-                return signal_all(&self.subtree().0, signal);
+            match signal {
+                // A member may start others while it is being stopped; all of them, or the kernel lets them go on.
+                Signal::Stop => match stop_within_limit(|| self.read_subtree()) {
+                    Ok(members) => (u32::try_from(members).unwrap_or(u32::MAX), 0),
+                    Err(_) => (0, 1),
+                },
+                Signal::Kill => signal_all(&children_first(self.subtree().0), signal),
+                _ => signal_all(&self.subtree().0, signal),
             }
-            // A member may fork while the others are being stopped; a stopped one cannot. So look
-            // again until there is nobody new.
-            let mut seen = std::collections::HashSet::new();
-            let (mut signalled, mut failed) = (0, 0);
-            for _ in 0..STOP_ROUNDS {
-                let new: Vec<Identity> = self.subtree().0.into_iter().filter(|id| seen.insert(*id)).collect();
-                if new.is_empty() {
-                    return (signalled, failed);
-                }
-                let (ok, not) = signal_all(&new, signal);
-                signalled += ok;
-                failed += not;
-            }
-            (signalled, failed + 1)
         }
 
         /// Reaps every exited child. Returns whether the CLI's exit was seen just now.
@@ -456,7 +441,7 @@ mod unix {
                     return (false, u32::try_from(left.len()).unwrap_or(u32::MAX).max(1));
                 }
                 signal_all(&left, Signal::Stop);
-                signal_all(&self.subtree().0, Signal::Kill);
+                signal_all(&children_first(self.subtree().0), Signal::Kill);
                 thread::sleep(Duration::from_millis(20));
             }
         }

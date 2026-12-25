@@ -83,7 +83,7 @@ mod local_turn_tests;
 #[cfg(test)]
 pub(crate) mod local_wait_tests;
 #[cfg(test)]
-mod member_fixture_tests;
+pub(crate) mod member_fixture_tests;
 #[cfg(test)]
 mod org_stamp_tests;
 #[cfg(test)]
@@ -97,7 +97,7 @@ mod recovery_matrix_tests;
 #[cfg(test)]
 mod recovery_questions_tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -122,6 +122,8 @@ pub struct Overlay {
 #[derive(Default)]
 pub struct Orchestrator {
     overlays: Mutex<HashMap<String, Overlay>>,
+    /// Members whose task the user has paused; over with the overlay that it was said about.
+    paused: Mutex<HashSet<String>>,
     planners: Mutex<HashMap<String, (u64, watch::Sender<bool>)>>,
     next_planner: AtomicU64,
     shutting_down: AtomicBool,
@@ -130,6 +132,7 @@ pub struct Orchestrator {
 
 impl Orchestrator {
     pub fn set_overlay(&self, agent: &str, overlay: Option<Overlay>) {
+        self.set_paused(agent, false);
         let mut map = self.overlays.lock().unwrap_or_else(|p| p.into_inner());
         match overlay {
             Some(o) => map.insert(agent.to_string(), o),
@@ -137,11 +140,22 @@ impl Orchestrator {
         };
     }
 
+    /// Whether the task of a member is paused, for the list of members.
+    pub fn set_paused(&self, agent: &str, paused: bool) {
+        let mut set = self.paused.lock().unwrap_or_else(|p| p.into_inner());
+        if paused {
+            set.insert(agent.to_string())
+        } else {
+            set.remove(agent)
+        };
+    }
+
     /// `buildAgentsList`'s use of overlays: status, progress and the task title after progress.
     pub fn apply_overlays(&self, agents: &mut [Value]) {
         let map = self.overlays.lock().unwrap_or_else(|p| p.into_inner());
+        let paused = self.paused.lock().unwrap_or_else(|p| p.into_inner());
         for agent in agents.iter_mut() {
-            let Some(overlay) = agent["id"].as_str().and_then(|id| map.get(id)) else { continue };
+            let Some((id, overlay)) = agent["id"].as_str().and_then(|id| map.get_key_value(id)) else { continue };
             let Value::Object(fields) = agent else { continue };
             let mut next = Map::new();
             for (key, value) in std::mem::take(fields) {
@@ -153,6 +167,9 @@ impl Orchestrator {
                         next.insert(key, json!(overlay.progress));
                         if let Some(title) = &overlay.title {
                             next.insert("currentTaskTitle".into(), json!(title));
+                        }
+                        if paused.contains(id) {
+                            next.insert("currentTaskPaused".into(), json!(true));
                         }
                     }
                     _ => {
@@ -219,6 +236,19 @@ mod tests {
         let keys: Vec<&str> = agents[0].as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["id", "status", "isSupervisor", "progress", "currentTaskTitle", "roleTag"]);
         assert_eq!(agents[0]["status"], json!("PLANNING"));
+        // Paused until it is not, or until the member does something else.
+        let paused = |o: &Orchestrator| {
+            let mut agents = vec![json!({"id": "claude", "status": "IDLE", "progress": 0})];
+            o.apply_overlays(&mut agents);
+            agents[0]["currentTaskPaused"] == true
+        };
+        o.set_paused("claude", true);
+        assert!(paused(&o));
+        o.set_paused("claude", false);
+        assert!(!paused(&o));
+        o.set_paused("claude", true);
+        o.set_overlay("claude", Some(Overlay { status: "RUNNING", progress: 25, title: None }));
+        assert!(!paused(&o));
         o.set_overlay("claude", None);
         let mut again = vec![json!({"id": "claude", "status": "IDLE", "progress": 0})];
         o.apply_overlays(&mut again);

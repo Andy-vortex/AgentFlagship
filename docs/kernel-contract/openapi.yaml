@@ -4239,6 +4239,7 @@ paths:
                   - "THREAD_NOT_RESUMED"
                   - "THREAD_INPUT_TOO_LATE"
                   - "THREAD_INPUT_PENDING"
+                  - "THREAD_INPUT_WRITING"
                   - "ALREADY_MERGED"
                   - "TASK_NOT_STOPPABLE"
         "500":
@@ -5388,6 +5389,8 @@ components:
           type: "number"
         currentTaskTitle:
           type: "string"
+        currentTaskPaused:
+          type: "boolean"
         roleTag:
           type: "string"
         cliPackage:
@@ -9823,6 +9826,8 @@ components:
           type: "string"
         paused:
           type: "boolean"
+        pausedAt:
+          type: "number"
         exitConfirmation:
           $ref: "#/components/schemas/ExitConfirmation"
         createdAt:

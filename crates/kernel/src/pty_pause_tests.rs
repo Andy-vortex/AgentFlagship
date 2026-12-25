@@ -12,14 +12,14 @@ const COUNT: &str = "const f=process.argv[1];setInterval(()=>require('fs').appen
 /// Counts in `lead`; what it starts counts in `child`, and in `orphan` in a process whose parent has
 /// exited (POSIX: in a session of its own too).
 const MEMBER: &str = concat!(
-    "const [dir,count]=process.argv.slice(1);const {spawn}=require('child_process');const path=require('path');",
+    "const [dir,count,how]=process.argv.slice(1);const {spawn}=require('child_process');const path=require('path');",
     "const o={stdio:'ignore',windowsHide:true};const at=n=>path.join(dir,n);",
     "spawn(process.execPath,['-e',count,at('child')],o);",
     "const between='const [c,f]=process.argv.slice(1);require(\"child_process\").spawn(process.execPath,[\"-e\",c,f],",
     "{stdio:\"ignore\",windowsHide:true,detached:true}).unref()';",
     "spawn(process.execPath,['-e',between,count,at('orphan')],o);",
     "setInterval(()=>require('fs').appendFileSync(at('lead'),'.'),20);",
-    "for(const s of ['SIGINT','SIGTERM'])process.on(s,()=>{console.log('left:'+s);process.exit(0)});",
+    "for(const s of ['SIGINT','SIGTERM'])process.on(s,()=>{console.log('left:'+s);if(how!=='stays')process.exit(0)});",
     "process.stdin.on('data',d=>console.log('got:'+String(d).trim()));console.log('ready');",
 );
 const COUNTERS: [&str; 3] = ["lead", "child", "orphan"];
@@ -68,10 +68,18 @@ struct Member {
 }
 
 async fn member(id: &str, limit: Option<Duration>) -> Member {
+    member_that(id, "goes", limit).await
+}
+
+/// `how`: "goes" when it is asked to, or "stays".
+async fn member_that(id: &str, how: &str, limit: Option<Duration>) -> Member {
     let dir = crate::util::test_dir("pty-pause");
     let (manager, seen, _, _) = manager();
-    let mut spec = node(id, MEMBER, &[&dir.to_string_lossy(), COUNT]);
+    let mut spec = node(id, MEMBER, &[&dir.to_string_lossy(), COUNT, how]);
     spec.time_limit = limit;
+    if how == "stays" {
+        spec.grace = Duration::from_secs(4);
+    }
     let (_, watched) = manager.create_watched(spec).unwrap();
     let counting = until(Duration::from_secs(30), || sizes(&dir).iter().all(|&n| n > 0)).await;
     assert!(counting && wait_for_output(&seen, id, "ready").await, "{:?} {}", sizes(&dir), output(&seen, id));
@@ -126,34 +134,177 @@ async fn a_paused_member_and_all_it_started_stand_still_until_resumed() {
     assert_eq!(m.manager.pause("pause-all"), Halted::NoTerminal);
 }
 
+/// Whoever ends a paused member, and however: it does not run again first. This one does not go when it is asked to, so
+/// that it would be seen to run for the whole grace.
 #[tokio::test]
-async fn stopping_a_paused_member_ends_all_of_it() {
-    let m = member("pause-stop", None).await;
-    #[cfg(windows)]
-    let tracked = m.processes();
-    assert_eq!(m.manager.pause("pause-stop"), Halted::Done);
-    let exit = m.manager.stop("pause-stop").await.unwrap();
-    assert!(exit.stopped && !exit.abandoned && exit.survivors.is_empty(), "{exit:?}");
-    assert!(!m.manager.is_paused("pause-stop"));
-    // It ran again to take the polite step, like a member that was not paused.
-    assert!(output(&m.seen, "pause-stop").contains("left:SIG"), "{}", output(&m.seen, "pause-stop"));
-    #[cfg(windows)]
-    assert!(survivors_at_exit(&tracked).await.is_empty());
-    m.stands_still().await;
+async fn a_paused_member_is_ended_as_it_stands() {
+    let limit = Duration::from_secs(3600);
+    for way in ["stop", "stop_all", "limit", "abandon"] {
+        let id = format!("pause-{way}");
+        let m = member_that(&id, "stays", (way == "limit").then_some(limit)).await;
+        #[cfg(windows)]
+        let tracked = m.processes();
+        assert_eq!(m.manager.pause(&id), Halted::Done);
+        let at = sizes(&m.dir);
+        #[cfg(windows)]
+        {
+            m.other.counts(3).await;
+            let used = tracked.used();
+            m.other.counts(20).await;
+            assert_eq!(tracked.used(), used, "{way}: it uses the processor while it is paused");
+        }
+        match way {
+            "stop" => drop(m.manager.stop(&id).await.unwrap()),
+            "stop_all" => assert_eq!(m.manager.stop_all(Duration::from_secs(60)).await, 0),
+            // It ran out while the member was being paused.
+            "limit" => m.watched.0.pauses.send_modify(|p| p.since = p.since.map(|(since, at)| (since + limit, at))),
+            _ => assert_eq!(m.manager.abandon_all(Duration::from_secs(60)).await, 0),
+        }
+        let (exit, _) = m.watched.wait().await;
+        assert_eq!((exit.timed_out, exit.survivors.is_empty()), (way == "limit", true), "{way}: {exit:?}");
+        assert!(!m.manager.is_paused(&id), "{way}");
+        #[cfg(windows)]
+        assert!(survivors_at_exit(&tracked).await.is_empty(), "{way}");
+        // Each of them writes every 20 ms as soon as it runs. (Not by the processor time: Windows may count a tick for the
+        // end itself.)
+        m.stands_still().await;
+        assert_eq!(sizes(&m.dir), at, "{way}: {COUNTERS:?} went on");
+        assert!(!output(&m.seen, &id).contains("left:SIG"), "{way}: {}", output(&m.seen, &id));
+    }
 }
 
-/// The time limit goes on while a member is paused, and ends it like any other.
+/// A tree whose members come and go all the time: four chains in which each process starts the next one, in a session
+/// of its own, and exits.
+const HOPS: &str = concat!(
+    "const [dir,hop]=process.argv.slice(1);const f=require('path').join(dir,'hops');",
+    "for(let i=0;i<4;i++)require('child_process').spawn(process.execPath,['-e',hop,f,hop],{stdio:'ignore',windowsHide:true,detached:true}).unref();",
+    "setInterval(()=>{},1000);console.log('ready');",
+);
+/// Writes into a file that is there; without it the chain ends.
+const HOP: &str = concat!(
+    "const [f,hop]=process.argv.slice(1);const fs=require('fs');if(!fs.existsSync(require('path').dirname(f)))process.exit();",
+    "fs.appendFileSync(f,'.');require('child_process').spawn(process.execPath,['-e',hop,f,hop],{stdio:'ignore',windowsHide:true,detached:true}).unref();",
+);
+
 #[tokio::test]
-async fn the_time_limit_ends_a_paused_member() {
+async fn a_member_that_starts_processes_all_the_time_is_stopped_whole() {
+    let dir = crate::util::test_dir("pty-pause-hops");
+    let (manager, seen, _, _) = manager();
+    let (_, watched) = manager.create_watched(node("pause-hops", HOPS, &[&dir.to_string_lossy(), HOP])).unwrap();
+    let other = Other::start();
+    assert!(wait_for_output(&seen, "pause-hops", "ready").await, "{}", output(&seen, "pause-hops"));
+    for round in 0..6 {
+        let from = size(&dir, "hops");
+        assert!(until(Duration::from_secs(60), || size(&dir, "hops") >= from + 5).await, "{round}: the chains go on");
+        assert_eq!(manager.pause("pause-hops"), Halted::Done, "{round}");
+        let at = size(&dir, "hops");
+        other.counts(30).await;
+        assert_eq!(size(&dir, "hops"), at, "{round}: somebody went on");
+        if round < 5 {
+            assert_eq!(manager.resume("pause-hops"), Halted::Done, "{round}");
+        }
+    }
+    let at = size(&dir, "hops");
+    let exit = manager.stop("pause-hops").await.unwrap();
+    assert!(!exit.abandoned && exit.survivors.is_empty(), "{exit:?}");
+    watched.wait().await;
+    other.counts(30).await;
+    assert_eq!(size(&dir, "hops"), at, "somebody outlived it");
+}
+
+/// When `has_run` is over, in ms, for a tree that is paused at the first moment of each pair and resumed at the second.
+async fn over_after(limit: Duration, pauses: &[(u64, u64)]) -> u128 {
+    let state = watch::channel(Pauses::default()).0;
+    let started = tokio::time::Instant::now();
+    let at = |ms: u64| tokio::time::sleep_until(started + Duration::from_millis(ms));
+    let user = async {
+        for &(from, to) in pauses {
+            at(from).await;
+            state.send_modify(|p| p.since = Some((tokio::time::Instant::now(), 0)));
+            at(to).await;
+            state.send_modify(|p| *p = Pauses { since: None, before: p.before + p.since.unwrap().0.elapsed() });
+        }
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        () = has_run(limit, started, state.subscribe()) => {}
+        () = user => {}
+    }
+    started.elapsed().as_millis()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_limit_counts_how_long_a_member_ran() {
+    let limit = Duration::from_millis(600_000);
+    let plain = tokio::time::Instant::now();
+    tokio::time::sleep(limit).await;
+    let plain = plain.elapsed().as_millis();
+    // Never paused: the very moment at which a plain timer ends.
+    assert_eq!(over_after(limit, &[]).await, plain);
+    // Paused, also for longer than the limit and more than once: later by just that.
+    for pauses in [&[(1_000, 31_000)][..], &[(599_000, 5_000_000)], &[(10, 20), (30, 700_000), (700_001, 700_003)]] {
+        let paused: u64 = pauses.iter().map(|(from, to)| to - from).sum();
+        assert_eq!(over_after(limit, pauses).await, plain + u128::from(paused), "{pauses:?}");
+    }
+    // Asked for while it is paused, and after pauses: only what is paused from then on counts.
+    let state = watch::channel(Pauses::default()).0;
+    let first = tokio::time::Instant::now();
+    state.send_modify(|p| *p = Pauses { since: Some((first, 0)), before: Duration::from_secs(50) });
+    tokio::time::sleep(Duration::from_secs(7_000)).await;
+    let asked = tokio::time::Instant::now();
+    let over = tokio::spawn(has_run(limit, asked, state.subscribe()));
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    state.send_modify(|p| *p = Pauses { since: None, before: p.before + first.elapsed() });
+    over.await.unwrap();
+    assert_eq!(asked.elapsed().as_millis(), plain + 20_000);
+    // Paused for good: never. No limit: never.
+    let never = tokio::time::timeout(Duration::from_secs(86_400), over_after(limit, &[(5, u64::MAX / 1_000_000)])).await;
+    assert!(never.is_err());
+    assert!(tokio::time::timeout(Duration::from_secs(86_400), over_after(Duration::MAX, &[(5, 10)])).await.is_err());
+}
+
+/// Lets `time` go by for the timers.
+async fn passes(time: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn a_member_that_is_paused_beyond_its_limit_is_there_and_has_the_rest_of_it_after() {
     let limit = Duration::from_secs(3600);
     let m = member("pause-limit", Some(limit)).await;
+    let followed = tokio::spawn({
+        let watched = m.watched.0.clone();
+        async move { Watched(watched).has_run(limit).await }
+    });
     assert_eq!(m.manager.pause("pause-limit"), Halted::Done);
-    tokio::time::pause();
-    tokio::time::advance(limit).await;
-    tokio::time::resume();
+    let since = m.manager.paused_at("pause-limit").expect("paused");
+    assert!((crate::util::now_ms() - since).abs() < 600_000, "{since}");
+    passes(limit * 3).await;
+    m.stands_still().await;
+    assert!(m.manager.is_paused("pause-limit") && !followed.is_finished());
+    assert_eq!(m.manager.resume("pause-limit"), Halted::Done);
+    assert_eq!(m.manager.paused_at("pause-limit"), None);
+    m.runs().await;
+    assert!(!followed.is_finished());
+    passes(limit).await;
     let (exit, _) = m.watched.wait().await;
     assert!(exit.timed_out && !exit.abandoned && exit.survivors.is_empty(), "{exit:?}");
-    m.stands_still().await;
+    followed.await.unwrap();
+}
+
+/// The time limit stops it, and it is given its time to leave: a pause would take that from it.
+#[tokio::test]
+async fn a_member_that_the_time_limit_stops_is_not_paused() {
+    let limit = Duration::from_secs(3600);
+    let m = member_that("pause-over", "stays", Some(limit)).await;
+    passes(limit).await;
+    assert!(wait_for_output(&m.seen, "pause-over", "left:SIG").await, "{}", output(&m.seen, "pause-over"));
+    assert_eq!(m.manager.pause("pause-over"), Halted::Ended);
+    assert!(!m.manager.is_paused("pause-over"));
+    let (exit, _) = m.watched.wait().await;
+    assert!(exit.timed_out && exit.survivors.is_empty(), "{exit:?}");
 }
 
 /// Being stopped: a pause now would only keep it from going.
@@ -180,4 +331,35 @@ async fn a_member_that_cannot_be_paused_as_a_whole_goes_on_and_is_not_called_pau
     m.runs().await;
     drop(job);
     m.watched.wait().await;
+}
+
+/// A member that takes nothing of what is typed: whoever stops it does not wait for that write, nor is the write called
+/// handed over in the end.
+#[tokio::test]
+async fn a_member_that_takes_no_input_is_stopped_all_the_same() {
+    for way in ["stop", "limit", "stop_all", "abandon"] {
+        let id = format!("stuck-{way}");
+        let limit = Duration::from_secs(3600);
+        let m = member_that(&id, "goes", (way == "limit").then_some(limit)).await;
+        let stuck = crate::orchestrator::member_fixture_tests::Stuck::put(&m.manager, &id);
+        let (manager, name) = (m.manager.clone(), id.clone());
+        let typing = tokio::task::spawn_blocking(move || manager.type_line_if(&name, "hello", &|| true));
+        let begun = tokio::task::spawn_blocking(move || stuck.begun.recv().is_ok());
+        assert!(begun.await.unwrap());
+        let ending = async {
+            match way {
+                "stop" => drop(m.manager.stop(&id).await.unwrap()),
+                "limit" => passes(limit).await,
+                "stop_all" => assert_eq!(m.manager.stop_all(Duration::from_secs(60)).await, 0),
+                _ => assert_eq!(m.manager.abandon_all(Duration::from_secs(60)).await, 0),
+            }
+            m.watched.wait().await.0
+        };
+        let exit = tokio::time::timeout(Duration::from_secs(7200), ending).await.expect("it is stopped while the write goes on");
+        assert!(exit.survivors.is_empty(), "{way}: {exit:?}");
+        assert!(!typing.is_finished(), "{way}");
+        stuck.release.send(()).unwrap();
+        assert_eq!(typing.await.unwrap(), Typed::LeftMeanwhile, "{way}");
+        m.stands_still().await;
+    }
 }

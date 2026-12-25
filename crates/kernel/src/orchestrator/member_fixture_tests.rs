@@ -37,3 +37,40 @@ pub(super) fn working(state: &Shared, tid: &str) -> Arc<Runtime> {
 pub(super) fn node(tid: &str, script: &str) -> crate::pty::PtySpec {
     crate::pty::PtySpec::new(tid, "s1", "node", vec!["-e".into(), script.into()], std::env::temp_dir())
 }
+
+/// The input of a process that takes nothing: whoever writes waits until `release` is used or dropped.
+pub(crate) struct StuckInput {
+    begun: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+    written: Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+pub(crate) struct Stuck {
+    pub begun: std::sync::mpsc::Receiver<()>,
+    pub release: std::sync::mpsc::Sender<()>,
+    pub written: Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+impl Stuck {
+    /// In place of the input of terminal `id`.
+    pub(crate) fn put(pty: &crate::pty::PtyManager, id: &str) -> Stuck {
+        let (begun, has_begun) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let written = Arc::<std::sync::Mutex<Vec<u8>>>::default();
+        pty.give_input_for_test(id, Some(Box::new(StuckInput { begun, release: released, written: written.clone() })));
+        Stuck { begun: has_begun, release, written }
+    }
+}
+
+impl std::io::Write for StuckInput {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let _ = self.begun.send(());
+        let _ = self.release.recv();
+        self.written.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}

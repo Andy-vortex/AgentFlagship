@@ -394,6 +394,8 @@ export interface ThreadNode {
   worktreePath?: string;
   /** 成员的全部进程现在停着（只在暂停期间有，不入库） */
   paused?: boolean;
+  /** 从什么时候起停着（毫秒，和 paused 同时有） */
+  pausedAt?: number;
   /** 执行器退出未确认期间的确认状态（确认完成后去掉） */
   exitConfirmation?: ExitConfirmation;
   /** 创建时间戳（毫秒） */

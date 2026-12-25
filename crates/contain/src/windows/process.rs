@@ -92,6 +92,15 @@ impl Process {
         self.id
     }
 
+    /// How long its threads have run code of their own so far (`GetProcessTimes`, in 100 ns); also after it exited.
+    pub fn user_time(&self) -> io::Result<u64> {
+        const NEVER: FILETIME = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut created, mut exited, mut kernel, mut user) = (NEVER, NEVER, NEVER, NEVER);
+        // SAFETY: the handle is open with query rights; the four values outlive the call.
+        check(unsafe { GetProcessTimes(self.raw(), &mut created, &mut exited, &mut kernel, &mut user) })?;
+        Ok(ticks(user))
+    }
+
     /// Whether the process has not exited yet.
     pub fn is_running(&self) -> bool {
         // SAFETY: the handle is open and has SYNCHRONIZE; a zero timeout only polls.

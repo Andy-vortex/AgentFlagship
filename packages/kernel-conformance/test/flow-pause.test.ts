@@ -74,6 +74,10 @@ describe('pausing a worker', () => {
     const w = await working(t, 'halt');
     const paused = await w.act('pause');
     assert.deepEqual([paused.status, paused.body.thread?.paused], [200, true], JSON.stringify(paused.body));
+    assert.ok(Math.abs(paused.body.thread.pausedAt - Date.now()) < 120_000, 'since when');
+    const member = paused.body.thread.agentId;
+    const listed = (halted?: boolean) => (e: any) => e.agents.some((a: any) => a.id === member && a.status === 'RUNNING' && a.currentTaskPaused === halted);
+    const told = await w.ev.waitFor('AGENTS_UPDATED', listed(true));
     await w.ev.waitFor('THREAD_UPDATED', e => e.thread.id === w.tid && e.thread.paused === true);
     await w.ev.waitFor('PTY_DATA', e => e.threadId === w.tid && e.data.includes('线程已暂停'));
     await w.standsStill();
@@ -90,15 +94,18 @@ describe('pausing a worker', () => {
     const at = w.sizes();
     const resumed = await w.act('resume');
     assert.equal(resumed.status, 200);
-    assert.ok(!('paused' in resumed.body.thread));
+    assert.ok(!('paused' in resumed.body.thread) && !('pausedAt' in resumed.body.thread));
+    await until(() => w.ev.events.slice(w.ev.events.indexOf(told) + 1).some(e => e.type === 'AGENTS_UPDATED' && listed()(e)), 'the list of members says that it goes on');
     await until(() => w.sizes().every((n, i) => n > at[i]), 'what it started goes on', 60_000);
     await w.ev.waitFor('PTY_DATA', echoed, 60_000);
 
     assert.equal((await w.act('pause')).status, 200);
+    const standing = w.sizes();
     const aborted = await w.act('abort');
     assert.deepEqual([aborted.status, aborted.body.thread.status], [200, 'FAILED']);
     for (const p of w.probes) await waitForProcessGone(identityOf(p), 'a paused descendant after abort', 60_000);
     await waitForProcessGone({ pid: w.pids[0] }, 'the paused worker after abort', 60_000);
+    assert.deepEqual(w.sizes(), standing, 'what it started ran again before it was ended' + kernelLogTail(w.k));
     const settled = await w.ev.waitFor('THREAD_UPDATED', e => e.thread.id === w.tid && e.thread.status === 'FAILED' && !e.thread.paused, 60_000);
     assert.ok(settled);
     for (const action of ['pause', 'resume']) {
@@ -111,6 +118,16 @@ describe('pausing a worker', () => {
     const odd = await w.act('freeze');
     assert.deepEqual([odd.status, odd.body.code], [400, 'INVALID_INTERVENE']);
     assert.deepEqual(w.ev.invalid.map(e => e.message), []);
+  });
+
+  it('全部停止 ends a paused worker as it stands', { timeout: 180_000 }, async t => {
+    const w = await working(t, 'all');
+    assert.equal((await w.act('pause')).body.thread.paused, true);
+    const standing = w.sizes();
+    assert.equal((await w.k.api<any>('POST /api/sessions/{id}/stop-all', { params: { id: w.sid } })).status, 200);
+    for (const p of w.probes) await waitForProcessGone(identityOf(p), 'a paused descendant after 全部停止', 60_000);
+    for (const pid of w.pids) await waitForProcessGone({ pid }, 'the paused worker after 全部停止', 60_000);
+    assert.deepEqual(w.sizes(), standing, 'what it started ran again before it was ended' + kernelLogTail(w.k));
   });
 
   it('hard-killing the kernel ends a paused worker and what it started', {

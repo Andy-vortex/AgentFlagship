@@ -101,6 +101,12 @@ impl Tracked {
         }
     }
 
+    /// The processor time each of them has used for itself.
+    #[cfg(windows)]
+    fn used(&self) -> Vec<u64> {
+        self.processes.iter().map(|p| p.user_time().unwrap()).collect()
+    }
+
     /// Test clean-up only: ends what a failed assertion left running.
     fn end(&self) {
         #[cfg(windows)]
