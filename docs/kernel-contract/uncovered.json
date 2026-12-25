@@ -2,7 +2,9 @@
   "$comment": "Routes and messages the conformance suite does not exercise, each with the reason. Checked by scripts/contract/drift.test.mjs, scripts/contract/checks.mts, and packages/kernel-conformance/test/contract-coverage.test.ts.",
   "routes": {},
   "successNotReached": {},
-  "serverEvents": {},
+  "serverEvents": {
+    "THREAD_INPUT_SETTLED": "Needs a line whose write outlasts its sender or 14 s, and no request can hold up the terminal of a member (see THREAD_INPUT_WRITING below). Covered by the unit tests a_line_that_the_member_does_not_take_is_answered_in_time_and_typed_once, a_line_that_was_being_written_when_the_member_ended_is_not_called_under_way and a_line_whose_sender_has_gone_keeps_its_number (crates/kernel/src/orchestrator/say.rs)."
+  },
   "clientMessages": {},
   "behaviour": {
     "exit with code 1 after an uncaught exception or unhandled rejection": "No request over HTTP, WebSocket or stdio can cause an internal fault on purpose, and adding a hook for it to the product would ship a fault injection point. Proven by crates/kernel/tests/fatal_exit.rs (off-by-default fault-injection Cargo feature, never enabled in release builds; run in the CI rust-kernel job via cargo test --features fault-injection --test fatal_exit, .github/workflows/ci.yml:166; process.md, Shutdown).",

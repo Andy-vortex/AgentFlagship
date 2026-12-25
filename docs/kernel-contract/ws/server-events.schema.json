@@ -28,6 +28,9 @@
       "$ref": "#/$defs/message.THREAD_UPDATED"
     },
     {
+      "$ref": "#/$defs/message.THREAD_INPUT_SETTLED"
+    },
+    {
       "$ref": "#/$defs/message.PTY_DATA"
     },
     {
@@ -266,6 +269,43 @@
       "required": [
         "type",
         "thread"
+      ]
+    },
+    "message.THREAD_INPUT_SETTLED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "THREAD_INPUT_SETTLED"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "inputId": {
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "unconfirmed",
+            "handed-over",
+            "not-typed"
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "threadId",
+        "inputId",
+        "outcome"
       ]
     },
     "message.PTY_DATA": {

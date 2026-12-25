@@ -52,6 +52,7 @@ import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 import { routeWorldEvent } from '../world/events';
 import { useLocalFolders } from '../localFolder';
 import { routeOrgEvent } from '../org/store';
+import { routeSettledInput } from './settledInputs';
 import { folderLookup } from './folderLookup';
 
 // The old 3D engine kept a scene theme and a quality level in localStorage. The new office has
@@ -713,6 +714,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       return;
     }
     if (routeOrgEvent(event)) return;
+    if (routeSettledInput(event)) return;
     const state = get();
     if (['SESSION_RESUMED','SESSION_UPDATED','THREAD_UPDATED','MESSAGE_ADDED','MESSAGE_UPDATED','BATCH_REVIEW_UPDATED'].includes(event.type)) {
       refreshBoardSoon();

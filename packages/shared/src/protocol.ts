@@ -507,6 +507,20 @@ export type WsServerEvent =
       timestamp: number;
     }
   | { type: 'THREAD_UPDATED'; thread: ThreadNode }
+  /**
+   * What became of a line for a member (`inputId` of POST /api/threads/{id}/intervene) whose sender had been told that nobody
+   * knows yet, or had gone. `code` and `error` are what the answer would have said; both missing for `handed-over`. Sent once
+   * to every socket; not replayed. Rust kernel only.
+   */
+  | {
+      type: 'THREAD_INPUT_SETTLED';
+      sessionId: string;
+      threadId: string;
+      inputId: string;
+      outcome: 'handed-over' | 'not-typed' | 'unconfirmed';
+      code?: string;
+      error?: string;
+    }
   | {
       type: 'PTY_DATA';
       threadId: string;

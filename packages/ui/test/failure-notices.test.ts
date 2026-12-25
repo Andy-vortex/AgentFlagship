@@ -571,7 +571,7 @@ test('the member does not take the line: it is still being written, nobody knows
   await show(form());
   await waitingFor('改一下');
   await answer(0, WRITING);
-  const said = '成员还没把这一句收完，还在往它那边写，还不知道「改一下」有没有送到';
+  const said = '成员没能及时把这一句收完，当时还在往它那边写，还不知道「改一下」有没有送到';
   assert.ok(tid(`${ID}-unsure`).textContent.startsWith(`${said}可以放心原样再发一次`), tid(`${ID}-unsure`).textContent);
   await user.tap('Enter');
   assert.equal(numbers().length, 1);
@@ -581,6 +581,51 @@ test('the member does not take the line: it is still being written, nobody knows
   await closed();
   await answer(0, WRITING);
   assert.equal(bar(), said);
+});
+
+/** What the kernel tells every page once a write is over that it could only call open. */
+const settledAs = async (inputId: string, outcome: string, more: object = {}) => {
+  useOfficeStore.getState().handleWsEvent({ type: 'THREAD_INPUT_SETTLED', sessionId: 's1', threadId: 't1', inputId, outcome, ...more } as never);
+  await turn();
+};
+
+test('the write that went on is over: the words about it go, in the form and in the bar, without a second try', async () => {
+  await atWork('r1');
+  await show(form());
+  // It is there after all, told before or after the answer that did not know.
+  for (const first of [false, true]) {
+    await waitingFor('改一下');
+    if (first) { await settledAs(numbers().at(-1)!, 'handed-over'); assert.deepEqual(state(), ['', false]); }
+    await answer(0, WRITING);
+    if (!first) {
+      assert.match(tid(`${ID}-unsure`).textContent, /还不知道「改一下」有没有送到/);
+      // About a line of another page: nothing of ours.
+      await settledAs('of-another-page', 'handed-over');
+      assert.match(tid(`${ID}-unsure`).textContent, /还不知道「改一下」有没有送到/);
+      await settledAs(numbers().at(-1)!, 'handed-over');
+    }
+    none(`${ID}-unsure`);
+    none(`${ID}-again`);
+    assert.deepEqual(state(), ['', false]);
+  }
+  assert.equal(numbers().length, 2, 'nothing was sent for it');
+  // The member was ended meanwhile, or its input closed: said so, and no longer that it is being written.
+  for (const [words, outcome, code, said] of [['改一下', 'unconfirmed', 'THREAD_INPUT_UNCONFIRMED', /成员随即结束了，不确定有没有读到「改一下」/], ['先写测试', 'not-typed', 'THREAD_NOT_RECEIVING', /「先写测试」没有送到/]] as const) {
+    await waitingFor(words);
+    await answer(0, WRITING);
+    await settledAs(numbers().at(-1)!, outcome, { code, error: '成员的输入通道已经关闭' });
+    const all = document.body.textContent;
+    assert.match(all, said, outcome);
+    assert.doesNotMatch(all, /还在往它那边写|还不知道/, outcome);
+    assert.deepEqual(state(), [words, false], 'the words stay');
+  }
+  // The form is closed: the bar takes it back too.
+  await waitingFor('换一句');
+  await closed();
+  await answer(0, WRITING);
+  assert.match(bar(), /还不知道「换一句」有没有送到/);
+  await settledAs(numbers().at(-1)!, 'handed-over');
+  assert.match(bar(), /「换一句」已经交到成员手里了/);
 });
 
 test('other words were sent instead, and the first line arrived too: that is said, whichever is answered first', async () => {

@@ -7,10 +7,13 @@
 //!   whether it arrived can send it again. Another run is another process, after a retry, a rework or a new start of the
 //!   kernel: it is given nothing, and the sender is told which run is at work now. So the numbers are asked only where
 //!   they are complete, with the process that they belong to ([`crate::numbers`]).
+//! - What becomes of a numbered line after its sender was answered, or has gone, is told to every page
+//!   (`THREAD_INPUT_SETTLED`): nobody goes on saying that it is still being written.
 
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout_at};
 
 use super::control::type_to_member;
@@ -67,8 +70,11 @@ pub async fn say(state: &Shared, thread_id: &str, line: Line<'_>) -> ApiResult<S
     let mut numbers = match state.pty.run_of(thread_id).filter(|run| !to_one || line.run == Some(&run.name)) {
         Some(run) => match timeout_at(deadline, run.numbers.lock_owned()).await {
             Ok(numbers) => Some(numbers),
-            // The line being typed may be this very one: only without a number is it certainly another.
-            Err(_) => return Err(if line.id.is_some() { pending() } else { too_late() }),
+            // The line being typed may be this very one: only without a number is it certainly another. Nothing is being
+            // written any more for a run that is over; what became of that line nobody knows.
+            Err(_) if line.id.is_none() => return Err(too_late()),
+            Err(_) if state.pty.run_at_work(thread_id).is_none() => return Err(unconfirmed()),
+            Err(_) => return Err(pending()),
         },
         None => None,
     };
@@ -89,7 +95,8 @@ pub async fn say(state: &Shared, thread_id: &str, line: Line<'_>) -> ApiResult<S
     let Ok(thread) = read else { return Err(too_late()) };
     let thread = thread.ok_or_else(missing)?;
     // On a task of its own: it goes on, and keeps `numbers`, when the sender has gone or has been answered.
-    let typing = tokio::spawn({
+    let (answer, mut answered) = oneshot::channel();
+    tokio::spawn({
         let (state, thread, text, id) = (state.clone(), thread.clone(), line.text.to_string(), line.id.map(str::to_string));
         async move {
             let mut kept = id.as_deref().zip(numbers.as_mut());
@@ -104,15 +111,42 @@ pub async fn say(state: &Shared, thread_id: &str, line: Line<'_>) -> ApiResult<S
                     Err(_) => numbers.forget(id),
                 }
             }
-            typed.map(|()| run)
+            drop(numbers);
+            if let Err(typed) = answer.send(typed.map(|()| run))
+                && let Some(id) = id
+            {
+                tell_everybody(&state, &thread, &id, typed.err());
+            }
         }
     });
-    let run = match timeout_at(line.received + ANSWER_WITHIN, typing).await {
-        Ok(typed) => typed.map_err(|e| ApiError::internal(format!("typing for a member: {e}")))??,
-        Err(_) => return Err(being_written()),
+    let typed = match timeout_at(line.received + ANSWER_WITHIN, &mut answered).await {
+        Ok(typed) => typed.ok(),
+        Err(_) => {
+            // Either it has come just now, or it is told to everybody.
+            answered.close();
+            let Ok(typed) = answered.try_recv() else { return Err(being_written()) };
+            Some(typed)
+        }
     };
+    let run = typed.unwrap_or_else(|| Err(ApiError::internal("typing for a member broke off")))?;
     // As it was read before: typing changes nothing in it, and reading it again could take any time.
     Ok(Said { thread: seen(state, thread), repeated: false, run })
+}
+
+/// What became of line `id`, whose sender did not wait for it or was told that nobody knows yet. Of a failure of the kernel
+/// itself nothing is told: then still nobody knows.
+fn tell_everybody(state: &Shared, thread: &Value, id: &str, refused: Option<ApiError>) {
+    let mut event = json!({"type": "THREAD_INPUT_SETTLED", "sessionId": thread["sessionId"], "threadId": thread["id"], "inputId": id});
+    match refused {
+        None => event["outcome"] = json!("handed-over"),
+        Some(e) if e.status.is_server_error() => return,
+        Some(e) => {
+            event["outcome"] = json!(if e.code == Some(UNCONFIRMED) { "unconfirmed" } else { "not-typed" });
+            event["code"] = json!(e.code);
+            event["error"] = json!(e.message);
+        }
+    }
+    state.hub.broadcast(&event);
 }
 
 fn seen(state: &Shared, mut thread: Value) -> Value {
@@ -190,11 +224,43 @@ mod tests {
         panic!("the member did not get the last line: {:?}", state.pty.scrollback(tid));
     }
 
+    /// Starts it, and returns once it reads. Before that its input must stay where it is: the Windows console asks there
+    /// where its cursor is, and shows nothing of the process, ever, if that is not answered ([`crate::pty`]).
+    async fn starts(state: &Shared, tid: &str) {
+        state.pty.create(node(tid, ECHO)).unwrap();
+        for tries in 0.. {
+            if state.pty.scrollback(tid).is_some_and(|text| text.contains("ready")) {
+                return;
+            }
+            assert!(tries < 3000, "the member does not start: {:?}", state.pty.scrollback(tid));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     async fn member(state: &Shared, tag: &str) -> String {
         let (tid, _) = stored_thread(state, tag, "RUNNING").await;
         working(state, &tid);
-        state.pty.create(node(&tid, ECHO)).unwrap();
+        starts(state, &tid).await;
         tid
+    }
+
+    /// What every page was told of line `id` after its answer, or without one.
+    fn settled(events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>, id: &str) -> Vec<Value> {
+        let all = std::iter::from_fn(|| events.try_recv().ok());
+        all.filter(|e| e["type"] == "THREAD_INPUT_SETTLED" && e["inputId"] == id).map(|e| json!([e["outcome"], e["code"]])).collect()
+    }
+
+    /// The first of them, which has to come.
+    async fn settles(events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>, id: &str) -> Value {
+        let told = async {
+            loop {
+                let event = events.recv().await.expect("the hub is there");
+                if event["type"] == "THREAD_INPUT_SETTLED" && event["inputId"] == id {
+                    return event;
+                }
+            }
+        };
+        tokio::time::timeout(HANGS, told).await.expect("nobody is told what became of it")
     }
 
     async fn end(state: &Shared) {
@@ -319,7 +385,7 @@ mod tests {
         working(&state, &tid);
         let refused = Err((409, Some("THREAD_NOT_RECEIVING")));
         assert_eq!(send(&state, &tid, "one", Some("a-1")).await, refused, "no terminal yet");
-        state.pty.create(node(&tid, ECHO)).unwrap();
+        starts(&state, &tid).await;
         let input = state.pty.take_input_for_test(&tid);
         assert_eq!(send(&state, &tid, "one", Some("a-1")).await, refused, "the write fails");
         state.pty.give_input_for_test(&tid, input);
@@ -366,6 +432,7 @@ mod tests {
     async fn a_line_that_the_member_does_not_take_is_answered_in_time_and_typed_once() {
         let (_dir, state) = test_state("say-stuck");
         let tid = member(&state, "stuck").await;
+        let mut events = state.hub.tap_for_test();
         for (text, number) in [("one", Some("a-1")), ("two", None)] {
             let input = state.pty.take_input_for_test(&tid);
             let mut stuck = Stuck::put(&state.pty, &tid);
@@ -397,6 +464,16 @@ mod tests {
             let written = String::from_utf8(stuck.written.lock().unwrap().clone()).unwrap();
             assert_eq!(written.matches(text).count(), 1, "{written:?}");
             state.pty.give_input_for_test(&tid, input);
+            // Whoever was told that it is still being written is told that it is there.
+            if number.is_some() {
+                let told = settles(&mut events, "a-1").await;
+                assert_eq!(
+                    (&told["threadId"], &told["outcome"], &told["code"]),
+                    (&json!(tid), &json!("handed-over"), &Value::Null),
+                    "{told}"
+                );
+            }
+            assert_eq!(settled(&mut events, "a-1"), [] as [Value; 0], "{text}: once");
         }
         end(&state).await;
     }
@@ -425,11 +502,51 @@ mod tests {
         end(&state).await;
     }
 
+    // The member is ended while it takes nothing and the sender has been told so: asked again, nobody says that something is
+    // still being written, and every page is told that it is not known.
+    #[tokio::test]
+    async fn a_line_that_was_being_written_when_the_member_ended_is_not_called_under_way() {
+        let check: crate::pty::CheckHook = Arc::new(|_| crate::containment::Check { confirmed: false, pids: vec![1] });
+        let hooks = crate::pty::TestHooks { check: Some(check), ..Default::default() };
+        let make = |events| crate::pty::PtyManager::with_test_tuning(events, crate::pty::ConfirmTiming::DEFAULT, hooks);
+        let (_dir, state) = super::super::exit_confirm::test_state_with_pty("say-cut-off", make);
+        let tid = member(&state, "cut-off").await;
+        let mut events = state.hub.tap_for_test();
+        let mut stuck = Stuck::put(&state.pty, &tid);
+        let (st, id) = (state.clone(), tid.clone());
+        let received = Instant::now();
+        let sending = tokio::spawn(async move { send_at(&st, &id, "one", Some("a-1"), received).await });
+        stuck.begun().await;
+        // Its time is up already.
+        let late = Instant::now() - TYPE_WITHIN;
+        assert_eq!(send_at(&state, &tid, "one", Some("a-1"), late).await, Err((409, Some("THREAD_INPUT_PENDING"))));
+        tokio::time::pause();
+        tokio::time::advance(ANSWER_WITHIN).await;
+        assert_eq!(sending.await.unwrap(), Err((409, Some("THREAD_INPUT_WRITING"))));
+        tokio::time::resume();
+        super::super::control::intervene(&state, &tid, "abort", None).await.unwrap();
+        for tries in 0.. {
+            if state.pty.leader_left_for_test(&tid) {
+                break;
+            }
+            assert!(tries < 3000, "the process stays");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(state.pty.run_of(&tid).is_some(), "its exit is not confirmed yet");
+        assert_eq!(send_at(&state, &tid, "one", Some("a-1"), late).await, Err((409, Some("THREAD_INPUT_UNCONFIRMED"))));
+        assert_eq!(settled(&mut events, "a-1"), [] as [Value; 0], "the write itself is not over");
+        stuck.release.send(()).unwrap();
+        let told = settles(&mut events, "a-1").await;
+        assert_eq!((&told["outcome"], &told["code"]), (&json!("unconfirmed"), &json!("THREAD_INPUT_UNCONFIRMED")), "{told}");
+        end(&state).await;
+    }
+
     // Whoever sent it is gone before the write is over: it is written all the same, and known.
     #[tokio::test]
     async fn a_line_whose_sender_has_gone_keeps_its_number() {
         let (_dir, state) = test_state("say-gone");
         let tid = member(&state, "gone").await;
+        let mut events = state.hub.tap_for_test();
         let input = state.pty.take_input_for_test(&tid);
         let mut stuck = Stuck::put(&state.pty, &tid);
         let (st, id) = (state.clone(), tid.clone());
@@ -444,6 +561,10 @@ mod tests {
         assert_eq!(tokio::join!(send(&state, &tid, "one", Some("a-1")), release).0, Ok(true));
         state.pty.give_input_for_test(&tid, input);
         assert_eq!(got(&state, &tid, "one").await, 0, "only into the stand-in");
+        assert_eq!(settles(&mut events, "a-1").await["outcome"], "handed-over");
+        // One that is answered in time is told to nobody else.
+        assert_eq!(send(&state, &tid, "two", Some("a-2")).await, Ok(false));
+        assert_eq!(settled(&mut events, "a-2"), [] as [Value; 0]);
         end(&state).await;
     }
 

@@ -67,6 +67,8 @@ class World {
   believed: string | undefined;
   /** The runs that got the words from another page. */
   elsewhere = new Set<string>();
+  /** What the kernel tells of a write whose sender had been told that nobody knows, or had gone: any time after that. */
+  told: { text: string; number: string; run?: string; of?: { known: Kind[] }; at: number; answer: Answer }[] = [];
   /** An answer has just said that the run at work has the words. */
   confirmed = false;
 
@@ -105,10 +107,12 @@ class World {
 
   close(request: Request, answer: Answer = request.answer!) {
     this.open = this.open.filter((r) => r !== request);
-    this.numbers.find((n) => n.number === request.number)?.known.push(answer.ok && request.run !== (this.away && answer.ok.thread.memberRun !== request.run ? undefined : this.believed) ? 'earlier' : answer.kind);
+    const of = this.numbers.find((n) => n.number === request.number);
+    of?.known.push(answer.ok && request.run !== (this.away && answer.ok.thread.memberRun !== request.run ? undefined : this.believed) ? 'earlier' : answer.kind);
     const now = answer.ok ? answer.ok.thread.memberRun : answer.now;
     if (request.text === WORDS && answer.ok && request.run === this.believed && now === request.run) this.confirmed = true;
     if (this.believed === request.run && (answer.ok || now)) this.believed = now;
+    if (answer.kind === 'unknown' && request.answer) this.told.push({ ...request, of, at: (of?.known.length ?? 0) - 1, answer: request.answer });
     request.done(answer);
   }
 }
@@ -179,6 +183,20 @@ const EVENTS: Record<string, Event> = {
     world.work(r);
     world.close(r, { error: refused('THREAD_INPUT_WRITING', '成员还没有把这条收下，写入还没结束'), kind: 'unknown' });
   } },
+  '还在写，最后没写进去': { can: () => world.alive && world.open.some((r) => !r.answer && r.run === world.atWork && !world.typed.has(r.number)), does: () => {
+    const r = world.open.find((one) => !one.answer && one.run === world.atWork && !world.typed.has(one.number))!;
+    r.answer = { error: refused('THREAD_NOT_RECEIVING', '成员的输入通道已经关闭，这条没有送到'), kind: 'not' };
+    world.close(r, { error: refused('THREAD_INPUT_WRITING', '成员还没有把这条收下，写入还没结束'), kind: 'unknown' });
+  } },
+  事后说了: { can: () => world.told.length > 0, does: () => {
+    const { text, number, run, of, at, answer } = world.told.shift()!;
+    // Of a number that is known to be there it says nothing new.
+    if (of) of.known[at] = of.known.includes('ok') ? 'ok' : answer.ok && run !== world.believed ? 'earlier' : answer.kind;
+    if (text === WORDS && answer.ok && !world.away && run === world.believed) world.confirmed = true;
+    const { code, serverMessage } = (answer.error ?? {}) as { code?: string; serverMessage?: string };
+    const outcome = answer.ok ? 'handed-over' : answer.kind === 'unread' ? 'unconfirmed' : 'not-typed';
+    useOfficeStore.getState().handleWsEvent({ type: 'THREAD_INPUT_SETTLED', sessionId: 's', threadId: 't', inputId: number, outcome, ...(answer.ok ? {} : { code, error: serverMessage }) });
+  } },
   成员结束: { can: () => world.alive, does: () => { world.ends(); world.tell(); } },
   成员换进程: { can: () => true, does: () => { world.ends(); world.next(); } },
   '换了进程，页面还不知道': { can: () => true, does: () => { world.ends(); world.next(false); } },
@@ -189,7 +207,7 @@ const EVENTS: Record<string, Event> = {
   知道了: { can: () => world.shown && notes().length > 0, does: () => { dismissNote(KEY, 'note'); dismissNote(KEY, 'earlier'); } },
   刷新页面: { can: () => world.numbers.length > 0 && !world.away, does: () => {
     for (const r of world.open) world.work(r);
-    [world.open, world.numbers] = [[], []];
+    [world.open, world.numbers, world.told] = [[], [], []];
     useInjectionDrafts.setState({}, true);
     useOfficeStore.setState({ errorBanner: null, errorDetail: null });
     forgetRuns();
@@ -311,6 +329,7 @@ function whereItStands(): string {
   return JSON.stringify([
     field, last && { number: last.number, run: last.run, known: [...new Set(last.known)].sort() },
     open.map(({ text, number, run: meant, answer }) => ({ text, number, run: meant, answer })),
+    world.told.map(({ text, number, run: meant, answer }) => ({ text, number, run: meant, answer: answer.kind })),
     [...typed].filter(([number]) => lines.has(number) || open.some((o) => o.number === number) || JSON.stringify(field).includes(number))
       .map(([number, t]) => ({ number, unconfirmed: t.unconfirmed })),
     { run }, { run: atWork }, { run: heard() }, { run: world.believed }, world.away, world.elsewhere.has(heard() ?? ''), world.elsewhere.has(run), alive, all > gotBefore, all > 0, (world.got.get(heard() ?? '') ?? 0) > 0, shown, atOnce, errorBanner, errorDetail?.hint,

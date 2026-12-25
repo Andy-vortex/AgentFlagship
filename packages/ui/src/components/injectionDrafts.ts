@@ -9,13 +9,15 @@
 //   types nothing for another run. What is said goes by the run that is at work now, also about what was said before, and by
 //   all that has gone to that run from this page. As long as the page has not been told which run that is (store/memberRuns.ts:
 //   another conversation is open, say), nothing is said about it, and a line that arrived is still taken out of the field;
-// - an answer that comes after all is still taken in: it says what became of that line and touches nothing newer.
+// - an answer that comes after all is still taken in: it says what became of that line and touches nothing newer. So is what
+//   the kernel tells when a write is over of which it could only say that it goes on (store/settledInputs.ts).
 // Every line keeps how each time it was sent ended. What is said about it, what its button and what Enter do is one answer
 // to all of that, given by injectionWords.ts; here it is only carried out. test/injection-model.test.ts goes through what a
 // user, the kernel and the member can do in any order.
 import { create } from 'zustand';
-import type { UiError } from '../api/errors.ts';
+import { describeFailure, kernelHttpError, type UiError } from '../api/errors.ts';
 import { atWork, type AtWork } from '../store/memberRuns.ts';
+import { onSettledInput, type SettledInput } from '../store/settledInputs.ts';
 import { useOfficeStore } from '../store/useOfficeStore.ts';
 import { cameToNothing, inDoubt, injectionWords, isDone, unconfirmed, type Act, type Outcome } from './injectionWords.ts';
 
@@ -151,6 +153,8 @@ export function stopWaiting(key: string) {
   stopClock(sending.id);
   shown.get(key)?.before();
   tell(key, sending, { result: 'unknown', error: null }, true);
+  const since = settled.get(sending.line);
+  if (since) takeIn(key, since);
 }
 
 let ids = 0;
@@ -208,12 +212,44 @@ export async function sendInjection(key: string, threadId: string, asked?: Act) 
     injectionClock.after(ANSWER_LIMIT_MS, () => { if (now(key).sending?.id === id) stopWaiting(key); }),
   ]);
   unanswered.add(id);
+  settled.delete(number);
   let why: UiError | null = null;
   const taken = await useOfficeStore.getState().interveneThread(threadId, { action: 'input', input: text, inputId: one.line, memberRun: one.run ?? undefined }, (failure) => { why = failure; return true; });
   stopClock(id);
   unanswered.delete(id);
+  const since = settled.get(one.line);
+  // It was told while this answer, which knows less, was on its way.
+  if (!taken && since && (why as UiError | null)?.unsure && takeIn(key, since, true)) return;
   if (why && !(why as UiError).unsure) change(key, { went: now(key).went.filter((w) => w.id !== id) });
   settle(key, one, taken ? null : why);
+  // Or it was about an earlier time.
+  if (since) takeIn(key, since);
+}
+
+/** What the kernel told of a number while the field waited for the answer about it. */
+const settled = new Map<string, SettledInput>();
+onSettledInput((event) => {
+  const key = Object.entries(useInjectionDrafts.getState()).find(([, { lines }]) => lines.some((l) => l.past.some((a) => a.line === event.inputId)))?.[0];
+  if (!key) return;
+  if (!takeIn(key, event) && now(key).sending?.line === event.inputId) settled.set(event.inputId, event);
+});
+
+/** A late answer about the number, for the latest time of which nobody knows. False: it adds nothing to what is known or still to come. */
+function takeIn(key: string, { inputId, outcome, code, error }: SettledInput, answered = false): boolean {
+  const held = now(key).lines.find((l) => l.past.some((a) => a.line === inputId));
+  const times = held?.past.filter((a) => a.line === inputId) ?? [];
+  const last = [...times].reverse().find((a) => a.result === 'unknown' || a.result === 'waiting');
+  if (!held || !last || times.some((a) => a.result === 'arrived')) return false;
+  const one: Sent = { id: last.id, line: inputId, run: last.run, text: held.text };
+  if (outcome === 'handed-over') { settle(key, one, null); return true; }
+  // The answer that the field waits for tells it, or this is taken in then.
+  if ((!answered && now(key).sending?.line === inputId) || times.some(unconfirmed)) return false;
+  // Said of one time only: where nobody knows of another one, the number stays open, and safe to send again.
+  if (outcome === 'not-typed' && times.some((a) => a !== last && (a.result === 'unknown' || a.result === 'waiting'))) return false;
+  const why = describeFailure('inject', kernelHttpError(409, { code, error }, ''));
+  if (!why.unsure) change(key, { went: now(key).went.filter((w) => w.id !== one.id) });
+  settle(key, one, why);
+  return true;
 }
 
 const isSame = (a: Act, b: Act | null) => a.how === b?.how && (a.how !== 'again' || a.line === (b as typeof a).line);
@@ -224,6 +260,10 @@ function settle(key: string, one: Sent, why: UiError | null) {
   const held = lineOf(draft, one.id);
   // Written once more since, or nothing was left to be said of it.
   if (!held) return;
+  // The kernel has told more of it already than this answer does.
+  if (!waited && why?.unsure && held.past.some((a) => a.id === one.id && (a.result === 'arrived' || a.result === 'not'))) {
+    return change(key, { lines: draft.lines.filter((l) => l !== held || isWaiting(l) || !isThere(l, runNow(threadOf(key)))) });
+  }
   // Another time that it was sent has already said that the run at work has it. The field that waits is given back below.
   if (!waited && isThere(held, runNow(threadOf(key)))) {
     const line = taught(held, one, { result: why ? (why.unsure ? 'unknown' : 'not') : 'arrived', error: why });

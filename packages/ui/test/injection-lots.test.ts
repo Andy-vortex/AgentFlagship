@@ -51,7 +51,14 @@ const tell = () => { if (away) return; for (const [id, m] of Object.entries(memb
 let away = false, elsewhere = new Set<string>(); const believed: Record<string, string | undefined> = {};
 /** What is known of a line that is there goes by the run that the page knew, and by what the answer says of it. */
 function learn(r: Req, a: any) { const known = believed[r.thread], now = a.ok ? a.ok.thread.memberRun : a.now; if (known === r.run && (a.ok || a.now)) believed[r.thread] = now; return a.ok && (known !== r.run || (away && now !== r.run)) ? 'earlier' : a.k; }
-function close(r: Req, a?: any) { open = open.filter((o) => o !== r); a ??= r.ans; book(r.key, r.text).find((n) => n.number === r.number)?.known.push(learn(r, a)); r.done(a); }
+/** What the kernel may tell every page after an answer that knew less, or was lost. */
+let written: { r: Req; of: Num; at: number }[] = [];
+function close(r: Req, a?: any) { open = open.filter((o) => o !== r); a ??= r.ans; const of = book(r.key, r.text).find((n) => n.number === r.number); of?.known.push(learn(r, a)); if (a.k === 'unknown' && r.ans && of) written.push({ r, of, at: of.known.length - 1 }); r.done(a); }
+function tellAll({ r, of, at }: typeof written[number]) {
+  written = written.filter((t) => t.r !== r); of.known[at] = of.known.includes('ok') ? 'ok' : r.ans.ok && r.run !== believed[r.thread] ? 'earlier' : r.ans.k;
+  const outcome = r.ans.ok ? 'handed-over' : r.ans.k === 'unread' ? 'unconfirmed' : 'not-typed', { code, serverMessage: error } = r.ans.error ?? {};
+  useOfficeStore.getState().handleWsEvent({ type: 'THREAD_INPUT_SETTLED', sessionId: 's', threadId: r.thread, inputId: r.number, outcome, ...(r.ans.ok ? {} : { code, error }) });
+}
 let from = ''; let broken: string[] = []; const holds = (ok: boolean, why: string) => { if (!ok) broken.push(why); };
 apiClient.interveneThread = (thread: string, { input, inputId, memberRun }: any) => new Promise((ok, no) => {
   const nums = book(from, input); const last = nums.at(-1);
@@ -102,6 +109,7 @@ function events(): [string, () => void][] {
       e.push([`500 ${i}`, () => close(r, { error: http(500, '', 'boom'), k: 'not' })]);
     }
   });
+  if (written.length) e.push(['事后说了', () => tellAll(written[0])], ['后写完的先说', () => tellAll(written.at(-1)!)]);
   for (const t of ['a', 'b']) {
     const m = members[t]; const last = () => { for (const r of open) if (r.thread === t && m.alive) work(r, true); };
     if (m.alive) e.push([`${t} 结束`, () => { last(); m.alive = false; tell(); }]);
@@ -112,7 +120,7 @@ function events(): [string, () => void][] {
   e.push(away ? ['回到会话', () => { away = false; tell(); useOfficeStore.setState({ errorBanner: null }); for (const k of PLACES) hide[k] = D.showInjection(k, { sent() {}, before() {} }); }]
     : ['去别的会话', () => { away = true; for (const k of PLACES) { hide[k]?.(); hide[k] = null; } useOfficeStore.setState({ threads: [], errorBanner: null }); }]);
   if (members.a.alive && rnd() < 0.3) e.push(['别的标签页发', () => { for (const t of TEXTS) elsewhere.add(`${members.a.run} ${t}`); }]);
-  if (!away && rnd() < 0.1) e.push(['刷新', () => { D.useInjectionDrafts.setState({}, true); useOfficeStore.setState({ errorBanner: null, errorDetail: null }); books.clear(); open = []; stale = null; }]);
+  if (!away && rnd() < 0.1) e.push(['刷新', () => { D.useInjectionDrafts.setState({}, true); useOfficeStore.setState({ errorBanner: null, errorDetail: null }); books.clear(); open = []; written = []; stale = null; }]);
   return e;
 }
 function check() {
@@ -136,7 +144,7 @@ test('several members and places at once, by lot: what the page does and says is
   let steps = 0, bad = 0; const kinds = new Map<string, number>(), told = new Map<string, string>();
   for (let round = 0; round < ROUNDS; round++) {
     for (const k of PLACES) hide?.[k]?.();
-    members = { a: newMember(), b: newMember() }; open = []; books = new Map(); stale = null; trail = []; away = false; elsewhere = new Set(); forgetRuns(); tell(); broken = []; act = { anew: false }; hide = {} as any;
+    members = { a: newMember(), b: newMember() }; open = []; written = []; books = new Map(); stale = null; trail = []; away = false; elsewhere = new Set(); forgetRuns(); tell(); broken = []; act = { anew: false }; hide = {} as any;
     D.useInjectionDrafts.setState({}, true); useOfficeStore.setState({ errorBanner: null, errorDetail: null });
     // Half of them with one place only: more happens to the same words.
     const only = round % 2 ? 'q' : ''; for (const k of PLACES) hide[k] = D.showInjection(k, { sent() {}, before() {} });
@@ -151,5 +159,5 @@ test('several members and places at once, by lot: what the page does and says is
   }
   console.log(`rounds ${ROUNDS} steps ${steps} violations ${bad} kinds ${JSON.stringify([...kinds])}`);
   assert.deepEqual([bad, ...[...told].map(([m, t]) => `${m} || ${t}`)], [0]);
-  for (const kind of ['退回重派', '内核重启', '换进程', '太忙', '500 ', '知道了', '刷新', '按钮again', '按钮anew', '去别的会话', '回到会话', '别的标签页发']) assert.ok(kinds.has(kind), `${kind} happened`);
+  for (const kind of ['退回重派', '内核重启', '换进程', '太忙', '500 ', '知道了', '刷新', '按钮again', '按钮anew', '去别的会话', '回到会话', '别的标签页发', '事后说了', '后写完的先说']) assert.ok(kinds.has(kind), `${kind} happened`);
 });
