@@ -17,6 +17,7 @@ import { handParts, mergeParts, modelPart, ornamentParts, wearableParts, type Pa
 import { farHandParts, farOrnamentParts, farWearableParts } from './farShapes.ts';
 import { SKULL_Y, type HeadCover } from './hiddenPieces.ts';
 import { DESK_TOP } from './instancing.ts';
+import { wornMaterial } from './materials.ts';
 import { cutMesh } from './meshCuts.ts';
 import type { ModelCache } from './modelCache.ts';
 import { dressBody } from './palette.ts';
@@ -29,7 +30,7 @@ let sharedMaterial: { material: THREE.MeshStandardMaterial; users: number } | nu
 
 function acquireMaterial(): THREE.MeshStandardMaterial {
   if (!sharedMaterial) {
-    sharedMaterial = { material: new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.62, metalness: 0 }), users: 0 };
+    sharedMaterial = { material: wornMaterial(), users: 0 };
     sharedMaterial.material.name = 'ao-accessory';
   }
   sharedMaterial.users += 1;

@@ -21,6 +21,8 @@ import { Facilities } from './Facilities';
 import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
 import { gearInOffices } from './officeGear.ts';
 import { DecorLayer } from './DecorLayer';
+import { lightMaterial, pictureMaterial, setSurface, whiteCorners } from './materials.ts';
+import { OneThing, useDisposed } from './OneThing';
 import { FLOOR_PX, paintFloor } from './decorPaint.ts';
 import { roomPalette, shellMeshTint, themedScreenLook, type RoomPalette, type RoomTheme } from './palette.ts';
 
@@ -105,12 +107,12 @@ function drawFloor(ctx: CanvasRenderingContext2D, s: number, palette: Readonly<R
 /** Soft shadow under the floating slab, from a radial gradient. */
 function FloatShadow({ plan }: { plan: RoomPlan }) {
   const texture = useCanvasTexture(drawFloatShadow, 128);
-  return (
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0.15, -SLAB_T - 0.3, 0.25]} renderOrder={-1}>
-      <planeGeometry args={[plan.halfW * 2 + 2.4, plan.halfD * 2 + 2.4]} />
-      <meshBasicMaterial map={texture} transparent depthWrite={false} />
-    </mesh>
-  );
+  const { halfW, halfD } = plan;
+  const geometry = useMemo(() => whiteCorners(new THREE.PlaneGeometry(halfW * 2 + 2.4, halfD * 2 + 2.4)), [halfW, halfD]);
+  const material = useMemo(() => lightMaterial('over', texture), [texture]);
+  useDisposed(geometry);
+  useDisposed(material);
+  return <mesh geometry={geometry} material={material} rotation={[-Math.PI / 2, 0, 0]} position={[0.15, -SLAB_T - 0.3, 0.25]} renderOrder={-1} />;
 }
 
 /** Repeat a texture over a surface (one tile is 1.6 x 1.6 room units on the floor). */
@@ -138,8 +140,8 @@ function Floor({ plan, footprint, palette, decor, theme }: { plan: OfficePlan; f
     return { canvas: c, texture: t };
   }, [size]);
   useEffect(() => () => texture.dispose(), [texture]);
-  const multiGeometry = useMemo(() => {
-    if (!multi) return null;
+  const geometry = useMemo(() => {
+    if (!multi) return whiteCorners(new THREE.PlaneGeometry(w, d));
     const positions: number[] = [];
     const normals: number[] = [];
     const uvs: number[] = [];
@@ -166,9 +168,15 @@ function Floor({ plan, footprint, palette, decor, theme }: { plan: OfficePlan; f
     g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     g.setIndex(indices);
-    return g;
-  }, [multi, footprint, plan.origin.x, plan.origin.z]);
-  useEffect(() => () => multiGeometry?.dispose(), [multiGeometry]);
+    return whiteCorners(g);
+  }, [multi, footprint, plan.origin.x, plan.origin.z, w, d]);
+  useDisposed(geometry);
+  const material = useMemo(() => pictureMaterial(texture, 1), [texture]);
+  useDisposed(material);
+  useLayoutEffect(() => {
+    setSurface(material, { roughness });
+    invalidate();
+  }, [material, roughness, invalidate]);
   useLayoutEffect(() => {
     const ctx = canvas.getContext('2d');
     if (ctx && decor) paintFloor(ctx, canvas.width, decor, floorShades(decor, theme));
@@ -176,19 +184,7 @@ function Floor({ plan, footprint, palette, decor, theme }: { plan: OfficePlan; f
     tileTexture(texture, multi ? 1 : w / 1.6, multi ? 1 : d / 1.6);
     invalidate();
   }, [canvas, texture, palette, decor, theme, multi, w, d, invalidate]);
-  if (multiGeometry) {
-    return (
-      <mesh geometry={multiGeometry} receiveShadow>
-        <meshStandardMaterial map={texture} roughness={roughness} />
-      </mesh>
-    );
-  }
-  return (
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-      <planeGeometry args={[w, d]} />
-      <meshStandardMaterial map={texture} roughness={roughness} />
-    </mesh>
-  );
+  return <OneThing geometry={geometry} material={material} rotation={[multi ? 0 : -Math.PI / 2, 0, 0]} receiveShadow />;
 }
 
 export function Room({ plan, decor, sky, particles, desks, light, waitingCount, pieces, gear, offices, theme = 'light', doorOpen = false, doorStill = false }: RoomProps) {

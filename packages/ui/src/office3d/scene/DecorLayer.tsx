@@ -12,6 +12,8 @@ import type { RoomDressing } from '../logic/roomDressing.ts';
 import { WALL_H, WALL_T } from './instancing.ts';
 import { PANE_PX, WALL_PX, paintView, paintWall, type Paint } from './decorPaint.ts';
 import { fallBatch, fixtureGeometry, wallGeometry } from './decorParts.ts';
+import { lightMaterial, litBothSides, pictureMaterial, setLight, setSurface, whiteCorners } from './materials.ts';
+import { OneThing, useDisposed } from './OneThing';
 import type { RoomTheme } from './palette.ts';
 import { useSceneRuntime } from './sceneContext';
 
@@ -58,13 +60,17 @@ export function useWindowView(windows: number, scene: WindowScene, sky: SkyState
 function WallPicture({ decor, faces, theme }: { decor: WallDecor; faces: readonly WallFace[]; theme: RoomTheme }) {
   const paint = useMemo(() => (c: Paint) => paintWall(c, WALL_PX.width, WALL_PX.height, decor), [decor]);
   const texture = usePainted(WALL_PX.width, WALL_PX.height, true, paint);
-  const geometry = useMemo(() => wallGeometry(faces, WALL_H), [faces]);
-  useEffect(() => () => geometry.dispose(), [geometry]);
-  return (
-    <mesh geometry={geometry} receiveShadow name="decor-wall">
-      <meshStandardMaterial map={texture} color={wallTint(decor, theme)} roughness={0.95} />
-    </mesh>
-  );
+  const geometry = useMemo(() => whiteCorners(wallGeometry(faces, WALL_H)), [faces]);
+  const material = useMemo(() => pictureMaterial(texture, 0.95), [texture]);
+  useDisposed(geometry);
+  useDisposed(material);
+  const invalidate = useThree(s => s.invalidate);
+  const color = wallTint(decor, theme);
+  useLayoutEffect(() => {
+    setSurface(material, { color });
+    invalidate();
+  }, [material, color, invalidate]);
+  return <OneThing geometry={geometry} material={material} receiveShadow name="decor-wall" />;
 }
 
 const paintHalo = (c: Paint) => {
@@ -85,19 +91,23 @@ function Fixture({ decor, faces, windows, lamps, theme }: { decor: LightDecor; f
     parts?.halo?.dispose();
   }, [parts]);
   const halo = usePainted(64, 64, false, paintHalo);
-  if (!parts) return null;
+  const made = useMemo(() => ({ solid: litBothSides(0.7), glow: lightMaterial('solid'), halo: lightMaterial('added', halo) }), [halo]);
+  useEffect(() => () => {
+    for (const m of Object.values(made)) m.dispose();
+  }, [made]);
+  const invalidate = useThree(s => s.invalidate);
   const glow = fixtureGlow(lamps, theme);
+  useLayoutEffect(() => {
+    setLight(made.glow, { color: [glow, glow, glow] });
+    setLight(made.halo, { opacity: (theme === 'dark' ? 0.5 : 0.62) * lamps });
+    invalidate();
+  }, [made, glow, theme, lamps, invalidate]);
+  if (!parts) return null;
   return (
     <group name="decor-light">
-      {parts.solid && <mesh geometry={parts.solid}><meshStandardMaterial vertexColors roughness={0.7} side={THREE.DoubleSide} /></mesh>}
-      {parts.glow && <mesh geometry={parts.glow}><meshBasicMaterial vertexColors color={[glow, glow, glow]} /></mesh>}
-      {/* Light is only added, and the canvas stays as see-through as it was: over the page a halo never turns into a pale disc. */}
-      {parts.halo && lamps > 0 && (
-        <mesh geometry={parts.halo} renderOrder={2}>
-          <meshBasicMaterial vertexColors map={halo} transparent opacity={(theme === 'dark' ? 0.5 : 0.62) * lamps} depthWrite={false}
-            blending={THREE.CustomBlending} blendSrc={THREE.SrcAlphaFactor} blendDst={THREE.OneFactor} blendSrcAlpha={THREE.ZeroFactor} blendDstAlpha={THREE.OneFactor} />
-        </mesh>
-      )}
+      {parts.solid && <mesh geometry={parts.solid} material={made.solid} />}
+      {parts.glow && <mesh geometry={parts.glow} material={made.glow} />}
+      {parts.halo && lamps > 0 && <mesh geometry={parts.halo} material={made.halo} renderOrder={2} />}
     </group>
   );
 }
