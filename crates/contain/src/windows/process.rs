@@ -142,15 +142,43 @@ impl Process {
         super::toolhelp::resume_threads_of(self.pid()).map(drop)
     }
 
+    /// Stops every thread of the process (`NtSuspendProcess`, exported by `ntdll` like
+    /// `NtResumeProcess`). `false`: it has exited or is exiting. Needs `PROCESS_SUSPEND_RESUME`.
+    pub(crate) fn suspend_once(&self) -> io::Result<bool> {
+        // SAFETY: the handle is open and owned by `self`. Without the right, or for a process that is
+        // exiting, the call only returns an error status; it has no other memory effects.
+        self.suspend_result("NtSuspendProcess", unsafe { NtSuspendProcess(self.raw()) })
+    }
+
+    /// Takes back one [`Process::suspend_once`]. A process that has exited meanwhile is no error.
+    pub(crate) fn resume_once(&self) -> io::Result<()> {
+        // SAFETY: as in `suspend_once`.
+        self.suspend_result("NtResumeProcess", unsafe { NtResumeProcess(self.raw()) }).map(drop)
+    }
+
+    fn suspend_result(&self, call: &str, status: i32) -> io::Result<bool> {
+        if status >= 0 {
+            return Ok(true);
+        }
+        if status == STATUS_PROCESS_IS_TERMINATING || !self.is_running() {
+            return Ok(false);
+        }
+        Err(io::Error::other(format!("{call} failed for process {}: 0x{status:08X}", self.pid())))
+    }
+
     pub(crate) fn raw(&self) -> HANDLE {
         self.handle.as_raw_handle()
     }
 }
 
+const STATUS_PROCESS_IS_TERMINATING: i32 = 0xC000_010A_u32 as i32;
+
 #[link(name = "ntdll")]
 unsafe extern "system" {
     /// `NTSTATUS NtResumeProcess(HANDLE ProcessHandle)`; a status `>= 0` is success.
     fn NtResumeProcess(process: HANDLE) -> i32;
+    /// `NTSTATUS NtSuspendProcess(HANDLE ProcessHandle)`; a status `>= 0` is success.
+    fn NtSuspendProcess(process: HANDLE) -> i32;
 }
 
 impl AsHandle for Process {

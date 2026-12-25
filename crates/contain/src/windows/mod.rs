@@ -11,6 +11,7 @@
 //!   [`Process::from_raw_pinned`] (`Child::as_raw_handle`, `Child::process_id`) and
 //!   [`Job::assign`] it right away; the shim ([`crate::shim_windows`]) starts the CLI only once
 //!   it sees itself alone in a kill-on-close Job.
+//! - **Pause and resume of a worker**: [`Job::suspend_all`], [`Suspended::resume`].
 //! - **Quarantine and reclaim** (K6): [`probe_folder`].
 //! - If assigning fails: [`degraded::kill_tree`] (log a warning, report `degraded`).
 //! - **Kernel start**: [`harden_current_process`] (through [`crate::harden_current_process`]) so
@@ -29,7 +30,7 @@ pub mod toolhelp;
 
 pub use harden::{USER_RIGHTS, harden_current_process, hardening_outcome};
 pub(crate) use job::own_job_is_ours_alone;
-pub use job::{Job, TERMINATED_EXIT_CODE};
+pub use job::{Job, Suspended, TERMINATED_EXIT_CODE};
 pub use occupancy::probe_folder;
 pub use process::Process;
 pub(crate) use sys::check;

@@ -213,6 +213,9 @@ mod unix {
         shim.serve()
     }
 
+    /// How often a pause looks again for members that were started meanwhile.
+    const STOP_ROUNDS: usize = 64;
+
     fn cli_exited(exit: ExitInfo) -> ShimMessage {
         ShimMessage::Exited { code: exit.code, signal: exit.signal }
     }
@@ -389,7 +392,23 @@ mod unix {
         }
 
         fn signal_tree(&self, signal: Signal) -> (u32, u32) {
-            signal_all(&self.subtree().0, signal)
+            if !matches!(signal, Signal::Stop) {
+                return signal_all(&self.subtree().0, signal);
+            }
+            // A member may fork while the others are being stopped; a stopped one cannot. So look
+            // again until there is nobody new.
+            let mut seen = std::collections::HashSet::new();
+            let (mut signalled, mut failed) = (0, 0);
+            for _ in 0..STOP_ROUNDS {
+                let new: Vec<Identity> = self.subtree().0.into_iter().filter(|id| seen.insert(*id)).collect();
+                if new.is_empty() {
+                    return (signalled, failed);
+                }
+                let (ok, not) = signal_all(&new, signal);
+                signalled += ok;
+                failed += not;
+            }
+            (signalled, failed + 1)
         }
 
         /// Reaps every exited child. Returns whether the CLI's exit was seen just now.

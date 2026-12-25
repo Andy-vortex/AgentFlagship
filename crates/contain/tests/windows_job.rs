@@ -242,6 +242,60 @@ fn closing_the_last_job_handle_kills_every_member() {
     child.wait().unwrap();
 }
 
+fn grown(file: &std::path::Path) -> u64 {
+    fs::metadata(file).map_or(0, |m| m.len())
+}
+
+/// One member writes; another keeps starting processes that write, so that the members change while they
+/// are being stopped. Both stand still while a process outside the Job goes on.
+#[test]
+fn a_suspended_job_stands_still_with_what_it_was_just_starting_until_resumed_and_ends_when_closed() {
+    let scratch = Scratch::new("suspend");
+    let [writes, starts, outside] = ["writes", "starts", "outside"].map(|name| scratch.0.join(name));
+    let write = |file: &std::path::Path| format!("for /l %i in (1,0,2) do @(echo.>>\"{}\" & ping -n 1 127.0.0.1 >nul)", file.display());
+    let start = |file: &std::path::Path| format!("for /l %i in (1,0,2) do @cmd /d /c echo.^>^>\"{}\"", file.display());
+    let job = Job::new().unwrap();
+    let mut inside = [spawn_cmd(&write(&writes), CREATE_SUSPENDED), spawn_cmd(&start(&starts), CREATE_SUSPENDED)];
+    for child in &inside {
+        job.adopt_suspended(&pinned(child)).unwrap();
+    }
+    // A Job of its own only ends it with the test.
+    let other_job = Job::new().unwrap();
+    let mut other = spawn_cmd(&write(&outside), CREATE_SUSPENDED);
+    other_job.adopt_suspended(&pinned(&other)).unwrap();
+    let goes_on = |n: u64| {
+        let from = grown(&outside);
+        assert!(until(LIMIT, || grown(&outside) >= from + n), "the process outside stands still");
+    };
+    assert!(until(LIMIT, || grown(&writes) > 0 && grown(&starts) > 0), "both write");
+
+    for _ in 0..10 {
+        let mut held = job.suspend_all().expect("suspend every member");
+        assert!(held.pids().len() >= 2, "{:?}", member_names(&job));
+        goes_on(2);
+        let at = (grown(&writes), grown(&starts));
+        goes_on(20);
+        assert_eq!((grown(&writes), grown(&starts)), at, "{:?}", member_names(&job));
+        held.resume().expect("resume every member");
+        assert!(held.pids().is_empty());
+        assert!(until(LIMIT, || grown(&writes) > at.0 && grown(&starts) > at.1), "both go on");
+    }
+
+    // What a kernel that is killed leaves behind: its Job closes while the members are suspended.
+    let held = job.suspend_all().unwrap();
+    let members: Vec<Process> = held.pids().into_iter().filter_map(|pid| Process::open(pid).ok()).collect();
+    assert!(members.len() >= 2);
+    drop(job);
+    for member in &members {
+        assert!(member.wait(LIMIT), "suspended member {} ends on close", member.pid());
+    }
+    for child in &mut inside {
+        child.wait().unwrap();
+    }
+    other_job.terminate(1).unwrap();
+    other.wait().unwrap();
+}
+
 /// More members than the first buffer of the process id list holds (64).
 #[test]
 fn the_process_id_list_grows_past_its_first_buffer() {

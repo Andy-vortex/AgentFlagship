@@ -14,14 +14,14 @@ use std::ptr;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, HANDLE};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOBOBJECTINFOCLASS, JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, PROCESS_SUSPEND_RESUME};
 
 use super::process::Process;
 use super::sys::{check, owned};
@@ -29,6 +29,38 @@ use crate::common::{HowFound, Member, Pid};
 
 /// The exit code members get when [`Job::terminate`] is used by the containment code.
 pub const TERMINATED_EXIT_CODE: u32 = 1;
+
+/// How often [`Job::suspend_all`] lists the members again before it gives up on a Job that keeps
+/// starting processes faster than they can be stopped.
+const SUSPEND_ROUNDS: usize = 64;
+
+/// The members [`Job::suspend_all`] stopped. Each is pinned and was stopped once, so that
+/// [`Suspended::resume`] resumes it once: Windows counts suspensions per thread. Dropping this
+/// resumes nothing; ending the Job ends suspended members like any other.
+#[derive(Debug, Default)]
+pub struct Suspended {
+    members: Vec<Process>,
+}
+
+impl Suspended {
+    /// Lets every member run again. On error the ones that could not be resumed are kept, for
+    /// another call.
+    pub fn resume(&mut self) -> io::Result<()> {
+        let mut failed = None;
+        self.members.retain(|process| match process.resume_once() {
+            Ok(()) => false,
+            Err(error) => {
+                failed = Some(error);
+                true
+            }
+        });
+        failed.map_or(Ok(()), Err)
+    }
+
+    pub fn pids(&self) -> Vec<Pid> {
+        self.members.iter().map(Process::pid).collect()
+    }
+}
 
 /// A Job Object handle owned by this process. Dropping it closes the handle; if it was the last
 /// one, every process still in the Job (and its child Jobs) is ended.
@@ -93,6 +125,50 @@ impl Job {
         check(unsafe { TerminateJobObject(self.raw(), exit_code) })
     }
 
+    /// Stops every process in the Job and its child Jobs from running (`NtSuspendProcess`), until
+    /// [`Suspended::resume`]. Windows has no documented call that does this for a whole Job.
+    ///
+    /// A member may start others while the first ones are being stopped, so the list is read again
+    /// until it names nobody new: a stopped process starts nothing. All or nothing: if one member
+    /// cannot be stopped, the others are resumed and this fails.
+    pub fn suspend_all(&self) -> io::Result<Suspended> {
+        self.suspend_rounds(|| {})
+    }
+
+    /// `between` runs after each reading of the list (for the test of what starts just then).
+    fn suspend_rounds(&self, mut between: impl FnMut()) -> io::Result<Suspended> {
+        let mut held = Suspended::default();
+        for _ in 0..SUSPEND_ROUNDS {
+            match self.suspend_new(&mut held) {
+                Ok(0) => return Ok(held),
+                Ok(_) => between(),
+                Err(error) => return Err(undo(held, error)),
+            }
+        }
+        Err(undo(held, io::Error::other("the Job kept starting processes")))
+    }
+
+    /// Stops the members `held` does not have yet; how many those were.
+    fn suspend_new(&self, held: &mut Suspended) -> io::Result<usize> {
+        let before = held.members.len();
+        for pid in self.process_ids()? {
+            if held.members.iter().any(|p| p.pid() == pid) {
+                continue;
+            }
+            let process = match Process::open_limited(pid, PROCESS_SUSPEND_RESUME) {
+                Ok(process) => process,
+                // It has exited since it was listed.
+                Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => continue,
+                Err(error) => return Err(error),
+            };
+            // Asked of the pinned process: the listed id may belong to another one by now.
+            if self.contains(&process)? && process.suspend_once()? {
+                held.members.push(process);
+            }
+        }
+        Ok(held.members.len() - before)
+    }
+
     /// `ActiveProcesses` of the Job's basic accounting: the processes currently in the Job,
     /// child Jobs included.
     pub fn active_processes(&self) -> io::Result<u32> {
@@ -149,6 +225,13 @@ impl Job {
 
     fn raw(&self) -> HANDLE {
         self.handle.as_raw_handle()
+    }
+}
+
+fn undo(mut held: Suspended, error: io::Error) -> io::Error {
+    match held.resume() {
+        Ok(()) => error,
+        Err(left) => io::Error::other(format!("{error}; not every process could be resumed: {left}")),
     }
 }
 
@@ -230,4 +313,41 @@ pub(crate) fn own_job_is_ours_alone() -> bool {
         return false;
     }
     matches!(process_ids(ptr::null_mut()).as_deref(), Ok([only]) if *only == std::process::id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    use std::process::{Child, Command, Stdio};
+
+    fn member_of(job: &Job) -> Child {
+        let mut command = Command::new("cmd.exe");
+        command.args(["/d", "/c", "pause"]).creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        let child = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("cmd.exe");
+        job.adopt_suspended(&Process::from_raw_pinned(child.as_raw_handle(), child.id()).unwrap()).unwrap();
+        child
+    }
+
+    #[test]
+    fn a_member_started_while_the_others_are_being_suspended_is_suspended_too() {
+        let job = Job::new().unwrap();
+        let mut members = vec![member_of(&job)];
+        let held = job
+            .suspend_rounds(|| {
+                if members.len() < 3 {
+                    members.push(member_of(&job));
+                }
+            })
+            .unwrap();
+        assert_eq!(members.len(), 3);
+        for member in &members {
+            assert!(held.pids().contains(&member.id()), "{} of {:?}", member.id(), held.pids());
+        }
+        job.terminate(1).unwrap();
+        for member in &mut members {
+            member.wait().unwrap();
+        }
+    }
 }
