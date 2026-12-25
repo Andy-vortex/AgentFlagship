@@ -6049,6 +6049,8 @@ components:
             - "WORK_INCOMPLETE"
             - "CHECK_PERMISSION"
             - "REVIEW_UNAVAILABLE"
+            - "REVIEW_NOT_PERMITTED"
+            - "REVIEW_RANK"
             - "MISSING_DEPENDENCY"
             - "INCOMPLETE_DIFF"
             - "INSUFFICIENT_EVIDENCE"

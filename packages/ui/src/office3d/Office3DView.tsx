@@ -516,6 +516,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       data-camera-zone={cameraReport?.focus ?? 'home'}
       data-camera-target={cameraReport ? `${cameraReport.x},${cameraReport.z}` : undefined}
       data-camera-distance={cameraReport?.distance}
+      data-camera-view={cameraReport?.view}
       data-office-level={layout.plan.level}
       data-celebrating={confetti ? '' : undefined}
       onPointerDown={() => setPokes(t => t + 1)}
