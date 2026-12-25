@@ -19,7 +19,7 @@ import { describeFailure, kernelHttpError, type UiError } from '../api/errors.ts
 import { atWork, type AtWork } from '../store/memberRuns.ts';
 import { onSettledInput, type SettledInput } from '../store/settledInputs.ts';
 import { useOfficeStore } from '../store/useOfficeStore.ts';
-import { cameToNothing, inDoubt, injectionWords, isDone, unconfirmed, type Act, type Outcome } from './injectionWords.ts';
+import { cameToNothing, inDoubt, injectionWords, isDone, unconfirmed, type Act, type Outcome, type Went } from './injectionWords.ts';
 
 /**
  * How long the field waits for an answer. The kernel gives a line up, and says so, when it could not begin to type it
@@ -62,7 +62,7 @@ export interface InjectionDraft {
   /** Counts how often `note` was said, so that it is read out and shown again. */
   said: number;
   /** What went to the member from here, but for the times that came to nothing. */
-  went: { id: number; run: string | null; text: string }[];
+  went: (Went & { id: number; text: string })[];
 }
 
 const EMPTY: InjectionDraft = { text: '', sending: null, slow: false, note: null, earlier: null, lines: [], taken: 0, said: 0, went: [] };
@@ -91,23 +91,22 @@ function stopClock(id: number) {
 const runNow = (thread: string) => atWork(useOfficeStore.getState().threads, thread);
 const threadOf = (key: string) => key.slice(key.indexOf(':') + 1);
 
-/** Whether these words may be at the run that is at work, or on their way to it, from any place. */
-function goneTo(thread: string, text: string) {
-  const now = runNow(thread);
-  return now.sure && now.run !== null && Object.entries(useInjectionDrafts.getState()).some(([key, { went }]) => threadOf(key) === thread && went.some((w) => w.run === now.run && w.text === text));
-}
+/** Where these words have gone, or may have, from any place: every number once. */
+const goneTo = (thread: string, text: string): Went[] => [...new Map(Object.entries(useInjectionDrafts.getState())
+  .flatMap(([key, { went }]) => (threadOf(key) === thread ? went.filter((w) => w.text === text) : []))
+  .map(({ line, run }) => [line, { line, run }])).values()];
 
 /** The words for a note, wherever they are shown. They change with the run at work and with what goes to it (`useWhatIsSaid`). */
-export const noteWords = (note: Note, taken: number) => injectionWords(note.text, note.past, runNow(note.thread), { late: note.late, newer: taken > note.id, gone: goneTo(note.thread, note.text) });
+export const noteWords = (note: Note, taken: number) => injectionWords(note.text, note.past, runNow(note.thread), { late: note.late, newer: taken > note.id, went: goneTo(note.thread, note.text) });
 /** For whoever shows notes about this member: shown again when they are to be told in other words. */
 export function useWhatIsSaid(thread: string, notes: (Note | null)[]) {
   useOfficeStore((s) => JSON.stringify(atWork(s.threads, thread)));
-  useInjectionDrafts(() => notes.map((n) => n && goneTo(thread, n.text)).join());
+  useInjectionDrafts(() => JSON.stringify(notes.map((n) => n && goneTo(thread, n.text))));
 }
 
 /** What the bar was last told, by member and place. */
 const inBar = new Map<string, { note: Note; goesBy: string; detail: UiError }>();
-const goesBy = ({ thread, text }: Note) => `${JSON.stringify(runNow(thread))} ${goneTo(thread, text)}`;
+const goesBy = ({ thread, text }: Note) => `${JSON.stringify(runNow(thread))} ${JSON.stringify(goneTo(thread, text))}`;
 /** The bar no longer says what it was told about these words: they go out once more, or more is known now. */
 function takeBack(key: string, text: string) {
   const last = inBar.get(key);
@@ -195,7 +194,7 @@ export async function sendInjection(key: string, threadId: string, asked?: Act) 
   const past = before ? known(before) : [];
   let act: Act | null = { how: 'anew' };
   if (past.length > 0) {
-    const { offer, enter } = injectionWords(text, past, at);
+    const { offer, enter } = injectionWords(text, past, at, { went: goneTo(threadId, text) });
     // What was known when the button was drawn may be over by now.
     act = asked ? (isSame(asked, offer) ? asked : null) : enter;
     if (!act) return say(key, { id: past[past.length - 1].id, thread: threadId, text, past, late: false }, { earlier: draft.earlier?.text === text ? null : draft.earlier });
@@ -206,7 +205,7 @@ export async function sendInjection(key: string, threadId: string, asked?: Act) 
   // A number stays with the run that it was taken for.
   const one: Sent = { id, line: number, run: past.find((o) => o.line === number)?.run ?? (act.how === 'again' ? null : run), text };
   const line: Line = { text, past: [...past, { id, line: number, run: one.run, result: 'waiting', error: null }] };
-  change(key, { sending: one, slow: false, note: null, earlier: null, lines: [...draft.lines.filter((l) => l.text !== text && matters(l)), line], went: [...draft.went, { id, run: one.run, text }] });
+  change(key, { sending: one, slow: false, note: null, earlier: null, lines: [...draft.lines.filter((l) => l.text !== text && matters(l)), line], went: [...draft.went, { id, line: number, run: one.run, text }] });
   timers.set(id, [
     injectionClock.after(SLOW_AFTER_MS, () => { if (now(key).sending?.id === id) change(key, { slow: true }); }),
     injectionClock.after(ANSWER_LIMIT_MS, () => { if (now(key).sending?.id === id) stopWaiting(key); }),

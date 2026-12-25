@@ -73,10 +73,10 @@ test('it is there: only what the run at work has is called there, and only a new
   const words = (now: string | null) => injectionWords('改一下', alone(BEFORE, got), now);
   assert.equal(words(BEFORE).headline, '刚才那条「改一下」已经交到成员手里了，不用重发。');
   assert.deepEqual(words(NOW), {
-    tone: 'arrived', headline: '「改一下」在成员上一次运行时已经送到；从这个页面还没有发到现在这次运行，别处有没有发过这里看不到；要发给它，可以作为新的一句发送。', hint: '', offer: { how: 'anew' }, enter: null,
+    tone: 'arrived', headline: '「改一下」在成员之前一次运行时已经送到；从这个页面还没有发到现在这次运行，别处有没有发过这里看不到；要发给它，可以作为新的一句发送。', hint: '', offer: { how: 'anew' }, enter: null,
   });
-  assert.match(words(null).headline, /^「改一下」在成员上一次运行时已经送到，那次运行已经结束；/);
-  assert.match(injectionWords('改一下', alone(BEFORE, got, outcomes.not[0]), NOW).headline, /^「改一下」在成员上一次运行时已经送到了；/);
+  assert.match(words(null).headline, /^「改一下」在成员之前一次运行时已经送到，那次运行已经结束；/);
+  assert.match(injectionWords('改一下', alone(BEFORE, got, outcomes.not[0]), NOW).headline, /^「改一下」在成员之前一次运行时已经送到了；/);
   for (const past of [1, 2, 3].flatMap(histories).flatMap(filled).flatMap(numbered)) for (const now of [NOW, null]) for (const newer of [false, true]) {
     const { headline } = injectionWords('改一下', past, now, { newer });
     if (/已经交到|不用重发|都在成员手里/.test(headline)) assert.ok(past.some((o) => o.result === 'arrived' && o.run === now), headline);
@@ -86,7 +86,7 @@ test('it is there: only what the run at work has is called there, and only a new
 test('nobody knows whether it arrived, and another run is at work: said so, with a button for that one', () => {
   const [lost, , , unread] = outcomes.unknown;
   const { tone, headline, hint, offer, enter } = injectionWords('改一下', alone(BEFORE, lost), NOW);
-  assert.deepEqual([tone, headline, hint, offer, enter], ['unknown', '成员已经换了一次运行（或程序重启过），还不知道「改一下」有没有送到上一次运行', '要发给现在这次运行，请点「作为新的一句发送」。', { how: 'anew' }, null]);
+  assert.deepEqual([tone, headline, hint, offer, enter], ['unknown', '成员已经换了一次运行（或程序重启过），还不知道「改一下」有没有送到之前一次运行', '要发给现在这次运行，请点「作为新的一句发送」。', { how: 'anew' }, null]);
   // The kernel said so before the page knew: the same way on, and it is not sent by Enter while the first time is open.
   const told = injectionWords('改一下', [lost, outcomes.not[3]].map((o, id) => ({ ...o, id, line: 'n0', run: BEFORE })), BEFORE);
   assert.match(told.headline, /^这一次没有送（成员已经换了一次运行（或程序重启过））；更早那次还不知道「改一下」有没有送到$/);
@@ -111,9 +111,15 @@ test('what may be done comes with the words: "not a second time" only with the n
     if (hint.includes('放心原样再发')) {
       assert.deepEqual([offer, enter], [again, null], why);
       assert.deepEqual([open, there, unread, moved], [true, false, false, false], why);
-      // Under another number they may be there already: then "not a second time" would not be true.
-      const elsewhere = past.some((o) => o.line !== past.at(-1)!.line && o.result !== 'not');
-      assert.match(hint, elsewhere ? /不会因此多收到一遍/ : /不会收到第二遍/, why);
+      assert.match(hint, /不会因此多收到一遍/, why);
+    }
+    // Under another number the same run may have them already: then "not a second time" would not be true.
+    if (now.at(-1)!.result === 'unknown' && offer?.how === 'again') {
+      const twice = (more: { line: string; run: string | null }[]) => !injectionWords('改一下', past, at, { went: more }).hint.includes('放心');
+      const elsewhere = past.some((o) => o.line !== again.line && o.result !== 'not' && o.run === now[0].run);
+      assert.equal(twice([]), elsewhere, why);
+      assert.equal(twice([{ line: 'n9', run: now[0].run }]), true, why);
+      assert.equal(twice([{ line: again.line, run: now[0].run }, { line: 'n9', run: 'r9' }]), elsewhere, why);
     }
     if (open && !there && !unread) assert.deepEqual(offer, moved ? { how: 'anew' } : again, why);
     if ((there && now[0].run !== at) || (unread && !there)) assert.equal(offer?.how, 'anew', why);

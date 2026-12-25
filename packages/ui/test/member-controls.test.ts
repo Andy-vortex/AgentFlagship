@@ -187,7 +187,7 @@ test('what was said about one state of a member goes with that state', async () 
   reply = { status: 409, body: { error: '停不住', code: 'THREAD_NOT_PAUSABLE' } };
   await inspector();
   await user.mouse(tid('member-halt'));
-  assert.match(tid('refusal').textContent, /还在继续/);
+  assert.match(tid('refusal').textContent, /没有全部停住/);
   await told({ paused: true });
   tid('member-paused');
   none('refusal');
@@ -289,8 +289,8 @@ test('a task that the user ended is nowhere called failed', async () => {
 
 test('what was not done is said below the buttons, and nothing is called paused or running for it', async () => {
   for (const [paused, press, code, words] of [
-    [false, 'member-halt', 'THREAD_NOT_PAUSABLE', /^暂停成员失败：这个成员暂停不了：停不住它没有停下，还在继续。/],
-    [true, 'member-halt', 'THREAD_NOT_RESUMED', /^恢复成员失败：这个成员没有恢复：停不住它还停着。/],
+    [false, 'member-halt', 'THREAD_NOT_PAUSABLE', /^暂停成员失败：这个成员暂停不了：停不住它没有全部停住，别当作已经暂停。/],
+    [true, 'member-halt', 'THREAD_NOT_RESUMED', /^恢复成员失败：这个成员没有恢复：停不住它可能还有程序停着。/],
     [false, 'member-halt', 'THREAD_NOT_RUNNING', /^暂停成员失败：停不住看一眼/],
     [false, 'abort', 'TASK_NOT_STOPPABLE', /^中止成员失败：停不住在对话里可以看到/],
   ] as const) {

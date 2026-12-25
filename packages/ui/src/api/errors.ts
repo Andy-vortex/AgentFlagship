@@ -135,15 +135,15 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   // What the user says to a member at work (POST /api/threads/{id}/intervene, action input).
   THREAD_ENDED: { reason: '成员已经结束', claim: '这条没有送到', hint: '需要接着做的话，点上面的「重新规划」，或在对话里告诉主控。' },
   THREAD_NOT_RECEIVING: { reason: '成员现在收不到', claim: '这条没有送到', withServer: true, hint: '等成员开始干活后再发，或在对话里告诉主控。' },
-  THREAD_INPUT_TOO_LATE: { reason: '本地服务太忙，10 秒内没轮到这条', claim: '没有送', hint: '这一次不会再补送，可以放心再发。' },
-  THREAD_INPUT_PENDING: { reason: '前面还有一条没写完，这一次没有打字', hint: '可以放心原样再发一次。' },
-  THREAD_INPUT_WRITING: { reason: '成员没能及时把这一句收完，当时还在往它那边写', hint: '可以放心原样再发一次。' },
+  THREAD_INPUT_TOO_LATE: { reason: '本地服务太忙，10 秒内没轮到这条', claim: '没有送', hint: '这一次不会再补送，要送到就再发一次。' },
+  THREAD_INPUT_PENDING: { reason: '前面还有一条没写完，这一次没有打字', hint: '先看终端里有没有这一句，再决定要不要重发。' },
+  THREAD_INPUT_WRITING: { reason: '成员没能及时把这一句收完，当时还在往它那边写', hint: '先看终端里有没有这一句，再决定要不要重发。' },
   THREAD_RUN_CHANGED: { reason: '成员已经换了一次运行（或程序重启过）', claim: '这一次没有打字', hint: '要发给现在这次运行，请点「作为新的一句发送」。' },
   THREAD_INPUT_UNCONFIRMED: { reason: '成员随即结束了，不确定有没有读到这条', hint: '先看终端里的说明；需要接着做的话，点上面的「重新规划」。' },
   // Pausing, resuming and stopping it (the other actions of the same route).
   THREAD_NOT_RUNNING: { hint: '看一眼它现在的状态，再决定下一步。' },
-  THREAD_NOT_PAUSABLE: { reason: '这个成员暂停不了', withServer: true, hint: '它没有停下，还在继续。不想让它继续，就中止它。' },
-  THREAD_NOT_RESUMED: { reason: '这个成员没有恢复', withServer: true, hint: '它还停着。再点一次「恢复」；还是不行，就中止它再重新规划。' },
+  THREAD_NOT_PAUSABLE: { reason: '这个成员暂停不了', withServer: true, hint: '它没有全部停住，别当作已经暂停。不想让它继续，就中止它。' },
+  THREAD_NOT_RESUMED: { reason: '这个成员没有恢复', withServer: true, hint: '它可能还有程序停着。再点一次「恢复」；还是不行，就中止它再重新规划。' },
   // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },

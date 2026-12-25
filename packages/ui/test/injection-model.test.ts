@@ -32,7 +32,7 @@ const WORDS = '改一下';
 const OTHER = '先写测试';
 const KEY = 'quick:t';
 const refused = (code: string, error: string, more: object = {}) => kernelHttpError(409, { error, code, ...more }, '');
-const PROMISE = /放心原样|不会收到第二遍|不会因此多收到/;
+const PROMISE = /放心|不会收到第二遍|不会因此多收到/;
 
 /** What the page was told of one time: `ok` for the run that it knew to be at work, `earlier` for one before that. */
 type Kind = 'ok' | 'earlier' | 'not' | 'unread' | 'unknown';
@@ -242,6 +242,8 @@ function check() {
       assert.equal(offer?.how, 'again', `no number for: ${hint}`);
       assert.equal(offer.line, last!.number, 'the promise is about another number');
       assert.equal(enter, null, 'Enter sends what nobody knows about');
+      const twice = world.numbers.filter((n) => n.number !== offer.line && n.run === last!.run && (world.typed.has(n.number) || world.open.some((r) => r.number === n.number)));
+      assert.deepEqual(twice, [], `said not to come twice, and it is there under another number: ${hint}`);
     }
     // Under its number nothing more can come of it: the member had it and left, or another run is at work.
     if (last!.known.includes('unread') || (heard() && last!.run !== heard())) assert.notEqual(offer?.how, 'again', `no way on: ${headline}`);
@@ -257,7 +259,7 @@ function check() {
     if (/没有收到/.test(claim)) assert.ok(!sent && !out && !world.elsewhere.has(heard() ?? ''), `the member that is at work has it, or is about to: ${words}`);
     if (/还没有发到/.test(claim)) assert.ok(heard() && !sent && !out, `it went to the run at work from here: ${words}`);
     // A run is called over only when it is.
-    if (/上一次运行时已经送到|那次运行已经结束/.test(claim)) assert.ok([...world.got.keys()].some((run) => run !== world.atWork), `the run that has it is at work: ${words}`);
+    if (/之前一次运行时已经送到|那次运行已经结束/.test(claim)) assert.ok([...world.got.keys()].some((run) => run !== world.atWork), `the run that has it is at work: ${words}`);
     if (/已经换了一次运行/.test(claim)) assert.ok(world.numbers.some((n) => n.run !== world.atWork || n.run !== world.run), `it is still the same run: ${words}`);
     if (world.away) assert.doesNotMatch(words, /那次运行已经结束|没有收到|还没有发到/, 'the page does not see the member');
     if (world.away && /作为新的一句/.test(words)) assert.ok(last!.known.every((k) => k === 'not'), `it may be there: ${words}`);
@@ -441,7 +443,7 @@ test('late answers are told for the run that they are about, whichever comes fir
   for (const order of [['回答到了', '回答到了'], ['后发的先答', '回答到了']]) {
     await follow(['发送', '等到头了', '再发一次', '等到头了', '成员换进程', ...order], true);
     const { headline, offer } = noteWords(notes()[0], draft().taken);
-    assert.match(headline, /^「改一下」在成员上一次运行时已经送到；从这个页面还没有发到现在这次运行，/);
+    assert.match(headline, /^「改一下」在成员之前一次运行时已经送到；从这个页面还没有发到现在这次运行，/);
     assert.deepEqual([offer, draft().text], [{ how: 'anew' }, WORDS]);
   }
   // Said while it was true, and no longer once another run is at work: in the bar, too.
@@ -486,7 +488,7 @@ test('the first answer comes while the same words are on their way to the run at
     await step('等到头了');
     assert.equal(notes().length, 1);
     const { headline, offer } = noteWords(notes()[0], draft().taken);
-    assert.match(headline, /^「改一下」在成员上一次运行时已经送到了；后来这次没等到回音，还不知道有没有送到/);
+    assert.match(headline, /^「改一下」在成员之前一次运行时已经送到了；后来这次没等到回音，还不知道有没有送到/);
     assert.equal(offer.line, world.numbers[1].number);
     if (closed) assert.equal(useOfficeStore.getState().errorBanner, headline);
     await step('回答到了');
@@ -495,7 +497,7 @@ test('the first answer comes while the same words are on their way to the run at
 });
 
 test('the words went to the run at work from the other place: said there and in the bar, and taken back when nothing came of it', async () => {
-  const OF_BOTH = /^「改一下」在成员上一次运行时已经送到，后来也往现在这次运行发过；/;
+  const OF_BOTH = /^「改一下」在成员之前一次运行时已经送到，后来也往现在这次运行发过；/;
   const NOT_HERE = /从这个页面还没有发到现在这次运行/;
   for (const closed of [false, true]) {
     await follow(['发送', '等到头了', '成员换进程', ...(closed ? ['关掉输入处又打开'] : []), '回答到了'], true);
@@ -519,7 +521,7 @@ test('the words went to the run at work from the other place: said there and in 
 test('the answer comes while another conversation is open: the field is empty when the user is back, and Enter sends nothing', async () => {
   for (const atOnce of [true, false]) for (const before of [[], ['等到头了'], ['回答丢了', '再发一次'], ['等到头了', '再发一次']]) {
     assert.equal(await follow(['发送', ...before, '去别的会话', '回答到了'], atOnce), true);
-    assert.doesNotMatch(useOfficeStore.getState().errorBanner ?? '', /上一次运行|已经结束|作为新的/);
+    assert.doesNotMatch(useOfficeStore.getState().errorBanner ?? '', /之前一次运行|已经结束|作为新的/);
     await step('回到会话');
     assert.equal(draft().text, '');
     const { length } = world.open;
@@ -533,9 +535,9 @@ test('the answer comes while another conversation is open: the field is empty wh
   await settled();
   assert.equal(draft().text, WORDS, 'the page has heard it from the answer');
   await step('回到会话');
-  assert.match(noteWords(notes()[0], draft().taken).headline, /在成员上一次运行时已经送到/);
+  assert.match(noteWords(notes()[0], draft().taken).headline, /在成员之前一次运行时已经送到/);
   await follow(['发送', '等到头了', '去别的会话', '成员换进程', '回到会话', '回答到了'], true);
-  assert.match(noteWords(notes()[0], draft().taken).headline, /在成员上一次运行时已经送到/);
+  assert.match(noteWords(notes()[0], draft().taken).headline, /在成员之前一次运行时已经送到/);
   assert.equal(draft().text, WORDS);
 });
 
@@ -552,7 +554,7 @@ test('another page has sent the same words to the run at work: only what went fr
   for (const order of [['别的标签页发同一句', '回答到了'], ['回答到了', '别的标签页发同一句']]) for (const closed of [false, true]) {
     await follow(['发送', '等到头了', '成员换进程', ...(closed ? ['关掉输入处又打开'] : []), ...order], true);
     const { headline } = noteWords(notes()[0], draft().taken);
-    assert.equal(headline, '「改一下」在成员上一次运行时已经送到；从这个页面还没有发到现在这次运行，别处有没有发过这里看不到；要发给它，可以作为新的一句发送。');
+    assert.equal(headline, '「改一下」在成员之前一次运行时已经送到；从这个页面还没有发到现在这次运行，别处有没有发过这里看不到；要发给它，可以作为新的一句发送。');
     if (closed) assert.equal(useOfficeStore.getState().errorBanner, headline);
     else { await step('Enter'); assert.equal(world.numbers.length, 1, 'not by Enter'); }
   }

@@ -42,7 +42,7 @@ function work(r: Req, dying = false) {
   if (r.run !== m.run) { r.ans = CHANGED(m.run); return; }
   m.got.set(r.text, (m.got.get(r.text) ?? 0) + 1);
   m.typed.set(r.number, { un: dying }); book(r.key, r.text).find((n) => n.number === r.number)!.got += 1;
-  r.ans = dying ? UNREAD() : ok;
+  r.ans = dying ? UNREAD() : ok; holds(kept(), 'promised not twice, and the member got the words twice');
 }
 /** The run at work as far as the page has been told: at once. */
 const heard = (thread: string) => useOfficeStore.getState().threads.find((t: any) => t.id === thread)?.memberRun;
@@ -51,6 +51,12 @@ const tell = () => { if (away) return; for (const [id, m] of Object.entries(memb
 let away = false, elsewhere = new Set<string>(); const believed: Record<string, string | undefined> = {};
 /** What is known of a line that is there goes by the run that the page knew, and by what the answer says of it. */
 function learn(r: Req, a: any) { const known = believed[r.thread], now = a.ok ? a.ok.thread.memberRun : a.now; if (known === r.run && (a.ok || a.now)) believed[r.thread] = now; return a.ok && (known !== r.run || (away && now !== r.run)) ? 'earlier' : a.k; }
+/**
+ * 「不会多收到」 was said, and the button beside it pressed: of all numbers that had gone from this page by then
+ * (what was refused may be sent once more afterwards, by the user), that run gets one. */
+let promises: { thread: string; run?: string; numbers: Set<string> }[] = [];
+const sameWords = (thread: string, text: string) => PLACES.filter((k) => k.split(':')[1] === thread).flatMap((k) => book(k, text));
+const kept = () => promises.every(({ thread, run, numbers }) => members[thread].run !== run || [...members[thread].typed.keys()].filter((n) => numbers.has(n)).length <= 1);
 /** What the kernel may tell every page after an answer that knew less, or was lost. */
 let written: { r: Req; of: Num; at: number }[] = [];
 function close(r: Req, a?: any) { open = open.filter((o) => o !== r); a ??= r.ans; const of = book(r.key, r.text).find((n) => n.number === r.number); of?.known.push(learn(r, a)); if (a.k === 'unknown' && r.ans && of) written.push({ r, of, at: of.known.length - 1 }); r.done(a); }
@@ -91,6 +97,7 @@ function events(): [string, () => void][] {
         for (const b of buttons(key)) e.push([`${at} 按钮${b.offer.how}`, () => {
           const nums = book(key, b.text), last = nums.at(-1)!, had = last?.got, promised = /放心|第二遍|多收到/.test(b.hint) && b.offer.how === 'again';
           stale = { key, offer: b.offer }; send(key, b.offer); if (b.offer.how === 'again') assert.equal(nums.at(-1), last, 'again: another number');
+          if (promised) promises.push({ thread: key.split(':')[1], run: last.run, numbers: new Set(sameWords(key.split(':')[1], b.text).filter((n) => n.got || open.some((r) => r.number === n.number) || n.known.some((k) => k !== 'not')).map((n) => n.number)) });
           if (promised) { const r = open.at(-1)!; if (r.number === last.number && !r.ans && rnd() < 0.7) work(r); if (had) assert.equal(last.got, had, 'promised not twice, and it came twice'); }
         }]);
       } else e.push([`${at} 等到头`, () => D.stopWaiting(key)]);
@@ -120,19 +127,21 @@ function events(): [string, () => void][] {
   e.push(away ? ['回到会话', () => { away = false; tell(); useOfficeStore.setState({ errorBanner: null }); for (const k of PLACES) hide[k] = D.showInjection(k, { sent() {}, before() {} }); }]
     : ['去别的会话', () => { away = true; for (const k of PLACES) { hide[k]?.(); hide[k] = null; } useOfficeStore.setState({ threads: [], errorBanner: null }); }]);
   if (members.a.alive && rnd() < 0.3) e.push(['别的标签页发', () => { for (const t of TEXTS) elsewhere.add(`${members.a.run} ${t}`); }]);
-  if (!away && rnd() < 0.1) e.push(['刷新', () => { D.useInjectionDrafts.setState({}, true); useOfficeStore.setState({ errorBanner: null, errorDetail: null }); books.clear(); open = []; written = []; stale = null; }]);
+  if (!away && rnd() < 0.1) e.push(['刷新', () => { D.useInjectionDrafts.setState({}, true); useOfficeStore.setState({ errorBanner: null, errorDetail: null }); books.clear(); promises = []; open = []; written = []; stale = null; }]);
   return e;
 }
 function check() {
   if (broken.length) { const [why] = broken; broken = []; throw new Error(why); }
   for (const key of PLACES) for (const n of [draft(key).note, draft(key).earlier]) if (n) {
     const w = D.noteWords(n, draft(key).taken), s = (w.headline + ' ' + w.hint).replaceAll('有没有送到', ''), nums = book(key, n.text), got = nums.reduce((a, b) => a + b.got, 0);
-    if (/放心|不会收到第二遍|多收到/.test(w.hint) && /已经送到/.test(w.hint)) { assert.equal(w.offer?.how, 'again'); assert.equal(w.offer.line, nums.at(-1)?.number, 'the promise is about another number'); assert.equal(w.enter, null); }
+    if (/放心|不会收到第二遍|多收到/.test(w.hint) && /已经送到/.test(w.hint)) { assert.equal(w.offer?.how, 'again'); assert.equal(w.offer.line, nums.at(-1)?.number, 'the promise is about another number'); assert.equal(w.enter, null);
+      const at = key.split(':')[1], twice = sameWords(at, n.text).filter((o) => o.number !== w.offer.line && o.run === nums.at(-1)!.run && ((members[at].run === o.run && members[at].typed.has(o.number)) || open.some((r) => r.number === o.number)));
+      assert.equal(twice.length, 0, `said not to come twice, and it went there from another place: ${w.hint}`); }
     if (/没有送到/.test(s) && !/不知道|不确定/.test(s)) assert.ok(got === 0 || nums.at(-1)!.got === 0, `says not there: ${w.headline}`);
     if (/刚才那条.*已经交到/.test(w.headline)) assert.ok(!nums.at(-1)?.known.includes('earlier'), 'said to be there now, after the page was told: an earlier run');
     if (/已经交到|不用重发|都在成员手里/.test(w.headline)) { const at = key.split(':')[1]; assert.ok(heard(at) && (members[at].got.get(n.text) ?? 0) > 0, `the member at work has not got it: ${w.headline}`); }
     if (/没有收到|还没有发到/.test(w.headline)) { const at = key.split(':')[1]; assert.ok(!(/没有收到/.test(w.headline) && elsewhere.has(`${heard(at)} ${n.text}`)) && !(heard(at) === members[at].run && members[at].got.get(n.text)) && !open.some((r) => r.thread === at && r.text === n.text && r.run === heard(at)), `the member at work has it, or is about to: ${w.headline}`); }
-    if (/上一次运行时已经送到|那次运行已经结束/.test(w.headline)) assert.ok(!(members[key.split(':')[1]].alive && nums.length === 1 && nums[0].got && nums[0].run === members[key.split(':')[1]].run), `the run that has it is at work: ${w.headline}`);
+    if (/之前一次运行时已经送到|那次运行已经结束/.test(w.headline)) { const m = members[key.split(':')[1]]; assert.ok(nums.some((o) => o.got > 0 && o.run !== (m.alive ? m.run : undefined)), `the run that has it is at work: ${w.headline}`); }
     if (/已经交到|已经送到|也送到了/.test(w.headline)) assert.ok(got > 0, `says there: ${w.headline}`);
   }
   for (const key of PLACES) { const { sending } = draft(key); assert.ok(!sending || open.some((r) => r.key === key && r.number === sending.line), 'the field waits, and nothing is on its way'); }
@@ -144,7 +153,7 @@ test('several members and places at once, by lot: what the page does and says is
   let steps = 0, bad = 0; const kinds = new Map<string, number>(), told = new Map<string, string>();
   for (let round = 0; round < ROUNDS; round++) {
     for (const k of PLACES) hide?.[k]?.();
-    members = { a: newMember(), b: newMember() }; open = []; written = []; books = new Map(); stale = null; trail = []; away = false; elsewhere = new Set(); forgetRuns(); tell(); broken = []; act = { anew: false }; hide = {} as any;
+    members = { a: newMember(), b: newMember() }; open = []; written = []; books = new Map(); promises = []; stale = null; trail = []; away = false; elsewhere = new Set(); forgetRuns(); tell(); broken = []; act = { anew: false }; hide = {} as any;
     D.useInjectionDrafts.setState({}, true); useOfficeStore.setState({ errorBanner: null, errorDetail: null });
     // Half of them with one place only: more happens to the same words.
     const only = round % 2 ? 'q' : ''; for (const k of PLACES) hide[k] = D.showInjection(k, { sent() {}, before() {} });

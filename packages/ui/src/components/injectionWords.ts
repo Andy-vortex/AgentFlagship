@@ -11,7 +11,9 @@
 //
 // A run is called over, or another one at work, only where the kernel has said so (`AtWork`, store/memberRuns.ts); as long as
 // the page is not sure, no new number is offered for a line that may be there. What another page has sent nobody can see
-// here: of the run at work it is said what went to it from this page, not what it has not got.
+// here: of the run at work it is said what went to it from this page, not what it has not got. That a line does not come
+// twice is a promise of its number: it is made for that number only, and only where the same words did not go to that run
+// from this page, whichever place, under another one (`went`).
 import type { UiError } from '../api/errors.ts';
 import type { AtWork } from '../store/memberRuns.ts';
 
@@ -27,6 +29,9 @@ export interface Outcome {
 
 /** `again`: under the number that it had, so that it arrives once at most. `anew`: as a line of its own, with a new number. */
 export type Act = { how: 'again'; line: string } | { how: 'anew' };
+
+/** The same words on their way to a run, or there, from any place of this page: under that number. Not what came to nothing. */
+export interface Went { line: string; run: string | null }
 
 export interface Words {
   /** By the latest time that it was sent. */
@@ -76,19 +81,24 @@ export const cameToNothing = (past: readonly Outcome[]) => past.every((o) => o.r
 
 const NOT_SURE = '成员现在的情况，这里还没看到，先不要重发。';
 
-/** The promise that a line does not arrive twice, and the number that keeps it: the one that nobody knows about. */
-function promise(open: Outcome, others: boolean): Pick<Words, 'hint' | 'offer' | 'enter'> {
-  const twice = others ? '后来这次要是其实已经送到，成员也不会因此多收到一遍。' : '要是它其实已经送到，成员也不会收到第二遍。';
-  return { hint: `可以放心原样再发一次：${twice}`, offer: { how: 'again', line: open.line }, enter: null };
+/**
+ * Once more under the number that nobody knows about, and what may be said of that: the kernel types a number once. The same
+ * words under another number may be there as well, and then it can be the second time.
+ */
+function onceMore(open: Outcome, others: boolean, went: readonly Went[]): Pick<Words, 'hint' | 'offer' | 'enter'> {
+  const hint = went.some((w) => w.line !== open.line && w.run === open.run)
+    ? '这句话从这个页面往同一次运行分开发过几遍；再发一次，成员可能收到不止一遍。'
+    : `可以放心原样再发一次：${others ? '后来这次要是' : '要是它'}其实已经送到，成员也不会因此多收到一遍。`;
+  return { hint, offer: { how: 'again', line: open.line }, enter: null };
 }
 
 /**
  * `past`: every time the line was sent, at least one; what is told is the last one in it. `late`: the answer came after the
  * field had been given back. `newer`: a line that was sent after it has arrived before it did. `now`: what the
- * page knows of the run at work. `gone`: the same words have gone to that run from some place of this page, and it is not
- * known that nothing came of them.
+ * page knows of the run at work. `went`: where the same words have gone from this page, as far as it is not known that
+ * nothing came of them.
  */
-export function injectionWords(text: string, past: readonly Outcome[], now: AtWork, { late = false, newer = false, gone = false } = {}): Words {
+export function injectionWords(text: string, past: readonly Outcome[], now: AtWork, { late = false, newer = false, went = [] as readonly Went[] } = {}): Words {
   const line = quoted(text);
   const { act, enter: goes, held, moved } = next(past, now);
   const enter = goes ? act : null;
@@ -96,6 +106,7 @@ export function injectionWords(text: string, past: readonly Outcome[], now: AtWo
   const told = past[past.length - 1];
   const last = held && told.line === held.line && (held.result === 'arrived' || (told.result === 'unknown' && unconfirmed(held))) ? held : told;
   const others = past.filter((o) => o.line !== last.line);
+  const all = [...went, ...past.filter((o) => o.result !== 'not')];
   const got = [...others].reverse().find((o) => o.result === 'arrived');
   const hint = !act && runChanged(last) ? NOT_SURE : last.error?.hint ?? '';
   const why = last.error ? `（${last.error.cause ?? last.error.headline}）` : '';
@@ -103,14 +114,14 @@ export function injectionWords(text: string, past: readonly Outcome[], now: AtWo
     if (!now.sure) return { tone: 'arrived', headline: `${line}已经送到过成员那里；成员现在的情况，这里还没看到。`, hint: '', offer: act, enter };
     if (last.run !== now.run) return {
       tone: 'arrived', hint: '', offer: act, enter,
-      headline: gone
-        ? `${line}在成员上一次运行时已经送到，后来也往现在这次运行发过；还想再发一遍，可以作为新的一句发送。`
-        : `${line}在成员上一次运行时已经送到${now.run === null ? '，那次运行已经结束；想让它现在再收到，' : '；从这个页面还没有发到现在这次运行，别处有没有发过这里看不到；要发给它，'}可以作为新的一句发送。`,
+      headline: all.some((w) => now.run !== null && w.run === now.run)
+        ? `${line}在成员之前一次运行时已经送到，后来也往现在这次运行发过；还想再发一遍，可以作为新的一句发送。`
+        : `${line}在成员之前一次运行时已经送到${now.run === null ? '，那次运行已经结束；想让它现在再收到，' : '；从这个页面还没有发到现在这次运行，别处有没有发过这里看不到；要发给它，'}可以作为新的一句发送。`,
     };
     if (newer) return { tone: 'arrived', headline: `上一句${line}其实也送到了，它和后来发的那句都在成员手里。`, hint: '', offer: null, enter };
     return { tone: 'arrived', headline: `刚才那条${line}已经交到成员手里了，不用重发。`, hint: '', offer: null, enter };
   }
-  const before = !got ? '' : now.sure && got.run !== now.run ? `${line}在成员上一次运行时已经送到了；` : `${line}更早那次已经送到了；`;
+  const before = !got ? '' : now.sure && got.run !== now.run ? `${line}在成员之前一次运行时已经送到了；` : `${line}更早那次已经送到了；`;
   if (last.result === 'unknown') {
     if (unconfirmed(last)) return {
       tone: 'unknown', offer: act, enter,
@@ -121,12 +132,12 @@ export function injectionWords(text: string, past: readonly Outcome[], now: AtWo
       tone: 'unknown', offer: act, enter,
       headline: last.run === null
         ? `${before}发出时没看到成员在运行，还不知道${before ? '后来这次' : line}有没有送到`
-        : `${before}成员已经换了一次运行（或程序重启过），还不知道${before ? '后来这次' : line}有没有送到上一次运行`,
+        : `${before}成员已经换了一次运行（或程序重启过），还不知道${before ? '后来这次' : line}有没有送到之前一次运行`,
       hint: act ? '要发给现在这次运行，请点「作为新的一句发送」。' : NOT_SURE,
     };
     const lead = LEADS.find(([code]) => last.error?.raw.includes(code))?.[1] ?? '没等到回音';
     const headline = before ? `${before}后来这次${lead}，还不知道有没有送到` : `${lead}，还不知道${line}有没有送到`;
-    return { tone: 'unknown', headline, ...promise(last, others.some((o) => o.result !== 'not')) };
+    return { tone: 'unknown', headline, ...onceMore(last, others.some((o) => o.result !== 'not'), all) };
   }
   // Refused this time; the time before, under the same number, is open.
   if (before && held) return { tone: 'not', headline: `${before}这一次没有送${why}，它前面那次还不知道有没有送到`, hint, offer: act, enter };

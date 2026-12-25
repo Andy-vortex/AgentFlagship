@@ -159,7 +159,7 @@ async function waitingFor(text: string) {
   await user.tap('Enter');
 }
 async function answer(nth: number, with_: Reply) { held!.splice(nth, 1)[0](with_); await turn(); await turn(); }
-const UNSURE = /^没等到回音，还不知道「改一下」有没有送到可以放心原样再发一次：要是它其实已经送到，成员也不会收到第二遍。/;
+const UNSURE = /^没等到回音，还不知道「改一下」有没有送到可以放心原样再发一次：要是它其实已经送到，成员也不会因此多收到一遍。/;
 /** The number of each line sent: the kernel types a number once (crates/kernel/src/orchestrator/say.rs). */
 const numbers = () => sent.map((s) => JSON.parse(s.slice(s.indexOf('{'))).inputId as string);
 const TOO_LATE = { status: 409, body: { error: '没有送', code: 'THREAD_INPUT_TOO_LATE' } };
@@ -335,7 +335,7 @@ test('sent again, and the first time is refused while the second is on its way: 
   assert.deepEqual(state(), ['改一下', true]);
   none(`${ID}-late`);
   await answer(0, TOO_LATE);
-  assert.match(tid(`${ID}-error`).textContent, /10 秒内没轮到这条，没有送这一次不会再补送，可以放心再发。写的内容还在。$/);
+  assert.match(tid(`${ID}-error`).textContent, /10 秒内没轮到这条，没有送这一次不会再补送，要送到就再发一次。写的内容还在。$/);
   // Given up by the kernel: Enter sends it, still under its number.
   const [number] = numbers();
   sent = [];
@@ -405,8 +405,8 @@ test('it arrived, but at the member as it ran before: that is said, and the word
   assert.match(tid(`${ID}-status`).textContent, /正在发送|还在等/);
   await answer(1, 'done');
   assert.deepEqual([...state(), taken], ['改一下', false, 0], 'the words stay');
-  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到；从这个页面还没有发到现在这次运行，别处有没有发过这里看不到；要发给它，可以作为新的一句发送。/);
-  assert.match(tid(`${ID}-status`).textContent, /上一次运行时已经送到/, 'read out too');
+  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员之前一次运行时已经送到；从这个页面还没有发到现在这次运行，别处有没有发过这里看不到；要发给它，可以作为新的一句发送。/);
+  assert.match(tid(`${ID}-status`).textContent, /之前一次运行时已经送到/, 'read out too');
   none(`${ID}-again`);
   await user.mouse(tid(`${ID}-anew`));
   assert.equal(sent.length, 3);
@@ -414,7 +414,7 @@ test('it arrived, but at the member as it ran before: that is said, and the word
   assert.deepEqual(runs(), ['r1', 'r1', 'r2'], 'each number for its run');
   // Refused, that is all that is said about this time; the other time is still what it was.
   await answer(1, ENDED);
-  assert.match(tid(`${ID}-error`).textContent, /^「改一下」在成员上一次运行时已经送到了；后来这次没有送（成员已经结束）/);
+  assert.match(tid(`${ID}-error`).textContent, /^「改一下」在成员之前一次运行时已经送到了；后来这次没有送（成员已经结束）/);
   field().focus();
   await user.tap('Enter');
   assert.equal(numbers()[3], numbers()[2], 'nothing came of that number: it is still the one of the new line');
@@ -431,7 +431,7 @@ test('the run that got it is known to be over: an older answer that comes after 
   await atWork('r2');
   await answer(1, 'done');
   await answer(0, 'done');
-  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到/);
+  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员之前一次运行时已经送到/);
   assert.deepEqual(state(), ['改一下', false]);
   tid(`${ID}-anew`);
 });
@@ -448,7 +448,7 @@ test('both times are answered late, after the member was given another run: neit
     await atWork('r2');
     for (let nth = 0; nth < 2; nth++) {
       await answer(0, 'done');
-      assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到；从这个页面还没有发到现在这次运行，/);
+      assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员之前一次运行时已经送到；从这个页面还没有发到现在这次运行，/);
       assert.deepEqual(state(), ['改一下', false]);
     }
     tid(`${ID}-anew`);
@@ -471,10 +471,43 @@ test('the same words go to the run at work from the other place: what is shown h
   await turn();
   await user.mouse(tid('terminal-quick-inject-submit'));
   assert.deepEqual(runs(), ['r1', 'r2']);
-  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到，后来也往现在这次运行发过；/);
+  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员之前一次运行时已经送到，后来也往现在这次运行发过；/);
   assert.match(tid(`${ID}-status`).textContent, /后来也往现在这次运行发过/, 'read out too');
   await answer(0, 'done');
   assert.match(tid(`${ID}-arrived`).textContent, /后来也往现在这次运行发过；/);
+});
+
+test('the same words went to the same run from the other place: here it is not said any more that they do not come twice', async () => {
+  const quick = () => h(ThreadInjection, { threadId: 't1', place: 'quick', placeholder: '', className: '', inputClassName: '', buttonClassName: '' });
+  await atWork('r1');
+  await show(h('div', null, form(), quick()));
+  await waitingFor('改一下');
+  await pass(ANSWER_LIMIT_MS);
+  assert.match(tid(`${ID}-unsure`).textContent, UNSURE);
+  await user.write(tid('terminal-quick-inject-input'), '改一下');
+  await user.mouse(tid('terminal-quick-inject-submit'));
+  const both = /^没等到回音，还不知道「改一下」有没有送到这句话从这个页面往同一次运行分开发过几遍；再发一次，成员可能收到不止一遍。/;
+  assert.match(tid(`${ID}-unsure`).textContent, both, 'as soon as it is on its way there');
+  await answer(1, 'done');
+  assert.match(tid(`${ID}-unsure`).textContent, both);
+  // The user may still want that, and only by the button.
+  tid(`${ID}-input`).focus();
+  await user.tap('Enter');
+  assert.equal(sent.length, 2);
+  await user.mouse(tid(`${ID}-again`));
+  assert.deepEqual([sent.length, numbers()[2]], [3, numbers()[0]]);
+});
+
+test('what was refused at the other place is not counted: here it is still safe to send again', async () => {
+  const quick = () => h(ThreadInjection, { threadId: 't1', place: 'quick', placeholder: '', className: '', inputClassName: '', buttonClassName: '' });
+  await atWork('r1');
+  await show(h('div', null, form(), quick()));
+  await waitingFor('改一下');
+  await pass(ANSWER_LIMIT_MS);
+  await user.write(tid('terminal-quick-inject-input'), '改一下');
+  await user.mouse(tid('terminal-quick-inject-submit'));
+  await answer(1, TOO_LATE);
+  assert.match(tid(`${ID}-unsure`).textContent, UNSURE);
 });
 
 test('it was there, and then the member got another run: what is said changes with it, and the line can go to that one', async () => {
@@ -486,7 +519,7 @@ test('it was there, and then the member got another run: what is said changes wi
   assert.match(tid(`${ID}-arrived`).textContent, /^刚才那条「改一下」已经交到成员手里了，不用重发。/);
   assert.deepEqual(state(), ['', false]);
   await atWork('r2');
-  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到；从这个页面还没有发到现在这次运行，/);
+  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员之前一次运行时已经送到；从这个页面还没有发到现在这次运行，/);
   await user.mouse(tid(`${ID}-anew`));
   assert.deepEqual([runs(), new Set(numbers()).size, ...state()], [['r1', 'r2'], 2, '改一下', true]);
   await answer(0, 'done');
@@ -528,7 +561,7 @@ test('sent anew, and nobody knows whether that arrived: again is under the numbe
   assert.equal(sent.length, 2);
   await user.mouse(tid(`${ID}-anew`));
   await pass(ANSWER_LIMIT_MS);
-  assert.match(tid(`${ID}-unsure`).textContent, /^「改一下」在成员上一次运行时已经送到了；后来这次没等到回音，还不知道有没有送到可以放心原样再发一次：后来这次要是其实已经送到，成员也不会因此多收到一遍。/);
+  assert.match(tid(`${ID}-unsure`).textContent, /^「改一下」在成员之前一次运行时已经送到了；后来这次没等到回音，还不知道有没有送到可以放心原样再发一次：后来这次要是其实已经送到，成员也不会因此多收到一遍。/);
   await user.write(field(), '改一下 ');
   await user.tap('Enter');
   assert.equal(sent.length, 3);
