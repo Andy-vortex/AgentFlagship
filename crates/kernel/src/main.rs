@@ -25,6 +25,7 @@ mod install;
 mod logging;
 mod mcp;
 mod net;
+mod numbers;
 mod orchestrator;
 mod plan_routes;
 mod provider_retry;

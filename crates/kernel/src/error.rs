@@ -1,4 +1,4 @@
-//! Error answers: `{"error": string, "code"?: string}` (ApiErrorResponse). Internal failures are
+//! Error answers: `{"error": string, "code"?: string}` (ApiErrorResponse), some with one more field. Internal failures are
 //! answered with a generic message and `INTERNAL_ERROR`; their details go to the log only.
 
 use axum::http::StatusCode;
@@ -12,13 +12,20 @@ pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
     pub code: Option<&'static str>,
+    /// One more field of the answer.
+    more: Option<Box<(&'static str, String)>>,
     /// Never sent to the client.
     detail: Option<String>,
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>, code: Option<&'static str>) -> Self {
-        ApiError { status, message: message.into(), code, detail: None }
+        ApiError { status, message: message.into(), code, more: None, detail: None }
+    }
+    /// Also says `value` as `name`.
+    pub fn with(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.more = Some(Box::new((name, value.into())));
+        self
     }
     pub fn bad_request(message: impl Into<String>, code: &'static str) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message, Some(code))
@@ -37,6 +44,7 @@ impl ApiError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: "内核内部错误".into(),
             code: Some("INTERNAL_ERROR"),
+            more: None,
             detail: Some(detail.into()),
         }
     }
@@ -65,10 +73,13 @@ impl IntoResponse for ApiError {
         if let Some(detail) = &self.detail {
             logging::error("HTTP", "请求处理异常", json!({ "status": self.status.as_u16(), "detail": detail }));
         }
-        let body = match self.code {
+        let mut body = match self.code {
             Some(code) => json!({ "error": self.message, "code": code }),
             None => json!({ "error": self.message }),
         };
+        if let Some((name, value)) = self.more.map(|more| *more) {
+            body[name] = json!(value);
+        }
         (self.status, axum::Json(body)).into_response()
     }
 }

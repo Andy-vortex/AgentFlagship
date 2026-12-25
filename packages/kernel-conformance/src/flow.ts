@@ -63,6 +63,8 @@ export interface WorkerRule {
   lines?: string[];
   exit?: number;
   hang?: boolean;
+  /** Words on its input at which a hanging worker is done and exits 0. */
+  leaveAt?: string;
   lineDelayMs?: number;
   /** Descendant processes to spawn before printing lines or exiting (design 7.1). */
   spawn?: WorkerSpawnRule[];

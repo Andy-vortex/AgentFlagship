@@ -396,6 +396,8 @@ export interface ThreadNode {
   paused?: boolean;
   /** 从什么时候起停着（毫秒，和 paused 同时有） */
   pausedAt?: number;
+  /** 现在这次运行的代号：重试、退回重派、内核重启后都会变；没有进程在跑时没有，不入库 */
+  memberRun?: string;
   /** 执行器退出未确认期间的确认状态（确认完成后去掉） */
   exitConfirmation?: ExitConfirmation;
   /** 创建时间戳（毫秒） */
@@ -636,6 +638,8 @@ export interface InterveneThreadRequest {
   input?: string;
   /** 只用于 input：这一句的编号（1 到 64 个字母、数字或连字符）。没等到回音时用同一个编号再发，成员只会收到一次 */
   inputId?: string;
+  /** 只用于 input：发送时看到的 `ThreadNode.memberRun`（当时没有就不填）。带编号时，现在的运行不是它就不打字，答 THREAD_RUN_CHANGED */
+  memberRun?: string;
 }
 
 /** 干预成功后的回答，字段随动作而定 */
@@ -645,8 +649,10 @@ export interface InterveneThreadResponse {
   delivery?: 'handed-over';
   /** 这个编号之前已经交到过，这次没有再打字 */
   repeated?: true;
-  /** 只和 repeated 一起出现：拿到它的那次运行已经结束，现在的成员没有收到 */
-  earlierRun?: boolean;
+  /** 只用于 input：拿到它的那次运行；和 `thread.memberRun` 不同时，现在这次运行没有收到 */
+  memberRun?: string;
+  /** 动作之后的线程 */
+  thread?: ThreadNode;
 }
 
 /**

@@ -138,7 +138,7 @@ afterEach(async () => {
   app.render(null);
   await settle();
   useInjectionDrafts.setState(useInjectionDrafts.getInitialState(), true);
-  useOfficeStore.setState({ errorBanner: null, errorDetail: null, settingsModalOpen: false, historyDrawerOpen: false });
+  useOfficeStore.setState({ errorBanner: null, errorDetail: null, settingsModalOpen: false, historyDrawerOpen: false, threads: [] });
 });
 
 // ---- (1) a line to a member
@@ -362,7 +362,9 @@ const ENDED = { status: 409, body: { error: '成员已经结束，这条没有�
 const UNCONFIRMED = { status: 409, body: { error: '成员随即结束了', code: 'THREAD_INPUT_UNCONFIRMED' } };
 const PENDING = { status: 409, body: { error: '前面还有一条正在写', code: 'THREAD_INPUT_PENDING' } };
 const WRITING = { status: 409, body: { error: '成员还没有把这条收下，写入还没结束', code: 'THREAD_INPUT_WRITING' } };
-const EARLIER_RUN = { status: 200, body: { ok: true, delivery: 'handed-over', repeated: true, earlierRun: true } };
+/** The run of the member that is at work, as the kernel tells the page. */
+const atWork = async (memberRun?: string) => { useOfficeStore.setState({ threads: [{ id: 't1', memberRun }] }); await turn(); };
+const runs = () => sent.map((s) => JSON.parse(s.slice(s.indexOf('{'))).memberRun as string);
 const bar = () => useOfficeStore.getState().errorBanner ?? '';
 const closed = async () => { app.render(null); await settle(); useOfficeStore.setState({ errorBanner: null, errorDetail: null }); };
 
@@ -390,18 +392,22 @@ test('the form is closed: the bar goes by everything that is known, too', async 
 
 test('it arrived, but at the member as it ran before: that is said, and the words may go out as a new line', async () => {
   taken = 0;
+  await atWork('r1');
   await show(form());
   await waitingFor('改一下');
   await pass(ANSWER_LIMIT_MS);
   await user.mouse(tid(`${ID}-again`));
-  await answer(1, EARLIER_RUN);
+  await atWork('r2');
+  assert.match(tid(`${ID}-status`).textContent, /正在发送|还在等/);
+  await answer(1, 'done');
   assert.deepEqual([...state(), taken], ['改一下', false, 0], 'the words stay');
-  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到；想让它现在再收到，可以作为新的一句发送。/);
+  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到，现在这次运行没有收到；想让它现在再收到，可以作为新的一句发送。/);
   assert.match(tid(`${ID}-status`).textContent, /上一次运行时已经送到/, 'read out too');
   none(`${ID}-again`);
   await user.mouse(tid(`${ID}-anew`));
   assert.equal(sent.length, 3);
   assert.notEqual(numbers()[2], numbers()[1], 'a line of its own');
+  assert.deepEqual(runs(), ['r1', 'r1', 'r2'], 'each number for its run');
   // Refused, that is all that is said about this time; the other time is still what it was.
   await answer(1, ENDED);
   assert.match(tid(`${ID}-error`).textContent, /^「改一下」在成员上一次运行时已经送到了；后来这次没有送（成员已经结束）/);
@@ -413,25 +419,84 @@ test('it arrived, but at the member as it ran before: that is said, and the word
 });
 
 test('the run that got it is known to be over: an older answer that comes after that does not say otherwise', async () => {
+  await atWork('r1');
   await show(form());
   await waitingFor('改一下');
   await pass(ANSWER_LIMIT_MS);
   await user.mouse(tid(`${ID}-again`));
-  await answer(1, EARLIER_RUN);
+  await atWork('r2');
+  await answer(1, 'done');
   await answer(0, 'done');
   assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到/);
   assert.deepEqual(state(), ['改一下', false]);
   tid(`${ID}-anew`);
 });
 
-// What the acceptor saw: sent anew, typed, and the answer lost; asked for again it went out under a third number.
-test('sent anew, and nobody knows whether that arrived: again is under the number of that line, and Enter does not send it', async () => {
-  taken = 0;
+// What the acceptor saw: two answers under one number, the older one first; the field was told 「不用重发」.
+test('both times are answered late, after the member was given another run: neither says that it has the line now', async () => {
+  for (const waiting of [false, true]) {
+    await atWork('r1');
+    await show(form());
+    await waitingFor('改一下');
+    await pass(ANSWER_LIMIT_MS);
+    await user.mouse(tid(`${ID}-again`));
+    if (!waiting) await pass(ANSWER_LIMIT_MS);
+    await atWork('r2');
+    for (let nth = 0; nth < 2; nth++) {
+      await answer(0, 'done');
+      assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到，现在这次运行没有收到；/);
+      assert.deepEqual(state(), ['改一下', false]);
+    }
+    tid(`${ID}-anew`);
+    await closed();
+    useInjectionDrafts.setState(useInjectionDrafts.getInitialState(), true);
+  }
+});
+
+test('it was there, and then the member got another run: what is said changes with it, and the line can go to that one', async () => {
+  await atWork('r1');
+  await show(form());
+  await waitingFor('改一下');
+  await pass(ANSWER_LIMIT_MS);
+  await answer(0, 'done');
+  assert.match(tid(`${ID}-arrived`).textContent, /^刚才那条「改一下」已经交到成员手里了，不用重发。/);
+  assert.deepEqual(state(), ['', false]);
+  await atWork('r2');
+  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到，现在这次运行没有收到；/);
+  await user.mouse(tid(`${ID}-anew`));
+  assert.deepEqual([runs(), new Set(numbers()).size, ...state()], [['r1', 'r2'], 2, '改一下', true]);
+  await answer(0, 'done');
+  assert.deepEqual(state(), ['', false]);
+});
+
+test('another run is at work and the page has not heard of it: nothing was typed, it says so and knows the run from then on', async () => {
+  const CHANGED = { status: 409, body: { error: '成员已经换了一次运行，这一次没有打字', code: 'THREAD_RUN_CHANGED', memberRun: 'r2' } };
+  await atWork('r1');
   await show(form());
   await waitingFor('改一下');
   await pass(ANSWER_LIMIT_MS);
   await user.mouse(tid(`${ID}-again`));
-  await answer(1, EARLIER_RUN);
+  await answer(1, CHANGED);
+  assert.match(tid(`${ID}-error`).textContent, /^这一次没有送（成员已经换了一次运行（或程序重启过））；更早那次还不知道「改一下」有没有送到要发给现在这次运行，请点「作为新的一句发送」。写的内容还在。作为新的一句发送$/);
+  field().focus();
+  await user.tap('Enter');
+  assert.equal(sent.length, 2, 'Enter does not send what may be at the run before');
+  await user.mouse(tid(`${ID}-anew`));
+  assert.deepEqual(runs(), ['r1', 'r1', 'r2']);
+  await answer(1, 'done');
+  assert.deepEqual(state(), ['', false]);
+});
+
+// What the acceptor saw: sent anew, typed, and the answer lost; asked for again it went out under a third number.
+test('sent anew, and nobody knows whether that arrived: again is under the number of that line, and Enter does not send it', async () => {
+  taken = 0;
+  await atWork('r1');
+  await show(form());
+  await waitingFor('改一下');
+  await pass(ANSWER_LIMIT_MS);
+  await user.mouse(tid(`${ID}-again`));
+  await atWork('r2');
+  await answer(1, 'done');
   // Not by Enter either: that would be a new line that nobody asked for.
   field().focus();
   await user.tap('Enter');

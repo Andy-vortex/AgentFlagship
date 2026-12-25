@@ -1267,14 +1267,14 @@ async fn a_process_that_exits_right_after_the_write_is_not_reported_as_having_th
 async fn a_process_that_is_being_stopped_is_no_longer_at_work_although_it_has_not_exited() {
     let manager = with_hooks(TestHooks { check: Some(never_confirmed()), ..Default::default() });
     manager.create_watched(node("type-stop", "setInterval(()=>{},1000)", &[])).unwrap();
-    let (typed, reader) = manager.type_line_for("type-stop", "hello", &|| true);
-    let reader = reader.expect("there is a process");
+    let (typed, run) = manager.type_line_for("type-stop", &Meant::Whoever, "hello", &|| true);
+    assert!(run.is_some(), "there is a process");
     assert_eq!(typed, Typed::HandedOver);
-    assert!(manager.still_at_work("type-stop", &reader));
+    assert_eq!(manager.run_at_work("type-stop"), run);
     // Both on this thread, the second right after the first has asked for the end: nothing has been killed yet.
     let looking = async {
         assert!(!manager.leader_left_for_test("type-stop"), "not gone yet");
-        assert!(!manager.still_at_work("type-stop", &reader));
+        assert_eq!(manager.run_at_work("type-stop"), None);
         manager.abandon("type-stop");
     };
     tokio::join!(manager.stop("type-stop"), looking);

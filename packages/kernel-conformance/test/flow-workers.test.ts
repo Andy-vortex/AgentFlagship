@@ -70,15 +70,25 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     assert.equal(input.body.delivery, 'handed-over', 'with the process, which is not to say that it was read');
     await events.waitFor('PTY_DATA', e => e.threadId === thread.id && e.data.includes('[指挥官纠偏输入] 继续写'));
     // One number is one line, sent twice at once and once more; the echo of a line of its own shows that nothing else came.
-    const again = { params: { id: thread.id }, body: { action: 'input', input: '只说一次', inputId: 'once-1' } };
+    const memberRun = input.body.thread.memberRun;
+    assert.match(memberRun, /^[0-9a-f]{32}$/);
+    assert.equal(input.body.memberRun, memberRun, 'the run that has it is the one at work');
+    await events.waitFor('THREAD_UPDATED', e => e.thread.id === thread.id && e.thread.memberRun === memberRun);
+    const again = { params: { id: thread.id }, body: { action: 'input', input: '只说一次', inputId: 'once-1', memberRun } };
     const twice = [...await Promise.all([1, 2].map(() => kernel.api<any>('POST /api/threads/{id}/intervene', again))), await kernel.api<any>('POST /api/threads/{id}/intervene', again)];
     assert.deepEqual(twice.map(r => [r.status, r.body.delivery]), Array(3).fill([200, 'handed-over']));
     assert.deepEqual(twice.map(r => r.body.repeated ?? false).sort(), [false, true, true]);
-    assert.deepEqual(twice.filter(r => r.body.repeated).map(r => r.body.earlierRun), [false, false]);
+    assert.deepEqual(twice.map(r => r.body.memberRun), Array(3).fill(memberRun));
+    // For another run than the one at work, or for none, a number is not typed, and the answer names the run that is there.
+    for (const other of [{ memberRun: '0'.repeat(32) }, {}]) {
+      const refused = await kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id: thread.id }, body: { action: 'input', input: '给上一次的', inputId: 'other-1', ...other } });
+      assert.deepEqual([refused.status, refused.body.code, refused.body.memberRun], [409, 'THREAD_RUN_CHANGED', memberRun]);
+    }
     await kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id: thread.id }, body: { action: 'input', input: '说完了' } });
     await events.waitFor('PTY_DATA', e => e.threadId === thread.id && e.data.includes('[指挥官纠偏输入] 说完了'));
     const told = events.events.filter(e => e.type === 'PTY_DATA' && e.data.includes('[指挥官纠偏输入] 只说一次'));
     assert.equal(told.length, 1);
+    assert.ok(!events.events.some(e => e.type === 'PTY_DATA' && e.data.includes('给上一次的')));
     const nothing = await kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id: thread.id }, body: { action: 'input' } });
     assert.deepEqual([nothing.status, nothing.body.code], [400, 'INVALID_INTERVENE']);
     await events.waitFor('PTY_DATA', e => e.threadId === thread.id && e.data.includes('stub-echo:继续写'), 30_000);

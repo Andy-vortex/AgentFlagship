@@ -4198,9 +4198,9 @@ paths:
                   repeated:
                     description: "Only with an inputId that was handed over before: nothing was typed this time."
                     const: true
-                  earlierRun:
-                    description: "Only with repeated. true: the process that got the line is over or being stopped, and the member as it runs now has not got it; a new inputId is a new line."
-                    type: "boolean"
+                  memberRun:
+                    description: "Only for action input: the run that has the line. Another one in thread.memberRun, or none, means that the member as it runs now has not got it; a new inputId for that run is a new line."
+                    type: "string"
                 required:
                   - "ok"
                   - "thread"
@@ -4240,6 +4240,7 @@ paths:
                   - "THREAD_INPUT_TOO_LATE"
                   - "THREAD_INPUT_PENDING"
                   - "THREAD_INPUT_WRITING"
+                  - "THREAD_RUN_CHANGED"
                   - "ALREADY_MERGED"
                   - "TASK_NOT_STOPPABLE"
         "500":
@@ -6579,9 +6580,12 @@ components:
         input:
           type: "string"
         inputId:
-          description: "For action input: the sender's number for this line. A worker is given a line of one number once, however often it is sent."
+          description: "For action input: the sender's number for this line. The run that memberRun names is given a line of one number once, however often it is sent; another run is given nothing."
           type: "string"
           pattern: "^[A-Za-z0-9-]{1,64}$"
+        memberRun:
+          description: "For action input: ThreadNode.memberRun as the sender saw it, left out if there was none. If inputId or this is given and another run is at work, nothing is typed: 409 THREAD_RUN_CHANGED with the memberRun that is at work."
+          type: "string"
       required:
         - "action"
     LandedAssetRef:
@@ -9828,6 +9832,9 @@ components:
           type: "boolean"
         pausedAt:
           type: "number"
+        memberRun:
+          description: "Names the run of the member that is at work: another one after a retry, a rework or a new start of the kernel, none while no process is there. Never stored."
+          type: "string"
         exitConfirmation:
           $ref: "#/components/schemas/ExitConfirmation"
         createdAt:

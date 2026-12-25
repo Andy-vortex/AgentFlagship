@@ -3370,6 +3370,9 @@
         "pausedAt": {
           "type": "number"
         },
+        "memberRun": {
+          "type": "string"
+        },
         "exitConfirmation": {
           "$ref": "#/$defs/ExitConfirmation"
         },

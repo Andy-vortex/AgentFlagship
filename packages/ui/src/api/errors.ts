@@ -12,6 +12,7 @@ export interface KernelErrorInit {
   serverMessage?: string;
   /** Everything we know, for the expandable detail. Plain text. */
   raw: string;
+  memberRun?: string;
 }
 
 /** A failed kernel request. `message` is already a short Chinese reason. */
@@ -21,6 +22,8 @@ export class KernelError extends Error {
   code?: string;
   serverMessage?: string;
   raw: string;
+  /** With `THREAD_RUN_CHANGED`: the run of the member that is at work. */
+  memberRun?: string;
 
   constructor(init: KernelErrorInit) {
     super(explain(init).reason);
@@ -30,6 +33,7 @@ export class KernelError extends Error {
     this.code = init.code;
     this.serverMessage = init.serverMessage;
     this.raw = init.raw;
+    this.memberRun = init.memberRun;
   }
 }
 
@@ -134,6 +138,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   THREAD_INPUT_TOO_LATE: { reason: '本地服务太忙，10 秒内没轮到这条', claim: '没有送', hint: '这一次不会再补送，可以放心再发。' },
   THREAD_INPUT_PENDING: { reason: '前面还有一条没写完，这一次没有打字', hint: '可以放心原样再发一次。' },
   THREAD_INPUT_WRITING: { reason: '成员还没把这一句收完，还在往它那边写', hint: '可以放心原样再发一次。' },
+  THREAD_RUN_CHANGED: { reason: '成员已经换了一次运行（或程序重启过）', claim: '这一次没有打字', hint: '要发给现在这次运行，请点「作为新的一句发送」。' },
   THREAD_INPUT_UNCONFIRMED: { reason: '成员随即结束了，不确定有没有读到这条', hint: '先看终端里的说明；需要接着做的话，点上面的「重新规划」。' },
   // Pausing, resuming and stopping it (the other actions of the same route).
   THREAD_NOT_RUNNING: { hint: '看一眼它现在的状态，再决定下一步。' },
@@ -231,7 +236,7 @@ export function kernelHttpError(status: number, body: unknown, text: string): Ke
   const details = typeof fields.details === 'string' ? fields.details : undefined;
   const serverMessage = error ?? (body === undefined && text ? text.trim() : undefined);
   return new KernelError({
-    kind: 'http', status, code, serverMessage,
+    kind: 'http', status, code, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined,
     raw: rawLine([`HTTP ${status}`, code, serverMessage, details]),
   });
 }

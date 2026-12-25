@@ -50,6 +50,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::containment::{self, Check, Contained, Halt, LeaderExit};
 use crate::logging;
+use crate::numbers::Numbers;
 use crate::process::output::{Tail, Utf8Stream};
 use crate::process::resolve::Launch;
 use crate::process::{self, Env, KILL_GRACE, env::EnvPatch};
@@ -252,6 +253,8 @@ pub enum Typed {
     InputClosed,
     /// There is no such terminal.
     NoTerminal,
+    /// Another run than the one that is meant is at work. Nothing was written.
+    OtherRun,
 }
 
 /// What became of [`PtyManager::pause`] or [`PtyManager::resume`].
@@ -268,8 +271,24 @@ pub enum Halted {
     Failed(String),
 }
 
-/// The process behind a terminal at one time: a member that is tried again gets another one.
-pub struct Reader(std::sync::Weak<Terminal>);
+/// One run of a member: the process behind its terminal at one time. A member that is tried again, or whose task is
+/// given back or taken up by a kernel that was started anew, has another one.
+#[derive(Clone)]
+pub struct Run {
+    /// Names this run and no other one, of whatever kernel.
+    pub name: String,
+    /// Held while a line is typed for it.
+    pub numbers: Arc<tokio::sync::Mutex<Numbers>>,
+}
+
+/// Whom a line is meant for.
+#[derive(Clone, Debug)]
+pub enum Meant {
+    /// Whoever is at work when its turn comes.
+    Whoever,
+    /// The run of this name; `None`: the sender saw nobody at work, and nobody gets it.
+    Run(Option<String>),
+}
 
 /// When the tree was paused, for its time limit and for whoever looks at it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -321,6 +340,7 @@ async fn has_run(limit: Duration, started: tokio::time::Instant, mut pauses: wat
 }
 
 struct Terminal {
+    run: Run,
     session_id: String,
     pid: Option<u32>,
     contained: Arc<Contained>,
@@ -602,6 +622,7 @@ impl PtyManager {
         let (confirm_sender, confirmation) = watch::channel(Confirmation::Running);
         let (abandon, abandon_receiver) = watch::channel(false);
         let terminal = Arc::new(Terminal {
+            run: Run { name: crate::util::hex(&crate::util::random_bytes::<16>()), numbers: Arc::default() },
             session_id: spec.session_id.clone(),
             pid,
             contained: contained.clone(),
@@ -760,23 +781,36 @@ impl PtyManager {
     /// Types one line for the member and says what became of it. Unlike [`PtyManager::write`] it does not
     /// take a terminal for a reader: the terminal outlives its process (the exit confirmation of design 3.2)
     /// and still takes what is written into it then. May block while the process reads nothing.
-    /// `wanted` is asked once nobody else is writing, right before the first byte. Also says which process was
-    /// meant ([`PtyManager::still_at_work`]).
-    pub fn type_line_for(&self, id: &str, line: &str, wanted: &dyn Fn() -> bool) -> (Typed, Option<Reader>) {
+    /// `wanted` is asked once nobody else is writing, right before the first byte. Also says which run is
+    /// there. Whether it is the one that is `meant` is asked of the very terminal that is written into.
+    pub fn type_line_for(&self, id: &str, meant: &Meant, line: &str, wanted: &dyn Fn() -> bool) -> (Typed, Option<String>) {
         let Some(terminal) = self.get(id) else { return (Typed::NoTerminal, None) };
-        let typed = self.type_into(&terminal, id, line, wanted);
-        (typed, Some(Reader(Arc::downgrade(&terminal))))
+        let typed = match meant {
+            Meant::Run(name) if name.as_ref() != Some(&terminal.run.name) => {
+                if terminal.is_over() {
+                    Typed::Ended
+                } else {
+                    Typed::OtherRun
+                }
+            }
+            _ => self.type_into(&terminal, id, line, wanted),
+        };
+        (typed, Some(terminal.run.name.clone()))
     }
 
     #[cfg(test)]
     pub fn type_line_if(&self, id: &str, line: &str, wanted: &dyn Fn() -> bool) -> Typed {
-        self.type_line_for(id, line, wanted).0
+        self.type_line_for(id, &Meant::Whoever, line, wanted).0
     }
 
-    /// Whether `reader` is the process that terminal `id` has now, and neither gone nor being stopped.
-    pub fn still_at_work(&self, id: &str, reader: &Reader) -> bool {
-        let Some(terminal) = self.get(id) else { return false };
-        std::ptr::eq(reader.0.as_ptr(), Arc::as_ptr(&terminal)) && !terminal.is_over()
+    /// The run behind terminal `id`, also one that is over and not released yet.
+    pub fn run_of(&self, id: &str) -> Option<Run> {
+        self.get(id).map(|terminal| terminal.run.clone())
+    }
+
+    /// The name of the run behind terminal `id`, unless it is gone or being stopped.
+    pub fn run_at_work(&self, id: &str) -> Option<String> {
+        self.get(id).filter(|terminal| !terminal.is_over()).map(|terminal| terminal.run.name.clone())
     }
 
     fn type_into(&self, terminal: &Terminal, id: &str, line: &str, wanted: &dyn Fn() -> bool) -> Typed {

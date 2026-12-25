@@ -125,19 +125,21 @@ async fn intervene(State(state): State<Shared>, Path(id): Path<String>, headers:
     };
     let (action, input) = (action.to_string(), body["input"].as_str().map(str::to_string));
     if let ("input", Some(text)) = (action.as_str(), &input) {
-        let line_id = match &body["inputId"] {
-            Value::Null => None,
-            Value::String(line_id) => Some(line_id.clone()),
-            _ => return Err(ApiError::bad_request("inputId 必须是字符串", "INVALID_INTERVENE")),
+        let named = |name: &str| match &body[name] {
+            Value::Null => Ok(None),
+            Value::String(value) => Ok(Some(value.clone())),
+            _ => Err(ApiError::bad_request(format!("{name} 必须是字符串"), "INVALID_INTERVENE")),
         };
+        let (line_id, run) = (named("inputId")?, named("memberRun")?);
         let text = text.clone();
-        let said =
-            to_the_end(async move { say::say(&state, &id, say::Line { text: &text, id: line_id.as_deref(), received }).await }).await??;
+        let said = to_the_end(async move {
+            say::say(&state, &id, say::Line { text: &text, id: line_id.as_deref(), run: run.as_deref(), received }).await
+        })
+        .await??;
         // With the member's process, which is all the kernel knows; not "read" and not "done".
-        let mut answer = json!({"ok": true, "thread": said.thread, "delivery": "handed-over"});
+        let mut answer = json!({"ok": true, "thread": said.thread, "delivery": "handed-over", "memberRun": said.run});
         if said.repeated {
             answer["repeated"] = json!(true);
-            answer["earlierRun"] = json!(said.earlier_run);
         }
         return ok(answer);
     }

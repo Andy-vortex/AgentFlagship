@@ -1,7 +1,9 @@
 // A line for a member against everything that can happen to it (block HK1): what the user presses, what becomes of the
 // answers, and what the member does, in every order. The field, its words and buttons are the real ones
 // (injectionDrafts.ts, injectionWords.ts, the store); only the request to the kernel is answered by a model of it.
-// The member gets the words once for each time that the user wrote them as new or pressed 「作为新的一句发送」, never more.
+// Every run of the member gets the words at most as often as the user wanted them sent to that run: written as new, or
+// 「作为新的一句发送」. What the page says is true of the run that is at work as far as the page has been told.
+// Several members and places at once: injection-lots.test.ts.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -20,7 +22,7 @@ const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
 const { kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
 const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
 const {
-  draftAt, injectionClock, noteWords, sendInjection, showInjection, stopWaiting, useInjectionDrafts, writeInjection,
+  dismissNote, draftAt, injectionClock, noteWords, sendInjection, showInjection, stopWaiting, useInjectionDrafts, writeInjection,
 } = await vite.ssrLoadModule('/src/components/injectionDrafts.ts');
 injectionClock.after = () => null;
 injectionClock.cancel = () => {};
@@ -28,60 +30,95 @@ injectionClock.cancel = () => {};
 const WORDS = '改一下';
 const OTHER = '先写测试';
 const KEY = 'quick:t';
-const refused = (code: string, error: string) => kernelHttpError(409, { error, code }, '');
-const PROMISE = /放心|不会收到第二遍|不会因此多收到/;
+const refused = (code: string, error: string, more: object = {}) => kernelHttpError(409, { error, code, ...more }, '');
+const PROMISE = /放心原样|不会收到第二遍|不会因此多收到/;
 
-type Answer = { ok: { earlierRun?: boolean } } | { error: unknown };
-interface Request { text: string; number: string; answer: Answer | null; done: (answer: Answer) => void }
+/** What the page was told of one time: `ok` for the run that it knew to be at work, `earlier` for one before that. */
+type Kind = 'ok' | 'earlier' | 'not' | 'unread' | 'unknown';
+interface Answer { ok?: { memberRun?: string; thread: { memberRun?: string } }; error?: unknown; kind: Kind }
+interface Request { text: string; number: string; run?: string; answer: Answer | null; done: (answer: Answer) => void }
+const UNREAD = (): Answer => ({ error: refused('THREAD_INPUT_UNCONFIRMED', '成员随即结束了，不确定有没有读到这条'), kind: 'unread' });
 
-/** The rules of crates/kernel/src/orchestrator/say.rs. `atOnce`: a request is worked on when it comes, else when it is answered. */
+/**
+ * The rules of crates/kernel/src/orchestrator/say.rs: a line is for one run, typed for that one only, once per number; the
+ * numbers go with the run. `atOnce`: a request is worked on when it comes, else when it is answered.
+ */
 class World {
   atOnce: boolean;
-  run = 1;
+  /** Every run has its own name, also after a new start of the kernel. */
+  runs = 1;
   alive = true;
-  typed = new Map<string, { run: number; unconfirmed: boolean }>();
+  typed = new Map<string, { unconfirmed: boolean }>();
   open: Request[] = [];
-  /** The numbers under which the words went out, in that order. */
-  numbers: string[] = [];
-  got = 0;
-  /** So often the user has asked for them. */
-  asked = 0;
-  /** How often the member had them when the user last wrote them as new. */
+  /** The words: the numbers under which they went out, the run that each was for, and what the page was told of each. */
+  numbers: { number: string; run?: string; known: Kind[] }[] = [];
+  got = new Map<string, number>();
+  /** So often the user wanted them sent to a run. */
+  asked = new Map<string, number>();
+  /** How often a member had them when the user last wrote them as new. */
   gotBefore = 0;
-  told = true;
+  anew = false;
   shown = true;
   hide = () => {};
 
   constructor(atOnce: boolean) { this.atOnce = atOnce; }
 
+  get run() { return `r${this.runs}`; }
+  get atWork() { return this.alive ? this.run : undefined; }
+  get all() { return [...this.got.values()].reduce((a, b) => a + b, 0); }
+
   /** `dying`: the process ends right after the write. */
   work(request: Request, dying = false) {
     if (request.answer) return;
-    const { number, text } = request;
-    const kept = this.typed.get(number);
-    if (kept) {
-      request.answer = kept.unconfirmed ? { error: refused('THREAD_INPUT_UNCONFIRMED', '成员随即结束了，不确定有没有读到这条') } : { ok: { earlierRun: !this.alive || kept.run !== this.run } };
-      return;
+    const { number, text, run } = request;
+    const kept = run === this.run ? this.typed.get(number) : undefined;
+    if (kept) request.answer = kept.unconfirmed ? UNREAD() : { ok: { memberRun: run, thread: { memberRun: this.atWork } }, kind: 'ok' };
+    else if (!this.alive) request.answer = { error: refused('THREAD_ENDED', '成员已经结束，这条没有送到'), kind: 'not' };
+    else if (run !== this.run) request.answer = { error: refused('THREAD_RUN_CHANGED', '成员已经换了一次运行，这一次没有打字', { memberRun: this.run }), kind: 'not' };
+    else {
+      this.typed.set(number, { unconfirmed: dying });
+      if (text === WORDS) this.got.set(run, (this.got.get(run) ?? 0) + 1);
+      request.answer = dying ? UNREAD() : { ok: { memberRun: run, thread: { memberRun: run } }, kind: 'ok' };
     }
-    if (!this.alive) { request.answer = { error: refused('THREAD_ENDED', '成员已经结束，这条没有送到') }; return; }
-    this.typed.set(number, { run: this.run, unconfirmed: dying });
-    if (text === WORDS) this.got += 1;
-    request.answer = dying ? { error: refused('THREAD_INPUT_UNCONFIRMED', '成员随即结束了，不确定有没有读到这条') } : { ok: {} };
   }
 
-  close(request: Request, answer?: Answer) {
+  /** The end of the process: what is on its way is written right before it, if it is for it. */
+  ends() { if (this.alive) for (const r of this.open) this.work(r, true); this.alive = false; }
+
+  /** Another run, which knows nothing of the numbers. `heard`: the page is told at once. */
+  next(heard = true) { this.runs += 1; this.alive = true; this.typed.clear(); if (heard) this.tell(); }
+
+  tell() { useOfficeStore.setState({ threads: [{ id: 't', memberRun: this.atWork }] }); }
+
+  close(request: Request, answer: Answer = request.answer!) {
     this.open = this.open.filter((r) => r !== request);
-    request.done(answer ?? request.answer!);
+    this.numbers.find((n) => n.number === request.number)?.known.push(answer.ok && request.run !== heard() ? 'earlier' : answer.kind);
+    request.done(answer);
   }
 }
 
 let world = new World(true);
-apiClient.interveneThread = (_thread: string, { input, inputId }: { input: string; inputId: string }) => new Promise((resolve, reject) => {
-  const request: Request = { text: input, number: inputId, answer: null, done: (a) => ('ok' in a ? resolve(a.ok) : reject(a.error)) };
+let broken: string | null = null;
+apiClient.interveneThread = (_thread: string, { input, inputId, memberRun }: { input: string; inputId: string; memberRun?: string }) => new Promise((resolve, reject) => {
+  const request: Request = { text: input, number: inputId, run: memberRun, answer: null, done: (a) => (a.ok ? resolve(a.ok) : reject(a.error)) };
   world.open.push(request);
-  if (input === WORDS) world.numbers.push(inputId);
+  if (input === WORDS) {
+    const last = world.numbers.at(-1);
+    if (last?.number === inputId) { if (last.run !== memberRun) broken = 'a number is sent for another run than before'; } else {
+      if (world.numbers.some((n) => n.number === inputId)) broken = 'an older number is used again';
+      // Without 「作为新的一句发送」 only where the page was told that the words are there, and so they are written once more
+      // since, or that nothing came of them.
+      const there = !!last?.known.includes('ok') && !last.known.includes('earlier');
+      if (last && !world.anew && !there && !(last.known.length > 0 && last.known.every((k) => k === 'not'))) broken = `a new number that nobody asked for; the last one was known as ${last.known}`;
+      if (there || !last) world.gotBefore = world.all;
+      world.numbers.push({ number: inputId, run: memberRun, known: [] });
+      if (memberRun) world.asked.set(memberRun, (world.asked.get(memberRun) ?? 0) + 1);
+    }
+  }
   if (world.atOnce) world.work(request);
 });
+/** The run at work as far as the page has been told. */
+const heard = (): string | undefined => useOfficeStore.getState().threads[0]?.memberRun;
 
 const draft = () => draftAt(useInjectionDrafts.getState(), KEY);
 const notes = () => [draft().note, draft().earlier].filter((n) => n !== null);
@@ -91,72 +128,92 @@ const button = (how: string) => {
   return notes().filter((n) => n.text === draft().text.trim()).map((n) => noteWords(n, draft().taken).offer).find((o) => o?.how === how);
 };
 const appear = () => { world.hide = showInjection(KEY, { sent() {}, before() {} }); };
-/** The user has the words in the field and wants them to go: new ones, unless nobody has told what became of the last. */
-function writes() {
-  if (draft().text.trim() === WORDS) return;
-  if (world.told) { world.asked += 1; world.gotBefore = world.got; world.told = false; }
-  writeInjection(KEY, WORDS);
-}
+/** What the user does in the field or beside it; `anew`: by the button for that. */
+const send = (act?: { how: string }) => { world.anew = act?.how === 'anew'; void sendInjection(KEY, 't', act); };
 
 interface Event { can: () => boolean; does: () => void }
 const free = () => world.shown && !draft().sending;
-const lose = (r: Request) => { world.work(r); world.close(r, { error: new TypeError('Failed to fetch') }); };
+const LOST = (): Answer => ({ error: new TypeError('Failed to fetch'), kind: 'unknown' });
+const lose = (r: Request) => { world.work(r); world.close(r, LOST()); };
+const waiting = () => world.open.find((r) => !r.answer);
 const EVENTS: Record<string, Event> = {
-  发送: { can: free, does: () => { writes(); void sendInjection(KEY, 't'); } },
-  Enter: { can: () => free() && draft().text.trim() !== '', does: () => void sendInjection(KEY, 't') },
+  发送: { can: free, does: () => { if (draft().text.trim() !== WORDS) writeInjection(KEY, WORDS); send(); } },
+  Enter: { can: () => free() && draft().text.trim() !== '', does: () => send() },
   再发一次: { can: () => !!button('again'), does: () => {
-    const [last, got] = [world.numbers.at(-1), world.got];
-    const typed = world.typed.has(last!);
-    const mine = draft().text === WORDS;
-    void sendInjection(KEY, 't', button('again'));
+    const [last, got] = [world.numbers.at(-1), world.all];
+    const typed = !!last?.run && last.run === world.run && world.typed.has(last.number);
+    const mine = draft().text.trim() === WORDS;
+    send(button('again')!);
     if (!mine) return;
     assert.equal(world.numbers.at(-1), last, '「再发一次」 took another number');
-    if (typed) assert.equal(world.got, got, '「再发一次」 reached the member a second time');
+    if (typed) assert.equal(world.all, got, '「再发一次」 reached the member a second time');
   } },
-  作为新的一句发送: { can: () => !!button('anew'), does: () => { if (draft().text === WORDS) world.asked += 1; void sendInjection(KEY, 't', button('anew')); } },
-  改发别的: { can: () => free() && draft().text !== OTHER, does: () => { writeInjection(KEY, OTHER); void sendInjection(KEY, 't'); } },
+  作为新的一句发送: { can: () => !!button('anew'), does: () => send(button('anew')!) },
+  改发别的: { can: () => free() && draft().text !== OTHER, does: () => { writeInjection(KEY, OTHER); send(); } },
   等到头了: { can: () => !!draft().sending, does: () => stopWaiting(KEY) },
   回答到了: { can: () => world.open.length > 0, does: () => { const [r] = world.open; world.work(r); world.close(r); } },
   后发的先答: { can: () => world.open.length > 1, does: () => { const r = world.open.at(-1)!; world.work(r); world.close(r); } },
   回答丢了: { can: () => world.open.length > 0, does: () => lose(world.open[0]) },
   后发的丢了: { can: () => world.open.length > 1, does: () => lose(world.open.at(-1)!) },
-  没轮到: { can: () => world.open.some((r) => !r.answer), does: () => world.close(world.open.find((r) => !r.answer)!, { error: refused('THREAD_INPUT_PENDING', '前面还有一条正在写，这一次没有打字') }) },
-  还在写: { can: () => world.open.some((r) => !r.answer && !world.typed.has(r.number) && world.alive), does: () => {
-    const r = world.open.find((one) => !one.answer && !world.typed.has(one.number))!;
+  没轮到: { can: () => !!waiting(), does: () => world.close(waiting()!, { error: refused('THREAD_INPUT_PENDING', '前面还有一条正在写，这一次没有打字'), kind: 'unknown' }) },
+  太忙: { can: () => !!waiting(), does: () => world.close(waiting()!, { error: refused('THREAD_INPUT_TOO_LATE', '本地服务太忙，10 秒内没轮到这条，没有送'), kind: 'not' }) },
+  出错了: { can: () => !!waiting(), does: () => world.close(waiting()!, { error: kernelHttpError(500, { error: 'boom' }, ''), kind: 'not' }) },
+  还在写: { can: () => world.open.some((r) => !r.answer && r.run === world.atWork && !world.typed.has(r.number)), does: () => {
+    const r = world.open.find((one) => !one.answer && one.run === world.atWork && !world.typed.has(one.number))!;
     world.work(r);
-    world.close(r, { error: refused('THREAD_INPUT_WRITING', '成员还没有把这条收下，写入还没结束') });
+    world.close(r, { error: refused('THREAD_INPUT_WRITING', '成员还没有把这条收下，写入还没结束'), kind: 'unknown' });
   } },
-  成员结束: { can: () => world.alive, does: () => { for (const r of world.open) world.work(r, true); world.alive = false; } },
-  成员换进程: { can: () => true, does: () => { if (world.alive) for (const r of world.open) world.work(r, true); world.run += 1; world.alive = true; } },
+  成员结束: { can: () => world.alive, does: () => { world.ends(); world.tell(); } },
+  成员换进程: { can: () => true, does: () => { world.ends(); world.next(); } },
+  '换了进程，页面还不知道': { can: () => true, does: () => { world.ends(); world.next(false); } },
+  页面知道了: { can: () => heard() !== world.atWork, does: () => world.tell() },
+  // The worker is gone, and what is on its way finds nobody; then the same task gets a new one.
+  退回重派: { can: () => !world.alive, does: () => { for (const r of world.open) world.work(r); world.next(); } },
+  内核重启: { can: () => true, does: () => { world.alive = false; for (const r of [...world.open]) world.close(r, LOST()); world.next(); } },
+  知道了: { can: () => world.shown && notes().length > 0, does: () => { dismissNote(KEY, 'note'); dismissNote(KEY, 'earlier'); } },
+  刷新页面: { can: () => world.numbers.length > 0, does: () => {
+    for (const r of world.open) world.work(r);
+    [world.open, world.numbers] = [[], []];
+    useInjectionDrafts.setState({}, true);
+    useOfficeStore.setState({ errorBanner: null, errorDetail: null });
+    world.tell();
+  } },
   关掉输入处又打开: { can: () => true, does: () => { if (world.shown) world.hide(); else appear(); world.shown = !world.shown; } },
 };
 
 /** What must hold at every moment. */
 function check() {
-  assert.ok(world.got <= world.asked, `the member got it ${world.got} times, asked for ${world.asked} times`);
+  assert.equal(broken, null, broken ?? '');
+  for (const [run, got] of world.got) assert.ok(got <= (world.asked.get(run) ?? 0), `${run} got it ${got} times, asked for ${world.asked.get(run) ?? 0} times`);
   const { errorBanner, errorDetail } = useOfficeStore.getState();
   const said = notes().map((n) => ({ text: n.text, ...noteWords(n, draft().taken) }));
   const all = [...said.map((s) => s.headline + s.hint), `${errorBanner ?? ''}${errorDetail?.hint ?? ''}`];
+  const last = world.numbers.at(-1);
   for (const { text, headline, hint, offer, enter } of said) {
-    if (PROMISE.test(headline + hint) && text === WORDS) {
+    if (text !== WORDS) continue;
+    if (PROMISE.test(headline + hint)) {
       assert.equal(offer?.how, 'again', `no number for: ${hint}`);
-      assert.equal(offer.line, world.numbers.at(-1), 'the promise is about another number');
+      assert.equal(offer.line, last!.number, 'the promise is about another number');
       assert.equal(enter, null, 'Enter sends what nobody knows about');
     }
+    // Under its number nothing more can come of it: the member had it and left, or another run is at work.
+    if (last!.known.includes('unread') || (heard() && last!.run !== heard())) assert.notEqual(offer?.how, 'again', `no way on: ${headline}`);
   }
-  const since = world.got - world.gotBefore;
   for (const words of all.filter((w) => w.includes(`「${WORDS}」`))) {
-    if (/已经(交到|送到)|也送到了/.test(words.replace(/要是.*/, ''))) assert.ok(world.got > 0, `it is not there: ${words}`);
-    else if (!/不知道|不确定/.test(words)) assert.equal(since, 0, `it is there: ${words}`);
+    const claim = words.replace(/要是.*/, '');
+    // True of the run at work, not of any that has been.
+    if (/已经交到|不用重发|都在成员手里/.test(claim)) assert.ok(heard() && (world.got.get(heard()!) ?? 0) > 0, `the member that is at work has not got it: ${words}`);
+    if (/已经(交到|送到)|也送到了/.test(claim)) assert.ok(world.all > 0, `it is not there: ${words}`);
+    else if (!/不知道|不确定/.test(words)) assert.equal(world.all - world.gotBefore, 0, `it is there: ${words}`);
   }
-  // The user knows that they have it: written once more, the words are new ones.
-  if (said.some((s) => s.text === WORDS && s.tone === 'arrived' && !s.headline.includes('上一次运行')) || (draft().text === '' && world.numbers.length > 0)) world.told = true;
 }
 
 const settled = async () => { for (let n = 0; n < 12; n++) await null; };
 async function start(atOnce: boolean) {
   world.hide();
   world = new World(atOnce);
+  broken = null;
+  world.tell();
   useInjectionDrafts.setState({}, true);
   useOfficeStore.setState({ errorBanner: null, errorDetail: null });
   appear();
@@ -188,6 +245,7 @@ function whereItStands(): string {
   const { errorBanner, errorDetail } = useOfficeStore.getState();
   const { said: _said, ...field } = draft();
   const lines = new Map<string, string>();
+  const runs = new Map<string, string>();
   const ids = new Set<number>();
   const everyId = (value: unknown): void => {
     if (Array.isArray(value)) return value.forEach(everyId);
@@ -199,19 +257,21 @@ function whereItStands(): string {
   const named = (name: string, value: unknown) => {
     if (name === 'id' || name === 'taken') return order.indexOf(value as number);
     if (name === 'number' || (name === 'line' && typeof value === 'string')) return lines.get(value as string) ?? (lines.set(value as string, `n${lines.size}`), lines.get(value as string));
+    if ((name === 'run' || name === 'memberRun') && typeof value === 'string') return runs.get(value) ?? (runs.set(value, `r${runs.size}`), runs.get(value));
     if (value instanceof Error) return value.message;
     // Of these only the words differ, and those have been checked: what comes next goes by whether the number is lost.
     if (name === 'error' && (value as { unsure?: boolean } | null)?.unsure) return (value as { raw: string }).raw.includes('UNCONFIRMED') ? 'lost' : 'open';
     if (name === 'error' && value === null) return 'open';
     return value;
   };
-  const { typed, open, numbers, alive, run, got, asked, gotBefore, told, shown, atOnce } = world;
+  const { typed, open, numbers, alive, run, atWork, gotBefore, shown, atOnce, all } = world;
+  const last = numbers.at(-1);
   return JSON.stringify([
-    field, numbers.slice(-1).map((number) => ({ number })),
-    open.map(({ text, number, answer }) => ({ text, number, answer })),
+    field, last && { number: last.number, run: last.run, known: [...new Set(last.known)].sort() },
+    open.map(({ text, number, run: meant, answer }) => ({ text, number, run: meant, answer })),
     [...typed].filter(([number]) => lines.has(number) || open.some((o) => o.number === number) || JSON.stringify(field).includes(number))
-      .map(([number, t]) => ({ number, now: t.run === run, unconfirmed: t.unconfirmed })),
-    alive, asked - got, got - gotBefore, got > 0, told, shown, atOnce, errorBanner, errorDetail?.hint,
+      .map(([number, t]) => ({ number, unconfirmed: t.unconfirmed })),
+    { run }, { run: atWork }, { run: heard() }, alive, all > gotBefore, all > 0, (world.got.get(heard() ?? '') ?? 0) > 0, shown, atOnce, errorBanner, errorDetail?.hint,
   ], named);
 }
 
@@ -237,9 +297,10 @@ async function report(order: string[], atOnce: boolean, error: Error): Promise<n
   throw new assert.AssertionError({ message: `${order.join(' → ')} (${atOnce ? 'typed when it comes' : 'typed when it is answered'}): ${error.message}` });
 }
 
-// Every order of up to five; from there on, up to eight, one order for each way that things can stand.
-const EVERY = 5;
-const DEEPEST = 8;
+// Every order of up to four; from there on, up to six, one order for each way that things can stand. By hand: EVERY=5
+// DEEPEST=8 looks at 900,000 orders and takes about eight minutes.
+const EVERY = Number(process.env.EVERY ?? 4);
+const DEEPEST = Number(process.env.DEEPEST ?? 6);
 test('whatever happens in whatever order: never more often at the member than asked for', async () => {
   const orders: number[] = [];
   const seen = new Set<string>();
@@ -282,7 +343,7 @@ test('longer orders, by lot', async () => {
         await step(order.at(-1)!);
       }
       await takeAtItsWord();
-      most = Math.max(most, world.got);
+      most = Math.max(most, world.all);
     } catch (error) { await report(order, atOnce, error as Error); }
   }
   assert.deepEqual([...reached].sort(), Object.keys(EVENTS).sort(), 'each of them happened');
@@ -292,19 +353,50 @@ test('longer orders, by lot', async () => {
 // What the acceptor saw on the real page, step by step: the member had it twice.
 test('sent anew to the next run, the answer lost, and sent again: once more, not twice', async () => {
   for (const atOnce of [true, false]) {
-    assert.equal(await follow(['发送', '回答丢了', '成员换进程', '再发一次', '回答到了', '作为新的一句发送', '回答丢了', 'Enter', '再发一次', '回答到了'], atOnce), true);
-    assert.deepEqual([world.got, world.asked, new Set(world.numbers).size, draft().text], [2, 2, 2, '']);
+    assert.equal(await follow(['发送', '回答丢了', '成员换进程', 'Enter', '作为新的一句发送', '回答丢了', 'Enter', '再发一次', '回答到了'], atOnce), true);
+    assert.deepEqual([world.all, [...world.asked.values()], world.numbers.length, draft().text], [2, [1, 1], 2, '']);
   }
 });
 
+// What the acceptor saw next: the task given back to a new worker, and the kernel started anew. One in each run at most.
+test('the task is given back, or the kernel starts anew: what was sent before is not typed for the run that follows', async () => {
+  for (const atOnce of [true, false]) for (const change of [['成员结束', '退回重派'], ['内核重启'], ['换了进程，页面还不知道']]) {
+    assert.equal(await follow(['发送', '回答丢了', ...change], atOnce), true);
+    if (change[0].includes('不知道')) {
+      // The page still offers it under its number, for the run that it knows; the kernel types nothing, and says why.
+      await step('再发一次');
+      await step('回答到了');
+      assert.equal(heard(), world.run, 'the page has learnt it from the answer');
+    }
+    assert.deepEqual([[...world.got], button('again')], [[['r1', 1]], undefined]);
+    await step('作为新的一句发送');
+    await step('回答到了');
+    assert.deepEqual([[...world.got], draft().text], [[['r1', 1], ['r2', 1]], '']);
+  }
+});
+
+// Two answers for one number, the older one first: neither says that the run at work has it.
+test('late answers are told for the run that they are about, whichever comes first', async () => {
+  for (const order of [['回答到了', '回答到了'], ['后发的先答', '回答到了']]) {
+    await follow(['发送', '等到头了', '再发一次', '等到头了', '成员换进程', ...order], true);
+    const { headline, offer } = noteWords(notes()[0], draft().taken);
+    assert.match(headline, /^「改一下」在成员上一次运行时已经送到，现在这次运行没有收到；/);
+    assert.deepEqual([offer, draft().text], [{ how: 'anew' }, WORDS]);
+  }
+  // Said while it was true, and no longer once another run is at work: in the bar, too.
+  await follow(['发送', '等到头了', '关掉输入处又打开', '回答到了'], true);
+  assert.match(useOfficeStore.getState().errorBanner!, /已经交到成员手里了，不用重发/);
+  await step('成员换进程');
+  assert.match(useOfficeStore.getState().errorBanner!, /现在这次运行没有收到/);
+});
+
 test('a button that was drawn before more was known does nothing: the words are told again', async () => {
-  await follow(['发送', '回答丢了', '成员换进程'], true);
+  await follow(['发送', '回答丢了'], true);
   const before = button('again');
-  await step('再发一次');
-  await step('回答到了');
+  await step('成员换进程');
   assert.equal(button('anew')?.how, 'anew');
   const { said } = draft();
   void sendInjection(KEY, 't', before);
   await settled();
-  assert.deepEqual([world.numbers.length, draft().sending, draft().said], [2, null, said + 1]);
+  assert.deepEqual([world.numbers.length, draft().sending, draft().said], [1, null, said + 1]);
 });

@@ -2,13 +2,12 @@
 //!
 //! - A line that waited longer than [`TYPE_WITHIN`] is not typed any more, and the sender is told so at
 //!   that moment, whatever the database is doing. So nobody who gave up waiting gets it typed later.
-//! - A line that carries a number (`inputId`) is typed once per thread, however often it is sent: the
-//!   sender who does not know whether it arrived can send it again. The numbers are kept with the running
-//!   worker, across its attempts, and go with it. An attempt is a process of its own: when the one that got the
-//!   line is over, the answer says so (`earlier_run`), and only a new number reaches the next one.
+//! - A line that carries a number (`inputId`) also carries the run of the member that its sender saw (`memberRun`,
+//!   [`crate::pty::Run`]) and is typed for that run only, once, however often it is sent: the sender who does not know
+//!   whether it arrived can send it again. Another run is another process, after a retry, a rework or a new start of the
+//!   kernel: it is given nothing, and the sender is told which run is at work now. So the numbers are asked only where
+//!   they are complete, with the process that they belong to ([`crate::numbers`]).
 
-use std::collections::VecDeque;
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -17,7 +16,8 @@ use tokio::time::{Instant, timeout_at};
 use super::control::type_to_member;
 use super::managed::get_thread;
 use crate::error::{ApiError, ApiResult};
-use crate::pty::Reader;
+use crate::numbers::Known;
+use crate::pty::Meant;
 use crate::server::Shared;
 
 /// Counted from the arrival of the request until the write begins. The page waits 15 s for an answer
@@ -30,52 +30,23 @@ pub const TYPE_WITHIN: Duration = Duration::from_secs(10);
 /// other line, and the line keeps its number. One second is left of the 15 s of the page for the way.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(14);
 
-/// Numbers remembered per worker. A line is sent again right after it was given up, not 64 lines later.
-const REMEMBERED: usize = 64;
-
 pub struct Line<'a> {
     pub text: &'a str,
     pub id: Option<&'a str>,
+    /// The run that the sender saw at work.
+    pub run: Option<&'a str>,
     pub received: Instant,
 }
 
 /// The member's process has the line.
 #[derive(Debug)]
 pub struct Said {
+    /// As it is now: with the run that is at work.
     pub thread: Value,
     /// It had it before: nothing was typed this time.
     pub repeated: bool,
-    /// The process that had it is over or being stopped; the member as it runs now has not got it.
-    pub earlier_run: bool,
-}
-
-/// The lines a worker's process was given, by number.
-#[derive(Default)]
-pub struct Lines(VecDeque<Kept>);
-
-struct Kept {
-    id: String,
-    text: u64,
-    /// The process ended right after the write.
-    unconfirmed: bool,
-    reader: Option<Reader>,
-}
-
-fn digest(text: &str) -> u64 {
-    BuildHasherDefault::<DefaultHasher>::default().hash_one(text)
-}
-
-impl Lines {
-    fn find(&self, id: &str) -> Option<&Kept> {
-        self.0.iter().find(|kept| kept.id == id)
-    }
-
-    fn keep(&mut self, id: &str, text: &str, unconfirmed: bool, reader: Option<Reader>) {
-        if self.0.len() == REMEMBERED {
-            self.0.pop_front();
-        }
-        self.0.push_back(Kept { id: id.into(), text: digest(text), unconfirmed, reader });
-    }
+    /// The run that has it.
+    pub run: Option<String>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -90,55 +61,58 @@ pub async fn say(state: &Shared, thread_id: &str, line: Line<'_>) -> ApiResult<S
     let missing = || ApiError::not_found(format!("Thread not found: {thread_id}"), None);
     let read = timeout_at(deadline, get_thread(state, thread_id)).await;
     let rt = state.orchestrator.registry().runtime(thread_id);
-    // Held until the outcome is known: the same line sent meanwhile waits here and then finds it. Nothing
-    // is written down when nothing was typed, so a line that failed can be sent again.
-    let mut lines = match &rt {
-        Some(rt) => match timeout_at(deadline, rt.lines.clone().lock_owned()).await {
-            Ok(lines) => Some(lines),
+    let to_one = line.id.is_some() || line.run.is_some();
+    let meant = if to_one { Meant::Run(line.run.map(str::to_string)) } else { Meant::Whoever };
+    // Held until the outcome is known: the same line sent meanwhile waits here and then finds it.
+    let mut numbers = match state.pty.run_of(thread_id).filter(|run| !to_one || line.run == Some(&run.name)) {
+        Some(run) => match timeout_at(deadline, run.numbers.lock_owned()).await {
+            Ok(numbers) => Some(numbers),
             // The line being typed may be this very one: only without a number is it certainly another.
             Err(_) => return Err(if line.id.is_some() { pending() } else { too_late() }),
         },
         None => None,
     };
-    if let Some(id) = line.id
-        && let Some(kept) = lines.as_ref().and_then(|lines| lines.find(id))
-    {
-        if kept.text != digest(line.text) {
-            return Err(ApiError::bad_request("这个 inputId 已经用在另一条上了", "INVALID_INTERVENE"));
+    match line.id.and_then(|id| numbers.as_ref()?.find(id, line.text)) {
+        Some(Known::OtherText) => return Err(ApiError::bad_request("这个 inputId 已经用在另一条上了", "INVALID_INTERVENE")),
+        Some(Known::Unconfirmed) => return Err(unconfirmed()),
+        Some(Known::HandedOver) => {
+            drop(numbers);
+            let thread = match read {
+                Ok(thread) => thread,
+                Err(_) => get_thread(state, thread_id).await,
+            };
+            let run = line.run.map(str::to_string);
+            return Ok(Said { thread: seen(state, thread.ok_or_else(missing)?), repeated: true, run });
         }
-        if kept.unconfirmed {
-            return Err(unconfirmed());
-        }
-        let earlier_run = !kept.reader.as_ref().is_some_and(|reader| state.pty.still_at_work(thread_id, reader));
-        drop(lines);
-        let thread = match read {
-            Ok(thread) => thread,
-            Err(_) => get_thread(state, thread_id).await,
-        };
-        return Ok(Said { thread: seen(state, thread.ok_or_else(missing)?), repeated: true, earlier_run });
+        None => {}
     }
     let Ok(thread) = read else { return Err(too_late()) };
     let thread = thread.ok_or_else(missing)?;
-    // On a task of its own: it goes on, and keeps `lines`, when the sender has gone or has been answered.
+    // On a task of its own: it goes on, and keeps `numbers`, when the sender has gone or has been answered.
     let typing = tokio::spawn({
         let (state, thread, text, id) = (state.clone(), thread.clone(), line.text.to_string(), line.id.map(str::to_string));
         async move {
-            let (typed, reader) = type_to_member(&state, &thread, rt.as_deref(), &text, move || Instant::now() < deadline).await;
-            let is_unconfirmed = typed.as_ref().is_err_and(|e| e.code == Some(UNCONFIRMED));
-            if let (Some(id), Some(lines)) = (id, lines.as_mut())
-                && (typed.is_ok() || is_unconfirmed)
-            {
-                lines.keep(&id, &text, is_unconfirmed, reader);
+            let mut kept = id.as_deref().zip(numbers.as_mut());
+            if let Some((id, numbers)) = &mut kept {
+                numbers.begin(id, &text);
             }
-            typed
+            let (typed, run) = type_to_member(&state, &thread, rt.as_deref(), meant, &text, move || Instant::now() < deadline).await;
+            if let Some((id, numbers)) = kept {
+                match &typed {
+                    Ok(()) => numbers.handed_over(id),
+                    Err(e) if e.code == Some(UNCONFIRMED) || e.status.is_server_error() => {}
+                    Err(_) => numbers.forget(id),
+                }
+            }
+            typed.map(|()| run)
         }
     });
-    match timeout_at(line.received + ANSWER_WITHIN, typing).await {
+    let run = match timeout_at(line.received + ANSWER_WITHIN, typing).await {
         Ok(typed) => typed.map_err(|e| ApiError::internal(format!("typing for a member: {e}")))??,
         Err(_) => return Err(being_written()),
-    }
+    };
     // As it was read before: typing changes nothing in it, and reading it again could take any time.
-    Ok(Said { thread: seen(state, thread), repeated: false, earlier_run: false })
+    Ok(Said { thread: seen(state, thread), repeated: false, run })
 }
 
 fn seen(state: &Shared, mut thread: Value) -> Value {
@@ -160,6 +134,16 @@ fn pending() -> ApiError {
 fn being_written() -> ApiError {
     let why = "成员还没有把这条收下，写入还没结束；这句有没有送到，以这次写入为准";
     ApiError::conflict(why, Some("THREAD_INPUT_WRITING"))
+}
+
+/// `run`: the one that is at work.
+pub(super) fn other_run(run: Option<&str>) -> ApiError {
+    let why = "成员已经换了一次运行（或程序重启过），不是发送时看到的那次；这一次没有打字";
+    let error = ApiError::conflict(why, Some("THREAD_RUN_CHANGED"));
+    match run {
+        Some(run) => error.with("memberRun", run),
+        None => error,
+    }
 }
 
 pub(super) fn too_late() -> ApiError {
@@ -187,7 +171,9 @@ mod tests {
     }
 
     async fn send_at(state: &Shared, tid: &str, text: &str, id: Option<&str>, received: Instant) -> Answer {
-        say(state, tid, Line { text, id, received }).await.map(|s| s.repeated).map_err(|e| (e.status.as_u16(), e.code))
+        // The sender saw it at work, also when it is over by now.
+        let run = state.pty.run_of(tid).map(|run| run.name);
+        say(state, tid, Line { text, id, run: run.as_deref(), received }).await.map(|s| s.repeated).map_err(|e| (e.status.as_u16(), e.code))
     }
 
     /// How often the member got `text`, up to a line of its own said now.
@@ -296,19 +282,19 @@ mod tests {
     async fn up_to_the_limit_a_line_is_typed_and_from_then_on_it_is_not() {
         let (_dir, state) = test_state("say-limit");
         let tid = member(&state, "limit").await;
-        let rt = state.orchestrator.registry().runtime(&tid).unwrap();
+        let run = state.pty.run_of(&tid).unwrap();
         let mut answers = vec![];
         for (text, waited) in [("before", TYPE_WITHIN - Duration::from_millis(1)), ("after", TYPE_WITHIN)] {
             let release = state.pty.hold_input_for_test(&tid);
             let received = Instant::now();
             let sending = async {
-                let line = Line { text, id: Some(text), received };
+                let line = Line { text, id: Some(text), run: Some(&run.name), received };
                 say(&state, &tid, line).await.map(|s| s.repeated).map_err(|e| e.code)
             };
             let turn = async {
                 // The task was read from the database once the numbers are taken.
                 for tries in 0.. {
-                    if rt.lines.try_lock().is_err() {
+                    if run.numbers.try_lock().is_err() {
                         break;
                     }
                     assert!(tries < 5000, "the numbers are not held while the line waits to be written");
@@ -357,7 +343,9 @@ mod tests {
             }
             panic!("the process did not exit");
         });
-        let hooks = crate::pty::TestHooks { after_typing: Some(after_typing), ..Default::default() };
+        // Its exit is not confirmed while this lasts: until then the kernel knows what became of its lines.
+        let check: crate::pty::CheckHook = Arc::new(|_| crate::containment::Check { confirmed: false, pids: vec![1] });
+        let hooks = crate::pty::TestHooks { after_typing: Some(after_typing), check: Some(check), ..Default::default() };
         let make = |events| crate::pty::PtyManager::with_test_tuning(events, crate::pty::ConfirmTiming::DEFAULT, hooks);
         let (_dir, state) = super::super::exit_confirm::test_state_with_pty("say-unsure", make);
         let (tid, _) = stored_thread(&state, "unsure", "RUNNING").await;
@@ -367,18 +355,8 @@ mod tests {
         let unsure = Err((409, Some(UNCONFIRMED)));
         assert_eq!(send(&state, &tid, "one", Some("a-1")).await, unsure);
         assert_eq!(send(&state, &tid, "one", Some("a-1")).await, unsure);
+        assert_eq!(state.pty.run_at_work(&tid), None, "that run is over");
         end(&state).await;
-    }
-
-    #[test]
-    fn the_numbers_kept_are_the_latest_and_know_the_uncertain_ones() {
-        let mut lines = Lines::default();
-        for n in 0..=REMEMBERED {
-            lines.keep(&format!("a-{n}"), "one", n == 5, None);
-        }
-        assert!(lines.find("a-0").is_none() && lines.find("a-1").is_some());
-        assert!(lines.find("a-5").unwrap().unconfirmed && !lines.find("a-6").unwrap().unconfirmed);
-        assert_eq!(lines.0.len(), REMEMBERED);
     }
 
     // One line takes long to write; the others wait for it, and none of them longer than the limit.
@@ -414,8 +392,7 @@ mod tests {
                 assert_eq!(tokio::join!(again, release).0, Ok(true));
             } else {
                 release.await;
-                let rt = state.orchestrator.registry().runtime(&tid).unwrap();
-                drop(rt.lines.lock().await);
+                drop(state.pty.run_of(&tid).unwrap().numbers.lock().await);
             }
             let written = String::from_utf8(stuck.written.lock().unwrap().clone()).unwrap();
             assert_eq!(written.matches(text).count(), 1, "{written:?}");
@@ -474,12 +451,12 @@ mod tests {
     async fn behind_a_line_being_written_the_wait_ends_in_time_and_nobody_is_told_more_than_is_known() {
         let (_dir, state) = test_state("say-behind");
         let tid = member(&state, "behind").await;
-        let rt = state.orchestrator.registry().runtime(&tid).unwrap();
+        let run = state.pty.run_of(&tid).unwrap();
         let release = state.pty.hold_input_for_test(&tid);
         let (st, id) = (state.clone(), tid.clone());
         let first = tokio::spawn(async move { send(&st, &id, "one", Some("a-1")).await });
         for tries in 0.. {
-            if rt.lines.try_lock().is_err() {
+            if run.numbers.try_lock().is_err() {
                 break;
             }
             assert!(tries < 5000, "the first line does not get to its write");
@@ -527,43 +504,139 @@ mod tests {
         end(&state).await;
     }
 
-    #[tokio::test]
-    async fn a_line_that_an_earlier_process_got_is_not_typed_again_and_that_is_said() {
-        let (_dir, state) = test_state("say-earlier-run");
-        let tid = member(&state, "earlier").await;
-        let again = async |id: &str| {
-            let line = Line { text: "one", id: Some(id), received: Instant::now() };
-            say(&state, &tid, line).await.map(|s| (s.repeated, s.earlier_run)).map_err(|e| e.code)
-        };
-        assert_eq!(again("a-1").await, Ok((false, false)));
-        assert_eq!(again("a-1").await, Ok((true, false)), "the process that has it is at work");
-        state.pty.stop(&tid).await;
-        assert_eq!(again("a-1").await, Ok((true, true)), "it is over");
+    async fn gone(state: &Shared, tid: &str) {
+        state.pty.stop(tid).await;
         for tries in 0.. {
-            if !state.pty.has(&tid) {
-                break;
+            if !state.pty.has(tid) {
+                return;
             }
             assert!(tries < 3000, "the terminal stays");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // The next attempt of the same worker.
+    }
+
+    /// `one` under a number and for a run: whether it was a repeat and which run has it, or the code and the run at work.
+    async fn send_to(state: &Shared, tid: &str, id: &str, run: Option<&str>) -> Result<(bool, String), (Option<&'static str>, Value)> {
+        let line = Line { text: "one", id: Some(id), run, received: Instant::now() };
+        match say(state, tid, line).await {
+            Ok(said) => Ok((said.repeated, said.run.unwrap())),
+            Err(error) => {
+                let code = error.code;
+                let response = axum::response::IntoResponse::into_response(error);
+                let body = axum::body::to_bytes(response.into_body(), 10_000).await.unwrap();
+                Err((code, serde_json::from_slice::<Value>(&body).unwrap()["memberRun"].clone()))
+            }
+        }
+    }
+
+    // The three ways to another run. What was sent for the first one is not typed for the next, whatever is still known
+    // about its number, and the answer names the run that is at work.
+    #[tokio::test]
+    async fn a_line_for_an_earlier_run_is_not_typed_for_the_next_one() {
+        let (_dir, state) = test_state("say-other-run");
+        let tid = member(&state, "other-run").await;
+        let first = state.pty.run_at_work(&tid).unwrap();
+        assert_eq!(send_to(&state, &tid, "a-1", Some(&first)).await, Ok((false, first.clone())));
+        assert_eq!(send_to(&state, &tid, "a-1", Some(&first)).await, Ok((true, first.clone())));
+        gone(&state, &tid).await;
+        let refused = send_to(&state, &tid, "a-1", Some(&first)).await;
+        assert_eq!(refused, Err((Some("THREAD_NOT_RECEIVING"), Value::Null)), "between two runs");
+        let mut earlier = vec![first];
+        for given_back in [false, true] {
+            // The next attempt of the same worker; and the task given back: a worker of its own under the same thread.
+            if given_back {
+                working(&state, &tid);
+            }
+            state.pty.create(node(&tid, ECHO)).unwrap();
+            let run = state.pty.run_at_work(&tid).unwrap();
+            assert!(!earlier.contains(&run));
+            for old in &earlier {
+                let changed = Err((Some("THREAD_RUN_CHANGED"), Value::from(run.clone())));
+                // Its number is known to that run, new, or that of a line that never went out: all the same.
+                for id in ["a-1", "a-9"] {
+                    assert_eq!(send_to(&state, &tid, id, Some(old)).await, changed, "{id}, given back: {given_back}");
+                }
+                assert_eq!(send_to(&state, &tid, "a-1", None).await, changed, "a number without a run");
+            }
+            assert_eq!(got(&state, &tid, "one").await, 0);
+            // For this run it is a line like any other, once.
+            assert_eq!(send_to(&state, &tid, "b-1", Some(&run)).await, Ok((false, run.clone())));
+            assert_eq!(send_to(&state, &tid, "b-1", Some(&run)).await, Ok((true, run.clone())));
+            assert_eq!(got(&state, &tid, "one").await, 1);
+            earlier.push(run);
+            gone(&state, &tid).await;
+        }
+        end(&state).await;
+    }
+
+    #[tokio::test]
+    async fn a_line_for_a_run_of_the_kernel_before_is_not_typed_by_the_next_kernel() {
+        let mut before: Option<String> = None;
+        for start in ["say-kernel-1", "say-kernel-2"] {
+            let (_dir, state) = test_state(start);
+            let tid = member(&state, "restart").await;
+            let run = state.pty.run_at_work(&tid).unwrap();
+            if let Some(old) = &before {
+                assert_eq!(send_to(&state, &tid, "a-1", Some(old)).await, Err((Some("THREAD_RUN_CHANGED"), Value::from(run.clone()))));
+                assert_eq!(got(&state, &tid, "one").await, 0);
+            } else {
+                assert_eq!(send_to(&state, &tid, "a-1", Some(&run)).await, Ok((false, run.clone())));
+            }
+            before = Some(run);
+            end(&state).await;
+        }
+    }
+
+    // It waits behind a line that the first run does not take; when its turn comes, the next run is there.
+    #[tokio::test]
+    async fn a_line_whose_run_is_replaced_while_it_waits_is_not_typed_for_the_next_one() {
+        let (_dir, state) = test_state("say-replaced");
+        let tid = member(&state, "replaced").await;
+        let first = state.pty.run_of(&tid).unwrap();
+        let turn = first.numbers.clone().lock_owned().await;
+        let waiting = tokio::spawn({
+            let (state, tid, run) = (state.clone(), tid.clone(), first.name.clone());
+            async move { send_to(&state, &tid, "a-1", Some(&run)).await }
+        });
+        // It has asked the database and the terminal by then, or does so after: then it finds the next run at once.
+        for _ in 0..3 {
+            state.db.call(|_| Ok(())).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        gone(&state, &tid).await;
         state.pty.create(node(&tid, ECHO)).unwrap();
-        assert_eq!(again("a-1").await, Ok((true, true)), "another one is at work");
-        assert_eq!(got(&state, &tid, "one").await, 0);
-        assert_eq!(again("a-2").await, Ok((false, false)), "as a new line");
-        assert_eq!(again("a-2").await, Ok((true, false)));
+        let next = state.pty.run_at_work(&tid).unwrap();
+        // The next run does not wait for what the first one was given.
+        assert_eq!(send_to(&state, &tid, "b-1", Some(&next)).await, Ok((false, next.clone())));
+        drop(turn);
+        assert_eq!(waiting.await.unwrap(), Err((Some("THREAD_RUN_CHANGED"), Value::from(next))));
         assert_eq!(got(&state, &tid, "one").await, 1);
         end(&state).await;
     }
 
     #[tokio::test]
-    async fn the_numbers_go_with_the_worker() {
-        let (_dir, state) = test_state("say-gone");
-        let tid = member(&state, "gone").await;
-        assert_eq!(send(&state, &tid, "one", Some("a-1")).await, Ok(false));
-        let lines = Arc::downgrade(&state.orchestrator.registry().runtime(&tid).unwrap());
-        state.orchestrator.registry().runtimes.lock().unwrap().remove(&tid);
-        assert!(lines.upgrade().is_none());
+    async fn the_run_at_work_is_told_with_the_thread_and_the_numbers_go_with_it() {
+        let (_dir, state) = test_state("say-told");
+        let tid = member(&state, "told").await;
+        let run = state.pty.run_of(&tid).unwrap();
+        let told = async || {
+            let mut thread = get_thread(&state, &tid).await.unwrap();
+            assert!(thread.get("memberRun").is_none(), "not stored");
+            super::super::exit_confirm::overlay_thread(&state, &mut thread);
+            thread["memberRun"].clone()
+        };
+        assert_eq!(told().await, Value::from(run.name.clone()));
+        let numbers = Arc::downgrade(&run.numbers);
+        drop(run);
+        gone(&state, &tid).await;
+        assert_eq!(told().await, Value::Null);
+        for tries in 0.. {
+            if numbers.upgrade().is_none() {
+                break;
+            }
+            assert!(tries < 3000, "somebody keeps them");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         end(&state).await;
     }
 }

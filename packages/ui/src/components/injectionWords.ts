@@ -4,8 +4,10 @@
 // everything that is known about the line: how each time it was sent ended, and under which number. As long as one of them
 // is open, no sentence says that the line did not arrive; once one arrived, every sentence says so.
 //
-// The kernel types one number once, so only the number is safe to send again, not the words: what one number came to says
-// nothing about the next one.
+// A number belongs to one run of the member: the process at work when the line was written. The kernel types it for that
+// run only, and once, so only the number is safe to send again, not the words; what one number came to says nothing about
+// the next one. Whoever runs now is a run of its own as soon as the member was tried again, its task was given back, or the
+// service was started anew: what an earlier run got, or may have got, this one has not.
 import type { UiError } from '../api/errors.ts';
 
 /** One time that a line was sent, the `id`-th of all, under the number `line`. `not`: the kernel says that it typed nothing for it. */
@@ -14,8 +16,8 @@ export interface Outcome {
   line: string;
   result: 'arrived' | 'not' | 'unknown';
   error: UiError | null;
-  /** Only with `arrived`: the process that got it is over (`earlierRun`, crates/kernel/src/orchestrator/say.rs). */
-  earlierRun?: boolean;
+  /** The run that the number is for (`ThreadNode.memberRun` when it was first sent); null: the page saw nobody at work. */
+  run: string | null;
 }
 
 /** `again`: under the number that it had, so that it arrives once at most. `anew`: as a line of its own, with a new number. */
@@ -35,7 +37,9 @@ export interface Words {
 export const quoted = (text: string) => `「${text.length > 40 ? `${text.slice(0, 39)}…` : text}」`;
 
 /** The kernel typed it, and the process ended right then: its number will never tell more than that. */
-const unconfirmed = (o: Outcome) => !!o.error?.raw.includes('THREAD_INPUT_UNCONFIRMED');
+export const unconfirmed = (o: Pick<Outcome, 'error'>) => !!o.error?.raw.includes('THREAD_INPUT_UNCONFIRMED');
+/** The kernel typed nothing: another run than the one that the number is for is at work. */
+const runChanged = (o: Outcome) => !!o.error?.raw.includes('THREAD_RUN_CHANGED');
 /** Why nobody knows yet, where the kernel says why. */
 const LEADS = [
   ['THREAD_INPUT_PENDING', '前面还有一条没写完，这一次没有打字'],
@@ -43,21 +47,22 @@ const LEADS = [
 ];
 export const inDoubt = (past: readonly Outcome[]) => past.some((o) => o.result === 'unknown') && !past.some((o) => o.result === 'arrived');
 
-/** By the number that the words have now, the one of the time that was sent last. */
-function next(past: readonly Outcome[]): { act: Act; enter: boolean; held: Outcome | null } {
-  const { line } = past.reduce((a, b) => (b.id > a.id ? b : a));
+/** By the number that the words have now, the one of the time that was sent last. `now`: the run at work, null for none. */
+function next(past: readonly Outcome[], now: string | null): { act: Act; enter: boolean; held: Outcome | null; moved: boolean } {
+  const { line, run } = past.reduce((a, b) => (b.id > a.id ? b : a));
   const under = [...past].reverse().filter((o) => o.line === line);
   // It is there, or its number will never tell: only another number brings the words to the member as it runs now.
   const over = under.find((o) => o.result === 'arrived') ?? under.find(unconfirmed);
-  if (over) return { act: { how: 'anew' }, enter: false, held: over };
+  const moved = under.some(runChanged) || (now !== null && run !== now);
+  if (over) return { act: { how: 'anew' }, enter: false, held: over, moved };
   const open = under.find((o) => o.result === 'unknown') ?? null;
-  return { act: { how: 'again', line }, enter: !open, held: open };
+  return { act: moved ? { how: 'anew' } : { how: 'again', line }, enter: !open, held: open, moved };
 }
 
 /** The words are done with: the member as it runs now has them. */
-export function isDone(past: readonly Outcome[]) {
-  const { held } = next(past);
-  return held?.result === 'arrived' && !held.earlierRun;
+export function isDone(past: readonly Outcome[], now: string | null) {
+  const { held } = next(past, now);
+  return held?.result === 'arrived' && held.run === now;
 }
 
 /** Nothing is known to have come of them, and nothing is open: they may be forgotten. */
@@ -71,11 +76,12 @@ function promise(open: Outcome, others: boolean): Pick<Words, 'hint' | 'offer' |
 
 /**
  * `past`: every time the line was sent, at least one; what is told is the last one in it. `late`: the answer came after the
- * field had been given back. `newer`: a line that was sent after it has arrived before it did.
+ * field had been given back. `newer`: a line that was sent after it has arrived before it did. `now`: the run of the member
+ * that is at work as far as the page knows, null for none.
  */
-export function injectionWords(text: string, past: readonly Outcome[], { late = false, newer = false } = {}): Words {
+export function injectionWords(text: string, past: readonly Outcome[], now: string | null, { late = false, newer = false } = {}): Words {
   const line = quoted(text);
-  const { act, enter: goes, held } = next(past);
+  const { act, enter: goes, held, moved } = next(past, now);
   const enter = goes ? act : null;
   // Of two times under one number, the one that tells more.
   const told = past[past.length - 1];
@@ -85,16 +91,24 @@ export function injectionWords(text: string, past: readonly Outcome[], { late = 
   const hint = last.error?.hint ?? '';
   const why = last.error ? `（${last.error.cause ?? last.error.headline}）` : '';
   if (last.result === 'arrived') {
-    if (last.earlierRun) return { tone: 'arrived', headline: `${line}在成员上一次运行时已经送到；想让它现在再收到，可以作为新的一句发送。`, hint: '', offer: act, enter };
+    if (last.run !== now) return {
+      tone: 'arrived', hint: '', offer: act, enter,
+      headline: `${line}在成员上一次运行时已经送到，${now === null ? '那次运行已经结束' : '现在这次运行没有收到'}；想让它现在再收到，可以作为新的一句发送。`,
+    };
     if (newer) return { tone: 'arrived', headline: `上一句${line}其实也送到了，它和后来发的那句都在成员手里。`, hint: '', offer: null, enter };
     return { tone: 'arrived', headline: `刚才那条${line}已经交到成员手里了，不用重发。`, hint: '', offer: null, enter };
   }
-  const before = !got ? '' : got.earlierRun ? `${line}在成员上一次运行时已经送到了；` : `${line}更早那次已经送到了；`;
+  const before = !got ? '' : got.run !== now ? `${line}在成员上一次运行时已经送到了；` : `${line}更早那次已经送到了；`;
   if (last.result === 'unknown') {
     if (unconfirmed(last)) return {
       tone: 'unknown', offer: act, enter,
       headline: `${before}成员随即结束了，不确定有没有读到${before ? '后来这次的' : line}`,
       hint: `想让它现在再收到，可以作为新的一句重新发送；要是那次其实读到了，就是第二遍。${hint}`,
+    };
+    if (moved) return {
+      tone: 'unknown', offer: act, enter,
+      headline: `${before}成员已经换了一次运行（或程序重启过），还不知道${before ? '后来这次' : line}有没有送到上一次运行`,
+      hint: '要发给现在这次运行，请点「作为新的一句发送」。',
     };
     const lead = LEADS.find(([code]) => last.error?.raw.includes(code))?.[1] ?? '没等到回音';
     const headline = before ? `${before}后来这次${lead}，还不知道有没有送到` : `${lead}，还不知道${line}有没有送到`;
@@ -102,8 +116,10 @@ export function injectionWords(text: string, past: readonly Outcome[], { late = 
   }
   // Refused this time; the time before, under the same number, is open.
   if (before && held) return { tone: 'not', headline: `${before}这一次没有送${why}，它前面那次还不知道有没有送到`, hint, offer: act, enter };
-  if (before) return { tone: 'not', headline: `${before}后来这次没有送${why}`, hint, offer: null, enter };
+  // Refused because another run is at work: the words say that they may go to that one, so the button is there.
+  const offer = runChanged(last) ? act : null;
+  if (before) return { tone: 'not', headline: `${before}后来这次没有送${why}`, hint, offer, enter };
   if (inDoubt(past)) return { tone: 'not', headline: `这一次没有送${why}；更早那次还不知道${line}有没有送到`, hint, offer: act, enter };
   const headline = last.error?.headline ?? `${line}没有送到`;
-  return { tone: 'not', headline: late ? `刚才那条${line}没有送到。${headline}` : headline, hint, offer: null, enter };
+  return { tone: 'not', headline: late ? `刚才那条${line}没有送到。${headline}` : headline, hint, offer, enter };
 }

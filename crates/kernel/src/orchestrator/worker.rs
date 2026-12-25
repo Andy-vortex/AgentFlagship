@@ -87,8 +87,6 @@ pub struct Runtime {
     pub session_id: String,
     pub aborted_by_user: AtomicBool,
     pub abort: watch::Sender<bool>,
-    /// Held while a line is typed for the member (say.rs).
-    pub(super) lines: Arc<tokio::sync::Mutex<super::say::Lines>>,
     pub task_id: String,
     /// Whether the user ended the task or the worker settled it.
     fate: Decision,
@@ -117,7 +115,6 @@ impl Runtime {
             session_id: session_id.into(),
             aborted_by_user: AtomicBool::new(false),
             abort: watch::channel(false).0,
-            lines: Default::default(),
             task_id: task_id.into(),
             fate: Decision::default(),
             log: StdMutex::new(String::new()),
@@ -277,6 +274,11 @@ async fn execute(
             }
         },
     };
+    // Whoever wants to say something to the member has to know this run of it (say.rs). Nothing waits for that here.
+    tokio::spawn({
+        let (state, tid) = (state.clone(), rt.thread_id.clone());
+        async move { super::managed::emit_thread(&state, get_thread(&state, &tid).await) }
+    });
     let target = Target {
         path: ctx.execution_path.clone(),
         workspace_path: ctx.workspace_path.clone(),

@@ -1385,9 +1385,19 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   },
 
   interveneThread: async (threadId, payload, sayHere) => {
+    // Every answer about a line says which run of the member is at work. It is news only while the page still has the run
+    // that it sent: what the page was told since is newer.
+    const hear = (memberRun: string | undefined) => {
+      const known = get().threads.find((t) => t.id === threadId);
+      if (payload.action !== 'input' || !known || known.memberRun !== payload.memberRun || known.memberRun === memberRun) return;
+      set({ threads: get().threads.map((t) => (t === known ? { ...t, memberRun } : t)) });
+    };
     try {
-      return await apiClient.interveneThread(threadId, payload);
+      const answer = await apiClient.interveneThread(threadId, payload);
+      if (answer.thread) hear(answer.thread.memberRun);
+      return answer;
     } catch (err) {
+      if (err instanceof KernelError && err.memberRun) hear(err.memberRun);
       const failure = describeFailure(payload.action === 'input' ? 'inject' : 'intervene', err);
       if (!sayHere?.(failure)) set({ errorBanner: failure.headline, errorDetail: failure });
       return null;

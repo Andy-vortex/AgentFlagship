@@ -521,7 +521,7 @@ def check_injection_across_runs(browser, start, out):
         page = open_page(browser, url, connect, errors, before=listen)
         tid = page.get_by_test_id
         part = lambda name: tid('terminal-quick-inject-' + name)
-        sent, lost = [], {1, 4}
+        sent, lost = [], {1, 3}
 
         def hear(route):
             sent.append(route.request.post_data_json)
@@ -550,14 +550,17 @@ def check_injection_across_runs(browser, start, out):
             field.press('Enter')
             until('第二次运行', first)
             second = next(n for n in range(first, len(frames)) if '第二次运行' in frames[n].get('data', ''))
-            # The next run has not got it: that is what the kernel says to its number.
+            # Whether the first run got it is not known; the next one has not, and its number is not for that one.
+            told = lambda: [f['thread'].get('memberRun') for f in frames if f.get('type') == 'THREAD_UPDATED']
+            while told()[-1] in (None, sent[0]['memberRun']):
+                sockets[-1].wait_for_event('framereceived')
             field.fill('甲甲甲')
             field.press('Enter')
-            part('again').click()
-            expect(part('arrived')).to_contain_text('在成员上一次运行时已经送到')
+            expect(part('unsure')).to_contain_text('成员已经换了一次运行')
+            expect(part('again')).to_have_count(0)
             field.press('Enter')
             part('submit').click()
-            assert len(sent) == 3, ('a new line that nobody asked for', sent)
+            assert len(sent) == 2, ('a new line that nobody asked for', sent)
             # Sent anew it gets it, and that answer is lost too.
             part('anew').click()
             until('stub-echo:甲甲甲', second)
@@ -566,11 +569,12 @@ def check_injection_across_runs(browser, start, out):
             page.screenshot(path=str(out / 'injection-across-runs.png'))
             field.press('Enter')
             part('submit').click()
-            assert len(sent) == 4, ('Enter sent what nobody knows about', sent)
+            assert len(sent) == 3, ('Enter sent what nobody knows about', sent)
             part('again').click()
             expect(field).to_have_value('')
-            numbers = [s['inputId'] for s in sent if s['input'] == '甲甲甲']
-            assert [numbers.index(n) for n in numbers] == [0, 0, 2, 2], numbers
+            lines = [(s['inputId'], s['memberRun']) for s in sent if s['input'] == '甲甲甲']
+            assert [lines.index(line) for line in lines] == [0, 1, 1], lines
+            assert all(len({line[n] for line in lines}) == 2 for n in (0, 1)), lines
             field.fill('说完了')
             field.press('Enter')
             until('stub-echo:说完了', second)

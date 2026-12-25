@@ -12,7 +12,7 @@ use super::managed::{RunCtl, TaskState, emit_thread, get_thread};
 use super::stopping::{self, Late, Phase};
 use super::worker::Runtime;
 use crate::error::{ApiError, ApiResult};
-use crate::pty::{self, Reader, Typed};
+use crate::pty::{self, Meant, Typed};
 use crate::server::Shared;
 
 /// `interveneThread`: pause, resume, input, abort and retry of a worker thread.
@@ -40,7 +40,7 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
             Ok(current(thread).await)
         }
         ("input", Some(text)) => {
-            let line = super::say::Line { text, id: None, received: tokio::time::Instant::now() };
+            let line = super::say::Line { text, id: None, run: None, received: tokio::time::Instant::now() };
             Ok(super::say::say(state, thread_id, line).await?.thread)
         }
         ("input", None) => Err(ApiError::bad_request("缺少要对成员说的内容 input", "INVALID_INTERVENE")),
@@ -88,14 +88,15 @@ async fn halt_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, pause
 /// Types what the user says into the member's terminal. `Ok` means the member's process has it, not that it was
 /// read or followed. The line that shows it in the terminal comes after the write, so that a line nobody got
 /// is never shown as said. `in_time` is asked when the write is about to begin. The answer is given with the
-/// process that was meant, if there was one.
+/// name of the run that is there, if there is one.
 pub(super) async fn type_to_member(
     state: &Shared,
     thread: &Value,
     rt: Option<&Runtime>,
+    meant: Meant,
     text: &str,
     in_time: impl Fn() -> bool + Send + 'static,
-) -> (ApiResult<()>, Option<Reader>) {
+) -> (ApiResult<()>, Option<String>) {
     let ended = || Err(ApiError::conflict("成员已经结束，这条没有送到", Some("THREAD_ENDED")));
     let nobody = |why: &str| Err(ApiError::conflict(why, Some("THREAD_NOT_RECEIVING")));
     let Some(rt) = rt else {
@@ -107,8 +108,8 @@ pub(super) async fn type_to_member(
     }
     let (pty, id, line) = (state.pty.clone(), rt.thread_id.clone(), text.to_string());
     // On a blocking thread: a process that reads nothing can hold the write up.
-    let typed = tokio::task::spawn_blocking(move || pty.type_line_for(&id, &line, &in_time)).await;
-    let (typed, reader) = match typed {
+    let typed = tokio::task::spawn_blocking(move || pty.type_line_for(&id, &meant, &line, &in_time)).await;
+    let (typed, run) = match typed {
         Ok(typed) => typed,
         Err(e) => return (Err(ApiError::internal(format!("typing for a member: {e}"))), None),
     };
@@ -125,10 +126,11 @@ pub(super) async fn type_to_member(
         }
         Typed::Ended => ended(),
         Typed::TooLate => Err(super::say::too_late()),
+        Typed::OtherRun => Err(super::say::other_run(run.as_deref())),
         Typed::InputClosed => nobody("成员的输入通道已经关闭"),
         Typed::NoTerminal => nobody("成员现在没有能输入的进程（还没启动、正在收尾，或者用的是 API 模型）"),
     };
-    (told, reader)
+    (told, run)
 }
 
 /// Ends one member's task and nothing else of its run (the others go on; nothing of the run is merged).

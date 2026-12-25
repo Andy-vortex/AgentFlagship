@@ -6,8 +6,9 @@ import React, { useEffect, useRef } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { FormFailure } from './FormFailure';
 import {
-  dismissNote, draftAt, noteWords, sendInjection, showInjection, stopWaiting, useInjectionDrafts, writeInjection, type Note,
+  dismissNote, draftAt, memberRun, noteWords, sendInjection, showInjection, stopWaiting, useInjectionDrafts, writeInjection, type Note,
 } from './injectionDrafts.ts';
+import { useOfficeStore } from '../store/useOfficeStore.ts';
 
 interface Props {
   threadId: string;
@@ -25,6 +26,8 @@ const SMALL = 'h-6 px-2 rounded-md text-ao-caption text-ao-primary ao-btn cursor
 export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder, className, inputClassName, buttonClassName, focusOnOpen, onSent }) => {
   const key = `${place}:${threadId}`;
   const { text, sending, slow, note, earlier, taken, said } = useInjectionDrafts((s) => draftAt(s, key));
+  // What is said goes by the run that is at work (noteWords).
+  useOfficeStore((s) => memberRun(s.threads, threadId));
   const input = useRef<HTMLInputElement>(null);
   const testId = place === 'quick' ? 'terminal-quick-inject' : 'thread-intervene';
   const sent = useRef(onSent);
@@ -43,9 +46,11 @@ export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder,
   const notice = (which: 'note' | 'earlier', of: Note) => {
     const seen = <button type="button" data-testid={`${testId}-${which}-dismiss`} onClick={thenField(() => dismissNote(key, which))} className={SMALL}>知道了</button>;
     const { tone, headline, hint, offer } = noteWords(of, taken);
-    const mine = text.trim() === of.text && !sending;
+    // The field was cleared when the line arrived; by now it may be at an earlier run only.
+    const mine = (text.trim() || of.text) === of.text && !sending;
+    const go = () => { if (!text.trim()) writeInjection(key, of.text); void sendInjection(key, threadId, offer!); };
     const send = mine && offer && (
-      <button type="button" data-testid={`${testId}-${offer.how}`} onClick={thenField(() => void sendInjection(key, threadId, offer))} className={SMALL}>
+      <button type="button" data-testid={`${testId}-${offer.how}`} onClick={thenField(go)} className={SMALL}>
         {offer.how === 'again' ? '再发一次' : '作为新的一句发送'}
       </button>
     );
