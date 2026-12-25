@@ -22,6 +22,7 @@ const copy: Record<DeliveryReason, [string,string]> = {
   NO_CODE: ['已回传，无代码变更','本次没有要合入的代码。'],
   INTERRUPTED: ['中断，等待核对','展开恢复核对确认哪些结果可以复用。'],
   CANCELLED: ['本轮已结束','保留原有记录，不再自动接续。'],
+  TASK_ENDED: ['你中止了其中的任务','其他任务照常做完了，但这一轮不会合入。被中止的任务不会自己重做，需要的话请重新规划。'],
 };
 
 export async function replanFromRun(runId?: string, fallback = '') {
@@ -146,7 +147,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const openSettings = useOfficeStore(s=>s.openSettings);
   const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : copy[d.reason];
   const configure = d.quality?.state!=='conflict' && ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
-  const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','TARGET_CHANGED'].includes(d.reason);
+  const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','TARGET_CHANGED','TASK_ENDED'].includes(d.reason);
   const check = async () => {
     if (checking || !connected) return;
     setChecking(true);

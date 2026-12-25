@@ -72,6 +72,9 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   INVALID_MESSAGE: { reason: '消息内容是空的', hint: '写点内容再发送。' },
   API_KEY_REQUIRED: { hint: '在设置里填写这个服务商的 API Key 后再试。' },
   DELIVERY_CONFLICT: { hint: '交付的现场已经变化，刷新后重新核对。' },
+  // A stop that came too late or has nothing to stop. The kernel's sentence says what happened.
+  ALREADY_MERGED: { hint: '交付回执里有这一轮的结果。' },
+  TASK_NOT_STOPPABLE: { hint: '在对话里可以看到它现在的状态。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
   INTERNAL_ERROR: { reason: '本地服务处理时出错了', withServer: true, hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' },
   // Folders that are not Git repositories, opened as projects through an internal copy.

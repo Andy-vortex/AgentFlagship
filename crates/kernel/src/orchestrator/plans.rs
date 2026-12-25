@@ -269,9 +269,11 @@ pub(super) fn has_active_threads(conn: &Connection, session: &str) -> Result<boo
 /// `handleUserMessage` after the user message is stored: plans the directive and reports a
 /// failure as an `ERROR` event, that of a scheduled turn also on its run row.
 pub fn spawn_directive(state: Shared, session: String, request: UserRequest, attachments: Vec<Value>, message_id: String) {
+    let asked = super::stopping::Asked::now(&state, &session);
     let planning = request.scheduled.then(|| scheduled_turn::Planning::new(&state, &message_id));
     tokio::spawn(async move {
-        if let Err(message) = super::chat::orchestrate(&state, &session, request, attachments, &message_id).await {
+        let work = super::chat::orchestrate(&state, &session, request, attachments, &message_id);
+        if let Err(message) = super::stopping::on_behalf(asked, work).await {
             state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": session}));
             if planning.is_some() {
                 scheduled_turn::failed(&state, &message_id, &message).await;
