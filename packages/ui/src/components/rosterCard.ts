@@ -1,6 +1,7 @@
 // Rules for a roster card (名单, OfficeDirectoryView): the line about the member's task and how the action
 // buttons at the bottom behave when the card is narrow. Pure, so the rules are tested without a browser.
 import type { ThreadNode } from '@agent-office/shared';
+import { shownStatus, type ShownStatus } from '../utils/shownStatus.ts';
 
 /**
  * The action row wraps whole buttons onto the next line when they do not fit; a button never wraps
@@ -10,7 +11,8 @@ export const ROSTER_ACTION_ROW = 'flex flex-wrap items-center gap-1';
 export const ROSTER_ACTION_BUTTON = 'h-6 px-2 rounded-md flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ao-btn';
 
 /** What the card says a member is doing with a thread, by the thread's own status (same words as the state chip). */
-const TASK_WORD: Partial<Record<ThreadNode['status'], string>> = {
+const TASK_WORD: Partial<Record<ShownStatus, string>> = {
+  PAUSED: '已暂停',
   PENDING: '排队中',
   DISPATCHING: '刚接手',
   RUNNING: '正在执行',
@@ -23,9 +25,9 @@ const TASK_WORD: Partial<Record<ThreadNode['status'], string>> = {
  * 「正在执行」 (the chip says 等同事 for it). Without the kernel connection the line is the state from
  * before the disconnect and says so.
  */
-export function rosterTaskLine(thread: Pick<ThreadNode, 'status' | 'title'> | undefined, connected: boolean): string | null {
+export function rosterTaskLine(thread: Pick<ThreadNode, 'status' | 'paused' | 'title'> | undefined, connected: boolean): string | null {
   if (!thread) return null;
-  const word = TASK_WORD[thread.status];
+  const word = TASK_WORD[shownStatus(thread)];
   if (!word) return null;
   const title = thread.title.replace(/\s+/g, ' ').trim() || '这一步';
   return `${connected ? '' : '断开前'}${word}：${title}`;

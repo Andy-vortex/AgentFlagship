@@ -17,6 +17,7 @@ import { deferredPanel } from './DeferredPanel';
 import { cornerSizeForKey, separatorWidthForKey, type SeparatorRange } from './separatorKeys.ts';
 import { tabList } from './tabList.ts';
 import { VIEW_NAMES, VIEW_ORDER, workspaceActiveBadge } from './uiNames.ts';
+import { isAtWork, isPaused } from '../utils/shownStatus.ts';
 import {
   FLOAT_MIN_HEIGHT,
   FLOAT_MIN_WIDTH,
@@ -117,14 +118,6 @@ const floatLimits = (playfield: Rect) => {
   };
 };
 
-const ACTIVE_STATUS_SET = new Set([
-  'PENDING',
-  'DISPATCHING',
-  'RUNNING',
-  'REVIEWING',
-  'REWORKING',
-]);
-
 function useCurrentRunThreads() {
   const threads = useOfficeStore((s) => s.threads);
   const selectedRunId = useOfficeStore((s) => s.selectedRunId);
@@ -138,10 +131,10 @@ function useCurrentRunThreads() {
   }, [selectedRunId, threads]);
 }
 
-function useActiveThreadCount(): number {
+function useActiveThreadCount(): { active: number; paused: number } {
   const currentThreads = useCurrentRunThreads();
   return useMemo(
-    () => currentThreads.filter((t) => ACTIVE_STATUS_SET.has(t.status)).length,
+    () => ({ active: currentThreads.filter((t) => isAtWork(t) || t.status === 'PENDING').length, paused: currentThreads.filter(isPaused).length }),
     [currentThreads],
   );
 }
@@ -294,7 +287,7 @@ export const DockedWorkspacePanel: React.FC = () => {
 
   const activeCount = useActiveThreadCount();
   const wsStatus = useOfficeStore((s) => s.wsStatus);
-  const activeBadge = workspaceActiveBadge(activeCount, wsStatus);
+  const activeBadge = workspaceActiveBadge(activeCount.active, wsStatus, activeCount.paused);
   const [resizing, setResizing] = useState(false);
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440,
@@ -458,7 +451,7 @@ export const FloatingWorkspaceWindow: React.FC = () => {
 
   const activeCount = useActiveThreadCount();
   const wsStatus = useOfficeStore((s) => s.wsStatus);
-  const activeBadge = workspaceActiveBadge(activeCount, wsStatus);
+  const activeBadge = workspaceActiveBadge(activeCount.active, wsStatus, activeCount.paused);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const { area, headerBottom } = useWorkspaceMetrics(stageFloatOpen && stageDisplayMode === 'floating');
   const [floatSize, setFloatSize] = useState<{ width: number; height: number } | null>(null);

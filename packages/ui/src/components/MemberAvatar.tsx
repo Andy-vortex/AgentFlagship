@@ -1,11 +1,12 @@
 import React from 'react';
+import { Pause } from 'lucide-react';
 import type { AgentInfo } from '@agent-office/shared';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import type { MemberTone } from '../utils/teamVoice';
 
 const SIZES = { sm: 20, md: 28, lg: 32 } as const;
 
-/** 成员头像：圆形，用各工具自己的品牌色与标志；只有在忙、等你、出错三种状态才挂一个小点。 */
+/** 成员头像：圆形，用各工具自己的品牌色与标志；只有在忙、等你、出错三种状态才挂一个小点；停着的挂两道竖线。 */
 export const MemberAvatar: React.FC<{
   agent?: Pick<AgentInfo, 'id' | 'name' | 'kind'> | null;
   /** 没有成员信息时（例如历史消息的发送者已不在名单里）用名字推断品牌 */
@@ -31,6 +32,11 @@ export const MemberAvatar: React.FC<{
       >
         <CliBrandIcon agentIdOrName={key} kind={agent?.kind} size={Math.round(px * 0.56)} onTile />
       </span>
+      {tone === 'paused' && (
+        <span className="absolute -right-0.5 -bottom-0.5 w-3 h-3 rounded-full bg-ao-surface text-ao-primary flex items-center justify-center" data-mark="paused">
+          <Pause className="w-2 h-2 fill-current" />
+        </span>
+      )}
       {dot && (
         <span
           className={`absolute -right-0.5 -bottom-0.5 w-2.5 h-2.5 rounded-full ao-dot ${dot}`}

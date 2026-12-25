@@ -1,4 +1,5 @@
 import type { ThreadNode, WsServerEvent } from '@agent-office/shared';
+import { isPaused, shownStatus } from './shownStatus.ts';
 
 export type FlowEvent = Extract<WsServerEvent, {type: 'THREAD_HANDOFF' | 'BATCH_REVIEW_UPDATED'}>;
 
@@ -22,11 +23,12 @@ export function flowSummary(threads: ThreadNode[], events: FlowEvent[]) {
       handoffs.push(event);
     }
   }
-  const running = threads.filter(t => t.status === 'RUNNING');
+  const running = threads.filter(t => shownStatus(t) === 'RUNNING');
   return {
     total: threads.length,
     members: new Set(running.map(t => t.agentId).filter(Boolean)).size,
     running: running.length,
+    paused: threads.filter(isPaused).length,
     waiting: threads.filter(t => t.status === 'PENDING').length,
     handoffs, reviews,
   };

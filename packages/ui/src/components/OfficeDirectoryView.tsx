@@ -20,6 +20,7 @@ import {
   getThreadStatusMeta,
   SIGNAL_COLORS,
 } from '../utils/format';
+import { isAgentBusy, shownStatus } from '../utils/shownStatus';
 import { useOfficeData } from '../office3d/hooks/useOfficeData';
 import { memberStatus, type StatusKey } from '../office3d/logic/members.ts';
 import { StatusIcon } from '../office3d/ui/Lists';
@@ -54,6 +55,7 @@ import { UI_TERMS } from './uiNames';
 
 /** Colour of the roster state chip; the icon and the word (same as the office view) carry the meaning. */
 const STATUS_COLOR: Record<StatusKey, string> = {
+  paused: 'var(--ao-text-primary)',
   working: SIGNAL_COLORS.running, reviewing: SIGNAL_COLORS.running, reworking: SIGNAL_COLORS.thinking,
   waitingUser: SIGNAL_COLORS.thinking, failed: SIGNAL_COLORS.error, waitingColleague: 'var(--ao-text-secondary)',
   resting: 'var(--ao-text-secondary)', absent: 'var(--ao-text-secondary)', offline: 'var(--ao-text-secondary)',
@@ -70,13 +72,6 @@ const ROSTER_EMPTY_TEXT: Record<RosterFilter, string> = {
 };
 type LedgerScope = 'latest' | 'all';
 type LedgerStatus = 'all' | 'active' | 'done' | 'failed';
-
-const ACTIVE_AGENT_STATUSES = new Set([
-  'RUNNING',
-  'REWORKING',
-  'PLANNING',
-  'AWAITING_PLAN_APPROVAL',
-]);
 
 const ACTIVE_THREAD_STATUSES = new Set([
   'PENDING',
@@ -146,7 +141,7 @@ export const OfficeDirectoryView: React.FC = () => {
         .sort((a, b) => b.updatedAt - a.updatedAt);
       const activeThread = agentThreads.find((t) => ACTIVE_THREAD_STATUSES.has(t.status));
       const latestThread = agentThreads[0];
-      const isBusy = ACTIVE_AGENT_STATUSES.has(agent.status) || Boolean(activeThread);
+      const isBusy = isAgentBusy(agent, agentThreads) || agentThreads.some((t) => t.status === 'PENDING');
       const isSupervisor = agent.id === supervisorId || agent.isSupervisor;
       const quota = resolveAgentQuota({
         agent,
@@ -603,7 +598,7 @@ export const OfficeDirectoryView: React.FC = () => {
         ) : (
           <div className="rounded-lg border border-ao-hairline bg-ao-surface divide-y divide-ao-hairline overflow-hidden">
             {scopedThreads.map((thr) => {
-              const meta = getThreadStatusMeta(thr.status, thr.paused);
+              const meta = getThreadStatusMeta(shownStatus(thr));
               const agentObj = agents.find((a) => a.id === thr.agentId);
               const theme = getCliTheme(thr.agentId || thr.agentName, agentObj?.kind);
               const dur =

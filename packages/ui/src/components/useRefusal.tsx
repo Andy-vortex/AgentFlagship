@@ -10,8 +10,8 @@ export function useRefusal() {
   const [refused, setRefused] = useState<{ key: string; error: UiError } | null>(null);
   const underWay = useRef(new Set<string>());
 
-  /** Whether it was done. */
-  const attempt = async (key: string, action: ActionId, work: () => Promise<unknown>): Promise<boolean> => {
+  /** Whether it was done. `shownAs`: the key that `refusal` is asked with, when it is not `key`. */
+  const attempt = async (key: string, action: ActionId, work: () => Promise<unknown>, shownAs = key): Promise<boolean> => {
     if (underWay.current.has(key)) return false;
     underWay.current.add(key);
     setRefused(null);
@@ -19,7 +19,7 @@ export function useRefusal() {
       await work();
       return true;
     } catch (err) {
-      setRefused({ key, error: describeFailure(action, err) });
+      setRefused({ key: shownAs, error: describeFailure(action, err) });
       return false;
     } finally {
       underWay.current.delete(key);
@@ -37,5 +37,5 @@ export function useRefusal() {
     return <FormFailure testId="refusal" {...words} detail={error} className={className} />;
   };
 
-  return { attempt, refusal };
+  return { attempt, refusal, clear: () => setRefused(null) };
 }

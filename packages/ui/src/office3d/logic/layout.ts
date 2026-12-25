@@ -251,7 +251,7 @@ export interface OfficeLayout {
 }
 
 const SCREEN_PRIORITY: Record<Activity, number> = {
-  waitingUser: 0, working: 1, waitingColleague: 2, offline: 3, resting: 4, absent: 9,
+  waitingUser: 0, working: 1, paused: 1, waitingColleague: 2, offline: 3, resting: 4, absent: 9,
 };
 
 /**

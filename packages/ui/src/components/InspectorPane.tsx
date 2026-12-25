@@ -50,6 +50,7 @@ import {
   describeReceiptQuarantine,
 } from '../utils/exitConfirmation';
 import { useSharedSecondClock } from '../utils/useSharedClock';
+import { isPaused, shownStatus } from '../utils/shownStatus';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import {
   type WorktreeFileNode,
@@ -1295,8 +1296,8 @@ export const InspectorPane: React.FC = () => {
     );
   }
 
-  const paused = !!activeThread.paused;
-  const meta = getThreadStatusMeta(activeThread.status, paused);
+  const paused = isPaused(activeThread);
+  const meta = getThreadStatusMeta(shownStatus(activeThread));
   const exitView = describeExitConfirmation(activeThread.exitConfirmation, exitNowMs);
   const activeAgentObj = agents.find((a) => a.id === activeThread.agentId);
   const activeQuota = resolveAgentQuota({
@@ -1473,7 +1474,7 @@ export const InspectorPane: React.FC = () => {
             {isRunning && controls.abort}
           </div>
         </div>
-        {isRunning && paused && <PausedNote />}
+        {paused && <PausedNote since={activeThread.pausedAt} />}
         {controls.notice}
 
         {/* 退出确认 / 工作区已隔离提示 */}

@@ -1,4 +1,5 @@
-import type { AgentStatus, PlanStatus, ThreadStatus } from '@agent-office/shared';
+import type { AgentStatus, PlanStatus } from '@agent-office/shared';
+import type { ShownStatus } from './shownStatus.ts';
 
 /** 信号灯色彩常量（严格遵循 Design Tokens） */
 export const SIGNAL_COLORS = {
@@ -15,9 +16,10 @@ export interface StatusMeta {
 }
 
 /** 映射子线程状态至信号灯色与极简中文标签 */
-export function getThreadStatusMeta(status: ThreadStatus, paused = false): StatusMeta {
-  if (paused) return { color: SIGNAL_COLORS.idle, label: '已暂停', isActive: true };
+export function getThreadStatusMeta(status: ShownStatus): StatusMeta {
   switch (status) {
+    case 'PAUSED':
+      return { color: SIGNAL_COLORS.idle, label: '已暂停', isActive: true };
     case 'RUNNING':
       return { color: SIGNAL_COLORS.running, label: '执行中', isActive: true };
     case 'DISPATCHING':

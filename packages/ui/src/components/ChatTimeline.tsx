@@ -1,8 +1,9 @@
 import React from 'react';
 import { FileText, Image as ImageIcon } from 'lucide-react';
-import type { ChatMessage, ThreadNode, ThreadStatus } from '@agent-office/shared';
+import type { ChatMessage, ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { formatBytes, formatDuration } from '../utils/format';
+import { shownStatus, type ShownStatus } from '../utils/shownStatus';
 import type { ThreadRunBatch } from '../utils/threadBatches';
 import { fullTime, humanTime, systemEventText, threadEvent } from '../utils/teamVoice';
 import { renderFormattedText } from './ChatStreaming';
@@ -14,7 +15,8 @@ import { RecoveryPanel } from './RecoveryPanel';
 
 export type TimelineItem = { kind: 'message'; msg: ChatMessage } | { kind: 'dispatch'; batch: ThreadRunBatch };
 
-const STATE_TONE: Record<ThreadStatus, string> = {
+const STATE_TONE: Record<ShownStatus, string> = {
+  PAUSED: 'text-ao-primary',
   PENDING: 'text-ao-muted',
   DISPATCHING: 'text-ao-accent',
   RUNNING: 'text-ao-accent',
@@ -83,7 +85,7 @@ export const DispatchEvent: React.FC<{ batch: ThreadRunBatch; leaderName?: strin
               >
                 <MemberAvatar agent={agents.find((a) => a.id === t.agentId)} fallbackName={t.agentName} size="sm" />
                 <span className="flex-1 min-w-0 truncate text-ao-secondary">{ev.text}</span>
-                <span className={`text-ao-caption shrink-0 ${STATE_TONE[t.status]}`}>{ev.state}</span>
+                <span className={`text-ao-caption shrink-0 ${STATE_TONE[shownStatus(t)]}`}>{ev.state}</span>
               </button>
             </li>
           );
@@ -109,7 +111,7 @@ export const RunSummary: React.FC<{ batch: ThreadRunBatch; leaderId?: string; le
             <li key={t.id} className="py-2 flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="flex-1 min-w-0 text-ao-body text-ao-secondary">
                 <span className="text-ao-primary">{t.agentName}</span>「{t.title}」
-                <span className={`ml-2 text-ao-caption ${STATE_TONE[t.status]}`}>{threadEvent(t).state}</span>
+                <span className={`ml-2 text-ao-caption ${STATE_TONE[shownStatus(t)]}`}>{threadEvent(t).state}</span>
                 {t.receipt?.durationMs ? <span className="ml-2 text-ao-caption text-ao-muted">用了 {formatDuration(t.receipt.durationMs)}</span> : null}
                 {t.receipt?.summary && <span className="block text-ao-caption text-ao-muted">{t.receipt.summary}</span>}
               </span>

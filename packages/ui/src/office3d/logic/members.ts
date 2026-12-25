@@ -3,11 +3,12 @@
 // so a person is never shown doing something that is not happening.
 import type { AgentInfo, PlanStatus, ThreadNode } from '@agent-office/shared';
 import type { DeskAction } from '../../utils/deskSignals.ts';
+import { isPaused } from '../../utils/shownStatus.ts';
 import { leaderAwaitsTeam } from '../../utils/teamVoice.ts';
 import type { ZoneId } from './officePlan.ts';
 
 /** What a person is doing. `offline` = the kernel connection is down, so the state is an old snapshot. */
-export type Activity = 'working' | 'waitingUser' | 'waitingColleague' | 'resting' | 'absent' | 'offline';
+export type Activity = 'working' | 'paused' | 'waitingUser' | 'waitingColleague' | 'resting' | 'absent' | 'offline';
 
 /**
  * A finer step inside an activity, only where existing data says so. Layout, lists and tests keep
@@ -88,7 +89,7 @@ const STATUS_WORD: Partial<Record<ThreadNode['status'], string>> = {
 
 /** Labels shown on the card chip and in the plain list; one word each. */
 export const ACTIVITY_LABEL: Record<Activity, string> = {
-  working: '在做', waitingUser: '等你', waitingColleague: '等同事', resting: '歇着', absent: '不在', offline: '离线',
+  working: '在做', paused: '已暂停', waitingUser: '等你', waitingColleague: '等同事', resting: '歇着', absent: '不在', offline: '离线',
 };
 
 /** Label of a phase; replaces the activity label wherever a member's state is named. */
@@ -100,10 +101,10 @@ export const PHASE_LABEL: Record<Phase, string> = {
 export type StatusKey = Activity | Phase;
 
 /** Icon of a state, named after what it shows; the DOM maps it to a drawn icon. Never the only signal. */
-export type StatusIcon = 'keyboard' | 'hourglass' | 'ellipsis' | 'coffee' | 'door' | 'unplugged' | 'search' | 'repeat' | 'alert';
+export type StatusIcon = 'keyboard' | 'hourglass' | 'ellipsis' | 'coffee' | 'door' | 'unplugged' | 'search' | 'repeat' | 'alert' | 'pause';
 
 export const STATUS_ICON: Record<StatusKey, StatusIcon> = {
-  working: 'keyboard', waitingUser: 'hourglass', waitingColleague: 'ellipsis', resting: 'coffee', absent: 'door',
+  working: 'keyboard', paused: 'pause', waitingUser: 'hourglass', waitingColleague: 'ellipsis', resting: 'coffee', absent: 'door',
   offline: 'unplugged', reviewing: 'search', reworking: 'repeat', failed: 'alert',
 };
 
@@ -166,7 +167,7 @@ export function screenToneFor(m: Pick<OfficeMember, 'activity' | 'phase'>): Scre
   if (m.phase === 'reviewing') return 'blue';
   if (m.phase === 'reworking') return 'amber';
   if (m.activity === 'working') return 'brand';
-  if (m.activity === 'waitingUser' || m.activity === 'waitingColleague') return 'dim';
+  if (m.activity === 'paused' || m.activity === 'waitingUser' || m.activity === 'waitingColleague') return 'dim';
   return 'off'; // resting, offline, absent
 }
 
@@ -177,13 +178,14 @@ function trimmed(text: string | undefined | null): string | null {
   return t ? t : null;
 }
 
-/** Picks the thread that best describes a member right now: needs the user > working > queued > newest. */
+/** Picks the thread that best describes a member right now: needs the user > working > paused > queued > newest. */
 function primaryThread(own: ThreadNode[], signals: DeskSignalsLike): ThreadNode | undefined {
   const rank = (t: ThreadNode) => {
     if (signals.byThread.get(t.id)?.action) return 0;
+    if (isPaused(t)) return 2;
     if (WORKING.has(t.status)) return 1;
-    if (t.status === 'PENDING') return 2;
-    return 3;
+    if (t.status === 'PENDING') return 3;
+    return 4;
   };
   return [...own].sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))[0];
 }
@@ -254,6 +256,12 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
         doing: `方案写好了，等你确认：${quote(approval.detail)}`, detail: null, threadId: thread?.id, action: approval });
       continue;
     }
+    if (thread && isPaused(thread)) {
+      const taskTitle = trimmed(thread.title);
+      members.push({ ...base, activity: 'paused', line: taskTitle, doing: `${quote(thread.title)}停在半路，恢复后接着做`, detail: null,
+        threadId: thread.id, ...(taskTitle ? { taskTitle } : {}) });
+      continue;
+    }
     if (thread && WORKING.has(thread.status)) {
       const phase = PHASE_OF_THREAD[thread.status];
       const taskTitle = trimmed(thread.title);
@@ -271,6 +279,10 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
     if (!thread && agent?.status === 'RUNNING' && trimmed(agent.currentTaskTitle)) {
       // Runtime overlay from the kernel for work outside the threads in view.
       const title = trimmed(agent.currentTaskTitle)!;
+      if (agent.currentTaskPaused) {
+        members.push({ ...base, activity: 'paused', line: title, doing: `${quote(title)}停在半路，恢复后接着做`, detail: null, taskTitle: title });
+        continue;
+      }
       members.push({ ...base, activity: 'working', line: title, doing: `正在做${quote(title)}`, detail: null, taskTitle: title });
       continue;
     }

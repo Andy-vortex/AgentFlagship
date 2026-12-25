@@ -21,7 +21,8 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { useMemberDisplayName } from '../world/hooks';
-import { UI_TERMS, flowThreadStatusLabel } from './uiNames';
+import { flowThreadStatusLabel } from './uiNames';
+import { isAtWork, isPaused, shownStatus } from '../utils/shownStatus';
 
 export interface AgentTaskNodeData {
   thread: ThreadNode;
@@ -46,7 +47,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const nowMs = useSharedSecondClock(isExitUnconfirmed);
   const exitView = describeExitConfirmation(thread.exitConfirmation, nowMs);
   const nodeHeight = getTaskNodeHeight(thread);
-  const statusShortLabel = flowThreadStatusLabel(thread.status);
+  const statusShortLabel = flowThreadStatusLabel(shownStatus(thread));
   const impacted = useOfficeStore(s=>s.impactFocus?.threads.includes(thread.id));
   const selectThread = useOfficeStore((s) => s.selectThread);
   const interveneThread = useOfficeStore((s) => s.interveneThread);
@@ -67,11 +68,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
     ptyBuffers,
   });
 
-  const isRunningActive =
-    thread.status === 'RUNNING' ||
-    thread.status === 'DISPATCHING' ||
-    thread.status === 'REVIEWING' ||
-    thread.status === 'REWORKING';
+  const isRunningActive = isAtWork(thread);
   const threadUsedTokens = thread.usedTokens;
   const usageTone = getUsageVisualTone(threadUsedTokens, isRunningActive);
   const usedTokensText = threadUsedTokens === undefined ? '暂无用量' : `${tokenSourceLabel(thread.tokenSource)} ${formatUsedTokensLabel(threadUsedTokens)}`;
@@ -225,7 +222,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-ao-surface flex items-center justify-center border border-ao-hairline"
             aria-hidden="true"
           >
-            {thread.paused ? (
+            {isPaused(thread) ? (
               <Pause className="w-2 h-2 text-ao-primary" />
             ) : isRunningActive ? (
               <Loader2
@@ -258,8 +255,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
                 style={{ backgroundColor: statusDotColor }}
                 aria-hidden="true"
               />
-              {!thread.paused && <span>{statusShortLabel}</span>}
-              {thread.paused && <span>{UI_TERMS.flowStatusPaused}</span>}
+              <span>{statusShortLabel}</span>
             </span>
           </div>
           <div

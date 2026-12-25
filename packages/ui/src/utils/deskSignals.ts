@@ -1,3 +1,4 @@
+import { shownStatus, type ShownStatus } from './shownStatus.ts';
 import type { ChatMessage, DeliveryReason, DeliveryReceipt, ThreadNode } from '@agent-office/shared';
 
 type Destination =
@@ -6,7 +7,8 @@ type Destination =
   | { type: 'receipt'; runId: string };
 export type DeskAction = Destination & { sessionId: string; key: string; label: string; detail: string };
 interface Signal { label: string; action?: DeskAction }
-const states: Record<ThreadNode['status'], string> = {
+const states: Record<ShownStatus, string> = {
+  PAUSED: '已暂停',
   PENDING: '排队中', DISPATCHING: '派发中', RUNNING: '执行中', REVIEWING: '复核中',
   REWORKING: '返工中', DONE: '已回传', FAILED: '执行异常',
 };
@@ -72,7 +74,7 @@ export function deskSignals(sessionId: string | undefined, messages: ChatMessage
       byThread.set(t.id, {label:receipt.label, action:receipt});
     } else {
       const settled = d && ['MERGED','NO_CODE','CANCELLED','INTERRUPTED'].includes(d.reason);
-      byThread.set(t.id, {label:settled ? reasons[d.reason] : states[t.status]});
+      byThread.set(t.id, {label:settled ? reasons[d.reason] : states[shownStatus(t)]});
     }
   }
   return {actions, byThread};

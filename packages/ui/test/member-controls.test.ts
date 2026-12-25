@@ -50,6 +50,7 @@ let reply: Reply = { status: 200, body: {} };
 let held: (() => void)[] | null = null;
 let sent: string[] = [];
 let simulated: unknown;
+let scanFails = false;
 /** Instead of the usual answer about usage and the pool. */
 let listed: { status: number; body: unknown } | null = null;
 Object.assign(globalThis, {
@@ -58,8 +59,10 @@ Object.assign(globalThis, {
     if (path.startsWith('/api/routing-policy/simulate') && reply === 'broken') throw new TypeError('Failed to fetch');
     if (path.startsWith('/api/routing-policy/simulate')) return answer(simulated);
     if (listed && (path === '/api/routing-policy' || path.includes('quota'))) return answer(listed.body, listed.status);
+    if (scanFails && (path === '/api/agents' || path.includes('/scan'))) return answer({ error: 'boom' }, 500);
     if (path === '/api/agents' || path.includes('/scan')) return answer({ agents: [], cliStore: [] });
     if (path.startsWith('/api/routing-policy')) return answer({ policy: useOfficeStore.getState().routingPolicy, pool: useOfficeStore.getState().routingPool, logs: [] });
+    if (path.includes('skills')) return answer({ skills: [] });
     if (path.startsWith('/api/workspace-commands')) return answer({ requests: [] });
     if (!path.includes('/intervene')) return answer({});
     sent.push(String(init.body));
@@ -117,8 +120,11 @@ test('paused is what the kernel says, not what was pressed; the button resumes t
   held = null;
   await turn();
   none('member-paused');
-  await told({ paused: true });
-  assert.match(tid('member-paused').textContent, /^已暂停。它和它启动的程序都停着。.*恢复后才会读到；运行时限照常计时。$/);
+  await told({ paused: true, pausedAt: Date.now() - 187_000 });
+  assert.match(tid('member-paused').textContent, /^已暂停 03:0[78]。它和它启动的程序都停着。.*恢复后才会读到；停着的时间不算进运行时限。$/);
+  // Read out once, not every second.
+  assert.equal(tid('member-paused').querySelector('[role="status"]')!.textContent, '已暂停');
+  assert.equal(tid('member-paused-for').getAttribute('aria-live'), 'off');
   assert.match(tid('terminal-live-status').textContent, /已暂停，没有新输出/);
   assert.equal(tid('member-halt').textContent, '恢复');
   tid('member-halt').focus();
@@ -129,7 +135,81 @@ test('paused is what the kernel says, not what was pressed; the button resumes t
   assert.equal(tid('member-halt').textContent, '暂停');
   assert.equal(document.activeElement === tid('member-halt'), true, 'the focus is where it was');
   assert.match(tid('terminal-live-status').textContent, /实时输出传输中/);
-  assert.deepEqual([getThreadStatusMeta('RUNNING', true).label, getThreadStatusMeta('RUNNING').label], ['已暂停', '执行中']);
+  assert.deepEqual([getThreadStatusMeta('PAUSED').label, getThreadStatusMeta('RUNNING').label], ['已暂停', '执行中']);
+});
+
+const abort = () => document.querySelector('[aria-label="中止当前线程"]')!;
+
+test('中止 is sent whatever else is under way, and that it did not go out is said, paused or not', async () => {
+  await inspector();
+  held = [];
+  await user.mouse(tid('member-halt'));
+  await user.mouse(abort());
+  assert.deepEqual(sent, ['{"action":"pause"}', '{"action":"abort"}'], 'the answer about the pause is not waited for');
+  tid('member-stopping');
+  await user.mouse(abort());
+  assert.equal(sent.length, 3, 'nor the one about the 中止 before');
+  // The pause is done after all; both 中止 are refused.
+  await told({ paused: true });
+  reply = { status: 409, body: { error: '停不住', code: 'TASK_NOT_STOPPABLE' } };
+  held.splice(0).forEach((go) => go());
+  held = null;
+  await settle();
+  none('member-stopping');
+  assert.match(tid('refusal').textContent, /^中止成员失败：/);
+  tid('member-paused');
+  await told();
+  assert.match(tid('refusal').textContent, /^中止成员失败：/, 'still so while it goes on');
+  await told({ status: 'FAILED', reworkReason: '用户手动终止' });
+  none('refusal');
+});
+
+test('what was said about one state of a member goes with that state', async () => {
+  reply = { status: 409, body: { error: '停不住', code: 'THREAD_NOT_PAUSABLE' } };
+  await inspector();
+  await user.mouse(tid('member-halt'));
+  assert.match(tid('refusal').textContent, /还在继续/);
+  await told({ paused: true });
+  tid('member-paused');
+  none('refusal');
+  await told();
+  none('refusal');
+  // The refusal that comes when the member is paused already (from another window).
+  held = [];
+  await user.mouse(tid('member-halt'));
+  await told({ paused: true });
+  held.splice(0).forEach((go) => go());
+  held = null;
+  await settle();
+  none('refusal');
+  await told();
+  none('refusal');
+});
+
+test('every list that names the state of a thread says 已暂停 for a paused one', async () => {
+  const { OfficeDirectoryView } = await load('/src/components/OfficeDirectoryView.tsx');
+  const { CommandPaletteModal } = await load('/src/components/CommandPaletteModal.tsx');
+  const { AgentTaskNode } = await load('/src/components/AgentTaskNode.tsx');
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const agent = { id: 'codex', name: 'codex', displayName: 'Codex CLI', kind: 'cli', installed: true, status: 'RUNNING', currentTaskTitle: '任务' };
+  for (const [paused, word, other] of [[true, '已暂停', /执行中 \(1\)|正在执行|在做/], [false, '执行中', /已暂停/]] as const) {
+    const own = { ...thread, paused };
+    useOfficeStore.setState({ activeSession: session, agents: [agent], threads: [own], skills: [], wsStatus: 'connected', commandPaletteOpen: true });
+    app.render(h(OfficeDirectoryView, { key: opened++ }));
+    await settle();
+    assert.match(tid('directory-thread-row-t1').textContent, new RegExp(word));
+    assert.match(tid('directory-agent-card-codex').textContent, paused ? /已暂停/ : /在做/);
+    assert.doesNotMatch(document.body.textContent, other);
+    app.render(h(CommandPaletteModal, { key: opened++ }));
+    await settle();
+    assert.match(document.body.textContent, new RegExp(`的终端：任务.*${word}`));
+    app.render(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, agentKind: 'cli', selected: false } }) }));
+    await settle();
+    assert.equal(tid('node-status-t1').textContent, paused ? '已暂停' : '在做');
+    assert.match(tid('agent-task-node-t1').getAttribute('title') ?? '', paused ? /已暂停/ : /在做/);
+    assert.equal(tid('agent-task-node-t1').querySelectorAll('svg').some((svg) => /animate-spin/.test(svg.getAttribute('class') ?? '')), !paused);
+  }
+  useOfficeStore.setState({ commandPaletteOpen: false, agents: [] });
 });
 
 test('what was not done is said below the buttons, and nothing is called paused or running for it', async () => {
@@ -180,12 +260,23 @@ test('「复制本机路径」: copied is said when it is; otherwise the whole p
   assert.deepEqual(written, [path]);
   none('attachment-copy-failed');
   button('已复制路径');
+  // Another attachment: nobody copied that one.
+  useOfficeStore.setState({ previewAttachment: { id: 'b', kind: 'document', originalName: '别的.md', size: 3, previewText: '正文', localPath: 'C:\\别的.md' } });
+  await settle();
+  button('复制本机路径');
+  assert.equal(document.body.textContent.includes('已复制'), false);
 });
 
 test('a refresh that did not happen is said: the numbers on the screen are the old ones', async () => {
   const quotas = () => useOfficeStore.getState().refreshAgentQuotas();
   listed = { status: 500, body: { error: 'boom' } };
   await quotas();
+  assert.match(useOfficeStore.getState().errorBanner ?? '', /^刷新用量失败：/);
+  useOfficeStore.setState({ errorBanner: null, errorDetail: null });
+  // The scan that would stand in for it fails too.
+  scanFails = true;
+  await quotas();
+  scanFails = false;
   assert.match(useOfficeStore.getState().errorBanner ?? '', /^刷新用量失败：/);
   useOfficeStore.setState({ errorBanner: null, errorDetail: null });
   // A kernel of before this route: the scan stands in for it, as ever.
