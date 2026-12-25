@@ -11,6 +11,7 @@ use super::plans::{StepResult, agents_updated, emit, msg};
 use super::skill_use::{self, Role};
 use super::store;
 use super::text::{js_head, js_len};
+use crate::org::effective::Way;
 use crate::repo;
 use crate::server::Shared;
 
@@ -148,6 +149,7 @@ async fn start(
         allow_auto_publish: false,
         level: Some(assessment.level),
         disable_prerequisites: directive.disable_prerequisites,
+        way: Some(Way::Mention),
         ..Default::default()
     };
     super::dispatch::dispatch(state, &session_id, &[task], &directive.clean_content, opts).await

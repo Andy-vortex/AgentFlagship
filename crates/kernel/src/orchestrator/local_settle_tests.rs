@@ -1,15 +1,17 @@
 //! A write-back or an undo that stopped in the middle: it is ended before anything else happens to the
 //! project, and what its user gave up is taken back, never carried on (`local::settle`).
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::local_publish_tests::{RUN, contents, read, three};
 use super::local_run_tests::{Fixture, git};
-use super::{recovery_ops, runs};
-use crate::local::work;
+use super::{recovery_ops, runs, stages};
 use crate::local::writeback::{CrashPoint, TestHooks};
+use crate::local::{settle, work};
 
 pub(crate) fn cut(point: CrashPoint) -> TestHooks {
     TestHooks { crash: Some(point), ..Default::default() }
@@ -20,7 +22,36 @@ pub(crate) fn held() -> TestHooks {
     TestHooks { fail_attempt: Some(Arc::new(|_, _| Some(std::io::Error::other("held")))), ..Default::default() }
 }
 
+// Lives on the database thread of each fixture, where its busy handler runs.
+thread_local!(static WRITER: RefCell<Option<Connection>> = const { RefCell::new(None) });
+
 impl Fixture {
+    /// Another process has made `change` and commits it once this kernel waits for the write lock.
+    async fn written_meanwhile(&self, change: impl FnOnce(&Connection) + Send + 'static) {
+        let data = self.state.data_dir.clone();
+        self.state
+            .db
+            .call(move |conn| {
+                let writer = crate::db::open_database(&data).unwrap().conn;
+                writer.execute_batch("BEGIN IMMEDIATE")?;
+                change(&writer);
+                WRITER.set(Some(writer));
+                Ok(conn.busy_handler(Some(|_| WRITER.take().is_some_and(|writer| writer.execute_batch("COMMIT").is_ok())))?)
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Whether the kernel waited for that process, which is gone afterwards.
+    async fn waited(&self) -> bool {
+        let ask = |conn: &mut Connection| {
+            let waited = WRITER.take().is_none();
+            conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            Ok(waited)
+        };
+        self.state.db.call(ask).await.unwrap()
+    }
+
     pub(crate) async fn store(&self, change: impl Fn(&mut Value)) {
         let mut run = self.run(RUN).await.unwrap();
         change(&mut run);
@@ -294,4 +325,63 @@ async fn a_half_written_run_that_lost_its_approval_is_taken_back() {
         assert!(f.said("已经写进去的都恢复了原样").await, "{restarted}");
         f.finished().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_with_nothing_half_written_waits_for_no_other_process() {
+    let f = Fixture::new("rm1-idle").await;
+    f.delivered(three).await;
+    f.written_meanwhile(|_| ()).await;
+    settle::recover_all(&f.state.data_dir, &f.state.db).await.unwrap();
+    assert!(!f.waited().await);
+    f.finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_another_process_stored_of_a_write_back_meanwhile_stays() {
+    let f = Fixture::new("rm1-settled").await;
+    f.delivered(three).await;
+    f.faults(cut(CrashPoint::AfterOp(1)));
+    f.click("publish").await.unwrap_err();
+    f.faults(TestHooks::default());
+    let mut run = f.run(RUN).await.unwrap();
+    assert!(["writing", "unfinished"].contains(&run["writeBack"]["state"].as_str().unwrap()), "{run}");
+    run["writeBack"]["state"] = json!("restored");
+    run["writeBack"]["message"] = json!("另一个进程记下的");
+    f.written_meanwhile(move |conn| drop(runs::save_run(conn, RUN, &run).unwrap())).await;
+    settle::recover_all(&f.state.data_dir, &f.state.db).await.unwrap();
+    assert!(f.waited().await);
+    let kept = f.run(RUN).await.unwrap()["writeBack"].clone();
+    assert_eq!((&kept["state"], &kept["message"]), (&json!("restored"), &json!("另一个进程记下的")));
+    f.finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_stage_is_offered_once_and_a_last_stage_waits_for_no_other_process() {
+    let f = Fixture::new("rm1-stage").await;
+    let approved = |stages: Value| json!({"status": "APPROVED", "planningInfo": {"stage": 1}, "remainingStages": stages});
+    f.card("plan_last", approved(json!([]))).await;
+    f.card("plan_more", approved(json!([[super::local_run_tests::task()]]))).await;
+    let sha = "a".repeat(40);
+
+    f.written_meanwhile(|_| ()).await;
+    stages::offer_next(&f.state, &f.session, "run_plan_last", &sha).await;
+    assert!(!f.waited().await);
+
+    let sid = f.session.clone();
+    f.written_meanwhile(move |conn| {
+        let card = crate::orchestrator::store::add_message(conn, &sid, ("claude", "主控"), "PLAN_APPROVAL_CARD", "下一阶段").unwrap();
+        let plan = json!({"planId": "plan_theirs", "status": "PENDING", "previousPlanId": "plan_more"});
+        conn.execute("UPDATE messages SET plan_payload_json = ?1 WHERE id = ?2", [plan.to_string(), card["id"].as_str().unwrap().into()])
+            .unwrap();
+    })
+    .await;
+    stages::offer_next(&f.state, &f.session, "run_plan_more", &sha).await;
+    assert!(f.waited().await);
+    let sid = f.session.clone();
+    let all = f.state.db.call(move |conn| crate::repo::list_messages(conn, &sid)).await.unwrap();
+    let next: Vec<&Value> =
+        all.iter().map(|m| &m["planPayload"]).filter(|p| p["previousPlanId"] == "plan_more").map(|p| &p["planId"]).collect();
+    assert_eq!(next, [&json!("plan_theirs")]);
+    f.end().await;
 }

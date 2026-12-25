@@ -59,6 +59,7 @@ export const FILE_SECONDS = {
   'local-write-back-killed.test.ts': 60,
   'flow-abort.test.ts': 120,
   'org.test.ts': 10,
+  'org-run-stamp.test.ts': 40,
   'contract-coverage.test.ts': 1,
   'dev-ui.test.ts': 10,
   'flow-answers.test.ts': 25,

@@ -147,7 +147,7 @@ fn row_to_project(row: &Row<'_>) -> rusqlite::Result<LocalProject> {
 }
 
 /// The folder's real path (`git_run::realpath`), or the path as given when that fails (a folder
-/// that is gone keeps its registered spelling). Same rule as dispatch (`dispatch.rs:67-70`).
+/// that is gone keeps its registered spelling). Same rule as dispatch (`dispatch.rs:71-74`).
 pub fn normalize(path: &Path) -> PathBuf {
     git_run::realpath(path).unwrap_or_else(|_| path.to_path_buf())
 }

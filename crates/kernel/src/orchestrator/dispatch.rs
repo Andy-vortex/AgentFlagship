@@ -20,6 +20,7 @@ use super::managed::{
 use super::planner::find_agent;
 use super::{routing, runs, stopping, worker};
 use crate::local::work;
+use crate::org::effective::{self, Way};
 use crate::server::Shared;
 use crate::{logging, repo, util};
 
@@ -45,6 +46,9 @@ pub struct DispatchOptions {
     pub disable_prerequisites: bool,
     /// The local folder project held by the approval of this run; kept until the run is registered.
     pub hold: Option<work::Hold>,
+    /// How the tasks came to their members, for a run nobody approved (a direct mention, the MCP tool),
+    /// which has no record yet. With a record it is ignored: what the record says stands.
+    pub way: Option<Way>,
 }
 
 fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
@@ -132,6 +136,11 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         if snapshot["userApproved"] == true && opts.recovery.is_none() {
             evidence.insert("userApproved".into(), json!(true));
         }
+    }
+    if snapshot.is_null() {
+        let ids = sorted.iter().map(|t| t["id"].as_str().unwrap_or_default().to_string());
+        let ways: Vec<(String, Way)> = opts.way.map(|way| ids.map(|id| (id, way)).collect()).unwrap_or_default();
+        evidence.extend(state.db.call(move |conn| effective::start_facts(conn, &ways)).await.map_err(|e| e.message)?);
     }
     let (abort_tx, abort_rx) = watch::channel(false);
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude").to_string();
@@ -254,6 +263,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
                 return Err(e.message);
             }
         };
+        effective::leave_to_record(&mut run.evidence);
         let tid = thread["id"].as_str().unwrap_or_default().to_string();
         if row.as_ref().is_some_and(|r| r.checkpoint)
             && let Some(last) = run.attempts_mut().iter_mut().rev().find(|a| a["taskId"] == id.as_str())
