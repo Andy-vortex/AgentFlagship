@@ -55,6 +55,7 @@ fn resumed(session_id: &str, tasks: &[Value], locks: &Map<String, Value>, attemp
         abort,
         candidate_sha: String::new(),
         disable_prerequisites: false,
+        stops: Default::default(),
     }
 }
 
@@ -262,7 +263,8 @@ fn a_member_giving_work_through_mcp_is_no_mention() {
 }
 
 // Every place that starts a run or gives a task to another member, as `r3a-wiring.md` lists them with the
-// way each writes. A new one fails here until somebody has decided what it writes.
+// way each writes. A new one fails here until somebody has decided what it writes. The values are held by
+// `orchestrator/org_stamp_tests.rs`, which starts a run at each of them.
 #[test]
 fn every_start_of_a_run_is_known() {
     fn walk(dir: &Path, root: &Path, found: &mut Vec<(String, String)>) {
@@ -306,4 +308,10 @@ fn every_start_of_a_run_is_known() {
             ("orchestrator/worker.rs", 1),       // nothing: the kernel ties it, nobody gave it
         ]
     );
+    // Each of the three that write a record's first save says what the run begins under.
+    let first_saves = [("orchestrator/approve.rs", 1), ("orchestrator/dispatch.rs", 1), ("orchestrator/plans.rs", 1)];
+    assert_eq!(places(r"\bstart_facts\("), first_saves);
+    assert_eq!(places(r"\bstamp_ways\("), [("orchestrator/recovery_ops.rs", 1)]);
+    // Free of G1: only the user's own `@`.
+    assert_eq!(places(r"\bWay::Mention\b"), [("orchestrator/mention.rs", 1)]);
 }

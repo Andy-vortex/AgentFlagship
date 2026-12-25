@@ -116,13 +116,13 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
             {canStop && (
               <button
                 type="button"
-                aria-label="终止当前会话运行中任务"
-                title="让大家停下手里的事"
+                aria-label="全部停止"
+                title="让大家都停下，这一轮不再合入"
                 onClick={() => void stopAll()}
                 className="h-7 px-2 rounded-md flex items-center gap-1 text-ao-caption text-red-600 dark:text-red-400 hover:bg-red-500/10 border border-transparent hover:border-red-500/25 cursor-pointer whitespace-nowrap transition-colors duration-ao-fast"
               >
                 <Square className="w-3 h-3 fill-current" aria-hidden="true" />
-                停下
+                全部停止
               </button>
             )}
           </div>

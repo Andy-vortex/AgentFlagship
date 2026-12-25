@@ -204,7 +204,7 @@ test('a member without a position is told on the pages that no position limits t
     assert.ok(tab.includes(words.noPosition), tab);
     const note = (await show(h(OrgSettingsTab))).querySelector('[data-testid="org-no-position-note"]')?.textContent ?? '';
     assert.equal(note, words.withoutPosition);
-    for (const text of [tab, note]) assert.match(text, enforced ? /不受职位权限限制.*(单独给|全公司规则)/ : /不受职位限制.*(只是记录和展示)/);
+    for (const text of [tab, note]) assert.match(text, enforced ? /不受职位权限限制.*(单独给|全公司规则)/ : /不受职位限制.*干活都一样.*小世界里的工资.*按 100% 算/);
   }
   useOrgStore.setState({ org });
   assert.equal(ORG_TEXT.inactive, '职位限制：未生效');

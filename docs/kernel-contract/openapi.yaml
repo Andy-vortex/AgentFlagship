@@ -3866,6 +3866,15 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "ALREADY_MERGED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/timeline":
@@ -4223,6 +4232,8 @@ paths:
                   - "THREAD_NOT_RECEIVING"
                   - "THREAD_INPUT_UNCONFIRMED"
                   - "THREAD_INPUT_TOO_LATE"
+                  - "ALREADY_MERGED"
+                  - "TASK_NOT_STOPPABLE"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/uploads/{sessionId}/{filename}":
@@ -5989,6 +6000,7 @@ components:
             - "MERGED"
             - "NO_CODE"
             - "INTERRUPTED"
+            - "TASK_ENDED"
         execution:
           enum:
             - "unknown"
@@ -9271,6 +9283,8 @@ components:
             - 2
             - 1
             - 3
+        payMultiplierPct:
+          type: "number"
       required:
         - "runId"
         - "taskId"
