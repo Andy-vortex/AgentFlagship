@@ -109,7 +109,7 @@ async fn init_test_repo(tag: &str) -> util::TestDir {
     dir
 }
 
-async fn setup_lifecycle_fixture(tag: &str) -> (util::TestDir, util::TestDir, Shared, RunRef, Job, String, String) {
+pub(super) async fn setup_lifecycle_fixture(tag: &str) -> (util::TestDir, util::TestDir, Shared, RunRef, Job, String, String) {
     setup_lifecycle_fixture_with_pty(tag, crate::pty::PtyManager::new).await
 }
 
@@ -183,6 +183,7 @@ async fn setup_lifecycle_fixture_with_pty(
         abort: abort_rx,
         candidate_sha: base.clone(),
         disable_prerequisites: true,
+        stops: Arc::default(),
     };
     {
         let (rid, snap) = (run_id.clone(), run.snapshot("RUNNING", None));

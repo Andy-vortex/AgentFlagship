@@ -33,6 +33,14 @@ test('desk: failed thread opens logs, a queued dependency stays pending and a di
   const offline=view([card('a')],[thread],[receipt],false);
   assert.equal(offline.actions.length,0);assert.equal(offline.byThread.get('t').label,'离线快照');
 });
+test('desk: a task the user ended is not an error, and its run asks for nothing',()=>{
+  const ended={...thread,status:'FAILED',reworkReason:'用户手动终止'};
+  const r=view([],[ended,{...thread,id:'o',status:'RUNNING'}],[{...receipt,attention:false,reason:'TASK_ENDED'}]);
+  assert.deepEqual([r.byThread.get('t').label,r.byThread.get('t').action,r.byThread.get('o').label],['已中止',undefined,'执行中']);
+  assert.deepEqual(r.actions,[]);
+  // Any other failure still leads to its log.
+  assert.equal(view([],[{...ended,reworkReason:'测试没通过'}]).actions[0].type,'thread');
+});
 test('desk: every waiting plan can be selected, multiple workers do not duplicate the run action',()=>{
   const r=view([card('a'),card('b')],[thread,{...thread,id:'b'}],[receipt]);
   assert.equal(r.actions.length,3);assert.equal(r.actions.filter(a=>a.type==='receipt').length,1);
@@ -122,6 +130,11 @@ test('voice: running line, send hint and system events are plain sentences',()=>
   assert.equal(systemEventText('恢复了 2 个任务'),'恢复了 2 个任务');
   for (const s of [presence(agent()).sentence,sendHint('A',true),line.who]) assert.doesNotMatch(s,/[!！]|智能|旗舰|赋能|一键/);
   for (const t of [th({status:'PENDING'}),th({status:'DISPATCHING'})]) assert.doesNotMatch(workLine([t]).who,/马上|很快|立刻/);
+});
+test('voice: a task you ended is told as your doing, not as a failure',()=>{
+  const p=presence(agent(),[th({status:'FAILED',reworkReason:'用户手动终止',receipt:{summary:'任务已被用户手动终止'}})]);
+  assert.deepEqual([p.sentence,p.tone],['你中止了「改登录页」，我停下了','idle']);
+  assert.equal(presence(agent(),[th({status:'FAILED',latestLine:'测试没通过'})]).tone,'failed');
 });
 test('voice: a queued or failed thread is assigned, not claimed as picked up',()=>{
   assert.deepEqual(threadEvent(th({status:'PENDING'})),{text:'Codex CLI 负责「改登录页」',state:'排队中'});

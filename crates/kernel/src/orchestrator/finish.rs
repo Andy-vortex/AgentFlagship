@@ -13,10 +13,13 @@ use serde_json::{Value, json};
 use super::batch_review::{Outcome, review_candidate};
 use super::delivery::{self, Reason};
 use super::managed::{Run, RunRef, emit, get_thread, persist, persist_logged, update_thread};
+use super::stopping;
 use super::text::js_head;
 use crate::error::ApiResult;
 use crate::server::Shared;
 use crate::{logging, repo, util};
+
+const CANCELLED: &str = "本轮已取消，未合入任何候选结果。";
 
 fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
@@ -148,7 +151,7 @@ pub(super) async fn requeue(state: &Shared, run: &mut Run, reasons: &[Reason], s
 
 fn set_finalizing(state: &Shared, run_id: &str, value: bool) {
     if let Some((_, ctl)) = state.orchestrator.registry().run(run_id) {
-        ctl.finalizing.store(value, std::sync::atomic::Ordering::SeqCst);
+        ctl.set_finalizing(value);
     }
 }
 
@@ -203,7 +206,9 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         .cloned()
         .collect();
     let downstream = delivery::affected_tasks(&run.tasks, &exits);
-    let relay = !exits.is_empty()
+    let ended = run.stops.ended_tasks();
+    let relay = ended.is_empty()
+        && !exits.is_empty()
         && failed
             .iter()
             .all(|t| exits.contains(t) || (downstream.contains(t) && !attempts.iter().any(|a| a["threadId"].as_str() == run.thread_of(t))));
@@ -213,9 +218,7 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     };
     persist_logged(state, &run, "REVIEWING").await;
     let outcome: Result<Outcome, String> = if run.cancelled || run.aborted() {
-        Ok(Outcome::Done {
-            phase: "INTERRUPTED", result: "本轮已取消，未合入任何候选结果。".into(), reviewed: false, keep: changed
-        })
+        Ok(Outcome::Done { phase: "INTERRUPTED", result: CANCELLED.into(), reviewed: false, keep: changed })
     } else if candidate.is_some() && !sha.is_empty() && relay {
         run.evidence.insert("blockReason".into(), json!("WORK_INCOMPLETE"));
         let mut exhausted = false;
@@ -231,9 +234,13 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         );
         Ok(Outcome::Done { phase: "INTERRUPTED", result, reviewed: false, keep: changed })
     } else if candidate.is_none() || sha.is_empty() || !failed.is_empty() {
-        run.evidence.insert("blockReason".into(), json!("WORK_INCOMPLETE"));
+        run.evidence.insert("blockReason".into(), json!(if ended.is_empty() { "WORK_INCOMPLETE" } else { stopping::TASK_ENDED }));
         let mut limits = Vec::new();
-        for id in &failed {
+        if !ended.is_empty() {
+            let titles = run.tasks.iter().filter(|t| ended.iter().any(|e| t["id"] == e.as_str())).map(|t| format!("“{}”", s(t, "title")));
+            limits.push(format!("你中止了{}，所以这一轮不会合入。", titles.collect::<Vec<_>>().join("、")));
+        }
+        for id in failed.iter().filter(|id| !ended.contains(id)) {
             if let Some(t) = get_thread(state, run.thread_of(id).unwrap_or_default()).await
                 && t["attempt"].as_i64() >= t["maxAttempts"].as_i64()
             {
@@ -265,7 +272,7 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     } else {
         review_candidate(state, &mut run, &sha).await
     };
-    let (phase, mut result, reviewed, keep) = match outcome {
+    let (mut phase, mut result, mut reviewed, mut keep) = match outcome {
         Ok(Outcome::Requeued) => return,
         Ok(Outcome::Done { phase, result, reviewed, keep }) => (phase, result, reviewed, keep),
         Err(e) => {
@@ -284,6 +291,13 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             )
         }
     };
+    // From here on the end is fixed: a stop came before this, or it finds the run over.
+    if !run.stops.close() {
+        run.cancelled = true;
+        if phase != "INTERRUPTED" {
+            (phase, result, reviewed, keep) = ("INTERRUPTED", CANCELLED.into(), false, changed);
+        }
+    }
     // The branch lives in the internal copy, where the user has no business.
     let local = run.evidence.get("targetKind") == Some(&json!(crate::local::work::LOCAL_FOLDER));
     if !candidate_label.is_empty() && keep && !local {

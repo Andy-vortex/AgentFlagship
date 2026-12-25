@@ -15,7 +15,13 @@ const reasons: Record<DeliveryReason, string> = {
   REVIEW_UNAVAILABLE: '复核不可用', REVIEW_NOT_PERMITTED: '职位不允许复核', REVIEW_RANK: '复核职级不够', MISSING_DEPENDENCY: '缺少依赖', INCOMPLETE_DIFF: '差异不完整',
   INSUFFICIENT_EVIDENCE: '验收证据不足', REWORK: '待返工', TARGET_CHANGED: '目标需重验', AWAITING_MERGE: '待合入',
   MERGED: '已合入', NO_CODE: '无代码变更', INTERRUPTED: '已中断', CANCELLED: '已取消',
+  TASK_ENDED: '有任务被你中止',
 };
+
+/** Whether the user ended this task (the reason the kernel writes then): not an error to look into. */
+export function endedByUser(t: Pick<ThreadNode, 'status' | 'reworkReason'>): boolean {
+  return t.status === 'FAILED' && t.reworkReason === '用户手动终止';
+}
 
 /** Read-only projection. A thread exiting successfully never implies that its batch was merged. */
 export function deskSignals(sessionId: string | undefined, messages: ChatMessage[], threads: ThreadNode[],
@@ -55,7 +61,9 @@ export function deskSignals(sessionId: string | undefined, messages: ChatMessage
   for (const t of own) {
     const d = t.runId ? latest.get(t.runId) : undefined;
     const receipt = d && receipts.get(d.runId);
-    if (t.status === 'FAILED') {
+    if (endedByUser(t)) {
+      byThread.set(t.id, {label:'已中止'});
+    } else if (t.status === 'FAILED') {
       const action: DeskAction = {type:'thread', sessionId, threadId:t.id, key:'log:'+t.id,
         label:states.FAILED, detail:t.agentName+' · '+t.title};
       actions.push(action);
