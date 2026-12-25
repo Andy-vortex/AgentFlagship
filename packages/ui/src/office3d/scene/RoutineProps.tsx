@@ -81,7 +81,7 @@ export function HabitTokens({ desks, habits, evening }: { desks: readonly DeskPl
       });
       return parts.length > 0 ? mergeParts(parts) : null;
     };
-    return { body: merge('body'), glow: merge('glow'), material: wornMaterial(), lit: wornMaterial('#ffb95e') };
+    return { body: merge('body'), glow: merge('glow'), material: wornMaterial(), lit: wornMaterial({ emissive: '#ffb95e' }) };
     // The desks are made anew with every state change; the things only when a desk or a habit is another one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);

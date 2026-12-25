@@ -1,7 +1,7 @@
 """The shop of the small world, checked in a real page for scripts/verify-world-browser.py (block SW-G-R): money first.
 
 check_shop_money(browser, url, tmp, out) opens one page on the fixture kernel, with the fake world kernel of
-scripts/ui-screenshots-world.mts (the built-in catalog of 176 items, sample sets and seasons, a fixed day) answering /api/world.
+scripts/ui-screenshots-world.mts (the built-in catalog, sample sets and seasons, a fixed day) answering /api/world.
 Every purchase the page sends is recorded, and one can be held back to look at the time in between. It checks:
   - a key held for two seconds (Enter, Space; said to repeat or not) buys nothing or one thing, and is charged once;
   - the focus never goes by itself to a button that spends, however the question or a lost answer comes up; Enter and Space

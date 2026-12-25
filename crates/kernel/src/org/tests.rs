@@ -681,23 +681,26 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // file here and brings the test that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 17] = [
+    const READERS: [&str; 20] = [
         "db.rs",
-        "mcp/tools.rs",             // R3b: how a task came to its member
-        "orchestrator/approve.rs",  // R3b
-        "orchestrator/dispatch.rs", // R3b
-        "orchestrator/mention.rs",  // R3b
+        "mcp/tools.rs",                 // R3b: how a task came to its member
+        "orchestrator/approve.rs",      // R3b
+        "orchestrator/batch_review.rs", // R6: P1, P2 and G2 before the review and before the merge
+        "orchestrator/dispatch.rs",     // R3b
+        "orchestrator/mention.rs",      // R3b
         "orchestrator/org_stamp_tests.rs",
         "orchestrator/plan_gate.rs", // R4: P1 before and during planning, the preview's list
         "orchestrator/plan_gate_fixture_tests.rs",
         "orchestrator/plan_gate_tests.rs",
-        "orchestrator/planner.rs",      // R4: the list a plan may use, who stands in as its planner
-        "orchestrator/plans.rs",        // R3b; R4: who may be routed to as the planner
+        "orchestrator/planner.rs", // R4: the list a plan may use, who stands in as its planner
+        "orchestrator/plans.rs",   // R3b; R4: who may be routed to as the planner
+        "orchestrator/recovery_matrix_tests.rs",
         "orchestrator/recovery_ops.rs", // R3b
-        "orchestrator/stages.rs",       // R4: P1 before the next stage's card
-        "plan_routes.rs",               // R4: the pool and the rehearsal
-        "routes.rs",                    // the route table; R4: P1 of a session's supervisor
-        "world/payroll.rs",             // R10: the pay multiplier
+        "orchestrator/review_gate_tests.rs",
+        "orchestrator/stages.rs", // R4: P1 before the next stage's card
+        "plan_routes.rs",         // R4: the pool and the rehearsal
+        "routes.rs",              // the route table; R4: P1 of a session's supervisor
+        "world/payroll.rs",       // R10: the pay multiplier
         "world/payroll_multiplier_tests.rs",
     ];
     let mut files = Vec::new();

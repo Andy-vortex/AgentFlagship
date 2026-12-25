@@ -74,8 +74,8 @@ function shown(hex: string, tint: string): Rgb {
 
 const triangles = (g: THREE.BufferGeometry | null | undefined) => (g ? (g.index ? g.index.count : g.getAttribute('position').count) / 3 : 0);
 
-test('D1: 8 floors, 10 walls, 6 lights and 6 views, and every decor item of the kernel catalog has its picture', () => {
-  assert.deepEqual(DECOR_SLOTS.map(s => entries.filter(e => e.slot === s).length), [8, 10, 6, 6]);
+test('D1: 9 floors, 12 walls, 8 lights and 9 views, and every decor item of the kernel catalog has its picture', () => {
+  assert.deepEqual(DECOR_SLOTS.map(s => entries.filter(e => e.slot === s).length), [9, 12, 8, 9]);
   for (const [key, e] of Object.entries(DECOR_REGISTRY)) {
     assert.equal(e.key, key);
     assert.ok(isAssetKey(key), key);
@@ -89,7 +89,11 @@ test('D1: 8 floors, 10 walls, 6 lights and 6 views, and every decor item of the 
   };
   const sold = catalog.items.filter(i => i.category === 'decor');
   assert.ok(sold.length >= 10);
-  for (const item of sold) assert.ok(lookupDecor(item.assetKey, item.decorSlot!), `${item.name} (${item.assetKey}) has no picture`);
+  for (const item of sold) {
+    const entry = lookupDecor(item.assetKey, item.decorSlot!);
+    assert.ok(entry, `${item.name} (${item.assetKey}) has no picture`);
+    assert.equal(entry.label, item.name, 'one thing has one name');
+  }
 });
 
 test('D2: no choice, an unknown key or a key of another place leaves the room as built, without an error', () => {
@@ -159,10 +163,12 @@ test('D5: every floor and wall is painted in its own way, the same every time, w
   for (const w of walls) {
     const colors = run(w.key, p => paintWall(p, WALL_PX.width, WALL_PX.height, w));
     assert.ok(colors.has(w.tones[0]), w.key);
+    // Bats, ghosts and pumpkins: told by their shapes, each in its own colour.
+    if (w.pattern === 'halloween') for (const tone of w.tones) assert.ok(colors.has(tone), `${w.key}: ${tone} is used`);
   }
-  for (const scene of ['sky', 'city', 'sea', 'forest', 'rain', 'snow', 'stars'] satisfies WindowScene[]) {
-    // The starry view is a clear night whatever the hour; rain and snow get dark; the clear views have an evening too.
-    for (const minutes of scene === 'stars' ? [720] : scene === 'rain' || scene === 'snow' ? [720, 1290] : [720, 1080, 1290]) run(`${scene}@${minutes}`, p => paintView(p, 4 * PANE_PX.width, PANE_PX.height, 4, scene, skyAt(minutes)));
+  for (const scene of ['sky', 'city', 'sea', 'forest', 'rain', 'snow', 'stars', 'fireworks', 'full-moon', 'blossom'] satisfies WindowScene[]) {
+    // The starry view, the fireworks and the full moon are a night whatever the hour; rain and snow get dark; the clear views have an evening too.
+    for (const minutes of scene === 'stars' || scene === 'fireworks' || scene === 'full-moon' ? [720] : scene === 'rain' || scene === 'snow' ? [720, 1290] : [720, 1080, 1290]) run(`${scene}@${minutes}`, p => paintView(p, 4 * PANE_PX.width, PANE_PX.height, 4, scene, skyAt(minutes)));
   }
 });
 

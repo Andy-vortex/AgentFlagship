@@ -49,7 +49,7 @@ const pairs: Pair[] = Object.values(APPEARANCE_REGISTRY).flatMap((e): Pair[] => 
 
 test('a whole outfit in the simple version adds at most 104 triangles: 48 on the head, 16 in the face, 24 in the hand, 16 on the desk', () => {
   assert.equal(Object.values(FAR_LIMIT).reduce((a, b) => a + b, 0), 104);
-  assert.equal(pairs.length, 22 + 13 + 8 + 4);
+  assert.equal(pairs.length, 25 + 14 + 16 + 9);
   for (const { key, place, far } of pairs) {
     const n = triangles(mergeParts(far));
     assert.ok(n >= 2 && n <= FAR_LIMIT[place], `${key}: ${n} triangles, ${FAR_LIMIT[place]} allowed`);

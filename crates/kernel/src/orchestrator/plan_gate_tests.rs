@@ -100,6 +100,37 @@ async fn who_may_everything_goes_on_as_before() {
     as_before(&every_entrance(true, false, &EVERYBODY).await);
 }
 
+// What the members did for a plan is told before the plan is: told later it would be missed, or show them
+// still at work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_waits_until_its_members_were_told() {
+    let mut o = Office::new("api_boss", vec![plan("codex")]).await;
+    let (state, mut told) = (o.state.clone(), o.state.hub.tap_for_test());
+    let watch = async {
+        while told.recv().await.unwrap()["type"] != "AGENTS_UPDATED" {}
+        // The model is asked only after this; what is told of it has to wait.
+        let turn = state.hub.announcing.lock().await;
+        while told.recv().await.unwrap()["type"] != "MESSAGE_STREAM_DELTA" {}
+        for _ in 0..200 {
+            state.db.call(|_| Ok(())).await.unwrap();
+        }
+        while let Ok(event) = told.try_recv() {
+            assert_ne!(event["message"]["type"], "PLAN_APPROVAL_CARD", "the plan did not wait");
+        }
+        drop(turn);
+    };
+    let (ended, ()) = tokio::join!(o.say(GOAL), watch);
+    ended.unwrap();
+    let events = o.events();
+    let card = events.iter().position(|e| e["message"]["type"] == "PLAN_APPROVAL_CARD").unwrap();
+    let status = |e: &Value| e["agents"].as_array().and_then(|a| a.iter().find(|a| a["id"] == "api_boss")).map(|a| a["status"].clone());
+    let (before, after) = events.split_at(card);
+    let status_of = |events: &[Value]| events.iter().filter_map(status).collect::<Vec<_>>();
+    assert!(status_of(before).len() > 2 && status_of(before).iter().all(|s| s == "PLANNING"), "{:?}", status_of(before));
+    assert_eq!(status_of(after), ["AWAITING_PLAN_APPROVAL"]);
+    o.end().await;
+}
+
 // ---- the routes ----
 
 #[tokio::test(flavor = "multi_thread")]

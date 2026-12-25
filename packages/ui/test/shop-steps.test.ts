@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type { WorldCatalog, WorldCatalogItem } from '@agent-office/shared';
 import { createPressGate, pressesButtons } from '../src/components/world/pressGate.ts';
 import { boughtText, enterAsksToBuy, mayConfirm, mayMove, neighbourOf, type PurchaseFlow } from '../src/components/world/shopFlow.ts';
@@ -25,6 +26,7 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { ShopItemRow, ShopArt } = await vite.ssrLoadModule('/src/components/world/ShopItemRow.tsx');
+const { ItemThumb } = await vite.ssrLoadModule('/src/components/world/ItemThumb.tsx');
 
 const TEXT = '用公司金库买';
 const failed = { itemId: 'a', stage: 'failed', failure: {} as never, retryable: true, text: TEXT } as PurchaseFlow;
@@ -140,7 +142,9 @@ test('the picture of an item goes through one place, with the icon of its kind t
   assert.equal(art.props.item, item);
   assert.equal(art.props.className, 'o3d-shop-art');
   assert.equal(art.props.fallback.props.className, 'o3d-shop-art');
-  assert.equal(art.type(art.props), art.props.fallback, 'until SW-E is in: the fallback');
+  assert.equal(art.type, ItemThumb, 'the picture of the very item (item-thumb.test.ts)');
+  const html = renderToStaticMarkup(art);
+  assert.match(html, /^<img [^>]*src="\/models\/thumbs\/bottom\.pants\.denim\.png"[^>]* class="o3d-shop-art"/);
   const seam = read('../src/components/world/shopThumb.ts').trim().split('\n').filter(l => !l.startsWith('//'));
   assert.equal(seam.length, 1, 'one line to change');
   for (const file of ['ShopPanel.tsx', 'ShopSets.tsx', 'ShopList.tsx']) assert.doesNotMatch(read('../src/components/world/' + file), /itemIcon|catalogArt|DecorThumb/, file);

@@ -90,9 +90,10 @@ const KINDS: Readonly<Record<string, () => THREE.Object3D[]>> = {
     M.setLight(ring, { color: '#0284c7', opacity: 0.55 });
     const bulbs = M.lightMaterial('solid');
     M.setLight(bulbs, { color: [2, 2, 2] });
-    return [ring, bulbs, M.lightMaterial('over', picture()), M.lightMaterial('added', picture())].map(m => new THREE.Mesh(M.whiteCorners(plane()), m));
+    const lamps = Object.assign(M.lightMaterial('solid'), { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+    return [ring, bulbs, lamps, M.lightMaterial('over', picture()), M.lightMaterial('added', picture())].map(m => new THREE.Mesh(M.whiteCorners(plane()), m));
   },
-  worn: () => [M.wornMaterial(), M.wornMaterial('#ffb95e')].map(m => new THREE.Mesh(M.whiteCorners(new THREE.BoxGeometry()), m)),
+  worn: () => [M.wornMaterial(), M.wornMaterial({ emissive: '#ffb95e' }), M.wornMaterial({ rim: true })].map(m => new THREE.Mesh(M.whiteCorners(new THREE.BoxGeometry()), m)),
   screen: () => {
     const screens = screenBatch(1);
     screens.setLooks([{ color: '#88aaff', intensity: 1 }]);

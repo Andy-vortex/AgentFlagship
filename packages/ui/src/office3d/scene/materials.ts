@@ -17,6 +17,7 @@
 // not a material of its own. test/office3d/materials.test.ts looks for materials made anywhere else, and draws one of
 // each to count the programs.
 import * as THREE from 'three';
+import { addRimLight } from './rimLight.ts';
 
 // ---- Corners --------------------------------------------------------------------------------------
 
@@ -145,10 +146,15 @@ export function setLight(material: THREE.MeshBasicMaterial, { color, opacity }: 
   if (opacity !== undefined) material.opacity = opacity;
 }
 
-/** What people wear, hold and keep on the desk: small low-poly things, each face shaded flat. */
-export function wornMaterial(emissive: THREE.ColorRepresentation = 0x000000): THREE.MeshStandardMaterial {
+/**
+ * What people wear, hold and keep on the desk: small low-poly things, each face shaded flat. `rim`: with the edge of light
+ * that people have in the dark theme (scene/rimLight.ts).
+ */
+export function wornMaterial({ emissive = 0x000000, rim = false }: { emissive?: THREE.ColorRepresentation; rim?: boolean } = {}): THREE.MeshStandardMaterial {
   const material = litMaterial({ roughness: 0.62, emissive });
   material.flatShading = true;
+  material.onBeforeCompile = shader => addRimLight(shader, rim);
+  material.customProgramCacheKey = () => 'office3d-worn';
   return material;
 }
 
