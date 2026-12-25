@@ -15,6 +15,8 @@ use super::plans::{agents_updated, display_name, emit, new_plan_id};
 use super::store::{self, MessagePatch};
 use crate::error::ApiError;
 use crate::logging;
+use crate::org::effective::Applied;
+use crate::org::supervise;
 use crate::repo;
 use crate::server::Shared;
 
@@ -97,6 +99,12 @@ pub async fn offer_next(state: &Shared, session_id: &str, run_id: &str, sha: &st
     }
 }
 
+/// What became of the next stage: its card with the session, or the message that says why there is none.
+enum Offer {
+    Card(Value, Option<Value>),
+    Refused(Value),
+}
+
 async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Result<(), String> {
     let (sid, pid, sha) = (session_id.to_string(), plan_id.to_string(), sha.to_string());
     let Some(session) = state
@@ -114,6 +122,7 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
     let agents = state.agents(Some(supervisor.clone())).await.unwrap_or_default();
     let supervisor_name = display_name(&agents, &supervisor);
     let sup = supervisor.clone();
+    let target = crate::local::work::card_target(state, session["workspacePath"].as_str().unwrap_or_default()).await;
     let offered = state
         .db
         .call(move |conn| {
@@ -125,12 +134,22 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
             if messages.iter().any(|m| m["planPayload"]["previousPlanId"] == pid.as_str()) {
                 return Ok(None);
             }
-            let Some(next) = next_payload(&plan, &pid, &sha).map_err(|e| ApiError::conflict(e, None))? else { return Ok(None) };
+            let Some(mut next) = next_payload(&plan, &pid, &sha).map_err(|e| ApiError::conflict(e, None))? else { return Ok(None) };
+            if let Some(next) = next.as_object_mut() {
+                next.extend(target);
+            }
             if let Some(origin) = next["originMessageId"].as_str() {
                 let found = repo::get_message(&tx, origin)?;
                 if !found.is_some_and(|m| m["sessionId"] == sid.as_str() && m["type"] == "USER_TEXT") {
                     return Err(ApiError::conflict("规划来源消息与当前会话不匹配", None));
                 }
+            }
+            // The user has to see why no card follows (P1).
+            if let Err(refused) = supervise::permitted(&Applied::now(&tx)?, &agents, &sup) {
+                let text = format!("下一阶段的方案没有生成：{}", refused.message);
+                let told = store::add_message(&tx, &sid, ("system", "组织架构"), "SYSTEM_EVENT", &text)?;
+                tx.commit()?;
+                return Ok(Some(Offer::Refused(told)));
             }
             tx.execute(
                 "INSERT INTO stage_offers(session_id, previous_plan_id, next_plan_id) VALUES (?, ?, ?)",
@@ -147,11 +166,18 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
                 .ok_or_else(|| ApiError::conflict("保存方案失败", None))?;
             let session = store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
             tx.commit()?;
-            Ok(Some((message, session)))
+            Ok(Some(Offer::Card(message, session)))
         })
         .await
         .map_err(|e| e.message)?;
-    let Some((message, session)) = offered else { return Ok(()) };
+    let (message, session) = match offered {
+        Some(Offer::Card(message, session)) => (message, session),
+        Some(Offer::Refused(told)) => {
+            emit(state, "MESSAGE_ADDED", "message", told);
+            return Ok(());
+        }
+        None => return Ok(()),
+    };
     emit(state, "MESSAGE_ADDED", "message", message);
     state
         .orchestrator

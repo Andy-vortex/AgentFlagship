@@ -15,6 +15,7 @@ use tokio::sync::{Mutex, watch};
 
 use super::complexity::Level;
 use super::git_run::RunIntegration;
+use super::stopping::{self, Epochs, Stops};
 use super::{runs, worker};
 use crate::error::ApiError;
 use crate::logging;
@@ -102,6 +103,8 @@ pub struct Run {
     pub candidate_sha: String,
     /// `managed.disablePrerequisites`: no prerequisite skills in the workers' prompts.
     pub disable_prerequisites: bool,
+    /// Whether it was stopped or has landed, and the tasks the user ended; shared with its `RunCtl`.
+    pub stops: Arc<Stops>,
 }
 
 impl Run {
@@ -152,6 +155,13 @@ impl Run {
         for (k, v) in &self.evidence {
             s.insert(k.clone(), v.clone());
         }
+        if self.cancelled || self.stops.stopped() {
+            s.insert("cancelled".into(), json!(true));
+        }
+        let ended = self.stops.ended_tasks();
+        if !ended.is_empty() {
+            s.insert("endedTasks".into(), json!(ended));
+        }
         s.insert("qualityRequired".into(), json!(true));
         s.insert("taskThreads".into(), Value::Object(self.threads.iter().map(|(t, th)| (t.clone(), json!(th))).collect()));
         s.insert("lockedAgentIds".into(), Value::Object(self.locks.clone()));
@@ -180,7 +190,9 @@ pub struct RunCtl {
     /// `batch.feedbackEmitted`, readable without the run's lock.
     pub feedback: AtomicBool,
     /// `run.finalizing`, readable while the finish holds the run's lock.
-    pub finalizing: AtomicBool,
+    finalizing: watch::Sender<bool>,
+    /// The run's own (`Registry::insert`).
+    pub stops: Arc<Stops>,
     threads: StdMutex<Vec<String>>,
     /// A run on a local folder project: what tells other processes that it works (`local::lock`).
     mark: StdMutex<Option<crate::local::lock::FileLock>>,
@@ -194,7 +206,8 @@ impl RunCtl {
             abort,
             order,
             feedback: AtomicBool::new(false),
-            finalizing: AtomicBool::new(false),
+            finalizing: watch::channel(false).0,
+            stops: Arc::default(),
             threads: StdMutex::new(vec![]),
             mark: StdMutex::new(None),
         }
@@ -209,6 +222,19 @@ impl RunCtl {
     pub fn reported(&self) {
         self.feedback.store(true, std::sync::atomic::Ordering::SeqCst);
         *lock(&self.mark) = None;
+    }
+
+    pub fn set_finalizing(&self, value: bool) {
+        self.finalizing.send_replace(value);
+    }
+
+    pub fn is_finalizing(&self) -> bool {
+        *self.finalizing.borrow()
+    }
+
+    /// Returns once the run's finish works on it (and holds its lock until it is done).
+    pub async fn finalizes(&self) {
+        let _ = self.finalizing.subscribe().wait_for(|f| *f).await;
     }
 
     pub fn thread_ids(&self) -> Vec<String> {
@@ -268,6 +294,8 @@ pub struct Registry {
     slots: StdMutex<Slots>,
     lifecycles: StdMutex<Vec<(Option<String>, tokio::task::JoinHandle<()>)>>,
     next: AtomicU64,
+    /// How often each session was stopped (`stopping::Asked`).
+    pub stops: Epochs,
 }
 
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -290,12 +318,16 @@ impl Registry {
         runs
     }
 
-    /// Registers a new run; `None` when one with this id is already held.
+    /// Registers a new run; `None` when one with this id is already held, or when the session was
+    /// stopped after the run was asked for. A stop looks for runs after it has raised the epoch, so it
+    /// finds the run here or the run is refused.
     pub fn insert(&self, run: RunRef, ctl_for: impl FnOnce(u64) -> RunCtl) -> Option<Arc<RunCtl>> {
         let order = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let ctl = Arc::new(ctl_for(order));
+        let mut ctl = ctl_for(order);
+        ctl.stops = run.try_lock().expect("nobody else has a new run yet").stops.clone();
+        let ctl = Arc::new(ctl);
         let mut runs = lock(&self.runs);
-        if runs.contains_key(&ctl.run_id) {
+        if runs.contains_key(&ctl.run_id) || stopping::asked().is_some_and(|a| a.overtaken(&self.stops)) {
             return None;
         }
         runs.insert(ctl.run_id.clone(), (run, ctl.clone()));
@@ -318,6 +350,18 @@ impl Registry {
 
     pub fn runtime(&self, thread_id: &str) -> Option<Arc<worker::Runtime>> {
         lock(&self.runtimes).get(thread_id).cloned()
+    }
+
+    pub(super) fn add_runtime(&self, runtime: Arc<worker::Runtime>) {
+        lock(&self.runtimes).insert(runtime.thread_id.clone(), runtime);
+    }
+
+    /// Forgets `runtime`, unless its thread has another by now.
+    pub(super) fn drop_runtime(&self, runtime: &Arc<worker::Runtime>) {
+        let mut map = lock(&self.runtimes);
+        if map.get(&runtime.thread_id).is_some_and(|r| Arc::ptr_eq(r, runtime)) {
+            map.remove(&runtime.thread_id);
+        }
     }
 
     pub fn runtimes(&self) -> Vec<Arc<worker::Runtime>> {
@@ -647,6 +691,7 @@ mod tests {
             abort: rx,
             candidate_sha: "a".repeat(40),
             disable_prerequisites: false,
+            stops: Arc::default(),
         };
         (run, tx)
     }

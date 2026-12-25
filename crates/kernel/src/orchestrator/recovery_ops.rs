@@ -14,6 +14,7 @@ use super::git_run::{self, Base};
 use super::managed::{TaskState, emit};
 use super::recovery::{agents, assert_approved, assert_policy, inspect, verify_landed, visible};
 use super::runs;
+use super::stopping::{self, Asked};
 use crate::error::ApiError;
 use crate::local::publish::{self, Landing};
 use crate::local::work::LOCAL_FOLDER;
@@ -73,6 +74,10 @@ fn has_action(preview: &Value, action: &str) -> bool {
 
 /// `confirmRecovery`.
 pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Value) -> Result<Value, ApiError> {
+    stopping::on_behalf(Asked::now(state, session_id), carry_out(state, session_id, run_id, value)).await
+}
+
+async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value) -> Result<Value, ApiError> {
     let request = read_request(value).map_err(conflict)?;
     let duplicate = json!({"ok": true, "duplicate": true});
     let (sid, rid, req) = (session_id.to_string(), run_id.to_string(), request.clone());
@@ -120,7 +125,7 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
                 Some((r, _)) => r.lock().await.integration.clone(),
                 None => None,
             };
-            let Some(candidate) = candidate else { return Err(conflict("候选尚未就绪")) };
+            let Some(candidate) = candidate else { return Err(conflict("成员交回的版本还没准备好")) };
             candidate.assert_ready().await.map_err(|e| conflict(e.to_string()))?;
         }
     }
@@ -142,25 +147,39 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
     let (st, sid, rid, req, act) = (state.clone(), session_id.to_string(), run_id.to_string(), request.clone(), action.clone());
     let (tid, aid, roster_tx) = (task_id.clone(), agent_id.clone(), roster.clone());
     let expected_tx = s(&request, "expectedSha").to_string();
-    let claimed = state
+    let asked = stopping::asked();
+    let (claimed, said) = state
         .db
         .call(move |conn: &mut Connection| {
             let tx = conn.transaction()?;
             if !runs::claim(&tx, &sid, &rid, &req)? {
-                return Ok(Ok(false));
+                return Ok(Ok((false, None)));
+            }
+            // In the claim's transaction: a stop looks for claimed merges after it has raised the epoch, so
+            // it sees this one or this one is refused.
+            if !matches!(act.as_str(), "end" | "dismiss") && asked.is_some_and(|a| a.overtaken(&st.orchestrator.registry().stops)) {
+                return Ok(Err(stopping::NOT_STARTED.to_string()));
             }
             let run = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
             let result = claim_change(&st, &tx, &run, &act, &tid, &aid, &roster_tx, still_pending, &expected_tx);
-            if let (Ok(()), Some(record)) = (&result, write_back_then) {
+            let mut said = None;
+            if result.is_ok() && act == "end" {
                 let mut ended = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
-                ended["summary"] = json!(format!("已结束。{}", s(&record, "message")));
-                ended["writeBack"] = record;
-                runs::save_run(&tx, &rid, &ended)?;
+                if let Some(record) = write_back_then {
+                    ended["summary"] = json!(format!("已结束。{}", s(&record, "message")));
+                    ended["writeBack"] = record;
+                    runs::save_run(&tx, &rid, &ended)?;
+                }
+                // The recovery list forgets the run now: the session says where the user's versions are.
+                if let Some(theirs) = publish::said_of_theirs(&ended["writeBack"]) {
+                    let told = format!("这一轮已经结束。{theirs}");
+                    said = Some(super::store::add_message(&tx, &sid, ("system", "写回"), "SYSTEM_EVENT", &told)?);
+                }
             }
             if result.is_ok() {
                 tx.commit()?;
             }
-            Ok(result.map(|_| true))
+            Ok(result.map(|_| (true, said)))
         })
         .await
         .map_err(|e| conflict(e.message))?
@@ -168,6 +187,9 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
     drop(put_away);
     if !claimed {
         return Ok(duplicate);
+    }
+    if let Some(message) = said {
+        emit(state, "MESSAGE_ADDED", "message", message);
     }
     if let Some((r, _)) = &live {
         let mut r = r.lock().await;
@@ -238,9 +260,7 @@ async fn write_back(
 ) -> Result<(), ApiError> {
     let landing = match integration {
         Some(integration) => publish::land(state, integration, run, overwrite, || false).await,
-        None => Landing::Waiting(
-            json!({"state": "failed", "message": "没有写回，你的文件夹保持原样。候选已经不在了，请结束这一轮，重新派工。"}),
-        ),
+        None => Landing::Waiting(publish::not_begun(run, "成员交回的版本已经不在了，请结束这一轮，重新派工。")),
     };
     let (record, done) = match landing {
         Landing::Done(record) => (record, true),
@@ -644,7 +664,7 @@ pub async fn check_delivery(state: &Shared, session_id: &str, run_id: &str, inpu
             && r["cancelled"] != true
             && !state.orchestrator.shutting_down()
     }) else {
-        return Err("候选已变化，请刷新".into());
+        return Err("成员交回的版本已变化，请刷新".into());
     };
     if run["phase"] == "PUBLISHED" && run["settled"] == true && run["publishIntent"] == run["candidateSha"] && has_review(&run) {
         return Ok(json!({"ok": true, "duplicate": true}));

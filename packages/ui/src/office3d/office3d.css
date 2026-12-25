@@ -198,6 +198,8 @@
 .o3d-tag__line { font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The tool after the name: secondary, not muted, so it stays 4.5:1 on the frosted tag over a bright room. */
 .o3d-tag .o3d-card__tool { color: var(--ao-text-secondary); }
+/* The position's badge: its shape tells it, the colour only helps. */
+.o3d-tag__badge { flex: none; display: block; margin-right: -2px; }
 /* Short form in a crowd (logic/tags.ts): one line, the name (cut with … when long) and the state's icon; the
    tool, the state word and the line go (the card, the keyboard list and the roster still say them). */
 .o3d-tag[data-compact],
@@ -240,6 +242,14 @@
 .o3d-tag[data-size='minimal'] .o3d-card__tool,
 .o3d-tag[data-size='minimal'] .o3d-status-word { display: none; }
 .o3d-tag[data-size='minimal'] .o3d-tag__row { position: absolute; right: -2px; bottom: -2px; gap: 0; }
+.o3d-tag[data-size='minimal'] .o3d-tag__badge {
+  position: absolute;
+  left: -4px;
+  bottom: -2px;
+  margin: 0;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px var(--ao-bg-surface);
+}
 .o3d-tag[data-size='minimal'] .o3d-tag__status {
   width: 14px;
   height: 14px;
@@ -283,7 +293,9 @@
 .o3d-card__head { display: flex; align-items: center; gap: var(--o3d-space-3); }
 .o3d-card__title { font-size: var(--ao-fs-heading); font-weight: 600; line-height: 1.3; }
 .o3d-card__position { display: flex; align-items: center; gap: 6px; font-size: var(--ao-fs-body); color: var(--ao-text-secondary); }
-.o3d-card__badge { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.o3d-card__growth { display: flex; align-items: center; gap: 6px; align-self: flex-start; padding: 0; border: 0; background: none; text-align: left; font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); }
+button.o3d-card__growth { cursor: pointer; }
+button.o3d-card__growth:hover { color: var(--ao-text-primary); text-decoration: underline; text-underline-offset: 3px; }
 .o3d-card__tool { font-size: var(--ao-fs-caption); color: var(--ao-text-muted); }
 .o3d-card__close { margin-left: auto; width: 28px; padding: 0; justify-content: center; border-color: transparent; box-shadow: none; }
 .o3d-chip {
@@ -307,6 +319,28 @@
   text-overflow: ellipsis;
 }
 .o3d-card__actions { display: flex; flex-wrap: wrap; gap: var(--o3d-space-2); }
+/* The little habit on the card (block U8). */
+.o3d-habit { display: flex; flex-direction: column; gap: 6px; font-size: var(--ao-fs-body); }
+.o3d-habit p { margin: 0; }
+.o3d-habit__line { display: flex; align-items: center; justify-content: space-between; gap: var(--o3d-space-2); }
+.o3d-habit__line strong { font-weight: 600; }
+.o3d-habit__about, .o3d-habit__own label { font-size: var(--ao-fs-caption); color: var(--ao-text-muted); line-height: 1.5; }
+.o3d-habit__choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.o3d-habit__choices .o3d-btn[aria-pressed='true'] { border-color: var(--ao-accent, #0284c7); font-weight: 600; }
+.o3d-habit__own { display: flex; flex-direction: column; gap: 4px; }
+.o3d-habit__own input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--o3d-space-2);
+  border-radius: 6px;
+  border: 1px solid var(--ao-border-strong);
+  background: var(--ao-bg-surface);
+  color: var(--ao-text-primary);
+  font-size: var(--ao-fs-body);
+}
+.o3d-habit__note { font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); }
+.o3d-habit__note[data-bad] { color: var(--o3d-wait); }
 
 /* ---------- arrange panel and fallback list (solid surfaces) ---------- */
 .o3d-panel {
@@ -516,7 +550,7 @@
   font-size: var(--ao-fs-body);
 }
 .o3d-btn--quiet { border-style: dashed; color: var(--ao-text-secondary); }
-.o3d-shop-tabs { display: flex; flex-wrap: wrap; gap: var(--o3d-space-1); }
+.o3d-shop-tabs, .o3d-shop-groups { display: flex; flex-wrap: wrap; gap: var(--o3d-space-1); }
 .o3d-shop-tabs [role='tab'][aria-selected='true'] { background: var(--ao-bg-active); border-color: var(--ao-border-accent); font-weight: 600; }
 .o3d-shop-body { display: flex; flex-direction: column; gap: var(--o3d-space-2); }
 .o3d-shop-list, .o3d-grid-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--o3d-space-2); }
@@ -542,9 +576,9 @@
 .o3d-shop-item__badge { display: inline-flex; align-items: center; gap: 2px; font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); white-space: nowrap; padding-top: 4px; }
 .o3d-shop-art {
   flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -566,6 +600,118 @@
 .o3d-shop-flow--done { border-color: var(--ao-border-accent); }
 .o3d-shop-flow__head { margin: 0; font-size: var(--ao-fs-body); font-weight: 600; color: var(--ao-text-primary); }
 .o3d-shop-flow__text { margin: 0; font-size: var(--ao-fs-body); color: var(--ao-text-secondary); line-height: 1.5; }
+/* The shop spread out, its head that stays, the search, the filters, the grid of goods and the sets (block SW-G). */
+.o3d-shop { padding-top: 0; scroll-padding-top: calc(var(--shop-head, 0px) + var(--o3d-space-2)); overflow-anchor: none; }
+.o3d-shop[data-spread] { width: min(720px, calc(100% - 24px)); }
+.o3d-shop-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: var(--o3d-space-2);
+  margin: 0 calc(-1 * var(--o3d-space-4));
+  padding: var(--o3d-space-4) var(--o3d-space-4) var(--o3d-space-2);
+  background: var(--ao-bg-surface);
+  border-bottom: 1px solid var(--ao-border-hairline);
+}
+.o3d-shop-view { display: flex; }
+.o3d-shop-view .o3d-btn:first-child { border-radius: var(--o3d-radius-pill) 0 0 var(--o3d-radius-pill); border-right-width: 0; }
+.o3d-shop-view .o3d-btn:last-child { border-radius: 0 var(--o3d-radius-pill) var(--o3d-radius-pill) 0; }
+.o3d-shop-search { display: flex; align-items: center; gap: var(--o3d-space-2); }
+.o3d-shop-search__field { position: relative; flex: 1; min-width: 0; display: block; }
+.o3d-shop-search__field svg { position: absolute; left: var(--o3d-space-2); top: 50%; translate: 0 -50%; color: var(--ao-text-muted); pointer-events: none; }
+.o3d-shop-search__field .o3d-input { padding-left: 28px; }
+.o3d-shop-side, .o3d-shop-columns { display: flex; flex-direction: column; gap: var(--o3d-space-2); }
+.o3d-shop[data-spread] .o3d-shop-columns { display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: var(--o3d-space-4); align-items: start; }
+.o3d-shop[data-spread] .o3d-shop-side { position: sticky; top: calc(var(--shop-head, 0px) + var(--o3d-space-3)); }
+.o3d-shop-filters { display: flex; flex-direction: column; gap: var(--o3d-space-2); }
+.o3d-shop:not([data-spread]) .o3d-shop-filters { padding: var(--o3d-space-2); border-radius: 8px; border: 1px solid var(--ao-border-hairline); }
+.o3d-shop-filters__pick { display: flex; align-items: center; gap: var(--o3d-space-2); }
+.o3d-shop-filters .o3d-btn[aria-pressed='true'], .o3d-shop-view .o3d-btn[aria-pressed='true'] { background: var(--ao-bg-active); border-color: var(--ao-border-accent); font-weight: 600; }
+.o3d-shop-found { display: flex; align-items: center; gap: var(--o3d-space-2); }
+.o3d-shop-found:not(:has(button)) { margin-top: calc(-1 * var(--o3d-space-2)); }
+.o3d-shop-elsewhere { align-self: center; }
+.o3d-shop-link { font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); text-decoration: underline; text-underline-offset: 2px; }
+.o3d-shop-grid { position: relative; }
+.o3d-shop-row { position: absolute; left: 0; right: 0; }
+.o3d-shop-line { display: grid; gap: var(--o3d-space-2); }
+.o3d-shop-grid[data-cols='2'] .o3d-shop-line { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.o3d-shop-grid[data-cols='3'] .o3d-shop-line { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.o3d-shop-grid .o3d-shop-item { min-width: 0; transition: border-color 160ms ease, box-shadow 160ms ease; }
+.o3d-shop-grid .o3d-shop-item:hover { border-color: var(--ao-border-strong); }
+.o3d .o3d-shop-item:focus-visible { outline-offset: -2px; }
+.o3d-shop-item__price { font-weight: 600; color: var(--ao-text-primary); }
+.o3d-shop-item[data-flow] { border-color: var(--ao-border-accent); }
+.o3d-shop-item[data-status='outOfSeason'] { background: var(--ao-bg-subtle); }
+.o3d-shop-item[data-status='outOfSeason'] .o3d-shop-art { filter: grayscale(1); opacity: 0.55; }
+.o3d-shop-item[data-status='outOfSeason'] .o3d-shop-item__name { color: var(--ao-text-secondary); }
+.o3d-shop-item__season { display: inline-flex; align-items: center; gap: var(--o3d-space-1); font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); }
+/* A tile: the picture on top in its own field, the words, then the buttons at the foot whatever the words take. */
+.o3d-shop-grid:not([data-cols='1']) .o3d-shop-item__main { flex: 1; flex-direction: column; align-items: stretch; }
+.o3d-shop-grid:not([data-cols='1']) .o3d-shop-item .o3d-shop-art { width: 56px; height: 56px; border-radius: 14px; align-self: center; margin: var(--o3d-space-2) 0; }
+.o3d-shop-grid:not([data-cols='1']) .o3d-shop-item .o3d-shop-art svg { width: 26px; height: 26px; }
+.o3d-shop-grid:not([data-cols='1']) .o3d-shop-item__actions { flex-direction: row; flex-wrap: wrap; }
+.o3d-shop-grid:not([data-cols='1']) .o3d-shop-item__actions .o3d-btn { flex: 1 1 auto; }
+/* Of which set, and the way there. */
+.o3d-shop-item__sets { display: flex; flex-wrap: wrap; gap: var(--o3d-space-1); }
+.o3d-shop-item__set {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 24px;
+  padding: 0 var(--o3d-space-2);
+  border-radius: var(--o3d-radius-pill);
+  border: 1px solid var(--ao-border-hairline);
+  background: var(--ao-bg-subtle);
+  color: var(--ao-text-secondary);
+  font-size: var(--ao-fs-caption);
+  cursor: pointer;
+}
+.o3d-shop-item__set:hover:not(:disabled) { border-color: var(--ao-border-accent); color: var(--ao-text-primary); }
+.o3d-shop-item__set:disabled { cursor: default; }
+/* What is being looked at, and the end of it, always at the foot of the panel. */
+.o3d-shop-foot {
+  position: sticky;
+  /* Over the padding below the list too (24px, .ao-panel-scroll), or the list shows through there. */
+  bottom: -24px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: var(--o3d-space-2);
+  margin: 0 calc(-1 * var(--o3d-space-4)) -24px;
+  padding: var(--o3d-space-2) var(--o3d-space-4);
+  background: var(--ao-bg-surface);
+  border-top: 1px solid var(--ao-border-accent);
+  font-size: var(--ao-fs-body);
+  color: var(--ao-text-primary);
+}
+.o3d-panel.o3d-shop:has(> .o3d-shop-foot) { scroll-padding-bottom: 56px; }
+.o3d-panel.o3d-shop:has(> .o3d-shop-foot)::after { display: none; }
+.o3d-shop-pictured { display: flex; align-items: flex-start; gap: var(--o3d-space-3); }
+.o3d-shop-pictured > .o3d-shop-art { width: 56px; height: 56px; border-radius: 14px; }
+.o3d-shop-pictured > .o3d-shop-flow { flex: 1; min-width: 0; }
+.o3d-shop-more { position: relative; margin-top: var(--o3d-space-2); }
+.o3d-shop-more .o3d-shop-flow, .o3d-shop-more .o3d-shop-item__trying { padding: var(--o3d-space-3); border-radius: 8px; border: 1px solid var(--ao-border-accent); background: var(--ao-bg-subtle); }
+.o3d-shop-more .o3d-shop-item__trying + .o3d-shop-flow { margin-top: var(--o3d-space-2); }
+.o3d-shop-set { border: 1px solid var(--ao-border-hairline); border-radius: 10px; }
+.o3d-shop-set[data-complete] { border-color: var(--ao-border-accent); }
+.o3d-shop-set__head { width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: var(--o3d-space-3); border: 0; border-radius: 10px; background: none; color: var(--ao-text-primary); text-align: left; cursor: pointer; }
+.o3d-shop-set__head:hover:not(:disabled) { background: var(--ao-bg-hover); }
+.o3d-shop-set__head .o3d-panel__note { color: var(--ao-text-secondary); }
+.o3d-shop-set__title { display: flex; align-items: center; gap: var(--o3d-space-1); }
+.o3d-shop-set__count { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); }
+.o3d-shop-set__bar { height: 4px; border-radius: 2px; background: var(--ao-bg-active); overflow: hidden; }
+.o3d-shop-set__bar > span { display: block; height: 100%; border-radius: 2px; background: var(--ao-accent); }
+.o3d-shop-set__art { display: flex; flex-wrap: wrap; align-items: center; gap: var(--o3d-space-2) var(--o3d-space-1); padding-top: 2px; }
+.o3d-shop-set__one { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: var(--ao-fs-caption); font-weight: 600; color: var(--ao-text-primary); }
+.o3d-shop-set__one > span:last-child { display: inline-flex; align-items: center; gap: 1px; }
+.o3d-shop-set__one .o3d-shop-art { width: 40px; height: 40px; }
+/* Not theirs yet: a dashed frame and the word under it; the picture itself stays as clear as the others. */
+.o3d-shop-set__one[data-missing] { font-weight: 400; color: var(--ao-text-secondary); }
+.o3d-shop-set__one[data-missing] .o3d-shop-art { outline: 1px dashed var(--ao-border-strong); outline-offset: 1px; }
+.o3d-shop-set__body:not([hidden]) { display: flex; flex-direction: column; gap: var(--o3d-space-2); padding: 0 var(--o3d-space-3) var(--o3d-space-3); }
+@media (prefers-reduced-motion: reduce) { .o3d-shop-grid .o3d-shop-item { transition: none; } }
 .o3d-wardrobe__place { display: flex; flex-direction: column; gap: var(--o3d-space-1); }
 .o3d-wardrobe__choices { display: flex; flex-wrap: wrap; align-items: center; gap: var(--o3d-space-1); }
 .o3d-linkish {
@@ -618,7 +764,7 @@
   border-radius: var(--o3d-radius-pill); border: 1px solid var(--ao-border-hairline);
   background: var(--o3d-frost); color: var(--ao-text-secondary); pointer-events: none;
 }
-.o3d-mood[data-mood='lunch'] {
+.o3d-mood[data-mood='lunch'], .o3d-mood[data-mood='asleep'] {
   width: auto; min-width: 22px; height: 22px; padding: 0 6px; gap: 2px;
   display: inline-flex; align-items: center; justify-content: center;
   background: var(--ao-bg-surface);
@@ -637,7 +783,8 @@
 .o3d-input:focus-visible { outline: 2px solid var(--ao-focus-ring); outline-offset: 1px; }
 .o3d-decor-choices { display: flex; flex-wrap: wrap; gap: var(--o3d-space-1); padding-top: var(--o3d-space-1); }
 .o3d-decor-choices .o3d-btn[aria-pressed='true'],
-.o3d-storage-zones .o3d-btn[aria-pressed='true'] { background: var(--ao-bg-active); border-color: var(--ao-border-accent); font-weight: 600; }
+.o3d-storage-zones .o3d-btn[aria-pressed='true'],
+.o3d-shop-groups .o3d-btn[aria-pressed='true'] { background: var(--ao-bg-active); border-color: var(--ao-border-accent); font-weight: 600; }
 .o3d-decor-thumb { flex: none; width: 24px; height: 24px; border-radius: 6px; border: 1px solid var(--ao-border-hairline); }
 .o3d-storage-zones { display: flex; flex-wrap: wrap; gap: var(--o3d-space-1); }
 .o3d-problem { color: var(--o3d-wait); }
@@ -658,3 +805,26 @@
 /* Always there for screen readers to hear a change (so clipped away, never display or visibility), seen only with
    something to say. */
 .o3d-notice:not(:has(button)) { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); box-shadow: none; }
+
+/* ---------- pets (block U9): the tag over the one that is pointed at, focused or was just stroked ---------- */
+.o3d-pet-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--o3d-radius-pill);
+  border: 1px solid var(--ao-border-hairline);
+  background: var(--ao-bg-surface);
+  color: var(--ao-text-primary);
+  font-size: var(--ao-fs-caption);
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+}
+.o3d-pet-tag[data-focused] { box-shadow: 0 0 0 2px var(--ao-surface, #fff), 0 0 0 4px var(--ao-accent); }
+.o3d-pet-tag__hint { color: var(--ao-text-secondary); }
+.o3d-pet-tag__heart { color: #e0506a; flex: none; }

@@ -271,3 +271,19 @@ test('the browser check clock: the stand-in team has droid stroll about 4 s in, 
   assert.ok(droid.start - BROWSER_CHECK_CLOCK >= 3000 && droid.start - BROWSER_CHECK_CLOCK <= 5000, String(droid.start - BROWSER_CHECK_CLOCK));
   assert.ok(droid.leave - droid.start >= 6000, 'away long enough to be seen moving');
 });
+
+test('a long way with a purpose may take until the next slot, but only for one person of each slot', () => {
+  const s = scene(team(20, ['resting']), { level: 6, facilities: new Set(['facility.rooftop-garden', 'facility.front-desk']) });
+  // Everybody would like the far end of the terrace: there and back is longer than what is left of the slot.
+  const far = s.plan.facilities.flatMap(f => f.spots.filter(x => x.use === 'swing' || x.use === 'garden').map(x => x.spot));
+  let withOne = 0;
+  let wanted = 0;
+  for (let slot = 0; slot < SLOTS; slot++) {
+    const actions = idlePlan({ ...input(s, slotTime(slot)), errands: { choices: () => [{ kind: 'garden', weight: 1, spots: far }], busy: new Set(), walkers: MAX_IDLE_WALKERS, taken: [] } }).actions;
+    const late = actions.filter(a => a.end > (slot + 1) * IDLE_SLOT_MS - IDLE_END_MARGIN_MS);
+    assert.ok(late.length <= 1, `slot ${slot}: ${late.map(a => a.id).join()} all come back late`);
+    withOne += late.length;
+    if (s.members.filter(m => canIdle(m) && idleDue(m.id, slot)).length >= 2) wanted++;
+  }
+  assert.ok(withOne > 50 && wanted > 50, `${withOne} late ones, ${wanted} slots with two who would like to`);
+});

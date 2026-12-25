@@ -3,6 +3,9 @@
 // nobody but the supervisor splits work.
 import type { OrgGrantKey, OrgTaskRole } from '@agent-office/shared';
 
+/** An import always leaves the restrictions off, so what its preview says of them is about later. */
+const IMPORT_LATER = '下面写的权限、限制和放宽，都要等以后生效了才起作用。';
+
 export const ORG_TEXT = {
   unavailableTitle: '组织架构暂不可用',
   unavailableBody: '这一版的本地服务还没有组织架构功能，所以这里不能新建或保存职位。所有成员照旧干活，不受影响。',
@@ -10,24 +13,86 @@ export const ORG_TEXT = {
   unavailableList: ['给每位成员安排职位：董事长、总经理、总监、部门经理、员工，或你自己起的名字', '写清每个职位负责什么', '指定每个职位能做什么、不能做什么'],
   inactive: '职位限制：未生效',
   active: '职位限制：已生效',
-  inactiveBody: '现在职位只是头衔。下面的权限可以先设好，但派工和复核都和没有职位时一样。',
-  activeBody: '下面的权限由程序强制执行，做不到就拒绝。没有职位的成员不受限制。',
   notEnforceable: '这一版还不能让职位限制生效，先当头衔和分工说明用。',
   inactiveTag: '未生效',
-  onlyYou: '任何职位都不能替你点头。批准方案、授权命令和插件、合并、花钱、写回你的文件夹，始终只有你本人能做，包括头衔是「董事长」的成员。',
-  oneLeader: '拆任务、出方案的始终只有主控一位。总监、部门经理是头衔、分工说明和派工范围，不会自己再往下拆活。',
+  onlyYou: '任何职位都不能替你点头，头衔是「董事长」也一样：等你确认的方案、命令和插件的授权，都只认你自己的操作。',
+  yourSwitches: '要不要先给你看方案，由输入框菜单里的「先给我看方案」决定，关着就会直接分派。做完的改动会不会自动合并，由「设置 → 模型调度」里当前工作区的自动验证决定：一项检查都没勾，就不会自动合并；勾了，主控复核和检查都通过后就可以自动合并，不再问你。这两样哪个职位都改不了。',
+  oneLeader: '拆任务、出方案的始终只有主控一位。总监、部门经理也不会自己再往下拆活。',
+  cannotTitle: '职位管不住的事',
+  exportNote: '文件里有职位、职责、权限、部门和全公司规则，可以带上谁担任什么（成员编号、个人职责和个人限制，限制里有项目内的文件夹名）；没有成员的资料、密钥，也没有这台电脑的路径。',
+  exportTooLarge: '已导出，但这个文件超过 2 MB，导不回来。减少限制里的文件夹，再导出一次。',
+  importStaysOff: `导入后，职位限制还是关着的（未生效）。${IMPORT_LATER}`,
+  importTurnsOff: `职位限制现在是已生效；导入后会关掉（未生效），要再打开得你自己来。${IMPORT_LATER}`,
+  importDuties: '职责文字我都看过了（导入后只作记录；以后限制生效了，会写进成员收到的说明里）',
+  importFindings: '假如以后让限制生效，会是下面这样；现在不会拦住任何事。',
+  imported: '已导入。职位限制：未生效。',
+} as const;
+
+/** What depends on whether the restrictions are in effect (OrgSnapshot.enforced). Each page shows what is true now. */
+export interface OrgStateText {
+  state: string;
+  body: string;
+  hardTitle: string;
+  hardNote: string;
+  softTitle: string;
+  softBody: string;
+  /** Under the name of a member without a position; starts right after the name. */
+  noPosition: string;
+  /** Over the list that gives everybody a position. */
+  withoutPosition: string;
+  /** After 「某某 正担任这个职位，删掉后会变成没有职位」. */
+  afterRemoval: string;
+  chartNote: string;
+  cannotBody: string;
+  /** Over the member roster. */
+  roster: string;
+  /** Over the choice of who leads; one more sentence follows there. */
+  leading: string;
+}
+
+const UNSTOPPABLE = '成员在自己的工作副本里读哪些文件、写哪些文件、能不能联网，目前没有办法拦。';
+const CHART = '拖动卡片改上级，下属会跟着一起走。上级不会替你审批，也不会自己往下拆活；';
+
+const NOT_IN_EFFECT: OrgStateText = {
+  state: ORG_TEXT.inactive,
+  body: '现在职位只是头衔，只用来记录和展示：还不会拦住任何事，也不会影响成员怎么干活。权限可以先设好，等以后生效。',
+  hardTitle: '权限（现在还不生效）',
+  hardNote: '可以先设好，现在还不会拦住任何事：派工和复核都和没有职位时一样。',
+  softTitle: '职责（现在只作记录）',
+  softBody: '现在只是记录和展示：还不会告诉成员，也不会影响他怎么干活。',
+  noPosition: '还没有职位，也就不受职位限制，照常干活。职位现在只是记录和展示，有没有都一样。',
+  withoutPosition: '没有职位的成员不受职位限制。现在有职位的也一样还没有受限制：职位只是记录和展示，有没有职位，干活都一样。',
+  afterRemoval: '。现在有没有职位，干活都一样。',
+  chartNote: `${CHART}连线现在只表示分工，不影响派工。`,
+  cannotBody: `${UNSTOPPABLE}以后权限生效了，文件夹范围也只管哪些改动会被收下。`,
+  roster: `${ORG_TEXT.inactive}。职位现在只是记录和展示，派工照旧。`,
+  leading: `${ORG_TEXT.inactive}，谁都可以带队`,
+};
+
+const IN_EFFECT: OrgStateText = {
+  state: ORG_TEXT.active,
+  body: '职位的权限由程序强制执行，做不到就拒绝。没有职位的成员不受职位权限限制。',
   hardTitle: '权限（由程序强制执行）',
+  hardNote: '只会比原来的规则更严，不会放宽。',
   softTitle: '职责（仅作为提示）',
   softBody: '写给成员看的分工说明，模型可能不照做；要拦住的事请用下面的权限。',
-  chartNote: '拖动卡片改上级，下属会跟着一起走。上级不会替你审批，也不会自己往下拆活；连线表示分工，只有下面那条“主控只能把活派给自己的下属”会用到它。',
-  cannotTitle: '职位管不住的事',
-  cannotBody: '成员在自己的工作副本里读哪些文件、写哪些文件、能不能联网，目前没有办法拦。文件夹范围只管哪些改动会被收下。',
-} as const;
+  noPosition: '还没有职位，也就不受职位权限限制；单独给他设的上限和全公司规则照样有效。',
+  withoutPosition: '没有职位的成员不受职位权限限制；单独给他们设的上限和下面的全公司规则照样有效。',
+  afterRemoval: '，也就不受职位权限限制。',
+  chartNote: `${CHART}连线表示分工，只有下面那条“主控只能把活派给自己的下属”会用到它。`,
+  cannotBody: `${UNSTOPPABLE}文件夹范围只管哪些改动会被收下。`,
+  roster: ORG_TEXT.active,
+  leading: ORG_TEXT.active,
+};
+
+export function orgText(enforced: boolean): OrgStateText {
+  return enforced ? IN_EFFECT : NOT_IN_EFFECT;
+}
 
 /** Asked before a template that takes something away replaces the draft. */
 export function presetWarning(template: string, losing: readonly string[], departments: number, enforced: boolean): string {
   const parts = [losing.length ? `${losing.join('、')} 会变成没有职位` : '', departments ? `${departments} 个部门会去掉` : ''].filter(Boolean);
-  return `换成「${template}」后，${parts.join('，')}。${enforced && losing.length ? '没有职位的成员不受限制。' : ''}`;
+  return `换成「${template}」后，${parts.join('，')}。${enforced && losing.length ? '没有职位的成员不受职位权限限制。' : ''}`;
 }
 
 export const ROLE_TEXT: Record<OrgTaskRole, string> = { design: '设计', implement: '实现', verify: '验证', docs: '文档' };
@@ -43,7 +108,7 @@ export const GRANT_TEXT: Record<OrgGrantKey, { label: string; note: string }> = 
   mcpDispatchable: { label: '主控可以临时加派任务给他', note: '主控干活途中用工具派出的任务' },
   recoveryPickable: { label: '可以在出错时接手', note: '' },
   writeScope: { label: '只收这些文件夹里的改动', note: '每行一个，例如 src/ui/；留空就是不限' },
-  timeLimitSecs: { label: '每个任务最多做多久（秒）', note: '留空就跟总设置走；两个都有时取短的' },
+  timeLimitSecs: { label: '每个任务最多做多久（秒）', note: '留空就跟随通用设置（设置 → 模型调度）；两个都有时取短的' },
   maxTasksPerRun: { label: '每一轮最多接几个任务', note: '留空就是不限；同一时间本来就只做一个' },
   maxAttempts: { label: '每个任务最多做几次', note: '留空就是 6 次，含返工' },
 };

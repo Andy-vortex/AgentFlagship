@@ -14,15 +14,15 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 
-use super::journal::{self, JournalState, OpKind};
+use super::journal::{self, JournalState, OpKind, OpStatus};
 use super::mirror::out::{self, Recorded};
 use super::mirror::{Area, MirrorError};
-use super::registry::LocalProject;
+use super::registry::{self, LocalProject};
 use super::scan::Native;
 use super::settle::{self, By};
 use super::work::{self, Hold};
 use super::writeback::{Change, Conflict, ConflictReason, MODE_FILE, MODE_LINK, MODE_SUBMODULE, Outcome, Refusal, RefusalReason, Request};
-use super::writeback::{WritebackError, Writer};
+use super::writeback::{WritebackError, Writer, half_written};
 use super::{drift, files, jobs};
 use crate::orchestrator::git_run::{GitError, RunIntegration, is_full_sha};
 use crate::orchestrator::runs;
@@ -56,12 +56,19 @@ pub(super) struct Place {
 
 impl Place {
     pub fn new(data_dir: &Path, project: &LocalProject) -> Result<Place, String> {
-        let base = files::base(data_dir, &project.id).ok_or("内部副本的位置不对")?;
-        match files::is_ours(&base, &project.root_path) {
+        let base = files::base(data_dir, &project.id).ok_or("程序里保存的那一份位置不对。")?;
+        // With the user's folder away nothing outside `base` is touched, wherever its place leads now.
+        let ours = if registry::in_place(&project.root_path) { files::is_ours(&base, &project.root_path) } else { files::stands(&base) };
+        match ours {
             Ok(true) => Ok(Place { project: project.clone(), base }),
-            Ok(false) => Err("内部副本不见了，请先在项目里重新导入。".into()),
-            Err(e) => Err(format!("内部副本的位置不对：{e}")),
+            Ok(false) => Err("程序里保存的那一份不见了，请先在项目里重新导入。".into()),
+            Err(e) => Err(format!("程序里保存的那一份位置不对：{e}。")),
         }
+    }
+
+    /// Whether the user's folder is where it was imported from (`registry::in_place`).
+    pub fn folder_there(&self) -> bool {
+        registry::in_place(&self.project.root_path)
     }
 
     pub fn journal(&self) -> PathBuf {
@@ -90,7 +97,38 @@ impl Place {
     pub fn filed(&self, id: &str) -> Option<Fate> {
         let known = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
         let journal = known.then(|| journal::read(&self.history(id)).ok()).flatten()?;
-        Some(if forward(&journal) { Fate::Forward } else { Fate::Back { kept: Vec::new(), rescued: Vec::new() } })
+        Some(self.ended(id, &journal))
+    }
+
+    /// What the journal of `id`, which is over, says it came to. The names are read from the journal
+    /// every time and never only passed on: whatever is cut off before they are told, they are still there.
+    fn ended(&self, id: &str, journal: &journal::Journal) -> Fate {
+        let mut theirs = Theirs::default();
+        let mine = |rel: &str| rel.split('/').fold(self.history(id), |p, part| p.join(part));
+        for op in &journal.ops {
+            theirs.rescued.extend(op.rescued.iter().map(|rel| (op.path.clone(), mine(rel))));
+        }
+        if forward(journal) {
+            theirs.wrote = journal.ops.iter().map(|op| op.path.clone()).collect();
+            return Fate::Forward(theirs);
+        }
+        theirs.kept = journal.ops.iter().filter(|op| op.status == OpStatus::Kept).map(|op| op.path.clone()).collect();
+        Fate::Back(theirs)
+    }
+
+    /// What the user did to the files of `id` while it was carried out, once it is over; its journal goes
+    /// to where the names say it is.
+    pub fn theirs(&self, id: &str) -> Theirs {
+        let dir = self.journal().join(id);
+        let ended = match journal::read(&dir) {
+            Ok(journal) if !journal.is_open() => Some(self.ended(id, &journal)),
+            Ok(_) => None,
+            Err(_) => self.filed(id),
+        };
+        match ended {
+            Some(Fate::Forward(theirs) | Fate::Back(theirs)) => theirs,
+            _ => Theirs::default(),
+        }
     }
 
     pub fn file(&self, id: &str) -> Result<(), String> {
@@ -103,7 +141,7 @@ fn forward(journal: &journal::Journal) -> bool {
 }
 
 fn told(error: MirrorError) -> String {
-    format!("内部副本出了问题：{error}。")
+    format!("程序里保存的那一份出了问题：{error}。")
 }
 
 pub(super) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -119,8 +157,8 @@ pub(super) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send 
 }
 
 #[cfg(not(test))]
-pub(super) fn writer(_root: &Path) -> Writer {
-    Writer::new()
+pub(super) fn writer(root: &Path) -> Writer {
+    Writer::new().only_at(root)
 }
 
 /// The faults a test wants while something is written into this folder.
@@ -135,23 +173,116 @@ pub(super) fn writer(root: &Path) -> Writer {
         super::writeback::Tuning { busy_delay: std::time::Duration::from_millis(1), ..super::writeback::Tuning::DEFAULT },
         hooks,
     )
+    .only_at(root)
 }
 
 // ---- what was left unfinished ----
+
+/// What the user did to the files of a write-back or an undo while it was carried out. They are told of
+/// every single one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Theirs {
+    /// Files they changed meanwhile: left as they are.
+    pub kept: Vec<String>,
+    /// Copies of what had to make room, with the file each belongs to (empty: not known any more).
+    pub rescued: Vec<(String, PathBuf)>,
+    /// What was carried through wrote these: none of them is as an earlier try left it to the user.
+    pub wrote: Vec<String>,
+}
+
+/// The try before the one that is told of.
+pub(super) const EARLIER: &str = "之前的写回";
+
+impl Theirs {
+    /// What `record` names. In a record that is not at work any more its message says the same names.
+    pub fn of(record: &Value) -> Theirs {
+        let all = |key: &str| record[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string);
+        let mut files = all("rescuedFiles");
+        Theirs {
+            kept: all("kept").collect(),
+            rescued: all("rescued").map(|at| (files.next().unwrap_or_default(), PathBuf::from(at))).collect(),
+            wrote: Vec::new(),
+        }
+    }
+
+    /// What `said` does not name.
+    fn without(&self, said: &Theirs) -> Theirs {
+        let told = |at: &PathBuf| said.rescued.iter().any(|(_, known)| known == at);
+        Theirs {
+            kept: self.kept.iter().filter(|rel| !said.kept.contains(rel)).cloned().collect(),
+            rescued: self.rescued.iter().filter(|(_, at)| !told(at)).cloned().collect(),
+            wrote: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.kept.is_empty() && self.rescued.is_empty()
+    }
+
+    pub fn add(&mut self, more: Theirs) {
+        let more = more.without(self);
+        self.kept.extend(more.kept);
+        self.rescued.extend(more.rescued);
+    }
+
+    /// `during`: "写回" or "撤销".
+    pub fn words(&self, during: &str) -> String {
+        let mut out = String::new();
+        if !self.kept.is_empty() {
+            out.push_str(&format!("这些文件你在{during}过程中改过，保留了你的内容：{}。", self.kept.join("、")));
+        }
+        if !self.rescued.is_empty() {
+            let each: Vec<String> = self
+                .rescued
+                .iter()
+                .map(|(rel, at)| if rel.is_empty() { format!("“{}”", at.display()) } else { format!("“{rel}”的在“{}”", at.display()) })
+                .collect();
+            out.push_str(&format!("过程中被挪开的内容另外存了一份，需要时可以拷回来：{}。", each.join("，")));
+        }
+        out
+    }
+
+    /// That a write-back was taken back, but for the files that are named after this.
+    pub fn taken_back(&self) -> &'static str {
+        if self.is_empty() {
+            "已经写进去的都恢复了原样"
+        } else {
+            "除了下面点名的文件，已经写进去的都恢复了原样"
+        }
+    }
+
+    /// Into the record, next to the words, in place of what it named. All of them: whatever becomes of the
+    /// run later is told from here.
+    pub fn list(&self, record: &mut Value) {
+        for (key, all) in [
+            ("kept", self.kept.clone()),
+            ("rescued", self.rescued.iter().map(|(_, at)| at.to_string_lossy().into_owned()).collect::<Vec<_>>()),
+            ("rescuedFiles", self.rescued.iter().map(|(rel, _)| rel.clone()).collect()),
+        ] {
+            if !all.is_empty() {
+                record[key] = json!(all);
+            } else if let Some(record) = record.as_object_mut() {
+                record.remove(key);
+            }
+        }
+    }
+}
 
 /// What a journal that was still open came to.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Fate {
     /// Everything is in the folder.
-    Forward,
-    /// The folder is as before, except for files the user changed meanwhile; copies of what had to make
-    /// room are in `rescued`.
-    Back {
-        kept: Vec<String>,
-        rescued: Vec<PathBuf>,
-    },
-    /// Not ended yet: these files are not as before.
+    Forward(Theirs),
+    /// The folder is as before, except for what the user did meanwhile.
+    Back(Theirs),
+    /// Not ended yet: these files are not known to be as before. What the user did to others is still in
+    /// the journal, and told once it is ended.
     Stuck(Vec<String>),
+    /// Not ended yet for another reason than a file in use. These files may be half written.
+    Broken(Vec<String>),
+    /// Not ended yet, and nothing was touched: the folder is not where it was imported from. These files
+    /// may be half written.
+    Away(Vec<String>),
     Unreadable,
 }
 
@@ -168,12 +299,13 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
     })?;
     for (id, result) in each {
         let fate = match result {
-            Ok(done) if done.forward => Fate::Forward,
-            Ok(done) if done.not_restored.is_empty() => Fate::Back {
-                kept: done.kept_user,
-                rescued: done.rescued.iter().map(|rel| rel.split('/').fold(place.history(&id), |p, part| p.join(part))).collect(),
-            },
-            Ok(done) => Fate::Stuck(done.not_restored),
+            Ok(done) if !done.not_restored.is_empty() => Fate::Stuck(done.not_restored),
+            // Over: what it came to is in its journal, see below.
+            Ok(_) => continue,
+            Err(WritebackError::Elsewhere(half)) => {
+                logging::warn("LOCAL", "用户的文件夹不在原来的位置，没做完的写回没有动", json!({ "project": place.project.id, "id": id }));
+                Fate::Away(half)
+            }
             Err(error) => {
                 logging::error(
                     "LOCAL",
@@ -183,7 +315,7 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
                 if matches!(&error, WritebackError::Journal(why) if why == super::writeback::UNREADABLE) {
                     Fate::Unreadable
                 } else {
-                    Fate::Stuck(Vec::new())
+                    Fate::Broken(journal::read(&root.join(&id)).map(|j| half_written(&j)).unwrap_or_default())
                 }
             }
         };
@@ -192,10 +324,9 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
     for entry in fs::read_dir(&root).into_iter().flatten().flatten() {
         let id = entry.file_name().to_string_lossy().into_owned();
         if let Ok(journal) = journal::read(&entry.path())
-            && !matches!(journal.state, JournalState::Probing | JournalState::Prepared | JournalState::RollingBack)
+            && !journal.is_open()
         {
-            let ended = if forward(&journal) { Fate::Forward } else { Fate::Back { kept: Vec::new(), rescued: Vec::new() } };
-            fates.entry(id.clone()).or_insert(ended);
+            fates.entry(id.clone()).or_insert_with(|| place.ended(&id, &journal));
             if let Err(error) = place.file(&id) {
                 logging::warn("LOCAL", "写回记录没有归档", json!({ "project": place.project.id, "id": id, "error": error }));
             }
@@ -243,6 +374,11 @@ pub(super) fn names<'a>(paths: impl IntoIterator<Item = &'a str>) -> String {
     if all.len() > 8 { format!("{shown} 等 {} 个文件", all.len()) } else { shown }
 }
 
+/// Every one of them: files the user has to look after themself.
+pub(super) fn every(paths: &[String]) -> String {
+    paths.join("、")
+}
+
 fn conflict_text(reason: &ConflictReason) -> String {
     match reason {
         ConflictReason::Changed | ConflictReason::ChangedBeforeRename => "你也改了它".into(),
@@ -262,6 +398,7 @@ fn refusal_text(reason: &RefusalReason) -> String {
         RefusalReason::Sensitive => "名字像密钥或隐私文件，不写回".into(),
         RefusalReason::Link => "这个位置现在是链接，不顺着链接写".into(),
         RefusalReason::OutsideRoot => "这个位置现在通向文件夹外面".into(),
+        RefusalReason::Elsewhere => AWAY.into(),
         RefusalReason::NotRegularFile => "这个位置现在不是普通文件".into(),
         RefusalReason::CaseCollision(other) => format!("和“{other}”只差大小写，在这个磁盘上会互相覆盖"),
         RefusalReason::UnsafePath => "这个文件名在这台电脑上不能用".into(),
@@ -300,8 +437,29 @@ fn elsewhere_text(elsewhere: Option<&[String]>) -> String {
     }
 }
 
+/// The user's folder is not where it was imported from.
+pub(super) const AWAY: &str = "你的文件夹不在原来的位置了：可能被移动、改名，磁盘没有接上，或者原来的位置换成了指向别处的链接";
 const AS_BEFORE: &str = "没有写回，你的文件夹保持原样。";
 pub(super) const AGAIN: &str = "请在恢复区点“写回文件夹”再试。";
+
+/// Whether the user has no right to read this file, as opposed to another program that has it open.
+fn no_right(root: &Path, rel: &str) -> bool {
+    crate::workspace_files::try_open_regular(&target(root, rel)).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+}
+
+/// Nothing was written because of these files, which could not be read or moved.
+fn held_up(root: &Path, busy: Vec<String>) -> Value {
+    let denied: Vec<String> = busy.iter().filter(|rel| no_right(root, rel)).cloned().collect();
+    if !denied.is_empty() {
+        return failed(format!(
+            "你没有读取“{}”的权限，程序没法核对里面的内容。请先加上你自己的读取和写入权限（文件属于别的用户时，请那个用户或管理员来加），再在恢复区点“写回文件夹”。",
+            every(&denied)
+        ));
+    }
+    let mut record = waiting("busy", format!("{AS_BEFORE}“{}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。", every(&busy)));
+    record["busy"] = json!(busy);
+    record
+}
 
 pub(super) fn waiting(state: &str, message: String) -> Value {
     json!({ "state": state, "at": util::now_ms(), "message": message })
@@ -315,6 +473,9 @@ pub(super) fn failed(why: impl std::fmt::Display) -> Value {
 /// files kept for them.
 pub fn shown(record: &Value) -> Value {
     let mut out = record.clone();
+    if let Some(out) = out.as_object_mut() {
+        out.remove("rescuedFiles");
+    }
     for conflict in out.get_mut("conflicts").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(c) = conflict.as_object_mut() {
             c.remove("hash");
@@ -503,24 +664,148 @@ fn refusals(found: &[Refusal]) -> Value {
     waiting("refused", format!("{AS_BEFORE}这次的成果里有不能写回的内容：\n{}\n可以结束这一轮，换个说法重新派工。", lines.join("\n")))
 }
 
-/// `now` in place of what `record` said; what it said of the files stays for when they are written.
+/// `now` in place of what `record` said; what it said of the files stays for when they are written. The
+/// user's own files are not named by `now`: see [`still`].
 pub(super) fn onto(mut record: Value, now: Value) -> Value {
+    Theirs::default().list(&mut record);
     if let (Some(record), Value::Object(now)) = (record.as_object_mut(), now) {
         record.extend(now);
     }
     record
 }
 
-pub(super) fn unfinished(id: &str, left: &[String]) -> Value {
-    let which =
-        if left.is_empty() { String::new() } else { format!("还没理好的文件：{}。", names(left.iter().map(String::as_str))) };
+/// `now`, the record of a write-back that is not in the folder, with what an earlier record told the user
+/// of their own files: whatever happens next, they can still read which files have their content and where
+/// the rest was put.
+pub(super) fn still(earlier: &Theirs, during: &str, mut now: Value) -> Value {
+    let said = Theirs::of(&now);
+    let mut all = earlier.without(&said);
+    if all.is_empty() || now["state"] == "written" {
+        return now;
+    }
+    let (message, words) = (text(&now, "message"), all.words(during));
+    let whole = "，你的文件夹保持原样。";
+    now["message"] = json!(if message.contains(whole) {
+        message.replacen(whole, &format!("。{}。{words}", all.taken_back()), 1)
+    } else {
+        format!("{message}{words}")
+    });
+    all.add(said);
+    all.list(&mut now);
+    now
+}
+
+/// What the end of a run says in the session of the user's files, when there is anything to say.
+pub fn said_of_theirs(record: &Value) -> Option<String> {
+    let theirs = Theirs::of(record);
+    (!theirs.is_empty()).then(|| theirs.words("写回"))
+}
+
+/// Files that could not be put back: nobody may take them for the user's own.
+pub(super) fn not_back(left: &[String]) -> String {
+    if left.is_empty() {
+        return String::new();
+    }
+    format!("这些文件现在读不了、改不了或者被别的程序占用，还没恢复：{}，它们现在可能是成员写的内容。", every(left))
+}
+
+/// What the user can do about files that are [`not_back`].
+pub(super) const FREE: &str = "请关掉正在用这些文件的程序；没有读写权限的，请先加上权限。";
+
+/// Files of a write-back that stopped, for whatever reason.
+pub(super) fn half(left: &[String]) -> String {
+    if left.is_empty() {
+        return String::new();
+    }
+    format!("这些文件可能写了一半，或者已经是成员写的内容：{}。", every(left))
+}
+
+/// `which` says what is known of the files, all of them in `left`.
+fn unfinished(id: &str, which: &str, left: &[String]) -> Value {
     let mut record = waiting(
         "unfinished",
         format!(
-            "写回中途出了问题，没有做完，过程都记下来了。{which}{AGAIN}程序会先把没做完的接着理好，重启程序也会。不想要这次的成果，就结束这一轮，程序会先把已经写进去的恢复原样。"
+            "写回中途出了问题，没有做完，过程都记下来了。{which}{AGAIN}程序会先把没做完的接着理好；下次派工、刷新文件夹或重启程序时也会。不想要这次的成果，就结束这一轮，程序会先把已经写进去的恢复原样。"
         ),
     );
     record["id"] = json!(id);
+    record["notRestored"] = json!(left);
+    record
+}
+
+pub(super) fn unfinished_stuck(id: &str, left: &[String]) -> Value {
+    let what_to_do = if left.is_empty() { "" } else { FREE };
+    unfinished(id, &format!("{}{what_to_do}", not_back(left)), left)
+}
+
+pub(super) fn unfinished_half(id: &str, left: &[String]) -> Value {
+    unfinished(id, &half(left), left)
+}
+
+/// Not ended because the folder is away. `then`: what the program does with it once it is back.
+pub(super) fn unfinished_away(id: &str, left: &[String], then: &str) -> Value {
+    let mut record = unfinished(id, "", left);
+    record["message"] = json!(format!(
+        "{AWAY}。上次写回停在了半路，现在没法收拾，程序没有动任何文件。{}文件夹回到原来的位置以后，下次派工、刷新文件夹、写回、撤销或重启程序时，会先{then}。",
+        half(left)
+    ));
+    record
+}
+
+/// Why nothing could be begun for `run`. A write-back that is in the folder stays there, and undoable. One
+/// that stopped in the middle earlier stays what its record says: nobody may say then that the folder is as
+/// it was, or forget whose journal it is.
+pub fn not_begun(run: &Value, why: impl std::fmt::Display) -> Value {
+    let earlier = &run["writeBack"];
+    if earlier["state"] == "written" && earlier["undo"].is_null() {
+        let mut record = earlier.clone();
+        record["message"] = json!(format!("{}但程序里保存的那一份没有跟上：{why}", text(earlier, "done")));
+        return record;
+    }
+    if !["writing", "unfinished"].contains(&text(earlier, "state")) || text(earlier, "id").is_empty() {
+        return still(&Theirs::of(earlier), EARLIER, failed(why));
+    }
+    let now = waiting("unfinished", format!("上次写回停在了半路，现在还没法接着收拾：{why}{AGAIN}"));
+    still(&Theirs::of(earlier), EARLIER, onto(earlier.clone(), now))
+}
+
+/// Adds what the user did meanwhile to what is said of a write-back that is in the folder, and what
+/// earlier tries left to them. A file it wrote has the member's content now.
+pub(super) fn tell(record: &mut Value, theirs: &Theirs) {
+    let mut before = Theirs::of(record);
+    before.kept.retain(|rel| !theirs.wrote.contains(rel));
+    let mut all = before.without(theirs);
+    record["done"] = json!(format!("{}{}{}", text(record, "done"), theirs.words("写回"), all.words(EARLIER)));
+    all.add(theirs.clone());
+    all.list(record);
+}
+
+/// Adds to the record of a write-back that stays in the folder what an undo that gave way left to the user.
+pub(super) fn also(record: &mut Value, theirs: &Theirs) {
+    let mut all = Theirs::of(record);
+    let words = theirs.without(&all).words("撤销");
+    for key in ["done", "message"] {
+        record[key] = json!(format!("{}{words}", text(record, key)));
+    }
+    all.add(theirs.clone());
+    all.list(record);
+}
+
+/// `record` of a write-back that was taken back whole, with what the user did meanwhile.
+fn given_way(place: &Place, id: &str, mut record: Value) -> Value {
+    let theirs = place.theirs(id);
+    if place.journal().join(id).exists()
+        && let Err(error) = place.file(id)
+    {
+        logging::warn("LOCAL", "写回记录没有归档", json!({ "project": place.project.id, "id": id, "error": error }));
+    }
+    if theirs.is_empty() {
+        return record;
+    }
+    let words = theirs.words("写回");
+    let rest = text(&record, "message").replacen(AS_BEFORE, "", 1);
+    record["message"] = json!(format!("没有写回。{}。{words}{rest}", theirs.taken_back()));
+    theirs.list(&mut record);
     record
 }
 
@@ -534,30 +819,33 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), (Value, bool)> 
     }
     match writer(root).apply(&place.journal(), &request) {
         Ok(Outcome::Applied(_)) => Ok(()),
-        Ok(Outcome::Conflicts(found)) => Err((conflicts(root, id, &found), false)),
-        Ok(Outcome::Refused(found)) => Err((refusals(&found), false)),
-        Ok(Outcome::Busy { busy, not_restored }) if not_restored.is_empty() => {
-            let mut record = waiting(
-                "busy",
-                format!("{AS_BEFORE}“{}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。", names(busy.iter().map(String::as_str))),
-            );
-            record["busy"] = json!(busy);
-            Err((record, false))
+        Ok(Outcome::Conflicts(found)) => Err((given_way(place, id, conflicts(root, id, &found)), false)),
+        Ok(Outcome::Refused(found)) if found.iter().any(|r| r.reason == RefusalReason::Elsewhere) => {
+            Err((failed(format!("{AWAY}。放回去以后，{AGAIN}")), false))
         }
-        Ok(Outcome::Busy { not_restored, .. }) => Err((unfinished(id, &not_restored), false)),
+        Ok(Outcome::Refused(found)) => Err((refusals(&found), false)),
+        Ok(Outcome::Busy { busy, not_restored }) if not_restored.is_empty() => Err((given_way(place, id, held_up(root, busy)), false)),
+        Ok(Outcome::Busy { not_restored, .. }) => Err((unfinished_stuck(id, &not_restored), false)),
         Err(error) => {
             logging::error("LOCAL", "写回出错", json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }));
             // A journal that is still there may be carried out later: nobody may say nothing is written.
-            let open = place.journal().join(id).join(journal::JOURNAL_FILE).exists();
+            let left = journal::read(&place.journal().join(id));
+            let open = match &left {
+                Ok(journal) => journal.is_open(),
+                Err(_) => place.journal().join(id).join(journal::JOURNAL_FILE).exists(),
+            };
             match error {
-                WritebackError::Unfinished { not_restored, .. } => Err((unfinished(id, &not_restored), false)),
-                _ if open => Err((unfinished(id, &[]), false)),
+                WritebackError::Unfinished { not_restored, .. } => Err((unfinished_stuck(id, &not_restored), false)),
+                _ if open => Err((unfinished_half(id, &left.map(|j| half_written(&j)).unwrap_or_default()), false)),
                 WritebackError::Io { error, .. } => {
                     // A file taken away in the middle: looked at again from the start, it is a conflict.
                     let gone = error.kind() == io::ErrorKind::NotFound;
-                    Err((failed(format!("磁盘报错：{error}。{AGAIN}")), gone))
+                    let record = given_way(place, id, failed(format!("磁盘报错：{error}。{AGAIN}")));
+                    // Another try would forget what the user has to be told of this one.
+                    let again = gone && record.get("kept").is_none() && record.get("rescued").is_none();
+                    Err((record, again))
                 }
-                _ => Err((failed(AGAIN), false)),
+                _ => Err((given_way(place, id, failed(AGAIN)), false)),
             }
         }
     }
@@ -566,43 +854,47 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), (Value, bool)> 
 /// Writes the result of `run` into the user's folder and moves the copy to it. `run` is the stored run
 /// (or a snapshot of it) with its candidate; with `overwrite` the member's version replaces the ones the
 /// user was shown as conflicts, as long as they are still what was shown. `stopped` is asked once the
-/// project's lock is there.
-pub async fn land(state: &Shared, integration: &RunIntegration, run: &Value, overwrite: bool, stopped: impl Fn() -> bool) -> Landing {
+/// project's lock is there, and only that once: its answer may be the leave to go on.
+pub async fn land(state: &Shared, integration: &RunIntegration, run: &Value, overwrite: bool, stopped: impl FnOnce() -> bool) -> Landing {
     let hold = match work::hold(state, text(run, "workspaceKey")).await {
-        Ok(Some(hold)) => hold,
-        Ok(None) => return Landing::Waiting(failed("这个文件夹已经不是本地文件夹项目了。")),
-        Err(why) => return Landing::Waiting(failed(why)),
+        Ok(Some(hold)) if hold.is_of(run) => hold,
+        Ok(_) => return Landing::Waiting(not_begun(run, format!("{AWAY}；或者它已经不是本地文件夹项目了。"))),
+        Err(why) => return Landing::Waiting(not_begun(run, why)),
     };
+    let earlier = Theirs::of(&run["writeBack"]);
     if stopped() {
-        return Landing::Waiting(waiting("stopped", format!("本轮已取消，{AS_BEFORE}")));
+        return Landing::Waiting(still(&earlier, EARLIER, waiting("stopped", format!("本轮已取消，{AS_BEFORE}"))));
     }
     match landed(state, &hold, integration, run, overwrite).await {
         Ok(record) => Landing::Done(record),
-        Err(record) => Landing::Waiting(record),
+        Err(record) => Landing::Waiting(still(&earlier, EARLIER, record)),
     }
 }
 
 async fn landed(state: &Shared, hold: &Hold, integration: &RunIntegration, run: &Value, overwrite: bool) -> Result<Value, Value> {
     let (from, to, run_id) = (text(run, "originalSha"), text(run, "candidateSha"), text(run, "runId"));
     if !is_full_sha(from) || !is_full_sha(to) || integration.original_head != from || integration.source_ref().await != to {
-        return Err(failed("候选和验收记录对不上，请重新核对。"));
+        return Err(not_begun(run, "成员交回的版本和复核过的对不上，请重新核对。"));
     }
     // The copy must still be where the run began, before anything is written.
     if let Err(error) = integration.assert_ready().await {
         logging::warn("LOCAL", "写回前核对没有通过", json!({ "run": run_id, "error": error.to_string() }));
         return Err(match error {
-            GitError::NoAnswer(ended) => failed(format!("{}，没能核对内部副本。{AGAIN}", ended.told())),
-            _ => failed("内部副本和派工时不一样了，请重新核对。"),
+            GitError::NoAnswer(ended) => not_begun(run, format!("{}，没能核对程序里保存的那一份，请再试一次。", ended.told())),
+            _ => not_begun(run, "程序里保存的那一份和派工时不一样了，请重新核对。"),
         });
     }
-    let place = Place::new(&state.data_dir, hold.project()).map_err(failed)?;
-    let fates = settle::settle(&place, &state.db, By::Run(run_id)).await.map_err(failed)?.told(state);
-    if let Some((id, Fate::Stuck(left))) = fates.iter().find(|(_, fate)| matches!(fate, Fate::Stuck(_))) {
-        return Err(if id == text(&run["writeBack"], "id") {
-            onto(run["writeBack"].clone(), unfinished(id, left))
-        } else {
-            unfinished(id, left)
-        });
+    let begun = |why: String| not_begun(run, why);
+    let place = Place::new(&state.data_dir, hold.project()).map_err(begun)?;
+    let fates = settle::settle(&place, &state.db, By::Run(run_id)).await.map_err(begun)?.told(state);
+    for (id, fate) in &fates {
+        let now = match fate {
+            Fate::Stuck(left) => unfinished_stuck(id, left),
+            Fate::Broken(left) => unfinished_half(id, left),
+            Fate::Away(left) => unfinished_away(id, left, "把没做完的接着理好"),
+            Fate::Forward(_) | Fate::Back(_) | Fate::Unreadable => continue,
+        };
+        return Err(if id == text(&run["writeBack"], "id") { onto(run["writeBack"].clone(), now) } else { now });
     }
     let earlier = &run["writeBack"];
     let id = text(earlier, "id");
@@ -615,16 +907,25 @@ async fn landed(state: &Shared, hold: &Hold, integration: &RunIntegration, run: 
     // What the record says was written is never written a second time, whatever the user did since.
     let record = if earlier["undo"].is_null() && (earlier["state"] == "written" || place.carried_out(id).is_some()) {
         // Filed by the start already: that it was cut off is still said.
-        written(earlier.clone(), fates.contains_key(id) || earlier["completedAfterRestart"] == true)
+        let mut record = earlier.clone();
+        if record["state"] != "written" {
+            tell(&mut record, &place.theirs(id));
+        }
+        written(record, fates.contains_key(id) || earlier["completedAfterRestart"] == true)
     } else {
-        write(state, &place, run, overwrite).await?
+        // An earlier try of this run gave way to the user, just now, at the start or before: told with this one.
+        let mut before = Theirs::of(earlier);
+        if ["writing", "unfinished"].contains(&text(earlier, "state")) {
+            before.add(place.theirs(id));
+        }
+        write(state, &place, run, overwrite, &before).await.map_err(|record| still(&before, EARLIER, record))?
     };
     // Said before the copy moves: after a crash here only the copy is behind.
     let _ = store(&state.db, run_id, &record).await;
     if let (false, note) = integration.publish(to).await {
         logging::error("LOCAL", "写回之后内部副本没有跟上", json!({ "run": run_id, "error": note }));
         let mut record = record;
-        record["message"] = json!(format!("{}但内部副本没有跟上，还要再核对一次。{AGAIN}", text(&record, "message")));
+        record["message"] = json!(format!("{}但程序里保存的那一份没有跟上，还要再核对一次。{AGAIN}", text(&record, "message")));
         return Err(record);
     }
     let p = place.clone();
@@ -635,6 +936,9 @@ async fn landed(state: &Shared, hold: &Hold, integration: &RunIntegration, run: 
 /// The record of a write-back that is in the folder.
 pub(super) fn written(mut record: Value, later: bool) -> Value {
     record["state"] = json!("written");
+    if let Some(record) = record.as_object_mut() {
+        record.remove("notRestored");
+    }
     if later {
         record["completedAfterRestart"] = json!(true);
         record["message"] = json!(format!("上次写回被中断，现在已经接着做完。{}", text(&record, "done")));
@@ -644,8 +948,15 @@ pub(super) fn written(mut record: Value, later: bool) -> Value {
     record
 }
 
-async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool) -> Result<Value, Value> {
+/// `before`: what earlier tries of this run left to the user. It is on the record from the start, in case
+/// the power goes.
+async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool, before: &Theirs) -> Result<Value, Value> {
     let (from, to, run_id) = (text(run, "originalSha"), text(run, "candidateSha"), text(run, "runId"));
+    // A look into another folder could even find the result there already.
+    let (p, away) = (place.clone(), || failed(format!("{AWAY}。放回去以后，{AGAIN}")));
+    if !blocking(move || p.folder_there()).await.map_err(failed)? {
+        return Err(away());
+    }
     let mirror = place.area().map_err(failed)?.mirror();
     let git = |e: MirrorError| failed(told(e));
     let mut changes = out::changes(&mirror, from, to).await.map_err(git)?;
@@ -697,6 +1008,7 @@ async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool) -> R
     };
     let done = [summary(&plan.changes), elsewhere_text(elsewhere.as_deref())].concat();
     let mut record = waiting("writing", String::new());
+    before.list(&mut record);
     record["files"] = listed(&plan.changes);
     record["fileCount"] = json!(plan.changes.len());
     record["userChangedElsewhere"] = elsewhere.as_ref().map_or(Value::Null, |e| json!(e.iter().take(LISTED).collect::<Vec<_>>()));
@@ -722,13 +1034,14 @@ async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool) -> R
             Ok(Err((_, true))) if tries < 3 => {}
             Ok(Err((stopped, _))) if stopped["state"] == "unfinished" => break Err(onto(record.clone(), stopped)),
             Ok(Err((stopped, _))) => break Err(stopped),
-            Err(_) => break Err(onto(record.clone(), unfinished(&id, &[]))),
+            Err(_) => break Err(onto(record.clone(), unfinished_half(&id, &[]))),
         }
     };
     if let Err(error) = out::drop_export(&area) {
         logging::warn("LOCAL", "写回用的临时文件没有删掉", json!({ "project": place.project.id, "error": error.to_string() }));
     }
     let id = result?;
+    tell(&mut record, &place.theirs(&id));
     if !plan.changes.is_empty()
         && let Err(error) = place.file(&id)
     {

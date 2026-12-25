@@ -1,7 +1,9 @@
 /** 交接单允许离线保存。禁止添加工作区、目标原文、命令输出或模型消息。 */
 export type DeliveryReason = 'ACTIVE' | 'RETURNED' | 'WORK_INCOMPLETE' | 'CHECK_PERMISSION'
   | 'REVIEW_UNAVAILABLE' | 'MISSING_DEPENDENCY' | 'INCOMPLETE_DIFF' | 'INSUFFICIENT_EVIDENCE'
-  | 'REWORK' | 'TARGET_CHANGED' | 'AWAITING_MERGE' | 'MERGED' | 'NO_CODE' | 'INTERRUPTED' | 'CANCELLED';
+  | 'REWORK' | 'TARGET_CHANGED' | 'AWAITING_MERGE' | 'MERGED' | 'NO_CODE' | 'INTERRUPTED' | 'CANCELLED'
+  /** The user ended one of its tasks; the others went on, and nothing of the run is merged. */
+  | 'TASK_ENDED';
 export interface DeliveryReceipt {
   usage?: import('./accounting.js').CallSummary;
   preflight?: VerificationPlan;
@@ -57,13 +59,17 @@ export interface WriteBack {
   /** Where the user's versions are that an `overwrite` replaced. */
   replaced?: string | null;
   busy?: string[];
-  /** Copies of what had to make room while a cut-off write-back was put back. */
+  /** Files the user changed while it was written; they have the user's content. */
+  kept?: string[];
+  /** With `unfinished`: files that may have a member's content and are not put back yet. */
+  notRestored?: string[];
+  /** Full paths of copies of what had to make room meanwhile. */
   rescued?: string[];
   completedAfterRestart?: boolean;
   /** In a receipt: the record needed to undo it is still there (the last 20 of a project, 30 days). */
   undoAvailable?: boolean;
   /** `kept`: files the user changed after the write-back, left as they are. */
-  undo?: { id: string; state: 'writing' | 'undone'; at?: number; message?: string; kept?: string[] } | null;
+  undo?: { id: string; state: 'writing' | 'undone'; at?: number; message?: string; kept?: string[]; rescued?: string[] } | null;
 }
 
 export interface UndoWriteBackRequest {
@@ -77,6 +83,17 @@ export const WRITE_BACK_ERROR_CODES = [
   'WRITEBACK_FILE_BUSY',
   'WRITEBACK_FAILED',
   'WRITEBACK_UNDO_FAILED',
+] as const;
+
+/**
+ * `code` of a stop that did not take effect (409 of stop-all and of a thread's `abort`). The message
+ * is the sentence for the user.
+ */
+export const STOP_ERROR_CODES = [
+  /** The result is in the project or in the user's folder already, or on its way there on their own click. */
+  'ALREADY_MERGED',
+  /** The task is over or being handed in; only the whole run can still be stopped. */
+  'TASK_NOT_STOPPABLE',
 ] as const;
 
 export interface VerificationPlan {

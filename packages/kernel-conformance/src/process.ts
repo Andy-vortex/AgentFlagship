@@ -59,7 +59,7 @@ function defaultWriteStderr(line: string): void {
   process.stderr.write(line + '\n');
 }
 
-function isPidAlive(pid: number, kill: (pid: number, signal: number) => void = defaultKill): boolean {
+export function isPidAlive(pid: number, kill: (pid: number, signal: number) => void = defaultKill): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     kill(pid, 0);

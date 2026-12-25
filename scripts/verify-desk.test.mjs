@@ -31,6 +31,14 @@ test('desk: failed thread opens logs, a queued dependency stays pending and a di
   const offline=view([card('a')],[thread],[receipt],false);
   assert.equal(offline.actions.length,0);assert.equal(offline.byThread.get('t').label,'离线快照');
 });
+test('desk: a task the user ended is not an error, and its run asks for nothing',()=>{
+  const ended={...thread,status:'FAILED',reworkReason:'用户手动终止'};
+  const r=view([],[ended,{...thread,id:'o',status:'RUNNING'}],[{...receipt,attention:false,reason:'TASK_ENDED'}]);
+  assert.deepEqual([r.byThread.get('t').label,r.byThread.get('t').action,r.byThread.get('o').label],['已中止',undefined,'执行中']);
+  assert.deepEqual(r.actions,[]);
+  // Any other failure still leads to its log.
+  assert.equal(view([],[{...ended,reworkReason:'测试没通过'}]).actions[0].type,'thread');
+});
 test('desk: every waiting plan can be selected, multiple workers do not duplicate the run action',()=>{
   const r=view([card('a'),card('b')],[thread,{...thread,id:'b'}],[receipt]);
   assert.equal(r.actions.length,3);assert.equal(r.actions.filter(a=>a.type==='receipt').length,1);
@@ -120,6 +128,11 @@ test('voice: running line, send hint and system events are plain sentences',()=>
   assert.equal(systemEventText('恢复了 2 个任务'),'恢复了 2 个任务');
   for (const s of [presence(agent()).sentence,sendHint('A',true),line.who]) assert.doesNotMatch(s,/[!！]|智能|旗舰|赋能|一键/);
   for (const t of [th({status:'PENDING'}),th({status:'DISPATCHING'})]) assert.doesNotMatch(workLine([t]).who,/马上|很快|立刻/);
+});
+test('voice: a task you ended is told as your doing, not as a failure',()=>{
+  const p=presence(agent(),[th({status:'FAILED',reworkReason:'用户手动终止',receipt:{summary:'任务已被用户手动终止'}})]);
+  assert.deepEqual([p.sentence,p.tone],['你中止了「改登录页」，我停下了','idle']);
+  assert.equal(presence(agent(),[th({status:'FAILED',latestLine:'测试没通过'})]).tone,'failed');
 });
 test('voice: a queued or failed thread is assigned, not claimed as picked up',()=>{
   assert.deepEqual(threadEvent(th({status:'PENDING'})),{text:'Codex CLI 负责「改登录页」',state:'排队中'});
@@ -224,4 +237,13 @@ test('browser scripts: "connected" is read from a stable attribute, not from vis
   for(const [name,src] of scripts) for(const gone of ['内核已连接','输入研发指令','输入修改意见']) assert.ok(!src.includes(gone),name+' still waits for '+gone);
   assert.match(ui,/data-testid="composer-textarea"/);
   assert.match(ui,/data-testid="plan-feedback-textarea"/);
+});
+test('browser scripts: every one drives the installed Google Chrome, CI downloads no browser of Playwright\'s own',()=>{
+  const all=listDir(new URL('scripts/',repo)).filter(n=>n.endsWith('.py')).map(n=>[n,readText(new URL('scripts/'+n,repo),'utf8')]);
+  const launches=all.flatMap(([name,src])=>[...src.matchAll(/\.launch(?:_persistent_context)?\(([^)]*)\)/g)].map(m=>[name,m[1]]));
+  // Each script that starts Playwright is seen, however its call is written.
+  const starting=all.filter(([,src])=>/^from playwright|^import playwright/m.test(src)&&/chromium/.test(src)).map(([n])=>n);
+  assert.ok(starting.length>10,'expected to find the browser scripts, found '+starting.length);
+  assert.deepEqual(starting.filter(n=>!launches.some(([name])=>name===n)),[],'scripts whose launch call was not found');
+  assert.deepEqual(launches.filter(([,args])=>!/\bchannel\s*=\s*['"]chrome['"]/.test(args)),[],'launch calls without channel=\'chrome\'');
 });

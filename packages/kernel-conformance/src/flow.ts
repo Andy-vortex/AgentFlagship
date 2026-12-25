@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { startKernel, type EventSocket, type Kernel, type ServerEvent, type StartOptions } from './kernel.js';
 import { killByIdentity, type ProcessIdentity } from './process.js';
+import { kernelLogTail, removeFolder, step, stepSync } from './steps.js';
 
 export {
   assertDescendantDead,
@@ -18,6 +19,7 @@ export {
   type OutsiderHandle,
   type ProcessIdentity,
 } from './process.js';
+export { kernelLogTail };
 
 /** The supervisor CLI and the worker CLI the flow tests script. Other CLI names keep the plain stub. */
 export const SUPERVISOR = 'claude';
@@ -128,7 +130,10 @@ export interface FlowKernel extends Kernel {
 export interface StubCall {
   name: string;
   role?: string;
+  /** Not unique within a log: Windows reuses the pid of an ended process. Match lines by `callId`. */
   pid?: number;
+  /** One value per stub process, the same in AF_STUB_LOG and AF_STUB_PROMPT_LOG. */
+  callId?: string;
   event?: string;
   candidateSha?: string;
   [key: string]: unknown;
@@ -166,13 +171,16 @@ export function identityOf(call: Pick<SpawnedCall, 'pid' | 'startTime'>): Proces
 
 /** Polls `read` until it returns a truthy value; fails after the deadline. Not a fixed sleep. */
 export async function until<T>(read: () => T | undefined | Promise<T | undefined>, label: string, timeoutMs = 60_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const value = await read();
-    if (value) return value;
-    if (Date.now() > deadline) throw new Error('timed out waiting for ' + label);
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
+  // The name of a step stays one line; a label may carry a log tail.
+  return step(label.split('\n', 1)[0], async () => {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const value = await read();
+      if (value) return value;
+      if (Date.now() > deadline) throw new Error('timed out waiting for ' + label);
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  });
 }
 
 /** Routing that dispatches each task to the member the plan names, with checks and CLI review allowed or not. */
@@ -218,36 +226,29 @@ export function killLeftoverStubs(stubLog: string, root: string): void {
     .filter(Boolean)
     .map(line => {
       try {
-        return JSON.parse(line) as { event?: string; pid?: number; startTime?: string | null; kind?: string };
+        return JSON.parse(line) as { event?: string; pid?: number; callId?: string; startTime?: string | null; kind?: string };
       } catch {
         return {};
       }
     });
-  const exited = new Set(lines.filter(l => l.event === 'exit').map(l => l.pid));
-  for (const pid of new Set(lines.filter(l => l.event === 'worker' && !exited.has(l.pid)).map(l => l.pid))) {
+  // By call, not by pid: Windows gives the pid of a worker that exited to a later one, which would
+  // then count as exited too and be left running.
+  const exited = new Set(lines.filter(l => l.event === 'exit').map(l => l.callId));
+  for (const pid of new Set(lines.filter(l => l.event === 'worker' && !exited.has(l.callId)).map(l => l.pid))) {
     if (!pid) continue;
     killByIdentity({ pid, marker: root });
   }
-  const seenSpawned = new Set<number>();
+  const seenSpawned = new Set<string>();
   for (const entry of lines) {
-    if (entry.event !== 'spawned' || !entry.pid || seenSpawned.has(entry.pid)) continue;
-    seenSpawned.add(entry.pid);
+    // One process is a pid and its start time; a reused pid is another process.
+    const key = `${entry.pid} ${entry.startTime ?? ''}`;
+    if (entry.event !== 'spawned' || !entry.pid || seenSpawned.has(key)) continue;
+    seenSpawned.add(key);
     killByIdentity(
       { pid: entry.pid, startToken: entry.startTime ?? undefined, marker: root },
       { sudo: entry.kind === 'sudo' },
     );
   }
-}
-
-/**
- * The last lines of the kernel's own log, if it keeps one where the Rust kernel does
- * (`<home>/.agenthub/logs/kernel.log`), for assertion messages: a failure on a system nobody can
- * run locally then says what the kernel saw.
- */
-export function kernelLogTail(kernel: { home: string }, lines = 30): string {
-  const file = path.join(kernel.home, '.agenthub', 'logs', 'kernel.log');
-  if (!existsSync(file)) return '';
-  return '\nkernel log:\n' + readFileSync(file, 'utf8').trimEnd().split('\n').slice(-lines).join('\n');
 }
 
 /**
@@ -279,7 +280,7 @@ export async function withFlowDiagnostics<T>(kernel: FlowKernel, wait: () => Pro
 }
 
 function runGit(cwd: string, args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  return stepSync('git ' + args[0], () => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim());
 }
 
 function findNpm(): string | undefined {
@@ -367,7 +368,7 @@ export async function waitForDelivery(kernel: Kernel, sessionId: string, runId: 
 export async function approveNextPlan(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string, content = GOAL): Promise<string> {
   const card = await requestPlan(kernel, events, sessionId, content);
   const planId = card.message.planPayload.planId;
-  const approved = await kernel.api('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+  const approved = await kernel.api('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id, revisionCount: card.message.planPayload.revisionCount } });
   if (approved.status !== 200) throw new Error('plan approval refused: ' + JSON.stringify(approved.body));
   return 'run_' + planId;
 }
@@ -387,7 +388,7 @@ export function deliveryOf(kernel: Kernel, sessionId: string, runId: string, mat
 export async function planAndApprove(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string, content = GOAL): Promise<string> {
   const card = await requestPlan(kernel, events, sessionId, content);
   const planId = card.message.planPayload.planId;
-  const approved = await kernel.api<unknown>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+  const approved = await kernel.api<unknown>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id, revisionCount: card.message.planPayload.revisionCount } });
   if (approved.status !== 200) throw new Error('plan approval refused: ' + JSON.stringify(approved.body));
   return 'run_' + planId;
 }
@@ -428,7 +429,7 @@ export async function startFlowKernelOnCopy(t: TestContext | { after(fn: () => u
   // kernels of the copy are stopped first (stop() of an ended kernel only returns its exit code).
   t.after(async () => {
     for (const kernel of started) await kernel.stop();
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    removeFolder(root);
   });
   cpSync(from.root, root, { recursive: true, verbatimSymlinks: true });
   const inCopy = (p: string) => path.join(root, path.relative(from.root, p));

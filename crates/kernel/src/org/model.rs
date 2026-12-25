@@ -1,11 +1,12 @@
 //! What the organization is made of, as packages/shared/src/org.ts describes it, and the rules a
 //! whole organization has to pass before it is stored (`Draft::check`). Parsing is strict: an
 //! unknown field, a missing one or a wrong type is refused, both in a request and in the JSON
-//! columns. Text follows the member profile's rules (`world::validate::clean_text`): the ends are
+//! columns. Names are composed (NFC); then text follows the member profile's rules (`world::validate::clean_text`): the ends are
 //! trimmed, lengths count Unicode code points, one line, no control or zero-width characters.
 
 use std::collections::{HashMap, HashSet};
 
+use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::world::validate::{TextError, clean_text, is_agent_id, is_clean_text};
@@ -31,6 +32,9 @@ pub const MEMBERS_MAX: usize = 500;
 pub const DUTY_ITEMS_MAX: usize = 5;
 pub const DUTY_TAGS_MAX: usize = 8;
 pub const WRITE_SCOPES_MAX: usize = 20;
+/// `exportBytes`: the largest file an import reads. As much as a request may carry: only
+/// an organization stored right at that size can come out a little longer and be refused again.
+pub const EXPORT_BYTES: usize = 2_097_152;
 
 /// `ORG_BADGES`.
 pub const BADGES: [&str; 11] = ["gray", "red", "orange", "amber", "green", "teal", "blue", "indigo", "purple", "pink", "gold"];
@@ -184,6 +188,14 @@ fn text(path: &str, value: &mut String, (min, max): (usize, usize)) -> Checked {
     Ok(())
 }
 
+/// A position's or department's name: composed (NFC) first, so two names that look the same and
+/// differ only in how an accent or a Hangul syllable is written are one name. The interface does
+/// the same (`cleanName` in packages/ui/src/components/org/orgDraft.ts).
+fn name(path: &str, value: &mut String, range: (usize, usize)) -> Checked {
+    *value = ComposingNormalizerBorrowed::new_nfc().normalize(value).into_owned();
+    text(path, value, range)
+}
+
 fn number(path: &str, value: i64, (min, max): (i64, i64)) -> Checked {
     if (min..=max).contains(&value) { Ok(()) } else { Err(problem(path, format!("应在 {min} 到 {max} 之间"))) }
 }
@@ -202,7 +214,7 @@ fn roles(path: &str, roles: &[TaskRole]) -> Checked {
 }
 
 /// A path prefix a delivery may touch: relative, `/` between folders, ends with `/`.
-fn is_write_scope(prefix: &str) -> bool {
+pub(super) fn is_write_scope(prefix: &str) -> bool {
     let Some(folders) = prefix.strip_suffix('/') else { return false };
     is_clean_text(prefix)
         && !prefix.contains(['\\', ':'])
@@ -245,7 +257,7 @@ impl Position {
         if !is_preset(&self.id) && !is_generated_id(&self.id, "pos_") {
             return Err(problem(&at("id"), "职位编号无效"));
         }
-        text(&at("name"), &mut self.name, POSITION_NAME)?;
+        name(&at("name"), &mut self.name, POSITION_NAME)?;
         number(&at("rank"), self.rank, RANK)?;
         if !BADGES.contains(&self.badge.as_str()) {
             return Err(problem(&at("badge"), "没有这个徽章颜色"));
@@ -344,7 +356,7 @@ impl Draft {
             if !is_generated_id(&department.id, "dept_") {
                 return Err(problem(&at("id"), "部门编号无效"));
             }
-            text(&at("name"), &mut department.name, DEPARTMENT_NAME)?;
+            name(&at("name"), &mut department.name, DEPARTMENT_NAME)?;
             number(&at("sortOrder"), department.sort_order, (-MAX_SAFE_INTEGER, MAX_SAFE_INTEGER))?;
         }
         unique("departments", "id", self.departments.iter().map(|d| d.id.as_str()), "重复了")?;

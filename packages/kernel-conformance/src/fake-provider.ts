@@ -18,6 +18,8 @@ export interface FakeChat {
   cachedTokens?: number;
   /** Answer with this status and an OpenAI-style error body instead (for example 401, 500). */
   status?: number;
+  /** Take the request and never answer it; the client ends it (see FakeChatRequest.dropped). */
+  hang?: boolean;
   /** Pieces the SSE answer is split into; default 4. */
   pieces?: number;
 }
@@ -27,6 +29,8 @@ export interface FakeChatRequest {
   stream: boolean;
   authorization?: string;
   body: { model?: string; messages?: Array<{ role: string; content: unknown }>; stream?: boolean; [key: string]: unknown };
+  /** The connection closed before the answer was complete. */
+  dropped: boolean;
 }
 
 export interface FakeProvider {
@@ -84,7 +88,10 @@ export async function startFakeProvider(t: { after(fn: () => unknown): void }, o
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as FakeChatRequest['body'];
     } catch { /* answered as a bad request below */ }
     const stream = body.stream === true;
-    chatRequests.push({ stream, authorization, body });
+    const received: FakeChatRequest = { stream, authorization, body, dropped: false };
+    chatRequests.push(received);
+    res.on('close', () => { received.dropped = !res.writableFinished; });
+    if (current.hang) return;
     if (current.status !== undefined && current.status !== 200) {
       res.writeHead(current.status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'stub provider error ' + current.status, type: 'stub_error', code: String(current.status) } }));

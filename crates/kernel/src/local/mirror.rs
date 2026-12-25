@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use super::scan::{self, Admission, CLOUD_ATTRIBUTES, Entry, Probe, ScanError, ScanOptions, ScanReport, Skipped, UserApproval};
-use super::{files, registry};
+use super::{files, mirror_config, registry};
 use crate::worktree;
 
 /// The mirror's folder name inside the project's data folder.
@@ -72,7 +72,7 @@ pub const FIXED_CONFIG: &[(&str, &str)] = &[
 
 /// Why a file is left out at copy time (it was admitted by the scan).
 pub const CHANGING: &str = "正在被其他程序写入，本次未纳入";
-pub const RESERVED: &str = "名字与内部副本自己的 .git 冲突，未纳入";
+pub const RESERVED: &str = "名字与程序自己要用的 .git 冲突，未纳入";
 pub const CASE_TWIN: &str = "与另一个文件只差大小写，未纳入";
 pub const NOW_CLOUD: &str = "只在云端，未纳入";
 pub const GONE: &str = "复制时已不在，未纳入";
@@ -119,17 +119,17 @@ impl std::fmt::Display for MirrorError {
             MirrorError::Scan(e) => write!(f, "{e}"),
             MirrorError::NeedsApproval(_) => write!(f, "这个文件夹较大，需要你确认后才能导入"),
             MirrorError::Refused(_) => write!(f, "这个文件夹太大，不能导入"),
-            MirrorError::Overlap => write!(f, "内部副本的位置不能在你的文件夹里，你的文件夹也不能在它里面"),
+            MirrorError::Overlap => write!(f, "程序保存文件的位置不能在你的文件夹里，你的文件夹也不能在它里面"),
             MirrorError::Outside(p) => write!(f, "拒绝写到数据目录以外: {}", p.display()),
-            MirrorError::Linked(p) => write!(f, "内部副本里的文件夹被换成了链接: {}", p.display()),
-            MirrorError::AlreadyImported => write!(f, "这个项目已经有内部副本"),
-            MirrorError::NotImported => write!(f, "这个项目还没有内部副本"),
+            MirrorError::Linked(p) => write!(f, "程序里保存的那一份中，有文件夹被换成了链接: {}", p.display()),
+            MirrorError::AlreadyImported => write!(f, "这个项目已经导入过了"),
+            MirrorError::NotImported => write!(f, "这个项目还没有导入"),
             MirrorError::Cancelled => write!(f, "已取消"),
             MirrorError::DiskFull => write!(f, "磁盘空间不够，已撤销这次导入"),
-            MirrorError::Io(e) => write!(f, "写内部副本失败: {e}"),
+            MirrorError::Io(e) => write!(f, "保存文件失败: {e}"),
             MirrorError::Git(e) => write!(f, "git 失败: {e}"),
             MirrorError::HalfWritten(why) => write!(f, "{why}"),
-            MirrorError::Unclean(e) => write!(f, "内部副本记录后仍有差异: {e}"),
+            MirrorError::Unclean(e) => write!(f, "程序里保存的那一份记录后仍有差异: {e}"),
         }
     }
 }
@@ -242,7 +242,7 @@ fn resolve(path: &Path) -> PathBuf {
 }
 
 fn is_link(path: &Path) -> Result<bool, MirrorError> {
-    files::is_link(path).map_err(|e| io_error("查看内部副本", e))
+    files::is_link(path).map_err(|e| io_error("查看程序里保存的那一份", e))
 }
 
 fn plain(path: &Path) -> bool {
@@ -306,7 +306,7 @@ impl Area {
                 return Err(MirrorError::Linked(own.clone()));
             }
         }
-        let look = |e| io_error("查看内部副本", e);
+        let look = |e| io_error("查看程序里保存的那一份", e);
         let mut open = vec![mirror];
         while let Some(dir) = open.pop() {
             for entry in fs::read_dir(&dir).map_err(look)? {
@@ -371,7 +371,7 @@ impl Area {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Ok(Err(e)),
             };
-            out.write_all(&buf[..n]).map_err(|e| io_error("写内部副本", e))?;
+            out.write_all(&buf[..n]).map_err(|e| io_error("保存文件", e))?;
             total += n as u64;
         }
         if let Some(time) = modified {
@@ -398,7 +398,7 @@ impl Area {
         if fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir()) {
             fs::remove_dir(dest).map_err(|e| io_error("删空文件夹", e))?;
         }
-        fs::rename(tmp, dest).map_err(|e| io_error("放入内部副本", e))
+        fs::rename(tmp, dest).map_err(|e| io_error("保存文件", e))
     }
 
     /// Removes a file, then every folder above it that became empty, up to (not including) `top`.
@@ -454,7 +454,7 @@ impl Area {
             match fs::remove_dir_all(dir) {
                 Ok(()) => return Ok(()),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(e) => last = Err(io_error("删未完成的副本", e)),
+                Err(e) => last = Err(io_error("删没做完的那一份", e)),
             }
         }
         last
@@ -470,7 +470,7 @@ impl Area {
             }
             match fs::rename(staging, mirror) {
                 Ok(()) => return Ok(()),
-                Err(e) => last = Err(io_error("把副本放到位", e)),
+                Err(e) => last = Err(io_error("把保存的那一份放到位", e)),
             }
         }
         last
@@ -611,7 +611,11 @@ const IDENTITY_ENV: &[(&str, &str)] = &[
 ];
 
 async fn run_git(cwd: &Path, args: &[&str], limit: Duration) -> Result<String, MirrorError> {
+    #[cfg(test)]
+    config_tests::git_starts(cwd, args);
     let out = worktree::git_with_env(cwd, args, limit, IDENTITY_ENV).await;
+    #[cfg(test)]
+    config_tests::git_ended(cwd, args);
     if out.ok {
         Ok(out.stdout)
     } else {
@@ -659,19 +663,29 @@ async fn status(mirror: &Path, limit: Duration) -> Result<String, MirrorError> {
     git(mirror, &["status", "--porcelain=v1", "-z", "--untracked-files=all"], limit).await
 }
 
+/// Writes `settings` into the `.git/config` that `git init` made, all at once: one process for each
+/// takes seconds on a busy machine. Git then reads the file back, and a setting it does not see as
+/// meant is an error. The import still builds in its staging folder, which any error removes, so a
+/// file written in part is never used.
+async fn record_settings(area: &Area, repo: &Path, settings: &[(&str, &str)]) -> Result<(), MirrorError> {
+    let file = repo.join(".git").join("config");
+    let from_init = fs::read_to_string(&file).map_err(|e| io_error("读 git 设置", e))?;
+    area.put(&file, mirror_config::with_settings(&from_init, settings).as_bytes())?;
+    let listed = git(repo, &["config", "--local", "--list", "-z"], SMALL_GIT_LIMIT).await?;
+    mirror_config::check(&listed, settings).map_err(MirrorError::Git)
+}
+
 /// Writes the settings, `info/attributes`, `info/exclude` and the empty hooks folder of a fresh
 /// repository at `repo`, which will live at `final_place`.
 async fn configure(area: &Area, repo: &Path, final_place: &Path, options: &ScanOptions<'_>) -> Result<(), MirrorError> {
     let hooks = final_place.join(".git").join(NO_HOOKS);
-    let hooks_text = hooks.to_string_lossy().into_owned();
+    let hooks_text = hooks.to_string_lossy();
     let mut settings: Vec<(&str, &str)> = FIXED_CONFIG.to_vec();
     settings.push(("core.hookspath", &hooks_text));
     if cfg!(windows) {
         settings.push(("core.filemode", "false"));
     }
-    for (key, value) in settings {
-        git(repo, &["config", "--local", key, value], SMALL_GIT_LIMIT).await?;
-    }
+    record_settings(area, repo, &settings).await?;
     let info = repo.join(".git").join("info");
     area.make_dir(&info)?;
     area.make_dir(&repo.join(".git").join(NO_HOOKS))?;
@@ -746,7 +760,7 @@ fn copy_all(
         }
         match copy_one(area, source, max, &under(&area.root, &entry.rel), &tmp, &dest)? {
             Copied::Done(n) => {
-                source.copied(&entry.rel).map_err(|e| io_error("写内部副本", e))?;
+                source.copied(&entry.rel).map_err(|e| io_error("保存文件", e))?;
                 done.copied += 1;
                 done.bytes += n;
                 done.placed.insert(entry.rel.clone());
@@ -990,6 +1004,9 @@ async fn update(
 
 pub mod out;
 
+#[cfg(test)]
+#[path = "mirror_config_tests.rs"]
+mod config_tests;
 #[cfg(test)]
 #[path = "mirror_tests.rs"]
 mod tests;

@@ -4,6 +4,7 @@ import { MotionConfig } from 'framer-motion';
 import { App } from './App';
 import { KernelStatusBanner } from './components/KernelStatusBanner';
 import { kernelFetch, setKernelSession } from './api/session';
+import './components/heldKeys.ts'; // follows the keys from the start, whatever is loaded later
 import './index.css';
 
 const root = document.getElementById('root')!;

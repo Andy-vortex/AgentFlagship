@@ -61,6 +61,8 @@ export const DRAWN_OBSTACLES: Readonly<Record<Obstacle['what'], readonly DressKi
   reception: ['reception'],
   execDesk: ['execDesk'],
   bookcase: ['bookcase'],
+  // Drawn by scene/facilityParts.ts (block U10).
+  facility: [],
 };
 
 export const DRAWN_FIXTURES: Readonly<Record<FixtureKind, DressKind>> = {
@@ -184,6 +186,17 @@ export function roomFootprint(plan: OfficePlan): Bounds[] {
     if (maxZ - stripMinZ > 1e-6) strips.push({ minX: x0, maxX: x1, minZ: stripMinZ, maxZ });
   }
   return strips;
+}
+
+/** The dressing without the large desks of these executive offices, whose members have a desk of their own. */
+export function withoutExecDesks(dressing: RoomDressing, offices: ReadonlySet<number>): RoomDressing {
+  const gone = dressing.items.filter(it => it.kind === 'execDesk' && it.office !== null && offices.has(it.office));
+  if (gone.length === 0) return dressing;
+  return {
+    ...dressing, items: dressing.items.filter(it => !gone.includes(it)),
+    // The lamp on it goes, too.
+    glows: dressing.glows.filter(g => !gone.some(it => containsPoint(it.footprint, g.x, g.z))),
+  };
 }
 
 /** New and dressed areas in fixed order: shop, collab, loungeWing, meetingRoom, terrace, lobby, executive. */

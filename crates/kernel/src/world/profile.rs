@@ -24,6 +24,10 @@ pub struct MemberFields {
     pub tone_preset: String,
     pub tone_text: String,
     pub catchphrase: String,
+    /// The badge worn next to the name: a member milestone this member has reached.
+    pub pinned_badge: Option<String>,
+    /// A small habit in the 3D office, in the user's words. Only drawn: the prompt never mentions it.
+    pub habit: String,
     /// 0 while never edited.
     pub revision: i64,
     /// `None` while never edited.
@@ -38,6 +42,8 @@ impl Default for MemberFields {
             tone_preset: "default".into(),
             tone_text: String::new(),
             catchphrase: String::new(),
+            pinned_badge: None,
+            habit: String::new(),
             revision: 0,
             updated_at: None,
         }
@@ -52,6 +58,8 @@ impl MemberFields {
             && self.tone_preset == other.tone_preset
             && self.tone_text == other.tone_text
             && self.catchphrase == other.catchphrase
+            && self.pinned_badge == other.pinned_badge
+            && self.habit == other.habit
     }
 }
 
@@ -60,7 +68,7 @@ impl MemberFields {
 pub fn stored_member(conn: &Connection, agent_id: &str) -> ApiResult<Option<MemberFields>> {
     Ok(conn
         .query_row(
-            "SELECT display_name, character_key, tone_preset, tone_text, catchphrase, revision, updated_at FROM member_profiles WHERE agent_id = ?",
+            "SELECT display_name, character_key, tone_preset, tone_text, catchphrase, pinned_badge, habit, revision, updated_at FROM member_profiles WHERE agent_id = ?",
             [agent_id],
             |r| {
                 Ok(MemberFields {
@@ -69,8 +77,10 @@ pub fn stored_member(conn: &Connection, agent_id: &str) -> ApiResult<Option<Memb
                     tone_preset: r.get(2)?,
                     tone_text: r.get(3)?,
                     catchphrase: r.get(4)?,
-                    revision: r.get(5)?,
-                    updated_at: Some(r.get(6)?),
+                    pinned_badge: r.get(5)?,
+                    habit: r.get(6)?,
+                    revision: r.get(7)?,
+                    updated_at: Some(r.get(8)?),
                 })
             },
         )
@@ -125,6 +135,8 @@ fn member_json(conn: &Connection, agent_id: &str, fields: &MemberFields, known: 
         "tonePreset": fields.tone_preset,
         "toneText": fields.tone_text,
         "catchphrase": fields.catchphrase,
+        "pinnedBadge": fields.pinned_badge,
+        "habit": fields.habit,
         "equipment": equipment(conn, agent_id)?,
         "revision": fields.revision,
         "updatedAt": fields.updated_at,
@@ -240,11 +252,11 @@ pub fn update_world(conn: &mut Connection, body: &Value) -> ApiResult<(Value, bo
 
 /// `PATCH /api/world/members/{agentId}`: changes the fields present in `body` (the parsed
 /// `UpdateMemberProfileRequest`) of `agent_id`; `displayName` or `characterKey` null restores the
-/// default. `characterKey` must be the id of a character item of the built-in catalog. `known`: the
-/// member is in the current agent list. Returns the `WorldMemberProfile` and whether it changed.
+/// default. `characterKey` must be the id of a character item of the built-in catalog. `pinnedBadge`
+/// is a member milestone this member has reached, null takes it off. `known`: the member is in the current agent list. Returns the `WorldMemberProfile` and whether it changed.
 ///
 /// Order of the checks: the path id and every field (400), then whether the member exists (404),
-/// then the revision (409).
+/// then the revision (409), then whether the badge was reached (400).
 pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known: bool) -> ApiResult<(Value, bool)> {
     let invalid = |message: &str| ApiError::bad_request(message, INVALID_MEMBER);
     if !validate::is_agent_id(agent_id) {
@@ -271,6 +283,13 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
     };
     let tone_text = body.get("toneText").map(|v| text_field(v, "语气补充", 0, validate::TONE_TEXT_MAX, INVALID_MEMBER)).transpose()?;
     let catchphrase = body.get("catchphrase").map(|v| text_field(v, "口头禅", 0, validate::CATCHPHRASE_MAX, INVALID_MEMBER)).transpose()?;
+    let pinned_badge = match body.get("pinnedBadge") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(id)) if super::milestones::is_member_badge(id) => Some(Some(id.clone())),
+        Some(_) => return Err(invalid("没有这枚徽章")),
+    };
+    let habit = body.get("habit").map(|v| text_field(v, "小习惯", 0, validate::HABIT_MAX, INVALID_MEMBER)).transpose()?;
     let expected = requested_revision(body, INVALID_MEMBER)?;
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -298,6 +317,17 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
     if let Some(value) = catchphrase {
         next.catchphrase = value;
     }
+    if let Some(value) = pinned_badge {
+        if let Some(badge) = value.as_deref().filter(|_| value != current.pinned_badge)
+            && !super::milestones::reached(&tx, badge, agent_id)?
+        {
+            return Err(invalid("这枚徽章还没有拿到"));
+        }
+        next.pinned_badge = value;
+    }
+    if let Some(value) = habit {
+        next.habit = value;
+    }
     let changed = !next.same_content(&current);
     if changed {
         let now = util::now_ms();
@@ -310,19 +340,21 @@ pub fn update_member(conn: &mut Connection, agent_id: &str, body: &Value, known:
             next.tone_preset,
             next.tone_text,
             next.catchphrase,
+            next.pinned_badge,
+            next.habit,
             next.revision,
             now
         ];
         if stored.is_some() {
             tx.execute(
                 "UPDATE member_profiles SET display_name = ?2, character_key = ?3, tone_preset = ?4, tone_text = ?5, catchphrase = ?6,
-                 revision = ?7, updated_at = ?8 WHERE agent_id = ?1",
+                 pinned_badge = ?7, habit = ?8, revision = ?9, updated_at = ?10 WHERE agent_id = ?1",
                 fields,
             )?;
         } else {
             tx.execute(
-                "INSERT INTO member_profiles (agent_id, display_name, character_key, tone_preset, tone_text, catchphrase, revision, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                "INSERT INTO member_profiles (agent_id, display_name, character_key, tone_preset, tone_text, catchphrase, pinned_badge, habit, revision, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
                 fields,
             )?;
         }
@@ -446,7 +478,7 @@ mod tests {
             member,
             json!({
                 "agentId": "codex", "displayName": null, "characterKey": null, "tonePreset": "default", "toneText": "",
-                "catchphrase": "", "equipment": {}, "revision": 0, "updatedAt": null, "known": true,
+                "catchphrase": "", "pinnedBadge": null, "habit": "", "equipment": {}, "revision": 0, "updatedAt": null, "known": true,
             })
         );
         assert_eq!(member_profile(&conn, "ghost", false).unwrap(), None, "unknown, no profile, no wallet");
@@ -497,6 +529,62 @@ mod tests {
         assert_eq!(member["revision"], 4);
         let stored = stored_member(&conn, "codex").unwrap().unwrap();
         assert!(stored.same_content(&MemberFields::default()) && stored.revision == 4);
+    }
+
+    #[test]
+    fn a_member_wears_only_a_badge_it_has_reached() {
+        let mut conn = util::test_conn("member-profile-badge");
+        let reach = |conn: &Connection, id: &str, agent: &str| {
+            conn.execute("INSERT INTO world_milestones (milestone_id, agent_id, achieved_at, backfilled) VALUES (?, ?, 1, 0)", [id, agent])
+                .unwrap();
+        };
+        reach(&conn, "member-delivery-1", "codex");
+        // A company milestone never carries a member; one that did would still be no badge of theirs.
+        reach(&conn, "delivery-1", "codex");
+        reach(&conn, "member-clean-1", "claude");
+        // Not a badge of a member at all, not this member's, and values of the wrong kind.
+        for badge in [json!("delivery-1"), json!("member-clean-1"), json!("no-such-badge"), json!(""), json!(1)] {
+            assert_eq!(
+                refused(patch(&mut conn, "codex", json!({ "pinnedBadge": badge.clone() }), true)),
+                (400, "INVALID_MEMBER_PROFILE"),
+                "{badge}"
+            );
+        }
+        assert_eq!(stored_member(&conn, "codex").unwrap(), None, "a refusal writes nothing");
+
+        let (member, changed) = patch(&mut conn, "codex", json!({ "pinnedBadge": "member-delivery-1" }), true).unwrap();
+        assert!(changed);
+        assert_eq!((member["pinnedBadge"].as_str(), member["revision"].as_i64()), (Some("member-delivery-1"), Some(1)));
+        let (_, changed) = patch(&mut conn, "codex", json!({ "pinnedBadge": "member-delivery-1" }), true).unwrap();
+        assert!(!changed, "the same badge again");
+        let (member, _) = patch(&mut conn, "codex", json!({ "catchphrase": "好嘞" }), true).unwrap();
+        assert_eq!(member["pinnedBadge"], "member-delivery-1", "another edit keeps it");
+        assert_eq!(member_profile(&conn, "codex", true).unwrap().unwrap()["pinnedBadge"], "member-delivery-1", "read back from the file");
+        let (member, changed) = patch(&mut conn, "codex", json!({ "pinnedBadge": null }), true).unwrap();
+        assert!(changed && member["pinnedBadge"].is_null());
+        assert!(member_profile(&conn, "codex", true).unwrap().unwrap()["pinnedBadge"].is_null(), "taken off in the file too");
+    }
+
+    #[test]
+    fn the_habit_is_kept_like_the_other_texts_and_stays_out_of_the_prompt() {
+        let mut conn = util::test_conn("member-profile-habit");
+        let (member, changed) = patch(&mut conn, "codex", json!({ "habit": " 咖啡控 " }), true).unwrap();
+        assert!(changed);
+        assert_eq!((member["habit"].as_str(), member["revision"].as_i64()), (Some("咖啡控"), Some(1)), "stored trimmed");
+        assert_eq!(super::super::persona::block(&conn, "codex"), "", "a habit alone says nothing in the prompt");
+        // An existing row: the habit changes alone, other edits keep it, the same text is no change.
+        let (member, _) = patch(&mut conn, "codex", json!({ "catchphrase": "好嘞" }), true).unwrap();
+        assert_eq!((member["habit"].as_str(), member["catchphrase"].as_str()), (Some("咖啡控"), Some("好嘞")));
+        assert!(!patch(&mut conn, "codex", json!({ "habit": "咖啡控" }), true).unwrap().1);
+        let (member, changed) = patch(&mut conn, "codex", json!({ "habit": "串门王" }), true).unwrap();
+        assert!(changed && member["habit"] == "串门王" && member["catchphrase"] == "好嘞");
+        assert_eq!(member_profile(&conn, "codex", true).unwrap().unwrap(), member);
+        let long = "习".repeat(validate::HABIT_MAX + 1);
+        for value in [json!(null), json!(3), json!(long), json!("咖\n啡"), json!("咖\u{202e}啡")] {
+            assert_eq!(refused(patch(&mut conn, "codex", json!({ "habit": value }), true)), (400, "INVALID_MEMBER_PROFILE"));
+        }
+        let (member, changed) = patch(&mut conn, "codex", json!({ "habit": "" }), true).unwrap();
+        assert!(changed && member["habit"] == "", "emptied: back to the default habit");
     }
 
     #[test]

@@ -274,3 +274,10 @@ test('flowchart nodes (U-P5c #3): member display name from shared source, model 
   assert.match(taskNode, /data-testid=\{`node-status-\$\{thread\.id\}`\}[\s\S]{0,360}\{statusShortLabel\}/, 'AgentTaskNode shows 2-char Chinese status next to dot');
   assert.match(taskNode, /flowThreadStatusLabel\(thread\.status\)/, 'AgentTaskNode derives status label from flowThreadStatusLabel');
 });
+
+test('the kernel\'s hint about a missing CLI names the settings tab as the interface does', () => {
+  const worker = readFileSync(path.join(src, '../../../crates/kernel/src/orchestrator/worker.rs'), 'utf8');
+  const hint = worker.split('\n').find((line) => line.includes('[CLI 未安装]'));
+  assert.ok(hint, 'the hint is in worker.rs');
+  assert.ok(hint.includes(`设置 -> ${UI_TERMS.settingsCli}」`), hint);
+});

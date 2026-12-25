@@ -678,7 +678,17 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // orchestration, no MCP tool, no scheduled task. A block that wires a caller (R3, R8 …) adds its file here and brings the test that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 2] = ["db.rs", "routes.rs"];
+    const READERS: [&str; 9] = [
+        "db.rs",
+        "orchestrator/plan_gate.rs", // R4: P1 before and during planning, the preview's list
+        "orchestrator/plan_gate_fixture_tests.rs",
+        "orchestrator/plan_gate_tests.rs",
+        "orchestrator/planner.rs", // R4: the list a plan may use, who stands in as its planner
+        "orchestrator/plans.rs",   // R4: who may be routed to as the planner
+        "orchestrator/stages.rs",  // R4: P1 before the next stage's card
+        "plan_routes.rs",          // R4: the pool and the rehearsal
+        "routes.rs",               // the route table; R4: P1 of a session's supervisor
+    ];
     let mut files = Vec::new();
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
     assert!(files.len() > 100, "{}", files.len());
@@ -705,4 +715,38 @@ fn the_organization_reads_no_wallet_and_logs_nothing() {
             assert!(text[at..].starts_with("world::validate"), "{name}: {}", text[at..].lines().next().unwrap());
         }
     }
+}
+
+// R2 acceptance, suggestion 3: a request read at an older revision is refused before anything is asked,
+// so it can never be told about findings of an organization it did not see.
+#[test]
+fn an_outdated_request_is_refused_before_allow_is_asked() {
+    let mut conn = at_version_10();
+    stored(&mut conn, 1, &sample());
+    let mut asked = false;
+    let result = store::replace(&mut conn, 1, draft(&changed("/enforced", json!(true))), |_, _| {
+        asked = true;
+        Ok(())
+    });
+    assert!(matches!(result, Err(OrgError::RevisionConflict)) && !asked);
+}
+
+// R2 acceptance, suggestion 3: what `allow` was shown is what is replaced. No other connection to the
+// file (the MCP process, a second kernel) can write between the two.
+#[test]
+fn nobody_writes_while_allow_decides() {
+    let dir = util::test_dir("org-immediate");
+    let mut conn = db::open_database(&dir).unwrap().conn;
+    let other = Connection::open(dir.join("history.db")).unwrap();
+    other.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let write = "UPDATE org_settings SET updated_at = updated_at";
+    assert_eq!(other.execute(write, []).unwrap(), 1, "it can write before");
+    let mut during = None;
+    let result = store::replace(&mut conn, 1, draft(&sample()), |_, _| {
+        during = Some(other.execute(write, []).map_err(|e| e.sqlite_error_code()));
+        Ok(())
+    });
+    assert_eq!(during, Some(Err(Some(rusqlite::ErrorCode::DatabaseBusy))));
+    assert!(result.is_ok_and(|(org, changed)| changed && org.revision == 2));
+    assert_eq!(other.execute(write, []).unwrap(), 1, "and after");
 }

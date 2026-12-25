@@ -75,7 +75,7 @@ impl Unpacking {
                 && *missing > 0
             {
                 let (now, later) = bytes.split_at(usize::try_from(*missing).unwrap_or(usize::MAX).min(bytes.len()));
-                file.write_all(now).map_err(|e| io_error("写内部副本", e))?;
+                file.write_all(now).map_err(|e| io_error("保存文件", e))?;
                 hash.update(now);
                 *missing -= now.len() as u64;
                 bytes = later;

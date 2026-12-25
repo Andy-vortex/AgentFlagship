@@ -24,10 +24,12 @@ leave 127.0.0.1 are blocked and fail the scene too. With the stage docked beside
 also measured (as the earlier screenshot run did): every part inside the header, no overlaps, no clipped button, the
 subtitle never cut mid-segment.
 """
-import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
+import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
 from urllib.request import Request, urlopen
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from held_key_checks import Keyboard
+from world_shop_checks import COUNTS, fixed_day
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
@@ -125,6 +127,10 @@ HEADER_GEOMETRY = """(() => {
 })()"""
 
 
+# A question asked with POST because it carries a path; the kernel writes nothing (openapi.yaml). A plan card asks it.
+READS = {('POST', '/api/local-projects/inspect')}
+
+
 def free_port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -167,12 +173,12 @@ class Kernel:
 
 
 class World:
-    """scripts/ui-screenshots-world.mts: the fake world kernel over HTTP (see there). stocked: with its sample items (U14)."""
+    """scripts/ui-screenshots-world.mts: the fake world kernel over HTTP (see there). sets: with sample sets and seasons (SW-G)."""
 
-    def __init__(self, stocked=False):
+    def __init__(self, sets=False):
         self.tmp = tempfile.mkdtemp(prefix='af-world-', dir='/tmp')
         self.proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
-                                      'scripts/ui-screenshots-world.mts', AGENTS] + (['stocked'] if stocked else []), cwd=root, stdout=subprocess.PIPE, text=True,
+                                      'scripts/ui-screenshots-world.mts', AGENTS] + (['sets'] if sets else []), cwd=root, stdout=subprocess.PIPE, text=True,
                                      env=node_env(self.tmp))
         line = self.proc.stdout.readline()
         assert line.startswith('AF_WORLD_READY '), 'world fixture did not start: ' + line
@@ -197,8 +203,9 @@ class World:
 class Shots:
     """One browser page on one kernel, with the request guard, the console record and the scene bookkeeping."""
 
-    def __init__(self, browser, kernel, world=None, init='', name='page'):
+    def __init__(self, browser, kernel, world=None, init='', name='page', org=None):
         self.kernel, self.world, self.name = kernel, world, name
+        self.org = org  # what GET /api/org answers instead of the kernel's own
         self.context = browser.new_context(viewport={'width': 1440, 'height': 900}, locale='zh-CN', color_scheme='light')
         self.context.add_init_script(TAP + init)
         self.page = self.context.new_page()
@@ -220,9 +227,11 @@ class Shots:
             self.blocked.append('outside 127.0.0.1: ' + req.method + ' ' + req.url)
             return route.abort()
         path = req.url[len(self.kernel.url) - 1:]
-        if req.method not in ('GET', 'HEAD', 'OPTIONS'):
+        if req.method not in ('GET', 'HEAD', 'OPTIONS') and (req.method, path) not in READS:
             if any(req.method == m and path.split('?')[0].startswith(p) for m, p in self.allow):
                 self.writes.append(req.method + ' ' + path)
+            elif (req.method, path) == ('PUT', '/api/world/milestones/seen'):
+                pass  # sent by any page on its first look at a world, whatever the scene
             else:
                 self.blocked.append('write: ' + req.method + ' ' + path)
                 return route.abort()
@@ -231,6 +240,8 @@ class Shots:
             return route.fulfill(status=404, content_type='application/json', body='{"error":"not found"}')
         if self.world and (path == '/api/world' or path.startswith('/api/world/') or path.startswith('/api/world?')):
             return route.fulfill(response=route.fetch(url=self.world.base + path))
+        if self.org and req.method == 'GET' and path == '/api/org':
+            return route.fulfill(json=self.org)
         route.continue_()
 
     def set_theme(self, theme):
@@ -555,6 +566,12 @@ def scene_org_real(s):
         expect(tid(s, 'org-position-pos.staff')).to_contain_text('组员')
         expect(tid(s, 'org-member-codex')).to_have_value('pos.staff')
         s.shot(scene, 'settings-org-real-saved-light-1440')
+        close_org(s)
+        open_profile(s, 'claude', 'position')
+        expect(tid(s, 'member-position')).to_contain_text('有没有都一样')
+        s.shot(scene, 'member-position-none-light-1440')
+        close_profile(s)
+        open_org(s)
 
         # The small-team template keeps the staff position, so nobody loses one and nothing is asked.
         tid(s, 'org-preset-small').click()
@@ -570,6 +587,102 @@ def scene_org_real(s):
         expect(tid(s, 'org-member-codex')).to_have_value('')
         close_org(s)
     run_scene(s, 'settings-org-real', body, allow=[('PUT', '/api/org')])
+
+
+def scene_org_transfer(s):
+    """R2b, on the real kernel: a refused file, the preview of an import (nothing is saved before the yes), the import
+    and what the page says afterwards; the export file goes back in unchanged."""
+    def body(scene):
+        def choose(value):
+            raw = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
+            tid(s, 'org-import-file').set_input_files({'name': '别人的架构.json', 'mimeType': 'application/json', 'buffer': raw})
+
+        def saved():
+            with s.page.expect_download() as d:
+                tid(s, 'org-export').click()
+            assert d.value.suggested_filename == 'agentflagship-org.json', d.value.suggested_filename
+            return json.loads(Path(d.value.path()).read_bytes())
+
+        def changed(file):
+            staff = next(p for p in file['positions'] if p['id'] == 'pos.staff')
+            staff['grants'].update(canSupervise=True, writeScope=[], maxAttempts=None)
+            staff['duties'].update(summary='接活干活，听部门经理安排', items=['先看懂再动手', '改完自己先跑一遍检查，跑不过的不要交'])
+            file['positions'] = [p for p in file['positions'] if p['id'] != 'pos.director']
+            file['positions'].append({**staff, 'id': 'pos_0123456789abcdef', 'name': '复核员', 'sortOrder': 9,
+                                      'grants': {**staff['grants'], 'canReview': True, 'writeScope': ['src/ui/', 'docs/'], 'roles': []}})
+            file['rules']['reviewerOutranks'] = True
+            file['departments'] = [{'id': 'dept_0123456789abcdef', 'name': '前端部', 'sortOrder': 0}]
+            file['members'] = [{'agentId': 'codex', 'positionId': 'pos_0123456789abcdef', 'departmentId': 'dept_0123456789abcdef',
+                                'reportsTo': '~user', 'personalDuty': '看管接口', 'limits': {'maxTasksPerRun': 2}}]
+            return file
+
+        open_org(s)
+        original = saved()
+        assert original['format'] == 'agentflagship-org-v1' and 'enforced' not in original, original
+        choose({**original, 'enforced': True})
+        expect(tid(s, 'org-transfer-problem')).to_contain_text('没有改动任何内容')
+        tid(s, 'org-transfer-problem').scroll_into_view_if_needed()
+        each_theme(s, lambda theme: s.shot(scene, f'settings-org-transfer-refused-{theme}-1440'))
+        close_org(s)
+
+        def open_():
+            open_org(s)
+            choose(changed(json.loads(json.dumps(original))))
+            expect(s.page.get_by_role('dialog', name='核对要导入的组织架构')).to_be_visible()
+            expect(s.page.get_by_role('region', name='将要改动的内容')).to_be_focused()
+            expect(tid(s, 'org-import-confirm')).to_be_disabled()
+
+        def close():
+            s.page.keyboard.press('Escape')
+            expect(tid(s, 'org-import-dialog')).to_have_count(0)
+            expect(tid(s, 'org-import')).to_be_visible()
+            close_org(s)
+        panel_matrix(s, scene, 'settings-org-transfer', open_, close)
+
+        # From the keyboard alone: scroll through it, tick both, confirm.
+        open_()
+        changes = tid(s, 'org-import-changes')
+        s.page.keyboard.press('End')
+        s.page.wait_for_timeout(600)
+        assert changes.evaluate('e => e.scrollTop') > 0
+        each_theme(s, lambda theme: s.shot(scene, f'settings-org-transfer-end-{theme}-1440'))
+        expect(changes.get_by_role('article', name='删除：总监')).to_have_count(1)
+        expect(changes.get_by_role('article', name='新增：复核员')).to_have_count(1)
+        expect(tid(s, 'org-import-change-pos.staff').get_by_test_id('org-import-field-grants.canSupervise')).to_have_attribute('data-wider', 'true')
+        for name in ('duties', 'permissions'):
+            s.page.keyboard.press('Tab')
+            expect(tid(s, 'org-import-seen-' + name)).to_be_focused()
+            expect(tid(s, 'org-import-confirm')).to_be_disabled()
+            s.page.keyboard.press('Space')
+        with s.page.expect_response(lambda r: r.url.endswith('/api/org/import')) as done:
+            s.page.keyboard.press('Tab')
+            s.page.keyboard.press('Tab')
+            expect(tid(s, 'org-import-confirm')).to_be_focused()
+            s.page.keyboard.press('Enter')
+        org = done.value.json()
+        assert done.value.status == 200 and org['enforced'] is False, org
+        expect(tid(s, 'org-import-dialog')).to_have_count(0)
+        expect(tid(s, 'org-save-bar')).to_contain_text('已导入。职位限制：未生效。')
+        expect(tid(s, 'org-enforcement')).to_contain_text('职位限制：未生效')
+        expect(tid(s, 'org-member-codex')).to_have_value('pos_0123456789abcdef')
+        s.shot(scene, 'settings-org-transfer-done-light-1440')
+
+        # The exported file of now changes nothing; the first one brings the start back for the scenes after this one.
+        choose(saved())
+        expect(tid(s, 'org-import-dialog')).to_contain_text('和现在的组织架构一样')
+        expect(tid(s, 'org-import-confirm')).to_be_disabled()
+        tid(s, 'org-import-cancel').click()
+        expect(tid(s, 'org-import-dialog')).to_have_count(0)
+        choose(original)
+        for name in ('duties', 'permissions'):
+            tid(s, 'org-import-seen-' + name).check()
+        tid(s, 'org-import-confirm').click()
+        expect(tid(s, 'org-import-dialog')).to_have_count(0)
+        assert saved() == original
+        close_org(s)
+    run_scene(s, 'settings-org-transfer', body, allow=[('POST', '/api/org/check'), ('POST', '/api/org/import')],
+              # The refused file is a 400, which the browser logs.
+              console_ok=lambda c: c[2].endswith('/api/org/check') and '400' in c[1])
 
 
 def scene_org(s):
@@ -772,6 +885,12 @@ def open_3d(s):
     expect(tid(s, 'office3d-shop-btn')).to_be_visible()
 
 
+def shop_item(s, item_id, name):
+    """An item of the open tab. A long list only draws what is in view (SW-G), so it is looked up by its name first."""
+    tid(s, 'shop-search').fill(name)
+    return s.page.locator(f'[data-testid=shop-item][data-item-id="{item_id}"]')
+
+
 def scene_shop(s):
     def open_():
         tid(s, 'office3d-shop-btn').click()
@@ -787,11 +906,20 @@ def scene_shop(s):
         panel_matrix(s, scene, 'shop', open_, close)
         # Buy a small plant with the treasury (the fake world's purchase route): the confirmation, then the result.
         open_()
-        # U14: the built-in catalog has no gear, facility or pet: those tabs stay away.
+        # The built-in catalog has gear, facilities and pets: their tabs show (blocks SW-A and SW-B).
         for kind in ('gear', 'facility', 'pet'):
-            expect(tid(s, 'shop-tab-' + kind)).to_have_count(0)
+            expect(tid(s, 'shop-tab-' + kind)).to_be_visible()
+        tid(s, 'shop-tab-facility').click()
+        expect(tid(s, 'shop-item')).to_have_count(10)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-facility-{theme}-1440'))
+        # The office draws all six expansions: none may be called unfinished or show the missing picture.
+        tid(s, 'shop-tab-room').click()
+        expect(tid(s, 'shop-item')).to_have_count(6)
+        expect(tid(s, 'shop-panel')).not_to_contain_text('制作中')
+        expect(tid(s, 'shop-panel').locator('.o3d-shop-art--placeholder')).to_have_count(0)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-rooms-{theme}-1440'))
         tid(s, 'shop-tab-furniture').click()
-        item = s.page.locator('[data-testid=shop-item][data-item-id="furniture.plant-small"]')
+        item = shop_item(s, 'furniture.plant-small', '小盆栽')
         item.get_by_test_id('shop-buy').click()
         expect(item.get_by_test_id('shop-confirm')).to_be_visible()
         each_theme(s, lambda theme: s.shot(scene, f'shop-confirm-{theme}-1440'))
@@ -805,7 +933,7 @@ def scene_shop(s):
 
 
 def scene_shop_tabs(s):
-    """U14: with the fake world's sample stock (World(stocked=True)) the 个人装备, 设施 and 宠物 tabs show; milestone
+    """U14: the 个人装备, 设施 and 宠物 tabs show; milestone
     rewards say 里程碑奖励 instead of 买; a hand-held mug and a chair, once bought, go on with 「现在换上」 and come off
     again in 换装 (U0: the equipment routes take all nine slots)."""
     def body(scene):
@@ -825,12 +953,14 @@ def scene_shop_tabs(s):
         tid(s, 'shop-tab-pet').press('Home')
         expect(tid(s, 'shop-tab-character')).to_be_focused()
         # A milestone reward: labelled, no 买.
-        tid(s, 'shop-tab-apparel').click()
-        crown = s.page.locator('[data-testid=shop-item][data-item-id="apparel.head.crown-gold"]')
-        expect(crown).to_have_attribute('data-status', 'reward')
-        expect(crown.get_by_test_id('shop-reward')).to_have_text('里程碑奖励')
-        expect(crown.get_by_test_id('shop-buy')).to_have_count(0)
-        crown.scroll_into_view_if_needed()
+        tid(s, 'shop-tab-furniture').click()
+        tid(s, 'shop-group-decor').click()
+        sign = shop_item(s, 'furniture.golden-sign', '金色招牌')
+        expect(sign).to_have_attribute('data-status', 'reward')
+        expect(sign.get_by_test_id('shop-reward')).to_have_text('里程碑奖励')
+        expect(sign.get_by_test_id('shop-item-state')).to_contain_text('公司累计交付 500 次时送（里程碑「金字招牌」）；还差')
+        expect(sign.get_by_test_id('shop-buy')).to_have_count(0)
+        sign.scroll_into_view_if_needed()
         each_theme(s, lambda theme: s.shot(scene, f'shop-tabs-reward-{theme}-1440'))
         # The hand-held mug: bought from the member's wallet and put on at once.
         def buy_and_use(row, done):
@@ -843,7 +973,10 @@ def scene_shop_tabs(s):
             expect(row.get_by_test_id('shop-result')).to_contain_text(done)
             s.pump()
             row.scroll_into_view_if_needed()
-        mug = s.page.locator('[data-testid=shop-item][data-item-id="apparel.hand.mug-white"]')
+        tid(s, 'shop-search').fill('')  # what is searched for stays from tab to tab
+        tid(s, 'shop-tab-apparel').click()
+        tid(s, 'shop-group-hand').click()
+        mug = s.page.locator('[data-testid=shop-item][data-item-id="apparel.hand.mug-coffee"]')
         buy_and_use(mug, '已经穿上了')
         expect(mug.get_by_test_id('shop-item-state')).to_have_text('已拥有 · 正穿着')
         each_theme(s, lambda theme: s.shot(scene, f'shop-tabs-hand-on-{theme}-1440'))
@@ -859,12 +992,12 @@ def scene_shop_tabs(s):
         member = tid(s, 'shop-member-select').input_value()
         s.page.get_by_role('button', name='关闭商店').click()
         expect(panel).to_have_count(0)
-        # 换装 lists the two places now that there is something for them, and takes the chair off again.
+        # 换装 lists every place the catalog sells something for, and takes the chair off again.
         tid(s, 'office3d-wardrobe-btn').click()
         tid(s, 'wardrobe-member-select').select_option(member)
         for slot in ('hand', 'chair'):
             expect(tid(s, 'wardrobe-slot-' + slot).get_by_test_id('wardrobe-owned')).to_have_attribute('aria-pressed', 'true')
-        expect(tid(s, 'wardrobe-slot-monitor')).to_have_count(0)
+        expect(tid(s, 'wardrobe-slot-monitor').get_by_test_id('wardrobe-owned')).to_have_count(0)
         tid(s, 'wardrobe-slot-chair').scroll_into_view_if_needed()
         each_theme(s, lambda theme: s.shot(scene, f'wardrobe-hand-chair-{theme}-1440'))
         tid(s, 'wardrobe-slot-chair').get_by_test_id('wardrobe-owned').click()
@@ -888,7 +1021,7 @@ def scene_shop_try(s):
         tid(s, 'shop-tab-' + tab).click()
 
     def row(item_id):
-        r = s.page.locator(f'[data-testid=shop-item][data-item-id="{item_id}"]')
+        r = shop_item(s, item_id, {'decor.wall.brick': '红砖墙'}[item_id])
         r.scroll_into_view_if_needed()
         return r
 
@@ -918,6 +1051,8 @@ def scene_shop_try(s):
         # Clothes: the view moves in on the member who tries them on.
         tid(s, 'shop-tab-apparel').click()
         tid(s, 'shop-member-select').select_option('claude')
+        tid(s, 'shop-search').fill('')
+        tid(s, 'shop-group-head').click()
         hat = s.page.locator('[data-testid=shop-item][data-item-id^="apparel.head."]:has([data-testid=shop-try])').first
         hat.scroll_into_view_if_needed()
         hat.get_by_test_id('shop-try').click()
@@ -941,6 +1076,175 @@ def scene_shop_try(s):
         expect(brick).to_have_attribute('aria-pressed', 'false')
         s.shot(scene, 'decor-taken-down-elsewhere-light-1440')
     run_scene(s, 'shop-try', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/layout/')])
+
+
+def scene_shop_find(s):
+    """SW-G: finding things among 176 items. Search, filters and order; 往季 greyed with the month it comes back; the shop
+    spread out to 720; the sets with their progress and 整套试穿; buying by keyboard alone; and only what is in view drawn."""
+    page = s.page
+
+    def ids():
+        return page.eval_on_selector_all('[data-testid=shop-item]', 'els => els.map(e => e.dataset.itemId)')
+
+    def focused(attr):
+        return page.evaluate('a => document.activeElement.getAttribute(a)', attr)
+
+    def scroll_through(scene, least):
+        """Down the whole list and back: every item is drawn at some point, never more than a part of them at once."""
+        total = int(tid(s, 'shop-list').get_attribute('data-count'))
+        assert total >= least, total
+        seen, most = set(), 0
+        for _ in range(200):
+            now = ids()
+            seen.update(now); most = max(most, len(now))
+            if page.evaluate("() => { const p = document.querySelector('[data-testid=shop-panel]'); const was = p.scrollTop; p.scrollTop += 400; return p.scrollTop === was; }"):
+                break
+            page.wait_for_timeout(40)
+        assert len(seen) == total, (len(seen), total)
+        assert most < total * 0.75, ('the whole list is drawn at once', most, total)
+        page.evaluate("() => { document.querySelector('[data-testid=shop-panel]').scrollTop = 0; }")
+        scene.setdefault('drawn', []).append([most, total])
+
+    def body(scene):
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-find', 'salaries': [
+            {'taskId': f'find-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-find'}
+            for n in range(20)]})
+        s.pump()
+        open_3d(s)
+        tid(s, 'office3d-shop-btn').click()
+        panel = tid(s, 'shop-panel')
+        expect(panel).to_be_visible()
+        tid(s, 'shop-tab-apparel').click()
+        tid(s, 'shop-member-select').select_option('claude')
+        page.wait_for_timeout(200)
+        scroll_through(scene, COUNTS['longList'])
+        # Search: 「/」 goes to the field; name, kind or description; what other tabs have; nothing found.
+        tid(s, 'shop-tab-apparel').press('/')
+        expect(tid(s, 'shop-search')).to_be_focused()
+        page.keyboard.type('棒球帽')
+        expect(tid(s, 'shop-found')).to_have_text(f"找到 {len(COUNTS['searchCaps'])} 件")
+        assert set(ids()) == set(COUNTS['searchCaps']), ids()
+        tid(s, 'shop-search').fill('咖啡')
+        expect(tid(s, 'shop-elsewhere-furniture')).to_be_visible()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-search-{theme}-1440'))
+        tid(s, 'shop-elsewhere-furniture').click()
+        expect(tid(s, 'shop-tab-furniture')).to_have_attribute('aria-selected', 'true')
+        expect(page.locator('[data-item-id="furniture.coffee-machine"]')).to_be_visible()
+        tid(s, 'shop-search').fill('没有这种东西')
+        expect(tid(s, 'shop-empty')).to_have_text('没有符合条件的商品。')
+        tid(s, 'shop-clear').click()
+        expect(tid(s, 'shop-search')).to_be_focused()
+        # Filters and order.
+        tid(s, 'shop-filters-toggle').click()
+        tid(s, 'shop-filter-affordable').click()
+        tid(s, 'shop-sort').select_option('price-down')
+        expect(tid(s, 'shop-found')).to_contain_text('找到')
+        states = page.eval_on_selector_all('[data-testid=shop-item]', 'els => els.map(e => e.dataset.status)')
+        assert states and set(states) == {'buyable'}, states
+        page.wait_for_timeout(200)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-filters-{theme}-1440'))
+        tid(s, 'shop-clear').click()
+        tid(s, 'shop-sort').select_option('default')
+        # 往季: named under the list, listed greyed with the month it comes back, not for sale.
+        tid(s, 'shop-tab-apparel').click()
+        tid(s, 'shop-group-head').click()
+        expect(tid(s, 'shop-past-more')).to_contain_text('往季还有 2 件')
+        tid(s, 'shop-past-more').click()
+        assert set(ids()) == {'apparel.head.pumpkin-hat-orange', 'apparel.head.flower-crown-spring'}, ids()
+        past = page.locator('[data-testid=shop-item][data-item-id="apparel.head.pumpkin-hat-orange"]')
+        expect(past).to_have_attribute('data-status', 'outOfSeason')
+        expect(past.get_by_test_id('shop-buy')).to_be_disabled()
+        assert re.fullmatch(r'\d+ 月再来', past.get_by_test_id('shop-buy').inner_text()), past.inner_text()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-past-{theme}-1440'))
+        tid(s, 'shop-clear').click()
+        tid(s, 'shop-filters-toggle').click()
+        # Spread out: three tiles a line, the filters beside them; the room stays in view and moves aside.
+        tid(s, 'shop-group-all').click()
+        tid(s, 'shop-widen').click()
+        expect(tid(s, 'shop-list')).to_have_attribute('data-cols', '3')
+        assert panel.bounding_box()['width'] == 720, panel.bounding_box()
+        expect(tid(s, 'shop-filters')).to_be_visible()
+        page.wait_for_timeout(1200)
+        scroll_through(scene, COUNTS['longList'])
+        page.wait_for_timeout(200)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-wide-{theme}-1440'))
+        # A whole purchase by keyboard, from the search on.
+        page.keyboard.press('/')
+        page.keyboard.type('耳机')
+        page.keyboard.press('ArrowDown')
+        assert focused('data-item-id') == 'apparel.head.headphones-white', focused('data-item-id')
+        page.keyboard.press('ArrowRight')
+        assert focused('data-item-id') == 'apparel.head.headphones-black', focused('data-item-id')
+        page.keyboard.press('ArrowLeft')
+        assert focused('data-item-id') == 'apparel.head.headphones-white', focused('data-item-id')
+        spoken = focused('aria-label')
+        assert '白色耳机' in spoken and '头饰' in spoken and '300 金币' in spoken and '可以买' in spoken, spoken
+        page.keyboard.press('Enter')
+        expect(tid(s, 'shop-confirm')).to_contain_text('以实际结算为准')
+        expect(tid(s, 'shop-confirm-cancel')).to_be_focused()  # never by itself on a button that spends
+        each_theme(s, lambda theme: s.shot(scene, f'shop-wide-confirm-{theme}-1440'))
+        page.keyboard.press('Tab')
+        expect(tid(s, 'shop-confirm-buy')).to_be_focused()
+        page.keyboard.press('Enter')
+        expect(tid(s, 'shop-result')).to_be_visible()
+        s.pump()
+        expect(tid(s, 'shop-result-ok')).to_be_focused()
+        page.keyboard.press('Tab')
+        expect(tid(s, 'shop-equip-now')).to_be_focused()
+        page.keyboard.press('Enter')
+        expect(tid(s, 'shop-result')).to_contain_text('已经穿上了')
+        s.pump()
+        expect(tid(s, 'shop-result-ok')).to_be_focused()
+        page.keyboard.press('Enter')
+        expect(tid(s, 'shop-result')).to_have_count(0)
+        assert focused('data-item-id') == 'apparel.head.headphones-white', focused('data-item-id')
+        assert focused('aria-label').endswith('已拥有 · 正穿着'), focused('aria-label')
+        # Tab stays inside the panel, whatever is drawn below.
+        for _ in range(40):
+            page.keyboard.press('Tab')
+            assert page.evaluate("() => !!document.activeElement.closest('[data-testid=shop-panel]')"), 'Tab left the shop'
+        # The sets: progress, one open, the whole of it tried on and nothing stored.
+        tid(s, 'shop-search').fill('')
+        tid(s, 'shop-view-sets').click()
+        expect(tid(s, 'shop-set')).to_have_count(5)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-sets-{theme}-1440'))
+        coder = page.locator('[data-set-id=coder]')
+        expect(coder.get_by_test_id('shop-set-progress')).to_have_text('已有 0 / 5 件')
+        coder.get_by_test_id('shop-set-open').click()
+        expect(coder.get_by_test_id('shop-item')).to_have_count(5)
+        writes = len(s.writes)
+        coder.get_by_test_id('shop-set-try').click()
+        expect(tid(s, 'shop-set-trying')).to_contain_text('试穿整套：只是看看，不会保存')
+        page.wait_for_timeout(2500)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-set-try-{theme}-1440'))
+        assert len(s.writes) == writes, s.writes
+        duck = coder.locator('[data-testid=shop-item][data-item-id="apparel.desk.duck-yellow"]')
+        duck.get_by_test_id('shop-buy').click()
+        coder.get_by_test_id('shop-confirm-buy').click()
+        expect(coder.get_by_test_id('shop-result')).to_be_visible()
+        s.pump()
+        expect(coder.get_by_test_id('shop-set-progress')).to_have_text('已有 1 / 5 件')
+        coder.get_by_test_id('shop-result-ok').click()
+        tid(s, 'shop-set-try').click()
+        # The narrowest window: beside the chat there is room for one column only; with the whole window, for the wide shop.
+        s.size(1024, 768)
+        tid(s, 'shop-view-tabs').click()
+        page.wait_for_timeout(400)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-find-dock-{theme}-1024'))
+        page.get_by_role('button', name='关闭商店').click()
+        tid(s, 'view-tab-3d').click()  # docked -> floating window
+        tid(s, 'float-maximize-btn').click()
+        wait_3d(s, 800)
+        tid(s, 'office3d-shop-btn').click()
+        tid(s, 'shop-tab-furniture').click()
+        expect(tid(s, 'shop-list')).to_have_attribute('data-cols', '3')
+        page.wait_for_timeout(600)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-wide-{theme}-1024'))
+        tid(s, 'shop-widen').click()
+        expect(tid(s, 'shop-list')).to_have_attribute('data-cols', '1')
+        page.get_by_role('button', name='关闭商店').click()
+        s.size(1440, 900)
+    run_scene(s, 'shop-find', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/members/')])
 
 
 def scene_wardrobe(s):
@@ -994,17 +1298,20 @@ def scene_arrange(s):
 
 
 def scene_furniture(s):
-    """WU4: every catalog furniture item bought with the treasury and put in the room with 「摆上」; none waits in the
-    store room for a model. Rooms up to the meeting room are bought first (the meeting table needs it)."""
+    """WU4: every catalog furniture item bought with the treasury and put in the room with 「摆上」, and what the milestones
+    gave; none waits in the store room for a model. All six rooms are bought first: that much needs the whole office."""
     def body(scene):
         items = [i['id'] for i in s.world.call('GET', '/api/world/catalog')['items'] if i['category'] == 'furniture']
-        assert len(items) == 30, items
+        assert len(items) == 65, items
+        rewards = [i['id'] for i in s.world.call('GET', '/api/world/catalog')['items'] if i.get('reward')]
+        items = [i for i in items if i not in rewards]
         s.world.call('POST', '/__fixture/pay', {'runId': 'run-furniture', 'salaries': [
             {'taskId': f'furniture-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-furniture'}
-            for n in range(600)]})
+            for n in range(1000)]})
         # The scenes before this one share the world: the milestone banner's has bought the first room already.
         owned = {o['itemId'] for o in s.world.call('GET', '/api/world')['inventory']}
-        rooms = [r for r in ('room.open-plan', 'room.lounge', 'room.meeting-room') if r not in owned]
+        rooms = [r for r in ('room.open-plan', 'room.lounge', 'room.meeting-room', 'room.rooftop', 'room.lobby', 'room.executive') if r not in owned]
+        assert {r for r in rewards if r.startswith('furniture.')} <= owned, 'a thousand deliveries brought the milestones\' gifts'
         for n, item_id in enumerate(rooms + items):
             s.world.call('POST', '/api/world/purchases', {'itemId': item_id, 'payer': {'kind': 'treasury'}, 'requestId': f'furniture-buy-{n:03d}'})
         s.pump()
@@ -1013,13 +1320,11 @@ def scene_furniture(s):
         panel = tid(s, 'office3d-arrange')
         expect(panel).to_be_visible()
         expect(panel.get_by_text('还没有模型，先放在仓库')).to_have_count(0)
-        assert panel.get_by_test_id('office3d-arrange-piece').count() >= 30
-        for _ in range(40):
-            put = panel.get_by_role('button', name='摆上')
-            if put.count() == 0:
-                break
+        assert panel.get_by_test_id('office3d-arrange-piece').count() >= 65
+        put = panel.get_by_role('button', name='摆上')
+        for left in range(put.count() - 1, -1, -1):
             put.first.click()
-            s.page.wait_for_timeout(250)
+            expect(put).to_have_count(left)
         expect(panel.get_by_role('button', name='摆上')).to_have_count(0)
         s.page.get_by_role('button', name='关闭布置').click()
         expect(panel).to_have_count(0)
@@ -1034,7 +1339,8 @@ def scene_furniture(s):
 def scene_layout(s):
     """U5: furniture arranged with an older version (in the 3D settings) moves into the kernel's layout when the 3D view
     opens; then put out, move, turn and put away, change the decor, an office rearranged by another page (409), and an
-    expansion that leaves a piece without a place: it goes back to the store room and the view says so once."""
+    expansion that leaves a piece without a place: it goes back to the store room and the view says so. Two facilities
+    after that press the same piece off its place twice: put away and told both times."""
     diy = 'api/office3d/diy-config'
     auth = {'Authorization': 'Bearer ' + (Path(s.kernel.tmp) / 'fixture-session').read_text()}
 
@@ -1085,7 +1391,9 @@ def scene_layout(s):
         panel = tid(s, 'office3d-arrange')
         expect(panel).to_be_visible()
         expect(panel.get_by_text('摆着的 2 件')).to_be_visible()
-        expect(panel.get_by_text('在仓库 5 件')).to_be_visible()
+        # Five of the seven bought, and the plaque the company was given for its 50th delivery.
+        expect(panel.get_by_text('在仓库 6 件')).to_be_visible()
+        expect(panel.get_by_text('开业纪念牌', exact=True)).to_have_count(1)
         row = lambda owned_id: panel.locator(f'[data-owned-id="{owned_id}"]')
         # Find it, put it out, move it, turn it.
         tid(s, 'office3d-arrange-search').fill('没有这件')
@@ -1106,7 +1414,7 @@ def scene_layout(s):
         each_theme(s, lambda theme: s.shot(scene, f'arrange-layout-{theme}-1440'))
         row(lamp).get_by_role('button', name='收回仓库').click()
         until(lambda: all(p['ownedId'] != lamp for p in layout()['placements']), 'the lamp is away')
-        expect(panel.get_by_text('在仓库 5 件')).to_be_visible()
+        expect(panel.get_by_text('在仓库 6 件')).to_be_visible()
 
         # The decor page.
         panel.get_by_role('tab', name='装修').click()
@@ -1151,6 +1459,22 @@ def scene_layout(s):
         box = notice.bounding_box()
         assert box['width'] <= 1 and box['height'] <= 1, box
         assert notice.evaluate('e => getComputedStyle(e).visibility + getComputedStyle(e).display') == 'visibleblock'
+
+        # Two facilities on the same level, one after the other: the piece the first one pressed off its place is put
+        # out again and pressed again by the second. Both times it goes away, and the view says why.
+        buy('room.lounge')
+        s.pump()
+        for n, (facility, col, row_) in enumerate((('facility.tea-room', 8, 18), ('facility.reading-corner', 13, 14))):
+            s.world.call('PUT', f'/api/world/layout/placements/{plant}', {'col': col, 'row': row_, 'rotation': 0, 'revision': layout()['revision']})
+            s.pump()
+            expect(notice).to_have_text('')  # it stands again: nothing left to say about it
+            assert [p['ownedId'] for p in layout()['placements']] == [plant], layout()
+            buy(facility)
+            s.pump()
+            expect(notice).to_contain_text('新设施占了这块地方，「小盆栽」已经收回仓库。')
+            until(lambda: layout()['placements'] == [], 'the plant is away')
+            s.page.wait_for_timeout(1500)
+            each_theme(s, lambda theme: s.shot(scene, f'arrange-facility-{n + 1}-{theme}-1440'))
         close_stage(s)
     run_scene(s, 'arrange-layout', body, allow=[('PUT', '/api/world/layout/'), ('DELETE', '/api/world/layout/'), ('PUT', '/api/office3d/diy-config')],
               console_ok=lambda c: '409' in c[1] and '/api/world/layout/placements/' in c[2])
@@ -1519,6 +1843,17 @@ def scene_room(s, name, fallback):
     run_scene(s, name, body, console_ok=world_404)
 
 
+def zoom_in(s, ticks):
+    s.page.evaluate("""async (n) => {
+      const c = document.querySelector('[data-testid=office3d] canvas'), r = c.getBoundingClientRect();
+      for (let i = 0; i < n; i++) {
+        c.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, bubbles: true, cancelable: true }));
+        await new Promise(requestAnimationFrame);
+      }
+    }""", ticks)
+    s.page.wait_for_timeout(1000)
+
+
 def scene_positions(s, broken=False):
     """R15: seats and titles from the organization (page switch __AO_ORG_FIXTURE__ = 'demo', 8 stand-in people): the
     card says the position, the name tag does not, and two heads do not make the small office deeper."""
@@ -1543,6 +1878,14 @@ def scene_positions(s, broken=False):
         s.page.wait_for_timeout(800)
         each_theme(s, lambda theme: s.shot(scene, f'office3d-positions-card-{theme}-1440'))
         s.page.keyboard.press('Escape')
+        # The badge on the chest, close: somebody who stands facing the camera.
+        key('gemini').focus()
+        s.page.keyboard.press('Enter')
+        s.page.wait_for_timeout(1000)
+        zoom_in(s, 18)
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-positions-badge-close-{theme}-1440'))
+        tid(s, 'office3d-reset-view').click()
+        s.page.keyboard.press('Escape')
         key('cursor').focus()
         s.page.keyboard.press('Enter')
         expect(tid(s, 'office3d-card')).to_be_visible()
@@ -1560,6 +1903,365 @@ def scene_positions(s, broken=False):
         close_stage(s)
         s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
     run_scene(s, 'office3d-positions-list' if broken else 'office3d-positions', body, console_ok=world_404)
+
+
+def org_with(places):
+    """GET /api/org of a kernel where `places` ({member: (position id, name, badge)}) have those positions, limits not in effect.
+    The user's own positions get their badge shapes as the kernel hands them out: the lowest free number, in this order."""
+    made = subprocess.run([shutil.which('node'), '--experimental-strip-types', '-e',
+                           "import('./packages/ui/src/org/fixture.ts').then(m => console.log(JSON.stringify(m.FIXTURE_ORG_DEMO)))"],
+                          cwd=root, capture_output=True, text=True, encoding='utf-8', check=True)
+    org = json.loads(made.stdout)
+    member, by_id = org['members'][0], {p['id']: p for p in org['positions']}
+    org['enforced'], org['members'] = False, []
+    for agent, (pid, name, badge) in places.items():
+        if pid not in by_id:
+            by_id[pid] = {**by_id['pos.staff'], 'id': pid, 'name': name, 'badge': badge, 'isPreset': False, 'sortOrder': len(by_id),
+                          'badgeShape': 5 + sum(1 for p in by_id.values() if not p['isPreset'])}
+            org['positions'].append(by_id[pid])
+        position = by_id[pid]
+        org['members'].append({**member, 'agentId': agent, 'positionId': pid, 'positionName': position['name'], 'rank': position['rank'],
+                               'badge': position['badge'], 'badgeShape': position['badgeShape'], 'reportsTo': None})
+    return org
+
+
+# The five built-in positions; the scene adds four of the user's own, all in one colour on purpose.
+EVERY_BADGE = {
+    'claude': ('pos.chairman', '', ''), 'codex': ('pos.gm', '', ''), 'gemini': ('pos.director', '', ''), 'opencode': ('pos.manager', '', ''),
+    'cursor': ('pos.staff', '', ''),
+}
+
+
+def scene_badges(s):
+    """Every position's badge, all grey: told apart by shape alone on the chest and on the name tag, usual view and close."""
+    def body(scene):
+        close_stage(s)
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        tags = s.page.locator('[data-testid=desk-tag] svg[data-shape]')
+        expect(tags).to_have_count(len(s.org['members']))
+        shapes = {tags.nth(i).get_attribute('data-shape') for i in range(tags.count())}
+        assert len(shapes) == 9, shapes
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-badges-usual-{theme}-1440'))
+        close_stage(s)
+    run_scene(s, 'office3d-badges', body, console_ok=world_404)
+
+
+def scene_badges_close(s, shapes):
+    """The badges on the chest, close, on the two people who stand facing the camera."""
+    def body(scene):
+        close_stage(s)
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        s.page.locator('[data-testid=office3d-member-key][data-member=gemini]').focus()
+        s.page.keyboard.press('Enter')
+        s.page.wait_for_timeout(900)
+        zoom_in(s, 18)
+        each_theme(s, lambda theme: s.shot(scene, f"office3d-badges-close-{'-'.join(shapes)}-{theme}-1440"))
+        close_stage(s)
+    run_scene(s, 'office3d-badges', body, console_ok=world_404)
+
+
+def scene_badge_places(s, held):
+    """SW-D-R3: the same badge wherever a member's position is named, in colour and without any: name tags of the three sizes,
+    roster, plan and profile. `held` is the part of the organization the members of the plan have now."""
+    def body(scene):
+        def both(name):
+            s.shot(scene, f'{name}-light-1440')
+            grey = s.page.add_style_tag(content='html { filter: grayscale(1); }')
+            s.page.wait_for_timeout(200)
+            s.shot(scene, f'{name}-grey-1440')
+            grey.evaluate('e => e.remove()')
+        close_stage(s)
+        if held == 'built-in':
+            sizes = set()
+            for name, level, docked in (('large', 6, False), ('usual', 0, True)):
+                s.page.evaluate(f'() => {{ window.__AO_OFFICE3D_LEVEL__ = {level}; }}')
+                open_view(s, '3d')
+                if not docked:
+                    tid(s, 'view-tab-3d').click()
+                    expect(tid(s, 'floating-workspace-window')).to_be_visible()
+                wait_3d(s, 2500)
+                seen = s.page.evaluate("""() => [...document.querySelectorAll('[data-testid=desk-tag]:not([data-hidden])')].filter(t => t.querySelector('svg[data-shape]'))
+                  .map(t => { const b = t.querySelector('svg[data-shape]').getBoundingClientRect(); return [t.dataset.size, b.width >= 12 && b.height >= 12]; })""")
+                assert seen and all(drawn for _, drawn in seen), seen
+                sizes |= {size for size, _ in seen}
+                both(f'badge-places-tags-{name}')
+                close_stage(s)
+            print('badge-places: name tag sizes', sorted(sizes))
+            assert sizes == {'full', 'short', 'minimal'}, sizes
+            s.size(1440, 2600)  # everybody with a position in one picture
+            open_view(s, 'list')
+            expect(s.page.locator('[data-testid^=directory-agent-position-] svg[data-shape]')).to_have_count(len(s.org['members']))
+            both('badge-places-roster')
+            s.size(1440, 900)
+            close_stage(s)
+        if held == 'many':  # more than there are shapes: the same ones the other way round
+            open_view(s, '3d')
+            wait_3d(s, 2500)
+            both('badge-places-tags-inverse')
+            close_stage(s)
+            open_org(s)
+            note = tid(s, 'org-no-position-note')
+            note.scroll_into_view_if_needed()
+            expect(note).to_contain_text('没有职位的成员不受职位限制')
+            both('badge-places-org-note')
+            tid(s, 'org-position-' + s.org['members'][0]['positionId']).click()
+            expect(tid(s, 'org-badge-words')).to_have_text('白底紫色斜着的两点')
+            expect(tid(s, 'org-badge-note')).to_contain_text('自己建的职位超过 16 个后图形会再用一遍，这时改成白底彩色图形来区分。')
+            tid(s, 'org-badge-words').scroll_into_view_if_needed()
+            both('badge-places-org-inverse')
+            close_org(s)
+        tid(s, 'plan-member').first.scroll_into_view_if_needed()
+        expect(s.page.locator('[data-testid=plan-member] svg[data-shape]').first).to_be_visible()
+        both(f'badge-places-plan-{held}')
+        for member in AGENTS.split(','):
+            open_profile(s, member, 'position')
+            both(f'badge-places-profile-{held}-{member}')
+            close_profile(s)
+    run_scene(s, 'org-badge-places', body, console_ok=world_404)
+
+
+def scene_plan_titles(s):
+    """A plan's tasks keep room for their own titles beside a long position name, also with the office docked."""
+    def body(scene):
+        for docked in (False, True):
+            for width, height in PANEL_WIDTHS:
+                s.size(width, height)
+                close_stage(s)
+                if docked:
+                    open_view(s, 'list')
+                row = tid(s, 'plan-member').first
+                row.scroll_into_view_if_needed()
+                title = row.locator('xpath=following-sibling::span[1]')
+                sizes = title.evaluate("""e => { const m = e.previousElementSibling, box = e.getBoundingClientRect(), who = m.getBoundingClientRect();
+                  return { title: box.width, who: who.width, row: e.parentElement.getBoundingClientRect().width, over: m.firstElementChild.getBoundingClientRect().right - who.right }; }""")
+                assert sizes['title'] >= sizes['who'] * 0.6 and sizes['title'] >= 100 and sizes['over'] <= 1, sizes
+                expect(row.locator('[data-testid^=member-title-]')).to_have_attribute('title', re.compile('跨部门质量保障负责总监'))
+                each_theme(s, lambda theme: s.shot(scene, f"plan-long-position-{'docked' if docked else 'alone'}-{theme}-{width}"))
+        s.size(1440, 900)
+        close_stage(s)
+    run_scene(s, 'plan-long-position', body)
+
+
+def open_profile(s, member, tab=None):
+    s.page.keyboard.press('Control+K')
+    tid(s, f'command-item-profile-{member}').click()
+    expect(tid(s, 'member-profile-panel')).to_be_visible()
+    if tab:
+        tid(s, f'member-profile-tab-{tab}').click()
+        expect(tid(s, f'member-profile-tab-{tab}')).to_have_attribute('aria-selected', 'true')
+        s.page.wait_for_timeout(300)  # the tab's colour transition
+
+
+def close_profile(s):
+    s.page.get_by_role('button', name='关闭成员资料').click()
+    expect(tid(s, 'member-profile-panel')).to_have_count(0)
+
+
+def scene_growth(s):
+    """U16: the profile panel's three pages (organization stand-in 'titles'), a badge put on the 3D card, the badge on the
+    chest seen close, and the milestones reached while the page was closed."""
+    def body(scene):
+        for tab in ('form', 'growth', 'position'):
+            def open_():
+                open_profile(s, 'codex', tab)
+                expect(tid(s, 'member-profile-enforcement')).to_have_text('职位限制：未生效')
+                expect(tid(s, 'member-profile-position')).to_contain_text('部门经理 · 前端部')
+            panel_matrix(s, scene, f'member-{tab}', open_, lambda: close_profile(s))
+        open_profile(s, 'codex', 'form')
+        tid(s, 'member-profile-scroll').evaluate('e => { e.scrollTop = e.scrollHeight; }')
+        s.shot(scene, 'member-form-end-light-1440')
+        # From the keyboard: the arrows move along the pages, a badge is a toggle.
+        tid(s, 'member-profile-tab-form').focus()
+        s.page.keyboard.press('ArrowRight')
+        expect(tid(s, 'member-profile-tab-growth')).to_be_focused()
+        first = s.page.locator('[data-testid=member-growth] li[data-reached=true] button').first
+        first.focus()
+        s.page.keyboard.press('Enter')
+        expect(first).to_have_attribute('aria-pressed', 'true')
+        s.page.wait_for_timeout(300)
+        s.shot(scene, 'member-growth-pinned-light-1440')
+        # Kept by the kernel, not by this browser: still on after everything the browser stored is gone.
+        close_profile(s)
+        s.page.evaluate('() => localStorage.clear()')
+        s.page.reload()
+        connect(s.page, s.kernel.tmp)
+        open_profile(s, 'codex', 'growth')
+        expect(first).to_have_attribute('aria-pressed', 'true')
+        each_theme(s, lambda theme: s.shot(scene, f'member-growth-pinned-reopened-{theme}-1440'))
+        tid(s, 'member-growth').evaluate('e => { e.parentElement.scrollTop = e.parentElement.scrollHeight; }')
+        s.shot(scene, 'member-growth-end-light-1440')
+        close_profile(s)
+        open_profile(s, 'codex', 'position')
+        tid(s, 'member-position').evaluate('e => { e.parentElement.scrollTop = e.parentElement.scrollHeight; }')
+        s.shot(scene, 'member-position-end-light-1440')
+        expect(tid(s, 'position-grants')).to_contain_text('6 次（默认）')
+        expect(tid(s, 'position-grants')).to_contain_text('跟随通用设置：600 秒')
+        close_profile(s)
+
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        s.page.locator('[data-testid=office3d-member-key][data-member=codex]').focus()
+        s.page.keyboard.press('Enter')
+        expect(tid(s, 'office3d-card-growth')).to_contain_text('个任务')
+        s.page.wait_for_timeout(1500)
+        each_theme(s, lambda theme: s.shot(scene, f'member-card-growth-{theme}-1440'))
+        tid(s, 'office3d-card-growth').click()
+        expect(tid(s, 'member-growth')).to_be_visible()
+        close_profile(s)
+        s.page.keyboard.press('Escape')
+        close_stage(s)
+
+        # Nothing is news the first time; what was reached since the page was last open is.
+        expect(tid(s, 'topbar-milestones')).to_have_attribute('aria-label', '里程碑')
+        def three_unseen(route):
+            answer = s.world.call('GET', '/api/world')
+            assert len(answer['milestonesSeen']) >= 5, 'too few milestones'
+            answer['milestonesSeen'] = answer['milestonesSeen'][:-3]
+            route.fulfill(json=answer)
+        s.page.route('**/api/world', three_unseen, times=1)
+        s.page.reload()
+        connect(s.page, s.kernel.tmp)
+        button = tid(s, 'topbar-milestones')
+        expect(button).to_have_attribute('aria-label', '里程碑，你不在的时候达成了 3 个')
+        s.shot(scene, 'milestone-record-button-light-1440')
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            button.focus()
+            s.page.keyboard.press('Enter')
+            expect(tid(s, 'milestone-record')).to_be_visible()
+            expect(tid(s, 'milestone-missed')).to_have_count(1 if width == 1440 else 0)
+            each_theme(s, lambda theme: s.shot(scene, f'milestone-record-{theme}-{width}'))
+            if width == 1440:
+                tid(s, 'milestone-members').scroll_into_view_if_needed()
+                s.shot(scene, 'milestone-record-members-light-1440')
+            s.page.keyboard.press('Escape')
+            expect(tid(s, 'milestone-record')).to_have_count(0)
+            expect(button).to_be_focused()
+            expect(button).to_have_attribute('aria-label', '里程碑')
+        s.size(1440, 900)
+    run_scene(s, 'member-growth', body, allow=[('PATCH', '/api/world/members/codex'), ('PUT', '/api/world/milestones/seen')])
+
+
+def scene_habit_held(s):
+    """SW-D-R4: the kernel refuses to save (500) while Enter stays down in a field: one request for one press, on the member's
+    card in the 3D office and in the profile form; let go and pressed again, the next one."""
+    def body(scene):
+        sent = []
+
+        def refuse(route):
+            if route.request.method != 'PATCH':
+                return route.fallback()
+            sent.append(route.request.post_data)
+            route.fulfill(status=500, content_type='application/json', body='{"error":"boom"}')
+        s.page.route('**/api/world/members/codex', refuse)
+        keys = Keyboard(s.page)
+
+        def answered():
+            return s.page.expect_response(lambda r: r.request.method == 'PATCH')
+
+        def held(field, told):
+            for says_so in (True, False):
+                sent.clear()
+                field.focus()
+                with answered():
+                    keys.down('Enter')
+                expect(told).to_be_visible()  # the refusal is on the page: the form could be sent again
+                keys.keep('Enter', says_so)
+                keys.up('Enter')
+                assert len(sent) == 1, (says_so, sent)
+            with answered():
+                keys.tap('Enter')
+            assert len(sent) == 2, ('pressed again', sent)
+
+        open_view(s, '3d')
+        wait_3d(s, 2500)
+        s.page.locator('[data-testid=office3d-member-key][data-member=codex]').focus()
+        s.page.keyboard.press('Enter')
+        tid(s, 'habit-edit').click()
+        tid(s, 'habit-text').fill('一到下午就想喝茶')
+        held(tid(s, 'habit-text'), s.page.locator('[data-testid=habit-note][role=alert]'))
+        s.shot(scene, 'member-habit-refused-light-1440')
+        s.page.keyboard.press('Escape')
+        close_stage(s)
+        open_profile(s, 'codex', 'form')
+        tid(s, 'profile-catchphrase').fill('稳了')
+        held(tid(s, 'profile-catchphrase'), tid(s, 'member-profile-error'))
+        s.shot(scene, 'member-form-refused-light-1440')
+        s.page.unroute('**/api/world/members/codex', refuse)
+    run_scene(s, 'member-habit-held', body, console_ok=lambda c: c[1].startswith('Failed to load resource') and c[2].endswith('/api/world/members/codex'))
+
+
+def scene_org_members(s):
+    """R14: titles and duties where members are named (organization stand-in 'demo'), first as today, with nothing in
+    effect, then with the restrictions on: who may not lead is greyed out and the reason says where to change it."""
+    def body(scene):
+        def list_():
+            open_view(s, 'list')
+            expect(tid(s, 'directory-agent-position-codex')).to_contain_text('部门经理 · 前端部')
+        def picker():
+            tid(s, 'topbar-supervisor-trigger').first.click()
+            expect(tid(s, 'supervisor-org-note')).to_be_visible()
+        def palette():
+            s.page.keyboard.press('Control+K')
+            expect(tid(s, 'command-item-sup-codex')).to_contain_text('部门经理 · 前端部')
+        escape = lambda: s.page.keyboard.press('Escape')
+        expect(tid(s, 'topbar-org')).to_have_attribute('aria-label', '组织架构，职位限制：未生效')
+        panel_matrix(s, scene, 'org-members-roster', lambda: (list_(), expect(tid(s, 'directory-org-note')).to_contain_text('职位限制：未生效')), lambda: close_stage(s))
+        picker()
+        each_theme(s, lambda theme: s.shot(scene, f'org-members-picker-{theme}-1440'))
+        expect(tid(s, 'supervisor-org-note')).to_contain_text('职位限制：未生效')
+        for member in ('claude', 'codex', 'gemini'):
+            expect(tid(s, 'supervisor-option-' + member)).not_to_have_attribute('aria-disabled', 'true')
+        escape()
+        panel_matrix(s, scene, 'org-members-palette', palette, escape)
+        open_profile(s, 'gemini', 'position')
+        expect(tid(s, 'position-duties')).to_contain_text('还不会告诉成员')
+        expect(tid(s, 'member-profile-panel')).not_to_contain_text('由程序强制执行')
+        each_theme(s, lambda theme: s.shot(scene, f'org-members-position-{theme}-1440'))
+        close_profile(s)
+        # The plan waiting for a yes: who does what, the advice and the templates.
+        advice, team = tid(s, 'dispatch-advice'), tid(s, 'team-templates')
+        advice.locator('summary').click()
+        expect(advice).to_contain_text('codex（部门经理 · 前端部）')
+        advice.scroll_into_view_if_needed()
+        panel_matrix(s, scene, 'org-members-advice', lambda: advice.scroll_into_view_if_needed(), lambda: None)
+        advice.locator('summary').click()
+        team.locator('summary').click()
+        expect(tid(s, 'team-no-positions')).to_be_visible()
+        expect(team).to_contain_text('当前主控：')
+        panel_matrix(s, scene, 'org-members-team', lambda: team.scroll_into_view_if_needed(), lambda: None)
+        team.locator('summary').click()
+
+        # In effect (only the stand-in service can): the staff member may not lead.
+        tid(s, 'topbar-org').click()
+        tid(s, 'org-enforce-toggle').click()
+        expect(tid(s, 'org-enforce-confirm')).to_be_visible()
+        for tick in s.page.locator('[data-testid^=org-ack-]').all():
+            tick.check()
+        tid(s, 'org-enforce-confirm').click()
+        expect(tid(s, 'org-enforcement')).to_contain_text('职位限制：已生效')
+        close_org(s)
+        picker()
+        refused = tid(s, 'supervisor-option-gemini')
+        expect(refused).to_have_attribute('aria-disabled', 'true')
+        expect(refused).to_contain_text('「员工」这个职位不能当主控')
+        refused.click(force=True)  # greyed out for a reader, yet it can be pressed: nothing may happen
+        expect(refused).to_be_visible()
+        each_theme(s, lambda theme: s.shot(scene, f'org-members-picker-active-{theme}-1440'))
+        escape()
+        list_()
+        expect(tid(s, 'directory-agent-card-gemini').get_by_role('button', name='设为主控')).to_have_attribute('aria-disabled', 'true')
+        s.shot(scene, 'org-members-roster-active-light-1440')
+        close_stage(s)
+        # The position page says the other half now.
+        open_profile(s, 'gemini', 'position')
+        expect(tid(s, 'position-grants')).to_contain_text('由程序强制执行')
+        expect(tid(s, 'position-duties')).to_contain_text('仅作为提示')
+        each_theme(s, lambda theme: s.shot(scene, f'org-members-position-active-{theme}-1440'))
+        close_profile(s)
+    run_scene(s, 'org-members', body)
 
 
 def toolbar_rows(s):
@@ -1695,6 +2397,39 @@ def scene_door(s):
     run_scene(s, 'office3d-door', body, console_ok=world_404)
 
 
+def facilities_open(s, minutes, idle):
+    """L6 with all ten facilities, at this minute of the day and this moment of the idle schedule (page switches)."""
+    close_stage(s)
+    s.page.evaluate("""([minutes, idle]) => { window.__AO_OFFICE3D_LEVEL__ = 6; window.__AO_OFFICE3D_FACILITIES__ = true;
+      window.__AO_OFFICE3D_CLOCK__ = minutes; window.__AO_OFFICE3D_IDLE_CLOCK__ = idle; }""", [minutes, idle])
+    open_view(s, '3d')
+    wait_3d(s, 2500)
+    expect(tid(s, 'office3d')).to_have_attribute('data-office-level', '6')
+
+
+def scene_facilities(s):
+    """U8 and U10: the ten facilities at L6 with 20 stand-in people, three of whom use them (logic/routine.ts: at 15:00 a
+    book, a game and the treadmill; at 12:30 two naps and a book; at 22:40 lamps on). Pictures only."""
+    def body(scene):
+        facilities_open(s, 900, 241290000)
+        s.shot(scene, 'office3d-facilities-L6-light-1440')
+        for key, zone in (('3', 'meeting'), ('4', 'lounge'), ('6', 'terrace'), ('7', 'lobby'), ('2', 'board')):
+            wings_key_shot(s, scene, key, zone, f'office3d-facilities-{zone}-light-1440')
+        facilities_open(s, 750, 241290000)
+        s.set_theme('dark')
+        s.shot(scene, 'office3d-facilities-L6-dark-1440')
+        wings_key_shot(s, scene, '4', 'lounge', 'office3d-facilities-lunch-lounge-dark-1440')
+        s.set_theme('light')
+        wings_key_shot(s, scene, '4', 'lounge', 'office3d-facilities-lunch-lounge-light-1440')
+        facilities_open(s, 1360, 657000000)
+        s.shot(scene, 'office3d-facilities-L6-night-light-1440')
+        wings_key_shot(s, scene, '1', 'desks', 'office3d-facilities-desks-night-light-1440')
+        close_stage(s)
+        s.page.evaluate("""([clock]) => { delete window.__AO_OFFICE3D_LEVEL__; delete window.__AO_OFFICE3D_FACILITIES__;
+          window.__AO_OFFICE3D_CLOCK__ = clock; delete window.__AO_OFFICE3D_IDLE_CLOCK__; }""", [CLOCK])
+    run_scene(s, 'office3d-facilities', body, console_ok=world_404)
+
+
 def scene_episodes_toggle(s):
     """WU6b: reduced motion switched on while codex carries the folder over (L1, 20 stand-in people): codex is at once
     back at its place and the tag says 歇着 again; switched off after the hand-over would have ended, codex stays home.
@@ -1801,6 +2536,262 @@ def scene_accessories(s, turn):
     run_scene(s, 'office3d-accessories', body, console_ok=world_404)
 
 
+PET_KINDS = (('orange-cat', '橘猫'), ('tuxedo-cat', '黑白猫'), ('shiba', '柴犬'), ('corgi', '柯基'), ('goldfish', '金鱼缸'), ('parrot', '鹦鹉'))
+GEAR = [('chair.cushion.coral', 'monitor.dual.white', 'deskset.drawers.mint'), ('chair.modern.blue', 'monitor.dual-arm.silver', 'deskset.corner.oak'),
+        ('chair.ergonomic.teal', 'monitor.ultrawide.black', 'deskset.solid-wood.walnut'), ('chair.gaming.red', 'monitor.triple.black', 'deskset.standing.white')]
+
+
+def gear_looks():
+    """The 20 stand-in people, each with one of the four sets of chair, screens and desk."""
+    return [{'agentId': who, 'equipment': dict(zip(('chair', 'monitor', 'deskset'), GEAR[i % 4]))} for i, who in enumerate(sorted(ACCESSORY_TEAM))]
+
+
+def drawn(s, frames=3):
+    """The page drew so many more pictures, however long that takes, and nothing of the 3D view is fading in or out any more."""
+    s.page.evaluate('n => new Promise(done => { const next = () => (n-- > 0 ? requestAnimationFrame(next) : done()); next(); })', frames)
+    s.page.wait_for_function("""() => document.querySelector('[data-testid=office3d]').getAnimations({ subtree: true })
+      .every(a => !(a instanceof CSSTransition) || a.playState !== 'running')""")
+
+
+def go_to(s, key, zone):
+    """The camera sent somewhere by key, and there: the view says where it is once a move has ended."""
+    tid(s, 'office3d').focus()
+    s.page.keyboard.press(key)
+    expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', zone)
+    drawn(s)
+
+
+def stands_still(s, who):
+    """This member stopped walking: the name tag stayed where it is for thirty pictures."""
+    s.page.wait_for_function("""who => new Promise(done => {
+      const at = () => document.querySelector(`[data-testid=desk-tag][data-member="${who}"]`).style.transform;
+      const was = at();
+      let n = 30;
+      const next = () => (at() !== was ? done(false) : n-- > 0 ? requestAnimationFrame(next) : done(true));
+      next();
+    })""", arg=who)
+
+
+def closer(s, turns):
+    """So many turns of the wheel in the middle of the 3D view."""
+    box = tid(s, 'office3d').locator('canvas').bounding_box()
+    for _ in range(turns):
+        s.page.evaluate("""([x, y]) => document.querySelector('[data-testid=office3d] canvas').dispatchEvent(
+          new WheelEvent('wheel', { deltaY: -120, clientX: x, clientY: y, bubbles: true, cancelable: true }))""",
+          [box['x'] + box['width'] / 2, box['y'] + box['height'] / 2])
+    drawn(s)
+
+
+def turned(s, dx, dy=0):
+    """The camera dragged round what it looks at."""
+    box = tid(s, 'office3d').locator('canvas').bounding_box()
+    x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+    s.page.mouse.move(x, y)
+    s.page.mouse.down()
+    s.page.mouse.move(x + dx / 2, y + dy / 2, steps=4)
+    s.page.mouse.move(x + dx, y + dy, steps=4)
+    s.page.mouse.up()
+    drawn(s, 60)  # it glides on for a while: of each picture's step 91 % is left in the next
+
+
+def scene_pets(s):
+    """SW-B: the six pets close by, stroked by key, and everybody's own desk (page switches __AO_OFFICE3D_PETS__ and
+    __AO_OFFICE3D_LOOKS__; pets given a place stay there)."""
+    def pets_open(level, pets):
+        close_stage(s)
+        s.page.evaluate('pets => { window.__AO_OFFICE3D_PETS__ = pets; }', pets)
+        wings_open(s, level)
+        expect(tid(s, 'office3d-pet-key')).to_have_count(len(pets))
+
+    def body(scene):
+        acts = ('stand', 'sit', 'lie', 'sit', 'stand', 'stand')
+        for (kind, label), act in zip(PET_KINDS, acts):
+            pets_open(2, [{'kind': kind, 'x': -2.4, 'z': 0.9, 'heading': 0.5, 'act': act}])
+            wings_key_shot(s, scene, '4', 'lounge', f'office3d-pets-{kind}-lounge-light-1440')
+            closer(s, 40)
+            s.shot(scene, f'office3d-pets-{kind}-close-light-1440')
+            # Stroked by key: said in words for a screen reader, shown over the pet for everybody else.
+            key = tid(s, 'office3d-pet-key')
+            expect(key).to_have_text('摸摸' + label)
+            key.focus()
+            expect(tid(s, 'office3d-pet-tag')).to_contain_text(label)
+            s.page.keyboard.press('Enter')
+            expect(tid(s, 'office3d-pet-said')).not_to_be_empty()
+            s.page.wait_for_timeout(500)  # not for anything to be there: the picture is to show the middle of what the pet does
+            s.shot(scene, f'office3d-pets-{kind}-stroked-light-1440')
+            expect(tid(s, 'office3d-pet-said')).to_be_empty(timeout=5000)
+        # Four that go where they like, and everybody's own desk.
+        pets_open(2, ['orange-cat', 'shiba', 'goldfish', 'parrot'])
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-pets-gear-{theme}-1440'))
+        wings_key_shot(s, scene, '1', 'desks', 'office3d-gear-desks-light-1440')
+        closer(s, 14)
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-gear-desks-close-{theme}-1440'))
+        wings_key_shot(s, scene, '4', 'lounge', 'office3d-pets-home-light-1440')
+        pets_open(6, ['orange-cat', 'tuxedo-cat', 'shiba', 'corgi'])
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-pets-gear-L6-{theme}-1440'))
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; delete window.__AO_OFFICE3D_PETS__; }')
+    run_scene(s, 'office3d-pets', body, console_ok=world_404)
+
+
+def scene_pet_life(s):
+    """SW-B: what pets do with people. The clock of the idle walks (page switch __AO_OFFICE3D_IDLE_CLOCK__) begins in a
+    half minute in which the shiba follows codex, who gets up, walks to the coffee bar and stands there; then cursor,
+    who is mad about pets (page switch __AO_OFFICE3D_PET_LOVERS__), has them around. Pictures only."""
+    def life(scene, switches):
+        close_stage(s)
+        s.page.evaluate('v => { Object.assign(window, v); }', switches)
+        wings_open(s, 2)
+
+    def near_the_bar():
+        go_to(s, '5', 'shop')
+        closer(s, 3)
+
+    def body(scene):
+        life(scene, {'__AO_OFFICE3D_TEAM__': 8, '__AO_OFFICE3D_PETS__': ['shiba'], '__AO_OFFICE3D_IDLE_CLOCK__': 1800030240000})
+        near_the_bar()
+        for n in range(1, 8):
+            s.shot(scene, f'office3d-pet-follow-{n}-light-1440')
+            s.page.wait_for_timeout(700)  # a film: the time between two pictures of it
+        stands_still(s, 'codex')
+        s.shot(scene, 'office3d-pet-follow-there-light-1440')
+        # The same from the side and in a full office: no name tag hangs before the shiba.
+        turned(s, 260)
+        s.shot(scene, 'office3d-pet-follow-turned-light-1440')
+        life(scene, {'__AO_OFFICE3D_TEAM__': 20, '__AO_OFFICE3D_PETS__': ['orange-cat', 'corgi', 'shiba', 'tuxedo-cat'], '__AO_OFFICE3D_IDLE_CLOCK__': 1800031500000})
+        s.shot(scene, 'office3d-pet-company-home-light-1440')
+        for key, zone in (('1', 'desks'), ('4', 'lounge'), ('5', 'shop')):
+            go_to(s, key, zone)
+            s.shot(scene, f'office3d-pet-company-{key}-light-1440')
+        life(scene, {'__AO_OFFICE3D_TEAM__': 8, '__AO_OFFICE3D_IDLE_CLOCK__': 1800030240000, '__AO_OFFICE3D_PET_LOVERS__': ['cursor', 'codex']})
+        near_the_bar()
+        for n in range(1, 7):
+            s.shot(scene, f'office3d-pet-lover-{n}-light-1440')
+            s.page.wait_for_timeout(1200)  # a film, as above
+        close_stage(s)
+        s.page.evaluate('() => { for (const k of ["LEVEL", "PETS", "IDLE_CLOCK", "PET_LOVERS"]) delete window[`__AO_OFFICE3D_${k}__`]; }')
+    run_scene(s, 'office3d-pet-life', body, console_ok=world_404)
+
+
+def scene_pets_bought(s):
+    """SW-B: a pet bought with the treasury in the shop is in the office at once, and there again after a reload. 「去看看」
+    goes to it. With all six everybody is out: four that walk, and the tank and the stand, which stay where they are
+    on every day (page switch __AO_OFFICE3D_IDLE_CLOCK__); the shop says how that goes. Payday brings
+    them round the members who were paid."""
+    def body(scene):
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-pets', 'salaries': [
+            {'taskId': f'pets-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-pets'}
+            for n in range(1200)]})
+        s.pump()
+        open_3d(s)
+        expect(tid(s, 'office3d-pet-key')).to_have_count(0)
+        tid(s, 'office3d-shop-btn').click()
+        for tab, item in (('room', 'room.open-plan'), ('room', 'room.lounge'), ('facility', 'facility.pet-corner'), ('pet', 'pet.corgi')):
+            tid(s, 'shop-tab-' + tab).click()
+            row = s.page.locator(f'[data-testid=shop-item][data-item-id="{item}"]')
+            row.get_by_test_id('shop-buy').click()
+            row.get_by_test_id('shop-confirm-buy').click()
+            expect(row.get_by_test_id('shop-result')).to_be_visible()
+            s.pump()
+        expect(tid(s, 'office3d-pet-key')).to_have_count(1)
+        drawn(s)
+        each_theme(s, lambda theme: s.shot(scene, f'shop-pet-bought-{theme}-1440'))
+        tid(s, 'shop-result-see').click()
+        expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'free')
+        expect(tid(s, 'office3d-pet-said')).to_contain_text('柯基')
+        drawn(s)
+        s.shot(scene, 'shop-pet-see-light-1440')
+        # In a view this narrow the shop made room for the pet.
+        expect(tid(s, 'shop-panel')).to_have_count(0)
+        tid(s, 'office3d-shop-btn').click()
+        tid(s, 'shop-tab-pet').click()
+        for kind in ('goldfish', 'orange-cat', 'tuxedo-cat', 'shiba', 'parrot'):
+            row = s.page.locator(f'[data-testid=shop-item][data-item-id="pet.{kind}"]')
+            row.get_by_test_id('shop-buy').click()
+            row.get_by_test_id('shop-confirm-buy').click()
+            expect(row.get_by_test_id('shop-result')).to_be_visible()
+            s.pump()
+        expect(tid(s, 'office3d-pet-key')).to_have_count(6)
+        # On every row but the last, which has it in the thanks.
+        expect(tid(s, 'shop-see')).to_have_count(5)
+        roster = tid(s, 'shop-pet-roster')
+        expect(roster).to_contain_text('金鱼缸、鹦鹉一直摆在办公室里，不用换班。')
+        expect(roster).to_contain_text('会走动的宠物一次最多出来 4 只，再多的每天轮流休息；新买的当天先出来。')
+        expect(roster).not_to_contain_text('今天轮到休息')
+        roster.scroll_into_view_if_needed()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-pet-roster-{theme}-1440'))
+        s.size(900, 720)
+        roster.scroll_into_view_if_needed()
+        each_theme(s, lambda theme: s.shot(scene, f'shop-pet-roster-{theme}-900'))
+        s.size(1440, 900)
+        s.page.get_by_role('button', name='关闭商店').click()
+        now = s.page.evaluate('Date.now()')
+        for day in range(3):
+            close_stage(s)
+            s.page.evaluate('c => { window.__AO_OFFICE3D_IDLE_CLOCK__ = c; }', now + day * 86400000)
+            open_3d(s)
+            expect(tid(s, 'office3d-pet-key')).to_have_count(6)
+            for kind in ('goldfish', 'parrot'):
+                expect(s.page.locator(f'[data-testid=office3d-pet-key][data-pet="{kind}"]')).to_have_count(1)
+            go_to(s, '4', 'lounge')
+            s.shot(scene, f'office3d-pets-day-{day + 1}-light-1440')
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_IDLE_CLOCK__; }')
+        # A small team, so that the lap is plain to see: gemini stands at the board, claude sits at the desk.
+        close_stage(s)
+        s.page.evaluate('() => { window.__AO_OFFICE3D_TEAM__ = 3; }')
+        open_3d(s)
+        for who, zone in (('gemini', ('2', 'board')), ('claude', ('1', 'desks'))):
+            go_to(s, *zone)
+            closer(s, 4)
+            s.world.call('POST', '/__fixture/pay', {'runId': f'run-lap-{who}', 'salaries': [
+                {'taskId': f'lap-{who}', 'agentId': who, 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-pets'}]})
+            s.pump()
+            for n in range(1, 17):
+                s.page.wait_for_timeout(400)  # a film, as above
+                s.shot(scene, f'office3d-pets-payday-{who}-{n:02}-light-1440')
+        expect(tid(s, 'office3d-pet-key')).to_have_count(6)
+        s.page.reload()
+        connect(s.page, s.kernel.tmp)
+        open_3d(s)
+        expect(tid(s, 'office3d-pet-key')).to_have_count(6)
+    run_scene(s, 'pets-bought', body, allow=[('POST', '/api/world/purchases')])
+
+
+def scene_executive_desk(s):
+    """SW-B: a member with an executive office (page switch __AO_ORG_FIXTURE__ = 'demo') buys a desk from their own
+    wallet and puts it to use: it stands in that office, in place of the large one. All four desks, one after another."""
+    def body(scene):
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-desk', 'salaries': [
+            {'taskId': f'desk-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-desk'}
+            for n in range(200)]})
+        s.pump()
+        wings_open(s, 6)
+        wings_key_shot(s, scene, '8', 'executive', 'executive-desk-before-light-1440')
+        turned(s, 230)
+        closer(s, 8)
+        s.shot(scene, 'executive-desk-before-side-light-1440')
+        for item in ('drawers', 'corner', 'solid-wood', 'standing'):
+            tid(s, 'office3d-shop-btn').click()
+            tid(s, 'shop-tab-gear').click()
+            tid(s, 'shop-member-select').select_option('claude')
+            row = s.page.locator(f'[data-testid=shop-item][data-item-id="gear.deskset.{item}"]')
+            row.get_by_test_id('shop-buy').click()
+            row.get_by_test_id('shop-confirm-buy').click()
+            row.get_by_test_id('shop-equip-now').click()
+            expect(row.get_by_test_id('shop-result')).to_contain_text('已经用上了')
+            s.pump()
+            s.page.get_by_role('button', name='关闭商店').click()
+            go_to(s, '0', 'home')
+            wings_key_shot(s, scene, '8', 'executive', f'executive-desk-{item}-light-1440')
+            # From the other side, past the bookcase.
+            turned(s, 230)
+            closer(s, 8)
+            s.shot(scene, f'executive-desk-{item}-side-light-1440')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
+    run_scene(s, 'executive-desk', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/members/')])
+
+
 # ── run ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 failed = False
@@ -1839,7 +2830,7 @@ with sync_playwright() as api:
             scene_layout(lay)
             lay.close()
         if not only or 'shop-tabs' in only:
-            stocked = World(stocked=True); worlds.append(stocked)
+            stocked = World(); worlds.append(stocked)
             shelf = Shots(browser, advice, stocked, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-tabs'); pages.append(shelf)
             scene_shop_tabs(shelf)
             shelf.close()
@@ -1850,6 +2841,17 @@ with sync_playwright() as api:
             scene_shop_try(tried)
             tried.close()
 
+        if not only or 'shop-find' in only:
+            shelves = World(sets=True); worlds.append(shelves)
+            found = Shots(browser, advice, shelves, clock + fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-find'); pages.append(found)
+            scene_shop_find(found)
+            found.close()
+
+        # First: it wants the organization as after an upgrade, and leaves it so.
+        if not only or 'settings-org-transfer' in only:
+            bare = Shots(browser, advice, None, clock, 'org-transfer'); pages.append(bare)
+            scene_org_transfer(bare)
+            bare.close()
         if not only or 'settings-org-real' in only:
             bare = Shots(browser, advice, None, clock, 'org-real'); pages.append(bare)
             scene_org_real(bare)
@@ -1887,12 +2889,59 @@ with sync_playwright() as api:
             lv = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'levels'); pages.append(lv)
             scene_levels(lv)
             lv.close()
+        if not only or 'office3d-badges' in only:
+            places = dict(EVERY_BADGE, **{a: (f'pos_{i:016x}', name, 'gray') for i, (a, name) in
+                                          enumerate((('kimi', '实习生'), ('qwen', '救火队长'), ('goose', '文档管家'), ('aider', '审稿人')))})
+            org = org_with(places)
+            for m in org['members']:
+                m['badge'] = 'gray'
+            bd = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'badges', org=org); pages.append(bd)
+            scene_badges(bd)
+            bd.close()
+            worn = list(places.values())
+            for one, other in zip(worn[::2], worn[1::2] + worn[:1]):
+                org = org_with({'gemini': one, 'goose': other})
+                bd = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'badges-close', org=org); pages.append(bd)
+                scene_badges_close(bd, [one[0].replace('.', '-'), other[0].replace('.', '-')])
+                bd.close()
+        if not only or 'org-badge-places' in only:
+            own = [(f'pos_{i:016x}', name, badge) for i, (name, badge) in enumerate((('实习生', 'red'), ('救火队长', 'green'), ('文档管家', 'blue'), ('审稿人', 'amber')))]
+            built = [EVERY_BADGE[a] for a in ('claude', 'codex', 'gemini')]
+            others = ('opencode', 'cursor', 'kimi', 'qwen', 'goose', 'aider')
+            last = ('pos_00000000000000ff', '气氛组组长', 'purple')
+            for held, first, rest in (('built-in', built, [('pos.manager', '', ''), ('pos.staff', '', ''), *own]), ('own', own[:3], [*built, own[3]]),
+                                      ('many', [last, ('pos.manager', '', ''), own[0]], [])):
+                org = org_with({**dict(zip(AGENTS.split(','), first)), **dict(zip(others, rest))})
+                if held == 'many':
+                    like = next(p for p in org['positions'] if p['id'] == own[0][0])
+                    org['positions'] += [{**like, 'id': f'pos_{i:016x}', 'name': f'职位 {i}', 'badgeShape': 6 + i, 'sortOrder': 10 + i} for i in range(1, 15)]
+                    for one in (*org['positions'], *org['members']):
+                        if last[1] in (one.get('name'), one.get('positionName')):
+                            one['badgeShape'] = 21  # the first one of the second round
+                bp = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'badge-places-' + held, org=org); pages.append(bp)
+                scene_badge_places(bp, held)
+                bp.close()
+        if not only or 'plan-long-position' in only:
+            long = {a: ('pos_00000000000000aa', '跨部门质量保障负责总监', 'teal') for a in AGENTS.split(',')}
+            pl = Shots(browser, advice, None, clock, 'plan-long-position', org=org_with(long)); pages.append(pl)
+            scene_plan_titles(pl)
+            pl.close()
         for name, extra in (('office3d-positions', ''), ('office3d-positions-list', NO_WEBGL)):
             if not only or name in only:
                 pos = Shots(browser, advice, None, clock + extra + "window.__AO_OFFICE3D_TEAM__ = 8;window.__AO_ORG_FIXTURE__ = 'demo';", name)
                 pages.append(pos)
                 scene_positions(pos, broken=bool(extra))
                 pos.close()
+        if not only or 'org-members' in only:
+            om = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'demo';", 'org-members'); pages.append(om)
+            scene_org_members(om)
+            om.close()
+        if not only or only & {'member-growth', 'member-habit-held'}:
+            grown = World(); worlds.append(grown)
+            gr = Shots(browser, advice, grown, clock + "window.__AO_ORG_FIXTURE__ = 'titles';", 'member-growth'); pages.append(gr)
+            scene_growth(gr)
+            scene_habit_held(gr)
+            gr.close()
         if not only or 'office3d-episodes' in only:
             ep = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'episodes'); pages.append(ep)
             scene_episodes(ep)
@@ -1905,6 +2954,10 @@ with sync_playwright() as api:
             tg = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'episodes-toggle'); pages.append(tg)
             scene_episodes_toggle(tg)
             tg.close()
+        if not only or 'office3d-facilities' in only:
+            fac = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'facilities'); pages.append(fac)
+            scene_facilities(fac)
+            fac.close()
         if not only or 'office3d-wings' in only:
             wg = Shots(browser, advice, None, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'wings'); pages.append(wg)
             scene_wings(wg)
@@ -1919,6 +2972,25 @@ with sync_playwright() as api:
                 pages.append(ac)
                 scene_accessories(ac, turn)
                 ac.close()
+        if not only or 'office3d-pets' in only:
+            pt = Shots(browser, advice, 'off', clock + f'window.__AO_OFFICE3D_TEAM__ = 20;window.__AO_OFFICE3D_LOOKS__ = {json.dumps(gear_looks())};', 'pets')
+            pages.append(pt)
+            scene_pets(pt)
+            pt.close()
+        if not only or 'office3d-pet-life' in only:
+            lf = Shots(browser, advice, 'off', clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'pet-life'); pages.append(lf)
+            scene_pet_life(lf)
+            lf.close()
+        if not only or 'pets-bought' in only:
+            keeper = World(); worlds.append(keeper)
+            kept = Shots(browser, advice, keeper, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'pets-bought'); pages.append(kept)
+            scene_pets_bought(kept)
+            kept.close()
+        if not only or 'executive-desk' in only:
+            boss = World(); worlds.append(boss)
+            ex = Shots(browser, advice, boss, clock + "window.__AO_OFFICE3D_TEAM__ = 8;window.__AO_ORG_FIXTURE__ = 'demo';", 'executive-desk'); pages.append(ex)
+            scene_executive_desk(ex)
+            ex.close()
         if not only or 'office3d-states' in only:
             states = Kernel('STATES'); kernels.append(states)
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)

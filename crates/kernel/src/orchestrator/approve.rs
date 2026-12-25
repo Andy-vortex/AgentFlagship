@@ -8,6 +8,7 @@ use super::dispatch::{DispatchOptions, dispatch};
 use super::graph::{self, GraphOptions};
 use super::managed::{approval_workspace, emit, not_checked};
 use super::runs;
+use super::stopping::{self, Asked};
 use crate::error::ApiError;
 use crate::local::work::{self, Hold};
 use crate::repo;
@@ -15,6 +16,10 @@ use crate::server::Shared;
 
 /// `approvePlan`: marks the card approved, records the run and dispatches it.
 pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<(), String> {
+    stopping::on_behalf(Asked::now(state, session_id), carry_out(state, session_id, req)).await
+}
+
+async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), String> {
     let plan_id = req["planId"].as_str().unwrap_or_default().to_string();
     let message_id = req["messageId"].as_str().map(str::to_string);
     let (sid, pid, mid) = (session_id.to_string(), plan_id.clone(), message_id.clone());
@@ -28,6 +33,11 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
         .await
         .map_err(|e| e.message)?;
     let plan = card["planPayload"].clone();
+    let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
+    // This approval lets the results into the user's own files: it must say which version they saw.
+    if req.get("revisionCount").is_none_or(Value::is_null) && work::needs_card(state, &workspace).await {
+        return Err("这个项目的成果会写回你的文件夹，但这次批准没有说明批准的是哪一版方案，没有派工。请刷新后在方案卡片上重新批准。".into());
+    }
     if req.get("revisionCount").is_some_and(|r| !r.is_null()) && req["revisionCount"] != plan["revisionCount"] {
         return Err("方案版本已变化，请刷新后重试。".into());
     }
@@ -41,7 +51,6 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
         return Err("方案没有可执行任务，请在受阻卡片上点击“重新规划”。".into());
     }
     let (goal, attachments, _) = origin.map_err(|e| e.message)?;
-    let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
     // A local folder project (never a Git one) is held from here until its run is dispatched.
     let hold = work::hold(state, &workspace).await?;
     if hold.is_some() && approved_meanwhile(state, &card).await? {
@@ -153,6 +162,10 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
             facts
         }
     };
+    // The card stays as it is, to be approved again.
+    if stopping::overtaken(state) {
+        return Err(stopping::NOT_STARTED.into());
+    }
     let updated = record_approval(state, session_id, &card, next, &locked, approval).await?;
     let Some(updated) = updated else { return Ok(()) };
     emit(state, "MESSAGE_UPDATED", "message", updated);

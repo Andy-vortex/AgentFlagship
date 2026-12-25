@@ -1,0 +1,286 @@
+// Block SW-B: what the 3D view itself hands on, run as the page runs it: the real components/world/ShopPanel.tsx and
+// office3d/Office3DView.tsx on the small page of fixtures/miniPage.ts, and what they give to the picture drawn by the real
+// scene (fixtures/mountScene.ts). Only the canvas between the two is a stand-in: it keeps what it was given.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import test, { type TestContext } from 'node:test';
+import { act, createElement } from 'react';
+import * as THREE from 'three';
+import type { OwnedItem, WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
+import { mountScene } from '../fixtures/mountScene.ts';
+import { PageElement, User, openMiniPage, settle } from '../fixtures/miniPage.ts';
+import type { DeskGear, GearShape } from '../../src/office3d/logic/gear.ts';
+import { onFloor } from '../../src/office3d/logic/pets.ts';
+import { dressRoomShared } from '../../src/office3d/logic/roomDressing.ts';
+import type { Rect } from '../../src/office3d/logic/tags.ts';
+import { gearGeometry } from '../../src/office3d/scene/gearShapes.ts';
+import { placeMatrix } from '../../src/office3d/scene/instancing.ts';
+import { gearInOffices } from '../../src/office3d/scene/officeGear.ts';
+import { leanGeometry } from '../../src/office3d/scene/leanMesh.ts';
+import type { LoadedModel } from '../../src/office3d/scene/modelCache.ts';
+import { petBox } from '../../src/office3d/scene/petScreen.ts';
+import type { OfficeCanvasProps } from '../../src/office3d/scene/OfficeCanvas.tsx';
+
+let given: OfficeCanvasProps | null = null;
+Object.assign(globalThis, { __given: (props: OfficeCanvasProps) => { given = props; } });
+registerHooks({
+  resolve: (specifier, context, next) => (specifier.endsWith('/OfficeCanvas') ? { url: 'data:text/javascript,export default (props) => { globalThis.__given(props); return null; }', shortCircuit: true }
+    : specifier.endsWith('.css') ? { url: 'data:text/javascript,', shortCircuit: true } : next(specifier, context)),
+});
+const { window, document } = openMiniPage();
+let width = 1440;
+const dashed = (name: string | symbol) => 'data-' + String(name).replace(/[A-Z]/g, c => '-' + c.toLowerCase());
+Object.defineProperties(PageElement.prototype, {
+  clientWidth: { get: () => width },
+  options: { get(this: PageElement) { return this.querySelectorAll('option'); } },
+  classList: { value: { add() {}, remove() {}, toggle() {} } },
+  dataset: { get(this: PageElement) { return new Proxy({}, { get: (_, name) => this.getAttribute(dashed(name)) ?? undefined, set: (_, name, value) => { this.setAttribute(dashed(name), value); return true; } }); } },
+});
+Object.assign(document, { hasFocus: () => true, querySelectorAll: (s: string) => document.documentElement.querySelectorAll(s) });
+Object.assign(PageElement.prototype, { scrollIntoView() {}, scrollBy() {}, getContext: (kind: string) => (kind === '2d' ? null : { getExtension: () => null }) });
+const observers = { ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} } };
+Object.assign(window, observers, { location: { origin: 'http://localhost', search: '' }, navigator, setTimeout, clearTimeout, setInterval, clearInterval, __AO_OFFICE3D_TEAM__: 8 });
+Object.assign(globalThis, observers);
+const { createRoot } = await import('react-dom/client');
+const { Office3DView } = await import('../../src/office3d/Office3DView.tsx');
+const { SHOP_WIDE } = await import('../../src/components/world/shopFilter.ts');
+const { useShopEntry } = await import('../../src/components/world/shopEntry.ts');
+const { useWorldStore } = await import('../../src/world/store.ts');
+const { CameraRig } = await import('../../src/office3d/scene/CameraRig.tsx');
+const { Room } = await import('../../src/office3d/scene/Room.tsx');
+const { createHttpOrgAdapter, setOrgAdapter } = await import('../../src/org/api.ts');
+const { createFakeOrg } = await import('../../src/org/fakeServer.ts');
+const { useOrgStore } = await import('../../src/org/store.ts');
+const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sceneContext.ts');
+
+const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const user = new User();
+
+/** The view as it opens in an office of this level that owns a corgi, `width` wide; `members`: what they have of their own. */
+async function openView(t: TestContext, more: { width?: number; level?: number; members?: Record<string, WorldMemberProfile> } = {}) {
+  width = more.width ?? 1440;
+  window.__AO_OFFICE3D_LEVEL__ = more.level ?? 3;
+  const inventory: OwnedItem[] = [{ id: 'own-corgi', itemId: 'pet.corgi', owner: 'treasury', acquiredAt: 1, ledgerId: 1 }];
+  useWorldStore.setState({ status: 'ready', catalog: CATALOG, catalogStatus: 'ready', inventory, members: more.members ?? {} });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  t.after(async () => {
+    await act(async () => { root.unmount(); await settle(); });
+    document.body.removeChild(container);
+    useWorldStore.getState().reset();
+    useShopEntry.setState({ shopOpen: false, wide: false, tab: 'apparel' });
+  });
+  await act(async () => { root.render(createElement(Office3DView)); await settle(); });
+  const find = (testid: string) => container.querySelector(`[data-testid="${testid}"]`);
+  return {
+    find,
+    canvas: () => { assert.ok(given); return given; },
+    click: (testid: string) => act(async () => {
+      const at = find(testid);
+      assert.ok(at, testid);
+      await user.mouse(at);
+    }),
+    note: () => find('office3d-camera-note')!.textContent,
+    /** Where the shop begins, from the left (office3d.css); null: it is closed. */
+    shopLeft: () => {
+      const panel = find('shop-panel');
+      return panel && width - 12 - Math.min(panel.hasAttribute('data-spread') ? SHOP_WIDE : 360, width - 24);
+    },
+  };
+}
+
+/** Where a corgi at each of these places is in the picture once the camera has done what the view asked for, shifted to that place. */
+async function seen(props: OfficeCanvasProps, height: number, places: ReadonlyArray<{ x: number; z: number }>) {
+  const camera = new THREE.PerspectiveCamera(30, width / height, 0.1, 80);
+  const runtime = new SceneRuntime(null as never, true);
+  const move = props.cameraCommand!.move;
+  assert.ok(move.kind === 'zone');
+  const { bounds: b } = move;
+  const middle = { x: (b.minX + b.maxX) / 2, z: (b.minZ + b.maxZ) / 2 };
+  const rig = (seq: number, at: { x: number; z: number }) => createElement(SceneContext.Provider, { value: runtime }, createElement(CameraRig, {
+    focusId: null, resetToken: 0, insetRight: props.insetRight, insetTop: 58, room: props.plan,
+    command: seq === 0 ? null : { seq, move: { ...move, bounds: { minX: b.minX - middle.x + at.x, maxX: b.maxX - middle.x + at.x, minZ: b.minZ - middle.z + at.z, maxZ: b.maxZ - middle.z + at.z } } },
+  }));
+  const mounted = await mountScene(rig(0, middle), { width, height, camera });
+  const boxes: Rect[] = [];
+  for (const [i, at] of places.entries()) {
+    await mounted.render(rig(i + 1, at));
+    await mounted.play(0.1);
+    camera.updateMatrixWorld();
+    boxes.push(petBox('corgi', { ...at, y: 0 }, camera, { width, height }));
+  }
+  await mounted.unmount();
+  return { boxes, middle };
+}
+
+/** Half of the widest words over a pet, and some air (scripts/world_shop_checks.py measures the real ones). */
+const HALF_TAG = 100;
+
+for (const [view, does] of [[899, 'closed'], [900, 'narrow'], [962, 'narrow'], [1074, 'narrow'], [1099, 'narrow'], [1100, 'narrow'], [1559, 'narrow'], [1560, 'spread'], [1720, 'spread']] as const) {
+  test(`「去看看」 with the shop spread out, ${view} wide: nothing of the pet or its name is under the shop, wherever it is (${does})`, async t => {
+    const v = await openView(t, { width: view });
+    await v.click('office3d-shop-btn');
+    await v.click('shop-tab-pet');
+    await v.click('shop-widen');
+    assert.ok(v.find('shop-panel')!.hasAttribute('data-spread'));
+    await v.click('shop-see');
+    const left = v.shopLeft();
+    assert.equal(left === null ? 'closed' : left === view - 372 ? 'narrow' : 'spread', does);
+    const props = v.canvas();
+    const goal = props.pets!.goals.get('own-corgi')!;
+    // The corgi's own place, and everywhere else it could be sent.
+    const places = [{ x: goal.x, z: goal.z }];
+    const { halfW, halfD } = props.plan;
+    for (let x = -halfW + 0.1; x < halfW; x += 0.6) for (let z = -halfD + 0.1; z < halfD; z += 0.6) if (onFloor(props.pets!.floor, x, z)) places.push({ x, z });
+    assert.ok(places.length > 50);
+    // In a usual window, and in a low one, where the camera runs into the end of the room sooner.
+    for (const height of [818, 480]) {
+      const { boxes, middle } = await seen(props, height, places);
+      assert.ok(Math.hypot(middle.x - goal.x, middle.z - goal.z) < 1e-6, 'the camera goes to where the corgi is');
+      const free = left ?? view;
+      for (const [i, box] of boxes.entries()) {
+        const at = (box.left + box.right) / 2;
+        assert.ok(Math.max(box.right, at + HALF_TAG) < free && Math.min(box.left, at - HALF_TAG) > 0 && box.top > 58 + 24 && box.bottom < height, `${height} high, ${JSON.stringify(places[i])}: ${JSON.stringify(box)}, the shop from ${free}`);
+      }
+    }
+    // It says where the shop went, and one press brings it back.
+    if (does === 'spread') return assert.equal(v.note(), '');
+    assert.match(v.note(), does === 'closed' ? /^商店先收起来了，好看到柯基。点「商店」/ : /^商店先收窄了，好看到柯基。点它右上角的展开按钮/);
+    await v.click(does === 'closed' ? 'office3d-shop-btn' : 'shop-widen');
+    assert.ok(v.find('shop-panel')!.hasAttribute('data-spread'));
+    assert.equal(v.note(), '');
+  });
+}
+
+test('what is said of the shop goes away as soon as the camera is sent somewhere else, by whatever button', async t => {
+  const v = await openView(t, { width: 962 });
+  for (const elsewhere of ['office3d-zone-board', 'office3d-reset-view']) {
+    if (!v.find('shop-panel')) await v.click('office3d-shop-btn');
+    await v.click('shop-tab-pet');
+    await v.click('shop-widen');
+    await v.click('shop-see');
+    assert.match(v.note(), /^商店先收窄了/);
+    await v.click(elsewhere);
+    assert.equal(v.note(), '', elsewhere);
+    assert.equal(v.shopLeft(), 962 - 372, 'the shop itself stays as it is');
+  }
+});
+
+test('「去看看」 with the narrow shop: it stays as it is and nothing is said', async t => {
+  const v = await openView(t, { width: 962 });
+  await v.click('office3d-shop-btn');
+  await v.click('shop-tab-pet');
+  await v.click('shop-see');
+  assert.equal(v.shopLeft(), 962 - 372);
+  assert.equal(v.note(), '');
+});
+
+// ---- What the members bought for their desks ----------------------------------------------------------------------
+
+const BOX: LoadedModel = { gltf: { scene: new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshStandardMaterial())) } as never, offset: new THREE.Vector3(), size: new THREE.Vector3(0.1, 0.1, 0.1) };
+
+/** The room as the page draws it with what the canvas was given; every loaded model is a small box. */
+async function room(t: TestContext, props: OfficeCanvasProps) {
+  const runtime = new SceneRuntime({ load: () => Promise.resolve(BOX) } as never, true);
+  const mounted = await mountScene(createElement(SceneContext.Provider, { value: runtime }, createElement(Room, {
+    plan: props.plan, decor: props.decor, sky: props.sky, particles: false, desks: props.desks, light: props.light, waitingCount: 0, pieces: props.pieces, gear: props.gear, offices: props.offices,
+  })));
+  t.after(() => mounted.unmount());
+  const at = new THREE.Vector3();
+  const matrix = new THREE.Matrix4();
+  return {
+    /** How many usual things stand right here. */
+    usual: (x: number, z: number, y = 0) => {
+      let n = 0;
+      mounted.scene.traverse(o => {
+        const mesh = o as THREE.InstancedMesh;
+        if (!mesh.isInstancedMesh) return;
+        for (let i = 0; i < mesh.count; i++) {
+          mesh.getMatrixAt(i, matrix);
+          at.setFromMatrixPosition(matrix);
+          if (Math.hypot(at.x - x, at.y - y, at.z - z) < 0.02) n++;
+        }
+      });
+      return n;
+    },
+    /** Whether a member's own thing is drawn: the corners of it, there. */
+    own: (shape: GearShape, where: THREE.Matrix4) => {
+      const want = leanGeometry(gearGeometry(shape)).applyMatrix4(where).getAttribute('position');
+      let found = false;
+      mounted.scene.traverse(o => {
+        const p = (o as THREE.Mesh).geometry?.getAttribute('position');
+        if (found || !p || p.count < want.count) return;
+        for (let from = 0; from + want.count <= p.count && !found; from++) {
+          let same = true;
+          for (let i = 0; i < want.count && same; i++) same = Math.abs(p.getX(from + i) - want.getX(i)) + Math.abs(p.getY(from + i) - want.getY(i)) + Math.abs(p.getZ(from + i) - want.getZ(i)) < 1e-4;
+          found = same;
+        }
+      });
+      return found;
+    },
+  };
+}
+
+const wears = (agentId: string, equipment: Record<string, string>): Record<string, WorldMemberProfile> => ({
+  [agentId]: {
+    agentId, displayName: agentId, equipment: Object.fromEntries(Object.entries(equipment).map(([slot, assetKey]) => [slot, { ownedId: 'own-' + slot, itemId: 'gear.' + slot, assetKey }])),
+  } as unknown as WorldMemberProfile,
+});
+const BOUGHT = { chair: 'chair.gaming.red', monitor: 'monitor.triple.black', deskset: 'deskset.standing.white' };
+
+test('the chair, the screens and the desk a member bought are drawn at their desk, and the usual chair is not', async t => {
+  const v = await openView(t, { members: wears('claude', BOUGHT) });
+  const props = v.canvas();
+  const desk = props.desks.find(d => d.memberId === 'claude')!;
+  const frame = placeMatrix(desk.x, 0, desk.z, Math.PI);
+  const seat = frame.clone().multiply(placeMatrix(0, 0, desk.occupied ? -0.5 : -0.34));
+  const spot = new THREE.Vector3().setFromMatrixPosition(seat);
+  const r = await room(t, props);
+  assert.ok(r.own('chair-gaming', seat), 'the chair');
+  assert.ok(r.own('monitor-triple', frame), 'the screens');
+  assert.ok(r.own('desk-standing', frame), 'the desk');
+  assert.equal(r.usual(spot.x, spot.z), 0, 'no usual chair in it');
+  const plain = await room(t, { ...props, gear: undefined });
+  assert.ok(plain.usual(spot.x, spot.z) > 0, 'without it the usual chair is there');
+  assert.ok(!plain.own('chair-gaming', seat));
+});
+
+test('in an executive office the chair and the screen it came with go away for the member\'s own, each for its own kind only', async t => {
+  const v = await openView(t, { level: 6 });
+  const { plan } = v.canvas();
+  const dressing = dressRoomShared(plan);
+  const offices = new Map([['claude', 0]]);
+  const chair = dressing.items.find(i => i.kind === 'chair' && i.office === 0)!;
+  const execDesks = dressing.items.filter(i => i.kind === 'execDesk');
+  const screen = dressing.pieces.find(p => p.id === `wing:execDesk:${execDesks.findIndex(i => i.office === 0)}`)!;
+  const stands = async (gear: DeskGear) => {
+    const r = await room(t, { ...v.canvas(), offices, gear: new Map([['claude', gear]]) });
+    return { chair: r.usual(chair.x, chair.z) > 0, screen: r.usual(screen.at.x, screen.at.z, screen.at.y) > 0 };
+  };
+  assert.deepEqual(await stands({}), { chair: true, screen: true });
+  assert.deepEqual(await stands({ chair: 'chair-gaming' }), { chair: false, screen: true });
+  assert.deepEqual(await stands({ monitor: 'monitor-triple' }), { chair: true, screen: false });
+  // Whoever has nothing of their own next door keeps the chair and the screen there.
+  const next = { chair: dressing.items.find(i => i.kind === 'chair' && i.office === 1)!, screen: dressing.pieces.find(p => p.id === `wing:execDesk:${execDesks.findIndex(i => i.office === 1)}`)! };
+  const r = await room(t, { ...v.canvas(), offices, gear: new Map([['claude', { chair: 'chair-gaming', monitor: 'monitor-triple' }]]) });
+  assert.ok(r.usual(next.chair.x, next.chair.z) > 0, 'the chair of the other office');
+  assert.ok(r.usual(next.screen.at.x, next.screen.at.z, next.screen.at.y) > 0, 'the screen of the other office');
+});
+
+test('who sits in an executive office has what they bought drawn in there: the view hands on whose office is which', async t => {
+  setOrgAdapter(createHttpOrgAdapter(createFakeOrg({ mode: 'demo' }).fetch, true));
+  t.after(() => { setOrgAdapter(null); useOrgStore.getState().reset(); });
+  const v = await openView(t, { level: 6, members: wears('claude', BOUGHT) });
+  const props = v.canvas();
+  const { plan } = props;
+  // In an office of their own: at none of the desks in the hall.
+  assert.equal(props.desks.find(d => d.memberId === 'claude'), undefined);
+  const r = await room(t, props);
+  const drawn = [0, 1].filter(office => {
+    const [place] = gearInOffices(plan, dressRoomShared(plan), new Map([['claude', office]]), props.gear);
+    return r.own('chair-gaming', place.chair) && r.own('desk-standing', place.desk) && r.own('monitor-triple', place.desk);
+  });
+  assert.equal(drawn.length, 1, `the chair, the desk and the screens, in one office: ${drawn}`);
+});

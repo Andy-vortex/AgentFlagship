@@ -3,7 +3,7 @@
 //! touches the original work tree, and only as a fast-forward of a verified commit. Every
 //! operation of one candidate runs alone (the TypeScript promise queue is a mutex here).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -107,8 +107,7 @@ async fn checked_out_branch(cwd: &Path) -> R<String> {
 }
 
 async fn is_clean(cwd: &Path) -> R<bool> {
-    let args = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"];
-    Ok(git(cwd, &args).await?.is_empty())
+    Answers::never_reused().is_clean(cwd).await
 }
 
 async fn common_dir(cwd: &Path) -> R<String> {
@@ -117,10 +116,7 @@ async fn common_dir(cwd: &Path) -> R<String> {
 }
 
 async fn assert_ancestor(cwd: &Path, base: &str, tip: &str) -> R<()> {
-    git(cwd, &["merge-base", "--is-ancestor", base, tip])
-        .await
-        .map(|_| ())
-        .map_err(|e| meaning(e, "Git history does not descend from the expected base"))
+    Answers::never_reused().assert_ancestor(cwd, base, tip).await
 }
 
 /// A full 40- or 64-digit lower-case SHA.
@@ -170,21 +166,6 @@ async fn assert_history_scope(cwd: &Path, base: &str, tip: &str, scope: Option<&
     assert_scope(&paths(&changed), scope)
 }
 
-async fn assert_commits(cwd: &Path, shas: &[&str]) -> R<()> {
-    let unique: BTreeSet<&str> = shas.iter().copied().collect();
-    for sha in unique {
-        let spec = format!("{sha}^{{commit}}");
-        let found = match git(cwd, &["rev-parse", "--verify", "--end-of-options", &spec]).await {
-            Err(e @ GitError::NoAnswer(_)) => return Err(e),
-            found => found.is_ok_and(|o| o.trim() == sha),
-        };
-        if !is_full_sha(sha) || !found {
-            return fail("Expected an exact Git commit SHA");
-        }
-    }
-    Ok(())
-}
-
 /// The approval facts a recovery checks the Git state against (`RecoveryGitBase`).
 #[derive(Debug, Clone, Default)]
 pub struct Base {
@@ -194,22 +175,173 @@ pub struct Base {
     pub original_sha: String,
 }
 
-/// `registeredHead`: only a work tree root the original repository registered counts.
-async fn registered_head(base: &Base, cwd: &Path, reference: &str) -> R<String> {
-    let repository = common_dir(cwd).await?;
-    let branch = checked_out_branch(cwd).await?;
-    let sha = head(cwd).await?;
-    let list = git(Path::new(&base.workspace), &["worktree", "list", "--porcelain", "-z"]).await?;
-    let registered = list.split("\0\0").any(|block| {
-        let fields = paths(block);
-        fields.first().and_then(|f| f.strip_prefix("worktree ")).is_some_and(|p| same_path(p, cwd))
-            && fields.iter().any(|f| *f == format!("branch {reference}"))
-            && fields.iter().any(|f| *f == format!("HEAD {sha}"))
-    });
-    if repository != base.repository || !registered || branch != reference || !reference.starts_with("refs/heads/") {
-        return fail("Git repository, worktree or branch does not match the recovery record");
+/// `rev-parse` for all [`Answers::standing`] needs; the branch is printed as `HEAD` when it is detached.
+const STANDING: [&str; 6] = ["rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD", "--symbolic-full-name", "HEAD"];
+const STATUS: [&str; 6] = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"];
+
+/// The common Git folder, branch and commit of a work tree.
+struct Standing {
+    repository: String,
+    branch: String,
+    sha: String,
+}
+
+/// What Git printed for a command, by the folder it ran in and its arguments.
+type Given = HashMap<(PathBuf, Vec<String>), String>;
+
+/// The questions one read-only check puts to Git, and what Git answered. A check of a run looks at the
+/// same folder from several sides, and starting Git is nearly all of its time, so within one check the
+/// same command in the same folder is started once; what is concluded from the answer is still checked
+/// every time.
+///
+/// An answer is a fact only of that moment. `recovery::inspect` makes one of these and drops it before it
+/// returns: it changes no repository meanwhile, and nothing that goes on from there (another run, another
+/// request, `assert_ready` before a merge) sees it. A command that failed or ran out of time gave no answer.
+pub struct Answers {
+    /// `None`: every question is asked each time.
+    given: Option<std::sync::Mutex<Given>>,
+    /// The checks as they were before answers were reused, to compare with.
+    #[cfg(test)]
+    before: bool,
+}
+
+impl Answers {
+    pub fn never_reused() -> Answers {
+        Answers::kept_in(None)
     }
-    Ok(sha)
+
+    pub fn of_one_check() -> Answers {
+        Answers::kept_in(Some(Default::default()))
+    }
+
+    fn kept_in(given: Option<std::sync::Mutex<Given>>) -> Answers {
+        Answers {
+            given,
+            #[cfg(test)]
+            before: false,
+        }
+    }
+
+    fn earlier(&self, cwd: &Path, args: &[&str]) -> Option<String> {
+        let given = self.given.as_ref()?.lock().unwrap_or_else(|p| p.into_inner());
+        given.get(&(cwd.to_path_buf(), args.iter().map(|a| a.to_string()).collect())).cloned()
+    }
+
+    fn keep(&self, cwd: &Path, args: &[&str], answer: &str) {
+        if let Some(given) = &self.given {
+            let question = (cwd.to_path_buf(), args.iter().map(|a| a.to_string()).collect());
+            given.lock().unwrap_or_else(|p| p.into_inner()).insert(question, answer.to_string());
+        }
+    }
+
+    async fn ask(&self, cwd: &Path, args: &[&str]) -> R<String> {
+        if let Some(answer) = self.earlier(cwd, args) {
+            return Ok(answer);
+        }
+        let answer = git(cwd, args).await?;
+        self.keep(cwd, args, &answer);
+        Ok(answer)
+    }
+
+    async fn is_clean(&self, cwd: &Path) -> R<bool> {
+        Ok(self.ask(cwd, &STATUS).await?.is_empty())
+    }
+
+    async fn assert_ancestor(&self, cwd: &Path, base: &str, tip: &str) -> R<()> {
+        self.ask(cwd, &["merge-base", "--is-ancestor", base, tip])
+            .await
+            .map(|_| ())
+            .map_err(|e| meaning(e, "Git history does not descend from the expected base"))
+    }
+
+    /// Every one names a commit object by its full SHA. One command for all that were not confirmed yet.
+    async fn assert_commits(&self, cwd: &Path, shas: &[&str]) -> R<()> {
+        let refused = || fail("Expected an exact Git commit SHA");
+        let unique: BTreeSet<&str> = shas.iter().copied().collect();
+        // Also keeps anything `rev-parse` could take for an option away from it.
+        if !unique.iter().all(|sha| is_full_sha(sha)) {
+            return refused();
+        }
+        let mut open: Vec<(&str, String)> = unique.into_iter().map(|sha| (sha, format!("{sha}^{{commit}}"))).collect();
+        open.retain(|(sha, spec)| self.earlier(cwd, &["rev-parse", spec]).as_deref() != Some(*sha));
+        if open.is_empty() {
+            return Ok(());
+        }
+        let args: Vec<&str> = std::iter::once("rev-parse").chain(open.iter().map(|(_, spec)| spec.as_str())).collect();
+        // One line each, in order: a tag, a tree or a file of that name answers with something else.
+        match git(cwd, &args).await {
+            Err(e @ GitError::NoAnswer(_)) => return Err(e),
+            Ok(out) if out.lines().eq(open.iter().map(|(sha, _)| *sha)) => {}
+            _ => return refused(),
+        }
+        for (sha, spec) in &open {
+            self.keep(cwd, &["rev-parse", spec], sha);
+        }
+        Ok(())
+    }
+
+    async fn standing(&self, cwd: &Path) -> R<Standing> {
+        match self.ask(cwd, &STANDING).await {
+            Ok(out) => {
+                // From the end: only the folder can hold a line break of its own.
+                let mut from_end = line(&out).rsplitn(3, '\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+                if let (Some(branch), Some(sha), Some(common)) = (from_end.next(), from_end.next(), from_end.next())
+                    && branch.starts_with("refs/heads/")
+                    && is_full_sha(sha)
+                {
+                    let repository = text(&realpath(Path::new(common))?);
+                    return Ok(Standing { repository, branch: branch.into(), sha: sha.into() });
+                }
+            }
+            // Asked again it would only be waited for again.
+            Err(e @ GitError::NoAnswer(_)) => return Err(e),
+            Err(_) => {}
+        }
+        // Detached, no commit yet, no repository: one at a time, for the exact refusal of the first that fails.
+        let repository = common_dir(cwd).await?;
+        let branch = checked_out_branch(cwd).await?;
+        Ok(Standing { repository, branch, sha: head(cwd).await? })
+    }
+
+    /// `registeredHead`: only a work tree root the original repository registered counts.
+    async fn registered_head(&self, base: &Base, cwd: &Path, reference: &str) -> R<String> {
+        const LIST: [&str; 4] = ["worktree", "list", "--porcelain", "-z"];
+        let at = self.standing(cwd).await?;
+        let workspace = Path::new(&base.workspace);
+        let names_it = |list: &str| {
+            list.split("\0\0").any(|block| {
+                let fields = paths(block);
+                fields.first().and_then(|f| f.strip_prefix("worktree ")).is_some_and(|p| same_path(p, cwd))
+                    && fields.iter().any(|f| *f == format!("branch {reference}"))
+                    && fields.iter().any(|f| *f == format!("HEAD {}", at.sha))
+            })
+        };
+        // The list tells of every work tree, and this one may have moved since it was printed for another:
+        // an earlier list can confirm, only a new one can refuse.
+        let registered = self.earlier(workspace, &LIST).is_some_and(|list| names_it(&list)) || {
+            let list = git(workspace, &LIST).await?;
+            self.keep(workspace, &LIST, &list);
+            names_it(&list)
+        };
+        if at.repository != base.repository || !registered || at.branch != reference || !reference.starts_with("refs/heads/") {
+            return fail("Git repository, worktree or branch does not match the recovery record");
+        }
+        Ok(at.sha)
+    }
+
+    /// `checkTarget`: the original branch's head, refused when its work tree is not clean.
+    pub async fn check_target(&self, base: &Base) -> R<String> {
+        #[cfg(test)]
+        if self.before {
+            return before::check_target(base).await;
+        }
+        let workspace = realpath(Path::new(&base.workspace))?;
+        let current = self.registered_head(base, &workspace, &base.original_branch).await?;
+        if !self.is_clean(&workspace).await? {
+            return fail("Original Git worktree has uncommitted changes");
+        }
+        Ok(current)
+    }
 }
 
 async fn changed_paths(cwd: &Path, from: &str, to: &str) -> R<Vec<String>> {
@@ -247,26 +379,21 @@ async fn attempt_preview(cwd: &Path, base: &str, untracked: &[String]) -> R<Stri
     Ok(if preview.len() > PREVIEW_BYTES { too_large } else { preview })
 }
 
-/// `checkTarget`: the original branch's head, refused when its work tree is not clean.
+/// [`Answers::check_target`], asked anew.
 pub async fn check_target(base: &Base) -> R<String> {
-    let workspace = realpath(Path::new(&base.workspace))?;
-    let current = registered_head(base, &workspace, &base.original_branch).await?;
-    if !is_clean(&workspace).await? {
-        return fail("Original Git worktree has uncommitted changes");
-    }
-    Ok(current)
+    Answers::never_reused().check_target(base).await
 }
 
 /// `targetHead`.
 pub async fn target_head(base: &Base) -> R<String> {
-    registered_head(base, &realpath(Path::new(&base.workspace))?, &base.original_branch).await
+    Answers::never_reused().registered_head(base, &realpath(Path::new(&base.workspace))?, &base.original_branch).await
 }
 
 /// `verifyLanding`: the target branch must sit exactly on `expected`.
 pub async fn verify_landing(base: &Base, expected: &str) -> R<()> {
     let inner = async {
         let ws = Path::new(&base.workspace);
-        assert_commits(ws, &[&base.original_sha, expected]).await?;
+        Answers::never_reused().assert_commits(ws, &[&base.original_sha, expected]).await?;
         assert_ancestor(ws, &base.original_sha, expected).await?;
         let head = check_target(base).await?;
         if head == expected && head != base.original_sha {
@@ -293,17 +420,21 @@ pub async fn verify_landing(base: &Base, expected: &str) -> R<()> {
 }
 
 /// `inspectAttempt`: the files one attempt's work tree changed since `base`, committed or not.
-pub async fn inspect_attempt(base: &Base, attempt_path: &Path, branch: &str, from: &str) -> R<(Vec<String>, String)> {
+pub async fn inspect_attempt(answers: &Answers, base: &Base, attempt_path: &Path, branch: &str, from: &str) -> R<(Vec<String>, String)> {
+    #[cfg(test)]
+    if answers.before {
+        return before::inspect_attempt(base, attempt_path, branch, from).await;
+    }
     let cwd = realpath(attempt_path)?;
     let workspace = realpath(Path::new(&base.workspace))?;
     if cwd == workspace || attempt_path.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(true) {
         return fail("Invalid Git attempt worktree");
     }
-    registered_head(base, &workspace, &base.original_branch).await?;
-    let tip = registered_head(base, &cwd, &format!("refs/heads/{branch}")).await?;
-    assert_commits(&cwd, &[&base.original_sha, from]).await?;
-    assert_ancestor(&cwd, &base.original_sha, from).await?;
-    assert_ancestor(&cwd, from, &tip).await?;
+    answers.registered_head(base, &workspace, &base.original_branch).await?;
+    let tip = answers.registered_head(base, &cwd, &format!("refs/heads/{branch}")).await?;
+    answers.assert_commits(&cwd, &[&base.original_sha, from]).await?;
+    answers.assert_ancestor(&cwd, &base.original_sha, from).await?;
+    answers.assert_ancestor(&cwd, from, &tip).await?;
     let diff =
         ["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"];
     let committed = history_paths(&cwd, from, &tip).await?;
@@ -394,6 +525,21 @@ impl RunIntegration {
 
     /// `RunIntegration.reconnect`: take over the candidate a run kept across a restart.
     pub async fn reconnect(base: &Base, candidate_path: &Path, candidate_branch: &str, candidate_sha: &str) -> R<RunIntegration> {
+        RunIntegration::reconnect_in(&Answers::never_reused(), base, candidate_path, candidate_branch, candidate_sha).await
+    }
+
+    /// [`RunIntegration::reconnect`] as a part of a larger check. The candidate keeps none of its answers.
+    pub async fn reconnect_in(
+        answers: &Answers,
+        base: &Base,
+        candidate_path: &Path,
+        candidate_branch: &str,
+        candidate_sha: &str,
+    ) -> R<RunIntegration> {
+        #[cfg(test)]
+        if answers.before {
+            return before::reconnect(base, candidate_path, candidate_branch, candidate_sha).await;
+        }
         let workspace = realpath(Path::new(&base.workspace))?;
         let scratch = candidate_path.parent().map(Path::to_path_buf).unwrap_or_default();
         let scratch_name = scratch.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -407,7 +553,7 @@ impl RunIntegration {
             return fail("Unexpected Git candidate worktree path or branch");
         }
         let fixed = Base { workspace: text(&workspace), ..base.clone() };
-        check_target(&fixed).await?;
+        answers.check_target(&fixed).await?;
         let run = RunIntegration {
             workspace,
             repository: base.repository.clone(),
@@ -420,33 +566,34 @@ impl RunIntegration {
         };
         {
             let state = run.state.lock().await;
-            run.check_recovery_candidate(&state).await?;
+            run.check_recovery_candidate(answers, &state).await?;
         }
         Ok(run)
     }
 
-    async fn check_recovery_candidate(&self, state: &State) -> R<()> {
+    async fn check_recovery_candidate(&self, answers: &Answers, state: &State) -> R<()> {
         if state.closed || state.removed {
             return fail("Git candidate worktree is closed");
         }
         if realpath(&self.execution_path)? != self.execution_path {
             return fail("Git candidate worktree path changed");
         }
-        let candidate = registered_head(&self.base(), &self.execution_path, &format!("refs/heads/{}", self.candidate_branch)).await?;
-        if candidate != state.integrated || !is_clean(&self.execution_path).await? {
+        let reference = format!("refs/heads/{}", self.candidate_branch);
+        let candidate = answers.registered_head(&self.base(), &self.execution_path, &reference).await?;
+        if candidate != state.integrated || !answers.is_clean(&self.execution_path).await? {
             return fail("Git candidate HEAD or worktree changed since the last integration");
         }
-        assert_commits(&self.execution_path, &[&self.original_head]).await?;
-        assert_ancestor(&self.execution_path, &self.original_head, &candidate).await
+        answers.assert_commits(&self.execution_path, &[&self.original_head]).await?;
+        answers.assert_ancestor(&self.execution_path, &self.original_head, &candidate).await
     }
 
-    /// `assertReady`.
+    /// `assertReady`: asked anew every time, whatever a check found a moment ago.
     pub async fn assert_ready(&self) -> R<()> {
         let state = self.state.lock().await;
         if check_target(&self.base()).await? != self.original_head {
             return fail("Original Git HEAD changed since the run started");
         }
-        self.check_recovery_candidate(&state).await
+        self.check_recovery_candidate(&Answers::never_reused(), &state).await
     }
 
     /// `sourceRef`: the candidate's current commit.
@@ -456,16 +603,27 @@ impl RunIntegration {
 
     /// `verifyDelivery`: the files a task's commits changed, refused when outside its scope or
     /// changed again by a later integration.
-    pub async fn verify_delivery(&self, base: &str, before: &str, after: &str, scope: Option<&[String]>) -> R<Vec<String>> {
+    pub async fn verify_delivery(
+        &self,
+        answers: &Answers,
+        base: &str,
+        before: &str,
+        after: &str,
+        scope: Option<&[String]>,
+    ) -> R<Vec<String>> {
+        #[cfg(test)]
+        if answers.before {
+            return before::verify_delivery(self, base, before, after, scope).await;
+        }
         let state = self.state.lock().await;
         let cwd = &self.execution_path;
         let allowed = normalize_scope(scope)?;
-        self.check_recovery_candidate(&state).await?;
-        assert_commits(cwd, &[base, before, after]).await?;
-        assert_ancestor(cwd, &self.original_head, base).await?;
-        assert_ancestor(cwd, base, before).await?;
-        assert_ancestor(cwd, before, after).await?;
-        assert_ancestor(cwd, after, &state.integrated).await?;
+        self.check_recovery_candidate(answers, &state).await?;
+        answers.assert_commits(cwd, &[base, before, after]).await?;
+        answers.assert_ancestor(cwd, &self.original_head, base).await?;
+        answers.assert_ancestor(cwd, base, before).await?;
+        answers.assert_ancestor(cwd, before, after).await?;
+        answers.assert_ancestor(cwd, after, &state.integrated).await?;
         if before == after {
             return Ok(vec![]);
         }
@@ -635,6 +793,23 @@ impl RunIntegration {
         }
     }
 
+    /// Whether the original branch is at `sha` by now, whatever `publish` could confirm; `None` when Git
+    /// does not say.
+    pub async fn target_is_at(&self, sha: &str) -> Option<bool> {
+        if sha == self.original_head {
+            return Some(false);
+        }
+        // The branch itself: HEAD may be at `sha` on another one, or on none.
+        let now = git(&self.workspace, &["rev-parse", "--verify", &self.original_branch]).await;
+        now.ok().map(|now| now.trim() == sha)
+    }
+
+    /// Keeps `stage` and `publish` waiting while the answer is held.
+    #[cfg(test)]
+    pub(super) async fn hold_steps(&self) -> Box<dyn Send + '_> {
+        Box::new(self.state.lock().await)
+    }
+
     /// `close`: remove the candidate work tree and, unless kept, its branch. A candidate that is
     /// quarantined, or that processes still use (they are only reported), is quarantined and kept
     /// with its branch; the call then fails so the caller reports where it stays (TS
@@ -678,6 +853,10 @@ impl RunIntegration {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "git_run_before.rs"]
+mod before;
 
 #[cfg(test)]
 #[path = "git_run_tests.rs"]

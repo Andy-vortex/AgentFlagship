@@ -84,6 +84,25 @@ export function tourStart(level: OfficeLevel, plan: Pick<OfficePlan, 'level' | '
 
 // ---- confetti ----
 
+/** Side of the square the confetti falls over when it follows the people. */
+export const CROWD_SIDE = 3.6;
+
+/**
+ * Where most people are: the square of CROWD_SIDE around one of them that has the most people in it, moved to their
+ * middle. Of equal ones the closest together, then the first. null: nobody is there.
+ */
+export function crowdArea(people: ReadonlyArray<{ x: number; z: number }>): Bounds | null {
+  const half = CROWD_SIDE / 2;
+  let best: { count: number; apart: number; x: number; z: number } | null = null;
+  for (const p of people) {
+    const near = people.filter(q => Math.abs(q.x - p.x) <= half && Math.abs(q.z - p.z) <= half);
+    const apart = near.reduce((sum, q) => sum + Math.hypot(q.x - p.x, q.z - p.z), 0);
+    if (best && (near.length < best.count || (near.length === best.count && apart >= best.apart - 1e-9))) continue;
+    best = { count: near.length, apart, x: near.reduce((s, q) => s + q.x, 0) / near.length, z: near.reduce((s, q) => s + q.z, 0) / near.length };
+  }
+  return best && { minX: best.x - half, maxX: best.x + half, minZ: best.z - half, maxZ: best.z + half };
+}
+
 export const CONFETTI_SECONDS = 2;
 export const CONFETTI_COUNT = 140;
 export const CONFETTI_COLORS = ['#f59e0b', '#ef4444', '#3b82f6', '#22c55e', '#a855f7', '#ec4899'] as const;

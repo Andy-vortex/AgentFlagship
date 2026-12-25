@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { MILESTONES, checkWorldOperations, findOpaqueOpenApiMembers } from './checks.mts';
+import { MILESTONES, checkWorldOperations, compareSharedShapes, findOpaqueOpenApiMembers } from './checks.mts';
 import { contractDir, generate, repoRoot } from './generate.mts';
 import { gridFile, officeGridText } from './office-grid.mts';
 
@@ -13,6 +13,7 @@ import { gridFile, officeGridText } from './office-grid.mts';
 // - world-operations.json vs packages/shared/src/world.ts (WORLD_ROUTES / WORLD_ERROR_CODES) and self-consistency
 // - openapi.yaml vs packages/shared/src/local-projects.ts (LOCAL_PROJECT_ROUTES / LOCAL_PROJECT_ERROR_CODES)
 // - openapi.yaml vs packages/shared/src/org.ts (the served organization routes and codes are among ORG_ROUTES / ORG_ERROR_CODES)
+// - openapi.yaml component schemas vs the packages/shared types of the same name (fields, and which are required)
 // - frozen openapi.yaml opaque-member check (routes themselves are guarded by crates/kernel/src/server.rs
 //   `contract_operation_list_matches_openapi` and packages/kernel-conformance/test/contract-coverage.test.ts)
 // - crates/kernel/assets/office-grid.json vs the interface's floor plan (generated)
@@ -51,6 +52,24 @@ test('openapi.yaml has no member whose type gives no information, except the lis
   assert.deepEqual(findOpaqueOpenApiMembers(text), ['GET /api/workspace/tree 200.changedFiles[]']);
 });
 
+test('every openapi.yaml schema has the fields of the packages/shared type of its name, and requires the same ones', () => {
+  const text = readFileSync(path.join(contractDir, 'openapi.yaml'), 'utf8');
+  const { compared, differences } = compareSharedShapes(text, generated.sharedShapes);
+  assert.ok(compared >= 140, 'compared ' + compared + ' schemas; the lookup by name is out of date');
+  // `details` is optional in the type and no kernel answer has it.
+  assert.deepEqual(differences, ['ApiErrorResponse.details: only in packages/shared']);
+});
+
+test('a field missing on either side, or required on one side only, is reported', () => {
+  const yaml = 'components: { schemas: { A: { type: object, properties: { x: {}, y: {} }, required: [x] }, B: { enum: [a] }, C: { properties: { z: {} } } } }';
+  const same = { A: { fields: ['x', 'y'], required: ['x'] }, B: { fields: ['q'], required: [] } };
+  assert.deepEqual(compareSharedShapes(yaml, same), { compared: 1, differences: [] });
+  assert.deepEqual(compareSharedShapes(yaml, { A: { fields: ['w', 'x'], required: ['w'] } }), {
+    compared: 1,
+    differences: ['A.y: only in openapi.yaml', 'A.w: only in packages/shared', 'A.x: required only in openapi.yaml', 'A.w: required only in packages/shared'],
+  });
+});
+
 test('local-projects.ts lists the routes and error codes openapi.yaml declares', async () => {
   const { LOCAL_PROJECT_ERROR_CODES, LOCAL_PROJECT_ROUTES } = await import(
     pathToFileURL(requireFrom('ui').resolve('@agent-office/shared/local-projects')).href);
@@ -69,7 +88,7 @@ test('openapi.yaml declares only organization routes and error codes org.ts list
     .flatMap(([p, methods]) => Object.entries(methods).map(([method, op]) => ({ key: method.toUpperCase() + ' ' + p, op })));
   const listed = Object.values(ORG_ROUTES).map(r => r.method + ' ' + r.path);
   assert.deepEqual(declared.map(d => d.key).filter(key => !listed.includes(key)), []);
-  for (const route of ['getOrg', 'putOrg', 'getPresets']) {
+  for (const route of ['getOrg', 'putOrg', 'getPresets', 'exportOrg', 'checkOrg', 'importOrg']) {
     assert.ok(declared.some(d => d.key === ORG_ROUTES[route].method + ' ' + ORG_ROUTES[route].path), route);
   }
   const codes = declared.flatMap(d => Object.values(d.op.responses).flatMap(r => r.content?.['application/json'].schema['x-codes'] ?? []));

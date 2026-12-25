@@ -70,6 +70,30 @@ pub(super) fn blob_of(path: &Path, source: &dyn Source) -> io::Result<Option<Str
     Ok(Some(crate::util::hex(&sha.finalize())))
 }
 
+/// The user's file at `rel` now.
+#[derive(Debug, PartialEq)]
+pub(super) enum Now {
+    /// Its blob id; `None` when nothing is there.
+    Is(Option<String>),
+    /// A folder or a link stands there, or on the way to it.
+    NoFile,
+    /// It is there, but nobody can say what is in it: held by another program, no permission, only in
+    /// the cloud.
+    Unreadable,
+}
+
+pub(super) fn look(root: &Path, rel: &str) -> Now {
+    if behind_a_link(root, rel) {
+        return Now::NoFile;
+    }
+    let path = rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part));
+    match blob_of(&path, &Native) {
+        Ok(blob) => Now::Is(blob),
+        Err(_) if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) => Now::NoFile,
+        Err(_) => Now::Unreadable,
+    }
+}
+
 /// A blob id is taken as still true this long at most: a receipt is drawn several times a second, and a
 /// file may have 200 MiB. A program that puts back the old size and times after changing a file (seen at
 /// once where the disk keeps a change time) is caught when this is over.

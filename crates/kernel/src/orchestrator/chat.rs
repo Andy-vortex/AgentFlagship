@@ -44,7 +44,7 @@ pub(super) async fn orchestrate(
     };
     let directive = intent::parse(&req, &agents);
     if directive.confirm_plan {
-        return confirm_plan(state, session_id).await;
+        return confirm_plan(state, &session).await;
     }
     if COMPACT.is_match(&directive.clean_content) && !directive.plan_only {
         return super::compact::directive(state, &session, &agents).await;
@@ -72,9 +72,15 @@ fn assess(directive: &Directive, attachments: &[Value], files: usize, skill: Opt
     })
 }
 
-/// The `confirmPlan` branch: the one pending card with tasks is approved.
-async fn confirm_plan(state: &Shared, session_id: &str) -> StepResult<()> {
-    let sid = session_id.to_string();
+/// What typing an approval is answered with where the results go to the user's own folder.
+const ON_THE_CARD: &str = "这个项目的成果会写回你的文件夹，打字不能批准。请在方案卡片上查看说明后点批准。";
+
+/// The `confirmPlan` branch: the one pending card with tasks is approved. Not for a local folder: what
+/// the approval lets happen to the user's files is told on the card, and only its button says which
+/// version was read.
+async fn confirm_plan(state: &Shared, session: &Value) -> StepResult<()> {
+    let session_id = &str_of(session, "id");
+    let sid = session_id.clone();
     let messages = state.db.call(move |conn| repo::list_messages(conn, &sid)).await.map_err(msg)?;
     let cards: Vec<&Value> = messages.iter().filter(|m| store::is_pending_card(m)).collect();
     let pending: Vec<&&Value> =
@@ -86,6 +92,12 @@ async fn confirm_plan(state: &Shared, session_id: &str) -> StepResult<()> {
         return Err("当前会话有多个待确认方案，请在对应的方案卡片上确认。".into());
     }
     let Some(card) = pending.first() else { return Err("当前会话没有待确认的方案。".into()) };
+    if crate::local::work::needs_card(state, &str_of(session, "workspacePath")).await {
+        let sid = session_id.clone();
+        let added = state.db.call(move |conn| store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", ON_THE_CARD)).await;
+        emit(state, "MESSAGE_ADDED", "message", added.map_err(msg)?);
+        return Ok(());
+    }
     let request =
         json!({"planId": card["planPayload"]["planId"], "messageId": card["id"], "revisionCount": card["planPayload"]["revisionCount"]});
     super::approve::approve(state, session_id, &request).await
@@ -101,6 +113,8 @@ async fn plan_directive(
     message_id: &str,
 ) -> StepResult<()> {
     let session_id = str_of(session, "id");
+    // Before the supervisor answers himself or plans (P1).
+    super::plan_gate::may_begin(state, &session_id, supervisor, &agents).await?;
     let workspace = str_of(session, "workspacePath");
     let files = intent::file_paths(&directive.clean_content);
     let skills = skill_use::project_skills(state, &workspace).await;
@@ -157,7 +171,7 @@ async fn plan_directive(
             Vec::new()
         };
 
-    let routes = routing_for(state, supervisor, &agents, assessment.level).await?;
+    let routes = routing_for(state, &session_id, supervisor, &agents, assessment.level, placeholder.as_deref()).await?;
     let sid = session_id.clone();
     let planning = state.db.call(move |conn| store::set_status(conn, &sid, "PLANNING", Some(10.0))).await.map_err(msg)?;
     if let Some(s) = planning {

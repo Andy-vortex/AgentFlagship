@@ -410,7 +410,8 @@ async fn a_run_on_git_tells_silence_from_a_mismatch() {
         let _silence = pretend(End::TimedOut, in_dir(&dir, &[word]));
         assert_eq!(check_target(&base).await, Err(silent.clone()), "{word}");
     }
-    for words in [&["--end-of-options"][..], &["merge-base"], &["status"]] {
+    let commits = format!("{first}^{{commit}}");
+    for words in [&[commits.as_str()][..], &["merge-base"], &["status"]] {
         let _silence = pretend(End::TimedOut, in_dir(&dir, words));
         let told = verify_landing(&base, &first).await.unwrap_err().to_string();
         assert!(told.contains(SILENT) && told.contains("请再试一次") && !told.contains("不匹配"), "{words:?}: {told}");
@@ -561,7 +562,7 @@ async fn a_write_back_that_could_not_be_checked_is_not_called_a_changed_copy() {
     assert_eq!(std::fs::read_to_string(f.user.join("说明.txt")).unwrap(), "第一版\r\n");
     git(&f.mirror, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"]).await;
     let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, false, || false).await else { panic!("written") };
-    assert!(record["message"].as_str().unwrap().contains("内部副本和派工时不一样了"), "{record}");
+    assert!(record["message"].as_str().unwrap().contains("程序里保存的那一份和派工时不一样了"), "{record}");
     drop(integration);
     f.finished().await;
 }

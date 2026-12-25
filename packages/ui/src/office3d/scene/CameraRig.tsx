@@ -83,6 +83,9 @@ export function defaultView(aspect: number, fovDeg: number, room: RoomSize): { t
 /** Smallest gap in CSS pixels kept between the room and the left edge of the view when a panel is open. */
 const EDGE_PX = 16;
 
+/** Less than this is no move: the controls reckon the place anew in each frame, which rounds it. One pixel of a drag is more. */
+const STILL = 1e-3;
+
 interface Tween {
   fromTarget: THREE.Vector3; toTarget: THREE.Vector3; fromPos: THREE.Vector3; toPos: THREE.Vector3; t: number;
   seconds: number;
@@ -214,7 +217,10 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
     controls.update();
     invalidate();
     tell(controls, 'home');
+    // A press that moves nothing (a click) leaves the camera as it was; a glide it held up goes on.
+    let before: { moved: boolean; glide: Tween | null; target: THREE.Vector3; position: THREE.Vector3 } | null = null;
     const start = () => {
+      if (!dragging.current) before = { moved: userMoved.current, glide: tween.current, target: controls.target.clone(), position: camera.position.clone() };
       dragging.current = true;
       userMoved.current = true;
       tween.current = null;
@@ -223,7 +229,10 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
     };
     const end = () => {
       dragging.current = false;
-      tell(controls, 'free');
+      if (before && before.target.distanceTo(controls.target) < STILL && before.position.distanceTo(camera.position) < STILL) {
+        userMoved.current = before.moved;
+        tween.current ??= before.glide;
+      } else tell(controls, 'free');
       invalidate();
     };
     const change = () => invalidate();
@@ -299,7 +308,7 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
       const view = zoneView(move.bounds, { aspect: (size.width - inset) / h, fovDeg: camera.fov, range, coverTop: top / h });
       if (!view) return;
       const target = inRoom(new THREE.Vector3(view.target.x, view.target.y, view.target.z).add(sideShift(view.distance, inset / 2)));
-      moveTo(controls, target, target.clone().addScaledVector(DEFAULT_DIR, view.distance), move.zone);
+      moveTo(controls, target, target.clone().addScaledVector(DEFAULT_DIR, view.distance), move.focus ?? move.zone);
       return;
     }
     const offset = fromPos.clone().sub(fromTarget);

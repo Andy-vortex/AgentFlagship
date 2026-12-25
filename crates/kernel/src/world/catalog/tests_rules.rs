@@ -32,14 +32,14 @@ fn join_problems(problems: Vec<String>) -> String {
 
 fn gear_item() -> Value {
     serde_json::json!({
-        "id": "gear.chair.cushion",
+        "id": "gear.chair.sample",
         "category": "gear",
         "name": "工学坐垫",
         "price": 120,
         "payer": "member",
         "slot": "chair",
         "stackable": false,
-        "assetKey": "chair.cushion.default"
+        "assetKey": "chair.sample.default"
     })
 }
 
@@ -58,31 +58,34 @@ fn facility_item() -> Value {
 
 fn pet_item() -> Value {
     serde_json::json!({
-        "id": "pet.cat-orange",
+        "id": "pet.hamster",
         "category": "pet",
-        "name": "橘猫",
+        "name": "仓鼠",
         "price": 1200,
         "payer": "treasury",
         "stackable": false,
         "requires": ["facility.tea-corner"],
-        "assetKey": "pet.cat-orange.default"
+        "assetKey": "pet.hamster.default"
     })
 }
 
 #[test]
-fn the_2027_1_items_pass_the_new_rules_unchanged() {
+fn the_2027_2_items_use_the_new_fields_where_they_belong() {
     let loaded_catalog = load().unwrap();
     assert!(check(loaded_catalog).is_empty());
-    assert_eq!(loaded_catalog.items.len(), 72);
     assert!(loaded_catalog.sets.is_none());
     for item in &loaded_catalog.items {
-        assert!(
-            item.availability.is_none() && item.sets.is_none() && item.reward.is_none() && item.decorative.is_none() && item.zone.is_none()
-        );
+        assert!(item.availability.is_none() && item.sets.is_none() && item.decorative.is_none());
+        assert_eq!(item.zone.is_some(), item.category == Category::Furniture, "{}", item.id);
     }
-    for cat in [Category::Gear, Category::Facility, Category::Pet] {
-        assert_eq!(loaded_catalog.items.iter().filter(|i| i.category == cat).count(), 0);
+    for (cat, count) in EXPECTED_COUNTS {
+        assert_eq!(loaded_catalog.items.iter().filter(|i| i.category == cat).count(), count);
     }
+    // The facilities (block U10): each needs the expansion whose floor it stands on.
+    let facilities: Vec<_> = loaded_catalog.items.iter().filter(|i| i.category == Category::Facility).collect();
+    assert!(facilities.iter().all(|i| i.requires.as_ref().is_some_and(|r| r.len() == 1 && r[0].starts_with("room."))));
+    let rewards: Vec<&str> = loaded_catalog.items.iter().filter(|i| i.is_reward()).map(|i| i.id.as_str()).collect();
+    assert_eq!(rewards, ["apparel.desk.trophy-100", "furniture.opening-plaque", "furniture.golden-sign", "furniture.statue-1000"]);
     assert_eq!(serde_json::to_value(builtin()).unwrap(), source_value());
     assert_eq!(serde_json::to_string(catalog()).unwrap(), serde_json::to_string(&source_value()).unwrap());
 }
@@ -161,14 +164,14 @@ fn slots_for_apparel_and_gear() {
 #[test]
 fn decor_can_use_the_window() {
     let sea = serde_json::json!({
-        "id": "decor.window.sea",
+        "id": "decor.window.lake",
         "category": "decor",
-        "name": "海景窗",
+        "name": "湖景窗",
         "price": 600,
         "payer": "treasury",
         "decorSlot": "window",
         "stackable": false,
-        "assetKey": "decor.window.sea"
+        "assetKey": "decor.window.lake"
     });
     assert_eq!(with_items(vec![sea], None), Vec::<String>::new());
     assert_refused(&broken(|v| at(v, "decor.floor.wood")["decorSlot"] = "door".into()), "does not match WorldCatalog");
@@ -216,15 +219,15 @@ fn availability_is_a_season_of_month_days() {
 #[test]
 fn a_reward_item_is_shown_but_never_sold() {
     let trophy = serde_json::json!({
-        "id": "apparel.desk.trophy-100",
+        "id": "apparel.desk.trophy-200",
         "category": "apparel",
-        "name": "百次交付奖杯",
+        "name": "二百单奖杯",
         "price": 300,
         "payer": "member",
         "slot": "desk",
         "stackable": false,
         "reward": true,
-        "assetKey": "desk.trophy.hundred"
+        "assetKey": "desk.trophy.two-hundred"
     });
     assert_eq!(with_items(vec![trophy.clone()], None), Vec::<String>::new());
     let parsed: Item = serde_json::from_value(trophy.clone()).unwrap();
@@ -290,6 +293,10 @@ fn decorative_and_zone_belong_to_furniture() {
     );
     assert_refused(&broken(|v| at(v, "furniture.radio")["decorative"] = false.into()), "decorative is written only when true");
     assert_refused(&broken(|v| at(v, "decor.wall.mint")["zone"] = "decor".into()), "zone is only for furniture");
+    assert_refused(
+        &broken(|v| at(v, "furniture.radio").as_object_mut().unwrap().remove("zone").map(|_| ()).unwrap()),
+        "furniture needs a zone",
+    );
     assert_refused(&broken(|v| at(v, "furniture.radio")["zone"] = "attic".into()), "does not match WorldCatalog");
 }
 

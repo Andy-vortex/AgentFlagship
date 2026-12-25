@@ -230,6 +230,9 @@ pub(super) fn check_with_counts(catalog: &Catalog, counts: &[(Category, usize)])
         if item.zone.is_some() && item.category != Category::Furniture {
             problem("zone is only for furniture".into());
         }
+        if item.zone.is_none() && item.category == Category::Furniture {
+            problem("furniture needs a zone".into());
+        }
         if let Some(item_sets) = &item.sets {
             if item_sets.is_empty() {
                 problem("sets is empty; leave it out instead".into());

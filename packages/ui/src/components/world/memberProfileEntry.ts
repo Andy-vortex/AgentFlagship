@@ -7,23 +7,28 @@ import { useOfficeStore } from '../../store/useOfficeStore';
 import { useWorldStore } from '../../world/store.ts';
 import { canEditProfile, profileCommands, withWorldNames, type ProfileCommand } from './memberProfileForm.ts';
 
+/** 资料 (the form), 成长 (what the member earned), 职位 (what the user made them; only with an organization). */
+export type ProfileTab = 'form' | 'growth' | 'position';
+
 interface ProfilePanelState {
   agentId: string | null;
+  /** The page the panel opens on. */
+  tab: ProfileTab;
   opener: HTMLElement | null;
   /** Asked when the panel closes if the opener is gone (the 3D card closed meanwhile). */
   fallback: (() => HTMLElement | null) | null;
 }
 
-export const useProfilePanel = create<ProfilePanelState>(() => ({ agentId: null, opener: null, fallback: null }));
+export const useProfilePanel = create<ProfilePanelState>(() => ({ agentId: null, tab: 'form', opener: null, fallback: null }));
 
 /**
  * Open the panel for a member. `opener` gets focus back on close; when left out, the focused element
  * right now is taken (a button that was just clicked or pressed). `fallback` names a sure place for when
  * the opener is gone by then. The panel (components/Dialog.tsx) moves focus back itself.
  */
-export function openMemberProfile(agentId: string, opener?: HTMLElement | null, fallback?: () => HTMLElement | null): void {
+export function openMemberProfile(agentId: string, opener?: HTMLElement | null, fallback?: () => HTMLElement | null, tab: ProfileTab = 'form'): void {
   const focused = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  useProfilePanel.setState({ agentId, opener: opener === undefined ? focused : opener, fallback: fallback ?? null });
+  useProfilePanel.setState({ agentId, tab, opener: opener === undefined ? focused : opener, fallback: fallback ?? null });
 }
 
 /** Close the panel; the Dialog it sits in hands focus back to the opener (or the fallback). */
@@ -82,13 +87,13 @@ export function useProfileEntry(agentId: string): {
  * member has a profile in it, the same rule as the roster and the rail), else undefined (the card hides the
  * button). The 3D view's stand-in team has no profiles, so its cards get none.
  */
-export function useProfileEditor(memberId: string | undefined): ((memberId: string) => void) | undefined {
+export function useProfileEditor(memberId: string | undefined): ((memberId: string, tab?: ProfileTab) => void) | undefined {
   const editable = useWorldStore((s) => memberId !== undefined && canEditProfile(s.status, s.members[memberId]));
   return editable ? editFromCard : undefined;
 }
 
-function editFromCard(memberId: string): void {
-  openMemberProfile(memberId, undefined, cardFallback(memberId));
+function editFromCard(memberId: string, tab?: ProfileTab): void {
+  openMemberProfile(memberId, undefined, cardFallback(memberId), tab);
 }
 
 /** The command palette's 「修改某某的资料」 entries (empty unless the world is loaded). */

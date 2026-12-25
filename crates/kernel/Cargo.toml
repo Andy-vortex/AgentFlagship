@@ -30,6 +30,8 @@ regex = "1.13.2"
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
 shell-words = "1.1.1"
 hyper = "1.13.1"
+# NFC of position and department names (org/model.rs); already in the lock file through `url`.
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 ignore = "0.4.35"
 # The syntax check of JavaScript and TypeScript deliveries (orchestrator/js_syntax.rs). Pinned: the
 # positions it reports follow this version's diagnostics.

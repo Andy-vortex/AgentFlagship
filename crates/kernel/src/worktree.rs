@@ -130,11 +130,36 @@ pub async fn git_with_env(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&
 }
 
 fn git_spec(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Spec {
+    #[cfg(test)]
+    started::note(cwd, args);
     let mut argv = vec!["-c", "core.fsmonitor=false"];
     argv.extend_from_slice(args);
     let mut env = vec![("GIT_TERMINAL_PROMPT".to_string(), Some("0".to_string()))];
     env.extend(vars.iter().map(|(name, value)| (name.to_string(), Some(value.to_string()))));
     process::git::spec(argv, Env::Worker(env)).cwd(cwd).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES))
+}
+
+/// The git commands a test's own task starts, in order.
+#[cfg(test)]
+pub(crate) mod started {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    pub(crate) type Started = Vec<(PathBuf, Vec<String>)>;
+
+    thread_local!(static LOG: RefCell<Option<Started>> = const { RefCell::new(None) });
+
+    pub(super) fn note(cwd: &Path, args: &[&str]) {
+        let command = || (cwd.to_path_buf(), args.iter().map(|a| a.to_string()).collect());
+        LOG.with_borrow_mut(|log| log.iter_mut().for_each(|l| l.push(command())));
+    }
+
+    /// What `work` answers and the commands it started. Awaited by the test itself, it stays on one thread.
+    pub(crate) async fn during<T>(work: impl Future<Output = T>) -> (T, Started) {
+        LOG.set(Some(vec![]));
+        let answer = work.await;
+        (answer, LOG.take().unwrap_or_default())
+    }
 }
 
 async fn run_git(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Git {

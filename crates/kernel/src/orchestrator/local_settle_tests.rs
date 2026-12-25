@@ -11,27 +11,27 @@ use super::{recovery_ops, runs};
 use crate::local::work;
 use crate::local::writeback::{CrashPoint, TestHooks};
 
-fn cut(point: CrashPoint) -> TestHooks {
+pub(crate) fn cut(point: CrashPoint) -> TestHooks {
     TestHooks { crash: Some(point), ..Default::default() }
 }
 
 /// Every file is held by another program, for as long as this lasts.
-fn held() -> TestHooks {
+pub(crate) fn held() -> TestHooks {
     TestHooks { fail_attempt: Some(Arc::new(|_, _| Some(std::io::Error::other("held")))), ..Default::default() }
 }
 
 impl Fixture {
-    async fn store(&self, change: impl Fn(&mut Value)) {
+    pub(crate) async fn store(&self, change: impl Fn(&mut Value)) {
         let mut run = self.run(RUN).await.unwrap();
         change(&mut run);
         self.state.db.call(move |conn| runs::save_run(conn, RUN, &run)).await.unwrap();
     }
 
-    fn open_journals(&self) -> usize {
+    pub(crate) fn open_journals(&self) -> usize {
         std::fs::read_dir(self.mirror.parent().unwrap().join("journal")).map_or(0, |entries| entries.count())
     }
 
-    async fn said(&self, what: &str) -> bool {
+    pub(crate) async fn said(&self, what: &str) -> bool {
         let sid = self.session.clone();
         let all = self.state.db.call(move |conn| crate::repo::list_messages(conn, &sid)).await.unwrap();
         all.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains(what)))
@@ -200,7 +200,7 @@ async fn a_cancelled_run_that_was_written_in_full_is_told_and_can_be_undone() {
     f.finished().await;
 }
 
-// Cancelled while the kernel goes on writing: the words lead to the undo, not to the recovery list.
+// Stopped while the kernel goes on writing: it is in the folder, so it does not count as cancelled.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_cancelled_while_it_is_written_says_so() {
     let f = Fixture::new("l6-cancelled-live").await;
@@ -224,13 +224,15 @@ async fn a_run_cancelled_while_it_is_written_says_so() {
     let stop = ctl.clone();
     f.faults(TestHooks {
         before_place: Some(Arc::new(move |_, _| {
+            stop.stops.stop();
             let _ = stop.abort.send(true);
         })),
         ..Default::default()
     });
     let (phase, told) = super::batch_review::write_back(&f.state, &mut run, &candidate).await;
     assert_eq!(phase, "PUBLISHED", "{told}");
-    assert!(told.contains("这一轮已经取消") && told.contains("撤销这次写回") && !told.contains("恢复区"), "{told}");
+    assert!(told.contains("来不及中止") && told.contains("撤销这次写回") && !told.contains("已经取消"), "{told}");
+    assert!(run.snapshot(phase, None).get("cancelled").is_none() && !ctl.stops.stopped());
     f.faults(TestHooks::default());
     candidate.close(false).await.unwrap();
     let id = run.run_id.clone();

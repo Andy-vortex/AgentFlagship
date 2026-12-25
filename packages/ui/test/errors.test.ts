@@ -24,6 +24,12 @@ const KERNEL_CODES: Array<[string, number, string]> = [
   ['API_KEY_REQUIRED', 400, '请先填写 API Key'], ['DELIVERY_CONFLICT', 409, '候选提交已变化，请重新核对'],
   ['RECOVERY_CONFLICT', 409, '请重新核对现场'],
   ['GIT_NOT_RESPONDING', 409, 'git 没有及时回应，这次没有开始，你的文件夹没有改动，请再试一次'],
+  ['ALREADY_MERGED', 409, '已经合入，来不及中止。'], ['TASK_NOT_STOPPABLE', 409, '这个任务已经做完，这一轮也结束了，没有可以中止的。'],
+  ['LOCAL_PROJECT_NOT_FOUND', 404, '没有这个本地文件夹项目'], ['LOCAL_PROJECT_EXISTS', 409, '这个文件夹已经登记过了'],
+  ['LOCAL_PROJECT_BUSY', 409, '这个文件夹正在导入或刷新，等它做完或先取消'], ['LOCAL_PROJECT_ASK_GONE', 409, '这个确认已经用过或过期了，请重新导入'],
+  ['LOCAL_PROJECT_IN_USE', 409, '这个文件夹正在派工或规划，或者还有一轮任务没结束。请等它结束或取消后再试，你的文件夹没有动过'],
+  ['LOCAL_PROJECT_DELETE_FAILED', 409, '内部副本没有删干净，请再删一次'], ['LOCAL_FOLDER_IS_GIT', 409, '这个文件夹在一个 Git 仓库里，请按 Git 项目打开'],
+  ['GIT_MISSING', 409, '需要先安装 Git（2.31 或更新）才能导入本地文件夹'], ['INVALID_LOCAL_PROJECT', 400, '找不到这个文件夹'],
   // The INVALID_* / MISSING_* family: the kernel's own sentence is the reason.
   ['INVALID_PROVIDER', 400, '服务商名称与 Base URL 不能为空'], ['MISSING_PATH', 400, '缺少文件路径参数 path'],
   ['INVALID_EXTERNAL_SOURCE_CONSENT', 400, '请说明是否同意'], ['INVALID_WORKSPACE_COMMAND_DECISION', 400, '请选择执行或不执行'],
@@ -66,6 +72,15 @@ test('errors: a Git that did not answer is not told as a missing one', () => {
   assert.doesNotMatch(silent.headline + silent.hint, /安装/);
   const missing = describeFailure('createSession', kernelHttpError(409, { error: 'x', code: 'GIT_MISSING' }, ''));
   assert.match(missing.headline + missing.hint, /没有可用的 Git.*安装/);
+});
+
+test('errors: a stop that came too late is told in the words of the answer', () => {
+  const late = describeFailure('stopAll', kernelHttpError(409, { error: '已经合入，来不及中止。其他还在进行的事已经停下。', code: 'ALREADY_MERGED' }, ''));
+  assert.equal(late.headline, '停止全部任务失败：已经合入，来不及中止。其他还在进行的事已经停下。');
+  assert.equal(late.hint, '交付回执里有这一轮的结果。');
+  const handedIn = describeFailure('intervene', kernelHttpError(409, { error: '这个任务已经做完、交回来了，不能再单独中止。要停下整轮，请用“全部停止”。', code: 'TASK_NOT_STOPPABLE' }, ''));
+  assert.equal(handedIn.headline, '操作任务失败：这个任务已经做完、交回来了，不能再单独中止。要停下整轮，请用“全部停止”。');
+  assert.doesNotMatch(handedIn.headline + handedIn.hint + late.hint, /内核|runtime|409/);
 });
 
 test('errors: an unknown code falls back to copy by status and keeps the original text', () => {
@@ -158,11 +173,20 @@ test('errors: every error code the kernel source can send is in the copy table',
     /ApiError::bad_request\([^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*\)/g,
     /too_large\([^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*\)/g,
     /code:\s*Some\("([A-Z][A-Z0-9_]+)"/g,
+    // Forms that carry the code as a plain string: the body reader, the module-local `conflict` helpers
+    // (world/layout.rs, world/purchase.rs), a refusal tuple `Err((400, "…", "CODE"))` and an answer
+    // body written out as `json!({ "error": …, "code": "CODE" })`.
+    /parse_json(?:::<[^>]*>)?\([^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*\)/g,
+    /\bconflict\([^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*,?\s*\)/g,
+    /Err\(\(\s*\d{3}\s*,[^;]*?,\s*"([A-Z][A-Z0-9_]+)"\s*,?\s*\)\)/g,
+    /"code":\s*"([A-Z][A-Z0-9_]+)"/g,
   ];
   // Codes that cannot reach the UI:
   // - SYMBOL_NOT_FOUND: only returned by GET /api/repo/symbol/body (crates/kernel/src/code_index/routes.rs:183),
   //   which is used by the MCP tool `read_symbol_body` and never called from packages/ui/src.
-  const unreachableInUi = new Set(['SYMBOL_NOT_FOUND']);
+  // - NOT_FOUND: the answer to an `/api/` path no route matches (crates/kernel/src/server.rs); the UI only
+  //   calls routes of the contract, and a kernel that lacks one is covered by the copy for status 404.
+  const unreachableInUi = new Set(['SYMBOL_NOT_FOUND', 'NOT_FOUND']);
   for (const file of files) {
     const text = readFileSync(file, 'utf8');
     for (const pattern of patterns) {
@@ -172,8 +196,21 @@ test('errors: every error code the kernel source can send is in the copy table',
     }
   }
   assert.ok(codes.size >= 20, 'found ' + codes.size + ' codes; the scan patterns are out of date');
+  // One code of each form above, so that a pattern that stops matching is noticed.
+  for (const code of ['INVALID_MEMORY_PATCH', 'ITEM_RETIRED', 'INVALID_MANUAL_FALLBACK', 'ORG_NOT_READY']) {
+    assert.ok(codes.has(code), code + ' was not found; its scan pattern is out of date');
+  }
   for (const code of codes) {
     const ui = describeFailure('createSession', kernelHttpError(400, { error: 'x', code }, ''));
     assert.ok(ui.known, code + ' is sent by the kernel but has no copy in api/errors.ts');
+  }
+});
+
+test('errors: a refusal by a position says which limit stopped whom and where to change it', () => {
+  const said = '“小码”的职位“员工”不接受用 @ 直接派活。';
+  for (const code of ['SUPERVISOR_NOT_PERMITTED', 'ORG_NO_WORKERS', 'ORG_ASSIGNMENT_REFUSED']) {
+    const ui = describeFailure('createSession', kernelHttpError(409, { error: said, code }, ''));
+    assert.ok(ui.known && ui.headline.includes(said), ui.headline);
+    assert.match(ui.hint ?? '', /设置 → 团队 → 组织架构/);
   }
 });

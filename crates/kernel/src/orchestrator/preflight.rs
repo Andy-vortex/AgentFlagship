@@ -598,4 +598,20 @@ mod tests {
             assert!(told.contains(step) && told.contains("检查没有运行，请重试"), "{step}: {told}");
         }
     }
+
+    /// See `in_git_hook`: the exact list has no git variable of the kernel's environment.
+    #[tokio::test]
+    async fn an_offline_install_does_not_get_the_git_variables_of_a_hook() {
+        let Some(probe) = crate::process::git::tests::in_git_hook(concat!(
+            module_path!(),
+            "::an_offline_install_does_not_get_the_git_variables_of_a_hook"
+        ))
+        .await
+        else {
+            return;
+        };
+        let spec = Spec::new(probe.cli(), Vec::<String>::new()).cwd(probe.own()).env(Env::Exact(prepare_env(&probe.own())));
+        assert!(process::run(spec).await.unwrap().success());
+        probe.check(&probe.own(), false);
+    }
 }

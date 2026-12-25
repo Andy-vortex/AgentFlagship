@@ -6,7 +6,7 @@
 // entries fetched again after a reconnect are never announced there, so they never toast.
 // Same look as the app's other toast (UndoDeleteToast); no movement, so nothing changes with reduced motion.
 // Both sit in one stack, bottom right by default, moved off open panels, dialogs and the message box
-// (useToastPlace). The banner goes by itself after MILESTONE_SHOW_MS (not while hovered or focused); its
+// (useToastPlace). The banner goes by itself after MILESTONE_SHOW_MS on a visible page (not while hovered or focused); its
 // sentence stays in the screen readers' status region.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useToastPlace } from './useToastPlace.ts';
@@ -29,6 +29,7 @@ import {
   nextPayrollTick,
   payItems,
   visibleBatches,
+  whileVisible,
   liveText,
   MILESTONE_SAY_MS,
   MILESTONE_SHOW_MS,
@@ -139,7 +140,7 @@ export const PayrollToasts: React.FC = () => {
 
   const banner = tellCompany(company, rewards);
 
-  // The banner goes by itself; never while the pointer or the keyboard is on it.
+  // The banner goes by itself, counting only the time the page can be seen; never while the pointer or the keyboard is on it.
   useEffect(() => {
     const el = bannerRef.current;
     if (!banner || !el) return;
@@ -151,8 +152,7 @@ export const PayrollToasts: React.FC = () => {
   }, [banner]);
   useEffect(() => {
     if (!banner || bannerHeld) return;
-    const id = window.setTimeout(() => setCompany([]), MILESTONE_SHOW_MS);
-    return () => window.clearTimeout(id);
+    return whileVisible(MILESTONE_SHOW_MS, () => setCompany([]), document);
   }, [banner, bannerHeld]);
 
   const showing = available && (batches.length > 0 || badges.length > 0 || !!banner);

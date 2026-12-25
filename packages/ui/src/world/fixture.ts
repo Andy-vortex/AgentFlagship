@@ -24,13 +24,14 @@ import type {
   WorldLayout,
   WorldMemberProfile,
   WorldMilestone,
+  WorldMilestoneRef,
   WorldProfile,
   WorldServerEvent,
   WorldSnapshot,
 } from '@agent-office/shared';
 // world.ts has no imports of its own, so node can load `@agent-office/shared/world` directly.
 import { DECOR_SLOTS, EQUIPMENT_SLOTS as SLOTS, MAX_FURNITURE_PLACEMENTS, MILESTONES, TONE_PRESETS as TONES, WORLD_ROUTES } from '@agent-office/shared/world';
-import { cleanText } from './model.ts';
+import { cleanText, mergeSeen, milestoneKey } from './model.ts';
 
 export const FIXTURE_CATALOG: WorldCatalog = {
   version: 'fixture.1',
@@ -178,6 +179,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
   const decor = new Map<DecorSlot, EquippedItem>();
   let layoutRevision = 0;
   const milestones: WorldMilestone[] = [];
+  let milestonesSeen: WorldMilestoneRef[] | null = null;
   const joinedAt = new Map<string, number>(); // when a member's profile was first stored
 
   const catalog = options.catalog ?? FIXTURE_CATALOG;
@@ -202,7 +204,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
 
   function defaultProfile(agentId: string): WorldMemberProfile {
     return {
-      agentId, displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '',
+      agentId, displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '', pinnedBadge: null, habit: '',
       equipment: {}, revision: 0, updatedAt: null, known: true,
     };
   }
@@ -243,7 +245,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       ledgerHead: ledger.length ? ledger[ledger.length - 1].id : 0,
       layout: layout(),
       quarantined: options.quarantined ?? 0,
-      milestones: clone(milestones), memberStats: memberStats(),
+      milestones: clone(milestones), memberStats: memberStats(), milestonesSeen: clone(milestonesSeen),
     };
   }
 
@@ -416,6 +418,18 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
       if (text === null) return fail(400, 'INVALID_MEMBER_PROFILE', '口头禅最多 20 字，单行');
       next.catchphrase = text;
     }
+    if (body.pinnedBadge !== undefined) {
+      const badge = body.pinnedBadge;
+      if (badge !== null && !milestones.some((m) => m.id === badge && m.agentId === agentId)) {
+        return fail(400, 'INVALID_MEMBER_PROFILE', '这枚徽章还没有拿到');
+      }
+      next.pinnedBadge = badge;
+    }
+    if (body.habit !== undefined) {
+      const text = cleanText(body.habit, 'habit');
+      if (text === null) return fail(400, 'INVALID_MEMBER_PROFILE', '小习惯最多 20 字，单行');
+      next.habit = text;
+    }
     if (!memberExists(agentId)) return fail(404, 'MEMBER_NOT_FOUND', '没有这个成员');
     const stored = profiles.get(agentId) ?? defaultProfile(agentId);
     if (body.revision !== undefined && body.revision !== stored.revision) {
@@ -428,6 +442,14 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     const member = profileOf(agentId);
     emit({ type: 'MEMBER_PROFILE_UPDATED', member: clone(member) });
     return { status: 200, body: { member } };
+  }
+
+  /** As the kernel (world/milestones.rs mark_seen): only what was reached, and never less than before. */
+  function markSeen(body: Record<string, unknown>): Answer {
+    if (!Array.isArray(body.milestones)) return fail(400, 'INVALID_MILESTONES_SEEN', '缺少看过的里程碑');
+    const named = mergeSeen(milestonesSeen, body.milestones as WorldMilestoneRef[]).map(milestoneKey);
+    milestonesSeen = milestones.filter((m) => named.includes(milestoneKey(m))).map(({ id, agentId }) => ({ id, agentId }));
+    return { status: 200, body: { milestonesSeen: clone(milestonesSeen) } };
   }
 
   // Equipping or emptying a slot bumps the revision when the equipment really changes (world.ts);
@@ -629,6 +651,7 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
           case 'putAwayFurniture': return putAway(params.ownedId);
           case 'chooseDecor': return chooseDecor(params.slot, body);
           case 'clearDecor': return clearDecor(params.slot);
+          case 'markMilestonesSeen': return markSeen(body);
         }
       };
       return { name, run };
