@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
-  approveNextPlan, assertDescendantDead, GOAL, grantTestCommand, identityOf, kernelLogTail, policyFor, requestPlan, spawnedCalls, startFlowKernel, task, until, waitForDelivery,
-  waitForProcessGone, type FlowKernel,
+  approveNextPlan, assertDescendantDead, GOAL, grantTestCommand, identityOf, kernelLogTail, onlyMembers, policyFor, requestPlan, spawnedCalls, startFlowKernel, task, until,
+  waitForDelivery, waitForProcessGone, withFlowDiagnostics, WORKER, type FlowKernel,
 } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 
@@ -125,7 +125,9 @@ describe('pausing a worker', () => {
   // paused and resumed, its run merged, a scheduled task posted. The pause ends with the request for this very worker only.
   it('a paused worker stays so while another card is approved, given back, merged, and a scheduled task runs', { timeout: 300_000 }, async t => {
     const goesOn = other(t);
+    // The member that is paused is busy: another one has to be there for the other card.
     const k = await startFlowKernel(t, {
+      scriptedClis: ['opencode'], prepare: ({ bin }) => onlyMembers(bin, [WORKER, 'opencode']),
       script: { plan: { tasks: [task('first', 'src/first.ts')] }, workers: [{ match: '[执行单] first ', write: { 'src/first.ts': 'export const first = 1;\n' } }] },
     });
     const ev: EventSocket<any> = await k.ws<any>();
@@ -135,8 +137,9 @@ describe('pausing a worker', () => {
     const halted = { match: '[执行单] halted ', spawn: [{ name: 'beside', kind: 'same-group' as const, writeEveryMs: 50 }], hang: true };
     k.setScript({ plan: { tasks: [task('halted', 'src/halted.ts')] }, workers: [halted] });
     const act = (id: string, action: string, input?: string) => k.api<any>('POST /api/threads/{id}/intervene', { params: { id }, body: { action, ...(input === undefined ? {} : { input }) } });
-    const hangs = (n: number) => until(() => k.calls().filter(c => c.event === 'hang').length >= n, `worker ${n} waits` + kernelLogTail(k), 90_000);
-    const atWork = async (file: string) => (await ev.waitFor('THREAD_UPDATED', e => e.thread.title === '写入 ' + file && e.thread.status === 'RUNNING' && e.thread.memberRun, 60_000)).thread;
+    const hangs = (n: number) => withFlowDiagnostics(k, () => until(() => k.calls().filter(c => c.event === 'hang').length >= n, `worker ${n} waits`, 90_000));
+    const atWork = async (file: string, attempt = 1) => (await ev.waitFor('THREAD_UPDATED', e => e.thread.title === '写入 ' + file && e.thread.attempt >= attempt
+      && e.thread.status === 'RUNNING' && e.thread.memberRun, 60_000)).thread;
 
     await approveNextPlan(k, ev, sid);
     await hangs(1);
@@ -160,7 +163,7 @@ describe('pausing a worker', () => {
     const made = await k.api<any>('POST /api/sessions', { body: { title: '另一张卡', workspacePath: k.workspace } });
     const beside: string = made.body.session.session.id;
     k.setScript({
-      plan: { tasks: [task('again', 'src/again.ts')] },
+      plan: { tasks: [task('again', 'src/again.ts', { agentId: 'opencode' })] },
       review: { verdicts: ['NEEDS_REWORK', 'PASS'] },
       workers: [halted, {
         match: '[执行单] again ',
@@ -171,8 +174,8 @@ describe('pausing a worker', () => {
     await stands('another card was approved');
     // Given back by the review: the task has a new worker, which is not paused, and can be.
     await hangs(2);
-    const anew = await atWork('src/again.ts');
-    assert.ok(!anew.paused && anew.attempt > 1, JSON.stringify(anew));
+    const anew = await atWork('src/again.ts', 2);
+    assert.ok(!anew.paused, JSON.stringify(anew));
     await stands('another task was given back');
     assert.equal((await act(anew.id, 'pause')).body.thread.paused, true);
     await stands('another member was paused');
