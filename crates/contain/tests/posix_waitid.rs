@@ -14,6 +14,9 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod support;
+use support::unix::Ends;
+
 /// `(si_pid, si_code, si_status)` of an exited child, without reaping it; `None` if not exited yet.
 fn peek_exit(pid: libc::pid_t, block: bool) -> io::Result<Option<(libc::pid_t, i32, i32)>> {
     // SAFETY: an all-zero siginfo_t is valid output storage.
@@ -97,6 +100,7 @@ fn a_pinned_leader_keeps_killpg_reaching_its_group_until_it_is_reaped() {
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let sleeper: libc::pid_t = line.trim().parse().unwrap();
+    let _ends = Ends::of(sleeper as u32);
 
     let seen = peek_exit(leader, true).unwrap().unwrap();
     assert_eq!((seen.0, seen.2), (leader, 5));
