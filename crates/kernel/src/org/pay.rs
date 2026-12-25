@@ -1,4 +1,11 @@
-//! The salary multipliers an import would change. Each is listed on its own by the check, and only
+//! Whose salary multiplier a write may change. A stored position keeps its own unless the user said yes
+//! to that row, whichever way the write comes: `PUT /api/org` names the rows with what they were and
+//! become (`confirmed`), an import names them after its check (`rows`, `settle`).
+//!
+//! A stored position is the one of the same id. One whose id is gone is the new one of its name, if
+//! there is one (`rekeyed`): deleting a position and adding it again changes no salary unseen.
+//!
+//! An import: each multiplier it would change is listed on its own by the check, and only
 //! those the user accepted by name change: the import names their rows, and every other row keeps
 //! the multiplier it has now, whatever the file says, while the rest of the file is stored.
 //!
@@ -6,12 +13,12 @@
 //! it by not moving: unless accepted, a move to another multiplier leaves the member where it is, on
 //! a position the file does not have too if need be. New positions and members start at the usual one.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::model::{Draft, Limits, Member, Position, Problem};
+use super::model::{self, Draft, Limits, Member, Position, Problem};
 use super::transfer;
 
 /// `ORG_LIMITS.payMultiplierPct.default`: of a new position, and of a member without a position.
@@ -39,6 +46,59 @@ fn position<'a>(org: &'a Draft, id: Option<&str>) -> Option<&'a Position> {
 /// The multiplier of position `id`: the usual one for none, and for one that `org` does not have.
 fn pct(org: &Draft, id: Option<&str>) -> i64 {
     position(org, id).map_or(USUAL_PCT, |p| p.pay_multiplier_pct)
+}
+
+/// `old` with the ids `new` uses: a position that is gone by its id but came back as a new one of the
+/// same name has the new id here, also for its members. Everything below compares by id after this.
+fn rekeyed(old: &Draft, new: &Draft) -> Draft {
+    let added: Vec<&Position> = new.positions.iter().filter(|p| position(old, Some(&p.id)).is_none()).collect();
+    let again: HashMap<String, String> = old
+        .positions
+        .iter()
+        .filter(|p| position(new, Some(&p.id)).is_none())
+        .filter_map(|p| added.iter().find(|n| model::same_name(&n.name, &p.name)).map(|n| (p.id.clone(), n.id.clone())))
+        .collect();
+    let mut old = old.clone();
+    let ids = old.positions.iter_mut().map(|p| &mut p.id).chain(old.members.iter_mut().filter_map(|m| m.position_id.as_mut()));
+    for id in ids {
+        if let Some(new) = again.get(id) {
+            id.clone_from(new);
+        }
+    }
+    old
+}
+
+/// `OrgPayConfirmation`: a stored position whose multiplier the user agreed to change, from what they
+/// saw to what they want. `position_id` is the id in the request.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Confirmation {
+    pub position_id: String,
+    pub from: i64,
+    pub to: i64,
+}
+
+/// The guard of `PUT /api/org`: `said` must be exactly the stored positions whose multiplier `new`
+/// changes, each with the multiplier stored now and the one it gets. Otherwise the refusal lists them
+/// as they really are (`OrgPayDifference`). A position that is new may have any multiplier.
+pub fn confirmed(old: &Draft, new: &Draft, said: &[Confirmation]) -> Result<(), Vec<Value>> {
+    let old = rekeyed(old, new);
+    let real: Vec<(&Position, i64)> = new
+        .positions
+        .iter()
+        .filter_map(|p| position(&old, Some(&p.id)).map(|now| (p, now.pay_multiplier_pct)))
+        .filter(|(p, stored)| p.pay_multiplier_pct != *stored)
+        .collect();
+    let covered = |(p, stored): &(&Position, i64)| {
+        said.iter().any(|row| row.position_id == p.id && row.from == *stored && row.to == p.pay_multiplier_pct)
+    };
+    if said.len() == real.len() && real.iter().all(covered) {
+        return Ok(());
+    }
+    Err(real
+        .iter()
+        .map(|(p, stored)| json!({ "positionId": p.id, "name": p.name, "stored": stored, "requested": p.pay_multiplier_pct }))
+        .collect())
 }
 
 /// A member whose position is another one in the file. No row is the same as no position.
@@ -77,7 +137,8 @@ pub struct Change {
 
 /// Every row whose multiplier importing `file` can change. A member is among them also when only the
 /// answer about its new position decides whether it does.
-pub fn rows(old: &Draft, file: &Draft) -> Vec<Change> {
+pub fn rows(stored: &Draft, file: &Draft) -> Vec<Change> {
+    let old = &rekeyed(stored, file);
     let leaving: HashSet<&str> = moves(old, file).iter().map(|m| m.agent_id).collect();
     let positions = file.positions.iter().filter_map(|p| {
         let before = pct(old, Some(&p.id));
@@ -102,7 +163,7 @@ pub fn rows(old: &Draft, file: &Draft) -> Vec<Change> {
                 row: Row { subject: Subject::Member, id: m.agent_id.into() },
                 json: json!({
                     "subject": "member", "change": m.change, "id": m.agent_id, "before": before, "after": after,
-                    "from": place(old, m.from), "to": place(file, m.to), "wider": transfer::moves_up(old, file, m.agent_id)
+                    "from": place(old, m.from), "to": place(file, m.to), "wider": transfer::moves_up(stored, file, m.agent_id)
                 }),
             }
         })
@@ -132,6 +193,7 @@ pub fn take_out(mut changes: Vec<Value>, rows: &[Change]) -> Vec<Value> {
 /// What importing `file` stores when only the rows in `accepted` may change their multiplier. A row
 /// that is not among `rows`, or named twice, is refused: the user cannot have seen and ticked it.
 pub fn settle(old: &Draft, file: Draft, accepted: &[Row]) -> Result<Draft, Problem> {
+    let old = &rekeyed(old, &file);
     let known: HashSet<Row> = rows(old, &file).into_iter().map(|change| change.row).collect();
     let mut yes = HashSet::new();
     for (i, row) in accepted.iter().enumerate() {

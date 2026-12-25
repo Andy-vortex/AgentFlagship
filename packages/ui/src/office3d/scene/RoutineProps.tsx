@@ -3,24 +3,20 @@
 // (scene/Accessories.tsx) goes first. One draw call per thing, no shadow, no new kind of material.
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import * as THREE from 'three';
+import type * as THREE from 'three';
 import type { HabitId } from '../logic/habits.ts';
 import type { DeskPlace } from '../logic/layout.ts';
 import { easeInOutSine } from '../logic/motion.ts';
 import type { RoutineProp } from '../logic/routine.ts';
 import { mergeParts } from './accessoryShapes.ts';
 import { DESK_TOP } from './instancing.ts';
+import { wornMaterial } from './materials.ts';
 import type { ScenePerson } from './OfficeCanvas';
 import { nextGrip } from './personMotion';
 import { HAND_USE, HandProp, type HandUse } from './routineHand.ts';
 import { propParts, tokenParts } from './routineShapes.ts';
 import { useSceneRuntime } from './sceneContext';
 import { acquireGeometry, releaseGeometry } from './sharedGeometry.ts';
-
-/** The same settings as the things people wear (scene/dress.ts), so it is the same shader. */
-function propMaterial(): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.62, metalness: 0 });
-}
 
 function PropInHand({ id, prop, acting, material }: { id: string; prop: RoutineProp; acting: boolean; material: THREE.Material }) {
   const runtime = useSceneRuntime();
@@ -65,7 +61,7 @@ function PropInHand({ id, prop, acting, material }: { id: string; prop: RoutineP
 }
 
 export function RoutineProps({ people }: { people: readonly ScenePerson[] }) {
-  const material = useMemo(() => propMaterial(), []);
+  const material = useMemo(() => wornMaterial(), []);
   useEffect(() => () => material.dispose(), [material]);
   return <>{people.map(p => (p.prop ? <PropInHand key={p.id} id={p.id} prop={p.prop} acting={!!p.act} material={material} /> : null))}</>;
 }
@@ -85,10 +81,7 @@ export function HabitTokens({ desks, habits, evening }: { desks: readonly DeskPl
       });
       return parts.length > 0 ? mergeParts(parts) : null;
     };
-    const material = propMaterial();
-    const lit = propMaterial();
-    lit.emissive.set('#ffb95e');
-    return { body: merge('body'), glow: merge('glow'), material, lit };
+    return { body: merge('body'), glow: merge('glow'), material: wornMaterial(), lit: wornMaterial({ emissive: '#ffb95e' }) };
     // The desks are made anew with every state change; the things only when a desk or a habit is another one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);

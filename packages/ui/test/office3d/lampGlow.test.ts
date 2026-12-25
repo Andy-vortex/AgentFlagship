@@ -69,8 +69,10 @@ test('the room draws them by night only, with the two kinds of material the lamp
   const layer = read('DecorLayer.tsx');
   assert.match(layer, /return parts && lamps > 0 \? <LitLamps/);
   // One halo material for both, and the shining parts plain and opaque like the lamps' own: no new shader program.
-  assert.equal(layer.match(/<meshBasicMaterial vertexColors map=\{picture\}/g)?.length, 1);
+  assert.equal(layer.match(/lightMaterial\('added', picture\)/g)?.length, 1);
+  assert.equal(layer.match(/lightMaterial\('solid'\)/g)?.length, 1);
   assert.equal(layer.match(/<Halos /g)?.length, 2);
   const lit = layer.slice(layer.indexOf('function LitLamps'));
-  assert.deepEqual(lit.match(/<mesh[A-Z]\w+ [^>]*>/g), ['<meshBasicMaterial vertexColors color={[glow, glow, glow]} polygonOffset polygonOffsetFactor={-2} polygonOffsetUnits={-4} />']);
+  assert.match(lit, /<Bulbs geometry=\{parts\.glow\} lamps=\{lamps\} theme=\{theme\} over \/>/);
+  assert.match(layer, /over \? \{ polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 \} : null/);
 });
