@@ -219,9 +219,10 @@ def states(rows):
 
 def answered(page, url, path, since=0):
     """Returns once the page has the kernel's answer to a request for `path` it made after `since` (its own clock), with
-    the time of the answer. The kernel reads the project with Git for it: what the page gets to show it starts here."""
+    the time of the answer. The kernel reads the project with Git for it: what the page gets to show it starts here.
+    The limit counts from `since`, so a click made after it is inside, as with expect_response."""
     seen=page.evaluate("""([path,since,limit])=>new Promise(done=>{
-      const late=setTimeout(()=>done(null),limit);
+      const late=setTimeout(()=>done(null),since?Math.max(0,since+limit-performance.now()):limit);
       new PerformanceObserver((list,me)=>{
         const e=list.getEntries().find(e=>e.startTime>=since&&new RegExp(path).test(new URL(e.name).pathname));
         if(e){me.disconnect();clearTimeout(late);done([e.responseStatus,e.responseEnd]);}
@@ -258,7 +259,7 @@ def verify_relay(page, url, width):
     expect(card).to_contain_text('改派后仍需另行确认续做')
     now=page.evaluate('performance.now()')
     card.get_by_role('button',name='确认改派').click()
-    answered(page,url,LIST,answered(page,url,CONFIRM,now))
+    answered(page,url,CONFIRM,now)
     expect(card).to_contain_text(f'接手人 {worker2}')
     assert len(page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads'])==2
     card.get_by_role('button',name='继续剩余任务').click()
@@ -267,7 +268,7 @@ def verify_relay(page, url, width):
     now=page.evaluate('performance.now()')
     pressed=time.time()*1000
     card.get_by_role('button',name='确认继续').click()
-    answered(page,url,LIST,answered(page,url,CONFIRM,now))
+    answered(page,url,CONFIRM,now)
     expect(card).to_have_count(0)
     for _ in range(80):
         rows=page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']
