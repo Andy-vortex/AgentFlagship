@@ -3,7 +3,7 @@
 // numbers, for the run at work or an earlier one, and with nobody at work (src/components/injectionWords.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { describeFailure, kernelHttpError } from '../src/api/errors.ts';
+import { describeFailure, ERROR_COPY, kernelHttpError } from '../src/api/errors.ts';
 import { injectionWords as wordsOf, type Outcome } from '../src/components/injectionWords.ts';
 
 /** With the run at work as the kernel has told it: null for nobody. */
@@ -139,5 +139,15 @@ test('the page does not know what the member does now: nothing is said of the ru
       assert.doesNotMatch(headline + hint, /作为新的一句/, why);
     }
     if (under(past).some((o) => o.result === 'arrived')) assert.match(headline, /^「改一下」已经送到过成员那里/, why);
+  }
+});
+
+test('why nobody knows yet is said in the same words by the bar and beside the field, and not as if it went on still', () => {
+  const of = (error: Outcome['error']) => injectionWords('改一下', [{ id: 1, line: 'n1', run: 'r1', result: 'unknown', error }], 'r1').headline;
+  for (const code of ['THREAD_INPUT_PENDING', 'THREAD_INPUT_WRITING']) {
+    const { reason } = ERROR_COPY[code]!;
+    assert.ok(reason && of(refused(code, '写入还没结束')).startsWith(reason), of(refused(code, '写入还没结束')));
+    // It may be over by the time that it is read.
+    assert.doesNotMatch(reason.replaceAll('当时还在', ''), /还在|正在/);
   }
 });
