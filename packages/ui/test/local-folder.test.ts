@@ -36,7 +36,7 @@ function report(over: Partial<LocalProjectReport['leftOut']> = {}): LocalProject
   };
 }
 const inspection = (over: Partial<LocalFolderInspection> = {}): LocalFolderInspection => ({
-  kind: 'localFolder', reason: null, gitAvailable: true, gitVersion: '2.47.0', project: null, dataDir: 'C:\\data',
+  kind: 'localFolder', reason: null, gitAvailable: true, gitState: 'ready', gitVersion: '2.47.0', project: null, dataDir: 'C:\\data',
   volume: { fileSystem: null, writeBack: 'unknown', freeBytes: null, neededBytes: null, enough: null }, ...over,
 });
 
@@ -293,7 +293,10 @@ test('a Git project that cannot be started on says so in plain words; everything
   assert.equal(failed('disk full'), '未启动：无法建立隔离 Git 工作树（disk full）');
   // Both ends of it: the words the kernel really writes, and a member's own sentence.
   const outer = kernel('orchestrator/dispatch.rs').match(/"(未启动：无法建立隔离 Git 工作树（\{err\}）)"/)?.[1];
-  const inner = kernel('orchestrator/git_run.rs').match(/checked_out_branch\(&workspace\)\.await\.map_err\(\|e\| GitError::Failed\(format!\("([^"]+)\{e\}"\)\)\)/)?.[1];
+  const gitRun = kernel('orchestrator/git_run.rs');
+  const what = gitRun.match(/checked_out_branch\(&workspace\)\.await\.map_err\(\|e\| meaning\(e, "([^"]+)"\)\)/)?.[1];
+  // `meaning` puts git's own words behind it.
+  const inner = what && gitRun.includes('e => GitError::Failed(format!("{what}: {e}"))') ? `${what}: ` : undefined;
   assert.ok(outer && inner, 'the kernel writes this somewhere else now');
   const agent = { id: 'codex', kind: 'cli', name: 'Codex', installed: true, status: 'IDLE' } as unknown as AgentInfo;
   const says = (why: string) => memberPresence({

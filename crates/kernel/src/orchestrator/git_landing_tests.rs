@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::git_run::{Base, Merge, RunIntegration, verify_landing};
+use super::git_run::{Answers, Base, In, Merge, RunIntegration, verify_landing};
 use super::git_silence_tests::{commit, git_project, on_git};
 use super::local_publish_tests::RUN;
 use super::local_run_tests::{Fixture, git};
@@ -341,6 +341,22 @@ async fn a_delivered_file_that_was_moved_since_is_still_in() {
     p.git(&["commit", "-q", "-m", "moved"]).await;
     assert_eq!(p.judged("moved").await, "in");
     p.end().await;
+}
+
+// With only new files in it there is nothing left at the old names: as after a revert, but the files are there.
+#[tokio::test]
+async fn a_new_file_that_was_moved_since_is_in_until_it_is_deleted() {
+    let dir = git_project("land-moved-new").await;
+    let base = git(&dir, &["rev-parse", "HEAD"]).await;
+    let text = "one line\nanother line\na third line\n";
+    let candidate = commit(&dir, "新.txt", text).await;
+    let id = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "later"];
+    for (step, found) in [(&["mv", "新.txt", "改名.txt"][..], In::Yes), (&["rm", "-q", "改名.txt"], In::Undone)] {
+        git(&dir, step).await;
+        git(&dir, &id).await;
+        let tip = git(&dir, &["rev-parse", "HEAD"]).await;
+        assert_eq!(super::git_run::holds(&Answers::never_reused(), &dir, &base, &candidate, &tip).await, Ok(found), "{step:?}");
+    }
 }
 
 #[tokio::test]
