@@ -61,6 +61,41 @@ pub fn receipt() -> Value {
     json!({"status": "PASSED", "summary": "done", "durationMs": 1200})
 }
 
+/// The result is there: what the callers of `late` do with it.
+pub fn pay<'a>(state: &'a Shared, session: &'a str, run: &'a RunRef, kind: Kind) -> Pin<Box<dyn Future<Output = ()> + 'a>> {
+    let row = TelemetryRow { session_id: session.into(), agent_id: "claude".into(), phase: "worker".into(), ..Default::default() };
+    Box::pin(async move {
+        match kind {
+            Kind::End => {
+                let run = run.lock().await;
+                keep(state, &run, "BLOCKED", SAID, ("claude", "主控")).await;
+            }
+            Kind::Delivery => {
+                let run = run.lock().await;
+                let patch = json!({"receipt": receipt(), "status": "DONE", "progress": 100, "attempt": 1});
+                let _ = keep_run(state, &run, "RUNNING", Some(("t1".into(), patch))).await;
+            }
+            Kind::Evidence => {
+                let mut run = run.lock().await;
+                run.evidence.insert("review".into(), json!({"sha": "abc", "passed": true}));
+                let _ = keep_run(state, &run, "REVIEWING", None).await;
+            }
+            Kind::Plan => {
+                let payload = json!({"planId": "p1", "planMarkdown": "# p", "proposedTasks": []});
+                let record = plan(session, ("claude", "主控"), None, "msg_plan", &payload, None);
+                let _ = store(state, record, |tx, record| put(tx, record).map(|_| ())).await;
+            }
+            Kind::Answer => {
+                let record = Record::Answer { message_id: "msg_answer".into(), content: ANSWER.into(), at: util::now_ms() };
+                let _ = store(state, record, |tx, record| put(tx, record).map(|_| ())).await;
+            }
+            Kind::Usage => {
+                let _ = usage(state, row).await;
+            }
+        }
+    })
+}
+
 impl Fixture {
     /// The same folder and session in another kernel.
     pub async fn again(data: Arc<util::TestDir>, session: String) -> Fixture {
@@ -92,40 +127,9 @@ impl Fixture {
         self.state.db.call(rows).await.unwrap();
     }
 
-    /// The result is there: what the callers of `late` do with it.
-    pub fn pay<'a>(&'a self, run: &'a RunRef, kind: Kind) -> Pin<Box<dyn Future<Output = ()> + 'a>> {
-        let row =
-            TelemetryRow { session_id: self.session.clone(), agent_id: "claude".into(), phase: "worker".into(), ..Default::default() };
-        Box::pin(async move {
-            match kind {
-                Kind::End => {
-                    let run = run.lock().await;
-                    keep(&self.state, &run, "BLOCKED", SAID, ("claude", "主控")).await;
-                }
-                Kind::Delivery => {
-                    let run = run.lock().await;
-                    let patch = json!({"receipt": receipt(), "status": "DONE", "progress": 100, "attempt": 1});
-                    let _ = keep_run(&self.state, &run, "RUNNING", Some(("t1".into(), patch))).await;
-                }
-                Kind::Evidence => {
-                    let mut run = run.lock().await;
-                    run.evidence.insert("review".into(), json!({"sha": "abc", "passed": true}));
-                    let _ = keep_run(&self.state, &run, "REVIEWING", None).await;
-                }
-                Kind::Plan => {
-                    let payload = json!({"planId": "p1", "planMarkdown": "# p", "proposedTasks": []});
-                    let record = plan(&self.session, ("claude", "主控"), None, "msg_plan", &payload, None);
-                    let _ = store(&self.state, record, |tx, record| put(tx, record).map(|_| ())).await;
-                }
-                Kind::Answer => {
-                    let record = Record::Answer { message_id: "msg_answer".into(), content: ANSWER.into(), at: util::now_ms() };
-                    let _ = store(&self.state, record, |tx, record| put(tx, record).map(|_| ())).await;
-                }
-                Kind::Usage => {
-                    let _ = usage(&self.state, row).await;
-                }
-            }
-        })
+    /// [`pay`] in this kernel.
+    fn pay<'a>(&'a self, run: &'a RunRef, kind: Kind) -> Pin<Box<dyn Future<Output = ()> + 'a>> {
+        pay(&self.state, &self.session, run, kind)
     }
 
     /// How often it is in the database.

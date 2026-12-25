@@ -185,7 +185,8 @@ impl Fixture {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    /// The answer of `work`, which has minutes for it as in [`Self::until`].
+    /// The answer of `work`, which has minutes for it as in [`Self::until`]. It has to be work of this
+    /// kernel: the rounds wait for no other database thread, and are over in no time beside a slow one.
     async fn answered<T>(&self, work: impl Future<Output = T>) -> T {
         let mut work = std::pin::pin!(work);
         for _ in 0..4000 {

@@ -1,7 +1,7 @@
 //! A file of `late` may stay for ever: whatever the run did since, and whichever kernel reads it, reading it
 //! again changes nothing in the database. And what was never stored only ever adds to a run that has gone on.
 
-use super::matrix::{Kind, kernel, receipt};
+use super::matrix::{Kind, kernel, pay, receipt};
 use super::*;
 use crate::orchestrator::stopping;
 
@@ -379,8 +379,9 @@ fn another_kernel_reads_every_kind_of_file_again() {
         let data = Arc::new(util::test_dir(&format!("late-other-{kind:?}")));
         let (session, files) = kernel(async {
             let mut p = Played::new(Fixture::on(data.clone()).await).await;
-            let (f, run) = (Fixture::again(data.clone(), p.f.session.clone()).await, p.run.clone());
-            p.paid(f.pay(&run, kind)).await;
+            // Paid for in the kernel whose database thread `paid` lets work: this clock does not wait for another.
+            let (state, session, run) = (p.f.state.clone(), p.f.session.clone(), p.run.clone());
+            p.paid(pay(&state, &session, &run, kind)).await;
             // The run goes on, unless that was its end.
             if kind != Kind::End {
                 p.work().await;
