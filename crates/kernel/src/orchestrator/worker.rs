@@ -86,7 +86,6 @@ pub struct Runtime {
     pub session_id: String,
     pub aborted_by_user: AtomicBool,
     pub abort: watch::Sender<bool>,
-    pub paused: AtomicBool,
     log: StdMutex<String>,
 }
 
@@ -120,7 +119,6 @@ impl Runtime {
             session_id: session_id.into(),
             aborted_by_user: AtomicBool::new(false),
             abort,
-            paused: AtomicBool::new(false),
             log: StdMutex::new(String::new()),
         }
     }
@@ -353,6 +351,7 @@ async fn execute(
             if let Some(t) = get_thread(state, &rt.thread_id).await
                 && t["status"] == "RUNNING"
                 && t["progress"].as_i64().unwrap_or(0) < 82
+                && !state.pty.is_paused(&rt.thread_id)
             {
                 if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
                     break;
@@ -524,11 +523,10 @@ where
         session_id: s(&thread, "sessionId").into(),
         aborted_by_user: AtomicBool::new(false),
         abort: abort_tx,
-        paused: AtomicBool::new(false),
         log: StdMutex::new(s(&thread, "logSnapshot").into()),
     });
     let registry = state.orchestrator.registry();
-    registry.runtimes.lock().unwrap_or_else(|p| p.into_inner()).insert(tid.clone(), rt.clone());
+    registry.register_runtime(&rt);
     let mut run_abort = run_ref.lock().await.abort.clone();
     let watcher = {
         let rt = rt.clone();

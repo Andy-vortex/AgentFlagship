@@ -3358,6 +3358,9 @@
         "worktreePath": {
           "type": "string"
         },
+        "paused": {
+          "type": "boolean"
+        },
         "exitConfirmation": {
           "$ref": "#/$defs/ExitConfirmation"
         },

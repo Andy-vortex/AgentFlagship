@@ -389,19 +389,20 @@ async fn a_natural_exit_ends_a_setsid_writer_before_the_exit() {
     descendants_are_gone_at_the_exit("t10", "setsid,same").await;
 }
 
-/// Design 5: pause and resume reach the tree only while the leader runs; never on Windows.
+/// Design 5: pause and resume reach the tree only while the leader runs.
 #[tokio::test]
 async fn pause_and_resume_reach_the_tree_only_while_the_leader_runs() {
     let (manager, data, _, _) = manager();
     let script = "process.stdin.setEncoding('utf8');process.stdout.write('ready\\n');process.stdin.on('data',()=>process.exit(0))";
     let (_, watched) = manager.create_watched(node("t11", script, &[])).unwrap();
     assert!(wait_for_output(&data, "t11", "ready").await, "{}", output(&data, "t11"));
-    assert_eq!(manager.pause("t11"), cfg!(unix));
-    assert_eq!(manager.resume("t11"), cfg!(unix));
+    assert_eq!(manager.pause("t11"), Halted::Done);
+    assert_eq!(manager.resume("t11"), Halted::Done);
     assert!(manager.write("t11", "go\n"));
     assert!(watched.leader_exited().await.is_some());
-    assert!(!manager.pause("t11"), "no pause after the leader exited");
-    assert!(!manager.resume("t11"));
+    // The terminal may be gone by now, too.
+    assert!(matches!(manager.pause("t11"), Halted::Ended | Halted::NoTerminal), "no pause after the leader exited");
+    assert!(matches!(manager.resume("t11"), Halted::Ended | Halted::NoTerminal));
     let (exit, _) = watched.wait().await;
     assert_eq!(exit.code, Some(0));
 }
@@ -1242,3 +1243,6 @@ async fn a_process_that_exits_right_after_the_write_is_not_reported_as_having_th
     assert_eq!(typed, Typed::LeftMeanwhile);
     manager.abandon_all(Duration::from_secs(10)).await;
 }
+
+#[path = "pty_pause_tests.rs"]
+mod pause;

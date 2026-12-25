@@ -4219,6 +4219,9 @@ paths:
                   - "THREAD_ENDED"
                   - "THREAD_NOT_RECEIVING"
                   - "THREAD_INPUT_UNCONFIRMED"
+                  - "THREAD_NOT_RUNNING"
+                  - "THREAD_NOT_PAUSABLE"
+                  - "THREAD_NOT_RESUMED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/uploads/{sessionId}/{filename}":
@@ -9789,6 +9792,8 @@ components:
           type: "string"
         worktreePath:
           type: "string"
+        paused:
+          type: "boolean"
         exitConfirmation:
           $ref: "#/components/schemas/ExitConfirmation"
         createdAt:

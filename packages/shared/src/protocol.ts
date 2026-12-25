@@ -392,6 +392,8 @@ export interface ThreadNode {
   reworkReason?: string;
   /** 分配给该线程的独立 Git Worktree 路径 */
   worktreePath?: string;
+  /** 成员的全部进程现在停着（只在暂停期间有，不入库） */
+  paused?: boolean;
   /** 执行器退出未确认期间的确认状态（确认完成后去掉） */
   exitConfirmation?: ExitConfirmation;
   /** 创建时间戳（毫秒） */

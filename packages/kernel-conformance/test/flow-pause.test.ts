@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import {
+  assertDescendantDead, identityOf, kernelLogTail, policyFor, requestPlan, spawnedCalls, startFlowKernel, task, until, waitForProcessGone, type FlowKernel,
+} from '../src/flow.js';
+import type { EventSocket } from '../src/kernel.js';
+
+// Pausing a worker: what the kernel calls paused does not run, the processes it started included; what is said to it
+// meanwhile is read after the resume; stopping it, or the kernel being killed, ends it like a running one. That
+// something stands still is shown against a process of the test's own that goes on meanwhile, not against the clock.
+
+const size = (file: string) => { try { return statSync(file).size; } catch { return 0; } };
+
+/** Writes like the worker's descendants do, but nobody pauses it. */
+function other(t: { after(fn: () => unknown): void }) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'af-pause-'));
+  const file = path.join(dir, 'other');
+  const child = spawn(process.execPath, ['-e', "setInterval(()=>require('fs').appendFileSync(process.argv[1],'.'),50)", file], { stdio: 'ignore', windowsHide: true });
+  const gone = new Promise(resolve => child.once('exit', resolve));
+  t.after(async () => { child.kill('SIGKILL'); await gone; rmSync(dir, { recursive: true, force: true }); });
+  return (n: number) => {
+    const from = size(file);
+    return until(() => size(file) >= from + n, 'the process of the test goes on', 60_000);
+  };
+}
+
+async function working(t: { after(fn: () => unknown): void }, id: string) {
+  // Before the kernel: after hooks run in this order, and a failing one skips the rest.
+  const goesOn = other(t);
+  const k: FlowKernel = await startFlowKernel(t);
+  const ev: EventSocket<any> = await k.ws<any>();
+  const sid = (await k.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
+  assert.equal((await k.api<any>('PUT /api/routing-policy', { body: policyFor(k.workspace, { checks: false, review: false }) })).status, 200);
+  k.setScript({
+    plan: { tasks: [task(id, `src/${id}.ts`)] },
+    workers: [{
+      spawn: [
+        { name: `${id}-same`, kind: 'same-group', writeEveryMs: 50 },
+        { name: `${id}-apart`, kind: process.platform === 'win32' ? 'detached-win' : 'setsid', writeEveryMs: 50 },
+      ],
+      hang: true,
+    }],
+  });
+  const card = await requestPlan(k, ev, sid);
+  const planId = card.message.planPayload.planId;
+  const approved = await k.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid }, body: { planId, messageId: card.message.id } });
+  assert.equal(approved.status, 200);
+  await until(() => spawnedCalls(k).length >= 2 && k.calls().some(c => c.event === 'hang'), 'the worker and what it started', 60_000);
+  const running = await ev.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sid && e.thread.status === 'RUNNING', 60_000);
+  const tid: string = running.thread.id;
+  const probes = [spawnedCalls(k, `${id}-same`).at(-1)!, spawnedCalls(k, `${id}-apart`).at(-1)!];
+  const sizes = () => probes.map(p => size(p.probeFile));
+  return {
+    k, ev, sid, tid, probes, sizes,
+    /** The CLI and what the kernel started it with (on Windows the `cmd` of its shim). */
+    pids: [k.calls().filter(c => c.event === 'hang').at(-1)!.pid, k.calls().filter(c => c.event === 'worker').at(-1)!.ppid] as number[],
+    act: (action: string, input?: string) =>
+      k.api<any>('POST /api/threads/{id}/intervene', { params: { id: tid }, body: { action, ...(input === undefined ? {} : { input }) } }),
+    async standsStill() {
+      await goesOn(3);
+      const at = sizes();
+      await goesOn(40);
+      assert.deepEqual(sizes(), at, 'what the worker started went on' + kernelLogTail(k));
+    },
+  };
+}
+
+describe('pausing a worker', () => {
+  it('pause stops it and what it started, resume lets them go on, abort ends a paused one', { timeout: 180_000 }, async t => {
+    const w = await working(t, 'halt');
+    const paused = await w.act('pause');
+    assert.deepEqual([paused.status, paused.body.thread?.paused], [200, true], JSON.stringify(paused.body));
+    await w.ev.waitFor('THREAD_UPDATED', e => e.thread.id === w.tid && e.thread.paused === true);
+    await w.ev.waitFor('PTY_DATA', e => e.threadId === w.tid && e.data.includes('线程已暂停'));
+    await w.standsStill();
+    const stored = await w.k.api<any>('GET /api/sessions/{id}', { params: { id: w.sid } });
+    assert.equal(stored.body.session.threads.find((x: any) => x.id === w.tid).paused, true, 'a page opened now sees it too');
+    // Said to it now: with the process, not read.
+    const said = await w.act('input', '先看测试');
+    assert.deepEqual([said.status, said.body.delivery], [200, 'handed-over']);
+    await w.ev.waitFor('PTY_DATA', e => e.threadId === w.tid && e.data.includes('恢复后才会读到'));
+    await w.standsStill();
+    const echoed = (e: any) => e.type === 'PTY_DATA' && e.threadId === w.tid && e.data.includes('stub-echo:先看测试');
+    assert.ok(!w.ev.events.some(echoed), 'it was read while paused');
+
+    const at = w.sizes();
+    const resumed = await w.act('resume');
+    assert.equal(resumed.status, 200);
+    assert.ok(!('paused' in resumed.body.thread));
+    await until(() => w.sizes().every((n, i) => n > at[i]), 'what it started goes on', 60_000);
+    await w.ev.waitFor('PTY_DATA', echoed, 60_000);
+
+    assert.equal((await w.act('pause')).status, 200);
+    const aborted = await w.act('abort');
+    assert.deepEqual([aborted.status, aborted.body.thread.status], [200, 'FAILED']);
+    for (const p of w.probes) await waitForProcessGone(identityOf(p), 'a paused descendant after abort', 60_000);
+    await waitForProcessGone({ pid: w.pids[0] }, 'the paused worker after abort', 60_000);
+    const settled = await w.ev.waitFor('THREAD_UPDATED', e => e.thread.id === w.tid && e.thread.status === 'FAILED' && !e.thread.paused, 60_000);
+    assert.ok(settled);
+    for (const action of ['pause', 'resume']) {
+      const late = await until(async () => {
+        const r = await w.act(action);
+        return r.status === 409 ? r : undefined;
+      }, `${action} of a member that is over`, 60_000);
+      assert.equal(late.body.code, 'THREAD_NOT_RUNNING');
+    }
+    const odd = await w.act('freeze');
+    assert.deepEqual([odd.status, odd.body.code], [400, 'INVALID_INTERVENE']);
+    assert.deepEqual(w.ev.invalid.map(e => e.message), []);
+  });
+
+  it('hard-killing the kernel ends a paused worker and what it started', {
+    timeout: 180_000,
+    skip: process.platform === 'darwin' ? 'macOS has no subreaper or Job kill-on-close after SIGKILL' : false,
+  }, async t => {
+    const w = await working(t, 'killed');
+    assert.equal((await w.act('pause')).body.thread.paused, true);
+    process.kill(w.k.pid, 'SIGKILL');
+    await w.k.exited;
+    for (const p of w.probes) await waitForProcessGone(identityOf(p), 'a paused descendant after the kernel died', 30_000);
+    for (const pid of w.pids) await waitForProcessGone({ pid }, 'the paused worker after the kernel died', 30_000);
+    for (const p of w.probes) await assertDescendantDead(identityOf(p), p.probeFile, 50, 'after the kernel died');
+  });
+});

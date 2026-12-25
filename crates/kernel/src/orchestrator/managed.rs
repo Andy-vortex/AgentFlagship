@@ -264,6 +264,8 @@ pub struct Registry {
     runs: StdMutex<HashMap<String, (RunRef, Arc<RunCtl>)>>,
     thread_runs: StdMutex<HashMap<String, String>>,
     pub(crate) runtimes: StdMutex<HashMap<String, Arc<worker::Runtime>>>,
+    /// Threads aborted after they were dispatched and before their worker registered itself.
+    early_aborts: StdMutex<HashSet<String>>,
     slots: StdMutex<Slots>,
     lifecycles: StdMutex<Vec<(Option<String>, tokio::task::JoinHandle<()>)>>,
     next: AtomicU64,
@@ -317,6 +319,26 @@ impl Registry {
 
     pub fn runtime(&self, thread_id: &str) -> Option<Arc<worker::Runtime>> {
         lock(&self.runtimes).get(thread_id).cloned()
+    }
+
+    /// Makes a worker known; one that was aborted before it got here is told at once.
+    pub(crate) fn register_runtime(&self, rt: &Arc<worker::Runtime>) {
+        let mut runtimes = lock(&self.runtimes);
+        runtimes.insert(rt.thread_id.clone(), rt.clone());
+        if lock(&self.early_aborts).remove(&rt.thread_id) {
+            rt.cancel();
+        }
+    }
+
+    /// Aborts the worker of a dispatched thread, also when it has not registered itself yet.
+    pub(crate) fn abort_dispatched(&self, thread_id: &str) {
+        let runtimes = lock(&self.runtimes);
+        match runtimes.get(thread_id) {
+            Some(rt) => rt.cancel(),
+            None => {
+                lock(&self.early_aborts).insert(thread_id.into());
+            }
+        }
     }
 
     pub fn runtimes(&self) -> Vec<Arc<worker::Runtime>> {
@@ -486,7 +508,7 @@ pub async fn approval_workspace(workspace_key: &str) -> Map<String, Value> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -601,7 +623,7 @@ mod tests {
         drop(b);
     }
 
-    fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
+    pub(in crate::orchestrator) fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
         let (tx, rx) = watch::channel(false);
         let run = Run {
             run_id: run_id.into(),

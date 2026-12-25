@@ -26,6 +26,9 @@
 //! [`CONFIRM_QUICK`]; while members remain, kill and list again every
 //! [`contain::common::EXIT_CONFIRM_RETRY`]. The state is published as [`Confirmation`].
 //!
+//! Pausing stops every process of the tree from running until it is resumed ([`Contained::pause`]);
+//! what it cannot stop is an answer ([`Halted::Failed`]), never a success.
+//!
 //! Stopping: pause first undone, the polite step (POSIX `SIGTERM` to the tree; Windows `\x03` on
 //! the terminal), `grace`, then the forced step for the whole tree until the leader exits.
 
@@ -43,7 +46,7 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde_json::json;
 use tokio::sync::{oneshot, watch};
 
-use crate::containment::{self, Check, Contained, LeaderExit};
+use crate::containment::{self, Check, Contained, Halt, LeaderExit};
 use crate::logging;
 use crate::process::output::{Tail, Utf8Stream};
 use crate::process::resolve::Launch;
@@ -247,6 +250,20 @@ pub enum Typed {
     NoTerminal,
 }
 
+/// What became of [`PtyManager::pause`] or [`PtyManager::resume`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Halted {
+    Done,
+    /// It was so before.
+    Already,
+    /// The process had exited, or is being stopped.
+    Ended,
+    /// There is no such terminal.
+    NoTerminal,
+    /// Not done, and why: a tree that could not be paused goes on running, all of it.
+    Failed(String),
+}
+
 struct Terminal {
     session_id: String,
     pid: Option<u32>,
@@ -257,6 +274,8 @@ struct Terminal {
     /// The output reader has ended.
     output_ended: AtomicBool,
     input_closed_logged: AtomicBool,
+    /// Held while the tree is paused or resumed, so that the two never overlap.
+    pausing: Mutex<()>,
     paused: AtomicBool,
     scrollback: Mutex<Tail>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
@@ -299,6 +318,8 @@ pub(crate) struct TestHooks {
     pub skip_kill: Option<Arc<AtomicBool>>,
     /// Runs in `type_line` between the write and the second look at the process.
     pub after_typing: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Asked before a pause (`true`) or resume: why it fails.
+    pub halt: Option<Arc<dyn Fn(bool) -> Option<String> + Send + Sync>>,
 }
 
 #[cfg(test)]
@@ -527,6 +548,7 @@ impl PtyManager {
             writer: Mutex::new(writer),
             output_ended: AtomicBool::new(false),
             input_closed_logged: AtomicBool::new(false),
+            pausing: Mutex::default(),
             paused: AtomicBool::new(false),
             scrollback: Mutex::new(Tail::new(SCROLLBACK_CHARS)),
             stop: Mutex::new(Some(stop_sender)),
@@ -710,21 +732,46 @@ impl PtyManager {
         lock(&terminal.master).as_ref().is_some_and(|m| m.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).is_ok())
     }
 
-    /// POSIX: `SIGSTOP` to the terminal's tree, only while its leader has not exited (design 5).
-    /// Windows has no equivalent (platforms.md 16).
-    pub fn pause(&self, id: &str) -> bool {
-        let Some(terminal) = self.get(id) else { return false };
-        let paused = terminal.contained.signal(TreeSignal::Pause);
-        if paused {
-            terminal.paused.store(true, Ordering::SeqCst);
-        }
-        paused
+    /// Stops the terminal's whole tree from running (platforms.md 16), only while its leader has not
+    /// exited (design 5) and nobody is stopping it. Blocks until it is done.
+    pub fn pause(&self, id: &str) -> Halted {
+        self.halt(id, true)
     }
 
-    pub fn resume(&self, id: &str) -> bool {
-        let Some(terminal) = self.get(id) else { return false };
-        terminal.paused.store(false, Ordering::SeqCst);
-        terminal.contained.signal(TreeSignal::Resume)
+    /// Undoes [`PtyManager::pause`].
+    pub fn resume(&self, id: &str) -> Halted {
+        self.halt(id, false)
+    }
+
+    fn halt(&self, id: &str, pause: bool) -> Halted {
+        let Some(terminal) = self.get(id) else { return Halted::NoTerminal };
+        let _one_at_a_time = lock(&terminal.pausing);
+        if terminal.leader_left() || lock(&terminal.stop).is_none() {
+            return Halted::Ended;
+        }
+        if terminal.paused.load(Ordering::SeqCst) == pause {
+            return Halted::Already;
+        }
+        #[cfg(test)]
+        if let Some(why) = self.hooks.halt.as_ref().and_then(|hook| hook(pause)) {
+            return Halted::Failed(why);
+        }
+        match if pause { terminal.contained.pause() } else { terminal.contained.resume() } {
+            Halt::Done => {
+                terminal.paused.store(pause, Ordering::SeqCst);
+                Halted::Done
+            }
+            Halt::LeaderGone => Halted::Ended,
+            Halt::Failed(why) => {
+                logging::warn("PTY", if pause { "终端没有暂停成" } else { "终端没有恢复成" }, json!({ "id": id, "error": why }));
+                Halted::Failed(why)
+            }
+        }
+    }
+
+    /// Whether the terminal's process is there and paused.
+    pub fn is_paused(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|t| t.paused.load(Ordering::SeqCst) && !t.leader_left())
     }
 
     pub fn session_of(&self, id: &str) -> Option<String> {
@@ -774,6 +821,11 @@ impl PtyManager {
     #[cfg(test)]
     pub(crate) fn leader_left_for_test(&self, id: &str) -> bool {
         self.get(id).is_none_or(|t| t.leader_left())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_paused_for_test(&self, id: &str) {
+        self.get(id).expect("a terminal").paused.store(true, Ordering::SeqCst);
     }
 
     /// Overrides a terminal's confirmation state (for shutdown/containment unit tests).
@@ -900,7 +952,7 @@ async fn wait_done(terminal: &Terminal) -> Arc<PtyExit> {
 /// tree every [`contain::common::EXIT_CONFIRM_RETRY`] until the leader exits. `None` when the leader did
 /// not exit within [`contain::common::EXIT_CONFIRM_LIMIT`] or the stop was abandoned.
 async fn stop_terminal(
-    terminal: &Terminal,
+    terminal: &Arc<Terminal>,
     leader: &mut oneshot::Receiver<LeaderExit>,
     grace: Duration,
     timing: ConfirmTiming,
@@ -909,9 +961,16 @@ async fn stop_terminal(
     abandon: &mut watch::Receiver<bool>,
 ) -> Option<LeaderExit> {
     let contained = terminal.contained.clone();
-    if terminal.paused.load(Ordering::SeqCst) {
-        signal(&contained, TreeSignal::Resume).await;
-    }
+    // Also when the time limit stops it: from here on nobody can pause it any more.
+    lock(&terminal.stop).take();
+    let paused_one = terminal.clone();
+    blocking(move || {
+        let _one_at_a_time = lock(&paused_one.pausing);
+        if paused_one.paused.swap(false, Ordering::SeqCst) {
+            let _ = paused_one.contained.resume();
+        }
+    })
+    .await;
     if !*abandon.borrow() {
         if cfg!(windows) {
             write_raw(terminal, None, b"\x03");
