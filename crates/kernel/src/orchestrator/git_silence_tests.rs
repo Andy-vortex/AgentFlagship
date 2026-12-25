@@ -27,7 +27,7 @@ use crate::worktree::{self, Context, Ended, WorktreeError, Worktrees};
 
 const SILENT: &str = "git 没有及时回应";
 
-pub(super) async fn commit(dir: &Path, name: &str, text: &str) -> String {
+pub(crate) async fn commit(dir: &Path, name: &str, text: &str) -> String {
     std::fs::write(dir.join(name), text).unwrap();
     git(dir, &["add", "--all"]).await;
     git(dir, &["commit", "-q", "-m", name]).await;

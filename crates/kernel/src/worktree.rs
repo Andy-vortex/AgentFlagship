@@ -136,9 +136,9 @@ pub async fn git_limited(cwd: &Path, args: &[&str], limit: Duration) -> Git {
 /// The variables of `process::git::LOCAL_VARS` cannot be set this way; they are always removed.
 pub async fn git_with_env(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Git {
     if !matches!(args.first(), Some(&"worktree") | Some(&"branch") | Some(&"update-ref")) {
-        return run_git(cwd, args, limit, worker_env(vars), None).await;
+        return run_git(cwd, args, limit, git_env(vars), None).await;
     }
-    in_turn(cwd, args, limit, worker_env(vars)).await
+    in_turn(cwd, args, limit, git_env(vars)).await
 }
 
 /// One command that reads or changes the metadata of work trees, in the queue of its common git folder.
@@ -154,7 +154,7 @@ async fn in_turn(cwd: &Path, args: &[&str], limit: Duration, env: Env) -> Git {
     run_git(cwd, args, limit, env, None).await
 }
 
-fn worker_env(vars: &[(&str, &str)]) -> Env {
+fn git_env(vars: &[(&str, &str)]) -> Env {
     let mut env = vec![("GIT_TERMINAL_PROMPT".to_string(), Some("0".to_string()))];
     env.extend(vars.iter().map(|(name, value)| (name.to_string(), Some(value.to_string()))));
     Env::Worker(env)
@@ -231,7 +231,7 @@ pub async fn git_fed(
     sink: Option<process::ByteSink>,
 ) -> Git {
     let output = sink.map_or(Output::Capture(GIT_OUTPUT_BYTES), Output::Bytes);
-    feed(git_spec(cwd, args, limit, worker_env(vars)).output(output).with_stdin(), input).await
+    feed(git_spec(cwd, args, limit, git_env(vars)).output(output).with_stdin(), input).await
 }
 
 /// withWorktreeMetadata: one metadata change at a time per common git folder. `None` outside a
@@ -266,7 +266,7 @@ pub async fn delete_branch(cwd: &Path, branch: &str, expected_sha: Option<&str>,
         Some(lock) => Some(lock.lock().await),
         None => None,
     };
-    let list = run_git(cwd, &["worktree", "list", "--porcelain", "-z"], limit, worker_env(&[]), None).await;
+    let list = run_git(cwd, &["worktree", "list", "--porcelain", "-z"], limit, git_env(&[]), None).await;
     if !list.ok {
         return list;
     }
@@ -277,7 +277,7 @@ pub async fn delete_branch(cwd: &Path, branch: &str, expected_sha: Option<&str>,
     }
     let mut args = vec!["update-ref", "-d", "--end-of-options", reference.as_str()];
     args.extend(expected_sha);
-    run_git(cwd, &args, limit, worker_env(&[]), None).await
+    run_git(cwd, &args, limit, git_env(&[]), None).await
 }
 
 /// `WorktreeContext`.

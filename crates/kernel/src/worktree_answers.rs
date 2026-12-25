@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::{Ended, GIT_TIME_LIMIT, Git, in_turn, run_git, worker_env};
+use super::{Ended, GIT_TIME_LIMIT, Git, git_env, in_turn, run_git};
 use crate::process::Env;
 
 /// Git did not say. `words` is what it printed when it ended with an error of its own.
@@ -193,7 +193,7 @@ impl Answers {
         Answers {
             given: None,
             limit,
-            env: worker_env(&[]),
+            env: git_env(&[]),
             settings: Vec::new(),
             #[cfg(test)]
             before: false,

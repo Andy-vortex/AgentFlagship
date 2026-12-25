@@ -43,6 +43,10 @@ async fn carry_out(dir: &Path, steps: &[Do]) -> String {
             sync(dir, &["update-index", mode, "a.txt"]);
         }
         sync(dir, &["commit", "-q", "--allow-empty", "-m", "step"]);
+        if !modes.is_empty() {
+            // Only the index has the mode so far; where files have one, theirs would be an edit nobody committed.
+            sync(dir, &["reset", "-q", "--hard"]);
+        }
     };
     for step in steps {
         match *step {

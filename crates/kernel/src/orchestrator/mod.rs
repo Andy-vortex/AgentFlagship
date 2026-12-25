@@ -64,7 +64,7 @@ mod abort_tests;
 #[cfg(test)]
 mod git_held_tests;
 #[cfg(test)]
-mod git_landing_tests;
+pub(crate) mod git_landing_tests;
 #[cfg(test)]
 mod git_silence_tests;
 #[cfg(test)]

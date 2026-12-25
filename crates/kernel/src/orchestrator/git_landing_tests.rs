@@ -9,7 +9,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::git_run::{Answers, Base, GitError, Merge, RunIntegration, holds, verify_landing};
-use super::git_silence_tests::{commit, git_project, on_git};
+pub(crate) use super::git_silence_tests::commit;
+use super::git_silence_tests::{git_project, on_git};
 use super::local_publish_tests::RUN;
 use super::local_run_tests::{Fixture, git};
 use super::routing::POLICY_KEY;
@@ -19,7 +20,6 @@ use crate::process::pretend::{End, Pretend, in_dir, pretend};
 use crate::util::{TestDir, test_dir};
 use crate::worktree::answers::staged::{self, ENDS, asked_in, stage};
 use crate::worktree::{Ended, NoAnswer, Worktrees};
-use crate::world::{MoneyState, payroll};
 
 /// A project on `main` and a verified candidate that changed `a.txt`, `b.slow` and `c.txt` and added `新.txt`.
 struct Project {
@@ -129,7 +129,7 @@ fn cut_off(dir: &Path, meanwhile: impl Fn(&Path) + Send + Sync + 'static) -> Pre
 }
 
 /// As [`cut_off`] after the whole merge; from then on Git does not answer `words` in the folder either.
-fn merged_then_silent(dir: &Path, sha: &str, words: &'static [&'static str]) -> Pretend {
+pub(crate) fn merged_then_silent(dir: &Path, sha: &str, words: &'static [&'static str]) -> Pretend {
     let (merge, asked) = (in_dir(dir, &["merge", "--ff-only"]), in_dir(dir, words));
     let (at, sha, done) = (dir.to_path_buf(), sha.to_string(), AtomicBool::new(false));
     pretend(End::TimedOut, move |s: &Spec| {
@@ -379,7 +379,7 @@ async fn a_delivered_file_that_was_moved_since_is_still_in() {
 }
 
 const AHEAD: &str = "合入之后，项目里又有了新的提交。";
-const BACK: &str = "这一轮动过的文件之后又改回去了，和这一轮之前完全一样。";
+pub(crate) const BACK: &str = "这一轮动过的文件之后又改回去了，和这一轮之前完全一样。";
 const ALL_THERE: &str = "这一轮动过的文件，现在在目标分支上：和这一轮的结果一样：a.txt、b.slow、c.txt、新.txt。";
 
 #[tokio::test]
@@ -485,7 +485,7 @@ async fn a_folder_that_is_gone_is_told_as_that() {
 const FILE: &str = "说明.txt";
 
 /// A run on a Git project whose review passed: it waits for the user.
-async fn delivered(label: &str) -> (Fixture, TestDir, String) {
+pub(crate) async fn delivered(label: &str) -> (Fixture, TestDir, String) {
     let (f, dir) = on_git(label).await;
     let policy = json!({"approvedVerificationChecksByWorkspace": {dir.to_string_lossy(): ["test"]}}).to_string();
     let set = "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?1, ?2, 1)";
@@ -511,12 +511,12 @@ async fn delivered(label: &str) -> (Fixture, TestDir, String) {
     (f, dir, sha)
 }
 
-async fn check_target(f: &Fixture) -> Result<Value, String> {
+pub(crate) async fn check_target(f: &Fixture) -> Result<Value, String> {
     let run = f.run(RUN).await.unwrap();
     recovery_ops::check_delivery(&f.state, &f.session, RUN, &json!({"revision": run["revision"], "candidate": run["candidateSha"]})).await
 }
 
-fn reason(preview: &Value) -> String {
+pub(crate) fn reason(preview: &Value) -> String {
     preview["reason"].as_str().unwrap().to_string()
 }
 
@@ -597,53 +597,6 @@ async fn a_click_whose_merge_was_carried_out_is_recorded_as_merged() {
         assert_eq!(told.contains("另有没提交的改动"), dirty, "{label}: {told}");
         f.finished().await;
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_click_nobody_can_confirm_is_settled_by_the_check_or_the_next_start() {
-    for restart in [false, true] {
-        let (f, dir, sha) = delivered(&format!("click-unknown-{restart}")).await;
-        let silence = merged_then_silent(&dir, &sha, &["for-each-ref"]);
-        let said = f.click("publish").await.unwrap_err().message;
-        drop(silence);
-        assert!(said.contains("没能确认有没有合入") && !said.contains("没有合入。"), "{said}");
-        // Not lost by a commit on top either: the board still offers the check, the list says where it is.
-        commit(&dir, "version.txt", "1\n").await;
-        let live = delivery::live(&f.run(RUN).await.unwrap()).await;
-        assert_eq!((&live["reason"], &live["canCheck"]), (&json!("AWAITING_MERGE"), &json!(true)), "{live}");
-        let told = reason(&f.preview().await);
-        assert!(told.contains("原目标已包含验收结果") && told.contains("只核对目标"), "{told}");
-        if restart {
-            // Settled at a start only when the user let the program merge by itself.
-            let mut run = f.run(RUN).await.unwrap();
-            run["allowAutoPublish"] = json!(true);
-            f.state.db.call(move |conn| runs::save_run(conn, RUN, &run)).await.unwrap();
-            f.restart().await;
-        } else {
-            check_target(&f).await.unwrap();
-        }
-        let run = f.run(RUN).await.unwrap();
-        assert_eq!((&run["phase"], run.get("mergeLeft"), paid(&f).await), (&json!("PUBLISHED"), None, 1), "restart: {restart}: {run}");
-        let told = run["summary"].as_str().unwrap();
-        assert!(told.contains("又有了新的提交") && !told.contains("完全一致"), "{told}");
-        f.finished().await;
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_result_that_was_put_back_is_recorded_as_merged_and_says_so() {
-    let (f, dir, sha) = delivered("click-undone").await;
-    git(&dir, &["merge", "-q", "--ff-only", &sha]).await;
-    git(&dir, &["revert", "--no-edit", &sha]).await;
-    let live = delivery::live(&f.run(RUN).await.unwrap()).await;
-    assert_eq!(live["reason"], "AWAITING_MERGE", "{live}");
-    let told = reason(&f.preview().await);
-    assert!(told.contains("原目标已包含验收结果") && told.contains("只核对目标"), "{told}");
-    check_target(&f).await.unwrap();
-    let run = f.run(RUN).await.unwrap();
-    assert_eq!((&run["phase"], paid(&f).await), (&json!("PUBLISHED"), 1));
-    assert!(run["summary"].as_str().unwrap().contains(BACK), "{run}");
-    f.finished().await;
 }
 
 // The list was read a moment ago; what goes on from it looks again before it claims the run.
@@ -760,34 +713,6 @@ async fn files_put_back_without_a_commit_leave_it_in() {
     assert_ne!(p.git(&["status", "--porcelain"]).await, "");
     assert_eq!(p.judged("put back, not committed").await, "in");
     p.end().await;
-}
-
-/// What the ledger has for the run, once a start-up check has found it sound.
-async fn paid(f: &Fixture) -> i64 {
-    f.state
-        .db
-        .call(|conn| {
-            let run = runs::get_run(conn, RUN)?.unwrap();
-            if delivery::project(&run)["reason"] == "MERGED" {
-                payroll::pay_merged(conn, RUN, &run, MoneyState::Sound);
-            }
-            Ok(conn.query_row("SELECT count(*) FROM world_ledger WHERE run_id = ?1", [RUN], |r| r.get(0))?)
-        })
-        .await
-        .unwrap()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_result_taken_back_after_it_was_recorded_stays_recorded() {
-    let (f, dir, sha) = delivered("undone-later").await;
-    f.click("publish").await.unwrap();
-    let (before, entries) = (f.run(RUN).await.unwrap(), paid(&f).await);
-    assert_eq!(before["phase"], "PUBLISHED");
-    git(&dir, &["revert", "--no-edit", &sha]).await;
-    f.restart().await;
-    assert_eq!((f.run(RUN).await.unwrap(), paid(&f).await), (before, entries));
-    assert_eq!(delivery::live(&f.run(RUN).await.unwrap()).await["reason"], "MERGED");
-    f.finished().await;
 }
 
 // ---- half done, and then silent ----
