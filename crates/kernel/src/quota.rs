@@ -219,6 +219,18 @@ struct Inner {
     timer: AtomicBool,
     /// One write at a time.
     writing: Mutex<()>,
+    #[cfg(test)]
+    seen: Seen,
+}
+
+/// What the tests see of the writes.
+#[cfg(test)]
+#[derive(Default)]
+struct Seen {
+    /// The threads that write later.
+    planned: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// The name of the thread of each write, once the file is there.
+    writers: Mutex<Vec<String>>,
 }
 
 impl Inner {
@@ -262,6 +274,11 @@ impl Inner {
         if result.is_err() {
             let _ = std::fs::remove_file(&temp);
         }
+        #[cfg(test)]
+        self.seen.writers.lock().unwrap().push(match result {
+            Ok(()) => std::thread::current().name().unwrap_or_default().to_string(),
+            Err(error) => format!("not written: {error}"),
+        });
     }
 }
 
@@ -320,6 +337,8 @@ impl Tracker {
                 pending: AtomicBool::new(false),
                 timer: AtomicBool::new(false),
                 writing: Mutex::new(()),
+                #[cfg(test)]
+                seen: Seen::default(),
             }),
         }
     }
@@ -596,10 +615,29 @@ impl Tracker {
                 inner.write();
             }
         });
-        if spawned.is_err() {
-            self.inner.timer.store(false, Ordering::SeqCst);
-            self.inner.write();
+        match spawned {
+            #[cfg(test)]
+            Ok(thread) => self.inner.seen.planned.lock().unwrap().push(thread),
+            #[cfg(not(test))]
+            Ok(_) => {}
+            Err(_) => {
+                self.inner.timer.store(false, Ordering::SeqCst);
+                self.inner.write();
+            }
         }
+    }
+
+    /// Waits until every write planned so far is done; how many were planned.
+    #[cfg(test)]
+    fn planned_writes_done(&self) -> usize {
+        let planned = std::mem::take(&mut *self.inner.seen.planned.lock().unwrap());
+        planned.into_iter().map(|thread| thread.join().unwrap()).count()
+    }
+
+    /// The names of the threads that wrote the file.
+    #[cfg(test)]
+    fn writers(&self) -> Vec<String> {
+        self.inner.seen.writers.lock().unwrap().clone()
     }
 }
 
@@ -785,8 +823,10 @@ mod tests {
         assert!(!tracker.ingest_pty_chunk("codex", "  \x1b[0m "));
         assert!(tracker.ingest_pty_chunk("codex", "the model is ready"), "an estimate still counts");
         assert_eq!(tracker.quota("codex").unwrap()["modelId"], "stub-codex-9", "'is' is not a model");
-        // Streamed usage is written after the delay, not at once.
-        std::thread::sleep(Duration::from_millis(800));
+        // Streamed usage is written after the delay, not at once: never by the thread that streams.
+        assert!(tracker.planned_writes_done() > 0, "no write was planned");
+        let writers = tracker.writers();
+        assert!(!writers.is_empty() && writers.iter().all(|w| w == "quota-persist"), "{writers:?}");
         assert_eq!(saved(&dir)["codex"]["source"], "pty-parsed");
         assert_eq!(saved(&dir)["codex"]["modelId"], "stub-codex-9");
     }
@@ -827,7 +867,7 @@ mod tests {
         mcp.reconcile("codex", "o4", Some(1), Some(1), 0);
         mcp.ingest_pty_chunk("codex", "tokens used 999999");
         mcp.flush();
-        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!((mcp.planned_writes_done(), mcp.writers()), (0, vec![]), "no write now and none later");
         assert_eq!(std::fs::read_to_string(dir.join("quota-usage.json")).unwrap(), original);
         assert!(mcp.quota("codex").unwrap()["usedTokens"].as_u64().unwrap() >= 999_999, "figures stay in memory");
 
