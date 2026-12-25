@@ -10,7 +10,8 @@
 //!    so a retry always gets the first answer even when the item is now owned, retired or too dear;
 //! 3. the item: 404 `ITEM_NOT_FOUND`; a free item (the characters) 400 `INVALID_PURCHASE`;
 //! 4. a member payer must be a current member or have a profile or wallet: 404 `MEMBER_NOT_FOUND`;
-//! 5. 409 `ITEM_RETIRED`, `ITEM_NOT_FOR_SALE`, `PAYER_MISMATCH`, `ITEM_LOCKED` (a required item the
+//! 5. 409 `ITEM_RETIRED`, `ITEM_NOT_FOR_SALE`, `PAYER_MISMATCH`, `ITEM_OUT_OF_SEASON` (today, by this
+//!    computer's own date, is outside the item's `availability`), `ITEM_LOCKED` (a required item the
 //!    treasury does not own), `ALREADY_OWNED` (non-stackable) / `OWNED_LIMIT` (stackable at
 //!    `maxOwned`), counted per owner, then `INSUFFICIENT_FUNDS` naming balance and price;
 //! 6. the ledger entry (`ledger::append`, the balance trigger takes the price in the same
@@ -23,7 +24,7 @@
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{Value, json};
 
-use super::catalog::{self, Catalog, Item, Payer};
+use super::catalog::{self, Catalog, Day, Item, Payer};
 use super::events;
 use super::ledger::{self, Detail, NewEntry, TREASURY};
 use super::{milestones, profile, validate};
@@ -134,8 +135,8 @@ pub(super) fn store_owned(conn: &Connection, item_id: &str, owner: &str, ledger_
     Ok(())
 }
 
-/// Steps 3–5: why `request` cannot be bought now, if it cannot.
-fn refusal(conn: &Connection, request: &Request, item: Option<&Item>, known: bool) -> ApiResult<Option<ApiError>> {
+/// Steps 3–5: why `request` cannot be bought on `today`, if it cannot.
+fn refusal(conn: &Connection, request: &Request, item: Option<&Item>, known: bool, today: Day) -> ApiResult<Option<ApiError>> {
     let Some(item) = item else {
         return Ok(Some(ApiError::not_found("商品不存在", Some("ITEM_NOT_FOUND"))));
     };
@@ -164,6 +165,9 @@ fn refusal(conn: &Connection, request: &Request, item: Option<&Item>, known: boo
         let who = if item.payer == Payer::Member { "成员自己" } else { "金库" };
         return Ok(Some(conflict(format!("这件商品应由{who}付款"), "PAYER_MISMATCH")));
     }
+    if let Some(season) = item.availability.as_ref().filter(|season| !season.contains(today.0, today.1)) {
+        return Ok(Some(conflict(format!("这件只在 {}出售", season.text()), "ITEM_OUT_OF_SEASON")));
+    }
     for required in item.requires() {
         if owned_count(conn, TREASURY, required)? == 0 {
             return Ok(Some(conflict(format!("需要先拥有 {required}"), "ITEM_LOCKED")));
@@ -185,10 +189,11 @@ fn refusal(conn: &Connection, request: &Request, item: Option<&Item>, known: boo
     Ok(None)
 }
 
-/// The purchase inside the caller's transaction, against `catalog`. Returns the
+/// The purchase inside the caller's transaction, against `catalog`, at the instant `now` on the
+/// local date `today` (seasonal items; a retry of a purchase made in season asks neither). Returns the
 /// `PurchaseResponse`. A first purchase notes its entry for `LEDGER_APPENDED` (sent once the
 /// transaction is committed, with the item as `acquired`); a duplicate notes nothing.
-pub fn purchase_in(conn: &Connection, catalog: &Catalog, request: &Request, known: bool, now: i64) -> ApiResult<Value> {
+pub fn purchase_in(conn: &Connection, catalog: &Catalog, request: &Request, known: bool, now: i64, today: Day) -> ApiResult<Value> {
     let key = request.entry_key();
     let stored: Option<(i64, Option<String>)> = conn
         .query_row("SELECT id, request_json FROM world_ledger WHERE entry_key = ?", [&key], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -200,7 +205,7 @@ pub fn purchase_in(conn: &Connection, catalog: &Catalog, request: &Request, know
         return response(conn, id, true);
     }
     let item = catalog.item(&request.item_id);
-    if let Some(error) = refusal(conn, request, item, known)? {
+    if let Some(error) = refusal(conn, request, item, known, today)? {
         return Err(error);
     }
     let item = item.expect("refusal() answers ITEM_NOT_FOUND for a missing item");
@@ -233,7 +238,8 @@ pub fn purchase(conn: &mut Connection, body: &Value, known_agents: &[String]) ->
     let request = parse_request(body)?;
     let known = request.member.as_ref().is_some_and(|agent| known_agents.contains(agent));
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let answer = purchase_in(&tx, catalog::builtin(), &request, known, util::now_ms())?;
+    let now = util::now_ms();
+    let answer = purchase_in(&tx, catalog::builtin(), &request, known, now, catalog::today(now))?;
     tx.commit()?;
     Ok(answer)
 }
@@ -278,13 +284,20 @@ mod tests {
         .unwrap();
     }
 
+    /// A day in no season's edge; the tests of the seasons give their own.
+    const TODAY: Day = (5, 20);
+
     fn request(item: &str, member: Option<&str>, id: &str) -> Request {
         Request { item_id: item.into(), member: member.map(str::to_string), request_id: id.into() }
     }
 
     fn buy(conn: &mut Connection, catalog: &Catalog, request: &Request, known: bool) -> ApiResult<Value> {
+        buy_on(conn, catalog, request, known, TODAY)
+    }
+
+    fn buy_on(conn: &mut Connection, catalog: &Catalog, request: &Request, known: bool, today: Day) -> ApiResult<Value> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
-        let answer = purchase_in(&tx, catalog, request, known, 42)?;
+        let answer = purchase_in(&tx, catalog, request, known, 42, today)?;
         tx.commit().unwrap();
         Ok(answer)
     }
@@ -475,6 +488,76 @@ mod tests {
     }
 
     #[test]
+    fn a_seasonal_item_is_sold_only_in_its_season_and_stays_usable_after_it() {
+        let mut conn = funded("world-purchase-season");
+        let mut catalog = catalog::builtin().clone();
+        let season = |from: &str, to: &str| Some(catalog::Availability { from: from.into(), to: to.into() });
+        // Over the new year, like the winter items.
+        catalog.items.iter_mut().find(|i| i.id == DUCK).unwrap().availability = season("12-01", "02-15");
+        catalog.items.iter_mut().find(|i| i.id == "furniture.rug-round").unwrap().availability = season("06-01", "08-31");
+        let duck = |id: &str| request(DUCK, Some(WORKER), id);
+        let before = world_state(&conn);
+        for (i, day) in [(11, 30), (2, 16), (7, 1)].into_iter().enumerate() {
+            let error = buy_on(&mut conn, &catalog, &duck(&format!("req-season-{i}")), true, day).unwrap_err();
+            assert_eq!((error.status.as_u16(), error.code), (409, Some("ITEM_OUT_OF_SEASON")), "{day:?}");
+            assert_eq!(error.message, "这件只在 12 月 1 日—2 月 15 日出售");
+        }
+        // Who pays comes first; the season comes before the money (a rug of 300, the treasury has 40).
+        assert_eq!(code(buy_on(&mut conn, &catalog, &request(DUCK, None, "req-season-3"), true, (7, 1))), (409, "PAYER_MISMATCH"));
+        let rug = |id: &str| request("furniture.rug-round", None, id);
+        assert_eq!(code(buy_on(&mut conn, &catalog, &rug("req-season-4"), true, (9, 1))), (409, "ITEM_OUT_OF_SEASON"));
+        assert_eq!(code(buy_on(&mut conn, &catalog, &rug("req-season-5"), true, (8, 31))), (409, "INSUFFICIENT_FUNDS"));
+        assert_eq!(world_state(&conn), before);
+
+        // In season on every kind of day: the first, over the new year, the last. A refused request id is free again.
+        for (agent, day) in [(WORKER, (12, 1)), ("claude", (1, 1)), ("gemini", (2, 15))] {
+            paid(&conn, agent, &format!("season-{agent}"), 3);
+            buy_on(&mut conn, &catalog, &request(DUCK, Some(agent), &format!("req-in-{agent}")), true, day).unwrap();
+        }
+        // Its season over: the retry still gets the first answer, and the member puts it on.
+        let owned_before = world_state(&conn);
+        let again = buy_on(&mut conn, &catalog, &duck("req-in-codex"), true, (7, 1)).unwrap();
+        assert_eq!(again["duplicate"], true);
+        let worn = crate::world::equip::equip(&mut conn, WORKER, "desk", &json!({ "ownedId": again["owned"]["id"] }), true);
+        assert!(worn.is_ok(), "{worn:?}");
+        assert_eq!(world_state(&conn), owned_before);
+    }
+
+    /// Six seasons a year: whatever day this runs, most of these are out of season by the computer's own date.
+    #[test]
+    fn whatever_was_bought_in_season_costs_its_price_and_is_there_and_worn_all_year() {
+        let mut conn = funded("world-purchase-all-year");
+        for i in 0..120 {
+            paid(&conn, WORKER, &format!("year{i}"), 3);
+        }
+        let catalog = catalog::builtin();
+        let seasonal: Vec<&Item> = catalog.items.iter().filter(|i| i.availability.is_some()).collect();
+        let mut starts: Vec<&str> = seasonal.iter().map(|i| i.availability.as_ref().unwrap().from.as_str()).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        assert_eq!(starts.len(), 6);
+        let mut bought = Vec::new();
+        for (i, item) in seasonal.iter().filter(|i| i.slot.is_some()).enumerate() {
+            let day = catalog::month_day(&item.availability.as_ref().unwrap().from).unwrap();
+            let before = ledger::balances(&conn).unwrap()["members"][WORKER].as_i64().unwrap();
+            let answer = buy_on(&mut conn, catalog, &request(&item.id, Some(WORKER), &format!("req-year-{i:04}")), true, day).unwrap();
+            let after = ledger::balances(&conn).unwrap()["members"][WORKER].as_i64().unwrap();
+            assert_eq!(before - after, item.price, "{}", item.id);
+            bought.push((*item, answer["owned"]["id"].as_str().unwrap().to_string()));
+        }
+        assert!(bought.len() > 20, "{}", bought.len());
+        let listed = ledger::inventory(&conn).unwrap();
+        assert_eq!(
+            listed.iter().map(|o| (o["itemId"].as_str().unwrap(), o["id"].as_str().unwrap())).collect::<Vec<_>>(),
+            bought.iter().map(|(item, id)| (item.id.as_str(), id.as_str())).collect::<Vec<_>>()
+        );
+        for (item, id) in &bought {
+            let worn = crate::world::equip::equip(&mut conn, WORKER, item.slot.as_deref().unwrap(), &json!({ "ownedId": id }), true);
+            assert!(worn.is_ok(), "{}: {worn:?}", item.id);
+        }
+    }
+
+    #[test]
     fn owned_items_are_counted_per_owner_against_stacking_and_the_limit() {
         let mut conn = funded("world-purchase-owned");
         for i in 0..20 {
@@ -553,7 +636,7 @@ mod tests {
             let mut conn = crate::db::open_database(&dir).unwrap().conn;
             paid(&conn, WORKER, "r1", 3);
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
-            purchase_in(&tx, catalog::builtin(), &request(SHIRT, Some(WORKER), "req-crash-01"), true, 1).unwrap();
+            purchase_in(&tx, catalog::builtin(), &request(SHIRT, Some(WORKER), "req-crash-01"), true, 1, TODAY).unwrap();
             assert_eq!(ledger::inventory(&tx).unwrap().len(), 1);
             // Gone before COMMIT: what a kill leaves.
             std::mem::forget(tx);

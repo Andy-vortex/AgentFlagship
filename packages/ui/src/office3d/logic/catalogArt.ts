@@ -10,7 +10,7 @@ import { lookupDecor, type DecorEntry } from './decor.ts';
 import { lookupGear } from './gear.ts';
 import { petOf } from './pets.ts';
 import { ROOM_CHAIN } from './officeWorld.ts';
-import { FURNITURE_MODELS, MADE_MODELS, OPTIONAL_PIECES, type FurnitureModel } from './furniture.ts';
+import { CUSHION_MODELS, FURNITURE_MODELS, MADE_MODELS, OPTIONAL_PIECES, SEASON_MODELS, type FurnitureModel } from './furniture.ts';
 
 /** Models that are part of every desk and never sold. */
 const ROOM_FIXTURES: ReadonlySet<string> = new Set(['desk', 'computerKeyboard', 'computerMouse', 'computerScreen']);
@@ -32,6 +32,21 @@ export const FURNITURE_ALIASES: Readonly<Record<string, FurnitureModel>> = Objec
   'furniture.plaque.gold': MADE_MODELS.plaque,
   'furniture.sign.gold': MADE_MODELS.goldenSign,
   'furniture.statue.gold': MADE_MODELS.statue,
+  // Block SW-E: of a time of the year.
+  'furniture.lantern-stand.red': SEASON_MODELS.lanternStand,
+  'furniture.kumquat.new-year': SEASON_MODELS.kumquat,
+  'furniture.moon-lamp.rabbit': SEASON_MODELS.moonLamp,
+  'furniture.christmas-tree.green': SEASON_MODELS.christmasTree,
+  'furniture.gifts.pile': SEASON_MODELS.gifts,
+  'furniture.beach-set.coral': SEASON_MODELS.beachSet,
+  'furniture.pool.pink': SEASON_MODELS.pool,
+  'furniture.cherry-tree.pink': SEASON_MODELS.cherryTree,
+  'furniture.pumpkins.carved': SEASON_MODELS.pumpkins,
+  // The pack's pillows stand on edge like boards.
+  'furniture.pillow.default': CUSHION_MODELS.pillow,
+  'furniture.pillow-blue.default': CUSHION_MODELS.pillowBlue,
+  'furniture.pillow-long.default': CUSHION_MODELS.pillowLong,
+  'furniture.pillow-blue-long.default': CUSHION_MODELS.pillowBlueLong,
 });
 
 /**
@@ -126,6 +141,20 @@ export const FURNITURE_MODEL_SIZE: Readonly<Record<string, { w: number; h: numbe
   [MADE_MODELS.goldenSign]: { w: 0.84, h: 0.724, d: 0.2 },
   [MADE_MODELS.statue]: { w: 0.683, h: 1.272, d: 0.46 },
   [MADE_MODELS.meetingTable]: { w: 1.2, h: 0.386, d: 0.7 },
+  // Block SW-E: the cushions, and what is drawn by scene/seasonFurniture.ts.
+  [CUSHION_MODELS.pillow]: { w: 0.377, h: 0.129, d: 0.377 },
+  [CUSHION_MODELS.pillowBlue]: { w: 0.339, h: 0.105, d: 0.339 },
+  [CUSHION_MODELS.pillowLong]: { w: 0.469, h: 0.122, d: 0.305 },
+  [CUSHION_MODELS.pillowBlueLong]: { w: 0.493, h: 0.117, d: 0.275 },
+  [SEASON_MODELS.lanternStand]: { w: 0.418, h: 0.932, d: 0.2 },
+  [SEASON_MODELS.kumquat]: { w: 0.351, h: 0.66, d: 0.361 },
+  [SEASON_MODELS.moonLamp]: { w: 0.327, h: 0.664, d: 0.329 },
+  [SEASON_MODELS.christmasTree]: { w: 0.379, h: 0.927, d: 0.43 },
+  [SEASON_MODELS.gifts]: { w: 0.44, h: 0.304, d: 0.398 },
+  [SEASON_MODELS.beachSet]: { w: 0.744, h: 0.844, d: 0.72 },
+  [SEASON_MODELS.pool]: { w: 0.81, h: 0.252, d: 0.81 },
+  [SEASON_MODELS.cherryTree]: { w: 0.506, h: 0.909, d: 0.445 },
+  [SEASON_MODELS.pumpkins]: { w: 0.444, h: 0.312, d: 0.394 },
 });
 
 /** A standing model may reach this far past its cells on each side (half a chair's width of slack). */
