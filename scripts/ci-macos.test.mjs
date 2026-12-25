@@ -82,7 +82,7 @@ test('only the job macos looks at the branch, and what it does is unchanged', ()
   // The whole job, byte for byte, without its condition and the comment above it. Its result on the
   // integration branches is the acceptance record: change this value only with a deliberate change of the job.
   const text = jobs.get('macos').replace(/^(?: {4}#.*\n)+ {4}if: .+\n/m, '').replace(/\n+(?: {2}#.*\n)*\n*$/, '\n');
-  assert.equal(createHash('sha256').update(text).digest('hex'), '25aa82b5d5c86e2d62c57b7bed7b3d7996cc626a1c95e10ae7dbcb51d6c70084');
+  assert.equal(createHash('sha256').update(text).digest('hex'), '808afc3ce42b5e2f2936f6721a8398596d2ba50ddf1033779583a86d58344f47');
 });
 
 test('each phase runs every step that the job of its name has for macOS, in the same order', () => {
@@ -122,7 +122,13 @@ test('a phase needs only its own steps, and always gives its result', () => {
   PHASES.forEach(([job, id], i) => {
     const mine = phase(i + 1);
     let last = 'toolchain';
-    for (const s of mine.filter(s => s.id && s.id !== 'start')) {
+    for (const s of mine.filter(s => (s.id && s.id !== 'start') || action(s) === 'actions/cache/save')) {
+      if (!s.id) {
+        // It follows the step before it, and no step waits for it. Which step that may be: scripts/ci-cache.test.mjs.
+        assert.equal(s.if, "${{ !cancelled() && steps." + last + ".outcome == 'success' && steps." + id + "-cache.outputs.cache-hit != 'true' }}");
+        assert.equal(s.with, mine.find(r => r.id === id + '-cache').with, 'saves what it restores');
+        continue;
+      }
       assert.equal(s.if, "${{ !cancelled() && steps." + last + ".outcome == 'success' }}", s.name);
       assert.ok(s.id.startsWith(id + '-'), s.id);
       last = s.id;
@@ -133,11 +139,9 @@ test('a phase needs only its own steps, and always gives its result', () => {
     // Fails unless the last check of the phase passed, so a check that never ran cannot look green.
     assert.ok(result.env.includes('OUTCOME: ${{ steps.' + last + '.outcome }}'), result.env);
     assert.match(result.run, /if \[ "\$OUTCOME" = success \]; then[^]*else[^]*exit 1\nfi/);
-    for (const s of mine.filter(s => !s.id && s !== result)) {
-      if (action(s) === 'actions/cache/save') {
-        assert.equal(s.if, "${{ !cancelled() && steps." + last + ".outcome == 'success' && steps." + id + "-cache.outputs.cache-hit != 'true' }}");
-        assert.equal(s.with, mine.find(r => r.id === id + '-cache').with, 'saves what it restores');
-      } else assert.match(s.if, /^\$\{\{ !cancelled\(\) && .*outcome (== 'failure'|!= 'success')/, s.name);
+    assert.equal(mine.filter(s => action(s) === 'actions/cache/save').length, 1, job);
+    for (const s of mine.filter(s => !s.id && s !== result && action(s) !== 'actions/cache/save')) {
+      assert.match(s.if, /^\$\{\{ !cancelled\(\) && .*outcome (== 'failure'|!= 'success')/, s.name);
     }
   });
   const ids = all.map(s => s.id).filter(Boolean);

@@ -176,20 +176,28 @@ jobs:
           key: rust-debug-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
         run: cargo fmt --all --check
+      # Every test binary that the steps below run, so that they only have to run it. Apart from them, because
+      # whether the build cache is saved depends on what was compiled and never on a test.
+      - name: Build the tests
+        if: ${{ !matrix.shard || matrix.shard == 'core' }}
+        shell: bash
+        run: |
+          cargo test --locked -p agentflagship-kernel --no-run
+          cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit --no-run
+          cargo test --locked -p contain --no-run
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
         run: cargo clippy --locked --all-targets -- -D warnings
       # The fault-injection feature only exists for tests/fatal_exit.rs; a release build with it does not compile.
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
+        id: clippy-fault
         run: cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings
       - name: Check that every kernel test is in exactly one shard
         if: runner.os == 'Linux'
         run: node scripts/kernel-unit.mjs --check
       - if: ${{ !matrix.shard }}
-        id: test
         run: cargo test --locked -p agentflagship-kernel
       # Makes the same check on the tests of this system first.
       - if: ${{ matrix.shard }}
-        id: test-shard
         run: node scripts/kernel-unit.mjs --shard ${{ matrix.shard }}
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
         run: cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit
@@ -199,15 +207,16 @@ jobs:
       # what a block branch saved, a block branch seldom ran twice before it was gone, and the 1.6 GB of each
       # pushed the caches of the integration branches out of the repository's 10 GB (docs/CI-GATES.md).
       # Our own crates are built anew by every run, so they are left out, with their incremental files.
-      # Only the core shard builds the clippy half of it, so the other shards never save one without; nor is
-      # one saved before the tests were built. Red tests do not matter: a branch that is red for a while needs
-      # its cache as well. These two stay the last steps: anything after them would build our crates again.
+      # Only the core shard builds the clippy half of it, so the other shards never save one without. It is
+      # saved once everything is compiled ("clippy-fault" is the last step that compiles), whatever the tests
+      # say: a branch that is red for a while needs its cache as well. These two stay the last steps all the
+      # same: anything after them would build our crates again.
       - name: Leave our own crates out of the build cache
-        if: ${{ !cancelled() && (steps.test.outcome != 'skipped' || steps.test-shard.outcome != 'skipped') && (!matrix.shard || matrix.shard == 'core') && steps.cache.outputs.cache-hit != 'true' && contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
+        if: ${{ !cancelled() && steps.clippy-fault.outcome == 'success' && (!matrix.shard || matrix.shard == 'core') && steps.cache.outputs.cache-hit != 'true' && contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
         run: cargo clean --locked -p agentflagship-kernel -p contain || echo '::warning::the build cache is saved with our own crates in it'
         shell: bash
       - name: Save the build cache
-        if: ${{ !cancelled() && (steps.test.outcome != 'skipped' || steps.test-shard.outcome != 'skipped') && (!matrix.shard || matrix.shard == 'core') && steps.cache.outputs.cache-hit != 'true' && contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
+        if: ${{ !cancelled() && steps.clippy-fault.outcome == 'success' && (!matrix.shard || matrix.shard == 'core') && steps.cache.outputs.cache-hit != 'true' && contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -280,7 +289,10 @@ jobs:
             ~/.cargo/registry/cache
             target
           key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-      # Builds the release binary and runs this part of the conformance suite; every file must pass.
+      # Apart from the suite, so that the phase of `macos` can save its cache before the first case runs.
+      - name: Build the Rust kernel (release)
+        run: cargo build --release --locked -p agentflagship-kernel
+      # Runs this part of the conformance suite against that binary; every file must pass.
       - run: pnpm test:kernel-rs --shard ${{ matrix.shard }}
       # The desktop launcher against the release binary the step above built: start, health, stop.
       - name: Desktop launcher smoke test with the real Rust kernel
@@ -452,8 +464,10 @@ jobs:
   #     the job of that name would not have had.
   #   - A phase cannot take longer than its job could: short steps have a fixed limit, and "Time left"
   #     gives a long one what the phase has left, less RESERVE, the limits of the steps after it.
-  #   - Caches are saved by hand at the end of a phase; actions/cache would save every one of them at
-  #     the end of the job, with the files of phase 4.
+  #   - Caches are saved by hand, right after the last step of a phase that compiles: actions/cache would
+  #     save every one of them at the end of the job, with the files of phase 4. A test that fails or runs
+  #     out of time must not cost the next run its cache: without one phase 2 does not fit its 30 minutes,
+  #     so it would never get one (run 51786894460).
   macos:
     name: macos (${{ inputs.macos || 'macos-15-intel' }})
     # A push to a branch not listed here does not ask for a Mac: there are too few, and the integration
@@ -570,6 +584,16 @@ jobs:
         if: ${{ !cancelled() && steps.verify-build-kernel.outcome == 'success' }}
         timeout-minutes: 3
         run: cargo fetch --locked
+      - name: '[1/4 verify] Save the build cache'
+        if: ${{ !cancelled() && steps.verify-fetch.outcome == 'success' && steps.verify-cache.outputs.cache-hit != 'true' }}
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[1/4 verify] Time left'
         id: verify-test-time
         if: ${{ !cancelled() && steps.verify-fetch.outcome == 'success' }}
@@ -592,16 +616,6 @@ jobs:
         if: ${{ !cancelled() && steps.verify-build.outcome == 'success' }}
         timeout-minutes: 3
         run: pnpm --filter @agent-office/desktop test:mac-image
-      - name: '[1/4 verify] Save the build cache'
-        if: ${{ !cancelled() && steps.verify-image.outcome == 'success' && steps.verify-cache.outputs.cache-hit != 'true' }}
-        timeout-minutes: 2
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            target
-          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[1/4 verify] Result'
         if: ${{ !cancelled() }}
         timeout-minutes: 1
@@ -663,8 +677,24 @@ jobs:
         timeout-minutes: 2
         run: cargo fmt --all --check
       - name: '[2/4 rust-kernel] Time left'
-        id: kernel-clippy-time
+        id: kernel-build-time
         if: ${{ !cancelled() && steps.kernel-fmt.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 9
+        run: *minutes-left
+      - name: '[2/4 rust-kernel] Build the tests'
+        id: kernel-build
+        if: ${{ !cancelled() && steps.kernel-build-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-build-time.outputs.minutes || '1') }}
+        shell: bash
+        run: |
+          cargo test --locked -p agentflagship-kernel --no-run
+          cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit --no-run
+          cargo test --locked -p contain --no-run
+      - name: '[2/4 rust-kernel] Time left'
+        id: kernel-clippy-time
+        if: ${{ !cancelled() && steps.kernel-build.outcome == 'success' }}
         timeout-minutes: 1
         env:
           RESERVE: 8
@@ -686,6 +716,16 @@ jobs:
         if: ${{ !cancelled() && steps.kernel-clippy-fault-time.outcome == 'success' }}
         timeout-minutes: ${{ fromJSON(steps.kernel-clippy-fault-time.outputs.minutes || '1') }}
         run: cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings
+      - name: '[2/4 rust-kernel] Save the build cache'
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true' }}
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[2/4 rust-kernel] Time left'
         id: kernel-test-time
         if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
@@ -715,16 +755,6 @@ jobs:
         if: ${{ !cancelled() && steps.kernel-fatal-exit.outcome == 'success' }}
         timeout-minutes: 2
         run: cargo test --locked -p contain
-      - name: '[2/4 rust-kernel] Save the build cache'
-        if: ${{ !cancelled() && steps.kernel-contain.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true' }}
-        timeout-minutes: 2
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            target
-          key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[2/4 rust-kernel] Result'
         if: ${{ !cancelled() }}
         timeout-minutes: 1
@@ -767,8 +797,30 @@ jobs:
             target
           key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[3/4 rust-kernel-conformance] Time left'
-        id: conformance-suite-time
+        id: conformance-build-time
         if: ${{ !cancelled() && steps.conformance-cache.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 11
+        run: *minutes-left
+      - name: '[3/4 rust-kernel-conformance] Build the Rust kernel (release)'
+        id: conformance-build
+        if: ${{ !cancelled() && steps.conformance-build-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.conformance-build-time.outputs.minutes || '1') }}
+        run: cargo build --release --locked -p agentflagship-kernel
+      - name: '[3/4 rust-kernel-conformance] Save the build cache'
+        if: ${{ !cancelled() && steps.conformance-build.outcome == 'success' && steps.conformance-cache.outputs.cache-hit != 'true' }}
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: '[3/4 rust-kernel-conformance] Time left'
+        id: conformance-suite-time
+        if: ${{ !cancelled() && steps.conformance-build.outcome == 'success' }}
         timeout-minutes: 1
         env:
           RESERVE: 10
@@ -801,16 +853,6 @@ jobs:
         env:
           AO_TEST_SUDO: '1'
         run: pnpm --filter @agent-office/desktop test:mac-image
-      - name: '[3/4 rust-kernel-conformance] Save the build cache'
-        if: ${{ !cancelled() && steps.conformance-image.outcome == 'success' && steps.conformance-cache.outputs.cache-hit != 'true' }}
-        timeout-minutes: 2
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            target
-          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[3/4 rust-kernel-conformance] Result'
         if: ${{ !cancelled() }}
         timeout-minutes: 1
@@ -868,6 +910,16 @@ jobs:
         if: ${{ !cancelled() && steps.package-bundle-time.outcome == 'success' }}
         timeout-minutes: ${{ fromJSON(steps.package-bundle-time.outputs.minutes || '1') }}
         run: pnpm --filter @agent-office/desktop package:dir
+      - name: '[4/4 desktop-package] Save the build cache'
+        if: ${{ !cancelled() && steps.package-bundle.outcome == 'success' && steps.package-cache.outputs.cache-hit != 'true' }}
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[4/4 desktop-package] Verify packaged Rust kernel'
         id: package-verify-kernel
         if: ${{ !cancelled() && steps.package-bundle.outcome == 'success' }}
@@ -928,16 +980,6 @@ jobs:
         timeout-minutes: 1
         shell: bash
         run: find packages/desktop/release -maxdepth 4 -ls || true
-      - name: '[4/4 desktop-package] Save the build cache'
-        if: ${{ !cancelled() && steps.package-launch.outcome == 'success' && steps.package-cache.outputs.cache-hit != 'true' }}
-        timeout-minutes: 2
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            target
-          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[4/4 desktop-package] Result'
         if: ${{ !cancelled() }}
         timeout-minutes: 1
