@@ -14,10 +14,9 @@ use sha2::{Digest, Sha256};
 use super::lineup::{Crew, Next};
 use super::{approve, store};
 use crate::error::{ApiError, ApiResult};
-use crate::local::routes::kind_name;
 use crate::local::volume::{self, Volume};
 use crate::local::work;
-use crate::local::{ProjectKind, classify, publish};
+use crate::local::{ProjectKind, classify, kind_name, publish};
 use crate::server::{AppState, Shared};
 use crate::{repo, util};
 
