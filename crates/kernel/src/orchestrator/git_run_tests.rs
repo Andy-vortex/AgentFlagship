@@ -1078,20 +1078,29 @@ async fn every_one_of_several_commits_is_looked_at() {
     let print = async |args: &[&str]| git(ws, args).await.unwrap().trim().to_string();
     let blob = print(&["hash-object", "-w", "two.txt"]).await;
     let tree = print(&["rev-parse", "HEAD^{tree}"]).await;
-    git(ws, &["tag", "-a", "-m", "t", "mark"]).await.unwrap();
-    let tag = print(&["rev-parse", "mark"]).await;
+    // They are asked for in order: the tag, which names a commit but is none, must not come first.
+    let lowest = f.initial.clone().min(two.clone());
+    let mut tag = String::new();
+    for n in 0.. {
+        git(ws, &["tag", "-f", "-a", "-m", &format!("t{n}"), "mark"]).await.unwrap();
+        tag = print(&["rev-parse", "mark"]).await;
+        if tag > lowest {
+            break;
+        }
+    }
     let missing = "1".repeat(40);
     // A file whose name is the whole question.
     std::fs::write(ws.join(format!("{missing}^{{commit}}")), "x").unwrap();
     let upper = two.to_uppercase();
     let first = f.initial.as_str();
-    let cases: [(&[&str], bool); 11] = [
+    let cases: [(&[&str], bool); 12] = [
         (&[first, &two], true),
         (&[&two, &two], true),
         (&[], true),
         (&[first, &blob], false),
         (&[&tree, &two], false),
         (&[&two, &tag], false),
+        (&[&lowest, &tag], false),
         (&[first, &missing], false),
         (&[first, &missing, &two], false),
         (&[first, &upper], false),
