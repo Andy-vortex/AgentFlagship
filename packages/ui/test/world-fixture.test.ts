@@ -169,6 +169,33 @@ test('fixture purchase: every refusal of data draft 3.4 and 4.2', async () => {
   assert.equal(snap.inventory.length, 2);
 });
 
+test('fixture purchase: a seasonal item is sold in its season only, over the new year too, and stays wearable after it', async () => {
+  let at = new Date(2026, 11, 1, 12).getTime();
+  const winter = { ...FIXTURE_CATALOG, items: FIXTURE_CATALOG.items.map((i) => (i.id === 'apparel.head.cap-blue' ? { ...i, availability: { from: '12-01', to: '01-10' } } : i)) };
+  const { fx, api } = setup({ now: () => at, catalog: winter });
+  fx.paySalaries('run-1', [{ taskId: 't1', agentId: 'a', baseTier: 3 }, { taskId: 't2', agentId: 'b', baseTier: 3 }]);
+  const buy = (who: string, requestId: string) => api.purchase({ itemId: 'apparel.head.cap-blue', payer: member(who), requestId });
+  const cap = value(await buy('a', 'season-0001')).owned;
+  at = new Date(2027, 0, 11, 0, 1).getTime();
+  const late = await buy('b', 'season-0002');
+  assert.equal(code(late), '409 ITEM_OUT_OF_SEASON');
+  assert.equal(!late.ok && late.error.message, '这件只在 12 月 1 日—1 月 10 日出售');
+  assert.equal(code(await api.equip('a', 'head', cap.id)), 'ok', 'bought is bought');
+  at = new Date(2027, 0, 10, 23, 59).getTime();
+  assert.equal(code(await buy('b', 'season-0003')), 'ok', 'the last day counts');
+});
+
+test('fixture purchase: a given day decides what is in season, whatever the clock says; without one the clock does', async () => {
+  let today: { month: number; day: number } | null = { month: 12, day: 20 };
+  const winter = { ...FIXTURE_CATALOG, items: FIXTURE_CATALOG.items.map((i) => (i.id === 'apparel.head.cap-blue' ? { ...i, availability: { from: '12-01', to: '01-10' } } : i)) };
+  const { fx, api } = setup({ now: () => new Date(2026, 5, 1, 12).getTime(), catalog: winter, today: () => today });
+  fx.paySalaries('run-1', [{ taskId: 't1', agentId: 'a', baseTier: 3 }, { taskId: 't2', agentId: 'b', baseTier: 3 }]);
+  const buy = (who: string, requestId: string) => api.purchase({ itemId: 'apparel.head.cap-blue', payer: member(who), requestId });
+  assert.equal(code(await buy('a', 'given-0001')), 'ok');
+  today = null;
+  assert.equal(code(await buy('b', 'given-0002')), '409 ITEM_OUT_OF_SEASON');
+});
+
 test('fixture equipment: ownership, slot, idempotent unequip, events only on change', async () => {
   const { fx, api, events } = setup();
   fx.paySalaries('run-1', [{ taskId: 't1', agentId: 'a', baseTier: 3 }, { taskId: 't2', agentId: 'b', baseTier: 3 }]);

@@ -140,7 +140,7 @@ mod tests {
     fn own(conn: &mut Connection, agent: &str, item: &str, request_id: &str) -> String {
         let tx = conn.transaction().unwrap();
         let request = Request { item_id: item.into(), member: Some(agent.into()), request_id: request_id.into() };
-        let answer = purchase::purchase_in(&tx, catalog::builtin(), &request, true, 5).unwrap();
+        let answer = purchase::purchase_in(&tx, catalog::builtin(), &request, true, 5, (5, 20)).unwrap();
         tx.commit().unwrap();
         answer["owned"]["id"].as_str().unwrap().to_string()
     }
@@ -209,9 +209,13 @@ mod tests {
         for (i, (item, slot)) in items.into_iter().zip(["hand", "chair", "monitor", "deskset"]).enumerate() {
             let tx = conn.transaction().unwrap();
             let by_treasury = Request { item_id: item.into(), member: None, request_id: format!("req-gear-t{i}") };
-            assert_eq!(purchase::purchase_in(&tx, &catalog, &by_treasury, true, 5).unwrap_err().code, Some("PAYER_MISMATCH"), "{item}");
+            assert_eq!(
+                purchase::purchase_in(&tx, &catalog, &by_treasury, true, 5, (5, 20)).unwrap_err().code,
+                Some("PAYER_MISMATCH"),
+                "{item}"
+            );
             let request = Request { item_id: item.into(), member: Some("codex".into()), request_id: format!("req-gear-m{i}") };
-            let bought = purchase::purchase_in(&tx, &catalog, &request, true, 5).unwrap();
+            let bought = purchase::purchase_in(&tx, &catalog, &request, true, 5, (5, 20)).unwrap();
             tx.commit().unwrap();
             assert_eq!(bought["owned"]["owner"], "member:codex");
             let owned = bought["owned"]["id"].as_str().unwrap().to_string();

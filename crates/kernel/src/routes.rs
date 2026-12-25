@@ -141,10 +141,8 @@ async fn scan_agents(State(state): State<Shared>) -> ApiResult<Response> {
     *state.cli_store.write().unwrap_or_else(|p| p.into_inner()) = store;
     crate::quota::refresh_all(&state).await?;
     tokio::spawn(crate::relays::rescan(state.clone()));
-    let agents = state.agents(None).await?;
-    let cli_store = state.cli_store();
-    state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": cli_store }));
-    ok(json!({ "agents": agents, "cliStore": cli_store }))
+    let agents = state.announce_agents(None).await?;
+    ok(json!({ "agents": agents, "cliStore": state.cli_store() }))
 }
 
 async fn cli_store(State(state): State<Shared>) -> ApiResult<Response> {
@@ -272,8 +270,7 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
         .ok_or_else(ApiError::session_not_found)?;
     state.hub.broadcast(&json!({ "type": "SESSION_UPDATED", "session": updated }));
     if supervisor_changed {
-        let agents = state.agents(updated["supervisorAgentId"].as_str().map(str::to_string)).await?;
-        state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store() }));
+        state.announce_agents_of(updated["id"].as_str().unwrap_or_default()).await?;
     }
     ok(json!({ "session": updated }))
 }
@@ -614,12 +611,10 @@ async fn stop_session(state: Shared, id: String) -> ApiResult<Response> {
         .await?;
     if let Some((message, session)) = stopped {
         state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
-        let supervisor = session.as_ref().and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string));
         if let Some(session) = session {
             state.hub.broadcast(&json!({ "type": "SESSION_UPDATED", "session": session }));
         }
-        let agents = state.agents(supervisor).await?;
-        state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store() }));
+        state.announce_agents_of(message["sessionId"].as_str().unwrap_or_default()).await?;
     }
     match late {
         Some(told) => Err(ApiError::conflict(told, Some("ALREADY_MERGED"))),

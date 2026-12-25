@@ -20,6 +20,7 @@ import { DESK_TOP } from './instancing.ts';
 import { cutMesh } from './meshCuts.ts';
 import type { ModelCache } from './modelCache.ts';
 import { dressBody } from './palette.ts';
+import { addRimLight } from './rimLight.ts';
 import { HOLD_TURN, type HoldingArm } from './personMotion.ts';
 import { acquireGeometry, releaseGeometry, sharedGeometryCount } from './sharedGeometry.ts';
 
@@ -31,6 +32,8 @@ function acquireMaterial(): THREE.MeshStandardMaterial {
   if (!sharedMaterial) {
     sharedMaterial = { material: new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.62, metalness: 0 }), users: 0 };
     sharedMaterial.material.name = 'ao-accessory';
+    sharedMaterial.material.onBeforeCompile = addRimLight;
+    sharedMaterial.material.customProgramCacheKey = () => 'ao-accessory-1';
   }
   sharedMaterial.users += 1;
   return sharedMaterial.material;
@@ -61,6 +64,7 @@ const COVER: Record<WearableShape, HeadCover> = {
   headphones: { band: true }, 'party-hat': { band: true }, 'flower-crown': { band: true }, 'cat-ears': { band: true }, 'bunny-ears': { band: true },
   'glasses-round': { eyes: true }, 'glasses-square': { eyes: true }, 'glasses-heart': { eyes: true }, monocle: { eyes: true },
   'face-mask': { mouth: true }, 'cat-muzzle': { mouth: true }, blush: {}, freckles: {},
+  'tiger-hat': { hat: true }, 'straw-hat': { hat: true }, antlers: { band: true }, 'glasses-star': { eyes: true },
 };
 const MODEL_COVER: Record<AccessoryModel, HeadCover> = {
   '/models/characters/aid-sunglasses.glb': { eyes: true },
@@ -170,9 +174,13 @@ const ON_DESK = new THREE.Vector3(0.31, DESK_TOP - SEAT_Y, 0.485);
 const PUT_DOWN: Record<HandShape, THREE.Euler> = {
   mug: new THREE.Euler(0, 2.4, 0), thermos: new THREE.Euler(), 'bubble-tea': new THREE.Euler(), fan: new THREE.Euler(0, Math.PI - 0.3, 0), balloon: new THREE.Euler(),
   tablet: new THREE.Euler(Math.PI / 2, 0, 0.12), notebook: new THREE.Euler(-Math.PI / 2, 0, -0.12), book: new THREE.Euler(Math.PI / 2 - 0.1, 0, 0.1),
+  // Things on a stick and flat things lie down; the bucket stands.
+  'red-envelope': new THREE.Euler(-Math.PI / 2, 0, -0.2), mooncake: new THREE.Euler(-Math.PI / 2, 0, 0), 'candied-haws': new THREE.Euler(-Math.PI / 2, 0, -0.35),
+  'candy-cane': new THREE.Euler(-Math.PI / 2, 0, -0.35), popsicle: new THREE.Euler(-Math.PI / 2, 0, -0.35), dango: new THREE.Euler(-Math.PI / 2, 0, -0.35),
+  watermelon: new THREE.Euler(-Math.PI / 2, 0, -0.2), 'pumpkin-bucket': new THREE.Euler(0, -0.3, 0),
 };
 /** Flat things lie down, a little smaller than in the hand: they fit between the mouse and the things behind it. */
-const LAID: Partial<Record<HandShape, number>> = { tablet: 0.78, notebook: 0.78, book: 0.66 };
+const LAID: Partial<Record<HandShape, number>> = { tablet: 0.78, notebook: 0.78, book: 0.66, 'red-envelope': 0.86, mooncake: 1, 'candied-haws': 0.78, 'candy-cane': 0.85, popsicle: 0.9, watermelon: 0.62, dango: 0.85 };
 
 /** Something held in the right hand of one person. */
 export class HeldItem {

@@ -12,6 +12,8 @@ import type { RoomDressing } from '../logic/roomDressing.ts';
 import { WALL_H, WALL_T } from './instancing.ts';
 import { PANE_PX, WALL_PX, paintView, paintWall, type Paint } from './decorPaint.ts';
 import { fallBatch, fixtureGeometry, wallGeometry } from './decorParts.ts';
+import type { PieceView } from './instancing.ts';
+import { lampGlow } from './lampGlow.ts';
 import type { RoomTheme } from './palette.ts';
 import { useSceneRuntime } from './sceneContext';
 
@@ -91,13 +93,39 @@ function Fixture({ decor, faces, windows, lamps, theme }: { decor: LightDecor; f
     <group name="decor-light">
       {parts.solid && <mesh geometry={parts.solid}><meshStandardMaterial vertexColors roughness={0.7} side={THREE.DoubleSide} /></mesh>}
       {parts.glow && <mesh geometry={parts.glow}><meshBasicMaterial vertexColors color={[glow, glow, glow]} /></mesh>}
-      {/* Light is only added, and the canvas stays as see-through as it was: over the page a halo never turns into a pale disc. */}
-      {parts.halo && lamps > 0 && (
-        <mesh geometry={parts.halo} renderOrder={2}>
-          <meshBasicMaterial vertexColors map={halo} transparent opacity={(theme === 'dark' ? 0.5 : 0.62) * lamps} depthWrite={false}
-            blending={THREE.CustomBlending} blendSrc={THREE.SrcAlphaFactor} blendDst={THREE.OneFactor} blendSrcAlpha={THREE.ZeroFactor} blendDstAlpha={THREE.OneFactor} />
-        </mesh>
-      )}
+      {parts.halo && lamps > 0 && <Halos geometry={parts.halo} picture={halo} lamps={lamps} theme={theme} />}
+    </group>
+  );
+}
+
+/** Light is only added, and the canvas stays as see-through as it was: over the page a halo never turns into a pale disc. */
+function Halos({ geometry, picture, lamps, theme }: { geometry: THREE.BufferGeometry; picture: THREE.Texture; lamps: number; theme: RoomTheme }) {
+  return (
+    <mesh geometry={geometry} renderOrder={2}>
+      <meshBasicMaterial vertexColors map={picture} transparent opacity={(theme === 'dark' ? 0.5 : 0.62) * lamps} depthWrite={false}
+        blending={THREE.CustomBlending} blendSrc={THREE.SrcAlphaFactor} blendDst={THREE.OneFactor} blendSrcAlpha={THREE.ZeroFactor} blendDstAlpha={THREE.OneFactor} />
+    </mesh>
+  );
+}
+
+/** The lamps the user put out, shining while the office's lamps are on (scene/lampGlow.ts). */
+export function LampGlow({ pieces, lamps, theme }: { pieces: readonly PieceView[]; lamps: number; theme: RoomTheme }) {
+  const parts = useMemo(() => lampGlow(pieces), [pieces]);
+  return parts && lamps > 0 ? <LitLamps parts={parts} lamps={lamps} theme={theme} /> : null;
+}
+
+function LitLamps({ parts, lamps, theme }: { parts: { glow: THREE.BufferGeometry; halo: THREE.BufferGeometry }; lamps: number; theme: RoomTheme }) {
+  useEffect(() => () => {
+    parts.glow.dispose();
+    parts.halo.dispose();
+  }, [parts]);
+  const halo = usePainted(64, 64, false, paintHalo);
+  const glow = fixtureGlow(lamps, theme);
+  return (
+    <group name="lamp-glow">
+      {/* Over the same faces of the furniture itself: a little nearer in depth. */}
+      <mesh geometry={parts.glow}><meshBasicMaterial vertexColors color={[glow, glow, glow]} polygonOffset polygonOffsetFactor={-2} polygonOffsetUnits={-4} /></mesh>
+      <Halos geometry={parts.halo} picture={halo} lamps={lamps} theme={theme} />
     </group>
   );
 }

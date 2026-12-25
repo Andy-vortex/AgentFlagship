@@ -12,14 +12,23 @@
 //
 // Prints `AF_WORLD_READY <port>`. Besides the world routes (any /api/world... path) it answers two test routes:
 //   POST /__fixture/pay     {runId, salaries: FixtureSalary[]}  one payroll, as the kernel pays a merged run
+//   POST /__fixture/today   {day}  the day (`MM-DD`) the shop takes for today from now on; AGENTHUB_WORLD_TEST_DAY sets
+//                           the first one, as for the kernel; without either it is the computer's own, with `sets` that fixed day
 //   GET  /__fixture/events  every world event emitted since start-up (the script hands them to the page's
 //                           WebSocket, which is where the kernel's events arrive)
 // Before it listens it pays 40 rounds of past salaries to the members, so the ledger has a few pages and the
 // treasury can afford a piece of furniture and the first expansion (2400 + the fixture's own 120 coins).
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import type { WorldCatalog } from '@agent-office/shared';
+import { pathToFileURL } from 'node:url';
+import type { WorldCatalog, WorldCatalogItem } from '@agent-office/shared';
+import type { LocalDay } from '@agent-office/shared/world-season';
 import { createFixtureWorld, type FixtureSalary } from '../packages/ui/src/world/fixture.ts';
+
+// Only the packages know the shared one by its name, so it is looked up from the page's (as in verify-office3d-perf.mjs).
+const fromUi = createRequire(new URL('../packages/ui/package.json', import.meta.url));
+const { localDay } = await import(pathToFileURL(fromUi.resolve('@agent-office/shared/world-season')).href) as typeof import('@agent-office/shared/world-season');
 
 const agents = (process.argv[2] ?? 'claude,codex,gemini').split(',').filter(Boolean);
 const builtIn = JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
@@ -46,13 +55,19 @@ const SAMPLE_SETS: Array<{ id: string; name: string; description: string; items:
 const withSets = (): WorldCatalog => ({
   ...builtIn,
   sets: SAMPLE_SETS.map(({ id, name, description }) => ({ id, name, description })),
-  items: builtIn.items.map((item) => {
+  // Only the sample ones: the catalog's own sets and seasons are for the scenes without `sets`.
+  items: builtIn.items.map(({ sets: _own, ...item }) => {
     const sets = SAMPLE_SETS.filter((s) => s.items.includes(item.id)).map((s) => s.id);
     return { ...item, availability: SAMPLE_SEASONS[item.id], ...(sets.length ? { sets } : {}) };
   }),
 });
 const catalog: WorldCatalog = process.argv[3] === 'sets' ? withSets() : builtIn;
-const world = createFixtureWorld({ agents, catalog, milestones: true });
+const dayOf = (text: unknown): LocalDay | null => {
+  const m = /^(\d\d)-(\d\d)$/.exec(String(text ?? ''));
+  return m && { month: Number(m[1]), day: Number(m[2]) };
+};
+let today = dayOf(process.env.AGENTHUB_WORLD_TEST_DAY) ?? (process.argv[3] === 'sets' ? localDay(TODAY) : null);
+const world = createFixtureWorld({ agents, catalog, milestones: true, today: () => today });
 
 const TITLES = ['整理登录页', '修复导出按钮', '补充接口测试', '同步按钮状态', '检查重复预约', '编写帮助文档', '优化列表滚动', '处理并发写入'];
 for (let round = 0; round < 40; round++) {
@@ -84,6 +99,12 @@ const server = createServer((req, res) => {
     if (url.pathname === '/__fixture/pay' && req.method === 'POST') {
       const { runId, salaries } = JSON.parse(body) as { runId: string; salaries: FixtureSalary[] };
       return send(200, JSON.stringify({ entries: world.paySalaries(runId, salaries) }));
+    }
+    if (url.pathname === '/__fixture/today' && req.method === 'POST') {
+      const day = dayOf((JSON.parse(body) as { day?: unknown }).day);
+      if (!day) return send(400, JSON.stringify({ error: 'day is MM-DD' }));
+      today = day;
+      return send(200, JSON.stringify({ day }));
     }
     if (url.pathname === '/__fixture/events' && req.method === 'GET') {
       return send(200, JSON.stringify({ events: world.emitted.slice(firstEvent) }));

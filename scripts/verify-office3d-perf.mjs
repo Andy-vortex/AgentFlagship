@@ -419,6 +419,8 @@ const allMixed = turn => TEAM_IDS.map((agentId, i) => ({ agentId, equipment: Obj
  */
 async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pets = [] } = {}) {
   const catalog = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
+  // Collected over a whole year: the seasonal pieces stand there too, whatever the date of this run.
+  for (const item of catalog.items) delete item.availability;
   const world = createFixtureWorld({ agents: TEAM_IDS, catalog, milestones: true });
   world.paySalaries('run-perf', Array.from({ length: facilities ? 3000 : 1000 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
   const pieces = catalog.items.filter(i => i.category === 'furniture');
@@ -460,6 +462,9 @@ async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pe
     if (at) placed.push({ placement: { ownedId: await buy(item.id, 400 + n), col: at.col, row: at.row, turns: 0 }, footprint: item.footprint, item });
   }
   if (placed.length < wanted) throw new Error(`only ${placed.length} pieces fit at level ${level}`);
+  // At its fullest the office has every kind of piece, those of a time of the year too: no other scene has them beside all the rest.
+  const absent = wanted ? pieces.filter(i => !placed.some(p => p.item.id === i.id)).map(i => i.id) : [];
+  if (absent.length) throw new Error(`the fullest office is without ${absent.join(', ')}`);
   // Everything else the company can own at once: the facilities, and the pets asked for.
   if (facilities) for (const [i, id] of ['room.rooftop', 'room.lobby', 'room.executive', ...facilities, ...pets].entries()) await buy(id, 700 + i);
   const equipment = new Map(looks.map(l => [l.agentId, Object.fromEntries(Object.entries(l.equipment).map(([slot, assetKey]) => [slot, { ownedId: `own_${slot}`, itemId: `perf.${slot}`, assetKey }]))]));
