@@ -48,3 +48,12 @@ export function nextQuality(current: Quality, averageFrameMs: number, devicePixe
   const level = current.level + 1;
   return { level, dpr: dprFor(level, devicePixelRatio), ...LADDER[level] };
 }
+
+/**
+ * Benchmark mode only, read again on BENCH_CHANGE_EVENT (logic/demoTeam.ts): a step of the ladder above on
+ * `window.__AO_OFFICE3D_QUALITY__`, for scripts/verify-office3d-perf.mjs to go down and up with one view open. null: not set.
+ */
+export function qualityOverride(globalObject: unknown, devicePixelRatio: number): Quality | null {
+  const v = (globalObject as { __AO_OFFICE3D_QUALITY__?: unknown } | undefined)?.__AO_OFFICE3D_QUALITY__;
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < LADDER.length ? { level: v, dpr: dprFor(v, devicePixelRatio), ...LADDER[v] } : null;
+}

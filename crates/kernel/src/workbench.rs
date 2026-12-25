@@ -310,6 +310,7 @@ mod tests {
                         content: "unique-body-must-not-leak".into(),
                         attachments: Vec::new(),
                         skill_used: None,
+                        source: None,
                     },
                 )
                 .unwrap();

@@ -19,7 +19,7 @@ use super::lock::{self, FileLock};
 use super::mirror::MirrorError;
 use super::registry::{self, LocalProject, Status};
 use super::scan::Native;
-use super::{ProjectKind, classify};
+use super::{ProjectKind, classify, undo};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::managed::{approval_facts, approval_workspace, not_checked};
 use crate::orchestrator::recovery;
@@ -322,6 +322,10 @@ impl Hold {
         if !crate::orchestrator::git_run::is_full_sha(previous) {
             return Ok(false);
         }
+        // The copy only shows an undo that could be recorded in it.
+        if undo::took_back(state, &self.project, previous).await? {
+            return Ok(false);
+        }
         let (answers, copy) = (Answers::within(GIT_LIMIT), self.project.mirror_path.as_path());
         // No answer is not a "no": the plan stays as it is and can be approved again.
         let silent = |silent: NoAnswer| not_checked(&silent);
@@ -370,6 +374,7 @@ impl Hold {
                 ));
             }
         }
+        undo::catch_up(state, &self.project).await?;
         let cancel = Arc::new(AtomicBool::new(false));
         tokio::spawn(cancel_on_shutdown(state.clone(), Arc::downgrade(&cancel)));
         let (st, project, turn) = (state.clone(), self.project.clone(), self.turn.clone());

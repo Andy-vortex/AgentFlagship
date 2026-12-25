@@ -296,6 +296,8 @@ pub struct Registry {
     slots: StdMutex<Slots>,
     lifecycles: StdMutex<Vec<(Option<String>, tokio::task::JoinHandle<()>)>>,
     next: AtomicU64,
+    /// The ends of runs and the undos of their write-backs take turns.
+    pub(crate) wrap_ups: super::wrap_up::WrapUps,
     /// How often each session was stopped (`stopping::Asked`).
     pub stops: Epochs,
 }

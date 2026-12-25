@@ -15,7 +15,7 @@ use nix::errno::Errno;
 use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
 use nix::unistd::Pid as NixPid;
 
-use crate::common::{Pid, StartTime};
+use crate::common::{Pid, StartTime, Token};
 use crate::posix::{ExitInfo, ProcEntry, ProcTable};
 
 /// The fields of `/proc/<pid>/stat` containment uses.
@@ -119,10 +119,10 @@ fn parse_status_uid(text: &str) -> Option<u32> {
     text.lines().find_map(|l| l.strip_prefix("Uid:"))?.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// `/proc/<pid>/environ`, one entry per NUL-separated item.
-pub(crate) fn environ(pid: Pid) -> io::Result<Vec<Vec<u8>>> {
+/// The token in `/proc/<pid>/environ` (entries separated by NULs).
+pub(crate) fn token(pid: Pid) -> io::Result<Option<Token>> {
     let raw = fs::read(proc_path(pid).join("environ"))?;
-    Ok(raw.split(|&b| b == 0).filter(|e| !e.is_empty()).map(<[u8]>::to_vec).collect())
+    Ok(Token::find_in_environ(raw.split(|&b| b == 0)))
 }
 
 /// `/proc/<pid>/cwd`.

@@ -299,6 +299,12 @@ impl Area {
     /// it follows a junction, so links found there are taken out (the link only, never what it leads
     /// to); git then puts back what it has recorded at that place.
     fn free_of_links(&self) -> Result<(), MirrorError> {
+        self.free_of_links_by(&mut |dir| fs::read_dir(dir))
+    }
+
+    /// `list` is `fs::read_dir`, but in a test. While an undo looks, the end of its run takes its candidate's
+    /// folder out of `.git/worktrees`: what is gone by the time it is looked at has no link in it.
+    fn free_of_links_by(&self, list: &mut dyn FnMut(&Path) -> io::Result<fs::ReadDir>) -> Result<(), MirrorError> {
         let mirror = self.mirror();
         let git_dir = mirror.join(".git");
         for own in [&self.base, &mirror, &git_dir] {
@@ -307,11 +313,22 @@ impl Area {
             }
         }
         let look = |e| io_error("查看程序里保存的那一份", e);
-        let mut open = vec![mirror];
+        let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+        let mut open = vec![mirror.clone()];
         while let Some(dir) = open.pop() {
-            for entry in fs::read_dir(&dir).map_err(look)? {
-                let entry = entry.map_err(look)?;
-                let kind = entry.file_type().map_err(look)?;
+            let entries = match list(&dir) {
+                Err(e) if gone(&e) && dir != mirror && dir != git_dir => continue,
+                entries => entries.map_err(look)?,
+            };
+            for entry in entries {
+                let entry = match entry {
+                    Err(e) if gone(&e) && dir != mirror && dir != git_dir => break,
+                    entry => entry.map_err(look)?,
+                };
+                let kind = match entry.file_type() {
+                    Err(e) if gone(&e) => continue,
+                    kind => kind.map_err(look)?,
+                };
                 let path = entry.path();
                 if kind.is_dir() {
                     open.push(path);

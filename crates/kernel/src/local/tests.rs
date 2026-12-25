@@ -686,9 +686,14 @@ fn version_11_adds_exactly_the_two_turn_tables_and_keeps_every_older_row() {
         .unwrap();
         (full_schema(&conn), rows(&conn))
     };
-    let opened = db::open_database(&dir).unwrap();
+    let copy = util::test_dir("local-v10-opened");
+    std::fs::copy(&path, copy.join("history.db")).unwrap();
+    let opened = db::open_database(&copy).unwrap();
     assert_eq!((opened.previous_version, opened.applied.first()), (Some(10), Some(&11)));
+    drop(opened);
+    // Step 11 and no later one: what the later steps add has tests of its own.
     let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    assert_eq!(db::run_migrations(&conn, &db::MIGRATIONS[..11]).unwrap(), [11]);
     db::v11(&conn).unwrap();
     let after = full_schema(&conn);
     assert!(schema.iter().all(|o| after.contains(o)), "an older object changed");

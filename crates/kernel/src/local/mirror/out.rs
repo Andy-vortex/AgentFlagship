@@ -212,6 +212,16 @@ pub async fn drifted(area: &Area, options: &ScanOptions<'_>, source: &dyn Source
 /// contents go into git's index by their blob, and git itself writes the working files afterwards, so
 /// no file carries an old time that would hide its change from a later `git add`.
 pub async fn take_back(area: &Area, files: &[Back]) -> Result<bool, MirrorError> {
+    commit_back(area, files, false).await
+}
+
+/// Only the commit of [`take_back`], for an undo whose contents came in, or come in next, by a sync:
+/// whatever was planned on the copy before it does not start from there.
+pub async fn mark_back(area: &Area) -> Result<(), MirrorError> {
+    commit_back(area, &[], true).await.map(|_| ())
+}
+
+async fn commit_back(area: &Area, files: &[Back], anyway: bool) -> Result<bool, MirrorError> {
     let mirror = area.mirror();
     area.free_of_links()?;
     if !status(&mirror, SYNC_GIT_LIMIT).await?.is_empty() {
@@ -242,8 +252,8 @@ pub async fn take_back(area: &Area, files: &[Back]) -> Result<bool, MirrorError>
             git_fed(&mirror, &["update-index", "-z", "--index-info"], lines.as_bytes(), None).await?;
         }
         let changed = !git(&mirror, &["diff", "--cached", "--name-only", "-z", "HEAD", "--"], SYNC_GIT_LIMIT).await?.is_empty();
-        if changed {
-            git(&mirror, &["commit", "--quiet", "--no-verify", "-m", "撤销写回"], SYNC_GIT_LIMIT).await?;
+        if changed || anyway {
+            git(&mirror, &["commit", "--quiet", "--no-verify", "--allow-empty", "-m", "撤销写回"], SYNC_GIT_LIMIT).await?;
         }
         Ok(changed)
     }

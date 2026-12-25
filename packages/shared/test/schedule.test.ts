@@ -61,7 +61,7 @@ test('S3: the enumerations are exactly the design lists', () => {
     'SCHEDULE_SESSION_APPROVAL_OFF',
   ]);
   assert.equal(new Set(SCHEDULE_REASON_CODES).size, SCHEDULE_REASON_CODES.length);
-  assert.equal(SCHEDULE_REASON_CODES.length, 13);
+  assert.equal(SCHEDULE_REASON_CODES.length, 15);
 });
 
 test('S4: limits and spread are the ruled numbers', () => {

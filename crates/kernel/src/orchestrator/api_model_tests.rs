@@ -166,6 +166,7 @@ fn api_plan_input(api: Option<ApiTarget>) -> super::super::planner::PlanInput {
         workspace: "/w".into(),
         supervisor_id: "api_t".into(),
         goal: goal.into(),
+        said_by: None,
         attachments: vec![],
         memories: vec![],
         agents: vec![

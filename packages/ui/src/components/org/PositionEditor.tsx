@@ -4,9 +4,9 @@ import type { OrgGrantKey, OrgPositionInput } from '@agent-office/shared';
 import { ORG_BADGES, ORG_GRANT_INFO, ORG_LIMITS, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import { ORG_BADGE_COLOR, ORG_BADGE_NAME } from '../../org/badges.ts';
 import {
-  holdersOf, movePosition, patchDuties, patchGrants, patchPosition, payTyped, removePosition, toggleRole, typePay, type DraftProblem, type OrgDraft,
+  holdersOf, movePosition, patchDuties, patchGrants, patchPosition, payTyped, removePosition, settled, toggleRole, typePay, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
-import { PAY_TEXT } from './orgPay.ts';
+import { PAY_TEXT, payMoved, payMovedText, type PayOrg } from './orgPay.ts';
 import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT, orgText } from './orgText.ts';
 import { BadgeMark } from './BadgeMark';
 import { BADGE_SHAPES, OWN_SHAPES, badgeLook } from '../../org/badgeShapes.ts';
@@ -24,6 +24,8 @@ interface PositionEditorProps {
   problems: readonly DraftProblem[];
   /** The salary multiplier that is saved, also for a deleted position made anew under its name; null for a new one. */
   savedPct: number | null;
+  /** What is saved: who loses which multiplier with this position is said against it. */
+  stored: PayOrg;
   /** Whether the limits are in effect; when not, each one says so. */
   enforced: boolean;
   nameOf: (agentId: string) => string;
@@ -40,7 +42,7 @@ const NotInEffect: React.FC = () => (
 const Problem: React.FC<{ id: string; text: string | undefined }> = ({ id, text }) =>
   text ? <p id={id} className="mt-1 text-ao-caption text-red-600 dark:text-red-400">{text}</p> : null;
 
-export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position, badgeShape, savedPct, problems, enforced, nameOf, onChange }) => {
+export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position, badgeShape, savedPct, stored, problems, enforced, nameOf, onChange }) => {
   const uid = useId();
   const [removing, setRemoving] = useState(false);
   const { id, grants, duties } = position;
@@ -162,6 +164,9 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
       {removing && holders.length > 0 && (
         <div role="alert" data-testid="org-position-remove-confirm" className="p-3 rounded-lg border border-amber-500/60 bg-amber-500/10 space-y-2">
           <p className="text-ao-body text-ao-primary">{holders.map(nameOf).join('、')} 正担任这个职位，删掉后会变成没有职位{words.afterRemoval}</p>
+          {payMoved(stored, settled(removePosition(draft, id))).filter((row) => holders.includes(row.id)).map((row) => (
+            <p key={row.id} data-testid={`org-position-remove-pay-${row.id}`} className="text-ao-body text-ao-primary break-words">{nameOf(row.id)}：{payMovedText(row)}</p>
+          ))}
           <div className="flex gap-2">
             <button type="button" data-testid="org-position-remove-yes" onClick={remove} className="h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">仍然删除</button>
             <button type="button" onClick={() => setRemoving(false)} className="h-7 px-3 rounded-md text-ao-body text-ao-secondary ao-btn-quiet cursor-pointer">不删了</button>
