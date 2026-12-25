@@ -91,7 +91,7 @@ fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value]) ->
                 || lineup::stuck(crew, run, t).is_some_and(|m| m.iter().any(|id| id == member))
         });
         let Some(task) = task else { return Err(ApiError::conflict("改派成员或任务状态已变化", None)) };
-        let entries = lineup::shown(&crew.entries(&task, Some(member)));
+        let entries = lineup::shown(&crew.usable(&task, Some(member)));
         shown::check_reassign(run, task_id, member, &entries, sent)?;
         routes.insert(task_id.into(), json!(entries));
     }

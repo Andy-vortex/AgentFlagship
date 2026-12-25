@@ -94,12 +94,13 @@ test('the user\'s own choice on the card is no news, and neither is the first an
 
 test('two places are the same only with the same member, model, tier and conditions; each is said in words', () => {
   const e: LineupEntry = { agentId: 'codex', agentName: 'Codex', targetKind: 'cli', modelId: 'm', tier: 'cheap' };
-  const others: LineupEntry[] = [{ ...e, agentId: 'x' }, { ...e, targetKind: 'api' }, { ...e, providerId: 'p' }, { ...e, modelId: 'n' }, { ...e, tier: 'flagship' }, { ...e, onlyAlone: true }, { ...e, modelId: undefined, tier: undefined, ownDefault: true }];
+  const others: LineupEntry[] = [{ ...e, agentId: 'x' }, { ...e, targetKind: 'api' }, { ...e, providerId: 'p' }, { ...e, modelId: 'n' }, { ...e, tier: 'flagship' }, { ...e, onlyAlone: true }, { ...e, waits: true }, { ...e, modelId: undefined, tier: undefined, ownDefault: true }];
   for (const other of others) assert.equal(sameLineup([e], [other]), false, JSON.stringify(other));
   assert.equal(sameLineup([e], [{ ...e }]), true);
   assert.equal(sameLineup([e, others[0]], [others[0], e]), false, 'the order counts');
   assert.deepEqual(['free', 'cheap', 'standard', 'flagship'].map((tier) => entryText({ ...e, tier }, 'C')), ['C · m（免费档）', 'C · m（便宜档）', 'C · m（标准档）', 'C · m（旗舰档）']);
   assert.equal(entryText({ agentId: 'c', agentName: 'c', targetKind: 'cli', ownDefault: true, onlyAlone: true }, 'C'), 'C · 它自己的默认模型（用哪个由这个工具决定），只在没有别的成员时');
+  assert.equal(entryText({ ...e, waits: true }, 'C'), 'C · m（便宜档）。现在不能用，任务会等它');
 });
 
 test('each click in the recovery list brings back the digest of what it is about', () => {

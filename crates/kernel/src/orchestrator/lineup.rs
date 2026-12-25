@@ -128,21 +128,41 @@ impl Crew {
 
     /// The list of `task` now; of `lock` alone when the user named who does it. Who is busy is on it too.
     /// The supervisor closes it: it does the task itself only while no other member is there (`onlyAlone`).
+    /// A named member who cannot work now is on it all the same (`waits`): the task waits for that member.
     pub fn entries(&self, task: &Value, lock: Option<&str>) -> Vec<Entry> {
         let able = self.able(task);
         if let Some(lock) = lock {
-            return self.ranked(task, able.into_iter().filter(|a| a["id"] == lock).collect(), Some(lock), false);
+            let list = self.ranked(task, able.into_iter().filter(|a| a["id"] == lock).collect(), Some(lock), false);
+            return if list.is_empty() { self.awaited(task, lock).into_iter().collect() } else { list };
         }
         let (lead, others): (Vec<&Value>, Vec<&Value>) = able.into_iter().partition(|a| a["id"] == self.supervisor.as_str());
+        let alone = others.is_empty();
         let mut list = self.ranked(task, others, None, false);
-        list.extend(self.ranked(task, lead, None, true));
+        // Members are there, but all at their limits: the supervisor does not step in for that.
+        if alone || !list.is_empty() {
+            list.extend(self.ranked(task, lead, None, true));
+        }
         list
     }
 
-    /// `entries` without the supervisor's while another member is there.
+    /// The place of the CLI a user named, with the model it will be told, while it cannot work.
+    fn awaited(&self, task: &Value, lock: &str) -> Option<Entry> {
+        let agent = self.agents.iter().find(|a| a["id"] == lock && a["kind"] == "cli").filter(|_| role_matches(task, lock))?;
+        let model = agent["modelId"].as_str().filter(|m| !m.is_empty()).unwrap_or("default-model");
+        let own = agent["taskModel"].is_null() || !super::receipt::takes_model(lock);
+        let route = json!({"targetKind": "cli", "agentId": lock, "agentName": agent["displayName"], "modelId": model,
+            "tier": routing::classify(model).0});
+        let mut entry = Entry { shown: self.told(&route, own, false), route };
+        entry.shown["waits"] = json!(true);
+        Some(entry)
+    }
+
+    /// `entries` of those who can work now: without the supervisor's while another member is there, and
+    /// without a member that is waited for.
     pub fn usable(&self, task: &Value, lock: Option<&str>) -> Vec<Entry> {
         let alone = !self.able(task).iter().any(|a| a["id"] != self.supervisor.as_str());
-        self.entries(task, lock).into_iter().filter(|e| alone || e.shown["onlyAlone"] != true).collect()
+        let can = |e: &Entry| e.shown["waits"] != true && (alone || e.shown["onlyAlone"] != true);
+        self.entries(task, lock).into_iter().filter(can).collect()
     }
 
     /// Routes `task` again and again among `pool`, each time without what was already chosen.
@@ -165,7 +185,12 @@ impl Crew {
                 }
                 break;
             };
-            if spent.contains(&key) || routing::route_exhausted(&route, &agents, &providers, &self.policy) {
+            let at_limit = routing::route_exhausted(&route, &agents, &providers, &self.policy);
+            // Without routing by cost nobody takes over from a member at its limit.
+            if at_limit && !routing::enabled(&self.policy) {
+                break;
+            }
+            if at_limit || spent.contains(&key) {
                 pool.retain(|a| a["id"] != agent["id"]);
                 continue;
             }

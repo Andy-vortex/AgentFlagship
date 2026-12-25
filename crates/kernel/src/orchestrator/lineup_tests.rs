@@ -63,6 +63,47 @@ fn a_member_away_or_at_its_limit_is_not_on_the_list() {
 }
 
 #[test]
+fn without_routing_by_cost_a_limit_reached_stops_the_task_and_nobody_takes_over() {
+    let mut agents = four();
+    agents[1]["quota"]["usedTokens"] = json!(100);
+    let rules = json!({"enabled": false, "maxTokensPerModel": 100});
+    assert!(crew(agents.clone(), rules.clone()).entries(&task(), None).is_empty(), "the member of the plan is at its limit");
+    agents[1]["installed"] = json!(false);
+    assert_eq!(names(&crew(agents, rules).entries(&task(), None))[0], "codebuddy x-mini", "one who is away is replaced");
+    let mut agents = four();
+    for agent in &mut agents[1..] {
+        agent["quota"]["usedTokens"] = json!(100);
+    }
+    assert!(
+        crew(agents, json!({"maxTokensPerModel": 100})).entries(&task(), None).is_empty(),
+        "the supervisor does not step in for limits"
+    );
+}
+
+#[test]
+fn a_named_member_who_cannot_work_now_is_shown_as_waited_for_and_later_is_the_same_place() {
+    let rules = json!({"maxTokensPerModel": 100});
+    for (model, away) in [(None, true), (Some("gpt-5"), true), (Some("gpt-5"), false)] {
+        let ready = vec![cli("codex", model), cli("codebuddy", Some("x-mini"))];
+        let mut out = ready.clone();
+        if away {
+            out[0]["installed"] = json!(false);
+            out[0]["executablePath"] = Value::Null;
+        } else {
+            out[0]["quota"]["usedTokens"] = json!(100);
+        }
+        let c = crew(out, rules.clone());
+        let list = c.entries(&task(), Some("codex"));
+        assert_eq!(list.len(), 1);
+        assert_eq!((&list[0].shown["waits"], list[0].shown["modelId"].as_str()), (&json!(true), model));
+        assert!(c.usable(&task(), Some("codex")).is_empty(), "it is not started");
+        let back = crew(ready, rules.clone()).usable(&task(), Some("codex"));
+        assert!(same(&list[0].shown, &back[0].shown) && back[0].shown["waits"].is_null());
+        assert!(c.entries(&task(), None).iter().all(|e| e.shown["waits"].is_null()), "nobody named it");
+    }
+}
+
+#[test]
 fn a_model_that_cannot_be_told_to_the_tool_is_never_promised() {
     let policy = json!({"manualFallback": {"targetKind": "cli", "agentId": "crush", "modelId": "o4-mini"}});
     let c = crew(vec![cli("codex", None), cli("crush", Some("gpt-5"))], policy);

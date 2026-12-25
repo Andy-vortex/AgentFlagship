@@ -528,6 +528,50 @@ async fn a_task_nobody_agreed_to_can_do_waits_and_asks_by_name_and_model() {
     w.f.shutdown_current().await;
 }
 
+// After a restart: "go on" counts for the lists the recovery card showed, and says what they replace.
+#[tokio::test(flavor = "multi_thread")]
+async fn going_on_counts_only_for_the_lists_that_were_shown() {
+    let mut w = one(&[("codex", Some("gpt-5-mini"))], json!({"enabled": true})).await;
+    w.away = vec!["claude", "opencode", "codebuddy", "gemini"];
+    w.show_up();
+    w.card(1).await;
+    w.script(1, 0, "PASS");
+    let busy = w.registry().try_acquire("/elsewhere", "codex", 9, None).unwrap();
+    w.approve(1, &mut Dice(1), 0).await;
+    w.settled().await;
+    w.restart().await;
+    drop(busy);
+    let click = async |w: &World, preview: &Value, shown: Option<&Value>, key: &str| {
+        let mut request =
+            json!({"action": "resume", "revision": preview["revision"], "expectedSha": preview["expectedSha"], "idempotencyKey": key});
+        if let Some(shown) = shown {
+            request["shown"] = shown.clone();
+        }
+        recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &request).await
+    };
+    let was = w.preview(&w.run(1).await).await;
+    assert!(was["actions"].as_array().unwrap().contains(&json!("resume")), "{was}");
+    assert_eq!(click(&w, &was, None, "k1").await.unwrap_err().code, Some(shown::MISSING));
+    w.model("codex", Some("gpt-5-pro")).await;
+    let refused = click(&w, &was, Some(&was["shown"]), "k2").await.unwrap_err();
+    assert_eq!(refused.code, Some(shown::CHANGED), "{}", refused.message);
+    assert_eq!(w.judge(), 0, "nothing was started without a yes");
+    let now = w.preview(&w.run(1).await).await;
+    let row = now["tasks"].as_array().unwrap().iter().find(|t| t["id"] == "a1").unwrap();
+    assert_eq!((&row["routes"][0]["modelId"], &row["agreed"][0]["modelId"]), (&json!("gpt-5-pro"), &json!("gpt-5-mini")), "{row}");
+    for task in now["tasks"].as_array().unwrap() {
+        w.agreed.insert(task["id"].as_str().unwrap().into(), task["routes"].as_array().unwrap().clone());
+    }
+    click(&w, &now, Some(&now["shown"]), "k3").await.unwrap();
+    let began = Instant::now();
+    while w.judge() == 0 {
+        assert!(began.elapsed() < LIMIT, "{}", w.run(1).await);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    w.stop().await;
+    w.f.shutdown_current().await;
+}
+
 // A member named in a message: nobody is asked on a card, so nothing else than what held then is started.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_named_in_a_message_starts_with_the_model_of_that_moment_or_not_at_all() {

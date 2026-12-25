@@ -590,7 +590,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 // Each offer says with which model, and brings its own digest.
                 if let Some(task) = tasks.iter().find(|t| t["id"] == sg["taskId"]) {
                     let offer = |mut a: Value| {
-                        let entries = lineup::shown(&facts.crew.entries(task, a["id"].as_str()));
+                        let entries = lineup::shown(&facts.crew.usable(task, a["id"].as_str()));
                         a["shown"] = json!(super::shown::reassign(run, s(task, "id"), s(&a, "id"), &entries));
                         a["routes"] = json!(entries);
                         a

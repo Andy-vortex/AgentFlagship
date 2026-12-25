@@ -11,6 +11,8 @@ export interface LineupEntry {
   ownDefault?: true;
   /** 主控：只在没有别的成员时才自己做 */
   onlyAlone?: true;
+  /** 你指定的成员现在不能用：任务会等它，不换人 */
+  waits?: true;
 }
 /** 预览只携带核对摘要。客户端不能提交新的执行指令、路径或路由策略。 */
 /** `overwrite`：仅本地文件夹，用成员的版本换下冲突的文件，用户的版本先存一份。 */

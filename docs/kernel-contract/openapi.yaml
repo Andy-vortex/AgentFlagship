@@ -6733,6 +6733,9 @@ components:
         onlyAlone:
           const: true
           description: "The supervisor, who works itself only while no other member is there."
+        waits:
+          const: true
+          description: "The member the user named cannot work now; the task waits for it."
       required:
         - "agentId"
         - "agentName"

@@ -11,12 +11,12 @@ export const modelText = (e: LineupEntry): string =>
 
 /** One place of a list, in words. `name`: the member as the rest of the screen calls it. */
 export const entryText = (e: LineupEntry, name: string): string =>
-  `${name} · ${modelText(e)}${e.onlyAlone ? '，只在没有别的成员时' : ''}`;
+  `${name} · ${modelText(e)}${e.onlyAlone ? '，只在没有别的成员时' : ''}${e.waits ? '。现在不能用，任务会等它' : ''}`;
 
 export const NO_BACKUP = '没有后备，不可用时会停下来问你。';
 
 /** Lists are the same when the same members would come with the same models in the same order. */
-const placeOf = (e: LineupEntry) => [e.agentId, e.targetKind, e.providerId, e.modelId, e.tier, !!e.ownDefault, !!e.onlyAlone];
+const placeOf = (e: LineupEntry) => [e.agentId, e.targetKind, e.providerId, e.modelId, e.tier, !!e.ownDefault, !!e.onlyAlone, !!e.waits];
 export const sameLineup = (a: LineupEntry[] = [], b: LineupEntry[] = []): boolean =>
   JSON.stringify(a.map(placeOf)) === JSON.stringify(b.map(placeOf));
 
