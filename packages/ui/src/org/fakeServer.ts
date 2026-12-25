@@ -82,6 +82,17 @@ export function createFakeOrg(options: { mode?: FakeOrgMode; refusing?: boolean;
       const open = diagnostics.filter((d) => d.severity === 'error' && !body.acknowledge?.includes(d.code));
       if (open.length) return json(409, { error: '体检还有没确认的问题', code: 'ORG_NOT_READY', diagnostics });
     }
+    // The kernel's guard (crates/kernel/src/org/pay.rs `confirmed`): the same position by id, or by name when its id is gone.
+    const same = (p: { id: string; name: string }) => org.positions.find((x) => x.id === p.id)
+      ?? org.positions.find((x) => x.name === p.name && !positions.some((n) => n.id === x.id));
+    const payDifferences = positions.flatMap((p) => {
+      const stored = same(p)?.payMultiplierPct ?? p.payMultiplierPct;
+      return stored === p.payMultiplierPct ? [] : [{ positionId: p.id, name: p.name, stored, requested: p.payMultiplierPct }];
+    });
+    const said = body.payChanges ?? [];
+    if (said.length !== payDifferences.length || !payDifferences.every((d) => said.some((c) => c.positionId === d.positionId && c.from === d.stored && c.to === d.requested))) {
+      return json(409, { error: '有职位的工资系数会变，但没有逐行确认', code: 'ORG_PAY_NOT_CONFIRMED', payDifferences });
+    }
     org = { enforced: body.enforced, rules: { ...body.rules }, revision: org.revision + 1, updatedAt: at, positions, departments, members, diagnostics };
     return json(200, org);
   }

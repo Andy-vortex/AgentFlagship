@@ -139,6 +139,47 @@ describe('the organization', { skip }, () => {
     assert.deepEqual(orgEvents(w).map(e => e.org), [saved.body]);
   });
 
+  it('changes a stored salary multiplier only with a row that says from what to what', async t => {
+    const w = await open(t);
+    const ANEW = 'pos_0123456789abcdef';
+    const start = requestOf(await get(w.kernel));
+    const director = start.positions.findIndex((p: any) => p.id === 'pos.director');
+    const name = start.positions[director].name;
+    start.positions[director].payMultiplierPct = 150;
+    const without = await put(w.kernel, start);
+    assert.deepEqual([without.status, without.body.code, without.body.payDifferences],
+      [409, 'ORG_PAY_NOT_CONFIRMED', [{ positionId: 'pos.director', name, stored: 100, requested: 150 }]]);
+    const before = (await put(w.kernel, { ...start, payChanges: [{ positionId: 'pos.director', from: 100, to: 150 }] })).body;
+    assert.deepEqual([before.revision, before.positions[director].payMultiplierPct], [2, 150], JSON.stringify(before));
+
+    const change = (edit: (body: any) => void) => { const body = requestOf(before); edit(body); return body; };
+    const to = (id: string, called: string, pct: number) => (b: any) => Object.assign(b.positions[director], { id, name: called, payMultiplierPct: pct });
+    const refused: Array<[string, any, unknown[]]> = [
+      ['no list', change(to('pos.director', name, 100)), []],
+      ['a from that is not stored', change(to('pos.director', name, 100)), [{ positionId: 'pos.director', from: 200, to: 100 }]],
+      ['another to than asked for', change(to('pos.director', name, 100)), [{ positionId: 'pos.director', from: 150, to: 120 }]],
+      ['deleted and made anew under its name', change(to(ANEW, ` ${name} `, 100)), []],
+    ];
+    for (const [what, body, payChanges] of refused) {
+      const answer = await put(w.kernel, payChanges.length ? { ...body, payChanges } : body);
+      assert.deepEqual([answer.status, answer.body.code, answer.body.payDifferences],
+        [409, 'ORG_PAY_NOT_CONFIRMED', [{ positionId: body.positions[director].id, name, stored: 150, requested: 100 }]], what);
+      assert.deepEqual(await get(w.kernel), before, what);
+    }
+
+    // No list: the multiplier is what it was, here for one made anew too, and a new position has any.
+    const kept = change(to(ANEW, name, 150));
+    kept.positions.push({ ...structuredClone(kept.positions[4]), id: 'pos_00000000000000aa', name: '顾问', payMultiplierPct: 300, sortOrder: 9 });
+    const saved = await put(w.kernel, kept);
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    const less = requestOf(saved.body);
+    less.positions[director].payMultiplierPct = 100;
+    const agreed = await put(w.kernel, { ...less, payChanges: [{ positionId: ANEW, from: 150, to: 100 }] });
+    assert.equal(agreed.status, 200, JSON.stringify(agreed.body));
+    await w.events.waitFor('ORG_UPDATED', e => e.org.revision === 4);
+    assert.deepEqual(orgEvents(w).map(e => e.org), [before, saved.body, agreed.body], 'a refusal sends nothing');
+  });
+
   it('cannot be enforced while no position is applied, whatever the request acknowledges', async t => {
     const w = await open(t);
     const before = await get(w.kernel);
