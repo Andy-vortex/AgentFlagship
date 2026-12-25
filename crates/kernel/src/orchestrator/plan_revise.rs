@@ -8,8 +8,8 @@ use super::complexity::{self, Level};
 use super::intent;
 use super::planner::PlanInput;
 use super::plans::{
-    StepResult, agents_updated, close_cancelled, display_name, emit, generate, has_active_threads, msg, new_plan_id, plan_origin,
-    put_plan_tail, put_thinking, routing_for, str_of, streaming, terminal,
+    StepResult, Stored, agents_updated, close_cancelled, display_name, emit, generate, has_active_threads, msg, new_plan_id, plan_origin,
+    put_plan_tail, put_thinking, routing_for, str_of, streaming, tell_after_stop, terminal,
 };
 use super::skill_use::Role;
 use super::store::{self, MessagePatch};
@@ -197,7 +197,11 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     // The plan was paid for: it waits for a database that is busy, and is kept beside one that stays so.
     let plan = Value::Object(payload.clone());
     let record = super::late::plan(&sid, (&supervisor, &name), Some(&placeholder_id), &placeholder_id, &plan, skill.as_deref());
-    let stored = super::late::store(state, record, move |tx, _| {
+    let stored = super::late::store(state, record, move |tx, record| {
+        if super::late::after_a_stop(tx, record)? {
+            let done = super::late::put(tx, record)?;
+            return Ok(Stored::AfterStop(done, repo::get_session(tx, &sid)?));
+        }
         let patch = MessagePatch {
             kind: Some("PLAN_APPROVAL_CARD".into()),
             content: Some(content.clone()),
@@ -206,10 +210,16 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
         };
         let card = store::update_message(tx, &placeholder_id, patch)?;
         let session = store::set_status(tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
-        Ok((card, session))
+        Ok(Stored::InTime(card.unwrap_or_default(), session))
     });
-    let (card, session) = stored.await.map_err(msg)?;
-    if let Some(card) = card {
+    let (card, session) = match stored.await.map_err(msg)? {
+        Stored::InTime(card, session) => (card, session),
+        Stored::AfterStop(done, session) => {
+            tell_after_stop(state, &done, session, &supervisor).await;
+            return Ok(());
+        }
+    };
+    if card.is_object() {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&card, false));
     }
     if let Some(session) = session {

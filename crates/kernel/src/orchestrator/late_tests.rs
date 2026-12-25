@@ -23,6 +23,9 @@ const SAID: &str = "主控验收通过，已合入目标工作区。";
 #[path = "late_matrix_tests.rs"]
 mod matrix;
 
+#[path = "late_replay_tests.rs"]
+mod replayed;
+
 struct Fixture {
     data: Arc<util::TestDir>,
     state: Shared,

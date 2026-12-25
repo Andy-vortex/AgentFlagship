@@ -224,8 +224,7 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
 /// `closeCancelledPlanner`.
 pub(super) async fn close_cancelled(state: &Shared, message: Option<String>) {
     let Some(id) = message.filter(|_| !state.orchestrator.shutting_down()) else { return };
-    let patch = MessagePatch { content: Some("规划已取消，未派发任务。".into()), ..MessagePatch::default() };
-    if let Ok(Some(m)) = state.db.call(move |conn| store::update_message(conn, &id, patch)).await {
+    if let Ok(Some(m)) = super::late::closed(state, id, "规划已取消，未派发任务。").await {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&m, false));
     }
 }
@@ -292,6 +291,21 @@ pub(super) struct Proposal {
     pub(super) attachments: Vec<Value>,
     pub(super) skill_name: Option<String>,
     pub(super) prerequisite_names: Vec<String>,
+}
+
+/// What became of a proposed plan: its message and the session, or what the session has of a plan the user
+/// had stopped by then.
+pub(super) enum Stored {
+    InTime(Value, Option<Value>),
+    AfterStop(super::late::Put, Option<Value>),
+}
+
+pub(super) async fn tell_after_stop(state: &Shared, done: &super::late::Put, session: Option<Value>, supervisor: &str) {
+    super::late::tell_messages(state, done);
+    if let Some(session) = session {
+        emit(state, "SESSION_UPDATED", "session", session);
+    }
+    agents_updated(state, supervisor).await;
 }
 
 /// `proposeExecutionPlan` with `persistPlanMessage`; a plan that needs no approval is recorded as
@@ -363,7 +377,11 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     // The plan was paid for: it waits for a database that is busy, and is kept beside one that stays so.
     let new_id = repo::new_message_id();
     let record = super::late::plan(&sid, (&sup, &sup_name), existing.as_deref(), &new_id, &plan, p.skill_name.as_deref());
-    let stored = super::late::store(state, record, move |tx, _| {
+    let stored = super::late::store(state, record, move |tx, record| {
+        if super::late::after_a_stop(tx, record)? {
+            let done = super::late::put(tx, record)?;
+            return Ok(Stored::AfterStop(done, repo::get_session(tx, &sid)?));
+        }
         if repo::get_session(tx, &sid)?.is_none() {
             return Err(ApiError::not_found(format!("Session not found: {sid}"), None));
         }
@@ -417,9 +435,16 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
                 None
             }
         };
-        Ok((message, session))
+        Ok(Stored::InTime(message, session))
     });
-    let (message, session) = stored.await.map_err(msg)?;
+    let (message, session) = match stored.await.map_err(msg)? {
+        Stored::InTime(message, session) => (message, session),
+        // No run begins, whatever the session says about approvals.
+        Stored::AfterStop(done, session) => {
+            tell_after_stop(state, &done, session, &p.supervisor).await;
+            return Ok(());
+        }
+    };
     if p.existing_message_id.is_some() {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&message, false));
     } else {

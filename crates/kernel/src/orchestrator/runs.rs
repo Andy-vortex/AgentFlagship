@@ -3,7 +3,7 @@
 //! queries-runs.ts and repository.ts). Every function takes the connection of one `Db::call`, so a
 //! caller can put several of them in one transaction.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 
 use super::delivery;
@@ -119,7 +119,19 @@ pub fn get_run(conn: &Connection, run_id: &str) -> ApiResult<Option<Value>> {
 /// `saveManagedRun`: merges `state` over the stored snapshot (absent keys keep their value), bumps
 /// the revision, keeps the approval facts of the first snapshot, and writes a delivery event when
 /// the phase, candidate, review, cancellation or settlement changed. Returns the saved snapshot.
+///
+/// All of it or nothing: in the caller's transaction, else in one of its own.
 pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Value> {
+    if !conn.is_autocommit() {
+        return save_run_in(conn, run_id, state);
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let saved = save_run_in(&tx, run_id, state)?;
+    tx.commit()?;
+    Ok(saved)
+}
+
+fn save_run_in(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Value> {
     let previous = get_run(conn, run_id)?;
     let session = state["sessionId"].as_str().unwrap_or_default();
     if previous.as_ref().is_some_and(|p| p["sessionId"] != session) {
@@ -235,7 +247,13 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
     if interrupted(&*conn.transaction_with_behavior(TransactionBehavior::Deferred)?, &wanted)?.is_empty() {
         return Ok(0);
     }
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| {
+        if crate::db::busy::is_busy(&error) {
+            ApiError::internal("数据库正被别的程序占着，稍后再打开。你的数据没有损坏。")
+        } else {
+            error.into()
+        }
+    })?;
     let mut count = 0;
     // Read again: they may have been dealt with while this waited for the write lock.
     for run in interrupted(&tx, &wanted)? {

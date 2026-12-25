@@ -200,11 +200,23 @@ async fn a_run_is_not_continued_while_a_result_of_it_waits_for_the_database() {
     f.delivered(three).await;
     let file = super::late::file_named(&f.state.data_dir, RUN);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "{}").unwrap();
     let before = (f.run(RUN).await, contents(&f.user));
-    let refused = f.click("publish").await.unwrap_err();
-    assert!(refused.message.contains("等着存进数据库"), "{}", refused.message);
-    assert_eq!((f.run(RUN).await, contents(&f.user)), before);
+    let run = before.0.clone().unwrap();
+    // A review of a kernel that is gone, which got no further than its file.
+    let mut snapshot = run.clone();
+    snapshot["stamp"] = json!(["another", 1]);
+    snapshot["calls"].as_array_mut().unwrap().push(json!({"id": "paid", "role": "review", "status": "completed"}));
+    let waits = json!({"kind": "run", "runId": RUN, "snapshot": snapshot, "message": null, "threads": []});
+    for (text, why) in [(waits.to_string(), "等着存进数据库"), ("{\"kind\":\"run\",".into(), "补记读不了")] {
+        std::fs::write(&file, text).unwrap();
+        // What the card offers, what it says and what the click does are one thing.
+        let card = recovery::inspect(&f.state, &run, &[], false).await.map_err(|e| e.message).unwrap().preview;
+        assert_eq!(card["actions"], json!(["end"]), "{card}");
+        let refused = f.click("publish").await.unwrap_err();
+        assert_eq!(card["reason"], refused.message.as_str());
+        assert!(refused.message.contains(why) && refused.message.contains(RUN), "{}", refused.message);
+        assert_eq!((f.run(RUN).await, contents(&f.user)), before);
+    }
     std::fs::remove_file(&file).unwrap();
     f.click("publish").await.unwrap_or_else(|e| panic!("{}", e.message));
     assert_eq!(f.run(RUN).await.unwrap()["phase"], "PUBLISHED");

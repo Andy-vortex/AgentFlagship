@@ -217,7 +217,14 @@ fn set(row: &mut Value, status: &str, reason: &str) {
 /// `RunRecovery.inspect`.
 pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool) -> ApiResult<Inspection> {
     // Of this one check of this one run, and gone with it: the next one asks Git again.
-    inspect_with(state, run, agents, active, &Answers::of_one_check()).await
+    let mut found = inspect_with(state, run, agents, active, &Answers::of_one_check()).await?;
+    if !active && let Some(why) = super::late::held_up(state, s(run, "runId")).await {
+        if let Some(actions) = found.preview["actions"].as_array_mut() {
+            actions.retain(|a| a == "end" || a == "dismiss");
+        }
+        found.preview["reason"] = json!(why);
+    }
+    Ok(found)
 }
 
 /// Nothing below may change a repository: what Git answered once is taken to hold until the end.

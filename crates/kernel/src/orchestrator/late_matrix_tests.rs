@@ -12,7 +12,7 @@ use super::*;
 use crate::orchestrator::control::stop_session;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind {
+pub enum Kind {
     End,
     Delivery,
     Evidence,
@@ -50,19 +50,20 @@ const ALL: [Meanwhile; 8] = [
 
 const ANSWER: &str = "答案在这里。";
 
-/// Runs one kernel from its start to its end.
-fn kernel<T>(work: impl Future<Output = T>) -> T {
+/// Runs one kernel from its start to its end, with a name of its own as every process has.
+pub fn kernel<T>(work: impl Future<Output = T>) -> T {
+    PLAYED.with(|p| *p.borrow_mut() = Some(util::uuid_prefix(12)));
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
     runtime.block_on(work)
 }
 
-fn receipt() -> Value {
+pub fn receipt() -> Value {
     json!({"status": "PASSED", "summary": "done", "durationMs": 1200})
 }
 
 impl Fixture {
     /// The same folder and session in another kernel.
-    async fn again(data: Arc<util::TestDir>, session: String) -> Fixture {
+    pub async fn again(data: Arc<util::TestDir>, session: String) -> Fixture {
         let state = crate::orchestrator::exit_confirm::test_state_in(&data, crate::pty::PtyManager::new);
         state.db.call(|conn| Ok(conn.busy_timeout(Duration::ZERO)?)).await.unwrap();
         let events = state.hub.tap_for_test();
@@ -71,14 +72,14 @@ impl Fixture {
 
     /// What is there before anything is paid for. Without a run at work, for what belongs to none: a start
     /// has to mark such a run, and does not get through that while the lock is taken.
-    async fn prepare_without_run(&self) {
+    pub async fn prepare_without_run(&self) {
         self.prepare().await;
         let mut run = self.run().await;
         run["phase"] = json!("BLOCKED");
         self.state.db.call(move |conn| runs::save_run(conn, RUN, &run)).await.unwrap();
     }
 
-    async fn prepare(&self) {
+    pub async fn prepare(&self) {
         let session = self.session.clone();
         let rows = move |conn: &mut Connection| {
             let thread = json!({"id": "t1", "sessionId": session, "agentId": "claude", "title": "t", "status": "RUNNING"});
@@ -92,7 +93,7 @@ impl Fixture {
     }
 
     /// The result is there: what the callers of `late` do with it.
-    fn pay<'a>(&'a self, run: &'a RunRef, kind: Kind) -> Pin<Box<dyn Future<Output = ()> + 'a>> {
+    pub fn pay<'a>(&'a self, run: &'a RunRef, kind: Kind) -> Pin<Box<dyn Future<Output = ()> + 'a>> {
         let row =
             TelemetryRow { session_id: self.session.clone(), agent_id: "claude".into(), phase: "worker".into(), ..Default::default() };
         Box::pin(async move {

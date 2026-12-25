@@ -130,11 +130,6 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             candidate.assert_ready().await.map_err(|e| conflict(e.to_string()))?;
         }
     }
-    if !active && !matches!(action.as_str(), "end" | "dismiss") && super::late::waits(state, run_id) {
-        return Err(conflict(
-            "这一轮还有做完的结果在等着存进数据库（数据库现在被别的程序占着）。存好之前不能继续，免得重做一遍，请稍后再试。",
-        ));
-    }
     let publishing = action == "publish" || action == "overwrite";
     if publishing && !has_review(&run) {
         return Err(conflict("验收依据不完整，请重新核对"));

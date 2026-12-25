@@ -3865,6 +3865,12 @@ paths:
                 properties:
                   ok:
                     const: true
+                  stopping:
+                    const: true
+                    description: "Only while the database cannot be written: everything is stopped, and the record of it in the conversation follows."
+                  message:
+                    type: "string"
+                    description: "With `stopping`: the sentence for the user."
                 required:
                   - "ok"
         "401":

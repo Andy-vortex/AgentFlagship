@@ -10,17 +10,25 @@
 //!    some seconds, tells the caller, and goes on trying with growing pauses, and at once after any write
 //!    of this process that got through (`Db::written`). A try waits a moment only, so the other jobs of
 //!    the database thread are not held up.
-//! 3. The file goes when the database has the record.
+//! 3. The file goes when the database has the record. Nothing depends on that: the file may stay for ever,
+//!    and be read by any number of later kernels.
 //!
 //! What a kernel leaves is stored at the next start ([`at_start`]), before `runs::recover`, which would
 //! take the run for an interrupted one. Is the lock taken then too, the kernel starts all the same, leaves
 //! those runs alone and goes on trying.
 //!
-//! Stored late never means stored twice, nor over something newer ([`check`]). Whether a record is in the
-//! database is asked of the thing itself: the receipt on the thread, the id of the message, of the plan, of
-//! the usage row. A run's revision says nothing about it, since the run's own next step raises it. What is
-//! dropped for something newer is logged with the reason, and a plan's place in the conversation says so.
+//! Stored late never means stored twice, nor over something newer ([`check`]). What says that a record is in
+//! the database is written there in the same transaction: a message, a plan and a usage row are known by
+//! their own id, and of a run there are [`Marks`]. A run's revision says nothing about it, since the run's
+//! own next step raises it. A record that is not stored yet only ever adds to a run that has gone further
+//! ([`behind`]). What is dropped for something newer is logged with the reason, and a plan's place in the
+//! conversation says so.
+//!
+//! The user's stop is such a record too ([`stop`]): it counts from the click, whether or not the database
+//! takes it, and is stored before any plan of its session ([`in_order`]), which then comes after it.
 
+use futures_util::FutureExt as _;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -51,7 +59,14 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(5);
 const LONGEST_REFUSED: Duration = Duration::from_secs(300);
 /// What stands where a plan would have been that came too late.
 const VOID_PLAN: &str = "这份方案因为你之后又发了一句话而作废，没有派工；花掉的用量已经记下。还需要的话，请再说一次要求。";
-/// What of a run's snapshot was paid for: it is added also to a run that has ended meanwhile.
+/// What a plan's own place says when the plan came after a stop, and what stands above its card then.
+const PLACE_OF_LATE_PLAN: &str = "这份方案在你点停止之后才到，放在停止记录的下面，没有派工。";
+const LATE_PLAN: &str = "下面这份方案在你点停止之后才到。它不会自动执行：要做就点批准，不做可以不管。";
+/// How the ids of the messages begin that tell a stop: a plan asks for them.
+pub const CLICK: &str = "msg_stop_";
+/// The lists of a run's paid work, and what else of a snapshot was paid for: it is added also to a run that
+/// has ended meanwhile.
+const PAID: [&str; 2] = ["attempts", "calls"];
 const EVIDENCE: [&str; 8] = ["attempts", "calls", "quality", "review", "candidateBranch", "candidatePath", "candidateSha", "originalSha"];
 
 /// Something to be stored, as it is in a file.
@@ -90,7 +105,31 @@ pub enum Record {
         payload: Value,
         skill: Option<String>,
         at: i64,
+        /// The user had stopped the session before the plan was there.
+        #[serde(default)]
+        stopped: bool,
     },
+    /// What a planning that was stopped leaves in the place of its plan.
+    Closed {
+        message_id: String,
+        content: String,
+    },
+    /// The user stopped a session. There is one file for a session, with the clicks and runs of all.
+    Stop {
+        session_id: String,
+        clicks: Vec<Click>,
+        /// The runs that were stopped.
+        runs: Vec<String>,
+    },
+}
+
+/// One click on "stop", as the conversation tells it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Click {
+    /// The message, with its id ([`CLICK`]) and time.
+    pub message: Value,
+    /// Whether the session is idle after it.
+    pub idle: bool,
 }
 
 /// What became of a record in the database.
@@ -102,6 +141,8 @@ pub struct Put {
     new: bool,
     /// Why it, or a part of it, was not stored: something newer is there.
     dropped: Option<&'static str>,
+    /// Other messages it changed, told before its own.
+    besides: Vec<(Value, bool)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -111,41 +152,137 @@ enum Check {
     Outdated(&'static str),
 }
 
-/// Where a snapshot says which of this process it is; `runs::save_run` does not store it with the run.
+/// Where a snapshot says which of its kernel it is; `runs::save_run` keeps it in the run's [`Marks`] and
+/// not with the run.
 pub const STAMP: &str = "stamp";
 static PROCESS: LazyLock<String> = LazyLock::new(|| util::uuid_prefix(12));
 
-/// What tells which of two snapshots of a run at work is the later one: this process, and a number that
-/// grows with each. A later one holds all that an earlier one of the same process does.
+#[cfg(test)]
+thread_local! {
+    /// The kernel a test plays on this thread.
+    static PLAYED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn this_kernel() -> String {
+    #[cfg(test)]
+    if let Some(played) = PLAYED.with(|p| p.borrow().clone()) {
+        return played;
+    }
+    PROCESS.clone()
+}
+
+/// What tells which of two snapshots of a run at work is the later one: this kernel, and a number that
+/// grows with each. A later one holds all that an earlier one of the same kernel does.
 pub fn stamp() -> Value {
     static TAKEN: AtomicI64 = AtomicI64::new(0);
-    json!([*PROCESS, TAKEN.fetch_add(1, Ordering::SeqCst)])
+    json!([this_kernel(), TAKEN.fetch_add(1, Ordering::SeqCst)])
 }
 
-fn number(snapshot: &Value) -> Option<i64> {
-    snapshot[STAMP][1].as_i64().filter(|_| snapshot[STAMP][0] == PROCESS.as_str())
+fn stamp_of(snapshot: &Value) -> Option<(&str, i64)> {
+    Some((snapshot[STAMP][0].as_str()?, snapshot[STAMP][1].as_i64()?))
 }
 
-/// Notes that the run is stored from `snapshot`, or from something without a stamp, which changes nothing
-/// here. In a temporary table of the kernel's one connection: undone with the transaction, gone with the
-/// kernel, and never in the user's file.
-pub fn note_stored(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<()> {
-    let Some(n) = number(snapshot) else { return Ok(()) };
-    conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS stored_snapshots (run_id TEXT PRIMARY KEY, n INTEGER NOT NULL)")?;
-    let sql = "INSERT INTO temp.stored_snapshots VALUES (?1, ?2) ON CONFLICT (run_id) DO UPDATE SET n = max(n, excluded.n)";
-    conn.execute(sql, (run_id, n))?;
-    Ok(())
+/// What of a run's records is in the database, as the database itself says: written in the transaction that
+/// stores them, beside the run (whose own record every client and golden file sees).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Marks {
+    /// For every kernel that worked on the run, the number of the last snapshot the run was stored from.
+    snapshots: BTreeMap<String, i64>,
+    /// The last of those kernels.
+    last: String,
+    /// The deliveries and ends that were stored ([`delivery_mark`], a message's id).
+    parts: Vec<String>,
 }
 
-/// Whether the run was stored from `snapshot` or a later one.
-fn holds(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<bool> {
-    let Some(asked) = number(snapshot) else { return Ok(false) };
-    let known: i64 = conn.query_row("SELECT count(*) FROM sqlite_temp_master WHERE name = 'stored_snapshots'", [], |r| r.get(0))?;
-    if known == 0 {
-        return Ok(false);
+fn marks_key(run_id: &str) -> String {
+    format!("late_marks:{run_id}")
+}
+
+impl Marks {
+    fn read(conn: &Connection, run_id: &str) -> ApiResult<Marks> {
+        let there = repo::read_setting(conn, &marks_key(run_id))?.flatten();
+        Ok(there.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default())
     }
-    let sql = "SELECT count(*) FROM temp.stored_snapshots WHERE run_id = ?1 AND n >= ?2";
-    Ok(conn.query_row(sql, (run_id, asked), |r| r.get::<_, i64>(0))? > 0)
+
+    fn change(conn: &Connection, run_id: &str, change: impl FnOnce(&mut Marks)) -> ApiResult<()> {
+        let there = Marks::read(conn, run_id)?;
+        let mut marks = there.clone();
+        change(&mut marks);
+        if marks != there {
+            repo::write_setting(conn, &marks_key(run_id), &serde_json::to_value(marks).unwrap_or_default())?;
+        }
+        Ok(())
+    }
+
+    /// Whether the run was stored from `snapshot` or a later one of the same kernel.
+    fn hold(&self, snapshot: &Value) -> bool {
+        stamp_of(snapshot).is_some_and(|(kernel, n)| self.snapshots.get(kernel).is_some_and(|stored| *stored >= n))
+    }
+
+    fn has(&self, part: &str) -> bool {
+        self.parts.iter().any(|p| p == part)
+    }
+}
+
+/// Notes that the run is stored from `snapshot`, in the transaction that does so. Something without a stamp
+/// changes nothing here.
+pub fn note_stored(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<()> {
+    let Some((kernel, n)) = stamp_of(snapshot) else { return Ok(()) };
+    Marks::change(conn, run_id, |marks| {
+        let stored = marks.snapshots.entry(kernel.into()).or_insert(n);
+        *stored = n.max(*stored);
+        marks.last = kernel.into();
+    })
+}
+
+fn delivery_mark(thread: &str, patch: &Value) -> String {
+    format!("{thread}:{}", &util::hex(&Sha256::digest(patch.to_string().as_bytes()))[..16])
+}
+
+/// The entries of a list in a run, by their id.
+fn entries<'a>(run: &'a Value, list: &str) -> impl Iterator<Item = (&'a str, &'a Value)> {
+    run[list].as_array().into_iter().flatten().filter_map(|e| Some((e["id"].as_str()?, e)))
+}
+
+/// Whether `theirs` has an entry in one of the lists of paid work that `ours` has not.
+fn has_more(theirs: &Value, ours: &Value) -> bool {
+    PAID.iter().any(|list| {
+        let known: Vec<&str> = entries(ours, list).map(|(id, _)| id).collect();
+        entries(theirs, list).any(|(id, _)| !known.contains(&id))
+    })
+}
+
+/// Whether the stored run has gone further than a `snapshot` it was not stored from. Then the snapshot may
+/// add what was paid for, and change nothing.
+fn behind(marks: &Marks, now: &Value, snapshot: &Value) -> bool {
+    match stamp_of(snapshot) {
+        // The kernel that stored the run last: its numbers tell.
+        Some((kernel, _)) if marks.last == kernel => false,
+        // Another kernel has gone on with the run since this one, or shows by what it did that it has.
+        Some((kernel, _)) => marks.snapshots.contains_key(kernel) || has_more(now, snapshot),
+        // Nobody knows: another commit with nothing to show for it is no newer one.
+        None => {
+            let sha = now["candidateSha"].as_str().unwrap_or_default();
+            let other = !sha.is_empty() && now["candidateSha"] != snapshot["candidateSha"];
+            has_more(now, snapshot) || (other && !has_more(snapshot, now))
+        }
+    }
+}
+
+/// The stored run with the paid work of `snapshot` that it lacks.
+fn with_paid(now: &Value, snapshot: &Value) -> Value {
+    let mut next = now.clone();
+    for list in PAID {
+        let known: Vec<&str> = entries(now, list).map(|(id, _)| id).collect();
+        let lacks: Vec<Value> = entries(snapshot, list).filter(|(id, _)| !known.contains(id)).map(|(_, e)| e.clone()).collect();
+        if !lacks.is_empty() {
+            let mut all = now[list].as_array().cloned().unwrap_or_default();
+            all.extend(lacks);
+            next[list] = json!(all);
+        }
+    }
+    next
 }
 
 /// What of a record of a run is not in the database yet.
@@ -163,32 +300,43 @@ fn missing(conn: &Connection, run_id: &str, snapshot: &Value, message: Option<&V
     if repo::get_session(conn, snapshot["sessionId"].as_str().unwrap_or_default())?.is_none() {
         return Ok(Missing { dropped: Some("会话已经不在了"), ..out });
     }
+    let marks = Marks::read(conn, run_id)?;
     for (id, patch) in threads {
         let Some(thread) = runs::get_thread(conn, id)? else {
             out.dropped = Some("任务已经不在了");
             continue;
         };
-        if thread["receipt"] == patch["receipt"] {
+        if thread["receipt"] == patch["receipt"] || marks.has(&delivery_mark(id, patch)) {
             continue;
         }
         if thread["attempt"].as_i64() > patch["attempt"].as_i64().or(thread["attempt"].as_i64()) {
             out.dropped = Some("这个任务后来又重新做了");
             continue;
         }
-        let ended = thread["reworkReason"] == super::stopping::ENDED_BY_USER;
+        // What the user ended stays ended.
+        let task = now["taskThreads"].as_object().and_then(|m| m.iter().find(|(_, th)| *th == id.as_str())).map(|(task, _)| task);
+        let ended = thread["reworkReason"] == super::stopping::ENDED_BY_USER
+            || task.is_some_and(|task| now["endedTasks"].as_array().is_some_and(|ended| ended.iter().any(|t| t == task.as_str())));
         out.threads.push((id.clone(), if ended { json!({"receipt": patch["receipt"]}) } else { patch.clone() }));
     }
-    let at_work = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&now["phase"].as_str().unwrap_or_default());
+    let at_work = at_work(&now);
+    let (held, behind) = (marks.hold(snapshot), behind(&marks, &now, snapshot));
     let end = match message {
-        Some(end) if now["feedbackId"] == end["id"] => return Ok(out),
+        Some(end) if now["feedbackId"] == end["id"] || end["id"].as_str().is_some_and(|id| marks.has(id)) => return Ok(out),
         Some(_) if !at_work => {
             out.dropped = Some("运行已经结束了");
             None
         }
+        Some(_) if behind => {
+            out.dropped = Some("运行后来又往前走了");
+            None
+        }
         end => end,
     };
-    let held = holds(conn, run_id, snapshot)?;
-    if at_work && (end.is_some() || !held) {
+    if behind {
+        let next = with_paid(&now, snapshot);
+        out.run = (!held && next != now).then_some(next);
+    } else if at_work && (end.is_some() || !held) {
         let mut next = snapshot.clone();
         // A task the user ended meanwhile stays ended. (`save_run` keeps a cancellation.)
         let mut ended = now["endedTasks"].as_array().cloned().unwrap_or_default();
@@ -244,6 +392,9 @@ fn check(conn: &Connection, record: &Record) -> ApiResult<Check> {
             if repo::get_session(conn, session_id)?.is_none() {
                 return outdated("会话已经不在了");
             }
+            if repo::get_message(conn, &below(message_id))?.is_some_and(|m| m["planPayload"]["planId"] == payload["planId"]) {
+                return Ok(Check::Stored);
+            }
             match repo::get_message(conn, message_id)? {
                 Some(m) if m["planPayload"]["planId"] == payload["planId"] || m["content"] == VOID_PLAN => return Ok(Check::Stored),
                 Some(m) if m["planPayload"].is_object() => return outdated("那条消息已经有别的方案"),
@@ -251,8 +402,57 @@ fn check(conn: &Connection, record: &Record) -> ApiResult<Check> {
                 _ => {}
             }
         }
+        Record::Closed { message_id, content } => match repo::get_message(conn, message_id)? {
+            None => return outdated("等方案的消息已经不在了"),
+            Some(m) if m["content"] == content.as_str() => return Ok(Check::Stored),
+            Some(m) if m["planPayload"].is_object() => return outdated("那条消息已经有方案"),
+            _ => {}
+        },
+        Record::Stop { session_id, clicks, runs } => {
+            if repo::get_session(conn, session_id)?.is_none() {
+                return outdated("会话已经不在了");
+            }
+            if new_clicks(conn, clicks)?.is_empty() && not_cancelled(conn, runs)?.is_empty() {
+                return Ok(Check::Stored);
+            }
+        }
     }
     Ok(Check::Go)
+}
+
+/// The clicks the conversation does not tell yet.
+fn new_clicks<'a>(conn: &Connection, clicks: &'a [Click]) -> ApiResult<Vec<&'a Click>> {
+    let mut new = Vec::new();
+    for click in clicks {
+        if repo::get_message(conn, click.message["id"].as_str().unwrap_or_default())?.is_none() {
+            new.push(click);
+        }
+    }
+    Ok(new)
+}
+
+/// Those of the stopped `runs` that are not stored as such.
+fn not_cancelled(conn: &Connection, stopped: &[String]) -> ApiResult<Vec<(String, Value)>> {
+    let mut open = Vec::new();
+    for id in stopped {
+        if let Some(run) = runs::get_run(conn, id)?.filter(|run| !runs::truthy(&run["cancelled"])) {
+            open.push((id.clone(), run));
+        }
+    }
+    Ok(open)
+}
+
+/// When the user last stopped the session, if that was at or after `at`.
+fn stopped_since(conn: &Connection, session_id: &str, at: i64) -> ApiResult<Option<i64>> {
+    let stops = repo::list_messages(conn, session_id)?.into_iter().filter(|m| m["id"].as_str().is_some_and(|id| id.starts_with(CLICK)));
+    Ok(stops.filter_map(|m| m["timestamp"].as_i64()).filter(|t| *t >= at).max())
+}
+
+/// Whether a plan is one the user stopped: it is stored as a card below the stop, whatever its session says
+/// about approvals.
+pub fn after_a_stop(conn: &Connection, record: &Record) -> ApiResult<bool> {
+    let Record::Plan { session_id, at, stopped, .. } = record else { return Ok(false) };
+    Ok(*stopped || stopped_since(conn, session_id, *at)?.is_some())
 }
 
 fn spoke_since(conn: &Connection, session_id: &str, at: i64) -> ApiResult<bool> {
@@ -268,6 +468,11 @@ fn write(conn: &Connection, record: &Record) -> ApiResult<Put> {
             for (id, patch) in &left.threads {
                 runs::update_thread(conn, id, patch)?;
             }
+            // In this transaction, with what they stand for.
+            let deliveries = threads.iter().filter(|(id, _)| left.threads.iter().any(|(l, _)| l == id));
+            let mut parts: Vec<String> = deliveries.map(|(id, patch)| delivery_mark(id, patch)).collect();
+            parts.extend(left.message.iter().filter_map(|m| m["id"].as_str().map(str::to_string)));
+            Marks::change(conn, run_id, |marks| marks.parts.extend(parts))?;
             if let Some(message) = &left.message {
                 repo::insert_message(conn, message)?;
             }
@@ -292,8 +497,12 @@ fn write(conn: &Connection, record: &Record) -> ApiResult<Put> {
             }
             put.message = message.map(|m| (m, false));
         }
-        Record::Plan { session_id, message_id, message, payload, skill, at } => {
+        Record::Plan { session_id, message_id, message, payload, skill, at, stopped } => {
             let void = spoke_since(conn, session_id, *at)?;
+            let stop = stopped_since(conn, session_id, if *stopped { 0 } else { *at })?.or(stopped.then_some(*at));
+            if let Some(stop) = stop.filter(|_| !void) {
+                return late_plan(conn, record, stop);
+            }
             if let Some(message) = message {
                 let mut message = message.clone();
                 if void {
@@ -315,17 +524,102 @@ fn write(conn: &Connection, record: &Record) -> ApiResult<Put> {
             };
             put.message = tables::update_message(conn, message_id, patch)?.map(|m| (m, message.is_some()));
         }
+        Record::Closed { message_id, content } => {
+            let patch = tables::MessagePatch { content: Some(content.clone()), ..Default::default() };
+            put.message = tables::update_message(conn, message_id, patch)?.map(|m| (m, false));
+        }
+        Record::Stop { session_id, clicks, runs: stopped } => {
+            for (id, mut run) in not_cancelled(conn, stopped)? {
+                run["cancelled"] = json!(true);
+                runs::save_run(conn, &id, &run)?;
+            }
+            for click in new_clicks(conn, clicks)? {
+                repo::insert_message(conn, &click.message)?;
+                // Unless the session has gone on to something else before this could be stored.
+                let at = click.message["timestamp"].as_i64().unwrap_or_default();
+                if click.idle && !spoke_since(conn, session_id, at)? && !works_on(conn, session_id, stopped)? {
+                    tables::set_status(conn, session_id, "IDLE", None)?;
+                }
+            }
+        }
     }
     Ok(put)
 }
 
+/// Whether a run of the session is at work that is not one of the `stopped`.
+fn works_on(conn: &Connection, session_id: &str, stopped: &[String]) -> ApiResult<bool> {
+    Ok(repo::list_managed_runs(conn, Some(session_id))?
+        .iter()
+        .any(|run| at_work(run) && !runs::truthy(&run["cancelled"]) && !stopped.iter().any(|id| run["runId"] == id.as_str())))
+}
+
+fn at_work(run: &Value) -> bool {
+    ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&run["phase"].as_str().unwrap_or_default())
+}
+
+/// The id of the card that cannot stand where the message `id` does, above the stop it came after.
+fn below(id: &str) -> String {
+    format!("{id}_late")
+}
+
+/// A plan that came after the stop of its session, at `stop`: a card below it, and above the card what it is.
+fn late_plan(conn: &Connection, record: &Record, stop: i64) -> ApiResult<Put> {
+    let Record::Plan { session_id, message_id, message, payload, skill, .. } = record else { return Ok(Put::default()) };
+    let mut put = Put { new: true, ..Put::default() };
+    // Whoever tells of the plan tells of the stop first: the one who does so for the stop may come later.
+    let clicks = repo::list_messages(conn, session_id)?.into_iter().filter(|m| m["id"].as_str().is_some_and(|id| id.starts_with(CLICK)));
+    put.besides.extend(clicks.filter(|m| m["timestamp"] == stop).map(|m| (m, true)));
+    let mut card = match message {
+        Some(message) => message.clone(),
+        None => {
+            let place = tables::MessagePatch { content: Some(PLACE_OF_LATE_PLAN.into()), ..Default::default() };
+            let Some(place) = tables::update_message(conn, message_id, place)? else { return Ok(Put::default()) };
+            let sender = (place["senderId"].as_str().unwrap_or_default(), place["senderName"].as_str().unwrap_or_default());
+            let mut card = repo::message_value(tables::text_message(session_id, sender, "PLAN_APPROVAL_CARD", ""));
+            card["id"] = json!(below(message_id));
+            put.besides.push((place, false));
+            card
+        }
+    };
+    // The conversation is in the order of these times, and of the insertions within one.
+    let now = json!(util::now_ms().max(stop));
+    let mut note = repo::message_value(tables::text_message(session_id, ("system", "系统"), "SYSTEM_EVENT", LATE_PLAN));
+    note["timestamp"] = now.clone();
+    repo::insert_message(conn, &note)?;
+    put.besides.push((note, true));
+    card["timestamp"] = now;
+    repo::insert_message(conn, &card)?;
+    let patch = tables::MessagePatch {
+        content: Some(payload["planMarkdown"].as_str().unwrap_or_default().into()),
+        skill_used: skill.clone().map(Some),
+        plan_payload: Some(payload.clone()),
+        ..Default::default()
+    };
+    put.message = tables::update_message(conn, card["id"].as_str().unwrap_or_default(), patch)?.map(|m| (m, true));
+    tables::set_status(conn, session_id, "AWAITING_PLAN_APPROVAL", None)?;
+    Ok(put)
+}
+
 /// Stores `record` in the caller's transaction, once, unless something newer is there.
-fn put(conn: &Connection, record: &Record) -> ApiResult<Put> {
+pub fn put(conn: &Connection, record: &Record) -> ApiResult<Put> {
     match check(conn, record)? {
         Check::Go => write(conn, record),
         Check::Outdated(why) => Ok(Put { dropped: Some(why), ..Put::default() }),
         Check::Stored => Ok(Put::default()),
     }
+}
+
+/// Does `job` for `record`, after storing the stop of its session that still waits, if there is one: what
+/// the user stopped does not come before the stop. Also returns that stop, to be told first.
+fn in_order<T>(tx: &Transaction, dir: &Path, record: &Record, job: impl FnOnce() -> ApiResult<T>) -> ApiResult<(Option<Record>, T)> {
+    let stop = match record {
+        Record::Plan { session_id, .. } => read(&stop_file(dir, session_id)),
+        _ => None,
+    };
+    if let Some(stop) = &stop {
+        put(tx, stop)?;
+    }
+    Ok((stop, job()?))
 }
 
 // ---- the files ----
@@ -335,8 +629,13 @@ fn file_of(data_dir: &Path, record: &Record) -> PathBuf {
         Record::Run { run_id, .. } => file_named(data_dir, run_id),
         Record::Usage { id, .. } => file_named(data_dir, &format!("usage:{id}")),
         Record::Answer { message_id, .. } => file_named(data_dir, &format!("answer:{message_id}")),
-        Record::Plan { message_id, .. } => file_named(data_dir, &format!("plan:{message_id}")),
+        Record::Plan { message_id, .. } | Record::Closed { message_id, .. } => file_named(data_dir, &format!("plan:{message_id}")),
+        Record::Stop { session_id, .. } => stop_file(data_dir, session_id),
     }
+}
+
+fn stop_file(data_dir: &Path, session_id: &str) -> PathBuf {
+    file_named(data_dir, &format!("stop:{session_id}"))
 }
 
 pub(super) fn file_named(data_dir: &Path, name: &str) -> PathBuf {
@@ -357,18 +656,33 @@ fn remove(path: &Path, record: &Record) -> bool {
     !newer
 }
 
+/// Puts down which runs a stop has reached, before anything is waited for: the [`stop`] that follows takes
+/// it along, and a kernel killed before that leaves it to the next one.
+pub fn stop_reached(state: &Shared, session: &str, runs: &[String]) {
+    let _ = put_down(&state.data_dir, Record::Stop { session_id: session.into(), clicks: vec![], runs: runs.to_vec() });
+}
+
 /// Puts `record` down, with what is there of its run already, and returns it as it is in the file now. Not
 /// `async`: nothing can come between a result and its file.
 fn put_down(data_dir: &Path, mut record: Record) -> (Record, io::Result<PathBuf>) {
     let target = file_of(data_dir, &record);
     let _turn = FILES.lock().unwrap_or_else(|p| p.into_inner());
-    if let Record::Run { message, threads, .. } = &mut record
-        && let Some(Record::Run { message: said, threads: earlier, .. }) = read(&target)
-    {
-        let new = std::mem::take(threads);
-        *threads = earlier.into_iter().filter(|(id, _)| !new.iter().any(|(n, _)| n == id)).collect();
-        threads.extend(new);
-        *message = message.take().or(said);
+    match (&mut record, read(&target)) {
+        (Record::Run { message, threads, .. }, Some(Record::Run { message: said, threads: earlier, .. })) => {
+            let new = std::mem::take(threads);
+            *threads = earlier.into_iter().filter(|(id, _)| !new.iter().any(|(n, _)| n == id)).collect();
+            threads.extend(new);
+            *message = message.take().or(said);
+        }
+        (Record::Stop { clicks, runs, .. }, Some(Record::Stop { clicks: earlier, runs: stopped, .. })) => {
+            let new = std::mem::take(clicks);
+            *clicks = earlier.into_iter().filter(|c| !new.iter().any(|n| n.message["id"] == c.message["id"])).collect();
+            clicks.extend(new);
+            let new = std::mem::take(runs);
+            *runs = stopped.into_iter().filter(|id| !new.contains(id)).collect();
+            runs.extend(new);
+        }
+        _ => {}
     }
     let placed = place(data_dir, &target, &record);
     (record, placed.map(|()| target))
@@ -394,30 +708,55 @@ fn read(path: &Path) -> Option<Record> {
             snapshot.is_object() && message.as_ref().is_none_or(|m| m["id"].is_string() && m["sessionId"].is_string())
         }
         Record::Plan { payload, .. } => payload["planId"].is_string(),
+        Record::Stop { clicks, .. } => clicks.iter().all(|c| c.message["id"].is_string() && c.message["sessionId"].is_string()),
         _ => true,
     };
     whole.then_some(record)
 }
 
-fn dropped(record: &Record, why: &str) {
-    let what = match record {
+/// What a log says of a record: which one it is, and nothing of what it holds.
+fn name_of(record: &Record) -> Value {
+    match record {
         Record::Run { run_id, snapshot, .. } => json!({ "run": run_id, "phase": snapshot["phase"] }),
         Record::Usage { id, .. } => json!({ "usage": id }),
-        Record::Answer { message_id, .. } | Record::Plan { message_id, .. } => json!({ "message": message_id }),
-    };
-    logging::warn("REVIEW", "晚到的记录没有补记", json!({ "record": what, "reason": why }));
+        Record::Answer { message_id, .. } | Record::Plan { message_id, .. } | Record::Closed { message_id, .. } => {
+            json!({ "message": message_id })
+        }
+        Record::Stop { session_id, .. } => json!({ "stopOf": session_id }),
+    }
 }
 
-/// Whether a result of this run still waits for the database. Until it is there the run must not go on
-/// from what is stored: that would have the same work done, and paid, again.
-pub fn waits(state: &Shared, run_id: &str) -> bool {
-    file_named(&state.data_dir, run_id).exists()
+fn dropped(record: &Record, why: &str) {
+    logging::warn("REVIEW", "晚到的记录没有补记", json!({ "record": name_of(record), "reason": why }));
+}
+
+/// Why a run at rest cannot go on, in the words the user reads; `None` when it can. A result of it may still
+/// be on its way into the database, and going on from what is stored would have the same work done, and
+/// paid, again. This one answer decides which actions are offered, which are refused, and what is said.
+pub async fn held_up(state: &Shared, run_id: &str) -> Option<String> {
+    let path = file_named(&state.data_dir, run_id);
+    let Some(record) = read(&path) else {
+        return path.exists().then(|| {
+            format!(
+                "这一轮（{run_id}）有一份补记读不了：文件坏了，或者正被别的程序打开着。里面可能有已经做完的结果，所以不能接着做，免得重做一遍。可以点“结束”来收掉这一轮。"
+            )
+        });
+    };
+    // The file may have outlived its use.
+    if matches!(state.db.call(move |conn| check(conn, &record)).await, Ok(Check::Stored | Check::Outdated(_))) {
+        return None;
+    }
+    Some(format!(
+        "这一轮（{run_id}）还有做完的结果在等着存进数据库，多半是数据库正被别的程序占着；程序会自己接着试。存好之前不能继续，免得重做一遍。不想等的话，可以点“结束”。"
+    ))
 }
 
 /// The receipt of a delivery that still waits for the database.
-pub fn waiting_receipt(state: &Shared, run_id: &str, thread: &str) -> Option<Value> {
-    let Some(Record::Run { threads, .. }) = read(&file_named(&state.data_dir, run_id)) else { return None };
-    threads.into_iter().find(|(id, _)| id == thread).map(|(_, mut patch)| patch["receipt"].take())
+pub async fn waiting_receipt(state: &Shared, run_id: &str, thread: &str) -> Option<Value> {
+    let Some(Record::Run { snapshot, threads, .. }) = read(&file_named(&state.data_dir, run_id)) else { return None };
+    let id = run_id.to_string();
+    let left = state.db.call(move |conn| missing(conn, &id, &snapshot, None, &threads)).await.ok()?;
+    left.threads.into_iter().find(|(id, _)| id == thread).map(|(_, mut patch)| patch["receipt"].take())
 }
 
 // ---- at a start ----
@@ -463,7 +802,9 @@ async fn replay(data_dir: &Path, db: &Db) -> (usize, Waiting, Vec<String>) {
     for path in cut_off.iter().filter(|path| path.extension().is_some_and(|e| e == "tmp")) {
         let _ = fs::remove_file(path);
     }
-    for path in whole {
+    // The stops first: nothing they were meant for comes before them.
+    let (stops, others): (Vec<_>, Vec<_>) = whole.into_iter().partition(|path| matches!(read(path), Some(Record::Stop { .. })));
+    for path in stops.into_iter().chain(others) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         let Some(record) = read(&path) else {
             logging::warn("REVIEW", "跳过一份不完整的补记", json!({ "file": name }));
@@ -476,8 +817,8 @@ async fn replay(data_dir: &Path, db: &Db) -> (usize, Waiting, Vec<String>) {
             Err(error) => Err(NotStored::Refused(error)),
             Ok(Check::Go) if locked => Err(NotStored::NotNow(ApiError::unavailable())),
             Ok(Check::Go) => {
-                let record = record.clone();
-                db.write_late(|| false, move |tx| put(tx, &record)).await
+                let (record, dir) = (record.clone(), data_dir.to_path_buf());
+                db.write_late(|| false, move |tx| in_order(tx, &dir, &record, || put(tx, &record))).await.map(|(_, done)| done)
             }
         };
         match done {
@@ -485,18 +826,14 @@ async fn replay(data_dir: &Path, db: &Db) -> (usize, Waiting, Vec<String>) {
             Ok(Put { dropped: Some(why), .. }) => dropped(&record, why),
             Err(NotStored::Refused(error)) => {
                 logging::error("REVIEW", "一份补记存不进去，先留着", json!({ "file": name, "error": error.message }));
-                if let Record::Run { run_id, .. } = record {
-                    runs_left.push(run_id);
-                }
+                runs_left.extend(runs_of(&record));
                 waiting.0.push(path);
                 continue;
             }
             Err(NotStored::NotNow(_)) => {
                 logging::warn("REVIEW", "数据库被占着，一份补记过一会儿再存", json!({ "file": name }));
                 locked = true;
-                if let Record::Run { run_id, .. } = record {
-                    runs_left.push(run_id);
-                }
+                runs_left.extend(runs_of(&record));
                 waiting.0.push(path);
                 continue;
             }
@@ -504,6 +841,15 @@ async fn replay(data_dir: &Path, db: &Db) -> (usize, Waiting, Vec<String>) {
         let _ = fs::remove_file(&path);
     }
     (stored, waiting, runs_left)
+}
+
+/// The runs that are not to be called interrupted before `record` is stored.
+fn runs_of(record: &Record) -> Vec<String> {
+    match record {
+        Record::Run { run_id, .. } => vec![run_id.clone()],
+        Record::Stop { runs, .. } => runs.clone(),
+        _ => vec![],
+    }
 }
 
 // ---- in a running kernel ----
@@ -521,14 +867,30 @@ where
     T: Send + 'static,
     F: Fn(&Transaction, &Record) -> ApiResult<T> + Clone + Send + 'static,
 {
+    let (work, told) = begin(state, record, job);
+    tokio::spawn(work);
+    async move { told.await.unwrap_or_else(|_| Err(ApiError::unavailable())) }
+}
+
+type Told<T> = tokio::sync::oneshot::Receiver<ApiResult<T>>;
+
+/// Puts `record` down; what is left to do for it, and where its outcome is told.
+fn begin<T, F>(state: &Shared, record: Record, job: F) -> (impl Future<Output = ()> + Send + use<T, F>, Told<T>)
+where
+    T: Send + 'static,
+    F: Fn(&Transaction, &Record) -> ApiResult<T> + Clone + Send + 'static,
+{
+    let mut record = record;
+    if let Record::Plan { stopped, .. } = &mut record {
+        *stopped |= super::stopping::overtaken(state);
+    }
     let (record, placed) = put_down(&state.data_dir, record);
     let kept = placed.map(Kept::File).unwrap_or_else(|error| {
-        logging::error("REVIEW", "没能把结果先存成文件", json!({ "record": record, "error": error.to_string() }));
+        logging::error("REVIEW", "没能把结果先存成文件", json!({ "record": name_of(&record), "error": error.to_string() }));
         Kept::Memory(Box::new(record.clone()), error)
     });
     let (tell, told) = tokio::sync::oneshot::channel();
-    tokio::spawn(carry(state.clone(), record, kept, job, tell));
-    async move { told.await.unwrap_or_else(|_| Err(ApiError::unavailable())) }
+    (carry(state.clone(), record, kept, job, tell), told)
 }
 
 /// Where a record is until the database takes it.
@@ -578,11 +940,14 @@ where
     let ending = || state.orchestrator.shutting_down();
     // Before the try: a write that gets through right after it counts.
     let written = state.db.written();
-    let to_store = record.clone();
-    match state.db.write_late(ending, move |tx| job(tx, &to_store)).await {
-        Ok(done) => {
-            // First the file: the caller may look for it (`waits`).
+    let (to_store, dir) = (record.clone(), state.data_dir.clone());
+    match state.db.write_late(ending, move |tx| in_order(tx, &dir, &to_store, || job(tx, &to_store))).await {
+        Ok((stop, done)) => {
+            // First the file: the caller may look for it (`held_up`).
             kept.done_with(&record);
+            if let Some(stop) = stop.as_ref().or(matches!(record, Record::Stop { .. }).then_some(&record)) {
+                tell_stop(&state, stop).await;
+            }
             let _ = tell.send(Ok(done));
         }
         Err(NotStored::Refused(error)) if !error.status.is_server_error() && !matches!(record, Record::Run { .. }) => {
@@ -614,8 +979,8 @@ async fn later(state: Shared, kept: Kept, mut written: Written) {
         }
         written = state.db.written();
         let Some(record) = kept.read() else { return };
-        let to_store = record.clone();
-        let done = match state.db.write_soon(move |tx| put(tx, &to_store)).await {
+        let (to_store, dir) = (record.clone(), state.data_dir.clone());
+        let (stop, done) = match state.db.write_soon(move |tx| in_order(tx, &dir, &to_store, || put(tx, &to_store))).await {
             Ok(done) => done,
             Err(why) => {
                 let again = matches!(why, NotStored::Refused(_));
@@ -632,6 +997,9 @@ async fn later(state: Shared, kept: Kept, mut written: Written) {
         if let Some(why) = done.dropped {
             dropped(&record, why);
         }
+        if let Some(stop) = stop.as_ref().or(matches!(record, Record::Stop { .. }).then_some(&record)) {
+            tell_stop(&state, stop).await;
+        }
         if done.new {
             stored_late(&state, &record, done).await;
         }
@@ -639,13 +1007,13 @@ async fn later(state: Shared, kept: Kept, mut written: Written) {
             (pause, refused) = (PAUSE, false);
             continue;
         }
-        if let Record::Run { run_id, .. } = record
-            && state.orchestrator.registry().run(&run_id).is_none()
+        // Left alone at the start, and nobody works for it. One that waits for another record goes with that.
+        let mut left = runs_of(&record);
+        left.retain(|id| state.orchestrator.registry().run(id).is_none() && !file_named(&state.data_dir, id).exists());
+        if !left.is_empty()
+            && let Err(e) = state.db.call(move |conn| runs::recover_where(conn, |id| left.iter().any(|l| l == id))).await
         {
-            // Left alone at the start: nobody works for it.
-            if let Err(e) = state.db.call(move |conn| runs::recover_where(conn, |id| id == run_id)).await {
-                logging::error("RUN", "中断的运行没有标记", json!({ "error": e.message }));
-            }
+            logging::error("RUN", "中断的运行没有标记", json!({ "error": e.message }));
         }
         return;
     }
@@ -658,13 +1026,9 @@ async fn stored_late(state: &Shared, record: &Record, done: Put) {
             super::managed::emit_thread(state, super::managed::get_thread(state, id).await);
         }
     }
-    let Some((message, new)) = done.message else { return };
+    tell_messages(state, &done);
+    let Some((message, _)) = done.message else { return };
     let session = message["sessionId"].as_str().unwrap_or_default().to_string();
-    if new {
-        emit(state, "MESSAGE_ADDED", "message", message.clone());
-    } else {
-        emit(state, "MESSAGE_UPDATED", "message", super::plans::streaming(&message, false));
-    }
     if let Record::Run { run_id, snapshot, .. } = record {
         let success = ["PUBLISHED", "NO_CHANGES"].contains(&snapshot["phase"].as_str().unwrap_or_default());
         let id = run_id.clone();
@@ -678,6 +1042,64 @@ async fn stored_late(state: &Shared, record: &Record, done: Put) {
     } else if let Ok(Some(session)) = state.db.call(move |conn| repo::get_session(conn, &session)).await {
         emit(state, "SESSION_UPDATED", "session", session);
     }
+}
+
+/// Tells the clients the messages a record brought, in the order they have in the conversation.
+pub fn tell_messages(state: &Shared, done: &Put) {
+    for (message, new) in done.besides.iter().chain(&done.message) {
+        if *new {
+            emit(state, "MESSAGE_ADDED", "message", message.clone());
+        } else {
+            emit(state, "MESSAGE_UPDATED", "message", super::plans::streaming(message, false));
+        }
+    }
+}
+
+/// Tells the clients of a stop that is stored now. A message they know already changes nothing.
+async fn tell_stop(state: &Shared, stop: &Record) {
+    let Record::Stop { session_id, clicks, .. } = stop else { return };
+    let (sid, ids) = (session_id.clone(), clicks.iter().filter_map(|c| c.message["id"].as_str().map(str::to_string)).collect::<Vec<_>>());
+    let stored = state.db.call(move |conn| {
+        let told: Vec<Value> = ids.iter().filter_map(|id| repo::get_message(conn, id).transpose()).collect::<ApiResult<_>>()?;
+        Ok((told, repo::get_session(conn, &sid)?))
+    });
+    let Ok((told, session)) = stored.await else { return };
+    for message in told {
+        emit(state, "MESSAGE_ADDED", "message", message);
+    }
+    if let Some(session) = session {
+        emit(state, "SESSION_UPDATED", "session", session);
+        let _ = state.announce_agents_of(session_id).await;
+    }
+}
+
+/// How long the click on "stop" waits to hear that it is stored. It holds either way.
+const STOP_ANSWER: Duration = Duration::from_secs(2);
+
+/// The user stopped a session: `clicks` and `runs` count from now on, whatever the database is doing.
+/// Whether they are stored already; if not they will be, and nothing of the stop depends on that.
+///
+/// Not `async`: the file is there when this returns.
+pub fn stop(state: &Shared, session: &str, clicks: Vec<Click>, runs: Vec<String>) -> impl Future<Output = bool> + Send + use<> {
+    let record = Record::Stop { session_id: session.into(), clicks, runs };
+    let (work, mut told) = begin(state, record, |tx, record| put(tx, record).map(|_| ()));
+    // Carried on by itself if the click's request goes away, and by the click as long as it is there.
+    let work = work.boxed().shared();
+    tokio::spawn(work.clone());
+    let answer = async move {
+        tokio::select! {
+            biased;
+            answer = &mut told => answer,
+            () = work => told.await,
+        }
+    };
+    async move { matches!(tokio::time::timeout(STOP_ANSWER, answer).await, Ok(Ok(Ok(())))) }
+}
+
+/// The place of a plan whose planning was stopped says so, also when the database is busy.
+pub async fn closed(state: &Shared, message_id: String, content: &str) -> ApiResult<Option<Value>> {
+    let record = Record::Closed { message_id, content: content.into() };
+    store(state, record, |tx, record| Ok(put(tx, record)?.message.map(|(m, _)| m))).await
 }
 
 /// The snapshot of a run, stored with patience but never later: for a step that must not be taken
@@ -729,6 +1151,7 @@ pub fn plan(session: &str, sender: (&str, &str), existing: Option<&str>, new_id:
         payload,
         skill: skill.map(str::to_string),
         at: util::now_ms(),
+        stopped: false,
     }
 }
 

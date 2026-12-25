@@ -431,8 +431,8 @@ async fn a_delivery_that_waits_for_the_database_is_not_taken_for_a_failure() {
     dispatch::worker_ended(&b.state, &b.run, "task1".into()).await;
     assert_ne!(b.thread().await["status"], "DONE", "the lock was not held");
     assert_eq!(b.run.lock().await.states["task1"], TaskState::Done, "a delivery was taken for a failure");
-    assert!(late::waits(&b.state, &b.rid));
-    let receipt = late::waiting_receipt(&b.state, &b.rid, &b.tid).unwrap();
+    assert!(late::held_up(&b.state, &b.rid).await.is_some());
+    let receipt = late::waiting_receipt(&b.state, &b.rid, &b.tid).await.unwrap();
     assert_eq!(receipt["status"], "PASSED");
 
     slot.lock().unwrap().take().unwrap().execute_batch("COMMIT").unwrap();
@@ -442,7 +442,7 @@ async fn a_delivery_that_waits_for_the_database_is_not_taken_for_a_failure() {
         super::super::managed::persist_logged(&b.state, &run, phase).await;
     }
     soon("the delivery in the database", async {
-        while late::waits(&b.state, &b.rid) {
+        while late::file_named(&b.state.data_dir, &b.rid).exists() {
             tokio::task::yield_now().await;
         }
     })

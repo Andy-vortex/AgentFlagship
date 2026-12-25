@@ -612,7 +612,10 @@ async fn pump(state: &Shared, run_ref: RunRef) {
                 Some(t) => get_thread(state, t).await,
                 None => None,
             };
-            let waiting = run.thread_of(dep).and_then(|t| super::late::waiting_receipt(state, &run.run_id, t));
+            let waiting = match run.thread_of(dep) {
+                Some(t) => super::late::waiting_receipt(state, &run.run_id, t).await,
+                None => None,
+            };
             let receipt = waiting.or(prior.map(|p| p["receipt"].clone())).unwrap_or(Value::Null);
             let summary: String = [receipt["summary"].as_str(), receipt["outputExcerpt"].as_str()]
                 .into_iter()
