@@ -175,3 +175,30 @@ test('left open all day, down to the simplest picture and up again, it holds the
   assert.equal(whiteUsers(), 0, 'the white point went with its last material');
   assert.equal(office.gl.info.programs!.length, SHADOW_PROGRAMS);
 });
+
+test('whoever leaves or becomes somebody else, by whatever light, takes their geometry and materials along', async () => {
+  const office = await openWholeOffice({ decor: DECOR, there: 0 });
+  const { gl } = office;
+  const nobody = gl.info.memory.geometries;
+  const first = new Map<string, number>();
+  const states: Array<[string, OfficeLook]> = [
+    ['noon', {}], ['somebody else', { others: 5 }], ['dark', { dark: true }], ['night', { minutes: NIGHT, others: 3 }], ['simplest', { quality: { level: 3, shadowMapSize: 0 } }], ['five', { there: 5 }],
+  ];
+  for (let round = 1; round <= 3; round++) {
+    for (const [what, look] of states) {
+      await office.show({ decor: DECOR, ...look });
+      assert.equal(office.drawn().filter(d => d.name === 'ao-person').length, look.there ?? 20, what);
+      const people = office.putAway().filter(by => /Person|palette|dress|onePerson/.test(by));
+      assert.deepEqual(people, [], `${what}, round ${round}: of somebody who is not there any more`);
+      const now = gl.info.memory.geometries;
+      assert.equal(now, first.get(what) ?? now, `${what}, round ${round}: geometries`);
+      first.set(what, now);
+    }
+    await office.show({ decor: DECOR, there: 0 });
+    assert.equal(gl.info.memory.geometries, nobody, `everybody gone, round ${round}`);
+    assert.deepEqual(office.idle(), [], `everybody gone, round ${round}`);
+  }
+  await office.unmount();
+  assert.deepEqual(office.left(), []);
+  assert.equal(gl.info.memory.geometries, 0);
+});
