@@ -219,9 +219,10 @@ async fn execute(
     let preface = policy["workerDispatchPreface"].as_str().unwrap_or_default();
     let text = prompt(thread, &job.task, job.level, preface, input.revision, &input.blocks);
     let prompt_chars = js_len(&text);
+    // What the user agreed to is told to the tool itself: left to its own settings it may use another one.
     let model = job.route["modelId"]
         .as_str()
-        .filter(|m| job.route["targetKind"] == "cli" && *m != "default-model" && Some(*m) != agent["modelId"].as_str())
+        .filter(|m| job.route["targetKind"] == "cli" && *m != "default-model" && job.route["ownDefault"] != true)
         .map(str::to_string);
     super::usage::dispatched(state, job, thread, &text, model.as_deref(), None, input).await;
     super::usage::worker_prompt(state, job, thread, &text, model.as_deref()).await;

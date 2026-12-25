@@ -80,6 +80,8 @@ export interface AgentInfo {
   providerId?: string;
   /** 当前使用或绑定的底层模型 ID（CLI 与 API 通用） */
   modelId?: string;
+  /** 派任务时会告诉它的模型；CLI 没有这一项就是用它自己的默认模型，内核不知道是哪个；API 成员没有就是 modelId */
+  taskModel?: string;
   /** 当前模型使用量与剩余额度实时遥测 */
   quota?: AgentModelQuota;
   /** 当前运行状态 */

@@ -107,6 +107,12 @@ pub fn cli_args(agent: &str, prompt: &str, dir: &str, level: Level, model: Optio
     (args, env)
 }
 
+/// Whether `cli_args` can tell this tool which model to use.
+pub fn takes_model(agent: &str) -> bool {
+    let probe = "a-model";
+    cli_args(agent, "", "", Level::Low, Some(probe)).0.iter().any(|arg| arg == probe)
+}
+
 /// The flags the thread log shows before the prompt (`effortFlagPreview` of ops-workers.ts).
 pub fn cli_preview(agent: &str, level: Level, model: Option<&str>) -> String {
     let level = level.as_str();

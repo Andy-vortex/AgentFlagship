@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { approveAsShown, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, policyFor, requestPlan, seenOn, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 import { captureProcessIdentity, waitForProcessGone, type ProcessIdentity } from '../src/process.js';
 
@@ -68,7 +68,7 @@ describe('interrupted run: restart on the same data folder, then resume', () => 
     second.setScript({ workers: [{ match: '[执行单] resumed ', write: { 'src/resumed.ts': 'export const resumed = true;\n' }, lines: ['恢复后完成'] }] });
     const workerCalls = second.calls().filter(c => c.event === 'worker' || c.event === 'hang').length;
     const preview = ((await second.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId } })).body as Recovery[]).find(x => x.runId === runId)!;
-    const body = { action: 'resume' as const, revision: preview.revision, expectedSha: preview.expectedSha, idempotencyKey: 'resume-' + runId };
+    const body = { action: 'resume' as const, revision: preview.revision, expectedSha: preview.expectedSha, idempotencyKey: 'resume-' + runId, ...seenOn(preview, 'resume') };
     const resumed = await second.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: sessionId, runId }, body });
     assert.equal(resumed.status, 200);
     assert.deepEqual(resumed.body, { ok: true, duplicate: false });

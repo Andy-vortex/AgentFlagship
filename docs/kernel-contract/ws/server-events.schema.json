@@ -557,6 +557,9 @@
         "modelId": {
           "type": "string"
         },
+        "taskModel": {
+          "type": "string"
+        },
         "quota": {
           "$ref": "#/$defs/AgentModelQuota"
         },

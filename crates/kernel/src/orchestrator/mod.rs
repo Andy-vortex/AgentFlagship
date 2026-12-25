@@ -26,6 +26,7 @@ pub mod graph;
 pub mod insights;
 pub mod intent;
 pub mod js_syntax;
+pub mod lineup;
 pub mod live;
 pub mod managed;
 pub mod memory;
@@ -62,6 +63,8 @@ pub mod worker_tap;
 
 #[cfg(test)]
 mod abort_tests;
+#[cfg(test)]
+mod lineup_flow_tests;
 #[cfg(test)]
 mod local_away_tests;
 #[cfg(test)]

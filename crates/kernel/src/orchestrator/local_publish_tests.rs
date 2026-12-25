@@ -76,8 +76,8 @@ impl Fixture {
         let shown = self.preview().await;
         let mut request = json!({"action": action, "revision": shown["revision"], "expectedSha": shown["expectedSha"],
             "idempotencyKey": format!("k{}", shown["revision"])});
-        // As the UI does: only a write-back says what was shown.
-        if matches!(action, "publish" | "overwrite") {
+        // As the UI does.
+        if matches!(action, "publish" | "overwrite" | "resume") {
             request["shown"] = shown["shown"].clone();
         }
         recovery_ops::confirm(&self.state, &self.session, RUN, &request).await

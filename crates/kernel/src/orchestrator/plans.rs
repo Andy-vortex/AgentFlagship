@@ -17,6 +17,7 @@ use super::claude_stream::partial_plan_markdown;
 use super::complexity::{Assessment, Level};
 use super::graph::{self, GraphOptions};
 use super::intent::is_exact_plan_approval;
+use super::lineup::Crew;
 use super::planner::{self, DraftError, PlanInput, Stream, find_agent, total_limit_draft};
 use super::store::{self, MessagePatch};
 use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, plan_gate, routing};
@@ -356,6 +357,7 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         payload.insert("runId".into(), json!(format!("run_{plan_id}")));
     }
     let plan = Value::Object(payload);
+    let st = state.clone();
     let plan_for_dispatch = plan.clone();
     let kind = if awaiting { "PLAN_APPROVAL_CARD" } else { "SUPERVISOR_PLAN" };
     let (sid, sup, sup_name, origin, existing) =
@@ -413,6 +415,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
                     for (key, value) in start_facts(&tx, &ways)? {
                         record[key] = value;
                     }
+                    let tasks = plan["proposedTasks"].as_array().cloned().unwrap_or_default();
+                    record["routes"] = Crew::read(&st, &tx, &sup, Some(&record["policy"]))?.routes(&tasks, &Map::new());
                     super::runs::save_run(&tx, run_id, &record)?;
                     None
                 }

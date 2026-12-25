@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { it } from 'node:test';
-import { approveAsShown, GOAL, policyFor, requestPlan, shownOn, startFlowKernel, task, waitForDelivery } from '../src/flow.js';
+import { approveAsShown, GOAL, policyFor, requestPlan, shownOn, startFlowKernel, task, until, waitForDelivery } from '../src/flow.js';
 import { contents, deliver, importFolder, openForWork, recoveryOf } from './local.js';
 
 // A yes counts for what the user was shown: the kernel makes a digest of it, the client brings it back.
@@ -65,6 +65,8 @@ it('an approval of what a card said before is refused and starts nothing; of wha
 
   const git = await see();
   assert.deepEqual([git.kind, git.project, git.limits], ['git', null, null]);
+  assert.deepEqual(Object.keys(git.routes), ['one']);
+  assert.ok(git.routes.one.length > 1, 'the card names nobody who takes over');
   assert.deepEqual(await see(), git, 'the same card, the same digest');
   await refused(undefined, 'SHOWN_MISSING', /没有带上/);
   await refused('', 'SHOWN_MISSING', /没有带上/);
@@ -99,6 +101,37 @@ it('an approval of what a card said before is refused and starts nothing; of wha
   assert.equal((await approve(local.digest)).status, 200, 'pressed twice is the same yes');
   assert.equal(await shownOn(kernel, sessionId, planId), undefined, 'nothing is left to agree to');
   assert.deepEqual(events.invalid.map((e: any) => e.message), []);
+});
+
+// Found by the acceptance of AP1: the card said gpt-5-mini, gpt-5-pro was set after it was shown, and the old yes started pro.
+it('only a member and a model that the card named are started', { timeout: 180_000 }, async t => {
+  const kernel = await startFlowKernel(t, { script: { plan: { tasks: [task('one', 'src/one.ts')] } } });
+  const events = await kernel.ws<any>();
+  const created = await kernel.api<any>('POST /api/sessions', { body: { title: '模型', workspacePath: realpathSync.native(kernel.workspace) } });
+  const sessionId = created.body.session.session.id;
+  const { message } = await requestPlan(kernel, events, sessionId, GOAL);
+  const { planId, revisionCount } = message.planPayload;
+  const see = async () => (await kernel.api<any>('GET /api/sessions/{id}/plan/{planId}/card', { params: { id: sessionId, planId }, query: { messageId: message.id } })).body;
+  const approve = (shown: string) => kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: message.id, revisionCount, shown } });
+  const set = async (agentId: string, modelId: string) => assert.equal((await kernel.api('PUT /api/local-relays/cli-override', { body: { agentId, modelId } })).status, 200);
+
+  const first = (await see()).routes.one[0].agentId as string;
+  await set(first, 'gpt-5-mini');
+  const cheap = await see();
+  assert.deepEqual(cheap.routes.one.filter((e: any) => e.agentId === first).map((e: any) => [e.modelId, e.tier]), [['gpt-5-mini', 'cheap']]);
+  await set(first, 'gpt-5-pro');
+  const refused = await approve(cheap.digest);
+  assert.deepEqual([refused.status, refused.body.code], [409, 'SHOWN_CHANGED'], JSON.stringify(refused.body));
+  assert.ok(!kernel.calls().some(c => c.event === 'worker'), 'a member was started');
+
+  await set(first, 'gpt-5-mini');
+  const now = await see();
+  assert.deepEqual(now.routes, cheap.routes);
+  assert.equal((await approve(now.digest)).status, 200);
+  const started = await until(() => kernel.calls().find(c => c.event === 'worker'), 'a member at work');
+  const named = now.routes.one.find((e: any) => e.agentId === started.name);
+  assert.ok(named, `${started.name} was not on the card: ${JSON.stringify(now.routes.one)}`);
+  assert.equal(started.model, named.modelId ?? null, 'the command line names another model than the card');
 });
 
 it('typing 确认方案 approves nothing without what the card showed', { timeout: 120_000 }, async t => {

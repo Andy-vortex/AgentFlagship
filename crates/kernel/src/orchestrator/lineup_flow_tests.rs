@@ -1,0 +1,571 @@
+//! Whoever starts a task was on the list the user said yes to, with the model on that list, whatever
+//! changes in between: real approvals, dispatches, reworks, restarts and recoveries with stand-in tools,
+//! judged by the command line each tool was really started with.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use rusqlite::params;
+use serde_json::{Value, json};
+
+use super::managed::Registry;
+use super::recovery_matrix_tests::{Fixture, Point, find_on_path, git, write_stub};
+use super::{approve, control, lineup, mention, recovery, recovery_ops, routing, runs, shown, store};
+use crate::repo;
+use crate::server::Shared;
+
+const MEMBERS: [&str; 5] = ["claude", "codex", "opencode", "codebuddy", "gemini"];
+/// Free, cheap, standard and flagship ones.
+const MODELS: [&str; 7] = ["x:free", "gpt-5-mini", "x-flash", "plain-one", "gpt-5-pro", "claude-opus-4", "o3"];
+/// One step of anything here: a member's work and the review after it take a second or two.
+const LIMIT: Duration = Duration::from_secs(90);
+
+/// Always the same for the same seed (SplitMix64).
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    }
+    fn one<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.below(of.len())]
+    }
+}
+
+/// How a tool is told its model, by its own manual and not by the kernel's code.
+fn model_told(args: &[Value]) -> Option<String> {
+    let at = args.iter().position(|a| a == "-m" || a == "--model")?;
+    args[at + 1].as_str().map(str::to_string)
+}
+
+struct World {
+    f: Fixture,
+    state: Shared,
+    away: Vec<&'static str>,
+    /// What the user said yes to last, by task.
+    agreed: HashMap<String, Vec<Value>>,
+    judged: usize,
+    seen: HashMap<&'static str, usize>,
+}
+
+impl World {
+    async fn new() -> World {
+        let mut f = Fixture::setup(Point::ApprovedNotDispatched, true).await;
+        let node = find_on_path("node");
+        let stub = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/kernel-conformance/stubs/scripted-cli.mjs");
+        let stub = super::git_run::realpath(&stub).unwrap();
+        for member in MEMBERS {
+            write_stub(&f.root.join("bin"), member, &node, &stub, &f.root.join("stub-calls.log"), &f.root.join("script.json"));
+        }
+        std::fs::write(f.workspace.join("check.cjs"), "").unwrap();
+        git(&f.workspace, &["commit", "-qam", "nothing to check"]);
+        let state = f.restart().await;
+        // The run the fixture comes with is of no use here.
+        state
+            .db
+            .call(|conn| {
+                conn.execute("DELETE FROM app_settings WHERE key LIKE 'orchestration_run:%'", [])?;
+                Ok(conn.execute("DELETE FROM messages", [])?)
+            })
+            .await
+            .unwrap();
+        let world = World { f, state, away: vec![], agreed: HashMap::new(), judged: 0, seen: HashMap::new() };
+        world.show_up();
+        world
+    }
+
+    fn note(&mut self, what: &'static str) {
+        *self.seen.entry(what).or_default() += 1;
+    }
+
+    fn show_up(&self) {
+        let ext = if cfg!(windows) { ".cmd" } else { "" };
+        let one = |id: &&str| {
+            json!({"id": id, "name": id, "displayName": id.to_uppercase(), "packageName": id, "installed": !self.away.contains(id),
+                "executablePath": self.f.root.join("bin").join(format!("{id}{ext}")).to_string_lossy()})
+        };
+        *self.state.cli_store.write().unwrap() = MEMBERS.iter().map(one).collect();
+    }
+
+    async fn restart(&mut self) {
+        self.state = self.f.restart().await;
+        self.show_up();
+    }
+
+    async fn model(&self, member: &'static str, model: Option<&'static str>) {
+        self.state.db.call(move |conn| repo::set_cli_model_override(conn, member, model)).await.unwrap();
+    }
+
+    async fn policy(&self, patch: Value) {
+        self.state.db.call(move |conn| store::save_policy(conn, &patch)).await.unwrap();
+    }
+
+    /// Something the user or the world changes: a model, a member who comes or goes, usage.
+    async fn change(&mut self, dice: &mut Dice) {
+        let member = dice.one(&MEMBERS);
+        match dice.below(5) {
+            0..=2 => {
+                let model = dice.one(&MODELS);
+                self.model(member, Some(model)).await;
+            }
+            3 => {
+                if !self.away.contains(&member) {
+                    self.away.push(member);
+                } else {
+                    self.away.retain(|m| *m != member);
+                }
+                self.show_up();
+            }
+            _ => {
+                self.state.quotas.record_prompt(member, &"用".repeat(5000), None);
+            }
+        }
+    }
+
+    fn script(&self, round: usize, exit: i64, verdict: &str) {
+        let rule = |t: &str| json!({"match": format!("[执行单] {t}{round} "), "write": {format!("{t}{round}.txt"): format!("{t}{round}\n")}, "exit": exit, "lines": ["已写入，完成。"], "lineDelayMs": 1});
+        let script = json!({"review": {"verdict": verdict}, "workers": [rule("a"), rule("b")]});
+        std::fs::write(self.f.root.join("script.json"), script.to_string()).unwrap();
+    }
+
+    async fn card(&self, round: usize) -> Vec<Value> {
+        let task = |id: &str, deps: &[String]| {
+            let id = format!("{id}{round}");
+            json!({"id": id, "title": id, "agentId": "codex", "agentName": "codex", "executionSpec": "写文件", "targetFiles": [format!("{id}.txt")],
+                "writeScope": [format!("{id}.txt")], "role": "implement", "acceptanceCriteria": ["有文件"], "dependsOn": deps})
+        };
+        let tasks = vec![task("a", &[]), task("b", &[format!("a{round}")])];
+        let payload = json!({"planId": format!("p{round}"), "status": "PENDING", "revisionCount": 0, "originMessageId": format!("u{round}"),
+            "originalGoal": "写文件", "attachmentIds": [], "disablePrerequisites": true, "planMarkdown": "方案", "proposedTasks": tasks, "graphVersion": 1});
+        let sid = self.f.session_id.clone();
+        self.state
+            .db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, timestamp)
+                     VALUES (?1, ?2, 'user', '用户', 'USER_TEXT', '写文件', '[]', ?3)",
+                    params![format!("u{round}"), sid, round as i64 * 10],
+                )?;
+                Ok(conn.execute(
+                    "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, plan_payload_json, timestamp)
+                     VALUES (?1, ?2, 'claude', '主控', 'PLAN_APPROVAL_CARD', '方案', '[]', ?3, ?4)",
+                    params![format!("m{round}"), sid, payload.to_string(), round as i64 * 10 + 1],
+                )?)
+            })
+            .await
+            .unwrap();
+        tasks
+    }
+
+    async fn run(&self, round: usize) -> Value {
+        let id = format!("run_p{round}");
+        self.state.db.call(move |conn| runs::get_run(conn, &id)).await.unwrap().unwrap_or(Value::Null)
+    }
+
+    /// Every worker started so far had a yes for exactly this member and this model.
+    fn judge(&mut self) -> usize {
+        let starts: Vec<Value> = self.f.stub_calls().into_iter().filter(|c| c["event"] == "argv" && c["role"] == "worker").collect();
+        for start in &starts[self.judged..] {
+            let args = start["args"].as_array().unwrap();
+            let (member, model) = (start["member"].as_str().unwrap(), model_told(args));
+            let all = args.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
+            let task = all.split("[执行单] ").nth(1).unwrap_or_else(|| panic!("{all}")).split(' ').next().unwrap();
+            let list = &self.agreed[task];
+            let place = list.iter().find(|e| {
+                e["agentId"] == member && if e["ownDefault"] == true { model.is_none() } else { e["modelId"].as_str() == model.as_deref() }
+            });
+            let Some(place) = place else { panic!("{task} was started with {member} {model:?}; agreed to: {}", lineup::labels(list)) };
+            if let Some(model) = &model {
+                assert_eq!(place["tier"], routing::classify(model).0, "{model} was shown as something else");
+            }
+        }
+        let new = starts.len() - self.judged;
+        self.judged = starts.len();
+        new
+    }
+
+    /// Shows the card, lets `between` change things, presses the button; again while the kernel refuses.
+    async fn approve(&mut self, round: usize, dice: &mut Dice, mut between: usize) {
+        let mut request = json!({"planId": format!("p{round}"), "messageId": format!("m{round}"), "revisionCount": 0});
+        if dice.below(3) == 0 {
+            let mut edited = self.tasks(round).await;
+            edited[0]["agentId"] = json!(dice.one(&["opencode", "codebuddy", "gemini"]));
+            request["editedTasks"] = json!(edited);
+            self.note("named");
+        }
+        let plan = format!("p{round}");
+        loop {
+            let (sid, mid) = (self.f.session_id.clone(), format!("m{round}"));
+            let card = shown::plan_card(&self.state, &sid, &plan, Some(&mid), &request).await.unwrap();
+            for _ in 0..between {
+                self.change(dice).await;
+            }
+            between = 0;
+            request["shown"] = card["digest"].clone();
+            let now = shown::plan_card(&self.state, &sid, &plan, Some(&mid), &request).await.unwrap();
+            for (task, list) in card["routes"].as_object().unwrap() {
+                self.agreed.insert(task.clone(), list.as_array().unwrap().clone());
+            }
+            match approve::approve(&self.state, &sid, &request).await {
+                Ok(()) => {
+                    assert_eq!(now["routes"], card["routes"], "approved although the card would say something else");
+                    assert_eq!(self.run(round).await["routes"], card["routes"], "the run keeps something else than was shown");
+                    return;
+                }
+                Err(refused) => {
+                    assert_eq!(refused.code, Some(shown::CHANGED), "{}", refused.message);
+                    assert_ne!(now["routes"], card["routes"], "refused although nothing changed: {}", refused.message);
+                    assert!(refused.message.contains("谁来做、用什么模型和后备"), "{}", refused.message);
+                    assert!(self.run(round).await.is_null());
+                    self.note("refused");
+                }
+            }
+        }
+    }
+
+    async fn tasks(&self, round: usize) -> Vec<Value> {
+        let id = format!("m{round}");
+        let card = self.state.db.call(move |conn| repo::get_message(conn, &id)).await.unwrap().unwrap();
+        card["planPayload"]["proposedTasks"].as_array().unwrap().clone()
+    }
+
+    async fn preview(&self, run: &Value) -> Value {
+        let roster = recovery::agents(&self.state, "claude").await;
+        recovery::inspect(&self.state, run, &roster, run["phase"] == "RUNNING").await.map_err(|e| e.message).unwrap().preview
+    }
+
+    /// Whether the run waits for the user: nobody works, and a task without a start says why.
+    async fn waits(&self, run: &Value) -> bool {
+        if run["phase"] != "RUNNING" {
+            return false;
+        }
+        let mut waiting = false;
+        for id in run["taskThreads"].as_object().into_iter().flatten().filter_map(|(_, id)| id.as_str().map(str::to_string)) {
+            let thread = self.state.db.call(move |conn| runs::get_thread(conn, &id)).await.unwrap().unwrap();
+            match thread["status"].as_str().unwrap() {
+                "DONE" | "FAILED" => {}
+                "PENDING" => {
+                    let line = thread["latestLine"].as_str().unwrap();
+                    waiting |= line.starts_with("没有开始，等你确认") || line.starts_with("等待指定成员");
+                }
+                _ => return false,
+            }
+        }
+        waiting
+    }
+
+    /// A click on the recovery card; `false` when it is refused because the card is an old one.
+    async fn click(&mut self, run: &Value, preview: &Value, dice: &mut Dice) -> Option<bool> {
+        let actions: Vec<&str> = preview["actions"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        let mut request = json!({"revision": preview["revision"], "expectedSha": preview["expectedSha"], "idempotencyKey": format!("k{}", dice.below(usize::MAX))});
+        let mut agreed: Vec<(String, Vec<Value>)> = Vec::new();
+        let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        if actions.contains(&"reassign") {
+            let suggestion = &preview["suggestion"];
+            let offers = list(&suggestion["alternatives"]);
+            let offer = &offers[dice.below(offers.len())];
+            request["action"] = json!("reassign");
+            request["taskId"] = suggestion["taskId"].clone();
+            request["agentId"] = offer["id"].clone();
+            request["shown"] = offer["shown"].clone();
+            agreed.push((suggestion["taskId"].as_str().unwrap().into(), list(&offer["routes"])));
+            self.note("reassign");
+        } else if actions.contains(&"resume") {
+            request["action"] = json!("resume");
+            request["shown"] = preview["shown"].clone();
+            agreed.extend(list(&preview["tasks"]).iter().map(|t| (t["id"].as_str().unwrap().into(), list(&t["routes"]))));
+            self.note("resume");
+        } else {
+            return None;
+        }
+        if dice.below(3) == 0 {
+            self.change(dice).await;
+        }
+        let sid = self.f.session_id.clone();
+        match recovery_ops::confirm(&self.state, &sid, run["runId"].as_str().unwrap(), &request).await {
+            Ok(_) => {
+                self.agreed.extend(agreed);
+                Some(true)
+            }
+            Err(refused) => {
+                self.note(if refused.code == Some(shown::CHANGED) { "refused again" } else { "gone" });
+                Some(false)
+            }
+        }
+    }
+
+    async fn stop(&self) {
+        control::stop_session(&self.state, &self.f.session_id).await.unwrap();
+    }
+
+    /// Goes on until the run is over, changing things as it goes and answering what it asks.
+    async fn follow(&mut self, round: usize, dice: &mut Dice, restart: bool) {
+        let mut restart = restart;
+        let mut answers = 0;
+        let mut began = Instant::now();
+        loop {
+            let run = self.run(round).await;
+            // First who was started, then what they were allowed: a start is judged by the yes before it.
+            if self.judge() > 0 {
+                began = Instant::now();
+                if restart {
+                    restart = false;
+                    self.restart().await;
+                    self.judge();
+                    self.note("restart");
+                } else if dice.below(2) == 0 {
+                    self.change(dice).await;
+                }
+                continue;
+            }
+            let registered = self.registry().run(&format!("run_p{round}")).is_some_and(|(_, c)| !c.feedback.load(Ordering::SeqCst));
+            let asks = self.waits(&run).await || (!registered && run["phase"] == "INTERRUPTED");
+            if asks {
+                let preview = self.preview(&run).await;
+                answers += 1;
+                if run["phase"] == "RUNNING" {
+                    self.note("waits");
+                }
+                let clicked = if answers > 6 { None } else { self.click(&run, &preview, dice).await };
+                began = Instant::now();
+                match clicked {
+                    Some(_) => continue,
+                    None => {
+                        self.stop().await;
+                        self.judge();
+                        return;
+                    }
+                }
+            }
+            if !registered && run["phase"] != "RUNNING" && run["phase"] != "PREPARING" {
+                self.judge();
+                return;
+            }
+            assert!(began.elapsed() < LIMIT, "round {round} hangs: {run}\n{:?}", self.seen);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    /// Whoever looked at the settings before now is done with it; whoever looks from now on sees them as they are.
+    async fn settled(&self) {
+        for (run, _) in self.registry().all() {
+            drop(run.lock().await);
+        }
+    }
+
+    fn registry(&self) -> Arc<Registry> {
+        self.state.orchestrator.registry()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whatever_changes_only_whom_the_user_agreed_to_is_started() {
+    let seed = std::env::var("AF_LINEUP_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1225);
+    // Without a number: until everything came up, eight rounds at least.
+    let asked: Option<usize> = std::env::var("AF_LINEUP_ROUNDS").ok().and_then(|s| s.parse().ok());
+    let kinds = ["refused", "waits", "reassign", "resume", "restart", "named"];
+    let mut dice = Dice(seed);
+    let mut w = World::new().await;
+    for round in 1..=asked.unwrap_or(24) {
+        if asked.is_none() && round > 8 && kinds.iter().all(|k| w.seen.contains_key(k)) {
+            break;
+        }
+        w.away.clear();
+        // Every other time only two or three are there, so that a list can come to its end.
+        while round % 2 == 0 && w.away.len() < 2 + round / 2 % 2 {
+            let member = dice.one(&MEMBERS);
+            if !w.away.contains(&member) {
+                w.away.push(member);
+            }
+        }
+        w.show_up();
+        for member in MEMBERS {
+            let model = if dice.below(4) == 0 { None } else { Some(dice.one(&MODELS)) };
+            w.model(member, model).await;
+        }
+        let used = w.state.quotas.quota("codex").and_then(|q| q["usedTokens"].as_i64()).unwrap_or(0);
+        let fallback =
+            if dice.below(2) == 0 { Value::Null } else { json!({"targetKind": "cli", "agentId": "gemini", "modelId": "gemini-2.5-pro"}) };
+        w.policy(json!({"enabled": dice.below(4) != 0, "preferFreeForWorkers": dice.below(2) == 0, "fallbackToCheapForWorkers": dice.below(4) != 0,
+            "manualFallback": fallback, "maxTokensPerModel": if dice.below(2) == 0 { 0 } else { used + 4000 }}))
+            .await;
+        w.card(round).await;
+        // A crash, a rework and a restart come up in turn; everything else is left to the dice.
+        w.script(round, i64::from(round % 6 == 0), if round % 3 == 1 { "NEEDS_REWORK" } else { "PASS" });
+        let between = dice.below(3);
+        w.approve(round, &mut dice, between).await;
+        w.follow(round, &mut dice, round % 5 == 2).await;
+    }
+    println!("{} starts judged, {:?}", w.judged, w.seen);
+    if asked.is_none() {
+        for what in kinds {
+            assert!(w.seen.contains_key(what), "no round came to “{what}”: {:?}", w.seen);
+        }
+        assert!(w.judged >= 8, "{} starts", w.judged);
+    }
+    w.f.shutdown_current().await;
+}
+
+/// One round of its own, with what comes in between written out.
+async fn one(models: &[(&'static str, Option<&'static str>)], policy: Value) -> World {
+    let w = World::new().await;
+    for (member, model) in models {
+        w.model(member, *model).await;
+    }
+    w.policy(policy).await;
+    w
+}
+
+const DEAR: [&str; 3] = ["claude", "codebuddy", "gemini"];
+
+// The two the acceptance found (B1, B2): the cheap model became a dear one, the member named went away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_to_a_cheap_model_starts_neither_a_dear_one_nor_somebody_else() {
+    let mut w = one(&[("codex", Some("gpt-5-mini")), ("opencode", Some("plain-one"))], json!({"enabled": true})).await;
+    w.away = DEAR.to_vec();
+    w.show_up();
+    w.card(1).await;
+    w.script(1, 0, "PASS");
+    let sid = w.f.session_id.clone();
+    let press = async |w: &World, digest: &Value| {
+        let request = json!({"planId": "p1", "messageId": "m1", "revisionCount": 0, "shown": digest});
+        approve::approve(&w.state, &sid, &request).await
+    };
+    let card = async |w: &World| shown::plan_card(&w.state, &sid, "p1", Some("m1"), &json!({})).await.unwrap();
+    let was = card(&w).await;
+    assert_eq!(
+        was["routes"]["a1"][0],
+        json!({"agentId": "codex", "agentName": "CODEX", "targetKind": "cli", "modelId": "gpt-5-mini", "tier": "cheap"})
+    );
+    assert_eq!(was["routes"]["a1"][1]["agentId"], "opencode", "who takes over is told: {was}");
+    w.model("codex", Some("gpt-5-pro")).await;
+    let refused = press(&w, &was["digest"]).await.unwrap_err();
+    assert_eq!(refused.code, Some(shown::CHANGED), "{}", refused.message);
+    w.model("codex", Some("gpt-5-mini")).await;
+    w.away.push("codex");
+    w.show_up();
+    assert_eq!(press(&w, &was["digest"]).await.unwrap_err().code, Some(shown::CHANGED));
+    assert!(w.run(1).await.is_null());
+    w.away.retain(|m| *m != "codex");
+    w.show_up();
+    // As it was: the same yes counts, and the tool is really told this model.
+    press(&w, &was["digest"]).await.unwrap();
+    for (task, list) in was["routes"].as_object().unwrap() {
+        w.agreed.insert(task.clone(), list.as_array().unwrap().clone());
+    }
+    let began = Instant::now();
+    while w.judge() == 0 {
+        assert!(began.elapsed() < LIMIT, "{}", w.run(1).await);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let first = w.f.stub_calls().into_iter().find(|c| c["event"] == "argv" && c["role"] == "worker").unwrap();
+    assert_eq!((&first["member"], model_told(first["args"].as_array().unwrap())), (&json!("codex"), Some("gpt-5-mini".into())));
+    w.stop().await;
+    w.f.shutdown_current().await;
+}
+
+// Once approved, a change that leaves nobody of the list stops the task; who instead is asked on a card.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_nobody_agreed_to_can_do_waits_and_asks_by_name_and_model() {
+    let mut w = one(&[("codex", Some("gpt-5-mini"))], json!({"enabled": true})).await;
+    w.away = vec!["claude", "opencode", "codebuddy", "gemini"];
+    w.show_up();
+    w.card(1).await;
+    w.script(1, 0, "PASS");
+    let busy = w.registry().try_acquire("/elsewhere", "codex", 9, None).unwrap();
+    w.approve(1, &mut Dice(1), 0).await;
+    w.agreed.insert("a1".into(), w.run(1).await["routes"]["a1"].as_array().unwrap().clone());
+    w.model("codex", Some("gpt-5-pro")).await;
+    w.settled().await;
+    drop(busy);
+    super::dispatch::schedule(&w.state);
+    let began = Instant::now();
+    while !w.waits(&w.run(1).await).await {
+        assert!(began.elapsed() < LIMIT);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let run = w.run(1).await;
+    let tid = run["taskThreads"]["a1"].as_str().unwrap().to_string();
+    let line = w.state.db.call(move |conn| runs::get_thread(conn, &tid)).await.unwrap().unwrap()["latestLine"].clone();
+    assert_eq!(line, "没有开始，等你确认：你同意的是 CODEX · gpt-5-mini，现在用不了；现在可以用的是 CODEX · gpt-5-pro");
+    let preview = w.preview(&run).await;
+    let offers = preview["suggestion"]["alternatives"].as_array().unwrap();
+    assert_eq!(
+        (offers.len(), &offers[0]["id"], &offers[0]["routes"][0]["modelId"]),
+        (1, &json!("codex"), &json!("gpt-5-pro")),
+        "{preview}"
+    );
+    let click = async |w: &World, shown: Option<&Value>| {
+        let mut request = json!({"action": "reassign", "taskId": "a1", "agentId": "codex", "revision": preview["revision"],
+            "expectedSha": preview["expectedSha"], "idempotencyKey": format!("k{}", shown.is_some())});
+        if let Some(shown) = shown {
+            request["shown"] = shown.clone();
+        }
+        recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &request).await
+    };
+    assert_eq!(click(&w, None).await.unwrap_err().code, Some(shown::MISSING));
+    // Shown one model, and it became another one before the click.
+    w.model("codex", Some("o3")).await;
+    let refused = click(&w, Some(&offers[0]["shown"])).await.unwrap_err();
+    assert_eq!(refused.code, Some(shown::CHANGED));
+    assert!(refused.message.contains("（换成谁、用什么模型）"), "{}", refused.message);
+    assert_eq!(w.judge(), 0, "nothing was started without a yes");
+    w.model("codex", Some("gpt-5-pro")).await;
+    click(&w, Some(&offers[0]["shown"])).await.unwrap();
+    w.agreed.insert("a1".into(), offers[0]["routes"].as_array().unwrap().clone());
+    let began = Instant::now();
+    while w.judge() == 0 {
+        assert!(began.elapsed() < LIMIT, "{}", w.run(1).await);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    w.stop().await;
+    w.f.shutdown_current().await;
+}
+
+// A member named in a message: nobody is asked on a card, so nothing else than what held then is started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_named_in_a_message_starts_with_the_model_of_that_moment_or_not_at_all() {
+    let w = one(&[("codex", Some("gpt-5-mini"))], json!({"enabled": false})).await;
+    let sid = w.f.session_id.clone();
+    let session = w.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
+    let busy = w.registry().try_acquire("/elsewhere", "codex", 9, None).unwrap();
+    let directive = super::intent::Directive {
+        target_agent_id: Some("codex".into()),
+        clean_content: "看一眼".into(),
+        explicit_skill_name: None,
+        thinking_mode: "auto".into(),
+        disable_prerequisites: true,
+        plan_only: false,
+        confirm_plan: false,
+    };
+    let level = super::complexity::Assessment { mode: "auto".into(), level: super::complexity::Level::Low, score: 0, reasons: vec![] };
+    mention::dispatch(&w.state, &session, &directive, &level, vec![], "m").await.map_err(|_| "refused").unwrap();
+    let (run, _) = w.registry().all().pop().unwrap();
+    let tid = run.lock().await.thread_ids[0].clone();
+    w.model("codex", Some("gpt-5-pro")).await;
+    w.settled().await;
+    drop(busy);
+    super::dispatch::schedule(&w.state);
+    let began = Instant::now();
+    let thread = loop {
+        let id = tid.clone();
+        let thread = w.state.db.call(move |conn| runs::get_thread(conn, &id)).await.unwrap().unwrap();
+        if thread["status"] != "PENDING" {
+            break thread;
+        }
+        assert!(began.elapsed() < LIMIT, "{thread}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    assert_eq!(thread["status"], "FAILED", "{thread}");
+    let line = "没有开始：发出时定的是 CODEX · gpt-5-mini，现在用不了；现在可以用的是 CODEX · gpt-5-pro。要用的话请重新发一次";
+    assert_eq!(thread["latestLine"], line);
+    assert!(!w.f.stub_calls().iter().any(|c| c["event"] == "argv" && c["role"] == "worker"));
+    let mut w = w;
+    w.f.shutdown_current().await;
+}

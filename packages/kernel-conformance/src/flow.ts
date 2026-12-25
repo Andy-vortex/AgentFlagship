@@ -129,6 +129,8 @@ export interface FlowKernel extends Kernel {
 /** One line of the stub log. */
 export interface StubCall {
   name: string;
+  /** Of a `worker` line: the model the command line names, or null. */
+  model?: string | null;
   role?: string;
   /** Not unique within a log: Windows reuses the pid of an ended process. Match lines by `callId`. */
   pid?: number;
@@ -374,6 +376,14 @@ export async function shownOn(kernel: Kernel, sessionId: string, planId: string,
 export async function approveAsShown(kernel: Kernel, sessionId: string, body: Record<string, unknown>) {
   const shown = await shownOn(kernel, sessionId, String(body.planId), body.messageId as string | undefined, body);
   return kernel.api<{ ok?: boolean; error: string; code?: string }>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { ...body, ...(shown ? { shown } : {}) } });
+}
+
+/** What an entry of the recovery list showed for `action`, as the UI brings it back; nothing where there is nothing to bring. */
+export function seenOn(preview: object, action: string, agentId?: unknown): { shown?: string } {
+  const { shown, suggestion } = preview as { shown?: string; suggestion?: { alternatives?: Array<{ id: string; shown?: string }> } };
+  const seen = action === 'reassign' ? suggestion?.alternatives?.find(a => a.id === agentId)?.shown
+    : action === 'resume' || action === 'publish' || action === 'overwrite' ? shown : undefined;
+  return seen ? { shown: seen } : {};
 }
 
 /** Sends the goal, approves the plan card the supervisor answers with and returns the run id. */

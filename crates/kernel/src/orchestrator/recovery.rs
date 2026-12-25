@@ -12,6 +12,7 @@ use super::adjustment::{Adjust, affected, can_resume_with, suggest};
 use super::delivery::{has_review, may_check_target, returned};
 use super::git_run::{self, Answers, Base, RunIntegration};
 use super::graph::{self, GraphOptions};
+use super::lineup::{self, Crew};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::runs;
 use super::stopping::has_ended_task;
@@ -188,13 +189,15 @@ struct Facts {
     threads: HashMap<String, Value>,
     /// The digest of what is shown of a result that can be written into the user's folder.
     shown: Option<String>,
+    crew: Crew,
 }
 
 async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
-    let run = run.clone();
+    let (run, st) = (run.clone(), state.clone());
     state
         .db
         .call(move |conn| {
+            let crew = Crew::read(&st, conn, s(&run, "supervisorId"), Some(&run["policy"]))?;
             let mut ids: Vec<String> = run["taskThreads"]
                 .as_object()
                 .map(|m| m.values().filter_map(|v| v.as_str().map(str::to_string)).collect())
@@ -207,7 +210,7 @@ async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
                 }
             }
             let shown = if run["targetKind"] == LOCAL_FOLDER { Some(super::shown::write_back(conn, &run)?) } else { None };
-            Ok(Facts { approved: assert_approved(conn, &run).map(|(t, _)| t), policy: assert_policy(conn, &run), threads, shown })
+            Ok(Facts { approved: assert_approved(conn, &run).map(|(t, _)| t), policy: assert_policy(conn, &run), threads, shown, crew })
         })
         .await
 }
@@ -540,6 +543,17 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 }
             } else {
                 actions.push("resume");
+                // Who would go on, and with what: agreed to with the click.
+                let lists = lineup::resumed(&facts.crew, run);
+                preview["shown"] = json!(super::shown::resume(run, &lists));
+                for (id, next) in lists {
+                    if let Some(row) = rows.iter_mut().find(|r| r["id"] == id.as_str()) {
+                        if next.changed {
+                            row["agreed"] = json!(lineup::kept(run, &id));
+                        }
+                        row["routes"] = json!(next.entries);
+                    }
+                }
                 preview["reason"] = json!(if all_reuse {
                     "只重新验收当前候选，不重做实现"
                 } else {
@@ -557,6 +571,11 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 })
                 .filter(|f| !f.is_empty());
             let has_failure = failure.is_some();
+            // Before it goes on, a run shows all of this at once (`resume`).
+            let stuck = tasks
+                .iter()
+                .filter(|t| active && rows.iter().any(|r| r["id"] == t["id"] && r["status"] == "pending"))
+                .find_map(|t| Some((s(t, "id").to_string(), lineup::stuck(&facts.crew, run, t)?)));
             let suggestion = suggest(Adjust {
                 tasks: &tasks,
                 rows: &rows,
@@ -565,8 +584,20 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 invalidated: &invalidated,
                 failure,
                 exit_models: &exit_models,
+                stuck,
             });
-            if let Some(sg) = suggestion {
+            if let Some(mut sg) = suggestion {
+                // Each offer says with which model, and brings its own digest.
+                if let Some(task) = tasks.iter().find(|t| t["id"] == sg["taskId"]) {
+                    let offer = |mut a: Value| {
+                        let entries = lineup::shown(&facts.crew.entries(task, a["id"].as_str()));
+                        a["shown"] = json!(super::shown::reassign(run, s(task, "id"), s(&a, "id"), &entries));
+                        a["routes"] = json!(entries);
+                        a
+                    };
+                    let offers: Vec<Value> = arr(&sg["alternatives"]).into_iter().map(offer).collect();
+                    sg["alternatives"] = json!(offers.into_iter().filter(|a| !arr(&a["routes"]).is_empty()).collect::<Vec<_>>());
+                }
                 preview["reason"] = sg["reason"].clone();
                 if exit_models.is_empty() {
                     actions.push("dismiss");

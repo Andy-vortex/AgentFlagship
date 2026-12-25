@@ -216,15 +216,20 @@ impl Started {
         self.f.run(run).await.unwrap()
     }
 
-    /// The record as it lies in the database, without `taskWays` and with names for what is new in every run.
+    /// The record as it lies in the database, without `taskWays` and `routes` and with names for what is new in every run.
     async fn text(&self, run_id: &str) -> String {
         let key = format!("orchestration_run:{run_id}");
         let read = "SELECT value_json FROM app_settings WHERE key = ?1";
         let raw: String = self.f.state.db.call(move |conn| Ok(conn.query_row(read, [key], |r| r.get(0))?)).await.unwrap();
         let run: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(run.to_string(), raw, "reading and writing it again changes nothing");
-        let kept: serde_json::Map<String, Value> =
-            run.as_object().unwrap().iter().filter(|(k, _)| *k != "taskWays").map(|(k, v)| (k.clone(), v.clone())).collect();
+        let kept: serde_json::Map<String, Value> = run
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| *k != "taskWays" && *k != "routes")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let mut text = Value::Object(kept).to_string();
         let threads = run["threadIds"].as_array().unwrap().iter().enumerate().map(|(i, t)| (t.clone(), format!("<thread {i}>")));
         let known = [
@@ -293,6 +298,13 @@ impl Started {
         let mut request = json!({ "revision": run["revision"], "expectedSha": run["candidateSha"],
             "idempotencyKey": format!("k{}", run["revision"]) });
         request.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let roster = recovery::agents(&self.f.state, "claude").await;
+        let seen = recovery::inspect(&self.f.state, &run, &roster, run["phase"] == "RUNNING").await.map_err(|e| e.message).unwrap().preview;
+        let offers = seen["suggestion"]["alternatives"].as_array().cloned().unwrap_or_default();
+        request["shown"] = match offers.iter().find(|a| more["action"] == "reassign" && a["id"] == more["agentId"]) {
+            Some(offer) => offer["shown"].clone(),
+            None => seen["shown"].clone(),
+        };
         recovery_ops::confirm(&self.f.state, &self.f.session, run_id, &request).await.unwrap();
     }
 }
@@ -331,6 +343,11 @@ async fn starts(how: Start, ways: Value) {
     let run = s.stored(&id).await;
     assert_eq!(run["taskWays"], ways, "{how:?}, off");
     assert!(run.get("org").is_none(), "{how:?}: {run}");
+    // Who may do what is kept for exactly the tasks there are.
+    let tasks: Vec<&String> = run["taskThreads"].as_object().unwrap().keys().collect();
+    let routes = run["routes"].as_object().unwrap();
+    assert_eq!(routes.len(), tasks.len(), "{how:?}: {run}");
+    assert!(tasks.iter().all(|t| routes[t.as_str()][0]["agentId"].is_string()), "{how:?}: {run}");
     assert_eq!(s.text(&id).await, baseline[format!("{how:?}")].as_str().unwrap(), "{how:?}");
     s.f.end().await;
 

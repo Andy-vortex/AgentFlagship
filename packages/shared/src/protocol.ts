@@ -599,6 +599,11 @@ export interface PlanCardShown {
   volume: { writeBack: import('./local-projects.js').LocalWriteBack; fileSystem: string | null };
   /** 派工试算用的并行上限，和摘要来自同一次读取 */
   cost: { workerConcurrency: number };
+  /**
+   * 每个任务（按任务 ID）谁来做、用什么模型：第一个先做，后面的是后备。批准只对这份清单有效，
+   * 内核不会派给清单以外的成员或模型；清单里的都不可用时，任务停下来等用户再点头。卡片上选的已经不成立时是 null
+   */
+  routes: Record<string, import('./recovery.js').LineupEntry[]> | null;
   /** 职位限制的提示，留位：现在总是 null */
   limits: null;
 }

@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { packageDir, repoRoot } from '../src/contract.js';
-import { approveAsShown, kernelLogTail, killLeftoverStubs, until, type Script, type StubCall } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, killLeftoverStubs, seenOn, until, type Script, type StubCall } from '../src/flow.js';
 import { kernelFeatures, kernelStartedIn, startKernel, type Kernel, type StartOptions } from '../src/kernel.js';
 import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, LOCAL_TABLES, ORG_OBJECTS, ORG_TABLES, RUST_ONLY_STEPS, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES, WORLD_V9_OBJECTS, WORLD_V9_TABLES } from '../src/world-db.js';
 
@@ -628,7 +628,7 @@ async function carryOn(kernel: RunKernel, state: string, run: RunSession, taskId
   const outcome: Outcome = { state, phase: preview.phase, actions: [...preview.actions].sort(), tasks: preview.tasks.map(t => `${t.id}=${t.status}`).join(' '), result: '' };
   const action = expectedActions.includes('resume') ? 'resume' : 'end';
   if (action === 'resume') beforeResume();
-  const body = { action, revision: preview.revision, expectedSha: preview.expectedSha, idempotencyKey: `cross-${action}-${run.runId}` };
+  const body = { action, revision: preview.revision, expectedSha: preview.expectedSha, idempotencyKey: `cross-${action}-${run.runId}`, ...seenOn(preview, action) };
   const done = await kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: run.sessionId, runId: run.runId }, body });
   assert.equal(done.status, 200, `${state}: ${action} ${JSON.stringify(done.body)}` + kernelLogTail(kernel));
   assert.deepEqual(done.body, { ok: true, duplicate: false });

@@ -8,9 +8,11 @@ use std::sync::atomic::Ordering;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
+use super::adjustment::alternatives;
 use super::delivery::has_review;
 use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
 use super::git_run::{self, Base};
+use super::lineup::{self, Crew};
 use super::managed::{TaskState, emit};
 use super::recovery::{agents, assert_approved, assert_policy, inspect, verify_landed, visible};
 use super::stopping::{self, Asked};
@@ -46,7 +48,7 @@ pub fn read_request(value: &Value) -> Result<Value, String> {
     if action == "reassign" {
         fields.push("agentId");
     }
-    if action == "publish" || action == "overwrite" {
+    if matches!(action, "publish" | "overwrite" | "resume" | "reassign") {
         fields.push("shown");
     }
     let sha = value["expectedSha"].as_str();
@@ -70,6 +72,36 @@ pub fn read_request(value: &Value) -> Result<Value, String> {
 
 fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::conflict(message, Some("RECOVERY_CONFLICT"))
+}
+
+/// The lists of `run` after "go on" or "give it to somebody else", once the click was given to exactly them.
+fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value]) -> Result<Option<Value>, ApiError> {
+    let sent = request["shown"].as_str();
+    let mut routes = run["routes"].as_object().cloned().unwrap_or_default();
+    if request["action"] == "resume" {
+        let lists = lineup::resumed(crew, run);
+        shown::check_resume(run, &lists, sent)?;
+        routes.extend(lists.into_iter().map(|(id, next)| (id, json!(next.entries))));
+    } else {
+        let (task_id, member) = (s(request, "taskId"), s(request, "agentId"));
+        let locked = s(&run["lockedAgentIds"], task_id);
+        let task = arr(&run["tasks"]).into_iter().find(|t| t["id"] == task_id).filter(|t| {
+            let others = alternatives(roster, locked, t, last_model(run, task_id).as_deref());
+            (!locked.is_empty() && others.iter().any(|a| a["id"] == member))
+                || lineup::stuck(crew, run, t).is_some_and(|m| m.iter().any(|id| id == member))
+        });
+        let Some(task) = task else { return Err(ApiError::conflict("改派成员或任务状态已变化", None)) };
+        let entries = lineup::shown(&crew.entries(&task, Some(member)));
+        shown::check_reassign(run, task_id, member, &entries, sent)?;
+        routes.insert(task_id.into(), json!(entries));
+    }
+    Ok(Some(Value::Object(routes)))
+}
+
+/// The model the last attempt of `task` broke off with.
+fn last_model(run: &Value, task: &str) -> Option<String> {
+    let last = arr(&run["attempts"]).into_iter().rfind(|a| a["taskId"] == task)?;
+    last["checkpoint"]["model"].as_str().map(str::to_string)
 }
 
 fn has_action(preview: &Value, action: &str) -> bool {
@@ -152,13 +184,13 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     let (tid, aid, roster_tx) = (task_id.clone(), agent_id.clone(), roster.clone());
     let expected_tx = s(&request, "expectedSha").to_string();
     let asked = stopping::asked();
-    let (claimed, said) = state
+    let (claimed, said, routes) = state
         .db
         .call(move |conn: &mut Connection| {
             let tx = conn.transaction()?;
             let before = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
             if !runs::claim(&tx, &sid, &rid, &req)? {
-                return Ok(Ok((false, None)));
+                return Ok(Ok((false, None, None)));
             }
             if publishing && before["targetKind"] == LOCAL_FOLDER {
                 shown::check_write_back(&tx, &before, req["shown"].as_str())?;
@@ -169,6 +201,18 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
                 return Ok(Err(stopping::NOT_STARTED.to_string()));
             }
             let run = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
+            // Who may go on is made again here, and only that is kept.
+            let routes = match act.as_str() {
+                "resume" | "reassign" => {
+                    let crew = Crew::read(&st, &tx, s(&before, "supervisorId"), Some(&before["policy"]))?;
+                    agreed_routes(&crew, &before, &req, &roster_tx)?
+                }
+                _ => None,
+            };
+            let mut run = run;
+            if let Some(routes) = &routes {
+                run["routes"] = routes.clone();
+            }
             let result = claim_change(&st, &tx, &run, &act, &tid, &aid, &roster_tx, still_pending, &expected_tx);
             let mut said = None;
             if result.is_ok() && act == "end" {
@@ -187,7 +231,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             if result.is_ok() {
                 tx.commit()?;
             }
-            Ok(result.map(|_| (true, said)))
+            Ok(result.map(|_| (true, said, routes)))
         })
         .await
         .map_err(|e| if shown::is_refusal(&e) { e } else { conflict(e.message) })?
@@ -206,6 +250,9 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
         }
         if action == "reassign" && active {
             r.locks.insert(task_id.clone(), json!(agent_id));
+            if let Some(routes) = routes {
+                r.evidence.insert("routes".into(), routes);
+            }
         }
     }
     if action == "reassign" && active {
@@ -389,9 +436,7 @@ fn claim_change(
         assert_policy(conn, run)?;
     }
     let locks = run["lockedAgentIds"].clone();
-    let last_model = |task: &str| {
-        arr(&run["attempts"]).into_iter().rfind(|a| a["taskId"] == task).and_then(|a| a["checkpoint"]["model"].as_str().map(str::to_string))
-    };
+    let last_model = |task: &str| last_model(run, task);
     let mut next = run.clone();
     match action {
         "resume" => {
@@ -412,15 +457,7 @@ fn claim_change(
             next["publishIntent"] = json!("");
         }
         "reassign" => {
-            let task = arr(&run["tasks"]).into_iter().find(|t| t["id"] == task_id);
-            let locked = s(&locks, task_id).to_string();
-            let fits = task.as_ref().is_some_and(|t| {
-                !locked.is_empty()
-                    && super::adjustment::alternatives(roster, &locked, t, last_model(task_id).as_deref())
-                        .iter()
-                        .any(|a| a["id"] == agent_id)
-            });
-            if !fits || !pending {
+            if !pending {
                 return Err("改派成员或任务状态已变化".into());
             }
             next["lockedAgentIds"][task_id] = json!(agent_id);

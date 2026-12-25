@@ -8,15 +8,16 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::store;
+use super::lineup::{Crew, Next};
+use super::{approve, store};
 use crate::error::{ApiError, ApiResult};
 use crate::local::volume::{self, Volume};
 use crate::local::work::{self, LOCAL_FOLDER};
 use crate::local::{ProjectKind, classify, publish};
-use crate::server::Shared;
+use crate::server::{AppState, Shared};
 use crate::{repo, util};
 
 /// The yes was given to something that is not so any more.
@@ -24,7 +25,10 @@ pub const CHANGED: &str = "SHOWN_CHANGED";
 /// The yes does not say what the user was shown.
 pub const MISSING: &str = "SHOWN_MISSING";
 
-const PLAN: &[&str] = &["方案和派给谁", "你在卡片上选的成员", "文件夹和写回的说明", "派工的费用和并行设置", "职位限制"];
+const PLAN: &[&str] =
+    &["方案和派给谁", "你在卡片上选的成员", "文件夹和写回的说明", "派工的费用和并行设置", "职位限制", "谁来做、用什么模型和后备"];
+const RESUME: &[&str] = &["接着做的这一轮", "谁来做、用什么模型和后备"];
+const REASSIGN: &[&str] = &["要换人的任务", "换成谁、用什么模型"];
 const WRITE_BACK: &[&str] = &["要写回的成果", "上次写回的情况", "写到哪个文件夹"];
 
 /// The rules behind what a plan card says of cost: which models are chosen, and how many work at once.
@@ -89,7 +93,7 @@ pub async fn disk(state: &Shared, workspace: &str) -> ApiResult<Option<Volume>> 
     looked.map(Some).map_err(|e| ApiError::internal(e.to_string()))
 }
 
-/// What a plan card tells of the folder: `kind`, `project` and `volume` as `POST /api/local-projects/inspect`
+/// What a plan card tells of the folder: `kind`, `project` and `volume` as the inspection of a local folder
 /// answers them. `unsupported`: it is not there or cannot be read, and may still be the user's own.
 fn folder(conn: &Connection, workspace: &str, disk: Option<&Volume>) -> ApiResult<Value> {
     let path = Path::new(workspace);
@@ -107,12 +111,27 @@ fn folder(conn: &Connection, workspace: &str, disk: Option<&Volume>) -> ApiResul
     Ok(json!({"kind": kind, "project": project, "volume": {"writeBack": disk.write_back.as_str(), "fileSystem": disk.file_system}}))
 }
 
-/// The digest of the plan card `card` as it stands now with `picked` chosen on it, and what it is told of its folder and of cost.
-fn plan(conn: &Connection, session: &Value, card: &Value, picked: &Value, disk: Option<&Volume>) -> ApiResult<(String, Value, Value)> {
+/// What a plan card tells beside the plan, and the digest of all of it.
+struct Told {
+    digest: String,
+    folder: Value,
+    cost: Value,
+    /// Who may do each task, in order (`lineup.rs`); `null` while what was chosen on the card does not hold.
+    routes: Value,
+}
+
+/// What the plan card `card` tells as it stands now with `yes` chosen on it.
+fn plan(state: &AppState, conn: &Connection, session: &Value, card: &Value, yes: &Yes) -> ApiResult<Told> {
+    let (picked, disk) = (&yes.picked, yes.disk.as_ref());
     let workspace = session["workspacePath"].as_str().unwrap_or_default();
     let folder = folder(conn, workspace, disk)?;
     let policy = store::read_policy(conn)?;
     let cost: Vec<&Value> = COST.iter().map(|key| &policy[key]).collect();
+    let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude");
+    let routes = match &yes.tasks {
+        Some((tasks, locked)) => Crew::read(state, conn, supervisor, Some(&policy))?.routes(tasks, locked),
+        None => Value::Null,
+    };
     let parts = [
         json!([session["id"], card["id"], card["senderId"], session["supervisorAgentId"], card["content"], card["planPayload"]]),
         picked.clone(),
@@ -121,8 +140,9 @@ fn plan(conn: &Connection, session: &Value, card: &Value, picked: &Value, disk: 
         // What positions keep a member from is not on the card yet. Its place here is for the card that
         // tells it; while the limits are off it tells nothing and this stays `null`.
         Value::Null,
+        routes.clone(),
     ];
-    Ok((digest(&parts), folder, json!({"workerConcurrency": policy["workerConcurrency"]})))
+    Ok(Told { digest: digest(&parts), folder, cost: json!({"workerConcurrency": policy["workerConcurrency"]}), routes })
 }
 
 /// The user's yes to a plan: the digest that came with it, what it chooses, and the disk of the folder now.
@@ -130,11 +150,16 @@ pub struct Yes {
     pub sent: Option<String>,
     pub picked: Value,
     pub disk: Option<Volume>,
+    /// The tasks with whom the user named for them, as the choice comes out; `None` when it does not hold.
+    pub tasks: Option<(Vec<Value>, Map<String, Value>)>,
 }
 
-/// Refuses an approval of `card` that was given to anything but what the card says now.
-pub fn check_plan(conn: &Connection, session: &Value, card: &Value, yes: &Yes) -> ApiResult<()> {
-    check(yes.sent.as_deref(), &plan(conn, session, card, &yes.picked, yes.disk.as_ref())?.0, PLAN)
+/// Refuses an approval of `card` that was given to anything but what the card says now. Answers who may do
+/// each task by it.
+pub fn check_plan(state: &AppState, conn: &Connection, session: &Value, card: &Value, yes: &Yes) -> ApiResult<Value> {
+    let now = plan(state, conn, session, card, yes)?;
+    check(yes.sent.as_deref(), &now.digest, PLAN)?;
+    Ok(now.routes)
 }
 
 /// `GET /api/sessions/{id}/plan/{planId}/card` → `PlanCardShown`: what the card of a plan that waits for the
@@ -142,11 +167,13 @@ pub fn check_plan(conn: &Connection, session: &Value, card: &Value, yes: &Yes) -
 /// user chose on the card, named as the approval names it.
 pub async fn plan_card(state: &Shared, session_id: &str, plan_id: &str, message_id: Option<&str>, chosen: &Value) -> ApiResult<Value> {
     let picked = picked(chosen);
+    let tasks = chosen_tasks(state, session_id, plan_id, message_id, chosen).await;
     let (sid, pid, mid) = (session_id.to_string(), plan_id.to_string(), message_id.map(str::to_string));
     let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await?.ok_or_else(ApiError::session_not_found)?;
     let disk = disk(state, session["workspacePath"].as_str().unwrap_or_default()).await?;
-    let sid = session_id.to_string();
-    let (digest, folder, cost) = state
+    let (sid, st) = (session_id.to_string(), state.clone());
+    let yes = Yes { sent: None, picked, disk, tasks };
+    let told = state
         .db
         .call(move |conn| {
             let session = repo::get_session(conn, &sid)?.ok_or_else(ApiError::session_not_found)?;
@@ -154,11 +181,50 @@ pub async fn plan_card(state: &Shared, session_id: &str, plan_id: &str, message_
             if !store::is_pending_card(&card) {
                 return Err(ApiError::conflict("方案不再待确认。", None));
             }
-            plan(conn, &session, &card, &picked, disk.as_ref())
+            plan(&st, conn, &session, &card, &yes)
         })
         .await?;
-    Ok(json!({"digest": digest, "kind": folder["kind"], "project": folder["project"], "volume": folder["volume"],
-        "cost": cost, "limits": null}))
+    let folder = &told.folder;
+    Ok(json!({"digest": told.digest, "kind": folder["kind"], "project": folder["project"], "volume": folder["volume"],
+        "cost": told.cost, "limits": null, "routes": told.routes}))
+}
+
+/// The tasks of the card with what the user chose on it; `None` when that does not hold (any more).
+async fn chosen_tasks(
+    state: &Shared,
+    session_id: &str,
+    plan_id: &str,
+    message_id: Option<&str>,
+    chosen: &Value,
+) -> Option<(Vec<Value>, Map<String, Value>)> {
+    let (sid, pid, mid) = (session_id.to_string(), plan_id.to_string(), message_id.map(str::to_string));
+    let card = state.db.call(move |conn| store::plan_card(conn, &sid, &pid, mid.as_deref())).await.ok()?;
+    let made = approve::choice(state, session_id, &card["planPayload"], chosen, true).await.ok()?;
+    Some((made.tasks, made.locked))
+}
+
+fn resume_parts(run: &Value, lists: &[(String, Next)]) -> [Value; 2] {
+    let lists: Vec<Value> = lists.iter().map(|(id, next)| json!([id, next.changed, next.entries])).collect();
+    [json!([run["sessionId"], run["runId"], run["goal"], run["candidateSha"]]), json!(lists)]
+}
+
+/// The digest of what the recovery list shows of a run that can go on: who would do what.
+pub fn resume(run: &Value, lists: &[(String, Next)]) -> String {
+    digest(&resume_parts(run, lists))
+}
+
+/// Refuses "go on" that was given to anything but what `run` would go on with now.
+pub fn check_resume(run: &Value, lists: &[(String, Next)], sent: Option<&str>) -> ApiResult<()> {
+    check(sent, &resume(run, lists), RESUME)
+}
+
+/// The digest of one member the recovery list offers for `task`.
+pub fn reassign(run: &Value, task: &str, member: &str, entries: &[Value]) -> String {
+    digest(&[json!([run["sessionId"], run["runId"], task]), json!([member, entries])])
+}
+
+pub fn check_reassign(run: &Value, task: &str, member: &str, entries: &[Value], sent: Option<&str>) -> ApiResult<()> {
+    check(sent, &reassign(run, task, member, entries), REASSIGN)
 }
 
 /// The digest of what the recovery list shows of a result that waits to be written into the user's folder.

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { approveAsShown, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, policyFor, requestPlan, seenOn, startFlowKernel, task, until, WORKER, type FlowKernel } from '../src/flow.js';
 import { type EventSocket } from '../src/kernel.js';
 
 // The workspace-command gate in real runs, through HTTP and WebSocket only (moved from the
@@ -174,7 +174,7 @@ describe('workspace commands gate real runs', () => {
     const confirm = async (action: string, extra: Record<string, unknown> = {}) => {
       const p = await offered(action);
       const res = await kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: sessionId, runId },
-        body: { action, revision: p.revision, expectedSha: p.expectedSha, idempotencyKey: action + '-' + p.revision, ...extra } });
+        body: { action, revision: p.revision, expectedSha: p.expectedSha, idempotencyKey: action + '-' + p.revision, ...seenOn(p, action, extra.agentId), ...extra } });
       assert.equal(res.status, 200, JSON.stringify(res.body));
     };
     await confirm('reassign', { taskId: 'docs', agentId: WORKER });

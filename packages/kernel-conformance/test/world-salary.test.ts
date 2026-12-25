@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it, type TestContext } from 'node:test';
 import {
-  approveNextPlan, grantTestCommand, policyFor, startFlowKernel, startFlowKernelOnCopy, task, until, waitForDelivery, WORKER, WORKING_REASONS,
+  approveNextPlan, grantTestCommand, policyFor, seenOn, startFlowKernel, startFlowKernelOnCopy, task, until, waitForDelivery, WORKER, WORKING_REASONS,
   type DeliveryReceipt, type FlowKernel, type PlanTask, type ReviewVerdict, type Script, type WorkerRule,
 } from '../src/flow.js';
 import { kernelFeatures, type EventSocket, type Kernel } from '../src/kernel.js';
@@ -400,7 +400,7 @@ describe('salaries', { skip }, () => {
             const list = await second.api<Recovery[]>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId } });
             return list.body.find(x => x.runId === r.runId && x.actions.includes(action));
           }, `the run offers ${action}`, 120_000);
-          const body = { action, revision: preview.revision, expectedSha: preview.expectedSha, idempotencyKey: action + '-' + r.runId };
+          const body = { action, revision: preview.revision, expectedSha: preview.expectedSha, idempotencyKey: action + '-' + r.runId, ...seenOn(preview, action) };
           const answer = await second.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: sessionId, runId: r.runId }, body });
           assert.equal(answer.status, 200, action + ': ' + JSON.stringify(answer.body));
         };

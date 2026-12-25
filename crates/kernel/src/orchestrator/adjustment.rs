@@ -31,8 +31,8 @@ fn tier_cost(model: &str) -> i64 {
 }
 
 fn agent_model(agent: &Value) -> Option<String> {
-    let quota = agent["quota"]["modelId"].as_str().map(str::trim).filter(|m| !m.is_empty());
-    quota.or_else(|| agent["modelId"].as_str().map(str::trim).filter(|m| !m.is_empty())).map(str::to_string)
+    let given = agent["taskModel"].as_str().or(agent["quota"]["modelId"].as_str()).map(str::trim).filter(|m| !m.is_empty());
+    given.or_else(|| agent["modelId"].as_str().map(str::trim).filter(|m| !m.is_empty())).map(str::to_string)
 }
 
 fn model_cost(agent: Option<&Value>) -> Option<i64> {
@@ -91,6 +91,14 @@ pub struct Adjust<'a> {
     pub invalidated: &'a [String],
     pub failure: Option<String>,
     pub exit_models: &'a HashMap<String, String>,
+    /// The first task nobody can go on with whom the user agreed to, and who could instead.
+    pub stuck: Option<(String, Vec<String>)>,
+}
+
+/// The members of `ids` as an offer.
+pub fn offered(agents: &[Value], ids: &[String]) -> Vec<Value> {
+    let named = |id: &String| agents.iter().find(|a| a["id"] == id.as_str());
+    ids.iter().filter_map(named).map(|a| json!({"id": a["id"], "name": a["displayName"]})).collect()
 }
 
 /// `suggestAdjustment`.
@@ -111,13 +119,17 @@ pub fn suggest(input: Adjust) -> Option<Value> {
     let exits: Vec<&Value> = input.rows.iter().filter(|r| r["status"] == "retry" && r["checkpoint"].is_object()).collect();
     let retry =
         input.tasks.iter().find(|t| exits.iter().any(|r| r["id"] == t["id"] && r["checkpoint"]["agentId"] == lock(s(t, "id")).as_str()));
-    if input.failure.is_none() && offline.is_none() && retry.is_none() && input.invalidated.is_empty() {
+    let stuck = input.stuck.as_ref().filter(|(id, _)| row(id).is_some_and(|r| r["status"] == "pending"));
+    if input.failure.is_none() && offline.is_none() && retry.is_none() && input.invalidated.is_empty() && stuck.is_none() {
         return None;
     }
     let mut roots: Vec<String> = input.invalidated.to_vec();
     roots.extend(exits.iter().map(|r| s(r, "id").to_string()));
     if let (Some(o), None) = (offline, &input.failure) {
         roots.push(s(o, "id").into());
+    }
+    if let (Some((id, _)), None) = (stuck, &input.failure) {
+        roots.push(id.clone());
     }
     let scope = affected(input.tasks, &roots);
     let affected_ids: Vec<String> = input.tasks.iter().map(|t| s(t, "id").to_string()).filter(|id| scope.contains(id)).collect();
@@ -140,6 +152,11 @@ pub fn suggest(input: Adjust) -> Option<Value> {
         || affected_ids.iter().any(|id| row(id).is_none_or(|r| r["status"] == "blocked" || r["status"] == "running"))
     {
         return evidence("受影响任务的执行情况尚未核实，请先核对任务记录和执行器状态。");
+    }
+    if let Some((id, members)) = stuck {
+        return Some(json!({"kind": "offline", "taskId": id, "affected": affected_ids, "preserved": preserved,
+            "alternatives": offered(input.agents, members),
+            "reason": "你同意过的成员和模型现在都用不了，这个任务没有开始。选一个，点了才会换。"}));
     }
     if let Some(o) = offline {
         let id = s(o, "id");
@@ -205,7 +222,16 @@ mod tests {
         let locks = locks.as_object().cloned().unwrap_or_default();
         let exits = HashMap::new();
         let tasks = tasks();
-        suggest(Adjust { tasks: &tasks, rows, locks: &locks, agents, invalidated: &invalidated, failure: None, exit_models: &exits })
+        suggest(Adjust {
+            tasks: &tasks,
+            rows,
+            locks: &locks,
+            agents,
+            invalidated: &invalidated,
+            failure: None,
+            exit_models: &exits,
+            stuck: None,
+        })
     }
 
     #[test]
@@ -303,6 +329,7 @@ mod tests {
             invalidated: &[],
             failure: Some("secret-log: retry D".into()),
             exit_models: &exits,
+            stuck: None,
         })
         .unwrap();
         assert_eq!(result["kind"], "evidence");
@@ -340,6 +367,7 @@ mod tests {
             invalidated: &[],
             failure: None,
             exit_models: &exits,
+            stuck: None,
         })
         .unwrap();
         assert_eq!(result["kind"], "offline");

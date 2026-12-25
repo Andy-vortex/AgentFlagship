@@ -8,7 +8,7 @@ import {
   grantTestCommand,
   kernelLogTail,
   policyFor,
-  startFlowKernel,
+  seenOn, startFlowKernel,
   task,
   until,
   waitForDelivery,
@@ -191,6 +191,7 @@ describe('exit checkpoint: restart, reassign, duplicate resume, unverified draft
       revision: preview.revision,
       expectedSha: preview.expectedSha,
       idempotencyKey: 'reassign-' + runId,
+      ...seenOn(preview, 'reassign', ALT_WORKER),
     };
 
     // Reassigning to the supervisor is refused.
@@ -237,6 +238,7 @@ describe('exit checkpoint: restart, reassign, duplicate resume, unverified draft
       revision: next.revision,
       expectedSha: next.expectedSha,
       idempotencyKey: 'resume-' + runId,
+      ...seenOn(next, 'resume'),
     };
     const [r1, r2] = await Promise.all([
       second.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: sessionId, runId }, body: resumeReq }),
@@ -333,6 +335,7 @@ describe('exit checkpoint budget: three consecutive non-zero exits leave only en
             revision: preview.revision,
             expectedSha: preview.expectedSha,
             idempotencyKey: `retry-${attempt}-${runId}`,
+            ...seenOn(preview, 'resume'),
           },
         });
         assert.equal(res.status, 200, JSON.stringify(res.body));

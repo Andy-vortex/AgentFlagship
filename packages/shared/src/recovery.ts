@@ -1,3 +1,17 @@
+/** 一个任务可以由谁、用什么模型来做。清单按顺序：前一个不可用才轮到后一个 */
+export interface LineupEntry {
+  agentId: string;
+  agentName: string;
+  targetKind: 'cli' | 'api';
+  providerId?: string;
+  /** 会告诉工具用的模型和它的档位；`ownDefault` 时没有 */
+  modelId?: string;
+  tier?: import('./model-routing.js').ModelTier;
+  /** 用工具自己的默认模型，内核不知道是哪个 */
+  ownDefault?: true;
+  /** 主控：只在没有别的成员时才自己做 */
+  onlyAlone?: true;
+}
 /** 预览只携带核对摘要。客户端不能提交新的执行指令、路径或路由策略。 */
 /** `overwrite`：仅本地文件夹，用成员的版本换下冲突的文件，用户的版本先存一份。 */
 export type RecoveryAction = 'prepare' | 'resume' | 'publish' | 'overwrite' | 'end' | 'reassign' | 'dismiss';
@@ -8,7 +22,10 @@ export interface RecoveryRequest {
   idempotencyKey: string;
   taskId?: string;
   agentId?: string;
-  /** 写回文件夹（`publish` / `overwrite`）时必须带：`RecoveryPreview.shown`，原样带回。 */
+  /**
+   * 写回文件夹（`publish` / `overwrite`）和继续（`resume`）时必须带 `RecoveryPreview.shown`，
+   * 改派（`reassign`）时必须带所选成员那一项的 `shown`，原样带回。
+   */
   shown?: string;
 }
 export interface RecoveryTask {
@@ -24,6 +41,10 @@ export interface RecoveryTask {
   worktree?: string;
   diff?: string;
   checkpoint?: { agentId: string; exitCode: number };
+  /** 能继续时才有：点了继续以后，这个任务可以由谁、用什么模型来做 */
+  routes?: LineupEntry[];
+  /** 和上次点头的清单不一样时才有：上次点头的那份 */
+  agreed?: LineupEntry[];
 }
 export interface RecoverySuggestion {
   kind: 'exit' | 'offline' | 'dependency' | 'evidence';
@@ -31,7 +52,8 @@ export interface RecoverySuggestion {
   taskId?: string;
   affected: string[];
   preserved: string[];
-  alternatives: {id: string; name: string}[];
+  /** `routes`：改派给这个成员以后会用的模型。`shown`：点了改派要带回的摘要 */
+  alternatives: {id: string; name: string; routes: LineupEntry[]; shown: string}[];
 }
 export interface RecoveryPreview {
   sessionId: string;
@@ -49,6 +71,6 @@ export interface RecoveryPreview {
   /** 只在本地文件夹项目上出现：`publish` 是写回用户的文件夹。 */
   targetKind?: 'localFolder';
   writeBack?: import('./delivery.js').WriteBack;
-  /** 能写回文件夹时才有：内核算的“所见摘要”，确认写回时原样带回。 */
+  /** 能写回文件夹或能继续时才有：内核算的“所见摘要”，确认时原样带回。 */
   shown?: string;
 }

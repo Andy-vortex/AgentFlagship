@@ -2,7 +2,7 @@
 //! (`dispatchProposedTasks`, `scheduleManagedRuns`, `pumpManagedRun` of ops-scheduling.ts,
 //! `waitForReadyTasks` of task-graph.ts).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -13,12 +13,12 @@ use tokio::sync::{Mutex, watch};
 use super::complexity::{self, Level};
 use super::git_run::RunIntegration;
 use super::graph::{self, GraphOptions};
+use super::lineup::{self, Crew, Entry};
 use super::managed::{
-    Run, RunCtl, RunRef, TaskState, attempt_limit, emit, end_unstarted, get_thread, needs_workspace, persist_logged, role_matches,
-    update_thread,
+    Run, RunCtl, RunRef, TaskState, attempt_limit, emit, end_unstarted, get_thread, persist_logged, role_matches, update_thread,
 };
 use super::planner::find_agent;
-use super::{routing, runs, stopping, worker};
+use super::{runs, stopping, worker};
 use crate::local::work;
 use crate::org::effective::{self, Way};
 use crate::server::Shared;
@@ -49,6 +49,10 @@ pub struct DispatchOptions {
     /// How the tasks came to their members, for a run nobody approved (a direct mention, the MCP tool),
     /// which has no record yet. With a record it is ignored: what the record says stands.
     pub way: Option<Way>,
+}
+
+fn s<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
 }
 
 fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
@@ -144,6 +148,15 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     }
     let (abort_tx, abort_rx) = watch::channel(false);
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude").to_string();
+    // Who may do what: as it was agreed to, or as it is now for a run nobody was asked about.
+    let routes = if snapshot.is_null() {
+        let (st, sup, tasks, locks) = (state.clone(), supervisor.clone(), sorted.clone(), opts.locked.clone());
+        let read = move |conn: &mut Connection| Ok(Crew::read(&st, conn, &sup, None)?.routes(&tasks, &locks));
+        state.db.call(read).await.map_err(|e| e.message)?
+    } else {
+        snapshot["routes"].as_object().map_or_else(|| json!({}), |r| json!(r))
+    };
+    evidence.insert("routes".into(), routes);
     let run = Run {
         run_id: opts.run_id.clone(),
         session_id: session_id.into(),
@@ -463,7 +476,21 @@ fn ready(run: &Run) -> (Vec<String>, Vec<String>) {
     (ready, blocked)
 }
 
-/// `pumpManagedRun`.
+/// The thread's line, when it says something else now.
+async fn say(state: &Shared, thread: &str, line: String) {
+    if get_thread(state, thread).await.is_none_or(|t| t["latestLine"] != line.as_str()) {
+        update_thread(state, thread, json!({"latestLine": line})).await;
+    }
+}
+
+/// Whether the run has a plan: only then does the recovery list ask its user who shall go on.
+async fn planned(state: &Shared, run_id: &str) -> bool {
+    let id = run_id.to_string();
+    let run = state.db.call(move |conn| runs::get_run(conn, &id)).await.ok().flatten();
+    run.is_some_and(|r| r["planId"].as_str().is_some_and(|p| !p.is_empty()))
+}
+
+/// `pumpManagedRun`. The only place that starts a member's work: with somebody the user agreed to.
 async fn pump(state: &Shared, run_ref: RunRef) {
     let mut run = run_ref.lock().await;
     if run.integration.is_none() || run.finalizing || run.feedback_emitted || state.orchestrator.shutting_down() {
@@ -482,13 +509,18 @@ async fn pump(state: &Shared, run_ref: RunRef) {
         }
         (next, blocked) = ready(&run);
     }
-    let policy_now = state.db.call(|c| super::store::read_policy(c)).await.unwrap_or(Value::Null);
-    let mut policy = run.policy.clone();
-    policy["workerCliOnly"] = json!(run.policy["workerCliOnly"] != false || policy_now["workerCliOnly"] != false);
-    let secrets = state.secrets.clone();
-    let providers = state.db.call(move |conn| repo::routing_providers(conn, &secrets)).await.unwrap_or_default();
-    let agents = state.agents(Some(run.supervisor_id.clone())).await.unwrap_or_default();
     let registry = state.orchestrator.registry();
+    let (st, sup, approved) = (state.clone(), run.supervisor_id.clone(), run.policy.clone());
+    let read = move |conn: &mut Connection| Ok((super::store::read_policy(conn)?, Crew::read(&st, conn, &sup, Some(&approved))?));
+    let (policy_now, crew) = match state.db.call(read).await {
+        Ok(read) => read,
+        Err(e) => {
+            // Who may work is not known: nothing is started. The next change of a task looks again.
+            logging::error("DISPATCH", "读不到成员和路由设置，没有派工", json!({"runId": run.run_id, "error": e.message}));
+            next.clear();
+            (Value::Null, Crew { supervisor: String::new(), agents: vec![], providers: vec![], policy: Value::Null })
+        }
+    };
     let mut unstarted = false;
     for id in next {
         let Some(task) = run.tasks.iter().find(|t| t["id"] == id.as_str()).cloned() else { continue };
@@ -496,93 +528,48 @@ async fn pump(state: &Shared, run_ref: RunRef) {
         let tid = run.thread_of(&id).unwrap_or_default().to_string();
         let wait_line = |reason: &str| format!("等待指定成员 {}（{reason}），请检查设置后恢复或取消", locked.clone().unwrap_or_default());
         if locked.as_deref().is_some_and(|l| !role_matches(&task, l)) {
-            let line = wait_line("未适配所需的写入或检查角色，请确认改派或取消");
-            if get_thread(state, &tid).await.is_none_or(|t| t["latestLine"] != line.as_str()) {
-                update_thread(state, &tid, json!({"latestLine": line})).await;
-            }
+            say(state, &tid, wait_line("未适配所需的写入或检查角色，请确认改派或取消")).await;
             continue;
         }
-        let needs = needs_workspace(&task);
-        let all: Vec<&Value> = agents
-            .iter()
-            .filter(|a| {
-                let aid = a["id"].as_str().unwrap_or_default();
-                a["installed"] == true
-                    && role_matches(&task, aid)
-                    && if a["kind"] == "cli" {
-                        a["executablePath"].as_str().is_some_and(|p| !p.is_empty())
-                    } else {
-                        policy["workerCliOnly"] == false
-                            && !needs
-                            && a["providerId"]
-                                .as_str()
-                                .is_some_and(|p| providers.iter().any(|x| x["id"] == p && routing::has_credential(x)))
-                    }
-            })
-            .collect();
-        let eligible: Vec<&Value> = match &locked {
-            Some(l) => all.iter().filter(|a| a["id"] == l.as_str()).copied().collect(),
-            None => all.iter().filter(|a| a["id"] != run.supervisor_id.as_str()).copied().collect(),
-        };
-        let pool = if locked.is_none() && eligible.is_empty() { all.clone() } else { eligible };
-        if pool.is_empty() {
-            if locked.is_some() {
-                let line = wait_line("未就绪或不具备所需执行能力");
-                if get_thread(state, &tid).await.is_none_or(|t| t["latestLine"] != line.as_str()) {
-                    update_thread(state, &tid, json!({"latestLine": line})).await;
-                }
+        if locked.as_deref().is_some_and(|l| !crew.has(&task, l)) {
+            say(state, &tid, wait_line("未就绪或不具备所需执行能力")).await;
+            continue;
+        }
+        let agreed: Vec<Value> = run.evidence.get("routes").and_then(|r| r[&id].as_array()).cloned().unwrap_or_default();
+        let now = crew.usable(&task, locked.as_deref());
+        let allowed: Vec<&Entry> = agreed.iter().filter_map(|a| now.iter().find(|n| lineup::same(a, &n.shown))).collect();
+        if allowed.is_empty() {
+            if now.is_empty() && locked.is_some() {
+                say(state, &tid, wait_line("模型配置或额度不可用")).await;
                 continue;
             }
-            end_unstarted(state, &mut run, &id, "没有符合当前配置的可用执行成员").await;
-            unstarted = true;
+            if now.is_empty() {
+                let nobody = "没有符合当前配置的可用执行成员";
+                let spent = "当前路由暂无可用模型，请检查成员配置或模型额度";
+                end_unstarted(state, &mut run, &id, if crew.anybody(&task) { spent } else { nobody }).await;
+                unstarted = true;
+                continue;
+            }
+            // Somebody could do it, but nobody the user agreed to: never done without asking.
+            let (was, instead) = (lineup::labels(&agreed), lineup::labels(&lineup::shown(&now)));
+            let was = if was.is_empty() { "没有记下来".into() } else { was };
+            if planned(state, &run.run_id).await {
+                say(state, &tid, format!("没有开始，等你确认：你同意的是 {was}，现在用不了；现在可以用的是 {instead}")).await;
+            } else {
+                let why = format!("没有开始：发出时定的是 {was}，现在用不了；现在可以用的是 {instead}。要用的话请重新发一次");
+                end_unstarted(state, &mut run, &id, &why).await;
+                unstarted = true;
+            }
             continue;
         }
         // `isBusy(agent.id, agent.providerId)`: one member per provider at a time.
-        let free: Vec<Value> = pool
-            .iter()
-            .filter(|a| !registry.busy_with(a["id"].as_str().unwrap_or_default(), a["providerId"].as_str()))
-            .map(|a| (*a).clone())
-            .collect();
-        if free.is_empty() {
-            continue;
-        }
-        let specialty = match task["role"].as_str() {
-            Some("design") => Some(r"(?i)设计|架构|design|architect"),
-            Some("implement") => Some(r"(?i)编码|编程|开发|全栈|implement|developer"),
-            Some("verify") => Some(r"(?i)验证|测试|审查|verify|test|\bqa\b"),
-            Some("docs") => Some(r"(?i)文档|写作|docs|writer"),
-            _ => None,
-        };
-        let specialists: Vec<&Value> = specialty
-            .and_then(|p| regex::Regex::new(p).ok())
-            .map(|re| free.iter().filter(|a| re.is_match(a["roleTag"].as_str().unwrap_or_default())).collect())
-            .unwrap_or_default();
-        let preferred = locked
-            .clone()
-            .or_else(|| specialists.iter().find(|a| a["id"] == task["agentId"]).and_then(|a| a["id"].as_str()).map(str::to_string))
-            .or_else(|| specialists.first().and_then(|a| a["id"].as_str()).map(str::to_string))
-            .or_else(|| task["agentId"].as_str().map(str::to_string));
-        let free_providers: Vec<Value> = providers.iter().filter(|p| free.iter().any(|a| a["providerId"] == p["id"])).cloned().collect();
-        let route = routing::worker_route(&run.supervisor_id, &free, &free_providers, &policy, preferred.as_deref(), &HashSet::new());
-        // A route whose candidate is exhausted (usage limits) starts nothing, as an unknown member.
-        let exhausted = routing::route_exhausted(&route, &free, &free_providers, &policy);
-        let found = free.iter().find(|a| a["id"] == route["agentId"] && a["kind"] == route["targetKind"]).filter(|_| !exhausted);
-        let Some(agent) = found.cloned() else {
-            if locked.is_some() {
-                let line = wait_line("模型配置或额度不可用");
-                if get_thread(state, &tid).await.is_none_or(|t| t["latestLine"] != line.as_str()) {
-                    update_thread(state, &tid, json!({"latestLine": line})).await;
-                }
-                continue;
-            }
-            if pool.len() != free.len() {
-                continue;
-            }
-            end_unstarted(state, &mut run, &id, "当前路由暂无可用模型，请检查成员配置或模型额度").await;
-            unstarted = true;
+        let free = allowed.iter().find(|e| !registry.busy_with(s(&e.shown, "agentId"), e.shown["providerId"].as_str()));
+        let Some(chosen) = free else { continue };
+        let route = chosen.route.clone();
+        let Some(agent) = crew.agents.iter().find(|a| a["id"] == route["agentId"] && a["kind"] == route["targetKind"]).cloned() else {
             continue;
         };
-        let agent_id = agent["id"].as_str().unwrap_or_default().to_string();
+        let agent_id = s(&agent, "id").to_string();
         let repository = run.integration.as_ref().map(|i| i.repository.clone()).unwrap_or_default();
         let limit = policy_now["workerConcurrency"].as_i64().unwrap_or(3);
         let Some(slot) = registry.try_acquire(&repository, &agent_id, limit, agent["providerId"].as_str()) else { continue };
@@ -613,7 +600,7 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             unstarted = true;
             continue;
         }
-        let model = route["modelId"].as_str().unwrap_or("default-model").to_string();
+        let model = chosen.shown["modelId"].as_str().unwrap_or("它自己的默认模型").to_string();
         let spec = contract(&run, &task, &agent, &model, &base, &deps);
         let display = agent["displayName"].as_str().unwrap_or_default().to_string();
         update_thread(

@@ -26,6 +26,7 @@ use crate::repo;
 use crate::secret::SecretBox;
 use crate::ui::{self, Ui};
 use crate::{logging, routes};
+use rusqlite::Connection;
 
 /// Protocol version of the contract this kernel implements (`info.version` of openapi.yaml).
 pub const PROTOCOL_VERSION: i64 = 2;
@@ -62,6 +63,31 @@ pub struct AppState {
 
 pub type Shared = Arc<AppState>;
 
+/// What the database knows of the members.
+struct StoredMembers {
+    custom: Vec<Value>,
+    ready: Vec<(String, bool, Option<String>)>,
+    supervisor: String,
+    overrides: serde_json::Map<String, Value>,
+}
+
+impl StoredMembers {
+    fn read(conn: &Connection, secrets: &SecretBox, supervisor: Option<String>, fallback: String) -> ApiResult<StoredMembers> {
+        let supervisor = match supervisor {
+            Some(s) => s,
+            None => {
+                repo::list_sessions(conn)?.first().and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string)).unwrap_or(fallback)
+            }
+        };
+        Ok(StoredMembers {
+            custom: repo::list_custom_agents(conn)?,
+            ready: repo::provider_readiness(conn, secrets)?,
+            supervisor,
+            overrides: repo::cli_model_overrides(conn)?,
+        })
+    }
+}
+
 impl AppState {
     /// The cached CLI store with install progress laid over it (`getCachedCliStore`).
     pub fn cli_store(&self) -> Vec<Value> {
@@ -78,24 +104,23 @@ impl AppState {
     pub async fn agents(&self, supervisor: Option<String>) -> ApiResult<Vec<Value>> {
         let secrets = self.secrets.clone();
         let fallback = self.first_installed_cli.clone();
-        let (custom, ready, supervisor, overrides) = self
-            .db
-            .call(move |conn| {
-                let supervisor = match supervisor {
-                    Some(s) => s,
-                    None => repo::list_sessions(conn)?
-                        .first()
-                        .and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string))
-                        .unwrap_or(fallback),
-                };
-                Ok((
-                    repo::list_custom_agents(conn)?,
-                    repo::provider_readiness(conn, &secrets)?,
-                    supervisor,
-                    repo::cli_model_overrides(conn)?,
-                ))
-            })
-            .await?;
+        let stored = self.db.call(move |conn| StoredMembers::read(conn, &secrets, supervisor, fallback)).await?;
+        let mut agents = self.members(stored);
+        // Told of a CLI only: `modelId` of an API member says it already.
+        for agent in agents.iter_mut().filter(|a| a["kind"] == "api") {
+            agent.as_object_mut().and_then(|a| a.shift_remove("taskModel"));
+        }
+        Ok(agents)
+    }
+
+    /// [`AppState::agents`] inside a call to the database, for what must hold together with it; an API member
+    /// has its `taskModel` too, since its `modelId` is another one while it plans.
+    pub fn agents_in(&self, conn: &Connection, supervisor: Option<String>) -> ApiResult<Vec<Value>> {
+        Ok(self.members(StoredMembers::read(conn, &self.secrets, supervisor, self.first_installed_cli.clone())?))
+    }
+
+    fn members(&self, stored: StoredMembers) -> Vec<Value> {
+        let StoredMembers { custom, ready, supervisor, overrides } = stored;
         let lookup = |id: &str| ready.iter().find(|(pid, _, _)| pid == id).map(|(_, r, m)| (*r, m.clone())).unwrap_or((false, None));
         let mut agents = crate::cli::build_agents(&self.cli_store(), &custom, &lookup, &supervisor, &self.quotas);
         // A CLI's model chosen in the settings wins over its own config (`getAgents`).
@@ -103,15 +128,20 @@ impl AppState {
             let Some(model) =
                 agent["id"].as_str().and_then(|id| overrides.get(id)).and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty())
             else {
+                // `taskModel`: what a task tells the tool. Without one the tool uses its own default.
+                if let Some(model) = agent["id"].as_str().and_then(|id| self.quotas.configured(id)) {
+                    agent["taskModel"] = json!(model);
+                }
                 continue;
             };
+            agent["taskModel"] = json!(model);
             agent["modelId"] = json!(model);
             if agent.get("quota").is_some_and(Value::is_object) {
                 agent["quota"]["modelId"] = json!(model);
             }
         }
         self.orchestrator.apply_overlays(&mut agents);
-        Ok(agents)
+        agents
     }
 
     /// Tells everybody the members (`AGENTS_UPDATED`), as [`AppState::agents`] has them. One at a time, from

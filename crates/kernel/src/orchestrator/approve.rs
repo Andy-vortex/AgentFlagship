@@ -82,9 +82,11 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
     }
     let sent = req["shown"].as_str().map(str::to_string);
     let disk = shown::disk(state, &workspace).await?;
-    let (session_now, card_now) = (session.clone(), card.clone());
-    let yes = Yes { sent: sent.clone(), picked: shown::picked(req), disk };
-    state.db.call(move |conn| shown::check_plan(conn, &session_now, &card_now, &yes)).await?;
+    let same_card = message_id.as_deref() == card["id"].as_str() && req["revisionCount"] == plan["revisionCount"];
+    let (st, session_now, card_now) = (state.clone(), session.clone(), card.clone());
+    let tasks = choice(state, session_id, &plan, req, same_card).await.ok().map(|c| (c.tasks, c.locked));
+    let yes = Yes { sent: sent.clone(), picked: shown::picked(req), disk, tasks };
+    state.db.call(move |conn| shown::check_plan(&st, conn, &session_now, &card_now, &yes)).await?;
     let (goal, attachments, _) = origin.map_err(|e| e.message)?;
     // A local folder project (never a Git one) is held from here until its run is dispatched.
     let hold = work::hold(state, &workspace).await?;
@@ -105,9 +107,83 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
             return Err("工作区与上阶段交付提交不一致，请重新规划。".into());
         }
     }
+    let Choice { tasks: final_tasks, locked, ways, team, decisions } = choice(state, session_id, &plan, req, same_card).await?;
+    let run_id = format!("run_{plan_id}");
+    let mut next = plan.clone();
+    next["runId"] = json!(run_id);
+    next["originalGoal"] = json!(goal);
+    next["attachmentIds"] = json!(attachments.iter().map(|a| a["id"].clone()).collect::<Vec<_>>());
+    next["status"] = json!("APPROVED");
+    if let Some(team) = &team {
+        next["team"] = team.clone();
+    }
+    if let Some(d) = &decisions {
+        next["dispatchDecisions"] = json!(d);
+    }
+    next["proposedTasks"] = json!(final_tasks);
+    let approval = match &hold {
+        None => approval_workspace(&workspace).await,
+        Some(hold) => {
+            let mut facts = hold.sync(state).await?;
+            // This function runs for the user's own approval only; a plan that starts without one goes
+            // through `plans.rs` and never gets this mark. `batch_review` writes back only with it.
+            facts.insert("userApproved".into(), json!(true));
+            // The stage starts from what was delivered plus the user's own edits since; a recovery
+            // compares this with the run's baseline.
+            if next["previousStageSha"].is_string() {
+                next["previousStageSha"] = facts["originalSha"].clone();
+            }
+            facts
+        }
+    };
+    let tasks = Some((final_tasks.clone(), locked.clone()));
+    // The hold may have waited for long: what the user agreed to has to be so at this moment.
+    let yes = Yes { sent, picked: shown::picked(req), disk: shown::disk(state, &folder).await?, tasks };
+    // The card stays as it is, to be approved again.
+    if stopping::overtaken(state) {
+        return Err(stopping::NOT_STARTED.into());
+    }
+    let start = Start { locked: locked.clone(), approval, ways };
+    let updated = record_approval(state, session_id, &card, next, start, yes).await?;
+    let Some(updated) = updated else { return Ok(()) };
+    emit(state, "MESSAGE_UPDATED", "message", updated);
+    let level = plan["thinkingLevel"].as_str().and_then(|l| match l {
+        "low" => Some(Level::Low),
+        "medium" => Some(Level::Medium),
+        "high" => Some(Level::High),
+        _ => None,
+    });
+    let level = level.filter(|_| plan["thinkingMode"].as_str().is_some_and(|m| m != "auto"));
+    let opts = DispatchOptions {
+        run_id,
+        attachments,
+        locked,
+        allow_auto_publish: true,
+        level,
+        recovery: None,
+        disable_prerequisites: false,
+        hold,
+        way: None, // in the record already, task by task
+    };
+    Ok(dispatch(state, session_id, &final_tasks, &goal, opts).await?)
+}
+
+/// What the user chose on a plan card, made into the tasks a run starts with.
+pub struct Choice {
+    pub tasks: Vec<Value>,
+    /// Who the user named for which task.
+    pub locked: Map<String, Value>,
+    ways: Vec<(String, Way)>,
+    team: Option<Value>,
+    decisions: Option<Vec<Value>>,
+}
+
+/// `req`: an approval, or the question of a card about itself, which names a choice alike. `same_card`: it
+/// says which card and which version it is for.
+pub async fn choice(state: &Shared, session_id: &str, plan: &Value, req: &Value, same_card: bool) -> Result<Choice, String> {
+    let plan_id = plan["planId"].as_str().unwrap_or_default();
     let strict = plan["graphVersion"] == 1;
     let original = graph::validate(plan["proposedTasks"].as_array().unwrap_or(&vec![]), GraphOptions { strict, full_plan: false })?;
-    let same_card = message_id.as_deref() == card["id"].as_str() && req["revisionCount"] == plan["revisionCount"];
     if req.get("dispatchSelection").is_some_and(|v| !v.is_null()) && (req.get("editedTasks").is_some_and(|v| !v.is_null()) || !same_card) {
         return Err("请对当前方案单独确认派工选择。".into());
     }
@@ -119,11 +195,11 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
         return Err("请对当前方案单独确认团队模板，不可混用改派或编辑任务。".into());
     }
     let team = match req.get("teamChoice").filter(|v| !v.is_null()) {
-        Some(choice) => Some(super::teams::confirm(&super::teams::context(state, session_id, &plan_id).await?, choice)?),
+        Some(choice) => Some(super::teams::confirm(&super::teams::context(state, session_id, plan_id).await?, choice)?),
         None => None,
     };
     let decisions = match req.get("dispatchSelection").filter(|v| !v.is_null()) {
-        Some(selection) => Some(super::teams::resolve(&super::teams::preview(state, session_id, &plan_id).await?, selection)?),
+        Some(selection) => Some(super::teams::resolve(&super::teams::preview(state, session_id, plan_id).await?, selection)?),
         None => None,
     };
     let mut selected: Vec<(String, String)> =
@@ -171,63 +247,7 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
         }
         ways.push((id.to_string(), way));
     }
-    let run_id = format!("run_{plan_id}");
-    let mut next = plan.clone();
-    next["runId"] = json!(run_id);
-    next["originalGoal"] = json!(goal);
-    next["attachmentIds"] = json!(attachments.iter().map(|a| a["id"].clone()).collect::<Vec<_>>());
-    next["status"] = json!("APPROVED");
-    if let Some(team) = &team {
-        next["team"] = team.clone();
-    }
-    if let Some(d) = &decisions {
-        next["dispatchDecisions"] = json!(d);
-    }
-    next["proposedTasks"] = json!(final_tasks);
-    let approval = match &hold {
-        None => approval_workspace(&workspace).await,
-        Some(hold) => {
-            let mut facts = hold.sync(state).await?;
-            // This function runs for the user's own approval only; a plan that starts without one goes
-            // through `plans.rs` and never gets this mark. `batch_review` writes back only with it.
-            facts.insert("userApproved".into(), json!(true));
-            // The stage starts from what was delivered plus the user's own edits since; a recovery
-            // compares this with the run's baseline.
-            if next["previousStageSha"].is_string() {
-                next["previousStageSha"] = facts["originalSha"].clone();
-            }
-            facts
-        }
-    };
-    // The hold may have waited for long: what the user agreed to has to be so at this moment.
-    let yes = Yes { sent, picked: shown::picked(req), disk: shown::disk(state, &folder).await? };
-    // The card stays as it is, to be approved again.
-    if stopping::overtaken(state) {
-        return Err(stopping::NOT_STARTED.into());
-    }
-    let start = Start { locked: locked.clone(), approval, ways };
-    let updated = record_approval(state, session_id, &card, next, start, yes).await?;
-    let Some(updated) = updated else { return Ok(()) };
-    emit(state, "MESSAGE_UPDATED", "message", updated);
-    let level = plan["thinkingLevel"].as_str().and_then(|l| match l {
-        "low" => Some(Level::Low),
-        "medium" => Some(Level::Medium),
-        "high" => Some(Level::High),
-        _ => None,
-    });
-    let level = level.filter(|_| plan["thinkingMode"].as_str().is_some_and(|m| m != "auto"));
-    let opts = DispatchOptions {
-        run_id,
-        attachments,
-        locked,
-        allow_auto_publish: true,
-        level,
-        recovery: None,
-        disable_prerequisites: false,
-        hold,
-        way: None, // in the record already, task by task
-    };
-    Ok(dispatch(state, session_id, &final_tasks, &goal, opts).await?)
+    Ok(Choice { tasks: final_tasks, locked, ways, team, decisions })
 }
 
 /// Whether the card was approved while this approval waited for the project.
@@ -259,7 +279,7 @@ pub async fn record_approval(
     yes: Yes,
 ) -> Result<Option<Value>, Refusal> {
     let (sid, card_id) = (session_id.to_string(), card["id"].as_str().unwrap_or_default().to_string());
-    let Start { locked, approval, ways } = start;
+    let (st, Start { locked, approval, ways }) = (state.clone(), start);
     let supervisor = card["senderId"].as_str().unwrap_or_default().to_string();
     state
         .db
@@ -281,7 +301,7 @@ pub async fn record_approval(
             if current["planPayload"]["status"] != "PENDING" {
                 return Err(ApiError::conflict("此方案已取消或已被修订，不能执行。", None));
             }
-            shown::check_plan(&tx, &session, &current, &yes)?;
+            let routes = shown::check_plan(&st, &tx, &session, &current, &yes)?;
             let message = super::store::update_message(
                 &tx,
                 &card_id,
@@ -296,6 +316,8 @@ pub async fn record_approval(
             for (key, value) in start_facts(&tx, &ways)? {
                 record[key] = value;
             }
+            // Whatever starts a task of this run later chooses from these.
+            record["routes"] = routes;
             runs::save_run(&tx, run_id, &record)?;
             tx.commit()?;
             Ok(Some(message))

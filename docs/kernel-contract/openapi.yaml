@@ -5428,6 +5428,9 @@ components:
           type: "string"
         modelId:
           type: "string"
+        taskModel:
+          type: "string"
+          description: "The model a task is started with. Absent for a CLI: the tool uses its own default, which the kernel does not know; absent for an API member: `modelId`."
         quota:
           $ref: "#/components/schemas/AgentModelQuota"
         status:
@@ -6701,6 +6704,39 @@ components:
       required:
         - "entries"
         - "nextBefore"
+    LineupEntry:
+      type: "object"
+      description: "One place on the list of who may do a task, in order: the next one is used when this one cannot work."
+      properties:
+        agentId:
+          type: "string"
+        agentName:
+          type: "string"
+        targetKind:
+          enum:
+            - "cli"
+            - "api"
+        providerId:
+          type: "string"
+        modelId:
+          type: "string"
+          description: "The model the member is started with. Absent with `ownDefault`."
+        tier:
+          enum:
+            - "free"
+            - "cheap"
+            - "standard"
+            - "flagship"
+        ownDefault:
+          const: true
+          description: "The tool uses its own default model; the kernel does not know which one that is."
+        onlyAlone:
+          const: true
+          description: "The supervisor, who works itself only while no other member is there."
+      required:
+        - "agentId"
+        - "agentName"
+        - "targetKind"
     LocalFolderInspection:
       type: "object"
       properties:
@@ -8237,6 +8273,15 @@ components:
               type: "number"
           required:
             - "workerConcurrency"
+        routes:
+          description: "By task ID: who does it and with which model, then who takes over. An approval allows this and nothing else. `null`: what was chosen on the card does not hold any more."
+          anyOf:
+            - type: "object"
+              additionalProperties:
+                type: "array"
+                items:
+                  $ref: "#/components/schemas/LineupEntry"
+            - type: "null"
         limits:
           type: "null"
       required:
@@ -8245,6 +8290,7 @@ components:
         - "project"
         - "volume"
         - "cost"
+        - "routes"
         - "limits"
     PlanApproveRequest:
       type: "object"
@@ -9110,7 +9156,7 @@ components:
           $ref: "#/components/schemas/WriteBack"
         shown:
           type: "string"
-          description: "Only for a result that can be written into the user's folder: the digest a `publish` or `overwrite` brings back."
+          description: "Only for a result that can be written into the user's folder or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
       required:
         - "sessionId"
         - "workspace"
@@ -9146,7 +9192,7 @@ components:
           type: "string"
         shown:
           type: "string"
-          description: "Required with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown`, brought back untouched."
+          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown`, brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
       required:
         - "action"
         - "revision"
@@ -9182,9 +9228,18 @@ components:
                 type: "string"
               name:
                 type: "string"
+              routes:
+                type: "array"
+                items:
+                  $ref: "#/components/schemas/LineupEntry"
+              shown:
+                type: "string"
+                description: "The digest a `reassign` to this member brings back."
             required:
               - "id"
               - "name"
+              - "routes"
+              - "shown"
       required:
         - "kind"
         - "reason"
@@ -9234,6 +9289,16 @@ components:
           required:
             - "agentId"
             - "exitCode"
+        routes:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LineupEntry"
+          description: "When the run can go on: who does the task then, and with which model."
+        agreed:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LineupEntry"
+          description: "What the user agreed to last, when `routes` is something else."
       required:
         - "id"
         - "title"

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
   approveAsShown,
-  grantTestCommand, policyFor, requestPlan, startFlowKernel, SUPERVISOR, task, until, waitForDelivery, withFlowDiagnostics, WORKER, WORKING_REASONS,
+  grantTestCommand, policyFor, requestPlan, seenOn, startFlowKernel, SUPERVISOR, task, until, waitForDelivery, withFlowDiagnostics, WORKER, WORKING_REASONS,
   type FlowKernel, type PlanTask, type WorkerRule,
 } from '../src/flow.js';
 import { STUB_CLI_NAMES, type EventSocket } from '../src/kernel.js';
@@ -263,7 +263,7 @@ describe('review, quality gate and self-repair', () => {
     assert.ok(p.actions.includes('reassign'));
     assert.deepEqual(p.suggestion.alternatives.map((a: any) => a.id), [WORKER]);
     const body = { action: 'reassign', revision: p.revision, expectedSha: p.expectedSha, idempotencyKey: 'named', taskId: 'named' };
-    const reassign = (agentId: string) => k.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: sid, runId }, body: { ...body, agentId } });
+    const reassign = (agentId: string) => k.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: sid, runId }, body: { ...body, agentId, ...seenOn(p, 'reassign', agentId) } });
     assert.equal((await reassign(SUPERVISOR)).status, 409, 'only an offered member can take it over');
     assert.equal(since(from, 'worker').length, 0);
     const changed = await reassign(WORKER);

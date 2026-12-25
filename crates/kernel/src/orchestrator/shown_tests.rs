@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use super::approve::{self, Refusal};
 use super::local_publish_tests::{RUN, contents, three};
-use super::local_run_tests::{Fixture, files};
+use super::local_run_tests::{Fixture, files, task};
 use super::{recovery_ops, runs, shown, store};
+use crate::local::volume::{Volume, WriteBack};
 
 impl Fixture {
     async fn card_shown(&self) -> Value {
@@ -80,10 +81,23 @@ async fn a_yes_is_for_the_cost_and_the_plan_the_card_told() {
     let f = Fixture::new("ap1-parts").await;
     f.card("plan_a", json!({})).await;
     let head = f.head().await;
-    for patch in [json!({"workerConcurrency": 7}), json!({"preferFreeForWorkers": false}), json!({"enabled": false})] {
+    let manual = json!({"targetKind": "cli", "agentId": "gemini", "modelId": "gemini-2.5-pro"});
+    for patch in [
+        json!({"workerConcurrency": 7}),
+        json!({"supervisorPreferredModel": "o3"}),
+        json!({"preferFreeForWorkers": false}),
+        json!({"fallbackToCheapForWorkers": false}),
+        json!({"workerCliOnly": false}),
+        json!({"exhaustedThresholdPercent": 50}),
+        json!({"maxTokensPerModel": 90_000_000}),
+        json!({"manualFallback": manual}),
+        json!({"enabled": false}),
+    ] {
         let was = f.card_shown().await["digest"].clone();
-        f.policy(patch).await;
-        says(&f.press(&was).await.unwrap_err(), shown::CHANGED, "（派工的费用和并行设置）");
+        f.policy(patch.clone()).await;
+        let refused = f.press(&was).await.unwrap_err();
+        says(&refused, shown::CHANGED, "派工的费用和并行设置");
+        assert!(!refused.message.contains("方案和派给谁"), "{patch}: {}", refused.message);
     }
     // Another member, under the same version number: no code path does that today, and none may.
     let was = f.card_shown().await["digest"].clone();
@@ -92,6 +106,13 @@ async fn a_yes_is_for_the_cost_and_the_plan_the_card_told() {
     };
     set("UPDATE messages SET plan_payload_json = json_set(plan_payload_json, '$.proposedTasks[0].targetAgentId', 'gemini') WHERE id = 'msg_plan_a'").await;
     says(&f.press(&was).await.unwrap_err(), shown::CHANGED, "（方案和派给谁）");
+    // The words above the tasks, and who leads the session.
+    let was = f.card_shown().await["digest"].clone();
+    set("UPDATE messages SET content = '别的方案' WHERE id = 'msg_plan_a'").await;
+    says(&f.press(&was).await.unwrap_err(), shown::CHANGED, "（方案和派给谁）");
+    let was = f.card_shown().await["digest"].clone();
+    set("UPDATE sessions SET supervisor_agent_id = 'opencode'").await;
+    says(&f.press(&was).await.unwrap_err(), shown::CHANGED, "方案和派给谁");
     f.nothing_began(&head).await;
     // What the card does not tell does not take the yes back: the title of the session, a message after it.
     let was = f.card_shown().await["digest"].clone();
@@ -125,7 +146,8 @@ async fn a_yes_with_chosen_members_is_none_without_them() {
     ];
     for other in &others {
         for (seen, sent) in [(&gemini, other), (other, &gemini)] {
-            says(&press(&ask(seen).await, sent).await.unwrap_err(), shown::CHANGED, "（你在卡片上选的成员）");
+            // Another choice may change who takes over as well.
+            says(&press(&ask(seen).await, sent).await.unwrap_err(), shown::CHANGED, "（你在卡片上选的成员");
         }
     }
     f.nothing_began(&head).await;
@@ -147,15 +169,21 @@ async fn what_changes_while_an_approval_waits_is_found_when_it_is_taken() {
     let mut next = card["planPayload"].clone();
     next["status"] = json!("APPROVED");
     next["runId"] = json!(RUN);
-    let take = async |sent: Option<String>| {
-        let yes =
-            shown::Yes { sent, picked: shown::picked(&json!({})), disk: shown::disk(&f.state, &f.user.to_string_lossy()).await.unwrap() };
+    let looked = shown::disk(&f.state, &f.user.to_string_lossy()).await.unwrap();
+    let on = async |sent: Option<String>, disk: Option<Volume>| {
+        let tasks = Some((vec![task()], Default::default()));
+        let yes = shown::Yes { sent, picked: shown::picked(&json!({})), disk, tasks };
         approve::record_approval(&f.state, &f.session, &card, next.clone(), Default::default(), yes).await
     };
+    let take = async |sent: Option<String>| on(sent, looked.clone()).await;
     let head = f.head().await;
     f.policy(json!({"workerConcurrency": 7})).await;
     says(&take(Some(was)).await.unwrap_err(), shown::CHANGED, "（派工的费用和并行设置）");
     says(&take(None).await.unwrap_err(), shown::MISSING, "");
+    // The disk turns out to be one that results cannot be written back to.
+    let now = f.card_shown().await["digest"].as_str().map(str::to_string);
+    let bad = Volume { file_system: Some("FAT32".into()), write_back: WriteBack::No, free_bytes: None };
+    says(&on(now, Some(bad)).await.unwrap_err(), shown::CHANGED, "（文件夹和写回的说明）");
     f.nothing_began(&head).await;
     let now = f.card_shown().await["digest"].as_str().map(str::to_string);
     assert!(take(now).await.unwrap().is_some());
@@ -203,7 +231,24 @@ async fn a_result_is_written_back_only_for_what_the_list_showed() {
         assert!(refused.message.contains("（上次写回的情况）"), "{}", refused.message);
     }
     assert_eq!((contents(&f.user), f.preview().await), (user, seen.clone()), "a refused click left something behind");
+    // Another result, or another folder, under the same revision.
+    let now = f.run(RUN).await.unwrap();
+    let digest = seen["shown"].as_str().unwrap().to_string();
+    for (key, value, part) in [
+        ("goal", json!("别的目标"), "（要写回的成果）"),
+        ("candidateSha", json!("0".repeat(40)), "（要写回的成果）"),
+        ("candidateBranch", json!("别的"), "（要写回的成果）"),
+        ("workspaceKey", json!(f.user.parent().unwrap().to_string_lossy()), "（写到哪个文件夹）"),
+    ] {
+        let (mut run, sent) = (now.clone(), digest.clone());
+        run[key] = value;
+        let refused = f.state.db.call(move |conn| shown::check_write_back(conn, &run, Some(&sent))).await.unwrap_err();
+        assert_eq!(refused.code, Some(shown::CHANGED), "{key}");
+        assert!(refused.message.contains(part), "{key}: {}", refused.message);
+    }
     click("publish", &seen, &seen["shown"]).await.unwrap();
+    // The same click again is the same yes, although what the list would show now is something else.
+    assert_eq!(click("publish", &seen, &seen["shown"]).await.unwrap()["duplicate"], true);
     assert_eq!(f.run(RUN).await.unwrap()["phase"], "PUBLISHED");
     f.finished().await;
 }
