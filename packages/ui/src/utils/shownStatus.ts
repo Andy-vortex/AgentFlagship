@@ -18,6 +18,12 @@ export const isAtWork = (t: Pick<ThreadNode, 'status' | 'paused'>): boolean => A
 
 export const isPaused = (t: Pick<ThreadNode, 'status' | 'paused'>): boolean => shownStatus(t) === 'PAUSED';
 
+/** A run in which nobody goes on because whoever is at it is paused. */
+export function isRunPaused(runId: string, threads: readonly ThreadNode[]): boolean {
+  const own = threads.filter((t) => t.runId === runId);
+  return own.some(isPaused) && !own.some(isAtWork);
+}
+
 const AGENT_AT_WORK = new Set(['RUNNING', 'REWORKING', 'PLANNING', 'AWAITING_PLAN_APPROVAL']);
 
 /** Whether a member is busy. The kernel calls it RUNNING while its process is there, which a paused one's is. */

@@ -36,6 +36,11 @@ export const quoted = (text: string) => `「${text.length > 40 ? `${text.slice(0
 
 /** The kernel typed it, and the process ended right then: its number will never tell more than that. */
 const unconfirmed = (o: Outcome) => !!o.error?.raw.includes('THREAD_INPUT_UNCONFIRMED');
+/** Why nobody knows yet, where the kernel says why. */
+const LEADS = [
+  ['THREAD_INPUT_PENDING', '前面还有一条没写完，这一次没有打字'],
+  ['THREAD_INPUT_WRITING', '成员还没把这一句收完，还在往它那边写'],
+];
 export const inDoubt = (past: readonly Outcome[]) => past.some((o) => o.result === 'unknown') && !past.some((o) => o.result === 'arrived');
 
 /** By the number that the words have now, the one of the time that was sent last. */
@@ -91,7 +96,7 @@ export function injectionWords(text: string, past: readonly Outcome[], { late = 
       headline: `${before}成员随即结束了，不确定有没有读到${before ? '后来这次的' : line}`,
       hint: `想让它现在再收到，可以作为新的一句重新发送；要是那次其实读到了，就是第二遍。${hint}`,
     };
-    const lead = last.error?.raw.includes('THREAD_INPUT_PENDING') ? '前面还有一条没写完，这一次没有打字' : '没等到回音';
+    const lead = LEADS.find(([code]) => last.error?.raw.includes(code))?.[1] ?? '没等到回音';
     const headline = before ? `${before}后来这次${lead}，还不知道有没有送到` : `${lead}，还不知道${line}有没有送到`;
     return { tone: 'unknown', headline, ...promise(last, others.some((o) => o.result !== 'not')) };
   }

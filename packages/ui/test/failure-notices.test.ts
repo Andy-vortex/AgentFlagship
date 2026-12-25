@@ -361,6 +361,7 @@ test('sent again and refused, with the first time still open: nobody is told tha
 const ENDED = { status: 409, body: { error: '成员已经结束，这条没有送到', code: 'THREAD_ENDED' } };
 const UNCONFIRMED = { status: 409, body: { error: '成员随即结束了', code: 'THREAD_INPUT_UNCONFIRMED' } };
 const PENDING = { status: 409, body: { error: '前面还有一条正在写', code: 'THREAD_INPUT_PENDING' } };
+const WRITING = { status: 409, body: { error: '成员还没有把这条收下，写入还没结束', code: 'THREAD_INPUT_WRITING' } };
 const EARLIER_RUN = { status: 200, body: { ok: true, delivery: 'handed-over', repeated: true, earlierRun: true } };
 const bar = () => useOfficeStore.getState().errorBanner ?? '';
 const closed = async () => { app.render(null); await settle(); useOfficeStore.setState({ errorBanner: null, errorDetail: null }); };
@@ -475,6 +476,22 @@ test('behind a line that is still being written: nothing was typed for this one,
   assert.equal(numbers()[1], numbers()[0]);
   await answer(0, 'done');
   assert.deepEqual(state(), ['', false]);
+});
+
+test('the member does not take the line: it is still being written, nobody knows, and again is under its number', async () => {
+  await show(form());
+  await waitingFor('改一下');
+  await answer(0, WRITING);
+  const said = '成员还没把这一句收完，还在往它那边写，还不知道「改一下」有没有送到';
+  assert.ok(tid(`${ID}-unsure`).textContent.startsWith(`${said}可以放心原样再发一次`), tid(`${ID}-unsure`).textContent);
+  await user.tap('Enter');
+  assert.equal(numbers().length, 1);
+  await user.mouse(tid(`${ID}-again`));
+  assert.equal(numbers()[1], numbers()[0]);
+  // The form is closed: the bar says the same.
+  await closed();
+  await answer(0, WRITING);
+  assert.equal(bar(), said);
 });
 
 test('other words were sent instead, and the first line arrived too: that is said, whichever is answered first', async () => {

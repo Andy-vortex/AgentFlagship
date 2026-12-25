@@ -121,6 +121,11 @@ const EVENTS: Record<string, Event> = {
   回答丢了: { can: () => world.open.length > 0, does: () => lose(world.open[0]) },
   后发的丢了: { can: () => world.open.length > 1, does: () => lose(world.open.at(-1)!) },
   没轮到: { can: () => world.open.some((r) => !r.answer), does: () => world.close(world.open.find((r) => !r.answer)!, { error: refused('THREAD_INPUT_PENDING', '前面还有一条正在写，这一次没有打字') }) },
+  还在写: { can: () => world.open.some((r) => !r.answer && !world.typed.has(r.number) && world.alive), does: () => {
+    const r = world.open.find((one) => !one.answer && !world.typed.has(one.number))!;
+    world.work(r);
+    world.close(r, { error: refused('THREAD_INPUT_WRITING', '成员还没有把这条收下，写入还没结束') });
+  } },
   成员结束: { can: () => world.alive, does: () => { for (const r of world.open) world.work(r, true); world.alive = false; } },
   成员换进程: { can: () => true, does: () => { if (world.alive) for (const r of world.open) world.work(r, true); world.run += 1; world.alive = true; } },
   关掉输入处又打开: { can: () => true, does: () => { if (world.shown) world.hide(); else appear(); world.shown = !world.shown; } },
@@ -195,6 +200,9 @@ function whereItStands(): string {
     if (name === 'id' || name === 'taken') return order.indexOf(value as number);
     if (name === 'number' || (name === 'line' && typeof value === 'string')) return lines.get(value as string) ?? (lines.set(value as string, `n${lines.size}`), lines.get(value as string));
     if (value instanceof Error) return value.message;
+    // Of these only the words differ, and those have been checked: what comes next goes by whether the number is lost.
+    if (name === 'error' && (value as { unsure?: boolean } | null)?.unsure) return (value as { raw: string }).raw.includes('UNCONFIRMED') ? 'lost' : 'open';
+    if (name === 'error' && value === null) return 'open';
     return value;
   };
   const { typed, open, numbers, alive, run, got, asked, gotBefore, told, shown, atOnce } = world;

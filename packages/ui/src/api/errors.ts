@@ -133,6 +133,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   THREAD_NOT_RECEIVING: { reason: '成员现在收不到', claim: '这条没有送到', withServer: true, hint: '等成员开始干活后再发，或在对话里告诉主控。' },
   THREAD_INPUT_TOO_LATE: { reason: '本地服务太忙，10 秒内没轮到这条', claim: '没有送', hint: '这一次不会再补送，可以放心再发。' },
   THREAD_INPUT_PENDING: { reason: '前面还有一条没写完，这一次没有打字', hint: '可以放心原样再发一次。' },
+  THREAD_INPUT_WRITING: { reason: '成员还没把这一句收完，还在往它那边写', hint: '可以放心原样再发一次。' },
   THREAD_INPUT_UNCONFIRMED: { reason: '成员随即结束了，不确定有没有读到这条', hint: '先看终端里的说明；需要接着做的话，点上面的「重新规划」。' },
   // Pausing, resuming and stopping it (the other actions of the same route).
   THREAD_NOT_RUNNING: { hint: '看一眼它现在的状态，再决定下一步。' },
@@ -194,8 +195,9 @@ export interface Explained {
 
 /** Kinds, statuses and codes after which it may have been done all the same. */
 const UNSURE_KINDS: readonly KernelErrorKind[] = ['network', 'timeout', 'aborted'];
+const UNSURE_CODES: readonly string[] = ['THREAD_INPUT_UNCONFIRMED', 'THREAD_INPUT_PENDING', 'THREAD_INPUT_WRITING'];
 const mayHaveBeenDone = (init: KernelErrorInit) =>
-  UNSURE_KINDS.includes(init.kind) || init.status === 408 || init.status === 504 || init.code === 'THREAD_INPUT_UNCONFIRMED' || init.code === 'THREAD_INPUT_PENDING';
+  UNSURE_KINDS.includes(init.kind) || init.status === 408 || init.status === 504 || UNSURE_CODES.includes(init.code ?? '');
 
 /** Turn a kernel failure into Chinese copy. */
 export function explain(init: KernelErrorInit): Explained {

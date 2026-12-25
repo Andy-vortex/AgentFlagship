@@ -11,7 +11,7 @@ import { factsBetween } from '../src/office3d/logic/bubbles.ts';
 import { describeChanges, deriveMembers, lineBesideStatus, memberStatus, memberZoneOf, screenToneFor, statusSnapshot } from '../src/office3d/logic/members.ts';
 import { deskSignals } from '../src/utils/deskSignals.ts';
 import { flowSummary } from '../src/utils/flowEvents.ts';
-import { clockSince, isAgentBusy, isAtWork, shownStatus } from '../src/utils/shownStatus.ts';
+import { clockSince, isAgentBusy, isAtWork, isRunPaused, shownStatus } from '../src/utils/shownStatus.ts';
 import { memberPresence, threadEvent, workLine } from '../src/utils/teamVoice.ts';
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
@@ -78,6 +78,13 @@ test('a paused one is not counted among those at work', () => {
   assert.deepEqual([running, members, n], [1, 1, 1]);
   assert.deepEqual(workspaceActiveBadge(0, 'connected', 1), { text: '1 件已暂停', live: false });
   assert.deepEqual(workspaceActiveBadge(2, 'connected', 1), { text: '2 件在做 · 1 件已暂停', live: true });
+});
+
+test('the receipt of a run: paused when whoever is at it is, not while somebody goes on', () => {
+  const paused = thread({ paused: true });
+  assert.deepEqual([
+    [paused], [paused, thread({ id: 't2', status: 'PENDING' })], [paused, thread({ id: 't2' })], [thread()], [], [thread({ paused: true, status: 'DONE' })], [thread({ paused: true, runId: 'other' })],
+  ].map((threads) => isRunPaused('r', threads)), [true, true, false, false, false, false, false]);
 });
 
 test('how long: minutes and seconds, hours when there are any, never less than nothing', () => {

@@ -43,6 +43,7 @@ setKernelSession('A'.repeat(43));
 const { InspectorPane } = await load('/src/components/InspectorPane.tsx');
 const { AttachmentPreviewModal } = await load('/src/components/AttachmentPreviewModal.tsx');
 const { RoutingPolicyTab } = await load('/src/components/RoutingPolicyTab.tsx');
+const { DeliveryCard } = await load('/src/components/DeliveryBoard.tsx');
 const { getThreadStatusMeta } = await load('/src/utils/format.ts');
 
 type Reply = { status: number; body: unknown } | 'broken';
@@ -135,7 +136,22 @@ test('paused is what the kernel says, not what was pressed; the button resumes t
   assert.equal(tid('member-halt').textContent, '暂停');
   assert.equal(document.activeElement === tid('member-halt'), true, 'the focus is where it was');
   assert.match(tid('terminal-live-status').textContent, /实时输出传输中/);
+  assert.match(getThreadStatusMeta('PAUSED').color, /^var\(--ao-text-/, 'readable on both themes');
   assert.deepEqual([getThreadStatusMeta('PAUSED').label, getThreadStatusMeta('RUNNING').label], ['已暂停', '执行中']);
+});
+
+test('the receipt of the run does not call a paused member at work', async () => {
+  const item = { sessionId: 's', runId: 'r', revision: 1, reason: 'ACTIVE', execution: 'working', review: 'waiting', integration: 'none', completed: 0, total: 1, authorized: [], verified: [], canCheck: false, attention: false };
+  const words = () => tid('delivery-card').textContent;
+  useOfficeStore.setState({ activeSession: session, threads: [{ ...thread, runId: 'r' }] });
+  app.render(h(DeliveryCard, { item }));
+  await settle();
+  assert.match(words(), /成员正在工作.*执行进行中/);
+  await told({ runId: 'r', paused: true });
+  assert.match(words(), /成员已暂停.*执行已暂停.*恢复后接着做/);
+  assert.doesNotMatch(words(), /正在工作|进行中/);
+  await told({ runId: 'r' });
+  assert.match(words(), /成员正在工作.*执行进行中/);
 });
 
 const abort = () => document.querySelector('[aria-label="中止当前线程"]')!;

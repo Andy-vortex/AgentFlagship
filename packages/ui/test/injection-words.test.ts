@@ -11,7 +11,7 @@ const NOT = [
   refused('THREAD_NOT_RECEIVING', '成员的输入通道已经关闭'),
   refused('THREAD_INPUT_TOO_LATE', '本地服务太忙，10 秒内没轮到这条，没有送'),
 ];
-const UNKNOWN = [null, refused('THREAD_INPUT_PENDING', '前面还有一条正在写'), refused('THREAD_INPUT_UNCONFIRMED', '成员随即结束了，不确定有没有读到这条')];
+const UNKNOWN = [null, refused('THREAD_INPUT_PENDING', '前面还有一条正在写'), refused('THREAD_INPUT_WRITING', '写入还没结束'), refused('THREAD_INPUT_UNCONFIRMED', '成员随即结束了，不确定有没有读到这条')];
 type Ended = Omit<Outcome, 'id' | 'line'>;
 const outcomes: Record<Outcome['result'], Ended[]> = {
   arrived: [false, true].map((earlierRun) => ({ result: 'arrived', error: null, earlierRun })),
@@ -66,7 +66,7 @@ test('the run that got it is over: said so, and only a new line is offered', () 
     tone: 'arrived', headline: '「改一下」在成员上一次运行时已经送到；想让它现在再收到，可以作为新的一句发送。', hint: '', offer: { how: 'anew' }, enter: null,
   });
   assert.match(injectionWords('改一下', alone(got, outcomes.not[0])).headline, /^「改一下」在成员上一次运行时已经送到了；/);
-  assert.equal(injectionWords('改一下', alone(outcomes.unknown[2])).offer?.how, 'anew');
+  assert.equal(injectionWords('改一下', alone(outcomes.unknown[3])).offer?.how, 'anew');
   assert.equal(injectionWords('改一下', alone(outcomes.unknown[0])).offer?.how, 'again');
 });
 

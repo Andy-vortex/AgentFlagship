@@ -16,7 +16,8 @@ import { cameToNothing, inDoubt, injectionWords, isDone, type Act, type Outcome 
 
 /**
  * How long the field waits for an answer. The kernel gives a line up, and says so, when it could not begin to type it
- * within 10 s (`TYPE_WITHIN`, crates/kernel/src/orchestrator/say.rs); 5 s are left for typing it and for the way.
+ * within 10 s (`TYPE_WITHIN`, crates/kernel/src/orchestrator/say.rs), and says after 14 s (`ANSWER_WITHIN`) that it is still
+ * typing it; 1 s is left for the way.
  */
 export const ANSWER_LIMIT_MS = 15_000;
 /** From here on it says that it waits, and offers to stop waiting. */

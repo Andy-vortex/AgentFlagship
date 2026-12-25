@@ -19,7 +19,8 @@ export interface StatusMeta {
 export function getThreadStatusMeta(status: ShownStatus): StatusMeta {
   switch (status) {
     case 'PAUSED':
-      return { color: SIGNAL_COLORS.idle, label: '已暂停', isActive: true };
+      // Read as text: the grey of the signals is too dark for that on the dark theme.
+      return { color: 'var(--ao-text-secondary)', label: '已暂停', isActive: true };
     case 'RUNNING':
       return { color: SIGNAL_COLORS.running, label: '执行中', isActive: true };
     case 'DISPATCHING':
