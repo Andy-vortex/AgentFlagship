@@ -19,10 +19,16 @@
 // Before it listens it pays 40 rounds of past salaries to the members, so the ledger has a few pages and the
 // treasury can afford a piece of furniture and the first expansion (2400 + the fixture's own 120 coins).
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import type { WorldCatalog, WorldCatalogItem } from '@agent-office/shared';
-import { localDay, type LocalDay } from '../packages/shared/src/world-season.ts';
+import type { LocalDay } from '@agent-office/shared/world-season';
 import { createFixtureWorld, type FixtureSalary } from '../packages/ui/src/world/fixture.ts';
+
+// Only the packages know the shared one by its name, so it is looked up from the page's (as in verify-office3d-perf.mjs).
+const fromUi = createRequire(new URL('../packages/ui/package.json', import.meta.url));
+const { localDay } = await import(pathToFileURL(fromUi.resolve('@agent-office/shared/world-season')).href) as typeof import('@agent-office/shared/world-season');
 
 const agents = (process.argv[2] ?? 'claude,codex,gemini').split(',').filter(Boolean);
 const builtIn = JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
