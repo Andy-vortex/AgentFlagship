@@ -110,7 +110,7 @@ async fn a_paused_member_and_all_it_started_stand_still_until_resumed() {
     // A second pause must not need a second resume.
     assert_eq!(m.manager.pause("pause-all"), Halted::Already);
     // What is typed meanwhile waits for it.
-    assert_eq!(m.manager.type_line("pause-all", "hello"), Typed::HandedOver);
+    assert_eq!(m.manager.type_line_if("pause-all", "hello", &|| true), Typed::HandedOver);
     m.stands_still().await;
     assert!(!output(&m.seen, "pause-all").contains("got:hello"));
     assert_eq!(m.manager.resume("pause-all"), Halted::Done);

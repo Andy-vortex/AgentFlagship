@@ -244,6 +244,8 @@ pub enum Typed {
     LeftMeanwhile,
     /// The process had exited, or was being stopped. Nothing was written.
     Ended,
+    /// It was no longer wanted when its turn came. Nothing was written.
+    TooLate,
     /// The process runs, but its input is closed or the write failed.
     InputClosed,
     /// There is no such terminal.
@@ -697,24 +699,32 @@ impl PtyManager {
     /// Writes typed input. `false` for an unknown or finished terminal or a closed input; the
     /// first failure is logged (pty-manager.ts).
     pub fn write(&self, id: &str, data: &str) -> bool {
-        let Some(terminal) = self.get(id) else { return false };
+        self.write_if(id, data, &|| true).unwrap_or(false)
+    }
+
+    /// `None`: `wanted` said no when it was this write's turn.
+    fn write_if(&self, id: &str, data: &str, wanted: &dyn Fn() -> bool) -> Option<bool> {
+        let Some(terminal) = self.get(id) else { return Some(false) };
         if terminal.done.borrow().is_some() {
-            return false;
+            return Some(false);
         }
         let data = if cfg!(windows) { enter_keys(data) } else { std::borrow::Cow::Borrowed(data) };
-        write_raw(&terminal, Some(id), data.as_bytes())
+        write_raw_if(&terminal, Some(id), data.as_bytes(), wanted)
     }
 
     /// Types one line for the member and says what became of it. Unlike [`PtyManager::write`] it does not
     /// take a terminal for a reader: the terminal outlives its process (the exit confirmation of design 3.2)
     /// and still takes what is written into it then. May block while the process reads nothing.
-    pub fn type_line(&self, id: &str, line: &str) -> Typed {
+    /// `wanted` is asked once nobody else is writing, right before the first byte.
+    pub fn type_line_if(&self, id: &str, line: &str, wanted: &dyn Fn() -> bool) -> Typed {
         let Some(terminal) = self.get(id) else { return Typed::NoTerminal };
         if terminal.leader_left() || lock(&terminal.stop).is_none() {
             return Typed::Ended;
         }
-        if !self.write(id, &format!("{line}\n")) {
-            return if terminal.leader_left() { Typed::Ended } else { Typed::InputClosed };
+        match self.write_if(id, &format!("{line}\n"), wanted) {
+            None => return Typed::TooLate,
+            Some(true) => {}
+            Some(false) => return if terminal.leader_left() { Typed::Ended } else { Typed::InputClosed },
         }
         #[cfg(test)]
         if let Some(hook) = &self.hooks.after_typing {
@@ -828,6 +838,32 @@ impl PtyManager {
         self.get(id).expect("a terminal").paused.store(true, Ordering::SeqCst);
     }
 
+    /// Takes the way into the process away, and gives it back.
+    #[cfg(test)]
+    pub(crate) fn take_input_for_test(&self, id: &str) -> Option<Box<dyn Write + Send>> {
+        lock(&self.get(id).expect("a terminal").writer).take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn give_input_for_test(&self, id: &str, input: Option<Box<dyn Write + Send>>) {
+        *lock(&self.get(id).expect("a terminal").writer) = input;
+    }
+
+    /// Keeps every write to the process waiting until the sender is used or dropped.
+    #[cfg(test)]
+    pub(crate) fn hold_input_for_test(&self, id: &str) -> std::sync::mpsc::Sender<()> {
+        let terminal = self.get(id).expect("a terminal");
+        let (release, held) = std::sync::mpsc::channel();
+        let (taken, is_taken) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _writer = lock(&terminal.writer);
+            let _ = taken.send(());
+            let _ = held.recv();
+        });
+        is_taken.recv().expect("the input is held");
+        release
+    }
+
     /// Overrides a terminal's confirmation state (for shutdown/containment unit tests).
     #[cfg(test)]
     pub(crate) fn set_confirmation_for_test(&self, id: &str, state: Confirmation) -> bool {
@@ -878,16 +914,24 @@ impl PtyManager {
 
 /// Writes bytes to the terminal's input; the first failure closes the input and is logged.
 fn write_raw(terminal: &Terminal, id: Option<&str>, bytes: &[u8]) -> bool {
+    write_raw_if(terminal, id, bytes, &|| true).unwrap_or(false)
+}
+
+/// `None`: `wanted` said no when it was this write's turn.
+fn write_raw_if(terminal: &Terminal, id: Option<&str>, bytes: &[u8], wanted: &dyn Fn() -> bool) -> Option<bool> {
     let mut writer = lock(&terminal.writer);
-    let Some(pipe) = writer.as_mut() else { return false };
+    if !wanted() {
+        return None;
+    }
+    let Some(pipe) = writer.as_mut() else { return Some(false) };
     if let Err(error) = pipe.write_all(bytes).and_then(|_| pipe.flush()) {
         *writer = None;
         if !terminal.input_closed_logged.swap(true, Ordering::SeqCst) {
             logging::warn("PTY", "终端的输入已关闭，后续输入不再写入", json!({ "id": id, "error": error.to_string() }));
         }
-        return false;
+        return Some(false);
     }
-    true
+    Some(true)
 }
 
 /// A terminal started with `create_watched`.

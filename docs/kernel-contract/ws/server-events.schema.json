@@ -2906,6 +2906,9 @@
             2,
             3
           ]
+        },
+        "payMultiplierPct": {
+          "type": "number"
         }
       },
       "required": [

@@ -3866,6 +3866,15 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "ALREADY_MERGED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/timeline":
@@ -4186,6 +4195,9 @@ paths:
                   delivery:
                     description: "Only for action input: the member's process has the line. Not that it was read, let alone followed."
                     const: "handed-over"
+                  repeated:
+                    description: "Only with an inputId that was handed over before: nothing was typed this time."
+                    const: true
                 required:
                   - "ok"
                   - "thread"
@@ -4222,6 +4234,9 @@ paths:
                   - "THREAD_NOT_RUNNING"
                   - "THREAD_NOT_PAUSABLE"
                   - "THREAD_NOT_RESUMED"
+                  - "THREAD_INPUT_TOO_LATE"
+                  - "ALREADY_MERGED"
+                  - "TASK_NOT_STOPPABLE"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/uploads/{sessionId}/{filename}":
@@ -5988,6 +6003,7 @@ components:
             - "MERGED"
             - "NO_CODE"
             - "INTERRUPTED"
+            - "TASK_ENDED"
         execution:
           enum:
             - "unknown"
@@ -6552,6 +6568,10 @@ components:
             - "abort"
         input:
           type: "string"
+        inputId:
+          description: "For action input: the sender's number for this line. A worker is given a line of one number once, however often it is sent."
+          type: "string"
+          pattern: "^[A-Za-z0-9-]{1,64}$"
       required:
         - "action"
     LandedAssetRef:
@@ -9266,6 +9286,8 @@ components:
             - 2
             - 1
             - 3
+        payMultiplierPct:
+          type: "number"
       required:
         - "runId"
         - "taskId"

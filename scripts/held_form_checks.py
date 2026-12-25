@@ -11,6 +11,9 @@ field back and is not sent again unasked; what was not deleted or imported is sa
 check_held_shortcuts(browser, start, out): Ctrl+Shift+N held asks for one new conversation, Ctrl+K opens the palette and
 does not close it again, Escape closes one layer. The other shortcuts: packages/ui/test/held-shortcuts.test.ts.
 
+check_live_injection(browser, start, out): nothing stands in for the kernel. A line written in the page is said back by the
+member's process, once; also when its answer is lost and it is sent again.
+
 check_system_text(browser, start, out): the line of a system message against the darkest (dark theme: the lightest) spot
 of what is really painted behind the column it scrolls through, at least 4.5:1.
 """
@@ -147,7 +150,7 @@ def check_waiting(page, keys, test_id, ready, shot):
     shot(f'{test_id}-waiting')
     # A double click on 「取消等待」 does not reach what comes in its place.
     part('stop').dblclick()
-    expect(part('unsure')).to_contain_text('没等到回音，「改一下」可能已经送到')
+    expect(part('unsure')).to_contain_text('没等到回音，还不知道「改一下」有没有送到')
     expect(field).to_be_editable()
     expect(field).to_have_value('改一下')
     assert len(answers.sent) == 1, ('stopped waiting', answers.sent)
@@ -378,6 +381,72 @@ def check_held_forms(browser, start, out):
             assert not errors, errors
         except Exception:
             page.screenshot(path=str(out / 'held-forms-failed.png'))
+            raise
+        finally:
+            page.close()
+
+
+def check_live_injection(browser, start, out):
+    errors, sockets, frames = [], [], []
+
+    def listen(page):
+        def opened(ws):
+            sockets.append(ws)
+            ws.on('framereceived', lambda frame: frames.append(json.loads(frame)))
+        page.on('websocket', opened)
+
+    def echoed(line):
+        return ''.join(f['data'] for f in frames if f.get('type') == 'PTY_DATA').count('stub-echo:' + line)
+
+    def heard(line):
+        while not echoed(line):
+            sockets[-1].wait_for_event('framereceived')
+
+    with start('DESK_FAILURE') as (url, connect):
+        page = open_page(browser, url, connect, errors, before=listen)
+        tid = page.get_by_test_id
+        try:
+            box = tid('composer-textarea')
+            box.fill('@codex 改写预约接口')
+            box.press('Control+Enter')
+            while not any(f.get('type') == 'PTY_DATA' and '等着' in f['data'] for f in frames):
+                sockets[-1].wait_for_event('framereceived')
+            tid('view-tab-list').click()
+            page.get_by_role('button', name='终端', exact=True).first.click()
+            field = tid('terminal-quick-inject-input')
+            field.fill('甲甲甲')
+            field.press('Enter')
+            expect(field).to_have_value('')
+            heard('甲甲甲')
+
+            # Typed, and the answer lost: sent again it is not typed again.
+            path, answers = '**/api/threads/*/intervene', []
+
+            def lose_the_first(route):
+                response = route.fetch()
+                answers.append(response.json())
+                if len(answers) > 1:
+                    route.fulfill(response=response)
+
+            page.route(path, lose_the_first)
+            page.clock.install()
+            field.fill('乙乙乙')
+            field.press('Enter')
+            heard('乙乙乙')
+            page.clock.fast_forward(15000)
+            expect(tid('terminal-quick-inject-unsure')).to_contain_text('可以放心原样再发一次')
+            tid('terminal-quick-inject-again').click()
+            expect(field).to_have_value('')
+            assert [a.get('repeated', False) for a in answers] == [False, True], answers
+            field.fill('说完了')
+            field.press('Enter')
+            heard('说完了')
+            assert (echoed('甲甲甲'), echoed('乙乙乙')) == (1, 1), [f['data'] for f in frames if f.get('type') == 'PTY_DATA']
+            page.unroute(path, lose_the_first)
+            assert not errors, errors
+            print('PASS a line from the page reaches the member itself, once', flush=True)
+        except Exception:
+            page.screenshot(path=str(out / 'live-injection-failed.png'))
             raise
         finally:
             page.close()

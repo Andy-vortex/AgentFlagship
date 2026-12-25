@@ -6,7 +6,7 @@ import React, { useEffect, useRef } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { FormFailure } from './FormFailure';
 import {
-  dismissNote, draftAt, quoted, sendInjection, showInjection, stopWaiting, unsureWords, useInjectionDrafts, writeInjection, type Note,
+  arrivedWords, dismissNote, draftAt, quoted, sendInjection, showInjection, stopWaiting, unsureWords, useInjectionDrafts, writeInjection, type Note,
 } from './injectionDrafts.ts';
 
 interface Props {
@@ -20,12 +20,11 @@ interface Props {
   onSent?: () => void;
 }
 
-const arrivedText = (text: string) => `刚才那条${quoted(text)}已经交到成员手里了，不用重发。`;
 const SMALL = 'h-6 px-2 rounded-md text-ao-caption text-ao-primary ao-btn cursor-pointer';
 
 export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder, className, inputClassName, buttonClassName, focusOnOpen, onSent }) => {
   const key = `${place}:${threadId}`;
-  const { text, sending, slow, note, earlier, said } = useInjectionDrafts((s) => draftAt(s, key));
+  const { text, sending, slow, note, earlier, taken, said } = useInjectionDrafts((s) => draftAt(s, key));
   const input = useRef<HTMLInputElement>(null);
   const testId = place === 'quick' ? 'terminal-quick-inject' : 'thread-intervene';
   const sent = useRef(onSent);
@@ -46,7 +45,7 @@ export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder,
     if (of.kind === 'arrived') return (
       <div key={which} data-testid={`${testId}-arrived`} className="px-3 py-2 rounded-md border border-ao-hairline flex items-start gap-2 text-left">
         <CheckCircle2 className="mt-0.5 w-3.5 h-3.5 shrink-0 text-ao-secondary" aria-hidden="true" />
-        <p className="min-w-0 flex-1 text-ao-body text-ao-primary break-words">{arrivedText(of.text)}</p>
+        <p className="min-w-0 flex-1 text-ao-body text-ao-primary break-words">{arrivedWords(of, taken)}</p>
         {seen}
       </div>
     );
@@ -60,7 +59,7 @@ export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder,
         </div>
       </FormFailure>
     );
-    const kept = text.trim() === of.text ? '写的内容还在。' : '';
+    const kept = `${of.doubt ? '更早发的那次有没有送到，还不知道。' : ''}${text.trim() === of.text ? '写的内容还在。' : ''}`;
     return of.late
       ? <FormFailure key={`${which}${said}`} testId={`${testId}-late`} headline={`刚才那条${quoted(of.text)}没有送到。${of.error.headline}`} hint={`${of.error.hint}${kept}`} detail={of.error} />
       : <FormFailure key={`${which}${said}`} testId={`${testId}-error`} headline={of.error.headline} hint={`${of.error.hint}${kept}`} detail={of.error} />;
@@ -74,7 +73,7 @@ export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder,
       {note && notice('note', note)}
       <div className={waiting ? 'flex items-center gap-2' : 'sr-only'}>
         <p role="status" data-testid={`${testId}-status`} className="min-w-0 flex-1 text-ao-caption text-ao-secondary">
-          {waiting ? '已经发出，还在等本地服务回音…' : sending ? '正在发送…' : arrived ? arrivedText(arrived.text) : ''}
+          {waiting ? '已经发出，还在等本地服务回音…' : sending ? '正在发送…' : arrived ? arrivedWords(arrived, taken) : ''}
         </p>
         {waiting && <button type="button" data-testid={`${testId}-stop`} onClick={thenField(() => stopWaiting(key))} className={`${SMALL} shrink-0`}>取消等待</button>}
       </div>

@@ -432,7 +432,7 @@ describe('worker outcomes that need their own kernel', () => {
     assert.deepEqual(invalidEvents, []);
   });
 
-  it('worker-timeout + exit-checkpoint: a user abort ends the run cancelled, says so, and leaves no checkpoint or recovery', { timeout: 120_000 }, async t => {
+  it('worker-timeout + exit-checkpoint: a user abort ends that task only, says so, and leaves no checkpoint or recovery', { timeout: 120_000 }, async t => {
     const k = await startFlowKernel(t);
     const ev = await k.ws<any>();
     const sid = (await k.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
@@ -471,7 +471,7 @@ describe('worker outcomes that need their own kernel', () => {
       k,
       sid,
       runId,
-      d => d.reason === 'CANCELLED' && d.execution !== 'working' && d.review !== 'waiting',
+      d => d.reason === 'TASK_ENDED' && d.execution !== 'working' && d.review !== 'waiting',
       60_000,
     );
     const list = (await k.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sid } })).body as any[];
@@ -487,10 +487,11 @@ describe('worker outcomes that need their own kernel', () => {
     assert.equal(list.some((p: any) => p.runId === runId), false);
 
     assert.ok(snap, 'run snapshot must exist');
-    assert.equal(snap.cancelled, true);
-    // Single-thread intervene abort only marks cancelled in DB (control.rs:54-63), so finish.rs:227-243 finalizes as BLOCKED.
+    // The run is not cancelled: it ended without the task, and nothing of it is merged.
+    assert.equal(snap.cancelled, undefined);
+    assert.deepEqual(snap.endedTasks, ['t2']);
     assert.equal(snap.phase, 'BLOCKED');
-    assert.ok(snap.summary.startsWith('本轮存在未完成或未交付任务，未合入。'));
+    assert.ok(snap.summary.startsWith('本轮存在未完成或未交付任务，未合入。你中止了“写入 src/t2.ts”'), snap.summary);
     assert.equal(snap.attempts.length, 1);
     assert.equal(typeof snap.attempts[0].exitedAt, 'number');
     assert.equal(snap.attempts[0].checkpoint, undefined);

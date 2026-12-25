@@ -1,22 +1,23 @@
 //! Stopping workers: thread intervention (`interveneThread`), `stopAll` and the shutdown of
 //! ops-lifecycle.ts.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-use super::managed::{TaskState, emit_thread, get_thread, update_thread};
+use super::managed::{RunCtl, TaskState, emit_thread, get_thread};
+use super::stopping::{self, Late, Phase};
 use super::worker::Runtime;
 use crate::error::{ApiError, ApiResult};
-use crate::pty::{Halted, Typed};
+use crate::pty::{self, Typed};
 use crate::server::Shared;
 
 /// `interveneThread`: pause, resume, input, abort and retry of a worker thread.
 pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Option<&str>) -> ApiResult<Value> {
-    let missing = || ApiError::not_found(format!("Thread not found: {thread_id}"), None);
-    let thread = get_thread(state, thread_id).await.ok_or_else(missing)?;
+    let thread = get_thread(state, thread_id).await.ok_or_else(|| ApiError::not_found(format!("Thread not found: {thread_id}"), None))?;
     let registry = state.orchestrator.registry();
     let rt = registry.runtime(thread_id);
     let current = |fallback: Value| async move {
@@ -39,61 +40,17 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
             Ok(current(thread).await)
         }
         ("input", Some(text)) => {
-            type_to_member(state, &thread, rt.as_deref(), text).await?;
-            Ok(current(thread).await)
+            let line = super::say::Line { text, id: None, received: tokio::time::Instant::now() };
+            Ok(super::say::say(state, thread_id, line).await?.thread)
         }
         ("input", None) => Err(ApiError::bad_request("缺少要对成员说的内容 input", "INVALID_INTERVENE")),
-        ("abort", _) => {
-            let run = registry.run_of_thread(thread_id);
-            let mut dispatched = false;
-            if let Some((run_ref, ctl)) = &run {
-                let mut run = run_ref.lock().await;
-                let queued = run.threads.iter().find(|(_, th)| th == thread_id).map(|(t, _)| t.clone());
-                let is = |state: TaskState| queued.as_ref().is_some_and(|q| run.states.get(q) == Some(&state));
-                let pending = is(TaskState::Pending);
-                // Waiting for the lock may have taken it from "waiting" to "handed to a member", whose
-                // worker is not known yet: the abort must reach that one too.
-                dispatched = is(TaskState::Running) && get_thread(state, thread_id).await.is_some_and(|t| t["status"] == "DISPATCHING");
-                if rt.is_some() || pending || dispatched {
-                    mark_cancelled(state, &ctl.run_id).await;
-                }
-                if pending && let Some(q) = queued {
-                    super::managed::end_unstarted(state, &mut run, &q, "已由用户取消（未开始）").await;
-                    drop(run);
-                    super::dispatch::schedule(state);
-                    return Ok(current(thread).await);
-                }
-            }
-            match rt.or_else(|| registry.runtime(thread_id)) {
-                Some(rt) => rt.cancel(),
-                None if dispatched => registry.abort_dispatched(thread_id),
-                None => {
-                    let now = current(thread).await;
-                    return if matches!(now["status"].as_str(), Some("DONE" | "FAILED")) {
-                        Ok(now)
-                    } else {
-                        Err(not_running("这个任务现在没有在运行的成员"))
-                    };
-                }
-            }
-            let (st, id) = (state.clone(), thread_id.to_string());
-            tokio::spawn(async move { st.pty.stop(&id).await });
-            let updated = update_thread(
-                state,
-                thread_id,
-                json!({"status": "FAILED", "latestLine": "已由指挥官手动终止", "reworkReason": "用户手动终止"}),
-            )
-            .await;
-            let mut result = updated.unwrap_or(thread);
-            super::exit_confirm::overlay_thread(state, &mut result);
-            Ok(result)
-        }
+        ("abort", _) => abort_task(state, thread).await,
         ("retry", _) => Err(ApiError::not_found("请重新提交方案：旧任务可能已被依赖或纳入候选，不能单独重跑", None)),
         _ => Err(ApiError::bad_request(format!("没有这种干预动作：{action}"), "INVALID_INTERVENE")),
     }
 }
 
-fn not_running(why: &str) -> ApiError {
+fn not_at_work(why: &str) -> ApiError {
     ApiError::conflict(why, Some("THREAD_NOT_RUNNING"))
 }
 
@@ -103,33 +60,39 @@ fn not_running(why: &str) -> ApiError {
 async fn halt_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, pause: bool) -> ApiResult<()> {
     let Some(rt) = rt.filter(|rt| !rt.aborted_by_user.load(Ordering::SeqCst)) else {
         let waiting = matches!(thread["status"].as_str(), Some("PENDING" | "DISPATCHING"));
-        return Err(not_running(if waiting { "成员还没有开始这个任务" } else { "成员已经结束，或正在结束" }));
+        return Err(not_at_work(if waiting { "成员还没有开始这个任务" } else { "成员已经结束，或正在结束" }));
     };
     let (pty, id) = (state.pty.clone(), rt.thread_id.clone());
     let halted = tokio::task::spawn_blocking(move || if pause { pty.pause(&id) } else { pty.resume(&id) }).await;
     match halted.map_err(|e| ApiError::internal(format!("pausing a member: {e}")))? {
-        Halted::Done => {
+        pty::Halted::Done => {
             let line = if pause { "线程已暂停（运行时限照常计时）" } else { "线程已恢复运行" };
             rt.append(state, &format!("\r\n[指挥官干预] {line}\r\n"));
             emit_thread(state, get_thread(state, &rt.thread_id).await);
             Ok(())
         }
-        Halted::Already => Ok(()),
-        Halted::Ended => Err(not_running("成员已经结束，或正在结束")),
+        pty::Halted::Already => Ok(()),
+        pty::Halted::Ended => Err(not_at_work("成员已经结束，或正在结束")),
         // Not paused, so running is what it does already.
-        Halted::NoTerminal if !pause => Ok(()),
-        Halted::NoTerminal => {
+        pty::Halted::NoTerminal if !pause => Ok(()),
+        pty::Halted::NoTerminal => {
             Err(ApiError::conflict("成员现在没有能暂停的进程（还没启动、正在收尾，或者用的是 API 模型）", Some("THREAD_NOT_PAUSABLE")))
         }
-        Halted::Failed(why) if pause => Err(ApiError::conflict(why, Some("THREAD_NOT_PAUSABLE"))),
-        Halted::Failed(why) => Err(ApiError::conflict(why, Some("THREAD_NOT_RESUMED"))),
+        pty::Halted::Failed(why) if pause => Err(ApiError::conflict(why, Some("THREAD_NOT_PAUSABLE"))),
+        pty::Halted::Failed(why) => Err(ApiError::conflict(why, Some("THREAD_NOT_RESUMED"))),
     }
 }
 
 /// Types what the user says into the member's terminal. `Ok` means the member's process has it, not that it was
 /// read or followed. The line that shows it in the terminal comes after the write, so that a line nobody got
-/// is never shown as said.
-async fn type_to_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, text: &str) -> ApiResult<()> {
+/// is never shown as said. `in_time` is asked when the write is about to begin.
+pub(super) async fn type_to_member(
+    state: &Shared,
+    thread: &Value,
+    rt: Option<&Runtime>,
+    text: &str,
+    in_time: impl Fn() -> bool + Send + 'static,
+) -> ApiResult<()> {
     let ended = || Err(ApiError::conflict("成员已经结束，这条没有送到", Some("THREAD_ENDED")));
     let nobody = |why: &str| Err(ApiError::conflict(why, Some("THREAD_NOT_RECEIVING")));
     let Some(rt) = rt else {
@@ -141,7 +104,7 @@ async fn type_to_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, te
     }
     let (pty, id, line) = (state.pty.clone(), rt.thread_id.clone(), text.to_string());
     // On a blocking thread: a process that reads nothing can hold the write up.
-    let typed = tokio::task::spawn_blocking(move || pty.type_line(&id, &line)).await;
+    let typed = tokio::task::spawn_blocking(move || pty.type_line_if(&id, &line, &in_time)).await;
     match typed.map_err(|e| ApiError::internal(format!("typing for a member: {e}")))? {
         Typed::HandedOver => {
             // A paused member has it waiting in its terminal.
@@ -151,18 +114,111 @@ async fn type_to_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, te
         }
         Typed::LeftMeanwhile => {
             rt.append(state, &format!("\r\n[指挥官纠偏输入·未确认送到] {text}\r\n[成员随即结束了，不确定有没有读到上面这条]\r\n"));
-            Err(ApiError::conflict("成员随即结束了，不确定有没有读到这条", Some("THREAD_INPUT_UNCONFIRMED")))
+            Err(super::say::unconfirmed())
         }
         Typed::Ended => ended(),
+        Typed::TooLate => Err(super::say::too_late()),
         Typed::InputClosed => nobody("成员的输入通道已经关闭"),
         Typed::NoTerminal => nobody("成员现在没有能输入的进程（还没启动、正在收尾，或者用的是 API 模型）"),
     }
 }
 
+/// Ends one member's task and nothing else of its run (the others go on; nothing of the run is merged).
+/// Either the task is really ended, or the answer says why it cannot be any more.
+async fn abort_task(state: &Shared, thread: Value) -> ApiResult<Value> {
+    let tid = thread["id"].as_str().unwrap_or_default().to_string();
+    let registry = state.orchestrator.registry();
+    let run = registry.run_of_thread(&tid);
+    let ctl = run.as_ref().map(|(_, ctl)| ctl.clone());
+    if let Some(rt) = registry.runtime(&tid) {
+        return end_running(state, &rt, ctl, thread).await;
+    }
+    let Some((run_ref, ctl)) = run else { return not_running(state, None, thread).await };
+    // The finish keeps the lock through the whole review; the answer does not wait for that.
+    let locked = tokio::select! {
+        biased;
+        _ = ctl.finalizes() => None,
+        run = run_ref.lock() => Some(run),
+    };
+    let Some(mut run) = locked else { return not_running(state, Some(&ctl), thread).await };
+    if let Some(rt) = registry.runtime(&tid) {
+        drop(run);
+        return end_running(state, &rt, Some(ctl), thread).await;
+    }
+    let task = run.threads.iter().find(|(_, th)| *th == tid).map(|(t, _)| t.clone());
+    let Some(task) = task.filter(|t| run.states.get(t) == Some(&TaskState::Pending)) else {
+        drop(run);
+        return not_running(state, Some(&ctl), thread).await;
+    };
+    ctl.stops.end_task(&task);
+    run.states.insert(task.clone(), TaskState::Failed);
+    let ended = record_ended(state, Some(&ctl.run_id), &task, thread, "已由用户取消（未开始）").await;
+    drop(run);
+    super::dispatch::schedule(state);
+    ended
+}
+
+/// The task's worker is there: it is stopped, unless it has settled its result.
+async fn end_running(state: &Shared, rt: &Arc<Runtime>, ctl: Option<Arc<RunCtl>>, thread: Value) -> ApiResult<Value> {
+    let noted = || {
+        if let Some(ctl) = &ctl {
+            ctl.stops.end_task(&rt.task_id);
+        }
+    };
+    if !rt.end_task(noted) {
+        return not_running(state, ctl.as_deref(), thread).await;
+    }
+    let (st, id) = (state.clone(), rt.thread_id.clone());
+    tokio::spawn(async move { st.pty.stop(&id).await });
+    record_ended(state, ctl.as_ref().map(|c| c.run_id.as_str()), &rt.task_id, thread, "已由指挥官手动终止").await
+}
+
+/// Stores that the user ended the task: on its thread and on its run, in one transaction.
+async fn record_ended(state: &Shared, run_id: Option<&str>, task: &str, thread: Value, line: &'static str) -> ApiResult<Value> {
+    let (rid, task) = (run_id.map(str::to_string), task.to_string());
+    let tid = thread["id"].as_str().unwrap_or_default().to_string();
+    let updated = state.db.call(move |conn| stopping::record_ended(conn, rid.as_deref(), &task, &tid, line)).await?;
+    super::managed::emit_thread(state, updated.clone());
+    let mut result = updated.unwrap_or(thread);
+    super::exit_confirm::overlay_thread(state, &mut result);
+    Ok(result)
+}
+
+/// The answer when there is nothing left to stop: a task that failed or was ended stays as it is; for any
+/// other the click must not look as if it had done something.
+async fn not_running(state: &Shared, ctl: Option<&RunCtl>, thread: Value) -> ApiResult<Value> {
+    let tid = thread["id"].as_str().unwrap_or_default().to_string();
+    let mut now = get_thread(state, &tid).await.unwrap_or(thread);
+    if now["status"] == "FAILED" {
+        super::exit_confirm::overlay_thread(state, &mut now);
+        return Ok(now);
+    }
+    let sid = now["sessionId"].as_str().unwrap_or_default().to_string();
+    let runs = state.db.call(move |conn| crate::repo::list_managed_runs(conn, Some(&sid))).await?;
+    let run = runs.into_iter().find(|r| r["threadIds"].as_array().is_some_and(|ids| ids.iter().any(|t| *t == tid.as_str())));
+    let run = run.unwrap_or(Value::Null);
+    let undone = run["writeBack"]["undo"]["state"] == "undone";
+    let landed = ctl.is_some_and(|c| c.stops.phase() == Phase::Landed) || run["phase"] == "PUBLISHED";
+    if landed && !undone {
+        return Err(ApiError::conflict(Late::of(&run).told(), Some("ALREADY_MERGED")));
+    }
+    let at_work = ctl.is_some_and(|c| !c.feedback.load(Ordering::SeqCst));
+    let why = if at_work && now["status"] == "DONE" {
+        "这个任务已经做完、交回来了，不能再单独中止。要停下整轮，请用“全部停止”。"
+    } else if at_work {
+        "这个任务的成员已经停下，结果正在交回，不能再单独中止。要停下整轮，请用“全部停止”。"
+    } else if now["status"] == "DONE" {
+        "这个任务已经做完，这一轮也结束了，没有可以中止的。"
+    } else {
+        "这个任务现在没有在进行，没有可以中止的。"
+    };
+    Err(ApiError::conflict(why, Some("TASK_NOT_STOPPABLE")))
+}
+
 /// Records `cancelled` on the stored run (the snapshot merge never takes it back).
-async fn mark_cancelled(state: &Shared, run_id: &str) {
+async fn mark_cancelled(state: &Shared, run_id: &str) -> ApiResult<()> {
     let rid = run_id.to_string();
-    let _ = state
+    state
         .db
         .call(move |conn| {
             if let Some(mut snap) = super::runs::get_run(conn, &rid)? {
@@ -171,29 +227,93 @@ async fn mark_cancelled(state: &Shared, run_id: &str) {
             }
             Ok(())
         })
-        .await;
+        .await
 }
 
-/// `stopAll` for one session: cancels its unfinished runs and stops their workers.
-pub async fn stop_session(state: &Shared, session_id: &str) {
+/// What `stop_session` came to.
+#[derive(Debug, Default)]
+pub struct Halted {
+    /// Whether it stopped anything.
+    pub stopped: bool,
+    /// What it came too late for.
+    pub late: Vec<Late>,
+}
+
+/// `stopAll` for one session: cancels its unfinished runs and stops their workers. When it returns, none
+/// of the runs it stopped merges or writes anything any more; the ones it came too late for are named.
+pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted> {
     let registry = state.orchestrator.registry();
-    for (run_ref, ctl) in registry.runs_of_session(session_id) {
-        if ctl.feedback.load(Ordering::SeqCst) {
-            continue;
+    // First, so that what was asked for before and is no run yet does not become one.
+    registry.stops.stop(session_id);
+    let runs = registry.runs_of_session(session_id);
+    let last = runs.last().cloned();
+    let mut landing = Vec::new();
+    let mut stopped = Vec::new();
+    let mut landed = Vec::new();
+    let mut unsure = false;
+    for (_, ctl) in runs.into_iter().filter(|(_, c)| !c.feedback.load(Ordering::SeqCst)) {
+        match ctl.stops.stop() {
+            Phase::Stopped => stopped.push(ctl.clone()),
+            Phase::Landing { .. } => landing.push(ctl.clone()),
+            Phase::Landed => landed.push(ctl.clone()),
+            Phase::Unsure => unsure = true,
+            // It has ended by itself, without a merge.
+            Phase::Over | Phase::Open => continue,
         }
-        mark_cancelled(state, &ctl.run_id).await;
         let _ = ctl.abort.send(true);
-        // The finish may hold the lock while it reviews; the abort reaches it without the lock.
-        if let Ok(mut run) = run_ref.try_lock() {
-            run.cancelled = true;
-        }
     }
-    super::dispatch::schedule(state);
+    let mut halted = Halted { stopped: !stopped.is_empty(), late: vec![] };
     for rt in registry.runtimes().into_iter().filter(|r| r.session_id == session_id) {
+        halted.stopped = true;
         rt.cancel();
         let (st, id) = (state.clone(), rt.thread_id.clone());
         tokio::spawn(async move { st.pty.stop(&id).await });
     }
+    super::dispatch::schedule(state);
+    let mut unsaved = None;
+    for ctl in &stopped {
+        unsaved = mark_cancelled(state, &ctl.run_id).await.err().or(unsaved);
+    }
+    for ctl in landing {
+        if ctl.stops.landed().await {
+            landed.push(ctl);
+        } else if ctl.stops.stopped() {
+            halted.stopped = true;
+            unsaved = mark_cancelled(state, &ctl.run_id).await.err().or(unsaved);
+        } else if ctl.stops.phase() == Phase::Unsure {
+            unsure = true;
+        }
+    }
+    if unsure {
+        halted.late.push(Late::Unsure);
+    }
+    if let Some(error) = unsaved {
+        return Err(error);
+    }
+    let sid = session_id.to_string();
+    let (session, stored) =
+        state.db.call(move |conn| Ok((crate::repo::get_session(conn, &sid)?, crate::repo::list_managed_runs(conn, Some(&sid))?))).await?;
+    // Nothing was at work: the click was meant for the run that has just been merged. (While its finish
+    // still holds the lock, the session does not say "completed" yet.)
+    if !halted.stopped
+        && landed.is_empty()
+        && let Some((run, ctl)) = last.filter(|(_, c)| c.stops.phase() == Phase::Landed)
+        && (session.is_some_and(|s| s["planStatus"] == "COMPLETED") || run.try_lock().is_err())
+    {
+        landed.push(ctl);
+    }
+    for run in &stored {
+        let id = run["runId"].as_str().unwrap_or_default();
+        if landed.iter().any(|c| c.run_id == id) {
+            if run["writeBack"]["undo"]["state"] != "undone" {
+                halted.late.push(Late::of(run));
+            }
+        } else if run["phase"] == "PUBLISHING" && registry.run(id).is_none_or(|(_, c)| c.feedback.load(Ordering::SeqCst)) {
+            // The user's own click on "merge" or "write back" is being carried out.
+            halted.late.push(Late::OnItsWay);
+        }
+    }
+    Ok(halted)
 }
 
 /// `shutdown`: aborts every run and worker, then gives the workers up to two seconds to record
@@ -292,7 +412,7 @@ fn record_lifecycle_wait(state: &Shared, limit: Duration, waitable: usize, skipp
 fn record_lifecycle_wait(_state: &Shared, _limit: Duration, _waitable: usize, _skipped: usize, _entered_timeout: bool, _timed_out: bool) {}
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
@@ -513,7 +633,11 @@ mod tests {
     }
 
     /// A thread of a stored session with this status, and what is broadcast from now on.
-    async fn stored_thread(state: &Shared, tag: &str, status: &str) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+    pub(in crate::orchestrator) async fn stored_thread(
+        state: &Shared,
+        tag: &str,
+        status: &str,
+    ) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
         let tid = format!("t-{tag}-{}", crate::util::uuid_prefix(8));
         let (id, status, ws) = (tid.clone(), status.to_string(), state.workspace.clone());
         let session = crate::repo::NewSession {
@@ -533,7 +657,7 @@ mod tests {
         (tid, state.hub.tap_for_test())
     }
 
-    fn working(state: &Shared, tid: &str) -> Arc<Runtime> {
+    pub(in crate::orchestrator) fn working(state: &Shared, tid: &str) -> Arc<Runtime> {
         let rt = Arc::new(Runtime::test_runtime(tid, "s1"));
         state.orchestrator.registry().runtimes.lock().unwrap().insert(tid.into(), rt.clone());
         rt
@@ -553,7 +677,7 @@ mod tests {
 
     const STAYS: &str = "console.log('ready');process.stdin.resume();setInterval(()=>{},1000)";
 
-    fn node(tid: &str, script: &str) -> crate::pty::PtySpec {
+    pub(in crate::orchestrator) fn node(tid: &str, script: &str) -> crate::pty::PtySpec {
         crate::pty::PtySpec::new(tid, "s1", "node", vec!["-e".into(), script.into()], std::env::temp_dir())
     }
 
@@ -717,13 +841,14 @@ mod tests {
         for status in ["FAILED", "DONE", "RUNNING", "PENDING", "DISPATCHING"] {
             let (tid, mut events) = stored_thread(&state, "none", status).await;
             for action in ["pause", "resume", "abort"] {
-                // Aborting what is over: it is over, and the answer shows how.
-                let over = action == "abort" && matches!(status, "FAILED" | "DONE");
+                // Aborting what has failed: it is over, and the answer shows how.
+                let over = action == "abort" && status == "FAILED";
+                let code = if action == "abort" { "TASK_NOT_STOPPABLE" } else { "THREAD_NOT_RUNNING" };
                 match act(&state, &tid, action).await {
                     Ok(thread) => assert!(over && thread["status"] == status, "{action} {status}: {thread}"),
-                    Err((http, code, _)) => {
+                    Err((http, told, _)) => {
                         assert!(!over, "{action} {status}");
-                        assert_eq!((http, code), (409, Some("THREAD_NOT_RUNNING")), "{action} {status}");
+                        assert_eq!((http, told), (409, Some(code)), "{action} {status}");
                     }
                 }
             }
@@ -740,29 +865,6 @@ mod tests {
         let (http, code, _) = act(&state, &tid, "freeze").await.unwrap_err();
         assert_eq!((http, code), (400, Some("INVALID_INTERVENE")));
         assert_eq!(told(&mut events), (vec![], String::new()));
-        super::super::exit_confirm::clear_for_test(&state);
-    }
-
-    // The scheduler has handed the task to a member, whose worker has not made itself known yet.
-    #[tokio::test]
-    async fn an_abort_between_dispatch_and_start_reaches_the_worker() {
-        let (_dir, state) = super::super::exit_confirm::test_state("control-abort-early");
-        let (tid, _events) = stored_thread(&state, "early", "DISPATCHING").await;
-        let registry = state.orchestrator.registry();
-        let (mut run, abort) = super::super::managed::tests::sample_run("run_early", "s1");
-        run.threads = vec![("t1".into(), tid.clone())];
-        run.states.insert("t1".into(), TaskState::Running);
-        let run = Arc::new(tokio::sync::Mutex::new(run));
-        registry.insert(run, |order| super::super::managed::RunCtl::new("run_early", "s1", abort, order)).unwrap();
-        registry.bind_thread(&tid, "run_early");
-        assert_eq!(act(&state, &tid, "abort").await.unwrap()["status"], "FAILED");
-        let rt = Arc::new(Runtime::test_runtime(&tid, "s1"));
-        registry.register_runtime(&rt);
-        assert!(rt.aborted_by_user.load(Ordering::SeqCst), "the worker goes on");
-        // Only that one: a later worker of the same thread starts afresh.
-        let next = Arc::new(Runtime::test_runtime(&tid, "s1"));
-        registry.register_runtime(&next);
-        assert!(!next.aborted_by_user.load(Ordering::SeqCst));
         super::super::exit_confirm::clear_for_test(&state);
     }
 

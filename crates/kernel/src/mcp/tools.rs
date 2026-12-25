@@ -13,6 +13,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::dispatch::{self, DispatchOptions};
 use crate::orchestrator::plugins::{self, Call};
 use crate::orchestrator::runs;
+use crate::orchestrator::stopping::{self, Asked};
+use crate::org::effective::Way;
 use crate::server::Shared;
 use crate::skills::Skill;
 use crate::{history, repo, util};
@@ -151,6 +153,7 @@ async fn run(state: &Shared, tool: &str, args: &Value, session: &str, workspace:
 /// the exact text of the workspace command behind it (consent.rs, batch_review.rs), and a managed
 /// work tree never runs the project's setup commands (worktree.rs).
 async fn dispatch_worker(state: &Shared, args: &Value, session: &str) -> ApiResult<Value> {
+    let asked = Asked::now(state, session);
     let sid = session.to_string();
     let found = state.db.call(move |conn| repo::get_session(conn, &sid)).await?;
     let Some(found) = found else { return Err(ApiError::not_found("会话不存在", None)) };
@@ -167,8 +170,9 @@ async fn dispatch_worker(state: &Shared, args: &Value, session: &str) -> ApiResu
     let mut locked = Map::new();
     locked.insert("task_1".into(), json!(agent));
     let run_id = format!("run_{}", util::uuid_prefix(36));
-    let opts = DispatchOptions { run_id: run_id.clone(), locked, allow_auto_publish: false, ..Default::default() };
-    dispatch::dispatch(state, session, &[task], title, opts).await.map_err(|e| ApiError::conflict(e, None))?;
+    let opts = DispatchOptions { run_id: run_id.clone(), locked, allow_auto_publish: false, way: Some(Way::Mcp), ..Default::default() };
+    let task = [task];
+    stopping::on_behalf(asked, dispatch::dispatch(state, session, &task, title, opts)).await.map_err(|e| ApiError::conflict(e, None))?;
     let thread_id = state.orchestrator.registry().run(&run_id).and_then(|(_, ctl)| ctl.thread_ids().into_iter().next());
     let thread = match thread_id {
         Some(id) => state.db.call(move |conn| runs::get_thread(conn, &id)).await?,

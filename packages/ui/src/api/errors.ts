@@ -43,7 +43,7 @@ export interface ErrorCopy {
   report?: true;
 }
 
-/** Only for a place that shows the original text on request: ErrorBanner and FormFailure (test/failure-details.test.ts). */
+/** Only for a place that shows the original text on request: ErrorBanner and FormFailure (test/failure-notices.test.ts). */
 export const REPORT_HINT = '反复出现的话，展开详情复制原始信息反馈给我们。';
 
 const REFRESH = '刷新列表后再试。';
@@ -77,6 +77,9 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   INVALID_MESSAGE: { reason: '消息内容是空的', hint: '写点内容再发送。' },
   API_KEY_REQUIRED: { hint: '在设置里填写这个服务商的 API Key 后再试。' },
   DELIVERY_CONFLICT: { hint: '交付的现场已经变化，刷新后重新核对。' },
+  // A stop that came too late or has nothing to stop. The kernel's sentence says what happened.
+  ALREADY_MERGED: { hint: '交付回执里有这一轮的结果。' },
+  TASK_NOT_STOPPABLE: { hint: '在对话里可以看到它现在的状态。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
   INTERNAL_ERROR: { reason: '本地服务处理时出错了', withServer: true, hint: '再试一次。', report: true },
   // Folders that are not Git repositories, opened as projects through an internal copy.
@@ -125,6 +128,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   // What the user says to a member at work (POST /api/threads/{id}/intervene, action input).
   THREAD_ENDED: { reason: '成员已经结束，这条没有送到', hint: '需要接着做的话，点上面的「重新规划」，或在对话里告诉主控。' },
   THREAD_NOT_RECEIVING: { reason: '成员现在收不到，这条没有送到', withServer: true, hint: '等成员开始干活后再发，或在对话里告诉主控。' },
+  THREAD_INPUT_TOO_LATE: { reason: '本地服务太忙，10 秒内没轮到这条，没有送', hint: '它不会再送了，可以放心再发。' },
   THREAD_INPUT_UNCONFIRMED: { reason: '成员随即结束了，不确定有没有读到这条', hint: '先看终端里的说明；需要接着做的话，点上面的「重新规划」。' },
   // Pausing, resuming and stopping it (the other actions of the same route).
   THREAD_NOT_RUNNING: { hint: '看一眼它现在的状态，再决定下一步。' },

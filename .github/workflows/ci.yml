@@ -164,24 +164,16 @@ jobs:
           rustc --version
           cargo --version
       # Downloaded crates and the debug build of the dependencies, keyed by Cargo.lock and the
-      # toolchain. A stale or missing cache only makes the build slower.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: ${{ !matrix.shard || matrix.shard == 'core' }}
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            target
-          key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-      # Only the core shard builds the clippy half of it, so the other shards never save one without.
+      # toolchain. A stale or missing cache only makes the build slower. "Save the build cache"
+      # below says who writes it. v2: without our own crates; count it up when what is saved changes.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: ${{ matrix.shard && matrix.shard != 'core' }}
+        id: cache
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target
-          key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: rust-debug-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
         run: cargo fmt --all --check
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
@@ -193,14 +185,36 @@ jobs:
         if: runner.os == 'Linux'
         run: node scripts/kernel-unit.mjs --check
       - if: ${{ !matrix.shard }}
+        id: test
         run: cargo test --locked -p agentflagship-kernel
       # Makes the same check on the tests of this system first.
       - if: ${{ matrix.shard }}
+        id: test-shard
         run: node scripts/kernel-unit.mjs --shard ${{ matrix.shard }}
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
         run: cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
         run: cargo test --locked -p contain
+      # Only the integration branches write this cache, by far the largest one: another branch cannot read
+      # what a block branch saved, a block branch seldom ran twice before it was gone, and the 1.6 GB of each
+      # pushed the caches of the integration branches out of the repository's 10 GB (docs/CI-GATES.md).
+      # Our own crates are built anew by every run, so they are left out, with their incremental files.
+      # Only the core shard builds the clippy half of it, so the other shards never save one without; nor is
+      # one saved before the tests were built. Red tests do not matter: a branch that is red for a while needs
+      # its cache as well. These two stay the last steps: anything after them would build our crates again.
+      - name: Leave our own crates out of the build cache
+        if: ${{ !cancelled() && (steps.test.outcome != 'skipped' || steps.test-shard.outcome != 'skipped') && (!matrix.shard || matrix.shard == 'core') && steps.cache.outputs.cache-hit != 'true' && contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
+        run: cargo clean --locked -p agentflagship-kernel -p contain || echo '::warning::the build cache is saved with our own crates in it'
+        shell: bash
+      - name: Save the build cache
+        if: ${{ !cancelled() && (steps.test.outcome != 'skipped' || steps.test-shard.outcome != 'skipped') && (!matrix.shard || matrix.shard == 'core') && steps.cache.outputs.cache-hit != 'true' && contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-debug-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
   rust-kernel-conformance:
     name: rust-kernel-conformance (${{ matrix.os }}, ${{ matrix.shard }})
@@ -935,6 +949,11 @@ jobs:
   # The 3D desk in real Chrome against the isolated Rust fixture kernel (scripts/delivery-fixture.mts).
   # Ubuntu only: its image ships Google Chrome, which Playwright drives through channel=chrome, so no
   # browser is downloaded. Browser setup and CJK fonts as in the UI screenshot workflow.
+  # Which job runs which check, and in which order, is written down in scripts/ci-browser-steps.test.mjs.
+  #
+  # The fonts have 5 minutes of their own: in the last 60 runs (2026-12-24) 177 of 183 installations took at most
+  # 77 s and six took 310 to 942 s, all on a slow Ubuntu mirror. 5 minutes stop such a one while the job still
+  # says why, and leave the checks of verify-world-browser 20 of their 30 minutes.
   verify-desk-browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -976,10 +995,8 @@ jobs:
       - name: Fixture self-test with the real Rust kernel
         run: node --experimental-strip-types --test scripts/delivery-fixture.test.mjs
       - name: Install CJK fonts (the UI is Chinese; the Ubuntu image has none)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk
-          fc-list :lang=zh family | sort -u | head -5
+        timeout-minutes: 5
+        uses: ./.github/actions/cjk-fonts
       - name: Install Playwright (Python) in a venv; uses the runner's Google Chrome
         run: |
           python3 -m venv "$RUNNER_TEMP/pw"
@@ -987,12 +1004,12 @@ jobs:
           "$RUNNER_TEMP/pw/bin/python" -c "import importlib.metadata as m; print('playwright', m.version('playwright'))"
           google-chrome --version
       - name: verify-desk-browser (Rust kernel)
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-desk-browser.py "$RUNNER_TEMP/verify-desk/rust"'
+        run: node scripts/ci-timed.mjs verify-desk-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-desk-browser.py "$RUNNER_TEMP/verify-desk/rust"
       # Undoable delete and Chinese errors with the kernel gone; screenshots go with the desk ones on failure.
       - name: verify-errors-browser (Rust kernel)
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-errors-browser.py "$RUNNER_TEMP/verify-desk/errors-rust"'
+        run: node scripts/ci-timed.mjs verify-errors-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-errors-browser.py "$RUNNER_TEMP/verify-desk/errors-rust"
       - name: verify-org-browser (Rust kernel)
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-org-browser.py "$RUNNER_TEMP/verify-desk/org-rust"'
+        run: node scripts/ci-timed.mjs verify-org-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-org-browser.py "$RUNNER_TEMP/verify-desk/org-rust"
       - name: Keep the desk screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -1001,32 +1018,20 @@ jobs:
           path: ${{ runner.temp }}/verify-desk
           if-no-files-found: ignore
           retention-days: 14
-      # Session title rename from all four entry points (scripts/verify-world-browser.py), same fixture kernel.
-      - name: verify-world-browser (Rust kernel)
-        if: ${{ !cancelled() }}
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-world-browser.py "$RUNNER_TEMP/verify-world/rust"'
-      - name: Keep the rename screenshots (rename-inline-*)
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: verify-world-browser
-          path: ${{ runner.temp }}/verify-world
-          if-no-files-found: ignore
-          retention-days: 14
       # Delivery, team templates, history pagination, reconnect/deferred chunks, workbench and plugins
       # against the default Rust fixture kernel.
       - name: verify-delivery-browser (Rust kernel)
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-delivery-browser.py "$RUNNER_TEMP/verify-flow/delivery"'
+        run: node scripts/ci-timed.mjs verify-delivery-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-delivery-browser.py "$RUNNER_TEMP/verify-flow/delivery"
       - name: verify-team-browser (Rust kernel)
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-team-browser.py "$RUNNER_TEMP/verify-flow/team"'
+        run: node scripts/ci-timed.mjs verify-team-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-team-browser.py "$RUNNER_TEMP/verify-flow/team"
       - name: verify-history-browser (Rust kernel)
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-history-browser.py "$RUNNER_TEMP/verify-flow/history"'
+        run: node scripts/ci-timed.mjs verify-history-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-history-browser.py "$RUNNER_TEMP/verify-flow/history"
       - name: verify-rc-browser (Rust kernel)
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-rc-browser.py "$RUNNER_TEMP/verify-flow/rc"'
+        run: node scripts/ci-timed.mjs verify-rc-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-rc-browser.py "$RUNNER_TEMP/verify-flow/rc"
       - name: verify-workbench-browser (Rust kernel)
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-workbench-browser.py "$RUNNER_TEMP/verify-flow/workbench"'
+        run: node scripts/ci-timed.mjs verify-workbench-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-workbench-browser.py "$RUNNER_TEMP/verify-flow/workbench"
       - name: verify-plugins-browser (Rust kernel)
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-plugins-browser.py "$RUNNER_TEMP/verify-flow/plugins"'
+        run: node scripts/ci-timed.mjs verify-plugins-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-plugins-browser.py "$RUNNER_TEMP/verify-flow/plugins"
       - name: Keep the flow screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -1035,6 +1040,73 @@ jobs:
           path: ${{ runner.temp }}/verify-flow
           if-no-files-found: ignore
           retention-days: 14
+      - name: Step times
+        if: ${{ always() }}
+        run: node scripts/ci-timed.mjs --summary
+
+  # The small world and the session rename: more than half the time of the browser checks, and growing with
+  # the world, so it has a job of its own; set up like verify-desk-browser and run beside it.
+  verify-world-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GIT_AUTHOR_NAME: AgentFlagship CI
+      GIT_AUTHOR_EMAIL: ci@example.invalid
+      GIT_COMMITTER_NAME: AgentFlagship CI
+      GIT_COMMITTER_EMAIL: ci@example.invalid
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Build the Rust kernel (release)
+        run: cargo build --release --locked -p agentflagship-kernel
+      - name: Build the UI
+        run: pnpm --filter "@agent-office/ui..." build
+      - name: Install CJK fonts (the UI is Chinese; the Ubuntu image has none)
+        timeout-minutes: 5
+        uses: ./.github/actions/cjk-fonts
+      - name: Install Playwright (Python) in a venv; uses the runner's Google Chrome
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pw"
+          "$RUNNER_TEMP/pw/bin/pip" install --quiet playwright==1.66.0
+          "$RUNNER_TEMP/pw/bin/python" -c "import importlib.metadata as m; print('playwright', m.version('playwright'))"
+          google-chrome --version
+      # Session title rename from all four entry points (scripts/verify-world-browser.py), same fixture kernel.
+      - name: verify-world-browser (Rust kernel)
+        run: node scripts/ci-timed.mjs verify-world-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-world-browser.py "$RUNNER_TEMP/verify-world/rust"
+      - name: Keep the rename screenshots (rename-inline-*)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verify-world-browser
+          path: ${{ runner.temp }}/verify-world
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Step times
+        if: ${{ always() }}
+        run: node scripts/ci-timed.mjs --summary
 
   # The office's speech bubbles and the inspector's coloured diffs, set up like verify-desk-browser and
   # run beside it.
@@ -1077,10 +1149,8 @@ jobs:
       - name: Build the UI
         run: pnpm --filter "@agent-office/ui..." build
       - name: Install CJK fonts (the UI is Chinese; the Ubuntu image has none)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk
-          fc-list :lang=zh family | sort -u | head -5
+        timeout-minutes: 5
+        uses: ./.github/actions/cjk-fonts
       - name: Install Playwright (Python) in a venv; uses the runner's Google Chrome
         run: |
           python3 -m venv "$RUNNER_TEMP/pw"
@@ -1089,11 +1159,11 @@ jobs:
           google-chrome --version
       # Speech bubbles, mood and lunch chips of the 3D office.
       - name: verify-office3d-bubbles (Rust kernel)
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-office3d-bubbles.py "$RUNNER_TEMP/verify-view/office3d-bubbles"'
+        run: node scripts/ci-timed.mjs verify-office3d-bubbles "$RUNNER_TEMP/pw/bin/python" scripts/verify-office3d-bubbles.py "$RUNNER_TEMP/verify-view/office3d-bubbles"
       # Coloured diffs in the inspector under the kernel's real Content Security Policy.
       - name: verify-diff-highlight (Rust kernel)
         if: ${{ !cancelled() }}
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-diff-highlight.py "$RUNNER_TEMP/verify-view/diff-highlight"'
+        run: node scripts/ci-timed.mjs verify-diff-highlight "$RUNNER_TEMP/pw/bin/python" scripts/verify-diff-highlight.py "$RUNNER_TEMP/verify-view/diff-highlight"
       - name: Keep the screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -1102,9 +1172,12 @@ jobs:
           path: ${{ runner.temp }}/verify-view
           if-no-files-found: ignore
           retention-days: 14
+      - name: Step times
+        if: ${{ always() }}
+        run: node scripts/ci-timed.mjs --summary
 
   # Opening a folder that is not a Git repository, from the choice to the report; set up like verify-desk-browser
-  # and run beside it, which has no time left for it.
+  # and run beside it.
   verify-local-folder-browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1144,10 +1217,8 @@ jobs:
       - name: Build the UI
         run: pnpm --filter "@agent-office/ui..." build
       - name: Install CJK fonts (the UI is Chinese; the Ubuntu image has none)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk
-          fc-list :lang=zh family | sort -u | head -5
+        timeout-minutes: 5
+        uses: ./.github/actions/cjk-fonts
       - name: Install Playwright (Python) in a venv; uses the runner's Google Chrome
         run: |
           python3 -m venv "$RUNNER_TEMP/pw"
@@ -1155,7 +1226,7 @@ jobs:
           "$RUNNER_TEMP/pw/bin/python" -c "import importlib.metadata as m; print('playwright', m.version('playwright'))"
           google-chrome --version
       - name: verify-local-folder-browser (Rust kernel)
-        run: '"$RUNNER_TEMP/pw/bin/python" scripts/verify-local-folder-browser.py "$RUNNER_TEMP/verify-local-folder"'
+        run: node scripts/ci-timed.mjs verify-local-folder-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-local-folder-browser.py "$RUNNER_TEMP/verify-local-folder"
       - name: Keep the screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -1164,6 +1235,9 @@ jobs:
           path: ${{ runner.temp }}/verify-local-folder
           if-no-files-found: ignore
           retention-days: 14
+      - name: Step times
+        if: ${{ always() }}
+        run: node scripts/ci-timed.mjs --summary
 
   # The 3D office's drawing counts, set up like verify-desk-browser (no Playwright: Node drives Chrome itself).
   # Time limit: 1171 s for the script (run 51030094585) and about 150 s of setup make 22 minutes; doubled
@@ -1207,15 +1281,13 @@ jobs:
       - name: Build the UI
         run: pnpm --filter "@agent-office/ui..." build
       - name: Install CJK fonts (the UI is Chinese; the Ubuntu image has none)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk
-          fc-list :lang=zh family | sort -u | head -5
+        timeout-minutes: 5
+        uses: ./.github/actions/cjk-fonts
       # 20 people in the 3D office: draw calls, triangles, geometries, textures, programs and texture
       # bytes against the caps in scripts/office3d-budget.json (counts only, no frame rate). Node drives
       # the runner's Google Chrome over the DevTools protocol; the report is printed in this step's log.
       - name: verify-office3d-perf (Rust kernel)
-        run: node scripts/verify-office3d-perf.mjs "$RUNNER_TEMP/verify-office3d-perf"
+        run: node scripts/ci-timed.mjs verify-office3d-perf node scripts/verify-office3d-perf.mjs "$RUNNER_TEMP/verify-office3d-perf"
       - name: Keep the report and pictures of a failed run
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -1224,3 +1296,6 @@ jobs:
           path: ${{ runner.temp }}/verify-office3d-perf
           if-no-files-found: ignore
           retention-days: 14
+      - name: Step times
+        if: ${{ always() }}
+        run: node scripts/ci-timed.mjs --summary

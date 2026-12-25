@@ -1197,15 +1197,20 @@ async fn a_typed_line_is_handed_over_while_the_process_runs() {
     let (manager, seen, _, _) = manager();
     let (_, watched) = manager.create_watched(node("type-ok", READER, &[])).unwrap();
     assert!(wait_for_output(&seen, "type-ok", "ready").await);
-    assert_eq!(manager.type_line("type-ok", "hello"), Typed::HandedOver);
+    assert_eq!(manager.type_line_if("type-ok", "hello", &|| true), Typed::HandedOver);
     assert!(wait_for_output(&seen, "type-ok", "got:hello").await, "{}", output(&seen, "type-ok"));
-    assert_eq!(manager.type_line("nobody", "hello"), Typed::NoTerminal);
+    // No longer wanted when its turn came: the process does not get it.
+    assert_eq!(manager.type_line_if("type-ok", "unwanted", &|| false), Typed::TooLate);
+    assert_eq!(manager.type_line_if("type-ok", "next", &|| true), Typed::HandedOver);
+    assert!(wait_for_output(&seen, "type-ok", "got:next").await);
+    assert!(!output(&seen, "type-ok").contains("unwanted"));
+    assert_eq!(manager.type_line_if("nobody", "hello", &|| true), Typed::NoTerminal);
     // The process runs, its input is closed.
     lock(&watched.0.writer).take();
-    assert_eq!(manager.type_line("type-ok", "hello"), Typed::InputClosed);
+    assert_eq!(manager.type_line_if("type-ok", "hello", &|| true), Typed::InputClosed);
     // Being stopped: whatever is written now, nobody will act on it.
     lock(&watched.0.stop).take();
-    assert_eq!(manager.type_line("type-ok", "hello"), Typed::Ended);
+    assert_eq!(manager.type_line_if("type-ok", "hello", &|| true), Typed::Ended);
     manager.abandon_all(Duration::from_secs(10)).await;
 }
 
@@ -1215,7 +1220,7 @@ async fn a_line_typed_after_the_process_exited_is_refused_although_the_terminal_
     let (_, watched) = manager.create_watched(node("type-late", "process.exit(1)", &[])).unwrap();
     watched.leader_exited().await.expect("the process exits");
     assert!(manager.has("type-late"), "the terminal outlives its process");
-    assert_eq!(manager.type_line("type-late", "hello"), Typed::Ended);
+    assert_eq!(manager.type_line_if("type-late", "hello", &|| true), Typed::Ended);
     manager.abandon_all(Duration::from_secs(10)).await;
 }
 
@@ -1239,7 +1244,7 @@ async fn a_process_that_exits_right_after_the_write_is_not_reported_as_having_th
     let _ = terminal.set(watched.0.clone());
     assert!(until(Duration::from_secs(20), || manager.scrollback("type-race").is_some_and(|t| t.contains("ready"))).await);
     let typing = manager.clone();
-    let typed = tokio::task::spawn_blocking(move || typing.type_line("type-race", "quit")).await.unwrap();
+    let typed = tokio::task::spawn_blocking(move || typing.type_line_if("type-race", "quit", &|| true)).await.unwrap();
     assert_eq!(typed, Typed::LeftMeanwhile);
     manager.abandon_all(Duration::from_secs(10)).await;
 }

@@ -344,7 +344,9 @@ export const PlanApprovalCard: React.FC<{
               </div>
             </form>
           ) : (
-            <>
+            // Where the focus goes when the card asks again (disabledFocus.ts): Tab comes to the approve button from here, past the notice.
+            <div role="group" aria-label="确认这个方案" aria-describedby={asksForYes && folder.state !== 'other' ? noticeId : undefined} data-focus-place tabIndex={-1}
+              className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ao-focus-ring)]">
             {asksForYes && <FolderNotice id={noticeId} folder={folder} onRetry={workspace ? () => void folderLookup.ask(workspace) : undefined} />}
             <div className="flex flex-wrap items-center gap-2">
               {(selection || team) && <p className="w-full text-ao-body text-ao-primary">确认后生效：{choices.map(c=>c.taskId+' → '+(c.member ?? '默认调度')).join('；')}</p>}
@@ -376,7 +378,7 @@ export const PlanApprovalCard: React.FC<{
                 <span>取消</span>
               </button>
             </div>
-            </>
+            </div>
           )}
         </div>
       )}

@@ -632,6 +632,8 @@ export interface InterveneThreadRequest {
   action: 'pause' | 'resume' | 'input' | 'abort' | 'retry';
   /** 当 action 为 input 时，注入终端或对话的纠偏文本 */
   input?: string;
+  /** 只用于 input：这一句的编号（1 到 64 个字母、数字或连字符）。没等到回音时用同一个编号再发，成员只会收到一次 */
+  inputId?: string;
 }
 
 /**

@@ -137,7 +137,7 @@ test('what was not done is said below the buttons, and nothing is called paused 
     [false, 'member-halt', 'THREAD_NOT_PAUSABLE', /^暂停成员失败：这个成员暂停不了：停不住它没有停下，还在继续。/],
     [true, 'member-halt', 'THREAD_NOT_RESUMED', /^恢复成员失败：这个成员没有恢复：停不住它还停着。/],
     [false, 'member-halt', 'THREAD_NOT_RUNNING', /^暂停成员失败：停不住看一眼/],
-    [false, 'abort', 'THREAD_NOT_RUNNING', /^中止成员失败：停不住看一眼/],
+    [false, 'abort', 'TASK_NOT_STOPPABLE', /^中止成员失败：停不住在对话里可以看到/],
   ] as const) {
     await inspector(paused ? { paused } : {});
     reply = { status: 409, body: { error: '停不住', code } };

@@ -66,6 +66,7 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { MOTION_BASE } from '../utils/motion';
+import { endedByUser } from '../utils/deskSignals';
 
 const DARK_XTERM_THEME: ITheme = {
   background: '#06070A',
@@ -1599,7 +1600,7 @@ export const InspectorPane: React.FC = () => {
             <div className="flex-1 min-h-0 flex flex-col">
               <div
                 data-testid="terminal-live-status"
-                className="shrink-0 px-4 py-1 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 text-ao-caption text-ao-muted font-mono-tabular"
+                className="shrink-0 px-4 py-1 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 text-ao-caption text-ao-secondary font-mono-tabular"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <span
@@ -1622,7 +1623,7 @@ export const InspectorPane: React.FC = () => {
                         ? '执行异常结束'
                         : '执行完成'}
                   </span>
-                  <span className="text-ao-muted shrink-0">· {lineCount} 行</span>
+                  <span className="shrink-0">· {lineCount} 行</span>
                   <span className="truncate hidden sm:inline">
                     {activeThread.worktreePath || 'worktree: default'}
                   </span>
@@ -1665,7 +1666,7 @@ export const InspectorPane: React.FC = () => {
             {activeThread.reworkReason && (
               <div className="px-3 py-2 rounded-md bg-red-500/10 border border-red-500/25 text-ao-body text-red-700 dark:text-red-300 flex items-start gap-2">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>返工原因：{activeThread.reworkReason}</span>
+                <span>{endedByUser(activeThread) ? '你中止了这个任务。' : `返工原因：${activeThread.reworkReason}`}</span>
               </div>
             )}
 

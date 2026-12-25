@@ -98,6 +98,14 @@ impl Job {
         check(unsafe { AssignProcessToJobObject(self.raw(), process.raw()) })
     }
 
+    /// Puts the calling process itself into the Job; every process it starts from now on is created
+    /// in the Job. Closing the last handle ends the caller too, see [`super::tie_children`].
+    pub(super) fn assign_current_process(&self) -> io::Result<()> {
+        // SAFETY: the Job handle is open; the pseudo handle of the current process is always valid
+        // and has all rights.
+        check(unsafe { AssignProcessToJobObject(self.raw(), GetCurrentProcess()) })
+    }
+
     /// For a child started with `CREATE_SUSPENDED` (design 2.1, process layer): puts it into the
     /// Job while it has not run any code, then resumes it ([`Process::resume_suspended`], which
     /// falls back to a Toolhelp thread snapshot). `process` pins the id, so the snapshot cannot
