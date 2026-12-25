@@ -34,7 +34,7 @@ pub(crate) struct Fixture {
 
 pub(crate) async fn git(dir: &Path, args: &[&str]) -> String {
     let out = crate::worktree::git(dir, args).await;
-    assert!(out.ok, "git {args:?}: {}", out.stderr);
+    assert!(out.ok, "git {args:?}: {out:?}");
     out.stdout.trim_end().to_string()
 }
 
