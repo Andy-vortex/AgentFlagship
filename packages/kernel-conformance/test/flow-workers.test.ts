@@ -69,6 +69,15 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     assert.equal(input.body.thread.id, thread.id);
     assert.equal(input.body.delivery, 'handed-over', 'with the process, which is not to say that it was read');
     await events.waitFor('PTY_DATA', e => e.threadId === thread.id && e.data.includes('[指挥官纠偏输入] 继续写'));
+    // One number is one line, sent twice at once and once more; the echo of a line of its own shows that nothing else came.
+    const again = { params: { id: thread.id }, body: { action: 'input', input: '只说一次', inputId: 'once-1' } };
+    const twice = [...await Promise.all([1, 2].map(() => kernel.api<any>('POST /api/threads/{id}/intervene', again))), await kernel.api<any>('POST /api/threads/{id}/intervene', again)];
+    assert.deepEqual(twice.map(r => [r.status, r.body.delivery]), Array(3).fill([200, 'handed-over']));
+    assert.deepEqual(twice.map(r => r.body.repeated ?? false).sort(), [false, true, true]);
+    await kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id: thread.id }, body: { action: 'input', input: '说完了' } });
+    await events.waitFor('PTY_DATA', e => e.threadId === thread.id && e.data.includes('[指挥官纠偏输入] 说完了'));
+    const told = events.events.filter(e => e.type === 'PTY_DATA' && e.data.includes('[指挥官纠偏输入] 只说一次'));
+    assert.equal(told.length, 1);
     const nothing = await kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id: thread.id }, body: { action: 'input' } });
     assert.deepEqual([nothing.status, nothing.body.code], [400, 'INVALID_INTERVENE']);
     await events.waitFor('PTY_DATA', e => e.threadId === thread.id && e.data.includes('stub-echo:继续写'), 30_000);

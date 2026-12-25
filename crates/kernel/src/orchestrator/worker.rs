@@ -87,6 +87,8 @@ pub struct Runtime {
     pub aborted_by_user: AtomicBool,
     pub abort: watch::Sender<bool>,
     pub paused: AtomicBool,
+    /// Held while a line is typed for the member (say.rs).
+    pub(super) lines: tokio::sync::Mutex<super::say::Lines>,
     log: StdMutex<String>,
 }
 
@@ -121,6 +123,7 @@ impl Runtime {
             aborted_by_user: AtomicBool::new(false),
             abort,
             paused: AtomicBool::new(false),
+            lines: Default::default(),
             log: StdMutex::new(String::new()),
         }
     }
@@ -525,6 +528,7 @@ where
         aborted_by_user: AtomicBool::new(false),
         abort: abort_tx,
         paused: AtomicBool::new(false),
+        lines: Default::default(),
         log: StdMutex::new(s(&thread, "logSnapshot").into()),
     });
     let registry = state.orchestrator.registry();

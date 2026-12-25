@@ -4186,6 +4186,9 @@ paths:
                   delivery:
                     description: "Only for action input: the member's process has the line. Not that it was read, let alone followed."
                     const: "handed-over"
+                  repeated:
+                    description: "Only with an inputId that was handed over before: nothing was typed this time."
+                    const: true
                 required:
                   - "ok"
                   - "thread"
@@ -4219,6 +4222,7 @@ paths:
                   - "THREAD_ENDED"
                   - "THREAD_NOT_RECEIVING"
                   - "THREAD_INPUT_UNCONFIRMED"
+                  - "THREAD_INPUT_TOO_LATE"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/uploads/{sessionId}/{filename}":
@@ -6549,6 +6553,10 @@ components:
             - "abort"
         input:
           type: "string"
+        inputId:
+          description: "For action input: the sender's number for this line. A worker is given a line of one number once, however often it is sent."
+          type: "string"
+          pattern: "^[A-Za-z0-9-]{1,64}$"
       required:
         - "action"
     LandedAssetRef:

@@ -48,6 +48,7 @@ pub mod review;
 pub mod route_sim;
 pub mod routing;
 pub mod runs;
+pub mod say;
 pub mod skill_use;
 pub mod stages;
 pub mod store;

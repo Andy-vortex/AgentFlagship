@@ -47,8 +47,8 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
             Ok(current(thread).await)
         }
         ("input", Some(text)) => {
-            type_to_member(state, &thread, rt.as_deref(), text).await?;
-            Ok(current(thread).await)
+            let line = super::say::Line { text, id: None, received: tokio::time::Instant::now() };
+            Ok(super::say::say(state, thread_id, line).await?.thread)
         }
         ("input", None) => Err(ApiError::bad_request("缺少要对成员说的内容 input", "INVALID_INTERVENE")),
         ("abort", _) => {
@@ -92,8 +92,14 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
 
 /// Types what the user says into the member's terminal. `Ok` means the member's process has it, not that it was
 /// read or followed. The line that shows it in the terminal comes after the write, so that a line nobody got
-/// is never shown as said.
-async fn type_to_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, text: &str) -> ApiResult<()> {
+/// is never shown as said. `in_time` is asked when the write is about to begin.
+pub(super) async fn type_to_member(
+    state: &Shared,
+    thread: &Value,
+    rt: Option<&Runtime>,
+    text: &str,
+    in_time: impl Fn() -> bool + Send + 'static,
+) -> ApiResult<()> {
     let ended = || Err(ApiError::conflict("成员已经结束，这条没有送到", Some("THREAD_ENDED")));
     let nobody = |why: &str| Err(ApiError::conflict(why, Some("THREAD_NOT_RECEIVING")));
     let Some(rt) = rt else {
@@ -105,7 +111,7 @@ async fn type_to_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, te
     }
     let (pty, id, line) = (state.pty.clone(), rt.thread_id.clone(), text.to_string());
     // On a blocking thread: a process that reads nothing can hold the write up.
-    let typed = tokio::task::spawn_blocking(move || pty.type_line(&id, &line)).await;
+    let typed = tokio::task::spawn_blocking(move || pty.type_line_if(&id, &line, &in_time)).await;
     match typed.map_err(|e| ApiError::internal(format!("typing for a member: {e}")))? {
         Typed::HandedOver => {
             rt.append(state, &format!("\r\n[指挥官纠偏输入] {text}\r\n"));
@@ -113,9 +119,10 @@ async fn type_to_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, te
         }
         Typed::LeftMeanwhile => {
             rt.append(state, &format!("\r\n[指挥官纠偏输入·未确认送到] {text}\r\n[成员随即结束了，不确定有没有读到上面这条]\r\n"));
-            Err(ApiError::conflict("成员随即结束了，不确定有没有读到这条", Some("THREAD_INPUT_UNCONFIRMED")))
+            Err(super::say::unconfirmed())
         }
         Typed::Ended => ended(),
+        Typed::TooLate => Err(super::say::too_late()),
         Typed::InputClosed => nobody("成员的输入通道已经关闭"),
         Typed::NoTerminal => nobody("成员现在没有能输入的进程（还没启动、正在收尾，或者用的是 API 模型）"),
     }
@@ -254,7 +261,7 @@ fn record_lifecycle_wait(state: &Shared, limit: Duration, waitable: usize, skipp
 fn record_lifecycle_wait(_state: &Shared, _limit: Duration, _waitable: usize, _skipped: usize, _entered_timeout: bool, _timed_out: bool) {}
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
@@ -475,7 +482,11 @@ mod tests {
     }
 
     /// A thread of a stored session with this status, and what is broadcast from now on.
-    async fn stored_thread(state: &Shared, tag: &str, status: &str) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+    pub(in crate::orchestrator) async fn stored_thread(
+        state: &Shared,
+        tag: &str,
+        status: &str,
+    ) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
         let tid = format!("t-{tag}-{}", crate::util::uuid_prefix(8));
         let (id, status, ws) = (tid.clone(), status.to_string(), state.workspace.clone());
         let session = crate::repo::NewSession {
@@ -495,7 +506,7 @@ mod tests {
         (tid, state.hub.tap_for_test())
     }
 
-    fn working(state: &Shared, tid: &str) -> Arc<Runtime> {
+    pub(in crate::orchestrator) fn working(state: &Shared, tid: &str) -> Arc<Runtime> {
         let rt = Arc::new(Runtime::test_runtime(tid, "s1"));
         state.orchestrator.registry().runtimes.lock().unwrap().insert(tid.into(), rt.clone());
         rt
@@ -515,7 +526,7 @@ mod tests {
 
     const STAYS: &str = "console.log('ready');process.stdin.resume();setInterval(()=>{},1000)";
 
-    fn node(tid: &str, script: &str) -> crate::pty::PtySpec {
+    pub(in crate::orchestrator) fn node(tid: &str, script: &str) -> crate::pty::PtySpec {
         crate::pty::PtySpec::new(tid, "s1", "node", vec!["-e".into(), script.into()], std::env::temp_dir())
     }
 
