@@ -12,6 +12,7 @@ import {
 import { renameOutlives } from '../store/sessionRename.ts';
 import { Dialog } from './Dialog';
 import { FormFailure } from './FormFailure';
+import { useRefusal } from './useRefusal';
 import { SessionTitleEditor, renameButtonId } from './ConversationHeader';
 
 const MEMORY_CATEGORY_META: Record<
@@ -72,17 +73,14 @@ export const HistoryDrawer: React.FC = () => {
 
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [compacting, setCompacting] = useState(false);
+  const { attempt, refusal } = useRefusal();
   const [memoryFormOpen, setMemoryFormOpen] = useState(false);
 
   const handleCompactCheckpoint = async () => {
     if (!activeSession || compacting) return;
     setCompacting(true);
-    try {
-      await apiClient.compactSession(activeSession.id);
-      setSummaryExpanded(true);
-    } finally {
-      setCompacting(false);
-    }
+    if (await attempt('compact', 'compactMemory', () => apiClient.compactSession(activeSession.id))) setSummaryExpanded(true);
+    setCompacting(false);
   };
   const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
   const [memoryText, setMemoryText] = useState('');
@@ -199,7 +197,7 @@ export const HistoryDrawer: React.FC = () => {
                 <Plus className="w-3 h-3" />
                 <span>新建</span>
               </button>
-              {createFailure && <FormFailure testId="session-create-error" headline={createFailure.headline} hint={createFailure.hint} className="w-full mt-1" />}
+              {createFailure && <FormFailure testId="session-create-error" detail={createFailure} headline={createFailure.headline} hint={createFailure.hint} className="w-full mt-1" />}
             </form>
 
             {/* 历史会话列表 */}
@@ -313,10 +311,10 @@ export const HistoryDrawer: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        disabled={compacting}
+                        aria-disabled={compacting}
                         onClick={() => void handleCompactCheckpoint()}
                         title="立即生成或刷新 5 段式结构化 Checkpoint 压缩摘要"
-                        className="h-6 px-1 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50 ao-btn"
+                        className="h-6 px-1 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 shrink-0 cursor-pointer aria-disabled:opacity-50 ao-btn"
                       >
                         {compacting ? (
                           <Loader2 className="w-2.5 h-2.5 animate-spin" />
@@ -326,6 +324,7 @@ export const HistoryDrawer: React.FC = () => {
                         <span>{compacting ? '压缩中' : '压缩检查点'}</span>
                       </button>
                     </div>
+                    {refusal('compact', '原来的摘要没有变。', 'm-2')}
                     {activeSession.rollingSummary && summaryExpanded && (
                       <div className="px-2 pb-2 pt-1 border-t border-ao-hairline text-ao-caption text-ao-secondary whitespace-pre-wrap leading-relaxed max-h-[220px] overflow-y-auto">
                         {activeSession.rollingSummary}
@@ -363,7 +362,7 @@ export const HistoryDrawer: React.FC = () => {
                       placeholder="输入跨会话长期有效的规范、偏好或避坑经验..."
                       className="w-full p-1 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary resize-none"
                     />
-                    {memoryFailure && <FormFailure testId="memory-save-error" headline={memoryFailure.headline} hint={`${memoryFailure.hint} 刚才写的内容还在。`} />}
+                    {memoryFailure && <FormFailure testId="memory-save-error" detail={memoryFailure} headline={memoryFailure.headline} hint={`${memoryFailure.hint} 刚才写的内容还在。`} />}
                     <div className="flex items-center justify-between gap-1 text-ao-caption">
                       <div className="flex items-center gap-1">
                         <select
@@ -421,8 +420,8 @@ export const HistoryDrawer: React.FC = () => {
                     {memories.map((mem) => {
                       const catMeta = MEMORY_CATEGORY_META[mem.category ?? 'experience'];
                       return (
+                        <React.Fragment key={mem.id}>
                         <div
-                          key={mem.id}
                           className={`group p-2 rounded-md bg-ao-canvas border flex items-start justify-between gap-2 ${
                             mem.pinned ? 'border-amber-500/35' : 'border-ao-hairline'
                           }`}
@@ -454,13 +453,13 @@ export const HistoryDrawer: React.FC = () => {
                               aria-label={mem.pinned ? '取消置顶记忆' : '置顶记忆'}
                               title={mem.pinned ? '取消置顶' : '置顶（优先注入全部会话）'}
                               onClick={() =>
-                                void upsertMemory({
+                                void attempt(`pin:${mem.id}`, 'pinMemory', () => upsertMemory({
                                   id: mem.id,
                                   workspacePath: mem.workspacePath,
                                   ruleSummary: mem.ruleSummary,
                                   category: mem.category,
                                   pinned: !mem.pinned,
-                                })
+                                }))
                               }
                               className={`p-1 cursor-pointer ${
                                 mem.pinned
@@ -482,7 +481,7 @@ export const HistoryDrawer: React.FC = () => {
                             <button
                               type="button"
                               aria-label="移除该记忆条目"
-                              onClick={() => void deleteMemory(mem.id)}
+                              onClick={() => void attempt(`delete:${mem.id}`, 'deleteMemory', () => deleteMemory(mem.id))}
                               title="移除该记忆条目"
                               className="p-1 text-ao-muted hover:text-red-500 cursor-pointer"
                             >
@@ -490,6 +489,9 @@ export const HistoryDrawer: React.FC = () => {
                             </button>
                           </div>
                         </div>
+                        {refusal(`delete:${mem.id}`, '这条记忆还在。')}
+                        {refusal(`pin:${mem.id}`, '这条记忆还是原来的样子。')}
+                        </React.Fragment>
                       );
                     })}
                   </div>

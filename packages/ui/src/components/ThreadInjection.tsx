@@ -1,16 +1,13 @@
 // What the user writes to a member at work, in the two places of the process pane (block HK1). The words stay in the field
 // until the kernel has taken them: refused, they are still there, with the reason next to them. While the answer is out
-// the field can be read, not written, and nothing is sent a second time; so what is cleared is exactly what was sent. Kept
-// per member and place, outside the components: another member, a closed form or a closed pane loses nothing.
-import React, { useRef } from 'react';
-import { create } from 'zustand';
-import type { UiError } from '../api/errors.ts';
-import { useOfficeStore } from '../store/useOfficeStore.ts';
+// the field can be read, not written; after a while the user may stop waiting, and in the end the field gives up by itself.
+// The rules, and what is kept: injectionDrafts.ts.
+import React, { useEffect, useRef } from 'react';
+import { CheckCircle2 } from 'lucide-react';
 import { FormFailure } from './FormFailure';
-
-interface Draft { text: string; sending: boolean; failure: UiError | null }
-const EMPTY: Draft = { text: '', sending: false, failure: null };
-const useDrafts = create<Record<string, Draft>>(() => ({}));
+import {
+  dismissNote, draftAt, quoted, sendInjection, showInjection, stopWaiting, unsureWords, useInjectionDrafts, writeInjection, type Note,
+} from './injectionDrafts.ts';
 
 interface Props {
   threadId: string;
@@ -23,44 +20,79 @@ interface Props {
   onSent?: () => void;
 }
 
+const arrivedText = (text: string) => `刚才那条${quoted(text)}已经交到成员手里了，不用重发。`;
+const SMALL = 'h-6 px-2 rounded-md text-ao-caption text-ao-primary ao-btn cursor-pointer';
+
 export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder, className, inputClassName, buttonClassName, focusOnOpen, onSent }) => {
   const key = `${place}:${threadId}`;
-  const { text, sending, failure } = useDrafts((s) => s[key] ?? EMPTY);
-  const change = (to: Partial<Draft>) => useDrafts.setState((s) => ({ [key]: { ...(s[key] ?? EMPTY), ...to } }));
-  const form = useRef<HTMLFormElement>(null);
+  const { text, sending, slow, note, earlier, said } = useInjectionDrafts((s) => draftAt(s, key));
+  const input = useRef<HTMLInputElement>(null);
   const testId = place === 'quick' ? 'terminal-quick-inject' : 'thread-intervene';
+  const sent = useRef(onSent);
+  useEffect(() => { sent.current = onSent; });
+  const notes = useRef<HTMLDivElement>(null);
+  useEffect(() => showInjection(key, {
+    sent: () => sent.current?.(),
+    // An answer or the end of the wait takes the buttons above the field away: whoever is on one goes on in the field.
+    before: () => { if (notes.current?.contains(document.activeElement)) input.current?.focus(); },
+  }), [key]);
+  const waiting = !!sending && slow;
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const now = useDrafts.getState()[key] ?? EMPTY;
-    const input = now.text.trim();
-    if (!input || now.sending) return;
-    change({ sending: true, failure: null });
-    const taken = await useOfficeStore.getState().interveneThread(threadId, { action: 'input', input }, (why) => {
-      change({ failure: why });
-      // Nobody sees it here any more: the bar under the top bar says it.
-      return !!form.current;
-    });
-    change(taken ? EMPTY : { sending: false });
-    if (taken && form.current) onSent?.();
+  /** For the buttons that go away when they are pressed: the focus goes to the field. */
+  const thenField = (run: () => void) => () => { input.current?.focus(); run(); };
+
+  const notice = (which: 'note' | 'earlier', of: Note) => {
+    const seen = <button type="button" data-testid={`${testId}-${which}-dismiss`} onClick={thenField(() => dismissNote(key, which))} className={SMALL}>知道了</button>;
+    if (of.kind === 'arrived') return (
+      <div key={which} data-testid={`${testId}-arrived`} className="px-3 py-2 rounded-md border border-ao-hairline flex items-start gap-2 text-left">
+        <CheckCircle2 className="mt-0.5 w-3.5 h-3.5 shrink-0 text-ao-secondary" aria-hidden="true" />
+        <p className="min-w-0 flex-1 text-ao-body text-ao-primary break-words">{arrivedText(of.text)}</p>
+        {seen}
+      </div>
+    );
+    if (of.kind === 'unsure') return (
+      <FormFailure key={`${which}${said}`} kind="changed" testId={`${testId}-unsure`} {...unsureWords(of)} detail={of.error}>
+        <div className="flex flex-wrap gap-2">
+          {text.trim() === of.text && !sending && (
+            <button type="button" data-testid={`${testId}-again`} onClick={thenField(() => void sendInjection(key, threadId, true))} className={SMALL}>再发一次</button>
+          )}
+          {seen}
+        </div>
+      </FormFailure>
+    );
+    const kept = text.trim() === of.text ? '写的内容还在。' : '';
+    return of.late
+      ? <FormFailure key={`${which}${said}`} testId={`${testId}-late`} headline={`刚才那条${quoted(of.text)}没有送到。${of.error.headline}`} hint={`${of.error.hint}${kept}`} detail={of.error} />
+      : <FormFailure key={`${which}${said}`} testId={`${testId}-error`} headline={of.error.headline} hint={`${of.error.hint}${kept}`} detail={of.error} />;
   };
 
+  const arrived = [note, earlier].find((n) => n?.kind === 'arrived');
   return (
-    <form ref={form} data-testid={`${testId}-form`} aria-busy={sending} onSubmit={submit} className={className}>
-      {failure && <FormFailure testId={`${testId}-error`} headline={failure.headline} hint={`${failure.hint}写的内容还在。`} />}
+    <form data-testid={`${testId}-form`} aria-busy={!!sending} onSubmit={(e) => { e.preventDefault(); void sendInjection(key, threadId); }} className={className}>
+      <div ref={notes} className="contents">
+      {earlier && notice('earlier', earlier)}
+      {note && notice('note', note)}
+      <div className={waiting ? 'flex items-center gap-2' : 'sr-only'}>
+        <p role="status" data-testid={`${testId}-status`} className="min-w-0 flex-1 text-ao-caption text-ao-secondary">
+          {waiting ? '已经发出，还在等本地服务回音…' : sending ? '正在发送…' : arrived ? arrivedText(arrived.text) : ''}
+        </p>
+        {waiting && <button type="button" data-testid={`${testId}-stop`} onClick={thenField(() => stopWaiting(key))} className={`${SMALL} shrink-0`}>取消等待</button>}
+      </div>
+      </div>
       <div className="flex items-center gap-2">
         <input
+          ref={input}
           type="text"
           data-testid={`${testId}-input`}
           value={text}
-          readOnly={sending}
-          onChange={(e) => change({ text: e.target.value })}
+          readOnly={!!sending}
+          onChange={(e) => writeInjection(key, e.target.value)}
           placeholder={placeholder}
           className={`flex-1 min-w-0 px-2 rounded-md bg-ao-canvas border outline-none text-ao-primary ${inputClassName}`}
           autoFocus={focusOnOpen}
         />
         {/* Not disabled while it sends: that would take the focus from under who pressed it. */}
-        <button type="submit" data-testid={`${testId}-submit`} disabled={!text.trim()} aria-disabled={sending || undefined} className={`rounded-md border text-ao-caption font-medium disabled:opacity-40 cursor-pointer shrink-0 ${buttonClassName}`}>
+        <button type="submit" data-testid={`${testId}-submit`} disabled={!text.trim()} aria-disabled={!!sending || undefined} className={`rounded-md border text-ao-caption font-medium disabled:opacity-40 cursor-pointer shrink-0 ${buttonClassName}`}>
           {sending ? '发送中…' : '注入'}
         </button>
       </div>

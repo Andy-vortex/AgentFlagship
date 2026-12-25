@@ -225,7 +225,7 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
             restored={restored} onRestore={rule => setRestored(list => toggled(list, rule))} />
         )}
         {step === 'report' && !report && !busy && <p className="text-ao-body text-ao-muted">没有上次的导入记录，点「重新读取文件夹」会再读一次。</p>}
-        {failure && <FormFailure testId="local-folder-error" headline={`${failure.reason}。`} hint={failure.hint} />}
+        {failure && <FormFailure testId="local-folder-error" detail={failure} headline={`${failure.reason}。`} hint={failure.hint} />}
       </div>
       <footer className="px-4 py-3 border-t border-ao-hairline flex flex-wrap items-center justify-end gap-2">
         {/* What says no comes first: the Tab key passes it on the way to anything that agrees. */}

@@ -184,7 +184,7 @@ const WorldNameForm: React.FC<{ current: string }> = ({ current }) => {
           </button>
         </div>
       ) : null}
-      {feedback?.kind === 'error' && <FormFailure testId="world-name-error" headline={feedback.headline} hint={feedback.hint} />}
+      {feedback?.kind === 'error' && <FormFailure testId="world-name-error" detail={feedback} headline={feedback.headline} hint={feedback.hint} />}
       <span role="status" aria-live="polite" data-testid="world-name-status" className="sr-only">
         {saving ? '正在保存办公室名字' : feedback?.kind === 'saved' ? feedback.text : ''}
       </span>

@@ -1,0 +1,492 @@
+// Block HK1-R3. (1) A line to a member whose answer does not come: the field is given back after a set time or when the
+// user stops waiting, the same line never goes out twice without being asked for, and an answer that comes late is told as
+// what it is. (2) Wherever the page says 「展开详情」 the original text can be unfolded and copied right there. (3) What is
+// deleted or imported at a press says so beside the button when it was not. Real components on the small page of
+// fixtures/miniPage.ts; the kernel is a stand-in for fetch; the clock of the injection is wound by hand.
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, afterEach, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import React from 'react';
+import { User, openMiniPage, scrolledTo, settle, type PageElement } from './fixtures/miniPage.ts';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
+});
+const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
+const vite = await createServer({
+  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
+  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
+});
+const load = (path: string) => vite.ssrLoadModule(path);
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
+const { window, document } = openMiniPage();
+Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
+Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } });
+class Observer { observe() {} unobserve() {} disconnect() {} }
+Object.assign(globalThis, { ResizeObserver: Observer, MutationObserver: Observer, IntersectionObserver: Observer });
+let copied = '';
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'node', platform: 'node', language: 'zh-CN', clipboard: { writeText: async (text: string) => { copied = text; } } } });
+const { createRoot } = await import('react-dom/client');
+await load('/src/components/heldKeys.ts');
+const { setKernelSession } = await load('/src/api/session.ts');
+setKernelSession('A'.repeat(43));
+const { REPORT_HINT, kernelHttpError, describeFailure } = await load('/src/api/errors.ts');
+const { ANSWER_LIMIT_MS, SLOW_AFTER_MS, injectionClock, useInjectionDrafts } = await load('/src/components/injectionDrafts.ts');
+const { ThreadInjection } = await load('/src/components/ThreadInjection.tsx');
+const { HistoryDrawer } = await load('/src/components/HistoryDrawer.tsx');
+const { SettingsModal } = await load('/src/components/SettingsModal.tsx');
+const { LocalRelaysTab } = await load('/src/components/LocalRelaysTab.tsx');
+const { DispatchLogsTab } = await load('/src/components/DispatchLogsTab.tsx');
+const { ErrorBanner } = await load('/src/components/ErrorBanner.tsx');
+const { WorldSettingsTab } = await load('/src/components/world/WorldSettingsTab.tsx');
+const { MemberProfilePanel } = await load('/src/components/world/MemberProfilePanel.tsx');
+const { HabitEditor } = await load('/src/office3d/ui/HabitEditor.tsx');
+const { OrgSettingsTab } = await load('/src/components/org/OrgSettingsTab.tsx');
+const { createHttpOrgAdapter, setOrgAdapter } = await load('/src/org/api.ts');
+const { createFakeOrg } = await load('/src/org/fakeServer.ts');
+setOrgAdapter(createHttpOrgAdapter(createFakeOrg({ mode: 'demo' }).fetch, true));
+const { useOrgStore } = await load('/src/org/store.ts');
+const { useWorldStore } = await load('/src/world/store.ts');
+const { createHttpWorldAdapter, setWorldAdapter } = await load('/src/world/api.ts');
+const { createFixtureWorld } = await load('/src/world/fixture.ts');
+
+// ---- the clock of the injection
+let clock = 0;
+let alarms: { at: number; run: () => void }[] = [];
+injectionClock.after = (ms: number, run: () => void) => { const alarm = { at: clock + ms, run }; alarms.push(alarm); return alarm; };
+injectionClock.cancel = (timer: unknown) => { alarms = alarms.filter((a) => a !== timer); };
+async function pass(ms: number) {
+  clock += ms;
+  for (const alarm of [...alarms].sort((a, b) => a.at - b.at)) if (alarm.at <= clock && alarms.includes(alarm)) { injectionClock.cancel(alarm); alarm.run(); }
+  await turn();
+}
+
+// ---- the kernel
+type Reply = { status: number; body?: unknown } | 'broken' | 'done';
+const session = { id: 's', title: '对话', workspacePath: '/w', supervisorAgentId: 'claude', requirePlanApproval: true, createdAt: 1, updatedAt: 1, status: 'IDLE', rollingSummary: '摘要' };
+const provider = { id: 'p1', name: '某家', type: 'openai-compatible', baseUrl: 'https://example.invalid/v1', models: ['m1'], selectedModel: 'm1', hasApiKey: true };
+const member = { id: 'c1', name: 'reviewer', displayName: '审查官', providerId: 'p1', modelId: 'm1' };
+const skill = { id: 'k1', filename: 'a.md', name: '规范', description: '', triggers: [], content: '正文', enabled: true, updatedAt: 1 };
+const memory = { id: 'm1', workspacePath: '/w', ruleSummary: '先写测试', category: 'preference', pinned: false, createdAt: 1, updatedAt: 1 };
+const relay = { id: 'r1', kind: 'magpie', name: 'Magpie', online: true, installed: true, baseUrl: 'http://127.0.0.1:1', summary: '', boundClis: [], channels: [], models: [{ modelId: 'big', tier: 'free' }] };
+const relays = { relays: [relay], cliBindings: [{ agentId: 'codex', agentName: 'Codex', currentModel: '', baseUrl: '' }], scannedAt: 1 };
+const { routingPolicy: policy, routingPool: pool } = useOfficeStore.getState();
+let reply: Reply = 'done';
+let listsFail = false;
+let sent: string[] = [];
+let held: ((reply: Reply) => void)[] | null = null;
+function read(path: string): unknown {
+  if (path.startsWith('/api/skills')) return [skill];
+  if (path.startsWith('/api/providers')) return { providers: [provider], customAgents: [member] };
+  if (path.startsWith('/api/local-relays')) return relays;
+  if (path.startsWith('/api/agents')) return { agents: [], cliStore: [] };
+  if (path.includes('/efficiency') || path.includes('token')) return null;
+  if (path.includes('/dispatch-logs')) return { logs: [{ id: 'l1', sessionId: 's', taskTitle: '任务', workerAgentName: 'codex', supervisorName: '主控', modelId: 'm', dispatchedPrompt: '做', isDirectMention: false, prerequisiteSkills: [], timestamp: 1 }], };
+  if (path.endsWith('/enabled-skills')) return { skills: [] };
+  if (path.startsWith('/api/routing-policy')) return { policy, pool, logs: [] };
+  if (path.startsWith('/api/memories')) return { memory, memories: [memory] };
+  if (path.startsWith('/api/external-sources')) return { sources: [] };
+  if (path.startsWith('/api/sessions')) return { session, messages: [], threads: [], memories: [], attachments: [] };
+  return {};
+}
+const world = createFixtureWorld({ seed: false, agents: ['a'], now: () => 1000 });
+Object.assign(globalThis, {
+  fetch: async (path: string, init: RequestInit = {}) => {
+    const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+    if ((init.method ?? 'GET') === 'GET') {
+      if (listsFail) return json({ error: 'boom' }, 500);
+      return path.startsWith('/api/world') ? world.fetch(path, init) : json(read(path));
+    }
+    if (path.startsWith('/api/agents/scan')) return json(read('/api/agents'));
+    sent.push(`${init.method} ${path} ${String(init.body ?? '')}`);
+    const now = held ? await new Promise<Reply>((done) => held!.push(done)) : reply;
+    if (now === 'broken') throw new TypeError('Failed to fetch');
+    if (now === 'done') return json({ ok: true, ...(init.method !== 'DELETE' && (read(path) as object)) });
+    return json(now.body ?? { error: 'boom' }, now.status);
+  },
+});
+
+// ---- the page
+const container = document.createElement('div');
+document.body.appendChild(container);
+const app = createRoot(container as unknown as Element);
+const turn = async () => { for (let n = 0; n < 8; n++) await new Promise((done) => setImmediate(done)); };
+const user = new User(turn);
+const h = React.createElement;
+let opened = 0;
+const get = (selector: string): PageElement => { const el = document.querySelector(selector); assert.equal(!!el, true, selector); return el!; };
+const tid = (id: string) => get(`[data-testid="${id}"]`);
+const none = (id: string, why = id) => assert.equal(document.querySelector(`[data-testid="${id}"]`) === null, true, why);
+const button = (words: string) => { const el = document.body.querySelectorAll('button').find((b) => b.textContent.trim() === words); assert.equal(!!el, true, words); return el!; };
+const focused = (el: PageElement, why: string) => assert.equal(document.activeElement === el, true, why);
+async function show(page: React.ReactElement) {
+  useOfficeStore.setState({ agents: [] });
+  app.render(h(React.Fragment, { key: opened++ }, page));
+  await settle();
+  sent = [];
+}
+useOfficeStore.setState({ activeSession: session, workspacePath: '/w', agents: [], wsStatus: 'connected', bootstrapped: true, sessions: [session] });
+after(async () => { app.unmount(); await settle(); await vite.close(); });
+afterEach(async () => {
+  for (const key of ['Enter', ' ']) await user.up(key);
+  held?.splice(0).forEach((go) => go('done'));
+  held = null; reply = 'done'; listsFail = false; alarms = [];
+  await settle();
+  app.render(null);
+  await settle();
+  useInjectionDrafts.setState(useInjectionDrafts.getInitialState(), true);
+  useOfficeStore.setState({ errorBanner: null, errorDetail: null, settingsModalOpen: false, historyDrawerOpen: false });
+});
+
+// ---- (1) a line to a member
+const ID = 'thread-intervene';
+let taken = 0;
+const form = () => h(ThreadInjection, { threadId: 't1', place: 'intervene', placeholder: '', className: '', inputClassName: '', buttonClassName: '', onSent: () => { taken += 1; } });
+const field = () => tid(`${ID}-input`);
+const state = () => [field().value, field().hasAttribute('readonly')];
+/** Sent, and no answer yet. */
+async function waitingFor(text: string) {
+  held ??= [];
+  await user.write(field(), text);
+  field().focus();
+  await user.tap('Enter');
+}
+async function answer(nth: number, with_: Reply) { held!.splice(nth, 1)[0](with_); await turn(); await turn(); }
+const UNSURE = /^没等到回音，「改一下」可能已经送到先看终端里有没有出现，再决定要不要重发。/;
+
+test('no answer: after the set time the field can be written in again, with the words in it, and nothing is sent again', async () => {
+  taken = 0;
+  assert.equal(ANSWER_LIMIT_MS, 15_000);
+  await show(form());
+  await waitingFor('改一下');
+  assert.deepEqual([...state(), tid(`${ID}-status`).textContent], ['改一下', true, '正在发送…']);
+  none(`${ID}-stop`, 'nothing to stop before it is slow');
+  await pass(SLOW_AFTER_MS);
+  assert.equal(tid(`${ID}-status`).textContent, '已经发出，还在等本地服务回音…');
+  await pass(ANSWER_LIMIT_MS - SLOW_AFTER_MS - 1);
+  assert.deepEqual(state(), ['改一下', true], 'not a moment earlier');
+  await pass(1);
+  assert.deepEqual(state(), ['改一下', false]);
+  focused(field(), 'the focus stays in the field');
+  assert.match(tid(`${ID}-unsure`).textContent, UNSURE);
+  assert.equal(tid(`${ID}-unsure`).getAttribute('role'), 'alert');
+  await pass(10 * ANSWER_LIMIT_MS);
+  assert.deepEqual([sent.length, taken], [1, 0], 'never by itself');
+
+  // The same words by Enter or the button: told again, not sent. Only 「再发一次」 does, once.
+  const said = scrolledTo.length;
+  await user.tap('Enter');
+  await user.mouse(tid(`${ID}-submit`));
+  await user.write(field(), ' 改一下 ');
+  await user.tap('Enter');
+  assert.equal(sent.length, 1);
+  assert.equal(scrolledTo.length > said, true, 'said again');
+  await user.mouse(tid(`${ID}-again`));
+  assert.equal(sent.length, 2);
+  focused(field(), 'its button is gone');
+  await user.tap('Enter');
+  assert.equal(sent.length, 2, 'on its way');
+  await answer(1, 'done');
+  assert.deepEqual([...state(), taken], ['', false, 1]);
+});
+
+test('the user may stop waiting; other words go out, and the first ones stay guarded', async () => {
+  await show(form());
+  await waitingFor('改一下');
+  await pass(SLOW_AFTER_MS);
+  await user.mouse(tid(`${ID}-stop`));
+  assert.deepEqual(state(), ['改一下', false]);
+  focused(field(), 'the button is gone, the focus is in the field');
+  assert.match(tid(`${ID}-unsure`).textContent, UNSURE);
+  assert.equal(sent.length, 1);
+  await waitingFor('先写测试');
+  assert.equal(sent.length, 2);
+  await answer(1, 'done');
+  assert.deepEqual(state(), ['', false]);
+  await user.write(field(), '改一下');
+  await user.tap('Enter');
+  assert.equal(sent.length, 2, 'the first line may still have arrived');
+  assert.match(tid(`${ID}-unsure`).textContent, UNSURE);
+});
+
+test('an answer that comes late: taken, it says so and leaves what was written since alone', async () => {
+  taken = 0;
+  await show(form());
+  await waitingFor('改一下');
+  await pass(ANSWER_LIMIT_MS);
+  await user.write(field(), '新写的');
+  await answer(0, 'done');
+  assert.deepEqual([...state(), taken], ['新写的', false, 0]);
+  none(`${ID}-unsure`);
+  assert.match(tid(`${ID}-arrived`).textContent, /刚才那条「改一下」已经交到成员手里了，不用重发。/);
+  assert.match(tid(`${ID}-status`).textContent, /已经交到成员手里/, 'read out too');
+
+  // Still the words that were sent: they are done with.
+  await waitingFor('改一下');
+  await pass(ANSWER_LIMIT_MS);
+  await answer(0, 'done');
+  assert.deepEqual(state(), ['', false]);
+
+  // While another line is on its way, that one is not touched.
+  await waitingFor('改一下');
+  await pass(ANSWER_LIMIT_MS);
+  await waitingFor('第二条');
+  await answer(0, 'done');
+  assert.deepEqual(state(), ['第二条', true]);
+  assert.match(tid(`${ID}-arrived`).textContent, /「改一下」/);
+  await answer(0, { status: 500 });
+  assert.deepEqual(state(), ['第二条', false]);
+  assert.match(tid(`${ID}-error`).textContent, /^发送纠偏说明失败：/);
+  assert.match(tid(`${ID}-arrived`).textContent, /「改一下」/, 'both are told');
+});
+
+test('an answer that comes late: refused, it says that it did not arrive, and the words may go out again', async () => {
+  await show(form());
+  await waitingFor('改一下');
+  await pass(ANSWER_LIMIT_MS);
+  await answer(0, { status: 409, body: { error: '成员已经结束，这条没有送到', code: 'THREAD_ENDED' } });
+  assert.match(tid(`${ID}-late`).textContent, /^刚才那条「改一下」没有送到。发送纠偏说明失败：成员已经结束，这条没有送到.*重新规划.*写的内容还在。$/);
+  assert.deepEqual(state(), ['改一下', false]);
+  field().focus();
+  await user.tap('Enter');
+  assert.equal(sent.length, 2);
+});
+
+test('a member that has ended, one that cannot listen, and one nobody can be sure about', async () => {
+  await show(form());
+  for (const [code, error, words] of [
+    ['THREAD_ENDED', '成员已经结束，这条没有送到', /成员已经结束，这条没有送到.*重新规划/],
+    ['THREAD_NOT_RECEIVING', '成员还没有开始这个任务', /这条没有送到：成员还没有开始这个任务/],
+  ] as const) {
+    reply = { status: 409, body: { error, code } };
+    await user.write(field(), '改一下');
+    sent = [];
+    await user.tap('Enter');
+    assert.match(tid(`${ID}-error`).textContent, words);
+    assert.match(tid(`${ID}-error`).textContent, /写的内容还在。$/);
+    assert.deepEqual(state(), ['改一下', false]);
+    focused(field(), code);
+    await user.tap('Enter');
+    assert.equal(sent.length, 2, 'it did not arrive: nothing stands in the way');
+  }
+  for (const unsure of [{ status: 409, body: { error: '成员随即结束了', code: 'THREAD_INPUT_UNCONFIRMED' } }, 'broken'] as const) {
+    reply = unsure;
+    await user.write(field(), `改一下${typeof unsure}`);
+    sent = [];
+    await user.tap('Enter');
+    none(`${ID}-error`, 'never called a failure');
+    assert.match(tid(`${ID}-unsure`).textContent, unsure === 'broken' ? /可能已经送到/ : /不确定有没有读到/);
+    await user.tap('Enter');
+    assert.equal(sent.length, 1);
+  }
+});
+
+test('nobody looks at the field any more: the bar says that no answer came', async () => {
+  await show(form());
+  await waitingFor('改一下');
+  app.render(null);
+  await settle();
+  await pass(ANSWER_LIMIT_MS);
+  assert.equal(useOfficeStore.getState().errorBanner, '没等到回音，「改一下」可能已经送到');
+  await show(form());
+  assert.deepEqual(state(), ['改一下', false]);
+  assert.match(tid(`${ID}-unsure`).textContent, UNSURE);
+});
+
+// ---- (2) 「展开详情」
+test('「展开详情」 stands in one place of the source, and only where the original text can be unfolded', () => {
+  const files: string[] = [];
+  const walk = (dir: string) => { for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) walk(join(dir, e.name)); else if (/\.tsx?$/.test(e.name)) files.push(join(dir, e.name)); };
+  walk(join(root, 'src'));
+  const name = (file: string) => file.slice(root.length).replaceAll('\\', '/');
+  const code = new Map(files.map((f) => [name(f), readFileSync(f, 'utf8')]));
+  const at = (words: string) => [...code].filter(([, text]) => text.includes(words)).map(([f]) => f).sort();
+  assert.deepEqual(at('展开详情'), ['src/api/errors.ts']);
+  assert.equal(code.get('src/api/errors.ts')!.split('展开详情').length, 2, 'once');
+  assert.deepEqual(at('REPORT_HINT'), ['src/api/errors.ts', 'src/components/ErrorBanner.tsx', 'src/components/FormFailure.tsx']);
+  // Whoever says a failure of ours in FormFailure hands the failure on, so that it can be unfolded.
+  for (const [file, text] of code) for (const [tag] of text.matchAll(/<FormFailure\b[^]*?(?:\/>|>\n)/g)) {
+    if (/kind="changed" testId="(member-profile-conflict|world-name-conflict)"/.test(tag) || /testId="routing-/.test(tag)) continue;
+    assert.match(tag, /\bdetail=\{/, `${file}: ${tag}`);
+  }
+});
+
+/** After a 500: asks for the original text, shows it and copies it, and none of that sends a form. */
+async function unfolds(place: string) {
+  assert.equal(document.body.textContent.includes(REPORT_HINT), true, `${place} asks for it`);
+  none('failure-detail');
+  const before = sent.length;
+  await user.mouse(tid('failure-detail-toggle'));
+  assert.match(tid('failure-detail').textContent, /HTTP 500/, place);
+  copied = '';
+  await user.mouse(tid('failure-detail-copy'));
+  assert.match(copied, /失败：[^]*HTTP 500/, place);
+  assert.equal(tid('failure-detail-copy').textContent, '已复制');
+  await user.mouse(tid('failure-detail-toggle'));
+  none('failure-detail');
+  assert.equal(sent.length, before, `${place}: nothing was sent`);
+}
+const settings = (tab: string) => { useOfficeStore.setState({ settingsModalOpen: true, settingsTab: tab, skills: [skill], providers: [provider], customAgents: [member] }); return h(SettingsModal); };
+const drawer = () => { useOfficeStore.setState({ historyDrawerOpen: true, sessions: [session], memories: [memory] }); return h(HistoryDrawer); };
+async function worldReady() {
+  useWorldStore.getState().reset();
+  setWorldAdapter({ ...createHttpWorldAdapter(fetch), subscribe: world.subscribe });
+  await useWorldStore.getState().load();
+}
+
+test('every form that is refused with a 500 can show and copy the original text', async () => {
+  await worldReady();
+  const enter = async (placeholder: string, text: string) => { const el = get(`[placeholder="${placeholder}"]`); await user.write(el, text); return el; };
+  const places: [string, () => React.ReactElement, () => Promise<unknown>][] = [
+    ['新建会话', drawer, async () => { await enter('输入新会话名称（可选）', '新的'); await user.tap('Enter'); }],
+    ['记忆', drawer, async () => { await user.mouse(button('新增')); await enter('输入跨会话长期有效的规范、偏好或避坑经验...', '写'); await user.mouse(button('保存')); }],
+    ['技能', () => settings('skills'), async () => { await user.mouse(button('编辑规范库')); await enter('例如：架构规范 / 单测验收', '新规范'); await user.tap('Enter'); }],
+    ['服务商', () => settings('providers'), async () => { await user.mouse(button('自定义添加')); await enter('例如：DeepSeek / OpenRouter', '新的一家'); await user.tap('Enter'); }],
+    ['虚拟成员', () => settings('providers'), async () => { await user.mouse(button('新建成员')); await enter('例如：架构审查官', '甲'); await enter('architect', 'jia'); await user.tap('Enter'); }],
+    ['办公室名字', () => h(WorldSettingsTab), async () => { await user.write(tid('world-name-input'), '新名字'); await user.tap('Enter'); }],
+    ['成员资料', () => h(MemberProfilePanel, { agentId: 'a', onClose() {} }), async () => { await user.write(tid('profile-catchphrase'), '稳了'); await user.tap('Enter'); }],
+    ['小习惯', () => h(HabitEditor, { memberId: 'a' }), async () => { await user.mouse(tid('habit-edit')); await user.write(tid('habit-text'), '爱喝茶'); await user.tap('Enter'); }],
+    ['注入', form, async () => { await user.write(field(), '改一下'); await user.tap('Enter'); }],
+  ];
+  for (const [place, page, act] of places) {
+    await show(page());
+    reply = { status: 500 };
+    await act();
+    await settle();
+    await unfolds(place);
+    reply = 'done';
+  }
+  // The organisation has a kernel of its own.
+  const org = createFakeOrg({ mode: 'demo' });
+  useOrgStore.getState().reset();
+  setOrgAdapter(createHttpOrgAdapter((path: string, init: RequestInit = {}) => ((init.method ?? 'GET') === 'GET' ? org.fetch(path, init) : fetch(path, init)), true));
+  await show(h(OrgSettingsTab));
+  reply = { status: 500 };
+  await user.write(tid('org-department-name'), '测试部');
+  await user.tap('Enter');
+  tid('org-save').focus();
+  await user.tap('Enter');
+  await settle();
+  focused(tid('org-save'), 'the button keeps the focus');
+  assert.equal(tid('org-save').hasAttribute('disabled'), false);
+  await unfolds('组织架构');
+  // And the bar under the top bar.
+  const failure = describeFailure('stopAll', kernelHttpError(500, { error: 'boom' }, ''));
+  useOfficeStore.setState({ errorBanner: failure.headline, errorDetail: failure });
+  await show(h(ErrorBanner));
+  assert.match(tid('error-banner-hint').textContent, /展开详情/);
+  await user.mouse(tid('error-banner-toggle'));
+  assert.match(tid('error-banner-detail').textContent, /HTTP 500/);
+});
+
+// ---- (3) done at a press, without a form
+interface Press { name: string; page: () => React.ReactElement; before?: () => Promise<unknown>; at: () => PageElement; what: RegExp; kept: RegExp; act?: () => Promise<unknown> }
+const label = (words: string) => () => get(`[aria-label="${words}"]`);
+const editSkills = () => user.mouse(button('编辑规范库'));
+const pickFile = async () => {
+  const input = get('[type="file"]');
+  const props = Object.entries(input).find(([key]) => key.startsWith('__reactProps'))![1] as { onChange(e: object): void };
+  props.onChange({ target: { files: [new File(['# 规范'], 'b.md')], value: '' } });
+  await settle();
+};
+const PRESSES: Press[] = [
+  { name: '删除服务商', page: () => settings('providers'), at: label('删除服务商 某家'), what: /^删除服务商/, kept: /这个服务商还在/ },
+  { name: '删除虚拟成员', page: () => settings('providers'), at: label('删除成员 审查官'), what: /^删除虚拟成员/, kept: /这位成员还在/ },
+  { name: '导入技能', page: () => settings('skills'), before: editSkills, at: () => button('导入'), what: /^导入技能/, kept: /没有导入任何技能/, act: pickFile },
+  { name: '删除技能', page: () => settings('skills'), before: editSkills, at: () => button('删除技能'), what: /^删除技能/, kept: /这个技能还在/ },
+  { name: '禁用技能', page: () => settings('skills'), before: editSkills, at: label('禁用技能 规范'), what: /^开关技能/, kept: /还是启用的/ },
+  { name: '删除记忆', page: drawer, at: label('移除该记忆条目'), what: /^删除记忆/, kept: /这条记忆还在/ },
+  { name: '置顶记忆', page: drawer, at: label('置顶记忆'), what: /^改置顶/, kept: /还是原来的样子/ },
+  { name: '压缩检查点', page: drawer, at: () => button('压缩检查点'), what: /^整理对话要点/, kept: /原来的摘要没有变/ },
+  { name: '清空派工记录', page: () => h(DispatchLogsTab), at: () => button('清空记录'), what: /^清空派工记录/, kept: /记录都还在/ },
+  { name: '导入中转', page: () => h(LocalRelaysTab), at: () => tid('relay-import-btn-r1'), what: /^导入本地中转/, kept: /都没有变/ },
+  { name: '指派模型', page: () => h(LocalRelaysTab), at: () => button('指派给 codex'), what: /^改接入方式/, kept: /还是原来的接入方式/ },
+];
+for (const p of PRESSES) test(`${p.name}: refused, it says so beside the button, and the focus stays on it`, async () => {
+  for (const status of [500, 409, 404, 'broken'] as const) {
+    await show(p.page());
+    await p.before?.();
+    reply = status === 'broken' ? 'broken' : { status };
+    held = [];
+    p.at().focus();
+    if (p.act) await p.act(); else { await user.tap('Enter'); await user.tap('Enter'); }
+    assert.equal(sent.length, 1, `${status}: once, ${sent.join('\n')}`);
+    held.splice(0).forEach((go) => go(reply));
+    held = null;
+    await settle();
+    const told = tid('refusal');
+    assert.equal(told.getAttribute('role'), 'alert');
+    assert.equal(told.querySelectorAll('svg').length, 1, 'and with a sign');
+    assert.equal(scrolledTo.at(-1) === told, true, 'moved into sight');
+    assert.match(told.textContent, p.what);
+    if (status === 'broken') {
+      assert.doesNotMatch(told.textContent, /失败|还在|没有变/, 'nobody knows');
+      assert.match(told.textContent, /没有等到结果.*可能已经做完了/);
+    } else {
+      assert.match(told.textContent, /失败：.+[。]/);
+      if (status === 404) assert.doesNotMatch(told.textContent, p.kept, 'it is not there any more');
+      else assert.match(told.textContent, p.kept);
+    }
+    focused(p.at(), 'the focus stays');
+    assert.equal(p.at().hasAttribute('disabled'), false);
+    assert.equal(useOfficeStore.getState().errorBanner, null, 'said once');
+    // Done after all, the notice goes away.
+    if (status !== 500 || p.act) continue;
+    reply = 'done';
+    await user.tap('Enter');
+    await settle();
+    none('refusal');
+  }
+});
+
+test('what was deleted is not reported as still there because the list could not be read again', async () => {
+  await show(settings('providers'));
+  listsFail = true;
+  await user.mouse(label('删除服务商 某家')());
+  await settle();
+  none('refusal');
+  assert.deepEqual(useOfficeStore.getState().providers, []);
+  await user.mouse(label('删除成员 审查官')());
+  await settle();
+  none('refusal');
+  assert.deepEqual(useOfficeStore.getState().customAgents, []);
+});
+
+test('a provider that was not deleted keeps its open form', async () => {
+  await show(settings('providers'));
+  await user.mouse(label('编辑服务商 某家')());
+  const name = () => get('[placeholder="例如：DeepSeek / OpenRouter"]');
+  await user.write(name(), '改到一半');
+  reply = { status: 409 };
+  await user.mouse(label('删除服务商 某家')());
+  await settle();
+  assert.equal(name().value, '改到一半');
+});
+
+test('「新建对话」 asked for again before the first one is there makes one conversation', async () => {
+  await settle();
+  const { createSession } = useOfficeStore.getState();
+  sent = [];
+  held = [];
+  const first = createSession();
+  await createSession();
+  await turn();
+  assert.equal(sent.length, 1);
+  held.splice(0).forEach((go) => go({ status: 500 }));
+  held = null;
+  await first;
+  // An answer of any kind ends it, and one that names its own project never waits for another.
+  await createSession();
+  assert.equal(sent.length, 2);
+  held = [];
+  const third = createSession();
+  const own = createSession({ workspacePath: '/other' });
+  await turn();
+  assert.equal(sent.length, 4);
+  held.splice(0).forEach((go) => go('done'));
+  held = null;
+  await Promise.all([third, own]);
+});

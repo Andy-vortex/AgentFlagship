@@ -246,6 +246,8 @@ let wsReconnectTimer: number | null = null;
 let wsHeartbeatTimer: number | null = null;
 let wsAttempt = 0;
 let sessionRequest = 0;
+/** The 「新建对话」 that has no answer yet, by its sessionRequest. Going to another conversation meanwhile ends it. */
+let newConversation = 0;
 let pageRequest = 0;
 
 /** 选取最活跃的线程作为默认聚焦对象 */
@@ -468,6 +470,19 @@ function applySessionDetail(
 function failed(action: ActionId, err: unknown): Pick<OfficeStoreState, 'errorBanner' | 'errorDetail'> {
   const error = describeFailure(action, err);
   return { errorBanner: error.headline, errorDetail: error };
+}
+
+// After a change that was made, the lists are read again. Not getting them is no failure of the change: whoever asked
+// must not be told that nothing was deleted or saved when it was. What the kernel's answer holds has to do then.
+
+async function providerLists(answer: unknown): Promise<Partial<Pick<OfficeStoreState, 'providers' | 'customAgents'>>> {
+  const fresh = await apiClient.listProviders().catch(() => null);
+  const { providers, customAgents } = (fresh ?? answer ?? {}) as Partial<Pick<OfficeStoreState, 'providers' | 'customAgents'>>;
+  return { ...(Array.isArray(providers) && { providers }), ...(Array.isArray(customAgents) && { customAgents }) };
+}
+
+async function skillsWith(saved: SkillItem, known: SkillItem[]): Promise<SkillItem[]> {
+  return apiClient.listSkills().catch(() => (known.some((k) => k.id === saved.id) ? known.map((k) => (k.id === saved.id ? saved : k)) : [...known, saved]));
 }
 
 export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
@@ -1172,8 +1187,11 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   requestInsertMention: (agentName) => set({ pendingMentionInsert: agentName }),
   consumePendingMention: () => set({ pendingMentionInsert: null }),
 
-  createSession: async (payload = {}) => {
+  createSession: async (payload) => {
+    // Clicked again before the first one is there: that one is it. A caller that needs one of its own passes a payload.
+    if (!payload && newConversation && newConversation === sessionRequest) return;
     const request = ++sessionRequest;
+    if (!payload) newConversation = request;
     try {
       const res = await apiClient.createSession({
         workspacePath: get().workspacePath || undefined,
@@ -1217,6 +1235,8 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     } catch (err) {
       if (request !== sessionRequest) return;
       set(failed('createSession', err));
+    } finally {
+      if (newConversation === request) newConversation = 0;
     }
   },
 
@@ -1442,8 +1462,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
   upsertSkill: async (payload) => {
     const saved = await apiClient.upsertSkill(payload);
-    const list = await apiClient.listSkills();
-    set({ skills: list });
+    set({ skills: await skillsWith(saved, get().skills) });
     return saved;
   },
 
@@ -1454,45 +1473,31 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
   importSkill: async (payload) => {
     const imported = await apiClient.importSkill(payload);
-    const list = await apiClient.listSkills();
-    set({ skills: list });
+    set({ skills: await skillsWith(imported, get().skills) });
     return imported;
   },
 
   upsertProvider: async (payload) => {
-    await apiClient.upsertProvider(payload);
-    const data = await apiClient.listProviders();
-    set({ providers: data.providers, customAgents: data.customAgents });
+    set(await providerLists(await apiClient.upsertProvider(payload)));
   },
 
   deleteProvider: async (providerId) => {
-    await apiClient.deleteProvider(providerId);
-    const data = await apiClient.listProviders();
-    set({ providers: data.providers, customAgents: data.customAgents });
+    const lists = await providerLists(await apiClient.deleteProvider(providerId));
+    set((s) => ({ providers: s.providers.filter((p) => p.id !== providerId), ...lists }));
   },
 
   upsertCustomAgent: async (payload) => {
-    await apiClient.upsertCustomAgent(payload);
-    const [provData, scanData] = await Promise.all([
-      apiClient.listProviders(),
-      apiClient.scanAgents().catch(() => null),
-    ]);
-    set((s) => ({
-      providers: provData.providers,
-      customAgents: provData.customAgents,
-      agents: scanData ? scanData.agents : s.agents,
-    }));
+    const done = await apiClient.upsertCustomAgent(payload);
+    const [lists, scanData] = await Promise.all([providerLists(done), apiClient.scanAgents().catch(() => null)]);
+    set((s) => ({ ...lists, agents: scanData ? scanData.agents : s.agents }));
   },
 
   deleteCustomAgent: async (agentId) => {
-    await apiClient.deleteCustomAgent(agentId);
-    const [provData, scanData] = await Promise.all([
-      apiClient.listProviders(),
-      apiClient.scanAgents().catch(() => null),
-    ]);
+    const done = await apiClient.deleteCustomAgent(agentId);
+    const [lists, scanData] = await Promise.all([providerLists(done), apiClient.scanAgents().catch(() => null)]);
     set((s) => ({
-      providers: provData.providers,
-      customAgents: provData.customAgents,
+      customAgents: s.customAgents.filter((a) => a.id !== agentId),
+      ...lists,
       agents: scanData ? scanData.agents : s.agents,
     }));
   },

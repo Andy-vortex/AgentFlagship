@@ -1647,7 +1647,8 @@ export const InspectorPane: React.FC = () => {
                   </button>
                 )}
               </div>
-              <div className="flex-1 min-h-0">
+              {/* The terminal takes its new height some frames later: until then it must not lie over what appeared below it. */}
+              <div className="flex-1 min-h-0 overflow-hidden">
                 <LiveTerminalView
                   threadId={activeThread.id}
                   agentName={activeThread.agentName}

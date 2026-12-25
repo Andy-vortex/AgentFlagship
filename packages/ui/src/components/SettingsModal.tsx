@@ -50,6 +50,7 @@ import { CliInstallButton } from './CliInstallButton';
 import { CliCommandLine } from './CliCommandLine';
 import { keyLabel } from '../utils/shortcutLabel.ts';
 import { FormFailure } from './FormFailure';
+import { useRefusal } from './useRefusal';
 import { DispatchLogsTab } from './DispatchLogsTab';
 import { LocalRelaysTab } from './LocalRelaysTab';
 import { RoutingPolicyTab } from './RoutingPolicyTab';
@@ -346,6 +347,10 @@ const ProvidersTab: React.FC = () => {
     }
   };
 
+  const { attempt, refusal } = useRefusal();
+  const editingNow = useRef(editingProviderId);
+  useEffect(() => { editingNow.current = editingProviderId; });
+
   const selectedProviderForAgent = useMemo(
     () => providers.find((p) => p.id === agentProviderId),
     [providers, agentProviderId],
@@ -454,8 +459,8 @@ const ProvidersTab: React.FC = () => {
               const cliTheme = getCliTheme(hint, 'api');
               const isEditing = providerFormOpen && editingProviderId === p.id;
               return (
+                <React.Fragment key={p.id}>
                 <div
-                  key={p.id}
                   onClick={() => selectProviderForEdit(p.id)}
                   className={`p-3 rounded-xl border cursor-pointer flex items-center justify-between gap-2 transition-all ${
                     isEditing
@@ -506,11 +511,13 @@ const ProvidersTab: React.FC = () => {
                       aria-label={`删除服务商 ${p.name}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void deleteProvider(p.id);
-                        if (editingProviderId === p.id) {
-                          resetProviderForm();
-                          setProviderFormOpen(false);
-                        }
+                        void attempt(`provider:${p.id}`, 'deleteProvider', () => deleteProvider(p.id)).then((done) => {
+                          // As it is by now: the form may be about another one.
+                          if (done && editingNow.current === p.id) {
+                            resetProviderForm();
+                            setProviderFormOpen(false);
+                          }
+                        });
                       }}
                       className="w-6 h-6 rounded-md flex items-center justify-center text-ao-muted hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
                     >
@@ -518,6 +525,8 @@ const ProvidersTab: React.FC = () => {
                     </button>
                   </div>
                 </div>
+                {refusal(`provider:${p.id}`, '这个服务商还在。', 'col-span-full')}
+                </React.Fragment>
               );
             })}
           </div>
@@ -668,7 +677,7 @@ const ProvidersTab: React.FC = () => {
                 </div>
               </div>
 
-              {provFailure && <FormFailure testId="provider-save-error" headline={provFailure.headline} hint={`${provFailure.hint} 刚才填的内容还在。`} />}
+              {provFailure && <FormFailure testId="provider-save-error" detail={provFailure} headline={provFailure.headline} hint={`${provFailure.hint} 刚才填的内容还在。`} />}
 
               {!editingProviderId && (
                 <label className="flex items-center gap-2 text-ao-body text-ao-secondary cursor-pointer select-none pt-0.5">
@@ -766,8 +775,8 @@ const ProvidersTab: React.FC = () => {
               const hint = `${ca.modelId} ${ca.name} ${prov?.name ?? ''}`;
               const cliTheme = getCliTheme(hint, 'api');
               return (
+                <React.Fragment key={ca.id}>
                 <div
-                  key={ca.id}
                   className="p-3 rounded-xl bg-ao-canvas border border-ao-hairline flex items-center justify-between gap-2"
                 >
                   <div className="flex items-center gap-2 min-w-0">
@@ -799,12 +808,14 @@ const ProvidersTab: React.FC = () => {
                   <button
                     type="button"
                     aria-label={`删除成员 ${ca.displayName}`}
-                    onClick={() => void deleteCustomAgent(ca.id)}
+                    onClick={() => void attempt(`member:${ca.id}`, 'deleteMember', () => deleteCustomAgent(ca.id))}
                     className="w-6 h-6 rounded-md flex items-center justify-center text-ao-muted hover:text-red-500 hover:bg-red-500/10 cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
                 </div>
+                {refusal(`member:${ca.id}`, '这位成员还在。', 'col-span-full')}
+                </React.Fragment>
               );
             })}
           </div>
@@ -935,7 +946,7 @@ const ProvidersTab: React.FC = () => {
                 />
               </div>
 
-              {agentFailure && <FormFailure testId="agent-save-error" headline={agentFailure.headline} hint={`${agentFailure.hint} 刚才填的内容还在。`} />}
+              {agentFailure && <FormFailure testId="agent-save-error" detail={agentFailure} headline={agentFailure.headline} hint={`${agentFailure.hint} 刚才填的内容还在。`} />}
               <div className="flex justify-end">
                 <button
                   type="submit"
@@ -989,6 +1000,9 @@ const SkillLibrary: React.FC = () => {
   const [failure, setFailure] = useState<UiError | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const { attempt, refusal } = useRefusal();
+  const selectedNow = useRef(selectedId);
+  useEffect(() => { selectedNow.current = selectedId; });
 
   const loadSkillIntoEditor = (sk: SkillItem | null) => {
     setFailure(null);
@@ -1033,7 +1047,7 @@ const SkillLibrary: React.FC = () => {
   }, [skills, skillQuery]);
 
   const handleToggleEnabled = async (sk: SkillItem) => {
-    await upsertSkill({
+    const done = await attempt(`toggle:${sk.id}`, 'toggleSkill', () => upsertSkill({
       id: sk.id,
       filename: sk.filename,
       name: sk.name,
@@ -1043,8 +1057,8 @@ const SkillLibrary: React.FC = () => {
       enabled: !sk.enabled,
       isPrerequisite: Boolean(sk.isPrerequisite),
       prerequisiteScope: sk.prerequisiteScope ?? 'both',
-    });
-    if (selectedId === sk.id) {
+    }));
+    if (done && selectedId === sk.id) {
       setEnabled(!sk.enabled);
     }
   };
@@ -1079,21 +1093,18 @@ const SkillLibrary: React.FC = () => {
   };
 
   const handleImportFile = async (file: File) => {
-    const text = await file.text();
-    const imported = await importSkill({
-      filename: file.name,
-      content: text,
-      enabled: true,
+    await attempt('import', 'importSkill', async () => {
+      const content = await file.text();
+      loadSkillIntoEditor(await importSkill({ filename: file.name, content, enabled: true }));
     });
-    loadSkillIntoEditor(imported);
   };
 
   const inputClass =
     'w-full h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary transition-colors';
 
   return (
-    <div className="h-full flex flex-col sm:flex-row gap-3 min-h-[430px]">
-      <div className="w-full sm:w-[228px] shrink-0 flex flex-col border border-ao-hairline rounded-xl bg-ao-canvas overflow-hidden">
+    <div className="h-full flex flex-col md:flex-row gap-3 min-h-[430px]">
+      <div className="w-full md:w-[228px] shrink-0 flex flex-col border border-ao-hairline rounded-xl bg-ao-canvas overflow-hidden">
         <div className="p-2 border-b border-ao-hairline space-y-1">
           <div className="flex items-center gap-1">
             <button
@@ -1126,6 +1137,7 @@ const SkillLibrary: React.FC = () => {
               <span>导入</span>
             </button>
           </div>
+          {refusal('import', '没有导入任何技能，你的文件没有动过。')}
 
           <div className="relative">
             <Search className="w-2.5 h-2.5 text-ao-muted absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1148,8 +1160,8 @@ const SkillLibrary: React.FC = () => {
             filteredSkills.map((sk) => {
               const active = sk.id === selectedId;
               return (
+                <React.Fragment key={sk.id}>
                 <div
-                  key={sk.id}
                   onClick={() => loadSkillIntoEditor(sk)}
                   className={`px-2 py-2 rounded-lg border cursor-pointer flex items-center justify-between gap-2 transition-colors ${
                     active
@@ -1195,6 +1207,8 @@ const SkillLibrary: React.FC = () => {
                     />
                   </button>
                 </div>
+                {refusal(`toggle:${sk.id}`, `这个技能还是${sk.enabled ? '启用' : '禁用'}的。`)}
+                </React.Fragment>
               );
             })
           )}
@@ -1287,15 +1301,15 @@ const SkillLibrary: React.FC = () => {
           />
         </div>
 
-        {failure && <FormFailure testId="skill-save-error" headline={failure.headline} hint={`${failure.hint} 刚才写的内容还在。`} />}
+        {failure && <FormFailure testId="skill-save-error" detail={failure} headline={failure.headline} hint={`${failure.hint} 刚才写的内容还在。`} />}
+        {selectedId && refusal(`delete:${selectedId}`, '这个技能还在。')}
         <div className="flex items-center justify-between pt-1">
           <div>
             {selectedId && (
               <button
                 type="button"
                 onClick={async () => {
-                  await deleteSkill(selectedId);
-                  loadSkillIntoEditor(null);
+                  if (await attempt(`delete:${selectedId}`, 'deleteSkill', () => deleteSkill(selectedId)) && selectedNow.current === selectedId) loadSkillIntoEditor(null);
                 }}
                 className="h-6 px-2 rounded-md border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 text-red-700 dark:text-red-300 text-ao-body flex items-center gap-1 cursor-pointer"
               >

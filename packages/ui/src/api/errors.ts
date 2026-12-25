@@ -39,7 +39,12 @@ export interface ErrorCopy {
   /** Append the kernel's Chinese text after the reason. */
   withServer?: boolean;
   hint: string;
+  /** The original text helps us here: where it can be unfolded, `REPORT_HINT` asks for it. Never put that into `hint`. */
+  report?: true;
 }
+
+/** Only for a place that shows the original text on request: ErrorBanner and FormFailure (test/failure-details.test.ts). */
+export const REPORT_HINT = '反复出现的话，展开详情复制原始信息反馈给我们。';
 
 const REFRESH = '刷新列表后再试。';
 const OPEN_IN_EDITOR = '可以在编辑器里直接打开。';
@@ -73,7 +78,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   API_KEY_REQUIRED: { hint: '在设置里填写这个服务商的 API Key 后再试。' },
   DELIVERY_CONFLICT: { hint: '交付的现场已经变化，刷新后重新核对。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
-  INTERNAL_ERROR: { reason: '本地服务处理时出错了', withServer: true, hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' },
+  INTERNAL_ERROR: { reason: '本地服务处理时出错了', withServer: true, hint: '再试一次。', report: true },
   // Folders that are not Git repositories, opened as projects through an internal copy.
   INVALID_LOCAL_PROJECT: { reason: '这个文件夹或设置用不了', withServer: true, hint: '按提示改一下再试。' },
   LOCAL_PROJECT_NOT_FOUND: { reason: '没有这个本地文件夹项目', hint: REFRESH },
@@ -90,7 +95,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '关掉这个窗口再打开它一次，会按 Git 项目处理。' },
   GIT_MISSING: { reason: '本机没有可用的 Git（需要 2.31 或更新）', hint: '安装或更新 Git 后再试。' },
   // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).
-  WORLD_LEDGER_CORRUPT: { reason: '小世界的账本和余额对不上，暂时停用', hint: '其他功能不受影响；重启应用后再看，仍然这样的话展开详情反馈给我们。' },
+  WORLD_LEDGER_CORRUPT: { reason: '小世界的账本和余额对不上，暂时停用', hint: '其他功能不受影响；重启应用后再看。', report: true },
   INVALID_WORLD_PROFILE: { reason: '办公室名字不符合要求', withServer: true, hint: '名字要 1 到 24 个字，不能换行。' },
   INVALID_MILESTONES_SEEN: { reason: '看过的里程碑没有记下来', withServer: true, hint: '不影响徽章本身，过一会儿会再试。' },
   INVALID_MEMBER_PROFILE: { reason: '成员资料不符合要求', withServer: true, hint: '检查名字、语气和口头禅的长度，不能换行。' },
@@ -117,6 +122,10 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   LAYOUT_CONFLICT: { reason: '办公室的布置刚在别处改过', hint: '看过最新的样子再摆一次。' },
   PLACEMENT_OUT_OF_ROOM: { reason: '这里放不下', hint: '换一个没有桌椅、墙和走道的地方。' },
   PLACEMENT_LIMIT: { reason: '办公室里的家具已经摆满了', hint: '最多摆 120 件，先收起别的。' },
+  // What the user says to a member at work (POST /api/threads/{id}/intervene, action input).
+  THREAD_ENDED: { reason: '成员已经结束，这条没有送到', hint: '需要接着做的话，点上面的「重新规划」，或在对话里告诉主控。' },
+  THREAD_NOT_RECEIVING: { reason: '成员现在收不到，这条没有送到', withServer: true, hint: '等成员开始干活后再发，或在对话里告诉主控。' },
+  THREAD_INPUT_UNCONFIRMED: { reason: '成员随即结束了，不确定有没有读到这条', hint: '先看终端里的说明；需要接着做的话，点上面的「重新规划」。' },
   // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
@@ -140,7 +149,7 @@ const STATUS_COPY: Readonly<Record<number, ErrorCopy>> = {
   413: { reason: '内容太大', hint: '减小内容后再试。' },
   504: { reason: '本地服务太久没有响应', hint: '稍后再试；一直这样的话，重启应用。' },
 };
-const SERVER_ERROR_COPY: ErrorCopy = { reason: '本地服务出错了', hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' };
+const SERVER_ERROR_COPY: ErrorCopy = { reason: '本地服务出错了', hint: '再试一次。', report: true };
 
 const KIND_COPY: Readonly<Record<Exclude<KernelErrorKind, 'http'>, Required<Pick<ErrorCopy, 'reason' | 'hint'>>>> = {
   network: { reason: '连不上本地服务', hint: '本地服务可能已退出或正在重启。稍后再试；桌面版可以重新打开应用。' },
@@ -149,7 +158,7 @@ const KIND_COPY: Readonly<Record<Exclude<KernelErrorKind, 'http'>, Required<Pick
   'not-connected': { reason: '还没有连上本地服务', hint: '等连接恢复后再试。' },
 };
 
-const UNKNOWN_HINT = '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。';
+const UNKNOWN_HINT = '再试一次。';
 const MAX_REASON = 200;
 const MAX_RAW = 4000;
 
@@ -163,12 +172,22 @@ export interface Explained {
   raw: string;
   /** False when the code (or exception) is not in the tables above and fallback copy was used. */
   known: boolean;
+  /** The original text is worth passing on (`REPORT_HINT`). */
+  report: boolean;
+  /** Nobody knows whether the kernel did it: the request left, no answer came. Never say 「没有成功」 then. */
+  unsure: boolean;
 }
+
+/** Kinds, statuses and codes after which it may have been done all the same. */
+const UNSURE_KINDS: readonly KernelErrorKind[] = ['network', 'timeout', 'aborted'];
+const mayHaveBeenDone = (init: KernelErrorInit) =>
+  UNSURE_KINDS.includes(init.kind) || init.status === 408 || init.status === 504 || init.code === 'THREAD_INPUT_UNCONFIRMED';
 
 /** Turn a kernel failure into Chinese copy. */
 export function explain(init: KernelErrorInit): Explained {
   const raw = clip(init.raw, MAX_RAW);
-  if (init.kind !== 'http') return { ...KIND_COPY[init.kind], raw, known: true };
+  const unsure = mayHaveBeenDone(init);
+  if (init.kind !== 'http') return { ...KIND_COPY[init.kind], raw, known: true, report: false, unsure };
   const server = hasChinese(init.serverMessage) ? clip(init.serverMessage.trim(), MAX_REASON) : undefined;
   const byCode = init.code ? ERROR_COPY[init.code] ?? (INPUT_CODE.test(init.code) ? INPUT_COPY : undefined) : undefined;
   const status = init.status ?? 0;
@@ -176,11 +195,11 @@ export function explain(init: KernelErrorInit): Explained {
   if (byCode) {
     const base = byCode.reason ?? server ?? byStatus?.reason ?? '请求没有成功';
     const reason = byCode.reason && byCode.withServer && server ? `${byCode.reason}：${server}` : base;
-    return { reason, hint: byCode.hint, raw, known: true };
+    return { reason, hint: byCode.hint, raw, known: true, report: !!byCode.report, unsure };
   }
   // No code, or one this screen does not know yet: the kernel's Chinese text is the most specific reason we have.
   const reason = server ?? byStatus?.reason ?? `本地服务返回了错误（状态 ${status || '未知'}）`;
-  return { reason, hint: byStatus?.hint ?? UNKNOWN_HINT, raw, known: false };
+  return { reason, hint: byStatus?.hint ?? UNKNOWN_HINT, raw, known: false, report: byStatus ? !!byStatus.report : true, unsure };
 }
 
 function rawLine(parts: Array<string | number | undefined>): string {
@@ -251,6 +270,17 @@ export const ACTION_LABELS = {
   saveProvider: '保存服务商',
   createMember: '创建虚拟成员',
   saveMemory: '保存记忆',
+  deleteProvider: '删除服务商',
+  deleteMember: '删除虚拟成员',
+  importSkill: '导入技能',
+  deleteSkill: '删除技能',
+  toggleSkill: '开关技能',
+  deleteMemory: '删除记忆',
+  pinMemory: '改置顶',
+  compactMemory: '整理对话要点',
+  clearLogs: '清空派工记录',
+  importRelay: '导入本地中转',
+  assignModel: '改接入方式',
   exportOrg: '导出组织架构',
   checkOrgFile: '核对导入文件',
   importOrg: '导入组织架构',
@@ -263,6 +293,8 @@ export interface UiError {
   hint: string;
   raw: string;
   known: boolean;
+  report: boolean;
+  unsure: boolean;
 }
 
 /** Anything thrown → copy. Errors that are not from a kernel request keep their own Chinese text. */
@@ -271,13 +303,13 @@ export function explainAny(err: unknown): Explained {
   if (err instanceof Error) {
     if (err.name === 'TimeoutError' || err.name === 'AbortError' || err instanceof TypeError) return explain(kernelTransportError(err));
     const raw = rawLine([err.name, err.message]);
-    if (hasChinese(err.message)) return { reason: clip(err.message, MAX_REASON), hint: '稍后再试。', raw: '', known: true };
-    return { reason: '出现了意外错误', hint: UNKNOWN_HINT, raw: clip(raw, MAX_RAW), known: false };
+    if (hasChinese(err.message)) return { reason: clip(err.message, MAX_REASON), hint: '稍后再试。', raw: '', known: true, report: false, unsure: false };
+    return { reason: '出现了意外错误', hint: UNKNOWN_HINT, raw: clip(raw, MAX_RAW), known: false, report: true, unsure: false };
   }
-  return { reason: '出现了意外错误', hint: UNKNOWN_HINT, raw: clip(String(err), MAX_RAW), known: false };
+  return { reason: '出现了意外错误', hint: UNKNOWN_HINT, raw: clip(String(err), MAX_RAW), known: false, report: true, unsure: false };
 }
 
 export function describeFailure(action: ActionId, err: unknown): UiError {
-  const { reason, hint, raw, known } = explainAny(err);
-  return { headline: `${ACTION_LABELS[action]}失败：${reason}`, hint, raw, known };
+  const { reason, ...rest } = explainAny(err);
+  return { headline: `${ACTION_LABELS[action]}失败：${reason}`, ...rest };
 }

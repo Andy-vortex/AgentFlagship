@@ -312,7 +312,7 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
                 </FormFailure>
               )}
               {notice?.kind === 'failed' && (
-                <FormFailure testId="member-profile-error" headline={notice.error.headline} hint={`${notice.error.hint} 刚才填的内容还在，可以再点一次保存。`} />
+                <FormFailure testId="member-profile-error" detail={notice.error} headline={notice.error.headline} hint={`${notice.error.hint} 刚才填的内容还在，可以再点一次保存。`} />
               )}
               <p role="status" aria-live="polite" data-testid="member-profile-status" className="text-ao-caption text-ao-muted min-h-[1em]">
                 {saving ? '正在保存…' : notice?.kind === 'saved' ? '已保存。' : ''}

@@ -29,7 +29,7 @@ export function useAppShortcuts(openWorkspace: () => void): void {
   useEffect(() => {
     const run = (action: DesktopMenuAction) => {
       const store = useOfficeStore.getState();
-      if (action === 'new-session') void store.createSession();
+      if (action === 'new-session') void store.createSession({}); // every press is one of its own (held-shortcuts.test.ts)
       else if (action === 'open-workspace') open.current();
       else if (action === 'open-settings') store.openSettings('cli');
       else if (action === 'toggle-sidebar') store.toggleLeftRail();
