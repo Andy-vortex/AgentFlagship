@@ -17,7 +17,7 @@
 //! | `place` | no commit yet | `# branch.oid (initial)`, a branch whose name could be read, and no ref of that name |
 //! | `common_dir` | in no repository | the disk, as for `place` |
 //! | `in_work_tree` | not in a work tree | `false` |
-//! | `tip` | no such branch | no line for the name |
+//! | `tip` | no such branch | no line for the name, and `<name> missing` |
 //! | `contains` | not below | the count `1` |
 //! | `are_commits` | not all are commits | another id, another type or `missing` for one of them |
 //! | `object_types` | no such object | `<id> missing` |
@@ -424,7 +424,8 @@ impl Answers {
         }
         match found {
             Some(sha) => Ok(Some(sha.into())),
-            None => self.no(cwd, &out, None).await,
+            None if self.object_types(cwd, &[reference]).await? == [None] => self.no(cwd, &out, None).await,
+            None => Err(garbled(&out.text)),
         }
     }
 
