@@ -4,7 +4,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { describeFailure, kernelHttpError } from '../src/api/errors.ts';
-import { injectionWords, type Outcome } from '../src/components/injectionWords.ts';
+import { injectionWords as wordsOf, type Outcome } from '../src/components/injectionWords.ts';
+
+/** With the run at work as the kernel has told it: null for nobody. */
+const injectionWords = (text: string, past: readonly Outcome[], run: string | null, more = {}) => wordsOf(text, past, { sure: true, run }, more);
 
 const refused = (code: string, error: string) => describeFailure('inject', kernelHttpError(409, { error, code }, ''));
 const NOT = [
@@ -70,7 +73,7 @@ test('it is there: only what the run at work has is called there, and only a new
   const words = (now: string | null) => injectionWords('改一下', alone(BEFORE, got), now);
   assert.equal(words(BEFORE).headline, '刚才那条「改一下」已经交到成员手里了，不用重发。');
   assert.deepEqual(words(NOW), {
-    tone: 'arrived', headline: '「改一下」在成员上一次运行时已经送到，现在这次运行没有收到；想让它现在再收到，可以作为新的一句发送。', hint: '', offer: { how: 'anew' }, enter: null,
+    tone: 'arrived', headline: '「改一下」在成员上一次运行时已经送到；从这个页面还没有发到现在这次运行，别处有没有发过这里看不到；要发给它，可以作为新的一句发送。', hint: '', offer: { how: 'anew' }, enter: null,
   });
   assert.match(words(null).headline, /^「改一下」在成员上一次运行时已经送到，那次运行已经结束；/);
   assert.match(injectionWords('改一下', alone(BEFORE, got, outcomes.not[0]), NOW).headline, /^「改一下」在成员上一次运行时已经送到了；/);
@@ -122,4 +125,19 @@ test('what may be done comes with the words: "not a second time" only with the n
 test('an earlier number that is told last does not become the one that the words have now', () => {
   const [first, second] = [{ ...outcomes.arrived[0], id: 0, line: 'n0', run: NOW }, { ...outcomes.not[0], id: 1, line: 'n1', run: NOW }];
   assert.deepEqual(injectionWords('改一下', [second, first], NOW).enter, { how: 'again', line: 'n1' });
+});
+
+test('the page does not know what the member does now: nothing is said of the run at work, and no new number offered for what may be there', () => {
+  for (const past of [1, 2, 3].flatMap(histories).flatMap(filled).flatMap(numbered)) for (const last of [NOW, BEFORE, null]) {
+    const { headline, hint, offer, enter } = wordsOf('改一下', past, { sure: false, last });
+    const why = `${past.map((o) => `${o.line} ${o.run} ${o.result}`).join(', ')}: ${headline} | ${hint}`;
+    assert.doesNotMatch(headline + hint, /已经结束；|还没有发到|没有收到|不用重发|都在成员手里/, why);
+    // That the member has been given another run is said only when the kernel has said so.
+    if (/换了一次运行/.test(headline + hint)) assert.ok(past.some((o) => o.error?.raw.includes('RUN_CHANGED')), why);
+    if (past.some((o) => o.result !== 'not')) {
+      for (const act of [offer, enter]) assert.notEqual(act?.how, 'anew', why);
+      assert.doesNotMatch(headline + hint, /作为新的一句/, why);
+    }
+    if (under(past).some((o) => o.result === 'arrived')) assert.match(headline, /^「改一下」已经送到过成员那里/, why);
+  }
 });

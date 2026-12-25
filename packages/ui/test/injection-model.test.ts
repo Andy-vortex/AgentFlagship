@@ -24,6 +24,7 @@ const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.t
 const {
   dismissNote, draftAt, injectionClock, noteWords, sendInjection, showInjection, stopWaiting, useInjectionDrafts, writeInjection,
 } = await vite.ssrLoadModule('/src/components/injectionDrafts.ts');
+const { forgetRuns } = await vite.ssrLoadModule('/src/store/memberRuns.ts');
 injectionClock.after = () => null;
 injectionClock.cancel = () => {};
 
@@ -35,7 +36,7 @@ const PROMISE = /放心原样|不会收到第二遍|不会因此多收到/;
 
 /** What the page was told of one time: `ok` for the run that it knew to be at work, `earlier` for one before that. */
 type Kind = 'ok' | 'earlier' | 'not' | 'unread' | 'unknown';
-interface Answer { ok?: { memberRun?: string; thread: { memberRun?: string } }; error?: unknown; kind: Kind }
+interface Answer { ok?: { memberRun?: string; thread: { memberRun?: string } }; error?: unknown; now?: string; kind: Kind }
 interface Request { text: string; number: string; run?: string; answer: Answer | null; done: (answer: Answer) => void }
 const UNREAD = (): Answer => ({ error: refused('THREAD_INPUT_UNCONFIRMED', '成员随即结束了，不确定有没有读到这条'), kind: 'unread' });
 
@@ -60,6 +61,14 @@ class World {
   anew = false;
   shown = true;
   hide = () => {};
+  /** Another conversation is open: the page hears of the member only by the answers. */
+  away = false;
+  /** The run that the page was told of last. */
+  believed: string | undefined;
+  /** The runs that got the words from another page. */
+  elsewhere = new Set<string>();
+  /** An answer has just said that the run at work has the words. */
+  confirmed = false;
 
   constructor(atOnce: boolean) { this.atOnce = atOnce; }
 
@@ -74,7 +83,7 @@ class World {
     const kept = run === this.run ? this.typed.get(number) : undefined;
     if (kept) request.answer = kept.unconfirmed ? UNREAD() : { ok: { memberRun: run, thread: { memberRun: this.atWork } }, kind: 'ok' };
     else if (!this.alive) request.answer = { error: refused('THREAD_ENDED', '成员已经结束，这条没有送到'), kind: 'not' };
-    else if (run !== this.run) request.answer = { error: refused('THREAD_RUN_CHANGED', '成员已经换了一次运行，这一次没有打字', { memberRun: this.run }), kind: 'not' };
+    else if (run !== this.run) request.answer = { error: refused('THREAD_RUN_CHANGED', '成员已经换了一次运行，这一次没有打字', { memberRun: this.run }), now: this.run, kind: 'not' };
     else {
       this.typed.set(number, { unconfirmed: dying });
       if (text === WORDS) this.got.set(run, (this.got.get(run) ?? 0) + 1);
@@ -88,11 +97,18 @@ class World {
   /** Another run, which knows nothing of the numbers. `heard`: the page is told at once. */
   next(heard = true) { this.runs += 1; this.alive = true; this.typed.clear(); if (heard) this.tell(); }
 
-  tell() { useOfficeStore.setState({ threads: [{ id: 't', memberRun: this.atWork }] }); }
+  tell() {
+    if (this.away) return;
+    this.believed = this.atWork;
+    useOfficeStore.setState({ threads: [{ id: 't', memberRun: this.atWork }] });
+  }
 
   close(request: Request, answer: Answer = request.answer!) {
     this.open = this.open.filter((r) => r !== request);
-    this.numbers.find((n) => n.number === request.number)?.known.push(answer.ok && request.run !== heard() ? 'earlier' : answer.kind);
+    this.numbers.find((n) => n.number === request.number)?.known.push(answer.ok && request.run !== (this.away && answer.ok.thread.memberRun !== request.run ? undefined : this.believed) ? 'earlier' : answer.kind);
+    const now = answer.ok ? answer.ok.thread.memberRun : answer.now;
+    if (request.text === WORDS && answer.ok && request.run === this.believed && now === request.run) this.confirmed = true;
+    if (this.believed === request.run && (answer.ok || now)) this.believed = now;
     request.done(answer);
   }
 }
@@ -118,7 +134,7 @@ apiClient.interveneThread = (_thread: string, { input, inputId, memberRun }: { i
   if (world.atOnce) world.work(request);
 });
 /** The run at work as far as the page has been told. */
-const heard = (): string | undefined => useOfficeStore.getState().threads[0]?.memberRun;
+const heard = (): string | undefined => useOfficeStore.getState().threads.find((t: { id: string }) => t.id === 't')?.memberRun;
 
 const draft = () => draftAt(useInjectionDrafts.getState(), KEY);
 const notes = () => [draft().note, draft().earlier].filter((n) => n !== null);
@@ -166,24 +182,37 @@ const EVENTS: Record<string, Event> = {
   成员结束: { can: () => world.alive, does: () => { world.ends(); world.tell(); } },
   成员换进程: { can: () => true, does: () => { world.ends(); world.next(); } },
   '换了进程，页面还不知道': { can: () => true, does: () => { world.ends(); world.next(false); } },
-  页面知道了: { can: () => heard() !== world.atWork, does: () => world.tell() },
+  页面知道了: { can: () => !world.away && heard() !== world.atWork, does: () => world.tell() },
   // The worker is gone, and what is on its way finds nobody; then the same task gets a new one.
   退回重派: { can: () => !world.alive, does: () => { for (const r of world.open) world.work(r); world.next(); } },
   内核重启: { can: () => true, does: () => { world.alive = false; for (const r of [...world.open]) world.close(r, LOST()); world.next(); } },
   知道了: { can: () => world.shown && notes().length > 0, does: () => { dismissNote(KEY, 'note'); dismissNote(KEY, 'earlier'); } },
-  刷新页面: { can: () => world.numbers.length > 0, does: () => {
+  刷新页面: { can: () => world.numbers.length > 0 && !world.away, does: () => {
     for (const r of world.open) world.work(r);
     [world.open, world.numbers] = [[], []];
     useInjectionDrafts.setState({}, true);
     useOfficeStore.setState({ errorBanner: null, errorDetail: null });
+    forgetRuns();
     world.tell();
   } },
-  关掉输入处又打开: { can: () => true, does: () => { if (world.shown) world.hide(); else appear(); world.shown = !world.shown; } },
+  关掉输入处又打开: { can: () => !world.away, does: () => { if (world.shown) world.hide(); else appear(); world.shown = !world.shown; } },
+  // As `switchSession` does it: other threads are in view, and the bar is cleared.
+  去别的会话: { can: () => !world.away, does: () => {
+    if (world.shown) world.hide();
+    [world.shown, world.away] = [false, true];
+    useOfficeStore.setState({ threads: [{ id: 'other', memberRun: 'o1' }], errorBanner: null });
+  } },
+  回到会话: { can: () => world.away, does: () => { world.away = false; world.tell(); useOfficeStore.setState({ errorBanner: null }); appear(); world.shown = true; } },
+  别的标签页发同一句: { can: () => world.alive && !world.elsewhere.has(world.run), does: () => { world.elsewhere.add(world.run); } },
 };
 
 /** What must hold at every moment. */
 function check() {
   assert.equal(broken, null, broken ?? '');
+  const { sending } = draft();
+  if (sending) assert.ok(world.open.some((r) => r.number === sending.line), 'the field waits, and nothing is on its way');
+  if (world.confirmed && !sending) assert.notEqual(draft().text.trim(), WORDS, 'the member has the words, and they are still in the field');
+  world.confirmed = false;
   for (const [run, got] of world.got) assert.ok(got <= (world.asked.get(run) ?? 0), `${run} got it ${got} times, asked for ${world.asked.get(run) ?? 0} times`);
   const { errorBanner, errorDetail } = useOfficeStore.getState();
   const said = notes().map((n) => ({ text: n.text, ...noteWords(n, draft().taken) }));
@@ -204,8 +233,16 @@ function check() {
     const claim = words.replace(/要是.*/, '');
     // True of the run at work, not of any that has been.
     if (/已经交到|不用重发|都在成员手里/.test(claim)) assert.ok(heard() && (world.got.get(heard()!) ?? 0) > 0, `the member that is at work has not got it: ${words}`);
-    // Nor that this run has not got it while it has, or while the words are on their way to it.
-    if (/没有收到/.test(claim)) assert.ok(!world.got.get(heard() ?? '') && !world.open.some((r) => r.text === WORDS && r.run === heard()), `the member that is at work has it, or is about to: ${words}`);
+    // Nor that this run has not got it while it has, or while the words are on their way to it, from whichever page; and of
+    // this page what is true of it.
+    const [sent, out] = [(world.got.get(heard() ?? '') ?? 0) > 0, world.open.some((r) => r.text === WORDS && r.run === heard())];
+    if (/没有收到/.test(claim)) assert.ok(!sent && !out && !world.elsewhere.has(heard() ?? ''), `the member that is at work has it, or is about to: ${words}`);
+    if (/还没有发到/.test(claim)) assert.ok(heard() && !sent && !out, `it went to the run at work from here: ${words}`);
+    // A run is called over only when it is.
+    if (/上一次运行时已经送到|那次运行已经结束/.test(claim)) assert.ok([...world.got.keys()].some((run) => run !== world.atWork), `the run that has it is at work: ${words}`);
+    if (/已经换了一次运行/.test(claim)) assert.ok(world.numbers.some((n) => n.run !== world.atWork || n.run !== world.run), `it is still the same run: ${words}`);
+    if (world.away) assert.doesNotMatch(words, /那次运行已经结束|没有收到|还没有发到/, 'the page does not see the member');
+    if (world.away && /作为新的一句/.test(words)) assert.ok(last!.known.every((k) => k === 'not'), `it may be there: ${words}`);
     if (/已经(交到|送到)|也送到了/.test(claim)) assert.ok(world.all > 0, `it is not there: ${words}`);
     else if (!/不知道|不确定/.test(words)) assert.equal(world.all - world.gotBefore, 0, `it is there: ${words}`);
   }
@@ -216,6 +253,7 @@ async function start(atOnce: boolean) {
   world.hide();
   world = new World(atOnce);
   broken = null;
+  forgetRuns();
   world.tell();
   useInjectionDrafts.setState({}, true);
   useOfficeStore.setState({ errorBanner: null, errorDetail: null });
@@ -246,7 +284,8 @@ async function takeAtItsWord() {
  */
 function whereItStands(): string {
   const { errorBanner, errorDetail } = useOfficeStore.getState();
-  const { said: _said, ...field } = draft();
+  const { said: _said, went, ...rest } = draft();
+  const field = { ...rest, went: went.filter((w: { run: string | null }) => [world.run, heard(), world.believed].includes(w.run ?? undefined)) };
   const lines = new Map<string, string>();
   const runs = new Map<string, string>();
   const ids = new Set<number>();
@@ -274,7 +313,7 @@ function whereItStands(): string {
     open.map(({ text, number, run: meant, answer }) => ({ text, number, run: meant, answer })),
     [...typed].filter(([number]) => lines.has(number) || open.some((o) => o.number === number) || JSON.stringify(field).includes(number))
       .map(([number, t]) => ({ number, unconfirmed: t.unconfirmed })),
-    { run }, { run: atWork }, { run: heard() }, alive, all > gotBefore, all > 0, (world.got.get(heard() ?? '') ?? 0) > 0, shown, atOnce, errorBanner, errorDetail?.hint,
+    { run }, { run: atWork }, { run: heard() }, { run: world.believed }, world.away, world.elsewhere.has(heard() ?? ''), world.elsewhere.has(run), alive, all > gotBefore, all > 0, (world.got.get(heard() ?? '') ?? 0) > 0, shown, atOnce, errorBanner, errorDetail?.hint,
   ], named);
 }
 
@@ -383,14 +422,14 @@ test('late answers are told for the run that they are about, whichever comes fir
   for (const order of [['回答到了', '回答到了'], ['后发的先答', '回答到了']]) {
     await follow(['发送', '等到头了', '再发一次', '等到头了', '成员换进程', ...order], true);
     const { headline, offer } = noteWords(notes()[0], draft().taken);
-    assert.match(headline, /^「改一下」在成员上一次运行时已经送到，现在这次运行没有收到；/);
+    assert.match(headline, /^「改一下」在成员上一次运行时已经送到；从这个页面还没有发到现在这次运行，/);
     assert.deepEqual([offer, draft().text], [{ how: 'anew' }, WORDS]);
   }
   // Said while it was true, and no longer once another run is at work: in the bar, too.
   await follow(['发送', '等到头了', '关掉输入处又打开', '回答到了'], true);
   assert.match(useOfficeStore.getState().errorBanner!, /已经交到成员手里了，不用重发/);
   await step('成员换进程');
-  assert.match(useOfficeStore.getState().errorBanner!, /现在这次运行没有收到/);
+  assert.match(useOfficeStore.getState().errorBanner!, /从这个页面还没有发到现在这次运行/);
 });
 
 test('a button that was drawn before more was known does nothing: the words are told again', async () => {
@@ -438,7 +477,7 @@ test('the first answer comes while the same words are on their way to the run at
 
 test('the words went to the run at work from the other place: said there and in the bar, and taken back when nothing came of it', async () => {
   const OF_BOTH = /^「改一下」在成员上一次运行时已经送到，后来也往现在这次运行发过；/;
-  const NOT_HERE = /现在这次运行没有收到/;
+  const NOT_HERE = /从这个页面还没有发到现在这次运行/;
   for (const closed of [false, true]) {
     await follow(['发送', '等到头了', '成员换进程', ...(closed ? ['关掉输入处又打开'] : []), '回答到了'], true);
     const says = () => (closed ? useOfficeStore.getState().errorBanner! : noteWords(notes()[0], draft().taken).headline);
@@ -454,4 +493,61 @@ test('the words went to the run at work from the other place: said there and in 
       assert.match(says(), NOT_HERE);
     }
   }
+});
+
+// What the acceptor saw: the member was at work all the time; the page said that its run was over, kept the words in the
+// field, and Enter gave them to the same process a second time.
+test('the answer comes while another conversation is open: the field is empty when the user is back, and Enter sends nothing', async () => {
+  for (const atOnce of [true, false]) for (const before of [[], ['等到头了'], ['回答丢了', '再发一次'], ['等到头了', '再发一次']]) {
+    assert.equal(await follow(['发送', ...before, '去别的会话', '回答到了'], atOnce), true);
+    assert.doesNotMatch(useOfficeStore.getState().errorBanner ?? '', /上一次运行|已经结束|作为新的/);
+    await step('回到会话');
+    assert.equal(draft().text, '');
+    const { length } = world.open;
+    send();
+    await settled();
+    assert.deepEqual([world.open.length, world.numbers.length, [...world.got.values()]], [length, 1, [1]], before.join());
+  }
+  // The kernel says in its answer that another run is at work by now: the words stay, and are told when it is in view again.
+  await follow(['发送', '去别的会话', '还在写', '成员换进程', '回到会话'], true);
+  await follow(['发送', '等到头了', '去别的会话', '成员换进程', '回到会话', '回答到了'], true);
+  assert.match(noteWords(notes()[0], draft().taken).headline, /在成员上一次运行时已经送到/);
+  assert.equal(draft().text, WORDS);
+});
+
+// What the acceptor saw: another page had given the words to the run at work, and this one said that it had not got them.
+test('another page has sent the same words to the run at work: only what went from this one is told', async () => {
+  for (const order of [['别的标签页发同一句', '回答到了'], ['回答到了', '别的标签页发同一句']]) for (const closed of [false, true]) {
+    await follow(['发送', '等到头了', '成员换进程', ...(closed ? ['关掉输入处又打开'] : []), ...order], true);
+    const { headline } = noteWords(notes()[0], draft().taken);
+    assert.equal(headline, '「改一下」在成员上一次运行时已经送到；从这个页面还没有发到现在这次运行，别处有没有发过这里看不到；要发给它，可以作为新的一句发送。');
+    if (closed) assert.equal(useOfficeStore.getState().errorBanner, headline);
+    else { await step('Enter'); assert.equal(world.numbers.length, 1, 'not by Enter'); }
+  }
+});
+
+// A read of the conversation that was overtaken by the next run (the acceptor's cases g and gx).
+test('an old list of threads names a run that is over: nothing is said of it, and the field does not wait for ever', async () => {
+  await follow(['成员换进程', '发送'], true);
+  const old = () => useOfficeStore.setState({ threads: [{ id: 't', memberRun: 'r1' }] });
+  old();
+  await step('回答到了');
+  assert.deepEqual([draft().text, draft().sending, notes(), world.got.get('r2')], ['', null, [], 1]);
+  await follow(['成员换进程', '发送', '等到头了'], true);
+  old();
+  await step('回答到了');
+  assert.match(noteWords(notes()[0], draft().taken).headline, /^「改一下」已经送到过成员那里；/);
+  // One that names nobody, though the run is at work: a new line goes out for nobody, and is refused when that run is in
+  // view again, which has the words by now. The wait ends, and it is said what became of both.
+  await follow(['发送', '等到头了'], true);
+  useOfficeStore.setState({ threads: [{ id: 't' }] });
+  await settled();
+  world.close(world.open[0]);
+  await settled();
+  send(button('anew')!);
+  world.tell();
+  world.close(world.open[0]);
+  await settled();
+  assert.deepEqual([draft().sending, world.got.get('r1')], [null, 1]);
+  assert.match(noteWords(notes()[0], draft().taken).headline, /^「改一下」更早那次已经送到了；后来这次没有送（/);
 });

@@ -35,6 +35,7 @@ const { setKernelSession } = await load('/src/api/session.ts');
 setKernelSession('A'.repeat(43));
 const { REPORT_HINT, kernelHttpError, describeFailure } = await load('/src/api/errors.ts');
 const { ANSWER_LIMIT_MS, SLOW_AFTER_MS, injectionClock, useInjectionDrafts } = await load('/src/components/injectionDrafts.ts');
+const { forgetRuns } = await load('/src/store/memberRuns.ts');
 const { ThreadInjection } = await load('/src/components/ThreadInjection.tsx');
 const { HistoryDrawer } = await load('/src/components/HistoryDrawer.tsx');
 const { SettingsModal } = await load('/src/components/SettingsModal.tsx');
@@ -138,8 +139,11 @@ afterEach(async () => {
   app.render(null);
   await settle();
   useInjectionDrafts.setState(useInjectionDrafts.getInitialState(), true);
-  useOfficeStore.setState({ errorBanner: null, errorDetail: null, settingsModalOpen: false, historyDrawerOpen: false, threads: [] });
+  useOfficeStore.setState({ errorBanner: null, errorDetail: null, settingsModalOpen: false, historyDrawerOpen: false, threads: [{ id: 't1' }] });
+  forgetRuns();
 });
+
+useOfficeStore.setState({ threads: [{ id: 't1' }] });
 
 // ---- (1) a line to a member
 const ID = 'thread-intervene';
@@ -401,7 +405,7 @@ test('it arrived, but at the member as it ran before: that is said, and the word
   assert.match(tid(`${ID}-status`).textContent, /正在发送|还在等/);
   await answer(1, 'done');
   assert.deepEqual([...state(), taken], ['改一下', false, 0], 'the words stay');
-  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到，现在这次运行没有收到；想让它现在再收到，可以作为新的一句发送。/);
+  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到；从这个页面还没有发到现在这次运行，别处有没有发过这里看不到；要发给它，可以作为新的一句发送。/);
   assert.match(tid(`${ID}-status`).textContent, /上一次运行时已经送到/, 'read out too');
   none(`${ID}-again`);
   await user.mouse(tid(`${ID}-anew`));
@@ -444,12 +448,13 @@ test('both times are answered late, after the member was given another run: neit
     await atWork('r2');
     for (let nth = 0; nth < 2; nth++) {
       await answer(0, 'done');
-      assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到，现在这次运行没有收到；/);
+      assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到；从这个页面还没有发到现在这次运行，/);
       assert.deepEqual(state(), ['改一下', false]);
     }
     tid(`${ID}-anew`);
     await closed();
     useInjectionDrafts.setState(useInjectionDrafts.getInitialState(), true);
+    forgetRuns();
   }
 });
 
@@ -461,7 +466,7 @@ test('the same words go to the run at work from the other place: what is shown h
   await pass(ANSWER_LIMIT_MS);
   await atWork('r2');
   await answer(0, 'done');
-  assert.match(tid(`${ID}-arrived`).textContent, /现在这次运行没有收到；/);
+  assert.match(tid(`${ID}-arrived`).textContent, /从这个页面还没有发到现在这次运行，/);
   useInjectionDrafts.setState({ 'quick:t1': { ...useInjectionDrafts.getState()['intervene:t1'], text: '改一下', note: null, earlier: null, lines: [], went: [] } });
   await turn();
   await user.mouse(tid('terminal-quick-inject-submit'));
@@ -481,7 +486,7 @@ test('it was there, and then the member got another run: what is said changes wi
   assert.match(tid(`${ID}-arrived`).textContent, /^刚才那条「改一下」已经交到成员手里了，不用重发。/);
   assert.deepEqual(state(), ['', false]);
   await atWork('r2');
-  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到，现在这次运行没有收到；/);
+  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到；从这个页面还没有发到现在这次运行，/);
   await user.mouse(tid(`${ID}-anew`));
   assert.deepEqual([runs(), new Set(numbers()).size, ...state()], [['r1', 'r2'], 2, '改一下', true]);
   await answer(0, 'done');

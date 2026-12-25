@@ -2,6 +2,7 @@ import { refreshBoardSoon, updateBoard } from './workbench';
 import { carryStreams, liveWindow, restoreWindow, viewingPast } from '../utils/timeline';
 import { recordFlowEvent, type FlowEvent } from '../utils/flowEvents';
 import { applyThreadUpdated } from '../utils/exitConfirmation';
+import { hearAnswer, hearThreads } from './memberRuns.ts';
 import { create } from 'zustand';
 import {
   DEFAULT_MODEL_ROUTING_POLICY,
@@ -1388,8 +1389,10 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     // Every answer about a line says which run of the member is at work. It is news only while the page still has the run
     // that it sent: what the page was told since is newer.
     const hear = (memberRun: string | undefined) => {
+      if (payload.action !== 'input') return;
+      hearAnswer(threadId, payload.memberRun, memberRun);
       const known = get().threads.find((t) => t.id === threadId);
-      if (payload.action !== 'input' || !known || known.memberRun !== payload.memberRun || known.memberRun === memberRun) return;
+      if (!known || known.memberRun !== payload.memberRun || known.memberRun === memberRun) return;
       set({ threads: get().threads.map((t) => (t === known ? { ...t, memberRun } : t)) });
     };
     try {
@@ -1621,3 +1624,5 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     });
   },
 }));
+
+useOfficeStore.subscribe(({ threads }, before) => { if (threads !== before.threads) hearThreads(threads); });

@@ -16,6 +16,7 @@ const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
 const { kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
 const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
 const D = await vite.ssrLoadModule('/src/components/injectionDrafts.ts');
+const { forgetRuns } = await vite.ssrLoadModule('/src/store/memberRuns.ts');
 D.injectionClock.after = () => null; D.injectionClock.cancel = () => {};
 const ROUNDS = Number(process.env.ROUNDS ?? 40000); let seed = Number(process.env.SEED ?? 7) >>> 0;
 const rnd = () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -25,12 +26,12 @@ const http = (status: number, code: string, error: string) => kernelHttpError(st
 type Req = { key: string; thread: string; text: string; number: string; run?: string; ans: any; done: (a: any) => void };
 type Member = { alive: boolean; run: string; worker: boolean; typed: Map<string, { un: boolean }>; got: Map<string, number> };
 /** What the page may know of one number, by the answers that it was given. */
-type Num = { number: string; known: string[]; got: number };
+type Num = { number: string; known: string[]; got: number; run?: string };
 let members: Record<string, Member>, open: Req[], books: Map<string, Num[]>, hide: Record<string, (() => void) | null>, act: { anew: boolean }, trail: string[];
 const book = (key: string, text: string) => { const k = key + '|' + text; if (!books.has(k)) books.set(k, []); return books.get(k)!; };
 const ENDED = () => ({ error: http(409, 'THREAD_ENDED', '成员已经结束，这条没有送到'), k: 'not' });
 const UNREAD = () => ({ error: http(409, 'THREAD_INPUT_UNCONFIRMED', '成员随即结束了，不确定有没有读到这条'), k: 'unread' });
-const CHANGED = (run: string) => ({ error: kernelHttpError(409, { error: '成员已经换了一次运行', code: 'THREAD_RUN_CHANGED', memberRun: run }, ''), k: 'not' });
+const CHANGED = (run: string) => ({ error: kernelHttpError(409, { error: '成员已经换了一次运行', code: 'THREAD_RUN_CHANGED', memberRun: run }, ''), now: run, k: 'not' });
 function work(r: Req, dying = false) {
   if (r.ans) return; const m = members[r.thread];
   if (!m.worker) { r.ans = ENDED(); return; }
@@ -45,8 +46,12 @@ function work(r: Req, dying = false) {
 }
 /** The run at work as far as the page has been told: at once. */
 const heard = (thread: string) => useOfficeStore.getState().threads.find((t: any) => t.id === thread)?.memberRun;
-const tell = () => useOfficeStore.setState({ threads: Object.entries(members).map(([id, m]) => ({ id, memberRun: m.alive ? m.run : undefined })) });
-function close(r: Req, a?: any) { open = open.filter((o) => o !== r); a ??= r.ans; book(r.key, r.text).find((n) => n.number === r.number)?.known.push(a.ok && heard(r.thread) !== r.run ? 'earlier' : a.k); r.done(a); }
+const tell = () => { if (away) return; for (const [id, m] of Object.entries(members)) believed[id] = m.alive ? m.run : undefined; useOfficeStore.setState({ threads: Object.entries(members).map(([id, m]) => ({ id, memberRun: m.alive ? m.run : undefined })) }); };
+/** Another conversation is open; what the page was told last of each member; the runs that got the words from another page. */
+let away = false, elsewhere = new Set<string>(); const believed: Record<string, string | undefined> = {};
+/** What is known of a line that is there goes by the run that the page knew, and by what the answer says of it. */
+function learn(r: Req, a: any) { const known = believed[r.thread], now = a.ok ? a.ok.thread.memberRun : a.now; if (known === r.run && (a.ok || a.now)) believed[r.thread] = now; return a.ok && (known !== r.run || (away && now !== r.run)) ? 'earlier' : a.k; }
+function close(r: Req, a?: any) { open = open.filter((o) => o !== r); a ??= r.ans; book(r.key, r.text).find((n) => n.number === r.number)?.known.push(learn(r, a)); r.done(a); }
 let from = ''; let broken: string[] = []; const holds = (ok: boolean, why: string) => { if (!ok) broken.push(why); };
 apiClient.interveneThread = (thread: string, { input, inputId, memberRun }: any) => new Promise((ok, no) => {
   const nums = book(from, input); const last = nums.at(-1);
@@ -55,7 +60,7 @@ apiClient.interveneThread = (thread: string, { input, inputId, memberRun }: any)
     // A new number without 「作为新的一句发送」: only where the page was told that the last one is there, or that nothing came of it.
     if (last && !act.anew) holds(last.known.includes('ok') || (last.known.length > 0 && last.known.every((k) => k === 'not')), `a new number unasked, the last one was known as ${JSON.stringify([...new Set(last.known)])}`);
     if (last && !act.anew) holds(!last.known.includes('earlier'), 'a new number after an earlier run unasked');
-    nums.push({ number: inputId, known: [], got: 0 });
+    nums.push({ number: inputId, known: [], got: 0, run: memberRun });
   }
   const r: Req = { key: from, thread, text: input, number: inputId, run: memberRun, ans: null, done: (a) => (a.ok ? ok(a.ok) : no(a.error)) };
   open.push(r); if (rnd() < 0.5) work(r);
@@ -85,7 +90,7 @@ function events(): [string, () => void][] {
       if (d.note) e.push([`${at} 知道了`, () => D.dismissNote(key, 'note')]);
       if (d.earlier) e.push([`${at} 知道了2`, () => D.dismissNote(key, 'earlier')]);
     }
-    e.push([`${at} 开关`, () => { if (hide[key]) { hide[key]!(); hide[key] = null; } else hide[key] = D.showInjection(key, { sent() {}, before() {} }); }]);
+    if (!away) e.push([`${at} 开关`, () => { if (hide[key]) { hide[key]!(); hide[key] = null; } else hide[key] = D.showInjection(key, { sent() {}, before() {} }); }]);
   }
   if (stale && hide[stale.key] && !draft(stale.key).sending) e.push(['旧按钮', () => send(stale!.key, stale!.offer)]);
   open.forEach((r, i) => {
@@ -104,7 +109,10 @@ function events(): [string, () => void][] {
     else e.push([`${t} 退回重派`, () => { members[t] = newMember(); tell(); }]);
   }
   if (rnd() < 0.2) e.push(['内核重启', () => { for (const r of [...open]) close(r, lose); members = { a: newMember(), b: newMember() }; tell(); }]);
-  if (rnd() < 0.1) e.push(['刷新', () => { D.useInjectionDrafts.setState({}, true); useOfficeStore.setState({ errorBanner: null, errorDetail: null }); books.clear(); open = []; stale = null; }]);
+  e.push(away ? ['回到会话', () => { away = false; tell(); useOfficeStore.setState({ errorBanner: null }); for (const k of PLACES) hide[k] = D.showInjection(k, { sent() {}, before() {} }); }]
+    : ['去别的会话', () => { away = true; for (const k of PLACES) { hide[k]?.(); hide[k] = null; } useOfficeStore.setState({ threads: [], errorBanner: null }); }]);
+  if (members.a.alive && rnd() < 0.3) e.push(['别的标签页发', () => { for (const t of TEXTS) elsewhere.add(`${members.a.run} ${t}`); }]);
+  if (!away && rnd() < 0.1) e.push(['刷新', () => { D.useInjectionDrafts.setState({}, true); useOfficeStore.setState({ errorBanner: null, errorDetail: null }); books.clear(); open = []; stale = null; }]);
   return e;
 }
 function check() {
@@ -115,16 +123,20 @@ function check() {
     if (/没有送到/.test(s) && !/不知道|不确定/.test(s)) assert.ok(got === 0 || nums.at(-1)!.got === 0, `says not there: ${w.headline}`);
     if (/刚才那条.*已经交到/.test(w.headline)) assert.ok(!nums.at(-1)?.known.includes('earlier'), 'said to be there now, after the page was told: an earlier run');
     if (/已经交到|不用重发|都在成员手里/.test(w.headline)) { const at = key.split(':')[1]; assert.ok(heard(at) && (members[at].got.get(n.text) ?? 0) > 0, `the member at work has not got it: ${w.headline}`); }
-    if (/没有收到/.test(w.headline)) { const at = key.split(':')[1]; assert.ok(!(heard(at) === members[at].run && members[at].got.get(n.text)) && !open.some((r) => r.thread === at && r.text === n.text && r.run === heard(at)), `the member at work has it, or is about to: ${w.headline}`); }
+    if (/没有收到|还没有发到/.test(w.headline)) { const at = key.split(':')[1]; assert.ok(!(/没有收到/.test(w.headline) && elsewhere.has(`${heard(at)} ${n.text}`)) && !(heard(at) === members[at].run && members[at].got.get(n.text)) && !open.some((r) => r.thread === at && r.text === n.text && r.run === heard(at)), `the member at work has it, or is about to: ${w.headline}`); }
+    if (/上一次运行时已经送到|那次运行已经结束/.test(w.headline)) assert.ok(!(members[key.split(':')[1]].alive && nums.length === 1 && nums[0].got && nums[0].run === members[key.split(':')[1]].run), `the run that has it is at work: ${w.headline}`);
     if (/已经交到|已经送到|也送到了/.test(w.headline)) assert.ok(got > 0, `says there: ${w.headline}`);
   }
+  for (const key of PLACES) { const { sending } = draft(key); assert.ok(!sending || open.some((r) => r.key === key && r.number === sending.line), 'the field waits, and nothing is on its way'); }
+  const bar = useOfficeStore.getState().errorBanner ?? '';
+  if (away) assert.doesNotMatch(bar, /那次运行已经结束|没有收到|还没有发到/, `the page does not see the member: ${bar}`);
   for (const [k, nums] of books) for (const n of nums) assert.ok(n.got <= 1, `${k} one number twice`);
 }
 test('several members and places at once, by lot: what the page does and says is what it may know', async () => {
   let steps = 0, bad = 0; const kinds = new Map<string, number>(), told = new Map<string, string>();
   for (let round = 0; round < ROUNDS; round++) {
     for (const k of PLACES) hide?.[k]?.();
-    members = { a: newMember(), b: newMember() }; open = []; books = new Map(); stale = null; trail = []; tell(); broken = []; act = { anew: false }; hide = {} as any;
+    members = { a: newMember(), b: newMember() }; open = []; books = new Map(); stale = null; trail = []; away = false; elsewhere = new Set(); forgetRuns(); tell(); broken = []; act = { anew: false }; hide = {} as any;
     D.useInjectionDrafts.setState({}, true); useOfficeStore.setState({ errorBanner: null, errorDetail: null });
     // Half of them with one place only: more happens to the same words.
     const only = round % 2 ? 'q' : ''; for (const k of PLACES) hide[k] = D.showInjection(k, { sent() {}, before() {} });
@@ -139,5 +151,5 @@ test('several members and places at once, by lot: what the page does and says is
   }
   console.log(`rounds ${ROUNDS} steps ${steps} violations ${bad} kinds ${JSON.stringify([...kinds])}`);
   assert.deepEqual([bad, ...[...told].map(([m, t]) => `${m} || ${t}`)], [0]);
-  for (const kind of ['退回重派', '内核重启', '换进程', '太忙', '500 ', '知道了', '刷新', '按钮again', '按钮anew']) assert.ok(kinds.has(kind), `${kind} happened`);
+  for (const kind of ['退回重派', '内核重启', '换进程', '太忙', '500 ', '知道了', '刷新', '按钮again', '按钮anew', '去别的会话', '回到会话', '别的标签页发']) assert.ok(kinds.has(kind), `${kind} happened`);
 });
