@@ -159,6 +159,7 @@ test('who is moved by hand to another multiplier is told, from what is saved, an
   assert.deepEqual(told(assignPosition(start, 'a', 'pos.gm')), [['a', 150, 50]]);
   assert.deepEqual(told(assignPosition(start, 'c', 'pos.manager')), [], 'the same multiplier there');
   assert.deepEqual(told(assignPosition(start, 'c', 'pos.director')), [['c', 100, 150]]);
+  assert.deepEqual(told(assignPosition(typePay(start, 'pos.director', '100'), 'c', 'pos.director')), [], 'typed there to what it was');
   assert.deepEqual(told(assignPosition(assignPosition(start, 'a', null), 'a', 'pos.director')), [], 'and back');
   assert.deepEqual(told(assignPosition(typePay(start, 'pos.gm', 'x'), 'a', 'pos.gm')), [], 'no number yet');
 });
