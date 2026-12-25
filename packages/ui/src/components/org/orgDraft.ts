@@ -5,8 +5,10 @@ import type {
   OrgTaskRole, PutOrgRequest,
 } from '@agent-office/shared';
 import { assignBadgeShapes, ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_TASK_ROLES } from '@agent-office/shared/org';
+import type { OrgPayChange } from '@agent-office/shared';
 import type { OrgSaveOutcome } from '../../org/store.ts';
 import { hasForbidden } from '../../world/model.ts';
+import { NOTHING_ACCEPTED, payRows, settlePay } from './orgPay.ts';
 
 export interface OrgDraft {
   /** The saved revision this draft started from; sent with the save. */
@@ -152,8 +154,8 @@ export function holdersOf(draft: OrgDraft, positionId: string): string[] {
   return draft.members.filter((m) => m.positionId === positionId).map((m) => m.agentId);
 }
 
-/** Puts a template's positions, departments and rules in place; people keep a position or department it still has. */
-export function applyPreset(draft: OrgDraft, preset: OrgPreset): OrgDraft {
+/** The draft with everything of the template, salary multipliers too; people keep a position or department it still has. */
+function wholePreset(draft: OrgDraft, preset: OrgPreset): OrgDraft {
   const { rules, positions, departments } = structuredClone(preset.document);
   const has = (list: readonly { id: string }[], id: string | null) => (id !== null && list.some((x) => x.id === id) ? id : null);
   return {
@@ -162,11 +164,30 @@ export function applyPreset(draft: OrgDraft, preset: OrgPreset): OrgDraft {
   };
 }
 
-/** What applyPreset takes away: the members who lose their position, and how many departments go. */
-export function presetLosses(draft: OrgDraft, preset: OrgPreset): { members: string[]; departments: number } {
-  const { positions, departments } = preset.document;
+/** The salary multipliers the template would change: each row is accepted on its own, as in an import. */
+export function presetPay(draft: OrgDraft, preset: OrgPreset): OrgPayChange[] {
+  const limited = (id: string | undefined) => draft.positions.some((p) => p.id === id && restrictionCount(p.grants) > 0);
+  // A template gives nobody another position, it only takes some away, and with them what they forbid.
+  return payRows(draft, wholePreset(draft, preset)).map((row) => (row.subject === 'member' ? { ...row, wider: limited(row.from?.id) } : row));
+}
+
+/** Puts a template in place. Only the salary multipliers in `accepted` change; every position and member keeps the others. */
+export function applyPreset(draft: OrgDraft, preset: OrgPreset, accepted: ReadonlySet<string> = NOTHING_ACCEPTED): OrgDraft {
+  const next = wholePreset(draft, preset);
+  return { ...next, ...settlePay(draft, next, accepted) };
+}
+
+/** Whether the positions that stay for a member fit beside the template's: the kernel refuses two of one name, and too many. */
+export function presetFits({ positions }: OrgDraft): boolean {
+  return positions.length <= ORG_LIMITS.positions.max && new Set(positions.map((p) => cleanName(p.name))).size === positions.length;
+}
+
+/** What applyPreset takes away with these ticks: the members who lose their position, and how many departments go. */
+export function presetLosses(draft: OrgDraft, preset: OrgPreset, accepted: ReadonlySet<string> = NOTHING_ACCEPTED): { members: string[]; departments: number } {
+  const { departments } = preset.document;
+  const { members } = applyPreset(draft, preset, accepted);
   return {
-    members: draft.members.filter((m) => m.positionId !== null && !positions.some((p) => p.id === m.positionId)).map((m) => m.agentId),
+    members: draft.members.filter((m, i) => m.positionId !== null && members[i].positionId === null).map((m) => m.agentId),
     departments: draft.departments.filter((d) => !departments.some((x) => x.id === d.id)).length,
   };
 }
@@ -212,6 +233,8 @@ export function problemsOf(draft: OrgDraft): DraftProblem[] {
     const add = (field: string, text: string | null) => { if (text) out.push({ positionId: p.id, field, text }); };
     const L = ORG_LIMITS;
     add('name', textProblem(cleanName(p.name), L.positionName.min, L.positionName.max) ?? ((names.get(cleanName(p.name)) ?? 0) > 1 ? '和别的职位重名了' : null));
+    const pay = L.payMultiplierPct;
+    add('payMultiplierPct', Number.isInteger(p.payMultiplierPct) && p.payMultiplierPct >= pay.min && p.payMultiplierPct <= pay.max ? null : `填 ${pay.min} 到 ${pay.max} 的整数`);
     add('summary', textProblem(p.duties.summary, L.dutySummary.min, L.dutySummary.max));
     p.duties.items.forEach((item, i) => add(`items.${i}`, item.trim() ? textProblem(item, L.dutyItems.min, L.dutyItems.max) : null));
     const scopes = p.grants.writeScope.filter((s) => s.trim());
@@ -229,7 +252,7 @@ export function problemsOf(draft: OrgDraft): DraftProblem[] {
  * no input for it. Its numbers count what was sent, which leaves blank duty lines out (requestOf).
  */
 export function placeOf(sent: OrgDraft, path: string): Omit<DraftProblem, 'text'> | null {
-  const [, index, field, item] = /^positions\[(\d+)\]\.(name|duties\.summary|duties\.items|grants\.(?:writeScope|timeLimitSecs|maxTasksPerRun|maxAttempts))(?:\[(\d+)\])?$/.exec(path) ?? [];
+  const [, index, field, item] = /^positions\[(\d+)\]\.(name|payMultiplierPct|duties\.summary|duties\.items|grants\.(?:writeScope|timeLimitSecs|maxTasksPerRun|maxAttempts))(?:\[(\d+)\])?$/.exec(path) ?? [];
   const position = sent.positions[Number(index)];
   if (!position) return null;
   if (field !== 'duties.items') return { positionId: position.id, field: field.replace(/^.*\./, '') };

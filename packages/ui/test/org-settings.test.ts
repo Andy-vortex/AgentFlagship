@@ -10,6 +10,7 @@ import {
   movePosition, newPositionId, patchDuties, patchGrants, patchPosition, placeOf, presetLosses, problemsOf, removePosition, requestOf, restrictionCount,
   scopeProblem, toggleRole,
 } from '../src/components/org/orgDraft.ts';
+import { PAY_TEXT } from '../src/components/org/orgPay.ts';
 import { GRANT_TEXT, ORG_TEXT, orgText, ROLE_TEXT, presetWarning } from '../src/components/org/orgText.ts';
 import { createHttpOrgAdapter, createUnservedOrgAdapter, setOrgAdapter } from '../src/org/api.ts';
 import { FAKE_REFUSAL, createFakeOrg } from '../src/org/fakeServer.ts';
@@ -103,6 +104,9 @@ test('draft: what the service would refuse is named by field', () => {
   assert.deepEqual(with_({ duties: { ...gm.duties, summary: '两\n行', items: ['好', 'x'.repeat(61)] } }), ['summary', 'items.1']);
   assert.deepEqual(with_({ grants: { ...gm.grants, writeScope: ['src/', '../x/'], timeLimitSecs: 29, maxTasksPerRun: 13, maxAttempts: 7 } }),
     ['writeScope', 'timeLimitSecs', 'maxTasksPerRun', 'maxAttempts']);
+  const { min, max } = ORG_LIMITS.payMultiplierPct;
+  for (const bad of [min - 1, max + 1, 0, NaN, 100.5]) assert.deepEqual(with_({ payMultiplierPct: bad }), ['payMultiplierPct'], `${bad}`);
+  for (const good of [min, 100, 101, max]) assert.deepEqual(with_({ payMultiplierPct: good }), [], `${good}`);
   for (const bad of ['/src/', 'C:/x/', 'src', 'a\\b/', 'a/../b/']) assert.ok(scopeProblem(bad), bad);
   assert.equal(scopeProblem('packages/ui/src/'), null);
 });
@@ -120,6 +124,7 @@ test('draft: the kernel\'s path finds the input it is about, or none', () => {
   assert.deepEqual(place('positions[1].grants.writeScope[0]'), { positionId: second.id, field: 'writeScope' });
   assert.deepEqual(place('positions[0].name'), { positionId: draft.positions[0].id, field: 'name' });
   assert.deepEqual(place('positions[1].duties.summary'), { positionId: second.id, field: 'summary' });
+  assert.deepEqual(place('positions[1].payMultiplierPct'), { positionId: second.id, field: 'payMultiplierPct' });
   assert.deepEqual(place('positions[1].grants.maxAttempts'), { positionId: second.id, field: 'maxAttempts' });
   assert.deepEqual(place('positions[1].duties.items[1]'), { positionId: second.id, field: 'items.3' }, 'blank lines were not sent');
   for (const none of ['positions', 'positions[99].name', 'positions[1].duties.items[2]', 'positions[1].duties.tags[0]', 'members[0].reportsTo', 'departments[0].name', '']) {
@@ -168,6 +173,7 @@ test('draft: a template names who loses the position and how many departments go
   assert.equal(presetWarning('小团队', ['Codex CLI', 'OpenCode'], 2, false), '换成「小团队」后，Codex CLI、OpenCode 会变成没有职位，2 个部门会去掉。');
   assert.match(presetWarning('小团队', ['Codex CLI'], 0, true), /^换成「小团队」后，Codex CLI 会变成没有职位。没有职位的成员不受职位权限限制。$/);
   assert.doesNotMatch(presetWarning('小团队', [], 1, true), /不受/);
+  assert.equal(presetWarning('小团队', [], 0, false), '换成「小团队」后，职位、职责、权限和全公司规则都按模板来，没有人失去职位。');
 });
 
 test('draft: roles keep the contract order; the list counts what is limited', () => {
@@ -259,21 +265,24 @@ test('wording: the page always shows the state and the two standing facts, also 
   assert.match(tab, /await send\(org\.enforced\)/);
 });
 
-test('wording: nobody can type a salary factor yet, and no page calls a position a mere title', () => {
-  // Salaries follow the position whether or not restrictions are in effect. The factor may be told of, but a field to
-  // change it waits for its own block (R10c). Two ways lead to such a field, and both are kept to the files that need them.
+test('wording: a salary factor is typed in one place and ticked in two, and no page calls a position a mere title', () => {
+  // Salaries follow the position whether or not restrictions are in effect, so the ways to change the factor are counted:
+  // the field of the position editor, and the ticks of an import and of a template (PaySection.tsx for both).
   const dir = new URL('../src/components/org/', import.meta.url);
   const pages = readdirSync(dir).map((name) => ({ name, text: readFileSync(new URL(name, dir), 'utf8') }));
   const having = (what: RegExp) => pages.filter((p) => what.test(p.text)).map((p) => p.name).sort();
-  // The value: the draft carries it along unseen, and the import page lists what a file changes.
-  assert.deepEqual(having(/payMultiplierPct/), ['orgDraft.ts', 'orgImport.ts']);
-  // The name: the words of the import's own ticks (orgPay.ts) and who shows them. Anywhere else it is only said that
-  // salaries follow it, which is no label.
-  assert.deepEqual(having(/from '\.\/orgPay(\.ts)?'/), ['OrgTransfer.tsx', 'orgImport.ts']);
-  // The import page only ticks rows; the numbers are the file's.
-  const transfer = pages.find((p) => p.name === 'OrgTransfer.tsx')!.text;
-  const inputs = [...transfer.matchAll(/<input\b[^>]*?type="(\w+)"/g)].map((m) => m[1]);
-  assert.equal(inputs.length, transfer.match(/<(input|select|textarea)\b/g)?.length);
+  // The value. OrgSettingsTab.tsx only hands the saved one to the editor, PresetConfirm.tsx asks whether one is wrong.
+  assert.deepEqual(having(/payMultiplierPct/), ['OrgSettingsTab.tsx', 'PositionEditor.tsx', 'PresetConfirm.tsx', 'orgDraft.ts', 'orgImport.ts', 'orgPay.ts']);
+  assert.deepEqual(having(/\{ payMultiplierPct:/), ['PositionEditor.tsx'], 'one field writes it');
+  assert.deepEqual(having(/from '\.\/orgPay(\.ts)?'/), ['OrgTransfer.tsx', 'PaySection.tsx', 'PositionEditor.tsx', 'PresetConfirm.tsx', 'orgDraft.ts', 'orgImport.ts']);
+  assert.match(PAY_TEXT.effect, /保存后从下一次发薪起生效，已发的不改。$/);
+  // The import and the template only tick rows; the numbers are theirs.
+  const inputs = ['OrgTransfer.tsx', 'PaySection.tsx', 'PresetConfirm.tsx'].flatMap((file) => {
+    const { text } = pages.find((p) => p.name === file)!;
+    const typed = [...text.matchAll(/<input\b[^>]*?type="(\w+)"/g)].map((m) => m[1]);
+    assert.equal(typed.length, text.match(/<(input|select|textarea)\b/g)?.length ?? 0, file);
+    return typed;
+  });
   assert.deepEqual([...new Set(inputs)].sort(), ['checkbox', 'file']);
   for (const { name, text } of pages) {
     assert.doesNotMatch(text, /只是头衔|只是记录和展示，|先当头衔/, name);

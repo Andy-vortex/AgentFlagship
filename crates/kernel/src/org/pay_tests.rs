@@ -350,6 +350,7 @@ fn page_pairs() -> Vec<(Draft, Draft)> {
 /// What the page has to say of an import, worked out from what the kernel stores: for `CASES` pairs of
 /// organizations and every set of ticks, how many positions and which members earn another multiplier
 /// afterwards, and which rows of members (by place in `pay`) hold the position of the file.
+/// `old` and `file` are what the page works the same out from for a template (`payRows`, `settlePay`).
 fn page_cases() -> String {
     let pct = |org: &Draft, id: Option<&str>| {
         org.positions.iter().find(|p| Some(p.id.as_str()) == id).map_or(USUAL_PCT, |p| p.pay_multiplier_pct)
@@ -378,12 +379,19 @@ fn page_cases() -> String {
                 })
             })
             .collect();
-        cases.push(json!({ "pay": found.iter().map(|c| &c.json).collect::<Vec<_>>(), "results": results }).to_string());
+        let short = |org: &Draft| {
+            json!({
+                "positions": org.positions.iter().map(|p| json!([p.id, p.name, p.pay_multiplier_pct])).collect::<Vec<_>>(),
+                "members": org.members.iter().map(|m| json!([m.agent_id, m.position_id])).collect::<Vec<_>>()
+            })
+        };
+        let pay: Vec<&Value> = found.iter().map(|c| &c.json).collect();
+        cases.push(json!({ "old": short(&old), "file": short(&file), "pay": pay, "results": results }).to_string());
     }
     format!("[\n{}\n]\n", cases.join(",\n"))
 }
 
-// packages/ui/test/org-import-pay.test.ts holds the sentence above 「确认导入」 against this file.
+// packages/ui/test/org-import-pay.test.ts holds the sentence above 「确认导入」 against this file, org-preset-pay.test.ts a template.
 #[test]
 fn the_page_is_tested_against_what_the_kernel_stores() {
     let cases = page_cases();

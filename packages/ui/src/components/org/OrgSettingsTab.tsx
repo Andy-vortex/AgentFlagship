@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, Plus, RefreshCw, ShieldCheck, UserRound } from 'lucide-react';
 import type { OrgDiagnostic, OrgDiagnosticCode, OrgPreset, OrgSnapshot } from '@agent-office/shared';
@@ -12,11 +12,12 @@ import { EnforceDialog } from './EnforceDialog';
 import { OrgChart } from './OrgChart';
 import { OrgTransfer } from './OrgTransfer';
 import { PositionEditor } from './PositionEditor';
+import { PresetConfirm } from './PresetConfirm';
 import {
-  addPosition, applyPreset, assignPosition, canAddPosition, draftAfterSave, draftOf, draftShapes, holdersOf, isDirty, limitsChanged, newPositionId, placeOf, presetLosses,
+  addPosition, assignPosition, canAddPosition, draftAfterSave, draftOf, draftShapes, holdersOf, isDirty, limitsChanged, newPositionId, placeOf,
   problemsOf, requestOf, restrictionCount, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
-import { ORG_TEXT, orgText, presetWarning } from './orgText.ts';
+import { ORG_TEXT, orgText } from './orgText.ts';
 
 /** The unsaved draft outlives the settings window: closing it by accident loses nothing. Never stored. */
 const useDraftStore = create<{ draft: OrgDraft | null; selectedId: string | null }>(() => ({ draft: null, selectedId: null }));
@@ -96,7 +97,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const [turnProblem, setTurnProblem] = useState<string | null>(null);
   /** Findings a refusal came with; newer than the ones on the page. */
   const [findings, setFindings] = useState<OrgDiagnostic[] | null>(null);
-  /** The template waiting for a yes, because it takes something away. */
+  /** The template waiting for a yes: every one does, whatever it takes away. */
   const [template, setTemplate] = useState<OrgPreset | null>(null);
   /** The input the service refused, for as long as the draft is the one it refused. */
   const [refused, setRefused] = useState<{ draft: OrgDraft; problem: DraftProblem } | null>(null);
@@ -110,12 +111,12 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const elsewhere = dirty && draft.revision !== org.revision;
   const problems = problemsOf(draft);
   const shown = refused?.draft === draft ? [...problems, refused.problem] : problems;
-  const losses = template && presetLosses(draft, template);
   const selected = draft.positions.find((p) => p.id === selectedId) ?? draft.positions[0];
   const nameOf = (id: string) => memberName(id).name;
   const select = (id: string) => useDraftStore.setState({ selectedId: id });
   const edit = (next: OrgDraft) => { setNotice(null); setAsking(false); setTemplate(null); setDraft(next); };
-  const takePreset = (p: OrgPreset) => { edit(applyPreset(draft, p)); setNotice({ tone: 'ok', text: `已换成「${p.name}」模板，还没有保存。` }); };
+  const presetButton = useRef<HTMLButtonElement | null>(null);
+  const takePreset = (p: OrgPreset, next: OrgDraft) => { edit(next); setNotice({ tone: 'ok', text: `已换成「${p.name}」模板，还没有保存。` }); presetButton.current?.focus(); };
 
   const send = async (enforced: boolean, acknowledge?: OrgDiagnosticCode[]): Promise<OrgSaveOutcome> => {
     setBusy(true);
@@ -213,7 +214,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
             {presets.map((p) => (
               <button
                 key={p.key} type="button" data-testid={`org-preset-${p.key}`}
-                onClick={() => { const l = presetLosses(draft, p); if (l.members.length || l.departments) setTemplate(p); else takePreset(p); }}
+                onClick={(e) => { presetButton.current = e.currentTarget; setTemplate(p); }}
                 className="p-2.5 rounded-xl border border-ao-hairline bg-ao-canvas text-left cursor-pointer transition-colors hover:border-ao-strong"
               >
                 <span className="block text-ao-body font-medium text-ao-primary">{p.name}</span>
@@ -221,14 +222,12 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
               </button>
             ))}
           </div>
-          {template && losses && (
-            <div role="alert" data-testid="org-preset-confirm" className="mt-2 p-3 rounded-lg border border-amber-500/60 bg-amber-500/10 space-y-2">
-              <p className="text-ao-body text-ao-primary">{presetWarning(template.name, losses.members.map(nameOf), losses.departments, org.enforced)}</p>
-              <div className="flex gap-2">
-                <button type="button" data-testid="org-preset-yes" onClick={() => takePreset(template)} className={button}>仍然换成它</button>
-                <button type="button" data-testid="org-preset-no" onClick={() => setTemplate(null)} className={button}>先不换</button>
-              </div>
-            </div>
+          {template && (
+            // Ticks are for the comparison they were made in: another template, or a draft that is another by now, starts with none.
+            <PresetConfirm
+              key={template.key} draft={draft} base={held ?? org.revision} preset={template} enforced={org.enforced} nameOf={nameOf}
+              onTake={(next) => takePreset(template, next)} onClose={() => { setTemplate(null); presetButton.current?.focus(); }}
+            />
           )}
         </section>
       )}
@@ -266,7 +265,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
             <Plus className="w-3 h-3" aria-hidden="true" />新建职位
           </button>
         </div>
-        <PositionEditor key={selected.id} draft={draft} position={selected} badgeShape={shapes.get(selected.id)!} problems={shown} enforced={org.enforced} nameOf={nameOf} onChange={edit} />
+        <PositionEditor key={selected.id} draft={draft} position={selected} badgeShape={shapes.get(selected.id)!} savedPct={org.positions.find((p) => p.id === selected.id)?.payMultiplierPct ?? null} problems={shown} enforced={org.enforced} nameOf={nameOf} onChange={edit} />
       </section>
 
       <section aria-label="谁担任什么职位" className="pt-4 border-t border-ao-hairline">
