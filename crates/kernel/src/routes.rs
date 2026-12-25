@@ -576,8 +576,13 @@ async fn stop_all(State(state): State<Shared>, Path(id): Path<String>) -> ApiRes
 }
 
 async fn stop_session(state: Shared, id: String) -> ApiResult<Response> {
-    state.orchestrator.cancel_planner(&id);
-    crate::orchestrator::control::stop_session(&state, &id).await;
+    let planning = state.orchestrator.cancel_planner(&id);
+    let halted = crate::orchestrator::control::stop_session(&state, &id).await?;
+    let late = halted.late.first().map(|late| {
+        let others = if halted.stopped || planning { "其他还在进行的事已经停下。" } else { "" };
+        format!("{}{others}", late.told())
+    });
+    let told = late.clone();
     let stopped = state
         .db
         .call(move |conn| {
@@ -591,12 +596,14 @@ async fn stop_session(state: Shared, id: String) -> ApiResult<Response> {
                     sender_id: "system".into(),
                     sender_name: Some("系统".into()),
                     kind: "SYSTEM_EVENT",
-                    content: "已紧急终止当前会话全部活跃执行线程。".into(),
+                    content: told.clone().unwrap_or_else(|| "已紧急终止当前会话全部活跃执行线程。".into()),
                     attachments: Vec::new(),
                     skill_used: None,
                 },
             )?;
-            let session = repo::set_plan_status(conn, &id, "IDLE")?;
+            // A run that was merged after all sets the state of its session itself.
+            let session =
+                if told.is_none() || planning { repo::set_plan_status(conn, &id, "IDLE")? } else { repo::get_session(conn, &id)? };
             Ok(Some((message, session)))
         })
         .await?;
@@ -607,7 +614,10 @@ async fn stop_session(state: Shared, id: String) -> ApiResult<Response> {
         }
         state.announce_agents_of(message["sessionId"].as_str().unwrap_or_default()).await?;
     }
-    ok(json!({ "ok": true }))
+    match late {
+        Some(told) => Err(ApiError::conflict(told, Some("ALREADY_MERGED"))),
+        None => ok(json!({ "ok": true })),
+    }
 }
 
 #[cfg(test)]

@@ -66,6 +66,7 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { MOTION_BASE } from '../utils/motion';
+import { endedByUser } from '../utils/deskSignals';
 
 const DARK_XTERM_THEME: ITheme = {
   background: '#06070A',
@@ -1713,7 +1714,7 @@ export const InspectorPane: React.FC = () => {
             {activeThread.reworkReason && (
               <div className="px-3 py-2 rounded-md bg-red-500/10 border border-red-500/25 text-ao-body text-red-700 dark:text-red-300 flex items-start gap-2">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>返工原因：{activeThread.reworkReason}</span>
+                <span>{endedByUser(activeThread) ? '你中止了这个任务。' : `返工原因：${activeThread.reworkReason}`}</span>
               </div>
             )}
 
