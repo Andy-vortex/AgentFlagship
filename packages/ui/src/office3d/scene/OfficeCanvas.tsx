@@ -9,6 +9,7 @@ import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
 import type { OfficeDecor } from '../logic/decor.ts';
 import type { Placement } from '../logic/furniture.ts';
+import type { DeskGear } from '../logic/gear.ts';
 import type { MemberPosition } from '../logic/positions.ts';
 import type { Quality } from '../logic/quality.ts';
 import type { Rect, TagInput } from '../logic/tags.ts';
@@ -22,6 +23,7 @@ import { DetailDriver } from './DetailDriver';
 import { Lights } from './Lights';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
+import { Pets, type PetsProps } from './Pets';
 import { Room, type DeskView } from './Room';
 import { HabitTokens, RoutineProps } from './RoutineProps';
 import { SwingRide } from './SwingRide';
@@ -84,6 +86,12 @@ export interface OfficeCanvasProps {
   onFrameTiming: (averageMs: number) => void;
   /** The door leaf stands open (hooks/useIdleMotion: somebody comes in or goes out; block WU6b). */
   doorOpen?: boolean;
+  /** The members' own desk equipment (block U12c). */
+  gear?: ReadonlyMap<string, DeskGear>;
+  /** Who has which executive office (L6). */
+  offices?: ReadonlyMap<string, number>;
+  /** The company's pets (block U9); absent: none. */
+  pets?: PetsProps;
 }
 
 /** Looping animations (breathing, sitting) keep running this long after the last change, then rest. */
@@ -446,11 +454,12 @@ function SceneRoot(props: OfficeCanvasProps) {
   return (
     <SceneContext.Provider value={runtime}>
       <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} lampColor={props.decor.light?.lamp} />
-      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
+      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} gear={props.gear} offices={props.offices} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
+      {props.pets && <Pets {...props.pets} />}
       <ChestBadges people={props.people} positions={props.positions} />
       <RoutineProps people={props.people} />
       <SwingRide places={props.plan.facilities} />
