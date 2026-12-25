@@ -435,6 +435,8 @@ type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 pub struct Db {
     sender: Mutex<Option<mpsc::Sender<Job>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// Told after every job that changed rows.
+    written: std::sync::Arc<tokio::sync::Notify>,
     #[cfg(test)]
     closed_calls: std::sync::atomic::AtomicUsize,
 }
@@ -442,11 +444,17 @@ pub struct Db {
 impl Db {
     pub fn start(mut conn: Connection) -> Db {
         let (sender, receiver) = mpsc::channel::<Job>();
+        let written = std::sync::Arc::new(tokio::sync::Notify::new());
+        let tell = written.clone();
         let thread = std::thread::Builder::new()
             .name("af-db".into())
             .spawn(move || {
                 while let Ok(job) = receiver.recv() {
+                    let before = conn.total_changes();
                     job(&mut conn);
+                    if conn.total_changes() != before {
+                        tell.notify_waiters();
+                    }
                     crate::world::events::hand_off(&conn);
                 }
                 if let Err((_, error)) = conn.close() {
@@ -457,6 +465,7 @@ impl Db {
         Db {
             sender: Mutex::new(Some(sender)),
             thread: Mutex::new(Some(thread)),
+            written,
             #[cfg(test)]
             closed_calls: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -485,6 +494,11 @@ impl Db {
                 ApiError::unavailable()
             })?;
         answer.await.map_err(|_| ApiError::unavailable())?
+    }
+
+    /// Ends after the next job, from now on, that wrote something: the write lock could be had.
+    pub fn written(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(self.written.clone().notified_owned())
     }
 
     /// Stops accepting jobs, lets queued ones finish and closes the connection.

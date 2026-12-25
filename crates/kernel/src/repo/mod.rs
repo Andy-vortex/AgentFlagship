@@ -236,10 +236,14 @@ pub fn add_message(conn: &Connection, input: NewMessage) -> ApiResult<Value> {
     Ok(message)
 }
 
+pub fn new_message_id() -> String {
+    format!("msg_{}", util::uuid_prefix(10))
+}
+
 /// A new message as clients see it, with its id and time; stored by [`insert_message`].
 pub fn message_value(input: NewMessage) -> Value {
     let mut m = Map::new();
-    m.insert("id".into(), json!(format!("msg_{}", util::uuid_prefix(10))));
+    m.insert("id".into(), json!(new_message_id()));
     m.insert("sessionId".into(), json!(input.session_id));
     m.insert("senderId".into(), json!(input.sender_id));
     put_opt(&mut m, "senderName", input.sender_name);

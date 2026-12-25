@@ -358,66 +358,65 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         (p.session_id.clone(), p.supervisor.clone(), p.supervisor_name, p.origin_message_id, p.existing_message_id.clone());
     // `persistPlanMessage` records the plan's skill on the card message too.
     let skill_used = p.skill_name.clone().map(Some);
-    // The plan was paid for: it waits for a database that is busy.
-    let stored = state.db.write_late(
-        || state.orchestrator.shutting_down(),
-        move |tx| {
-            if repo::get_session(tx, &sid)?.is_none() {
-                return Err(ApiError::not_found(format!("Session not found: {sid}"), None));
+    // The plan was paid for: it waits for a database that is busy, and is kept beside one that stays so.
+    let new_id = repo::new_message_id();
+    let record = super::late::plan(&sid, (&sup, &sup_name), existing.as_deref(), &new_id, &plan, p.skill_name.as_deref());
+    let stored = super::late::store(state, record, move |tx, _| {
+        if repo::get_session(tx, &sid)?.is_none() {
+            return Err(ApiError::not_found(format!("Session not found: {sid}"), None));
+        }
+        let Some(session) = repo::get_session(tx, &sid)? else {
+            return Err(ApiError::not_found(format!("Session not found: {sid}"), None));
+        };
+        let from_origin = repo::get_message(tx, &origin)?;
+        if !from_origin.is_some_and(|m| m["sessionId"] == sid.as_str() && m["type"] == "USER_TEXT") {
+            return Err(ApiError::conflict("规划来源消息与当前会话不匹配", None));
+        }
+        let content = plan["planMarkdown"].as_str().unwrap_or_default().to_string();
+        let message = match &existing {
+            Some(id) => {
+                let current = repo::get_message(tx, id)?;
+                if !current.is_some_and(|m| {
+                    m["sessionId"] == sid.as_str() && m["senderId"] == sup.as_str() && m.get("planPayload").is_none_or(Value::is_null)
+                }) {
+                    return Err(ApiError::conflict("规划占位消息与当前会话不匹配", None));
+                }
+                let patch = MessagePatch {
+                    kind: Some(kind.into()),
+                    content: Some(content),
+                    skill_used: skill_used.clone(),
+                    plan_payload: Some(plan.clone()),
+                };
+                store::update_message(tx, id, patch)?.ok_or_else(|| ApiError::conflict("保存方案失败", None))?
             }
-            let Some(session) = repo::get_session(tx, &sid)? else {
-                return Err(ApiError::not_found(format!("Session not found: {sid}"), None));
-            };
-            let from_origin = repo::get_message(tx, &origin)?;
-            if !from_origin.is_some_and(|m| m["sessionId"] == sid.as_str() && m["type"] == "USER_TEXT") {
-                return Err(ApiError::conflict("规划来源消息与当前会话不匹配", None));
+            None => {
+                let mut m = repo::message_value(store::text_message(&sid, (&sup, &sup_name), kind, &content));
+                m["id"] = json!(new_id);
+                repo::insert_message(tx, &m)?;
+                let patch = MessagePatch { plan_payload: Some(plan.clone()), skill_used: skill_used.clone(), ..MessagePatch::default() };
+                store::update_message(tx, m["id"].as_str().unwrap_or_default(), patch)?
+                    .ok_or_else(|| ApiError::conflict("保存方案失败", None))?
             }
-            let content = plan["planMarkdown"].as_str().unwrap_or_default().to_string();
-            let message = match &existing {
-                Some(id) => {
-                    let current = repo::get_message(tx, id)?;
-                    if !current.is_some_and(|m| {
-                        m["sessionId"] == sid.as_str() && m["senderId"] == sup.as_str() && m.get("planPayload").is_none_or(Value::is_null)
-                    }) {
-                        return Err(ApiError::conflict("规划占位消息与当前会话不匹配", None));
-                    }
-                    let patch = MessagePatch {
-                        kind: Some(kind.into()),
-                        content: Some(content),
-                        skill_used: skill_used.clone(),
-                        plan_payload: Some(plan.clone()),
-                    };
-                    store::update_message(tx, id, patch)?.ok_or_else(|| ApiError::conflict("保存方案失败", None))?
+        };
+        let session = match &approval {
+            None => store::set_status(tx, &sid, "AWAITING_PLAN_APPROVAL", None)?,
+            Some(approval) => {
+                let run_id = plan["runId"].as_str().unwrap_or_default();
+                if run_id.is_empty() || super::runs::get_run(tx, run_id)?.is_some() {
+                    return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
                 }
-                None => {
-                    let m = store::add_message(tx, &sid, (&sup, &sup_name), kind, &content)?;
-                    let patch =
-                        MessagePatch { plan_payload: Some(plan.clone()), skill_used: skill_used.clone(), ..MessagePatch::default() };
-                    store::update_message(tx, m["id"].as_str().unwrap_or_default(), patch)?
-                        .ok_or_else(|| ApiError::conflict("保存方案失败", None))?
+                let mut record = super::approve::run_record(&session, &sup, &plan, &Map::new(), approval.clone(), store::read_policy(tx)?);
+                let ids = plan["proposedTasks"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_str());
+                let ways: Vec<(String, Way)> = ids.map(|id| (id.to_string(), Way::Auto)).collect();
+                for (key, value) in start_facts(tx, &ways)? {
+                    record[key] = value;
                 }
-            };
-            let session = match &approval {
-                None => store::set_status(tx, &sid, "AWAITING_PLAN_APPROVAL", None)?,
-                Some(approval) => {
-                    let run_id = plan["runId"].as_str().unwrap_or_default();
-                    if run_id.is_empty() || super::runs::get_run(tx, run_id)?.is_some() {
-                        return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
-                    }
-                    let mut record =
-                        super::approve::run_record(&session, &sup, &plan, &Map::new(), approval.clone(), store::read_policy(tx)?);
-                    let ids = plan["proposedTasks"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_str());
-                    let ways: Vec<(String, Way)> = ids.map(|id| (id.to_string(), Way::Auto)).collect();
-                    for (key, value) in start_facts(tx, &ways)? {
-                        record[key] = value;
-                    }
-                    super::runs::save_run(tx, run_id, &record)?;
-                    None
-                }
-            };
-            Ok((message, session))
-        },
-    );
+                super::runs::save_run(tx, run_id, &record)?;
+                None
+            }
+        };
+        Ok((message, session))
+    });
     let (message, session) = stored.await.map_err(msg)?;
     if p.existing_message_id.is_some() {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&message, false));

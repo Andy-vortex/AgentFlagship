@@ -841,16 +841,8 @@ where
             run.commits.insert(task_id.clone(), staged.sha.clone());
             run.candidate_sha = staged.sha.clone();
             let patch = json!({"receipt": rec, "status": "DONE", "progress": 100, "latestLine": rec["summary"]});
-            let (id, snapshot, rid) = (tid.clone(), run.snapshot("RUNNING", None), run.run_id.clone());
             // The member's paid work: without its receipt it would be asked for again.
-            let stored = state.db.write_late(
-                || state.orchestrator.shutting_down(),
-                move |tx| {
-                    super::runs::update_thread(tx, &id, &patch)?;
-                    super::runs::save_run(tx, &rid, &snapshot)
-                },
-            );
-            if let Err(e) = stored.await {
+            if let Err(e) = super::late::keep_run(state, &run, "RUNNING", Some((tid.clone(), patch))).await {
                 crate::logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
             }
         }

@@ -121,7 +121,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `control.rs` | `ops-lifecycle.ts` | `interveneThread`, `stopAll`, shutdown of runs and workers |
 | `git_run.rs` | `pty/run-integration.ts` | the candidate branch and work tree, staging an attempt, publishing (fast-forward only), target checks, recovery reconnection |
 | `orphans.rs` | (none; open-questions.md item 26) | at start, removes `agentoffice-run-*` candidate folders whose repository was deleted and that no run names |
-| `late.rs` | (none) | the end of a run that could not be stored: told at once, tried again, kept in `<data>/late-verdicts`, stored later or at the next start |
+| `late.rs` | (none) | paid results (run ends, deliveries, reviews, plans, answers, usage) that could not be stored because the write lock was taken: kept in `<data>/late-verdicts`, stored after this process's next write or at the next start, never over anything newer; the order of a start's clean-up |
 | `finish.rs` | `ops-scheduling.ts` `finishManagedRun`, `requeueReviewedTasks` | the end of a run: feedback message, merge result, session completion |
 | `batch_review.rs` | `ops-scheduling.ts` | preflight, coverage, the consent gate, trusted checks and the supervisor review of a candidate |
 | `review.rs` | `run-review.ts`, `coverage.ts` | the review prompt and its validation, trusted checks with bounded output, the review diff |
@@ -182,7 +182,7 @@ no query blocks the async runtime.
 | `lex.rs`, `js.rs`, `js_decl.rs` | `parseTypeScriptOrJsFile` | a small scanner for TypeScript and JavaScript declarations and import edges, instead of the TypeScript compiler |
 | `generic.rs` | `parseGenericFile` | Python, Go, Rust and Java declarations by line rules |
 | `store.rs` | `queries-repo.ts` | the shared tables (`repo_files`, `repo_symbols`, `repo_symbols_fts`, `repo_edges`): which key of them is read (`code_index_head:<workspace>`), search, in-degrees, blueprint and context pack rows |
-| `write.rs` | (none) | stores a build in short transactions: a small one in place, a large one under a key of its own that is then switched to |
+| `write.rs` | (none) | stores a build in short transactions: a small one in place, a large one under a key of its own that is then switched to; unread rows are removed first, so a folder has at most one partial index beside the one that is read; leaves the write lock free from time to time |
 | `query.rs` | `repo-map.ts`, `symbol-body.ts`, `references.ts` | repo map, symbol lookup, symbol body (real-path check, sensitive files refused), references |
 | `blueprint.rs` | `project-blueprint.ts` | the project blueprint and its fingerprint |
 | `pack.rs` | `context-pack.ts` | the task context pack and its budgets |

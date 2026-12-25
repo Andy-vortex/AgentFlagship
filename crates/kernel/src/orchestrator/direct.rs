@@ -144,8 +144,9 @@ pub async fn reply(state: &Shared, ask: Ask<'_>) -> StepResult<Outcome> {
         }
         return Ok(Outcome::Plan(id));
     }
-    let patch = MessagePatch { content: Some(answer), ..MessagePatch::default() };
-    let stored = state.db.write_late(|| state.orchestrator.shutting_down(), move |tx| store::update_message(tx, &id, patch.clone()));
+    let patch = MessagePatch { content: Some(answer.clone()), ..MessagePatch::default() };
+    let record = super::late::Record::Answer { message_id: id.clone(), content: answer, at: util::now_ms() };
+    let stored = super::late::store(state, record, move |tx, _| store::update_message(tx, &id, patch.clone()));
     if let Some(m) = stored.await.map_err(msg)? {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&m, false));
     }

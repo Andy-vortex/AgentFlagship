@@ -218,19 +218,26 @@ pub fn mark_unstarted(conn: &Connection, run_id: &str) -> ApiResult<()> {
     Ok(())
 }
 
+#[cfg(test)]
+pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
+    recover_where(conn, |_| true)
+}
+
 /// `recoverManagedRuns`, run once at start-up before any socket connects: runs that were preparing,
 /// running, reviewing or publishing when the kernel stopped are marked interrupted, their open
 /// threads failed, and the session told so. One transaction.
 ///
 /// Most starts find none. Those only read, so another process that writes for long cannot stop them.
-pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
-    if interrupted(&*conn.transaction_with_behavior(TransactionBehavior::Deferred)?)?.is_empty() {
+///
+/// Only runs whose id is `wanted`: the end of another one may still be on its way (`late::at_start`).
+pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> ApiResult<usize> {
+    if interrupted(&*conn.transaction_with_behavior(TransactionBehavior::Deferred)?, &wanted)?.is_empty() {
         return Ok(0);
     }
     let tx = conn.transaction()?;
     let mut count = 0;
     // Read again: they may have been dealt with while this waited for the write lock.
-    for run in interrupted(&tx)? {
+    for run in interrupted(&tx, &wanted)? {
         let phase = run["phase"].as_str().unwrap_or_default();
         let Some(run_id) = run["runId"].as_str().map(str::to_string) else { continue };
         let session_id = run["sessionId"].as_str().unwrap_or_default().to_string();
@@ -285,11 +292,14 @@ pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
 }
 
 /// The runs `recover` has to mark: at work when the kernel stopped, in a session that still exists.
-fn interrupted(conn: &Connection) -> ApiResult<Vec<Value>> {
+fn interrupted(conn: &Connection, wanted: impl Fn(&str) -> bool) -> ApiResult<Vec<Value>> {
     let mut found = Vec::new();
     for run in repo::list_managed_runs(conn, None)? {
         let at_work = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&run["phase"].as_str().unwrap_or_default());
-        if at_work && repo::get_session(conn, run["sessionId"].as_str().unwrap_or_default())?.is_some() {
+        if at_work
+            && wanted(run["runId"].as_str().unwrap_or_default())
+            && repo::get_session(conn, run["sessionId"].as_str().unwrap_or_default())?.is_some()
+        {
             found.push(run);
         }
     }

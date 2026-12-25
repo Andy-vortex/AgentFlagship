@@ -438,7 +438,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
                "passed": verdict.verdict == "PASS", "reasons": verdict.reasons.iter().take(12).map(|r| js_head(&r.message, 300).to_string()).collect::<Vec<_>>()}),
     );
     if verdict.verdict == "PASS" {
-        let saved = super::late::persist(state, run, "REVIEWING").await.map_err(|e| e.message)?;
+        let saved = super::late::keep_run(state, run, "REVIEWING", None).await.map_err(|e| e.message)?;
         if !delivery::has_review(&saved) {
             verdict.verdict = "BLOCKED";
             return Err("逐项验收证据未闭合".into());
@@ -507,7 +507,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         keep = phase != "PUBLISHED";
     } else if reviewed && run.allow_auto_publish {
         run.evidence.insert("publishIntent".into(), json!(sha));
-        // Unrecorded, a merge would look like an interrupted review after a crash.
+        // Invariant: no merge without a stored record of it. Whatever does the merge, `persist` comes
+        // first, and when it fails nothing is merged: after a crash an unrecorded merge would look like an
+        // interrupted review (`nothing_is_merged_when_the_merge_cannot_be_recorded_first`).
         let (merged, note) = match super::late::persist(state, run, "PUBLISHING").await {
             Ok(_) => integration.publish(sha).await,
             Err(_) => (false, Some("数据库写不进去，没法先记下这次合入，所以没有合入；结果都留在候选分支里。".to_string())),

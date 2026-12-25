@@ -56,39 +56,89 @@ pub fn is_busy(error: &rusqlite::Error) -> bool {
     )
 }
 
+/// Why [`Db::write_late`] stored nothing.
+#[derive(Debug)]
+pub enum NotStored {
+    /// The write lock could not be had, or the database is closed: it may work later.
+    NotNow(ApiError),
+    /// The job itself failed.
+    Refused(ApiError),
+}
+
+impl From<NotStored> for ApiError {
+    fn from(why: NotStored) -> ApiError {
+        let (NotStored::NotNow(error) | NotStored::Refused(error)) = why;
+        error
+    }
+}
+
 impl Db {
     /// Runs `job` in one write transaction and commits it. While another process keeps the write lock it
-    /// is tried again after a pause, off the database thread, for some seconds in all, but not once
-    /// `stopping` says the kernel ends. Any other error is final at once. `job` runs only with the lock
-    /// held, and at most once with success.
-    pub async fn write_late<T, F>(&self, stopping: impl Fn() -> bool, job: F) -> ApiResult<T>
+    /// is tried again after a pause, off the database thread, for some seconds in all. Once `stopping`
+    /// says the kernel ends there is one try only, which waits as long as an ordinary write does. Any
+    /// other error is final at once. `job` runs only with the lock held, and at most once with success.
+    pub async fn write_late<T, F>(&self, stopping: impl Fn() -> bool, job: F) -> Result<T, NotStored>
+    where
+        T: Send + 'static,
+        F: Fn(&Transaction) -> ApiResult<T> + Clone + Send + 'static,
+    {
+        if !stopping() {
+            match self.write_patiently(&stopping, job.clone()).await {
+                Err(NotStored::NotNow(_)) if stopping() => {}
+                done => return done,
+            }
+        }
+        self.write_last(job).await
+    }
+
+    /// The part of [`Db::write_late`] before the kernel ends: no further try once `stopping` says so.
+    pub async fn write_patiently<T, F>(&self, stopping: impl Fn() -> bool, job: F) -> Result<T, NotStored>
     where
         T: Send + 'static,
         F: Fn(&Transaction) -> ApiResult<T> + Clone + Send + 'static,
     {
         let mut pauses = BUSY_BACKOFF.iter();
         loop {
-            let job = job.clone();
-            let done = self
-                .call(move |conn| {
-                    let guard = BusyTimeoutGuard::enter(conn, ATTEMPT_BUSY_TIMEOUT)?;
-                    // The lock is taken here, so nothing after this line can find it taken.
-                    let tx = match guard.conn.transaction_with_behavior(TransactionBehavior::Immediate) {
-                        Ok(tx) => tx,
-                        Err(error) if is_busy(&error) => return Ok(Err(ApiError::from(error))),
-                        Err(error) => return Err(error.into()),
-                    };
-                    let out = job(&tx)?;
-                    tx.commit()?;
-                    Ok(Ok(out))
-                })
-                .await?;
-            match (done, pauses.next()) {
-                (Ok(out), _) => return Ok(out),
-                (Err(_), Some(pause)) if !stopping() => tokio::time::sleep(*pause).await,
-                (Err(busy), _) => return Err(busy),
+            let busy = match self.write_once(ATTEMPT_BUSY_TIMEOUT, job.clone()).await {
+                Err(NotStored::NotNow(busy)) => busy,
+                done => return done,
+            };
+            match pauses.next() {
+                Some(pause) if !stopping() => tokio::time::sleep(*pause).await,
+                _ => return Err(NotStored::NotNow(busy)),
             }
         }
+    }
+
+    /// The one try of a kernel that ends.
+    pub async fn write_last<T, F>(&self, job: F) -> Result<T, NotStored>
+    where
+        T: Send + 'static,
+        F: Fn(&Transaction) -> ApiResult<T> + Send + 'static,
+    {
+        self.write_once(DEFAULT_BUSY_TIMEOUT, job).await
+    }
+
+    async fn write_once<T, F>(&self, limit: Duration, job: F) -> Result<T, NotStored>
+    where
+        T: Send + 'static,
+        F: Fn(&Transaction) -> ApiResult<T> + Send + 'static,
+    {
+        let tried = self.call(move |conn| {
+            let guard = BusyTimeoutGuard::enter(conn, limit)?;
+            // The lock is taken here, so nothing after this line can find it taken.
+            let tx = match guard.conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+                Ok(tx) => tx,
+                Err(error) if is_busy(&error) => return Ok(Err(NotStored::NotNow(error.into()))),
+                Err(error) => return Ok(Err(NotStored::Refused(error.into()))),
+            };
+            let done = job(&tx).and_then(|out| {
+                tx.commit()?;
+                Ok(out)
+            });
+            Ok(done.map_err(NotStored::Refused))
+        });
+        tried.await.unwrap_or_else(|closed| Err(NotStored::NotNow(closed)))
     }
 }
 
@@ -150,14 +200,15 @@ mod tests {
     async fn a_late_write_gives_up() {
         let t = taken("db-late-gives-up");
         quick(&t.db).await;
-        for (ends, attempts) in [(false, BUSY_BACKOFF.len()), (true, 1)] {
+        // Asked at the start, before every pause, and at the end.
+        for (ends, times) in [(false, BUSY_BACKOFF.len() + 2), (true, 1)] {
             let asked = AtomicUsize::new(0);
             let stopping = || {
                 asked.fetch_add(1, Ordering::SeqCst);
                 ends
             };
-            assert!(t.db.write_late(stopping, put).await.is_err());
-            assert_eq!(asked.load(Ordering::SeqCst), attempts);
+            assert!(matches!(t.db.write_late(stopping, put).await, Err(NotStored::NotNow(_))));
+            assert_eq!(asked.load(Ordering::SeqCst), times);
         }
         t.other.execute_batch("COMMIT").unwrap();
         assert_eq!(stored(&t.db).await, 0);
@@ -175,7 +226,35 @@ mod tests {
             put(tx)?;
             Err(ApiError::conflict("no", None))
         };
-        assert_eq!(t.db.write_late(|| false, job).await.unwrap_err().message, "no");
+        assert!(matches!(t.db.write_late(|| false, job).await, Err(NotStored::Refused(e)) if e.message == "no"));
         assert_eq!((runs.load(Ordering::SeqCst), stored(&t.db).await), (1, 0));
+    }
+
+    /// Many short tries, but the only one of a kernel that ends waits as long as any other write.
+    #[tokio::test]
+    async fn the_last_try_waits_as_long_as_an_ordinary_write() {
+        let t = taken("db-late-last");
+        t.other.execute_batch("COMMIT").unwrap();
+        for (ends, limit) in [(false, ATTEMPT_BUSY_TIMEOUT), (true, Duration::from_secs(5))] {
+            let waits = t.db.write_late(|| ends, |tx: &Transaction| Ok(read_busy_timeout_ms(tx)?)).await.unwrap();
+            assert_eq!(Duration::from_millis(waits), limit, "ending: {ends}");
+        }
+    }
+
+    /// The kernel begins to end between two tries: there is one more, with the long wait.
+    #[tokio::test]
+    async fn a_kernel_that_ends_meanwhile_tries_once_more() {
+        let t = taken("db-late-ends");
+        quick(&t.db).await;
+        let (asked, other) = (AtomicUsize::new(0), std::sync::Mutex::new(t.other));
+        let stopping = || {
+            let times = asked.fetch_add(1, Ordering::SeqCst);
+            if times == 1 {
+                other.lock().unwrap().execute_batch("COMMIT").unwrap();
+            }
+            times > 0
+        };
+        assert!(t.db.write_late(stopping, put).await.is_ok());
+        assert_eq!((asked.load(Ordering::SeqCst), stored(&t.db).await), (3, 1));
     }
 }
