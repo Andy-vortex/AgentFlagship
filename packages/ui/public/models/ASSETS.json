@@ -1713,102 +1713,6 @@
       "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
     },
     {
-      "file": "furniture/pillow.glb",
-      "kind": "model",
-      "sha256": "6fae7c190d0b676ef3efd35e5178cef21dffb5c80e1257d8b537ad424da0e5f6",
-      "bytes": 5044,
-      "triangles": 50,
-      "pack": "Furniture Kit",
-      "author": "Kenney",
-      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
-      "provenance": "official",
-      "official": {
-        "evidence": "kenney-furniture-kit-official-zip",
-        "pathInZip": "Models/GLTF format/pillow.glb"
-      },
-      "license": "CC0-1.0",
-      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "licenseStatus": "verified",
-      "checkedAt": "2026-12-21",
-      "evidence": [
-        "kenney-furniture-kit-page",
-        "kenney-furniture-kit-official-zip"
-      ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
-    },
-    {
-      "file": "furniture/pillowBlue.glb",
-      "kind": "model",
-      "sha256": "8326e018c09cb00c19c2c9b745f521cd7eba1169b755322b04f88440dbfef319",
-      "bytes": 5056,
-      "triangles": 50,
-      "pack": "Furniture Kit",
-      "author": "Kenney",
-      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
-      "provenance": "official",
-      "official": {
-        "evidence": "kenney-furniture-kit-official-zip",
-        "pathInZip": "Models/GLTF format/pillowBlue.glb"
-      },
-      "license": "CC0-1.0",
-      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "licenseStatus": "verified",
-      "checkedAt": "2026-12-21",
-      "evidence": [
-        "kenney-furniture-kit-page",
-        "kenney-furniture-kit-official-zip"
-      ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
-    },
-    {
-      "file": "furniture/pillowBlueLong.glb",
-      "kind": "model",
-      "sha256": "b643f81a863595071b7907d3d0dcf5b1b0e3bb6ad8521db37778b2242ba46bbc",
-      "bytes": 5088,
-      "triangles": 50,
-      "pack": "Furniture Kit",
-      "author": "Kenney",
-      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
-      "provenance": "official",
-      "official": {
-        "evidence": "kenney-furniture-kit-official-zip",
-        "pathInZip": "Models/GLTF format/pillowBlueLong.glb"
-      },
-      "license": "CC0-1.0",
-      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "licenseStatus": "verified",
-      "checkedAt": "2026-12-21",
-      "evidence": [
-        "kenney-furniture-kit-page",
-        "kenney-furniture-kit-official-zip"
-      ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
-    },
-    {
-      "file": "furniture/pillowLong.glb",
-      "kind": "model",
-      "sha256": "d8490ae920413fd04c85a2164ef384d67a1ca257f761dec1cc7f06fa2c027283",
-      "bytes": 5072,
-      "triangles": 50,
-      "pack": "Furniture Kit",
-      "author": "Kenney",
-      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
-      "provenance": "official",
-      "official": {
-        "evidence": "kenney-furniture-kit-official-zip",
-        "pathInZip": "Models/GLTF format/pillowLong.glb"
-      },
-      "license": "CC0-1.0",
-      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "licenseStatus": "verified",
-      "checkedAt": "2026-12-21",
-      "evidence": [
-        "kenney-furniture-kit-page",
-        "kenney-furniture-kit-official-zip"
-      ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
-    },
-    {
       "file": "furniture/plantSmall1.glb",
       "kind": "model",
       "sha256": "2b9c022feb47be857b2c4fdc29f36522766ba9b70c578c31d7c05d71b4377d15",
@@ -3093,6 +2997,129 @@
       "kind": "procedural"
     },
     "furniture.statue.gold": {
+      "kind": "procedural"
+    },
+    "top.shirt.new-year": {
+      "kind": "procedural"
+    },
+    "top.shirt.pine": {
+      "kind": "procedural"
+    },
+    "bottom.pants.coral": {
+      "kind": "procedural"
+    },
+    "head.tiger-hat.gold": {
+      "kind": "procedural"
+    },
+    "head.straw-hat.natural": {
+      "kind": "procedural"
+    },
+    "head.antlers.brown": {
+      "kind": "procedural"
+    },
+    "face.glasses.star": {
+      "kind": "procedural"
+    },
+    "hand.red-envelope.fortune": {
+      "kind": "procedural"
+    },
+    "hand.candied-haws.red": {
+      "kind": "procedural"
+    },
+    "hand.dango.tricolour": {
+      "kind": "procedural"
+    },
+    "hand.watermelon.red": {
+      "kind": "procedural"
+    },
+    "hand.popsicle.orange": {
+      "kind": "procedural"
+    },
+    "hand.mooncake.lotus": {
+      "kind": "procedural"
+    },
+    "hand.pumpkin-bucket.orange": {
+      "kind": "procedural"
+    },
+    "hand.candy-cane.red": {
+      "kind": "procedural"
+    },
+    "desk.ingot.gold": {
+      "kind": "procedural"
+    },
+    "desk.goldfish-bowl.glass": {
+      "kind": "procedural"
+    },
+    "desk.jade-rabbit.white": {
+      "kind": "procedural"
+    },
+    "desk.ghost.white": {
+      "kind": "procedural"
+    },
+    "desk.snowman.white": {
+      "kind": "procedural"
+    },
+    "furniture.pillow.default": {
+      "kind": "procedural"
+    },
+    "furniture.pillow-blue.default": {
+      "kind": "procedural"
+    },
+    "furniture.pillow-long.default": {
+      "kind": "procedural"
+    },
+    "furniture.pillow-blue-long.default": {
+      "kind": "procedural"
+    },
+    "furniture.lantern-stand.red": {
+      "kind": "procedural"
+    },
+    "furniture.kumquat.new-year": {
+      "kind": "procedural"
+    },
+    "furniture.cherry-tree.pink": {
+      "kind": "procedural"
+    },
+    "furniture.beach-set.coral": {
+      "kind": "procedural"
+    },
+    "furniture.pool.pink": {
+      "kind": "procedural"
+    },
+    "furniture.moon-lamp.rabbit": {
+      "kind": "procedural"
+    },
+    "furniture.pumpkins.carved": {
+      "kind": "procedural"
+    },
+    "furniture.christmas-tree.green": {
+      "kind": "procedural"
+    },
+    "furniture.gifts.pile": {
+      "kind": "procedural"
+    },
+    "decor.floor-sand.beach": {
+      "kind": "procedural"
+    },
+    "decor.wall-snowflake.blue": {
+      "kind": "procedural"
+    },
+    "decor.light-lantern.new-year": {
+      "kind": "procedural"
+    },
+    "decor.light-string.christmas": {
+      "kind": "procedural"
+    },
+    "decor.window-view.blossom": {
+      "kind": "procedural"
+    },
+    "decor.window-view.full-moon": {
+      "kind": "procedural"
+    },
+    "decor.window-view.fireworks": {
+      "kind": "procedural"
+    },
+    "decor.wall-halloween.lavender": {
       "kind": "procedural"
     },
     "facility.print-corner.default": {

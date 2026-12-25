@@ -316,7 +316,7 @@ async fn the_time_limit_stops_a_terminal() {
 #[tokio::test]
 async fn a_stubborn_terminal_child_and_its_grandchild_are_ended_after_the_grace_period() {
     let dir = crate::util::test_dir("pty-stubborn");
-    let (manager, _, exits, _) = manager();
+    let (manager, _, exits, order) = manager();
     let mut spec = spawner("t7", &dir, "same", true);
     spec.grace = Duration::from_millis(300);
     manager.create(spec).unwrap();
@@ -331,8 +331,16 @@ async fn a_stubborn_terminal_child_and_its_grandchild_are_ended_after_the_grace_
         let manager = manager.clone();
         tokio::spawn(async move { manager.stop("t7").await })
     };
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(manager.has("t7"), "not released before the exit");
+    let child = Tracked::take(&[spawned.child]);
+    while !stopping.is_finished() {
+        assert!(requested.elapsed() < Duration::from_secs(60), "the stop does not end");
+        // In this order: once released, it has exited.
+        let released = !manager.has("t7");
+        let exited = lock(&order).iter().any(|(id, kind)| id == "t7" && *kind == "leader");
+        assert!(!released || exited, "released before the exit");
+        assert!(!(released && cfg!(unix)) || child.alive().is_empty(), "released while the child still runs");
+        tokio::task::yield_now().await;
+    }
     let exit = stopping.await.unwrap().unwrap();
     let survivors = survivors_at_exit(&tracked).await;
     tracked.end();

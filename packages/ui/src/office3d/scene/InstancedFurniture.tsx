@@ -16,10 +16,11 @@ import {
   type GearPlace, type InstanceBatch, type ModelBatchSpec, type OfficeGear, type PieceView, type ScreenLook,
 } from './instancing.ts';
 import { gearGeometry } from './gearShapes.ts';
+import { makePicture } from './materials.ts';
 import { useLoadedModel, useLoadedModels } from './Model';
 import { leanGeometry } from './leanMesh.ts';
 import type { LoadedModel } from './modelCache';
-import { mergePieces } from './placedFurniture.ts';
+import { mergePieces, quarterBatch } from './placedFurniture.ts';
 import { useWindowView } from './DecorLayer';
 import { sharePanorama } from './decorParts.ts';
 import type { WindowScene } from '../logic/decor.ts';
@@ -168,9 +169,8 @@ export function PlacedFurniture({ pieces, sway = false }: { pieces: readonly Pie
   return <>{geometries.map(g => <PlacedQuarter key={g.uuid} geometry={g} sway={sway} />)}</>;
 }
 
-/** One instance: a plain mesh would need shader programs of its own beside those of the instanced furniture. */
 function PlacedQuarter({ geometry, sway }: { geometry: THREE.BufferGeometry; sway: boolean }) {
-  const batch = useMemo(() => bakedBatch(geometry, 1, true), [geometry]);
+  const batch = useMemo(() => quarterBatch(geometry), [geometry]);
   useBatch(batch, IDENTITY);
   const plants = geometry.userData.plants as readonly PlantRange[];
   const rest = useMemo(() => (plants.length > 0 ? Float32Array.from(geometry.getAttribute('position').array) : null), [geometry, plants]);
@@ -218,7 +218,7 @@ export function WindowGlass({ plan, light, sky, scene }: { plan: RoomPlan; light
   const batch = useMemo(() => {
     const b = partsBatch(glassParts(plan), 1);
     for (const g of b.owned.geometries) sharePanorama(g, plan.windows.length);
-    for (const m of b.owned.materials as THREE.MeshStandardMaterial[]) m.map = m.emissiveMap = picture;
+    makePicture(b.owned.materials, picture);
     return b;
   }, [plan, picture]);
   useBatch(batch, IDENTITY);

@@ -41,6 +41,7 @@ WIDTHS = [(1024, 768), (1280, 800), (1440, 900), (1920, 1080)]  # main screen an
 PANEL_WIDTHS = [(1440, 900), (1024, 768)]                          # panels: the usual width and the narrowest
 THEMES = ('light', 'dark')
 CLOCK = 720  # noon: the same daylight in every picture
+SHOP_DAY = COUNTS['today'][5:]  # the day the fake world's shop takes for today, so what is in season does not depend on the date of the run
 AGENTS = 'claude,codex,gemini'  # installed in the ADVICE fixture; the world's members
 
 report = {'scenes': [], 'shots': [], 'header': {}, 'browser_version': None}
@@ -179,7 +180,7 @@ class World:
         self.tmp = tempfile.mkdtemp(prefix='af-world-', dir='/tmp')
         self.proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
                                       'scripts/ui-screenshots-world.mts', AGENTS] + (['sets'] if sets else []), cwd=root, stdout=subprocess.PIPE, text=True,
-                                     env=node_env(self.tmp))
+                                     env={**node_env(self.tmp), 'AGENTHUB_WORLD_TEST_DAY': SHOP_DAY})
         line = self.proc.stdout.readline()
         assert line.startswith('AF_WORLD_READY '), 'world fixture did not start: ' + line
         self.base = 'http://127.0.0.1:' + line.split()[1].strip()
@@ -1299,12 +1300,15 @@ def scene_arrange(s):
 
 def scene_furniture(s):
     """WU4: every catalog furniture item bought with the treasury and put in the room with 「摆上」, and what the milestones
-    gave; none waits in the store room for a model. All six rooms are bought first: that much needs the whole office."""
+    gave; none waits in the store room for a model. All six rooms are bought first: that much needs the whole office.
+    A piece of a time of the year is bought on the first day of its season, whatever the date of this run, so none is left out."""
     def body(scene):
-        items = [i['id'] for i in s.world.call('GET', '/api/world/catalog')['items'] if i['category'] == 'furniture']
-        assert len(items) == 65, items
-        rewards = [i['id'] for i in s.world.call('GET', '/api/world/catalog')['items'] if i.get('reward')]
-        items = [i for i in items if i not in rewards]
+        catalog = s.world.call('GET', '/api/world/catalog')['items']
+        pieces = [i['id'] for i in catalog if i['category'] == 'furniture']
+        assert pieces, 'the catalog has furniture'
+        rewards = [i['id'] for i in catalog if i.get('reward')]
+        items = [i for i in pieces if i not in rewards]
+        season = {i['id']: i['availability']['from'] for i in catalog if i.get('availability')}
         s.world.call('POST', '/__fixture/pay', {'runId': 'run-furniture', 'salaries': [
             {'taskId': f'furniture-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-furniture'}
             for n in range(1000)]})
@@ -1313,14 +1317,21 @@ def scene_furniture(s):
         rooms = [r for r in ('room.open-plan', 'room.lounge', 'room.meeting-room', 'room.rooftop', 'room.lobby', 'room.executive') if r not in owned]
         assert {r for r in rewards if r.startswith('furniture.')} <= owned, 'a thousand deliveries brought the milestones\' gifts'
         for n, item_id in enumerate(rooms + items):
+            if item_id in season:
+                s.world.call('POST', '/__fixture/today', {'day': season[item_id]})
             s.world.call('POST', '/api/world/purchases', {'itemId': item_id, 'payer': {'kind': 'treasury'}, 'requestId': f'furniture-buy-{n:03d}'})
+        s.world.call('POST', '/__fixture/today', {'day': SHOP_DAY})
+        have = {o['itemId'] for o in s.world.call('GET', '/api/world')['inventory']}
+        assert set(pieces) <= have, ('not in the store room', set(pieces) - have)
+        note(f'furniture: {len(pieces)} pieces, {sum(i in season for i in items)} of them bought in their season, 0 left out')
         s.pump()
         open_3d(s)
         tid(s, 'office3d-arrange-btn').click()
         panel = tid(s, 'office3d-arrange')
         expect(panel).to_be_visible()
         expect(panel.get_by_text('还没有模型，先放在仓库')).to_have_count(0)
-        assert panel.get_by_test_id('office3d-arrange-piece').count() >= 65
+        listed = panel.get_by_test_id('office3d-arrange-piece').count()
+        assert listed >= len(pieces), (listed, len(pieces))
         put = panel.get_by_role('button', name='摆上')
         for left in range(put.count() - 1, -1, -1):
             put.first.click()
@@ -2831,13 +2842,13 @@ with sync_playwright() as api:
             lay.close()
         if not only or 'shop-tabs' in only:
             stocked = World(); worlds.append(stocked)
-            shelf = Shots(browser, advice, stocked, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-tabs'); pages.append(shelf)
+            shelf = Shots(browser, advice, stocked, clock + fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-tabs'); pages.append(shelf)
             scene_shop_tabs(shelf)
             shelf.close()
 
         if not only or 'shop-try' in only:
             looking = World(); worlds.append(looking)
-            tried = Shots(browser, advice, looking, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-try'); pages.append(tried)
+            tried = Shots(browser, advice, looking, clock + fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-try'); pages.append(tried)
             scene_shop_try(tried)
             tried.close()
 

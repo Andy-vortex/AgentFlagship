@@ -613,6 +613,37 @@ mod tests {
         exit_confirm::clear_for_test(&state);
     }
 
+    /// What a member streams until he is stopped is in the file when the kernel ends, not only what the
+    /// delayed write (300 ms) got to.
+    #[tokio::test]
+    async fn usage_streamed_until_the_members_stop_is_written_before_the_kernel_ends() {
+        let (dir, state) = make_state("shutdown-usage");
+        let before = state.quotas.record_stream_delta("claude", "streamed before", None);
+        let last = std::sync::atomic::AtomicU64::new(0);
+        let (members, last_words) = (&state, &last);
+        let saved = || {
+            let text = std::fs::read(dir.join("quota-usage.json")).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&text).unwrap()["claude"]["usedTokens"].as_u64().unwrap()
+        };
+        let mut at_the_end = None;
+        let end = &mut at_the_end;
+        run_http_shutdown_with(
+            &state,
+            ShutdownBudget::start(),
+            || {},
+            |_| async move {
+                last_words.store(members.quotas.record_stream_delta("claude", "his last words", None), Ordering::SeqCst);
+            },
+            |_| async {},
+            |_| async { *end = Some((members.quotas.writers(), saved())) },
+        )
+        .await;
+        let (writers, used) = at_the_end.unwrap();
+        assert!(writers.iter().any(|w| w != "quota-persist"), "only the delayed write: {writers:?}");
+        assert_eq!(used, before + last.load(Ordering::SeqCst));
+        exit_confirm::clear_for_test(&state);
+    }
+
     /// Worst-case test with a scaled budget (`ShutdownBudget::with_total(800 ms)`): a
     /// still-running worker whose descendant never exits, a hung HTTP connection, and an
     /// unresponsive containment shim. Must finish proportionally within the scaled budget (with

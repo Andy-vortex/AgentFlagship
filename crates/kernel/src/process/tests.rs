@@ -13,6 +13,9 @@ use std::time::Instant;
 
 pub(super) mod killed_parent;
 
+/// Only against a test that hangs; not an assertion on how fast the product is.
+const HANG_GUARD: Duration = Duration::from_secs(60);
+
 fn node(script: &str, args: &[&str]) -> Spec {
     let mut all = vec!["-e".to_string(), script.to_string()];
     all.extend(args.iter().map(|a| a.to_string()));
@@ -154,9 +157,13 @@ async fn a_child_ignoring_sigterm_is_killed_after_the_grace_period_and_released_
         let running = running.clone();
         tokio::spawn(async move { running.stop().await })
     };
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(registry.count(), 1, "not released while the child still runs");
-    assert!(child.alive());
+    while !stopping.is_finished() {
+        assert!(requested.elapsed() < HANG_GUARD, "the stop does not end");
+        // In this order: once released, it no longer runs.
+        let released = registry.count() == 0;
+        assert!(!(released && child.alive()), "released while the child still runs");
+        tokio::task::yield_now().await;
+    }
     let finished = stopping.await.unwrap();
     assert!(requested.elapsed() >= Duration::from_millis(250), "the grace period comes first");
     assert!(finished.stopped);
@@ -308,10 +315,17 @@ async fn stopped_growing(probe: &Path) -> bool {
     false
 }
 
+/// Whether something is still written to a probe file: waits for the next write, up to 10 s.
 async fn still_growing(probe: &Path) -> bool {
-    let before = std::fs::metadata(probe).map(|m| m.len()).unwrap_or(0);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    std::fs::metadata(probe).map(|m| m.len()).unwrap_or(0) > before
+    let size = || std::fs::metadata(probe).map(|m| m.len()).unwrap_or(0);
+    let before = size();
+    for _ in 0..400 {
+        if size() > before {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    false
 }
 
 /// A grandchild left running when the child exits on its own is ended before the run is
@@ -630,16 +644,21 @@ fn nothing_outside_the_contain_crate_signals_a_process_by_id() {
 
 #[tokio::test]
 async fn writing_to_a_child_that_closed_its_input_is_harmless() {
+    // node keeps the pipe itself open when it closes its input (seen on Windows): the writes wait until the
+    // child has ended, by itself, and are refused then.
     let running =
         spawn_in(node("process.stdin.destroy();process.stdout.write('ready');setTimeout(()=>{},1500)", &[]).with_stdin(), &registry())
             .unwrap();
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let mut refused = 0;
-    for _ in 0..50 {
-        if !running.write(&[b'x'; 65536]).await {
-            refused += 1;
+    let writes = async {
+        let mut refused = 0;
+        for _ in 0..50 {
+            if !running.write(&[b'x'; 65536]).await {
+                refused += 1;
+            }
         }
-    }
+        refused
+    };
+    let refused = tokio::time::timeout(HANG_GUARD, writes).await.expect("the writes still wait though the child should have ended");
     assert!(refused > 0, "writes after the input closed are refused, not panics");
     let finished = running.stop().await;
     assert_eq!(finished.stdout, "ready");
