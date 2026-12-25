@@ -308,7 +308,7 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
       const view = zoneView(move.bounds, { aspect: (size.width - inset) / h, fovDeg: camera.fov, range, coverTop: top / h });
       if (!view) return;
       const target = inRoom(new THREE.Vector3(view.target.x, view.target.y, view.target.z).add(sideShift(view.distance, inset / 2)));
-      moveTo(controls, target, target.clone().addScaledVector(DEFAULT_DIR, view.distance), move.zone);
+      moveTo(controls, target, target.clone().addScaledVector(DEFAULT_DIR, view.distance), move.focus ?? move.zone);
       return;
     }
     const offset = fromPos.clone().sub(fromTarget);

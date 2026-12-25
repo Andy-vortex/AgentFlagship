@@ -7,14 +7,17 @@
 
 use std::collections::HashSet;
 
+use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Map, Value, json};
 
 use super::Overlay;
 use super::graph::{self, GraphOptions};
 use super::plans::{agents_updated, display_name, emit, new_plan_id};
 use super::store::{self, MessagePatch};
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiResult};
 use crate::logging;
+use crate::org::effective::Applied;
+use crate::org::supervise;
 use crate::repo;
 use crate::server::Shared;
 
@@ -97,6 +100,24 @@ pub async fn offer_next(state: &Shared, session_id: &str, run_id: &str, sha: &st
     }
 }
 
+/// What became of the next stage: its card with the session, or the message that says why there is none.
+enum Offer {
+    Card(Value, Option<Value>),
+    Refused(Value),
+}
+
+/// The next stage's plan, unless there is none or its card is there already. Only reads.
+fn due(conn: &Connection, sid: &str, pid: &str, sha: &str) -> ApiResult<Option<Value>> {
+    let messages = repo::list_messages(conn, sid)?;
+    let Some(plan) = messages.iter().find(|m| m["planPayload"]["planId"] == pid).map(|m| &m["planPayload"]) else {
+        return Ok(None);
+    };
+    if messages.iter().any(|m| m["planPayload"]["previousPlanId"] == pid) {
+        return Ok(None);
+    }
+    next_payload(plan, pid, sha).map_err(|e| ApiError::conflict(e, None))
+}
+
 async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Result<(), String> {
     let (sid, pid, sha) = (session_id.to_string(), plan_id.to_string(), sha.to_string());
     let Some(session) = state
@@ -118,15 +139,13 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
     let offered = state
         .db
         .call(move |conn| {
-            let tx = conn.transaction()?;
-            let messages = repo::list_messages(&tx, &sid)?;
-            let Some(plan) = messages.iter().find(|m| m["planPayload"]["planId"] == pid.as_str()).map(|m| m["planPayload"].clone()) else {
-                return Ok(None);
-            };
-            if messages.iter().any(|m| m["planPayload"]["previousPlanId"] == pid.as_str()) {
+            // Most plans have one stage: then no other process that writes is waited for.
+            if due(&*conn.transaction_with_behavior(TransactionBehavior::Deferred)?, &sid, &pid, &sha)?.is_none() {
                 return Ok(None);
             }
-            let Some(mut next) = next_payload(&plan, &pid, &sha).map_err(|e| ApiError::conflict(e, None))? else { return Ok(None) };
+            let tx = conn.transaction()?;
+            // Read again: the card may have come while this waited for the write lock.
+            let Some(mut next) = due(&tx, &sid, &pid, &sha)? else { return Ok(None) };
             if let Some(next) = next.as_object_mut() {
                 next.extend(target);
             }
@@ -135,6 +154,13 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
                 if !found.is_some_and(|m| m["sessionId"] == sid.as_str() && m["type"] == "USER_TEXT") {
                     return Err(ApiError::conflict("规划来源消息与当前会话不匹配", None));
                 }
+            }
+            // The user has to see why no card follows (P1).
+            if let Err(refused) = supervise::permitted(&Applied::now(&tx)?, &agents, &sup) {
+                let text = format!("下一阶段的方案没有生成：{}", refused.message);
+                let told = store::add_message(&tx, &sid, ("system", "组织架构"), "SYSTEM_EVENT", &text)?;
+                tx.commit()?;
+                return Ok(Some(Offer::Refused(told)));
             }
             tx.execute(
                 "INSERT INTO stage_offers(session_id, previous_plan_id, next_plan_id) VALUES (?, ?, ?)",
@@ -151,11 +177,18 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
                 .ok_or_else(|| ApiError::conflict("保存方案失败", None))?;
             let session = store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
             tx.commit()?;
-            Ok(Some((message, session)))
+            Ok(Some(Offer::Card(message, session)))
         })
         .await
         .map_err(|e| e.message)?;
-    let Some((message, session)) = offered else { return Ok(()) };
+    let (message, session) = match offered {
+        Some(Offer::Card(message, session)) => (message, session),
+        Some(Offer::Refused(told)) => {
+            emit(state, "MESSAGE_ADDED", "message", told);
+            return Ok(());
+        }
+        None => return Ok(()),
+    };
     emit(state, "MESSAGE_ADDED", "message", message);
     state
         .orchestrator

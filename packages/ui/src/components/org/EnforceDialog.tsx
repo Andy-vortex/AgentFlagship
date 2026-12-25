@@ -53,7 +53,7 @@ const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ turnOn, diagn
       <p className="mt-1 text-ao-body text-ao-secondary">
         {turnOn
           ? '之后派工和复核会按职位权限执行，做不到就拒绝。正在跑的任务从这时起也按限制走。随时可以关掉。'
-          : '职位又只是头衔，派工和复核回到没有职位时的样子。设好的权限会留着。'}
+          : '派工和复核回到没有职位时的样子，小世界里的工资仍按职位的工资系数算。设好的权限会留着。'}
       </p>
       {turnOn && (
         <div className="mt-3 space-y-2">
@@ -80,7 +80,7 @@ const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ turnOn, diagn
               <Info className="mt-0.5 w-3.5 h-3.5 text-ao-muted shrink-0" aria-hidden="true" />{d.message}
             </p>
           ))}
-          <p className="text-ao-caption text-ao-muted">{ORG_TEXT.onlyYou}</p>
+          <p className="text-ao-caption text-ao-muted">{ORG_TEXT.onlyYou}{ORG_TEXT.yourSwitches}</p>
         </div>
       )}
       {problem && (

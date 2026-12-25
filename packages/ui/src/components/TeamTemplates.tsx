@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { TeamCatalog, TeamPreview, TeamTemplate, WorkRole, CheckName } from '@agent-office/shared';
 import { apiClient } from '../api/client';
+import { useMemberRefText } from '../org/hooks';
 
 const roles: Record<WorkRole,string> = { implement:'开发', design:'设计', docs:'文档', verify:'检查', other:'未标注' };
 const checks: CheckName[] = ['test','typecheck','build'];
@@ -16,6 +17,7 @@ export function TeamTemplates({ sessionId,planId,selected,onChange,disabled,onBu
   sessionId:string;planId:string;selected?:TeamPreview;onChange:(choice?:TeamPreview)=>void;
   disabled:boolean;onEditing:(editing:boolean)=>void;onBusy:(busy:boolean)=>void;
 }) {
+  const refText=useMemberRefText();
   const [catalog,setCatalog]=useState<TeamCatalog>();
   const [draft,setDraft]=useState<TeamTemplate>();
   const [error,setError]=useState('');
@@ -52,8 +54,9 @@ export function TeamTemplates({ sessionId,planId,selected,onChange,disabled,onBu
     <summary className="cursor-pointer text-ao-primary font-medium">团队模板 · {selected?.template.name ?? '可选'}</summary>
     <fieldset disabled={busy || disabled} className="min-w-0 space-y-2 mt-2">
       <p>只套用到本轮方案，不改全局设置、不自动授权。单人指一名执行成员；所有模式均保留独立复核。</p>
+      <p data-testid="team-no-positions">团队模板只管这一轮谁做哪类活，不带职位：导入或导出模板都不会改动组织架构。</p>
       {catalog && <>
-        <p>当前主控：{catalog.reviewer} · 本项目已授权：{catalog.checks.join(' / ') || '无'}</p>
+        <p>当前主控：{refText(catalog.reviewer)} · 本项目已授权：{catalog.checks.join(' / ') || '无'}</p>
         <div className="flex flex-wrap gap-2">
           {catalog.builtins.map(b=><button key={b.name} type="button" disabled={!b.template} className={button}
             title={b.reason} onClick={()=>{if(b.template){setDraft(b.template);void apply(b.template);}}}>{b.name}</button>)}
@@ -78,7 +81,7 @@ export function TeamTemplates({ sessionId,planId,selected,onChange,disabled,onBu
         {draft.members.map((m,i)=><div key={i} className="flex flex-wrap items-center gap-2">
           <select aria-label={'成员 '+(i+1)} value={m.id} className="rounded-md bg-ao-surface px-1"
             onChange={e=>change({...draft,members:draft.members.map((v,j)=>i===j?{...v,id:e.target.value}:v)})}>
-            {[...new Set([...catalog.candidates,m.id])].map(id=><option key={id}>{id}</option>)}
+            {[...new Set([...catalog.candidates,m.id])].map(id=><option key={id} value={id}>{refText(id)}</option>)}
           </select>
           {(Object.keys(roles) as WorkRole[]).map(role=><label key={role} className="inline-flex items-center gap-1">
             <input type="checkbox" checked={m.roles.includes(role)} onChange={e=>change({...draft,members:draft.members.map((v,j)=>i===j?
@@ -94,8 +97,8 @@ export function TeamTemplates({ sessionId,planId,selected,onChange,disabled,onBu
       {error && <p role="alert" className="break-words text-amber-700 dark:text-amber-300">{error}</p>}
       {busy && <p role="status">正在校验团队与项目记录…</p>}
       {selected && <div data-testid="team-preview" className="space-y-1 text-ao-primary">
-        <p>复核：{selected.reviewer} · 实际检查：{selected.required.join(' / ')}</p>
-        {selected.assignments.map(a=><p key={a.taskId} className="break-words">{a.taskId} → {a.member} · {roles[a.role]} · 首次回传 {a.first}/{a.tasks} · {a.tasks<5?'样本不足，不推荐':a.recommended?'同角色实绩支持':'仅按模板分配，不推荐'}</p>)}
+        <p>复核：{refText(selected.reviewer)} · 实际检查：{selected.required.join(' / ')}</p>
+        {selected.assignments.map(a=><p key={a.taskId} className="break-words">{a.taskId} → {refText(a.member)} · {roles[a.role]} · 首次回传 {a.first}/{a.tasks} · {a.tasks<5?'样本不足，不推荐':a.recommended?'同角色实绩支持':'仅按模板分配，不推荐'}</p>)}
         {selected.warnings.map(w=><p key={w}>{w}</p>)}
         <button type="button" className={button} onClick={()=>download(selected.template)}>导出模板 JSON</button>
       </div>}

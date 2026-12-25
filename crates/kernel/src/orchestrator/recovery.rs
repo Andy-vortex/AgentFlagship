@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::adjustment::{Adjust, affected, can_resume_with, suggest};
 use super::delivery::{has_review, may_check_target, returned};
-use super::git_run::{self, Base, RunIntegration};
+use super::git_run::{self, Answers, Base, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::runs;
@@ -211,6 +211,12 @@ fn set(row: &mut Value, status: &str, reason: &str) {
 
 /// `RunRecovery.inspect`.
 pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool) -> ApiResult<Inspection> {
+    // Of this one check of this one run, and gone with it: the next one asks Git again.
+    inspect_with(state, run, agents, active, &Answers::of_one_check()).await
+}
+
+/// Nothing below may change a repository: what Git answered once is taken to hold until the end.
+pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], active: bool, answers: &Answers) -> ApiResult<Inspection> {
     let facts = facts(state, run).await?;
     let thread = |id: &str| facts.threads.get(id);
     let prepare = run["phase"] == "BLOCKED"
@@ -289,7 +295,7 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
         let approved = facts.approved.clone()?;
         let base = git_base(run)?;
         if !active && (prepare || !reviewing) {
-            let head = git_run::check_target(&base).await.map_err(|e| e.to_string())?;
+            let head = answers.check_target(&base).await.map_err(|e| e.to_string())?;
             facts.policy.clone()?;
             let intent = s(run, "publishIntent");
             if !intent.is_empty()
@@ -313,8 +319,9 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
             }
             let (branch, path, sha) = (s(run, "candidateBranch"), s(run, "candidatePath"), s(run, "candidateSha"));
             if !branch.is_empty() && !path.is_empty() && !sha.is_empty() {
-                integration =
-                    Some(Arc::new(RunIntegration::reconnect(&base, Path::new(path), branch, sha).await.map_err(|e| e.to_string())?));
+                integration = Some(Arc::new(
+                    RunIntegration::reconnect_in(answers, &base, Path::new(path), branch, sha).await.map_err(|e| e.to_string())?,
+                ));
             } else if run["interruptedPhase"] != "PREPARING"
                 || !branch.is_empty()
                 || !path.is_empty()
@@ -362,8 +369,14 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
                     set(row, "blocked", "尚不能确认旧执行器已退出或交付记录不完整");
                     row["worktree"] = attempt["path"].clone();
                     if !present(&attempt, "after") && present(&attempt, "path") {
-                        match git_run::inspect_attempt(&base, Path::new(s(&attempt, "path")), s(&attempt, "branch"), s(&attempt, "input"))
-                            .await
+                        match git_run::inspect_attempt(
+                            answers,
+                            &base,
+                            Path::new(s(&attempt, "path")),
+                            s(&attempt, "branch"),
+                            s(&attempt, "input"),
+                        )
+                        .await
                         {
                             Ok((files, diff)) => {
                                 row["files"] = json!(files);
@@ -388,7 +401,7 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
                     let scope: Option<Vec<String>> =
                         task["writeScope"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
                     let files = integ
-                        .verify_delivery(s(&attempt, "input"), s(&attempt, "before"), s(&attempt, "after"), scope.as_deref())
+                        .verify_delivery(answers, s(&attempt, "input"), s(&attempt, "before"), s(&attempt, "after"), scope.as_deref())
                         .await
                         .map_err(|e| e.to_string())?;
                     let stale = arr(&task["dependsOn"]).iter().any(|dep| {
@@ -410,10 +423,15 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
                     row["files"] = json!(files);
                 } else if !present(&attempt, "after") && !present(&attempt, "before") && attempt["receipt"] != "PASSED" {
                     row["worktree"] = attempt["path"].clone();
-                    let (files, diff) =
-                        git_run::inspect_attempt(&base, Path::new(s(&attempt, "path")), s(&attempt, "branch"), s(&attempt, "input"))
-                            .await
-                            .map_err(|e| e.to_string())?;
+                    let (files, diff) = git_run::inspect_attempt(
+                        answers,
+                        &base,
+                        Path::new(s(&attempt, "path")),
+                        s(&attempt, "branch"),
+                        s(&attempt, "input"),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
                     row["files"] = json!(files);
                     row["diff"] = json!(diff);
                     set(row, "retry", "已退出，保留旧工作树并另开一次尝试");

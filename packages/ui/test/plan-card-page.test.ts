@@ -1,0 +1,180 @@
+// PA1: the real plan card mounted by React on the small page of fixtures/miniPage.ts, where effects run and keys are
+// pressed: which cards ask what their folder is, and that a held key does not approve (components/heldKeys.ts).
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import React from 'react';
+import type { ChatMessage, LocalFolderInspection, PlanPayload } from '@agent-office/shared';
+import { User, openMiniPage, settle } from './fixtures/miniPage.ts';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
+});
+const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
+const vite = await createServer({
+  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
+  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
+});
+after(() => vite.close());
+// Before there is a page: loading it puts the theme on one, which the small page has no place for.
+const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+const { document } = openMiniPage();
+/** The page's changes of `disabled`, told as a browser tells them: right after the code that made them, before the next event. */
+class DisabledObserver {
+  private readonly tell: (changes: object[]) => void;
+  constructor(tell: (changes: object[]) => void) { this.tell = tell; }
+  observe(page: unknown, how: object) {
+    assert.equal(page === document, true);
+    assert.deepEqual(how, { subtree: true, attributes: true, attributeFilter: ['disabled'], attributeOldValue: true });
+    const { setAttribute, removeAttribute } = Element.prototype;
+    const changed = (target: Element, name: string, oldValue: string | null) => {
+      if (name === 'disabled') queueMicrotask(() => this.tell([{ target, oldValue }]));
+    };
+    Element.prototype.setAttribute = function (name, value) { const old = this.getAttribute(name); setAttribute.call(this, name, value); changed(this, name, old); };
+    Element.prototype.removeAttribute = function (name) { const old = this.getAttribute(name); removeAttribute.call(this, name); if (old !== null) changed(this, name, old); };
+  }
+}
+Object.assign(globalThis, { MutationObserver: DisabledObserver });
+Object.defineProperty(Element.prototype, 'parentElement', { configurable: true, get(this: Element) { return this.parentNode instanceof Element ? this.parentNode : null; } });
+const { createRoot } = await import('react-dom/client');
+await vite.ssrLoadModule('/src/components/heldKeys.ts');
+(await vite.ssrLoadModule('/src/components/disabledFocus.ts')).followDisabledButtons();
+const { PlanApprovalCard } = await vite.ssrLoadModule('/src/components/PlanCards.tsx');
+const { ApproveButton } = await vite.ssrLoadModule('/src/components/PlanApproval.tsx');
+const { folderLookup } = await vite.ssrLoadModule('/src/store/folderLookup.ts');
+const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
+
+async function mounted(node: React.ReactNode, run: () => Promise<void>) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const app = createRoot(container as unknown as Element);
+  app.render(node);
+  await settle();
+  try { await run(); } finally { app.unmount(); await settle(); document.body.removeChild(container); }
+}
+
+test('only a card that waits for the yes asks what its folder is; one that is dealt with asks nothing', async () => {
+  const asked: string[] = [];
+  apiClient.inspectLocalFolder = async (path: string) => {
+    asked.push(path);
+    return { kind: 'git', reason: null, project: null, volume: null } as unknown as LocalFolderInspection;
+  };
+  const tasks = [{ id: 'a', title: '改说明', agentId: 'codex', agentName: 'codex', targetFiles: [], dependsOn: [] }];
+  for (const [status, proposedTasks, times] of [['PENDING', tasks, 1], ['APPROVED', tasks, 0], ['REJECTED', tasks, 0], ['PENDING', [], 0]] as const) {
+    const workspace = `/card/${status}/${proposedTasks.length}`;
+    useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: workspace } });
+    const message = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
+    const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status, proposedTasks } as unknown as PlanPayload;
+    await mounted(React.createElement(PlanApprovalCard, { message, plan }), async () => {
+      assert.equal(asked.filter((path) => path === workspace).length, times, workspace);
+    });
+  }
+});
+
+test('the approve button ignores a key that is held down', async () => {
+  let approved = 0;
+  const user = new User();
+  const button = React.createElement(ApproveButton, { label: '确认方案，立即派发', ready: false, disabled: false, onApprove: () => { approved += 1; } });
+  await mounted(React.createElement('div', null, button, React.createElement('button', { id: 'elsewhere' })), async () => {
+    const approve = document.querySelector('button')!;
+    const elsewhere = document.querySelector('[id="elsewhere"]')!;
+    for (const key of ['Enter', ' ']) {
+      for (const says of [true, false]) {
+        approved = 0;
+        elsewhere.focus();
+        await user.down(key);
+        approve.focus();
+        await user.keep(key, says);
+        await user.up(key);
+        assert.equal(approved, 0, 'pressed elsewhere, still down when the focus comes');
+        await user.down(key);
+        await user.keep(key, says);
+        await user.up(key);
+        assert.equal(approved, 1, 'pressed here and held: once');
+      }
+    }
+  });
+});
+
+// The small page draws no frames: a disabled button keeps the focus there unless somebody takes it away, as in a browser
+// when the answer comes before the next frame (CI runs 51637888254 and 51677216588).
+test('a card that asks again: neither a new Enter nor one that is held approves when the button is back at once', async () => {
+  const workspace = '/card/again';
+  const answers: (() => void)[] = [];
+  const git = { kind: 'git', reason: null, project: null, volume: null } as unknown as LocalFolderInspection;
+  apiClient.inspectLocalFolder = () => new Promise<LocalFolderInspection>((done) => { answers.push(() => done(git)); });
+  let approved = 0;
+  apiClient.approvePlan = async () => { approved += 1; };
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: workspace } });
+  const message = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
+  const tasks = [{ id: 'a', title: '改说明', agentId: 'codex', agentName: 'codex', targetFiles: [], dependsOn: [] }];
+  const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status: 'PENDING', proposedTasks: tasks } as unknown as PlanPayload;
+  const user = new User();
+  await mounted(React.createElement(PlanApprovalCard, { message, plan }), async () => {
+    const approve = document.body.querySelectorAll('button').find((b) => b.textContent.includes('确认方案'))!;
+    const place = () => document.activeElement.getAttribute('aria-label');
+    const answer = async () => { answers.shift()!(); await settle(); assert.equal(approve.hasAttribute('disabled'), false); };
+    const askAgain = async () => {
+      approve.focus();
+      void folderLookup.ask(workspace);
+      await settle();
+      assert.equal(approve.hasAttribute('disabled'), true);
+    };
+    await answer();
+    await askAgain();
+    await answer();
+    await user.tap('Enter');
+    assert.equal(approved, 0, 'a new Enter approved a card that had just changed');
+    assert.equal(place(), '确认这个方案', 'the focus is not lost: it is on what the button is about');
+    for (const key of ['Enter', ' ']) {
+      await askAgain();
+      await user.down(key);
+      await answer();
+      await user.keep(key, true);
+      approve.focus();
+      await user.keep(key, true);
+      await user.up(key);
+      assert.equal(approved, 0, 'pressed while the button was off, still down when it was back');
+    }
+    approve.focus();
+    await user.tap('Enter');
+    assert.equal(approved, 1, 'who goes to the button and presses it approves');
+  });
+});
+
+test('any button that is disabled gives the focus to the nearest place with a name, also when it is enabled again at once', async () => {
+  const at = async (change: (button: Element, fields: Element) => void | Promise<void>, named = true) => {
+    const [place, fields, button] = [document.createElement('section'), document.createElement('fieldset'), document.createElement('button')];
+    if (named) place.setAttribute('aria-label', 'place');
+    fields.appendChild(button);
+    place.appendChild(fields);
+    document.body.appendChild(place);
+    button.focus();
+    await change(button as unknown as Element, fields as unknown as Element);
+    await settle();
+    const now = document.activeElement;
+    const where = now === button ? 'button' : now === place ? 'place' : now.localName;
+    document.body.removeChild(place);
+    return where;
+  };
+  assert.equal(await at((button) => button.setAttribute('disabled', '')), 'place', 'disabled');
+  assert.equal(await at((button) => { button.setAttribute('disabled', ''); button.removeAttribute('disabled'); }), 'place', 'disabled and enabled at once');
+  assert.equal(await at((_, fields) => { fields.setAttribute('aria-label', 'fields'); fields.setAttribute('disabled', ''); }), 'place', 'its fieldset disabled: not the fieldset');
+  assert.equal(await at((button) => button.setAttribute('disabled', ''), false), 'body', 'nothing around it has a name');
+  assert.equal(await at((button) => button.setAttribute('title', 'x')), 'button', 'something else changed');
+  const back = async (button: Element) => { button.setAttribute('disabled', ''); await settle(); button.removeAttribute('disabled'); await settle(); (button as HTMLElement).focus(); };
+  assert.equal(await at(back), 'button', 'given back to it once it is on again: it stays');
+  assert.equal(await at(async (button) => { await back(button); button.setAttribute('disabled', ''); }), 'place', 'and leaves again when it goes off again');
+});
+
+test('a field that is disabled while it sends is left alone: only buttons give up the focus', async () => {
+  const input = document.createElement('input');
+  document.body.appendChild(input);
+  input.focus();
+  input.setAttribute('disabled', '');
+  await settle();
+  assert.equal(document.activeElement === input, true);
+  document.body.removeChild(input);
+});

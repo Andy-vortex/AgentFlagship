@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it, type TestContext } from 'node:test';
 import { kernelFeatures, startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
 
-// The organization over HTTP: GET and PUT /api/org, GET /api/org/presets and ORG_UPDATED, against
+// The organization over HTTP: GET and PUT /api/org, GET /api/org/presets, the export file (GET
+// /api/org/export, POST /api/org/check and /api/org/import) and ORG_UPDATED, against
 // docs/kernel-contract/README.md "Organization". Every response and event is checked against
 // openapi.yaml and ws/server-events.schema.json by the launcher. The rules one by one are unit
 // tests of crates/kernel/src/org. Rust kernel only, so skipped like org-migration.test.ts.
@@ -75,6 +76,42 @@ describe('the organization', { skip }, () => {
     assert.deepEqual(await get(again), third);
   });
 
+  it('gives every position a badge shape of its own and keeps it while others come and go, also over a restart', async t => {
+    const w = await open(t);
+    const shapes = (org: any) => Object.fromEntries(org.positions.map((p: any) => [p.id, p.badgeShape]));
+    const own = (n: number) => `pos_${n.toString(16).padStart(16, '0')}`;
+    const fresh = await get(w.kernel);
+    const presets = { 'pos.chairman': 0, 'pos.gm': 1, 'pos.director': 2, 'pos.manager': 3, 'pos.staff': 4 };
+    assert.deepEqual(shapes(fresh), presets);
+
+    // As many as there may be: 27 more.
+    let body = requestOf(fresh);
+    for (let i = 0; i < 27; i++) body.positions.push({ ...structuredClone(body.positions[4]), id: own(i), name: `职位${i}`, sortOrder: 5 + i });
+    body.members = [{ agentId: MEMBER, positionId: own(3), departmentId: null, reportsTo: null, personalDuty: '', limits: {} }];
+    const full = await put(w.kernel, body);
+    assert.equal(full.status, 200, JSON.stringify(full.body));
+    const given = shapes(full.body);
+    assert.equal(new Set(Object.values(given)).size, 32, JSON.stringify(given));
+    assert.equal(full.body.members[0].badgeShape, given[own(3)]);
+
+    // Two go, one comes, the rest change places, names and colours: only the new one gets a freed number.
+    body = requestOf(full.body);
+    body.positions = body.positions.filter((p: any) => ![own(0), own(5), 'pos.gm'].includes(p.id)).reverse()
+      .map((p: any, i: number) => ({ ...p, sortOrder: i, badge: 'red', name: `新${p.name}` }));
+    body.positions.unshift({ ...structuredClone(body.positions[0]), id: own(99), name: '后来的', sortOrder: 40 });
+    const changed = await put(w.kernel, body);
+    assert.equal(changed.status, 200, JSON.stringify(changed.body));
+    const { [own(0)]: freed, [own(5)]: _, 'pos.gm': __, ...left } = given;
+    assert.deepEqual(shapes(changed.body), { ...left, [own(99)]: freed });
+
+    const refused = await put(w.kernel, { ...requestOf(changed.body), positions: [{ ...requestOf(changed.body).positions[0], badgeShape: 5 }] });
+    assert.equal(refused.status, 400, 'the kernel hands the numbers out, a request does not');
+
+    await w.kernel.stop();
+    const again = await startKernel(t, { reuse: { root: w.kernel.root, home: w.kernel.home, workspace: w.kernel.workspace } });
+    assert.deepEqual(shapes(await get(again)), shapes(changed.body));
+  });
+
   it('refuses with the field, an old revision, and anybody without the session token; nothing changes', async t => {
     const w = await open(t);
     const before = await get(w.kernel);
@@ -125,5 +162,131 @@ describe('the organization', { skip }, () => {
       assert.equal(saved.status, 200, JSON.stringify(saved.body));
       assert.deepEqual([saved.body.enforced, requestOf(saved.body).positions, saved.body.rules], [false, positions, rules]);
     }
+  });
+
+  it('exports a file that another office checks first and imports only when told to', async t => {
+    const here = await open(t);
+    const body = requestOf(await get(here.kernel));
+    body.positions[4].name = 'cafe\u0301';
+    body.positions[4].grants.canReview = true;
+    body.departments = [{ id: 'dept_0123456789abcdef', name: '前端部', sortOrder: 0 }];
+    body.members = [{ agentId: MEMBER, positionId: 'pos.staff', departmentId: 'dept_0123456789abcdef', reportsTo: '~user', personalDuty: '组件优先', limits: { maxTasksPerRun: 2 } }];
+    const mine = (await put(here.kernel, body)).body;
+    assert.equal(mine.positions[4].name, 'caf\u00e9');
+    const exported = await here.kernel.api<any>('GET /api/org/export');
+    assert.equal(exported.status, 200);
+    assert.deepEqual(Object.keys(exported.body), ['format', 'rules', 'positions', 'departments', 'members']);
+    const alone = (await here.kernel.api<any>('GET /api/org/export', { query: { members: 'false' } })).body;
+    assert.deepEqual({ ...alone, members: exported.body.members }, exported.body);
+    assert.ok(!('members' in alone));
+    const file = JSON.stringify(exported.body);
+    for (const secret of [here.kernel.token, here.kernel.root, here.kernel.home, here.kernel.workspace]) {
+      assert.ok(!file.includes(JSON.stringify(secret).slice(1, -1)), 'nothing of this computer');
+    }
+
+    const there = await open(t);
+    const before = await get(there.kernel);
+    const checked = await there.kernel.api<any>('POST /api/org/check', { body: { file } });
+    assert.equal(checked.status, 200, JSON.stringify(checked.body));
+    assert.equal(checked.body.revision, before.revision);
+    assert.deepEqual(checked.body.changes.map((c: any) => [c.subject, c.change, c.id]),
+      [['position', 'changed', 'pos.staff'], ['department', 'added', 'dept_0123456789abcdef'], ['member', 'added', MEMBER]]);
+    assert.deepEqual(checked.body.changes[0].fields, [
+      { field: 'name', before: '员工', after: 'caf\u00e9', wider: false },
+      { field: 'grants.canReview', before: false, after: true, wider: true },
+    ]);
+    assert.deepEqual(await get(there.kernel), before, 'the check stores nothing');
+
+    const old = await there.kernel.api<any>('POST /api/org/import', { body: { revision: 7, file } });
+    assert.deepEqual([old.status, old.body.code], [409, 'REVISION_CONFLICT']);
+    const imported = await there.kernel.api<any>('POST /api/org/import', { body: { revision: 1, file } });
+    assert.equal(imported.status, 200, JSON.stringify(imported.body));
+    assert.deepEqual([imported.body.revision, imported.body.enforced], [2, false]);
+    assert.deepEqual({ ...requestOf(imported.body), revision: 0 }, { ...requestOf(mine), revision: 0 });
+    assert.deepEqual(await get(there.kernel), imported.body);
+    // Events arrive in order: the check and the refused import sent none.
+    await there.events.waitFor('ORG_UPDATED');
+    assert.deepEqual(orgEvents(there).map(e => e.org), [imported.body]);
+  });
+
+  it('changes a salary multiplier only in the rows an import accepts by name', async t => {
+    const w = await open(t);
+    const body = requestOf(await get(w.kernel));
+    const extra = { ...structuredClone(body.positions[4]), id: 'pos_0123456789abcdef', name: '前端工程师', payMultiplierPct: 150, sortOrder: 5 };
+    body.positions.push(extra);
+    body.members = [{ agentId: MEMBER, positionId: 'pos.staff', departmentId: null, reportsTo: null, personalDuty: '', limits: {} }];
+    const before = (await put(w.kernel, body)).body;
+    const { body: file } = await w.kernel.api<any>('GET /api/org/export');
+    file.positions[4].payMultiplierPct = 200;
+    file.positions[4].name = '组员';
+    file.positions.push({ ...structuredClone(extra), id: 'pos_00000000000000aa', name: '测试', payMultiplierPct: 300, sortOrder: 6 });
+    file.members = [
+      { ...file.members[0], positionId: extra.id, personalDuty: '看管接口' },
+      { ...file.members[0], agentId: 'nobody-here', positionId: extra.id },
+    ];
+    const text = JSON.stringify(file);
+    const checked = await w.kernel.api<any>('POST /api/org/check', { body: { file: text } });
+    assert.equal(checked.status, 200, JSON.stringify(checked.body));
+    assert.deepEqual(checked.body.pay.map((r: any) => [r.subject, r.change, r.id, r.before, r.after]), [
+      ['position', 'changed', 'pos.staff', 100, 200], ['position', 'added', 'pos_00000000000000aa', 100, 300],
+      ['member', 'changed', MEMBER, 100, 150], ['member', 'added', 'nobody-here', 100, 150],
+    ]);
+    assert.deepEqual(checked.body.pay.slice(0, 2).map((r: any) => [r.name, r.nowName, r.stay, r.leave]),
+      [['组员', '员工', [], [MEMBER]], ['测试', null, [], []]], 'who holds the position now');
+    const told = checked.body.changes.flatMap((c: any) => c.fields.map((f: any) => f.field));
+    assert.ok(!told.includes('payMultiplierPct') && !told.includes('positionId'), 'told once');
+
+    const send = (revision: number, acceptPay?: unknown) =>
+      w.kernel.api<any>('POST /api/org/import', { body: { revision, file: text, ...(acceptPay === undefined ? {} : { acceptPay }) } });
+    for (const row of [{ subject: 'position', id: extra.id }, { subject: 'position', id: 'pos.gm' }, { subject: 'member', id: 'claude' }]) {
+      const refused = await send(before.revision, [{ subject: 'position', id: 'pos.staff' }, row]);
+      assert.deepEqual([refused.status, refused.body.code, refused.body.path], [400, 'INVALID_ORG', 'acceptPay[1]'], JSON.stringify(refused.body));
+    }
+    const stale = await send(before.revision - 1, [{ subject: 'position', id: 'pos.staff' }]);
+    assert.deepEqual([stale.status, stale.body.code], [409, 'REVISION_CONFLICT']);
+    assert.deepEqual(await get(w.kernel), before, 'nothing changed');
+
+    const pays = (org: any) => Object.fromEntries(org.positions.map((p: any) => [p.name, p.payMultiplierPct]));
+    const holds = (org: any) => org.members.map((m: any) => [m.agentId, m.positionId, m.personalDuty]);
+    const none = await send(before.revision);
+    assert.equal(none.status, 200, JSON.stringify(none.body));
+    assert.deepEqual([pays(none.body).组员, pays(none.body).测试], [100, 100], 'the name is the file\'s, the multiplier is not');
+    assert.deepEqual(holds(none.body), [[MEMBER, 'pos.staff', '看管接口'], ['nobody-here', null, '']]);
+    const one = await send(none.body.revision, [{ subject: 'member', id: MEMBER }]);
+    assert.deepEqual([pays(one.body), holds(one.body)[1]], [pays(none.body), holds(none.body)[1]], 'only that row');
+    assert.deepEqual(holds(one.body)[0], [MEMBER, extra.id, '看管接口']);
+    await w.events.waitFor('ORG_UPDATED', e => e.org.revision === one.body.revision);
+    assert.deepEqual(orgEvents(w).map(e => e.org), [before, none.body, one.body]);
+  });
+
+  it('refuses a file that is not what it should be, at the check and at the import; nothing changes', async t => {
+    const w = await open(t);
+    const before = await get(w.kernel);
+    const { body: good } = await w.kernel.api<any>('GET /api/org/export');
+    const change = (edit: (file: any) => void) => { const file = structuredClone(good); edit(file); return JSON.stringify(file); };
+    const files: Array<[string, string]> = [
+      ['', '{"format":'],
+      ['', '['.repeat(50_000) + ']'.repeat(50_000)],
+      ['', change(f => { f.enforced = true; })],
+      ['', JSON.stringify(good) + ' '.repeat(2 * 1024 * 1024)],
+      ['format', change(f => { f.format = 'agentflagship-org-v2'; })],
+      ['positions[0].grants', JSON.stringify(good).replace('"canReview":true', '"canReview":false,"canReview":true')],
+      ['positions[0]', change(f => { f.positions[0].grants.canApprovePlans = true; })],
+      ['positions[1].name', change(f => { f.positions[1].name = 'x'.repeat(100_000); })],
+      ['members', change(f => { f.members = Array.from({ length: 501 }, (_, i) => ({ agentId: `m${i}`, positionId: null, departmentId: null, reportsTo: null, personalDuty: '', limits: {} })); })],
+    ];
+    for (const [field, file] of files) {
+      const checked = await w.kernel.api<any>('POST /api/org/check', { body: { file } });
+      assert.deepEqual([checked.status, checked.body.code, checked.body.path], [400, 'INVALID_ORG', field], JSON.stringify(checked.body));
+      const imported = await w.kernel.api<any>('POST /api/org/import', { body: { revision: 1, file } });
+      assert.deepEqual([imported.status, imported.body], [400, checked.body]);
+    }
+    const file = JSON.stringify(good);
+    for (const token of [null, 'not-the-token']) {
+      assert.equal((await w.kernel.api('POST /api/org/import', { body: { revision: 1, file }, token })).status, 401);
+    }
+    assert.equal((await w.kernel.api<any>('GET /api/org/export', { query: { members: 'no' } })).status, 400);
+    assert.deepEqual(await get(w.kernel), before);
+    assert.deepEqual(orgEvents(w), []);
   });
 });

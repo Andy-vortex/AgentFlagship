@@ -10,6 +10,7 @@ import {
   memberLabel,
   relativeTime,
   salarySentence,
+  salaryMultiplierText,
   salaryTierText,
   taskName,
   type LedgerTextContext,
@@ -89,6 +90,18 @@ test('ledger text: rework lowers the tier (ruling 2: max(1, base − rework))', 
   assert.equal(describeLedgerEntry(salary(2, 5), ctx()).detail, '难度 2 档 · 返工 5 次，按 1 档发');
   assert.equal(describeLedgerEntry(salary(1, 1), ctx()).detail, '难度 1 档 · 返工 1 次，按 1 档发');
   assert.equal(salaryTierText({ baseTier: 2, reworkCount: Number.NaN, finalTier: 2 }), '难度 2 档');
+});
+
+test('ledger text: the multiplier of the position is named, except at 100 % and from an older kernel', () => {
+  const at = (payMultiplierPct: number | undefined, baseTier: 1 | 2 | 3 = 3, rework = 0) => {
+    const entry = salary(baseTier, rework);
+    return describeLedgerEntry({ ...entry, salary: { ...entry.salary!, payMultiplierPct } }, ctx());
+  };
+  assert.equal(at(150).detail, '难度 3 档 · 工资系数 ×1.5');
+  assert.equal(at(150, 3, 1).detail, '难度 3 档 · 返工 1 次，按 2 档发 · 工资系数 ×1.5');
+  assert.match(at(150).spoken, /。薪水，难度 3 档 · 工资系数 ×1\.5。/);
+  assert.deepEqual([50, 137, 299, 300].map((pct) => salaryMultiplierText({ payMultiplierPct: pct })), ['工资系数 ×0.5', '工资系数 ×1.37', '工资系数 ×2.99', '工资系数 ×3']);
+  for (const pct of [100, undefined, Number.NaN]) assert.deepEqual(at(pct), describeLedgerEntry(salary(3, 0), ctx()), String(pct));
 });
 
 test('ledger text: the amount column follows the list (everything, the treasury, one member)', () => {

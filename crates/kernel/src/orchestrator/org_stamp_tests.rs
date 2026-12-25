@@ -1,0 +1,552 @@
+//! What a run's record says of the organization (R3b), read back from the database after a real start:
+//! how each task came to its member, and the organization the run began under. Written, never decided
+//! by. The runs work in a real Git repository; its places are taken, so every task stays pending and no
+//! process starts.
+//!
+//! `org_stamp_baseline.json` holds the records of the same starts as the kernel wrote them at 6e87c9b3,
+//! before R3b: this file's `Started::text` run there, once per start.
+
+use serde_json::{Value, json};
+
+use super::budget::Planned;
+use super::complexity::{Assessment, Level};
+use super::dispatch::{DispatchOptions, dispatch};
+use super::local_run_tests::{Fixture, git};
+use super::managed::{self, SlotGuard};
+use super::plan_json::Draft;
+use super::plans::{Proposal, Routing, propose};
+use super::{approve, delivery, finish, intent, mention, plugins, recovery, recovery_ops, runs, store, teams};
+use crate::mcp::tools;
+use crate::org;
+use crate::repo;
+use crate::util::{TestDir, test_dir};
+
+/// A task of a plan; each has a folder of its own, so none waits for another.
+fn task(id: &str, member: &str) -> Value {
+    json!({ "id": id, "agentId": member, "agentName": member, "title": format!("改 {id}"), "role": "implement",
+            "executionSpec": format!("改 {id}/a.txt"), "targetFiles": [format!("{id}/a.txt")], "writeScope": [id],
+            "dependsOn": [], "acceptanceCriteria": ["改好"] })
+}
+
+fn three() -> Vec<Value> {
+    vec![task("a", "gemini"), task("b", "gemini"), task("c", "qwen")]
+}
+
+struct Started {
+    f: Fixture,
+    repo: TestDir,
+    _full: Vec<SlotGuard>,
+}
+
+/// Every way a run starts.
+#[derive(Clone, Copy, Debug)]
+enum Start {
+    Approved,
+    Edited,
+    Team,
+    Advice,
+    Unasked,
+    Mention,
+    Mcp,
+}
+
+impl Started {
+    async fn new(label: &str) -> Started {
+        let f = Fixture::new(label).await;
+        let repo = test_dir(&format!("{label}-repo"));
+        std::fs::write(repo.join("说明.txt"), "a\n").unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.invalid"],
+            &["config", "commit.gpgsign", "false"],
+            &["add", "."],
+            &["commit", "-q", "-m", "first"],
+        ] {
+            git(&repo, args).await;
+        }
+        let member =
+            |id: &str| json!({ "id": id, "name": id, "displayName": id, "installed": true, "executablePath": format!("/fixture/{id}") });
+        *f.state.cli_store.write().unwrap() = ["claude", "gemini", "qwen", "kimi"].map(member).to_vec();
+        let facts = managed::approval_workspace(&repo.to_string_lossy()).await;
+        let place = facts["repository"].as_str().unwrap();
+        let full = ["x1", "x2", "x3"].map(|x| f.state.orchestrator.registry().try_acquire(place, x, 6, None).unwrap()).into();
+        let (sid, folder) = (f.session.clone(), repo.to_string_lossy().into_owned());
+        let models = json!({ "gemini": "test-free", "qwen": "test-free", "kimi": "test-free" });
+        f.state
+            .db
+            .call(move |conn| {
+                conn.execute("UPDATE sessions SET workspace_path = ?2 WHERE id = ?1", [&sid, &folder])?;
+                repo::write_setting(conn, "cli_model_overrides", &models)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        Started { f, repo, _full: full }
+    }
+
+    fn folder(&self) -> String {
+        self.repo.to_string_lossy().into_owned()
+    }
+
+    async fn unasked(&self) {
+        let sid = self.f.session.clone();
+        let set = "UPDATE sessions SET require_plan_approval = 0 WHERE id = ?1";
+        self.f.state.db.call(move |conn| Ok(conn.execute(set, [sid])?)).await.unwrap();
+    }
+
+    async fn card(&self, tasks: Vec<Value>) {
+        self.f.card("p", json!({ "proposedTasks": tasks })).await;
+    }
+
+    async fn approve(&self, more: Value) -> Result<(), String> {
+        let mut request = json!({ "planId": "p", "messageId": "msg_p", "revisionCount": 0 });
+        request.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        approve::approve(&self.f.state, &self.f.session, &request).await
+    }
+
+    /// Starts one run and gives its id.
+    async fn start(&self, how: Start) -> String {
+        let (state, session) = (&self.f.state, self.f.session.clone());
+        match how {
+            Start::Approved => {
+                self.card(three()).await;
+                self.approve(json!({})).await.unwrap();
+            }
+            Start::Edited => {
+                self.card(three()).await;
+                self.approve(json!({ "editedTasks": [task("a", "gemini"), task("b", "kimi"), task("c", "qwen"), task("d", "kimi")] }))
+                    .await
+                    .unwrap();
+            }
+            Start::Team => {
+                let folder = self.folder();
+                let policy =
+                    json!({ "cliReviewByWorkspace": { &folder: true }, "approvedVerificationChecksByWorkspace": { &folder: ["test"] } });
+                state.db.call(move |conn| store::save_policy(conn, &policy)).await.unwrap();
+                self.card(three()).await;
+                let template = json!({ "schema": "agentflagship-team-v1", "name": "单人", "mode": "solo",
+                    "members": [{ "id": "kimi", "roles": ["implement"] }], "routing": "by-role",
+                    "acceptance": { "independent": true, "checks": ["test"] } });
+                let context = teams::context(state, &session, "p").await.unwrap();
+                let stamp = teams::preview_team(&context, &template).unwrap()["stamp"].clone();
+                self.approve(json!({ "teamChoice": { "template": template, "stamp": stamp } })).await.unwrap();
+            }
+            Start::Advice => {
+                for i in 0..5 {
+                    let run = json!({ "workspace": self.folder(), "workspaceKey": self.folder(), "sessionId": session, "threadIds": ["one"],
+                        "goal": "test", "phase": "BLOCKED", "settled": true, "tasks": [task("a", "gemini")], "taskThreads": { "a": "one" },
+                        "attempts": [{ "taskId": "a", "threadId": "one", "agentId": "gemini", "id": "a", "input": "x", "dependencies": {},
+                            "path": "x", "branch": "x", "startedAt": 1, "exitedAt": 2, "exitCode": 0, "receipt": "PASSED",
+                            "after": "a".repeat(40) }] });
+                    state.db.call(move |conn| runs::save_run(conn, &format!("prior-{i}"), &run)).await.unwrap();
+                }
+                self.card(three()).await;
+                let stamp = teams::preview(state, &session, "p").await.unwrap()["stamp"].clone();
+                let choices = json!([{ "taskId": "a", "action": "accept", "member": "gemini" },
+                    { "taskId": "b", "action": "change", "member": "kimi" }, { "taskId": "c", "action": "decline" }]);
+                self.approve(json!({ "dispatchSelection": { "stamp": stamp, "choices": choices } })).await.unwrap();
+            }
+            Start::Unasked => {
+                self.unasked().await;
+                propose(state, self.proposal()).await.unwrap();
+            }
+            Start::Mention => {
+                let request = intent::Request {
+                    content: "改说明",
+                    skill_name: None,
+                    target_agent_id: Some("gemini"),
+                    thinking_mode: None,
+                    disable_prerequisites: true,
+                    attachment_count: 0,
+                };
+                let directive = intent::parse(&request, &state.agents(None).await.unwrap());
+                let assessment = Assessment { mode: "auto".into(), level: Level::Low, score: 0, reasons: vec![] };
+                let session = state.db.call(move |conn| repo::get_session(conn, &session)).await.unwrap().unwrap();
+                mention::dispatch(state, &session, &directive, &assessment, vec![], "m_user").await.unwrap();
+            }
+            Start::Mcp => {
+                self.unasked().await;
+                let sid = session.clone();
+                state
+                    .db
+                    .call(move |conn| {
+                        let catalog = plugins::catalog(conn, &sid, &[])?.unwrap();
+                        let item = catalog["items"].as_array().unwrap().iter().find(|i| i["id"] == "mcp:dispatch_worker").unwrap();
+                        let grant = json!({ "id": item["id"], "enabled": true, "confirmed": true, "revision": item["revision"] });
+                        plugins::change(conn, &sid, &grant, &[])
+                    })
+                    .await
+                    .unwrap();
+                let call = json!({ "session_id": session, "agent_id": "qwen", "task_title": "改说明", "execution_spec": "改 说明.txt",
+                    "target_files": ["说明.txt"] });
+                tools::call(state, "dispatch_worker", call).await.unwrap();
+            }
+        }
+        let runs = state.orchestrator.registry().all();
+        assert_eq!(runs.len(), 1, "{how:?}");
+        runs[0].1.run_id.clone()
+    }
+
+    fn proposal(&self) -> Proposal {
+        Proposal {
+            session_id: self.f.session.clone(),
+            supervisor: "claude".into(),
+            supervisor_name: "Claude".into(),
+            planned: Planned {
+                draft: Draft { plan_markdown: "方案".into(), proposed_tasks: three(), ..Draft::default() },
+                diagnostics: vec![],
+                info: json!({ "stage": 1, "attempts": [] }),
+            },
+            origin_message_id: "m_user".into(),
+            original_goal: "改说明".into(),
+            attachment_ids: vec![],
+            disable_prerequisites: true,
+            assessment: Assessment { mode: "auto".into(), level: Level::Low, score: 0, reasons: vec![] },
+            routes: Routing { policy: Value::Null, supervisor_route: None, worker_preview: None },
+            existing_message_id: None,
+            require_approval: false,
+            attachments: vec![],
+            skill_name: None,
+            prerequisite_names: vec![],
+        }
+    }
+
+    async fn stored(&self, run: &str) -> Value {
+        self.f.run(run).await.unwrap()
+    }
+
+    /// The record as it lies in the database, without `taskWays` and with names for what is new in every run.
+    async fn text(&self, run_id: &str) -> String {
+        let key = format!("orchestration_run:{run_id}");
+        let read = "SELECT value_json FROM app_settings WHERE key = ?1";
+        let raw: String = self.f.state.db.call(move |conn| Ok(conn.query_row(read, [key], |r| r.get(0))?)).await.unwrap();
+        let run: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(run.to_string(), raw, "reading and writing it again changes nothing");
+        let kept: serde_json::Map<String, Value> =
+            run.as_object().unwrap().iter().filter(|(k, _)| *k != "taskWays").map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mut text = Value::Object(kept).to_string();
+        let threads = run["threadIds"].as_array().unwrap().iter().enumerate().map(|(i, t)| (t.clone(), format!("<thread {i}>")));
+        let known = [
+            (&run["candidatePath"], "<candidate path>"),
+            (&run["candidateBranch"], "<candidate branch>"),
+            (&run["repository"], "<repository>"),
+            (&run["workspace"], "<workspace>"),
+            (&run["originalSha"], "<sha>"),
+            (&run["sessionId"], "<session>"),
+            (&run["runId"], "<run>"),
+            (&run["planId"], "<plan>"),
+            // Both come from the clock: when the policy was saved, and a hash over the folder and that policy.
+            (&run["policy"]["updatedAt"], "<time>"),
+            (&run["team"]["stamp"], "<stamp>"),
+        ]
+        .map(|(v, name)| (v.clone(), name.to_string()));
+        for (value, name) in
+            known.into_iter().chain(threads).filter(|(v, _)| v.is_string() || v.as_i64().is_some_and(|n| n > 1_000_000_000_000))
+        {
+            text = text.replace(&value.to_string(), &json!(name).to_string());
+        }
+        text
+    }
+
+    /// Stores an organization, as the user saves one.
+    async fn organize(&self, draft: Value) {
+        let draft: org::model::Draft = serde_json::from_value(draft).unwrap();
+        let saved = move |conn: &mut rusqlite::Connection| {
+            let revision = org::store::load(conn).unwrap().revision;
+            Ok(org::store::replace(conn, revision, draft, |_, _| Ok(())).is_ok_and(|(_, changed)| changed))
+        };
+        assert!(self.f.state.db.call(saved).await.unwrap());
+    }
+
+    /// The live run saves itself, as every step of it does.
+    async fn save(&self, run_id: &str) {
+        let (run, _) = self.f.state.orchestrator.registry().run(run_id).unwrap();
+        let run = run.lock().await;
+        for phase in ["PREPARING", "REVIEWING", "RUNNING"] {
+            managed::persist(&self.f.state, &run, phase, None).await.unwrap();
+        }
+    }
+
+    /// The reviewer sends `task` back: the same run goes on.
+    async fn rework(&self, run_id: &str, task: &str) {
+        let (run, _) = self.f.state.orchestrator.registry().run(run_id).unwrap();
+        let reason = delivery::Reason {
+            message: "不对".into(),
+            evidence: vec!["diff".into()],
+            tasks: vec![task.into()],
+            criteria: vec![format!("{task}:1")],
+        };
+        assert!(finish::requeue(&self.f.state, &mut *run.lock().await, &[reason], &"0".repeat(40)).await);
+    }
+
+    /// The kernel stops and starts again: nothing of the run is in memory.
+    async fn restart(&self, run_id: &str) {
+        self.f.state.orchestrator.registry().remove(run_id);
+        assert_eq!(self.f.state.db.call(runs::recover).await.unwrap(), 1);
+        assert_eq!(self.stored(run_id).await["phase"], "INTERRUPTED");
+    }
+
+    /// What the user answers on the recovery card of the run.
+    async fn answer(&self, run_id: &str, more: Value) {
+        let run = self.stored(run_id).await;
+        let mut request = json!({ "revision": run["revision"], "expectedSha": run["candidateSha"],
+            "idempotencyKey": format!("k{}", run["revision"]) });
+        request.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        recovery_ops::confirm(&self.f.state, &self.f.session, run_id, &request).await.unwrap();
+    }
+}
+
+/// An enforced organization in which nobody is refused anything; two of them differ in `name` and `rank`.
+fn organization(name: &str, rank: i64) -> Value {
+    let grants = json!({ "canSupervise": true, "canReview": true, "canWrite": true, "roles": ["design", "implement", "verify", "docs"],
+        "autoDispatch": true, "advisable": true, "mentionable": true, "mcpDispatchable": true, "recoveryPickable": true,
+        "writeScope": ["a/"], "timeLimitSecs": 600, "maxTasksPerRun": 3, "maxAttempts": 2 });
+    json!({ "enforced": true, "rules": { "subtreeDispatch": true, "reviewerOutranks": false },
+        "positions": [{ "id": "pos_0000000000000001", "name": name, "rank": rank, "badge": "teal", "grants": grants,
+            "duties": { "summary": "写代码", "items": [], "focusRoles": ["docs"], "tags": [] }, "payMultiplierPct": 100, "sortOrder": 0 }],
+        "departments": [],
+        "members": [{ "agentId": "gemini", "positionId": "pos_0000000000000001", "departmentId": null, "reportsTo": "claude",
+            "personalDuty": "细心", "limits": { "maxTasksPerRun": 2 } }] })
+}
+
+/// `organization(name, rank)` as a run keeps it: names, ranks and permissions, no duties and no pay.
+fn kept(name: &str, rank: i64) -> Value {
+    let all = organization(name, rank);
+    json!({ "rules": { "subtreeDispatch": true, "reviewerOutranks": false },
+        "positions": [{ "id": "pos_0000000000000001", "name": name, "rank": rank, "grants": all["positions"][0]["grants"],
+            "focusRoles": ["docs"] }],
+        "members": [{ "agentId": "gemini", "positionId": "pos_0000000000000001", "reportsTo": "claude", "limits": { "maxTasksPerRun": 2 } }] })
+}
+
+/// One start, with the switch off and with it on. Off: the way of each task and, apart from that, the
+/// bytes of the kernel before R3b. On: the organization of that moment too, whatever is changed later.
+async fn starts(how: Start, ways: Value) {
+    let baseline: Value = serde_json::from_str(include_str!("org_stamp_baseline.json")).unwrap();
+    let s = Started::new("stamp-off").await;
+    let mut off = organization("员工", 5);
+    off["enforced"] = json!(false);
+    s.organize(off).await;
+    let id = s.start(how).await;
+    let run = s.stored(&id).await;
+    assert_eq!(run["taskWays"], ways, "{how:?}, off");
+    assert!(run.get("org").is_none(), "{how:?}: {run}");
+    assert_eq!(s.text(&id).await, baseline[format!("{how:?}")].as_str().unwrap(), "{how:?}");
+    s.f.end().await;
+
+    let s = Started::new("stamp-on").await;
+    s.organize(organization("员工", 5)).await;
+    let id = s.start(how).await;
+    let run = s.stored(&id).await;
+    assert_eq!((&run["org"], &run["taskWays"]), (&kept("员工", 5), &ways), "{how:?}, on");
+    s.organize(organization("经理", 2)).await;
+    s.save(&id).await;
+    let run = s.stored(&id).await;
+    assert_eq!((&run["org"], &run["taskWays"]), (&kept("员工", 5), &ways), "{how:?}, changed later");
+    s.f.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_plan() {
+    starts(Start::Approved, json!({ "a": "auto", "b": "auto", "c": "auto" })).await;
+}
+
+// Only a task given to somebody else is the user's choice; one the user added is not locked, so not named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_with_another_member() {
+    starts(Start::Edited, json!({ "a": "auto", "b": "named", "c": "auto", "d": "auto" })).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_with_a_team_template() {
+    starts(Start::Team, json!({ "a": "named", "b": "named", "c": "named" })).await;
+}
+
+// Taken, changed and declined.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_with_dispatch_advice() {
+    starts(Start::Advice, json!({ "a": "advice", "b": "advice", "c": "auto" })).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_that_needs_no_approval() {
+    starts(Start::Unasked, json!({ "a": "auto", "b": "auto", "c": "auto" })).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mention() {
+    starts(Start::Mention, json!({ "direct": "mention" })).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_dispatching_through_mcp() {
+    starts(Start::Mcp, json!({ "task_1": "mcp" })).await;
+}
+
+/// A plan whose tasks are called like those of other starts, two of them given to other members.
+async fn misnamed(s: &Started) -> String {
+    let ids = ["a", "direct", "mention", "task_1"];
+    s.card(ids.map(|id| task(id, "gemini")).to_vec()).await;
+    let edited = [task("a", "gemini"), task("direct", "kimi"), task("mention", "gemini"), task("task_1", "qwen")];
+    s.approve(json!({ "editedTasks": edited })).await.unwrap();
+    "run_p".into()
+}
+
+// The task given to somebody else on the recovery card of a live run stays so through every later save,
+// rework, restart and resume; the other tasks keep their way, whatever they are called.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_given_away_on_a_recovery_card_keeps_that_way() {
+    let s = Started::new("stamp-reassign").await;
+    s.organize(organization("员工", 5)).await;
+    let id = misnamed(&s).await;
+    let run = s.stored(&id).await;
+    assert_eq!(run["taskWays"], json!({ "a": "auto", "direct": "named", "mention": "auto", "task_1": "named" }));
+    // The member named goes away; its task has not begun.
+    s.f.state.cli_store.write().unwrap().iter_mut().filter(|c| c["id"] == "kimi").for_each(|c| c["installed"] = json!(false));
+    let sid = s.f.session.clone();
+    let session = s.f.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
+    let previews = recovery::previews(&s.f.state, &session, &[run]).await.unwrap();
+    assert_eq!(previews[0]["suggestion"]["taskId"], "direct", "{previews:?}");
+    s.answer(&id, json!({ "action": "reassign", "taskId": "direct", "agentId": "qwen" })).await;
+    s.organize(organization("经理", 2)).await;
+
+    let ways = json!({ "a": "auto", "direct": "recovery", "mention": "auto", "task_1": "named" });
+    let check = async |when: &str| {
+        let run = s.stored(&id).await;
+        assert_eq!((&run["taskWays"], &run["org"]), (&ways, &kept("员工", 5)), "{when}");
+        assert_eq!(run["lockedAgentIds"], json!({ "direct": "qwen", "task_1": "qwen" }), "{when}");
+    };
+    check("given away").await;
+    s.save(&id).await;
+    check("saved again").await;
+    s.rework(&id, "direct").await;
+    s.rework(&id, "a").await;
+    check("reworked").await;
+    s.restart(&id).await;
+    check("after a restart").await;
+    s.answer(&id, json!({ "action": "resume" })).await;
+    check("resumed").await;
+    s.save(&id).await;
+    s.rework(&id, "mention").await;
+    check("saved and reworked after that").await;
+    s.f.end().await;
+}
+
+// A run nobody approved writes its first record itself. Once written, only the record has these keys: the
+// live run does not bring them back over what stands there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_run_never_writes_over_what_the_record_says() {
+    for (how, task) in [(Start::Mention, "direct"), (Start::Mcp, "task_1")] {
+        let s = Started::new("stamp-live").await;
+        s.organize(organization("员工", 5)).await;
+        let id = s.start(how).await;
+        let mut changed = s.stored(&id).await;
+        changed["taskWays"][task] = json!("recovery");
+        changed["org"] = kept("别的", 9);
+        let rid = id.clone();
+        s.f.state.db.call(move |conn| runs::save_run(conn, &rid, &changed)).await.unwrap();
+        s.save(&id).await;
+        s.rework(&id, task).await;
+        let run = s.stored(&id).await;
+        assert_eq!((&run["taskWays"], &run["org"]), (&json!({ task: "recovery" }), &kept("别的", 9)), "{how:?}");
+        s.f.end().await;
+    }
+}
+
+/// `misnamed`, with the record a kernel before these keys would have left.
+async fn old_record(s: &Started) -> String {
+    let id = misnamed(s).await;
+    let mut old = s.stored(&id).await;
+    for key in ["taskWays", "org"] {
+        old.as_object_mut().unwrap().shift_remove(key);
+    }
+    let key = format!("orchestration_run:{id}");
+    s.f.state.db.call(move |conn| repo::write_setting(conn, &key, &old)).await.unwrap();
+    id
+}
+
+// A record from before these keys never gets them, not even while the organization is enforced: what is
+// missing counts as unknown, and is held to every way.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_record_stays_as_it_is() {
+    let s = Started::new("stamp-old").await;
+    s.organize(organization("员工", 5)).await;
+    let id = old_record(&s).await;
+    let check = async |when: &str| {
+        let run = s.stored(&id).await;
+        assert!(run.get("taskWays").is_none() && run.get("org").is_none(), "{when}: {run}");
+    };
+    s.save(&id).await;
+    check("saved").await;
+    s.rework(&id, "direct").await;
+    check("reworked").await;
+    s.restart(&id).await;
+    check("after a restart").await;
+    s.answer(&id, json!({ "action": "resume" })).await;
+    check("resumed").await;
+    s.save(&id).await;
+    check("saved after that").await;
+    s.f.end().await;
+}
+
+// Giving away one task of such a record says so of that task and of nothing else: the other tasks stay
+// unknown, held to every way, and are not taken for dispatched by the kernel.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_of_an_old_record_given_away_is_the_only_one_named() {
+    let s = Started::new("stamp-old-given").await;
+    s.organize(organization("员工", 5)).await;
+    let id = old_record(&s).await;
+    s.f.state.cli_store.write().unwrap().iter_mut().filter(|c| c["id"] == "kimi").for_each(|c| c["installed"] = json!(false));
+    s.answer(&id, json!({ "action": "reassign", "taskId": "direct", "agentId": "qwen" })).await;
+    let check = async |when: &str| {
+        let run = s.stored(&id).await;
+        assert_eq!(run["taskWays"], json!({ "direct": "recovery" }), "{when}");
+        assert!(run.get("org").is_none(), "{when}: {run}");
+        let applied = s.f.state.db.call(move |conn| org::effective::Applied::for_run(conn, &run)).await.unwrap();
+        assert!(applied.in_force(), "{when}");
+        for (task, way) in [
+            ("direct", org::effective::Way::Recovery),
+            ("a", org::effective::Way::Unknown),
+            ("mention", org::effective::Way::Unknown),
+            ("task_1", org::effective::Way::Unknown),
+        ] {
+            assert_eq!(applied.way_of(task), way, "{when}: {task}");
+        }
+    };
+    check("given away").await;
+    s.save(&id).await;
+    s.rework(&id, "direct").await;
+    check("saved and reworked").await;
+    s.restart(&id).await;
+    s.answer(&id, json!({ "action": "resume" })).await;
+    s.save(&id).await;
+    check("restarted, resumed and saved").await;
+    s.f.end().await;
+}
+
+// What a start says is for a run without a record. With one, the record stands, also where it says nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_adds_nothing_to_a_record() {
+    let s = Started::new("stamp-given").await;
+    s.organize(organization("员工", 5)).await;
+    let record = json!({ "sessionId": s.f.session, "phase": "PREPARING", "threadIds": [] });
+    s.f.state.db.call(move |conn| runs::save_run(conn, "run_given", &record)).await.unwrap();
+    let options = DispatchOptions { run_id: "run_given".into(), way: Some(org::effective::Way::Mention), ..Default::default() };
+    dispatch(&s.f.state, &s.f.session, &three(), "改说明", options).await.unwrap();
+    let run = s.stored("run_given").await;
+    assert_eq!(run["phase"], "RUNNING");
+    assert!(run.get("taskWays").is_none() && run.get("org").is_none(), "{run}");
+    s.f.end().await;
+}
+
+// No run has a task without a name: a plan with one is not approved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_without_a_name_starts_nothing() {
+    let s = Started::new("stamp-blank").await;
+    let mut blank = task("a", "gemini");
+    blank["id"] = json!("");
+    s.card(vec![blank]).await;
+    assert!(s.approve(json!({})).await.unwrap_err().contains("任务 ID 无效"));
+    assert!(s.f.run("run_p").await.is_none());
+    s.f.end().await;
+}

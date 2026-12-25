@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, type TestContext } from 'node:test';
 import { checkClientMessage, checkResponse, checkServerEvent, operation, packageDir, repoRoot } from './contract.js';
+import { removeFolder, step, stepSync, trackFolder, trackKernel } from './steps.js';
 import { upgrade, type WsConnection } from './ws-client.js';
 
 /**
@@ -199,6 +200,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const root = options.reuse?.root ?? realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-conformance-')));
   const home = options.reuse?.home ?? path.join(root, 'home');
   const workspace = options.reuse?.workspace ?? path.join(root, 'project');
+  trackFolder(root, home);
   if (!kernelsIn.has(root)) kernelsIn.set(root, new Set());
   const kernels = kernelsIn.get(root)!;
   if (!options.reuse) {
@@ -214,12 +216,12 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     t.after(async () => {
       for (const stopKernel of kernels) await stopKernel();
       kernelsIn.delete(root);
-      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      removeFolder(root);
     });
   }
   const bin = path.join(root, 'bin');
   const pathDirs = makeBin(bin, options.scripted);
-  options.prepare?.({ root, home, workspace, bin });
+  stepSync('prepare the test folder', () => options.prepare?.({ root, home, workspace, bin }));
   // The kernel's temp folder (candidate work trees, check scratch folders) lives in the test's own
   // folder, so removing that folder after the test also removes whatever the kernel left there.
   const tempDir = path.join(root, 'tmp');
@@ -255,6 +257,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const child: ChildProcess = spawn(argv[0], [...argv.slice(1), '--ready-file', readyFile, ...args], {
     cwd: cwd ?? root, env, stdio: [stdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true,
   });
+  trackKernel(child.pid);
   let output = '';
   child.stdout!.on('data', b => { output = (output + b).slice(-20000); });
   child.stderr!.on('data', b => { output = (output + b).slice(-20000); });
@@ -313,17 +316,18 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   kernels.add(() => stopThis());
 
   const deadline = Date.now() + 60_000;
-  let ready: { type: string; port: number; token: string } | undefined;
-  while (!ready) {
-    if (!alive) {
-      // The exit code rides on the error (exitCode), for tests of a kernel that must refuse to start.
-      const code = await exited;
-      throw Object.assign(new Error(`kernel exited before it was ready (exit code ${code})\n` + output), { exitCode: code });
+  const ready = await step('kernel ready', async (): Promise<{ type: string; port: number; token: string }> => {
+    for (;;) {
+      if (!alive) {
+        // The exit code rides on the error (exitCode), for tests of a kernel that must refuse to start.
+        const code = await exited;
+        throw Object.assign(new Error(`kernel exited before it was ready (exit code ${code})\n` + output), { exitCode: code });
+      }
+      if (Date.now() > deadline) { child.kill('SIGKILL'); throw new Error('kernel not ready within 60 s\n' + output); }
+      if (existsSync(readyFile)) return JSON.parse(readFileSync(readyFile, 'utf8'));
+      await new Promise(r => setTimeout(r, options.readyPollMs ?? 50));
     }
-    if (Date.now() > deadline) { child.kill('SIGKILL'); throw new Error('kernel not ready within 60 s\n' + output); }
-    if (existsSync(readyFile)) ready = JSON.parse(readFileSync(readyFile, 'utf8'));
-    else await new Promise(r => setTimeout(r, options.readyPollMs ?? 50));
-  }
+  });
   const readyAfterMs = performance.now() - spawnedAt;
   if (ready.type !== 'kernel-ready' || !Number.isInteger(ready.port) || !/^[A-Za-z0-9_-]{43}$/.test(ready.token)) {
     throw new Error('ready file does not match the contract: ' + JSON.stringify(ready));
@@ -331,7 +335,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
   const base = 'http://127.0.0.1:' + ready.port;
   const sockets = new Set<{ close(): Promise<void> }>();
 
-  const stop = async () => {
+  const stop = () => step('stop the kernel', async () => {
     for (const s of sockets) await s.close();
     if (alive) {
       // Windows has no SIGTERM (see above): a kernel there is stopped cleanly by closing its
@@ -351,7 +355,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     }
     releaseChildHandles();
     return exited;
-  };
+  });
   stopThis = stop;
   t.after(() => stop());
 
@@ -381,9 +385,12 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
       let parsed: unknown;
       const apiTimeoutMs = 60_000;
       try {
-        response = await fetch(base + url, { method: op.method, headers, body, signal: AbortSignal.timeout(apiTimeoutMs) });
-        const type = response.headers.get('content-type');
-        parsed = type?.includes('application/json') ? await response.json() : await response.arrayBuffer();
+        const action = (opts.body as { action?: unknown } | undefined)?.action;
+        [response, parsed] = await step(key + (typeof action === 'string' ? ` (${action})` : ''), async (): Promise<[Response, unknown]> => {
+          const res = await fetch(base + url, { method: op.method, headers, body, signal: AbortSignal.timeout(apiTimeoutMs) });
+          const type = res.headers.get('content-type');
+          return [res, type?.includes('application/json') ? await res.json() : await res.arrayBuffer()];
+        });
       } catch (error) {
         if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
           throw new Error(`timed out waiting for HTTP ${op.method} ${url} (${key}) after ${apiTimeoutMs} ms`, { cause: error });
@@ -395,7 +402,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
       return { status: response.status, body: parsed as T, headers: response.headers };
     },
     async ws<E extends ServerEvent = ServerEvent>() {
-      const result = await upgrade(ready!.port, { origin: base, protocols: ['agentflagship.v1', 'auth.' + ready!.token] });
+      const result = await step('open a WebSocket', () => upgrade(ready!.port, { origin: base, protocols: ['agentflagship.v1', 'auth.' + ready!.token] }));
       if (result.status !== 101 || !result.socket) throw new Error('WebSocket upgrade refused: ' + result.status);
       if (result.protocol !== 'agentflagship.v1') throw new Error('kernel must echo only the public sub-protocol, got ' + result.protocol);
       const socket = new EventSocket<E>(result.socket);
@@ -446,11 +453,11 @@ export class EventSocket<E extends ServerEvent = ServerEvent> {
   waitFor(type: string, match: (e: E) => boolean = () => true, timeoutMs = 15_000): Promise<E> {
     const seen = this.events.find(e => e.type === type && match(e));
     if (seen) return Promise.resolve(seen);
-    return new Promise((resolve, reject) => {
+    return step(type + ' event', () => new Promise<E>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`no ${type} event within ${timeoutMs} ms; got ${this.events.map(e => e.type).join(', ')}` +
         (this.invalid.length ? '\ninvalid: ' + this.invalid.map(e => e.message).join('\n') : ''))), timeoutMs);
       this.waiters.push({ match: e => e.type === type && match(e), resolve: e => { clearTimeout(timer); resolve(e); } });
-    });
+    }));
   }
 
   clear(): void {

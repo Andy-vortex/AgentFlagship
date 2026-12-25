@@ -67,11 +67,14 @@ fn platform_divert(argv: &[OsString]) -> Option<i32> {
 static SUBREAPER: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
 
 /// Process-wide setup right after the shim check, before the async runtime or any child exists:
-/// hardens the current process (Windows DACL/privileges; no-op elsewhere), and on Linux makes the
+/// hardens the current process (Windows DACL/privileges; no-op elsewhere), on Windows ties every
+/// child to the life of this process ([`contain::windows::tie_children`]), and on Linux makes the
 /// kernel the fallback child subreaper (design 2.2, skipped in `--mcp-stdio` mode, 8.4 #6).
 /// Logging is not set up yet, so outcomes are kept for `start`.
 pub fn init_process() {
     let _ = contain::harden_current_process(); // outcome kept for contain::hardening_outcome(), to log once logging is up
+    #[cfg(windows)]
+    let _ = contain::windows::tie_children(); // asked again, and logged, in `start`
     #[cfg(target_os = "linux")]
     if !std::env::args_os().skip(1).any(|a| a == "--mcp-stdio") {
         let _ = SUBREAPER.set(contain::linux::set_child_subreaper().map_err(|e| e.to_string()));
@@ -299,6 +302,14 @@ fn log_hardening_outcome() {
 /// subreaper and cgroup reports, and the sweep of adopted children.
 pub async fn start(state: &Shared) {
     log_hardening_outcome();
+    #[cfg(windows)]
+    if let Err(error) = contain::windows::tie_children() {
+        logging::warn(
+            "CONTAIN",
+            "无法把子进程和内核的生命周期绑定，内核在启动子进程的瞬间被强行结束时可能留下残留进程",
+            json!({ "error": error.to_string() }),
+        );
+    }
     #[cfg(target_os = "linux")]
     linux_start(state);
     #[cfg(target_os = "macos")]

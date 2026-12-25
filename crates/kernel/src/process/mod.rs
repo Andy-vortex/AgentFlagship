@@ -654,9 +654,12 @@ fn batch_command(
     Err(SpawnError::Resolve(ResolveError::Unsupported(path)))
 }
 
-/// The environment a spec gives its child.
+/// The environment a spec gives its child. Every program the kernel starts, terminals included,
+/// gets its environment here, so none inherits the variables that tie git to one repository
+/// ([`git::LOCAL_VARS`]): an AI CLI that runs git in its work tree would change the repository
+/// they name instead.
 pub fn child_env(spec_env: &Env) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    match spec_env {
+    match &git::without_local_vars(spec_env.clone()) {
         Env::Worker(patch) => env::from_kernel(patch),
         Env::Exact(list) => list.iter().map(|(k, v)| (k.into(), v.into())).collect(),
     }
@@ -678,9 +681,17 @@ pub fn child_pids() -> Vec<u32> {
 
 /// Starts the command contained (see `group.rs`): Windows suspended, into its own Job, resumed;
 /// POSIX as the pinned leader of its own process group.
+///
+/// This process may be killed at any point in here, also right after the child was created. Windows:
+/// `tie_children` makes the system create the child in a Job that ends with this process, so a child
+/// that is not in its own Job yet, and still suspended, ends too. POSIX: the child is never stopped;
+/// it is in its own group before it runs the program and needs nothing more from this process.
 #[cfg(windows)]
 fn start_contained(mut command: std::process::Command) -> Result<(std::process::Child, Tree), SpawnError> {
     use std::os::windows::process::CommandExt;
+    // `init_process` did this already and `containment::start` logs a failure; asked here because the
+    // suspended child below depends on it. Without it the child is as safe as its own Job makes it.
+    let _ = contain::windows::tie_children();
     let job = match contain::windows::Job::new() {
         Ok(job) => Some(job),
         Err(error) => {
@@ -697,6 +708,8 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
     let (mut child, known_guard) = {
         let _spawning = crate::containment::spawn_lock();
         let child = command.spawn().map_err(SpawnError::Start)?;
+        #[cfg(test)]
+        tests::killed_parent::hold_after_creation(child.id());
         let guard = crate::containment::KnownChildGuard::register(child.id());
         (child, guard)
     };
@@ -728,6 +741,8 @@ fn start_contained_direct(
     let (mut child, known_guard) = {
         let _spawning = crate::containment::spawn_lock();
         let child = command.spawn().map_err(SpawnError::Start)?;
+        #[cfg(test)]
+        tests::killed_parent::hold_after_creation(child.id());
         let guard = crate::containment::KnownChildGuard::register(child.id());
         (child, guard)
     };
