@@ -15,11 +15,12 @@
 //! events through [`overlay_thread`], which the thread overlay of `managed.rs` calls (block K5).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use tokio::task::JoinHandle;
 
 use super::complexity::Level;
 use super::receipt::Exit;
@@ -146,20 +147,7 @@ pub fn overlay_thread(thread: &mut Value) {
 
 /// `broadcastAgentsUpdated(sessionId)`: the agent list as the session's supervisor sees it.
 async fn agents_updated(state: &Shared, session_id: &str) {
-    let sid = session_id.to_string();
-    let supervisor = state
-        .db
-        .call(move |conn| repo::get_session(conn, &sid))
-        .await
-        .ok()
-        .flatten()
-        .and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string));
-    match supervisor {
-        Some(supervisor) => super::plans::agents_updated(state, &supervisor).await,
-        None => {
-            let _ = state.broadcast_agents().await;
-        }
-    }
+    let _ = state.announce_agents_of(session_id).await;
 }
 
 /// The model a worker's attempt runs: the route's override, else the agent's quota model, else
@@ -633,16 +621,27 @@ impl PromptPrefix {
 pub struct PlanMeter {
     state: Shared,
     session_id: String,
+    /// The refreshes of the agent list that were started.
+    refreshes: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl PlanMeter {
     pub fn new(state: &Shared, session_id: &str) -> PlanMeter {
-        PlanMeter { state: state.clone(), session_id: session_id.to_string() }
+        PlanMeter { state: state.clone(), session_id: session_id.to_string(), refreshes: Arc::default() }
     }
 
     fn refresh_agents(&self) {
         let (state, session) = (self.state.clone(), self.session_id.clone());
-        tokio::spawn(async move { agents_updated(&state, &session).await });
+        let refresh = tokio::spawn(async move { agents_updated(&state, &session).await });
+        self.refreshes.lock().unwrap_or_else(|p| p.into_inner()).push(refresh);
+    }
+
+    /// Waits until every refresh started so far has been told.
+    pub async fn told(&self) {
+        let refreshes = std::mem::take(&mut *self.refreshes.lock().unwrap_or_else(|p| p.into_inner()));
+        for refresh in refreshes {
+            let _ = refresh.await;
+        }
     }
 
     /// `recordPromptTokens`, then the agent list is refreshed.

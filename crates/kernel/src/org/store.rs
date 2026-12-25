@@ -61,6 +61,9 @@ pub enum OrgError {
         message: &'static str,
         diagnostics: Vec<Value>,
     },
+    /// The salary multiplier of a stored position would change without the user's yes to that row, or
+    /// from another one than is stored (409 `ORG_PAY_NOT_CONFIRMED` with the real differences).
+    PayNotConfirmed(Vec<Value>),
     Sql(rusqlite::Error),
 }
 

@@ -788,6 +788,23 @@ impl RunIntegration {
         }
     }
 
+    /// Whether the original branch is at `sha` by now, whatever `publish` could confirm; `None` when Git
+    /// does not say.
+    pub async fn target_is_at(&self, sha: &str) -> Option<bool> {
+        if sha == self.original_head {
+            return Some(false);
+        }
+        // The branch itself: HEAD may be at `sha` on another one, or on none.
+        let now = git(&self.workspace, &["rev-parse", "--verify", &self.original_branch]).await;
+        now.ok().map(|now| now.trim() == sha)
+    }
+
+    /// Keeps `stage` and `publish` waiting while the answer is held.
+    #[cfg(test)]
+    pub(super) async fn hold_steps(&self) -> Box<dyn Send + '_> {
+        Box::new(self.state.lock().await)
+    }
+
     /// `close`: remove the candidate work tree and, unless kept, its branch. A candidate that is
     /// quarantined, or that processes still use (they are only reported), is quarantined and kept
     /// with its branch; the call then fails so the caller reports where it stays (TS

@@ -1204,8 +1204,8 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), (Value, bool)> 
 /// Writes the result of `run` into the user's folder and moves the copy to it. `run` is the stored run
 /// (or a snapshot of it) with its candidate; with `overwrite` the member's version replaces the ones the
 /// user was shown as conflicts, as long as they are still what was shown. `stopped` is asked once the
-/// project's lock is there.
-pub async fn land(state: &Shared, integration: &RunIntegration, run: &Value, overwrite: bool, stopped: impl Fn() -> bool) -> Landing {
+/// project's lock is there, and only that once: its answer may be the leave to go on.
+pub async fn land(state: &Shared, integration: &RunIntegration, run: &Value, overwrite: bool, stopped: impl FnOnce() -> bool) -> Landing {
     let hold = match work::hold(state, text(run, "workspaceKey")).await {
         Ok(Some(hold)) if hold.is_of(run) => hold,
         Ok(_) => return Landing::Waiting(not_begun(run, format!("{AWAY}；或者它已经不是本地文件夹项目了。"))),

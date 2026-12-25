@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use super::graph::{self, GraphOptions};
+use super::stopping::TASK_ENDED;
 
 /// A full Git commit id (40 or 64 lower-case hex digits).
 pub fn full_sha(sha: &str) -> bool {
@@ -221,7 +222,7 @@ pub fn project(run: &Value) -> Value {
         "canCheck".into(),
         json!(reason == "AWAITING_MERGE" && may_check_target(run) && !run["planId"].is_null() && run["allowAutoPublish"] == true),
     );
-    out.insert("attention".into(), json!(!["ACTIVE", "RETURNED", "MERGED", "NO_CODE", "CANCELLED"].contains(&reason.as_str())));
+    out.insert("attention".into(), json!(!["ACTIVE", "RETURNED", "MERGED", "NO_CODE", "CANCELLED", TASK_ENDED].contains(&reason.as_str())));
     Value::Object(out)
 }
 

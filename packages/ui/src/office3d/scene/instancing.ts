@@ -14,6 +14,7 @@ import type { ScreenTone } from '../logic/members.ts';
 import type { Bounds } from '../logic/officePlan.ts';
 import { screenFaces } from './gearScreens.ts';
 import { leanGeometry } from './leanMesh.ts';
+import { GLOW_ATTRIBUTE, litMaterial, screenMaterial } from './materials.ts';
 import { hideDownFaces, wholeShadow } from './unseen.ts';
 
 export const WALL_H = 1.25;
@@ -600,7 +601,7 @@ export function modelBatch(scene: THREE.Object3D, offset: THREE.Vector3, capacit
 
 /** Instances of a baked geometry, which the batch then owns, with the furniture's material. */
 export function bakedBatch(geometry: THREE.BufferGeometry, capacity: number, cast: boolean): InstanceBatch {
-  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
+  const material = litMaterial();
   return new Batch(
     [{ geometry, material, local: null, cast, receive: true }],
     capacity,
@@ -628,7 +629,7 @@ export function gearRoomGeometry(places: readonly GearPlace[], shapeOf: (shape: 
  * instance, so it shares the furniture's shader programs. The batch owns the geometry.
  */
 export function livingBatch(geometry: THREE.BufferGeometry): InstanceBatch {
-  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
+  const material = litMaterial();
   return new Batch([{ geometry, material, local: null, cast: true, receive: true }], 1, { geometries: [], materials: [material] }, [geometry]);
 }
 
@@ -677,9 +678,7 @@ export interface LookBatch extends InstanceBatch {
 /** Instances of merged simple parts, with materials made here (freed with the batch). */
 export function partsBatch(parts: readonly Part[], capacity: number): LookBatch {
   const groups = mergeParts(parts);
-  const materials = groups.map(g => new THREE.MeshStandardMaterial({
-    vertexColors: true, roughness: g.roughness, metalness: 0, emissive: g.emissive, emissiveIntensity: g.emissiveIntensity,
-  }));
+  const materials = groups.map(g => litMaterial(g));
   const batch = new Batch(
     groups.map((g, i) => ({ geometry: g.geometry, material: materials[i], local: null, cast: g.cast, receive: g.receive })),
     capacity,
@@ -735,26 +734,7 @@ export interface ScreenBatch extends InstanceBatch {
   setLooks(looks: readonly ScreenLook[]): void;
 }
 
-/** Name of the per-instance glow strength attribute of the screen faces. */
-export const GLOW_ATTRIBUTE = 'instanceGlow';
-
-/**
- * The material of the screen faces: diffuse and glow both take the instance colour, and the glow is
- * scaled per instance, as the separate screens did with `color = emissive = glow`.
- */
-export function screenMaterial(): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.35, metalness: 0 });
-  m.onBeforeCompile = shader => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nattribute float ${GLOW_ATTRIBUTE};\nvarying float vGlow;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvGlow = ${GLOW_ATTRIBUTE};`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vGlow;')
-      .replace('vec3 totalEmissiveRadiance = emissive;', 'vec3 totalEmissiveRadiance = emissive * vColor * vGlow;');
-  };
-  m.customProgramCacheKey = () => 'office3d-screen-glow';
-  return m;
-}
+export { GLOW_ATTRIBUTE, screenMaterial };
 
 /** Size of a screen face; the members' own screens stretch it. */
 const SCREEN_FACE = { w: 0.34, h: 0.19 } as const;

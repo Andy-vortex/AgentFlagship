@@ -80,9 +80,10 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
         .db
         .call(move |conn| {
             let sessions = supervised(conn)?;
-            let Request { revision, acknowledge, draft } = request;
+            let Request { revision, acknowledge, pay_changes, draft } = request;
             let allow = |old: &Draft, new: &Draft| {
-                may_enforce(old, new, &acknowledge, enforceable, |draft| diagnose::diagnose(draft, &agents, &sessions))
+                may_enforce(old, new, &acknowledge, enforceable, |draft| diagnose::diagnose(draft, &agents, &sessions))?;
+                pay::confirmed(old, new, &pay_changes).map_err(OrgError::PayNotConfirmed)
             };
             Ok(store::replace(conn, revision, draft, allow)
                 .map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
@@ -102,6 +103,10 @@ fn answer(outcome: Result<(Value, bool), OrgError>) -> ApiResult<(StatusCode, Va
         Err(OrgError::RevisionConflict) => Err(ApiError::conflict("组织架构刚在别处改过，请刷新后再试", Some("REVISION_CONFLICT"))),
         Err(OrgError::NotReady { message, diagnostics }) => {
             Ok((StatusCode::CONFLICT, json!({ "error": message, "code": "ORG_NOT_READY", "diagnostics": diagnostics }), None))
+        }
+        Err(OrgError::PayNotConfirmed(differences)) => {
+            let message = "有职位的工资系数会变，但没有逐行确认，或者确认时看到的不是现在的数，没有保存";
+            Ok((StatusCode::CONFLICT, json!({ "error": message, "code": "ORG_PAY_NOT_CONFIRMED", "payDifferences": differences }), None))
         }
         Err(OrgError::Sql(error)) => Err(error.into()),
     }
@@ -233,6 +238,8 @@ struct Request {
     revision: i64,
     /// Codes of findings the user has seen and accepts.
     acknowledge: Vec<String>,
+    /// The stored positions whose salary multiplier the user agreed to change.
+    pay_changes: Vec<pay::Confirmation>,
     draft: Draft,
 }
 
@@ -250,7 +257,7 @@ fn list<T: DeserializeOwned>(value: Option<Value>, path: &str) -> Result<Vec<T>,
 }
 
 /// `PutOrgRequest`, taken apart so that a refusal names the part that is wrong. Nothing in it is
-/// optional but `acknowledge`, and nothing else may be in it.
+/// optional but `acknowledge` and `payChanges`, and nothing else may be in it.
 fn parse(request: Value) -> Result<Request, Problem> {
     let mut fields: Map<String, Value> = part(Some(request), "")?;
     let mut take = |name: &str| fields.remove(name);
@@ -262,6 +269,14 @@ fn parse(request: Value) -> Result<Request, Problem> {
     if let Some(i) = acknowledge.iter().position(|code| !diagnose::SEVERITY.iter().any(|(known, _)| known == code)) {
         return Err(Problem { path: format!("acknowledge[{i}]"), message: "没有这项体检".into() });
     }
+    let pay_changes = match take("payChanges") {
+        None => Vec::new(),
+        Some(rows) => list::<pay::Confirmation>(Some(rows), "payChanges")?,
+    };
+    let twice = |i: &usize| pay_changes[..*i].iter().any(|row| row.position_id == pay_changes[*i].position_id);
+    if let Some(i) = (0..pay_changes.len()).find(twice) {
+        return Err(Problem { path: format!("payChanges[{i}]"), message: "同一个职位的工资系数写了两遍".into() });
+    }
     let draft = Draft {
         enforced: part(take("enforced"), "enforced")?,
         rules: part(take("rules"), "rules")?,
@@ -269,7 +284,7 @@ fn parse(request: Value) -> Result<Request, Problem> {
         departments: list(take("departments"), "departments")?,
         members: list(take("members"), "members")?,
     };
-    if fields.is_empty() { Ok(Request { revision, acknowledge, draft }) } else { Err(shape("")) }
+    if fields.is_empty() { Ok(Request { revision, acknowledge, pay_changes, draft }) } else { Err(shape("")) }
 }
 
 /// Ruling Q4: `enforced` goes on only by itself (so no template or import brings it along), only

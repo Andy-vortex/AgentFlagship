@@ -12,6 +12,8 @@ const copy: Record<DeliveryReason, [string,string]> = {
   WORK_INCOMPLETE: ['还有任务未交付','回看任务回执，再决定是否调整方案。'],
   CHECK_PERMISSION: ['等待验证授权','只在可信项目上授权验证脚本。修改授权不会自动运行检查。'],
   REVIEW_UNAVAILABLE: ['复核成员不可用','检查主控配置与本工作区复核授权。'],
+  REVIEW_NOT_PERMITTED: ['主控的职位不允许复核','候选已保留，没有合入。到“设置 → 团队 → 组织架构”里允许他当主控和复核，或换一位主控，再重新发起这一轮。'],
+  REVIEW_RANK: ['主控的职级不够复核','候选已保留，没有合入。主控的职级要高过这一轮所有干活的人。到“设置 → 团队 → 组织架构”里改职级或这条规则，或换一位主控，再重新发起这一轮。'],
   MISSING_DEPENDENCY: ['隔离环境缺少依赖','工作成果已保留。请在独立环境准备依赖，不能据此判定代码有误。'],
   INCOMPLETE_DIFF: ['差异未完整覆盖','差异超限、包含二进制或读取不完整。请人工检查或拆成更小阶段。'],
   INSUFFICIENT_EVIDENCE: ['验收证据不足','请核对原始提交和检查结果；不能仅凭成员回传判定通过。'],
@@ -22,6 +24,7 @@ const copy: Record<DeliveryReason, [string,string]> = {
   NO_CODE: ['已回传，无代码变更','本次没有要合入的代码。'],
   INTERRUPTED: ['中断，等待核对','展开恢复核对确认哪些结果可以复用。'],
   CANCELLED: ['本轮已结束','保留原有记录，不再自动接续。'],
+  TASK_ENDED: ['你中止了其中的任务','其他任务照常做完了，但这一轮不会合入。被中止的任务不会自己重做，需要的话请重新规划。'],
 };
 
 export async function replanFromRun(runId?: string, fallback = '') {
@@ -146,7 +149,8 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const openSettings = useOfficeStore(s=>s.openSettings);
   const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : copy[d.reason];
   const configure = d.quality?.state!=='conflict' && ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
-  const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','TARGET_CHANGED'].includes(d.reason);
+  const organize = d.quality?.state!=='conflict' && ['REVIEW_NOT_PERMITTED','REVIEW_RANK'].includes(d.reason);
+  const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','TARGET_CHANGED','TASK_ENDED'].includes(d.reason) || organize;
   const check = async () => {
     if (checking || !connected) return;
     setChecking(true);
@@ -202,6 +206,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
         {d.canCheck && <button className={primary} disabled={checking || !connected} onClick={() => void check()}>
           {checking ? '正在核对…' : '只核对目标'}</button>}
         {configure && <button className={primary} onClick={()=>openSettings('routing')}>查看工作区授权</button>}
+        {organize && <button className={primary} onClick={()=>openSettings('org')}>打开组织架构</button>}
         {replan && <button className={primary} onClick={()=>replanFromRun(d.runId)}>带回原指令 · 不发送</button>}
         <button className={button+' flex items-center gap-1'} onClick={()=>exportReceipt(d)}>
           <Download size={13}/>导出接班单</button>

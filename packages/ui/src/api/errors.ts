@@ -72,6 +72,9 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   INVALID_MESSAGE: { reason: '消息内容是空的', hint: '写点内容再发送。' },
   API_KEY_REQUIRED: { hint: '在设置里填写这个服务商的 API Key 后再试。' },
   DELIVERY_CONFLICT: { hint: '交付的现场已经变化，刷新后重新核对。' },
+  // A stop that came too late or has nothing to stop. The kernel's sentence says what happened.
+  ALREADY_MERGED: { hint: '交付回执里有这一轮的结果。' },
+  TASK_NOT_STOPPABLE: { hint: '在对话里可以看到它现在的状态。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
   INTERNAL_ERROR: { reason: '本地服务处理时出错了', withServer: true, hint: '再试一次；反复出现的话，展开详情复制原始信息反馈给我们。' },
   // Folders that are not Git repositories, opened as projects through an internal copy.
@@ -106,6 +109,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   ITEM_RETIRED: { reason: '这件商品已经下架', hint: '已经买到的照样能用；换一件别的买。' },
   ITEM_NOT_FOR_SALE: { reason: '这件是里程碑奖励，不能购买', hint: '达成对应的里程碑后会自动放进仓库。' },
   PAYER_MISMATCH: { reason: '这件商品不能由这个账户付款', hint: '服装和个人装备由成员自己的钱包付，家具、装修、扩建、设施和宠物由金库付。' },
+  ITEM_OUT_OF_SEASON: { reason: '还没到季节，暂时买不到', withServer: true, hint: '到了季节会再上架，每年都有；已经买到的一直能用。' },
   ITEM_LOCKED: { reason: '这件商品还没解锁', hint: '先买齐它要求的前一项。' },
   ALREADY_OWNED: { reason: '已经有这件了', hint: '在换装里直接穿上。' },
   OWNED_LIMIT: { reason: '这件商品已经买到上限', hint: '换一件别的买。' },
@@ -120,6 +124,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
+  ORG_PAY_NOT_CONFIRMED: { reason: '有职位的工资系数会变，但没有经过你逐行确认', hint: '看清楚现在的数，再改一次工资系数并保存。' },
   // Positions (ruling Q9): which limit it was is in the service's own sentence; where to change it is here.
   SUPERVISOR_NOT_PERMITTED: { reason: '这位成员的职位不允许当主控', withServer: true, hint: '换一位主控，或到“设置 → 团队 → 组织架构”里改。' },
   ORG_NO_WORKERS: { reason: '没有可以接活的成员', withServer: true, hint: '到“设置 → 团队 → 组织架构”里给成员换职位或汇报关系。' },
