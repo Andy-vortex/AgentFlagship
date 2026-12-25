@@ -457,27 +457,48 @@ async fn a_member_of_whom_a_part_stands_is_ended_without_letting_it_go_on() {
     assert_eq!(manager.partly_paused("partly"), None);
 }
 
-/// The same for one of the system's own programs in a session of its own, whose environment macOS withholds with System
-/// Integrity Protection on: descent finds it, for the pause, the resume and the end. `sleep` ends on its own at some time.
+/// An orphan of one of the system's own programs, in a session of its own: nobody of its member is above it any more, and
+/// macOS withholds its environment with System Integrity Protection on. Then nothing but the record of descent finds it,
+/// for the pause, the resume and the end. `sleep` ends on its own at some time.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_setsid_system_program_stands_and_goes_on_and_ends_with_its_member() {
-    const SCRIPT: &str = "const c=require('child_process').spawn('/bin/sleep',['300'],{detached:true,stdio:'ignore'});\
-                          console.log('pid:'+c.pid+':ready');setInterval(()=>{},1000)";
+async fn an_orphaned_system_program_stands_and_goes_on_and_ends_with_its_member() {
+    // The shell leads the session and stays until it is let go, so that it is seen: one that is over before anybody
+    // looks leaves an orphan that nobody knows (`macos/lineage.rs`), which is another case.
+    const SCRIPT: &str = "const c=require('child_process').spawn('/bin/sh',\
+                          ['-c','/bin/sleep 300 </dev/null >/dev/null 2>&1 & echo $!; read go'],{detached:true,stdio:['pipe','pipe','ignore']});\
+                          c.stdout.on('data',d=>console.log('pid:'+String(d).trim()+':ready'));c.on('close',()=>console.log('orphaned'));\
+                          process.stdin.on('data',()=>c.stdin.end());setInterval(()=>{},1000)";
     let (manager, seen, _, _) = manager();
-    let (_, _watched) = manager.create_watched(node("system", SCRIPT, &[])).unwrap();
-    assert!(wait_for_output(&seen, "system", ":ready").await, "{}", output(&seen, "system"));
-    let told = output(&seen, "system");
-    let pid: u32 = told.split(':').nth(1).unwrap().parse().unwrap();
-    let id = contain::posix::identity_of(pid).unwrap().expect("it runs");
-    let tracked = Tracked::take(&[pid]);
-    let stands = || contain::posix::standing_of(&[id]).unwrap() == [pid];
-    let paused = (manager.pause("system"), stands());
-    let resumed = (manager.resume("system"), stands());
-    let again = (manager.pause("system"), stands());
-    let exit = manager.stop("system").await;
-    let survivors = survivors_at_exit(&tracked).await;
-    tracked.end();
-    assert_eq!((paused, resumed, again), ((Halted::Done, true), (Halted::Done, false), (Halted::Done, true)));
-    assert!(survivors.is_empty(), "alive after the end: {survivors:?}; {exit:?}");
+    for (name, paused_at_the_end) in [("orphan-paused", true), ("orphan-running", false)] {
+        let (_, watched) = manager.create_watched(node(name, SCRIPT, &[])).unwrap();
+        assert!(wait_for_output(&seen, name, ":ready").await, "{}", output(&seen, name));
+        let told = output(&seen, name);
+        let pid: u32 = told.split(':').nth(1).unwrap().parse().unwrap();
+        let tracked = Tracked::take(&[pid]);
+        let id = tracked.ids[0];
+        let row = || contain::posix::process_table().unwrap().entries.into_iter().find(|e| e.identity() == id).expect("it runs");
+        let shell = row().ppid;
+        let listed = check(&watched.0.contained).await.pids;
+        assert!(manager.write(name, "go\n"));
+        let orphaned = wait_for_output(&seen, name, "orphaned").await;
+        let now = row();
+        let stands = || contain::posix::standing_of(&[id]).unwrap() == [pid];
+        let paused = (manager.pause(name), stands());
+        let resumed = (manager.resume(name), stands());
+        let again = paused_at_the_end.then(|| (manager.pause(name), stands()));
+        let exit = manager.stop(name).await;
+        let survivors = survivors_at_exit(&tracked).await;
+        tracked.end();
+        assert!(listed.contains(&pid) && orphaned, "{listed:?} {}", output(&seen, name));
+        let leader = watched.0.contained.pid();
+        assert!(now.ppid != shell && now.pgid != leader && now.sid != Some(leader), "still tied to its member: {now:?}");
+        // The parent it has now is none of the member's: launchd, or on Linux whoever adopts for it.
+        #[cfg(target_os = "macos")]
+        assert_eq!(now.ppid, 1, "{now:?}");
+        assert_eq!((paused, resumed), ((Halted::Done, true), (Halted::Done, false)), "{name}");
+        assert!(again.is_none_or(|again| again == (Halted::Done, true)), "{name}");
+        assert!(survivors.is_empty(), "alive after the end of {name}: {survivors:?}; {exit:?}");
+        assert!(exit.is_some_and(|exit| !exit.abandoned), "{name}: confirmed, not given up");
+    }
 }

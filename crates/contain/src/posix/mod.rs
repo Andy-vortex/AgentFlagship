@@ -433,6 +433,10 @@ pub fn children_first(mut ids: Vec<Identity>) -> Vec<Identity> {
 }
 
 /// Ends every process that `claim` finds, children before their parents ([`children_first`]).
+///
+/// Not on macOS, like [`members`] and [`stop_members`]: there a scan without the evidence of descent misses what the
+/// system withholds the environment of, so whoever has a [`crate::macos::Lineage`] has to pass it.
+#[cfg(not(target_os = "macos"))]
 pub fn kill_members(claim: &Claim) -> io::Result<()> {
     let table = process_table()?;
     let found = collect_claims(&table.entries, claim, read_token);
@@ -440,7 +444,16 @@ pub fn kill_members(claim: &Claim) -> io::Result<()> {
     Ok(())
 }
 
-/// [`kill_members`] with the evidence of descent that `lineage` has gathered ([`members_with`]).
+/// The last resort of whoever has lost the shim, and with it the record of descent: ends what is in the group or carries
+/// the token. It says nothing about what is left, and on macOS it may miss members: the tree is not confirmed then.
+pub fn kill_without_descent(claim: &Claim) -> io::Result<()> {
+    let table = process_table()?;
+    let found = collect_claims(&table.entries, claim, read_token);
+    kill_found(&table, &found);
+    Ok(())
+}
+
+/// `kill_members` with the evidence of descent that `lineage` has gathered ([`members_with`]).
 #[cfg(target_os = "macos")]
 pub fn kill_members_with(claim: &Claim, lineage: &crate::macos::Lineage) -> io::Result<()> {
     let table = process_table()?;
@@ -479,6 +492,7 @@ pub(crate) fn stands(entry: &ProcEntry, table: &[ProcEntry]) -> bool {
 /// Stops every process that `claim` finds until it is sent `SIGCONT` ([`crate::common::stop::stop_tree`]), for at most
 /// [`crate::common::PAUSE_LIMIT`]. A process that could be a member and cannot be told is not passed over. Whoever is
 /// signalled is added to `stopped`, also when it fails in the end.
+#[cfg(not(target_os = "macos"))]
 pub fn stop_members(claim: &Claim, stopped: &mut Vec<Identity>) -> Result<usize, String> {
     stop_within_limit(stopped, || {
         let table = process_table()?;
@@ -487,7 +501,7 @@ pub fn stop_members(claim: &Claim, stopped: &mut Vec<Identity>) -> Result<usize,
     })
 }
 
-/// [`stop_members`] with the evidence of descent that `lineage` has gathered ([`members_with`]).
+/// `stop_members` with the evidence of descent that `lineage` has gathered ([`members_with`]).
 #[cfg(target_os = "macos")]
 pub fn stop_members_with(claim: &Claim, lineage: &crate::macos::Lineage, stopped: &mut Vec<Identity>) -> Result<usize, String> {
     stop_within_limit(stopped, || {
@@ -526,7 +540,7 @@ pub fn standing_of(ids: &[Identity]) -> io::Result<Vec<Pid>> {
     Ok(table.entries.iter().filter(|e| ids.contains(&e.identity()) && stands(e, &table.entries)).map(|e| e.pid).collect())
 }
 
-/// [`crate::common::stop::stop_tree`] with `SIGSTOP` and the clock; `stopped` as in [`stop_members`].
+/// [`crate::common::stop::stop_tree`] with `SIGSTOP` and the clock; `stopped` as in `stop_members`.
 pub(crate) fn stop_within_limit(stopped: &mut Vec<Identity>, read: impl FnMut() -> io::Result<Reading>) -> Result<usize, String> {
     let deadline = std::time::Instant::now() + crate::common::PAUSE_LIMIT;
     crate::common::stop::stop_tree(
@@ -663,7 +677,8 @@ pub struct Claim {
 /// members. Each process is reported once, with the first rule that matched in the order subtree,
 /// process group, session, token. `token_of` is only asked about processes not claimed otherwise
 /// and that pass the user and start-time filters.
-pub fn collect_members(entries: &[ProcEntry], claim: &Claim, mut token_of: impl FnMut(Pid) -> Option<Token>) -> Vec<Member> {
+#[cfg(test)]
+fn collect_members(entries: &[ProcEntry], claim: &Claim, mut token_of: impl FnMut(Pid) -> Option<Token>) -> Vec<Member> {
     collect_claims(entries, claim, |pid| Ok(token_of(pid))).members
 }
 
@@ -680,9 +695,9 @@ pub struct Claims {
     pub unattributed: Vec<Identity>,
 }
 
-/// [`collect_members`] that also reports the processes whose token could not be read
+/// Applies `claim` without evidence of descent. Reports also the processes whose token could not be read
 /// (`token_of` returns an error for them) and adopted processes of another user.
-pub fn collect_claims(entries: &[ProcEntry], claim: &Claim, token_of: impl FnMut(Pid) -> io::Result<Option<Token>>) -> Claims {
+fn collect_claims(entries: &[ProcEntry], claim: &Claim, token_of: impl FnMut(Pid) -> io::Result<Option<Token>>) -> Claims {
     collect_claims_with(entries, claim, token_of, &mut NoKinship)
 }
 
@@ -795,18 +810,26 @@ pub fn collect_claims_with(
 /// (macOS, `adopted_by` not set), there is a process that cannot be attributed. With one, an
 /// unattributed process is any the kernel adopted, whichever attempt it came from; [`sweep`] reports
 /// those for the attempt that lost its shim.
+#[cfg(not(target_os = "macos"))]
 pub fn members(claim: &Claim) -> io::Result<(Vec<Member>, bool)> {
     let table = process_table()?;
     Ok(judge_claims(&table, claim, collect_claims(&table.entries, claim, read_token)))
 }
 
-/// [`members`] with the evidence of descent that `lineage` has gathered since before the leader
+/// `members` with the evidence of descent that `lineage` has gathered since before the leader
 /// started.
 #[cfg(target_os = "macos")]
 pub fn members_with(claim: &Claim, lineage: &crate::macos::Lineage) -> io::Result<(Vec<Member>, bool)> {
     let table = process_table()?;
     let found = collect_claims_with(&table.entries, claim, read_token, &mut lineage.after_table());
     Ok(judge_claims(&table, claim, found))
+}
+
+/// The live processes below `root` while it runs. Parents alone say so: no environment is read, and nobody else is judged.
+pub fn live_descendants(root: Pid) -> io::Result<Vec<Identity>> {
+    let claim = Claim { subtree: Some(root), skip: vec![own_pid()], ..Claim::default() };
+    let found = collect_claims(&process_table()?.entries, &claim, read_token);
+    Ok(found.members.iter().map(|m| m.id).collect())
 }
 
 fn judge_claims(table: &ProcTable, claim: &Claim, found: Claims) -> (Vec<Member>, bool) {
@@ -841,10 +864,12 @@ impl Sweep {
 /// (token included) after an identity check, waits up to `settle` for them to disappear, and
 /// reports what is left. Unattributable candidates are only reported. The caller treats anything
 /// but [`Sweep::confirmed`] as "not confirmed dead".
+#[cfg(not(target_os = "macos"))]
 pub fn sweep(leader: Option<&Pinned>, claim: &Claim, settle: std::time::Duration) -> io::Result<Sweep> {
     sweep_with(leader, claim, settle, process_table, read_token)
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn sweep_with(
     leader: Option<&Pinned>,
     claim: &Claim,

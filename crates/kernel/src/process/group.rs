@@ -182,12 +182,11 @@ impl Tree {
     /// Lists the child's live subtree and remembers it. Only useful while the child runs: once it
     /// exited its children belong to someone else and cannot be told from strangers.
     pub fn remember_descendants(&self) {
-        let claim = contain::posix::Claim { subtree: Some(self.pinned.pid()), skip: vec![contain::posix::own_pid()], ..Default::default() };
-        if let Ok((found, _)) = contain::posix::members(&claim) {
+        if let Ok(found) = contain::posix::live_descendants(self.pinned.pid()) {
             let mut known = self.known();
-            for member in found {
-                if !known.contains(&member.id) {
-                    known.push(member.id);
+            for id in found {
+                if !known.contains(&id) {
+                    known.push(id);
                 }
             }
         }
@@ -270,10 +269,8 @@ impl Tree {
             uid: Some(contain::posix::own_uid()),
             skip: vec![me],
         };
-        if let Ok((members, _)) = contain::posix::members(&claim) {
-            let ids: Vec<_> = members.iter().map(|m| m.id).collect();
-            contain::posix::signal_all(&ids, contain::posix::Signal::Kill);
-        }
+        // The record of descent (macOS) went with the shim; the tree stays unconfirmed ([`Tree::is_empty`]).
+        let _ = contain::posix::kill_without_descent(&claim);
     }
 
     /// The forced step: `SIGKILL` to the group and to every remembered descendant (or `KillTree`
