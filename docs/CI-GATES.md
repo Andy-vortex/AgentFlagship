@@ -110,8 +110,11 @@ macOS 只有一个任务 `macos (macos-15-intel)`，在一台机器上依次跑�
 - 只有手动运行（`workflow_dispatch`，要有仓库写权限）能到这台机器；其他任何事件在 `runs-on` 的表达式里都得不到它的标签。`scripts/ci-macos.test.mjs` 核对这一点，也核对别的任务和别的工作流都没有用到它。
 - **`ci.yml` 挡不住 fork 来的 PR**：PR 用的是它自己带来的工作流文件，可以把 `runs-on` 改成这台机器。能挡住的是仓库设置：登记机器之前，把 Settings → Actions → General 里 fork PR 的审批改成 “Require approval for all external contributors”，并且批准前先看 PR 有没有改 `.github/`。
 - 用单独的普通账户，不给 sudo。隔离测试 P3 因此不跑，D1 少跑需要 sudo 的那一段；日志和运行摘要页会写明。这一轮的绿不包含它们。
-- 每轮开头清空上一轮留在工作区里的东西；账户自己的 `~/.cargo`、`~/Library/Caches`、`~/.agenthub` 不动。编译最多用 16 个并行任务（`CARGO_BUILD_JOBS`）。
-- 运行日志是公开的，里面有工作区的完整路径，也就有账户名。账户名和电脑名不要用真名。
+- **和 GitHub 之间尽量少传**：不用 GitHub 的构建缓存（取、存都跳过，`setup-node` 的 pnpm 缓存也不用）。编译产物留在 `~/Library/Caches/agentflagship-ci/target-<系统>-<架构>-<工具链和 Cargo.lock 的哈希>`，四个阶段和以后各轮共用；哈希变了，旧的在任务开头删掉，超过 30 GB 也清掉重来。pnpm 的包放在旁边的 `pnpm-store`。
+- 四次 checkout 都由 `actions/checkout` 自己清工作区（`git clean -ffdx`、`git reset --hard`），`.git` 留着，所以只取新的提交。账户自己的 `~/.cargo`、`~/Library/Caches`、`~/.agenthub` 不动。
+- 因为产物共用，后面的阶段可以用前面编好的东西，这一点和 GitHub 的机器不同；验收以 GitHub 的机器为准。
+- 编译最多用 16 个并行任务（`CARGO_BUILD_JOBS`）。代理和镜像站在运行器的环境里设，工作流不设也不改。
+- 运行日志是公开的。主目录的路径在日志里换成 `***`，但运行器自己会打印电脑名，文件属主名也可能出现，所以账户名和电脑名不要用真名。
 
 - 分支清单写在 `macos` 任务的 `if:` 里，按完整分支名比较；换集成分支时要一起改，`scripts/ci-macos.test.mjs` 核对它。
 - GitHub 用的是被推送的那个提交里的 `ci.yml`：从旧提交开出的分支，合入这条规则之前仍会要 Intel Mac。

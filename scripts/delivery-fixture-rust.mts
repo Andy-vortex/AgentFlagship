@@ -57,7 +57,7 @@ export function resolveRustKernelBin(
     return resolved;
   }
   const exe = process.platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel';
-  const candidate = path.join(repoRoot, 'target', 'release', exe);
+  const candidate = path.join(path.resolve(repoRoot, env.CARGO_TARGET_DIR || 'target'), 'release', exe);
   if (!existsSync(candidate)) {
     throw new Error(
       `Rust kernel binary not found at ${candidate}. ` +

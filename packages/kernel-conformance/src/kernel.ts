@@ -24,7 +24,7 @@ export const DEFAULT_RUST_FEATURES = ['exit-when-stdin-closes', 'world', 'proces
 
 export function rustKernelBinaryPath(platform: NodeJS.Platform = process.platform): string {
   const name = platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel';
-  return path.join(repoRoot, 'target', 'release', name);
+  return path.join(path.resolve(repoRoot, process.env.CARGO_TARGET_DIR || 'target'), 'release', name);
 }
 
 /**

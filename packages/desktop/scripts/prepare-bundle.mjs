@@ -49,9 +49,11 @@ export function prepareRustKernelBundle(options = {}) {
   runCmd('cargo', cargoArgs, root);
 
   const binName = rustKernelBinaryName(platform, target);
+  // cargo 自己也认 CARGO_TARGET_DIR；没设就是 <root>/target。
+  const targetDir = path.resolve(root, (options.env ?? process.env).CARGO_TARGET_DIR || 'target');
   const srcBin = target
-    ? path.join(root, 'target', target, 'release', binName)
-    : path.join(root, 'target', 'release', binName);
+    ? path.join(targetDir, target, 'release', binName)
+    : path.join(targetDir, 'release', binName);
   if (!fs.existsSync(srcBin)) {
     throw new Error(`Rust 内核构建产物缺失：${srcBin}`);
   }

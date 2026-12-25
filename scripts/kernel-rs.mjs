@@ -310,7 +310,7 @@ async function main() {
     perFileTimeoutMs[match[1]] = Number(match[2]);
   }
   const exe = process.platform === 'win32' ? '.exe' : '';
-  const bin = path.resolve(option('--bin') ?? path.join(root, 'target', 'release', 'agentflagship-kernel' + exe));
+  const bin = path.resolve(option('--bin') ?? path.join(path.resolve(root, process.env.CARGO_TARGET_DIR || 'target'), 'release', 'agentflagship-kernel' + exe));
   let shard;
   if (args.includes('--shard')) {
     try {

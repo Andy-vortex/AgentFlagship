@@ -496,19 +496,47 @@ jobs:
         run: |
           echo '===== [1/4 verify] starts, at most 40 minutes ====='
           echo "PHASE_ENDS=$(( $(date +%s) + 40 * 60 ))" >> "$GITHUB_ENV"
-          # GitHub's machines are new for every job. Our own is not, and it has other work to do.
-          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
-            # What the last run left in the workspace. The runner itself empties RUNNER_TEMP before each job.
-            pkill -f "$GITHUB_WORKSPACE/" || true
-            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-            echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-16}" >> "$GITHUB_ENV"
-          fi
+      # The steps "[own Mac]" are for the machine that is ours. It is not new for each run, has other work to do,
+      # and pays for every byte it exchanges with GitHub. So it keeps what it downloaded and built, and uses no
+      # cache of GitHub's: those steps are skipped there. Their 4 minutes pay for these two.
+      - name: '[own Mac] Before the checkout'
+        id: own-before
+        if: ${{ runner.environment != 'github-hosted' }}
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          # The log is public, and the path of the home folder names the account.
+          echo "::add-mask::$HOME"
+          keep="$HOME/Library/Caches/agentflagship-ci"
+          # What the last run left running. Its files are removed by the checkout.
+          pkill -f "$GITHUB_WORKSPACE/" || true
+          pkill -f "$keep/" || true
+          echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-16}" >> "$GITHUB_ENV"
+          # By default the store is inside the folder that pnpm/action-setup deletes in every job.
+          echo "pnpm_config_store_dir=$keep/pnpm-store" >> "$GITHUB_ENV"
       - name: '[setup] Check out'
         id: checkout
         timeout-minutes: 2
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: '[own Mac] Keep the build between runs'
+        id: own-build
+        if: ${{ runner.environment != 'github-hosted' }}
+        timeout-minutes: 3
+        shell: bash
+        env:
+          BUILD: target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+        run: |
+          keep="$HOME/Library/Caches/agentflagship-ci"
+          mkdir -p "$keep/$BUILD"
+          # Builds for another toolchain or Cargo.lock go, and this one once it has grown past 30 GB.
+          find "$keep" -mindepth 1 -maxdepth 1 -name 'target-*' ! -name "$BUILD" -exec rm -rf {} +
+          if [ "$(du -sk "$keep/$BUILD" | cut -f1)" -gt $((30 * 1024 * 1024)) ]; then
+            rm -rf "${keep:?}/$BUILD"
+            mkdir -p "$keep/$BUILD"
+          fi
+          echo "CARGO_TARGET_DIR=$keep/$BUILD" >> "$GITHUB_ENV"
       - name: '[setup] pnpm'
         id: pnpm
         timeout-minutes: 3
@@ -519,7 +547,7 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
-          cache: pnpm
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
           cache-dependency-path: pnpm-lock.yaml
       - name: '[setup] Install the pinned Rust toolchain'
         id: toolchain
@@ -553,7 +581,7 @@ jobs:
           pnpm store path
       - name: '[1/4 verify] Restore the build cache'
         id: verify-cache
-        if: ${{ !cancelled() && steps.verify-native.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.verify-native.outcome == 'success' && runner.environment == 'github-hosted' }}
         timeout-minutes: 4
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -564,7 +592,7 @@ jobs:
           key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[1/4 verify] Lint'
         id: verify-lint
-        if: ${{ !cancelled() && steps.verify-cache.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.verify-native.outcome == 'success' && steps.verify-cache.outcome != 'failure' }}
         timeout-minutes: 6
         run: pnpm lint
       - name: '[1/4 verify] Type check'
@@ -597,7 +625,7 @@ jobs:
         timeout-minutes: 3
         run: cargo fetch --locked
       - name: '[1/4 verify] Save the build cache'
-        if: ${{ !cancelled() && steps.verify-fetch.outcome == 'success' && steps.verify-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.verify-fetch.outcome == 'success' && steps.verify-cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' }}
         timeout-minutes: 2
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -658,10 +686,13 @@ jobs:
           # Nothing an earlier phase built, downloaded or left running may help or disturb this one.
           pgrep -fl "$GITHUB_WORKSPACE/" || echo 'no process of an earlier phase is left'
           pkill -f "$GITHUB_WORKSPACE/" || true
-          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-          # On our own Mac these belong to the account, not to this job.
           if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
             rm -rf ~/.cargo/registry ~/.cargo/git ~/Library/Caches/electron ~/Library/Caches/electron-builder ~/.agenthub
+          else
+            # Our own Mac: the checkout after this step empties the workspace (git clean -ffdx, git reset --hard)
+            # but keeps .git, so it fetches only what is new. The build and the downloads stay.
+            pkill -f "${CARGO_TARGET_DIR:?}/" || true
           fi
       - name: '[2/4 rust-kernel] Check out'
         id: kernel-checkout
@@ -677,7 +708,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: '[2/4 rust-kernel] Restore the build cache'
         id: kernel-cache
-        if: ${{ !cancelled() && steps.kernel-install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.kernel-install.outcome == 'success' && runner.environment == 'github-hosted' }}
         timeout-minutes: 4
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -688,7 +719,7 @@ jobs:
           key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[2/4 rust-kernel] Format'
         id: kernel-fmt
-        if: ${{ !cancelled() && steps.kernel-cache.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.kernel-install.outcome == 'success' && steps.kernel-cache.outcome != 'failure' }}
         timeout-minutes: 2
         run: cargo fmt --all --check
       - name: '[2/4 rust-kernel] Time left'
@@ -732,7 +763,7 @@ jobs:
         timeout-minutes: ${{ fromJSON(steps.kernel-clippy-fault-time.outputs.minutes || '1') }}
         run: cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings
       - name: '[2/4 rust-kernel] Save the build cache'
-        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' }}
         timeout-minutes: 2
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -803,7 +834,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: '[3/4 rust-kernel-conformance] Restore the build cache'
         id: conformance-cache
-        if: ${{ !cancelled() && steps.conformance-install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.conformance-install.outcome == 'success' && runner.environment == 'github-hosted' }}
         timeout-minutes: 4
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -814,7 +845,7 @@ jobs:
           key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[3/4 rust-kernel-conformance] Time left'
         id: conformance-build-time
-        if: ${{ !cancelled() && steps.conformance-cache.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.conformance-install.outcome == 'success' && steps.conformance-cache.outcome != 'failure' }}
         timeout-minutes: 1
         env:
           RESERVE: 11
@@ -825,7 +856,7 @@ jobs:
         timeout-minutes: ${{ fromJSON(steps.conformance-build-time.outputs.minutes || '1') }}
         run: cargo build --release --locked -p agentflagship-kernel
       - name: '[3/4 rust-kernel-conformance] Save the build cache'
-        if: ${{ !cancelled() && steps.conformance-build.outcome == 'success' && steps.conformance-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.conformance-build.outcome == 'success' && steps.conformance-cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' }}
         timeout-minutes: 2
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -901,7 +932,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: '[4/4 desktop-package] Restore the build cache'
         id: package-cache
-        if: ${{ !cancelled() && steps.package-install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package-install.outcome == 'success' && runner.environment == 'github-hosted' }}
         timeout-minutes: 4
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -912,7 +943,7 @@ jobs:
           key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[4/4 desktop-package] Packaged kernel verifier self-test'
         id: package-selftest
-        if: ${{ !cancelled() && steps.package-cache.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package-install.outcome == 'success' && steps.package-cache.outcome != 'failure' }}
         timeout-minutes: 3
         run: node --test scripts/verify-packaged-kernel.test.mjs
       - name: '[4/4 desktop-package] Time left'
@@ -928,7 +959,7 @@ jobs:
         timeout-minutes: ${{ fromJSON(steps.package-bundle-time.outputs.minutes || '1') }}
         run: pnpm --filter @agent-office/desktop package:dir
       - name: '[4/4 desktop-package] Save the build cache'
-        if: ${{ !cancelled() && steps.package-bundle.outcome == 'success' && steps.package-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.package-bundle.outcome == 'success' && steps.package-cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' }}
         timeout-minutes: 2
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

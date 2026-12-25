@@ -3,7 +3,10 @@
 // order, phases that neither depend on each other nor help each other, and no more time than those jobs.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
@@ -41,6 +44,9 @@ function steps(job) {
 }
 const all = steps('macos');
 const phase = n => all.filter(s => s.name.startsWith(`[${n}/4 ${PHASES[n - 1][0]}] `));
+// Steps for the machine that is ours, and the condition of those that only GitHub's machines run.
+const ownMac = all.filter(s => s.name.startsWith('[own Mac] '));
+const ON_HOSTED = "runner.environment == 'github-hosted'";
 const isDynamic = s => s['timeout-minutes'].startsWith('$');
 const action = s => s.uses?.split('@')[0];
 
@@ -133,21 +139,116 @@ test('no other job and no other workflow can ask for our own Mac', () => {
   assert.ok(checked >= 13, `only ${checked} jobs were looked at`);
 });
 
-test('our own Mac is treated as one that is not new, has no sudo and has other work', () => {
-  const start = all[0].run;
-  const ownOnly = /^if \[ "\$RUNNER_ENVIRONMENT" != github-hosted \]; then\n((?: {2}.*\n)+)fi$/m.exec(start)?.[1];
-  assert.ok(ownOnly, start);
-  // Cleans this job's workspace and nothing else.
-  assert.deepEqual(ownOnly.split('\n').filter(l => /\brm\b|pkill|-delete/.test(l)).map(l => l.trim()),
-    ['pkill -f "$GITHUB_WORKSPACE/" || true', 'find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +']);
-  assert.match(ownOnly, /CARGO_BUILD_JOBS:-16\}" >> "\$GITHUB_ENV"/);
+test('our own Mac has no sudo and other work, and the log does not name it', () => {
+  assert.deepEqual(ownMac.map(s => [s.id, s.if]), ['own-before', 'own-build'].map(id => [id, "${{ runner.environment != 'github-hosted' }}"]));
+  const [before] = ownMac;
+  assert.deepEqual([all[1], all[2].id], [before, 'checkout']);
+  // The first thing it does: every later line of the log has *** in place of the home folder.
+  assert.match(before.run, /^\|\n(#.*\n)*echo "::add-mask::\$HOME"\n/);
   assert.equal(workflow.match(/CARGO_BUILD_JOBS=/g).length, 1);
-  // The folders of the account are emptied on GitHub's machines only.
-  for (const n of [2, 3, 4]) assert.match(phase(n)[0].run, /\nif \[ "\$RUNNER_ENVIRONMENT" = github-hosted \]; then\n {2}rm -rf ~\/\.cargo\/registry .*\nfi/);
   for (const s of all) assert.doesNotMatch(s.run ?? '', /\bsudo\b|\bwhoami\b|\bhostname\b|\bprintenv\b|\bscutil\b|^ *(env|set|id)$/m, s.name);
   const suite = all.find(s => s.id === 'conformance-suite');
   assert.match(suite.env, /^AO_TEST_SUDO: \$\{\{ runner\.environment == 'github-hosted' && '1' \|\| '' \}\}$/m);
   assert.match(suite.env, /^AO_TEST_NO_SUDO: \$\{\{ runner\.environment != 'github-hosted' && '1' \|\| '' \}\}$/m);
+});
+
+test('our own Mac exchanges little with GitHub', () => {
+  // No cache of GitHub's, neither ours nor the one of setup-node.
+  const cached = all.filter(s => /^actions\/cache(\/|$)/.test(action(s) ?? ''));
+  assert.equal(cached.length, 8);
+  for (const s of cached) assert.ok(s.if.endsWith(' && ' + ON_HOSTED + ' }}'), s.name);
+  const node = all.filter(s => action(s) === 'actions/setup-node');
+  assert.equal(node.length, 1);
+  assert.match(node[0].with, /^cache: \$\{\{ runner\.environment == 'github-hosted' && 'pnpm' \|\| '' \}\}$/m);
+  // The checkouts keep .git, clean the rest and fetch one commit: the defaults, so nothing may be set.
+  const checkouts = all.filter(s => action(s) === 'actions/checkout');
+  assert.equal(checkouts.length, 4);
+  for (const s of checkouts) assert.equal(s.with.trim(), 'persist-credentials: false', s.name);
+  // Only the logs of a failed launch are uploaded.
+  const uploads = all.filter(s => action(s) === 'actions/upload-artifact');
+  assert.deepEqual(uploads.map(s => [s.if, /^path: (.+)$/m.exec(s.with)[1]]),
+    [["${{ !cancelled() && steps.package-launch.outcome != 'success' }}", '${{ runner.temp }}/desktop-app-smoke']]);
+  // Proxies and mirrors come from the machine; no step sets or names one.
+  assert.doesNotMatch(jobs.get('macos').replace(/^ *#.*\n/gm, ''),
+    /https?:\/\/|_proxy|RUSTUP_|ELECTRON_|CARGO_HOME|CARGO_REGISTRIES|CARGO_SOURCE|registry[=:]|\.cargo\/config|\.npmrc|--proxy|mirror/i);
+});
+
+// The real scripts, on folders made for this. pkill and pgrep are replaced: they would look at this machine.
+const BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash';
+const noBash = process.platform === 'win32' && !existsSync(BASH) ? 'no Git Bash' : false;
+function machine(t) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'af-own-mac-')).replaceAll('\\', '/');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const at = name => root + '/' + name;
+  const put = (...names) => names.forEach(name => { mkdirSync(path.dirname(at(name)), { recursive: true }); writeFileSync(at(name), name); });
+  put('home/.cargo/registry/crate', 'home/.agenthub/history.db', 'home/Library/Caches/electron/zip', 'ws/target/old', 'temp/file');
+  const run = (step, environment, extra = {}) => {
+    writeFileSync(at('env'), '');
+    const env = { ...process.env, HOME: at('home'), GITHUB_WORKSPACE: at('ws'), GITHUB_ENV: at('env'), RUNNER_ENVIRONMENT: environment, PHASE: 'p', LIMIT: '30', ...extra };
+    for (const key of ['CARGO_BUILD_JOBS', ...(extra.CARGO_TARGET_DIR ? [] : ['CARGO_TARGET_DIR'])]) delete env[key];
+    const r = spawnSync(BASH, ['-eo', 'pipefail', '-c', 'echo "root=${HOME%/home}"; pkill() { echo "pkill $*"; return 1; }; pgrep() { return 1; };\n' + step.run.replace(/^\|\n/, '')], { env, cwd: at('temp'), encoding: 'utf8' });
+    // Git Bash writes the home folder in its own way.
+    const mine = /^root=(.+)$/m.exec(r.stdout)?.[1] ?? root;
+    const plain = text => text.replaceAll(mine, () => root);
+    return { status: r.status, output: plain(r.stdout + r.stderr), env: plain(readFileSync(at('env'), 'utf8')) };
+  };
+  return { at, put, run };
+}
+
+test('our own Mac keeps one build for each toolchain and Cargo.lock, and its downloads', { skip: noBash }, t => {
+  const { at, put, run } = machine(t);
+  const [before, build] = ownMac;
+  const keep = at('home/Library/Caches/agentflagship-ci');
+  const first = run(before, 'self-hosted');
+  assert.equal(first.status, 0, first.output);
+  assert.equal(first.env, `CARGO_BUILD_JOBS=16\npnpm_config_store_dir=${keep}/pnpm-store\n`);
+  assert.deepEqual(first.output.match(/^pkill .+$/gm), [`pkill -f ${at('ws')}/`, `pkill -f ${keep}/`]);
+
+  assert.match(build.env, /^BUILD: target-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ hashFiles\('rust-toolchain\.toml', 'Cargo\.lock'\) \}\}$/m);
+  put('home/Library/Caches/agentflagship-ci/target-old/debug/x', 'home/Library/Caches/agentflagship-ci/target-new/debug/x', 'home/Library/Caches/agentflagship-ci/pnpm-store/x');
+  const second = run(build, 'self-hosted', { BUILD: 'target-new' });
+  assert.equal(second.status, 0, second.output);
+  assert.equal(second.env, `CARGO_TARGET_DIR=${keep}/target-new\n`);
+  assert.deepEqual(readdirSync(keep).sort(), ['pnpm-store', 'target-new']);
+  assert.ok(existsSync(keep + '/target-new/debug/x'));
+
+  // The start of phases 2 to 4 removes nothing there, and everything on a machine of GitHub's.
+  for (const n of [2, 3, 4]) {
+    const start = run(phase(n)[0], 'self-hosted', { CARGO_TARGET_DIR: keep + '/target-new' });
+    assert.equal(start.status, 0, start.output);
+    assert.deepEqual(start.output.match(/^pkill .+$/gm), [`pkill -f ${at('ws')}/`, `pkill -f ${keep}/target-new/`]);
+  }
+  const kept = ['home/.cargo/registry/crate', 'home/.agenthub/history.db', 'home/Library/Caches/electron/zip', 'ws/target/old'];
+  assert.deepEqual(kept.map(name => existsSync(at(name))), [true, true, true, true]);
+  // Without the folder it must not come to `pkill -f /`.
+  const lost = run(phase(2)[0], 'self-hosted');
+  assert.notEqual(lost.status, 0);
+  assert.doesNotMatch(lost.output, /^pkill -f \/$/m);
+  assert.equal(run(phase(2)[0], 'github-hosted').status, 0);
+  assert.deepEqual(kept.map(name => existsSync(at(name))), [false, false, false, false]);
+});
+
+// What actions/checkout runs in a workspace that has a .git (src/git-directory-helper.ts at the pinned commit).
+test('the checkout leaves nothing of the last phase in the workspace', t => {
+  const { at, put } = machine(t);
+  const git = (...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd: at('ws'), encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  put('ws/tracked');
+  writeFileSync(at('ws/.gitignore'), 'node_modules\n/target/\n*.log\n');
+  git('init', '-q');
+  git('add', 'tracked', '.gitignore');
+  git('commit', '-qm', 'one');
+  put('ws/node_modules/a/index.js', 'ws/untracked/file', 'ws/some.log', 'ws/packages/desktop/release/app');
+  spawnSync('git', ['init', '-q', at('ws/nested')]);
+  put('ws/nested/file');
+  writeFileSync(at('ws/tracked'), 'changed');
+  git('clean', '-ffdx');
+  git('reset', '--hard', 'HEAD');
+  assert.deepEqual(readdirSync(at('ws')).sort(), ['.git', '.gitignore', 'tracked']);
+  assert.equal(readFileSync(at('ws/tracked'), 'utf8'), 'ws/tracked');
 });
 
 test('only the job macos looks at the branch, and what it does is unchanged', () => {
@@ -159,10 +260,11 @@ test('only the job macos looks at the branch, and what it does is unchanged', ()
   // The whole job, byte for byte, without its condition and the comment above it. Its result on the
   // integration branches is the acceptance record: change this value only with a deliberate change of the job.
   const text = jobs.get('macos').replace(/^(?: {4}#.*\n)+ {4}if: .+\n/m, '').replace(/\n+(?: {2}#.*\n)*\n*$/, '\n');
-  assert.equal(createHash('sha256').update(text).digest('hex'), '7a179e653136e38a596974ec9814c10d0015450a7d2942dfc260870756b8bcb0');
+  assert.equal(createHash('sha256').update(text).digest('hex'), '1cc3e0d81ea22e21f4d96519cb5de756c38304055b47a6bc9d9139e05c560c50');
 });
 
 test('each phase runs every step that the job of its name has for macOS, in the same order', () => {
+  const plain = s => s.with?.replace("cache: ${{ " + ON_HOSTED + " && 'pnpm' || '' }}", 'cache: pnpm');
   const shared = ['actions/checkout', 'pnpm/action-setup', 'actions/setup-node'];
   const runsOnMac = {
     undefined: true, "runner.os == 'macOS'": true, "runner.os == 'Windows'": false, "runner.os == 'Linux'": false,
@@ -175,7 +277,7 @@ test('each phase runs every step that the job of its name has for macOS, in the 
   const what = s => ({
     run: s.run?.replace('${{ matrix.shard }}', '1/1').trimEnd(), shell: s.shell,
     uses: s.uses?.replace('actions/cache/restore@', 'actions/cache@'), // The job macos still saves its debug cache whole, under the name from before.
-    with: s.with?.replace('${{ matrix.os }}', MAC).replace('key: rust-debug-v2-', 'key: rust-debug-').trimEnd(),
+    with: plain(s)?.replace('${{ matrix.os }}', MAC).replace('key: rust-debug-v2-', 'key: rust-debug-').trimEnd(),
   });
   PHASES.forEach(([job], i) => {
     const wanted = steps(job).filter(s => !/ the build cache$/.test(s.name ?? '')).filter(s => {
@@ -189,8 +291,8 @@ test('each phase runs every step that the job of its name has for macOS, in the 
   // The tools those jobs install, once, before the first phase.
   const setup = all.filter(s => s.name.startsWith('[setup] ')).map(what);
   assert.deepEqual(setup, steps('verify').filter(s => shared.includes(action(s)) || s.run?.includes('rustup toolchain install')).map(what));
-  // Every step belongs to a phase or to that setup.
-  assert.equal(all.length, setup.length + [1, 2, 3, 4].reduce((n, i) => n + phase(i).length, 0));
+  // Every step belongs to a phase or to that setup, or is for our own Mac.
+  assert.equal(all.length, ownMac.length + setup.length + [1, 2, 3, 4].reduce((n, i) => n + phase(i).length, 0));
   // An environment of its own exists only in the conformance job.
   for (const s of all) assert.equal(/AO_TEST_SUDO: \$\{\{ runner\.environment == 'github-hosted' && '1' \|\| '' \}\}/.test(s.env ?? ''), s.name.startsWith('[3/4') && /\bnode\b|test/.test(s.run) && !!s.id && !/-(start|time|install)$/.test(s.id), s.name);
 });
@@ -199,15 +301,24 @@ test('a phase needs only its own steps, and always gives its result', () => {
   PHASES.forEach(([job, id], i) => {
     const mine = phase(i + 1);
     let last = 'toolchain';
+    let skippable; // The step that restores the cache: our own Mac skips it.
     for (const s of mine.filter(s => (s.id && s.id !== 'start') || action(s) === 'actions/cache/save')) {
       if (!s.id) {
         // It follows the step before it, and no step waits for it. Which step that may be: scripts/ci-cache.test.mjs.
-        assert.equal(s.if, "${{ !cancelled() && steps." + last + ".outcome == 'success' && steps." + id + "-cache.outputs.cache-hit != 'true' }}");
+        assert.equal(s.if, "${{ !cancelled() && steps." + last + ".outcome == 'success' && steps." + id + "-cache.outputs.cache-hit != 'true' && " + ON_HOSTED + ' }}');
         assert.equal(s.with, mine.find(r => r.id === id + '-cache').with, 'saves what it restores');
         continue;
       }
-      assert.equal(s.if, "${{ !cancelled() && steps." + last + ".outcome == 'success' }}", s.name);
       assert.ok(s.id.startsWith(id + '-'), s.id);
+      if (action(s) === 'actions/cache/restore') {
+        assert.equal(s.if, "${{ !cancelled() && steps." + last + ".outcome == 'success' && " + ON_HOSTED + ' }}', s.name);
+        skippable = s.id;
+        continue;
+      }
+      // Where the cache is restored, a failure of that stops the phase as one of any other step does.
+      const restored = skippable ? " && steps." + skippable + ".outcome != 'failure'" : '';
+      assert.equal(s.if, "${{ !cancelled() && steps." + last + ".outcome == 'success'" + restored + ' }}', s.name);
+      skippable = undefined;
       last = s.id;
     }
     const result = mine.at(-1);
@@ -229,19 +340,25 @@ test('phases 2 to 4 start from an emptied workspace and a new checkout', () => {
   for (const n of [2, 3, 4]) {
     const [start, checkout, install] = phase(n);
     assert.equal(start['working-directory'], '${{ runner.temp }}');
-    assert.match(start.run, /find "\$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf \{\} \+/);
-    assert.match(start.run, /^ {2}rm -rf ~\/\.cargo\/registry /m);
+    assert.match(start.run, /\nif \[ "\$RUNNER_ENVIRONMENT" = github-hosted \]; then\n {2}find "\$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf \{\} \+\n {2}rm -rf ~\/\.cargo\/registry .*\nelse\n/);
     assert.equal(action(checkout), 'actions/checkout');
     assert.equal(install.run, 'pnpm install --frozen-lockfile');
   }
 });
 
 test('no phase can take longer than the job of its name', () => {
+  // Our own Mac runs its own steps, and GitHub's machines the ones for the cache.
+  for (const hosted of [true, false]) {
+    checkTimes(s => (hosted ? !ownMac.includes(s) : !/^actions\/cache\//.test(s.uses ?? '')));
+  }
+});
+
+function checkTimes(runsHere) {
   const limits = PHASES.map(([job]) => Number(own(job, 'timeout-minutes')));
   assert.equal(Number(own('macos', 'timeout-minutes')), limits.reduce((a, b) => a + b));
   assert.match(all[0].run, new RegExp(`\\+ ${limits[0]} \\* 60 `));
   PHASES.forEach(([job], i) => {
-    const mine = i ? phase(i + 1) : all.slice(0, all.indexOf(phase(1).at(-1)) + 1);
+    const mine = (i ? phase(i + 1) : all.slice(0, all.indexOf(phase(1).at(-1)) + 1)).filter(runsHere);
     if (i) assert.ok(mine[0].env.includes(`LIMIT: ${limits[i]}`), job);
     const fixed = list => list.filter(s => !isDynamic(s)).reduce((n, s) => {
       assert.match(s['timeout-minutes'], /^\d+$/, s.name);
@@ -262,7 +379,7 @@ test('no phase can take longer than the job of its name', () => {
       assert.ok(Number(/RESERVE: (\d+)/.exec(clock.env)[1]) >= fixed(later), `${s.name}: the steps after it may take ${fixed(later)} minutes`);
     });
   });
-});
+}
 
 test('caches are never shared between Intel and Apple silicon', () => {
   const keys = workflow.match(/^ +key: .+$/gm);
