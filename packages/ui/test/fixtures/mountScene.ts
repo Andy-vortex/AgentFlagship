@@ -50,14 +50,14 @@ export interface MountedScene {
   scene: THREE.Scene;
 }
 
-export async function mountScene(element: ReactNode, view: { width: number; height: number; camera?: THREE.Camera } = { width: 800, height: 600 }): Promise<MountedScene> {
+export async function mountScene(element: ReactNode, view: { width: number; height: number; camera?: THREE.Camera; /** Draws with this instead of into nothing. */ gl?: (canvas: HTMLCanvasElement) => THREE.WebGLRenderer } = { width: 800, height: 600 }): Promise<MountedScene> {
   const nothing = () => {};
   const page = { addEventListener: nothing, removeEventListener: nothing };
   const heard = new Map<string, Set<(event: object) => void>>();
   const canvas = { style: {}, addEventListener: (type: string, f: (event: object) => void) => { heard.set(type, (heard.get(type) ?? new Set()).add(f)); }, removeEventListener: (type: string, f: (event: object) => void) => { heard.get(type)?.delete(f); }, setPointerCapture: nothing, releasePointerCapture: nothing, getRootNode: () => page, ownerDocument: page, width: view.width, height: view.height, clientWidth: view.width, clientHeight: view.height };
   const gl = { domElement: canvas, render: nothing, setSize: nothing, setPixelRatio: nothing, dispose: nothing, forceContextLoss: nothing, renderLists: { dispose: nothing }, shadowMap: {}, xr: { addEventListener: nothing, removeEventListener: nothing }, info: { memory: {}, render: {} } };
   const root = fiber.createRoot(canvas as unknown as HTMLCanvasElement);
-  root.configure({ gl: gl as unknown as THREE.WebGLRenderer, frameloop: 'never', dpr: 1, size: { width: view.width, height: view.height, top: 0, left: 0 }, ...(view.camera ? { camera: view.camera as THREE.PerspectiveCamera } : {}) });
+  root.configure({ gl: view.gl ? view.gl(canvas as unknown as HTMLCanvasElement) : gl as unknown as THREE.WebGLRenderer, frameloop: 'never', dpr: 1, shadows: view.gl ? 'soft' : false, size: { width: view.width, height: view.height, top: 0, left: 0 }, ...(view.camera ? { camera: view.camera as THREE.PerspectiveCamera } : {}) });
   let at = 0;
   let store!: ReturnType<typeof root.render>;
   const render = (e: ReactNode) => fiber.act(async () => { store = root.render(e); });

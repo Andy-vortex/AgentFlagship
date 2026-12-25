@@ -1,11 +1,12 @@
 import React, { useId, useState } from 'react';
-import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { OrgGrantKey, OrgPositionInput } from '@agent-office/shared';
 import { ORG_BADGES, ORG_GRANT_INFO, ORG_LIMITS, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import { ORG_BADGE_COLOR, ORG_BADGE_NAME } from '../../org/badges.ts';
 import {
-  holdersOf, movePosition, patchDuties, patchGrants, patchPosition, removePosition, toggleRole, type DraftProblem, type OrgDraft,
+  holdersOf, movePosition, patchDuties, patchGrants, patchPosition, payTyped, removePosition, settled, toggleRole, typePay, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
+import { PAY_TEXT, payMoved, payMovedText, type PayOrg } from './orgPay.ts';
 import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT, orgText } from './orgText.ts';
 import { BadgeMark } from './BadgeMark';
 import { BADGE_SHAPES, OWN_SHAPES, badgeLook } from '../../org/badgeShapes.ts';
@@ -21,6 +22,10 @@ interface PositionEditorProps {
   /** The number of the shape on its badge (draftShapes). */
   badgeShape: number;
   problems: readonly DraftProblem[];
+  /** The salary multiplier that is saved, also for a deleted position made anew under its name; null for a new one. */
+  savedPct: number | null;
+  /** What is saved: who loses which multiplier with this position is said against it. */
+  stored: PayOrg;
   /** Whether the limits are in effect; when not, each one says so. */
   enforced: boolean;
   nameOf: (agentId: string) => string;
@@ -37,7 +42,7 @@ const NotInEffect: React.FC = () => (
 const Problem: React.FC<{ id: string; text: string | undefined }> = ({ id, text }) =>
   text ? <p id={id} className="mt-1 text-ao-caption text-red-600 dark:text-red-400">{text}</p> : null;
 
-export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position, badgeShape, problems, enforced, nameOf, onChange }) => {
+export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position, badgeShape, savedPct, stored, problems, enforced, nameOf, onChange }) => {
   const uid = useId();
   const [removing, setRemoving] = useState(false);
   const { id, grants, duties } = position;
@@ -159,6 +164,9 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
       {removing && holders.length > 0 && (
         <div role="alert" data-testid="org-position-remove-confirm" className="p-3 rounded-lg border border-amber-500/60 bg-amber-500/10 space-y-2">
           <p className="text-ao-body text-ao-primary">{holders.map(nameOf).join('、')} 正担任这个职位，删掉后会变成没有职位{words.afterRemoval}</p>
+          {payMoved(stored, settled(removePosition(draft, id))).filter((row) => holders.includes(row.id)).map((row) => (
+            <p key={row.id} data-testid={`org-position-remove-pay-${row.id}`} className="text-ao-body text-ao-primary break-words">{nameOf(row.id)}：{payMovedText(row)}</p>
+          ))}
           <div className="flex gap-2">
             <button type="button" data-testid="org-position-remove-yes" onClick={remove} className="h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">仍然删除</button>
             <button type="button" onClick={() => setRemoving(false)} className="h-7 px-3 rounded-md text-ao-body text-ao-secondary ao-btn-quiet cursor-pointer">不删了</button>
@@ -182,6 +190,31 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
       <p data-testid="org-badge-note" className="!mt-1 text-ao-caption text-ao-muted">
         图形由程序分配，每个职位都不一样，改名、换颜色都不会变。{look.inverse && `自己建的职位超过 ${OWN_SHAPES} 个后图形会再用一遍，这时改成白底彩色图形来区分。`}
       </p>
+
+      <div className="pt-3 border-t border-ao-hairline">
+        <div className="flex items-start gap-2">
+          <label htmlFor={`${uid}-pay`} className="min-w-0 flex-1">
+            <span className="block text-ao-body font-medium text-ao-primary">{PAY_TEXT.title}（{ORG_LIMITS.payMultiplierPct.min}% 到 {ORG_LIMITS.payMultiplierPct.max}%）</span>
+            <span id={`${uid}-pay-note`} data-testid="org-position-pay-note" className="block text-ao-caption text-ao-muted">{PAY_TEXT.effect}</span>
+          </label>
+          <input
+            id={`${uid}-pay`} type="text" inputMode="numeric" autoComplete="off" data-testid="org-position-pay" value={payTyped(draft, position)}
+            aria-invalid={problem('payMultiplierPct') ? true : undefined} aria-describedby={`${uid}-pay-note${problem('payMultiplierPct') ? ` ${uid}-pay-bad` : ''}`}
+            onChange={(e) => onChange(typePay(draft, id, e.target.value))}
+            className={`${inputClass} !w-20 text-right tabular-nums ${edge(!!problem('payMultiplierPct'))}`}
+          />
+          <span aria-hidden="true" className="leading-7 text-ao-body text-ao-secondary">%</span>
+        </div>
+        <Problem id={`${uid}-pay-bad`} text={problem('payMultiplierPct')} />
+        {savedPct !== null && !draft.saved.some((p) => p.id === id) && (
+          <p data-testid="org-position-pay-same" className="mt-1 text-ao-caption text-ao-primary">{PAY_TEXT.sameName}</p>
+        )}
+        {savedPct !== null && savedPct !== position.payMultiplierPct && (
+          <p data-testid="org-position-pay-changed" className="mt-1 flex items-center gap-1.5 text-ao-caption text-ao-primary">
+            <Pencil className="w-3 h-3 shrink-0" aria-hidden="true" />已改动，还没有保存：现在是 {savedPct}%。
+          </p>
+        )}
+      </div>
 
       <div className="pt-3 border-t border-ao-hairline">
         <h4 className="text-ao-body font-medium text-ao-primary">{words.softTitle}</h4>

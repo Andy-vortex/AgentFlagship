@@ -191,8 +191,17 @@ fn text(path: &str, value: &mut String, (min, max): (usize, usize)) -> Checked {
 /// A position's or department's name: composed (NFC) first, so two names that look the same and
 /// differ only in how an accent or a Hangul syllable is written are one name. The interface does
 /// the same (`cleanName` in packages/ui/src/components/org/orgDraft.ts).
+fn composed(name: &str) -> String {
+    ComposingNormalizerBorrowed::new_nfc().normalize(name).into_owned()
+}
+
+/// Whether two positions of these names would be refused as two of one name (`Draft::check`).
+pub fn same_name(a: &str, b: &str) -> bool {
+    composed(a).trim() == composed(b).trim()
+}
+
 fn name(path: &str, value: &mut String, range: (usize, usize)) -> Checked {
-    *value = ComposingNormalizerBorrowed::new_nfc().normalize(value).into_owned();
+    *value = composed(value);
     text(path, value, range)
 }
 

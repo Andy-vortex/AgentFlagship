@@ -70,7 +70,11 @@ function referenceUv([col, row]: CellRule): THREE.Vector2 {
   return new THREE.Vector2((col + 0.75) / 8, (row + 12 / 128) / 4);
 }
 
-const REGION_ATTRIBUTE = 'aOutfit';
+export const REGION_ATTRIBUTE = 'aOutfit';
+/** What a corner of a person is, for the shader. 3 and 4 are free for more kinds of cloth. */
+export const REGION = { head: -1, other: 0, top: 1, bottom: 2, worn: 5, held: 6 } as const;
+/** The colour of a corner of something worn or held; of no meaning anywhere else. */
+export const PAINT_ATTRIBUTE = 'aPaint';
 
 /**
  * Region (0 other, 1 top, 2 bottom) of each vertex of a body geometry. `bones` are the skeleton's bone
@@ -150,18 +154,42 @@ export function ensureOutfitRegions(mesh: THREE.SkinnedMesh, model: CharacterMod
   return true;
 }
 
+/**
+ * From the frame of the thing worn, and of the thing held, straight to the camera: what three.js gives a mesh of its own
+ * as modelViewMatrix. The way round by the body's bones ends a rounding error away, and a label lying on a notebook, or
+ * glasses on a face, then win or lose other pixels.
+ */
+interface ThingUniforms {
+  uWornView: { value: THREE.Matrix4 };
+  uHeldView: { value: THREE.Matrix4 };
+}
+const things = new WeakMap<THREE.Material, ThingUniforms>();
+/** Where a person's material (createPersonMaterial) draws what they wear and hold; to be set before each drawing. */
+export const thingViews = (material: THREE.Material): ThingUniforms | undefined => things.get(material);
+
 interface OutfitUniforms {
   uTop: { value: THREE.Color };
   uBottom: { value: THREE.Color };
   uTopRef: { value: THREE.Vector2 };
   uBottomRef: { value: THREE.Vector2 };
+  /** 1 when there are colours for the clothes, else 0. */
+  uDressed: { value: number };
 }
 
-const VERTEX_HEAD = `attribute float ${REGION_ATTRIBUTE};\nvarying float vOutfit;\n`;
-const FRAGMENT_HEAD = 'uniform vec3 uTop;\nuniform vec3 uBottom;\nuniform vec2 uTopRef;\nuniform vec2 uBottomRef;\nvarying float vOutfit;\n';
+const VERTEX_HEAD = `uniform mat4 uWornView;\nuniform mat4 uHeldView;\nattribute float ${REGION_ATTRIBUTE};\nattribute vec3 ${PAINT_ATTRIBUTE};\nvarying float vOutfit;\nvarying vec3 vPaint;\n`;
+const VERTEX_PLACE = /* glsl */ `
+if ( ${REGION_ATTRIBUTE} > 4.5 ) {
+  mvPosition = ( ${REGION_ATTRIBUTE} > 5.5 ? uHeldView : uWornView ) * vec4( position, 1.0 );
+  gl_Position = projectionMatrix * mvPosition;
+}
+`;
+const FRAGMENT_HEAD = 'uniform vec3 uTop;\nuniform vec3 uBottom;\nuniform vec2 uTopRef;\nuniform vec2 uBottomRef;\nuniform float uDressed;\nvarying float vOutfit;\nvarying vec3 vPaint;\n';
 const FRAGMENT_RECOLOUR = /* glsl */ `
+bool isWorn = vOutfit > 4.5;
+if ( isWorn && ! gl_FrontFacing ) discard;
+if ( isWorn ) diffuseColor.rgb = diffuse * vPaint;
 #ifdef USE_MAP
-if ( vOutfit > 0.5 ) {
+else if ( vOutfit > 0.5 ) {
   bool outfitTop = vOutfit < 1.5;
   vec3 outfitRef = texture2D( map, outfitTop ? uTopRef : uBottomRef ).rgb;
   const vec3 outfitLum = vec3( 0.2126, 0.7152, 0.0722 );
@@ -171,32 +199,72 @@ if ( vOutfit > 0.5 ) {
 #endif
 `;
 
-/** One program for every outfit material (the colours are uniforms). */
-const PROGRAM_KEY = 'ao-outfit-2';
+/**
+ * Things worn and held look as they do by themselves (scene/materials.ts wornMaterial): every face flat, less rough than
+ * cloth, no shadow on them, and nothing to see from behind, though the model's own material shows both sides.
+ */
+const WORN_ROUGHNESS = /* glsl */ `
+if ( isWorn ) roughnessFactor = 0.62;
+`;
+const WORN_NORMAL = /* glsl */ `
+vec3 wornFace = normalize( cross( dFdx( vViewPosition ), dFdy( vViewPosition ) ) );
+if ( isWorn ) normal = nonPerturbedNormal = wornFace;
+`;
+const LIGHTS = THREE.ShaderChunk.lights_fragment_begin.replaceAll('&& receiveShadow', '&& receiveShadow && ! isWorn');
+
+/** The edge of light (scene/rimLight.ts): on what is worn and held, and on a body in clothes of its own; never on a head. */
+const RIM_WHERE = 'float( isWorn || ( uDressed > 0.5 && vOutfit > -0.5 ) )';
+
+/** One program for everybody, dressed or not (the colours are uniforms). */
+const PROGRAM_KEY = 'ao-person-3';
+
+/**
+ * The material of a whole person (scene/onePerson.ts): a copy of the model's, sharing its palette texture, that knows
+ * the regions of a geometry. Without colours for the clothes it draws the model as it came. The one who made it disposes of it.
+ */
+export function createPersonMaterial(base: THREE.Material, uniforms: OutfitUniforms = {
+  uTop: { value: new THREE.Color() }, uBottom: { value: new THREE.Color() }, uTopRef: { value: new THREE.Vector2() }, uBottomRef: { value: new THREE.Vector2() },
+  uDressed: { value: 0 },
+}): THREE.Material {
+  const material = base.clone();
+  const views: ThingUniforms = { uWornView: { value: new THREE.Matrix4() }, uHeldView: { value: new THREE.Matrix4() } };
+  things.set(material, views);
+  material.onBeforeCompile = shader => {
+    Object.assign(shader.uniforms, uniforms, views);
+    shader.vertexShader = VERTEX_HEAD + shader.vertexShader
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n\tvOutfit = ${REGION_ATTRIBUTE};\n\tvPaint = ${PAINT_ATTRIBUTE};`)
+      .replace('#include <project_vertex>', '#include <project_vertex>\n' + VERTEX_PLACE);
+    shader.fragmentShader = FRAGMENT_HEAD + shader.fragmentShader
+      .replace('#include <map_fragment>', '#include <map_fragment>\n' + FRAGMENT_RECOLOUR)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + WORN_ROUGHNESS)
+      .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n' + WORN_NORMAL)
+      .replace('#include <lights_fragment_begin>', LIGHTS);
+    addRimLight(shader, true, RIM_WHERE);
+  };
+  material.customProgramCacheKey = () => PROGRAM_KEY;
+  return material;
+}
 
 /**
  * A person's body material: a clone of the model's material (sharing its palette texture) that paints the
  * top and bottom regions. Dispose it when the person goes; the texture stays with the model cache.
  */
 export function createOutfitMaterial(base: THREE.Material, model: CharacterModel, top: string, bottom: string): THREE.Material {
-  const material = base.clone();
   const regions = OUTFIT_REGIONS[model];
   const uniforms: OutfitUniforms = {
     uTop: { value: new THREE.Color(top) },
     uBottom: { value: new THREE.Color(bottom) },
     uTopRef: { value: referenceUv(regions.top[0]) },
     uBottomRef: { value: referenceUv(regions.bottom[0]) },
+    uDressed: { value: 1 },
   };
+  const material = createPersonMaterial(base, uniforms);
   material.userData.outfit = uniforms;
-  material.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = VERTEX_HEAD + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvOutfit = aOutfit;');
-    shader.fragmentShader = FRAGMENT_HEAD + shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + FRAGMENT_RECOLOUR);
-    addRimLight(shader);
-  };
-  material.customProgramCacheKey = () => PROGRAM_KEY;
   return material;
 }
+
+/** Whether a material paints the clothes (createOutfitMaterial). */
+export const isOutfit = (material: THREE.Material): boolean => !!material.userData.outfit;
 
 /** Changes the colours of an outfit material in place (no recompile). */
 export function setOutfitColors(material: THREE.Material, top: string, bottom: string): void {

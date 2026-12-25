@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, Plus, RefreshCw, ShieldCheck, UserRound } from 'lucide-react';
 import type { OrgDiagnostic, OrgDiagnosticCode, OrgPreset, OrgSnapshot } from '@agent-office/shared';
@@ -12,11 +12,14 @@ import { EnforceDialog } from './EnforceDialog';
 import { OrgChart } from './OrgChart';
 import { OrgTransfer } from './OrgTransfer';
 import { PositionEditor } from './PositionEditor';
+import { PresetConfirm } from './PresetConfirm';
 import {
-  addPosition, applyPreset, assignPosition, canAddPosition, draftAfterSave, draftOf, draftShapes, holdersOf, isDirty, limitsChanged, newPositionId, placeOf, presetLosses,
-  problemsOf, requestOf, restrictionCount, type DraftProblem, type OrgDraft,
+  addPosition, assignPosition, canAddPosition, draftAfterSave, draftOf, draftShapes, holdersOf, isDirty, limitsChanged, newPositionId, overLatest, payClashes,
+  placeOf, problemsOf, requestOf, restrictionCount, settled, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
-import { ORG_TEXT, orgText, presetWarning } from './orgText.ts';
+import { CLASH_WORDS, NOTHING_ACCEPTED, PAY_TEXT, payMoved, payMovedText, payUnconfirmed, storedRow, withPay } from './orgPay.ts';
+import { ORG_TEXT, orgText } from './orgText.ts';
+import { PaySection } from './PaySection';
 
 /** The unsaved draft outlives the settings window: closing it by accident loses nothing. Never stored. */
 const useDraftStore = create<{ draft: OrgDraft | null; selectedId: string | null }>(() => ({ draft: null, selectedId: null }));
@@ -77,6 +80,29 @@ const AlwaysTrue: React.FC = () => (
   </div>
 );
 
+/** Saved by somebody else meanwhile. Salary multipliers that differ are told one by one and stay as they are saved now unless ticked. */
+const Elsewhere: React.FC<{ draft: OrgDraft; org: OrgSnapshot; nameOf: (agentId: string) => string; onLatest: () => void; onMine: (next: OrgDraft) => void }> = ({ draft, org, nameOf, onLatest, onMine }) => {
+  const [ticks, setTicks] = useState({ draft, accepted: NOTHING_ACCEPTED });
+  // A tick is for the numbers it was made beside.
+  const accepted = ticks.draft === draft ? ticks.accepted : NOTHING_ACCEPTED;
+  const pay = payClashes(draft, org);
+  return (
+    <div role="alert" data-testid="org-elsewhere" className="rounded-lg border border-amber-500/60 bg-amber-500/10 p-3 space-y-2">
+      <p className="text-ao-body text-ao-primary">组织架构刚在别处被改过，和你正在改的不是同一版。</p>
+      {pay.length > 0 && (
+        <PaySection
+          pay={pay} changes={[]} accepted={accepted} busy={false} nameOf={nameOf} words={CLASH_WORDS} name="org-elsewhere-pay"
+          onTick={(row, on) => setTicks({ draft, accepted: withPay(accepted, row, on) })}
+        />
+      )}
+      <div className="flex gap-2">
+        <button type="button" data-testid="org-take-latest" onClick={onLatest} className={button}>看最新的，放弃我的改动</button>
+        <button type="button" data-testid="org-keep-mine" onClick={() => onMine(overLatest(draft, org, accepted))} className={button}>用我的改动盖掉它</button>
+      </div>
+    </div>
+  );
+};
+
 type Notice = { tone: 'ok' | 'bad'; text: string; hint?: string } | null;
 
 const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
@@ -96,7 +122,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const [turnProblem, setTurnProblem] = useState<string | null>(null);
   /** Findings a refusal came with; newer than the ones on the page. */
   const [findings, setFindings] = useState<OrgDiagnostic[] | null>(null);
-  /** The template waiting for a yes, because it takes something away. */
+  /** The template waiting for a yes: every one does, whatever it takes away. */
   const [template, setTemplate] = useState<OrgPreset | null>(null);
   /** The input the service refused, for as long as the draft is the one it refused. */
   const [refused, setRefused] = useState<{ draft: OrgDraft; problem: DraftProblem } | null>(null);
@@ -108,14 +134,16 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const shapes = draftShapes(draft, org);
   const dirty = held !== null && isDirty(held, org);
   const elsewhere = dirty && draft.revision !== org.revision;
+  /** Why saving is off, said beside the button. */
+  const blocked = elsewhere ? (payClashes(draft, org).length ? PAY_TEXT.clashRows : PAY_TEXT.clash) : null;
   const problems = problemsOf(draft);
   const shown = refused?.draft === draft ? [...problems, refused.problem] : problems;
-  const losses = template && presetLosses(draft, template);
   const selected = draft.positions.find((p) => p.id === selectedId) ?? draft.positions[0];
   const nameOf = (id: string) => memberName(id).name;
   const select = (id: string) => useDraftStore.setState({ selectedId: id });
-  const edit = (next: OrgDraft) => { setNotice(null); setAsking(false); setTemplate(null); setDraft(next); };
-  const takePreset = (p: OrgPreset) => { edit(applyPreset(draft, p)); setNotice({ tone: 'ok', text: `已换成「${p.name}」模板，还没有保存。` }); };
+  const edit = (next: OrgDraft) => { setNotice(null); setAsking(false); setTemplate(null); setDraft(settled(next)); };
+  const presetButton = useRef<HTMLButtonElement | null>(null);
+  const takePreset = (p: OrgPreset, next: OrgDraft) => { edit(next); setNotice({ tone: 'ok', text: `已换成「${p.name}」模板，还没有保存。` }); presetButton.current?.focus(); };
 
   const send = async (enforced: boolean, acknowledge?: OrgDiagnosticCode[]): Promise<OrgSaveOutcome> => {
     setBusy(true);
@@ -128,6 +156,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const refusal = (o: Exclude<OrgSaveOutcome, { ok: true }>): { text: string; hint?: string } => {
     if (o.reason === 'conflict') return { text: '没有保存：组织架构刚在别处被改过。', hint: '你的改动还在，请在页面上方选一个办法。' };
     if (o.reason === 'notReady') return { text: '没有生效：体检发现了新的问题，请看过再确认。' };
+    if (o.reason === 'payNotConfirmed') return { text: PAY_TEXT.notConfirmed, hint: payUnconfirmed(o.differences) };
     if (o.reason === 'unavailable') return { text: '没有保存：本地服务现在没有组织架构功能。' };
     const copy = describeFailure('saveOrg', o.error);
     return { text: `${copy.headline.replace(/。$/, '')}。`, hint: copy.hint };
@@ -173,6 +202,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const words = orgText(org.enforced);
   const people = [...agents.filter((a) => a.installed).map((a) => a.id)];
   for (const m of draft.members) if ((m.positionId || m.departmentId || m.reportsTo) && !people.includes(m.agentId)) people.push(m.agentId);
+  const moved = new Map(dirty ? payMoved(org, draft).map((row) => [row.id, payMovedText(row)]) : []);
   const inList = new Set(agents.filter((a) => a.installed).map((a) => a.id));
 
   return (
@@ -196,13 +226,10 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
       </section>
 
       {elsewhere && (
-        <div role="alert" data-testid="org-elsewhere" className="rounded-lg border border-amber-500/60 bg-amber-500/10 p-3 space-y-2">
-          <p className="text-ao-body text-ao-primary">组织架构刚在别处被改过，和你正在改的不是同一版。</p>
-          <div className="flex gap-2">
-            <button type="button" data-testid="org-take-latest" onClick={() => { setDraft(null); setNotice(null); }} className={button}>看最新的，放弃我的改动</button>
-            <button type="button" data-testid="org-keep-mine" onClick={() => { setDraft({ ...draft, revision: org.revision }); setNotice(null); }} className={button}>用我的改动盖掉它</button>
-          </div>
-        </div>
+        <Elsewhere
+          key={org.revision} draft={draft} org={org} nameOf={nameOf}
+          onLatest={() => { setDraft(null); setNotice(null); }} onMine={(next) => { setDraft(next); setNotice(null); setTemplate(null); }}
+        />
       )}
 
       {presets && (
@@ -213,7 +240,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
             {presets.map((p) => (
               <button
                 key={p.key} type="button" data-testid={`org-preset-${p.key}`}
-                onClick={() => { const l = presetLosses(draft, p); if (l.members.length || l.departments) setTemplate(p); else takePreset(p); }}
+                onClick={(e) => { presetButton.current = e.currentTarget; setTemplate(p); }}
                 className="p-2.5 rounded-xl border border-ao-hairline bg-ao-canvas text-left cursor-pointer transition-colors hover:border-ao-strong"
               >
                 <span className="block text-ao-body font-medium text-ao-primary">{p.name}</span>
@@ -221,14 +248,12 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
               </button>
             ))}
           </div>
-          {template && losses && (
-            <div role="alert" data-testid="org-preset-confirm" className="mt-2 p-3 rounded-lg border border-amber-500/60 bg-amber-500/10 space-y-2">
-              <p className="text-ao-body text-ao-primary">{presetWarning(template.name, losses.members.map(nameOf), losses.departments, org.enforced)}</p>
-              <div className="flex gap-2">
-                <button type="button" data-testid="org-preset-yes" onClick={() => takePreset(template)} className={button}>仍然换成它</button>
-                <button type="button" data-testid="org-preset-no" onClick={() => setTemplate(null)} className={button}>先不换</button>
-              </div>
-            </div>
+          {template && (
+            // Ticks are for the comparison they were made in: another template, or a draft that is another by now, starts with none.
+            <PresetConfirm
+              key={template.key} draft={draft} base={held ?? org.revision} preset={template} enforced={org.enforced} nameOf={nameOf}
+              onTake={(next) => takePreset(template, next)} onClose={() => { setTemplate(null); presetButton.current?.focus(); }}
+            />
           )}
         </section>
       )}
@@ -266,7 +291,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
             <Plus className="w-3 h-3" aria-hidden="true" />新建职位
           </button>
         </div>
-        <PositionEditor key={selected.id} draft={draft} position={selected} badgeShape={shapes.get(selected.id)!} problems={shown} enforced={org.enforced} nameOf={nameOf} onChange={edit} />
+        <PositionEditor key={selected.id} draft={draft} position={selected} badgeShape={shapes.get(selected.id)!} savedPct={storedRow(org.positions, draft, selected.id)?.payMultiplierPct ?? null} stored={org} problems={shown} enforced={org.enforced} nameOf={nameOf} onChange={edit} />
       </section>
 
       <section aria-label="谁担任什么职位" className="pt-4 border-t border-ao-hairline">
@@ -276,18 +301,23 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
           {people.map((id) => {
             const name = memberName(id);
             return (
-              <li key={id} className="flex items-center gap-2">
+              <li key={id} className="flex flex-wrap items-center gap-x-2">
                 <span className="min-w-0 flex-1 truncate text-ao-body text-ao-secondary">
                   {name.name}{name.tool && <span className="text-ao-muted"> · {name.tool}</span>}{!inList.has(id) && <span className="text-ao-muted">（不在名单）</span>}
                 </span>
                 <select
-                  aria-label={`${name.name} 的职位`} data-testid={`org-member-${id}`} value={draft.members.find((m) => m.agentId === id)?.positionId ?? ''}
+                  aria-label={`${name.name} 的职位`} data-testid={`org-member-${id}`} aria-describedby={moved.has(id) ? `org-member-pay-${id}` : undefined} value={draft.members.find((m) => m.agentId === id)?.positionId ?? ''}
                   onChange={(e) => edit(assignPosition(draft, id, e.target.value || null))}
                   className="w-32 h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary"
                 >
                   <option value="">没有职位</option>
                   {draft.positions.map((p) => <option key={p.id} value={p.id}>{p.name.trim() || '未命名'}</option>)}
                 </select>
+                {moved.has(id) && (
+                  <p id={`org-member-pay-${id}`} data-testid={`org-member-pay-${id}`} className="w-full mt-0.5 flex items-center gap-1.5 text-ao-caption text-ao-primary">
+                    <Info className="w-3 h-3 text-ao-muted shrink-0" aria-hidden="true" />保存后{moved.get(id)}
+                  </p>
+                )}
               </li>
             );
           })}
@@ -341,8 +371,8 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
 
       {(dirty || notice || asking) && (
         <div className="sticky -bottom-4 -mx-5 -mb-4 px-5 py-3 border-t border-ao-hairline bg-ao-surface flex items-center gap-2" data-testid="org-save-bar">
-          <p role={notice?.tone === 'bad' ? 'alert' : 'status'} className={`min-w-0 flex-1 text-ao-body ${notice?.tone === 'bad' ? 'text-red-600 dark:text-red-400' : 'text-ao-secondary'}`}>
-            {asking ? '已保存，但限制还没有生效。要现在让它生效吗？' : notice ? `${notice.text}${notice.hint ?? ''}` : '有改动还没有保存。'}
+          <p id="org-save-why" role={notice?.tone === 'bad' ? 'alert' : 'status'} className={`min-w-0 flex-1 text-ao-body ${notice?.tone === 'bad' ? 'text-red-600 dark:text-red-400' : 'text-ao-secondary'}`}>
+            {asking ? '已保存，但限制还没有生效。要现在让它生效吗？' : blocked ? `${notice?.tone === 'bad' ? notice.text : ''}${blocked}` : notice ? `${notice.text}${notice.hint ?? ''}` : '有改动还没有保存。'}
           </p>
           {asking ? (
             <>
@@ -352,7 +382,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
           ) : dirty && (
             <>
               <button type="button" data-testid="org-discard" disabled={busy} onClick={() => { setDraft(null); setNotice(null); }} className={button}>放弃改动</button>
-              <button type="button" data-testid="org-save" disabled={busy || elsewhere} onClick={() => void onSave()} className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed">
+              <button type="button" data-testid="org-save" disabled={busy || elsewhere} aria-describedby={blocked ? 'org-save-why' : undefined} onClick={() => void onSave()} className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed">
                 {busy ? '正在保存…' : '保存'}
               </button>
             </>
