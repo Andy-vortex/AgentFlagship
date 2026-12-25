@@ -63,8 +63,8 @@ export interface Origin {
   by: string;
 }
 const origins = new WeakMap<THREE.Material, Origin>();
-/** Made since the last look and not disposed of. */
-const alive = new Set<THREE.Material>();
+/** Made since the office was opened, whatever became of them since. */
+const made = new Set<THREE.Material>();
 const FRAME = /at (?:(?:new |async )?(.*?) \()?file:\/\/.*\/src\/office3d\/([\w/]+\.tsx?)/;
 
 // The constructor of every three.js material sets this property first.
@@ -87,8 +87,7 @@ Object.defineProperty(THREE.Material.prototype, 'isMaterial', {
       factory: outside > 0 ? frames[outside - 1].name : null,
       by: named ? `${named.file} ${named.name}${asked[0].file === named.file ? '' : ` < ${asked[0].file}`}` : 'three.js itself',
     });
-    alive.add(this);
-    this.addEventListener('dispose', () => alive.delete(this));
+    made.add(this);
   },
 });
 export const originOf = (m: THREE.Material): Origin => origins.get(m) ?? { factory: null, by: 'before the test' };
@@ -108,12 +107,15 @@ export interface OfficeLook {
   decor?: DecorChoice | null;
   /** Everything there is, on, beside and above twenty people; false: the office as built. */
   full?: boolean;
+  /** How many of the twenty are there, and by how many characters everybody's own is moved on. */
+  there?: number;
+  others?: number;
 }
 export const NOON = 720;
 export const NIGHT = 1380;
 
 /** What the 3D view hands to its canvas for an office like this. */
-export function officeProps({ level = 6, minutes = NOON, dark = false, quality = {}, decor = null, full = true }: OfficeLook): OfficeCanvasProps {
+export function officeProps({ level = 6, minutes = NOON, dark = false, quality = {}, decor = null, full = true, there = TEAM, others = 0 }: OfficeLook): OfficeCanvasProps {
   const team = demoTeam(TEAM);
   const { plan, desks, spots, offices } = planner({ level, facilities: new Set(full ? FACILITY_IDS : []) }, team, SEATS);
   const chosen = officeDecorOf(decor);
@@ -128,8 +130,8 @@ export function officeProps({ level = 6, minutes = NOON, dark = false, quality =
   const models = [...new Set([FURNITURE_MODELS, MADE_MODELS, SEASON_MODELS, CUSHION_MODELS].flatMap(group => Object.values(group)).map(drawnModel))];
   const org = createFixtureOrgSnapshot().positions;
   return {
-    people: ids.map((id, i) => ({
-      id, model: CHARACTER_MODELS[i % CHARACTER_MODELS.length], spot: spots.get(id)!, working: i % 2 === 0,
+    people: ids.slice(0, there).map((id, i) => ({
+      id, model: CHARACTER_MODELS[(i + others) % CHARACTER_MODELS.length], spot: spots.get(id)!, working: i % 2 === 0,
       ...(full ? { carrying: i === 1, prop: PROPS[i - 2], act: i === 2 ? 'sip' as const : undefined } : {}),
     })),
     plan,
@@ -178,10 +180,14 @@ export interface WholeOffice {
   unmount: () => Promise<void>;
   /** Who made what was drawn and is not disposed of; the renderer's own material for the shadow pass stays with it. */
   left: () => Origin[];
+  /** Shader programs that are held and that nothing drawn now uses, by whoever holds them; without the shadow pass's own. */
+  idle: () => string[];
+  /** What holds a shader program and is on nothing in the scene, by who made it. */
+  putAway: () => string[];
 }
 
 export async function openWholeOffice(look: OfficeLook): Promise<WholeOffice> {
-  alive.clear();
+  made.clear();
   dressEverybody(look.full ?? true);
   const { context } = notingContext();
   let gl!: THREE.WebGLRenderer;
@@ -215,6 +221,19 @@ export async function openWholeOffice(look: OfficeLook): Promise<WholeOffice> {
     await mounted.play(0.1);
   };
   await show(look);
-  return { show, drawn, gl, scene, unmount: mounted.unmount, left: () => [...alive].filter(m => !(m as THREE.MeshDepthMaterial).isMeshDepthMaterial && (gl.properties.get(m) as { currentProgram?: object }).currentProgram).map(originOf) };
+  const own = (m: THREE.Material) => (m as THREE.MeshDepthMaterial).isMeshDepthMaterial;
+  const idle = () => {
+    const used = new Set(drawn().map(d => d.program));
+    return [...made].filter(m => !own(m)).flatMap(m => {
+      const { programs = new Map() } = gl.properties.get(m) as { programs?: Map<string, unknown> };
+      return [...programs.keys()].filter(key => !used.has(key)).map(() => `${m.name || m.type} of ${originOf(m).by}`);
+    });
+  };
+  const putAway = () => {
+    const there = new Set<THREE.Material>();
+    scene.traverse(o => { for (const m of [(o as THREE.Mesh).material ?? []].flat()) there.add(m); });
+    return [...made].filter(m => !own(m) && !there.has(m) && (gl.properties.get(m) as { programs?: Map<string, unknown> }).programs?.size).map(m => originOf(m).by);
+  };
+  return { show, drawn, idle, putAway, gl, scene, unmount: mounted.unmount, left: () => [...made].filter(m => !own(m) && (gl.properties.get(m) as { currentProgram?: object }).currentProgram).map(originOf) };
 }
 const ALL = new THREE.Layers();

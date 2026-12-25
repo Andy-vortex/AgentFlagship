@@ -47,19 +47,52 @@ function showWhite(material: THREE.MeshBasicMaterial): void {
   }
   white.users += 1;
   material.map = white.texture;
-  const release = () => {
-    material.removeEventListener('dispose', release);
-    if (!white) return;
-    white.users -= 1;
-    if (white.users > 0) return;
-    white.texture.dispose();
-    white = null;
-  };
-  material.addEventListener('dispose', release);
+  material.addEventListener('dispose', letGoOfWhite);
+}
+
+function letGoOfWhite({ target }: { target: THREE.Material }): void {
+  target.removeEventListener('dispose', letGoOfWhite);
+  if (!white) return;
+  white.users -= 1;
+  if (white.users > 0) return;
+  white.texture.dispose();
+  white = null;
 }
 
 /** For tests: how many materials show the white point now. */
 export const whiteUsers = (): number => white?.users ?? 0;
+
+// ---- Programs that are not used any more ----------------------------------------------------------
+
+/** What was made and may still be around: also what is put away just now, and so not in the scene. */
+const around = new Set<WeakRef<THREE.Material>>();
+
+/** Notes a material for `letGoOfPrograms`. Everything made in this file is; palette.ts does it for its copies. */
+export function noted<M extends THREE.Material>(material: M): M {
+  around.add(new WeakRef(material));
+  return material;
+}
+
+/**
+ * For when there is another number of lights or of shadows, which is part of every program: at nightfall, at daybreak,
+ * and when the picture gets simpler for a slow machine. No material, shown or put away, keeps a program for the old
+ * number; the next frame that shows one takes the program it needs then, as it would anyway. three.js keeps each program
+ * a material was ever drawn with until the material is disposed, so that is what this does. The materials stay in use,
+ * and their colours and pictures are as before.
+ */
+export function letGoOfPrograms(): void {
+  for (const ref of around) {
+    const material = ref.deref();
+    if (!material) {
+      around.delete(ref);
+      continue;
+    }
+    const showsWhite = material.hasEventListener('dispose', letGoOfWhite);
+    if (showsWhite) material.removeEventListener('dispose', letGoOfWhite);
+    material.dispose();
+    if (showsWhite) material.addEventListener('dispose', letGoOfWhite);
+  }
+}
 
 // ---- The kinds ------------------------------------------------------------------------------------
 
@@ -67,7 +100,7 @@ export interface LitLook { roughness?: number; emissive?: THREE.ColorRepresentat
 
 /** Furniture and everything else that has its colours in its corners. */
 export function litMaterial({ roughness = 1, emissive = 0x000000, emissiveIntensity = 1 }: LitLook = {}): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness: 0, emissive, emissiveIntensity });
+  return noted(new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness: 0, emissive, emissiveIntensity }));
 }
 
 /** Lit, seen from both sides: only for thin things that are open, everything else is closed or has a back nobody sees. */
@@ -120,7 +153,7 @@ export type LightKind =
  * (`whiteCorners`) and, to show a picture, texture coordinates.
  */
 export function lightMaterial(kind: LightKind, picture?: THREE.Texture): THREE.MeshBasicMaterial {
-  const material = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: kind !== 'solid', depthWrite: kind === 'solid' });
+  const material = noted(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: kind !== 'solid', depthWrite: kind === 'solid' }));
   if (picture) material.map = picture;
   else showWhite(material);
   if (kind === 'solid') {
@@ -166,7 +199,7 @@ export const GLOW_ATTRIBUTE = 'instanceGlow';
  * scaled per instance, as the separate screens did with `color = emissive = glow`.
  */
 export function screenMaterial(): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.35, metalness: 0 });
+  const m = noted(new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.35, metalness: 0 }));
   m.onBeforeCompile = shader => {
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\nattribute float ${GLOW_ATTRIBUTE};\nvarying float vGlow;`)
