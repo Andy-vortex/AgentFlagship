@@ -4,7 +4,7 @@ import type { LocalProject, LocalProjectDetail, LocalProjectReport, UpdateLocalP
 import { explainAny } from '../api/errors.ts';
 import { useLocalFolders } from '../localFolder';
 import {
-  ASK_TITLE, CONSENT_TITLE, MIN_GIT, SINGLE_FILE_CEILING, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderName, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections,
+  ASK_TITLE, CONSENT_TITLE, SINGLE_FILE_CEILING, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderName, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections,
   listNote, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings,
   type FolderStep, type GitPlatform,
 } from '../localFolder/model.ts';
@@ -12,6 +12,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { getDesktopPlatform, isMacPlatform, openExternalUrl } from '../utils/desktop';
 import { Dialog } from './Dialog';
 import { usePressGate } from './world/usePressGate.ts';
+import { GIT_MIN_VERSION } from './gitGuideText.ts';
 
 const PRIMARY = 'h-8 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 const PLAIN = 'h-8 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
@@ -198,7 +199,7 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
           <>
           <p className="text-ao-body text-ao-secondary">
             {flow.inspection?.gitVersion
-              ? `这台电脑上的 Git 是 ${flow.inspection.gitVersion}，版本太旧，需要 ${MIN_GIT} 或更新的版本。它是免费的，照下面的步骤装一次新的就行。`
+              ? `这台电脑上的 Git 是 ${flow.inspection.gitVersion}，版本太旧，需要 ${GIT_MIN_VERSION} 或更新的版本。它是免费的，照下面的步骤装一次新的就行。`
               : '成员的改动靠 Git 来记录和核对，这台电脑上还没有找到它。它是免费的，装一次就行，以后不用管它。'}
           </p>
           <ol data-testid="local-git-steps" className="list-decimal pl-5 space-y-1 text-ao-body text-ao-secondary">

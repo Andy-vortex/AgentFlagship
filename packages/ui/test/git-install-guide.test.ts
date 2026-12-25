@@ -53,7 +53,7 @@ test('no Git: each system gets its own way to install it', () => {
     const guide = gitInstallGuide(system, null);
     assert.match(guide.title, /还需要一个小工具/);
     assert.match(guide.intro, /还没有找到它/);
-    assert.match(guide.intro, /2\.31/);
+    assert.match(guide.intro, /2\.36/);
   }
 });
 
@@ -61,7 +61,7 @@ test('Git too old: says which version was found and which is needed, and how to 
   for (const system of SYSTEMS) {
     const guide = gitInstallGuide(system, '2.25.1');
     assert.match(guide.title, /太旧/);
-    assert.match(guide.intro, /2\.25\.1[\s\S]*2\.31 或更新/);
+    assert.match(guide.intro, /2\.25\.1[\s\S]*2\.36 或更新/);
     assert.match(guide.after, /^更新好后/);
   }
   assert.deepEqual(commands('windows', '2.25.1'), ['winget upgrade --id Git.Git -e --source winget']);
@@ -82,8 +82,8 @@ test('wording: true on old and new systems, and an update is called an update', 
 });
 
 test('the version asked for is the one the kernel checks', () => {
-  const routes = readFileSync(new URL('../../../crates/kernel/src/local/routes.rs', import.meta.url), 'utf8');
-  const [, major, minor] = routes.match(/const MIN_GIT: \(u32, u32\) = \((\d+), (\d+)\)/) ?? [];
+  const source = readFileSync(new URL('../../../crates/kernel/src/git_version.rs', import.meta.url), 'utf8');
+  const [, major, minor] = source.match(/const MIN_GIT: \(u32, u32\) = \((\d+), (\d+)\)/) ?? [];
   assert.equal(GIT_MIN_VERSION, `${major}.${minor}`);
 });
 

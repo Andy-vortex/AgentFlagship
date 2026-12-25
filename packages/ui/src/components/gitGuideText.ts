@@ -4,8 +4,8 @@
 
 export type GitGuideSystem = 'windows' | 'macos' | 'linux';
 
-/** `path-format=absolute` needs it; the kernel checks the same number (MIN_GIT in crates/kernel/src/local/routes.rs). */
-export const GIT_MIN_VERSION = '2.31';
+/** The kernel decides (MIN_GIT in crates/kernel/src/git_version.rs); the test holds this to it. The screen has it from here only. */
+export const GIT_MIN_VERSION = '2.36';
 
 /** The only hosts the guide links to; the test holds every link to this list. */
 export const GIT_GUIDE_HOSTS: readonly string[] = ['git-scm.com', 'brew.sh'];

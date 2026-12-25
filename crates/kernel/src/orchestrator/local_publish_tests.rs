@@ -152,6 +152,38 @@ async fn a_click_writes_the_result_and_an_undo_takes_it_back() {
     f.finished().await;
 }
 
+// What the user clicks on after a run says so too when git is too old, and changes neither folder nor record.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_git_neither_writes_back_nor_checks_nor_undoes() {
+    let f = Fixture::new("l6-git").await;
+    let old = || crate::git_version::pretend::git(&f.state.data_dir, Some("git version 2.35.9"));
+    let said = "这台电脑上的 Git 是 2.35.9，版本太旧，至少要 2.36。";
+    let run = f.delivered(three).await;
+    let request = json!({"action": "publish", "revision": run["revision"], "expectedSha": run["candidateSha"], "idempotencyKey": "k"});
+    let check = json!({"revision": run["revision"], "candidate": run["candidateSha"]});
+    let before = files(&f.user);
+    {
+        let _old = old();
+        let refused = recovery_ops::confirm(&f.state, &f.session, RUN, &request).await.unwrap_err();
+        assert!(refused.message.starts_with(said), "{}", refused.message);
+        let refused = recovery_ops::check_delivery(&f.state, &f.session, RUN, &check).await.unwrap_err();
+        assert!(refused.starts_with(said), "{refused}");
+    }
+    assert!(files(&f.user) == before && f.run(RUN).await.unwrap() == run, "something changed");
+
+    recovery_ops::confirm(&f.state, &f.session, RUN, &request).await.unwrap();
+    let (written, run) = (files(&f.user), f.run(RUN).await.unwrap());
+    assert!(written != before);
+    let refused = {
+        let _old = old();
+        f.undo().await.unwrap_err()
+    };
+    assert!(refused.starts_with(said), "{refused}");
+    assert!(files(&f.user) == written && f.run(RUN).await.unwrap() == run, "something changed");
+    f.undo().await.unwrap();
+    f.finished().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_the_user_changed_too_stops_the_whole_write_back() {
     let f = Fixture::new("l6-conflict").await;

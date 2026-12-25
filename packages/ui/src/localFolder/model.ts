@@ -9,7 +9,6 @@ const GIB = 1024 * MIB;
 // The kernel does not send these limits; local-folder.test.ts holds each one to the kernel's source.
 export const SINGLE_FILE_DEFAULT = 50 * MIB;
 export const SINGLE_FILE_CEILING = 200 * MIB;
-export const MIN_GIT = '2.31';
 /** Past either, nothing lets a folder in (`Thresholds::V1` in crates/kernel/src/local/scan.rs). */
 export const MOST_FILES = 20_000;
 export const MOST_BYTES = 2 * GIB;
@@ -239,7 +238,7 @@ export function gitSteps(platform: GitPlatform): string[] {
     case 'macos':
       return ['打开「终端」（在启动台里搜“终端”），输入 xcode-select --install，按回车。', '在弹出的窗口里点「安装」，等它装完。', last];
     default:
-      return ['打开终端，用系统自带的方式安装，例如 Ubuntu / Debian 输入 sudo apt install git，Fedora 输入 sudo dnf install git。', last];
+      return ['打开终端，用系统自带的方式安装，例如 Ubuntu / Debian 输入 sudo apt install git，Fedora 输入 sudo dnf install git。', '装完还是说版本太旧的话（较老的系统自带的就是旧的，例如 Ubuntu 22.04），点「去下载 Git」，照网页里 Linux 的说明装新的。', last];
   }
 }
 

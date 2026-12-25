@@ -20,6 +20,7 @@ mod db;
 mod error;
 mod external_read;
 mod fsutil;
+mod git_version;
 mod history;
 mod install;
 mod logging;

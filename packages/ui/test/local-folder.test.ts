@@ -6,7 +6,7 @@ import type { AgentInfo, LocalFolderInspection, LocalLeftOutList, LocalProject, 
 import { LOCAL_PROJECT_PROBLEM_CODES } from '@agent-office/shared/local-projects';
 import type { LocalFolderApi } from '../src/localFolder/api.ts';
 import {
-  ASK_TITLE, CONSENT_TITLE, MIN_GIT, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
+  ASK_TITLE, CONSENT_TITLE, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
   problemText, progressShare, progressText, projectAt, projectLabel, remainingText, reportChange, ruleText, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
 } from '../src/localFolder/model.ts';
 import { createPressGate } from '../src/components/world/pressGate.ts';
@@ -150,8 +150,6 @@ test('every limit the user is told is the one in the source of the kernel, which
   assert.deepEqual([SINGLE_FILE_CEILING], found('local/scan.rs', /SINGLE_FILE_CEILING: u64 = ([^;]+);/));
   const [times, extra] = found('local/volume.rs', /content\.saturating_mul\(([^)]+)\)\.saturating_add\(([^)]+)\)/);
   assert.deepEqual([neededBytes(0), neededBytes(MIB)], [extra, MIB * times + extra]);
-  const [major, minor] = found('local/routes.rs', /MIN_GIT: \(u32, u32\) = \((\d+), (\d+)\);/);
-  assert.equal(MIN_GIT, `${major}.${minor}`);
   // The same numbers in the words of the consent.
   const text = consentLines('D:\\x', 'C:\\data').join('\n');
   assert.ok(text.includes(`文件夹大小 ${times} 倍再加 ${sizeText(extra)}`));

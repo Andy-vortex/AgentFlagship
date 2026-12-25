@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
+use crate::git_version::pretend;
 use crate::local::mirror::Source;
 use crate::local::scan::{CLOUD_ATTRIBUTES, Native, Probe, Thresholds};
 use crate::server::{AppState, Hub};
@@ -336,6 +337,41 @@ async fn sensitive_files_come_in_one_by_one_and_rules_reach_the_copy() {
     let (_, detail) = w.send("GET", &url(&project, ""), Value::Null).await;
     assert_eq!(detail["project"]["ignore"], json!(["later/"]), "a refused change changes nothing");
     assert_eq!(snapshot(&user), before);
+}
+
+// A folder is imported, read again and agreed to only with a git that is new enough; the question stays open.
+#[tokio::test]
+async fn an_old_git_imports_and_refreshes_nothing() {
+    let mut w = world("git").await;
+    let (new, big) = (util::test_dir("local-routes-git-1"), util::test_dir("local-routes-git-2"));
+    for user in [&new, &big] {
+        put(user, "a.txt", b"a");
+        put(user, "b.txt", b"b");
+    }
+    limit(&big, 1, 5);
+    let asked = w.import(&big, json!({})).await;
+    let yes = json!({ "askId": asked["ask"]["id"], "accepted": true, "textHash": HASH });
+    let listed = w.send("GET", "/api/local-projects", Value::Null).await;
+    for (git, version, words) in [
+        (Some("git version 2.35.9.windows.1"), json!("2.35.9.windows.1"), "这台电脑上的 Git 是 2.35.9.windows.1，版本太旧，至少要 2.36。"),
+        (None, Value::Null, "这台电脑上没有找到 Git，需要 2.36 或更新的版本。"),
+        (Some("no tools"), Value::Null, "没有问到这台电脑上 Git 的版本（它回答的是：no tools），至少要 2.36。"),
+    ] {
+        let _other = pretend::git(&w.data, git);
+        let (status, seen) = w.send("POST", "/api/local-projects/inspect", json!({ "path": new.to_string_lossy() })).await;
+        assert_eq!((status, &seen["gitAvailable"], &seen["gitVersion"]), (200, &json!(false), &version));
+        for refused in [
+            w.create(&new, json!({})).await,
+            w.send("POST", &url(&asked, "/refresh"), Value::Null).await,
+            w.send("POST", &url(&asked, "/answer"), yes.clone()).await,
+        ] {
+            assert_eq!(code(&refused), (409, "GIT_MISSING"), "{refused:?}");
+            assert!(refused.1["error"].as_str().unwrap().starts_with(words), "{refused:?}");
+        }
+        assert_eq!(w.send("GET", "/api/local-projects", Value::Null).await, listed, "{words}");
+    }
+    assert_eq!(w.send("POST", &url(&asked, "/answer"), yes).await.0, 202, "the question was used up");
+    assert_eq!(w.settled(asked["id"].as_str().unwrap()).await["status"], "READY");
 }
 
 // R4
@@ -754,12 +790,6 @@ async fn cloud_and_unreadable_files_have_lists_of_their_own() {
 #[test]
 fn small_rules() {
     use crate::local::rules::include_rule;
-    assert_eq!(git_version("git version 2.47.0.windows.1\n"), Some(("2.47.0.windows.1".into(), true)));
-    assert_eq!(git_version("git version 2.31"), Some(("2.31".into(), true)));
-    assert_eq!(git_version("git version 2.30.9 (Apple Git-1)"), Some(("2.30.9".into(), false)));
-    assert_eq!(git_version("git version 3.0.0"), Some(("3.0.0".into(), true)));
-    assert_eq!((git_version(""), git_version("xcode-select: note")), (None, None));
-
     assert_eq!(include_rule("a b/[x]*.txt"), r"!/a\ b/\[x\]\*.txt");
 
     let stored = json!({ "singleFileBytes": 7, "include": ["a"], "other": 1 });

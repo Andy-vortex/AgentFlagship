@@ -125,7 +125,7 @@ export interface LocalFolderInspection {
   kind: 'git' | 'localFolder' | 'unsupported';
   /** Why it is unsupported, for the user. */
   reason: string | null;
-  /** Git is installed and new enough (2.31). */
+  /** Git is installed and new enough (MIN_GIT in crates/kernel/src/git_version.rs). */
   gitAvailable: boolean;
   gitVersion: string | null;
   /** The project already registered for exactly this folder. */

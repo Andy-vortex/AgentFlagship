@@ -310,6 +310,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         let approved = facts.approved.clone()?;
         let base = git_base(run)?;
         if !active && (prepare || !reviewing) {
+            crate::git_version::need(&state.data_dir).await?;
             let head = answers.check_target(&base).await.map_err(|e| e.to_string())?;
             facts.policy.clone()?;
             let intent = s(run, "publishIntent");

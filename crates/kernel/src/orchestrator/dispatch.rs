@@ -72,6 +72,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     if registry.run(&opts.run_id).is_some() {
         return Ok(());
     }
+    crate::git_version::need(&state.data_dir).await?;
     let workspace_key = session["workspacePath"].as_str().unwrap_or_default().to_string();
     let local = work::find(state, &workspace_key).await?;
     let git_folder = local.as_ref().map_or_else(|| workspace_key.clone(), |p| p.mirror_path.to_string_lossy().into_owned());

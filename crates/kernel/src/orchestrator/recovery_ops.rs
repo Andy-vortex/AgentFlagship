@@ -96,6 +96,10 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     if state.orchestrator.shutting_down() || !visible(state, &run) || run["workspaceKey"] != session["workspacePath"] {
         return Err(conflict("当前会话没有可操作的恢复记录"));
     }
+    // To give a run up needs nothing of git.
+    if !matches!(s(&request, "action"), "end" | "dismiss") {
+        crate::git_version::need(&state.data_dir).await.map_err(conflict)?;
+    }
     let active = run["phase"] == "RUNNING";
     let live = state.orchestrator.registry().run(run_id);
     let supervisor = s(&session, "supervisorAgentId").to_string();
@@ -356,6 +360,7 @@ pub async fn undo_write_back(state: &Shared, session_id: &str, run_id: &str, inp
     if run["revision"] != input["revision"] || !publish::is_over(&run) {
         return Err("状态已变化，请刷新".into());
     }
+    crate::git_version::need(&state.data_dir).await?;
     let record = undo::undo(state, &run).await?;
     undo::tell(state, &run, &record).await;
     Ok(json!({"ok": true, "duplicate": false, "writeBack": publish::shown(&record)}))
@@ -679,6 +684,7 @@ pub async fn check_delivery(state: &Shared, session_id: &str, run_id: &str, inpu
     {
         return Err("状态已变化，请刷新".into());
     }
+    crate::git_version::need(&state.data_dir).await?;
     verify_landed(state, &run).await?;
     let settled = settle(state, &run, "已核对：目标分支与验收提交完全一致，未执行合入或发布。").await;
     let rid = run_id.to_string();

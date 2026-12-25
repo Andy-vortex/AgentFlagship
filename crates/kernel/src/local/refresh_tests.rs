@@ -117,7 +117,7 @@ async fn a_name_that_changes_only_its_case_reaches_the_copy() {
         assert_eq!(fs::read(mirror.join("b.txt")).unwrap(), b"changed too");
         let names: Vec<_> = fs::read_dir(&mirror).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         assert!(names.contains(&to.to_string()) && !names.contains(&from.to_string()), "{names:?}");
-        let listed = worktree::git_limited(&mirror, &["ls-files"], GIT_CHECK_LIMIT).await.stdout;
+        let listed = crate::worktree::git(&mirror, &["ls-files"]).await.stdout;
         assert_eq!(listed.lines().filter(|l| l.starts_with(to)).count(), if to == "case" { 2 } else { 1 }, "{listed}");
         assert_eq!(listed.lines().count(), 4, "{listed}");
     }

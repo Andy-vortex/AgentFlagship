@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -24,11 +23,7 @@ use super::view::Problem;
 use super::{ProjectKind, files, settle, view, volume, work};
 use crate::error::{ApiError, ApiResult};
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body, to_the_end};
-use crate::{logging, util, worktree};
-
-const GIT_CHECK_LIMIT: Duration = Duration::from_secs(8);
-/// `--path-format=absolute` needs 2.31 (design 1.3).
-const MIN_GIT: (u32, u32) = (2, 31);
+use crate::{git_version, logging, util};
 
 pub fn routes(router: Router<Shared>) -> Router<Shared> {
     router
@@ -100,25 +95,9 @@ fn body_of(row: &LocalProject) -> Value {
     json!({ "project": view::project(row, &jobs::live(&row.id)) })
 }
 
-/// `git version 2.47.0.windows.1` → the version text and whether it is new enough.
-fn git_version(output: &str) -> Option<(String, bool)> {
-    let version = output.trim().strip_prefix("git version ")?.split_whitespace().next()?.to_string();
-    let mut parts = version.split('.').map_while(|p| p.parse::<u32>().ok());
-    let enough = (parts.next()?, parts.next().unwrap_or(0)) >= MIN_GIT;
-    Some((version, enough))
-}
-
-async fn git(state: &Shared) -> Option<(String, bool)> {
-    let out = worktree::git_limited(&state.data_dir, &["--version"], GIT_CHECK_LIMIT).await;
-    if out.ok { git_version(&out.stdout) } else { None }
-}
-
-/// Refuses, before anything is started, when Git is missing or too old.
+/// Refuses, before anything is started, when Git is missing or too old. Asked anew each time.
 async fn need_git(state: &Shared) -> ApiResult<()> {
-    if git(state).await.is_some_and(|(_, enough)| enough) {
-        return Ok(());
-    }
-    Err(ApiError::conflict("需要先安装 Git（2.31 或更新）才能导入或刷新本地文件夹", Some("GIT_MISSING")))
+    git_version::installed(&state.data_dir).await.enough().map_err(|why| ApiError::conflict(why, Some("GIT_MISSING")))
 }
 
 /// Why `path` cannot be a project at all; reads the disk, so it runs on a blocking thread (a dead
@@ -160,7 +139,7 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
             ProjectKind::Unregistered => "localFolder",
         };
     }
-    let git = git(&state).await;
+    let git = git_version::installed(&state.data_dir).await;
     // A network drive that does not answer must not hold up the other requests.
     let data_dir = state.data_dir.clone();
     let volume =
@@ -170,8 +149,8 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
         json!({
             "kind": kind,
             "reason": reason,
-            "gitAvailable": git.as_ref().is_some_and(|(_, enough)| *enough),
-            "gitVersion": git.map(|(version, _)| version),
+            "gitAvailable": git.enough().is_ok(),
+            "gitVersion": git.version(),
             "project": project,
             "dataDir": state.data_dir.to_string_lossy(),
             "volume": volume::json(&volume, None),

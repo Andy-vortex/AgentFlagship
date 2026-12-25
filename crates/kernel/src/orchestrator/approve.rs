@@ -52,6 +52,8 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
         return Err("方案没有可执行任务，请在受阻卡片上点击“重新规划”。".into());
     }
     let (goal, attachments, _) = origin.map_err(|e| e.message)?;
+    // Before anything is recorded: the card can be approved again with another git.
+    crate::git_version::need(&state.data_dir).await?;
     // A local folder project (never a Git one) is held from here until its run is dispatched.
     let hold = work::hold(state, &workspace).await?;
     if hold.is_some() && approved_meanwhile(state, &card).await? {

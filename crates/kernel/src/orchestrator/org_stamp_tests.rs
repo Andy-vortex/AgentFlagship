@@ -17,6 +17,7 @@ use super::plan_json::Draft;
 use super::plans::{Proposal, Routing, propose};
 use super::recovery_matrix_tests::last_look::{DRAFT_IN_CANDIDATE, DRAFT_IN_PROJECT};
 use super::{approve, delivery, finish, intent, mention, plugins, recovery, recovery_ops, runs, store, teams};
+use crate::git_version::pretend;
 use crate::mcp::tools;
 use crate::org;
 use crate::repo;
@@ -581,5 +582,60 @@ async fn a_task_without_a_name_starts_nothing() {
     s.card(vec![blank]).await;
     assert!(s.approve(json!({})).await.unwrap_err().contains("任务 ID 无效"));
     assert!(s.f.run("run_p").await.is_none());
+    s.f.end().await;
+}
+
+// Every way a run starts, and an interrupted one that would go on: a git that is too old, missing or not
+// understood is told before anything is recorded, and the same click is good once there is a newer one.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_run_starts_with_an_old_git() {
+    let s = Started::new("stamp-git").await;
+    let (state, session) = (s.f.state.clone(), s.f.session.clone());
+    let folder = state.data_dir.clone();
+    let runs = async || {
+        let read = "SELECT COUNT(*) FROM app_settings WHERE key LIKE 'orchestration_run:%'";
+        state.db.call(move |conn| Ok(conn.query_row(read, [], |r| r.get::<_, i64>(0))?)).await.unwrap()
+    };
+    s.card(three()).await;
+    let card = s.f.plan("p").await;
+    for (git, words) in [
+        (Some("git version 2.35.9"), "这台电脑上的 Git 是 2.35.9，版本太旧，至少要 2.36。请到 https://git-scm.com/downloads 升级"),
+        (None, "这台电脑上没有找到 Git"),
+        (Some("no tools"), "没有问到这台电脑上 Git 的版本（它回答的是：no tools）"),
+    ] {
+        let _other = pretend::git(&folder, git);
+        let refused = s.approve(json!({})).await.expect_err("approved");
+        assert!(refused.starts_with(words), "{refused}");
+        let options = DispatchOptions { run_id: "run_x".into(), ..DispatchOptions::default() };
+        let refused = dispatch(&state, &session, &three(), "改说明", options).await.expect_err("dispatched");
+        assert!(refused.starts_with(words), "{refused}");
+        assert_eq!((s.f.plan("p").await, runs().await), (card.clone(), 0), "{words}");
+        assert!(state.orchestrator.registry().all().is_empty(), "{words}");
+    }
+
+    let old = pretend::git(&folder, Some("git version 2.35.9"));
+    s.unasked().await;
+    let mut events = state.hub.tap_for_test();
+    propose(&state, s.proposal()).await.unwrap();
+    assert_eq!((runs().await, state.orchestrator.registry().all().len()), (0, 0), "a plan nobody has to approve began");
+    let told: Vec<Value> = std::iter::from_fn(|| events.try_recv().ok()).filter(|e| e["type"] == "ERROR").collect();
+    assert!(told.len() == 1 && told[0]["message"].as_str().unwrap().contains("版本太旧"), "{told:?}");
+    drop(old);
+    s.approve(json!({})).await.unwrap();
+    assert_eq!(runs().await, 1);
+
+    // The kernel starts again and finds an older one: the run waits, and can be given up.
+    s.restart("run_p").await;
+    let run = s.stored("run_p").await;
+    let _old = pretend::git(&folder, Some("git version 2.35.9"));
+    let shown = recovery::inspect(&state, &run, &[], false).await.map_err(|e| e.message).unwrap().preview;
+    assert!(shown["reason"].as_str().unwrap().contains("这台电脑上的 Git 是 2.35.9，版本太旧"), "{shown}");
+    assert_eq!(shown["actions"], json!(["end"]));
+    let ask = |action: &str| json!({ "action": action, "revision": run["revision"], "expectedSha": run["candidateSha"], "idempotencyKey": action });
+    let refused = recovery_ops::confirm(&state, &session, "run_p", &ask("resume")).await.expect_err("resumed");
+    assert_eq!((refused.status.as_u16(), refused.code), (409, Some("RECOVERY_CONFLICT")));
+    assert!(refused.message.starts_with("这台电脑上的 Git 是 2.35.9，版本太旧"), "{}", refused.message);
+    assert_eq!(s.stored("run_p").await, run);
+    recovery_ops::confirm(&state, &session, "run_p", &ask("end")).await.unwrap();
     s.f.end().await;
 }
