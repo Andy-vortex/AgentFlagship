@@ -213,7 +213,7 @@ async fn a_changed_original_repository_is_reported_as_before() {
     git(&ws, &["switch", "-q", "-c", "other"]);
     assert!(reason(&r.same("another branch").await).contains(mismatch));
     git(&ws, &["switch", "-q", "--orphan", "empty"]);
-    assert!(reason(&r.same("a branch without a commit").await).contains("项目还没有任何提交"));
+    assert!(reason(&r.same("a branch without a commit").await).contains("这个项目里有历史"));
     git(&ws, &["switch", "-q", "main"]);
     git(&ws, &["commit", "-q", "--allow-empty", "-m", "moved"]);
     assert!(reason(&r.same("the branch moved on").await).contains("原目标已前进"));
