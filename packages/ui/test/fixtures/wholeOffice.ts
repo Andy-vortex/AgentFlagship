@@ -63,8 +63,8 @@ export interface Origin {
   by: string;
 }
 const origins = new WeakMap<THREE.Material, Origin>();
-/** Made since the last look and not disposed of. */
-const alive = new Set<THREE.Material>();
+/** Made since the office was opened, whatever became of them since. */
+const made = new Set<THREE.Material>();
 const FRAME = /at (?:(?:new |async )?(.*?) \()?file:\/\/.*\/src\/office3d\/([\w/]+\.tsx?)/;
 
 // The constructor of every three.js material sets this property first.
@@ -87,8 +87,7 @@ Object.defineProperty(THREE.Material.prototype, 'isMaterial', {
       factory: outside > 0 ? frames[outside - 1].name : null,
       by: named ? `${named.file} ${named.name}${asked[0].file === named.file ? '' : ` < ${asked[0].file}`}` : 'three.js itself',
     });
-    alive.add(this);
-    this.addEventListener('dispose', () => alive.delete(this));
+    made.add(this);
   },
 });
 export const originOf = (m: THREE.Material): Origin => origins.get(m) ?? { factory: null, by: 'before the test' };
@@ -178,10 +177,12 @@ export interface WholeOffice {
   unmount: () => Promise<void>;
   /** Who made what was drawn and is not disposed of; the renderer's own material for the shadow pass stays with it. */
   left: () => Origin[];
+  /** Shader programs that are held and that nothing drawn now uses, by whoever holds them; without the shadow pass's own. */
+  idle: () => string[];
 }
 
 export async function openWholeOffice(look: OfficeLook): Promise<WholeOffice> {
-  alive.clear();
+  made.clear();
   dressEverybody(look.full ?? true);
   const { context } = notingContext();
   let gl!: THREE.WebGLRenderer;
@@ -215,6 +216,14 @@ export async function openWholeOffice(look: OfficeLook): Promise<WholeOffice> {
     await mounted.play(0.1);
   };
   await show(look);
-  return { show, drawn, gl, scene, unmount: mounted.unmount, left: () => [...alive].filter(m => !(m as THREE.MeshDepthMaterial).isMeshDepthMaterial && (gl.properties.get(m) as { currentProgram?: object }).currentProgram).map(originOf) };
+  const own = (m: THREE.Material) => (m as THREE.MeshDepthMaterial).isMeshDepthMaterial;
+  const idle = () => {
+    const used = new Set(drawn().map(d => d.program));
+    return [...made].filter(m => !own(m)).flatMap(m => {
+      const { programs = new Map() } = gl.properties.get(m) as { programs?: Map<string, unknown> };
+      return [...programs.keys()].filter(key => !used.has(key)).map(() => `${m.name || m.type} of ${originOf(m).by}`);
+    });
+  };
+  return { show, drawn, idle, gl, scene, unmount: mounted.unmount, left: () => [...made].filter(m => !own(m) && (gl.properties.get(m) as { currentProgram?: object }).currentProgram).map(originOf) };
 }
 const ALL = new THREE.Layers();

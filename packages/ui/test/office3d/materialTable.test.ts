@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import { NIGHT, NOON, openWholeOffice, type Drawn, type OfficeLook, type WholeOffice } from '../fixtures/wholeOffice.ts';
+import { whiteUsers } from '../../src/office3d/scene/materials.ts';
 import { DECOR_REGISTRY } from '../../src/office3d/logic/decor.ts';
 import { KINDS, TABLE } from './materialTable.ts';
 
@@ -141,5 +142,36 @@ test('nothing else comes in with another decor, level or time of day, and what i
   assert.deepEqual(kept(), []);
   assert.deepEqual(office.left(), []);
   assert.equal(office.gl.info.memory.geometries, 0);
+  assert.equal(office.gl.info.programs!.length, SHADOW_PROGRAMS);
+});
+
+test('left open all day, down to the simplest picture and up again, it holds the programs it draws with and no others', async () => {
+  const noon = { ...LOOKS['noon light'], decor: DECOR };
+  const night = { ...LOOKS['night light'], decor: DECOR };
+  const simplest = { ...noon, quality: { level: 3, shadowMapSize: 0 } };
+  const office = await openWholeOffice(noon);
+  const held = office.gl.info.programs!.length;
+  assert.equal(held, KINDS.length + SHADOW_PROGRAMS);
+  // Things put away just now are not in the scene, and they have programs too: the bare office comes in between.
+  const day: Array<[string, OfficeLook]> = [
+    ['night', night], ['noon again', noon], ['simplest', simplest], ['simplest at night', { ...night, quality: simplest.quality }], ['best again', noon],
+    ['bare', { ...noon, full: false }], ['bare at night', { ...night, full: false }], ['bare again', { ...noon, full: false }],
+    // What is new at night and what is there since noon are of the same kinds.
+    ['filled at night', night], ['everything back', noon],
+    ['dark', { ...noon, dark: true }], ['dark at night', { ...night, dark: true }], ['light again', noon],
+  ];
+  for (let round = 1; round <= 20; round++) {
+    for (const [what, look] of round === 1 ? day : day.slice(0, 5)) {
+      await office.show(look);
+      assert.deepEqual(office.idle(), [], `${what}, round ${round}: held and not used`);
+      // It snows outside the window, but not in the simplest picture.
+      if (look.full !== false) assert.equal(office.gl.info.programs!.length, look.quality ? held - 1 : held, `${what}, round ${round}`);
+      assertKinds(office, `${what}, round ${round}`);
+    }
+  }
+  assert.deepEqual(rowsOf(office), listed('noon light'), 'all of it looks as before');
+  await office.unmount();
+  assert.deepEqual(office.left(), []);
+  assert.equal(whiteUsers(), 0, 'the white point went with its last material');
   assert.equal(office.gl.info.programs!.length, SHADOW_PROGRAMS);
 });
