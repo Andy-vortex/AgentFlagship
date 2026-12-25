@@ -231,6 +231,22 @@ impl std::fmt::Display for PtyError {
     }
 }
 
+/// What became of a line typed for a member ([`PtyManager::type_line`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typed {
+    /// The member's process ran before and after the write. It has the line; whether it read or followed
+    /// it, nobody here can know.
+    HandedOver,
+    /// Written, but the process has exited since: it may have read the line first, or not.
+    LeftMeanwhile,
+    /// The process had exited, or was being stopped. Nothing was written.
+    Ended,
+    /// The process runs, but its input is closed or the write failed.
+    InputClosed,
+    /// There is no such terminal.
+    NoTerminal,
+}
+
 struct Terminal {
     session_id: String,
     pid: Option<u32>,
@@ -250,6 +266,13 @@ struct Terminal {
     confirmation_tx: watch::Sender<Confirmation>,
     abandon: watch::Sender<bool>,
     done: watch::Receiver<Option<Arc<PtyExit>>>,
+}
+
+impl Terminal {
+    /// Whether the CLI has exited, also when the exit was not announced yet.
+    fn leader_left(&self) -> bool {
+        self.leader.borrow().is_some() || self.done.borrow().is_some() || self.contained.leader_left()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,6 +297,8 @@ pub(crate) struct TestHooks {
     pub check: Option<CheckHook>,
     /// When true, skips forced kills inside `stop_terminal`.
     pub skip_kill: Option<Arc<AtomicBool>>,
+    /// Runs in `type_line` between the write and the second look at the process.
+    pub after_typing: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[cfg(test)]
@@ -658,6 +683,24 @@ impl PtyManager {
         write_raw(&terminal, Some(id), data.as_bytes())
     }
 
+    /// Types one line for the member and says what became of it. Unlike [`PtyManager::write`] it does not
+    /// take a terminal for a reader: the terminal outlives its process (the exit confirmation of design 3.2)
+    /// and still takes what is written into it then. May block while the process reads nothing.
+    pub fn type_line(&self, id: &str, line: &str) -> Typed {
+        let Some(terminal) = self.get(id) else { return Typed::NoTerminal };
+        if terminal.leader_left() || lock(&terminal.stop).is_none() {
+            return Typed::Ended;
+        }
+        if !self.write(id, &format!("{line}\n")) {
+            return if terminal.leader_left() { Typed::Ended } else { Typed::InputClosed };
+        }
+        #[cfg(test)]
+        if let Some(hook) = &self.hooks.after_typing {
+            hook();
+        }
+        if terminal.leader_left() { Typed::LeftMeanwhile } else { Typed::HandedOver }
+    }
+
     /// Changes the terminal size; sizes of 0 are ignored (`false`).
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> bool {
         let Some(terminal) = self.get(id) else { return false };
@@ -725,6 +768,12 @@ impl PtyManager {
         lock(&self.terminals)
             .values()
             .all(|t| matches!(*t.confirmation.borrow(), Confirmation::Unconfirmed { .. } | Confirmation::Abandoned { .. }))
+    }
+
+    /// Whether the process of terminal `id` has exited (a terminal already gone counts).
+    #[cfg(test)]
+    pub(crate) fn leader_left_for_test(&self, id: &str) -> bool {
+        self.get(id).is_none_or(|t| t.leader_left())
     }
 
     /// Overrides a terminal's confirmation state (for shutdown/containment unit tests).

@@ -934,6 +934,21 @@ impl Contained {
         exit
     }
 
+    /// Whether the leader has exited, asked of the system and not only of `wait_leader`. Never blocks.
+    pub(crate) fn leader_left(&self) -> bool {
+        if self.leader_gone.load(Ordering::SeqCst) {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            self.process.wait(Duration::ZERO)
+        }
+        #[cfg(unix)]
+        {
+            matches!(self.leader.try_exit(), Ok(Some(_)))
+        }
+    }
+
     #[cfg(windows)]
     fn wait_leader_inner(&self) -> LeaderExit {
         while !self.process.wait(Duration::from_secs(3600)) {}

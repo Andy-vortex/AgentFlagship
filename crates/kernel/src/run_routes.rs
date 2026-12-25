@@ -122,10 +122,14 @@ async fn intervene(State(state): State<Shared>, Path(id): Path<String>, headers:
         return Err(ApiError::bad_request("缺少干预动作 action", "INVALID_INTERVENE"));
     };
     let (action, input) = (action.to_string(), body["input"].as_str().map(str::to_string));
-    let thread = to_the_end(async move { control::intervene(&state, &id, &action, input.as_deref()).await })
-        .await?
-        .map_err(|m| ApiError::not_found(m, None))?;
-    ok(json!({"ok": true, "thread": thread}))
+    let typed = action == "input";
+    let thread = to_the_end(async move { control::intervene(&state, &id, &action, input.as_deref()).await }).await??;
+    let mut answer = json!({"ok": true, "thread": thread});
+    if typed {
+        // With the member's process, which is all the kernel knows; not "read" and not "done".
+        answer["delivery"] = json!("handed-over");
+    }
+    ok(answer)
 }
 
 async fn recoveries(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap) -> ApiResult<Response> {

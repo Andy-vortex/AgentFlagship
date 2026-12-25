@@ -8,12 +8,15 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::managed::{get_thread, update_thread};
+use super::worker::Runtime;
+use crate::error::{ApiError, ApiResult};
+use crate::pty::Typed;
 use crate::server::Shared;
-use crate::util;
 
 /// `interveneThread`: pause, resume, input, abort and retry of a worker thread.
-pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Option<&str>) -> Result<Value, String> {
-    let thread = get_thread(state, thread_id).await.ok_or_else(|| format!("Thread not found: {thread_id}"))?;
+pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Option<&str>) -> ApiResult<Value> {
+    let missing = || ApiError::not_found(format!("Thread not found: {thread_id}"), None);
+    let thread = get_thread(state, thread_id).await.ok_or_else(missing)?;
     let registry = state.orchestrator.registry();
     let rt = registry.runtime(thread_id);
     let current = |fallback: Value| async move {
@@ -44,13 +47,10 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
             Ok(current(thread).await)
         }
         ("input", Some(text)) => {
-            match &rt {
-                Some(rt) => rt.append(state, &format!("\r\n[指挥官纠偏输入] {text}\r\n")),
-                None => state.hub.broadcast(&json!({"type": "PTY_DATA", "threadId": thread_id, "sessionId": thread["sessionId"], "data": format!("\r\n[指挥官纠偏输入] {text}\r\n"), "timestamp": util::now_ms()})),
-            }
-            state.pty.write(thread_id, &format!("{text}\n"));
+            type_to_member(state, &thread, rt.as_deref(), text).await?;
             Ok(current(thread).await)
         }
+        ("input", None) => Err(ApiError::bad_request("缺少要对成员说的内容 input", "INVALID_INTERVENE")),
         ("abort", _) => {
             let run = registry.run_of_thread(thread_id);
             if let Some((run_ref, ctl)) = &run {
@@ -81,12 +81,43 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
             super::exit_confirm::overlay_thread(state, &mut result);
             Ok(result)
         }
-        ("retry", _) => Err("请重新提交方案：旧任务可能已被依赖或纳入候选，不能单独重跑".into()),
+        ("retry", _) => Err(ApiError::not_found("请重新提交方案：旧任务可能已被依赖或纳入候选，不能单独重跑", None)),
         _ => {
             let mut result = thread;
             super::exit_confirm::overlay_thread(state, &mut result);
             Ok(result)
         }
+    }
+}
+
+/// Types what the user says into the member's terminal. `Ok` means the member's process has it, not that it was
+/// read or followed. The line that shows it in the terminal comes after the write, so that a line nobody got
+/// is never shown as said.
+async fn type_to_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, text: &str) -> ApiResult<()> {
+    let ended = || Err(ApiError::conflict("成员已经结束，这条没有送到", Some("THREAD_ENDED")));
+    let nobody = |why: &str| Err(ApiError::conflict(why, Some("THREAD_NOT_RECEIVING")));
+    let Some(rt) = rt else {
+        let waiting = matches!(thread["status"].as_str(), Some("PENDING" | "DISPATCHING"));
+        return if waiting { nobody("成员还没有开始这个任务") } else { ended() };
+    };
+    if rt.aborted_by_user.load(Ordering::SeqCst) {
+        return ended();
+    }
+    let (pty, id, line) = (state.pty.clone(), rt.thread_id.clone(), text.to_string());
+    // On a blocking thread: a process that reads nothing can hold the write up.
+    let typed = tokio::task::spawn_blocking(move || pty.type_line(&id, &line)).await;
+    match typed.map_err(|e| ApiError::internal(format!("typing for a member: {e}")))? {
+        Typed::HandedOver => {
+            rt.append(state, &format!("\r\n[指挥官纠偏输入] {text}\r\n"));
+            Ok(())
+        }
+        Typed::LeftMeanwhile => {
+            rt.append(state, &format!("\r\n[指挥官纠偏输入·未确认送到] {text}\r\n[成员随即结束了，不确定有没有读到上面这条]\r\n"));
+            Err(ApiError::conflict("成员随即结束了，不确定有没有读到这条", Some("THREAD_INPUT_UNCONFIRMED")))
+        }
+        Typed::Ended => ended(),
+        Typed::InputClosed => nobody("成员的输入通道已经关闭"),
+        Typed::NoTerminal => nobody("成员现在没有能输入的进程（还没启动、正在收尾，或者用的是 API 模型）"),
     }
 }
 
@@ -441,6 +472,147 @@ mod tests {
         assert_eq!(result["exitConfirmation"]["state"], json!("abandoned"));
         assert_eq!(result["exitConfirmation"]["quarantinedPath"], json!("/tmp/q"));
         crate::orchestrator::exit_confirm::clear_for_test(&state);
+    }
+
+    /// A thread of a stored session with this status, and what is broadcast from now on.
+    async fn stored_thread(state: &Shared, tag: &str, status: &str) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+        let tid = format!("t-{tag}-{}", crate::util::uuid_prefix(8));
+        let (id, status, ws) = (tid.clone(), status.to_string(), state.workspace.clone());
+        let session = crate::repo::NewSession {
+            title: Some("s".into()),
+            workspace_path: Some(ws.clone()),
+            supervisor_agent_id: None,
+            require_plan_approval: None,
+        };
+        let store = move |conn: &mut rusqlite::Connection| {
+            let session = crate::repo::create_session(conn, session, &ws, "claude")?;
+            let thread =
+                json!({"id": id, "sessionId": session["id"], "agentId": "claude", "agentName": "Claude", "title": "t", "status": status});
+            crate::orchestrator::runs::create_thread(conn, &thread)?;
+            Ok(())
+        };
+        state.db.call(store).await.unwrap();
+        (tid, state.hub.tap_for_test())
+    }
+
+    fn working(state: &Shared, tid: &str) -> Arc<Runtime> {
+        let rt = Arc::new(Runtime::test_runtime(tid, "s1"));
+        state.orchestrator.registry().runtimes.lock().unwrap().insert(tid.into(), rt.clone());
+        rt
+    }
+
+    /// Everything the terminal was sent that is the kernel's own word about the line.
+    fn shown(events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> String {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|e| e["type"] == "PTY_DATA")
+            .filter_map(|e| e["data"].as_str().filter(|d| d.contains("指挥官")).map(str::to_string))
+            .collect()
+    }
+
+    async fn type_it(state: &Shared, tid: &str) -> Result<Value, (u16, Option<&'static str>, String)> {
+        intervene(state, tid, "input", Some("换一种写法")).await.map_err(|e| (e.status.as_u16(), e.code, e.message))
+    }
+
+    const STAYS: &str = "console.log('ready');process.stdin.resume();setInterval(()=>{},1000)";
+
+    fn node(tid: &str, script: &str) -> crate::pty::PtySpec {
+        crate::pty::PtySpec::new(tid, "s1", "node", vec!["-e".into(), script.into()], std::env::temp_dir())
+    }
+
+    #[tokio::test]
+    async fn what_nobody_can_receive_is_refused_and_not_shown_as_said() {
+        let (_dir, state) = super::super::exit_confirm::test_state("control-input-nobody");
+        // No worker: over (also a status left behind by a kernel that was killed), or not started.
+        for (status, code) in [
+            ("FAILED", "THREAD_ENDED"),
+            ("DONE", "THREAD_ENDED"),
+            ("RUNNING", "THREAD_ENDED"),
+            ("PENDING", "THREAD_NOT_RECEIVING"),
+            ("DISPATCHING", "THREAD_NOT_RECEIVING"),
+        ] {
+            let (tid, mut events) = stored_thread(&state, "none", status).await;
+            let (http, got, _) = type_it(&state, &tid).await.unwrap_err();
+            assert_eq!((http, got), (409, Some(code)), "{status}");
+            assert_eq!(shown(&mut events), "", "{status}");
+        }
+        // A worker without a terminal: getting ready, finishing, or an API model.
+        let (tid, mut events) = stored_thread(&state, "no-terminal", "RUNNING").await;
+        let rt = working(&state, &tid);
+        assert_eq!(type_it(&state, &tid).await.unwrap_err().1, Some("THREAD_NOT_RECEIVING"));
+        // One that was told to stop.
+        rt.cancel();
+        assert_eq!(type_it(&state, &tid).await.unwrap_err().1, Some("THREAD_ENDED"));
+        assert_eq!(shown(&mut events), "");
+        // Nothing to say is a malformed request, not a success.
+        let empty = intervene(&state, &tid, "input", None).await.unwrap_err();
+        assert_eq!((empty.status.as_u16(), empty.code), (400, Some("INVALID_INTERVENE")));
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    #[tokio::test]
+    async fn a_line_is_shown_as_said_once_the_running_process_has_it() {
+        let (_dir, state) = super::super::exit_confirm::test_state("control-input-ok");
+        let (tid, mut events) = stored_thread(&state, "ok", "RUNNING").await;
+        working(&state, &tid);
+        state.pty.create(node(&tid, STAYS)).unwrap();
+        let thread = type_it(&state, &tid).await.unwrap();
+        assert_eq!(thread["id"], tid.as_str());
+        assert_eq!(shown(&mut events), "\r\n[指挥官纠偏输入] 换一种写法\r\n");
+        state.pty.abandon_all(Duration::from_secs(10)).await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // The terminal is still there while the exit is confirmed; its process is not.
+    #[tokio::test]
+    async fn a_line_for_a_process_that_has_exited_is_refused_while_its_exit_is_confirmed() {
+        let hooks = crate::pty::TestHooks {
+            check: Some(Arc::new(|_| crate::containment::Check { confirmed: false, pids: vec![1] })),
+            ..Default::default()
+        };
+        let make = |events| crate::pty::PtyManager::with_test_tuning(events, crate::pty::ConfirmTiming::DEFAULT, hooks);
+        let (_dir, state) = super::super::exit_confirm::test_state_with_pty("control-input-exited", make);
+        let (tid, mut events) = stored_thread(&state, "exited", "RUNNING").await;
+        working(&state, &tid);
+        let (_, watched) = state.pty.create_watched(node(&tid, "process.exit(1)")).unwrap();
+        watched.leader_exited().await.expect("the process exits");
+        assert!(state.pty.has(&tid));
+        let (http, code, message) = type_it(&state, &tid).await.unwrap_err();
+        assert_eq!((http, code), (409, Some("THREAD_ENDED")), "{message}");
+        assert_eq!(shown(&mut events), "");
+        state.pty.abandon_all(Duration::from_secs(10)).await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // It exits between the write and the answer: neither "it has it" nor "it does not" would be true.
+    #[tokio::test]
+    async fn a_line_for_a_process_that_exits_meanwhile_is_shown_and_answered_as_uncertain() {
+        let leaving: Arc<std::sync::OnceLock<crate::pty::PtyManager>> = Arc::default();
+        let (handle, name) = (leaving.clone(), Arc::new(std::sync::OnceLock::<String>::new()));
+        let id = name.clone();
+        let after_typing: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let (pty, tid) = (handle.get().unwrap(), id.get().unwrap());
+            for _ in 0..2000 {
+                if pty.leader_left_for_test(tid) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the process did not exit");
+        });
+        let hooks = crate::pty::TestHooks { after_typing: Some(after_typing), ..Default::default() };
+        let make = |events| crate::pty::PtyManager::with_test_tuning(events, crate::pty::ConfirmTiming::DEFAULT, hooks);
+        let (_dir, state) = super::super::exit_confirm::test_state_with_pty("control-input-race", make);
+        let (tid, mut events) = stored_thread(&state, "race", "RUNNING").await;
+        working(&state, &tid);
+        let _ = (leaving.set(state.pty.clone()), name.set(tid.clone()));
+        state.pty.create(node(&tid, "process.stdin.on('data',()=>process.exit(0));setInterval(()=>{},1000)")).unwrap();
+        let (http, code, _) = type_it(&state, &tid).await.unwrap_err();
+        assert_eq!((http, code), (409, Some("THREAD_INPUT_UNCONFIRMED")));
+        let shown = shown(&mut events);
+        assert!(shown.contains("未确认送到] 换一种写法") && shown.contains("不确定有没有读到"), "{shown}");
+        assert!(!shown.contains("[指挥官纠偏输入]"), "{shown}");
+        state.pty.abandon_all(Duration::from_secs(10)).await;
+        super::super::exit_confirm::clear_for_test(&state);
     }
 
     // TS: managed-run.test.ts — shutdown returns only after a delivery read-back already under way has stopped

@@ -767,7 +767,7 @@ async fn unconfirmed_exit_on_a_real_terminal_holds_the_slot_then_reworks_in_the_
                     real.clone()
                 }
             })),
-            skip_kill: None,
+            ..Default::default()
         };
         crate::pty::PtyManager::with_test_tuning(events, timing, hooks)
     })
@@ -853,7 +853,7 @@ async fn abandoned_exit_on_a_real_terminal_fails_the_thread_and_quarantines_with
         };
         let hooks = crate::pty::TestHooks {
             check: Some(Arc::new(move |_| crate::containment::Check { confirmed: false, pids: vec![spid] })),
-            skip_kill: None,
+            ..Default::default()
         };
         crate::pty::PtyManager::with_test_tuning(events, timing, hooks)
     })

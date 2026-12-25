@@ -4183,6 +4183,9 @@ paths:
                     const: true
                   thread:
                     $ref: "#/components/schemas/ThreadNode"
+                  delivery:
+                    description: "Only for action input: the member's process has the line. Not that it was read, let alone followed."
+                    const: "handed-over"
                 required:
                   - "ok"
                   - "thread"
@@ -4205,6 +4208,17 @@ paths:
             "application/json":
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "THREAD_ENDED"
+                  - "THREAD_NOT_RECEIVING"
+                  - "THREAD_INPUT_UNCONFIRMED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/uploads/{sessionId}/{filename}":

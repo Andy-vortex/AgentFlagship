@@ -41,7 +41,7 @@ Requirements for any kernel implementation, originally derived from where the fo
 
 ## Signals
 
-16. Pause and resume of a worker thread (`crates/kernel/src/orchestrator/control.rs:15-42`, `crates/kernel/src/pty.rs:653-666`) send `SIGSTOP`/`SIGCONT` to the process tree on POSIX only while the leader is unreaped (item 22). On Windows there is no OS signal equivalent (`TreeSignal::Pause`/`Resume` is not available; `rt.paused` is still toggled in `control.rs`). An implementation must report the same thread state either way. *From code reading, not run.*
+16. Pause and resume of a worker thread (`crates/kernel/src/orchestrator/control.rs:17-46`, `crates/kernel/src/pty.rs:713-728`) send `SIGSTOP`/`SIGCONT` to the process tree on POSIX only while the leader is unreaped (item 22). On Windows there is no OS signal equivalent (`TreeSignal::Pause`/`Resume` is not available; `rt.paused` is still toggled in `control.rs`). An implementation must report the same thread state either way. *From code reading, not run.*
 17. Kernel shutdown: `SIGTERM`/`SIGINT` on POSIX and Ctrl-C/Ctrl-Break console control events on Windows end the kernel cleanly with exit code 0 (`process.md` "Shutdown"). Cross-platform graceful stop from a launcher uses `--exit-when-stdin-closes` (closing stdin triggers the same bounded shutdown; this is what the desktop launcher uses on all platforms, `packages/desktop/src/kernel-launch.ts:584-625`). *Linux: SIGTERM exit 0 checked by the suite. Windows: from code reading, not run.*
 
 ## Line endings and encodings
