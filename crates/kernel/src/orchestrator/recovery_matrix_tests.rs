@@ -479,7 +479,10 @@ impl Fixture {
             db_handle.call(move |conn| runs::save_run(conn, RUN_ID, &r)).await.unwrap();
         }
 
-        drop(db_handle);
+        // Dropping the handle would leave its thread to close the connection later. The last close
+        // folds the WAL back under an exclusive lock on the file, so the next `open_database` would
+        // race it. `close` returns once the connection is closed.
+        tokio::task::spawn_blocking(move || db_handle.close()).await.unwrap();
 
         Fixture {
             _permit: permit,
