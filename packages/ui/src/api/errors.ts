@@ -129,6 +129,13 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   SUPERVISOR_NOT_PERMITTED: { reason: '这位成员的职位不允许当主控', withServer: true, hint: '换一位主控，或到“设置 → 团队 → 组织架构”里改。' },
   ORG_NO_WORKERS: { reason: '没有可以接活的成员', withServer: true, hint: '到“设置 → 团队 → 组织架构”里给成员换职位或汇报关系。' },
   ORG_ASSIGNMENT_REFUSED: { reason: '有任务不能派给选定的成员', withServer: true, hint: '换一位成员，或到“设置 → 团队 → 组织架构”里改。' },
+
+  // Scheduled tasks (packages/shared/src/schedule.ts SCHEDULE_ERROR_CODES).
+  INVALID_SCHEDULE: { reason: '定时任务里有内容不符合要求', withServer: true, hint: '改好标出来的那一项再保存。' },
+  SCHEDULE_NOT_FOUND: { reason: '这个定时任务已经不存在', hint: REFRESH },
+  SCHEDULE_LIMIT: { reason: '定时任务的数量到上限了', withServer: true, hint: '删掉或停用一个不用的，再试一次。' },
+  SCHEDULE_SESSION_APPROVAL_OFF: { reason: '这段对话关着“先给我看方案”，不能定时运行', hint: '在输入框的更多选项里打开“先给我看方案”，再试一次。' },
+  SCHEDULE_CONTENT_REFUSED: { reason: '这句话不能设成定时任务', withServer: true, hint: '换一句话：说清要做什么，不要写确认方案、点名成员或没有授权的技能。' },
 };
 
 /** Request-shape codes the kernel sends with a specific Chinese message, e.g. INVALID_PROVIDER, MISSING_PATH. */

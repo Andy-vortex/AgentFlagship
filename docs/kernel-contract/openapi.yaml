@@ -2581,6 +2581,278 @@ paths:
                   - "SUPERVISOR_NOT_PERMITTED"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/schedules/{id}":
+    get:
+      operationId: "getApiSchedulesId"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      description: "One scheduled task."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScheduleResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SCHEDULE_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: "patchApiSchedulesId"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      x-events:
+        - "SCHEDULE_UPDATED"
+      description: "Replaces the fields present. Another content or spec takes the agreement to the cost back unless costAck is true in the same request; a task without it stays enabled but posts nothing. Saving either, enabled: true or costAck: true runs the checks of creation again. Switching on or another spec starts from the next slot after now. A request that changes nothing sends no event."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ScheduleUpdateRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScheduleResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      path:
+                        type: "string"
+                      specError:
+                        enum:
+                          - "not_object"
+                          - "unknown_kind"
+                          - "unknown_field"
+                          - "missing_field"
+                          - "bad_time"
+                          - "bad_days"
+                          - "bad_every_hours"
+                          - "bad_minute"
+                    required:
+                      - "path"
+                x-codes:
+                  - "INVALID_SCHEDULE"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SCHEDULE_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      reasonCode:
+                        enum:
+                          - "approval_off"
+                          - "approval_phrase"
+                          - "direct_mention"
+                          - "revision_prefix"
+                          - "skill_not_granted"
+                          - "compact_command"
+                          - "busy_planning"
+                          - "busy_executing"
+                          - "busy_pending_plan"
+                          - "busy_active_thread"
+                          - "missed"
+                          - "cost_unconfirmed"
+                          - "post_failed"
+                          - "stopped_before_start"
+                          - "turn_failed"
+                x-codes:
+                  - "SCHEDULE_CONTENT_REFUSED"
+                  - "SCHEDULE_LIMIT"
+                  - "SCHEDULE_SESSION_APPROVAL_OFF"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: "deleteApiSchedulesId"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      x-events:
+        - "SCHEDULE_UPDATED"
+      description: "Deletes the task and its runs. Messages it posted stay in the session."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SCHEDULE_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/schedules/{id}/run":
+    post:
+      operationId: "postApiSchedulesIdRun"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      x-events:
+        - "SCHEDULE_RUN_ADDED"
+        - "SCHEDULE_UPDATED"
+        - "MESSAGE_ADDED"
+      description: "Posts the sentence now, also for a task that is switched off, after the same checks as a due slot. The answer is the run row: posted, or skipped with the reason (never an error, never queued). What follows is a turn like any the user starts by typing: a plan waits for the user's approval. The task's own slots do not move."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScheduleRunResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SCHEDULE_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/schedules/{id}/runs":
+    get:
+      operationId: "getApiSchedulesIdRuns"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      description: "The runs, newest first, 20 per page; cursor is nextCursor of the page before. At most 100 are kept per task."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScheduleRunsPage"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      path:
+                        type: "string"
+                      specError:
+                        enum:
+                          - "not_object"
+                          - "unknown_kind"
+                          - "unknown_field"
+                          - "missing_field"
+                          - "bad_time"
+                          - "bad_days"
+                          - "bad_every_hours"
+                          - "bad_minute"
+                    required:
+                      - "path"
+                x-codes:
+                  - "INVALID_SCHEDULE"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SCHEDULE_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/sessions":
     get:
       operationId: "getApiSessions"
@@ -3843,6 +4115,136 @@ paths:
                   - "WRITEBACK_CONFLICT"
                   - "WRITEBACK_FILE_BUSY"
                   - "WRITEBACK_FAILED"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/schedules":
+    get:
+      operationId: "getApiSessionsIdSchedules"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      description: "The session's scheduled tasks, oldest first."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScheduleListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: "postApiSessionsIdSchedules"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      x-events:
+        - "SCHEDULE_UPDATED"
+      description: "Creates a task that posts content to the session as the user's message (with source) whenever spec falls due. Checks in this order: the request (400 INVALID_SCHEDULE with path, the refused field, and specError for spec; costAck must be true); the session exists; the session asks for plan approval (409 SCHEDULE_SESSION_APPROVAL_OFF); content is no approval phrase, no plan revision, names no member with @ and no skill the project did not grant, and is not the command that compacts the memory (409 SCHEDULE_CONTENT_REFUSED with reasonCode); 5 tasks per session and 20 enabled in all (409 SCHEDULE_LIMIT). The same checks run again before every posting. Only the user creates tasks: no MCP tool does, and members never get the session token."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ScheduleCreateRequest"
+      responses:
+        "201":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScheduleResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      path:
+                        type: "string"
+                      specError:
+                        enum:
+                          - "not_object"
+                          - "unknown_kind"
+                          - "unknown_field"
+                          - "missing_field"
+                          - "bad_time"
+                          - "bad_days"
+                          - "bad_every_hours"
+                          - "bad_minute"
+                    required:
+                      - "path"
+                x-codes:
+                  - "INVALID_SCHEDULE"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      reasonCode:
+                        enum:
+                          - "approval_off"
+                          - "approval_phrase"
+                          - "direct_mention"
+                          - "revision_prefix"
+                          - "skill_not_granted"
+                          - "compact_command"
+                          - "busy_planning"
+                          - "busy_executing"
+                          - "busy_pending_plan"
+                          - "busy_active_thread"
+                          - "missed"
+                          - "cost_unconfirmed"
+                          - "post_failed"
+                          - "stopped_before_start"
+                          - "turn_failed"
+                x-codes:
+                  - "SCHEDULE_CONTENT_REFUSED"
+                  - "SCHEDULE_LIMIT"
+                  - "SCHEDULE_SESSION_APPROVAL_OFF"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/stop-all":
@@ -5601,6 +6003,8 @@ components:
             $ref: "#/components/schemas/Attachment"
         skillUsed:
           type: "string"
+        source:
+          $ref: "#/components/schemas/MessageSource"
         planPayload:
           $ref: "#/components/schemas/PlanPayload"
         linkedThreadId:
@@ -5617,6 +6021,20 @@ components:
         - "content"
         - "attachments"
         - "timestamp"
+    MessageSource:
+      type: "object"
+      description: "Who said a USER_TEXT when it was not the user in person: a scheduled task. Stored with the message, so it stays when the task is deleted. Absent for what the user typed."
+      properties:
+        kind:
+          const: "schedule"
+        scheduleId:
+          type: "string"
+        name:
+          type: "string"
+      required:
+        - "kind"
+        - "scheduleId"
+        - "name"
     CliStoreItem:
       type: "object"
       properties:
@@ -9320,6 +9738,278 @@ components:
         - "baseTier"
         - "reworkCount"
         - "finalTier"
+    ScheduleCreateRequest:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        content:
+          type: "string"
+        spec:
+          $ref: "#/components/schemas/ScheduleSpec"
+        enabled:
+          type: "boolean"
+        missedPolicy:
+          enum:
+            - "skip"
+            - "latest_within_grace"
+        graceMinutes:
+          type: "number"
+        costAck:
+          type: "boolean"
+      required:
+        - "name"
+        - "content"
+        - "spec"
+        - "costAck"
+    ScheduleListResponse:
+      type: "object"
+      properties:
+        schedules:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ScheduleView"
+      required:
+        - "schedules"
+    ScheduleResponse:
+      type: "object"
+      properties:
+        schedule:
+          $ref: "#/components/schemas/ScheduleView"
+      required:
+        - "schedule"
+    ScheduleRunResponse:
+      type: "object"
+      properties:
+        run:
+          $ref: "#/components/schemas/ScheduleRunView"
+      required:
+        - "run"
+    ScheduleRunsPage:
+      type: "object"
+      properties:
+        runs:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ScheduleRunView"
+        nextCursor:
+          anyOf:
+            - type: "string"
+            - type: "null"
+      required:
+        - "runs"
+        - "nextCursor"
+    ScheduleRunView:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        scheduleId:
+          type: "string"
+        runNumber:
+          type: "number"
+        trigger:
+          enum:
+            - "scheduled"
+            - "manual"
+        scheduledFor:
+          type: "number"
+        status:
+          enum:
+            - "posted"
+            - "skipped_missed"
+            - "skipped_busy"
+            - "skipped_gate"
+            - "failed"
+        reasonCode:
+          anyOf:
+            - enum:
+                - "approval_off"
+                - "approval_phrase"
+                - "direct_mention"
+                - "revision_prefix"
+                - "skill_not_granted"
+                - "compact_command"
+                - "busy_planning"
+                - "busy_executing"
+                - "busy_pending_plan"
+                - "busy_active_thread"
+                - "missed"
+                - "cost_unconfirmed"
+                - "post_failed"
+                - "stopped_before_start"
+                - "turn_failed"
+            - type: "null"
+        reason:
+          anyOf:
+            - type: "string"
+            - type: "null"
+        messageId:
+          anyOf:
+            - type: "string"
+            - type: "null"
+        occurrences:
+          type: "number"
+        lastOccurrenceAt:
+          anyOf:
+            - type: "number"
+            - type: "null"
+        startedAt:
+          anyOf:
+            - type: "number"
+            - type: "null"
+        createdAt:
+          type: "number"
+      required:
+        - "id"
+        - "scheduleId"
+        - "runNumber"
+        - "trigger"
+        - "scheduledFor"
+        - "status"
+        - "reasonCode"
+        - "reason"
+        - "messageId"
+        - "occurrences"
+        - "lastOccurrenceAt"
+        - "startedAt"
+        - "createdAt"
+    ScheduleSpec:
+      anyOf:
+        - type: "object"
+          properties:
+            kind:
+              const: "daily"
+            time:
+              type: "string"
+          required:
+            - "kind"
+            - "time"
+        - type: "object"
+          properties:
+            kind:
+              const: "weekdays"
+            time:
+              type: "string"
+          required:
+            - "kind"
+            - "time"
+        - type: "object"
+          properties:
+            kind:
+              const: "weekly"
+            days:
+              type: "array"
+              items:
+                enum:
+                  - 1
+                  - 2
+                  - 3
+                  - 4
+                  - 5
+                  - 6
+                  - 7
+            time:
+              type: "string"
+          required:
+            - "kind"
+            - "days"
+            - "time"
+        - type: "object"
+          properties:
+            kind:
+              const: "every_hours"
+            n:
+              enum:
+                - 1
+                - 2
+                - 3
+                - 4
+                - 6
+                - 8
+                - 12
+            minute:
+              type: "number"
+          required:
+            - "kind"
+            - "n"
+            - "minute"
+    ScheduleUpdateRequest:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        content:
+          type: "string"
+        spec:
+          $ref: "#/components/schemas/ScheduleSpec"
+        enabled:
+          type: "boolean"
+        missedPolicy:
+          enum:
+            - "skip"
+            - "latest_within_grace"
+        graceMinutes:
+          type: "number"
+        costAck:
+          type: "boolean"
+    ScheduleView:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        sessionId:
+          type: "string"
+        name:
+          type: "string"
+        content:
+          type: "string"
+        spec:
+          $ref: "#/components/schemas/ScheduleSpec"
+        enabled:
+          type: "boolean"
+        missedPolicy:
+          enum:
+            - "skip"
+            - "latest_within_grace"
+        graceMinutes:
+          type: "number"
+        nextRunAt:
+          anyOf:
+            - type: "number"
+            - type: "null"
+        spreadMs:
+          type: "number"
+        lastRunAt:
+          anyOf:
+            - type: "number"
+            - type: "null"
+        costAckAt:
+          anyOf:
+            - type: "number"
+            - type: "null"
+        createdBy:
+          const: "user"
+        createdAt:
+          type: "number"
+        updatedAt:
+          type: "number"
+      required:
+        - "id"
+        - "sessionId"
+        - "name"
+        - "content"
+        - "spec"
+        - "enabled"
+        - "missedPolicy"
+        - "graceMinutes"
+        - "nextRunAt"
+        - "spreadMs"
+        - "lastRunAt"
+        - "costAckAt"
+        - "createdBy"
+        - "createdAt"
+        - "updatedAt"
     SendMessageRequest:
       type: "object"
       properties:

@@ -45,6 +45,7 @@ fn drafting(agents: &[Value], supervisor: &str, goal: &str) -> PlanInput {
         workspace: "/w".into(),
         supervisor_id: supervisor.into(),
         goal: goal.into(),
+        said_by: None,
         attachments: vec![],
         memories: vec![],
         agents: agents.to_vec(),
