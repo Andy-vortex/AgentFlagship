@@ -470,6 +470,8 @@ pub(crate) async fn run_http_shutdown_with<StopChildren, StopChildrenFut, CloseH
 {
     state.orchestrator.shut_down();
     state.code_index.cancel();
+    // A scheduled message being handed over right now gets there completely; no other one begins.
+    crate::schedule::tick::finish(state, crate::schedule::tick::FINISH_WAIT).await;
     let lifecycles = observe_lifecycle(state, &budget, "shut_down", orchestrator::control::shut_down_with_budget(state, budget)).await;
 
     state.hub.close_all();
@@ -610,6 +612,37 @@ mod tests {
         let mut met = met.lock().unwrap().clone();
         met.sort_unstable();
         assert_eq!(met, [("children", true), ("http", true)]);
+        exit_confirm::clear_for_test(&state);
+    }
+
+    /// What a member streams until he is stopped is in the file when the kernel ends, not only what the
+    /// delayed write (300 ms) got to.
+    #[tokio::test]
+    async fn usage_streamed_until_the_members_stop_is_written_before_the_kernel_ends() {
+        let (dir, state) = make_state("shutdown-usage");
+        let before = state.quotas.record_stream_delta("claude", "streamed before", None);
+        let last = std::sync::atomic::AtomicU64::new(0);
+        let (members, last_words) = (&state, &last);
+        let saved = || {
+            let text = std::fs::read(dir.join("quota-usage.json")).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&text).unwrap()["claude"]["usedTokens"].as_u64().unwrap()
+        };
+        let mut at_the_end = None;
+        let end = &mut at_the_end;
+        run_http_shutdown_with(
+            &state,
+            ShutdownBudget::start(),
+            || {},
+            |_| async move {
+                last_words.store(members.quotas.record_stream_delta("claude", "his last words", None), Ordering::SeqCst);
+            },
+            |_| async {},
+            |_| async { *end = Some((members.quotas.writers(), saved())) },
+        )
+        .await;
+        let (writers, used) = at_the_end.unwrap();
+        assert!(writers.iter().any(|w| w != "quota-persist"), "only the delayed write: {writers:?}");
+        assert_eq!(used, before + last.load(Ordering::SeqCst));
         exit_confirm::clear_for_test(&state);
     }
 

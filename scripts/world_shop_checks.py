@@ -1,7 +1,7 @@
 """The shop of the small world, checked in a real page for scripts/verify-world-browser.py (block SW-G-R): money first.
 
 check_shop_money(browser, url, tmp, out) opens one page on the fixture kernel, with the fake world kernel of
-scripts/ui-screenshots-world.mts (the built-in catalog of 176 items, sample sets and seasons, a fixed day) answering /api/world.
+scripts/ui-screenshots-world.mts (the built-in catalog, sample sets and seasons, a fixed day) answering /api/world.
 Every purchase the page sends is recorded, and one can be held back to look at the time in between. It checks:
   - a key held for two seconds (Enter, Space; said to repeat or not) buys nothing or one thing, and is charged once;
   - the focus never goes by itself to a button that spends, however the question or a lost answer comes up; Enter and Space
@@ -884,12 +884,13 @@ def camera_moves(s):
     comes_to(lambda c: c == home, 'after a click the camera does not come back when the shop closes')
 
     # A click while it glides holds it up, and it goes on to where it was going.
-    # The page draws only when told to: a frame moves a glide by an eighth of its way at most (CameraRig.tsx: 0.1 s of 0.8 s), so
-    # after two it is on its way, on any machine.
-    page.evaluate('() => window.__hold()')
+    # The page draws only when told to: the first frame moves a glide by an eighth of its way at most (CameraRig.tsx: 0.1 s of
+    # 0.8 s; from then on it goes by the clock), so after that one it is on its way, on any machine. A frame asked for before the
+    # hold still comes by itself: it is let by before the press.
+    page.evaluate('async () => { window.__hold(); await window.__step(1); }')
     s.tid('office3d-zone-board').evaluate("""async (button) => { button.click();
       for (let n = 0; n < 20; n++) await new Promise((r) => setTimeout(r)); }""")  # what React has to do for it is done
-    page.evaluate('() => window.__step(2)')
+    page.evaluate('() => window.__step(1)')
     page.mouse.move(*empty)
     page.mouse.down()
     page.evaluate('() => window.__step(2)')
@@ -1163,15 +1164,18 @@ def finding(s, out):
 
 
 # The office has a plan for every half minute; a page with this stays in the one it opened in (at noon, `fixed_day`): whoever is
-# on the way arrives, and nobody sets out again, however long the machine takes. Timers run on until `__timers.hold()` (below). And the picture quality stays the
-# one it opened with (the switch for that, logic/demoTeam.ts): at the lowest step, which a slow machine gets to within a minute or
-# so, pets lie in their baskets, and the one that the camera had just gone to would be home at once.
+# on the way arrives, and nobody sets out again, however long the machine takes. Timers run on until `__timers.hold()` (below), and
+# the camera goes by neither of the two: its clock is that of the pictures (performance.now), which nobody holds, so it is on its
+# way while the timers are held. And the picture quality stays the one it opened with (the switch for that, logic/demoTeam.ts): at
+# the lowest step, which a slow machine gets to within a minute or so, pets lie in their baskets, and the one that the camera had
+# just gone to would be home at once.
 SAME_HALF_MINUTE = """(() => { window.__AO_OFFICE3D_BENCH__ = true; const Ours = Date, last = Ours.now() + 29000;
   window.Date = class extends Ours { constructor(...a) { if (a.length) super(...a); else super(window.Date.now()); }
     static now() { return Math.min(Ours.now(), last); } }; })();"""
 
 # The timers of the page (setTimeout), by its clock instead of the machine's: from hold() on no time passes for those set from then
-# on, but what pass(ms) lets pass, and pass() is over when ten pictures later whatever they did is on the page. go(): the machine's again.
+# on, but what pass(ms) lets pass, and pass() is over when whatever they did is on the page: a sixth of a second later (ten pictures
+# of a quick machine), and three pictures at least. go(): the machine's again.
 HELD_TIMERS = """(() => {
   const set = window.setTimeout.bind(window), clear = window.clearTimeout.bind(window), left = new Map();
   let held = false, now = 0, next = 1e9;
@@ -1193,7 +1197,8 @@ HELD_TIMERS = """(() => {
         fire(id);
       }
       now = end;
-      for (let n = 0; n < 10; n++) await new Promise((done) => requestAnimationFrame(done));
+      const from = performance.now();
+      for (let n = 0; n < 3 || performance.now() - from < 160; n++) await new Promise((done) => requestAnimationFrame(done));
     },
     go: () => { held = false; for (const [id, t] of left) t.real = set(() => fire(id), t.due - now); },
     real: { set, clear },
@@ -1204,8 +1209,9 @@ HELD_TIMERS = """(() => {
 # tenth of a second before and after, so whoever changes the one has to change the other.
 WORDS_STAY = 2600
 
-# The words over the pet's head are measured by the page itself, in the moment they are put there: this is set up before anything is pressed. __words: how big they are and what is said for a
-# screen reader at that moment; null once it was said and is gone again and no such words were over the pet, or nothing came.
+# The words over the pet's head are measured by the page itself, in the moment they are put there: this is set up before anything is
+# pressed. __words: how big they are and what is said for a screen reader at that moment; null once it was said and is gone again and
+# no such words were over the pet, or nothing came.
 WATCH_WORDS = """() => { window.__words = new Promise((done) => {
   const view = document.querySelector('[data-testid=office3d]');
   let told = false;
@@ -1231,16 +1237,18 @@ WORDS_THERE = """() => { const at = (name) => document.querySelector(`[data-test
 # Where the pet is once it and the camera stand still: its name is over it as long as its key has the focus. With the size of the
 # words: all that they and the pet below them cover, with the shop and the view at the same moment. A pet is not in the page
 # itself: a corgi is less than 0.8 long and 0.6 high, and so far off a unit is as many pixels. null: it never stood in the picture.
+# Still is half a second in the same place (thirty pictures of a quick machine), and five pictures at least: a picture moves a pet by
+# a tenth of a second at most, so that is half a second of its own time too.
 PET_STANDS = """(words) => new Promise((done) => {
   const view = document.querySelector('[data-testid=office3d]'), until = performance.now() + 20000;
   view.querySelector('[data-testid=office3d-pet-key]').focus({ preventScroll: true });
-  let was = '', same = 0;
+  let was = '', same = 0, since = 0;
   const box = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
   const look = () => {
     const tag = view.querySelector('[data-testid=office3d-pet-tag]'), at = tag && tag.style.visibility !== 'hidden' ? tag.style.transform : '';
-    same = at && at === was ? same + 1 : 0;
+    if (!at || at !== was) { same = 0; since = performance.now(); } else same++;
     was = at;
-    if (same < 30) return performance.now() > until ? done(null) : requestAnimationFrame(look);
+    if (same < 5 || performance.now() - since < 500) return performance.now() > until ? done(null) : requestAnimationFrame(look);
     const t = tag.getBoundingClientRect(), middle = (t.left + t.right) / 2;
     const unit = view.querySelector('canvas').clientHeight / (2 * Number(view.dataset.cameraDistance) * Math.tan(Math.PI / 12));
     const half = Math.max(t.width / 2, (words?.width ?? 0) / 2, 0.4 * unit);

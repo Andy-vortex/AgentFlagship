@@ -1,8 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useThree } from '@react-three/fiber';
 import type * as THREE from 'three';
 import { lightingPreset, mixHex, type LightingTheme, type LightState } from '../logic/lighting.ts';
 import type { RoomPlan } from '../logic/layout.ts';
+import { countLights } from './lightCount.ts';
+import { letGoOfPrograms } from './materials.ts';
 
 /**
  * The sun comes from the front, a little from the right (seen from the default camera), so both walls
@@ -28,6 +30,9 @@ export function Lights({ light, shadowMapSize, plan, theme = 'light', lampColor 
   const preset = lightingPreset(theme);
   const sun = useRef<THREE.DirectionalLight>(null);
   const invalidate = useThree(s => s.invalidate);
+  const gl = useThree(s => s.gl);
+  const scene = useThree(s => s.scene);
+  const camera = useThree(s => s.camera);
   const el = light.sun.elevation;
   const position: [number, number, number] = [
     SUN_DISTANCE * Math.sin(SUN_AZIMUTH) * Math.cos(el),
@@ -53,6 +58,12 @@ export function Lights({ light, shadowMapSize, plan, theme = 'light', lampColor 
     s.shadow.camera.updateProjectionMatrix();
     invalidate();
   }, [shadowMapSize, casts, reach, invalidate]);
+
+  // Before the next frame is drawn, whenever the number of lights or of shadows is another one.
+  useLayoutEffect(() => {
+    letGoOfPrograms();
+    countLights(gl, scene, camera);
+  }, [gl, scene, camera, casts, plan.lamps.length]);
 
   return (
     <>

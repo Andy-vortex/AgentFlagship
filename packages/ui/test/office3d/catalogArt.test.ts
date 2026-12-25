@@ -35,6 +35,10 @@ test('catalog 2027.2: every item has art, the 6 room expansions too: the office 
   assert.equal(CATALOG.items.filter(i => i.category === 'furniture' && !isPlaceholder(i)).length, CATALOG_COUNTS.furniture);
 });
 
+test('a piece of clothing has one name: the catalog\'s, in the appearance registry too', () => {
+  for (const item of CATALOG.items.filter(i => i.category === 'apparel')) assert.equal(APPEARANCE_REGISTRY[item.assetKey]?.label, item.name, item.id);
+});
+
 test('furniture keys map to the licensed models (never the desk set), by the catalog naming', () => {
   assert.equal(furnitureModelOf('furniture.coat-rack-standing.default'), FURNITURE_MODELS.coatRackStanding);
   assert.equal(furnitureModelOf('furniture.plant-small-2.default'), FURNITURE_MODELS.plantSmall2);
@@ -42,7 +46,7 @@ test('furniture keys map to the licensed models (never the desk set), by the cat
   assert.equal(furnitureModelOf('furniture.computer-screen.default'), null);
   assert.equal(furnitureModelOf('furniture.toString.default'), null);
   assert.equal(furnitureModelOf(null), null);
-  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 67);
+  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 80);
   for (const model of Object.values(FURNITURE_BY_ASSET_KEY)) assert.ok(isMadeModel(model) !== isAllowedModelPath(model), model);
   assert.equal(furnitureScale(FURNITURE_MODELS.plantSmall2), 2.6);
   assert.equal(furnitureScale(FURNITURE_MODELS.kitchenBar), 1);

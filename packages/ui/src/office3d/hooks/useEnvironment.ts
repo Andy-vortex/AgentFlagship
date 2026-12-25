@@ -1,5 +1,6 @@
 // Things the view reads from the page: whether it can be seen, reduced motion, and the local clock.
 import { useEffect, useState, type RefObject } from 'react';
+import { BENCH_CHANGE_EVENT, benchOverride } from '../logic/demoTeam.ts';
 import { clockOverride, localMinutes } from '../logic/lighting.ts';
 
 /** True while the element is on screen, has a size, and the window is not hidden. */
@@ -52,8 +53,14 @@ function readMinutes(): number {
 export function useLocalMinutes(): number {
   const [minutes, setMinutes] = useState(readMinutes);
   useEffect(() => {
-    const id = window.setInterval(() => setMinutes(readMinutes()), 30_000);
-    return () => window.clearInterval(id);
+    const read = () => setMinutes(readMinutes());
+    const id = window.setInterval(read, 30_000);
+    // Benchmark mode only: the driver has set another time and does not wait for the next look at the clock.
+    if (benchOverride(window)) window.addEventListener(BENCH_CHANGE_EVENT, read);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener(BENCH_CHANGE_EVENT, read);
+    };
   }, []);
   return minutes;
 }

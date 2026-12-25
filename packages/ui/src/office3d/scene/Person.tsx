@@ -7,7 +7,10 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { Accessories } from './Accessories';
 import { keepHeld, type HeldItem } from './dress';
+import { lightMaterial, litMaterial, setLight, setSurface, whiteCorners } from './materials.ts';
 import { useLoadedModel } from './Model';
+import { OnePerson } from './onePerson.ts';
+import { OneThing, useDisposed } from './OneThing';
 import {
   CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
   type ClipName, type Emote, type MotionState,
@@ -36,8 +39,30 @@ interface PersonProps {
 /** The folder of a hand-over: held at the right hand, in front of the body, at hip height (block WU6). */
 const FOLDER_AT: [number, number, number] = [0.14, 0.3, 0.1];
 const FOLDER_COLOR = '#f2b84b';
-/** One white point: with a picture on it the ring is drawn by the same program as the shadow under the room (FloatShadow in Room.tsx). */
-const WHITE_POINT = new Uint8Array([255, 255, 255, 255]);
+function Folder({ id }: { id: string }) {
+  const geometry = useMemo(() => whiteCorners(new THREE.BoxGeometry(0.13, 0.17, 0.02)), []);
+  const material = useMemo(() => {
+    const m = litMaterial({ roughness: 0.8 });
+    setSurface(m, { color: FOLDER_COLOR });
+    return m;
+  }, []);
+  useDisposed(geometry);
+  useDisposed(material);
+  return <OneThing geometry={geometry} material={material} position={FOLDER_AT} rotation={[0, 0, 0.15]} name={'folder:' + id} />;
+}
+
+/** The ring on the floor around whoever is selected, `y` above their own zero. */
+function SelectionRing({ y }: { y: number }) {
+  const geometry = useMemo(() => whiteCorners(new THREE.RingGeometry(0.3, 0.36, 48)), []);
+  const material = useMemo(() => {
+    const m = lightMaterial('over');
+    setLight(m, { color: '#0284c7', opacity: 0.55 });
+    return m;
+  }, []);
+  useDisposed(geometry);
+  useDisposed(material);
+  return <mesh geometry={geometry} material={material} rotation={[-Math.PI / 2, 0, 0]} position={[0, y, 0]} />;
+}
 
 export function Person({ id, model, spot, working, carrying = false, selected, onPick }: PersonProps) {
   const runtime = useSceneRuntime();
@@ -63,7 +88,7 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
       if (clip) actions.set(name, mixer.clipAction(clip));
     }
     const bone = (name: string) => skeletons[0]?.bones.find(b => b.name === name) ?? null;
-    return { holder, mixer, actions, skeletons, arms: new TypingArms(bone('arm-left'), bone('arm-right')), holding: new HoldingArm(bone('arm-right')) };
+    return { holder, mixer, actions, skeletons, one: OnePerson.of(root), arms: new TypingArms(bone('arm-left'), bone('arm-right')), holding: new HoldingArm(bone('arm-right')) };
   }, [loaded]);
 
   /** What the person has in the right hand (look slot `hand`), set by Accessories. */
@@ -139,6 +164,7 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
       // The clone shares geometry and materials with the cached model (the cache frees those), but its
       // skeleton is its own: free the bone texture it uploaded.
       for (const skeleton of rig.skeletons) skeleton.dispose();
+      rig.one?.dispose();
     };
     // play reads rig; re-run only when the rig changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -224,6 +250,8 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
       keepHeld(item, rig.holding, g, target, { walking: !!s.walk, gesturing: !!e.action, grip: grip.current });
     }
     runtime.setMoving('grip:' + id, !!item && !e.action && grip.current < 1);
+    // Body, head, hat and cup are drawn as one mesh, as they are now.
+    rig.one?.update(g);
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
@@ -236,20 +264,8 @@ export function Person({ id, model, spot, working, carrying = false, selected, o
     <group ref={group} name={'person:' + id}>
       {rig && <primitive object={rig.holder} />}
       {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} onHold={hold} />}
-      {carrying && (
-        <mesh position={FOLDER_AT} rotation={[0, 0, 0.15]} castShadow={false} receiveShadow={false} name={'folder:' + id}>
-          <boxGeometry args={[0.13, 0.17, 0.02]} />
-          <meshStandardMaterial color={FOLDER_COLOR} roughness={0.8} />
-        </mesh>
-      )}
-      {selected && (
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, spot.pose === 'sit' ? 0.012 - SEAT_Y : 0.012, 0]} receiveShadow={false}>
-          <ringGeometry args={[0.3, 0.36, 48]} />
-          <meshBasicMaterial color="#0284c7" transparent opacity={0.55} depthWrite={false}>
-            <dataTexture attach="map" args={[WHITE_POINT, 1, 1]} needsUpdate />
-          </meshBasicMaterial>
-        </mesh>
-      )}
+      {carrying && <Folder id={id} />}
+      {selected && <SelectionRing y={spot.pose === 'sit' ? 0.012 - SEAT_Y : 0.012} />}
       {/*
         Hit zone for picking and hover. Not drawn (no draw call, nothing uploaded): three's raycaster and
         React Three Fiber's events test meshes whether visible or not, so picking is unchanged.

@@ -38,6 +38,10 @@
 // everywhere like the other worst cases. Its own cap on triangles (`crowded` in the budget file); every other cap is
 // the one of the other scenes.
 //
+// And with that office left open: from noon to night and back, down to the simplest picture and up to the best again, then
+// twenty times round all of it. In every one of those states the counts are under the same caps and no shader program of
+// another state is still held; back at noon in the best picture they are exactly those of before. (`worst.switching`)
+//
 // Coming closer takes thousands of frames, and CI's software renderer needs over 100 ms for one with all its pixels.
 // So the name tags' frosted glass is off, and while coming closer no pixels are filled; every frame is still drawn
 // and counted (office3d-perf-lib.mjs, cheapPicture). Pictures are taken with both on. Every scene prints when it
@@ -69,7 +73,7 @@ import { BADGE_SHAPES, badgeLook } from '../packages/ui/src/org/badgeShapes.ts';
 import { createFixtureOrgSnapshot } from '../packages/ui/src/org/fixture.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
-import { RESOURCE_KEYS, STEADY_RULE, cheapPicture, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
+import { RESOURCE_KEYS, STEADY_RULE, SWITCH_ROUNDS, cheapPicture, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const requireFromUi = createRequire(path.join(root, 'packages', 'ui', 'package.json'));
@@ -419,6 +423,8 @@ const allMixed = turn => TEAM_IDS.map((agentId, i) => ({ agentId, equipment: Obj
  */
 async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pets = [] } = {}) {
   const catalog = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
+  // Collected over a whole year: the seasonal pieces stand there too, whatever the date of this run.
+  for (const item of catalog.items) delete item.availability;
   const world = createFixtureWorld({ agents: TEAM_IDS, catalog, milestones: true });
   world.paySalaries('run-perf', Array.from({ length: facilities ? 3000 : 1000 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
   const pieces = catalog.items.filter(i => i.category === 'furniture');
@@ -460,6 +466,9 @@ async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pe
     if (at) placed.push({ placement: { ownedId: await buy(item.id, 400 + n), col: at.col, row: at.row, turns: 0 }, footprint: item.footprint, item });
   }
   if (placed.length < wanted) throw new Error(`only ${placed.length} pieces fit at level ${level}`);
+  // At its fullest the office has every kind of piece, those of a time of the year too: no other scene has them beside all the rest.
+  const absent = wanted ? pieces.filter(i => !placed.some(p => p.item.id === i.id)).map(i => i.id) : [];
+  if (absent.length) throw new Error(`the fullest office is without ${absent.join(', ')}`);
   // Everything else the company can own at once: the facilities, and the pets asked for.
   if (facilities) for (const [i, id] of ['room.rooftop', 'room.lobby', 'room.executive', ...facilities, ...pets].entries()) await buy(id, 700 + i);
   const equipment = new Map(looks.map(l => [l.agentId, Object.fromEntries(Object.entries(l.equipment).map(([slot, assetKey]) => [slot, { ownedId: `own_${slot}`, itemId: `perf.${slot}`, assetKey }]))]));
@@ -717,6 +726,40 @@ try {
     await cdp.send('Target.closeTarget', { targetId: p.targetId });
   }
 
+  // ── The same office left open while the day goes by and the picture gets simpler and better again ──
+  {
+    const crowded = await furnishedWorld(6, allIn({ ...worst.heaviest.near, ...HEAVY_GEAR }), {
+      pieces: 80, facilities: new Set(FACILITY_IDS), pets: HEAVY_PETS.map(p => p.key.replace(/\.default$/, '')),
+    });
+    const p = await openPage(cdp, kernel, `${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_QUALITY__=0;window.__AO_OFFICE3D_BENCH__=true;`
+      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`, { world: crowded, org: everybodyPlaced().org });
+    await clickTab(p, '3d');
+    await steady(p, TEAM, 'the office that stays open');
+    /** Another time of day or another picture for the open view; resolves after two drawn frames. */
+    const turn = ({ clock = CLOCK, quality = 0 }) => p.evaluate(`new Promise(done => {
+      window.__AO_OFFICE3D_CLOCK__ = ${clock}; window.__AO_OFFICE3D_QUALITY__ = ${quality};
+      window.dispatchEvent(new Event(${JSON.stringify(BENCH_CHANGE_EVENT)}));
+      requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+    })`);
+    const NIGHT = { clock: 1380 }, SIMPLEST = { quality: 3 }, FIRST = {};
+    worst.switching = [];
+    const look = async (state, to) => {
+      await turn(to);
+      const at = await steady(p, TEAM, `switching: ${state}`);
+      worst.switching.push({ state, values: measuredValues(at.frame, at.gpu), counts: await resources(p, at.frame) });
+    };
+    await look('noon', FIRST);
+    await look('night', NIGHT);
+    await picture(p, 'office3d-switched-night.png');
+    await look('noon again', FIRST);
+    await look('simplest picture', SIMPLEST);
+    await look('best picture again', FIRST);
+    await scene(`${SWITCH_ROUNDS} times round`, async () => { for (let i = 0; i < SWITCH_ROUNDS; i++) for (const to of [NIGHT, FIRST, SIMPLEST, FIRST]) await turn(to); });
+    await look(`after ${SWITCH_ROUNDS} times round`, FIRST);
+    donePage('switching', p);
+    await cdp.send('Target.closeTarget', { targetId: p.targetId });
+  }
+
   // ── Resource baseline 3: 30 new outfits for everybody, 30 new decors, then back to the first ──
   await put(allMixed(0), HEAVY_DECOR);
   await openLevel(0);
@@ -762,6 +805,7 @@ try {
     const v = c.values;
     console.log(`    ${c.name.padEnd(56)}${pad(v.mainCalls, 5)}${pad(v.mainTriangles, 8)}${pad(v.geometries, 5)}${pad(v.textures, 4)}${pad(v.programs, 4)}${pad(v.textureBytes, 10)}${c.at ? '  most triangles: ' + c.at.mainTriangles : ''}${mark(c.name, 'WRONG')}`);
   }
+  for (const s of worst.switching) console.log(`  switching, ${s.state}: ${fmt(s.counts)}${mark(`switching: ${s.state}`, 'WRONG')}`);
   for (const c of worst.changes) console.log(`  resource baseline (tolerance 0), ${c.turns} ${c.what}: ${fmt(c.before)}; after: ${fmt(c.after)}${mark(`baseline after ${c.turns} ${c.what}`, 'DIFFERS')}`);
   if (failures.length) {
     console.error('office3d perf: FAIL\n  ' + failures.join('\n  '));

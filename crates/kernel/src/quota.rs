@@ -219,6 +219,20 @@ struct Inner {
     timer: AtomicBool,
     /// One write at a time.
     writing: Mutex<()>,
+    /// The last write failed, and that was logged.
+    failing: AtomicBool,
+    #[cfg(test)]
+    seen: Seen,
+}
+
+/// What the tests see of the writes.
+#[cfg(test)]
+#[derive(Default)]
+struct Seen {
+    /// The threads that write later.
+    planned: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// The name of the thread of each write, once the file is there.
+    writers: Mutex<Vec<String>>,
 }
 
 impl Inner {
@@ -226,7 +240,9 @@ impl Inner {
         self.records.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// `flushPersistence`: records with any usage, in the TypeScript format.
+    /// `flushPersistence`: records with any usage, in the TypeScript format. What could not be written stays
+    /// `pending` for the next write, planned or not (the last one is `usage::flush_on_exit`); nothing is
+    /// planned for it alone. The log says so once, until a write succeeds again.
     fn write(&self) {
         if !self.persist {
             return;
@@ -259,9 +275,21 @@ impl Inner {
         temp.push(format!(".{}.tmp", util::hex(&util::random_bytes::<6>())));
         let temp = PathBuf::from(temp);
         let result = crate::fsutil::write_new_private_file(&temp, text.as_bytes()).and_then(|_| std::fs::rename(&temp, &self.path));
-        if result.is_err() {
+        if let Err(error) = &result {
             let _ = std::fs::remove_file(&temp);
+            self.pending.store(true, Ordering::SeqCst);
+            if !self.failing.swap(true, Ordering::SeqCst) {
+                let fields = json!({ "path": self.path.to_string_lossy(), "error": error.to_string() });
+                crate::logging::warn("QUOTA", "用量没有写入文件，下次写入时会一并补上", fields);
+            }
+        } else {
+            self.failing.store(false, Ordering::SeqCst);
         }
+        #[cfg(test)]
+        self.seen.writers.lock().unwrap().push(match result {
+            Ok(()) => std::thread::current().name().unwrap_or_default().to_string(),
+            Err(error) => format!("not written: {error}"),
+        });
     }
 }
 
@@ -320,6 +348,9 @@ impl Tracker {
                 pending: AtomicBool::new(false),
                 timer: AtomicBool::new(false),
                 writing: Mutex::new(()),
+                failing: AtomicBool::new(false),
+                #[cfg(test)]
+                seen: Seen::default(),
             }),
         }
     }
@@ -596,10 +627,29 @@ impl Tracker {
                 inner.write();
             }
         });
-        if spawned.is_err() {
-            self.inner.timer.store(false, Ordering::SeqCst);
-            self.inner.write();
+        match spawned {
+            #[cfg(test)]
+            Ok(thread) => self.inner.seen.planned.lock().unwrap().push(thread),
+            #[cfg(not(test))]
+            Ok(_) => {}
+            Err(_) => {
+                self.inner.timer.store(false, Ordering::SeqCst);
+                self.inner.write();
+            }
         }
+    }
+
+    /// Waits until every write planned so far is done; how many were planned.
+    #[cfg(test)]
+    fn planned_writes_done(&self) -> usize {
+        let planned = std::mem::take(&mut *self.inner.seen.planned.lock().unwrap());
+        planned.into_iter().map(|thread| thread.join().unwrap()).count()
+    }
+
+    /// The names of the threads that wrote the file.
+    #[cfg(test)]
+    pub(crate) fn writers(&self) -> Vec<String> {
+        self.inner.seen.writers.lock().unwrap().clone()
     }
 }
 
@@ -785,8 +835,10 @@ mod tests {
         assert!(!tracker.ingest_pty_chunk("codex", "  \x1b[0m "));
         assert!(tracker.ingest_pty_chunk("codex", "the model is ready"), "an estimate still counts");
         assert_eq!(tracker.quota("codex").unwrap()["modelId"], "stub-codex-9", "'is' is not a model");
-        // Streamed usage is written after the delay, not at once.
-        std::thread::sleep(Duration::from_millis(800));
+        // Streamed usage is written after the delay, not at once: never by the thread that streams.
+        assert!(tracker.planned_writes_done() > 0, "no write was planned");
+        let writers = tracker.writers();
+        assert!(!writers.is_empty() && writers.iter().all(|w| w == "quota-persist"), "{writers:?}");
         assert_eq!(saved(&dir)["codex"]["source"], "pty-parsed");
         assert_eq!(saved(&dir)["codex"]["modelId"], "stub-codex-9");
     }
@@ -827,13 +879,50 @@ mod tests {
         mcp.reconcile("codex", "o4", Some(1), Some(1), 0);
         mcp.ingest_pty_chunk("codex", "tokens used 999999");
         mcp.flush();
-        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!((mcp.planned_writes_done(), mcp.writers()), (0, vec![]), "no write now and none later");
         assert_eq!(std::fs::read_to_string(dir.join("quota-usage.json")).unwrap(), original);
         assert!(mcp.quota("codex").unwrap()["usedTokens"].as_u64().unwrap() >= 999_999, "figures stay in memory");
 
         let empty = util::test_dir("quota-read-only-empty");
         Tracker::read_only(&empty).record_prompt("claude", "hello", None);
         assert!(!empty.join("quota-usage.json").exists());
+    }
+
+    /// A write that fails is logged once and made up for by the next one, whoever does that.
+    #[test]
+    fn usage_that_could_not_be_written_is_logged_and_written_next_time() {
+        let dir = util::test_dir("quota-fails");
+        let file = dir.join("quota-usage.json");
+        let tracker = Tracker::load(&dir);
+        let pending = || tracker.inner.pending.load(Ordering::SeqCst);
+        // Nothing can take the place of a folder that is not empty.
+        let block = || std::fs::create_dir_all(file.join("in the way")).unwrap();
+        crate::logging::taken_for_test();
+        let mut used = 0;
+        for next in ["flush", "planned"] {
+            block();
+            used += tracker.record_prompt("codex", "a prompt that was paid for", Some("o3"));
+            assert!(pending(), "it waits for the next write");
+            used += tracker.record_prompt("codex", "and another", None);
+            let logged = crate::logging::taken_for_test();
+            assert_eq!(logged.len(), 1, "once: {logged:?}");
+            assert_eq!((&logged[0]["level"], &logged[0]["component"]), (&json!("WARN"), &json!("QUOTA")));
+            assert_eq!(logged[0]["fields"]["path"], json!(file.to_string_lossy()));
+            assert!(!logged[0]["fields"]["error"].as_str().unwrap().is_empty());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary files left behind");
+            assert_eq!(tracker.planned_writes_done(), 0, "nothing is planned for it alone");
+            std::fs::remove_dir_all(&file).unwrap();
+            if next == "flush" {
+                tracker.flush();
+            } else {
+                used += tracker.record_stream_delta("codex", "streamed", None);
+                assert_eq!(tracker.planned_writes_done(), 1);
+            }
+            assert_eq!(saved(&dir)["codex"]["usedTokens"], json!(used), "{next}");
+            assert!(!pending());
+            std::fs::remove_file(&file).unwrap();
+        }
+        assert!(crate::logging::taken_for_test().is_empty());
     }
 
     #[test]

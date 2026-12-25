@@ -114,10 +114,32 @@ impl AppState {
         Ok(agents)
     }
 
-    pub async fn broadcast_agents(&self) -> ApiResult<()> {
-        let agents = self.agents(None).await?;
+    /// Tells everybody the members (`AGENTS_UPDATED`), as [`AppState::agents`] has them. One at a time, from
+    /// before they are read until they are told: read by two tasks at once, the older list could be told
+    /// last, and a member would be shown at work after he has finished until something else is told.
+    ///
+    /// Whoever comes in between waits, none is dropped. How long is up to the database: each one reads it once
+    /// ([`AppState::announce_agents_of`] twice), after what was asked of it before. A read waits for no other
+    /// process (WAL); a write asked for earlier may, up to 5 s each time (`busy_timeout`). `Db::call` itself
+    /// has no limit.
+    pub async fn announce_agents(&self, supervisor: Option<String>) -> ApiResult<Vec<Value>> {
+        let _turn = self.hub.announcing.lock().await;
+        self.tell_agents(supervisor).await
+    }
+
+    /// [`AppState::announce_agents`] with whoever leads the session when its turn has come.
+    pub async fn announce_agents_of(&self, session_id: &str) -> ApiResult<Vec<Value>> {
+        let _turn = self.hub.announcing.lock().await;
+        let sid = session_id.to_string();
+        let session = self.db.call(move |conn| repo::get_session(conn, &sid)).await?;
+        self.tell_agents(session.and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string))).await
+    }
+
+    /// Only for the holder of `Hub::announcing`.
+    async fn tell_agents(&self, supervisor: Option<String>) -> ApiResult<Vec<Value>> {
+        let agents = self.agents(supervisor).await?;
         self.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": self.cli_store() }));
-        Ok(())
+        Ok(agents)
     }
 }
 
@@ -141,8 +163,12 @@ struct Client {
 pub struct Hub {
     clients: Mutex<HashMap<u64, Client>>,
     next: AtomicU64,
+    /// Held while the members are read and told (`AppState::announce_agents`).
+    pub(crate) announcing: tokio::sync::Mutex<()>,
     /// Where `world::events` hears how many members are available (`watch_team`).
     team: Mutex<Option<mpsc::UnboundedSender<i64>>>,
+    /// Held while a scheduled task hands its message over; shutdown waits for it (`schedule::tick`).
+    pub posting: tokio::sync::Mutex<()>,
     #[cfg(test)]
     taps: Mutex<Vec<mpsc::UnboundedSender<Value>>>,
 }
@@ -401,6 +427,11 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "GET /api/routing-policy/dispatch-logs",
     "DELETE /api/routing-policy/dispatch-logs",
     "POST /api/routing-policy/simulate",
+    "GET /api/schedules/{id}",
+    "PATCH /api/schedules/{id}",
+    "DELETE /api/schedules/{id}",
+    "POST /api/schedules/{id}/run",
+    "GET /api/schedules/{id}/runs",
     "GET /api/sessions",
     "POST /api/sessions",
     "GET /api/sessions/{id}",
@@ -427,6 +458,8 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "GET /api/sessions/{id}/project-insights",
     "GET /api/sessions/{id}/recoveries",
     "POST /api/sessions/{id}/recoveries/{runId}",
+    "GET /api/sessions/{id}/schedules",
+    "POST /api/sessions/{id}/schedules",
     "POST /api/sessions/{id}/stop-all",
     "GET /api/sessions/{id}/timeline",
     "POST /api/sessions/{id}/uploads",
@@ -739,6 +772,174 @@ mod tests {
         })
     }
 
+    /// Polls `work` once: it gets as far as it can without the database's answer or another's turn.
+    async fn begin(work: std::pin::Pin<&mut impl Future>) {
+        let mut work = Some(work);
+        std::future::poll_fn(|cx| {
+            assert!(work.take().unwrap().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_members_are_read_and_told_in_one_turn() {
+        let data = crate::util::test_dir("server-announce");
+        let state = minimal_state(&data);
+        *state.cli_store.write().unwrap() = vec![json!({"id": "claude", "name": "claude", "displayName": "c", "installed": true})];
+        let mut told = state.hub.tap_for_test();
+        let mut progress = || {
+            let events: Vec<Value> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+            events.iter().map(|e| e["agents"][0]["progress"].as_i64().unwrap()).collect::<Vec<_>>()
+        };
+        let at = |progress| {
+            state.orchestrator.set_overlay("claude", Some(crate::orchestrator::Overlay { status: "PLANNING", progress, title: None }))
+        };
+        // Whoever waits for his turn has not read the members yet.
+        let turn = state.hub.announcing.lock().await;
+        at(20);
+        let mut waiting = Box::pin(state.announce_agents(None));
+        let mut of_session = Box::pin(state.announce_agents_of("sess_none"));
+        for _ in 0..5 {
+            begin(waiting.as_mut()).await;
+            begin(of_session.as_mut()).await;
+            state.db.call(|_| Ok(())).await.unwrap();
+        }
+        assert_eq!(progress(), [0i64; 0], "told out of turn");
+        at(25);
+        drop(turn);
+        let both = async { tokio::join!(waiting, of_session) };
+        let (one, other) = tokio::time::timeout(std::time::Duration::from_secs(60), both).await.expect("the turn does not come");
+        assert!(one.is_ok() && other.is_ok());
+        assert_eq!(progress(), [25, 25]);
+        // The turn lasts until they are told.
+        let (go, wait) = std::sync::mpsc::channel::<bool>();
+        let mut busy = Box::pin(state.db.call(move |_| Ok(wait.recv().unwrap())));
+        begin(busy.as_mut()).await;
+        let mut reading = Box::pin(state.announce_agents(None));
+        begin(reading.as_mut()).await;
+        assert!(state.hub.announcing.try_lock().is_err(), "another could be told in between");
+        go.send(true).unwrap();
+        assert!(busy.await.unwrap());
+        reading.await.unwrap();
+        assert!(state.hub.announcing.try_lock().is_ok());
+        assert_eq!(progress(), [25]);
+    }
+
+    /// While the database stands still everybody who announces waits his turn: none is lost, and one who
+    /// gives up lets the next one in.
+    #[tokio::test]
+    async fn announcements_wait_for_a_busy_database_and_none_is_lost() {
+        let data = crate::util::test_dir("server-announce-busy");
+        let state = minimal_state(&data);
+        let mut told = state.hub.tap_for_test();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let mut busy = Box::pin(state.db.call(move |_| {
+            wait.recv().unwrap();
+            Ok(())
+        }));
+        begin(busy.as_mut()).await;
+        let mut gives_up = Box::pin(state.announce_agents(None));
+        let mut others: Vec<_> = (0..4).map(|_| Box::pin(state.announce_agents(None))).collect();
+        let mut of_session = Box::pin(state.announce_agents_of("sess_none"));
+        begin(gives_up.as_mut()).await;
+        for other in &mut others {
+            begin(other.as_mut()).await;
+        }
+        begin(of_session.as_mut()).await;
+        assert!(told.try_recv().is_err(), "nothing is known yet");
+        drop(gives_up);
+        go.send(()).unwrap();
+        busy.await.unwrap();
+        // Only against a test that hangs: an announcement within another would wait for itself.
+        let all = async { (futures_util::future::join_all(others).await, of_session.await) };
+        let (others, of_session) = tokio::time::timeout(std::time::Duration::from_secs(60), all).await.expect("they wait for each other");
+        assert!(others.iter().all(|o| o.is_ok()) && of_session.is_ok());
+        let events: Vec<Value> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+        assert_eq!(events.iter().map(|e| e["type"].as_str().unwrap()).collect::<Vec<_>>(), ["AGENTS_UPDATED"; 5]);
+    }
+
+    /// The product code of this crate, without comments: `(file, line, text)`. Test files, and what follows a
+    /// file's `#[cfg(test)] mod … {`, are left out.
+    fn product_lines() -> Vec<(String, usize, String)> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut found, mut folders) = (Vec::new(), vec![src.clone()]);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    if name != "tests" {
+                        folders.push(path);
+                    }
+                    continue;
+                }
+                if !name.ends_with(".rs") || name == "tests.rs" || name.ends_with("_tests.rs") {
+                    continue;
+                }
+                let file = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+                let text = std::fs::read_to_string(&path).unwrap();
+                let lines: Vec<&str> = text.lines().collect();
+                for (n, line) in lines.iter().enumerate() {
+                    let tests = |next: &&str| next.contains("mod ") && next.ends_with('{');
+                    if *line == "#[cfg(test)]" && lines.get(n + 1).is_some_and(tests) {
+                        break;
+                    }
+                    if !line.trim_start().starts_with("//") {
+                        found.push((file.clone(), n + 1, line.trim().to_string()));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// The members are told in one place, and only by the holder of the turn. The turn is taken in two
+    /// functions, and neither they nor what they call takes it again or waits for others who need it.
+    #[test]
+    fn the_members_are_told_in_one_place_only() {
+        let lines = product_lines();
+        assert!(lines.iter().map(|(file, ..)| file).collect::<std::collections::HashSet<_>>().len() > 100, "the source was found");
+        let with = |what: &str| -> Vec<String> {
+            lines.iter().filter(|(.., text)| text.contains(what)).map(|(file, _, text)| format!("{file}: {text}")).collect()
+        };
+        assert_eq!(
+            with("AGENTS_UPDATED"),
+            [
+                r#"server.rs: self.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": self.cli_store() }));"#,
+                r#"server.rs: if event["type"] == "AGENTS_UPDATED" {"#,
+            ],
+            "announce the members with `AppState::announce_agents`"
+        );
+        let turn = "server.rs: let _turn = self.hub.announcing.lock().await;";
+        assert_eq!(with("announcing"), [turn, turn, "server.rs: pub(crate) announcing: tokio::sync::Mutex<()>,"]);
+        assert_eq!(with("tell_agents(").len(), 3, "two callers and itself");
+        // From the start of a function to the next one.
+        let body = |start: &str| {
+            let of_server = || lines.iter().filter(|(file, ..)| file == "server.rs").map(|(.., text)| text.as_str());
+            assert_eq!(of_server().filter(|l| l.contains(start)).count(), 1, "{start}");
+            let rest = of_server().skip_while(|l| !l.contains(start)).skip(1);
+            rest.take_while(|l| !l.contains("fn ")).collect::<Vec<_>>().join("\n")
+        };
+        let held = [
+            "fn announce_agents(",
+            "fn announce_agents_of(",
+            "fn tell_agents(",
+            "fn agents(",
+            "fn cli_store(",
+            "fn broadcast(",
+            "fn tell_team(",
+        ];
+        for start in held {
+            let body = body(start);
+            assert!(!body.is_empty());
+            for again in ["announce", "agents_updated", ".told("] {
+                let found = body.lines().filter(|l| l.contains(again) && *l != "let _turn = self.hub.announcing.lock().await;").count();
+                assert_eq!(found, 0, "{start} runs while the turn is held, and has `{again}`");
+            }
+        }
+    }
+
     /// Every operation in CONTRACT_OPERATIONS must match a registered route handler in
     /// `routes::api` and never fall through to `unserved` (501 NOT_IMPLEMENTED).
     #[tokio::test]
@@ -803,6 +1004,7 @@ mod tests {
             ("world/routes.rs", include_str!("world/routes.rs")),
             ("local/routes.rs", include_str!("local/routes.rs")),
             ("org/routes.rs", include_str!("org/routes.rs")),
+            ("schedule/routes.rs", include_str!("schedule/routes.rs")),
             ("run_routes.rs", include_str!("run_routes.rs")),
             ("plan_routes.rs", include_str!("plan_routes.rs")),
             ("consent.rs", include_str!("consent.rs")),

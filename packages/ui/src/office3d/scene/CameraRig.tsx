@@ -83,14 +83,21 @@ export function defaultView(aspect: number, fovDeg: number, room: RoomSize): { t
 /** Smallest gap in CSS pixels kept between the room and the left edge of the view when a panel is open. */
 const EDGE_PX = 16;
 
+/** The most the first frame of a move counts for. */
+const FIRST_FRAME_SECONDS = 0.1;
+
 /** Less than this is no move: the controls reckon the place anew in each frame, which rounds it. One pixel of a drag is more. */
 const STILL = 1e-3;
 
 interface Tween {
   fromTarget: THREE.Vector3; toTarget: THREE.Vector3; fromPos: THREE.Vector3; toPos: THREE.Vector3; t: number;
   seconds: number;
+  /** Drawn at least once, so the time since the last frame is time this move has taken. */
+  underway: boolean;
   /** What the camera shows once the move is done. */
   focus: CameraFocus;
+  /** CameraReport.view of the view it was reckoned for. */
+  view: string;
 }
 
 /** What the camera shows after a move, for the view's `data-camera-*` attributes and tests. */
@@ -100,6 +107,11 @@ export interface CameraReport {
   x: number;
   z: number;
   distance: number;
+  /**
+   * The view this was reckoned for: its size and the height the toolbar covers, as in `1440x900+58`. After a resize it stays
+   * the old one until the camera has arrived for the new size, also when it then shows the same as before.
+   */
+  view: string;
 }
 
 interface CameraRigProps {
@@ -140,9 +152,11 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
   const inset = Math.max(0, Math.min(insetRight, size.width * 0.5));
   const top = Math.max(0, Math.min(insetTop, size.height * 0.5));
 
-  const tell = (controls: OrbitControls, focus: CameraFocus) => {
+  const viewNow = `${Math.round(size.width)}x${Math.round(size.height)}+${Math.round(top)}`;
+  const tell = (controls: OrbitControls, focus: CameraFocus, view = viewNow) => {
     report.current?.({
       focus,
+      view,
       x: Math.round(controls.target.x * 100) / 100,
       z: Math.round(controls.target.z * 100) / 100,
       distance: Math.round(camera.position.distanceTo(controls.target) * 100) / 100,
@@ -191,7 +205,7 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
       tell(controls, focus);
       return;
     }
-    tween.current = { fromTarget: controls.target.clone(), toTarget: target, fromPos: camera.position.clone(), toPos: pos, t: 0, seconds, focus };
+    tween.current = { fromTarget: controls.target.clone(), toTarget: target, fromPos: camera.position.clone(), toPos: pos, t: 0, seconds, underway: false, focus, view: viewNow };
     runtime.setMoving('camera', true);
     invalidate();
   };
@@ -231,7 +245,7 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
       dragging.current = false;
       if (before && before.target.distanceTo(controls.target) < STILL && before.position.distanceTo(camera.position) < STILL) {
         userMoved.current = before.moved;
-        tween.current ??= before.glide;
+        if (!tween.current && before.glide) tween.current = { ...before.glide, underway: false };
       } else tell(controls, 'free');
       invalidate();
     };
@@ -349,19 +363,23 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
     controls.enableDamping = !runtime.reducedMotion;
     const tw = tween.current;
     if (tw) {
-      tw.t = Math.min(1, tw.t + Math.min(delta, 0.1) / tw.seconds);
+      // By the clock, so a move ends in time however few frames there are; after a long gap (another tab, a machine that hung) it
+      // is simply there. Only its first frame counts for little: the view draws on demand, and the time since the frame before it
+      // may be the whole rest before the move.
+      tw.t = Math.min(1, tw.t + (tw.underway ? delta : Math.min(delta, FIRST_FRAME_SECONDS)) / tw.seconds);
+      tw.underway = true;
       const k = easeInOutCubic(tw.t);
       controls.target.lerpVectors(tw.fromTarget, tw.toTarget, k);
       camera.position.lerpVectors(tw.fromPos, tw.toPos, k);
       if (tw.t >= 1) {
         tween.current = null;
-        tell(controls, tw.focus);
+        tell(controls, tw.focus, tw.view);
       }
     }
     const changed = controls.update();
-    if (!tween.current && (changed || dragging.current)) {
+    if (!tw && (changed || dragging.current)) {
       // A drag (or the glide after it) never takes the room out of the picture: keep the target inside it
-      // and move the camera along by the same amount.
+      // and move the camera along by the same amount. Not where a move has just ended: that is where it was sent.
       const t = controls.target;
       const c = clampTarget(t, room);
       if (c.x !== t.x || c.y !== t.y || c.z !== t.z) {

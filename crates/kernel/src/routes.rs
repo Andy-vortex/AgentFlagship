@@ -29,6 +29,7 @@ pub fn api(router: Router<Shared>) -> Router<Shared> {
         crate::provider_routes::routes(crate::settings_routes::routes(router)),
     ))));
     let router = crate::org::routes::routes(crate::local::routes::routes(crate::world::routes::routes(router)));
+    let router = crate::schedule::routes::routes(router);
     crate::run_routes::routes(crate::plan_routes::routes(crate::consent::routes(router)))
         .route("/api/health", get(health))
         .route("/api/bootstrap", get(bootstrap))
@@ -141,10 +142,8 @@ async fn scan_agents(State(state): State<Shared>) -> ApiResult<Response> {
     *state.cli_store.write().unwrap_or_else(|p| p.into_inner()) = store;
     crate::quota::refresh_all(&state).await?;
     tokio::spawn(crate::relays::rescan(state.clone()));
-    let agents = state.agents(None).await?;
-    let cli_store = state.cli_store();
-    state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": cli_store }));
-    ok(json!({ "agents": agents, "cliStore": cli_store }))
+    let agents = state.announce_agents(None).await?;
+    ok(json!({ "agents": agents, "cliStore": state.cli_store() }))
 }
 
 async fn cli_store(State(state): State<Shared>) -> ApiResult<Response> {
@@ -272,8 +271,7 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
         .ok_or_else(ApiError::session_not_found)?;
     state.hub.broadcast(&json!({ "type": "SESSION_UPDATED", "session": updated }));
     if supervisor_changed {
-        let agents = state.agents(updated["supervisorAgentId"].as_str().map(str::to_string)).await?;
-        state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store() }));
+        state.announce_agents_of(updated["id"].as_str().unwrap_or_default()).await?;
     }
     ok(json!({ "session": updated }))
 }
@@ -411,6 +409,7 @@ async fn take_message(state: Shared, id: String, request: SendMessageRequest, co
         target_agent_id: request.target_agent_id.clone(),
         thinking_mode: request.thinking_mode.clone(),
         disable_prerequisites: request.disable_prerequisites.unwrap_or(false),
+        scheduled: false,
     };
     let skill_used = parsed.explicit_skill_name.clone();
     let (message, attachments) = state
@@ -431,13 +430,28 @@ async fn take_message(state: Shared, id: String, request: SendMessageRequest, co
                     content,
                     attachments: attachments.clone(),
                     skill_used,
+                    source: None,
                 },
             )?;
             Ok((message, attachments))
         })
         .await?;
+    begin_turn(&state, session_id, directive, attachments, &message, !parsed.plan_only && !parsed.confirm_plan);
+    Ok(json_response(StatusCode::CREATED, json!({ "message": message })))
+}
+
+/// Announces a stored user message and plans it in the background: the one way in for a message the
+/// user typed and for one a scheduled task says for them (`schedule::tick`).
+pub(crate) fn begin_turn(
+    state: &Shared,
+    session_id: String,
+    directive: crate::orchestrator::plans::UserRequest,
+    attachments: Vec<Value>,
+    message: &Value,
+    refresh_summary: bool,
+) {
     state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
-    if !parsed.plan_only && !parsed.confirm_plan {
+    if refresh_summary {
         // `maybeRefreshSessionRollingSummary`: a background checkpoint refresh.
         let (state, sid) = (state.clone(), session_id.clone());
         tokio::spawn(async move {
@@ -446,7 +460,6 @@ async fn take_message(state: Shared, id: String, request: SendMessageRequest, co
     }
     let message_id = message["id"].as_str().unwrap_or_default().to_string();
     crate::orchestrator::plans::spawn_directive(state.clone(), session_id, directive, attachments, message_id);
-    Ok(json_response(StatusCode::CREATED, json!({ "message": message })))
 }
 
 /// `Number(text ?? fallback)` of a query parameter: an absent parameter is the fallback, an
@@ -602,6 +615,7 @@ async fn stop_session(state: Shared, id: String) -> ApiResult<Response> {
                     content: told.clone().unwrap_or_else(|| "已紧急终止当前会话全部活跃执行线程。".into()),
                     attachments: Vec::new(),
                     skill_used: None,
+                    source: None,
                 },
             )?;
             // A run that was merged after all sets the state of its session itself.
@@ -612,12 +626,10 @@ async fn stop_session(state: Shared, id: String) -> ApiResult<Response> {
         .await?;
     if let Some((message, session)) = stopped {
         state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
-        let supervisor = session.as_ref().and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string));
         if let Some(session) = session {
             state.hub.broadcast(&json!({ "type": "SESSION_UPDATED", "session": session }));
         }
-        let agents = state.agents(supervisor).await?;
-        state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store() }));
+        state.announce_agents_of(message["sessionId"].as_str().unwrap_or_default()).await?;
     }
     match late {
         Some(told) => Err(ApiError::conflict(told, Some("ALREADY_MERGED"))),

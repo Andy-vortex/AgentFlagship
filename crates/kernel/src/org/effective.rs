@@ -1,5 +1,6 @@
 //! What positions allow at this moment (ext-roles.md 2 and 3), worked out and nothing else: this
-//! file decides. [`start_facts`] writes down what a run began under (R3b), `supervise` asks for planning (R4); R5 to R7 and R9 are to.
+//! file decides. [`start_facts`] writes down what a run began under (R3b), `supervise` asks for planning
+//! (R4), `batch_review` before a review and its merge (R6); R5, R7 and R9 are to.
 //!
 //! - Positions only narrow. Every answer comes on top of the kernel's own rules, never instead of
 //!   one, and none of them stands in for the user or for `delivery::independent`.

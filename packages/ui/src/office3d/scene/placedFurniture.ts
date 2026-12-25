@@ -4,10 +4,16 @@
 // moved or taken away, which takes a few milliseconds. No React; test/office3d/placedFurniture.test.ts.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { placeMatrix, type PieceView } from './instancing.ts';
+import { drawFarOrFull, farIndex, type FarView } from './farFurniture.ts';
+import { bakedBatch, placeMatrix, type InstanceBatch, type PieceView } from './instancing.ts';
 import { isPlant } from '../logic/plants.ts';
 import type { PlantRange } from './sway.ts';
 import { mergeUnseen } from './unseen.ts';
+
+/** What the simple version of each quarter is made of (farFurniture.ts), in the order of its pieces. */
+export function farViewOf(merged: THREE.BufferGeometry): FarView {
+  return merged.userData.far as FarView;
+}
 
 /** Which quarter of the room a piece stands in, 0..3 ((0, 0) is the middle of the main room). */
 export function quarterOf(at: { x: number; z: number }): number {
@@ -21,6 +27,7 @@ export function quarterOf(at: { x: number; z: number }): number {
  */
 export function mergePieces(pieces: readonly PieceView[], baked: ReadonlyMap<string, THREE.BufferGeometry>): THREE.BufferGeometry[] {
   const quarters: THREE.BufferGeometry[][] = [[], [], [], []];
+  const far = quarters.map(() => ({ index: [] as number[], places: [] as THREE.Vector3[]}));
   const plants: PlantRange[][] = [[], [], [], []];
   const corners = [0, 0, 0, 0];
   for (const p of pieces) {
@@ -28,6 +35,8 @@ export function mergePieces(pieces: readonly PieceView[], baked: ReadonlyMap<str
     if (!model) continue;
     const q = quarterOf(p.at);
     const count = model.getAttribute('position').count;
+    for (const i of farIndex(model)) far[q].index.push(corners[q] + i);
+    far[q].places.push(new THREE.Vector3(p.at.x, p.at.y, p.at.z));
     if (isPlant(p.model)) plants[q].push({ start: corners[q], count, foot: p.at.y, seed: (p.at.x * 3.1 + p.at.z * 1.7) % 6 });
     corners[q] += count;
     quarters[q].push(model.clone().applyMatrix4(placeMatrix(p.at.x, p.at.y, p.at.z, (p.at.rotationY * Math.PI) / 180, p.scale)));
@@ -38,7 +47,18 @@ export function mergePieces(pieces: readonly PieceView[], baked: ReadonlyMap<str
     if (!merged) throw new Error('office3d: furniture could not be merged');
     mergeUnseen(merged, q);
     merged.computeBoundingSphere();
+    merged.userData.far = far[k] satisfies FarView;
     merged.userData.plants = plants[k];
     return [merged];
   });
+}
+
+/**
+ * What the room draws of one quarter: its simple version until the camera is near one of its pieces. One instance: a
+ * plain mesh would need shader programs of its own beside those of the instanced furniture.
+ */
+export function quarterBatch(merged: THREE.BufferGeometry): InstanceBatch {
+  const batch = bakedBatch(merged, 1, true);
+  drawFarOrFull(batch.meshes[0], farViewOf(merged));
+  return batch;
 }

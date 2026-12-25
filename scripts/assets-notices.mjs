@@ -19,6 +19,8 @@ export const NOTICES_PATH = path.join(ROOT, 'THIRD-PARTY-NOTICES.md');
 
 /** Files in the model folder that are documents about the assets, not assets. */
 export const NON_ASSET_FILES = Object.freeze(['ASSETS.json', 'LICENSE-CC0.txt']);
+/** Pictures of the assets and of what is drawn by code, made by scripts/make-thumbs.mjs: no source of their own. */
+export const GENERATED_FOLDER = 'thumbs/';
 /** The only licence an asset may carry (project rule: CC0 assets only). */
 export const ALLOWED_LICENSES = Object.freeze(['CC0-1.0']);
 /** Size budget of public/models (design 4.4). */
@@ -119,11 +121,11 @@ export function fileFacts(buf) {
   return facts;
 }
 
-/** Facts of every asset file in `dir` (documents excluded), keyed by relative path. */
+/** Facts of every asset file in `dir` (documents and generated pictures excluded), keyed by relative path. */
 export function readAssetFacts(dir = MODELS_DIR) {
   const out = new Map();
   for (const f of listFiles(dir)) {
-    if (NON_ASSET_FILES.includes(f)) continue;
+    if (NON_ASSET_FILES.includes(f) || f.startsWith(GENERATED_FOLDER)) continue;
     out.set(f, fileFacts(readFileSync(path.join(dir, f))));
   }
   return out;

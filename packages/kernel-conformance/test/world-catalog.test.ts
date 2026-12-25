@@ -35,7 +35,7 @@ interface Catalog { version: string; currency: { name: string }; items: CatalogI
 
 /**
  * Items per category, read from the one place that holds the numbers (EXPECTED_COUNTS of the kernel's catalog module).
- * 并入别的小世界块时由计划方重算。 Sources: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, block K6; gear and pets, block SW-B; facilities, block SW-A).
+ * 并入别的小世界块时由计划方重算。 Sources: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, blocks K6 and SW-E; gear and pets, block SW-B; facilities, block SW-A).
  */
 const COUNTS = Object.fromEntries(
   [...(/EXPECTED_COUNTS[^=]*= \[([^;]*?)\];/.exec(readFileSync(path.join(repoRoot, 'crates/kernel/src/world/catalog/mod.rs'), 'utf8'))?.[1] ?? '').matchAll(/Category::(\w+), (\d+)/g)]
@@ -144,7 +144,19 @@ describe('GET /api/world/catalog', { skip }, () => {
     assert.deepEqual([...served].filter(k => !(k in properties)), [], 'served, but not in the contract');
     for (const item of catalog.items) assert.deepEqual(required.filter(k => !(k in item)), [], item.id);
     // The other way round: only what no item of this version uses may be missing from the answer.
-    assert.deepEqual(Object.keys(properties).filter(k => !served.has(k)).sort(), ['availability', 'decorative', 'retired', 'sets', 'tags']);
+    assert.deepEqual(Object.keys(properties).filter(k => !served.has(k)).sort(), ['decorative', 'retired', 'tags']);
+  });
+
+  it('18 sets of at least four items; every seasonal item belongs to one of six seasons', async t => {
+    const { catalog } = await catalogOf(t);
+    const sets = catalog.sets ?? [];
+    assert.equal(sets.length, 18);
+    assert.equal(new Set(sets.map(s => s.id)).size, 18);
+    const known = new Set(sets.map(s => s.id));
+    for (const item of catalog.items) for (const id of item.sets ?? []) assert.ok(known.has(id), `${item.id} is in ${id}`);
+    for (const set of sets) assert.ok(catalog.items.filter(i => i.sets?.includes(set.id)).length >= 4, set.id);
+    const seasons = new Set(catalog.items.flatMap(i => (i.availability ? [`${i.availability.from}..${i.availability.to}`] : [])));
+    assert.deepEqual([...seasons].sort(), ['01-10..02-28', '03-10..04-20', '06-01..08-31', '09-01..10-10', '10-10..11-10', '12-01..01-10']);
   });
 
   it('requires names existing items the treasury pays for, without cycles; the rooms unlock one after another', async t => {

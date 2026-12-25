@@ -232,9 +232,9 @@ test('the model folder, ASSETS.json and the allow-list agree; every asset is ver
     assert.equal(e.licenseStatus, 'verified', e.file);
   }
   assert.deepEqual(provenanceProblems(manifest, MIRROR_EXCEPTIONS), []);
-  // Only the manifest itself and the human-readable licence note are not assets.
+  // Only the manifest itself, the human-readable licence note and the pictures made of the assets are not assets.
   const all = assets.listFiles(assets.MODELS_DIR);
-  assert.deepEqual(all.filter((f: string) => !actualAssets.has(f)), ['ASSETS.json', 'LICENSE-CC0.txt']);
+  assert.deepEqual(all.filter((f: string) => !actualAssets.has(f) && !/^thumbs\/[a-z0-9.-]+\.png$/.test(f)), ['ASSETS.json', 'LICENSE-CC0.txt']);
 });
 
 test('THIRD-PARTY-NOTICES.md section 2 is exactly what the script generates from ASSETS.json', async () => {
@@ -301,10 +301,10 @@ test('official files must point at a recorded kenney.nl download; mirror files m
   const red = (m: unknown): string => assets.checkAssets(m, actualAssets, registry).join('\n');
   const pick = (m: { files: ManifestEntry[] }, f: string) => m.files.find(e => e.file === f) as Record<string, any>;
 
-  // The exact set of mirror files is pinned: none. All 92 files (74 furniture, 16 characters, 1 face accessory, 1 colour map) are official.
+  // The exact set of mirror files is pinned: none. All 88 files (70 furniture, 16 characters, 1 face accessory, 1 colour map) are official.
   assert.deepEqual(manifest.files.filter((e: ManifestEntry) => e.provenance === 'mirror').map((e: ManifestEntry) => e.file).sort(),
     Object.keys(MIRROR_EXCEPTIONS).sort());
-  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 92);
+  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 88);
   const B9B_REPLACED = new Set([
     'characters/Textures/colormap.png',
     'characters/character-female-a.glb',
