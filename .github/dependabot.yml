@@ -16,7 +16,8 @@ updates:
     labels: [dependencies]
 
   - package-ecosystem: github-actions
-    directory: /
+    # "/" covers only the workflows; an action of our own has to be named.
+    directories: [/, /.github/actions/cjk-fonts]
     schedule:
       interval: weekly
     open-pull-requests-limit: 2
