@@ -242,7 +242,8 @@ async fn a_stage_is_refused_when_the_copy_could_not_record_the_undo() {
         f.card("plan_next", json!({"previousStageSha": later})).await;
         f.card("plan_fresh", json!({})).await;
         assert!(f.approve("plan_next").await.unwrap_err().contains(REPLAN));
-        assert!(f.approve("plan_fresh").await.unwrap_err().contains("还没有记进"));
+        let refused = f.approve("plan_fresh").await.unwrap_err();
+        assert!(refused.contains("还没有记进") && refused.contains("index.lock"), "{refused}");
         std::fs::remove_file(&lock).unwrap();
         assert!(f.approve("plan_next").await.unwrap_err().contains(REPLAN));
         if refreshed {

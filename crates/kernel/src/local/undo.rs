@@ -269,9 +269,13 @@ pub(super) async fn catch_up(state: &Shared, project: &LocalProject) -> Result<(
     };
     if let Err(error) = marked {
         logging::warn("LOCAL", "撤销还是没有记进内部副本", json!({ "project": project.id, "error": error }));
-        return Err(
-            "上次撤销还没有记进程序里保存的那一份，这次也没记上，没有派工。你的文件夹没有改动，请重试；一直这样的话，请重启程序。".into()
-        );
+        // No restart takes away what a Git that was killed left behind.
+        let lock = project.mirror_path.join(".git").join("index.lock");
+        let hint = match lock.exists() {
+            true => format!("一直这样的话，请确认没有 Git 程序正在用它，再删掉留下的锁文件：{}", lock.display()),
+            false => "一直这样的话，请重启程序。".into(),
+        };
+        return Err(format!("上次撤销还没有记进程序里保存的那一份，这次也没记上，没有派工。你的文件夹没有改动，请重试；{hint}"));
     }
     let stored = state.db.call(move |conn| {
         let tx = conn.transaction()?;
