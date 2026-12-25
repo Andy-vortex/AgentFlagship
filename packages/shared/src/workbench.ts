@@ -9,7 +9,8 @@ export interface ProjectCard {
   tasks: number;
   returned: number;
   approvals: { sessionId: string; planId: string; messageId: string }[];
-  merges: { sessionId: string; runId: string; candidate?: string }[];
+  /** `unknown`: Git did not say whether the project has it already, or can still take it. */
+  merges: { sessionId: string; runId: string; candidate?: string; unknown?: boolean }[];
   pluginUsage?: { calls:number; denied:number; failures:number; elapsedMs:number; outputBytes:number };
   usage: Omit<CallSummary, 'rows'> & { calls: number; runsWithoutUsage: number };
 }

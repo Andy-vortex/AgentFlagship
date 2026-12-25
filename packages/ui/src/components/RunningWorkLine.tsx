@@ -50,7 +50,8 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   } else if (receipt?.attention) {
     content = {
       key: 'receipt',
-      text: receipt.integration === 'pending' ? '改动做好了，要不要合进代码由你决定' : '有一步需要你处理一下',
+      text: receipt.integration === 'pending' ? '改动做好了，要不要合进代码由你决定'
+        : receipt.integration === 'unknown' ? '改动做好了，但没能核对有没有合进代码' : '有一步需要你处理一下',
       tone: 'wait',
     };
   } else if (receipt?.review === 'waiting' && receipt.execution === 'returned') {

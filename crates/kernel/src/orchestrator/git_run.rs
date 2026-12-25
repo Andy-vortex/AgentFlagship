@@ -69,6 +69,17 @@ async fn git_within(cwd: &Path, args: &[&str], limit: Duration) -> R<String> {
     }
 }
 
+/// Whether `tip` has `base` below it, or is it. Git's exit code alone tells, whatever it printed: 0 is yes and 1
+/// is no. Anything else is no answer.
+async fn is_ancestor(cwd: &Path, base: &str, tip: &str) -> R<bool> {
+    let out = worktree::git_limited(cwd, &["merge-base", "--is-ancestor", base, tip], GIT_TIME_LIMIT).await;
+    match out.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(GitError::NoAnswer(out.ended)),
+    }
+}
+
 /// `e` with what it means, unless git gave no answer: then it means nothing.
 fn meaning(e: GitError, what: &str) -> GitError {
     match e {
@@ -184,6 +195,8 @@ pub struct Base {
     pub original_sha: String,
 }
 
+const NOT_BELOW: &str = "Git history does not descend from the expected base: git merge-base failed";
+
 /// `rev-parse` for all [`Answers::standing`] needs; the branch is printed as `HEAD` when it is detached.
 const STANDING: [&str; 6] = ["rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD", "--symbolic-full-name", "HEAD"];
 const STATUS: [&str; 6] = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"];
@@ -257,10 +270,17 @@ impl Answers {
     }
 
     async fn assert_ancestor(&self, cwd: &Path, base: &str, tip: &str) -> R<()> {
-        self.ask(cwd, &["merge-base", "--is-ancestor", base, tip])
-            .await
-            .map(|_| ())
-            .map_err(|e| meaning(e, "Git history does not descend from the expected base"))
+        if self.is_ancestor(cwd, base, tip).await? { Ok(()) } else { fail(NOT_BELOW) }
+    }
+
+    /// [`is_ancestor`]; only a yes is kept.
+    async fn is_ancestor(&self, cwd: &Path, base: &str, tip: &str) -> R<bool> {
+        let args = ["merge-base", "--is-ancestor", base, tip];
+        let yes = self.earlier(cwd, &args).is_some() || is_ancestor(cwd, base, tip).await?;
+        if yes {
+            self.keep(cwd, &args, "");
+        }
+        Ok(yes)
     }
 
     /// Every one names a commit object by its full SHA. One command for all that were not confirmed yet.
@@ -378,6 +398,9 @@ async fn attempt_preview(cwd: &Path, base: &str, untracked: &[String]) -> R<Stri
         GIT_TIME_LIMIT,
     )
     .await;
+    if let Some(ended) = out.unanswered() {
+        return Err(GitError::NoAnswer(ended));
+    }
     if !out.ok {
         return if out.stdout.len() > PREVIEW_BYTES { Ok(too_large) } else { fail(out.why()) };
     }

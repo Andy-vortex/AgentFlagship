@@ -21,6 +21,7 @@ use crate::local::publish;
 use crate::local::work::LOCAL_FOLDER;
 use crate::repo;
 use crate::server::Shared;
+use crate::worktree::Ended;
 use rusqlite::Connection;
 
 /// `MAX_RELAY_ATTEMPTS`.
@@ -660,14 +661,21 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
     Ok(out)
 }
 
-/// The project's files are still as a merge of `run` left them that broke off in the middle; `None` when that
-/// is not so, or Git does not say.
+/// The project's files are still as a merge of `run` left them that broke off in the middle, or nobody can say
+/// whether they are; `None` when they are not.
 async fn left_by_a_merge(run: &Value, base: &Base) -> Option<String> {
     let begun = run[MERGE_LEFT] == true || run["interruptedPhase"] == "PUBLISHING";
     if !begun || run["targetKind"] == LOCAL_FOLDER {
         return None;
     }
-    git_run::left_half(base, s(run, "candidateSha"), s(run, "candidateBranch")).await.ok().flatten()
+    git_run::left_half(base, s(run, "candidateSha"), s(run, "candidateBranch")).await.unwrap_or_else(|e| {
+        // Taken for the user's own changes, half a result would be committed.
+        let ended = if let GitError::NoAnswer(ended) = e { ended } else { Ended::Exited };
+        Some(format!(
+            "{}，没能查清项目文件夹里有没有上次没做完的合入留下的半成品。请先不要提交项目里的改动，稍后再核对一次。",
+            ended.told()
+        ))
+    })
 }
 
 /// `verifyLanded`: the stored approval and receipts hold, and the target has the commit; read-only.

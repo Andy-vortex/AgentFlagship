@@ -77,6 +77,8 @@ impl Ended {
 pub struct Git {
     pub ok: bool,
     pub ended: Ended,
+    /// Git's own exit code; `None` when it did not run to its end, whatever the system calls that.
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -84,11 +86,12 @@ pub struct Git {
 impl Git {
     fn of(done: &process::Finished) -> Git {
         let ok = done.success() && !done.truncated;
-        Git { ok, ended: Ended::of(done), stdout: done.stdout.clone(), stderr: done.stderr.clone() }
+        let ended = Ended::of(done);
+        Git { ok, ended, code: done.code.filter(|_| ended == Ended::Exited), stdout: done.stdout.clone(), stderr: done.stderr.clone() }
     }
 
     fn not_started(error: &process::SpawnError) -> Git {
-        Git { ok: false, ended: Ended::of_start(error), stdout: String::new(), stderr: error.to_string() }
+        Git { ok: false, ended: Ended::of_start(error), code: None, stdout: String::new(), stderr: error.to_string() }
     }
 
     /// Why there is no answer; `None` when git ran to its end, whatever it said.
@@ -234,7 +237,7 @@ pub async fn delete_branch(cwd: &Path, branch: &str, expected_sha: Option<&str>,
     let used = format!("branch {reference}");
     if list.stdout.split('\0').any(|entry| entry == used) {
         let stderr = format!("error: cannot delete branch '{branch}' used by a worktree");
-        return Git { ok: false, ended: Ended::Exited, stdout: String::new(), stderr };
+        return Git { ok: false, ended: Ended::Exited, code: None, stdout: String::new(), stderr };
     }
     let mut args = vec!["update-ref", "-d", "--end-of-options", reference.as_str()];
     args.extend(expected_sha);

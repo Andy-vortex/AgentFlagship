@@ -688,9 +688,22 @@ async fn a_look_at_the_copy_that_failed_says_why() {
     let f = Fixture::new("silent-look").await;
     let run = f.delivered(|dir| std::fs::write(dir.join("说明.txt"), "成员写的\r\n").unwrap()).await;
     let silence = pretend(End::TimedOut, in_dir(&f.mirror, &["diff", "--raw"]));
-    assert_eq!(crate::local::drift::user_changed(&run).await, Err(SILENT.to_string()));
+    assert_eq!(crate::local::drift::user_changed(&run).await, Err(crate::local::drift::Unseen::NoAnswer(SILENT.into())));
     assert_eq!(silence.hits(), 1);
+    // The board does not say then that the user changed something.
+    let live = super::delivery::live(&run).await;
+    assert_eq!((&live["reason"], &live["integration"]), (&json!("TARGET_UNKNOWN"), &json!("unknown")), "{live}");
     drop(silence);
+    assert_eq!(super::delivery::live(&run).await["reason"], "AWAITING_MERGE");
+    // The copy's own questions: silence is an error, never "nothing is different".
+    let (from, to) = (run["originalSha"].as_str().unwrap(), run["candidateSha"].as_str().unwrap());
+    assert!(!crate::local::mirror::out::changes(&f.mirror, from, to).await.unwrap().is_empty());
+    for (end, why) in [(End::TimedOut, SILENT), (End::Stopped, "程序正在退出"), (End::NotStarted, "git 没能正常运行")] {
+        let silence = pretend(end, in_dir(&f.mirror, &["diff", "--raw"]));
+        let told = crate::local::mirror::out::changes(&f.mirror, from, to).await.unwrap_err().to_string();
+        assert!(told.contains("git diff: ") && told.contains(why), "{told}");
+        assert_eq!(silence.hits(), 1);
+    }
     // A git that cannot even be started: its folder is not there.
     let area = crate::local::mirror::Area::new(f.mirror.parent().unwrap(), &f.user).unwrap();
     let away = f.mirror.with_extension("away");
@@ -800,4 +813,25 @@ async fn a_review_without_an_answer_is_not_called_a_failed_check_later() {
     assert!(told.contains("git 没有给出结果") && told.contains("并不是检查没通过"), "{told}");
     assert!(blocked(false).await.starts_with("检查未通过"));
     f.finished().await;
+}
+
+#[tokio::test]
+async fn a_preview_git_gave_no_answer_to_is_not_a_failed_one() {
+    let dir = git_project("silent-preview").await;
+    let first = git(&dir, &["rev-parse", "HEAD"]).await.trim().to_string();
+    let attempt = dir.join(".agentoffice/attempt");
+    git(&dir, &["worktree", "add", "-q", "-b", "agentoffice/task", &attempt.to_string_lossy()]).await;
+    std::fs::write(attempt.join("说明.txt"), "第二版\n").unwrap();
+    let place = dir.to_string_lossy().into_owned();
+    let repository = dir.join(".git").to_string_lossy().into_owned();
+    let base = Base { workspace: place, repository, original_branch: "refs/heads/main".into(), original_sha: first.clone() };
+    let look = async || {
+        super::git_run::inspect_attempt(&super::git_run::Answers::never_reused(), &base, &attempt, "agentoffice/task", &first).await
+    };
+    assert!(look().await.unwrap().1.contains("第二版"));
+    for (end, ended) in [(End::TimedOut, Ended::TimedOut), (End::Stopped, Ended::Stopped), (End::NotStarted, Ended::Broken)] {
+        let silence = pretend(end, in_dir(&attempt, &["diff", "--no-color"]));
+        assert_eq!(look().await, Err(GitError::NoAnswer(ended)));
+        assert_eq!(silence.hits(), 1);
+    }
 }

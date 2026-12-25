@@ -50,6 +50,7 @@ export function ProjectWorkbench() {
   const tabs = board?.tabs ?? [];
   const pending = projects.reduce((n,p) => n + p.approvals.length, 0);
   const merges = projects.reduce((n,p) => n + p.merges.length, 0);
+  const unsure = projects.reduce((n,p) => n + p.merges.filter(m => m.unknown).length, 0);
   const title = (id: string) => sessions.find(s => s.id === id)?.title || '打开会话';
   const go = (sessionId: string, run?: string, plan?: string) => {
     dialog.current?.close();
@@ -87,7 +88,7 @@ export function ProjectWorkbench() {
     <dialog ref={dialog} data-testid="project-dialog" aria-label="跨项目总览" className="m-auto w-[660px] max-w-[94vw] max-h-[82vh] p-0 rounded-xl border border-ao-hairline bg-ao-surface text-ao-primary shadow-xl backdrop:bg-slate-950/35">
       <header className="sticky top-0 z-10 bg-ao-surface px-4 py-4 border-b border-ao-hairline flex items-center justify-between gap-3">
         <div><h2 className="font-semibold text-ao-heading">项目总览</h2>
-          <p className="mt-1 text-ao-secondary">{tabs.length} 个驻留 · {pending} 待确认 · {merges} 待合入</p></div>
+          <p className="mt-1 text-ao-secondary">{tabs.length} 个驻留 · {pending} 待确认 · {merges - unsure} 待合入{unsure > 0 && ` · ${unsure} 没能核对`}</p></div>
         <button type="button" onClick={() => dialog.current?.close()} className="p-2 rounded-md hover:bg-ao-hover" aria-label="关闭总览"><X className="w-3.5 h-3.5"/></button>
       </header>
       {error && <button type="button" className="text-amber-600 p-4" onClick={() => void updateBoard()}>总览可能已过期：{error} · 重试</button>}
@@ -108,7 +109,7 @@ export function ProjectWorkbench() {
           {p.approvals.map(item => <button key={item.messageId} type="button" data-testid="open-approval" onClick={() => go(item.sessionId,undefined,item.messageId)}
             className="block text-left truncate w-full p-2 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300">待确认 → {title(item.sessionId)} · {item.planId.slice(-8)}</button>)}
           {p.merges.map(item => <button key={item.runId} type="button" data-testid="open-merge" onClick={() => go(item.sessionId,item.runId)}
-            className="block text-left truncate w-full p-2 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-300">待合入 → {title(item.sessionId)} · {item.candidate?.slice(0,8)}</button>)}
+            className="block text-left truncate w-full p-2 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-300">{item.unknown ? '没能核对有没有合入' : '待合入'} → {title(item.sessionId)} · {item.candidate?.slice(0,8)}</button>)}
         </article>; })}
       </div>
       <footer className="px-4 py-3 text-ao-muted border-t border-ao-hairline">收起标签不会停止任务或删除记录。打开待办仅定位原会话，不会自动确认或合入。</footer>

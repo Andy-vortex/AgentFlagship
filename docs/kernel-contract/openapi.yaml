@@ -5989,6 +5989,7 @@ components:
             - "INSUFFICIENT_EVIDENCE"
             - "REWORK"
             - "TARGET_CHANGED"
+            - "TARGET_UNKNOWN"
             - "AWAITING_MERGE"
             - "MERGED"
             - "NO_CODE"
@@ -6012,6 +6013,7 @@ components:
             - "pending"
             - "none"
             - "merged"
+            - "unknown"
         completed:
           type: "number"
         total:
@@ -8441,6 +8443,8 @@ components:
                 type: "string"
               candidate:
                 type: "string"
+              unknown:
+                type: "boolean"
             required:
               - "sessionId"
               - "runId"

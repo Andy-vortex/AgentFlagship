@@ -20,6 +20,7 @@ test('desk: a returned worker is not a merge; receipt directs the correct projec
   assert.equal(result.actions[0].runId,'run-1');
   assert.equal(result.actions[0].type,'receipt');
   assert.equal(view([],[done],[{...receipt,reason:'AWAITING_MERGE'}]).byThread.get('t').label,'待合入');
+  assert.equal(view([],[done],[{...receipt,reason:'TARGET_UNKNOWN'}]).byThread.get('t').label,'没能核对目标');
   assert.equal(view([],[done],[{...receipt,attention:false,reason:'MERGED'}]).byThread.get('t').label,'已合入');
   assert.equal(view([],[done],[]).byThread.get('t').label,'已回传');
 });

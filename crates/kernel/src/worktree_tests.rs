@@ -1011,3 +1011,13 @@ async fn setup_commands_from_agentoffice_json_reask_on_change_and_format_refusal
     assert!(matches!(refused_err, WorktreeError::NotApproved { refused: true, .. }));
     db.close();
 }
+
+// A killed program has an exit code too on Windows, 1 of all things: git's "no".
+#[test]
+fn the_exit_code_of_a_git_that_was_ended_is_not_its_answer() {
+    let done = |timed_out, stopped| process::Finished { code: Some(1), timed_out, stopped, ..Default::default() };
+    assert_eq!(Git::of(&done(false, false)).code, Some(1));
+    for ended in [done(true, false), done(false, true)] {
+        assert_eq!(Git::of(&ended).code, None);
+    }
+}

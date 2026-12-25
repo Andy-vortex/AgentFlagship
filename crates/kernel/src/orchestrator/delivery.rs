@@ -257,6 +257,24 @@ pub fn target_changed(receipt: &Value) -> Value {
     r
 }
 
+/// The receipt while nobody can say what became of the target: the candidate is as good as it was, and may
+/// be in the project or not.
+fn target_unknown(mut receipt: Value) -> Value {
+    receipt["reason"] = json!("TARGET_UNKNOWN");
+    receipt["integration"] = json!("unknown");
+    receipt
+}
+
+/// What a look at the target of a run that waits for its merge finds.
+enum Target {
+    /// On the baseline, or it has the candidate.
+    Open,
+    /// Not any more, and the files the user changed when that is why.
+    Changed(Vec<String>),
+    /// Git gave no answer.
+    Unknown,
+}
+
 /// `liveDelivery`: an awaiting receipt counts only while the target still sits on the baseline
 /// or has the candidate.
 pub async fn live(run: &Value) -> Value {
@@ -265,40 +283,58 @@ pub async fn live(run: &Value) -> Value {
     if receipt["reason"] != "AWAITING_MERGE" {
         return receipt;
     }
-    let base = super::git_run::Base {
+    match look(run).await {
+        Target::Open => receipt,
+        Target::Unknown => target_unknown(receipt),
+        Target::Changed(files) => {
+            let mut changed = target_changed(&receipt);
+            if !files.is_empty() {
+                changed["userChanged"] = json!(files);
+            }
+            changed
+        }
+    }
+}
+
+async fn look(run: &Value) -> Target {
+    use super::git_run::{Answers, Base, GitError, In, holds, target_head};
+    use crate::local::drift::{Unseen, user_changed};
+    let changed = || Target::Changed(Vec::new());
+    let base = Base {
         workspace: s(run, "workspace").to_string(),
         repository: s(run, "repository").to_string(),
         original_branch: s(run, "originalBranch").to_string(),
         original_sha: s(run, "originalSha").to_string(),
     };
     let candidate = s(run, "candidateSha");
-    if ![&base.workspace, &base.repository, &base.original_branch, &base.original_sha].iter().any(|v| v.is_empty()) && !candidate.is_empty()
-    {
+    if [&base.workspace, &base.repository, &base.original_branch, &base.original_sha].iter().any(|v| v.is_empty()) || candidate.is_empty() {
+        return changed();
+    }
+    let head = match target_head(&base).await {
+        Ok(head) => head,
+        Err(GitError::NoAnswer(_)) if std::path::Path::new(&base.workspace).is_dir() => return Target::Unknown,
         // A deleted, detached or replaced target is not a verified target.
-        if let Ok(head) = super::git_run::target_head(&base).await
-            && (head == base.original_sha || has_it(&base, candidate, &head).await)
-        {
-            // A local folder run counts only while the user left its files alone; for a Git run the
-            // answer is an empty list, without looking at anything.
-            return match crate::local::drift::user_changed(run).await {
-                Ok(files) if files.is_empty() => receipt,
-                Ok(files) => {
-                    let mut changed = target_changed(&receipt);
-                    changed["userChanged"] = json!(files);
-                    changed
-                }
-                Err(_) => target_changed(&receipt),
-            };
+        Err(_) => return changed(),
+    };
+    if head != base.original_sha {
+        // The answer of `verify_landing`, for the commit the target is at.
+        match holds(&Answers::never_reused(), std::path::Path::new(&base.workspace), &base.original_sha, candidate, &head).await {
+            Ok(In::Yes) => {}
+            Ok(In::No | In::Undone) => return changed(),
+            Err(_) => return Target::Unknown,
         }
     }
-    target_changed(&receipt)
-}
-
-/// The answer of [`super::git_run::verify_landing`], for the commit the target is at.
-async fn has_it(base: &super::git_run::Base, candidate: &str, head: &str) -> bool {
-    use super::git_run::{Answers, In, holds};
-    let cwd = std::path::Path::new(&base.workspace);
-    holds(&Answers::never_reused(), cwd, &base.original_sha, candidate, head).await == Ok(In::Yes)
+    // A local folder run counts only while the user left its files alone; for a Git run the
+    // answer is an empty list, without looking at anything.
+    match user_changed(run).await {
+        Ok(files) if files.is_empty() => Target::Open,
+        Ok(files) => Target::Changed(files),
+        Err(Unseen::Gone) => changed(),
+        Err(Unseen::NoAnswer(why)) => {
+            crate::logging::warn("REVIEW", "没能核对项目文件夹", json!({ "run": run["runId"], "error": why }));
+            Target::Unknown
+        }
+    }
 }
 
 /// `liveDeliveries`: at most four Git readers at a time.

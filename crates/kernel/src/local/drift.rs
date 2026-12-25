@@ -183,9 +183,18 @@ fn changed_in(folder: &Path, changes: &[Change], source: &dyn Source) -> Vec<Str
     changes.iter().filter(differs).map(|c| c.rel.clone()).collect()
 }
 
+/// Why nobody can say which files the user changed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unseen {
+    /// The folder is not there any more.
+    Gone,
+    /// The question had no answer: nothing is known of the folder.
+    NoAnswer(String),
+}
+
 /// The files a local folder run changed that the user has changed too since the plan was approved;
 /// empty, without looking at anything, for every other run.
-pub async fn user_changed(run: &Value) -> Result<Vec<String>, String> {
+pub async fn user_changed(run: &Value) -> Result<Vec<String>, Unseen> {
     if run["targetKind"] != super::work::LOCAL_FOLDER {
         return Ok(Vec::new());
     }
@@ -194,18 +203,18 @@ pub async fn user_changed(run: &Value) -> Result<Vec<String>, String> {
     let args = ["diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", base, candidate, "--"];
     let out = worktree::git_limited(Path::new(text("workspace")), &args, GIT_LIMIT).await;
     if !out.ok {
-        return Err(out.why().to_string());
+        return Err(Unseen::NoAnswer(out.why().to_string()));
     }
-    let changes = parse(&out.stdout).ok_or("git diff --raw: unexpected output")?;
+    let changes = parse(&out.stdout).ok_or_else(|| Unseen::NoAnswer("git diff --raw: unexpected output".into()))?;
     let folder = PathBuf::from(text("workspaceKey"));
     tokio::task::spawn_blocking(move || {
         if !fs::metadata(&folder).is_ok_and(|m| m.is_dir()) {
-            return Err("the folder is gone".to_string());
+            return Err(Unseen::Gone);
         }
         Ok(changed_in(&folder, &changes, &Native))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| Unseen::NoAnswer(e.to_string()))?
 }
 
 #[cfg(test)]

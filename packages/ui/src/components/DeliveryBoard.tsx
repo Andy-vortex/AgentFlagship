@@ -18,6 +18,7 @@ const copy: Record<DeliveryReason, [string,string]> = {
   INSUFFICIENT_EVIDENCE: ['验收证据不足','请核对原始提交和检查结果；不能仅凭成员回传判定通过。'],
   REWORK: ['验收要求返工','先看未通过的标准，再调整任务范围。'],
   TARGET_CHANGED: ['目标已变或无法核对','原候选已保留，请核对分支和提交后重新规划。'],
+  TARGET_UNKNOWN: ['没能核对目标','git 没有给出结果，现在不知道这次的成果有没有合入、目标分支有没有变。候选还在，没有丢，请稍后刷新，或者再核对一次。'],
   AWAITING_MERGE: ['验收通过，待合入','先保存草稿。手动快进后可核对目标；只读 Git，不调模型，不运行脚本。'],
   MERGED: ['已合入，未发布','合入记录不代表已推送、打包或发布。下一阶段仍需确认。'],
   NO_CODE: ['已回传，无代码变更','本次没有要合入的代码。'],
@@ -163,7 +164,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const values = [
     ['执行', {working:'进行中',returned:'已回传',incomplete:'未全部交付',unknown:'待核对'}[d.execution]],
     ['验收', {waiting:'待验收',passed:'通过',rework:'需返工',blocked:'受阻',none:'不适用'}[d.review]],
-    ['合入', {pending:'待合入',merged:'已合入',none:'未合入'}[d.integration]],
+    ['合入', {pending:'待合入',merged:'已合入',none:'未合入',unknown:'不确定'}[d.integration]],
   ];
   return (
     <article tabIndex={-1} data-delivery-run={d.runId} data-testid="delivery-card" data-reason={d.reason}

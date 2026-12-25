@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::git_run::{Answers, Base, In, Merge, RunIntegration, verify_landing};
+use super::git_run::{Answers, Base, GitError, In, Merge, RunIntegration, holds, verify_landing};
 use super::git_silence_tests::{commit, git_project, on_git};
 use super::local_publish_tests::RUN;
 use super::local_run_tests::{Fixture, git};
@@ -17,7 +17,7 @@ use super::{delivery, recovery_ops, runs};
 use crate::process::Spec;
 use crate::process::pretend::{End, Pretend, in_dir, pretend};
 use crate::util::{TestDir, test_dir};
-use crate::worktree::Worktrees;
+use crate::worktree::{Ended, Worktrees};
 
 /// A project on `main` and a verified candidate that changed `a.txt`, `b.slow` and `c.txt` and added `新.txt`.
 struct Project {
@@ -625,5 +625,133 @@ async fn a_candidate_that_changed_after_it_was_looked_at_is_not_gone_on_with() {
     assert!(refused.contains("changed since the last integration") && !refused.contains("没有合入"), "{refused}");
     let run = f.run(RUN).await.unwrap();
     assert_eq!((&run["phase"], &run["revision"]), (&json!("REVIEWED"), &shown["revision"]), "the run was claimed");
+    f.finished().await;
+}
+
+// ---- git's "no" is its exit code, and no answer is not a "no" ----
+
+/// As [`delivered`], with the project one commit on, beside the candidate.
+async fn passed_by(label: &str) -> (Fixture, TestDir, String) {
+    let (f, dir, sha) = delivered(label).await;
+    commit(&dir, "用户.txt", "x\n").await;
+    (f, dir, sha)
+}
+
+#[tokio::test]
+async fn a_no_with_a_warning_is_a_no_and_an_error_is_none() {
+    let p = Project::new("land-exit-code").await;
+    commit(&p.dir, "z.txt", "the user's\n").await;
+    // Git warns about this file on every look at the history.
+    std::fs::create_dir_all(p.dir.join(".git/info")).unwrap();
+    std::fs::write(p.dir.join(".git/info/grafts"), "\n").unwrap();
+    let raw = crate::worktree::git(&p.dir, &["merge-base", "--is-ancestor", &p.sha, "HEAD"]).await;
+    assert_eq!((raw.code, raw.stderr.is_empty()), (Some(1), false), "{raw:?}");
+    let (base, tip) = (p.base(), p.head().await);
+    let asked = async |candidate: &str| holds(&Answers::never_reused(), &p.dir, &base.original_sha, candidate, &tip).await;
+    assert_eq!(asked(&p.sha).await, Ok(In::No));
+    // A commit that is not there: Git exits with 128.
+    assert_eq!(asked(&"1".repeat(40)).await, Err(GitError::NoAnswer(Ended::Exited)));
+    for (end, ended) in [(End::TimedOut, Ended::TimedOut), (End::Stopped, Ended::Stopped), (End::NotStarted, Ended::Broken)] {
+        let silence = pretend(end, in_dir(&p.dir, &["merge-base", "--is-ancestor"]));
+        assert_eq!(asked(&p.sha).await, Err(GitError::NoAnswer(ended)));
+        assert_eq!(silence.hits(), 1);
+    }
+    p.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_target_git_does_not_tell_about_is_unknown_on_every_board() {
+    let (f, dir, sha) = passed_by("board-unknown").await;
+    let shown = async || {
+        let live = delivery::live(&f.run(RUN).await.unwrap()).await;
+        let answer = crate::workbench::overview_route(axum::extract::State(f.state.clone())).await.unwrap();
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        let board: Value = serde_json::from_slice(&body).unwrap();
+        let merges: Vec<Value> =
+            board["projects"].as_array().unwrap().iter().flat_map(|p| p["merges"].as_array().unwrap().clone()).collect();
+        (live, merges)
+    };
+    let (live, merges) = shown().await;
+    assert_eq!((&live["reason"], &live["integration"]), (&json!("TARGET_CHANGED"), &json!("none")), "{live}");
+    assert!(merges.is_empty(), "{merges:?}");
+    for words in [&["merge-base", "--is-ancestor"][..], &["worktree", "list"]] {
+        for end in [End::TimedOut, End::Stopped, End::NotStarted] {
+            let silence = pretend(end, in_dir(&dir, words));
+            let (live, merges) = shown().await;
+            assert!(silence.hits() > 0, "{words:?}");
+            assert_eq!((&live["reason"], &live["integration"]), (&json!("TARGET_UNKNOWN"), &json!("unknown")), "{words:?}: {live}");
+            assert_eq!((&live["attention"], &live["canCheck"], &live["candidate"]), (&json!(true), &json!(true), &json!(sha)), "{live}");
+            assert_eq!((merges.len(), &merges[0]["unknown"], &merges[0]["runId"]), (1, &json!(true), &json!(RUN)), "{merges:?}");
+        }
+    }
+    // Merged after all: one that is open is not marked.
+    git(&dir, &["reset", "-q", "--hard", &sha]).await;
+    let (live, merges) = shown().await;
+    assert_eq!((&live["reason"], &live["integration"]), (&json!("AWAITING_MERGE"), &json!("pending")), "{live}");
+    assert_eq!((merges.len(), merges[0].get("unknown")), (1, None), "{merges:?}");
+    // A branch that is gone is no silence.
+    git(&dir, &["checkout", "-q", "--detach"]).await;
+    git(&dir, &["branch", "-D", "main"]).await;
+    assert_eq!(shown().await.0["reason"], "TARGET_CHANGED");
+    f.finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_nobody_can_look_through_may_still_have_half_a_merge() {
+    let (f, dir, _) = delivered("click-half-silent").await;
+    let mut run = f.run(RUN).await.unwrap();
+    run["mergeLeft"] = json!(true);
+    f.state.db.call(move |conn| runs::save_run(conn, RUN, &run)).await.unwrap();
+    std::fs::write(dir.join(FILE), "half\n").unwrap();
+    assert!(reason(&f.preview().await).contains("可能是那时留下的半成品"));
+    let silence = pretend(End::TimedOut, in_dir(&dir, &["diff", "--name-only"]));
+    let told = reason(&f.preview().await);
+    assert!(silence.hits() > 0);
+    drop(silence);
+    assert!(told.contains("git 没有及时回应") && told.contains("没能查清") && told.contains("先不要提交"), "{told}");
+    assert!(!told.contains("uncommitted"), "{told}");
+    f.finished().await;
+}
+
+// Only what is committed on the branch counts: files the user put back by hand are not a revert.
+#[tokio::test]
+async fn files_put_back_without_a_commit_leave_it_in() {
+    let p = Project::new("land-put-back").await;
+    p.land().await;
+    p.git(&["checkout", "-q", &p.first, "--", "."]).await;
+    p.git(&["reset", "-q"]).await;
+    assert_ne!(p.git(&["status", "--porcelain"]).await, "");
+    assert_eq!(p.judged("put back, not committed").await, "in");
+    p.end().await;
+}
+
+/// What the ledger has for the run.
+async fn paid(f: &Fixture) -> i64 {
+    f.state.db.call(|conn| Ok(conn.query_row("SELECT count(*) FROM world_ledger WHERE run_id = ?1", [RUN], |r| r.get(0))?)).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_taken_back_after_it_was_recorded_stays_recorded() {
+    let (f, dir, sha) = delivered("undone-later").await;
+    f.click("publish").await.unwrap();
+    let (before, entries) = (f.run(RUN).await.unwrap(), paid(&f).await);
+    assert_eq!(before["phase"], "PUBLISHED");
+    git(&dir, &["revert", "--no-edit", &sha]).await;
+    f.restart().await;
+    assert_eq!((f.run(RUN).await.unwrap(), paid(&f).await), (before, entries));
+    assert_eq!(delivery::live(&f.run(RUN).await.unwrap()).await["reason"], "MERGED");
+    f.finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_taken_back_before_it_was_recorded_can_be_recorded_once_it_is_back() {
+    let (f, dir, sha) = delivered("undone-back").await;
+    git(&dir, &["merge", "-q", "--ff-only", &sha]).await;
+    git(&dir, &["revert", "--no-edit", &sha]).await;
+    assert!(f.click("publish").await.is_err());
+    assert_eq!((&f.run(RUN).await.unwrap()["phase"], paid(&f).await), (&json!("REVIEWED"), 0));
+    git(&dir, &["revert", "--no-edit", "HEAD"]).await;
+    check_target(&f).await.unwrap();
+    assert_eq!(f.run(RUN).await.unwrap()["phase"], "PUBLISHED");
     f.finished().await;
 }

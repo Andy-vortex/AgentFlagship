@@ -29,11 +29,8 @@ pub async fn holds(answers: &Answers, cwd: &Path, base: &str, candidate: &str, t
     if tip == candidate {
         return Ok(In::Yes);
     }
-    match answers.ask(cwd, &["merge-base", "--is-ancestor", candidate, tip]).await {
-        Ok(_) => {}
-        // Exit 1 without a word is Git's "no"; anything it complains about is not.
-        Err(GitError::Failed(m)) if m == "git merge-base failed" => return Ok(In::No),
-        Err(e) => return Err(e),
+    if !answers.is_ancestor(cwd, candidate, tip).await? {
+        return Ok(In::No);
     }
     let ours = changed_paths(cwd, base, candidate).await?;
     let now: BTreeSet<String> = changed_paths(cwd, base, tip).await?.into_iter().collect();

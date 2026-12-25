@@ -1,7 +1,10 @@
 /** 交接单允许离线保存。禁止添加工作区、目标原文、命令输出或模型消息。 */
 export type DeliveryReason = 'ACTIVE' | 'RETURNED' | 'WORK_INCOMPLETE' | 'CHECK_PERMISSION'
   | 'REVIEW_UNAVAILABLE' | 'MISSING_DEPENDENCY' | 'INCOMPLETE_DIFF' | 'INSUFFICIENT_EVIDENCE'
-  | 'REWORK' | 'TARGET_CHANGED' | 'AWAITING_MERGE' | 'MERGED' | 'NO_CODE' | 'INTERRUPTED' | 'CANCELLED'
+  | 'REWORK' | 'TARGET_CHANGED'
+  /** Git gave no answer: the result may be in the project or not. Never to be shown as not merged. */
+  | 'TARGET_UNKNOWN'
+  | 'AWAITING_MERGE' | 'MERGED' | 'NO_CODE' | 'INTERRUPTED' | 'CANCELLED'
   /** The user ended one of its tasks; the others went on, and nothing of the run is merged. */
   | 'TASK_ENDED';
 export interface DeliveryReceipt {
@@ -16,7 +19,8 @@ export interface DeliveryReceipt {
   reason: DeliveryReason;
   execution: 'working' | 'returned' | 'incomplete' | 'unknown';
   review: 'waiting' | 'passed' | 'rework' | 'blocked' | 'none';
-  integration: 'pending' | 'merged' | 'none';
+  /** `unknown`: Git did not say; the reason is `TARGET_UNKNOWN`. */
+  integration: 'pending' | 'merged' | 'none' | 'unknown';
   completed: number;
   total: number;
   baseline?: string;

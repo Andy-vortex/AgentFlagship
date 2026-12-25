@@ -3,8 +3,8 @@
 //! check in `git_run.rs` changes on purpose, change it here too.
 
 use super::{
-    Answers, BTreeSet, Base, GitError, Mutex, Path, R, RunIntegration, State, assert_scope, attempt_preview, changed_paths,
-    checked_out_branch, common_dir, fail, git, head, history_paths, is_full_sha, meaning, normalize_scope, paths, realpath, same_path,
+    Answers, BTreeSet, Base, GitError, Mutex, NOT_BELOW, Path, R, RunIntegration, State, assert_scope, attempt_preview, changed_paths,
+    checked_out_branch, common_dir, fail, git, head, history_paths, is_ancestor, is_full_sha, normalize_scope, paths, realpath, same_path,
     text,
 };
 
@@ -21,10 +21,7 @@ async fn is_clean(cwd: &Path) -> R<bool> {
 }
 
 async fn assert_ancestor(cwd: &Path, base: &str, tip: &str) -> R<()> {
-    git(cwd, &["merge-base", "--is-ancestor", base, tip])
-        .await
-        .map(|_| ())
-        .map_err(|e| meaning(e, "Git history does not descend from the expected base"))
+    if is_ancestor(cwd, base, tip).await? { Ok(()) } else { fail(NOT_BELOW) }
 }
 
 async fn assert_commits(cwd: &Path, shas: &[&str]) -> R<()> {
