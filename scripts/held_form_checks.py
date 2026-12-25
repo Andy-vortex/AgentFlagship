@@ -4,7 +4,9 @@ check_held_forms(browser, start, out): the new conversation, a skill, the routin
 checkbox: Enter sends a form from there too), the message box (Ctrl+Enter) and the quick injection into a
 member's terminal, from both of its fields, each with the kernel's answer refused (500), slow and ok. One press is 15 keydowns; a slow answer
 comes in the middle of them. Counts the requests. A refusal has to be in sight, and on top, wherever the page was
-scrolled to. All other forms: packages/ui/test/held-enter-forms.test.ts.
+scrolled to. All other forms: packages/ui/test/held-enter-forms.test.ts. A plain button (「新建对话」) held down, and a
+line to a member sent again while it is on its way, are one request each; a line whose answer never comes gives the
+field back and is not sent again unasked; what was not deleted or imported is said beside the button.
 
 check_held_shortcuts(browser, start, out): Ctrl+Shift+N held asks for one new conversation, Ctrl+K opens the palette and
 does not close it again, Escape closes one layer. The other shortcuts: packages/ui/test/held-shortcuts.test.ts.
@@ -33,7 +35,8 @@ IN_SIGHT = """el => {
 
 
 class Answers:
-    """Counts what is written to `path` and answers it: ok (the kernel does), refused (500), slow (kept, then the kernel)."""
+    """Counts what is written to `path` and answers it: ok (the kernel does), taken (200, whatever the kernel would say),
+    refused (500), slow (kept, then the kernel)."""
 
     def __init__(self, page, path):
         self.page, self.how, self.sent, self.kept = page, 'ok', [], []
@@ -45,6 +48,8 @@ class Answers:
         self.sent.append(route.request.method + ' ' + route.request.url.split('/', 3)[3])
         if self.how == 'refused':
             return route.fulfill(status=500, content_type='application/json', body='{"error":"boom"}')
+        if self.how == 'taken':
+            return route.fulfill(status=200, content_type='application/json', body='{"ok":true}')
         if self.how == 'slow':
             return self.kept.append(route)
         route.fallback()
@@ -95,6 +100,104 @@ def check_form(page, keys, name, path, ready, told=None, chord=False, shot=None)
     print('PASS held Enter sends once:', name, flush=True)
 
 
+def check_button(page, keys, button, name, path):
+    """A button that is no part of a form, held down: one request for one press."""
+    answers = Answers(page, path)
+    answers.how = 'refused'  # the page stays as it is, and nothing is made
+    for key in ('Enter', 'Space'):
+        for says_so in (True, False):
+            answers.sent = []
+            button.focus()
+            keys.down(key)
+            keys.keep(key, says_so, 2 * AGAIN)
+            keys.up(key)
+            page.wait_for_load_state('networkidle')
+            assert len(answers.sent) == 1, (name, key, 'repeats that say so' if says_so else 'repeats that do not', answers.sent)
+    page.unroute(path, answers.hear)
+    print('PASS a held button presses once:', name, flush=True)
+
+
+def check_waiting(page, keys, test_id, ready, shot):
+    """One line, one request, until the user asks for another; and what the page says when no answer comes."""
+    path, part = '**/api/threads/*/intervene', lambda name: page.get_by_test_id(f'{test_id}-{name}')
+    answers = Answers(page, path)
+    answers.how = 'slow'
+    field = ready('slow')
+    field.press('Enter')
+    expect(part('submit')).to_have_text('发送中…')
+    # Sent again while it is on its way: by the key, by the button, by the button with the key.
+    keys.tap('Enter')
+    part('submit').click(force=True)  # aria-disabled: the page hears it all the same
+    for key in ('Enter', 'Space'):
+        part('submit').focus()
+        keys.tap(key)
+    keys.frames()
+    assert len(answers.sent) == 1, ('sent again while sending', answers.sent)
+    page.clock.fast_forward(1000)
+    expect(part('stop')).to_be_visible()
+    shot(f'{test_id}-waiting')
+    # A double click on 「取消等待」 does not reach what comes in its place.
+    part('stop').dblclick()
+    expect(part('unsure')).to_contain_text('没等到回音，「改一下」可能已经送到')
+    expect(field).to_be_editable()
+    expect(field).to_have_value('改一下')
+    assert len(answers.sent) == 1, ('stopped waiting', answers.sent)
+    assert part('unsure').evaluate(IN_SIGHT), 'the notice is not in sight'
+    field.focus()
+    keys.tap('Enter')
+    assert len(answers.sent) == 1, ('the same line, not asked for', answers.sent)
+    shot(f'{test_id}-unsure')
+    part('again').dblclick()
+    expect(part('submit')).to_have_text('发送中…')
+    keys.frames()
+    assert len(answers.sent) == 2, ('asked for once', answers.sent)
+    # Nobody stops waiting: the field comes back by itself, and the focus with it.
+    part('submit').focus()
+    field.focus()
+    page.clock.fast_forward(15000)
+    expect(part('unsure')).to_be_visible()
+    expect(field).to_be_editable()
+    expect(field).to_be_focused()
+    expect(field).to_have_value('改一下')
+    page.clock.fast_forward(60000)
+    keys.frames()
+    assert len(answers.sent) == 2, ('by itself', answers.sent)
+    # The answer comes after all, while something else has been written.
+    field.fill('新写的')
+    first, *others = answers.kept
+    first.fulfill(status=200, content_type='application/json', body='{"ok":true}')
+    expect(part('arrived')).to_contain_text('已经交到成员手里了')
+    expect(field).to_have_value('新写的')
+    shot(f'{test_id}-arrived')
+    for route in others:
+        route.fulfill(status=500, content_type='application/json', body='{"error":"boom"}')
+    expect(part('late')).to_contain_text('没有送到')
+    expect(field).to_have_value('新写的')
+    field.fill('')
+    page.unroute(path, answers.hear)
+    print('PASS one line is one request, and no answer is no failure:', test_id, flush=True)
+
+
+def check_refusal(page, name, path, press, shot, status=(500, 409)):
+    """Done at a press: refused, the page says so in sight."""
+    for code in status:
+        def refuse(route):
+            if route.request.method == 'GET':
+                return route.fallback()
+            route.fulfill(status=code, content_type='application/json', body='{"error":"boom"}')
+        page.route(path, refuse)
+        button = press()
+        told = page.get_by_test_id('refusal')
+        expect(told).to_have_attribute('role', 'alert')
+        expect(told).to_contain_text('失败')
+        assert told.evaluate(IN_SIGHT), (name, code, 'the refusal is not in sight')
+        if button:
+            expect(button).to_be_focused()
+        shot(f'{name}-{code}')
+        page.unroute(path, refuse)
+    print('PASS refused, it is said beside the button:', name, flush=True)
+
+
 def open_page(browser, url, connect, errors, before=lambda page: None, **more):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN', reduced_motion='reduce', **more)
     page.set_default_timeout(12000)
@@ -123,6 +226,7 @@ def check_held_forms(browser, start, out):
         page = open_page(browser, url, connect, errors)
         keys, tid = Keyboard(page), page.get_by_test_id
         try:
+            check_button(page, keys, page.get_by_role('button', name='新建对话').first, '新建对话', re.compile(r'/api/sessions\?'))
             box = tid('composer-textarea')
 
             def message(how):
@@ -172,6 +276,24 @@ def check_held_forms(browser, start, out):
                 field.fill('规范')
                 return field
             check_form(page, keys, 'skill', '**/api/skills', skill, told=lambda: tid('skill-save-error'), shot=shots(page))
+            # What the form was refused with can be unfolded there.
+            answers = Answers(page, '**/api/skills')
+            answers.how = 'refused'
+            skill('refused').press('Enter')
+            tid('failure-detail-toggle').click()
+            expect(tid('failure-detail')).to_contain_text('HTTP 500')
+            page.unroute('**/api/skills', answers.hear)
+
+            def pick():
+                page.locator('input[type=file][accept*=".md"]').set_input_files({'name': 'b.md', 'mimeType': 'text/markdown', 'buffer': '# 规范'.encode()})
+            check_refusal(page, 'skill-import', '**/api/skills/import', pick, shots(page))
+
+            def delete_skill():
+                page.get_by_role('button', name='禁用技能 规范').first.locator('xpath=..').click(position={'x': 10, 'y': 10})
+                button = page.get_by_role('button', name='删除技能')
+                button.click()
+                return button
+            check_refusal(page, 'skill-delete', '**/api/skills/*', delete_skill, shots(page))
 
             # Its fields are folded away under 「高级」: only then can one of them be pressed in.
             tid('settings-tab-routing').click()
@@ -227,7 +349,7 @@ def check_held_forms(browser, start, out):
             check_form(page, keys, 'correction', '**/api/threads/*/intervene', correction, told=lambda: tid('thread-intervene-error'), shot=shots(page))
 
             # Refused, the words are still there; taken, the field is empty.
-            for how, left in (('refused', '改一下'), ('ok', '')):
+            for how, left in (('refused', '改一下'), ('taken', '')):
                 answers = Answers(page, '**/api/threads/*/intervene')
                 answers.how = how
                 words(how).press('Enter')
@@ -235,6 +357,15 @@ def check_held_forms(browser, start, out):
                 expect(field).to_have_value(left)
                 expect(field).to_be_focused()
                 page.unroute('**/api/threads/*/intervene', answers.hear)
+            # This member has failed and is gone. The kernel itself says so, and the page keeps the words.
+            words('ok').press('Enter')
+            expect(tid('terminal-quick-inject-error')).to_contain_text('成员已经结束，这条没有送到')
+            expect(field).to_have_value('改一下')
+            expect(field).to_be_focused()
+            shots(page)('injection-ended')
+            page.clock.install()
+            check_waiting(page, keys, 'terminal-quick-inject', words, shots(page))
+            check_waiting(page, keys, 'thread-intervene', correction, shots(page))
             assert not errors, errors
         except Exception:
             page.screenshot(path=str(out / 'held-forms-failed.png'))
