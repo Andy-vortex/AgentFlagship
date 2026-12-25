@@ -684,7 +684,7 @@ test('until the kernel has said its version the button is off with the reason be
         cardButton('确认方案').focus();
         await user.tap('Enter');
       };
-      await says(/还没有读到内核的版本/, 'not asked yet');
+      await says(/还没有读到本地服务的版本/, 'not asked yet');
       await clicks();
       void kernelVersion.matches().catch(() => {});
       await says(/正在核对.*按钮能用以后请再按一次/, 'asked');
@@ -701,13 +701,13 @@ test('until the kernel has said its version the button is off with the reason be
       assert.deepEqual(sent, ['approve'], 'a click of its own is');
 
       kernelVersion.forget();
-      await says(/还没有读到内核的版本/, 'the connection is gone');
+      await says(/还没有读到本地服务的版本/, 'the connection is gone');
       questions = 0;
       await user.mouse(cardButton('重新核对'));
       await says(/正在核对/, 'asked by hand');
       assert.equal(questions, 1);
       answer(new TypeError('fetch failed'));
-      await says(/还没有读到内核的版本/, 'no answer');
+      await says(/还没有读到本地服务的版本/, 'no answer');
       await user.mouse(cardButton('重新核对'));
       answer(PROTOCOL_VERSION - 1);
       await settle();

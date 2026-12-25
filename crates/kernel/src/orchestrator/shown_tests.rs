@@ -248,6 +248,9 @@ async fn a_result_is_written_back_only_for_what_the_list_showed() {
     }
     click("publish", &seen, &seen["shown"]).await.unwrap();
     // The same click again is the same yes, although what the list would show now is something else.
+    let (written, sent) = (f.run(RUN).await.unwrap(), digest.clone());
+    let other = f.state.db.call(move |conn| shown::check_write_back(conn, &written, Some(&sent))).await;
+    assert_eq!(other.unwrap_err().code, Some(shown::CHANGED));
     assert_eq!(click("publish", &seen, &seen["shown"]).await.unwrap()["duplicate"], true);
     assert_eq!(f.run(RUN).await.unwrap()["phase"], "PUBLISHED");
     f.finished().await;

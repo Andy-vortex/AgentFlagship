@@ -67,7 +67,7 @@ test('nothing the user agrees to is sent to a kernel of another version, or to o
     for (const change of changes) {
       const refused = await change().then(() => undefined, (err: unknown) => err);
       const { headline, hint } = describeFailure('approvePlan', refused);
-      assert.deepEqual([headline, hint], ['确认方案失败：内核和界面不是同一版，什么都没有做', '请重启应用。'], String(change));
+      assert.deepEqual([headline, hint], ['确认方案失败：本地服务和界面不是同一版，什么都没有做', '请重启应用。'], String(change));
     }
     assert.deepEqual(sent, ['health'], String(version));
   }
@@ -88,7 +88,7 @@ test('stopping what runs, keeping what was typed and reading work with any kerne
 });
 
 test('when the version cannot be read nothing is sent, and the next try asks again', async () => {
-  const unread = '没有读到内核的版本，什么都没有做';
+  const unread = '没有读到本地服务的版本，什么都没有做';
   for (const [fails, says] of [
     [() => new Response('', { status: 500 }), unread], [() => new Response('<html>', { status: 200 }), unread], [() => Response.json({}), unread],
     [() => new Response('', { status: 401 }), '本机会话已失效'], [() => Promise.reject(new TypeError('fetch failed')), '连不上本地服务'],
@@ -160,7 +160,7 @@ test('the plan card and the recovery list say it in words, and their buttons are
       [React.createElement(PlanApprovalCard, { message, plan }), '确认方案，立即派发'], [React.createElement(RecoveryCard, { preview }), '合入候选提交'],
     ] as const) {
       const html = renderToString(node);
-      assert.equal(html.includes('内核和界面不是同一版，请重启应用'), says, label);
+      assert.equal(html.includes('本地服务和界面不是同一版，请重启应用'), says, label);
       assert.equal(off(html, label), says, label);
     }
   }

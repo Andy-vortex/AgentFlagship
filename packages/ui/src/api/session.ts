@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION } from '@agent-office/shared';
+import { PROTOCOL_VERSION } from '@agent-office/shared/protocol';
 import { OTHER_VERSION, UNREAD_VERSION, KernelError, kernelHttpError } from './errors.ts';
 
 // Credentials live only in this page's memory. Never put them in URLs, logs or storage.

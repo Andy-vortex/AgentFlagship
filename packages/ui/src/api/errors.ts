@@ -81,8 +81,8 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   ALREADY_MERGED: { hint: '交付回执里有这一轮的结果。' },
   TASK_NOT_STOPPABLE: { hint: '在对话里可以看到它现在的状态。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
-  [OTHER_VERSION]: { reason: '内核和界面不是同一版，什么都没有做', hint: '请重启应用。' },
-  [UNREAD_VERSION]: { reason: '没有读到内核的版本，什么都没有做', hint: '再试一次；一直这样的话，请重启应用。' },
+  [OTHER_VERSION]: { reason: '本地服务和界面不是同一版，什么都没有做', hint: '请重启应用。' },
+  [UNREAD_VERSION]: { reason: '没有读到本地服务的版本，什么都没有做', hint: '再试一次；一直这样的话，请重启应用。' },
   // A yes to something the user was not shown, or not any more. Nothing was done.
   SHOWN_CHANGED: { withServer: true, reason: '内容变了，请重新确认', hint: '看过现在的内容，再确认一次。' },
   SHOWN_MISSING: { reason: '没有核对到你看到的内容，什么都没有做', hint: '看过卡片上现在的内容，再确认一次。' },
