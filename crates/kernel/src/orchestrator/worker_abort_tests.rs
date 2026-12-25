@@ -515,14 +515,53 @@ async fn a_stop_right_after_the_merge_says_that_it_came_too_late() {
     b.ctl.reported();
     let click = async || {
         let halted = soon("the answer", stop_session(&b.state, &b.sid)).await.unwrap();
-        (halted.stopped, halted.late)
+        (halted.stopped, halted.late.into_iter().map(Late::told).collect::<Vec<_>>())
     };
-    assert_eq!(click().await, (false, vec![Late::Merged]), "while its finish still holds the run");
+    let too_late = (false, vec!["已经合入，来不及中止。"]);
+    assert_eq!(click().await, too_late, "while its finish still holds the run");
     drop(run);
+    // The scheduler, which that click has called, looks at the run first; the next test has it in between.
+    drop(b.run.lock().await);
     assert_eq!(click().await, (false, vec![]), "the session has gone on to something else");
     let sid = b.sid.clone();
     b.state.db.call(move |conn| super::super::store::set_status(conn, &sid, "COMPLETED", None)).await.unwrap();
-    assert_eq!(click().await, (false, vec![Late::Merged]));
+    assert_eq!(click().await, too_late);
+}
+
+// The scheduler has just been given the run and has not let go of it yet: for the click that looks like a
+// finish still at work. It is told of the merge, which is true, and nothing is called stopped.
+#[tokio::test]
+async fn a_stop_while_the_scheduler_holds_a_merged_run_says_that_it_came_too_late() {
+    let mut b = Bench::new("ab-scheduler").await;
+    let sha = b.deliver().await;
+    let candidate = b.candidate().await;
+    let mut run = b.run.lock().await;
+    assert_eq!(merge(&b.state, &mut run, &candidate, &sha).await.0, "PUBLISHED");
+    super::super::managed::persist(&b.state, &run, "PUBLISHED", None).await.unwrap();
+    b.ctl.reported();
+    super::super::dispatch::schedule(&b.state);
+    // One thread: the scheduler runs now, up to the lock, and gets it with the drop.
+    tokio::task::yield_now().await;
+    drop(run);
+    assert!(b.run.try_lock().is_err(), "the scheduler does not have the run");
+    // The click is carried through without letting any other task run.
+    let mut click = std::pin::pin!(tokio::task::unconstrained(stop_session(&b.state, &b.sid)));
+    let begun = std::time::Instant::now();
+    let halted = std::future::poll_fn(|cx| {
+        loop {
+            if let std::task::Poll::Ready(halted) = click.as_mut().poll(cx) {
+                return std::task::Poll::Ready(halted);
+            }
+            assert!(begun.elapsed() < Duration::from_secs(60), "no answer to the click");
+            std::thread::yield_now();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!((halted.stopped, halted.late), (false, vec![Late::Merged]));
+    assert_eq!(b.ctl.stops.phase(), Phase::Landed);
+    let stored = b.stored().await;
+    assert!(stored["phase"] == "PUBLISHED" && stored.get("cancelled").is_none(), "{stored}");
 }
 
 // The user looks at the candidate's commit in their folder: their branch does not have it.
