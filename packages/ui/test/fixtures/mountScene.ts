@@ -42,6 +42,8 @@ export interface MountedScene {
   render: (element: ReactNode) => Promise<void>;
   /** The frames of `seconds`, `dt` apart. */
   play: (seconds: number, dt?: number) => Promise<void>;
+  /** What the hand does on the picture: a `wheel`, `pointerdown`, `pointermove` or `pointerup` with these fields. */
+  send: (type: string, event: object) => Promise<void>;
   unmount: () => Promise<void>;
   scene: THREE.Scene;
 }
@@ -49,7 +51,8 @@ export interface MountedScene {
 export async function mountScene(element: ReactNode, view: { width: number; height: number; camera?: THREE.Camera } = { width: 800, height: 600 }): Promise<MountedScene> {
   const nothing = () => {};
   const page = { addEventListener: nothing, removeEventListener: nothing };
-  const canvas = { style: {}, ...page, getRootNode: () => page, ownerDocument: page, width: view.width, height: view.height, clientWidth: view.width, clientHeight: view.height };
+  const heard = new Map<string, Set<(event: object) => void>>();
+  const canvas = { style: {}, addEventListener: (type: string, f: (event: object) => void) => { heard.set(type, (heard.get(type) ?? new Set()).add(f)); }, removeEventListener: (type: string, f: (event: object) => void) => { heard.get(type)?.delete(f); }, setPointerCapture: nothing, releasePointerCapture: nothing, getRootNode: () => page, ownerDocument: page, width: view.width, height: view.height, clientWidth: view.width, clientHeight: view.height };
   const gl = { domElement: canvas, render: nothing, setSize: nothing, setPixelRatio: nothing, dispose: nothing, forceContextLoss: nothing, renderLists: { dispose: nothing }, shadowMap: {}, xr: { addEventListener: nothing, removeEventListener: nothing }, info: { memory: {}, render: {} } };
   const root = fiber.createRoot(canvas as unknown as HTMLCanvasElement);
   root.configure({ gl: gl as unknown as THREE.WebGLRenderer, frameloop: 'never', dpr: 1, size: { width: view.width, height: view.height, top: 0, left: 0 }, ...(view.camera ? { camera: view.camera as THREE.PerspectiveCamera } : {}) });
@@ -62,6 +65,7 @@ export async function mountScene(element: ReactNode, view: { width: number; heig
     play: async (seconds, dt = 0.05) => fiber.act(async () => {
       for (let t = 0; t < seconds - 1e-9; t += dt) fiber.advance((at += dt), true);
     }),
+    send: (type, event) => fiber.act(async () => { for (const f of [...heard.get(type) ?? []]) f({ type, pointerId: 1, pointerType: 'mouse', button: 0, preventDefault: nothing, ...event }); }),
     unmount: () => fiber.act(async () => { root.unmount(); }),
     scene,
   };
