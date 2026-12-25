@@ -82,3 +82,32 @@ impl WrapUps {
         lock(&self.turns).get(run_id).map_or(0, Weak::strong_count)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // By the clock of the runtime, which stands still but for `advance`.
+    #[tokio::test(start_paused = true)]
+    async fn a_click_waits_half_a_minute_and_no_longer() {
+        let turns = Arc::new(WrapUps::default());
+        let held = turns.turn("r").await;
+        let waiting = turns.clone();
+        let click = tokio::spawn(async move { waiting.turn_of_click("r").await.is_none() });
+        let settle = async || {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        };
+        settle().await;
+        tokio::time::advance(Duration::from_millis(29_990)).await;
+        settle().await;
+        assert!(!click.is_finished(), "gave up early");
+        tokio::time::advance(Duration::from_millis(20)).await;
+        settle().await;
+        assert!(click.is_finished(), "waits without an end");
+        assert!(click.await.unwrap());
+        drop(held);
+        assert!(turns.turn_of_click("r").await.is_some());
+    }
+}

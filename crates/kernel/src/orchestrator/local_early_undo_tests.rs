@@ -13,7 +13,7 @@ use super::local_publish_tests::{RUN, contents, read, three};
 use super::local_run_tests::{Fixture, git};
 use super::wrap_up::{At, Pause};
 use super::{batch_review, delivery, finish, recovery_ops, runs};
-use crate::local::work;
+use crate::local::writeback::{CrashPoint, TestHooks};
 
 /// Who starts the write-back: the end of a run the user approved, or their click in the recovery list.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -100,10 +100,8 @@ impl Fixture {
         assert_eq!((&run["phase"], &run["settled"]), (&json!("PUBLISHED"), &json!(true)), "{label}: {run}");
         assert_eq!(run["writeBack"]["undo"]["state"], "undone", "{label}: the run forgot the undo: {run}");
         assert_eq!(delivery::live(&run).await["writeBack"]["undoAvailable"], false, "{label}");
-        // As before the next dispatch: a commit the undo could not make in the copy is made up for here.
-        let hold = work::hold(&self.state, run["workspaceKey"].as_str().unwrap()).await.unwrap().unwrap();
-        hold.sync(&self.state).await.unwrap();
-        assert_eq!(read(self.mirror.join("说明.txt")), "第一版\r\n", "{label}: the next run would not start from the folder");
+        assert_eq!(read(self.mirror.join("说明.txt")), "第一版\r\n", "{label}: the copy did not follow");
+        assert_eq!(run["writeBack"]["undo"].get("copyBehind"), None, "{label}: {run}");
     }
 }
 
@@ -176,6 +174,220 @@ async fn a_restart_between_the_undo_and_the_end_of_the_run_leaves_it_undone() {
     f.is_undone("restarted").await;
     assert_eq!(f.undo_seen(&seen).await.unwrap()["duplicate"], true);
     Arc::into_inner(f).unwrap().end().await;
+}
+
+// The same, but the undo itself was cut off: one start carries it through and ends the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_restart_ends_a_run_whose_undo_was_cut_off_before_its_end() {
+    for point in [CrashPoint::AfterJournal, CrashPoint::AfterOp(0), CrashPoint::BeforeFinish] {
+        let f = Arc::new(Fixture::new("wu1-cut").await);
+        let before = contents(&f.user);
+        let (end, pause, seen) = f.offered(By::Plan, At::PutAway).await;
+        f.faults(TestHooks { crash: Some(point), ..Default::default() });
+        f.undo_seen(&seen).await.unwrap_err();
+        end.abort();
+        assert!(end.await.unwrap_err().is_cancelled());
+        drop(pause);
+        f.restart().await;
+        let run = f.run(RUN).await.unwrap();
+        assert_eq!(run["settled"], true, "{point:?}: {run}");
+        assert_eq!(contents(&f.user) == before, run["writeBack"]["undo"]["state"] == "undone", "{point:?}: {run}");
+        if run["writeBack"]["undo"]["state"] == "undone" {
+            f.is_undone(&format!("{point:?}")).await;
+        }
+        assert_eq!(run["writeBack"]["undo"].get("untold"), None, "{point:?}: {run}");
+        Arc::into_inner(f).unwrap().end().await;
+    }
+}
+
+const REPLAN: &str = "请重新规划";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_planned_on_an_undone_result_is_refused() {
+    let f = Arc::new(Fixture::new("wu1-stage").await);
+    let (end, pause, seen) = f.offered(By::Plan, At::PutAway).await;
+    let sha = seen_sha(&f).await;
+    f.undo_seen(&seen).await.unwrap();
+    pause.go.notify_one();
+    end.await.unwrap();
+    f.card("plan_next", json!({"previousStageSha": sha})).await;
+    let refused = f.approve("plan_next").await.unwrap_err();
+    assert!(refused.contains(REPLAN), "{refused}");
+    assert_eq!(f.plan("plan_next").await["status"], "PENDING");
+    Arc::into_inner(f).unwrap().end().await;
+}
+
+async fn seen_sha(f: &Fixture) -> Value {
+    f.run(RUN).await.unwrap()["candidateSha"].clone()
+}
+
+// The commit in the copy fails: that is no reason to let a stage start on what was taken back, not even
+// after a sync has brought the old contents in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_is_refused_when_the_copy_could_not_record_the_undo() {
+    for refreshed in [false, true] {
+        let f = Fixture::new(&format!("wu1-behind-{refreshed}")).await;
+        let before = contents(&f.user);
+        f.delivered(three).await;
+        f.click("publish").await.unwrap();
+        // Of a result on top of the undone one: only the copy knows that it goes back to it.
+        let later = super::local_run_tests::git(&f.mirror, &["rev-parse", "HEAD"]).await;
+        let lock = f.mirror.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        f.undo().await.unwrap();
+        assert_eq!(contents(&f.user), before);
+        let run = f.run(RUN).await.unwrap();
+        assert_eq!(run["writeBack"]["undo"]["copyBehind"], true, "{run}");
+        assert_eq!(delivery::live(&run).await["writeBack"]["undo"].get("copyBehind"), None, "shown to clients");
+        f.card("plan_next", json!({"previousStageSha": later})).await;
+        f.card("plan_fresh", json!({})).await;
+        assert!(f.approve("plan_next").await.unwrap_err().contains(REPLAN));
+        assert!(f.approve("plan_fresh").await.unwrap_err().contains("还没有记进"));
+        std::fs::remove_file(&lock).unwrap();
+        assert!(f.approve("plan_next").await.unwrap_err().contains(REPLAN));
+        if refreshed {
+            // Another result is not the undone one: only the mark on the record speaks against it.
+            f.store(|run| run["candidateSha"] = json!("0".repeat(40))).await;
+            assert!(f.approve("plan_next").await.unwrap_err().contains(REPLAN));
+        }
+        f.approve("plan_fresh").await.unwrap();
+        let fresh = f.run("run_plan_fresh").await.unwrap();
+        assert_eq!(read(PathBuf::from(fresh["candidatePath"].as_str().unwrap()).join("说明.txt")), "第一版\r\n");
+        assert_eq!(f.run(RUN).await.unwrap()["writeBack"]["undo"].get("copyBehind"), None);
+        // The copy has it now: what was planned before stays refused.
+        assert!(f.approve("plan_next").await.unwrap_err().contains(REPLAN));
+        f.end().await;
+    }
+}
+
+// Nobody knows how far an undo got whose own record is gone: the stage after that result does not start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_is_refused_while_the_undo_before_it_is_unknown() {
+    let f = Fixture::new("wu1-unknown").await;
+    f.delivered(three).await;
+    f.click("publish").await.unwrap();
+    f.card("plan_next", json!({"previousStageSha": seen_sha(&f).await})).await;
+    f.store(|run| run["writeBack"]["undo"] = json!({"id": "un-gone", "state": "writing"})).await;
+    assert!(f.approve("plan_next").await.unwrap_err().contains(REPLAN));
+    f.store(|run| run["writeBack"]["undo"] = Value::Null).await;
+    f.approve("plan_next").await.unwrap();
+    f.end().await;
+}
+
+/// An undo that is held at its first file, until the sender is used or dropped.
+async fn held_undo(f: &Arc<Fixture>, seen: &Value) -> (JoinHandle<Result<Value, String>>, std::sync::mpsc::Sender<()>) {
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let hold = move |_, _: &std::path::Path| {
+        let _ = wait.lock().unwrap().recv();
+    };
+    f.faults(TestHooks { before_place: Some(Arc::new(hold)), ..Default::default() });
+    let (g, shown) = (f.clone(), seen.clone());
+    let first = tokio::spawn(async move { g.undo_seen(&shown).await });
+    while f.run(RUN).await.unwrap()["writeBack"]["undo"]["state"] != "writing" {
+        assert!(!first.is_finished(), "not held");
+        tokio::task::yield_now().await;
+    }
+    (first, go)
+}
+
+// The second click comes when the first is at work already, with the receipt both were shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undo_while_another_is_at_work_waits_and_says_what_came_of_it() {
+    let f = Arc::new(Fixture::new("wu1-second").await);
+    let before = contents(&f.user);
+    f.delivered(three).await;
+    f.click("publish").await.unwrap();
+    let seen = delivery::live(&f.run(RUN).await.unwrap()).await;
+    let (first, go) = held_undo(&f, &seen).await;
+    let turns = &f.state.orchestrator.registry().wrap_ups;
+    *turns.patience.lock().unwrap() = Some(std::time::Duration::from_millis(50));
+    let refused = f.undo_seen(&seen).await.unwrap_err();
+    assert!(refused.contains("还在撤销") && !refused.contains("请刷新"), "{refused}");
+    *turns.patience.lock().unwrap() = None;
+    let (g, shown) = (f.clone(), seen.clone());
+    let second = tokio::spawn(async move { g.undo_seen(&shown).await });
+    while turns.asked(RUN) < 2 && !second.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    drop(go);
+    let first = first.await.unwrap().unwrap();
+    let second = second.await.unwrap().unwrap();
+    assert_eq!((&first["duplicate"], &second["duplicate"]), (&json!(false), &json!(true)));
+    assert_eq!(first["writeBack"], second["writeBack"]);
+    assert_eq!(contents(&f.user), before);
+    f.faults(TestHooks::default());
+    over(f).await;
+}
+
+// The receipt of one write-back never takes out another one of the same run, whatever its revision.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undo_of_another_write_back_is_refused() {
+    let f = Arc::new(Fixture::new("wu1-other").await);
+    f.delivered(three).await;
+    f.click("publish").await.unwrap();
+    let written = contents(&f.user);
+    let run = f.run(RUN).await.unwrap();
+    for id in [json!("wb-000000000000000000000000"), json!(""), json!(null)] {
+        let refused = f.undo_seen(&json!({"revision": run["revision"], "writeBack": {"id": id}})).await.unwrap_err();
+        assert!(refused.contains("没有可以撤销的写回"), "{id}: {refused}");
+    }
+    assert_eq!(contents(&f.user), written);
+    assert_eq!(f.run(RUN).await.unwrap(), run);
+    over(f).await;
+}
+
+const UNCLEAR: &str = "分不清";
+
+// Runs stored before the end of a run kept an undo: taken back in the folder, still "written" on the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_forgot_its_undo_never_takes_out_what_came_after_it() {
+    for again in [false, true] {
+        let f = Fixture::new(&format!("wu1-forgot-{again}")).await;
+        let before = contents(&f.user);
+        f.delivered(three).await;
+        f.click("publish").await.unwrap();
+        f.undo().await.unwrap();
+        f.store(|run| {
+            run["writeBack"].as_object_mut().unwrap().remove("undo");
+        })
+        .await;
+        if again {
+            three(&f.user);
+            let theirs = contents(&f.user);
+            let refused = f.undo().await.unwrap_err();
+            assert!(refused.contains(UNCLEAR) && refused.contains("说明.txt"), "{refused}");
+            assert_eq!(contents(&f.user), theirs);
+        } else {
+            f.undo().await.unwrap();
+            assert_eq!(contents(&f.user), before);
+            assert_eq!(f.run(RUN).await.unwrap()["writeBack"]["undo"]["state"], "undone");
+        }
+        f.finished().await;
+    }
+}
+
+// Two runs wrote the same: the older button must not take out the newer result.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_result_of_a_later_run_is_not_taken_for_the_older_one() {
+    let f = Fixture::new("wu1-same").await;
+    let edit = |root: &std::path::Path| std::fs::write(root.join("说明.txt"), "成员写的\r\n").unwrap();
+    f.delivered(edit).await;
+    f.click("publish").await.unwrap();
+    std::fs::write(f.user.join("说明.txt"), "用户改回去的\r\n").unwrap();
+    f.delivered_as("plan_b", edit).await;
+    f.click_on("run_plan_b", "publish").await.unwrap();
+    let written = contents(&f.user);
+    let refused = f.undo().await.unwrap_err();
+    assert!(refused.contains(UNCLEAR) && refused.contains("最近的那一次"), "{refused}");
+    assert_eq!(contents(&f.user), written);
+    // As it says: from the latest one on.
+    let b = f.run("run_plan_b").await.unwrap();
+    let input = json!({"revision": b["revision"], "writeBackId": b["writeBack"]["id"]});
+    recovery_ops::undo_write_back(&f.state, &f.session, "run_plan_b", &input).await.unwrap();
+    assert_eq!(read(f.user.join("说明.txt")), "用户改回去的\r\n");
+    assert!(!f.undo().await.unwrap_err().contains(UNCLEAR));
+    f.end().await;
 }
 
 // Not only undos: a run that was turned down is ended by the user while its candidate is put away, and
