@@ -21,6 +21,7 @@ use super::planner::{self, DraftError, PlanInput, Stream, find_agent, total_limi
 use super::store::{self, MessagePatch};
 use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, plan_gate, routing};
 use crate::error::ApiError;
+use crate::org::effective::{Way, start_facts};
 use crate::org::supervise::planners;
 use crate::server::Shared;
 use crate::{repo, util};
@@ -265,8 +266,10 @@ pub(super) fn has_active_threads(conn: &Connection, session: &str) -> Result<boo
 /// `handleUserMessage` after the user message is stored: plans the directive and reports a
 /// failure as an `ERROR` event.
 pub fn spawn_directive(state: Shared, session: String, request: UserRequest, attachments: Vec<Value>, message_id: String) {
+    let asked = super::stopping::Asked::now(&state, &session);
     tokio::spawn(async move {
-        if let Err(message) = super::chat::orchestrate(&state, &session, request, attachments, &message_id).await {
+        let work = super::chat::orchestrate(&state, &session, request, attachments, &message_id);
+        if let Err(message) = super::stopping::on_behalf(asked, work).await {
             state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": session}));
         }
     });
@@ -402,7 +405,12 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
                     if run_id.is_empty() || super::runs::get_run(&tx, run_id)?.is_some() {
                         return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
                     }
-                    let record = super::approve::run_record(&session, &sup, &plan, &Map::new(), approval, store::read_policy(&tx)?);
+                    let mut record = super::approve::run_record(&session, &sup, &plan, &Map::new(), approval, store::read_policy(&tx)?);
+                    let ids = plan["proposedTasks"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_str());
+                    let ways: Vec<(String, Way)> = ids.map(|id| (id.to_string(), Way::Auto)).collect();
+                    for (key, value) in start_facts(&tx, &ways)? {
+                        record[key] = value;
+                    }
                     super::runs::save_run(&tx, run_id, &record)?;
                     None
                 }

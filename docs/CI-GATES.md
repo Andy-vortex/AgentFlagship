@@ -12,9 +12,10 @@
 | Rust 内核 | `ci.yml` 里的 `rust-kernel` | 同上 | 在同样三台机器上安装 `rust-toolchain.toml` 固定的 Rust 版本，依次跑 `cargo fmt --all --check`（格式）、`cargo clippy --locked --all-targets -- -D warnings`、`cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings`（任何告警都算失败）、`cargo test --locked -p agentflagship-kernel`、`cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit`、`cargo test --locked -p contain`（时限 30 分钟）。Windows 上内核测试太慢，拆成 `core`、`local`、`local-runs` 三个任务（任务名如 `rust-kernel (windows-2025, local)`），其余几步只在 `core` 里跑；分片见下文。黑盒接口测试在单独的 `rust-kernel-conformance` job 运行。 |
 | Rust 内核接口测试 | `ci.yml` 里的 `rust-kernel-conformance` | 同上 | 在 Linux、macOS、Windows 上编译 Rust 内核发布版并按分片跑 `pnpm test:kernel-rs --shard`（Ubuntu/macOS 为 `1/1`，Windows 拆为 `1/7`–`7/7`；时限 45 分钟，见下文）。 |
 | 桌面打包与冒烟 | `ci.yml` 里的 `desktop-package` | 同上 | 在 Linux、macOS、Windows 上构建解包态桌面产物（`package:dir`），运行 `verify-packaged-kernel` 校验随包 Rust 内核，再运行 `verify-packaged-app` 做解包后启动冒烟（时限 30 分钟）；冒烟结尾会打印启动用时和目录大小，只供参考，不影响结论。 |
-| 3D 办公桌与浏览器校验 | `ci.yml` 里的 `verify-desk-browser` | 同上 | 在 Ubuntu 上先编译 Rust 内核发布版与界面、运行 `scripts/delivery-fixture.test.mjs` 夹具自检，再以真实 Chrome 对隔离 Rust 夹具内核运行 10 项浏览器校验：3D 办公桌（`verify-desk-browser.py`）、错误页（`verify-errors-browser.py`）、组织架构导入（`verify-org-browser.py`）、小世界/重命名（`verify-world-browser.py`），以及交付 / 团队 / 历史 / 重连恢复 / 工作台 / 插件流程（`verify-delivery-browser.py`、`verify-team-browser.py`、`verify-history-browser.py`、`verify-rc-browser.py`、`verify-workbench-browser.py`、`verify-plugins-browser.py`）（时限 30 分钟）。 |
-| 办公室气泡与代码改动着色 | `ci.yml` 里的 `verify-view-browser` | 同上 | 环境同上一行，另起一个任务并行跑：`verify-office3d-bubbles.py`（3D 办公室的气泡、心情和午休标记）和 `verify-diff-highlight.py`（检查器里带颜色的代码改动，在内核真实的内容安全策略下）。时限 30 分钟。 |
-| 打开本地文件夹 | `ci.yml` 里的 `verify-local-folder-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑 `verify-local-folder-browser.py`：选普通文件夹、看过说明再同意、导入、询问、报告，以及窗口的每种状态。单独一个任务是因为 `verify-desk-browser` 已用到 20–25 分钟，放不下。时限 30 分钟。 |
+| 3D 办公桌与浏览器校验 | `ci.yml` 里的 `verify-desk-browser` | 同上 | 在 Ubuntu 上先编译 Rust 内核发布版与界面、运行 `scripts/delivery-fixture.test.mjs` 夹具自检，再以真实 Chrome 对隔离 Rust 夹具内核运行 9 项浏览器校验：3D 办公桌（`verify-desk-browser.py`）、错误页（`verify-errors-browser.py`）、组织架构导入（`verify-org-browser.py`），以及交付 / 团队 / 历史 / 重连恢复 / 工作台 / 插件流程（`verify-delivery-browser.py`、`verify-team-browser.py`、`verify-history-browser.py`、`verify-rc-browser.py`、`verify-workbench-browser.py`、`verify-plugins-browser.py`）（时限 30 分钟）。 |
+| 小世界与重命名 | `ci.yml` 里的 `verify-world-browser` | 同上 | 环境同上一行，另起一个任务并行跑 `verify-world-browser.py`：小世界的商店、换装、钱包、弹窗，以及从四个入口给会话改名。单独一个任务是因为它一项就要 10–18 分钟，而且小世界每加一块内容它就更长；原来和上一行同在一个任务里，2026-12-24 撞上了 30 分钟时限。时限 30 分钟。 |
+| 办公室气泡与代码改动着色 | `ci.yml` 里的 `verify-view-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑：`verify-office3d-bubbles.py`（3D 办公室的气泡、心情和午休标记）和 `verify-diff-highlight.py`（检查器里带颜色的代码改动，在内核真实的内容安全策略下）。时限 30 分钟。 |
+| 打开本地文件夹 | `ci.yml` 里的 `verify-local-folder-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑 `verify-local-folder-browser.py`：选普通文件夹、看过说明再同意、导入、询问、报告，以及窗口的每种状态。时限 30 分钟。 |
 | 3D 办公室渲染预算 | `ci.yml` 里的 `verify-office3d-perf` | 同上 | 在 Ubuntu 上编译 Rust 内核发布版与界面，用真实 Chrome 跑 `verify-office3d-perf.mjs`：绘制次数、三角形、几何体、贴图、着色器程序和贴图字节数不得超过 `scripts/office3d-budget.json` 的上限，只计数、不看帧率。时限 45 分钟：2026-12-22 实测脚本约 19.5 分钟，加准备共约 22 分钟，留一倍余量。 |
 | 依赖审计 | `.github/workflows/security.yml` 里的 `dependency-audit` | 推送到 main、每个 PR、每周一、手动 | 运行 `pnpm audit --json`，再用 `scripts/audit-gate.mjs` 判断：出现没有被白名单覆盖的高危（high）或严重（critical）漏洞就失败；中低危只列出，不拦。 |
 | Rust 依赖审计 | `security.yml` 里的 `rust-advisories` | 推送到 main、每个 PR、每周一、手动 | 安装固定版本的 cargo-audit（0.23.0，带 `--locked`），对照 RustSec 漏洞库检查 `Cargo.lock`；有漏洞或警告（例如依赖已停止维护）就失败。目前没有白名单。 |
@@ -50,6 +51,30 @@
 - Rust 内核自己的测试在 Windows 上的分片只写在 `scripts/kernel-unit.mjs` 的 `SHARDS` 里，`ci.yml` 只写分片的名字。Linux 任务用 `node scripts/kernel-unit.mjs --check`、每个 Windows 分片在开跑前，都会拿 `cargo test -- --list` 的结果核对：每条测试恰好属于一片，`ci.yml` 里每片恰好一个任务，否则失败。新加顶层模块时，把它写进 `SHARDS` 里的一片；没写时测试仍会在 `core` 里跑，但这道检查会失败。
 - 所有测试文件必须全部通过（平台专属用例按平台规则跳过）。
 - 本地运行需要先装好 Rust（版本见 `rust-toolchain.toml`）。
+
+## 浏览器校验：分任务、字体、用时
+
+- 哪个任务跑哪几项、按什么顺序，写在 `scripts/ci-browser-steps.test.mjs` 的 `CHECKS` 里，测试拿它和 `ci.yml` 逐条比对。新加一项校验或把一项挪到别的任务时，两处一起改；少一项、多一项、换了命令、加了 `continue-on-error` 都会失败。
+- 中文字体由 `.github/actions/cjk-fonts` 安装：软件包的地址和 SHA-256 固定在 `font-package.json`，先从 Actions 缓存取，没有才从 Ubuntu 镜像下载一次（61 MB）。装完核对系统能找到那几种字体，找不到就失败，不会用缺字的页面跑出假结果。
+- 装字体这一步的时限是 5 分钟。它超时说明 Ubuntu 镜像慢或缓存取不下来，不是代码出错，后面的校验也还没有跑。
+- 缓存按分支存：一个分支第一次运行，或缓存被挤掉之后（整个仓库上限 10 GB，最久没用的先删），仍要下载一次。
+- 每项校验结束时在日志里打印自己的秒数；任务最后一步 `Step times` 把它们列成表，放在运行的摘要页。被时限切断的那一项写作 `cut off`。
+
+## 构建缓存：谁写、写什么
+
+GitHub 给整个仓库 10 GB，超过就先删最久没用的。一个分支只能读自己的和默认分支（`main`）的缓存，**读不到别的分支的**，所以块分支不能借用 `integration/next` 的缓存。
+
+| 缓存 | 约多大 | 谁写 |
+| --- | --- | --- |
+| `rust-debug-v2`（`rust-kernel` 用） | 改动前 1.6 GB | 只有 `main`、`integration/stage1-merged`、`integration/next`；写之前用 `cargo clean -p` 去掉本仓库自己的两个包和它们的增量编译文件（每次都会重编，存了没用） |
+| `rust-release` | 200 MB | 每个分支：同一轮里先编完的任务存，后面的十几个任务用 |
+| pnpm 依赖、中文字体 | 80 MB、61 MB | 每个分支：很小，不值得限制 |
+
+- 块分支的 `rust-kernel` 每次都从头编依赖。改动前它们也几乎如此：2026-12-24 的 22 轮块分支里，88 次读 `rust-debug` 只命中 6 次。没有缓存时最慢的一次是 1241 秒，时限 30 分钟。
+- 测试红了也存，否则连续红几轮就一直没有缓存；测试还没编译就失败的不存，免得存下缺一半的。
+- 键里的 `v2` 是内容版本：改了存什么就加一，旧的不再被读到，由 GitHub 自己删掉。`macos` 任务仍用没有版本的旧键。
+- 规则由 `scripts/ci-cache.test.mjs` 核对；换集成分支时，和 `macos` 任务的 `if:` 一起改。
+- `macos` 任务只在集成分支、PR 和手动运行时跑，它自己存的缓存没有去掉本仓库的包。
 
 ## macOS：四项检查合成一个任务
 

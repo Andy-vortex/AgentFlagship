@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -17,8 +18,9 @@ use super::managed::{
     update_thread,
 };
 use super::planner::find_agent;
-use super::{routing, runs, worker};
+use super::{routing, runs, stopping, worker};
 use crate::local::work;
+use crate::org::effective::{self, Way};
 use crate::server::Shared;
 use crate::{logging, repo, util};
 
@@ -44,6 +46,9 @@ pub struct DispatchOptions {
     pub disable_prerequisites: bool,
     /// The local folder project held by the approval of this run; kept until the run is registered.
     pub hold: Option<work::Hold>,
+    /// How the tasks came to their members, for a run nobody approved (a direct mention, the MCP tool),
+    /// which has no record yet. With a record it is ignored: what the record says stands.
+    pub way: Option<Way>,
 }
 
 fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
@@ -132,6 +137,11 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             evidence.insert("userApproved".into(), json!(true));
         }
     }
+    if snapshot.is_null() {
+        let ids = sorted.iter().map(|t| t["id"].as_str().unwrap_or_default().to_string());
+        let ways: Vec<(String, Way)> = opts.way.map(|way| ids.map(|id| (id, way)).collect()).unwrap_or_default();
+        evidence.extend(state.db.call(move |conn| effective::start_facts(conn, &ways)).await.map_err(|e| e.message)?);
+    }
     let (abort_tx, abort_rx) = watch::channel(false);
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude").to_string();
     let run = Run {
@@ -158,10 +168,14 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         abort: abort_rx,
         candidate_sha: String::new(),
         disable_prerequisites: snapshot["disablePrerequisites"].as_bool().unwrap_or(opts.disable_prerequisites),
+        stops: Arc::default(),
     };
     let run_ref: RunRef = Arc::new(Mutex::new(run));
     let Some(ctl) = registry.insert(run_ref.clone(), |order| RunCtl::new(&opts.run_id, session_id, abort_tx, order).marked(mark)) else {
-        return Ok(());
+        if registry.run(&opts.run_id).is_some() {
+            return Ok(());
+        }
+        return Err(not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await);
     };
     let mut run = run_ref.lock().await;
     let recovering = opts.recovery.is_some();
@@ -240,7 +254,8 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
                 // Nothing was started: the run must not stay registered as one that works. Its record
                 // becomes one the user can continue or end.
                 let rid = opts.run_id.clone();
-                if let Err(e) = state.db.call(move |conn| runs::mark_unstarted(conn, &rid)).await {
+                if let Err(e) = state.db.call(move |conn| runs::mark_unstarted(conn, &rid, "没有开始：保存任务时出错。")).await
+                {
                     logging::error("RUN", "没有开始的运行未能记为中断", json!({"runId": opts.run_id, "error": e.message}));
                 }
                 ctl.reported();
@@ -248,6 +263,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
                 return Err(e.message);
             }
         };
+        effective::leave_to_record(&mut run.evidence);
         let tid = thread["id"].as_str().unwrap_or_default().to_string();
         if row.as_ref().is_some_and(|r| r.checkpoint)
             && let Some(last) = run.attempts_mut().iter_mut().rev().find(|a| a["taskId"] == id.as_str())
@@ -314,6 +330,40 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         }
     }
     Ok(())
+}
+
+/// The session was stopped after this run was asked for and before it was registered: its record says
+/// so (a resumed one can be resumed again), and the session no longer counts as working.
+pub(super) async fn not_started(state: &Shared, session_id: &str, run_id: &str, resumed: bool) -> String {
+    let (sid, rid) = (session_id.to_string(), run_id.to_string());
+    let idle = state.orchestrator.registry().runs_of_session(session_id).iter().all(|(_, c)| c.feedback.load(Ordering::SeqCst));
+    let stored = state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            if let Some(mut run) = runs::get_run(&tx, &rid)? {
+                if resumed {
+                    runs::mark_unstarted(&tx, &rid, stopping::NOT_STARTED)?;
+                } else {
+                    run["phase"] = json!("INTERRUPTED");
+                    run["cancelled"] = json!(true);
+                    run["settled"] = json!(true);
+                    run["summary"] = json!(stopping::NOT_STARTED);
+                    runs::save_run(&tx, &rid, &run)?;
+                }
+            }
+            let working = repo::get_session(&tx, &sid)?.is_some_and(|s| s["planStatus"] == "EXECUTING");
+            let session = if idle && working { super::store::set_status(&tx, &sid, "IDLE", None)? } else { None };
+            tx.commit()?;
+            Ok(session)
+        })
+        .await;
+    match stored {
+        Ok(Some(session)) => emit(state, "SESSION_UPDATED", "session", session),
+        Ok(None) => {}
+        Err(e) => logging::error("RUN", "没有开始的运行未能记为已取消", json!({"runId": run_id, "error": e.message})),
+    }
+    stopping::NOT_STARTED.into()
 }
 
 /// `scheduleManagedRuns`: one pump per run, in turn.
@@ -578,6 +628,9 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             state.hub.broadcast(&json!({"type": "THREAD_HANDOFF", "sessionId": run.session_id, "runId": run.run_id,
                 "fromThreadId": from, "toThreadId": tid, "timestamp": util::now_ms()}));
         }
+        // Registered under the run's lock, before the task counts as running: a stop finds a pending task
+        // or this, never neither.
+        registry.add_runtime(Arc::new(worker::Runtime::new(&tid, &run.session_id, &id)));
         run.states.insert(id.clone(), TaskState::Running);
         let job = worker::Job {
             thread_id: tid.clone(),
@@ -676,6 +729,7 @@ mod tests {
             abort: rx,
             candidate_sha: String::new(),
             disable_prerequisites: false,
+            stops: Arc::default(),
         }
     }
 

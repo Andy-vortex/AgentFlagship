@@ -32,6 +32,7 @@ import { ShopSets } from './ShopSets';
 import { previewOf, type ItemPreview } from '../../office3d/logic/itemPreview.ts';
 import { setLookPreview } from '../../office3d/hooks/useMemberProfile';
 import { setDecorPreview } from '../../office3d/hooks/useRoomDecor';
+import { PetRoster } from '../../office3d/ui/PetRoster';
 
 export interface ShopPanelProps {
   onClose: () => void;
@@ -44,6 +45,8 @@ export interface ShopPanelProps {
   onOpenArrange?: (page: 'furniture' | 'decor') => void;
   /** Members on screen in the office: only on them can something be tried on. Without it, everybody. */
   visibleIds?: readonly string[];
+  /** Shows a pet of the company in the office, by its asset key; `can`: it is out today. */
+  seePet?: { can: (assetKey: string) => boolean; go: (assetKey: string) => void };
   /** Width of the view the panel lies in: what 「展开」 can do there. Without it, all of it. */
   viewWidth?: number;
 }
@@ -65,7 +68,7 @@ function useToday(): LocalDay {
   return today;
 }
 
-export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange, visibleIds, viewWidth = Infinity }: ShopPanelProps) {
+export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange, visibleIds, seePet, viewWidth = Infinity }: ShopPanelProps) {
   const world = useWorldStore();
   const agents = useOfficeStore((s) => s.agents);
   const entry = useShopEntry();
@@ -477,6 +480,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
       onCancel: () => closeFlow(item, shownFlow?.stage === 'done'),
       onWardrobe: equipRoute(item) === 'now' && onOpenWardrobe && flowPayer?.kind === 'member'
         ? () => onOpenWardrobe((flowPayer as { agentId: string }).agentId) : undefined,
+      onSee: item.category === 'pet' && seePet?.can(item.assetKey) ? () => seePet.go(item.assetKey) : undefined,
       onArrange: onOpenArrange && (item.category === 'furniture' || item.category === 'decor') ? () => onOpenArrange(item.category as 'furniture' | 'decor') : undefined,
     };
   };
@@ -621,6 +625,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
             </div>
             <div className="o3d-shop-body">
               <div className="o3d-panel__note">{tabInfo.note}</div>
+              {tab === 'pet' && <PetRoster />}
               {notes}
               {groups.length > 0 && (
                 <div className="o3d-shop-groups" role="group" aria-label={`${tabInfo.label}里只看`}>

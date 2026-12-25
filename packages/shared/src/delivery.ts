@@ -1,7 +1,9 @@
 /** 交接单允许离线保存。禁止添加工作区、目标原文、命令输出或模型消息。 */
 export type DeliveryReason = 'ACTIVE' | 'RETURNED' | 'WORK_INCOMPLETE' | 'CHECK_PERMISSION'
   | 'REVIEW_UNAVAILABLE' | 'MISSING_DEPENDENCY' | 'INCOMPLETE_DIFF' | 'INSUFFICIENT_EVIDENCE'
-  | 'REWORK' | 'TARGET_CHANGED' | 'AWAITING_MERGE' | 'MERGED' | 'NO_CODE' | 'INTERRUPTED' | 'CANCELLED';
+  | 'REWORK' | 'TARGET_CHANGED' | 'AWAITING_MERGE' | 'MERGED' | 'NO_CODE' | 'INTERRUPTED' | 'CANCELLED'
+  /** The user ended one of its tasks; the others went on, and nothing of the run is merged. */
+  | 'TASK_ENDED';
 export interface DeliveryReceipt {
   usage?: import('./accounting.js').CallSummary;
   preflight?: VerificationPlan;
@@ -81,6 +83,17 @@ export const WRITE_BACK_ERROR_CODES = [
   'WRITEBACK_FILE_BUSY',
   'WRITEBACK_FAILED',
   'WRITEBACK_UNDO_FAILED',
+] as const;
+
+/**
+ * `code` of a stop that did not take effect (409 of stop-all and of a thread's `abort`). The message
+ * is the sentence for the user.
+ */
+export const STOP_ERROR_CODES = [
+  /** The result is in the project or in the user's folder already, or on its way there on their own click. */
+  'ALREADY_MERGED',
+  /** The task is over or being handed in; only the whole run can still be stopped. */
+  'TASK_NOT_STOPPABLE',
 ] as const;
 
 export interface VerificationPlan {

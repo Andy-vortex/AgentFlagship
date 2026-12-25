@@ -1,19 +1,19 @@
 // What the shop can show in the office before it is bought (block U3b): clothes and things on a member, decor in the
 // room. Only the picture changes; nothing is stored or sent. Pure; test/office3d/itemPreview.test.ts.
-import type { DecorSlot, WorldCatalogItem } from '@agent-office/shared/world';
+import type { DecorSlot, GearSlot, WorldCatalogItem } from '@agent-office/shared/world';
 import type { LookPlace } from './appearance.ts';
 import { DECOR_SLOTS, lookupDecor, type DecorChoice } from './decor.ts';
 import { drawnLook } from './wardrobe.ts';
 
 export type ItemPreview =
-  | { kind: 'look'; place: LookPlace; assetKey: string }
+  | { kind: 'look'; place: LookPlace | GearSlot; assetKey: string }
   | { kind: 'decor'; slot: DecorSlot; assetKey: string };
 
 /** How to show an item in the office; null when this build cannot draw it, or it has no single place (furniture, rooms). */
 export function previewOf(item: Pick<WorldCatalogItem, 'category' | 'slot' | 'decorSlot' | 'assetKey'>): ItemPreview | null {
   const { assetKey, slot, decorSlot } = item;
   if ((item.category === 'apparel' || item.category === 'gear') && slot) {
-    return drawnLook(assetKey, slot) ? { kind: 'look', place: slot as LookPlace, assetKey } : null;
+    return drawnLook(assetKey, slot) ? { kind: 'look', place: slot as LookPlace | GearSlot, assetKey } : null;
   }
   if (item.category === 'decor' && decorSlot) return lookupDecor(assetKey, decorSlot) ? { kind: 'decor', slot: decorSlot, assetKey } : null;
   return null;

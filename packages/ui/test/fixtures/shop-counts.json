@@ -10,7 +10,7 @@
   "furniture": 65,
   "pantry": 12,
   "rewards": 4,
-  "prices": { "to-200": 63, "to-500": 54, "to-1000": 25, "above": 32 },
+  "prices": { "to-200": 66, "to-500": 59, "to-1000": 30, "above": 37 },
   "searchCaps": ["apparel.head.cap-black", "apparel.head.cap-blue", "apparel.head.cap-mint", "apparel.head.cap-red"],
   "longList": 60
 }

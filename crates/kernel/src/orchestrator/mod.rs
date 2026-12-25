@@ -50,6 +50,7 @@ pub mod routing;
 pub mod runs;
 pub mod skill_use;
 pub mod stages;
+pub mod stopping;
 pub mod store;
 pub mod teams;
 pub mod text;
@@ -59,6 +60,8 @@ pub mod worker_prompt;
 pub mod worker_tap;
 pub mod wrap_up;
 
+#[cfg(test)]
+mod abort_tests;
 #[cfg(test)]
 mod local_away_tests;
 #[cfg(test)]
@@ -81,6 +84,8 @@ mod local_settle_tests;
 mod local_turn_tests;
 #[cfg(test)]
 pub(crate) mod local_wait_tests;
+#[cfg(test)]
+mod org_stamp_tests;
 #[cfg(test)]
 mod plan_approval_tests;
 #[cfg(test)]
@@ -177,11 +182,10 @@ impl Orchestrator {
         }
     }
 
-    /// Cancels the planner running for a session, if any (`stopAll`).
-    pub fn cancel_planner(&self, session: &str) {
-        if let Some((_, tx)) = self.planners.lock().unwrap_or_else(|p| p.into_inner()).remove(session) {
-            let _ = tx.send(true);
-        }
+    /// Cancels the planner running for a session (`stopAll`); whether there was one.
+    pub fn cancel_planner(&self, session: &str) -> bool {
+        let planner = self.planners.lock().unwrap_or_else(|p| p.into_inner()).remove(session);
+        planner.is_some_and(|(_, tx)| tx.send(true).is_ok())
     }
 
     /// Cancels every planner on shutdown; cancelled placeholders are then left as they are.

@@ -4,10 +4,12 @@ import { MotionConfig } from 'framer-motion';
 import { App } from './App';
 import { KernelStatusBanner } from './components/KernelStatusBanner';
 import { kernelFetch, setKernelSession } from './api/session';
+import { followDisabledButtons } from './components/disabledFocus.ts';
 import './components/heldKeys.ts'; // follows the keys from the start, whatever is loaded later
 import './index.css';
 
 const root = document.getElementById('root')!;
+followDisabledButtons();
 function mount() {
   // 系统开启“减少动态效果”时，framer-motion 动画只保留透明度变化
   ReactDOM.createRoot(root).render(
