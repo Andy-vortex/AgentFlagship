@@ -9,12 +9,13 @@
 //   - What is worn and what is held stand where their own meshes do, to the last bit: the shader gets the matrices of
 //     those (scene/palette.ts thingViews). So a cup goes to the desk, and a balloon stays upright, without touching the
 //     geometry.
+//   - What of a person is outside the picture is left out as before: each part knows where it is (`balls`), and only the
+//     stretch of the index from the first part in the picture to the last is drawn.
 //   - What the shader has to know about a corner is `aOutfit` (scene/palette.ts REGION). Another attribute of the body, for
 //     another kind of cloth, say, is a line in ATTRIBUTES and is carried along.
 //
 // No React; used by scene/Person.tsx. test/office3d/onePerson.test.ts.
 import * as THREE from 'three';
-import { SKULL_Y } from './hiddenPieces.ts';
 import { PAINT_ATTRIBUTE, REGION, REGION_ATTRIBUTE, createPersonMaterial, isOutfit, thingViews } from './palette.ts';
 import { acquireGeometry, geometryName, releaseGeometry } from './sharedGeometry.ts';
 
@@ -35,7 +36,11 @@ const ATTRIBUTES: readonly Attribute[] = [
 ];
 
 /** One part of a person, as it goes into the whole: only the corners its triangles use. */
-interface Segment { corners: number; index: Uint16Array; arrays: ReadonlyMap<string, Float32Array | Uint16Array> }
+interface Segment { corners: number; index: Uint16Array; arrays: ReadonlyMap<string, Float32Array | Uint16Array>; balls: readonly Ball[] }
+/** Round all corners that follow one bone, where they are before the bone moves them. A thing has no bone (-1). */
+interface Ball { bone: number; ball: THREE.Sphere }
+/** A part in the whole: its stretch of the index and its balls. */
+interface Stretch { role: Role; start: number; count: number; balls: readonly Ball[] }
 const segments = new WeakMap<THREE.BufferGeometry, Map<string, Segment>>();
 
 function makeSegment(geometry: THREE.BufferGeometry, role: Role, dressed: boolean): Segment {
@@ -63,7 +68,25 @@ function makeSegment(geometry: THREE.BufferGeometry, role: Role, dressed: boolea
     }
     arrays.set(name, out);
   }
-  return { corners: used.length, index, arrays };
+  return { corners: used.length, index, arrays, balls: ballsOf(arrays, used.length, CASTS.has(role)) };
+}
+
+/** Every corner of the characters follows a single bone (scene/palette.ts). */
+function ballsOf(arrays: Segment['arrays'], corners: number, own: boolean): Ball[] {
+  const position = arrays.get('position')!;
+  const [bones, weights] = [arrays.get('skinIndex')!, arrays.get('skinWeight')!];
+  const by = new Map<number, THREE.Vector3[]>();
+  for (let i = 0; i < corners; i++) {
+    const at = new THREE.Vector3().fromArray(position, i * 3);
+    for (let k = 0; k < (own ? 4 : 1); k++) {
+      if (own && weights[i * 4 + k] === 0) continue;
+      const bone = own ? bones[i * 4 + k] : -1;
+      const list = by.get(bone);
+      if (list) list.push(at);
+      else by.set(bone, [at]);
+    }
+  }
+  return [...by].map(([bone, points]) => ({ bone, ball: new THREE.Sphere().setFromPoints(points) }));
 }
 
 function segmentOf(geometry: THREE.BufferGeometry, role: Role, dressed: boolean): Segment {
@@ -77,7 +100,7 @@ function segmentOf(geometry: THREE.BufferGeometry, role: Role, dressed: boolean)
 
 const nameOf = (role: Role, geometry: THREE.BufferGeometry) => `${role}:${geometryName(geometry)}`;
 
-/** `userData.casts`: which stretch of the index casts a shadow, [start, count]. */
+/** `userData.casts`: which stretch of the index casts a shadow, [start, count]; `userData.parts`: the stretch of each part. */
 function join(parts: readonly { role: Role; segment: Segment }[]): THREE.BufferGeometry {
   const joined = new THREE.BufferGeometry();
   const sum = (of: (s: Segment) => number) => parts.reduce((n, p) => n + of(p.segment), 0);
@@ -96,30 +119,70 @@ function join(parts: readonly { role: Role; segment: Segment }[]): THREE.BufferG
   let at = 0;
   let first = 0;
   const casts = [0, 0];
+  const stretches: Stretch[] = [];
   for (const { role, segment } of parts) {
     if (CASTS.has(role)) {
       if (casts[1] === 0) casts[0] = at;
       casts[1] += segment.index.length;
     }
+    stretches.push({ role, start: at, count: segment.index.length, balls: segment.balls });
     for (const v of segment.index) index[at++] = first + v;
     first += segment.corners;
   }
   joined.setIndex(new THREE.BufferAttribute(index, 1));
   joined.userData.casts = casts;
+  joined.userData.parts = stretches;
   return joined;
 }
 
-/** How far a hand, or the place on the desk for what was in it, is from the middle of the body. */
-const REACH = { y: 0.35, r: 0.62 };
+const scratch = { matrix: new THREE.Matrix4(), frustum: new THREE.Frustum() };
 
 class PersonMesh extends THREE.SkinnedMesh {
+  /** Where each ball of each part is in the room now, in the order of the parts. */
+  private readonly places: THREE.Sphere[][] = [];
   worn: THREE.Object3D | null = null;
   held: THREE.Object3D | null = null;
   override onBeforeRender = (_gl: unknown, _scene: unknown, camera: THREE.Camera, _geometry: unknown, material: THREE.Material): void => {
     const views = thingViews(material);
     if (views && this.worn) views.uWornView.value.multiplyMatrices(camera.matrixWorldInverse, this.worn.matrixWorld);
     if (views && this.held) views.uHeldView.value.multiplyMatrices(camera.matrixWorldInverse, this.held.matrixWorld);
+    this.leaveOut(camera);
   };
+  override onAfterRender = (): void => {
+    this.geometry.setDrawRange(0, Infinity);
+  };
+
+  /** Only from the first to the last part that is in the picture. */
+  private leaveOut(camera: THREE.Camera): void {
+    const parts = this.geometry.userData.parts as readonly Stretch[];
+    scratch.frustum.setFromProjectionMatrix(scratch.matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const seen = parts.filter((_, i) => this.places[i].some(ball => scratch.frustum.intersectsSphere(ball)));
+    const [first, last] = [seen[0], seen[seen.length - 1]];
+    if (first) this.geometry.setDrawRange(first.start, last.start + last.count - first.start);
+    else this.geometry.setDrawRange(0, 0);
+  }
+
+  /** Where everything is, once the bones have moved, and one ball round it all for the renderer to look for first. */
+  override updateMatrixWorld(force?: boolean): void {
+    super.updateMatrixWorld(force);
+    const parts = this.geometry.userData.parts as readonly Stretch[] | undefined;
+    if (!parts) return;
+    this.places.length = parts.length;
+    const all = this.boundingSphere!.makeEmpty();
+    parts.forEach(({ role, balls }, i) => {
+      const places = (this.places[i] ??= []);
+      places.length = balls.length;
+      const thing = role === 'worn' ? this.worn : role === 'held' ? this.held : null;
+      // What lies on the desk hangs on the person, not on a bone, and may not have been put in its place yet.
+      thing?.updateWorldMatrix(true, false);
+      balls.forEach(({ bone, ball }, k) => {
+        const matrix = thing ? thing.matrixWorld : scratch.matrix.multiplyMatrices(this.skeleton.bones[bone].matrixWorld, this.skeleton.boneInverses[bone]).multiply(this.bindMatrix);
+        const place = (places[k] ??= new THREE.Sphere()).copy(ball).applyMatrix4(matrix);
+        all.union(place);
+      });
+    });
+    all.applyMatrix4(scratch.matrix.copy(this.matrixWorld).invert());
+  }
   override raycast(): void {
     // Picking goes by the hit zone in scene/Person.tsx.
   }
@@ -206,7 +269,6 @@ export class OnePerson {
     this.segments = segments;
     this.mesh.geometry = acquireGeometry(this.key, () => join(parts));
     if (old) releaseGeometry(old);
-    this.measure();
   }
 
   /**
@@ -229,24 +291,6 @@ export class OnePerson {
       if (mesh) return mesh as THREE.Mesh;
     }
     return null;
-  }
-
-  /** A ball round the person in every pose, for the renderer to tell whether they are in the picture. */
-  private measure(): void {
-    const ball = this.mesh.boundingSphere!.set(new THREE.Vector3(0, 0.42, 0), 0.5);
-    const { worn, held } = this.now;
-    const around = (mesh: THREE.Mesh) => {
-      if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
-      return mesh.geometry.boundingSphere!;
-    };
-    if (worn) {
-      const { center, radius } = around(worn);
-      ball.union(new THREE.Sphere(new THREE.Vector3(0, SKULL_Y, 0).add(center), radius));
-    }
-    if (held) {
-      const { center, radius } = around(held);
-      ball.union(new THREE.Sphere(new THREE.Vector3(0, REACH.y, 0), REACH.r + center.length() + radius));
-    }
   }
 
   /** Everything back as it was; `update` begins anew. */

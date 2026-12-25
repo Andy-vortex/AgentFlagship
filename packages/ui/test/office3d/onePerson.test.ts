@@ -322,6 +322,24 @@ test('the ball the renderer looks for in the picture holds the whole person in e
   }
 });
 
+test('the ball holds what lies on the desk in the very frame it is put there or its owner is somewhere else', () => {
+  const p = person();
+  const { item, undo } = holdInHand(p.root, p.model, keyOf('hand', 'mug'))!;
+  p.pose(CLIPS.sit);
+  p.group.updateMatrixWorld(true);
+  p.one.update(p.group);
+  item.place(p.group);
+  p.group.position.x += 3;
+  p.one.update(p.group);
+  // Once, as the renderer does; the mug comes after the person's mesh in it.
+  p.group.updateMatrixWorld();
+  const { center, radius } = p.one.mesh.boundingSphere!.clone().applyMatrix4(p.one.mesh.matrixWorld);
+  for (const c of drawnAt(p.one.mesh)) assert.ok(center.distanceTo(new THREE.Vector3(...c)) <= radius + 1e-6);
+  assert.ok(radius < 1, `not a ball that reaches back to where it was: ${radius}`);
+  undo();
+  p.one.dispose();
+});
+
 test('the edge of light is on what is worn and on clothes, not on a head and not on somebody as the model came', () => {
   const p = person();
   const compiled = () => {
@@ -337,6 +355,58 @@ test('the edge of light is on what is worn and on clothes, not on a head and not
   assert.equal(plain.fragmentShader, dressed.fragmentShader);
   assert.ok(dressed.fragmentShader.includes('uRim * float( isWorn || ( uDressed > 0.5 && vOutfit > -0.5 ) ) * pow('));
   assert.ok(REGION.head < -0.5 && REGION.other > -0.5);
+  undress();
+  p.one.dispose();
+});
+
+test('close by, a part outside the picture is not drawn, and nothing in the picture is missing', () => {
+  const close = new THREE.PerspectiveCamera(4, 1, 0.1, 80);
+  const lookAt = (at: THREE.Vector3) => {
+    // Level: a picture of the feet has nothing in it that is higher up.
+    close.position.copy(at).add(new THREE.Vector3(1, 0, 2));
+    close.lookAt(at);
+    close.updateMatrixWorld();
+    return new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(close.projectionMatrix, close.matrixWorldInverse));
+  };
+  const p = person();
+  const undress = dressPerson(p.root, p.model, LOOK);
+  const { item, undo } = holdInHand(p.root, p.model, keyOf('hand', 'balloon'))!;
+  const drawsOnly = (role: string, at: THREE.Vector3, what: string) => {
+    const { mesh } = p.one;
+    lookAt(at);
+    (mesh.onBeforeRender as (...a: unknown[]) => void)(null, null, close, mesh.geometry, mesh.material, null);
+    const { start, count } = (mesh.geometry.userData.parts as { role: string; start: number; count: number }[]).find(part => part.role === role)!;
+    assert.deepEqual(mesh.geometry.drawRange, { start, count }, what);
+    (mesh.onAfterRender as () => void)();
+  };
+  for (const clip of [CLIPS.sit, CLIPS.walk, CLIPS.jump]) {
+    p.pose(clip);
+    p.group.updateMatrixWorld(true);
+    item.follow(p.group);
+    p.one.update(p.group);
+    p.group.updateMatrixWorld(true);
+    const { mesh } = p.one;
+    const all = drawnAt(mesh).map(c => new THREE.Vector3(...c));
+    for (let i = 0; i < all.length; i += 60) {
+      const frustum = lookAt(all[i]);
+      (mesh.onBeforeRender as (...a: unknown[]) => void)(null, null, close, mesh.geometry, mesh.material, null);
+      const { start, count } = mesh.geometry.drawRange;
+      const missing = all.findIndex((c, k) => frustum.containsPoint(c) && (k < start || k >= start + count));
+      assert.equal(missing, -1, `${clip}: corner ${missing} is in the picture of corner ${i}`);
+      (mesh.onAfterRender as () => void)();
+      assert.deepEqual(mesh.geometry.drawRange, { start: 0, count: Infinity });
+    }
+    drawsOnly('held', all.reduce((a, b) => (b.y > a.y ? b : a)), `${clip}: the top of the balloon`);
+    lookAt(new THREE.Vector3(0, 50, 0));
+    (mesh.onBeforeRender as (...a: unknown[]) => void)(null, null, close, mesh.geometry, mesh.material, null);
+    assert.equal(mesh.geometry.drawRange.count, 0);
+    (mesh.onAfterRender as () => void)();
+  }
+  // The string of the balloon hangs as low as the feet, so the hands have to be empty for these.
+  undo();
+  p.one.update(p.group);
+  p.group.updateMatrixWorld(true);
+  drawsOnly('body', drawnAt(p.one.mesh).map(c => new THREE.Vector3(...c)).reduce((a, b) => (b.y < a.y ? b : a)), 'the feet');
   undress();
   p.one.dispose();
 });
