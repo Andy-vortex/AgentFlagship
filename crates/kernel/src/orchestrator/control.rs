@@ -433,17 +433,20 @@ mod tests {
         let (_dir, state) = super::super::exit_confirm::test_state("control-wait-two");
         let recorded = Arc::new(AtomicBool::new(false));
         let mark = recorded.clone();
+        let (exit, exited) = tokio::sync::oneshot::channel::<()>();
         let mut lifecycles = vec![(
             None,
             tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                let _ = exited.await;
                 mark.store(true, Ordering::SeqCst);
             }),
         )];
         wait_for_tracked(&state, &mut lifecycles, Duration::from_millis(50)).await;
         assert!(!recorded.load(Ordering::SeqCst));
         assert_eq!(lifecycles.len(), 1);
-        wait_for_tracked(&state, &mut lifecycles, Duration::from_secs(10)).await;
+        let second = wait_for_tracked(&state, &mut lifecycles, Duration::from_secs(10));
+        let ((), sent) = tokio::join!(second, async { exit.send(()) });
+        sent.unwrap();
         assert!(recorded.load(Ordering::SeqCst));
         assert!(lifecycles.is_empty());
         super::super::exit_confirm::clear_for_test(&state);

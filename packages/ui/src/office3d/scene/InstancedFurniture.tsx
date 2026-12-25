@@ -16,6 +16,7 @@ import {
   type GearPlace, type InstanceBatch, type ModelBatchSpec, type OfficeGear, type PieceView, type ScreenLook,
 } from './instancing.ts';
 import { gearGeometry } from './gearShapes.ts';
+import { makePicture } from './materials.ts';
 import { useLoadedModel, useLoadedModels } from './Model';
 import { leanGeometry } from './leanMesh.ts';
 import type { LoadedModel } from './modelCache';
@@ -217,7 +218,7 @@ export function WindowGlass({ plan, light, sky, scene }: { plan: RoomPlan; light
   const batch = useMemo(() => {
     const b = partsBatch(glassParts(plan), 1);
     for (const g of b.owned.geometries) sharePanorama(g, plan.windows.length);
-    for (const m of b.owned.materials as THREE.MeshStandardMaterial[]) m.map = m.emissiveMap = picture;
+    makePicture(b.owned.materials, picture);
     return b;
   }, [plan, picture]);
   useBatch(batch, IDENTITY);

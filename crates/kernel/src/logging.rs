@@ -47,6 +47,17 @@ struct Logger {
 
 static LOGGER: OnceLock<Logger> = OnceLock::new();
 
+#[cfg(test)]
+thread_local! {
+    static WRITTEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The lines this thread has logged since the last call.
+#[cfg(test)]
+pub fn taken_for_test() -> Vec<Value> {
+    WRITTEN.take().iter().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
 fn logger() -> &'static Logger {
     LOGGER.get_or_init(|| Logger { sink: Mutex::new(None), secrets: Mutex::new(Vec::new()), min_level: Level::Info })
 }
@@ -95,6 +106,8 @@ pub fn write(level: Level, component: &str, message: &str, fields: Value) {
     let line = format_line(level, component, message, fields);
     let secrets = lock(&log.secrets).clone();
     let line = redact(&line, &secrets);
+    #[cfg(test)]
+    WRITTEN.with_borrow_mut(|lines| lines.push(line.clone()));
     let mut guard = lock(&log.sink);
     if let Some(sink) = guard.as_mut() {
         let _ = append(sink, &line);
