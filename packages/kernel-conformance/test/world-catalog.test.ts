@@ -35,7 +35,7 @@ interface Catalog { version: string; currency: { name: string }; items: CatalogI
 
 /**
  * Items per category, read from the one place that holds the numbers (EXPECTED_COUNTS of the kernel's catalog module).
- * 并入别的小世界块时由计划方重算。 Sources: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, block K6; facilities, block SW-A).
+ * 并入别的小世界块时由计划方重算。 Sources: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, block K6; gear and pets, block SW-B; facilities, block SW-A).
  */
 const COUNTS = Object.fromEntries(
   [...(/EXPECTED_COUNTS[^=]*= \[([^;]*?)\];/.exec(readFileSync(path.join(repoRoot, 'crates/kernel/src/world/catalog/mod.rs'), 'utf8'))?.[1] ?? '').matchAll(/Category::(\w+), (\d+)/g)]

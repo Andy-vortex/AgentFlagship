@@ -61,6 +61,7 @@ export const FILE_SECONDS = {
   'schedules.test.ts': 30,
   'schedule-turns.test.ts': 90,
   'schedule-gates.test.ts': 150,
+  'org-run-stamp.test.ts': 40,
   'contract-coverage.test.ts': 1,
   'dev-ui.test.ts': 10,
   'flow-answers.test.ts': 25,

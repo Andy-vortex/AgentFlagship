@@ -5,12 +5,8 @@
 // to this server: the screenshot script answers the page's /api/world requests to the fixture kernel from
 // here (Playwright route.fetch), so the page sees one kernel, as with the real one.
 //
-//   node --experimental-strip-types scripts/ui-screenshots-world.mts claude,codex,gemini [stocked | sets]
+//   node --experimental-strip-types scripts/ui-screenshots-world.mts claude,codex,gemini [sets]
 //
-// With `stocked` (block U14, scene shop-tabs only) the catalog also lists the three sample items below, of the kinds
-// the kernel's catalog does not have yet (a gear chair, a facility, a pet),
-// so the pictures can show the tabs that appear only when stocked. Shaped by the kernel's catalog rules; never
-// shipped, never read by the app.
 // With `sets` (block SW-G, scene shop-find only) some of the built-in items belong to sets, two are in season today and
 // three are not: on the day of packages/ui/test/fixtures/shop-counts.json (`today`), which the page is told is today.
 //
@@ -22,15 +18,11 @@
 // treasury can afford a piece of furniture and the first expansion (2400 + the fixture's own 120 coins).
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import type { WorldCatalog, WorldCatalogItem } from '@agent-office/shared';
+import type { WorldCatalog } from '@agent-office/shared';
 import { createFixtureWorld, type FixtureSalary } from '../packages/ui/src/world/fixture.ts';
 
 const agents = (process.argv[2] ?? 'claude,codex,gemini').split(',').filter(Boolean);
 const builtIn = JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
-const SAMPLE_STOCK: WorldCatalogItem[] = [
-  { id: 'gear.chair.ergonomic', category: 'gear', name: '人体工学椅（测试样品）', price: 300, payer: 'member', slot: 'chair', stackable: false, assetKey: 'chair.ergonomic.default' },
-  { id: 'pet.cat-orange', category: 'pet', name: '橘猫（测试样品）', price: 800, payer: 'treasury', stackable: false, assetKey: 'pet.cat-orange.default' },
-];
 const TODAY = new Date(JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/shop-counts.json', import.meta.url), 'utf8')).today + 'T12:00:00');
 const day = (from: number, to: number) => {
   const text = (offset: number) => {
@@ -59,8 +51,7 @@ const withSets = (): WorldCatalog => ({
     return { ...item, availability: SAMPLE_SEASONS[item.id], ...(sets.length ? { sets } : {}) };
   }),
 });
-const catalog: WorldCatalog = process.argv[3] === 'stocked' ? { ...builtIn, items: [...builtIn.items, ...SAMPLE_STOCK] }
-  : process.argv[3] === 'sets' ? withSets() : builtIn;
+const catalog: WorldCatalog = process.argv[3] === 'sets' ? withSets() : builtIn;
 const world = createFixtureWorld({ agents, catalog, milestones: true });
 
 const TITLES = ['整理登录页', '修复导出按钮', '补充接口测试', '同步按钮状态', '检查重复预约', '编写帮助文档', '优化列表滚动', '处理并发写入'];

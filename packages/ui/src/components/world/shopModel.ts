@@ -24,7 +24,7 @@ export type ShopTab = CatalogCategory;
 export const SHOP_TABS: ReadonlyArray<{ id: ShopTab; label: string; note: string }> = [
   { id: 'character', label: '人物', note: '人物都是免费的，在换装里直接选用。' },
   { id: 'apparel', label: '服装', note: '服装、头饰、脸部饰品和工位摆件由成员自己的钱包付，买了只归这个成员。' },
-  { id: 'gear', label: '个人装备', note: '椅子、显示器和桌面摆设由成员自己的钱包付，买了只归这个成员，放在他自己的工位上。' },
+  { id: 'gear', label: '个人装备', note: '椅子、显示器和桌子由成员自己的钱包付，买了只归这个成员，放在他自己的工位上。' },
   { id: 'furniture', label: '家具', note: '家具由公司金库付，买后进仓库，可在「布置办公室」里摆放。' },
   { id: 'decor', label: '装修', note: '装修由公司金库付，买后可以马上换上，也能在「布置办公室」里换回默认。' },
   { id: 'room', label: '扩建', note: '扩建由公司金库付，要按顺序一档一档解锁。' },

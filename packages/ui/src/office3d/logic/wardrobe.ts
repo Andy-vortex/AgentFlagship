@@ -5,6 +5,7 @@
 import type { EquipmentSlot, EquippedItem, OwnedItem, WorldCatalog, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
 import { EQUIPMENT_SLOTS, GEAR_SLOTS, isApparelSlot } from '@agent-office/shared/world';
 import { LOOK_SLOTS, lookupAsset, type AppearanceEntry, type LookPlace } from './appearance.ts';
+import { lookupGear, type GearEntry } from './gear.ts';
 
 /** A place 「换装」 changes: the base character or one of the nine equipment slots. */
 export type WardrobePlace = LookPlace | EquipmentSlot;
@@ -23,7 +24,8 @@ export const PLACE_LABEL: Record<WardrobePlace, string> = {
 };
 
 /** How this build draws an item in a place; null when it cannot (yet): the default look shows then. */
-export function drawnLook(assetKey: string, place: WardrobePlace): AppearanceEntry | null {
+export function drawnLook(assetKey: string, place: WardrobePlace): AppearanceEntry | GearEntry | null {
+  if (isGearPlace(place)) return lookupGear(assetKey, place);
   return place === 'character' || (LOOK_SLOTS as readonly string[]).includes(place) ? lookupAsset(assetKey, place as LookPlace) : null;
 }
 

@@ -39,12 +39,12 @@ const SOURCE: &str = include_str!("../../../assets/world-catalog.json");
 pub const EXPECTED_COUNTS: [(Category, usize); 8] = [
     (Category::Character, 8),
     (Category::Apparel, 67),
-    (Category::Gear, 0),
+    (Category::Gear, 12),
     (Category::Furniture, 65),
     (Category::Decor, 30),
     (Category::Room, 6),
     (Category::Facility, 10),
-    (Category::Pet, 0),
+    (Category::Pet, 6),
 ];
 
 /// Upper bound of every price (`WorldCatalogItem.price`).

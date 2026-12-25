@@ -457,6 +457,41 @@ async fn unknown_and_cancelled_exits_do_not_create_actionable_checkpoint() {
     }
 }
 
+// A crashed member keeps its task: the kernel ties the two together for the resume. That is no choice
+// of the user's, so how the task came to the member stays what the run's record says.
+#[tokio::test]
+async fn a_task_tied_to_its_member_after_a_crash_keeps_how_it_came_to_them() {
+    let (_ws, _data_dir, state, run_ref, job, run_id, _tid) = setup_lifecycle_fixture("worker-crash-way").await;
+    mark_run_has_plan(&state, &run_id).await;
+    let ways = json!({ "task1": "auto", "task2": "mention" });
+    let (rid, stamp) = (run_id.clone(), ways.clone());
+    let stamped = move |conn: &mut rusqlite::Connection| {
+        let mut record = super::super::runs::get_run(conn, &rid)?.expect("run must exist");
+        record["taskWays"] = stamp;
+        super::super::runs::save_run(conn, &rid, &record).map(|_| ())
+    };
+    state.db.call(stamped).await.unwrap();
+
+    lifecycle_with(&state, run_ref.clone(), job, |_state, _rt, _job, _thread, _ctx, _timeout_s, _prompt| async move {
+        RunOutcome {
+            exit: Exit { code: Some(17), timed_out: false, started: true },
+            abandoned: None,
+            setup_failed: None,
+            prompt_chars: 0,
+            too_long: None,
+        }
+    })
+    .await;
+    super::super::managed::persist(&state, &*run_ref.lock().await, "INTERRUPTED", None).await.unwrap();
+
+    let rid = run_id.clone();
+    let saved = state.db.call(move |conn| super::super::runs::get_run(conn, &rid)).await.unwrap().unwrap();
+    assert_eq!(saved["lockedAgentIds"], json!({ "task1": "codex" }), "the crash must tie the task to its member: {saved}");
+    assert_eq!(saved["attempts"][0]["checkpoint"]["kind"], "cli-exit", "{saved}");
+    assert_eq!(saved["taskWays"], ways);
+    exit_confirm::clear_for_test(&state);
+}
+
 // TS: exit-confirm.test.ts — 退出未确认期间不释放工位、不清理、不返工；确认结束后照常返工
 #[tokio::test]
 async fn unconfirmed_exit_holds_slot_and_worktree_then_reworks_in_same_dir_after_confirm() {

@@ -39,6 +39,8 @@ pub enum Detail<'a> {
         base_tier: i64,
         rework_count: i64,
         final_tier: i64,
+        /// The multiplier in percent this salary was paid with (`payroll::gross_of`).
+        pay_multiplier_pct: i64,
         /// The treasury's share in percent this salary was split with (`payroll::split`).
         treasury_pct: i64,
     },
@@ -69,7 +71,8 @@ pub struct NewEntry<'a> {
 
 /// Appends one entry in the caller's transaction; the trigger moves the balances in the same
 /// statement. `Some` with the new id when it was written, `None` when an entry with that key
-/// already exists (nothing changed). A salary records the share it was split with (`treasury_pct`)
+/// already exists (nothing changed). A salary records the multiplier it was paid with
+/// (`pay_multiplier_pct`, 100 on every other kind) and the share it was split with (`treasury_pct`),
 /// and is refused, with nothing written, when its amounts are not
 /// `payroll::split(gross, treasury_pct)`. An overdraft or a broken CHECK is an error and changes
 /// nothing. Does not note the entry for `LEDGER_APPENDED`: the caller does that
@@ -77,7 +80,7 @@ pub struct NewEntry<'a> {
 pub fn append(conn: &Connection, entry: &NewEntry) -> ApiResult<Option<Appended>> {
     let (kind, run_id, task_id, session_id, task_title, base_tier, rework_count, final_tier, item_id, request_json, treasury_pct) =
         match &entry.detail {
-            Detail::Salary { run_id, task_id, session_id, task_title, base_tier, rework_count, final_tier, treasury_pct } => (
+            Detail::Salary { run_id, task_id, session_id, task_title, base_tier, rework_count, final_tier, treasury_pct, .. } => (
                 "salary",
                 Some(*run_id),
                 Some(*task_id),
@@ -100,13 +103,18 @@ pub fn append(conn: &Connection, entry: &NewEntry) -> ApiResult<Option<Appended>
         Detail::Bonus { milestone_id } | Detail::Reward { milestone_id, .. } => Some(*milestone_id),
         Detail::Salary { .. } | Detail::Purchase { .. } => None,
     };
+    let pay_multiplier_pct = match &entry.detail {
+        Detail::Salary { pay_multiplier_pct, .. } => *pay_multiplier_pct,
+        Detail::Purchase { .. } | Detail::Bonus { .. } | Detail::Reward { .. } => super::payroll::NO_MULTIPLIER,
+    };
     if let Detail::Salary { treasury_pct, .. } = &entry.detail {
         let want = super::payroll::split(entry.gross, *treasury_pct);
         if (entry.member_delta, entry.treasury_delta) != (want.member, want.treasury) {
             logging::warn(
                 "WORLD",
                 "工资分账与记账比例不一致，拒绝写账",
-                json!({ "entryKey": entry.entry_key, "gross": entry.gross, "memberDelta": entry.member_delta, "treasuryDelta": entry.treasury_delta, "treasuryPct": treasury_pct }),
+                json!({ "entryKey": entry.entry_key, "gross": entry.gross, "memberDelta": entry.member_delta, "treasuryDelta": entry.treasury_delta, "treasuryPct": treasury_pct,
+                        "expectedMember": want.member, "expectedTreasury": want.treasury }),
             );
             return Err(ApiError::internal(format!(
                 "salary {} of {} split {}/{} does not match treasury_pct {} ({}/{})",
@@ -116,8 +124,9 @@ pub fn append(conn: &Connection, entry: &NewEntry) -> ApiResult<Option<Appended>
     }
     let written = conn.execute(
         "INSERT INTO world_ledger (entry_key, kind, agent_id, gross, member_delta, treasury_delta, run_id, task_id, session_id, task_title,
-                                   base_tier, rework_count, final_tier, item_id, request_json, created_at, treasury_pct, milestone_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                   base_tier, rework_count, final_tier, item_id, request_json, created_at, treasury_pct, milestone_id,
+                                   pay_multiplier_pct)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             entry.entry_key,
             kind,
@@ -136,7 +145,8 @@ pub fn append(conn: &Connection, entry: &NewEntry) -> ApiResult<Option<Appended>
             request_json,
             entry.created_at,
             treasury_pct,
-            milestone_id
+            milestone_id,
+            pay_multiplier_pct
         ],
     )?;
     if written == 0 {
@@ -332,7 +342,7 @@ pub fn snapshot_fields(conn: &Connection) -> ApiResult<Map<String, Value>> {
 
 /// Columns of `entry_json`.
 const ENTRY_COLUMNS: &str = "l.id, l.entry_key, l.kind, l.agent_id, l.gross, l.member_delta, l.treasury_delta, l.run_id, l.task_id,
-     l.session_id, l.task_title, l.base_tier, l.rework_count, l.final_tier, l.item_id, l.milestone_id, l.created_at, o.id AS owned_id";
+     l.session_id, l.task_title, l.base_tier, l.rework_count, l.final_tier, l.pay_multiplier_pct, l.item_id, l.milestone_id, l.created_at, o.id AS owned_id";
 const ENTRY_FROM: &str = "world_ledger l LEFT JOIN world_owned_items o ON o.ledger_id = l.id";
 
 /// One `LedgerEntry` from a row selected with `ENTRY_COLUMNS`.
@@ -357,6 +367,7 @@ fn entry_json(row: &Row) -> rusqlite::Result<Value> {
             "baseTier": row.get::<_, i64>("base_tier")?,
             "reworkCount": row.get::<_, i64>("rework_count")?,
             "finalTier": row.get::<_, i64>("final_tier")?,
+            "payMultiplierPct": row.get::<_, i64>("pay_multiplier_pct")?,
         });
     } else if kind == "bonus" {
         entry["bonus"] = json!({ "milestoneId": text("milestone_id")? });
@@ -587,6 +598,7 @@ mod tests {
                 base_tier: final_tier,
                 rework_count: 0,
                 final_tier,
+                pay_multiplier_pct: 100,
                 treasury_pct: 10,
             },
             created_at: 7,
@@ -643,6 +655,7 @@ mod tests {
                 base_tier: 1,
                 rework_count: 0,
                 final_tier: 1,
+                pay_multiplier_pct: 100,
                 treasury_pct,
             },
             created_at: 7,
@@ -683,7 +696,7 @@ mod tests {
             entry(&conn, 1).unwrap().unwrap(),
             json!({
                 "id": 1, "kind": "salary", "createdAt": 7, "agentId": "codex", "gross": 200, "memberDelta": 180, "treasuryDelta": 20,
-                "salary": { "runId": "run_a", "taskId": "core", "sessionId": "s1", "taskTitle": "标题", "baseTier": 2, "reworkCount": 0, "finalTier": 2 }
+                "salary": { "runId": "run_a", "taskId": "core", "sessionId": "s1", "taskTitle": "标题", "baseTier": 2, "reworkCount": 0, "finalTier": 2, "payMultiplierPct": 100 }
             })
         );
         let purchase = NewEntry {

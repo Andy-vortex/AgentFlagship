@@ -33,6 +33,11 @@
 // Last on each furnished page one person is clicked (the ring on the floor, the card) and the counts are read again.
 // The numbers go to office3d-perf.json under "worst".
 //
+// Then the office at its fullest (住满了): the largest one with 80 pieces standing, everybody in full dress with the
+// heaviest desk equipment and a badge, the heaviest pets that can be out at once, every facility and snow outside, seen from
+// everywhere like the other worst cases. Its own cap on triangles (`crowded` in the budget file); every other cap is
+// the one of the other scenes.
+//
 // Coming closer takes thousands of frames, and CI's software renderer needs over 100 ms for one with all its pixels.
 // So the name tags' frosted glass is off, and while coming closer no pixels are filled; every frame is still drawn
 // and counted (office3d-perf-lib.mjs, cheapPicture). Pictures are taken with both on. Every scene prints when it
@@ -51,11 +56,15 @@ import { APPEARANCE_REGISTRY } from '../packages/ui/src/office3d/logic/appearanc
 import { FACILITY_IDS } from '../packages/ui/src/office3d/logic/facilities.ts';
 import { DECOR_REGISTRY } from '../packages/ui/src/office3d/logic/decor.ts';
 import { BENCH_CHANGE_EVENT, demoTeam } from '../packages/ui/src/office3d/logic/demoTeam.ts';
+import { GEAR_REGISTRY } from '../packages/ui/src/office3d/logic/gear.ts';
+import { MAX_PETS, PET_REGISTRY } from '../packages/ui/src/office3d/logic/pets.ts';
 import { checkBudget, measuredValues } from '../packages/ui/src/office3d/logic/frameStats.ts';
 import { blockedCells, checkPlacement } from '../packages/ui/src/office3d/logic/furnitureGrid.ts';
 import { memberZoneOf } from '../packages/ui/src/office3d/logic/members.ts';
 import { createOfficePlanner, zoneBounds } from '../packages/ui/src/office3d/logic/officePlan.ts';
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
+import { gearGeometry } from '../packages/ui/src/office3d/scene/gearShapes.ts';
+import { petGeometry } from '../packages/ui/src/office3d/scene/petShapes.ts';
 import { BADGE_SHAPES, badgeLook } from '../packages/ui/src/org/badgeShapes.ts';
 import { createFixtureOrgSnapshot } from '../packages/ui/src/org/fixture.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
@@ -405,9 +414,10 @@ const allMixed = turn => TEAM_IDS.map((agentId, i) => ({ agentId, equipment: Obj
  * A world whose company owns every piece of furniture in the catalog (the milestones' gifts too), all of them standing in the room of `level` as
  * near to the desks as they fit (large pieces first; what does not fit in a small room stays away), so a close view of
  * the people has the furniture in it too, and whose members wear `looks`. The page's own stand-in kernel (world/fixture.ts) sells and answers; places and clothes are written into
- * its snapshot, so the scene does not depend on what a level costs.
+ * its snapshot, so the scene does not depend on what a level costs. `pieces`: more copies of the small
+ * ones, until that many stand; `facilities` and `pets` (item ids) are the company's too.
  */
-async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities } = {}) {
+async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pets = [] } = {}) {
   const catalog = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
   const world = createFixtureWorld({ agents: TEAM_IDS, catalog, milestones: true });
   world.paySalaries('run-perf', Array.from({ length: facilities ? 3000 : 1000 }, (_, i) => ({ taskId: `perf-${i}`, agentId: TEAM_IDS[0], baseTier: 3, taskTitle: 'perf', sessionId: 'perf' })));
@@ -450,8 +460,8 @@ async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities } =
     if (at) placed.push({ placement: { ownedId: await buy(item.id, 400 + n), col: at.col, row: at.row, turns: 0 }, footprint: item.footprint, item });
   }
   if (placed.length < wanted) throw new Error(`only ${placed.length} pieces fit at level ${level}`);
-  // Everything else the company can own at once: the facilities, and up to four pets while the catalog has them.
-  if (facilities) for (const [i, id] of ['room.rooftop', 'room.lobby', 'room.executive', ...facilities, ...catalog.items.filter(x => x.category === 'pet' && !x.reward).slice(0, 4).map(x => x.id)].entries()) await buy(id, 700 + i);
+  // Everything else the company can own at once: the facilities, and the pets asked for.
+  if (facilities) for (const [i, id] of ['room.rooftop', 'room.lobby', 'room.executive', ...facilities, ...pets].entries()) await buy(id, 700 + i);
   const equipment = new Map(looks.map(l => [l.agentId, Object.fromEntries(Object.entries(l.equipment).map(([slot, assetKey]) => [slot, { ownedId: `own_${slot}`, itemId: `perf.${slot}`, assetKey }]))]));
   return {
     pieces: placed.length,
@@ -482,6 +492,12 @@ const decorKeys = slot => Object.values(DECOR_REGISTRY).filter(e => e.slot === s
 /** One picture for each surface, the lamps with the most parts, and something falling outside. */
 const HEAVY_DECOR = { floor: 'decor.floor-herringbone.honey', wall: 'decor.wall-bookshelf.oak', light: 'decor.light-lantern.paper', window: 'decor.window-view.snow' };
 const decorOf = turn => Object.fromEntries(['floor', 'wall', 'light', 'window'].map((slot, p) => [slot, decorKeys(slot)[(turn * (p + 1)) % decorKeys(slot).length]]));
+
+/** The heaviest chair, screens and desk, and the heaviest pets out at once: four that walk, and all that stay in one place. */
+const heaviestOf = (entries, geometryOf, n) => entries.map(e => ({ key: e.key, triangles: triangleCount([geometryOf(e)]) })).sort((a, b) => b.triangles - a.triangles).slice(0, n);
+const HEAVY_GEAR = Object.fromEntries(['chair', 'monitor', 'deskset'].map(place => [place, heaviestOf(Object.values(GEAR_REGISTRY).filter(e => e.place === place), e => gearGeometry(e.shape), 1)[0]]));
+const petsOf = settled => Object.values(PET_REGISTRY).filter(e => e.settled === settled);
+const HEAVY_PETS = [[false, MAX_PETS], [true, petsOf(true).length]].flatMap(([settled, n]) => heaviestOf(petsOf(settled), e => petGeometry(e.kind, 'near').geometry, n));
 
 const pick = frame => Object.fromEntries(RESOURCE_KEYS.map(k => [k, frame[k]]));
 
@@ -678,16 +694,21 @@ try {
   // ── And with a badge on every chest, each of the most pieces ──
   for (const level of [0, 3, 5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: ', all with badges', shot: 'badges' });
 
-  // ── The office at its fullest: level 6, every facility and three of them in use, 80 pieces of furniture, a badge on every chest ──
+  // ── The office at its fullest: level 6, every facility and three of them in use, 80 pieces of furniture,
+  // everybody's own desk, as many pets as can be out and a badge on every chest ──
   // By its name judgeReport gives it the triangles of `crowded` in the budget file; everything else is under the usual caps.
   {
     const placed = everybodyPlaced();
-    const crowded = await furnishedWorld(6, allIn(worst.heaviest.near), { pieces: 80, facilities: new Set(FACILITY_IDS) });
+    const crowded = await furnishedWorld(6, allIn({ ...worst.heaviest.near, ...HEAVY_GEAR }), {
+      pieces: 80, facilities: new Set(FACILITY_IDS), pets: HEAVY_PETS.map(p => p.key.replace(/\.default$/, '')),
+    });
     const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;`
       + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`, { world: crowded, org: placed.org });
     await clickTab(p, '3d');
-    const name = `L6 at its fullest, ${crowded.pieces} pieces`;
-    const at = await steady(p, TEAM, name);
+    const at = await steady(p, TEAM, 'L6 at its fullest');
+    // Named by the pets in the picture: with one missing it is another scene than the one in the list.
+    const petsShown = await p.evaluate(`document.querySelectorAll('[data-testid=office3d-pet-key]').length`);
+    const name = `L6 at its fullest, ${crowded.pieces} pieces, ${petsShown} pets, everybody's own desk`;
     note(name, measuredValues(at.frame, at.gpu), { badges: await badgesOn(p, placed) });
     await picture(p, 'office3d-worst-L6-fullest.png');
     await comeCloser(p, `${name}, coming closer`, { party: true, placed });
