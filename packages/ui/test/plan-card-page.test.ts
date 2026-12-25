@@ -322,12 +322,19 @@ test('feedback that is refused stays in its form; a double click sends it once a
       await user.mouse(button('把意见交给它'));
       assert.equal(!!field(), true, 'the form stays');
       await user.mouse(button('把意见交给它'), 2);
+      // The chat has moved the card on, and the second press falls beside the button: the focus stays on the words too.
+      await user.mouse(note()!, 2);
       assert.deepEqual(did, ['测试单独交给一位'], 'one double click, sent once');
       assert.equal(field()?.value, '测试单独交给一位', 'the words are still there');
       assert.equal(document.activeElement === field(), true, 'the focus is on the words');
       assert.match(note()?.textContent ?? '', /没有提交成功/);
       assert.equal(field()!.getAttribute('aria-describedby'), note()!.getAttribute('id'), 'read out with the field');
     }
+    // A double click on words chooses a word: that is left to the browser.
+    await user.mouse(note()!);
+    const press = new PageEvent('mousedown', { detail: 2, button: 0 });
+    note()!.dispatchEvent(press);
+    assert.equal(press.defaultPrevented, false);
     const elsewhere = document.querySelector('[id="elsewhere"]')!;
     whileSending = () => elsewhere.focus();
     await user.mouse(button('把意见交给它'));

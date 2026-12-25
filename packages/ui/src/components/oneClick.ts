@@ -6,9 +6,14 @@
 // A key press has detail 0 and is not concerned: its button is gone with the focus, and heldKeys.ts stops one that is held.
 import { useRef, type MouseEvent } from 'react';
 
+/** Whether the burst that goes on began on a button: that one may have gone or moved from under the pointer by now. */
+let onButton = false;
+
 function onLaterClick(e: MouseEvent): void {
-  if (e.detail < 2 || !(e.target instanceof Element) || !e.target.closest('button')) return;
-  // Not the form of a submit button either; and the button does not take the focus from where the first click brought it.
+  const button = e.target instanceof Element && !!e.target.closest('button');
+  if (e.type === 'mousedown' && e.detail < 2) onButton = button;
+  if (e.detail < 2 || !(button || onButton)) return;
+  // Not the form of a submit button either; and nothing takes the focus from where the first click brought it.
   e.preventDefault();
   e.stopPropagation();
 }

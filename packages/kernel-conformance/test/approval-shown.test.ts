@@ -107,7 +107,9 @@ it('an approval of what a card said before is refused and starts nothing; of wha
 it('only a member and a model that the card named are started', { timeout: 180_000 }, async t => {
   const kernel = await startFlowKernel(t, { script: { plan: { tasks: [task('one', 'src/one.ts')] } } });
   const events = await kernel.ws<any>();
-  const created = await kernel.api<any>('POST /api/sessions', { body: { title: '模型', workspacePath: realpathSync.native(kernel.workspace) } });
+  const workspace = realpathSync.native(kernel.workspace);
+  assert.equal((await kernel.api('PUT /api/routing-policy', { body: policyFor(workspace) })).status, 200);
+  const created = await kernel.api<any>('POST /api/sessions', { body: { title: '模型', workspacePath: workspace } });
   const sessionId = created.body.session.session.id;
   const { message } = await requestPlan(kernel, events, sessionId, GOAL);
   const { planId, revisionCount } = message.planPayload;
