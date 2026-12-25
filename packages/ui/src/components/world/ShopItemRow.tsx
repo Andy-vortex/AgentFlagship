@@ -4,7 +4,7 @@
 // (ShopItemDetail) opens below the whole line of tiles.
 import React from 'react';
 import type { WorldCatalogItem } from '@agent-office/shared';
-import { Award, CalendarDays, Check, Coffee, DoorOpen, Glasses, HardHat, ImageOff, Layers, Loader2, Shirt, Sofa, Sprout, User } from 'lucide-react';
+import { Award, CalendarDays, Check, Coffee, DoorOpen, Glasses, HardHat, ImageOff, Layers, Loader2, Package, Shirt, Sofa, Sprout, User } from 'lucide-react';
 import { itemIcon } from './itemIcons.ts';
 import { catalogArt } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
@@ -34,8 +34,8 @@ export function ShopArt({ item }: { item: WorldCatalogItem }) {
   if (art.kind === 'decor') return <DecorThumb decor={art.decor} className="o3d-shop-art" />;
   // One of the icons imported above or in itemIcons.ts, never a new component.
   const picture = itemIcon(item) ?? (art.kind === 'color' ? Shirt : art.kind === 'character' ? User : art.kind === 'furniture' ? Sofa : art.kind === 'room' ? DoorOpen : art.kind === 'facility' ? Coffee
-    : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat);
-  const tinted = art.kind === 'color' || art.kind === 'wearable' || art.kind === 'facility';
+    : art.kind === 'thing' ? Package : art.place === 'face' ? Glasses : art.place === 'hand' ? Coffee : art.place === 'desk' ? Sprout : HardHat);
+  const tinted = art.kind === 'color' || art.kind === 'wearable' || art.kind === 'facility' || art.kind === 'thing';
   const drawn = (
     <span className="o3d-shop-art" aria-hidden="true" style={tinted ? { background: art.color, borderColor: 'transparent', color: inkOn(art.color) } : undefined}>
       {React.createElement(picture, icon)}
@@ -87,9 +87,11 @@ interface RowProps {
   onEquip?: () => void;
   onArrange?: () => void;
   onWardrobe?: () => void;
+  /** 「去看看」: the camera goes to it (a pet that is out today). */
+  onSee?: () => void;
 }
 
-export function ShopItemRow({ item, index, current, tile, status, how, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, sets = [], onSet, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: RowProps) {
+export function ShopItemRow({ item, index, current, tile, status, how, ownedCount = 0, currency, flow, inFlight, waitNoteId, preview, sets = [], onSet, onBuy, onConfirm, onCancel, onEquip, onArrange, onWardrobe, onSee }: RowProps) {
   const state = status.kind === 'reward' && how ? how : statusText(status, currency);
   const ownedLabel = ownedCountText(ownedCount);
   const kind = item.category === 'apparel' || item.category === 'gear' ? slotLabel(item.slot) : null;
@@ -157,6 +159,9 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
             {busy ? <><Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />正在买</> : status.kind === 'outOfSeason' ? status.returns : '买'}
           </button>
         )}
+        {onSee && !flow && (
+          <button type="button" className="o3d-btn o3d-btn--quiet" data-testid="shop-see" tabIndex={stop} aria-label={`去看看${item.name}`} onClick={onSee}>去看看</button>
+        )}
         {preview && (
           <button
             type="button"
@@ -174,7 +179,7 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
         )}
         </div>
       </div>
-      {!tile && <ShopItemDetail item={item} preview={preview} flow={flow} onConfirm={onConfirm} onCancel={onCancel} onEquip={onEquip} onArrange={onArrange} onWardrobe={onWardrobe} />}
+      {!tile && <ShopItemDetail item={item} preview={preview} flow={flow} onConfirm={onConfirm} onCancel={onCancel} onEquip={onEquip} onArrange={onArrange} onWardrobe={onWardrobe} onSee={onSee} />}
     </div>
   );
 }
@@ -183,7 +188,7 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
  * What goes on with an item: that it is being tried on, and the steps of buying it. `pictured`: with its picture, for where
  * this does not stand right under the item itself (the wide shop).
  */
-export function ShopItemDetail({ item, preview, flow, pictured = false, ...actions }: { pictured?: boolean } & Pick<RowProps, 'item' | 'preview' | 'flow' | 'onConfirm' | 'onCancel' | 'onEquip' | 'onArrange' | 'onWardrobe'>) {
+export function ShopItemDetail({ item, preview, flow, pictured = false, ...actions }: { pictured?: boolean } & Pick<RowProps, 'item' | 'preview' | 'flow' | 'onConfirm' | 'onCancel' | 'onEquip' | 'onArrange' | 'onWardrobe' | 'onSee'>) {
   return (
     <>
       {preview?.on && <p className="o3d-panel__note o3d-shop-item__trying" role="status" data-testid="shop-trying" ref={showWhole}>{preview.note}</p>}
@@ -199,15 +204,15 @@ function FlowBox({ pictured, ...props }: FlowProps & { pictured: boolean }) {
 
 interface FlowProps {
   item: WorldCatalogItem; flow: PurchaseFlow; onConfirm: () => void; onCancel: () => void;
-  onEquip?: () => void; onArrange?: () => void; onWardrobe?: () => void;
+  onEquip?: () => void; onArrange?: () => void; onWardrobe?: () => void; onSee?: () => void;
 }
 
 /**
  * The steps themselves. `data-flow-focus` is where the focus goes by itself when a step begins: never a button that spends
- * (确认购买, 再试一次), nor one that goes on to something else (现在换上, 去换装, 去布置). Those come after the one that only
+ * (确认购买, 再试一次), nor one that goes on to something else (现在换上, 去换装, 去布置, 去看看). Those come after the one that only
  * closes the step, and take a press of their own.
  */
-function FlowSteps({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardrobe }: FlowProps) {
+function FlowSteps({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWardrobe, onSee }: FlowProps) {
   if (flow.stage === 'confirm' || flow.stage === 'busy') {
     const busy = flow.stage === 'busy';
     const textId = `${item.id}-confirm-text`;
@@ -267,6 +272,7 @@ function FlowSteps({ item, flow, onConfirm, onCancel, onEquip, onArrange, onWard
         )}
         {onWardrobe && <button type="button" className="o3d-btn" onClick={onWardrobe}>去换装</button>}
         {(item.category === 'furniture' || item.category === 'decor') && onArrange && <button type="button" className="o3d-btn" onClick={onArrange}>去布置</button>}
+        {onSee && <button type="button" className="o3d-btn" data-testid="shop-result-see" onClick={onSee}>去看看</button>}
       </div>
     </div>
   );

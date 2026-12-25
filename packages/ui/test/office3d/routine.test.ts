@@ -4,7 +4,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { usePetsOut } from '../../src/office3d/hooks/usePetsOut.ts';
 import { FACILITY_IDS, facilitySpots } from '../../src/office3d/logic/facilities.ts';
 import {
   ENTER_DOOR_MS, PRINT_MS, WELCOME_MS, doorSpot, episodeEnd, episodeViews, handoffArrival, nextEpisodeChange, walkMs, withStops, type Episode,
@@ -298,7 +297,6 @@ test('pet corner: only with a pet does anybody bend down to it; without one they
     }
     assert.ok(visits > 10);
   }
-  assert.equal(usePetsOut(), false, 'this build has no pets: nobody pets the air');
 });
 
 test('watering and the grill: the can pours over the flowers, the tongs are in the hand at the fire', () => {
