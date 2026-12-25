@@ -1,6 +1,7 @@
 // The office's materials come from one place (scene/materials.ts), so things that look alike share a shader program.
 // The first test looks for materials made anywhere else; the others draw one of everything with the real three.js
 // renderer into a WebGL context that only takes notes, and count the programs it makes.
+// The other way round, from what is drawn back to where it was made: materialTable.test.ts.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
