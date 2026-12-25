@@ -451,8 +451,46 @@ def check_live_injection(browser, start, out):
             heard('说完了')
             assert (echoed('甲甲甲'), echoed('乙乙乙')) == (1, 1), [f['data'] for f in frames if f.get('type') == 'PTY_DATA']
             page.unroute(path, lose_the_first)
+
+            # Typed, the answer lost, and the member has ended by the time it is sent again. Nobody looks at the field
+            # any more when that is answered: the bar says it, and does not say that the line is not there.
+            held = []
+
+            def keep_every_answer(route):
+                held.append(route)
+                if len(held) == 1:
+                    route.fetch()
+
+            page.route(path, keep_every_answer)
+            field.fill('丙丙丙')
+            field.press('Enter')
+            heard('丙丙丙')
+            page.clock.fast_forward(15000)
+            expect(tid('terminal-quick-inject-unsure')).to_contain_text('还不知道「丙丙丙」有没有送到')
+            line, same = held[0].request.url, held[0].request.post_data_json
+            headers = {'Authorization': held[0].request.all_headers()['authorization']}
+            stopped = page.request.post(line, headers=headers, data={'action': 'abort'})
+            assert stopped.ok, stopped.text()
+            # The kernel knows the number until the member's worker is gone, and types nothing for it meanwhile.
+            for _ in range(5000):
+                gone = page.request.post(line, headers=headers, data=same)
+                if gone.status == 409:
+                    break
+            assert gone.json()['code'] == 'THREAD_ENDED', gone.text()
+            with page.expect_request(path):
+                tid('terminal-quick-inject-again').click()
+            tid('topbar-inspector-toggle').click()
+            expect(field).to_have_count(0)
+            assert held[1].request.post_data_json == same
+            response = held[1].fetch()
+            assert response.json()['code'] == 'THREAD_ENDED', response.text()
+            held[1].fulfill(response=response)
+            expect(tid('error-banner-text')).to_have_text('这一次没有送（成员已经结束）；更早那次还不知道「丙丙丙」有没有送到')
+            page.screenshot(path=str(out / 'live-injection-in-doubt.png'))
+            assert echoed('丙丙丙') == 1
+            page.unroute(path, keep_every_answer)
             assert not errors, errors
-            print('PASS a line from the page reaches the member itself, once', flush=True)
+            print('PASS a line from the page reaches the member itself, once; in doubt, the bar says so', flush=True)
         except Exception:
             page.screenshot(path=str(out / 'live-injection-failed.png'))
             raise

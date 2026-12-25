@@ -36,6 +36,8 @@ export class KernelError extends Error {
 export interface ErrorCopy {
   /** Short reason. Leave out to use the kernel's own Chinese text (it is specific, e.g. upload limits). */
   reason?: string;
+  /** What the reason means for the line that was sent. Kept apart: another time it was sent may have arrived (`UiError.cause`). */
+  claim?: string;
   /** Append the kernel's Chinese text after the reason. */
   withServer?: boolean;
   hint: string;
@@ -126,9 +128,10 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   PLACEMENT_OUT_OF_ROOM: { reason: '这里放不下', hint: '换一个没有桌椅、墙和走道的地方。' },
   PLACEMENT_LIMIT: { reason: '办公室里的家具已经摆满了', hint: '最多摆 120 件，先收起别的。' },
   // What the user says to a member at work (POST /api/threads/{id}/intervene, action input).
-  THREAD_ENDED: { reason: '成员已经结束，这条没有送到', hint: '需要接着做的话，点上面的「重新规划」，或在对话里告诉主控。' },
-  THREAD_NOT_RECEIVING: { reason: '成员现在收不到，这条没有送到', withServer: true, hint: '等成员开始干活后再发，或在对话里告诉主控。' },
-  THREAD_INPUT_TOO_LATE: { reason: '本地服务太忙，10 秒内没轮到这条，没有送', hint: '它不会再送了，可以放心再发。' },
+  THREAD_ENDED: { reason: '成员已经结束', claim: '这条没有送到', hint: '需要接着做的话，点上面的「重新规划」，或在对话里告诉主控。' },
+  THREAD_NOT_RECEIVING: { reason: '成员现在收不到', claim: '这条没有送到', withServer: true, hint: '等成员开始干活后再发，或在对话里告诉主控。' },
+  THREAD_INPUT_TOO_LATE: { reason: '本地服务太忙，10 秒内没轮到这条', claim: '没有送', hint: '这一次不会再补送，可以放心再发。' },
+  THREAD_INPUT_PENDING: { reason: '前面还有一条没写完，这一次没有打字', hint: '可以放心原样再发一次。' },
   THREAD_INPUT_UNCONFIRMED: { reason: '成员随即结束了，不确定有没有读到这条', hint: '先看终端里的说明；需要接着做的话，点上面的「重新规划」。' },
   // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
@@ -171,6 +174,8 @@ const clip = (text: string, max: number) => (text.length > max ? text.slice(0, m
 
 export interface Explained {
   reason: string;
+  /** `UiError.cause`, where the copy has a claim of its own. */
+  cause?: string;
   hint: string;
   /** Plain-text original information; empty when there is nothing more than the reason. */
   raw: string;
@@ -185,7 +190,7 @@ export interface Explained {
 /** Kinds, statuses and codes after which it may have been done all the same. */
 const UNSURE_KINDS: readonly KernelErrorKind[] = ['network', 'timeout', 'aborted'];
 const mayHaveBeenDone = (init: KernelErrorInit) =>
-  UNSURE_KINDS.includes(init.kind) || init.status === 408 || init.status === 504 || init.code === 'THREAD_INPUT_UNCONFIRMED';
+  UNSURE_KINDS.includes(init.kind) || init.status === 408 || init.status === 504 || init.code === 'THREAD_INPUT_UNCONFIRMED' || init.code === 'THREAD_INPUT_PENDING';
 
 /** Turn a kernel failure into Chinese copy. */
 export function explain(init: KernelErrorInit): Explained {
@@ -198,8 +203,9 @@ export function explain(init: KernelErrorInit): Explained {
   const byStatus = STATUS_COPY[status] ?? (status >= 500 ? SERVER_ERROR_COPY : undefined);
   if (byCode) {
     const base = byCode.reason ?? server ?? byStatus?.reason ?? '请求没有成功';
-    const reason = byCode.reason && byCode.withServer && server ? `${byCode.reason}：${server}` : base;
-    return { reason, hint: byCode.hint, raw, known: true, report: !!byCode.report, unsure };
+    const withServer = (words: string) => (byCode.reason && byCode.withServer && server ? `${words}：${server}` : words);
+    const reason = withServer(byCode.claim ? `${base}，${byCode.claim}` : base);
+    return { reason, cause: withServer(base), hint: byCode.hint, raw, known: true, report: !!byCode.report, unsure };
   }
   // No code, or one this screen does not know yet: the kernel's Chinese text is the most specific reason we have.
   const reason = server ?? byStatus?.reason ?? `本地服务返回了错误（状态 ${status || '未知'}）`;
@@ -294,6 +300,8 @@ export type ActionId = keyof typeof ACTION_LABELS;
 export interface UiError {
   /** One line: 「<动作>失败：<原因>」 */
   headline: string;
+  /** Only the reason, without the action and without what it means for the line (`ErrorCopy.claim`). */
+  cause?: string;
   hint: string;
   raw: string;
   known: boolean;
@@ -315,5 +323,5 @@ export function explainAny(err: unknown): Explained {
 
 export function describeFailure(action: ActionId, err: unknown): UiError {
   const { reason, ...rest } = explainAny(err);
-  return { headline: `${ACTION_LABELS[action]}失败：${reason}`, ...rest };
+  return { headline: `${ACTION_LABELS[action]}失败：${reason}`, cause: reason, ...rest };
 }

@@ -6,7 +6,7 @@ import React, { useEffect, useRef } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { FormFailure } from './FormFailure';
 import {
-  arrivedWords, dismissNote, draftAt, quoted, sendInjection, showInjection, stopWaiting, unsureWords, useInjectionDrafts, writeInjection, type Note,
+  dismissNote, draftAt, noteWords, sendInjection, showInjection, stopWaiting, useInjectionDrafts, writeInjection, type Note,
 } from './injectionDrafts.ts';
 
 interface Props {
@@ -42,30 +42,36 @@ export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder,
 
   const notice = (which: 'note' | 'earlier', of: Note) => {
     const seen = <button type="button" data-testid={`${testId}-${which}-dismiss`} onClick={thenField(() => dismissNote(key, which))} className={SMALL}>知道了</button>;
-    if (of.kind === 'arrived') return (
+    const { tone, headline, hint, offer } = noteWords(of, taken);
+    const mine = text.trim() === of.text && !sending;
+    const send = mine && offer && (
+      <button type="button" data-testid={`${testId}-${offer}`} onClick={thenField(() => void sendInjection(key, threadId, offer))} className={SMALL}>
+        {offer === 'again' ? '再发一次' : '作为新的一句发送'}
+      </button>
+    );
+    if (tone === 'arrived') return (
       <div key={which} data-testid={`${testId}-arrived`} className="px-3 py-2 rounded-md border border-ao-hairline flex items-start gap-2 text-left">
         <CheckCircle2 className="mt-0.5 w-3.5 h-3.5 shrink-0 text-ao-secondary" aria-hidden="true" />
-        <p className="min-w-0 flex-1 text-ao-body text-ao-primary break-words">{arrivedWords(of, taken)}</p>
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="text-ao-body text-ao-primary break-words">{headline}</p>
+          {send}
+        </div>
         {seen}
       </div>
     );
-    if (of.kind === 'unsure') return (
-      <FormFailure key={`${which}${said}`} kind="changed" testId={`${testId}-unsure`} {...unsureWords(of)} detail={of.error}>
-        <div className="flex flex-wrap gap-2">
-          {text.trim() === of.text && !sending && (
-            <button type="button" data-testid={`${testId}-again`} onClick={thenField(() => void sendInjection(key, threadId, true))} className={SMALL}>再发一次</button>
-          )}
-          {seen}
-        </div>
+    const detail = of.past[of.past.length - 1].error;
+    return tone === 'unknown' ? (
+      <FormFailure key={`${which}${said}`} kind="changed" testId={`${testId}-unsure`} headline={headline} hint={hint} detail={detail}>
+        <div className="flex flex-wrap gap-2">{send}{seen}</div>
+      </FormFailure>
+    ) : (
+      <FormFailure key={`${which}${said}`} testId={`${testId}-${of.late ? 'late' : 'error'}`} headline={headline} hint={`${hint}${text.trim() === of.text ? '写的内容还在。' : ''}`} detail={detail}>
+        {send}
       </FormFailure>
     );
-    const kept = `${of.doubt ? '更早发的那次有没有送到，还不知道。' : ''}${text.trim() === of.text ? '写的内容还在。' : ''}`;
-    return of.late
-      ? <FormFailure key={`${which}${said}`} testId={`${testId}-late`} headline={`刚才那条${quoted(of.text)}没有送到。${of.error.headline}`} hint={`${of.error.hint}${kept}`} detail={of.error} />
-      : <FormFailure key={`${which}${said}`} testId={`${testId}-error`} headline={of.error.headline} hint={`${of.error.hint}${kept}`} detail={of.error} />;
   };
 
-  const arrived = [note, earlier].find((n) => n?.kind === 'arrived');
+  const arrived = [note, earlier].flatMap((n) => (n ? [noteWords(n, taken)] : [])).find((w) => w.tone === 'arrived');
   return (
     <form data-testid={`${testId}-form`} aria-busy={!!sending} onSubmit={(e) => { e.preventDefault(); void sendInjection(key, threadId); }} className={className}>
       <div ref={notes} className="contents">
@@ -73,7 +79,7 @@ export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder,
       {note && notice('note', note)}
       <div className={waiting ? 'flex items-center gap-2' : 'sr-only'}>
         <p role="status" data-testid={`${testId}-status`} className="min-w-0 flex-1 text-ao-caption text-ao-secondary">
-          {waiting ? '已经发出，还在等本地服务回音…' : sending ? '正在发送…' : arrived ? arrivedWords(arrived, taken) : ''}
+          {waiting ? '已经发出，还在等本地服务回音…' : sending ? '正在发送…' : arrived ? arrived.headline : ''}
         </p>
         {waiting && <button type="button" data-testid={`${testId}-stop`} onClick={thenField(() => stopWaiting(key))} className={`${SMALL} shrink-0`}>取消等待</button>}
       </div>
