@@ -199,10 +199,13 @@ function check() {
     // Under its number nothing more can come of it: the member had it and left, or another run is at work.
     if (last!.known.includes('unread') || (heard() && last!.run !== heard())) assert.notEqual(offer?.how, 'again', `no way on: ${headline}`);
   }
+  assert.ok(said.filter(({ text }) => text === WORDS).length <= 1, 'the same words are told of twice, side by side');
   for (const words of all.filter((w) => w.includes(`「${WORDS}」`))) {
     const claim = words.replace(/要是.*/, '');
     // True of the run at work, not of any that has been.
     if (/已经交到|不用重发|都在成员手里/.test(claim)) assert.ok(heard() && (world.got.get(heard()!) ?? 0) > 0, `the member that is at work has not got it: ${words}`);
+    // Nor that this run has not got it while it has, or while the words are on their way to it.
+    if (/没有收到/.test(claim)) assert.ok(!world.got.get(heard() ?? '') && !world.open.some((r) => r.text === WORDS && r.run === heard()), `the member that is at work has it, or is about to: ${words}`);
     if (/已经(交到|送到)|也送到了/.test(claim)) assert.ok(world.all > 0, `it is not there: ${words}`);
     else if (!/不知道|不确定/.test(words)) assert.equal(world.all - world.gotBefore, 0, `it is there: ${words}`);
   }
@@ -399,4 +402,56 @@ test('a button that was drawn before more was known does nothing: the words are 
   void sendInjection(KEY, 't', before);
   await settled();
   assert.deepEqual([world.numbers.length, draft().sending, draft().said], [1, null, said + 1]);
+});
+
+// Seven and eight steps, longer than the orders gone through above: the run that got it has told, another one is at work, and
+// the older answer comes last. The words are still in doubt for that one: they do not go out as new ones by Enter.
+test('an older answer that comes after the run is over does not make a new line of the words', async () => {
+  for (const atOnce of [true, false]) for (const first of ['回答到了', '后发的先答']) for (const over of ['成员结束', '成员换进程']) {
+    // The member had it with the first of the two answers; the other request is answered with what is known of its number.
+    assert.equal(await follow(['发送', '等到头了', '再发一次', first, over, '回答到了', '发送'], atOnce), true);
+    assert.deepEqual([world.numbers.length, world.open.length, world.all, button('anew')?.how], [1, 0, 1, 'anew'], `${first}, ${over}`);
+    if (!world.alive) await step('退回重派');
+    await step('作为新的一句发送');
+    await step('回答到了');
+    assert.deepEqual([[...world.got.values()], draft().text], [[1, 1], '']);
+  }
+});
+
+// What the acceptor saw: the run at work had it, and the page said that it had not, beside a second notice.
+test('the first answer comes while the same words are on their way to the run at work, or after: it is not said that this one has not got them', async () => {
+  for (const closed of [false, true]) {
+    await follow(['发送', '等到头了', '成员换进程', '作为新的一句发送'], true);
+    if (closed) await step('关掉输入处又打开');
+    await step('回答到了');
+    assert.deepEqual([notes(), useOfficeStore.getState().errorBanner], [[], null], 'nothing yet: the answer that is waited for will tell');
+    await step('等到头了');
+    assert.equal(notes().length, 1);
+    const { headline, offer } = noteWords(notes()[0], draft().taken);
+    assert.match(headline, /^「改一下」在成员上一次运行时已经送到了；后来这次没等到回音，还不知道有没有送到/);
+    assert.equal(offer.line, world.numbers[1].number);
+    if (closed) assert.equal(useOfficeStore.getState().errorBanner, headline);
+    await step('回答到了');
+    assert.deepEqual([...world.got.values()], [1, 1]);
+  }
+});
+
+test('the words went to the run at work from the other place: said there and in the bar, and taken back when nothing came of it', async () => {
+  const OF_BOTH = /^「改一下」在成员上一次运行时已经送到，后来也往现在这次运行发过；/;
+  const NOT_HERE = /现在这次运行没有收到/;
+  for (const closed of [false, true]) {
+    await follow(['发送', '等到头了', '成员换进程', ...(closed ? ['关掉输入处又打开'] : []), '回答到了'], true);
+    const says = () => (closed ? useOfficeStore.getState().errorBanner! : noteWords(notes()[0], draft().taken).headline);
+    assert.match(says(), NOT_HERE);
+    writeInjection('intervene:t', WORDS);
+    void sendInjection('intervene:t', 't');
+    await settled();
+    assert.match(says(), OF_BOTH);
+    const [request] = world.open;
+    if (closed) { world.close(request); await settled(); assert.match(says(), OF_BOTH, 'there for good'); } else {
+      world.close(request, { error: refused('THREAD_INPUT_TOO_LATE', '没有送'), kind: 'not' });
+      await settled();
+      assert.match(says(), NOT_HERE);
+    }
+  }
 });

@@ -115,6 +115,7 @@ function check() {
     if (/没有送到/.test(s) && !/不知道|不确定/.test(s)) assert.ok(got === 0 || nums.at(-1)!.got === 0, `says not there: ${w.headline}`);
     if (/刚才那条.*已经交到/.test(w.headline)) assert.ok(!nums.at(-1)?.known.includes('earlier'), 'said to be there now, after the page was told: an earlier run');
     if (/已经交到|不用重发|都在成员手里/.test(w.headline)) { const at = key.split(':')[1]; assert.ok(heard(at) && (members[at].got.get(n.text) ?? 0) > 0, `the member at work has not got it: ${w.headline}`); }
+    if (/没有收到/.test(w.headline)) { const at = key.split(':')[1]; assert.ok(!(heard(at) === members[at].run && members[at].got.get(n.text)) && !open.some((r) => r.thread === at && r.text === n.text && r.run === heard(at)), `the member at work has it, or is about to: ${w.headline}`); }
     if (/已经交到|已经送到|也送到了/.test(w.headline)) assert.ok(got > 0, `says there: ${w.headline}`);
   }
   for (const [k, nums] of books) for (const n of nums) assert.ok(n.got <= 1, `${k} one number twice`);

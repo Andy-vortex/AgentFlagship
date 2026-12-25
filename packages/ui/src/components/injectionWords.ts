@@ -77,9 +77,10 @@ function promise(open: Outcome, others: boolean): Pick<Words, 'hint' | 'offer' |
 /**
  * `past`: every time the line was sent, at least one; what is told is the last one in it. `late`: the answer came after the
  * field had been given back. `newer`: a line that was sent after it has arrived before it did. `now`: the run of the member
- * that is at work as far as the page knows, null for none.
+ * that is at work as far as the page knows, null for none. `gone`: the same words have gone to that run, from here or from
+ * another place, and it is not known that nothing came of them: then nobody may say that it has not got them.
  */
-export function injectionWords(text: string, past: readonly Outcome[], now: string | null, { late = false, newer = false } = {}): Words {
+export function injectionWords(text: string, past: readonly Outcome[], now: string | null, { late = false, newer = false, gone = false } = {}): Words {
   const line = quoted(text);
   const { act, enter: goes, held, moved } = next(past, now);
   const enter = goes ? act : null;
@@ -93,7 +94,9 @@ export function injectionWords(text: string, past: readonly Outcome[], now: stri
   if (last.result === 'arrived') {
     if (last.run !== now) return {
       tone: 'arrived', hint: '', offer: act, enter,
-      headline: `${line}在成员上一次运行时已经送到，${now === null ? '那次运行已经结束' : '现在这次运行没有收到'}；想让它现在再收到，可以作为新的一句发送。`,
+      headline: gone
+        ? `${line}在成员上一次运行时已经送到，后来也往现在这次运行发过；还想再发一遍，可以作为新的一句发送。`
+        : `${line}在成员上一次运行时已经送到，${now === null ? '那次运行已经结束' : '现在这次运行没有收到'}；想让它现在再收到，可以作为新的一句发送。`,
     };
     if (newer) return { tone: 'arrived', headline: `上一句${line}其实也送到了，它和后来发的那句都在成员手里。`, hint: '', offer: null, enter };
     return { tone: 'arrived', headline: `刚才那条${line}已经交到成员手里了，不用重发。`, hint: '', offer: null, enter };

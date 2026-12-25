@@ -6,9 +6,8 @@ import React, { useEffect, useRef } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { FormFailure } from './FormFailure';
 import {
-  dismissNote, draftAt, memberRun, noteWords, sendInjection, showInjection, stopWaiting, useInjectionDrafts, writeInjection, type Note,
+  dismissNote, draftAt, noteWords, sendInjection, showInjection, stopWaiting, useInjectionDrafts, useWhatIsSaid, writeInjection, type Note,
 } from './injectionDrafts.ts';
-import { useOfficeStore } from '../store/useOfficeStore.ts';
 
 interface Props {
   threadId: string;
@@ -26,8 +25,7 @@ const SMALL = 'h-6 px-2 rounded-md text-ao-caption text-ao-primary ao-btn cursor
 export const ThreadInjection: React.FC<Props> = ({ threadId, place, placeholder, className, inputClassName, buttonClassName, focusOnOpen, onSent }) => {
   const key = `${place}:${threadId}`;
   const { text, sending, slow, note, earlier, taken, said } = useInjectionDrafts((s) => draftAt(s, key));
-  // What is said goes by the run that is at work (noteWords).
-  useOfficeStore((s) => memberRun(s.threads, threadId));
+  useWhatIsSaid(threadId, [note, earlier]);
   const input = useRef<HTMLInputElement>(null);
   const testId = place === 'quick' ? 'terminal-quick-inject' : 'thread-intervene';
   const sent = useRef(onSent);

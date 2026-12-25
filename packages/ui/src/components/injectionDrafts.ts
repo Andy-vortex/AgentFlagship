@@ -6,7 +6,8 @@
 // - it goes out again under its own number, of which the kernel types only one (crates/kernel/src/orchestrator/say.rs), so
 //   that nobody has to find out first whether it arrived; a new number is taken only for new words or at 「作为新的一句发送」;
 // - a number is for the run of the member that the page saw when it was taken, and is sent with it (`memberRun`): the kernel
-//   types nothing for another run. What is said goes by the run that is at work now, also about what was said before;
+//   types nothing for another run. What is said goes by the run that is at work now, also about what was said before, and by
+//   all that has gone to that run, from whichever place: that it has not got a line is said only while that is known;
 // - an answer that comes after all is still taken in: it says what became of that line and touches nothing newer.
 // Every line keeps how each time it was sent ended. What is said about it, what its button and what Enter do is one answer
 // to all of that, given by injectionWords.ts; here it is only carried out. test/injection-model.test.ts goes through what a
@@ -56,9 +57,11 @@ export interface InjectionDraft {
   taken: number;
   /** Counts how often `note` was said, so that it is read out and shown again. */
   said: number;
+  /** What went to the latest run from here, but for the times that came to nothing. */
+  went: { id: number; run: string | null; text: string }[];
 }
 
-const EMPTY: InjectionDraft = { text: '', sending: null, slow: false, note: null, earlier: null, lines: [], taken: 0, said: 0 };
+const EMPTY: InjectionDraft = { text: '', sending: null, slow: false, note: null, earlier: null, lines: [], taken: 0, said: 0, went: [] };
 export const useInjectionDrafts = create<Record<string, InjectionDraft>>(() => ({}));
 export const draftAt = (all: Record<string, InjectionDraft>, key: string) => all[key] ?? EMPTY;
 
@@ -85,11 +88,23 @@ export const memberRun = (threads: readonly { id: string; memberRun?: string }[]
 const runNow = (thread: string) => memberRun(useOfficeStore.getState().threads, thread);
 const threadOf = (key: string) => key.slice(key.indexOf(':') + 1);
 
-/** The words for a note, wherever they are shown. They change with the run at work: whoever shows them listens to that, too. */
-export const noteWords = (note: Note, taken: number) => injectionWords(note.text, note.past, runNow(note.thread), { late: note.late, newer: taken > note.id });
+/** Whether these words may be at the run that is at work, or on their way to it, from any place. */
+function goneTo(thread: string, text: string) {
+  const run = runNow(thread);
+  return run !== null && Object.entries(useInjectionDrafts.getState()).some(([key, { went }]) => threadOf(key) === thread && went.some((w) => w.run === run && w.text === text));
+}
+
+/** The words for a note, wherever they are shown. They change with the run at work and with what goes to it (`useWhatIsSaid`). */
+export const noteWords = (note: Note, taken: number) => injectionWords(note.text, note.past, runNow(note.thread), { late: note.late, newer: taken > note.id, gone: goneTo(note.thread, note.text) });
+/** For whoever shows notes about this member: shown again when they are to be told in other words. */
+export function useWhatIsSaid(thread: string, notes: (Note | null)[]) {
+  useOfficeStore((s) => memberRun(s.threads, thread));
+  useInjectionDrafts(() => notes.map((n) => n && goneTo(thread, n.text)).join());
+}
 
 /** What the bar was last told, by member and place. */
-const inBar = new Map<string, { note: Note; run: string | null; detail: UiError }>();
+const inBar = new Map<string, { note: Note; goesBy: string; detail: UiError }>();
+const goesBy = ({ thread, text }: Note) => `${runNow(thread)} ${goneTo(thread, text)}`;
 /** The bar no longer says what it was told about these words: they go out once more, or more is known now. */
 function takeBack(key: string, text: string) {
   const last = inBar.get(key);
@@ -108,14 +123,17 @@ function putInBar(key: string, note: Note) {
   const { tone, headline, hint } = noteWords(note, now(key).taken);
   const { raw = '', known = true, report = false } = note.past[note.past.length - 1].error ?? {};
   const detail = { headline, hint, raw, known, report, unsure: tone === 'unknown' };
-  inBar.set(key, { note, run: runNow(note.thread), detail });
+  inBar.set(key, { note, goesBy: goesBy(note), detail });
   useOfficeStore.setState({ errorBanner: headline, errorDetail: detail });
 }
 
-/** Another run is at work: what the bar still says about a line is said as it is now. */
-useOfficeStore.subscribe(({ errorDetail }) => {
-  for (const [key, { note, run, detail }] of inBar) if (errorDetail === detail && runNow(note.thread) !== run) return putInBar(key, note);
-});
+/** Another run is at work, or the words went to it from another place: what the bar still says is said as it is now. */
+function sayAsItIs() {
+  const { errorDetail } = useOfficeStore.getState();
+  for (const [key, { note, goesBy: then, detail }] of inBar) if (errorDetail === detail && goesBy(note) !== then) return putInBar(key, note);
+}
+useOfficeStore.subscribe(sayAsItIs);
+useInjectionDrafts.subscribe(sayAsItIs);
 
 export function writeInjection(key: string, text: string) {
   change(key, { text });
@@ -174,7 +192,7 @@ export async function sendInjection(key: string, threadId: string, asked?: Act) 
     const { offer, enter } = injectionWords(text, past, run);
     // What was known when the button was drawn may be over by now.
     act = asked ? (isSame(asked, offer) ? asked : null) : enter;
-    if (!act) return say(key, { id: past[past.length - 1].id, thread: threadId, text, past, late: false }, { earlier: draft.earlier?.text === text ? null : draft.earlier });
+    if (!act) return say(key, { id: past[past.length - 1].id, thread: threadId, text, past, late: false }, { earlier: otherWords(draft.earlier, text) });
   } else if (asked) return;
   takeBack(key, text);
   const id = ++ids;
@@ -182,7 +200,7 @@ export async function sendInjection(key: string, threadId: string, asked?: Act) 
   // A number stays with the run that it was taken for.
   const one: Sent = { id, line: number, run: past.find((o) => o.line === number)?.run ?? (act.how === 'again' ? null : run), text };
   const line: Line = { text, past: [...past, { id, line: number, run: one.run, result: 'waiting', error: null }] };
-  change(key, { sending: one, slow: false, note: null, earlier: null, lines: [...draft.lines.filter((l) => l.text !== text && matters(l)), line] });
+  change(key, { sending: one, slow: false, note: null, earlier: null, lines: [...draft.lines.filter((l) => l.text !== text && matters(l)), line], went: [...draft.went.filter((w) => w.run === run || w.run === one.run), { id, run: one.run, text }] });
   timers.set(id, [
     injectionClock.after(SLOW_AFTER_MS, () => { if (now(key).sending?.id === id) change(key, { slow: true }); }),
     injectionClock.after(ANSWER_LIMIT_MS, () => { if (now(key).sending?.id === id) stopWaiting(key); }),
@@ -192,6 +210,7 @@ export async function sendInjection(key: string, threadId: string, asked?: Act) 
   const taken = await useOfficeStore.getState().interveneThread(threadId, { action: 'input', input: text, inputId: one.line, memberRun: one.run ?? undefined }, (failure) => { why = failure; return true; });
   stopClock(id);
   unanswered.delete(id);
+  if (why && !(why as UiError).unsure) change(key, { went: now(key).went.filter((w) => w.id !== id) });
   settle(key, one, taken ? null : why);
 }
 
@@ -235,12 +254,12 @@ function arrived(key: string, one: Sent) {
     const taken = draft.sending.id;
     if (over) {
       // The member as it runs now has not got it: the words stay, to be sent anew.
-      say(key, { ...note, id: taken }, { sending: null, slow: false, taken, lines: [...others, line] });
+      say(key, { ...note, id: taken }, { sending: null, slow: false, taken, lines: [...others, line], earlier: otherWords(draft.earlier, one.text) });
       return sayInBar(key, { ...note, id: taken });
     }
     // What is cleared is what was sent: the field could not be written in. An earlier line that arrived too is still told.
     const [first = null, second = null] = [draft.note, draft.earlier].filter((n) => n && n.text !== one.text && n.past[n.past.length - 1].result === 'arrived');
-    change(key, { ...EMPTY, lines: isWaiting(line) ? [...others, line] : others, note: first, earlier: second, taken, said: draft.said });
+    change(key, { ...EMPTY, lines: isWaiting(line) ? [...others, line] : others, note: first, earlier: second, taken, said: draft.said, went: draft.went });
     // A form that closes would take that with it.
     if (!first) shown.get(key)?.sent();
     // The bar has said that nobody knows.
@@ -248,18 +267,23 @@ function arrived(key: string, one: Sent) {
     else takeBack(key, one.text);
     return;
   }
-  // Under another number it is on its way or open: that one has to know it.
+  // The same words are on their way under another number: that answer will tell, and what is known by then.
+  if (draft.sending?.text === one.text) return change(key, { lines: [...others, line] });
+  // Under another number it is open: that one has to know it.
   const lines = isWaiting(line) || !isDone(past, run) ? [...others, line] : others;
   // Cleared only if the field still holds just that line, the member has it, and nothing is on its way.
   const text = !over && !draft.sending && draft.text.trim() === one.text ? '' : draft.text;
   tellLate(key, note, { lines, text });
 }
 
+/** What is told of a line takes back what was told of it before. */
+const otherWords = (earlier: Note | null, text: string) => (earlier?.text === text ? null : earlier);
+
 /** Beside what is told about other words, not in its place. */
 function tellLate(key: string, note: Note, to: Partial<InjectionDraft>) {
   const draft = now(key);
   if (draft.sending || (draft.note && draft.note.text !== note.text)) change(key, { earlier: note, ...to });
-  else say(key, note, { earlier: draft.earlier?.text === note.text ? null : draft.earlier, ...to });
+  else say(key, note, { earlier: otherWords(draft.earlier, note.text), ...to });
   sayInBar(key, note);
 }
 
@@ -273,6 +297,6 @@ function tell(key: string, one: Sent, outcome: Ended, waited: boolean) {
   if (!waited && draft.sending?.text === one.text) return change(key, { lines });
   const note: Note = { id: one.id, thread: threadOf(key), text: one.text, past: known(line), late: !waited };
   if (!waited) return tellLate(key, note, { lines });
-  say(key, note, { sending: null, slow: false, lines });
+  say(key, note, { sending: null, slow: false, lines, earlier: otherWords(draft.earlier, one.text) });
   sayInBar(key, note);
 }

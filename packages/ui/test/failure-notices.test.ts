@@ -453,6 +453,25 @@ test('both times are answered late, after the member was given another run: neit
   }
 });
 
+test('the same words go to the run at work from the other place: what is shown here changes with it', async () => {
+  const quick = () => h(ThreadInjection, { threadId: 't1', place: 'quick', placeholder: '', className: '', inputClassName: '', buttonClassName: '' });
+  await atWork('r1');
+  await show(h('div', null, form(), quick()));
+  await waitingFor('改一下');
+  await pass(ANSWER_LIMIT_MS);
+  await atWork('r2');
+  await answer(0, 'done');
+  assert.match(tid(`${ID}-arrived`).textContent, /现在这次运行没有收到；/);
+  useInjectionDrafts.setState({ 'quick:t1': { ...useInjectionDrafts.getState()['intervene:t1'], text: '改一下', note: null, earlier: null, lines: [], went: [] } });
+  await turn();
+  await user.mouse(tid('terminal-quick-inject-submit'));
+  assert.deepEqual(runs(), ['r1', 'r2']);
+  assert.match(tid(`${ID}-arrived`).textContent, /^「改一下」在成员上一次运行时已经送到，后来也往现在这次运行发过；/);
+  assert.match(tid(`${ID}-status`).textContent, /后来也往现在这次运行发过/, 'read out too');
+  await answer(0, 'done');
+  assert.match(tid(`${ID}-arrived`).textContent, /后来也往现在这次运行发过；/);
+});
+
 test('it was there, and then the member got another run: what is said changes with it, and the line can go to that one', async () => {
   await atWork('r1');
   await show(form());
