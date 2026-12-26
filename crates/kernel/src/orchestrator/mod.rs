@@ -9,6 +9,7 @@ pub mod approve;
 pub mod batch_review;
 pub mod budget;
 pub mod chat;
+mod claude_quota;
 pub mod claude_stream;
 pub mod cleaner;
 pub mod compact;

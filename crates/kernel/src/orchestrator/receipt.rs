@@ -5,6 +5,8 @@
 
 use serde_json::{Value, json};
 
+use super::claude_quota::QuotaStop;
+use super::claude_stream::ClaudeStreamParser;
 use super::complexity::Level;
 use super::lineup::Pinned;
 use super::text::js_tail;
@@ -313,6 +315,18 @@ fn env_failure(code: i64, logs: &str, duration_ms: i64) -> Option<String> {
     None
 }
 
+/// What a member's log says about an account that had nothing left. Only Claude's own events count
+/// (`claude_quota.rs`); of no other CLI is such a signal known.
+fn quota_stop(agent: &str, log: &str) -> Option<QuotaStop> {
+    if agent != "claude" {
+        return None;
+    }
+    let mut parser = ClaudeStreamParser::default();
+    parser.feed(log);
+    parser.flush();
+    parser.quota_stop().cloned()
+}
+
 /// `buildReworkReason` without the build-log compactor: `(summary, detail)`.
 fn rework_reason(code: i64, logs: &str) -> (String, String) {
     let lower = logs.to_lowercase();
@@ -433,6 +447,9 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     let max = input.thread["maxAttempts"].as_i64().unwrap_or(3);
     let fatal = input.aborted || (code != 0 && !timed_out);
     if input.checkpoint && !input.aborted && code != 0 {
+        if let Some(stop) = quota_stop(input.agent, input.log) {
+            return base("FAILED", format!("{}未交付，已保留现场。", stop.words()));
+        }
         return base("FAILED", format!("CLI 已退出（退出码 {code}），未交付，已保留现场。"));
     }
     if fatal
@@ -480,6 +497,9 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     if check["passed"] != true || timed_out {
         let mut r = if timed_out {
             base("FAILED", format!("执行达到 {label} 超时上限；结果未验收"))
+        } else if let Some(stop) = quota_stop(input.agent, input.log) {
+            // Not sent back to the member: it would ask the same account again. Its folder is not cleared.
+            base("FAILED", format!("{}交付核验未通过：{problem}", stop.words()))
         } else {
             base(if attempt < max { "NEEDS_REWORK" } else { "FAILED" }, format!("交付核验未通过：{problem}"))
         };
@@ -493,6 +513,11 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         "已采集执行结果".to_string()
     } else {
         format!("已采集 {} 个文件变更 (+{additions} / -{deletions})，待批次验收", files.len())
+    };
+    // What it did deliver was paid for and goes on to the review, which is told that it may be half of it.
+    let summary = match quota_stop(input.agent, input.log) {
+        Some(stop) => format!("{summary}。注意，成员没有做完就停了：{}", stop.words()),
+        None => summary,
     };
     let mut r = base("PASSED", summary);
     r["testOutput"] = json!(tail);

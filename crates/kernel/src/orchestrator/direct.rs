@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::budget::Limits;
+use super::claude_quota::QuotaStop;
 use super::parse::Stream;
 use super::planner::{MAX_PLANNER_STDOUT_BYTES, find_agent};
 use super::plans::{StepResult, agents_updated, display_name, emit, msg, str_of, streaming, terminal};
@@ -57,11 +58,13 @@ pub(super) struct Live<'a> {
     message: String,
     text: String,
     saved: Option<Instant>,
+    /// The CLI's account had nothing left: there is no answer, and asking it again gets none.
+    quota: Option<QuotaStop>,
 }
 
 impl<'a> Live<'a> {
     pub(super) fn quiet(state: &'a Shared, session: &'a str) -> Self {
-        Live { state, session, message: String::new(), text: String::new(), saved: None }
+        Live { state, session, message: String::new(), text: String::new(), saved: None, quota: None }
     }
 
     fn shows(&self) -> bool {
@@ -110,20 +113,31 @@ pub async fn reply(state: &Shared, ask: Ask<'_>) -> StepResult<Outcome> {
         state.db.call(move |conn| store::add_message(conn, &sid, (&sup, &sup_name), "EXECUTION_FEEDBACK", "")).await.map_err(msg)?;
     emit(state, "MESSAGE_ADDED", "message", streaming(&placeholder, true));
     terminal(state, ask.session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在直接响应...\r\n\r\n"), true);
-    let mut live = Live { state, session: ask.session_id, message: str_of(&placeholder, "id"), text: String::new(), saved: None };
+    let mut live =
+        Live { state, session: ask.session_id, message: str_of(&placeholder, "id"), text: String::new(), saved: None, quota: None };
 
     let mut answer = generate(state, &ask, &mut live).await.unwrap_or_default();
+    let quota = live.quota.take();
+    if let Some(stop) = &quota
+        && !ask.status_inquiry
+    {
+        // Planning would ask the same account once more.
+        answer = quota_answer(stop, &live.text);
+    }
     if answer.is_empty() && ask.status_inquiry {
         let sid = ask.session_id.to_string();
         let (threads, messages) =
             state.db.call(move |conn| Ok((repo::list_threads(conn, &sid)?, repo::list_messages(conn, &sid)?))).await.map_err(msg)?;
         answer = super::memory::status_report(&threads, &messages);
         terminal(state, ask.session_id, &format!("{}\r\n", answer.replace('\n', "\r\n")), false);
+        if let Some(stop) = &quota {
+            answer = format!("{}以下按任务记录回报。\n\n{answer}", stop.words());
+        }
     }
     state.orchestrator.set_overlay(ask.supervisor, None);
     terminal(state, ask.session_id, "\r\n\x1b[32m[主控流式输出完成]\x1b[0m\r\n", false);
 
-    if !answer.is_empty() && !ask.status_inquiry {
+    if !answer.is_empty() && !ask.status_inquiry && quota.is_none() {
         let check = super::delivery_check::check_answer(ask.goal, &answer, ask.workspace);
         if !check.passed && check.needs_artifact() {
             let line = format!("\r\n\x1b[33m[交付落地核验未通过]\x1b[0m {}，正在转入工位任务拆解并实际落地...\r\n", check.summary);
@@ -175,6 +189,14 @@ pub async fn reply(state: &Shared, ask: Ask<'_>) -> StepResult<Outcome> {
     }
     agents_updated(state, ask.supervisor).await;
     Ok(Outcome::Answered)
+}
+
+/// What the chat says when the account had nothing left: what was already answered, then why it ends there.
+fn quota_answer(stop: &QuotaStop, streamed: &str) -> String {
+    let said = stop.said.as_deref().unwrap_or_default();
+    let streamed = js_trim(streamed);
+    let part = js_trim(streamed.strip_suffix(said).unwrap_or(streamed));
+    if part.is_empty() { stop.words() } else { format!("{part}\n\n> ⚠️ 回答到这里中断了。{}", stop.words()) }
 }
 
 fn persona(policy: &Value) -> &str {
@@ -518,6 +540,13 @@ pub(super) async fn run_cli(
         }
         None => strip_model_thinking_tags(&raw),
     };
+    if let Some(Stream::Claude(claude)) = &parser
+        && let Some(stop) = claude.quota_stop()
+    {
+        live.terminal(&format!("\r\n\x1b[33m[额度]\x1b[0m {}\r\n", stop.words()));
+        live.quota = Some(stop.clone());
+        return None;
+    }
     if finished.code != Some(0) {
         return None;
     }
@@ -648,4 +677,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "direct_stdin_tests.rs"]
-mod stdin_tests;
+pub(super) mod stdin_tests;
