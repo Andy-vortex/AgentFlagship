@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::batch_review::MERGE_LEFT;
 use super::delivery;
+use super::take_back::{CARD_BEFORE, put_back};
 use super::text::js_tail;
 use crate::error::{ApiError, ApiResult};
 use crate::local::publish::is_over;
@@ -16,7 +17,7 @@ use crate::{repo, util};
 /// `MAX_PERSISTED_LOG_SNAPSHOT_CHARS`.
 pub const LOG_SNAPSHOT_CHARS: usize = 16_000;
 
-fn run_key(run_id: &str) -> String {
+pub(super) fn run_key(run_id: &str) -> String {
     format!("orchestration_run:{run_id}")
 }
 
@@ -286,6 +287,14 @@ pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
                 update_thread(&tx, id, &json!({"status": "FAILED", "latestLine": line}))?;
             }
         }
+        // One an earlier version stored has no card to go back to; it can be gone on with as before.
+        if run[CARD_BEFORE].is_object() && put_back(&tx, &run_id, "这一轮还没有开始，程序就关闭了，没有做任何改动。")?.is_some()
+        {
+            let note = "有一轮刚批准、还没有开始，程序就关闭了。批准没有用掉，方案回到了待批准，请在方案卡片上重新批准。";
+            super::store::add_message(&tx, &session_id, ("system", "恢复检查"), "SYSTEM_EVENT", note)?;
+            count += 1;
+            continue;
+        }
         let mut note = String::from(if cancelled {
             "本轮执行已取消，已保留现场。"
         } else {
@@ -328,7 +337,9 @@ pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
 fn interrupted(conn: &Connection) -> ApiResult<Vec<Value>> {
     let mut found = Vec::new();
     for run in repo::list_managed_runs(conn, None)? {
-        let at_work = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&run["phase"].as_str().unwrap_or_default());
+        // One that keeps its card has not begun, whatever else could still be stored of it.
+        let at_work = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&run["phase"].as_str().unwrap_or_default())
+            || run[CARD_BEFORE].is_object();
         if at_work && repo::get_session(conn, run["sessionId"].as_str().unwrap_or_default())?.is_some() {
             found.push(run);
         }

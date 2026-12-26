@@ -12,6 +12,9 @@ use super::*;
 use crate::util::{NoEntry, NoRight, TestDir, test_dir};
 use crate::worktree::{git, git_with_env, started};
 
+#[path = "worktree_gate_tests.rs"]
+mod gate_tests;
+
 /// A project on `main`: `first`, then `second`, which adds `new.txt` and changes `a.txt`; `side` leaves from
 /// `first`. In the folder `a.txt` is edited, `staged.txt` is added and `loose.txt` is unknown to Git. `clean` has
 /// one commit without a file, `unborn` none, and `plain` is no repository.
@@ -119,6 +122,7 @@ fn table(r: &Repo) -> Vec<Row> {
     row!(rows, top, |a, r| a.top(&r.dir), shown(&PathBuf::from(git_path(&r.dir))));
     row!(rows, in_work_tree, |a, r| a.in_work_tree(&r.dir), "true".into());
     row!(rows, head, |a, r| a.head(&r.dir), shown(second));
+    row!(rows, can_say_no, "no such object", |a, r| a.can_say_no(&r.dir), "()".into());
     row!(rows, tip, |a, r| a.tip(&r.dir, "refs/heads/side"), shown(&Some(&r.side)));
     row!(rows, tip, "no such branch", |a, r| a.tip(&r.dir, "refs/heads/gone"), shown(&None::<String>));
     row!(rows, contains, |a, r| a.contains(&r.dir, &r.second, &r.first), "true".into());
@@ -509,8 +513,8 @@ async fn no_question_is_answered_wrongly_when_objects_cannot_be_found() {
                     ("is_tracked", answers.is_tracked(&repo.dir, "loose.txt").await.map(|_| ())),
                     ("head", answers.head(&repo.dir).await.map(|_| ())),
                 ] {
-                    // With one it is still a "no" when Git had nothing to complain of.
-                    let answered = head && (question == "head" || matches!(damage, Damage::Index));
+                    // Nor with one: the disk shows that not everything can be read.
+                    let answered = head && question == "head";
                     assert_eq!(got.is_ok(), answered, "{damage:?}, head {head}: {question}: {got:?}");
                 }
                 for id in [&repo.first, &repo.side] {
@@ -549,6 +553,52 @@ async fn a_complaint_is_only_known_by_the_whole_line() {
     }
 }
 
+// Some answers take more than one command. What Git complains of beside any one of them counts.
+#[tokio::test]
+async fn a_complaint_beside_the_second_command_counts_too() {
+    let repo = Repo::new().await;
+    let answers = Answers::never_reused();
+    for (dir, words) in [
+        (&repo.dir, &["merge-base"][..]),
+        (&repo.unborn, &["--porcelain=v2"]),
+        (&repo.unborn, &["for-each-ref"]),
+        (&repo.unborn, &["cat-file"]),
+        (&repo.unborn, &["--reflog"]),
+    ] {
+        let _beside = complain("error: object file is empty\n", asked_in(dir, words));
+        let got = match words[0] {
+            "merge-base" => answers.contains(dir, &repo.second, &repo.side).await.map(|_| ()),
+            _ => answers.place(dir).await.map(|_| ()),
+        };
+        let silent = got.expect_err(words[0]);
+        assert_eq!(silent.words, "error: object file is empty", "{words:?}");
+    }
+}
+
+// A tag and a remote branch are names too; one Git cannot read is not one that is not there.
+#[tokio::test]
+async fn a_name_of_any_kind_that_cannot_be_read_is_not_missing() {
+    let repo = Repo::new().await;
+    let answers = Answers::never_reused();
+    for kind in ["heads", "tags", "remotes"] {
+        assert_eq!(answers.commit_of(&repo.dir, "v1").await, Ok(None), "{kind}");
+        let file = repo.dir.join(".git/refs").join(kind).join("v1");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "0".repeat(40) + "\n").unwrap();
+        let got = answers.commit_of(&repo.dir, "v1").await;
+        assert!(got.is_err(), "{kind}: {got:?}");
+        std::fs::remove_file(&file).unwrap();
+    }
+}
+
+#[test]
+fn a_folder_the_disk_does_not_tell_of_is_unread() {
+    use crate::worktree::{NoStart, can_look};
+    // No system has an answer for such a name; it is not one that is gone.
+    assert_eq!(can_look(Path::new("a\0b")), Err(NoStart::Unread));
+    assert_eq!(can_look(&test_dir("can-look").join("gone")), Err(NoStart::Gone));
+}
+
 // The second look: a list that leaves something out without a word is caught by the object itself.
 #[tokio::test]
 async fn a_list_that_leaves_something_out_is_no_answer() {
@@ -567,6 +617,8 @@ async fn a_list_that_leaves_something_out_is_no_answer() {
         let _rule = empty(&["ls-tree"]);
         assert!(answers.entry(&repo.dir, &repo.second, "a.txt").await.is_err());
         assert!(answers.content(&repo.dir, &repo.second, "a.txt").await.is_err());
+        // The commit that was asked about has to be there, not just the one the folder is at.
+        assert!(answers.entry(&repo.dir, MISSING, "no-such").await.is_err());
     }
     {
         let _rule = empty(&["ls-files"]);

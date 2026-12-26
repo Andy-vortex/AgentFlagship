@@ -21,6 +21,8 @@ use crate::worktree_quarantine::{Quarantine, Target};
 
 #[path = "worktree_answers.rs"]
 pub mod answers;
+#[path = "worktree_gate.rs"]
+mod gate;
 pub use answers::{Answers, NoAnswer, Place};
 
 pub(crate) const GIT_TIME_LIMIT: Duration = Duration::from_secs(15);
@@ -50,6 +52,8 @@ pub enum Ended {
     Broken,
     /// It ran to its end and did not find an object that was in the project before.
     Lost,
+    /// It ran to its end, and the repository is not one where a "no" would mean anything (`worktree_gate.rs`).
+    Unsound,
 }
 
 impl Ended {
@@ -80,6 +84,7 @@ impl Ended {
             Ended::Unsure => "没能确认 git 在不在",
             Ended::Broken => "git 没能正常运行",
             Ended::Lost => "以前在这个项目里的提交，现在 git 找不到了",
+            Ended::Unsound => "项目的 git 数据不完整或者读不了",
         }
     }
 }
@@ -159,15 +164,19 @@ pub async fn git_with_env(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&
 
 /// One command that reads or changes the metadata of work trees, in the queue of its common git folder.
 async fn in_turn(cwd: &Path, args: &[&str], limit: Duration, env: Env) -> Git {
-    let lock = match metadata_lock(cwd, limit).await {
-        Ok(lock) => lock,
+    let _turn = match turn(cwd, limit).await {
+        Ok(turn) => turn,
         Err(silent) => return silent,
     };
-    let _turn = match &lock {
-        Some(lock) => Some(lock.lock().await),
-        None => None,
-    };
     run_git(cwd, args, limit, env, None).await
+}
+
+/// The queue of the common git folder is the caller's until this is dropped; there is none outside a repository.
+async fn turn(cwd: &Path, limit: Duration) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, Git> {
+    Ok(match metadata_lock(cwd, limit).await? {
+        Some(lock) => Some(lock.lock_owned().await),
+        None => None,
+    })
 }
 
 fn git_env(vars: &[(&str, &str)]) -> Env {
@@ -275,13 +284,9 @@ async fn metadata_lock(cwd: &Path, limit: Duration) -> Result<Option<Arc<tokio::
 /// error. Runs in the metadata queue of the common git folder.
 pub async fn delete_branch(cwd: &Path, branch: &str, expected_sha: Option<&str>, limit: Duration) -> Git {
     let reference = format!("refs/heads/{branch}");
-    let lock = match metadata_lock(cwd, limit).await {
-        Ok(lock) => lock,
+    let _turn = match turn(cwd, limit).await {
+        Ok(turn) => turn,
         Err(silent) => return silent,
-    };
-    let _turn = match &lock {
-        Some(lock) => Some(lock.lock().await),
-        None => None,
     };
     let list = run_git(cwd, &["worktree", "list", "--porcelain", "-z"], limit, git_env(&[]), None).await;
     if !list.ok {

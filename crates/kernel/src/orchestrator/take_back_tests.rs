@@ -1,0 +1,395 @@
+//! An approval is used up only by a run that has begun: whatever happens to the project or to the kernel between
+//! the click and the start, the card waits for the user again, and tells what the project is now.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use super::git_run::RunIntegration;
+use super::git_silence_tests::{commit, on_git};
+use super::local_run_tests::{Fixture, git, task};
+use super::take_back::{self, CARD_BEFORE, NOT_BEGUN};
+use super::{recovery, runs};
+use crate::process::Spec;
+use crate::process::pretend::{End, Pretend, in_dir, pretend};
+use crate::repo;
+use crate::util::TestDir;
+
+const RUN: &str = "run_plan_a";
+
+/// A git command of the test itself, from a place that cannot wait.
+fn git_now(dir: &Path, args: &[&str]) {
+    let done = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+    assert!(done.status.success(), "{args:?}: {done:?}");
+}
+
+/// What the user does to the project.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    Nothing,
+    Commit,
+    Branch,
+}
+
+impl Change {
+    const ALL: [Change; 3] = [Change::Nothing, Change::Commit, Change::Branch];
+
+    fn make(self, dir: &Path) {
+        match self {
+            Change::Nothing => {}
+            Change::Commit => git_now(dir, &["commit", "-q", "--allow-empty", "-m", "the user's"]),
+            Change::Branch => git_now(dir, &["checkout", "-q", "-B", "another"]),
+        }
+    }
+}
+
+/// When the kernel is closed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Closed {
+    Never,
+    /// The approval is stored, nothing else was done.
+    Approved,
+    /// The candidate is made, or could not be, and its run is not stored as begun.
+    Making,
+    /// The run has begun.
+    Begun,
+}
+
+/// The second time an approval asks where the project is: the first answer is what is approved, the second what is begun.
+const AGAIN: (usize, &[&str]) = (2, &["--symbolic-full-name"]);
+const MAKING: (usize, &[&str]) = (1, &["worktree", "add"]);
+
+/// Runs `then` at the `n`th command of Git that has these words, which goes on unless `end`.
+fn at(dir: &Path, (n, words): (usize, &[&str]), then: impl Fn() + Send + Sync + 'static, end: bool) -> Pretend {
+    let (here, asked) = (in_dir(dir, words), AtomicUsize::new(0));
+    pretend(End::TimedOut, move |spec: &Spec| {
+        here(spec) && {
+            if asked.fetch_add(1, Ordering::SeqCst) + 1 == n {
+                then();
+            }
+            end
+        }
+    })
+}
+
+/// All the database holds of sessions, cards, runs and threads.
+type Stored = Arc<Mutex<Option<std::path::PathBuf>>>;
+
+fn keep(f: &Fixture, stored: &Stored) -> impl Fn() + Send + Sync + 'static {
+    let (file, stored) = (f.data.join("history.db"), stored.clone());
+    move || {
+        let copy = file.with_extension(format!("kept-{}", crate::util::uuid_prefix(12)));
+        let conn = rusqlite::Connection::open(&file).unwrap();
+        conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()]).unwrap();
+        *stored.lock().unwrap() = Some(copy);
+    }
+}
+
+/// The kernel that was closed at that moment starts again: only what was stored then is left, and the disk. What it
+/// had made, for [`end`].
+async fn restart(f: &Fixture, stored: &Stored) -> Vec<Arc<RunIntegration>> {
+    let mut left = vec![];
+    for (run, ctl) in f.state.orchestrator.registry().all() {
+        left.extend(run.lock().await.integration.take());
+        f.state.orchestrator.registry().remove(&ctl.run_id);
+    }
+    let copy = stored.lock().unwrap().take();
+    if let Some(copy) = copy {
+        let copy = copy.to_string_lossy().into_owned();
+        let back = f.state.db.call(move |conn| {
+            conn.execute("ATTACH ?1 AS kept", [copy])?;
+            conn.execute_batch("PRAGMA foreign_keys = OFF")?;
+            for table in ["messages", "app_settings", "thread_nodes", "delivery_events", "sessions"] {
+                conn.execute_batch(&format!("DELETE FROM main.{table}; INSERT INTO main.{table} SELECT * FROM kept.{table};"))?;
+            }
+            conn.execute_batch("PRAGMA foreign_keys = ON; DETACH kept")?;
+            Ok(())
+        });
+        back.await.unwrap();
+    }
+    f.state.db.call(runs::recover).await.unwrap();
+    take_back::note_places(f.state.clone()).await;
+    left
+}
+
+/// As [`Fixture::end`], with the candidates of a kernel that was closed.
+async fn end(f: Fixture, left: Vec<Arc<RunIntegration>>) {
+    for candidate in left {
+        candidate.close(false).await.unwrap();
+    }
+    f.end().await;
+}
+
+/// Whether the approval is used up. That it is only by a run that has begun, and that a card which waits again is as
+/// it was before the click and tells where the project is, is checked here every time.
+async fn used_up(f: &Fixture, dir: &Path, before: &Value, scene: &str) -> bool {
+    let (plan, run) = (f.plan("plan_a").await, f.run(RUN).await.unwrap());
+    assert!(run[CARD_BEFORE].is_null(), "{scene}: still undecided: {run}");
+    if plan["status"] == "APPROVED" {
+        let begun = !run["candidateSha"].as_str().unwrap_or_default().is_empty() && run["interruptedPhase"] != "PREPARING";
+        assert!(begun, "{scene}: the approval is used up and nothing has begun: {run}");
+        assert_eq!(run["candidateSha"], run["originalSha"], "{scene}: not from the commit that was approved");
+        return true;
+    }
+    assert_eq!(plan["status"], "PENDING", "{scene}");
+    let mut same = plan.clone();
+    let told = same.as_object_mut().unwrap().remove(NOT_BEGUN).unwrap();
+    assert_eq!(same, *before, "{scene}: the card is not what it was");
+    assert!(told["why"].as_str().is_some_and(|w| !w.is_empty()), "{scene}: {told}");
+    let now = (git(dir, &["symbolic-ref", "HEAD"]).await, git(dir, &["rev-parse", "HEAD"]).await);
+    // The user may have gone on since; asked for when the card came back.
+    assert!(told["branch"].is_string() && told["commit"].is_string(), "{scene}: {told}, now {now:?}");
+    assert_eq!((&run["phase"], &run[NOT_BEGUN], &run["settled"]), (&json!("INTERRUPTED"), &json!(true), &json!(true)), "{scene}");
+    assert!(f.state.orchestrator.registry().all().is_empty(), "{scene}");
+    let sid = f.session.clone();
+    let (session, threads) =
+        f.state.db.call(move |conn| Ok((repo::get_session(conn, &sid)?.unwrap(), repo::list_threads(conn, &sid)?))).await.unwrap();
+    assert_eq!(session["planStatus"], "AWAITING_PLAN_APPROVAL", "{scene}");
+    assert!(threads.iter().all(|t| t["status"] == "FAILED"), "{scene}: {threads:?}");
+    let shown = f.preview().await;
+    assert_eq!(shown["actions"], json!(["end"]), "{scene}: {shown}");
+    assert!(shown["reason"].as_str().unwrap().contains("方案在卡片上等你重新批准"), "{scene}: {shown}");
+    false
+}
+
+async fn ready(label: &str) -> (Fixture, TestDir, Value) {
+    let (f, dir) = on_git(label).await;
+    f.card("plan_a", json!({})).await;
+    let before = f.plan("plan_a").await;
+    (f, dir, before)
+}
+
+/// Whatever the user does before, between and after, wherever the making of the candidate fails and whenever the
+/// kernel is closed: used up means begun, and otherwise the next click on the card starts the work.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_that_is_used_up_has_begun() {
+    let mut count = 0;
+    for between in Change::ALL {
+        for fails in [false, true] {
+            for closed in [Closed::Never, Closed::Approved, Closed::Making, Closed::Begun] {
+                // The candidate is not even tried when the project has moved, and no run begins that could be closed.
+                if (between != Change::Nothing && (fails || closed == Closed::Making))
+                    || (closed == Closed::Begun && (fails || between != Change::Nothing))
+                {
+                    continue;
+                }
+                for after in Change::ALL {
+                    count += 1;
+                    let scene = format!("{between:?} between, making fails: {fails}, closed: {closed:?}, {after:?} after");
+                    let (f, dir, before) = ready("take-back-any").await;
+                    let stored = Stored::default();
+                    let (kept, place) = (keep(&f, &stored), dir.to_path_buf());
+                    let asked = at(
+                        &dir,
+                        AGAIN,
+                        move || {
+                            if closed == Closed::Approved {
+                                kept();
+                            }
+                            between.make(&place);
+                        },
+                        false,
+                    );
+                    let kept = keep(&f, &stored);
+                    let making = at(
+                        &dir,
+                        MAKING,
+                        move || {
+                            if closed == Closed::Making {
+                                kept()
+                            }
+                        },
+                        fails,
+                    );
+                    let mut left = vec![];
+                    let said = f.approve("plan_a").await;
+                    drop((asked, making));
+                    if closed == Closed::Never {
+                        let used = used_up(&f, &dir, &before, &scene).await;
+                        assert_eq!(said.is_ok(), used, "{scene}: {said:?}");
+                    } else {
+                        left = restart(&f, &stored).await;
+                    }
+                    let used = used_up(&f, &dir, &before, &scene).await;
+                    assert_eq!(used, between == Change::Nothing && !fails && [Closed::Never, Closed::Begun].contains(&closed), "{scene}");
+                    after.make(&dir);
+                    if !used {
+                        // Another click, for what the project is now.
+                        f.approve("plan_a").await.unwrap_or_else(|e| panic!("{scene}: {e}"));
+                        assert!(used_up(&f, &dir, &before, &scene).await, "{scene}");
+                        let run = f.run(RUN).await.unwrap();
+                        let now = (json!(git(&dir, &["symbolic-ref", "HEAD"]).await), json!(git(&dir, &["rev-parse", "HEAD"]).await));
+                        assert_eq!((&run["phase"], &run[NOT_BEGUN]), (&json!("RUNNING"), &Value::Null), "{scene}");
+                        assert_eq!((run["originalBranch"].clone(), run["originalSha"].clone()), now, "{scene}");
+                        assert!(f.plan("plan_a").await[NOT_BEGUN].is_null(), "{scene}");
+                    }
+                    end(f, left).await;
+                }
+            }
+        }
+    }
+    assert_eq!(count, 33);
+}
+
+// A: the branch moves at the moment of the click.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_that_moves_during_the_click_gives_the_approval_back() {
+    let (f, dir, before) = ready("take-back-a").await;
+    let place = dir.to_path_buf();
+    let moving = at(&dir, AGAIN, move || Change::Commit.make(&place), false);
+    let told = f.approve("plan_a").await.unwrap_err();
+    drop(moving);
+    let now = git(&dir, &["rev-parse", "HEAD"]).await;
+    for part in ["审批后的仓库或基线已变化", "没有开始", "批准没有用掉", "回到了待批准", "分支 main", &now[..7], "重新批准"]
+    {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    assert!(!used_up(&f, &dir, &before, "A").await);
+    let on_card = f.plan("plan_a").await[NOT_BEGUN].clone();
+    assert_eq!((&on_card["branch"], &on_card["commit"]), (&json!("main"), &json!(now)));
+    // Nothing was made of it, and it is not said to be on its way.
+    assert_eq!(git(&dir, &["branch", "--list", "agentoffice/*"]).await, "");
+    f.approve("plan_a").await.unwrap();
+    assert!(used_up(&f, &dir, &before, "A").await);
+    f.end().await;
+}
+
+// The other branch is at the very same commit: it is not what was approved either.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_branch_at_the_same_commit_is_another_project_to_approve() {
+    let (f, dir, before) = ready("take-back-branch").await;
+    let (place, was) = (dir.to_path_buf(), git(&dir, &["rev-parse", "HEAD"]).await);
+    let moving = at(&dir, AGAIN, move || Change::Branch.make(&place), false);
+    let told = f.approve("plan_a").await.unwrap_err();
+    drop(moving);
+    assert_eq!(git(&dir, &["rev-parse", "HEAD"]).await, was);
+    assert!(told.contains("审批后的仓库或基线已变化") && told.contains("分支 another"), "{told}");
+    assert!(!used_up(&f, &dir, &before, "branch").await);
+    f.end().await;
+}
+
+// B: the candidate cannot be made, and then the user goes on working.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_candidate_that_could_not_be_made_gives_the_approval_back() {
+    let (f, dir, before) = ready("take-back-b").await;
+    let failing = pretend(End::TimedOut, in_dir(&dir, &["worktree", "add"]));
+    let told = f.approve("plan_a").await.unwrap_err();
+    assert_eq!(failing.hits(), 1);
+    drop(failing);
+    assert!(told.contains("git 没有及时回应") && told.contains("回到了待批准"), "{told}");
+    assert!(!used_up(&f, &dir, &before, "B").await);
+    // The recovery list offers nothing that cannot be done, and the end of it takes nothing from the card.
+    let now = commit(&dir, "用户.txt", "x\n").await;
+    f.click("end").await.unwrap();
+    assert_eq!(f.plan("plan_a").await["status"], "PENDING");
+    f.approve("plan_a").await.unwrap();
+    let run = f.run(RUN).await.unwrap();
+    assert_eq!((&run["phase"], &run["originalSha"], &run["cancelled"]), (&json!("RUNNING"), &json!(now), &Value::Null));
+    f.end().await;
+}
+
+// C: the kernel is closed while the candidate is being made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kernel_closed_while_the_candidate_is_made_gives_the_approval_back() {
+    let (f, dir, before) = ready("take-back-c").await;
+    let stored = Stored::default();
+    let closing = at(&dir, MAKING, keep(&f, &stored), false);
+    f.approve("plan_a").await.unwrap();
+    drop(closing);
+    let left = restart(&f, &stored).await;
+    assert!(!used_up(&f, &dir, &before, "C").await);
+    let sid = f.session.clone();
+    let messages = f.state.db.call(move |conn| repo::list_messages(conn, &sid)).await.unwrap();
+    let told = messages.last().unwrap()["content"].as_str().unwrap().to_string();
+    assert!(told.contains("批准没有用掉") && told.contains("重新批准"), "{told}");
+    assert_eq!(f.state.db.call(runs::recover).await.unwrap(), 0, "told twice");
+    f.approve("plan_a").await.unwrap();
+    assert!(used_up(&f, &dir, &before, "C").await);
+    end(f, left).await;
+}
+
+// What an earlier version left: an approved card whose run never began. "Done" is not said of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_used_up_for_nothing_by_an_earlier_version_waits_again() {
+    let (f, dir, _) = ready("take-back-old").await;
+    let sid = f.session.clone();
+    let left = f.state.db.call(move |conn| {
+        let run = json!({"sessionId": sid, "phase": "BLOCKED", "planId": "plan_a", "settled": true, "threadIds": [], "attempts": [], "workspaceKey": "x"});
+        runs::save_run(conn, RUN, &run)?;
+        let set = "UPDATE messages SET plan_payload_json = json_set(plan_payload_json, '$.status', 'APPROVED', '$.runId', ?1) WHERE id = 'msg_plan_a'";
+        Ok(conn.execute(set, [RUN])?)
+    });
+    assert_eq!(left.await.unwrap(), 1);
+    let told = f.approve("plan_a").await.unwrap_err();
+    assert!(told.contains("回到了待批准"), "{told}");
+    assert_eq!(f.plan("plan_a").await["status"], "PENDING");
+    f.approve("plan_a").await.unwrap();
+    assert_eq!(f.run(RUN).await.unwrap()["originalSha"], json!(git(&dir, &["rev-parse", "HEAD"]).await));
+    // The run works now: the same click again is no other approval.
+    f.approve("plan_a").await.unwrap();
+    f.end().await;
+}
+
+// Two clicks at once: neither is told that the work has begun when it has not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_second_click_is_not_told_what_did_not_happen() {
+    let (f, dir, before) = ready("take-back-two").await;
+    let failing = pretend(End::TimedOut, in_dir(&dir, &["worktree", "add"]));
+    let (one, two) = tokio::join!(f.approve("plan_a"), f.approve("plan_a"));
+    assert!(one.is_err() && two.is_err(), "{one:?} {two:?}");
+    // The second one had not seen that the first came to nothing: it is no approval of what the card shows now.
+    assert_eq!(failing.hits(), 1);
+    drop(failing);
+    assert!(!used_up(&f, &dir, &before, "two").await);
+    f.end().await;
+}
+
+// The start could not be stored: nobody is given anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_cannot_be_stored_is_none() {
+    let (f, dir, before) = ready("take-back-store").await;
+    let trigger = |on: bool| {
+        let sql = if on {
+            "CREATE TEMP TRIGGER no_start BEFORE INSERT ON app_settings WHEN json_extract(NEW.value_json, '$.phase') = 'RUNNING'
+             BEGIN SELECT RAISE(ABORT, 'storage failed'); END;"
+        } else {
+            "DROP TRIGGER no_start;"
+        };
+        f.state.db.call(move |conn| Ok(conn.execute_batch(sql)?))
+    };
+    trigger(true).await.unwrap();
+    let told = f.approve("plan_a").await.unwrap_err();
+    assert!(told.contains("没能记下这一轮已经开始") && told.contains("回到了待批准"), "{told}");
+    assert!(!used_up(&f, &dir, &before, "store").await);
+    trigger(false).await.unwrap();
+    f.approve("plan_a").await.unwrap();
+    f.end().await;
+}
+
+// The program's own copy of a local folder: such a run keeps nobody from the folder, and the user's choice of
+// members and the baseline of the stage are as before the click.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_folder_is_free_after_a_run_that_never_began() {
+    let f = Fixture::new("take-back-local").await;
+    let delivered = f.head().await;
+    f.card("plan_a", json!({"previousStageSha": delivered})).await;
+    std::fs::write(f.user.join("别的.txt"), "用户改的\n").unwrap();
+    let before = f.plan("plan_a").await;
+    let failing = pretend(End::TimedOut, in_dir(&f.mirror, &["worktree", "add"]));
+    let edited = json!([{"id": "t1", "agentId": "gemini", "title": "改说明", "executionSpec": "改 说明.txt", "targetFiles": ["说明.txt"]}]);
+    let request = json!({"planId": "plan_a", "revisionCount": 0, "editedTasks": edited});
+    let told = super::approve::approve(&f.state, &f.session, &request).await.unwrap_err();
+    assert!(told.contains("回到了待批准") && !told.contains("分支"), "{told}");
+    drop(failing);
+    let mut plan = f.plan("plan_a").await;
+    let left = plan.as_object_mut().unwrap().remove(NOT_BEGUN).unwrap();
+    assert_eq!((&plan, &left["branch"]), (&before, &Value::Null));
+    let run = f.run(RUN).await.unwrap();
+    assert!(!recovery::undecided(&run));
+    f.approve("plan_a").await.unwrap();
+    let run = f.run(RUN).await.unwrap();
+    assert_eq!((&run["phase"], &run["tasks"][0]["agentId"]), (&json!("RUNNING"), &task()["agentId"]));
+    f.end().await;
+}

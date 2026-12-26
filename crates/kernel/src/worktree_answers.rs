@@ -4,7 +4,8 @@
 //!
 //! A "no" (there is none, it is not one) needs more, for Git also exits with 0 when it could not read what it was
 //! asked about, and then the "no" is only what is left over. It does not always complain of that. A "no" is an
-//! answer when all four are there:
+//! answer when all five are there:
+//! 0. the gate is passed (`worktree_gate.rs`): the disk says that every part Git answers from is there and can be read;
 //! 1. the exit code is 0;
 //! 2. the output has the sign of the "no" that is in the table;
 //! 3. the witness of the table: something the same question had to read, and that Git printed or could not have
@@ -29,6 +30,7 @@
 //! | `in_work_tree` | not in a work tree | c | `false` | Git found the repository, or it fails |
 //! | `tip` | no such branch | c | no line for the name, and `<name> missing` | `HEAD` |
 //! | `contains` | not below | a | `1`, and the first common commit is another one or there is none | both commits: the common one was found from both, or all below both was counted |
+//! | `can_say_no` | no such object | c | `<id> missing`, of an id no object has | `HEAD` |
 //! | `are_commits` | not all are commits | b | another id or another type; never `missing` | the object itself, of which Git printed the type |
 //! | `commit_of` | no such commit | c | `<name>^{commit} missing`, and no ref of that name; of an id another type, never `missing` | `HEAD`; of an id the object itself |
 //! | `between` | no commit between | a | nothing at all | both commits are walked from, or it fails |
@@ -67,7 +69,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::{Ended, GIT_TIME_LIMIT, Git, git_env, in_turn, run_git};
+use super::gate::{self, About};
+use super::{Ended, GIT_TIME_LIMIT, Git, git_env, run_git, turn};
 use crate::process::Env;
 
 /// Git did not say. `words` is what it printed when it ended with an error of its own.
@@ -104,7 +107,7 @@ impl NoAnswer {
     /// For the user, as part of a sentence.
     pub fn told(&self) -> String {
         let words = self.words_told();
-        if self.ended == Ended::Lost && !words.is_empty() {
+        if [Ended::Lost, Ended::Unsound].contains(&self.ended) && !words.is_empty() {
             words
         } else if self.ended == Ended::Exited && !words.is_empty() {
             format!("git 报告了错误（{words}）")
@@ -281,7 +284,7 @@ pub(crate) const QUIET: [&str; 4] = ["-c", "core.warnAmbiguousRefs=false", "-c",
 const HEAD: &str = "HEAD^{commit}";
 
 /// The disk says that there is nothing; not that it could not be looked at.
-fn absent(path: &Path) -> bool {
+pub(super) fn absent(path: &Path) -> bool {
     path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
@@ -373,6 +376,11 @@ impl Answers {
     /// folder and the settings is not about the question. With objects borrowed from another repository it is: Git
     /// then says at every command that it cannot find them.
     async fn no<T>(&self, cwd: &Path, heard: &Heard, no: T) -> Said<T> {
+        self.no_about(cwd, heard, About::Anything, no).await
+    }
+
+    async fn no_about<T>(&self, cwd: &Path, heard: &Heard, about: About<'_>, no: T) -> Said<T> {
+        self.gate(cwd, about)?;
         if heard.complaint.is_empty() {
             return Ok(no);
         }
@@ -382,6 +390,16 @@ impl Answers {
         };
         let own: Vec<&str> = heard.complaint.lines().filter(|l| !always.lines().any(|a| a == *l)).collect();
         if own.is_empty() { Ok(no) } else { Err(NoAnswer { ended: Ended::Exited, words: own.join("\n") }) }
+    }
+
+    /// The one gate in front of every "no": whether all that Git answers from is there and can be read.
+    fn gate(&self, cwd: &Path, about: About<'_>) -> Said<()> {
+        let looked = format!("{about:?}");
+        if self.earlier(cwd, &[&looked]).is_none() {
+            gate::askable(cwd, about).map_err(|words| NoAnswer { ended: Ended::Unsound, words })?;
+            self.keep(cwd, &[&looked], &Heard { text: String::new(), complaint: String::new() });
+        }
+        Ok(())
     }
 
     /// The type of each object, `None` where Git says "missing", which is no "no" yet.
@@ -467,6 +485,12 @@ impl Answers {
     async fn list(&self, cwd: &Path, args: &[&str]) -> Said<Vec<String>> {
         Ok(names(&self.text(cwd, args).await?))
     }
+
+    /// Before every question about what is below what, for the "yes" too: with a part of the history missing, Git
+    /// names more commits than there are between two, and another one as their common ancestor.
+    fn history(&self, cwd: &Path) -> Said<()> {
+        gate::whole_history(cwd).map_err(|words| NoAnswer { ended: Ended::Unsound, words })
+    }
 }
 
 /// The questions.
@@ -525,6 +549,14 @@ impl Answers {
         }
     }
 
+    /// Whether a "no" can be had in this project at all, found out with one that is certain: no object has this id.
+    /// And whether it can be asked what is below what.
+    pub async fn can_say_no(&self, cwd: &Path) -> Said<()> {
+        self.history(cwd)?;
+        let none = "0".repeat(40);
+        if self.beside(cwd, &[&none], HEAD).await? == [None] { Ok(()) } else { Err(garbled(&none)) }
+    }
+
     /// The commit the folder is at.
     pub async fn head(&self, cwd: &Path) -> Said<String> {
         let out = self.ask(cwd, &["rev-parse", "--verify", "HEAD^{commit}"]).await?.text;
@@ -536,7 +568,7 @@ impl Answers {
         let (found, out) = self.listed(cwd, reference).await?;
         match found {
             Some(sha) => Ok(Some(sha)),
-            None if self.beside(cwd, &[reference], HEAD).await? == [None] => self.no(cwd, &out, None).await,
+            None if self.beside(cwd, &[reference], HEAD).await? == [None] => self.no_about(cwd, &out, About::Ref(reference), None).await,
             None => Err(garbled(&out.text)),
         }
     }
@@ -548,6 +580,7 @@ impl Answers {
         if self.earlier(cwd, &args).is_some() {
             return Ok(true);
         }
+        self.history(cwd)?;
         // How many commits it has that are not below `tip`.
         let out = self.anew(cwd, &args).await?;
         match line(&out.text) {
@@ -654,12 +687,17 @@ impl Answers {
 
     /// The first common ancestor of two commits.
     pub async fn common_ancestor(&self, cwd: &Path, one: &str, other: &str) -> Said<String> {
+        self.history(cwd)?;
         let out = self.ask(cwd, &["merge-base", one, other]).await?.text;
         if is_id(line(&out)) { Ok(line(&out).into()) } else { Err(garbled(&out)) }
     }
 
     /// Every commit `to` has and `from` has not, at most `most`.
     pub async fn between(&self, cwd: &Path, from: &str, to: &str, most: usize) -> Said<Vec<String>> {
+        if from == to {
+            return Ok(vec![]);
+        }
+        self.history(cwd)?;
         let out = self.text(cwd, &["rev-list", &format!("--max-count={most}"), &format!("{from}..{to}"), "--"]).await?;
         if out.lines().all(is_id) { Ok(out.lines().map(str::to_string).collect()) } else { Err(garbled(&out)) }
     }
@@ -670,9 +708,11 @@ impl Answers {
             Some(list) => list.text,
             None => {
                 // While one is being made it would name half of it.
-                let list = in_turn(cwd, &WORK_TREES, self.limit, self.env.clone()).await.heard()?;
+                let turn = turn(cwd, self.limit).await.map_err(|silent| silent.heard().unwrap_err())?;
+                let list = run_git(cwd, &WORK_TREES, self.limit, self.env.clone(), None).await.heard()?;
                 // What it leaves out counts too.
-                self.no(cwd, &list, ()).await?;
+                self.no_about(cwd, &list, About::Trees, ()).await?;
+                drop(turn);
                 self.keep(cwd, &WORK_TREES, &list);
                 list.text
             }
@@ -720,6 +760,7 @@ impl Answers {
         if from == to {
             return Ok(vec![]);
         }
+        self.history(cwd)?;
         let range = format!("{from}..{to}");
         let args = ["log", "--format=", "--name-only", "-z", "--no-renames", "--diff-merges=first-parent", &range, "--"];
         self.list(cwd, &args).await
@@ -730,6 +771,7 @@ impl Answers {
         if from == to {
             return Ok(vec![]);
         }
+        self.history(cwd)?;
         let range = format!("{from}..{to}");
         self.list(cwd, &["log", "--format=", "--name-only", "-z", "--no-renames", "-m", &range, "--"]).await
     }
@@ -850,6 +892,8 @@ impl Answers {
 
     /// A setting, `None` when it is not set.
     pub async fn setting(&self, cwd: &Path, key: &str) -> Said<Option<String>> {
+        // In a repository Git does not take for one it reads the other settings only, and answers with those.
+        self.gate(cwd, About::Anything)?;
         let out = self.anew(cwd, &["config", "--default", "", "--get", key]).await?;
         match line(&out.text) {
             // Settings it could not read, it says of every command: here that is about the question.

@@ -53,6 +53,7 @@ pub mod skill_use;
 pub mod stages;
 pub mod stopping;
 pub mod store;
+pub mod take_back;
 pub mod teams;
 pub mod text;
 pub mod usage;
@@ -103,6 +104,8 @@ mod plan_gate_tests;
 mod recovery_matrix_tests;
 #[cfg(test)]
 mod recovery_questions_tests;
+#[cfg(test)]
+mod take_back_tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

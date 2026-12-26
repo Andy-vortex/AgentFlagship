@@ -197,6 +197,23 @@ async fn a_plan_that_needs_no_approval_waits_as_a_card_when_git_is_silent() {
     f.end().await;
 }
 
+// Git answers, and what it says is that no run can start: such a plan is not begun by itself either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_that_needs_no_approval_waits_as_a_card_where_no_run_can_start() {
+    let (f, dir) = on_git("auto-no-start").await;
+    git(&dir, &["checkout", "-q", "--detach"]).await;
+    let sid = f.session.clone();
+    f.state.db.call(move |conn| Ok(conn.execute("UPDATE sessions SET require_plan_approval = 0 WHERE id = ?1", [sid])?)).await.unwrap();
+    propose(&f.state, proposal(&f)).await.unwrap();
+    let sid = f.session.clone();
+    let (messages, runs) =
+        f.state.db.call(move |conn| Ok((repo::list_messages(conn, &sid)?, repo::list_managed_runs(conn, None)?))).await.unwrap();
+    let card = messages.iter().find(|m| m["planPayload"].is_object()).unwrap();
+    assert_eq!((&card["type"], &card["planPayload"]["status"]), (&json!("PLAN_APPROVAL_CARD"), &json!("PENDING")));
+    assert!(runs.is_empty(), "{runs:?}");
+    f.end().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_local_folder_is_not_approved_without_an_answer_either() {
     let f = Fixture::new("silent-local").await;
@@ -276,12 +293,11 @@ async fn a_run_whose_approval_has_no_baseline_is_not_started() {
         assert_ne!(f.run(run_id).await.unwrap()["phase"], "RUNNING", "{run_id}");
     }
     assert_eq!(git(&dir, &["rev-parse", "HEAD"]).await, head);
-    // The candidate of the refused run that got as far as having one.
+    // Refused before anything was made of any of them.
     let list = git(&dir, &["worktree", "list", "--porcelain"]).await;
     let left: Vec<&Path> =
         list.lines().filter_map(|l| l.strip_prefix("worktree ")).map(Path::new).filter(|p| p.ends_with("checkout")).collect();
-    assert_eq!(left.len(), 1, "a run without a baseline got a candidate: {list}");
-    std::fs::remove_dir_all(left[0].parent().unwrap()).unwrap();
+    assert_eq!(left.len(), 0, "a refused run got a candidate: {list}");
     f.end().await;
 }
 
@@ -833,27 +849,36 @@ async fn an_approval_that_was_not_checked_says_nothing_wrong_when_another_one_we
     f.end().await;
 }
 
-// ---- silent at the start of an approved run ----
+// ---- silent at the start of a run nobody had to approve (one with a card: `take_back_tests.rs`) ----
 
-async fn stored_end(f: &Fixture) -> Value {
+/// A plan that needs no approval starts by itself; its run.
+async fn begun_by_itself(f: &Fixture) -> String {
+    let sid = f.session.clone();
+    f.state.db.call(move |conn| Ok(conn.execute("UPDATE sessions SET require_plan_approval = 0 WHERE id = ?1", [sid])?)).await.unwrap();
+    propose(&f.state, proposal(f)).await.unwrap();
+    let runs = f.state.db.call(|conn| repo::list_managed_runs(conn, None)).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    runs[0]["runId"].as_str().unwrap().to_string()
+}
+
+async fn stored_end(f: &Fixture, id: &str) -> Value {
     for _ in 0..600 {
-        let run = f.run("run_plan_a").await.unwrap();
+        let run = f.run(id).await.unwrap();
         if run["settled"] == true {
             return run;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("the run did not end: {}", f.run("run_plan_a").await.unwrap());
+    panic!("the run did not end: {}", f.run(id).await.unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_approved_run_that_could_not_ask_where_the_project_is_can_be_gone_on_with() {
+async fn a_run_by_itself_that_could_not_ask_where_the_project_is_can_be_gone_on_with() {
     for moved in [false, true] {
         let (f, dir) = on_git(&format!("silent-open-{moved}")).await;
-        f.card("plan_a", json!({})).await;
         let silence = pretend(End::TimedOut, in_dir(&dir, &["--show-toplevel"]));
-        f.approve("plan_a").await.unwrap();
-        let run = stored_end(&f).await;
+        let id = begun_by_itself(&f).await;
+        let run = stored_end(&f, &id).await;
         assert_eq!(silence.hits(), 1);
         drop(silence);
         assert_eq!((&run["phase"], &run["interruptedPhase"]), (&json!("INTERRUPTED"), &json!("PREPARING")), "{run}");
@@ -862,15 +887,15 @@ async fn an_approved_run_that_could_not_ask_where_the_project_is_can_be_gone_on_
             assert!(told.contains(part), "{part}: {told}");
         }
         assert_eq!(git(&dir, &["branch", "--list", "agentoffice/*"]).await, "", "something was made");
-        let shown = f.preview().await;
+        let shown = f.preview_of(&id).await;
         assert_eq!(shown["actions"], json!(["end", "resume"]), "{shown}");
         if moved {
             commit(&dir, "用户.txt", "x\n").await;
-            let refused = f.click("resume").await.unwrap_err().message;
+            let refused = f.click_on(&id, "resume").await.unwrap_err().message;
             assert!(refused.contains("原目标已前进"), "{refused}");
         } else {
-            f.click("resume").await.unwrap();
-            let run = f.run("run_plan_a").await.unwrap();
+            f.click_on(&id, "resume").await.unwrap();
+            let run = f.run(&id).await.unwrap();
             assert_eq!((&run["phase"], &run["originalSha"]), (&json!("RUNNING"), &json!(git(&dir, &["rev-parse", "HEAD"]).await)));
             assert_eq!(f.state.orchestrator.registry().all().len(), 1);
         }
@@ -880,18 +905,17 @@ async fn an_approved_run_that_could_not_ask_where_the_project_is_can_be_gone_on_
 
 // Cut off while the candidate was being made: what may be left of it has a name of its own and is in nobody's way.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_approved_run_whose_candidate_was_cut_off_can_be_gone_on_with() {
+async fn a_run_by_itself_whose_candidate_was_cut_off_can_be_gone_on_with() {
     let (f, dir) = on_git("silent-add").await;
-    f.card("plan_a", json!({})).await;
     let silence = pretend(End::TimedOut, in_dir(&dir, &["worktree", "add"]));
-    f.approve("plan_a").await.unwrap();
-    let run = stored_end(&f).await;
+    let id = begun_by_itself(&f).await;
+    let run = stored_end(&f, &id).await;
     assert_eq!((silence.hits(), &run["phase"], &run["interruptedPhase"]), (1, &json!("INTERRUPTED"), &json!("PREPARING")), "{run}");
     drop(silence);
     assert!(run["summary"].as_str().unwrap().contains(SILENT), "{run}");
-    assert_eq!(f.preview().await["actions"], json!(["end", "resume"]));
-    f.click("resume").await.unwrap();
-    assert_eq!(f.run("run_plan_a").await.unwrap()["phase"], "RUNNING");
+    assert_eq!(f.preview_of(&id).await["actions"], json!(["end", "resume"]));
+    f.click_on(&id, "resume").await.unwrap();
+    assert_eq!(f.run(&id).await.unwrap()["phase"], "RUNNING");
     f.end().await;
 }
 
@@ -961,31 +985,90 @@ async fn a_project_whose_commit_cannot_be_read_leaves_the_approval_to_be_given_a
     }
 }
 
-// The commit can be read and a file of it cannot: only making the candidate finds that out, after the approval.
+// The commit can be read and a file of it cannot: only making the candidate finds that out.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_approved_run_whose_candidate_could_not_be_made_can_be_gone_on_with() {
+async fn a_run_by_itself_whose_candidate_could_not_be_made_can_be_gone_on_with() {
     let (f, dir) = on_git("lost-file").await;
-    f.card("plan_a", json!({})).await;
     let file = object(&dir, "HEAD:说明.txt").await;
     let whole = emptied(&file);
-    f.approve("plan_a").await.unwrap();
+    let id = begun_by_itself(&f).await;
     for again in [false, true] {
         if again {
             // Nothing was put right: the same end, and the way on is still there.
-            f.click("resume").await.unwrap();
+            f.click_on(&id, "resume").await.unwrap();
         }
-        let run = stored_end(&f).await;
+        let run = stored_end(&f, &id).await;
         assert_eq!((&run["phase"], &run["interruptedPhase"]), (&json!("INTERRUPTED"), &json!("PREPARING")), "{again}: {run}");
         let told = run["summary"].as_str().unwrap();
         for part in ["git worktree 没有做成", "还没有开始", "项目的文件没有任何改动", "继续剩余任务"] {
             assert!(told.contains(part), "{part}: {told}");
         }
-        assert_eq!(f.preview().await["actions"], json!(["end", "resume"]));
+        assert_eq!(f.preview_of(&id).await["actions"], json!(["end", "resume"]));
     }
     put_back(&file, whole);
-    f.click("resume").await.unwrap();
-    let run = f.run("run_plan_a").await.unwrap();
+    f.click_on(&id, "resume").await.unwrap();
+    let run = f.run(&id).await.unwrap();
     assert_eq!((&run["phase"], &run["originalSha"]), (&json!("RUNNING"), &json!(git(&dir, &["rev-parse", "HEAD"]).await)));
+    f.end().await;
+}
+
+// Git warns at every command there, and with borrowed objects no such warning can be set aside: the run would not get
+// one "no" out of it. That is found out before the approval, not in the middle of the work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_that_can_never_say_no_is_not_approved() {
+    let (f, dir) = on_git("never-no").await;
+    let (objects, lent) = (dir.join(".git/objects"), dir.join(".git/lent"));
+    std::fs::rename(&objects, &lent).unwrap();
+    std::fs::create_dir_all(objects.join("info")).unwrap();
+    std::fs::write(objects.join("info/alternates"), "../lent\n").unwrap();
+    git(&dir, &["config", "core.fsyncMethod", "no-such-method"]).await;
+    f.card("plan_a", json!({})).await;
+    let refused = f.approve("plan_a").await.unwrap_err();
+    for part in ["fsyncMethod", "没有开始", "方案还在", "请在方案卡片上点批准"] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    assert_nothing_started(&f, "plan_a").await;
+    // Borrowed objects alone are no reason, nor is the warning alone.
+    let plain = std::fs::read(dir.join(".git/config")).unwrap();
+    git(&dir, &["config", "--unset", "core.fsyncMethod"]).await;
+    f.approve("plan_a").await.unwrap();
+    assert_eq!(f.run("run_plan_a").await.unwrap()["phase"], "RUNNING");
+    f.end().await;
+    let (f, dir) = on_git("warned-no").await;
+    std::fs::write(dir.join(".git/config"), plain).unwrap();
+    f.card("plan_a", json!({})).await;
+    f.approve("plan_a").await.unwrap();
+    f.end().await;
+}
+
+// What is below what cannot be asked of a history that is cut off, and a run asks that before it can deliver.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shallow_clone_is_not_approved_before_it_has_its_history() {
+    let (f, dir) = on_git("shallow").await;
+    commit(&dir, "二.txt", "x\n").await;
+    let cut = dir.join(".git/shallow");
+    std::fs::write(&cut, git(&dir, &["rev-parse", "HEAD"]).await + "\n").unwrap();
+    f.card("plan_a", json!({})).await;
+    let refused = f.approve("plan_a").await.unwrap_err();
+    for part in ["浅克隆", "git fetch --unshallow", "方案还在", "请在方案卡片上点批准"] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    assert_nothing_started(&f, "plan_a").await;
+    std::fs::remove_file(&cut).unwrap();
+    f.approve("plan_a").await.unwrap();
+    f.end().await;
+}
+
+// Not on a branch, with a stage before it: the commit that stage left is not where the project is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_next_stage_does_not_go_on_from_a_branch_at_no_commit() {
+    let (f, dir) = on_git("stage-adrift").await;
+    let delivered = git(&dir, &["rev-parse", "HEAD"]).await;
+    f.card("plan_a", json!({"previousStageSha": delivered})).await;
+    std::fs::remove_file(dir.join(".git/refs/heads/main")).unwrap();
+    let refused = f.approve("plan_a").await.unwrap_err();
+    assert!(refused.contains("上阶段交付提交不一致"), "{refused}");
+    assert_nothing_started(&f, "plan_a").await;
     f.end().await;
 }
 

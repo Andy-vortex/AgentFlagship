@@ -73,6 +73,27 @@ test('only a card that waits for the yes asks what its folder is; one that is de
   }
 });
 
+test('a card whose approval came to nothing says why and where the project is, and can be approved', async () => {
+  const tasks = [{ id: 'a', title: '改说明', agentId: 'codex', agentName: 'codex', targetFiles: [], dependsOn: [] }];
+  const why = '审批后的仓库或基线已变化。';
+  for (const [status, notBegun, told] of [
+    ['PENDING', { why, branch: 'main', commit: '0123456789' }, `上次批准没有开始，方案回到了待批准。${why}项目现在在分支 main（提交 0123456）。`],
+    ['PENDING', { why }, `上次批准没有开始，方案回到了待批准。${why}点批准`],
+    ['PENDING', undefined, null],
+    ['CANCELLED', { why }, null],
+  ] as const) {
+    useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: '/card/not-begun' } });
+    const message = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
+    const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status, proposedTasks: tasks, notBegun } as unknown as PlanPayload;
+    await mounted(React.createElement(PlanApprovalCard, { message, plan }), async () => {
+      const text = document.body.textContent ?? '';
+      assert.equal(text.includes('上次批准没有开始'), told !== null, `${status}: ${text}`);
+      if (told) assert.ok(text.includes(told), text);
+      if (told) assert.ok(text.includes('确认方案，立即派发'), text);
+    });
+  }
+});
+
 test('the approve button ignores a key that is held down', async () => {
   let approved = 0;
   const user = new User();

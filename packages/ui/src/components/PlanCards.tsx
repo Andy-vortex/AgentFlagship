@@ -347,6 +347,11 @@ export const PlanApprovalCard: React.FC<{
             // Where the focus goes when the card asks again (disabledFocus.ts): Tab comes to the approve button from here, past the notice.
             <div role="group" aria-label="确认这个方案" aria-describedby={asksForYes && folder.state !== 'other' ? noticeId : undefined} data-focus-place tabIndex={-1}
               className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ao-focus-ring)]">
+            {asksForYes && plan.notBegun && <p role="status" data-testid="plan-not-begun" className="mb-2 text-ao-body text-amber-700 dark:text-amber-300 break-words">
+              上次批准没有开始，方案回到了待批准。{plan.notBegun.why}
+              {plan.notBegun.branch && plan.notBegun.commit && `项目现在在分支 ${plan.notBegun.branch}（提交 ${plan.notBegun.commit.slice(0, 7)}）。`}
+              点批准会按项目那时的样子重新开始。
+            </p>}
             {asksForYes && <FolderNotice id={noticeId} folder={folder} onRetry={workspace ? () => void folderLookup.ask(workspace) : undefined} />}
             <div className="flex flex-wrap items-center gap-2">
               {(selection || team) && <p className="w-full text-ao-body text-ao-primary">确认后生效：{choices.map(c=>c.taskId+' → '+(c.member ?? '默认调度')).join('；')}</p>}

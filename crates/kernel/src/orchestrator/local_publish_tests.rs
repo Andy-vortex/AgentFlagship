@@ -76,7 +76,7 @@ impl Fixture {
         self.preview_of(RUN).await
     }
 
-    async fn preview_of(&self, run: &str) -> Value {
+    pub(crate) async fn preview_of(&self, run: &str) -> Value {
         let run = self.run(run).await.unwrap();
         recovery::inspect(&self.state, &run, &[], false).await.map_err(|e| e.message).unwrap().preview
     }

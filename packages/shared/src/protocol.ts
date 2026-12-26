@@ -102,6 +102,8 @@ export interface PlanPayload {
   planId: string;
   /** 方案当前审批状态 */
   status: 'PENDING' | 'APPROVED' | 'REVISION_REQUESTED' | 'CANCELLED';
+  /** 上一次批准没能开始，方案回到了待批准：原因，以及那之后项目在哪个分支、哪次提交（问不到时没有） */
+  notBegun?: { why: string; branch?: string; commit?: string };
   /** 发起规划的用户消息，而非确认或修订消息 */
   originMessageId?: string;
   /** 原始指令和本轮附件的持久化快照 */

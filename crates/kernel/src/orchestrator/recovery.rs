@@ -16,6 +16,8 @@ use super::graph::{self, GraphOptions};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::runs;
 use super::stopping::has_ended_task;
+use super::store::is_pending_card;
+use super::take_back;
 use crate::error::ApiResult;
 use crate::local::publish;
 use crate::local::work::LOCAL_FOLDER;
@@ -77,7 +79,7 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
 /// Whether a stored run on a local folder still waits for its user: its result can be merged, or the
 /// rest of it continued, only while the target stays where the run began.
 pub fn undecided(run: &Value) -> bool {
-    if run["cancelled"] == true {
+    if run["cancelled"] == true || run[take_back::NOT_BEGUN] == true {
         return false;
     }
     match s(run, "phase") {
@@ -186,6 +188,8 @@ pub struct Inspection {
 struct Facts {
     approved: Result<Vec<Value>, String>,
     policy: Result<(), String>,
+    /// The card of the plan waits for the user's yes.
+    waits: bool,
     threads: HashMap<String, Value>,
 }
 
@@ -205,7 +209,9 @@ async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
                     threads.insert(id, t);
                 }
             }
-            Ok(Facts { approved: assert_approved(conn, &run).map(|(t, _)| t), policy: assert_policy(conn, &run), threads })
+            let of_run = |m: &Value| is_pending_card(m) && m["planPayload"]["planId"] == run["planId"];
+            let waits = repo::list_messages(conn, s(&run, "sessionId"))?.iter().any(of_run);
+            Ok(Facts { approved: assert_approved(conn, &run).map(|(t, _)| t), policy: assert_policy(conn, &run), waits, threads })
         })
         .await
 }
@@ -278,6 +284,19 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             set(row, "blocked", "仅有历史记录");
         }
         return finish(preview, rows, actions, None);
+    }
+    if run[take_back::NOT_BEGUN] == true {
+        for row in &mut rows {
+            set(row, "blocked", "没有开始");
+        }
+        let way_on = if facts.waits {
+            "方案在卡片上等你重新批准；不需要了就结束这一轮。"
+        } else {
+            "方案已经不在等批准了，可以结束这一轮。"
+        };
+        let why = s(run, "summary");
+        preview["reason"] = json!(format!("这一轮没有开始，没有交给任何成员，项目没有任何改动。原因：{why}{way_on}"));
+        return finish(preview, rows, vec!["end"], None);
     }
     let phase = s(run, "phase");
     let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";

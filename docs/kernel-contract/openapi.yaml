@@ -8606,6 +8606,17 @@ components:
             - "APPROVED"
             - "REVISION_REQUESTED"
             - "CANCELLED"
+        notBegun:
+          type: "object"
+          properties:
+            why:
+              type: "string"
+            branch:
+              type: "string"
+            commit:
+              type: "string"
+          required:
+            - "why"
         originMessageId:
           type: "string"
         originalGoal:

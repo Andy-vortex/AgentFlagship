@@ -9,6 +9,7 @@ use super::graph::{self, GraphOptions};
 use super::managed::{approval_facts, emit, not_checked, not_startable};
 use super::runs;
 use super::stopping::{self, Asked};
+use super::take_back;
 use crate::error::ApiError;
 use crate::local::work::{self, Hold};
 use crate::org::effective::{Way, start_facts};
@@ -38,6 +39,9 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     let plan_id = req["planId"].as_str().unwrap_or_default().to_string();
     let message_id = req["messageId"].as_str().map(str::to_string);
     let (sid, pid, mid) = (session_id.to_string(), plan_id.clone(), message_id.clone());
+    let clicked = state.db.call(move |conn| super::store::plan_card(conn, &sid, &pid, mid.as_deref())).await.map_err(|e| e.message)?;
+    let _turn = take_back::alone(state, session_id, &plan_id).await;
+    let (sid, pid, mid) = (session_id.to_string(), plan_id.clone(), message_id.clone());
     let (card, session, origin) = state
         .db
         .call(move |conn| {
@@ -57,10 +61,15 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
         return Err("方案版本已变化，请刷新后重试。".into());
     }
     if plan["status"] == "APPROVED" {
-        return Ok(());
+        return begun_or_put_back(state, &plan, &workspace).await;
     }
     if plan["status"] != "PENDING" {
         return Err("此方案已取消或已被修订，不能执行。".into());
+    }
+    // While this click waited its turn, another one came to nothing. This one was not given to what the card tells now.
+    if plan[take_back::NOT_BEGUN] != clicked["planPayload"][take_back::NOT_BEGUN] {
+        let why = plan[take_back::NOT_BEGUN]["why"].as_str().unwrap_or_default();
+        return Err(format!("{why}另一次批准没能开始，方案回到了待批准，这一次也没有开始。请看过之后在方案卡片上重新批准。"));
     }
     if plan["proposedTasks"].as_array().is_none_or(Vec::is_empty) {
         return Err("方案没有可执行任务，请在受阻卡片上点击“重新规划”。".into());
@@ -71,6 +80,7 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     if hold.is_some() && approved_meanwhile(state, &card).await? {
         return Ok(());
     }
+    let folder = workspace.clone();
     let workspace = hold.as_ref().map_or(workspace, Hold::git_folder);
     if let Some(previous) = plan["previousStageSha"].as_str() {
         let continues = if let Some(hold) = &hold {
@@ -166,6 +176,9 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     }
     let run_id = format!("run_{plan_id}");
     let mut next = plan.clone();
+    if let Some(next) = next.as_object_mut() {
+        next.shift_remove(take_back::NOT_BEGUN);
+    }
     next["runId"] = json!(run_id);
     next["originalGoal"] = json!(goal);
     next["attachmentIds"] = json!(attachments.iter().map(|a| a["id"].clone()).collect::<Vec<_>>());
@@ -213,7 +226,7 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     });
     let level = level.filter(|_| plan["thinkingMode"].as_str().is_some_and(|m| m != "auto"));
     let opts = DispatchOptions {
-        run_id,
+        run_id: run_id.clone(),
         attachments,
         locked,
         allow_auto_publish: true,
@@ -223,7 +236,26 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
         hold,
         way: None, // in the record already, task by task
     };
-    dispatch(state, session_id, &final_tasks, &goal, opts).await
+    // Only a run that has begun uses the approval up.
+    match dispatch(state, session_id, &final_tasks, &goal, opts).await {
+        Err(why) => Err(take_back::take_back(state, &run_id, &folder, &why).await),
+        begun => begun,
+    }
+}
+
+/// A card that is approved: its run has begun, or it is put back to be approved again. The latter is what a kernel
+/// that was closed, or an earlier version, left behind.
+async fn begun_or_put_back(state: &Shared, plan: &Value, workspace: &str) -> Result<(), String> {
+    let run_id = plan["runId"].as_str().unwrap_or_default().to_string();
+    if state.orchestrator.registry().run(&run_id).is_some() {
+        return Ok(());
+    }
+    let rid = run_id.clone();
+    let run = state.db.call(move |conn| runs::get_run(conn, &rid)).await.map_err(|e| e.message)?;
+    match run.filter(take_back::never_began) {
+        None => Ok(()),
+        Some(_) => Err(take_back::take_back(state, &run_id, workspace, "上次批准之后没能开始").await),
+    }
 }
 
 /// Whether the card was approved while this approval waited for the project.
@@ -273,10 +305,19 @@ pub async fn record_approval(
             )?
             .ok_or_else(|| ApiError::conflict("保存方案失败", None))?;
             let run_id = plan["runId"].as_str().unwrap_or_default();
-            if run_id.is_empty() || runs::get_run(&tx, run_id)?.is_some() {
+            let earlier = runs::get_run(&tx, run_id)?;
+            if run_id.is_empty() || earlier.as_ref().is_some_and(|run| run[take_back::NOT_BEGUN] != true) {
                 return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
             }
+            if let Some(never) = &earlier {
+                take_back::make_room(&tx, run_id, never)?;
+            }
             let mut record = run_record(&session, &supervisor, &plan, &locked, approval, super::store::read_policy(&tx)?);
+            let mut before = current["planPayload"].clone();
+            if let Some(before) = before.as_object_mut() {
+                before.shift_remove(take_back::NOT_BEGUN);
+            }
+            record[take_back::CARD_BEFORE] = before;
             for (key, value) in start_facts(&tx, &ways)? {
                 record[key] = value;
             }

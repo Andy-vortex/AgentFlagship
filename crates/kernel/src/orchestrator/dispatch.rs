@@ -14,11 +14,11 @@ use super::complexity::{self, Level};
 use super::git_run::{GitError, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::managed::{
-    Run, RunCtl, RunRef, TaskState, attempt_limit, emit, end_unstarted, get_thread, needs_workspace, persist_logged, role_matches,
+    Run, RunCtl, RunRef, TaskState, attempt_limit, emit, end_unstarted, get_thread, needs_workspace, persist, persist_logged, role_matches,
     update_thread,
 };
 use super::planner::find_agent;
-use super::{routing, runs, stopping, worker};
+use super::{routing, runs, stopping, take_back, worker};
 use crate::local::work;
 use crate::org::effective::{self, Way};
 use crate::server::Shared;
@@ -299,6 +299,8 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     let unchecked = !snapshot.is_null() && snapshot["originalSha"].as_str().is_none_or(str::is_empty);
     // Why nothing was made of an approval, where that can be put right and tried again.
     let mut not_begun = None;
+    // On a card that waits again if this comes to nothing (`take_back`).
+    let of_card = snapshot[take_back::CARD_BEFORE].is_object() && !recovering;
     let opened = match opts.recovery {
         // A folder no run can start on (not on a Git branch) has no such state to record; that is the reason then.
         _ if unchecked => Err(match RunIntegration::target(std::path::Path::new(&run.workspace)).await {
@@ -307,6 +309,8 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         }),
         Some((Some(integration), _)) => Ok(integration),
         _ => match RunIntegration::target(std::path::Path::new(&run.workspace)).await {
+            // Compared before anything is made: what is made comes from the very commit that was approved.
+            Ok(target) if moved(&snapshot, &target.repository, &target.original_branch, &target.original_sha) => Err(not_isolated(MOVED)),
             Ok(target) => RunIntegration::open_at(target, &run.run_id).await.map(Arc::new).map_err(|e| {
                 not_begun = Some(format!("没能建好存放成果的工作目录（{e}），可能留下了一个空的候选分支，不影响再开始"));
                 refused(&e)
@@ -321,12 +325,8 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         },
     };
     let checked = opened.and_then(|integration| {
-        if snapshot["originalSha"].as_str().is_some_and(|sha| {
-            sha != integration.original_head
-                || snapshot["originalBranch"] != integration.original_branch.as_str()
-                || snapshot["repository"] != integration.repository.as_str()
-        }) {
-            return Err(not_isolated("审批后的仓库或基线已变化"));
+        if moved(&snapshot, &integration.repository, &integration.original_branch, &integration.original_head) {
+            return Err(not_isolated(MOVED));
         }
         Ok(integration)
     });
@@ -337,7 +337,21 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             run.candidate_sha = sha;
             run.workspace = integration.workspace.to_string_lossy().into_owned();
             run.integration = Some(integration);
-            persist_logged(state, &run, "RUNNING").await;
+            if of_card {
+                // From here on the approval is used up. Not stored, this would be a run that never began.
+                run.evidence.insert(take_back::CARD_BEFORE.into(), Value::Null);
+                if let Err(e) = persist(state, &run, "RUNNING", None).await {
+                    let why = format!("未启动：没能记下这一轮已经开始（{}）", e.message);
+                    for task in &sorted {
+                        end_unstarted(state, &mut run, task["id"].as_str().unwrap_or_default(), &why).await;
+                    }
+                    ctl.reported();
+                    registry.remove(&opts.run_id);
+                    return Err(why);
+                }
+            } else {
+                persist_logged(state, &run, "RUNNING").await;
+            }
             drop(run);
             schedule(state);
         }
@@ -353,12 +367,25 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
                 let id = task["id"].as_str().unwrap_or_default();
                 end_unstarted(state, &mut run, id, &err).await;
             }
+            if of_card {
+                ctl.reported();
+                registry.remove(&opts.run_id);
+                return Err(err);
+            }
             drop(run);
             let state = state.clone();
             tokio::spawn(async move { super::finish::finish(&state, run_ref).await });
         }
     }
     Ok(())
+}
+
+const MOVED: &str = "审批后的仓库或基线已变化";
+
+/// Whether the project is no longer where it was approved. Nothing to compare with is no move.
+fn moved(approved: &Value, repository: &str, branch: &str, commit: &str) -> bool {
+    approved["originalSha"].is_string()
+        && (approved["originalSha"] != commit || approved["originalBranch"] != branch || approved["repository"] != repository)
 }
 
 fn not_isolated(err: &str) -> String {

@@ -1,0 +1,225 @@
+//! Whether a repository can be asked for a "no" at all. Git takes what it cannot find or may not read for what is
+//! not there, often without a word and with exit code 0. So before the kernel believes "there is none", "it is not
+//! one" or "it has not got it", the disk is asked whether every part Git answers from is where it has to be and can
+//! be read. Nothing here comes from Git.
+//!
+//! What is looked at: `HEAD`, `index`, `refs/`, `packed-refs`, `objects/` with its packs and those of the
+//! repositories it borrows from, `worktrees/`, and `shallow` for what is below what. What is not: whether the
+//! contents of these files are true (docs/kernel-contract/open-questions.md).
+
+use std::fs::{self, File};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use super::can_look;
+
+/// What the "no" is about. Every part is looked at for all of them; these need one more.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum About<'a> {
+    Anything,
+    /// This full ref.
+    Ref(&'a str),
+    /// The registered work trees. Only then has an entry to be complete: one may be in the making. The caller holds
+    /// the queue of the repository.
+    Trees,
+}
+
+type Fit<T = ()> = Result<T, String>;
+
+fn lacks(path: &Path) -> String {
+    format!("项目的 git 数据不完整：缺少 {}", path.display())
+}
+
+fn shut(path: &Path, error: &std::io::Error) -> String {
+    format!("项目的 git 数据读不了：{}（{error}）", path.display())
+}
+
+/// The names in a folder that has to be there.
+fn within(folder: &Path) -> Fit<Vec<fs::DirEntry>> {
+    let wrong = |e: std::io::Error| if e.kind() == ErrorKind::NotFound { lacks(folder) } else { shut(folder, &e) };
+    fs::read_dir(folder).map_err(wrong)?.collect::<Result<_, _>>().map_err(wrong)
+}
+
+/// Whether the file is there; `Err` when it may not be read.
+fn readable(file: &Path) -> Fit<bool> {
+    match File::open(file) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(shut(file, &e)),
+    }
+}
+
+fn needed(file: &Path) -> Fit {
+    if readable(file)? { Ok(()) } else { Err(lacks(file)) }
+}
+
+fn text(file: &Path) -> Fit<String> {
+    match fs::read(file) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Err(lacks(file)),
+        Err(e) => Err(shut(file, &e)),
+    }
+}
+
+/// The names below a folder, through all of its folders. What is gone since it was listed is not missing.
+fn through(folder: &Path, seen: &mut dyn FnMut(&Path)) -> Fit {
+    for entry in within(folder)? {
+        let path = entry.path();
+        if path.is_dir() {
+            match through(&path, seen) {
+                Err(_) if super::answers::absent(&path) => {}
+                looked => looked?,
+            }
+        } else {
+            seen(&path);
+        }
+    }
+    Ok(())
+}
+
+/// The folder of the repository `cwd` is in, and whether it has a work tree. `None`: in no repository.
+fn storage(cwd: &Path) -> Fit<Option<(PathBuf, bool)>> {
+    let real = fs::canonicalize(cwd).map_err(|e| shut(cwd, &e))?;
+    for dir in real.ancestors() {
+        let own = dir.join(".git");
+        match own.metadata() {
+            Ok(found) if found.is_dir() => return Ok(Some((own, true))),
+            Ok(_) => {
+                let named = text(&own)?;
+                let named = named.trim().strip_prefix("gitdir:").ok_or_else(|| lacks(&own))?;
+                return Ok(Some((dir.join(named.trim()), true)));
+            }
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(shut(&own, &e)),
+            Err(_) => {}
+        }
+        // Inside of one, or a bare one.
+        if dir.join("objects").exists() && dir.join("refs").exists() {
+            return Ok(Some((dir.into(), false)));
+        }
+    }
+    Ok(None)
+}
+
+/// `objects/`: loose ones by their folders, packs by their files. A loose one that cannot be read, Git complains of.
+fn objects(store: &Path, depth: usize) -> Fit {
+    for entry in within(store)? {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let inside = match within(&path) {
+            Err(_) if super::answers::absent(&path) => continue,
+            inside => inside?,
+        };
+        if entry.file_name() != "pack" {
+            continue;
+        }
+        for file in inside.iter().map(fs::DirEntry::path) {
+            if file.extension().is_some_and(|e| e == "idx" || e == "pack") {
+                // One that was packed anew meanwhile is gone.
+                readable(&file)?;
+            }
+        }
+    }
+    let lent = store.join("info/alternates");
+    if depth > 0 && readable(&lent)? {
+        // A quoted name is left to Git.
+        for other in text(&lent)?.lines().filter(|l| !l.is_empty() && !l.starts_with(['#', '"'])) {
+            objects(&store.join(other), depth - 1)?;
+        }
+    }
+    Ok(())
+}
+
+/// Where a work tree keeps what it shares with the others.
+fn common(own: &Path) -> Fit<PathBuf> {
+    let named = own.join("commondir");
+    Ok(if readable(&named)? { own.join(text(&named)?.trim()) } else { own.into() })
+}
+
+/// `Err` when the history is cut off somewhere (a shallow clone), or that cannot be read.
+pub(super) fn whole_history(cwd: &Path) -> Fit {
+    can_look(cwd).map_err(|why| why.what().to_string())?;
+    let Some((own, _)) = storage(cwd)? else { return Ok(()) };
+    let cut = common(&own)?.join("shallow");
+    if readable(&cut)? && !text(&cut)?.trim().is_empty() {
+        return Err(
+            "这个项目只取了一部分历史（浅克隆），更早的提交不在，没法确认提交之间的先后。补全历史（git fetch --unshallow）后再试".into()
+        );
+    }
+    Ok(())
+}
+
+/// `Err` says what is missing or cannot be read. No repository at all has nothing that could be.
+pub(super) fn askable(cwd: &Path, about: About<'_>) -> Fit {
+    can_look(cwd).map_err(|why| why.what().to_string())?;
+    let Some((own, files)) = storage(cwd)? else { return Ok(()) };
+    let common = common(&own)?;
+    let head = text(&own.join("HEAD"))?;
+    let mut loose = Vec::new();
+    through(&common.join("refs"), &mut |file| loose.push(file.to_path_buf()))?;
+    let list = common.join("packed-refs");
+    let packed = if readable(&list)? { Some(text(&list)?) } else { None };
+    let tables = common.join("reftable");
+    let in_tables = tables.exists();
+    if in_tables {
+        within(&tables)?;
+    }
+    objects(&common.join("objects"), 5)?;
+    let known = |reference: &str| {
+        common.join(reference).is_file() || packed.iter().flat_map(|p| p.lines()).any(|l| l.split(' ').nth(1) == Some(reference))
+    };
+    // Only a project without a commit has no index yet.
+    let born = in_tables || head.trim().strip_prefix("ref:").is_none_or(|on| known(on.trim()));
+    let index = own.join("index");
+    if !readable(&index)? && files && born {
+        return Err(lacks(&index));
+    }
+    trees(&common.join("worktrees"), about == About::Trees)?;
+    match about {
+        About::Ref(reference) => {
+            // Git takes the log of a ref away with the ref: one that is left was of a ref that got lost.
+            let logs = common.join("logs");
+            if logs.join(reference).is_file() && !known(reference) {
+                return Err(format!("{reference} 有记录，现在却找不到它"));
+            }
+            // The list of the packed ones is gone, and the logs know of some that were in it: this one may have been.
+            if packed.is_none() && !in_tables && logs.join("refs").exists() {
+                let mut lost = false;
+                through(&logs.join("refs"), &mut |log| {
+                    let name = log.strip_prefix(&logs).unwrap_or(log).to_string_lossy().replace('\\', "/");
+                    lost |= !known(&name);
+                })?;
+                if lost {
+                    return Err(lacks(&list));
+                }
+            }
+        }
+        About::Anything | About::Trees => {}
+    }
+    Ok(())
+}
+
+/// `worktrees/`: there is none before the first one is registered. `whole`: every entry has to be complete.
+fn trees(registry: &Path, whole: bool) -> Fit {
+    if super::answers::absent(registry) {
+        return Ok(());
+    }
+    for entry in within(registry)? {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let empty = match within(&path) {
+            Err(_) if super::answers::absent(&path) => continue,
+            inside => inside?.is_empty(),
+        };
+        for part in ["gitdir", "HEAD", "commondir"] {
+            // Of one that was removed, Windows may keep the empty folder for a while.
+            if !readable(&path.join(part))? && whole && !empty {
+                return Err(lacks(&path.join(part)));
+            }
+        }
+    }
+    Ok(())
+}

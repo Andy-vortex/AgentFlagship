@@ -513,7 +513,7 @@ pub fn not_checked(silent: &NoAnswer) -> String {
         }
         Ended::TimedOut => ("没能在时限内核对项目的当前状态", "方案还在"),
         Ended::Stopped => ("程序正在退出，没来得及核对项目的当前状态", "方案还在，重新打开程序后"),
-        Ended::Unsure | Ended::Lost => {
+        Ended::Unsure | Ended::Lost | Ended::Unsound => {
             return format!("{silent}，没法核对项目的当前状态，这次没有开始，项目没有任何改动。方案还在，请在方案卡片上点批准。");
         }
         Ended::Missing => ("电脑上没有找到 git，没法核对项目的当前状态", "方案还在，装好 git 后"),
@@ -564,8 +564,13 @@ pub async fn approval_facts(workspace_key: &str) -> Result<Map<String, Value>, S
     can_look(folder).map_err(not_startable)?;
     let facts = approval_workspace(workspace_key).await?;
     if facts.contains_key("originalSha") {
-        let inside = Answers::within(std::time::Duration::from_secs(5)).in_work_tree(folder).await;
-        return if inside.map_err(|silent| not_checked(&silent))? { Ok(facts) } else { Err(not_startable(NoStart::Storage)) };
+        let answers = Answers::within(std::time::Duration::from_secs(5));
+        if !answers.in_work_tree(folder).await.map_err(|silent| not_checked(&silent))? {
+            return Err(not_startable(NoStart::Storage));
+        }
+        // The run asks for a "no" at every step. Where none can be had, it would begin and get stuck.
+        answers.can_say_no(folder).await.map_err(|silent| not_checked(&silent))?;
+        return Ok(facts);
     }
     Err(match RunIntegration::target(folder).await {
         Err(GitError::NoAnswer(silent)) => not_checked(&silent),
