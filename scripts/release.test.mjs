@@ -84,6 +84,9 @@ test('发布前同一提交必须有一轮手动触发、macOS 任务跑到并�
 
 test('草稿、公开和复验之前都查这两轮', () => {
   const source = readFileSync(new URL('./release.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  // 没有任何开关能跳过检查：脚本不读环境变量，两项检查都无条件执行。
+  assert.doesNotMatch(source, /\benv\b/);
+  assert.match(source, /export function checkRuns\(get, commit\) \{\n {2}const runs = .+\n {2}checkCI\(.+\n {2}checkMac\(.+\n\}\n/);
   assert.match(source, /const verifyRemote = \(\) => \{\n(?: {4}.+\n)*? {4}checkRuns\(api, commit\);\n {2}\};\n {2}verifyRemote\(\);\n/);
   assert.match(source, /if \(mode === 'draft'\) return;\n {4}verifyRemote\(\);\n {4}console\.log\(release\('edit'/);
   assert.match(source, /^const api = path => JSON\.parse\(gh\('api', 'repos\/' \+ repo \+ '\/' \+ path\)\);$/m);

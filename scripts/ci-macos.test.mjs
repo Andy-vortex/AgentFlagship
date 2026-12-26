@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { SHARDS, matrixRows } from './kernel-unit.mjs';
 
 const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const [head, body] = workflow.split(/^jobs:\n/m);
@@ -48,6 +49,9 @@ const phase = n => all.filter(s => s.name.startsWith(`[${n}/4 ${PHASES[n - 1][0]
 // Steps for the machine that is ours, and the condition of those that only GitHub's machines run.
 const ownMac = all.filter(s => s.name.startsWith('[own Mac] '));
 const ON_HOSTED = "runner.environment == 'github-hosted'";
+// The shards of the kernel tests on Windows, one job each; here one step each, `core` as the last.
+const WINDOWS_SHARDS = matrixRows(workflow).filter(r => r.os === 'windows-2025').map(r => r.shard);
+const shardOf = s => /^kernel-test-(.+?)(?:-time)?$/.exec(s.id ?? '')?.[1];
 const isDynamic = s => s['timeout-minutes'].startsWith('$');
 const action = s => s.uses?.split('@')[0];
 
@@ -148,7 +152,7 @@ test('no other job and no other workflow can ask for our own Mac', () => {
 });
 
 test('our own Mac has other work, and the log does not name it', () => {
-  assert.deepEqual(ownMac.map(s => [s.id, s.if]), ['own-before', 'own-build', 'own-node'].map(id => [id, "${{ runner.environment != 'github-hosted' }}"]));
+  assert.deepEqual(ownMac.map(s => [s.id, s.if]), ['own-before', 'own-build', 'own-node', 'own-clean'].map(id => [id, "${{ runner.environment != 'github-hosted' }}"]));
   const [before] = ownMac;
   assert.deepEqual([all[1], all[2].id], [before, 'checkout']);
   // The first thing it does: every later line of the log has *** in place of the home folder.
@@ -222,7 +226,7 @@ function machine(t) {
     writeFileSync(at('env'), '');
     const env = { ...process.env, HOME: at('home'), GITHUB_WORKSPACE: at('ws'), GITHUB_ENV: at('env'), RUNNER_ENVIRONMENT: environment, PHASE: 'p', LIMIT: '30', ...extra };
     for (const key of ['CARGO_BUILD_JOBS', ...(extra.CARGO_TARGET_DIR ? [] : ['CARGO_TARGET_DIR'])]) delete env[key];
-    const r = spawnSync(BASH, ['-eo', 'pipefail', '-c', 'echo "root=${HOME%/home}"; pkill() { echo "pkill $*"; return 1; }; pgrep() { return 1; };\n' + step.run.replace(/^\|\n/, '')], { env, cwd: at('temp'), encoding: 'utf8' });
+    const r = spawnSync(BASH, ['-eo', 'pipefail', '-c', 'echo "root=${HOME%/home}"; pkill() { echo "pkill $*"; return 1; }; pgrep() { return 1; }; sleep() { :; };\n' + (extra.FAKE ?? '') + step.run.replace(/^\|\n/, '')], { env, cwd: at('temp'), encoding: 'utf8' });
     // Git Bash writes the home folder in its own way.
     const mine = /^root=(.+)$/m.exec(r.stdout)?.[1] ?? root;
     const plain = text => text.replaceAll(mine, () => root);
@@ -238,7 +242,7 @@ test('our own Mac keeps one build for each toolchain and Cargo.lock, and its dow
   const first = run(before, 'self-hosted');
   assert.equal(first.status, 0, first.output);
   assert.equal(first.env, `CARGO_BUILD_JOBS=16\npnpm_config_store_dir=${keep}/pnpm-store\n`);
-  assert.deepEqual(first.output.match(/^pkill .+$/gm), [`pkill -f ${at('ws')}/`, `pkill -f ${keep}/`]);
+  assert.deepEqual(first.output.match(/^pkill .+$/gm), [`pkill -TERM -f ${at('ws')}/`, `pkill -TERM -f ${keep}/`]);
 
   assert.match(build.env, /^BUILD: target-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ hashFiles\('rust-toolchain\.toml', 'Cargo\.lock'\) \}\}$/m);
   put('home/Library/Caches/agentflagship-ci/target-old/debug/x', 'home/Library/Caches/agentflagship-ci/target-new/debug/x', 'home/Library/Caches/agentflagship-ci/pnpm-store/x');
@@ -252,16 +256,69 @@ test('our own Mac keeps one build for each toolchain and Cargo.lock, and its dow
   for (const n of [2, 3, 4]) {
     const start = run(phase(n)[0], 'self-hosted', { CARGO_TARGET_DIR: keep + '/target-new' });
     assert.equal(start.status, 0, start.output);
-    assert.deepEqual(start.output.match(/^pkill .+$/gm), [`pkill -f ${at('ws')}/`, `pkill -f ${keep}/target-new/`]);
+    assert.deepEqual(start.output.match(/^pkill .+$/gm), [`pkill -TERM -f ${at('ws')}/`, `pkill -TERM -f ${keep}/target-new/`]);
   }
   const kept = ['home/.cargo/registry/crate', 'home/.agenthub/history.db', 'home/Library/Caches/electron/zip', 'ws/target/old'];
   assert.deepEqual(kept.map(name => existsSync(at(name))), [true, true, true, true]);
   // Without the folder it must not come to `pkill -f /`.
   const lost = run(phase(2)[0], 'self-hosted');
   assert.notEqual(lost.status, 0);
-  assert.doesNotMatch(lost.output, /^pkill -f \/$/m);
+  assert.doesNotMatch(lost.output, /^pkill .*-f \/$/m);
   assert.equal(run(phase(2)[0], 'github-hosted').status, 0);
   assert.deepEqual(kept.map(name => existsSync(at(name))), [false, false, false, false]);
+});
+
+test('what an earlier run or phase left running is ended, or the job is red and names the pid', { skip: noBash }, t => {
+  const { at, run } = machine(t);
+  const places = [[ownMac[0], {}], ...[2, 3, 4].map(n => [phase(n)[0], { CARGO_TARGET_DIR: at('home/builds') }])];
+  // pid 58100 runs from the folder that ends in $LEFT, and is gone after the signal in $ENDS.
+  const FAKE = `pkill() { echo "pkill $*"; [[ "$3" = */"$LEFT" ]] || return 1; if [ "$1" = "$ENDS" ]; then touch gone; else echo 'pkill: signalling pid 58100: Operation not permitted' >&2; fi; return 1; }
+    pgrep() { [ "$PGREP" ] && return "$PGREP"; [[ "$2" = */"$LEFT" ]] && [ ! -e gone ] || return 1; if [ "$1" = -fl ]; then echo '58100 node probe-child.mjs'; else echo 58100; fi; }
+  `;
+  for (const [step, extra] of places) {
+    const folders = ['ws/', step.id === 'own-before' ? 'agentflagship-ci/' : 'builds/'];
+    for (const LEFT of folders) {
+      const go = more => { rmSync(at('temp/gone'), { force: true }); return run(step, 'self-hosted', { ...extra, FAKE, LEFT, ...more }); };
+      for (const ENDS of ['-TERM', '-KILL']) {
+        const ended = go({ ENDS });
+        assert.equal(ended.status, 0, ended.output);
+      }
+      const stays = go({ ENDS: 'nothing' });
+      assert.equal(stays.status, 1, step.name + stays.output);
+      assert.match(stays.output, /^::error::still running and cannot be ended, pid 58100 $/m);
+      // An answer that is neither yes nor no is not "none left".
+      assert.notEqual(go({ PGREP: '3' }).status, 0);
+    }
+  }
+  // Nothing else in the job lets a failure pass: the listing of files for a log, and the signal that is checked right after.
+  const lenient = all.flatMap(s => (s.run ?? '').split('\n').filter(l => /\|\| (true|:|echo|exit 0)|set \+e/.test(l)).map(l => l.trim()));
+  assert.deepEqual([...new Set(lenient)].filter(l => !/^(find .* -ls|\S+ .*-print) \|\| true$/.test(l)), [
+    'pkill -$signal -f "$1" || true', '[ -n "$(ls -A "${CARGO_TARGET_DIR:?}")" ] || exit 0',
+    'pgrep -fl "$GITHUB_WORKSPACE/" || echo \'no process of an earlier phase is left\'',
+  ]);
+});
+
+test('our own Mac compiles our own packages anew in every run, and keeps the dependencies', { skip: noBash }, t => {
+  const { at, put, run } = machine(t);
+  const clean = ownMac.at(-1);
+  assert.equal(clean.id, 'own-clean');
+  // Right after the toolchain is there, and before anything is compiled.
+  assert.equal(all[all.indexOf(clean) - 1].id, 'toolchain');
+  assert.ok(all.slice(0, all.indexOf(clean)).every(s => !/\bcargo (build|test|clippy|run)\b/.test(s.run ?? '')));
+  const members = JSON.parse(/^members = (\[.+\])$/m.exec(readFileSync(new URL('../Cargo.toml', import.meta.url), 'utf8'))[1])
+    .map(dir => /^name = "(.+)"$/m.exec(readFileSync(new URL('../' + dir + '/Cargo.toml', import.meta.url), 'utf8'))[1]);
+  const calls = extra => run(clean, 'self-hosted', { FAKE: 'cargo() { echo "cargo $*"; };\n', CARGO_TARGET_DIR: at('home/builds'), ...extra });
+  put('home/builds/debug/x');
+  const both = calls();
+  assert.equal(both.status, 0, both.output);
+  // cargo clean -p looks at one profile at a time.
+  const lines = both.output.match(/^cargo .+$/gm).map(l => l.split(' '));
+  assert.deepEqual(lines.map(l => [l[1], l.includes('--release')]), [['clean', false], ['clean', true]]);
+  for (const l of lines) assert.deepEqual(l.filter((_, i) => l[i - 1] === '-p').sort(), [...members].sort());
+  assert.notEqual(calls({ FAKE: 'cargo() { return 101; };\n' }).status, 0);
+  rmSync(at('home/builds/debug'), { recursive: true });
+  const first = calls();
+  assert.deepEqual([first.status, /^cargo /m.test(first.output)], [0, false]);
 });
 
 // What actions/checkout runs in a workspace that has a .git (src/git-directory-helper.ts at the pinned commit).
@@ -296,15 +353,15 @@ test('no other job looks at the branch or the event, and what the job macos does
   // The whole job, byte for byte, without its condition and the comment above it. Its result is the
   // acceptance record for macOS: change this value only with a deliberate change of the job.
   const text = jobs.get('macos').replace(/^(?: {4}#.*\n)+ {4}if: .+\n/m, '').replace(/\n+(?: {2}#.*\n)*\n*$/, '\n');
-  assert.equal(createHash('sha256').update(text).digest('hex'), '09ce291a6f7316d3232ba7a128f53813a81a67cd87b3fb72f2687f1f5790ad90');
+  assert.equal(createHash('sha256').update(text).digest('hex'), 'ae7cf9616118e265b584ebccecdb42b5c3e73f95ea2eab402b493e60a24bd97e');
 });
 
 test('each phase runs every step that the job of its name has for macOS, in the same order', () => {
   const shared = ['actions/checkout', 'pnpm/action-setup', 'actions/setup-node'];
   const runsOnMac = {
     undefined: true, "runner.os == 'macOS'": true, "runner.os == 'Windows'": false, "runner.os == 'Linux'": false,
-    '${{ !matrix.shard }}': true, "${{ !matrix.shard || matrix.shard == 'core' }}": true,
-    '${{ matrix.shard }}': false, "${{ matrix.shard && matrix.shard != 'core' }}": false,
+    '${{ !matrix.shard }}': false, "${{ !matrix.shard || matrix.shard == 'core' }}": true,
+    '${{ matrix.shard }}': true, // One step for each shard, see below. "${{ matrix.shard && matrix.shard != 'core' }}": false,
     "startsWith(matrix.shard, '1/')": true, "runner.os == 'macOS' && startsWith(matrix.shard, '1/')": true,
     'failure()': true,
     "failure() && (steps.install.outcome == 'failure' || steps.native.outcome == 'failure')": true,
@@ -318,7 +375,8 @@ test('each phase runs every step that the job of its name has for macOS, in the 
     const wanted = steps(job).filter(s => !/ the build cache$/.test(s.name ?? '')).filter(s => {
       assert.ok(String(s.if) in runsOnMac, `${job}: does a step with this condition run on macOS? ${s.if}`);
       return runsOnMac[s.if] && !shared.includes(action(s)) && !s.run?.includes('rustup toolchain install');
-    });
+    }).flatMap(s => (s.if !== '${{ matrix.shard }}' ? [s]
+      : [...WINDOWS_SHARDS.filter(n => n !== 'core'), 'core'].map(n => ({ ...s, run: s.run.replace('${{ matrix.shard }}', n) }))));
     const got = phase(i + 1).filter(s => !/\] (Start.*|Check out|Time left|Save the build cache|Result)$/.test(s.name));
     assert.ok(wanted.length >= 6, job);
     assert.deepEqual(got.map(what), wanted.map(what), job);
@@ -345,6 +403,12 @@ test('a phase needs only its own steps, and always gives its result', () => {
         continue;
       }
       assert.ok(s.id.startsWith(id + '-'), s.id);
+      if (shardOf(s)) {
+        // No shard waits for another one, and the steps after them wait for none: each says so by itself.
+        const waitsFor = s.id.endsWith('-time') ? last : s.id + '-time';
+        assert.equal(s.if, "${{ !cancelled() && steps." + waitsFor + ".outcome == 'success' }}", s.name);
+        continue;
+      }
       if (action(s) === 'actions/cache/restore') {
         assert.equal(s.if, "${{ !cancelled() && steps." + last + ".outcome == 'success' && " + ON_HOSTED + ' }}', s.name);
         skippable = s.id;
@@ -360,7 +424,9 @@ test('a phase needs only its own steps, and always gives its result', () => {
     assert.equal(result.name, `[${i + 1}/4 ${job}] Result`);
     assert.equal(result.if, '${{ !cancelled() }}');
     // Fails unless the last check of the phase passed, so a check that never ran cannot look green.
-    assert.ok(result.env.includes('OUTCOME: ${{ steps.' + last + '.outcome }}'), result.env);
+    const shards = mine.filter(s => shardOf(s) && !s.id.endsWith('-time')).map(s => `steps.${s.id}.outcome == 'success' && `);
+    assert.equal(shards.length, id === 'kernel' ? WINDOWS_SHARDS.length : 0);
+    assert.equal(/^OUTCOME: (.+)$/m.exec(result.env)[1], `\${{ ${shards.join('')}steps.${last}.outcome${shards.length ? " || 'failure'" : ''} }}`);
     assert.match(result.run, /if \[ "\$OUTCOME" = success \]; then[^]*else[^]*exit 1\nfi/);
     assert.equal(mine.filter(s => action(s) === 'actions/cache/save').length, 1, job);
     for (const s of mine.filter(s => !s.id && s !== result && action(s) !== 'actions/cache/save')) {
@@ -388,12 +454,55 @@ test('no phase can take longer than the job of its name', () => {
   }
 });
 
+test('the kernel tests run once, in the shards of Windows, and each shard gets the time that all had as one step', { skip: noBash }, t => {
+  const runs = all.filter(s => shardOf(s) && !s.id.endsWith('-time'));
+  assert.deepEqual(runs.map(shardOf).sort(), [...WINDOWS_SHARDS].sort());
+  assert.deepEqual([...WINDOWS_SHARDS].sort(), SHARDS.map(s => s.name).sort());
+  for (const s of runs) assert.equal(s.run, 'node scripts/kernel-unit.mjs --shard ' + shardOf(s));
+  // As the job of that shard on Windows, the last one goes on with fatal_exit and contain.
+  assert.equal(shardOf(runs.at(-1)), 'core');
+  assert.ok(all.every(s => s.run !== 'cargo test --locked -p agentflagship-kernel'));
+
+  const { at, run } = machine(t);
+  const minutes = (step, now, env) => {
+    writeFileSync(at('output'), '');
+    const r = run(step, 'self-hosted', { FAKE: `date() { echo ${now}; }\n`, GITHUB_OUTPUT: at('output'), RESERVE: /RESERVE: (\d+)/.exec(step.env)[1], ...env });
+    for (const [, key, value] of r.env.matchAll(/^(\w+)=(.*)$/gm)) env[key] = value;
+    return Number(/^minutes=(\d+)$/m.exec(readFileSync(at('output'), 'utf8'))?.[1] ?? 0);
+  };
+  const clocks = all.filter(s => shardOf(s) && s.id.endsWith('-time'));
+  assert.equal(clocks.length, runs.length);
+  const plain = all.find(s => s.id === 'kernel-clippy-time');
+  const fatal = all.find(s => s.id === 'kernel-fatal-exit-time');
+  // What is left of the 30 minutes when the tests begin.
+  for (const left of [28, 23.5, 10]) {
+    const begin = 1_000_000;
+    const PHASE_ENDS = String(begin + left * 60);
+    const whole = minutes({ ...plain, env: clocks[0].env }, begin, { PHASE_ENDS });
+    assert.equal(whole, Math.floor(left - 6));
+    const env = { PHASE_ENDS };
+    let now = begin;
+    clocks.forEach((clock, i) => {
+      if (i) now += [whole * 60, 5, 61, 700][i - 1];
+      assert.equal(minutes(clock, now, env), whole, `${clock.id}, ${left} minutes left`);
+    });
+    // After the last one the phase has what it would have after that one alone.
+    assert.equal(minutes(fatal, now + 60, env), Math.floor(left - 1 - 5));
+  }
+  // With nothing left, no shard starts.
+  assert.deepEqual(clocks.map(c => minutes(c, 1000, { PHASE_ENDS: '1300' })), clocks.map(() => 0));
+});
+
 function checkTimes(runsHere) {
   const limits = PHASES.map(([job]) => Number(own(job, 'timeout-minutes')));
-  assert.equal(Number(own('macos', 'timeout-minutes')), limits.reduce((a, b) => a + b));
+  // rust-kernel counts once for each shard, as on Windows, where each shard is a job of its own.
+  const repeated = (WINDOWS_SHARDS.length - 1) * limits[1];
+  assert.equal(Number(own('macos', 'timeout-minutes')), limits.reduce((a, b) => a + b) + repeated);
   assert.match(all[0].run, new RegExp(`\\+ ${limits[0]} \\* 60 `));
-  PHASES.forEach(([job], i) => {
-    const mine = (i ? phase(i + 1) : all.slice(0, all.indexOf(phase(1).at(-1)) + 1)).filter(runsHere);
+  // The phase rust-kernel is looked at once for each shard, without the others: that is what its job on Windows is.
+  const looks = PHASES.flatMap(([job], i) => (i === 1 ? WINDOWS_SHARDS : [undefined]).map(shard => [job, i, shard]));
+  looks.forEach(([job, i, shard]) => {
+    const mine = (i ? phase(i + 1) : all.slice(0, all.indexOf(phase(1).at(-1)) + 1)).filter(s => runsHere(s) && (!shardOf(s) || shardOf(s) === shard));
     if (i) assert.ok(mine[0].env.includes(`LIMIT: ${limits[i]}`), job);
     const fixed = list => list.filter(s => !isDynamic(s)).reduce((n, s) => {
       assert.match(s['timeout-minutes'], /^\d+$/, s.name);
@@ -409,12 +518,30 @@ function checkTimes(runsHere) {
       const clock = mine[k - 1];
       assert.equal(clock.id, s.id + '-time');
       assert.equal(s['timeout-minutes'], '${{ fromJSON(steps.' + clock.id + ".outputs.minutes || '1') }}");
-      assert.match(clock.run, /PHASE_ENDS - \$\(date \+%s\)\) \/ 60 - RESERVE/);
+      // What it says is what is left without the reserve, to the letter: a minute more here is one more for a step.
+      assert.deepEqual(clock.run.match(/^minutes=.*$/gm), [`minutes=$(( (PHASE_ENDS - ${shardOf(s) ? 'now' : '$(date +%s)'}) / 60 - RESERVE ))`], clock.id);
+      assert.deepEqual(clock.run.match(/^echo "minutes=.*$/gm), ['echo "minutes=$minutes" >> "$GITHUB_OUTPUT"'], clock.id);
       const later = mine.slice(k + 1);
       assert.ok(Number(/RESERVE: (\d+)/.exec(clock.env)[1]) >= fixed(later), `${s.name}: the steps after it may take ${fixed(later)} minutes`);
     });
   });
 }
+
+test('the tests that need sudo run on Linux too', () => {
+  const env = /^ {4}env:\n((?: {6}.+\n)+)/m.exec(jobs.get('rust-kernel-conformance'))[1];
+  const value = /^ {6}AO_TEST_SUDO: (.+)$/m.exec(env)?.[1];
+  const on = os => new Function('matrix', 'startsWith', `return (${/^\$\{\{ (.+) \}\}$/.exec(value)?.[1]});`)({ os }, (text, start) => text.startsWith(start));
+  const machines = [...new Set([...jobs.get('rust-kernel-conformance').matchAll(/^ {10}- os: (.+)$/gm)].map(m => m[1]))];
+  assert.deepEqual(machines.map(os => [os, on(os)]), [['ubuntu-24.04', '1'], ['windows-2025', '']]);
+  // No step takes it back.
+  assert.equal(jobs.get('rust-kernel-conformance').match(/AO_TEST_SUDO/g).length, 1);
+});
+
+test('a build cache belongs to one toolchain and one Cargo.lock', () => {
+  const keys = [...workflow.matchAll(/^ +key: (rust-.+)$/gm)].map(m => m[1]);
+  assert.ok(keys.length >= 14, String(keys.length));
+  for (const key of keys) assert.ok(key.endsWith("-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}"), key + ': a build by another toolchain would be taken for ours');
+});
 
 test('caches are never shared between Intel and Apple silicon', () => {
   const keys = workflow.match(/^ +key: .+$/gm);

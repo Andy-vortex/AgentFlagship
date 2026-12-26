@@ -132,6 +132,8 @@ jobs:
           - os: windows-2025
             shard: local
           - os: windows-2025
+            shard: local-crash
+          - os: windows-2025
             shard: local-states
           - os: windows-2025
             shard: local-runs
@@ -484,8 +486,9 @@ jobs:
     # (A pull request from a fork brings its own copy of this file. What stops that one is the approval of
     # workflow runs in the settings of the repository; see docs/CI-GATES.md.)
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos == 'self-hosted' && fromJSON('["self-hosted", "macOS", "ARM64", "af-ci"]') || github.event_name == 'workflow_dispatch' && inputs.macos == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
-    # 40 + 30 + 45 + 30, the limits of the four jobs.
-    timeout-minutes: 145
+    # 40 + 5 * 30 + 45 + 30: the limits of the four jobs. rust-kernel counts once for each shard of the kernel
+    # tests, as on Windows, where each shard is a job with 30 minutes.
+    timeout-minutes: 265
     env:
       GIT_AUTHOR_NAME: AgentFlagship CI
       GIT_AUTHOR_EMAIL: ci@example.invalid
@@ -503,7 +506,8 @@ jobs:
           echo "PHASE_ENDS=$(( $(date +%s) + 40 * 60 ))" >> "$GITHUB_ENV"
       # The steps "[own Mac]" are for the machine that is ours. It is not new for each run, has other work to do,
       # and pays for every byte it exchanges with GitHub. So it keeps what it downloaded and built, and uses no
-      # cache of GitHub's: those steps are skipped there. Their 4 minutes pay for the first two of these.
+      # cache of GitHub's: those steps are skipped there. Their 4 minutes pay for these; the one that sets up Node
+      # stands in for another.
       - name: '[own Mac] Before the checkout'
         id: own-before
         if: ${{ runner.environment != 'github-hosted' }}
@@ -514,8 +518,23 @@ jobs:
           echo "::add-mask::$HOME"
           keep="$HOME/Library/Caches/agentflagship-ci"
           # What the last run left running. Its files are removed by the checkout.
-          pkill -f "$GITHUB_WORKSPACE/" || true
-          pkill -f "$keep/" || true
+          end_all() {
+            # What pkill returns does not say whether all of them ended; pgrep does, with 1 for "there is none".
+            for signal in TERM KILL; do
+              pkill -$signal -f "$1" || true
+              for _ in 1 2 3 4 5; do
+                left=0
+                pgrep -f "$1" > /dev/null || left=$?
+                [ "$left" -ne 1 ] || return 0
+                sleep 1
+              done
+            done
+            echo "::error::still running and cannot be ended, pid $(pgrep -f "$1" | tr '\n' ' ')"
+            pgrep -fl "$1"
+            return 1
+          }
+          end_all "$GITHUB_WORKSPACE/"
+          end_all "$keep/"
           echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-16}" >> "$GITHUB_ENV"
           # By default the store is inside the folder that pnpm/action-setup deletes in every job.
           echo "pnpm_config_store_dir=$keep/pnpm-store" >> "$GITHUB_ENV"
@@ -528,7 +547,7 @@ jobs:
       - name: '[own Mac] Keep the build between runs'
         id: own-build
         if: ${{ runner.environment != 'github-hosted' }}
-        timeout-minutes: 3
+        timeout-minutes: 2
         shell: bash
         env:
           BUILD: target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
@@ -572,6 +591,19 @@ jobs:
           rustup toolchain install
           rustc --version
           cargo --version
+      # Cargo takes a build for current when no source is newer than it, so after the clock went back it would
+      # test the program of an earlier run. The dependencies stay: their sources never change. A run compiles our
+      # own packages once for this, about 2.5 minutes in all. Without --release only the debug builds go.
+      - name: '[own Mac] Build our own packages anew'
+        id: own-clean
+        if: ${{ runner.environment != 'github-hosted' }}
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          # Nothing built yet, and perhaps no crate index either, which cargo clean would have to download.
+          [ -n "$(ls -A "${CARGO_TARGET_DIR:?}")" ] || exit 0
+          cargo clean --locked -p agentflagship-kernel -p contain
+          cargo clean --locked --release -p agentflagship-kernel -p contain
 
       - name: '[1/4 verify] Install locked dependencies'
         id: verify-install
@@ -700,14 +732,30 @@ jobs:
           echo "PHASE_ENDS=$(( $(date +%s) + LIMIT * 60 ))" >> "$GITHUB_ENV"
           # Nothing an earlier phase built, downloaded or left running may help or disturb this one.
           pgrep -fl "$GITHUB_WORKSPACE/" || echo 'no process of an earlier phase is left'
-          pkill -f "$GITHUB_WORKSPACE/" || true
+          # As in "[own Mac] Before the checkout".
+          end_all() {
+            # What pkill returns does not say whether all of them ended; pgrep does, with 1 for "there is none".
+            for signal in TERM KILL; do
+              pkill -$signal -f "$1" || true
+              for _ in 1 2 3 4 5; do
+                left=0
+                pgrep -f "$1" > /dev/null || left=$?
+                [ "$left" -ne 1 ] || return 0
+                sleep 1
+              done
+            done
+            echo "::error::still running and cannot be ended, pid $(pgrep -f "$1" | tr '\n' ' ')"
+            pgrep -fl "$1"
+            return 1
+          }
+          end_all "$GITHUB_WORKSPACE/"
           if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
             rm -rf ~/.cargo/registry ~/.cargo/git ~/Library/Caches/electron ~/Library/Caches/electron-builder ~/.agenthub
           else
             # Our own Mac: the checkout after this step empties the workspace (git clean -ffdx, git reset --hard)
             # but keeps .git, so it fetches only what is new. The build and the downloads stay.
-            pkill -f "${CARGO_TARGET_DIR:?}/" || true
+            end_all "${CARGO_TARGET_DIR:?}/"
           fi
       - name: '[2/4 rust-kernel] Check out'
         id: kernel-checkout
@@ -787,21 +835,84 @@ jobs:
             ~/.cargo/registry/cache
             target
           key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      # One step for each shard of rust-kernel on Windows (scripts/kernel-unit.mjs), whatever became of the others.
+      # The first gets the minutes that are left, as every step after "Time left", and the clock then goes back
+      # for each of the others: it has the time that the first one had, no more. "core" is the last, as on Windows
+      # the job of that shard is the one that goes on with the steps after it.
       - name: '[2/4 rust-kernel] Time left'
-        id: kernel-test-time
+        id: kernel-test-local-time
         if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
         timeout-minutes: 1
         env:
           RESERVE: 6
-        run: *minutes-left
-      - name: '[2/4 rust-kernel] Kernel tests'
-        id: kernel-test
-        if: ${{ !cancelled() && steps.kernel-test-time.outcome == 'success' }}
-        timeout-minutes: ${{ fromJSON(steps.kernel-test-time.outputs.minutes || '1') }}
-        run: cargo test --locked -p agentflagship-kernel
+        run: &shard-minutes |
+          now=$(date +%s)
+          PHASE_ENDS=$(( PHASE_ENDS + now - ${SHARD_BEGAN:-$now} ))
+          echo "PHASE_ENDS=$PHASE_ENDS" >> "$GITHUB_ENV"
+          echo "SHARD_BEGAN=$now" >> "$GITHUB_ENV"
+          minutes=$(( (PHASE_ENDS - now) / 60 - RESERVE ))
+          echo "the next step may take $minutes minutes"
+          if [ "$minutes" -lt 1 ]; then
+            echo '::error::this phase has used up its time'
+            exit 1
+          fi
+          echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+      - name: '[2/4 rust-kernel] Kernel tests (local)'
+        id: kernel-test-local
+        if: ${{ !cancelled() && steps.kernel-test-local-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-test-local-time.outputs.minutes || '1') }}
+        run: node scripts/kernel-unit.mjs --shard local
+      - name: '[2/4 rust-kernel] Time left'
+        id: kernel-test-local-crash-time
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 6
+        run: *shard-minutes
+      - name: '[2/4 rust-kernel] Kernel tests (local-crash)'
+        id: kernel-test-local-crash
+        if: ${{ !cancelled() && steps.kernel-test-local-crash-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-test-local-crash-time.outputs.minutes || '1') }}
+        run: node scripts/kernel-unit.mjs --shard local-crash
+      - name: '[2/4 rust-kernel] Time left'
+        id: kernel-test-local-states-time
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 6
+        run: *shard-minutes
+      - name: '[2/4 rust-kernel] Kernel tests (local-states)'
+        id: kernel-test-local-states
+        if: ${{ !cancelled() && steps.kernel-test-local-states-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-test-local-states-time.outputs.minutes || '1') }}
+        run: node scripts/kernel-unit.mjs --shard local-states
+      - name: '[2/4 rust-kernel] Time left'
+        id: kernel-test-local-runs-time
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 6
+        run: *shard-minutes
+      - name: '[2/4 rust-kernel] Kernel tests (local-runs)'
+        id: kernel-test-local-runs
+        if: ${{ !cancelled() && steps.kernel-test-local-runs-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-test-local-runs-time.outputs.minutes || '1') }}
+        run: node scripts/kernel-unit.mjs --shard local-runs
+      - name: '[2/4 rust-kernel] Time left'
+        id: kernel-test-core-time
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 6
+        run: *shard-minutes
+      - name: '[2/4 rust-kernel] Kernel tests (core)'
+        id: kernel-test-core
+        if: ${{ !cancelled() && steps.kernel-test-core-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-test-core-time.outputs.minutes || '1') }}
+        run: node scripts/kernel-unit.mjs --shard core
       - name: '[2/4 rust-kernel] Time left'
         id: kernel-fatal-exit-time
-        if: ${{ !cancelled() && steps.kernel-test.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
         timeout-minutes: 1
         env:
           RESERVE: 5
@@ -821,7 +932,7 @@ jobs:
         timeout-minutes: 1
         env:
           PHASE: 2/4 rust-kernel
-          OUTCOME: ${{ steps.kernel-contain.outcome }}
+          OUTCOME: ${{ steps.kernel-test-local.outcome == 'success' && steps.kernel-test-local-crash.outcome == 'success' && steps.kernel-test-local-states.outcome == 'success' && steps.kernel-test-local-runs.outcome == 'success' && steps.kernel-test-core.outcome == 'success' && steps.kernel-contain.outcome || 'failure' }}
         run: *phase-result
 
       # AO_TEST_SUDO is set as in the job rust-kernel-conformance, for this phase only, and on every machine: one

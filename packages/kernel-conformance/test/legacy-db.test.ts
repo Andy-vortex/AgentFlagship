@@ -655,7 +655,6 @@ describe('legacy TS v6 database in the middle of supervised runs', () => {
     relocateRunsCopy(folders, meta.origRoot, meta.origHome);
     const d = meta.driven;
     const two = await startRunKernel(t, folders);
-    t.after(() => killLeftoverStubs(path.join(folders.root, 'stub-calls.log'), folders.root));
     const events = await two.ws<any>();
 
     for (const [sessionId, before] of Object.entries(d.threads)) {
@@ -714,7 +713,7 @@ describe('legacy TS v6 database in the middle of supervised runs', () => {
     for (const o of outcomes) t.diagnostic(`TS->Rust · ${o.state}: phase ${o.phase}, actions [${o.actions.join(', ')}], tasks ${o.tasks} → ${o.result}`);
 
     await two.stop();
-    killLeftoverStubs(path.join(folders.root, 'stub-calls.log'), folders.root);
+    await killLeftoverStubs(path.join(folders.root, 'stub-calls.log'), folders.root);
     assert.deepEqual(events.invalid.map(e => e.message), []);
     checkWorldUpgraded(folders.home);
   });

@@ -99,20 +99,24 @@ test('whether a build cache is saved depends on what was compiled, never on a te
 });
 
 test('the debug cache is saved with every test binary built', () => {
+  // A shard of the kernel tests is that same command with a filter.
+  const unit = readFileSync(new URL('./kernel-unit.mjs', import.meta.url), 'utf8');
+  assert.match(unit, /^const CARGO_TEST = \['test', '--locked', '-p', 'agentflagship-kernel'\];$/m);
+  const tests = s => commands(s).map(c => c.replace(/^node scripts\/kernel-unit\.mjs --shard .+$/, 'cargo test --locked -p agentflagship-kernel')).filter(c => /^cargo test /.test(c) && !/ --no-run$/.test(c));
   for (const [name, last] of [['rust-kernel', 'clippy-fault'], ['macos', 'kernel-clippy-fault']]) {
     const all = steps(jobs.get(name));
     const isBuild = s => /^name: '?(\[2\/4 rust-kernel\] )?Build the tests'?\n/.test(s);
     const build = all.filter(isBuild);
     assert.equal(build.length, 1, name);
     // Without --no-run, and with it in the step that builds them.
-    const run = all.flatMap(commands).filter(c => /^cargo test /.test(c) && !/ --no-run$/.test(c));
+    const run = [...new Set(all.flatMap(tests))];
     assert.equal(run.length, 3, name);
     assert.deepEqual(commands(build[0]), run.map(c => c + ' --no-run'), name);
     // bash, because pwsh would go on after a command that failed.
     assert.match(build[0], /^ {8}shell: bash$/m, name);
     const at = all.findIndex(isBuild), end = all.findIndex(s => new RegExp(`^ {8}id: ${last}$`, 'm').test(s));
     assert.equal(all.slice(at, end + 1).flatMap(commands).filter(c => /^cargo clippy /.test(c)).length, 2, name);
-    assert.ok(all.findIndex(s => commands(s).some(c => run.includes(c))) > end, name);
+    assert.ok(all.findIndex(s => tests(s).length > 0) > end, name);
   }
 });
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,6 +11,7 @@ import {
   FILE_TIMEOUT_MULTIPLIER,
   MAX_FILE_TIMEOUT_SECONDS,
   MIN_FILE_TIMEOUT_SECONDS,
+  PLATFORM_RULES,
   fileTimeoutSeconds,
   listSuiteFiles,
   parseShard,
@@ -217,6 +218,18 @@ test('runner reports TIMEOUT on a hanging test file, continues to the next passi
   assert.match(res.stdout, /^ok\s+02-pass\.test\.ts \(tests 1, pass 1, fail 0, skipped 0, exit 0\)/m);
 });
 
+test('what a system may leave out is this and no more', () => {
+  // P1 to P3 run on every Mac and every Linux. In each of the last two files macOS leaves out one test: the
+  // end of a killed kernel's processes, for which it has no subreaper.
+  assert.deepEqual(PLATFORM_RULES, {
+    'flow-containment-posix.test.ts': { platforms: ['linux', 'darwin'] },
+    'flow-containment-windows.test.ts': { platforms: ['win32'] },
+    'flow-long-prompt.test.ts': { platforms: ['win32'] },
+    'flow-containment.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
+    'flow-pause.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
+  });
+});
+
 test('a machine that cannot do sudo without a password fails with the reason, and runs nothing', t => {
   const asked = [];
   const problem = (platform, value, result) => sudoProblem({ platform, env: { AO_TEST_SUDO: value }, spawn: (...call) => { asked.push(call.slice(0, 2)); return result; } });
@@ -227,6 +240,10 @@ test('a machine that cannot do sudo without a password fails with the reason, an
   assert.deepEqual(asked, Array(3).fill(['sudo', ['-n', 'true']]));
   // Not asked for, or no such tests on this system.
   assert.deepEqual([problem('darwin', '', refused), problem('win32', '1', refused), asked.length], [undefined, undefined, 3]);
+
+  // main() asks before it builds or runs anything. The run below shows it, but not on Windows.
+  const source = readFileSync(path.join(root, 'scripts', 'kernel-rs.mjs'), 'utf8').replaceAll('\r\n', '\n');
+  assert.match(source, /\n {2}const problem = sudoProblem\(\);\n {2}if \(problem\) \{\n {4}console\.error\(problem\);\n {4}process\.exit\(1\);\n {2}\}\n\n {2}if \(!skipBuild /);
 
   if (process.platform === 'win32') return;
   const dir = mkdtempSync(path.join(os.tmpdir(), 'af-kernel-rs-sudo-'));
