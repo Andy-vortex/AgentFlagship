@@ -62,6 +62,10 @@ impl Writer {
     ///
     /// Any other content that is not the member's is copied to `rescued/` first.
     pub(super) fn touch(&self, ctx: &mut JournalCtx<'_>, k: usize, act: Act<'_>) -> io::Result<bool> {
+        // Before the look at the way, which has to be the last thing before the act.
+        if let Act::Aside(_, aside) = act {
+            Writer::note_anew(ctx, k, aside)?;
+        }
         if !Writer::way_is_clear(ctx, k) {
             return Err(io::Error::other("the way to the file is not the one it was"));
         }

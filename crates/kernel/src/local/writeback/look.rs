@@ -59,7 +59,7 @@ pub(super) fn cut_off(ops: &[JournalOp], k: usize, found: JournalState) -> Away 
     if op.mark.is_some() && !temps.contains(rtmp) {
         temps.push(rtmp.clone());
     }
-    Away { old: users.then(|| old.clone()), temps, sure: false, gone: false }
+    Away { old: users.then(|| old.clone()), temps, ..Away::default() }
 }
 
 impl Writer {

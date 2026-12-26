@@ -388,14 +388,14 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
     if !blocking(move || p.folder_there()).await? {
         return Err(said(format!("{AWAY}。{AS_IT_IS}")));
     }
-    if let Some(why) = not_its_own(state, &place, run).await? {
+    if let Some(why) = not_its_own(state, &place, run).await.map_err(&said)? {
         return Err(said(why));
     }
     let id = new_id(UNDO);
     // With the new id nothing leads to the last try any more.
     also(&mut record, &before);
     record["undo"] = json!({ "id": id, "state": "writing", "at": util::now_ms() });
-    store(&state.db, &run_id, &record).await.map_err(|why| format!("没法先记下这次撤销：{why}。{AS_IT_IS}"))?;
+    store(&state.db, &run_id, &record).await.map_err(|why| said(format!("没法先记下这次撤销：{why}。{AS_IT_IS}")))?;
     let (p, of, at) = (place.clone(), record_id.clone(), id.clone());
     let (kept, mut theirs) = match blocking(move || put_back(&p, &of, &at)).await? {
         Took::Back(kept, theirs) => (kept, theirs),

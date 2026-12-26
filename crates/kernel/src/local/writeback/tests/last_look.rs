@@ -214,3 +214,40 @@ fn a_file_that_cannot_be_read_keeps_the_journal_open() {
         }
     }
 }
+
+// A link may take the place of the folder right before the temporary file is made. `create_new` follows it on Unix;
+// some versions of Windows refuse by themselves.
+#[test]
+fn no_temporary_file_is_made_behind_a_link() {
+    let (base, data, src) = (test_dir("stage-b"), test_dir("stage-d"), test_dir("stage-s"));
+    let (root, sub, away) = (base.join("root"), base.join("root").join("sub"), base.join("away"));
+    let (s, n) = write_src(&src, "a", b"new");
+    let change = mk_modify("sub/a.txt", write_file(&root, "sub/a.txt", b"old"), s, n.clone());
+    writer(TestHooks { crash: Some(CrashPoint::AfterStaged(0)), ..Default::default() })
+        .apply(&data, &mk_req("stage", &root, vec![change]))
+        .unwrap_err();
+    let jdir = data.join("stage");
+    let mut journal = journal::read(&jdir).unwrap();
+    let staged = sub.join(&journal.ops[0].rtmp);
+    let image = journal.ops[0].post.clone().unwrap();
+    let real_root = crate::orchestrator::git_run::realpath(&root).unwrap();
+    for linked in [true, false] {
+        if linked {
+            fs::rename(&sub, &away).unwrap();
+            make_dir_link(&sub, &away);
+        }
+        let before = snapshot(&base);
+        let mut ctx = JournalCtx { jdir: &jdir, real_root: &real_root, journal: &mut journal };
+        let made = plain_writer().stage_image(&mut ctx, 0, &image, &staged, None, MODE_FILE, Some(&n));
+        if linked {
+            let why = format!("{:?}", made.unwrap_err());
+            assert!(why.contains("not the one it was"), "{why}");
+            assert_eq!(snapshot(&base), before, "something was made behind the link");
+            fs::remove_dir(&sub).or_else(|_| fs::remove_file(&sub)).unwrap();
+            fs::rename(&away, &sub).unwrap();
+        } else {
+            made.unwrap();
+            assert_eq!(fs::read(&staged).unwrap(), b"new");
+        }
+    }
+}

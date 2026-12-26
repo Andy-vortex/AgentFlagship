@@ -121,6 +121,11 @@ impl Writer {
         };
         let mut ctx = JournalCtx { jdir, real_root: &real_root, journal };
         let mut run = Run { found: Some(ctx.journal.state), ..Run::default() };
+        // For all of them before anything is written: what is known of one depends on the state the journal was
+        // found in, and with the first change for any file that is another one.
+        for k in 0..ctx.journal.ops.len() {
+            self.note_away(&mut ctx, k, false, &run);
+        }
 
         // Step 0: Clean any registered pre-write hard-link probe files. There is nothing else before `Prepared`.
         let mut away = Vec::new();
@@ -215,10 +220,14 @@ impl Writer {
     }
 
     /// Puts on record what the op had under our names, if none of it is to be seen. With one of them in its place
-    /// the folder is the one it was.
+    /// the folder is the one it was, unless that name was given again since.
     fn note_away(&self, ctx: &mut JournalCtx<'_>, k: usize, live: bool, run: &Run) {
         let there = Writer::folder_there(ctx, k);
-        if there && Writer::names(ctx, k).iter().any(|path| exists(path)) {
+        let op = &ctx.journal.ops[k];
+        let target = join_rel(&ctx.journal.root, &op.path);
+        let mut here: Vec<String> = [&op.old, &op.tmp, &op.rtmp].into_iter().cloned().collect();
+        here.retain(|name| there && exists(&target.with_file_name(name)));
+        if here.iter().any(|name| !op.away.anew.contains(name)) {
             ctx.journal.ops[k].away = Away::default();
             return;
         }
@@ -239,6 +248,8 @@ impl Writer {
         } else if there && op.dir == Direction::Restore && op.phase == Phase::A1 {
             may.sure = !exists(&join_rel(&ctx.journal.root, &op.path));
         }
+        may.temps.retain(|name| !here.contains(name));
+        may.old = may.old.filter(|name| !here.contains(name));
         may.gone = !live && !there && may != Away::default();
         let away = &mut ctx.journal.ops[k].away;
         away.old = away.old.take().or(may.old);
@@ -254,7 +265,9 @@ impl Writer {
     /// folder, or behind a link, nothing is touched.
     fn tidy(&self, ctx: &mut JournalCtx<'_>, k: usize, live: bool, run: &mut Run) -> Result<(), WritebackError> {
         let rel = ctx.journal.ops[k].path.clone();
-        self.note_away(ctx, k, live, run);
+        if live {
+            self.note_away(ctx, k, true, run);
+        }
         if !Writer::folder_there(ctx, k) {
             if begun(&ctx.journal.ops, k, live) && Writer::out_of_sight(ctx, k) {
                 run.stuck.insert(rel);

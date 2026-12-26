@@ -101,10 +101,14 @@ pub(crate) struct Away {
     /// A recovery found the folder missing: whatever is in its place now is another one, or was away.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
+    /// Those of our names that were given again since, where the folder is now: they do not tell that it is the
+    /// one from before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anew: Vec<String>,
 }
 
 impl Away {
-    fn is_nothing(&self) -> bool {
+    pub fn is_nothing(&self) -> bool {
         *self == Away::default()
     }
 }

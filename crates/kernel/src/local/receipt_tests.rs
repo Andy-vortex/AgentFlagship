@@ -612,3 +612,175 @@ fn what_was_in_a_folder_that_is_taken_away_is_told() {
     assert!(runs > 300 && seen > 300, "{runs} {seen}");
     assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
 }
+
+/// Every hook of a write-back, a recovery included.
+fn at_every_step(step: PathHook, no_hard_links: bool) -> TestHooks {
+    let step = Some(step);
+    TestHooks {
+        no_hard_links,
+        before_look: step.clone(),
+        before_op: step.clone(),
+        before_move_aside: step.clone(),
+        before_revert_move: step.clone(),
+        before_verify: step.clone(),
+        before_place: step,
+        ..Default::default()
+    }
+}
+
+/// [`Scene::settle`] by a program that is gone at the step number `dies`; `None`: that is what happened.
+fn settle_and_die(scene: &Scene, record: &Value, wanted: bool, no_hard_links: bool, dies: usize) -> Option<Value> {
+    struct Gone;
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    let step: PathHook = Arc::new(move |_, _| {
+        if count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == dies {
+            std::panic::resume_unwind(Box::new(Gone));
+        }
+    });
+    scene.hooks(at_every_step(step, no_hard_links));
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene.settle(record.clone(), wanted)));
+    match ended {
+        Ok(record) => Some(record),
+        Err(why) if why.is::<Gone>() => {
+            // What it had done is seen now.
+            scene.user.lock().unwrap().look();
+            None
+        }
+        Err(why) => std::panic::resume_unwind(why),
+    }
+}
+
+// The power goes twice: while it is written, and then, with other folders in the place of those that were there, at
+// any step of the recovery. The next one still tells every name of ours that is in the folders taken away.
+#[test]
+fn what_was_in_a_folder_is_told_when_the_recovery_is_cut_off_too() {
+    // The first file is in no folder.
+    let points: Vec<(usize, CrashPoint)> = (1..FILES.len())
+        .flat_map(|op| [CrashPoint::AfterStaged(op), CrashPoint::AfterMovedAside(op), CrashPoint::AfterPlaced(op)].map(|point| (op, point)))
+        .collect();
+    let mut cases = Vec::new();
+    for (op, point) in points {
+        for no_hard_links in [false, true] {
+            // What is in the new folder makes no difference to how a file gets its name: once is enough.
+            for theirs in [false, true].into_iter().filter(|theirs| !theirs || no_hard_links) {
+                for wanted in [true, false] {
+                    cases.push((op, point, no_hard_links, theirs, wanted));
+                }
+            }
+        }
+    }
+    let (next, runs, seen) = (Default::default(), Default::default(), Default::default());
+    let (next, runs, seen): (std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize) =
+        (next, runs, seen);
+    let wrong = Mutex::new(Vec::new());
+    let add = |to: &std::sync::atomic::AtomicUsize, n: usize| to.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    let one = |&(op, point, no_hard_links, theirs, wanted): &(usize, CrashPoint, bool, bool, bool)| {
+        for dies in 0.. {
+            let scene = Scene::new(1);
+            scene.hooks(TestHooks { crash: Some(point), no_hard_links, ..Default::default() });
+            let record = scene.click(&json!({ "state": "", "message": "" }));
+            if record["state"] != "unfinished" {
+                return; // The step is none of this kind of change.
+            }
+            let away = scene.user.lock().unwrap().away.clone();
+            for dir in FOLDERS.iter().filter(|dir| scene.root().join(dir).is_dir()) {
+                fs::rename(scene.root().join(dir), away.join(dir)).unwrap();
+                fs::create_dir(scene.root().join(dir)).unwrap();
+            }
+            let (rel, was, will) = FILES[op];
+            if theirs && rel.contains('/') && target(scene.root(), rel).parent().unwrap().is_dir() {
+                fs::write(target(scene.root(), rel), "users").unwrap();
+            }
+            scene.user.lock().unwrap().last = tree(scene.root());
+            let once = settle_and_die(&scene, &record, wanted, no_hard_links, dies);
+            let died = once.is_none();
+            scene.hooks(TestHooks { no_hard_links, ..Default::default() });
+            let record = once.unwrap_or_else(|| scene.settle(record, wanted));
+            add(&runs, 1);
+            let label = format!("{rel} {point:?} no links {no_hard_links} theirs {theirs} wanted {wanted} dies {dies}");
+            if text(&record, "state") == "unfinished" {
+                wrong.lock().unwrap().push(format!("{label}: still open: {record}"));
+            }
+            let temps: Vec<String> = tree(&away).into_keys().filter(|rel| is_temp(rel)).collect();
+            add(&seen, temps.len());
+            // As in `what_was_in_a_folder_that_is_taken_away_is_told`: nobody can know.
+            let like_before = !theirs
+                && match (was.is_some(), will.is_some()) {
+                    (false, true) => matches!(point, CrashPoint::AfterStaged(_)),
+                    (true, false) => wanted,
+                    _ => false,
+                };
+            let found = scene.wrong(&record);
+            if !found.is_empty() && !like_before {
+                wrong.lock().unwrap().push(format!("{label}: {found:?} {temps:?}: {}", text(&record, "message")));
+            }
+            if !died {
+                return;
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)) {
+            scope.spawn(|| {
+                journal::NO_SYNC.set(true);
+                while let Some(case) = cases.get(add(&next, 1)) {
+                    one(case);
+                }
+            });
+        }
+    });
+    let (wrong, runs, seen) = (wrong.into_inner().unwrap(), runs.into_inner(), seen.into_inner());
+    println!("folders taken away, cut off twice: {runs} runs, {seen} names in them, {} wrong", wrong.len());
+    assert!(runs > 300 && seen > 300, "{runs} {seen}");
+    assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+// The two empty files with which it is found out whether there are hard links go the same way, and are told too.
+#[test]
+fn what_tried_the_folder_out_is_told_when_the_folder_is_taken_away() {
+    let mut seen = 0;
+    for no_hard_links in [false, true] {
+        for n in 0..FOLDERS.len() + 1 {
+            for empty in [false, true] {
+                let scene = Scene::new(1);
+                scene.hooks(TestHooks { crash: Some(CrashPoint::AfterProbeLinked(n)), no_hard_links, ..Default::default() });
+                let record = scene.click(&json!({ "state": "", "message": "" }));
+                scene.hooks(TestHooks { no_hard_links, ..Default::default() });
+                let there = tree(scene.root()).into_keys().find(|rel| is_temp(rel));
+                let Some(dir) = there.and_then(|rel| rel.split_once('/').map(|(dir, _)| dir.to_string())) else { continue };
+                let away = scene.user.lock().unwrap().away.join(&dir);
+                fs::rename(scene.root().join(&dir), &away).unwrap();
+                if empty {
+                    fs::create_dir(scene.root().join(&dir)).unwrap();
+                }
+                scene.user.lock().unwrap().last = tree(scene.root());
+                let record = scene.settle(record, true);
+                if !empty {
+                    seen += tree(&away).keys().filter(|rel| is_temp(rel)).count();
+                    assert_eq!(scene.wrong(&record), Vec::<String>::new(), "{n} {no_hard_links}: {record}");
+                }
+                // Those of the other folders were found, and are gone.
+                let strays: Vec<String> = Theirs::of(&record).notes.into_iter().map(|note| note.rel).collect();
+                assert!(strays.iter().all(|rel| rel.starts_with(&format!("{dir}/"))), "{dir} {no_hard_links}: {strays:?}");
+            }
+        }
+    }
+    assert!(seen >= 4, "{seen}");
+}
+
+// What an earlier try said of a file is over once the file is written.
+#[test]
+fn a_file_that_is_written_after_all_is_not_told_as_left_alone() {
+    let scene = Scene::new(1);
+    let path = target(scene.root(), "d1/b.txt");
+    let gone = path.clone();
+    scene.hooks(TestHooks { before_op: once(1, move || fs::remove_file(&gone).unwrap()), ..Default::default() });
+    let record = scene.click(&json!({ "state": "", "message": "" }));
+    assert!(text(&record, "message").contains("没有动过，现在不在原来的位置：d1/b.txt。"), "{record}");
+    fs::write(&path, "old b").unwrap();
+    scene.user.lock().unwrap().last = tree(scene.root());
+    scene.hooks(TestHooks::default());
+    let record = scene.click(&record);
+    assert_eq!((&record["state"], fs::read_to_string(&path).unwrap()), (&json!("written"), "new b".into()), "{record}");
+    assert!(!text(&record, "message").contains("d1/b.txt"), "{record}");
+}

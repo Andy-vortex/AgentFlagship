@@ -156,6 +156,7 @@ impl Writer {
         target_mode: u32,
         expect: Option<&str>,
     ) -> Result<(), WritebackError> {
+        Writer::note_anew(ctx, op_idx, staged).map_err(|e| io_err("record a name given again", e))?;
         if !Writer::way_is_clear(ctx, op_idx) {
             return Err(io_err("create staged file", io::Error::other("the way to the file is not the one it was")));
         }
@@ -288,6 +289,18 @@ impl Writer {
             Writer::went_away(ctx, op_idx, path);
         }
         dropped.map(|_| ())
+    }
+
+    /// Before one of our names is given again, while what had it may be in another folder: that is on record first,
+    /// so that a recovery after the next power cut does not take the one here for that one (`note_away`).
+    pub(super) fn note_anew(ctx: &mut JournalCtx<'_>, op_idx: usize, path: &Path) -> io::Result<()> {
+        let away = &mut ctx.journal.ops[op_idx].away;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if away.is_nothing() || away.anew.contains(&name) {
+            return Ok(());
+        }
+        away.anew.push(name);
+        journal::write(ctx.jdir, ctx.journal)
     }
 
     /// Our file `path` was there, and is not any more. In the journal with the next change.

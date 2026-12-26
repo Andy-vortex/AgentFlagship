@@ -130,7 +130,8 @@ impl Theirs {
         self.is_empty() && self.back.is_empty()
     }
 
-    pub fn add(&mut self, more: Theirs) {
+    pub fn add(&mut self, mut more: Theirs) {
+        self.wrote.append(&mut more.wrote);
         let more = more.without(self);
         self.kept.extend(more.kept);
         self.rescued.extend(more.rescued);
