@@ -29,6 +29,7 @@ const CHECKS = {
     ['verify-rc-browser', 'verify-flow/rc'],
     ['verify-workbench-browser', 'verify-flow/workbench'],
     ['verify-plugins-browser', 'verify-flow/plugins'],
+    ['verify-schedule-browser', 'verify-flow/schedule'],
   ]],
   'verify-world-browser': [30, [['verify-world-browser', 'verify-world/rust']]],
   'verify-view-browser': [30, [

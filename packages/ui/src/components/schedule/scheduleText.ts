@@ -1,0 +1,124 @@
+// What the scheduled-task panel says, as pure functions. The behaviour behind every sentence is the local service's
+// (crates/kernel/src/schedule); the rows of the history carry their own `reason` from there, and FIXES adds what to do.
+import type { AgentInfo, ScheduleReasonCode, ScheduleRunView, ScheduleSpec, ScheduleView } from '@agent-office/shared';
+import { SCHEDULE_EVERY_HOURS_STEPS, SCHEDULE_LIMITS } from '@agent-office/shared/schedule';
+
+const DAY_NAMES = ['一', '二', '三', '四', '五', '六', '日'];
+export const WEEKDAYS = DAY_NAMES.map((name, i) => ({ day: (i + 1) as 1 | 2 | 3 | 4 | 5 | 6 | 7, name: `周${name}` }));
+export const STEPS = SCHEDULE_EVERY_HOURS_STEPS;
+
+const two = (n: number) => String(n).padStart(2, '0');
+
+/** 「每天 09:00」 */
+export function specText(spec: ScheduleSpec): string {
+  switch (spec.kind) {
+    case 'daily': return `每天 ${spec.time}`;
+    case 'weekdays': return `周一到周五 ${spec.time}`;
+    case 'weekly': return `每周${spec.days.map((d) => DAY_NAMES[d - 1]).join('、')} ${spec.time}`;
+    case 'every_hours': return `每 ${spec.n} 小时（0:${two(spec.minute)}、${spec.n}:${two(spec.minute)}${spec.n < 12 ? '…' : ''}）`;
+  }
+}
+
+/** 「今天 09:00」「12月29日 周二 09:00」, on the clock of this computer. */
+export function whenText(ts: number, now: number): string {
+  const at = new Date(ts), today = new Date(now);
+  const clock = `${two(at.getHours())}:${two(at.getMinutes())}`;
+  // Noon to noon, so that a day of 23 or 25 hours is still one day.
+  const noon = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12).getTime();
+  const days = Math.round((noon(at) - noon(today)) / 86_400_000);
+  const near = ({ [-1]: '昨天', 0: '今天', 1: '明天' } as Record<number, string>)[days];
+  if (near) return `${near} ${clock}`;
+  const year = at.getFullYear() === today.getFullYear() ? '' : `${at.getFullYear()}年`;
+  return `${year}${at.getMonth() + 1}月${at.getDate()}日 周${DAY_NAMES[(at.getDay() + 6) % 7]} ${clock}`;
+}
+
+/** The service looks every 30 seconds, and each task has its own delay (`spreadMs`). */
+const LOOK_MS = 30_000;
+export const delayMinutes = (s: Pick<ScheduleView, 'spreadMs'>): number => Math.ceil((s.spreadMs + LOOK_MS) / 60_000);
+
+export type Standing = 'off' | 'approval_off' | 'cost' | 'on';
+/** What will happen at the next slot, as far as it stands now. `approval`: the conversation asks before anything is done. */
+export function standingOf(s: ScheduleView, approval: boolean): Standing {
+  if (!s.enabled) return 'off';
+  if (!approval) return 'approval_off';
+  return s.costAckAt === null ? 'cost' : 'on';
+}
+
+export const STANDING: Record<Standing, { word: string; note?: string }> = {
+  on: { word: '已启用' },
+  off: { word: '已停用' },
+  approval_off: { word: '到点会跳过', note: '这段对话关着“先给我看方案”，定时任务不会在这里发送。要让它运行，在输入框的更多选项里打开“先给我看方案”。' },
+  cost: { word: '到点会跳过', note: '换过主控，或改过内容、时间，需要你重新确认每次运行都会调用一次主控。' },
+};
+
+export function nextText(s: ScheduleView, standing: Standing, now: number): string {
+  if (s.nextRunAt === null) return '停用着，没有下次运行';
+  const at = whenText(s.nextRunAt, now), within = `约 ${delayMinutes(s)} 分钟内`;
+  if (standing !== 'on') return `下次 ${at}，照现在的情况会跳过`;
+  return s.nextRunAt <= now ? `${at} 这次到点了，${within}发出` : `下次 ${at}，到点后${within}发出`;
+}
+
+export function missedText(s: Pick<ScheduleView, 'missedPolicy' | 'graceMinutes'>): string {
+  return s.missedPolicy === 'skip' ? '错过的不补' : `错过了只补最近一次，最多晚 ${s.graceMinutes} 分钟`;
+}
+
+export type Outcome = 'sent' | 'broke' | 'skipped' | 'failed';
+export function outcomeOf(run: Pick<ScheduleRunView, 'status' | 'reasonCode'>): Outcome {
+  if (run.status === 'posted') return run.reasonCode === null ? 'sent' : 'broke';
+  return run.status === 'failed' ? 'failed' : 'skipped';
+}
+export const OUTCOME_WORDS: Record<Outcome, string> = { sent: '已发送', broke: '已发送，没做成', skipped: '跳过了', failed: '没发出去' };
+
+const AGAIN = '再点一次“立即运行”。';
+const LATER = '下次到点会再试，这次不会补发。';
+
+/** What the user can do about a row that did not work, as things stand now. */
+export function fixText(run: Pick<ScheduleRunView, 'reasonCode' | 'trigger'>, task: ScheduleView, approval: boolean): string {
+  const manual = run.trigger === 'manual';
+  // A promise about the next slot holds for a task that is on.
+  const later = manual ? AGAIN : task.enabled ? LATER : '这个任务现在停用着，启用后到点才会再运行。';
+  switch (run.reasonCode as ScheduleReasonCode | null) {
+    case null: return '';
+    case 'approval_off': return approval ? `“先给我看方案”现在已经打开了。${later}` : `在输入框的更多选项里打开“先给我看方案”，${manual ? AGAIN : '之后到点才会发送。'}`;
+    case 'approval_phrase': return '编辑任务，把这句话换成要做的事。方案请在对话里亲自确认。';
+    case 'direct_mention': return '编辑任务，去掉 @ 成员，只说要做什么；派给谁会写在方案里，由你确认。';
+    case 'revision_prefix': return '编辑任务，换一个开头。要改方案，请在方案卡上点“提出修改意见”。';
+    case 'skill_not_granted': return '先在这个项目里启用这个技能，或编辑任务去掉它。';
+    case 'compact_command': return '编辑任务，换成要主控做的事。';
+    case 'busy_planning': return manual ? `等主控处理完，${AGAIN}` : later;
+    case 'busy_executing': return manual ? `等手上的做完，${AGAIN}` : later;
+    case 'busy_active_thread': return manual ? `等成员做完，${AGAIN}` : later;
+    case 'busy_pending_plan': return `到对话里确认、修改或取消那份方案。${later}`;
+    case 'cost_unconfirmed': return task.costAckAt === null ? `点“重新确认费用”。${manual ? `确认后${AGAIN}` : '确认之前，到点都会跳过。'}` : `费用已经重新确认过了。${later}`;
+    case 'missed': return task.missedPolicy === 'skip'
+      ? '错过的不会补发。想补最近一次，可以在“编辑”里改。'
+      : `只补最近一次，而且最多晚 ${task.graceMinutes} 分钟；其余的不会补发。`;
+    case 'post_failed': return manual ? AGAIN : `${later}急的话点“立即运行”。`;
+    case 'stopped_before_start':
+    case 'turn_failed': return '还要做的话，在对话里重新发送，或点“立即运行”。';
+  }
+}
+
+/** When a row was, or from when to when for a row that stands for several. */
+export function runWhen(run: ScheduleRunView, now: number): string {
+  const first = whenText(run.scheduledFor, now);
+  return run.occurrences > 1 && run.lastOccurrenceAt !== null ? `${first} 到 ${whenText(run.lastOccurrenceAt, now)}，共 ${run.occurrences} 次` : first;
+}
+
+/** What each run costs, as far as it can be known here. */
+export function costText(agent: Pick<AgentInfo, 'kind'> | undefined, name: string): string {
+  if (agent?.kind === 'api') return `主控「${name}」是在线模型：每次运行都会调用它一次，按服务商的价格计费。`;
+  if (agent) return `主控「${name}」是本机编程工具：每次运行都会调用它一次，算进它登录的账号的额度或账单。`;
+  return `每次运行都会调用一次主控「${name}」，可能产生费用。`;
+}
+
+export const RULES: readonly string[] = [
+  '到点后，把你写好的这句话发到这段对话，由主控来处理。',
+  '要动手做的事照样先出方案，停在那里等你亲自确认。没有“到点自动批准”。',
+  '职位权限、项目授权和用量限制照常算，定时任务没有例外。',
+  '上次的还没做完，或还有方案等你确认时，这次跳过，不排队。',
+  '应用没打开或电脑在睡眠时不会运行。醒来后先等 2 分钟，再看有没有要补的。',
+  '时间按这台电脑的时钟和时区。夏令时拨快跳过的钟点会顺延，拨慢重复的钟点只算第一次。',
+];
+
+export const LIMITS_TEXT = `每段对话最多 ${SCHEDULE_LIMITS.perSession} 个，全部对话合计最多同时启用 ${SCHEDULE_LIMITS.enabledTotal} 个。`;
