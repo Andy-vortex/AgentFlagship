@@ -231,7 +231,7 @@ impl std::fmt::Display for PtyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PtyError::Exists => write!(f, "这个终端已经在运行"),
-            PtyError::CommandLineTooLong(t) => write!(f, "命令行太长（{} / 上限 {}）", t.units, t.limit),
+            PtyError::CommandLineTooLong(t) => f.write_str(&t.measured()),
             PtyError::Spawn(message) => write!(f, "{message}"),
         }
     }
@@ -547,6 +547,12 @@ impl PtyManager {
                 plan.abandon();
                 return Err(PtyError::CommandLineTooLong(too_long));
             }
+        }
+        // The shim's arguments are these and a few short ones, so these are the longest.
+        #[cfg(target_os = "linux")]
+        if let Err(too_long) = crate::process::cmdline::check_linux(std::iter::once(&program).chain(&args).map(|a| a.len())) {
+            plan.abandon();
+            return Err(PtyError::CommandLineTooLong(too_long));
         }
         let mut command = match plan.shim() {
             Some(shim) => {

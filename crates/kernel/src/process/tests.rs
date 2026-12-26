@@ -1111,3 +1111,26 @@ async fn spawn_uses_std_quoting_budget_for_unspaced_program() {
         }
     }
 }
+
+/// Both sides of the limit through the layer: at it the program gets the whole argument, one byte more is
+/// refused before anything starts.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_argument_at_the_linux_limit_arrives_and_one_byte_more_is_refused() {
+    let with = |bytes: usize| node("process.stdout.write(String(process.argv[1].length))", &[&"a".repeat(bytes)]);
+    let finished = run_in(with(cmdline::LINUX_ARG_MAX_BYTES), &registry()).await;
+    assert_eq!((finished.code, finished.stdout.as_str()), (Some(0), "131071"), "{finished:?}");
+    let Err(SpawnError::CommandLineTooLong(too_long)) = spawn_in(with(cmdline::LINUX_ARG_MAX_BYTES + 1), &registry()) else {
+        panic!("expected CommandLineTooLong");
+    };
+    assert_eq!(too_long, cmdline::TooLong { units: 131_072, limit: cmdline::LINUX_ARG_MAX_BYTES });
+}
+
+/// Arguments that each fit and together do not: only the system can tell, and its answer is the same marker.
+#[cfg(unix)]
+#[test]
+fn what_the_system_calls_too_long_is_marked_as_that() {
+    let many = vec!["a".repeat(100_000); 100];
+    let Err(err) = spawn_in(Spec::new("node", many), &registry()) else { panic!("expected CommandLineTooLong") };
+    assert!(matches!(err, SpawnError::CommandLineTooLong(cmdline::TooLong { limit: 0, .. })), "{err:?}");
+}

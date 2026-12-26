@@ -240,7 +240,8 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
     .join("\n\n");
     let id = str_of(&supervisor, "id");
     let mcp = super::memory::supervisor_mcp_config(state);
-    let args = cli_args(&id, &prompt, ask.workspace, mcp.is_file().then_some(mcp.as_path()))?;
+    let mcp = mcp.is_file().then_some(mcp.as_path());
+    let args = cli_args(&id, &prompt, ask.workspace, mcp)?;
     let limit = Duration::from_secs(Limits::from_json(&ask.policy["planningTimeoutSeconds"]).low);
     // `effectiveModel` of `tryRunCliPlanner`: the supervisor's quota model, else its configured one.
     let model = supervisor["quota"]["modelId"].as_str().or_else(|| supervisor["modelId"].as_str()).map(str::to_string);
@@ -252,7 +253,14 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
         executable,
         args,
         live,
-        &CliUsage { cwd: ask.workspace, limit, est_prompt, model, prompt_chars: super::text::js_len(&prompt) },
+        &CliUsage {
+            cwd: ask.workspace,
+            limit,
+            est_prompt,
+            model,
+            prompt_chars: super::text::js_len(&prompt),
+            instead: if ask.status_inquiry { "已改为按任务记录回报进度" } else { "已改为先生成执行方案" },
+        },
     )
     .await;
     agents_updated(state, ask.supervisor).await;
@@ -325,6 +333,12 @@ fn direct_cli_spec(
     Spec::new(executable, args).cwd(cwd).env(Env::Worker(env)).time_limit(limit).output(output).contain_subtree()
 }
 
+/// What the terminal says when the prompt does not fit: the supervisor is meant, and what comes instead.
+fn too_long_line(usage: &CliUsage<'_>) -> String {
+    let msg = super::receipt::supervisor_prompt_too_long_message(usage.prompt_chars);
+    format!("\x1b[33m[对话内容太长]\x1b[0m {msg}，{}。\r\n", usage.instead)
+}
+
 /// Recognises `SpawnError::CommandLineTooLong` separately from other spawn failures so `run_cli`
 /// can surface a plain-language notice and log `PROMPT_TOO_LONG` before falling back to planning.
 fn classify_spawn_error(err: process::SpawnError) -> Option<process::cmdline::TooLong> {
@@ -360,8 +374,7 @@ pub(super) async fn run_cli(
         Ok(running) => running,
         Err(err) => {
             if let Some(too_long) = classify_spawn_error(err) {
-                let msg = super::receipt::prompt_too_long_message(usage.prompt_chars);
-                live.terminal(&format!("\x1b[33m[任务说明太长]\x1b[0m {msg}，已改为先生成执行方案。\r\n"));
+                live.terminal(&too_long_line(usage));
                 crate::logging::warn(
                     "DIRECT",
                     "主控提示词太长，未启动",
@@ -465,6 +478,8 @@ pub(super) struct CliUsage<'a> {
     pub model: Option<String>,
     /// UTF-16 code-unit length of the prompt passed to the CLI (`js_len(&prompt)`).
     pub prompt_chars: usize,
+    /// What the caller does when there is no answer (`too_long_line`).
+    pub instead: &'static str,
 }
 
 /// `tokens used` / `total tokens` and the number after it in Codex's output (`tokMatch` of
@@ -509,6 +524,17 @@ mod tests {
         let too_long = process::cmdline::TooLong { units: 33_000, limit: 32_000 };
         assert_eq!(classify_spawn_error(process::SpawnError::CommandLineTooLong(too_long)), Some(too_long));
         assert_eq!(classify_spawn_error(process::SpawnError::Start(std::io::Error::new(std::io::ErrorKind::NotFound, "missing"))), None);
+    }
+
+    #[test]
+    fn a_supervisor_that_cannot_take_the_prompt_is_not_called_a_member() {
+        let usage = |instead| CliUsage { cwd: "/w", limit: Duration::ZERO, est_prompt: 0, model: None, prompt_chars: 40_000, instead };
+        let line = too_long_line(&usage("已改为先生成执行方案"));
+        assert!(line.contains("这次对话的内容太长（约 40000 字），主控无法直接回答，已改为先生成执行方案。"), "{line}");
+        for wrong in ["成员", "任务", "。，"] {
+            assert!(!line.contains(wrong), "{wrong}: {line}");
+        }
+        assert!(too_long_line(&usage("已改为按任务记录回报进度")).contains("主控无法直接回答，已改为按任务记录回报进度。"));
     }
 
     /// See `in_git_hook`: a kernel started from a hook must not send a member's git elsewhere.

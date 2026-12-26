@@ -183,7 +183,7 @@ pub async fn fast_inference(
         executable,
         args,
         &mut live,
-        &CliUsage { cwd: workspace, limit, est_prompt, model, prompt_chars: js_len(&prompt) },
+        &CliUsage { cwd: workspace, limit, est_prompt, model, prompt_chars: js_len(&prompt), instead: "" },
     )
     .await;
     agents_updated(state, supervisor_id).await;

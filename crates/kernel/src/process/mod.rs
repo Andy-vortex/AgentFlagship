@@ -221,7 +221,7 @@ impl std::fmt::Display for SpawnError {
         match self {
             SpawnError::Resolve(e) => e.fmt(f),
             SpawnError::Quote(e) => e.fmt(f),
-            SpawnError::CommandLineTooLong(t) => write!(f, "命令行太长（{} / 上限 {}）", t.units, t.limit),
+            SpawnError::CommandLineTooLong(t) => f.write_str(&t.measured()),
             SpawnError::Start(e) => write!(f, "无法启动进程: {e}"),
         }
     }
@@ -725,6 +725,16 @@ fn start_contained(command: std::process::Command) -> Result<(std::process::Chil
     start_contained_direct(command, contain::common::Containment::Group)
 }
 
+/// The system's answer to a start. `E2BIG` is the one limit [`cmdline`] cannot check beforehand on
+/// Unix: all arguments and the environment together.
+#[cfg(unix)]
+fn start_error(error: std::io::Error) -> SpawnError {
+    if error.raw_os_error() == Some(nix::libc::E2BIG) {
+        return SpawnError::CommandLineTooLong(cmdline::TooLong { units: 0, limit: 0 });
+    }
+    SpawnError::Start(error)
+}
+
 #[cfg(unix)]
 fn start_contained_direct(
     mut command: std::process::Command,
@@ -734,7 +744,7 @@ fn start_contained_direct(
     command.process_group(0);
     let (mut child, known_guard) = {
         let _spawning = crate::containment::spawn_lock();
-        let child = command.spawn().map_err(SpawnError::Start)?;
+        let child = command.spawn().map_err(start_error)?;
         #[cfg(test)]
         tests::killed_parent::hold_after_creation(child.id());
         let guard = crate::containment::KnownChildGuard::register(child.id());
@@ -945,6 +955,11 @@ fn start_child(spec: &Spec) -> Result<(std::process::Child, Tree), SpawnError> {
         // `Launch::Batch` goes through `windows_cmd::command_line` which refuses line breaks and
         // shell metacharacters (`windows_cmd.rs:26-38`), so prompt-bearing CLI calls never reach it.
         Launch::Batch(_) => {}
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let (program, args) = launch_target_argv(&launch, &spec.args)?;
+        cmdline::check_linux(std::iter::once(&program).chain(&args).map(|a| a.len())).map_err(SpawnError::CommandLineTooLong)?;
     }
     #[cfg(unix)]
     if spec.contain_subtree {
