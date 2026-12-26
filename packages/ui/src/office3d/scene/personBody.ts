@@ -17,6 +17,8 @@ const HIP_Y = 0.176;
 const HEAD_Y = 0.5;
 /** A walking person looks out for colleagues this often. */
 const LOOK_OUT_SECONDS = 0.2;
+/** A frame after a rest moves things on by this much at most. */
+export const FIRST_STEP = 0.1;
 /** Every sixth person or so is left-handed. */
 const LEFT_HANDED = 0.84;
 
@@ -31,14 +33,14 @@ export interface Wanted {
   gaze?: Vec2;
   carrying: boolean;
   headphones: boolean;
-  /** Rests in the lunch break: asleep as long as they sit. */
-  napping?: boolean;
   /** Never leaves the seat (ScenePerson.seatFixed): no hop lifts them off the floor. */
   seatFixed?: boolean;
+  /** Their task does not go on now (paused, or it went wrong): nobody rolls their sleeves up for it. */
+  stopped?: boolean;
 }
 
 export interface BodyFrame {
-  /** Seconds since the last frame, and by the clock. */
+  /** Seconds since the last frame, however long ago that was, and by the clock. */
   dt: number;
   seconds: number;
   typing: boolean;
@@ -50,7 +52,7 @@ export interface BodyFrame {
 
 export class PersonBody {
   /** The hand a folder is carried in. */
-  side: 'left' | 'right' = 'right';
+  folderHand: 'left' | 'right' = 'right';
   /** The eyes are closed: a state, so with reduced motion too. Awake on the way, during a gesture and while cheering. */
   asleep = false;
   private readonly id: string;
@@ -69,6 +71,10 @@ export class PersonBody {
   private pitch = 0;
   private carry = 0;
   private lookOut = 0;
+  /** Frames were asked for after the last one, so the time since then is the time of what goes on. */
+  private moving = false;
+  /** The gesture under way began standing: they turn to whom it is for. */
+  private stood = false;
 
   constructor(id: string, runtime: SceneRuntime) {
     this.id = id;
@@ -79,14 +85,15 @@ export class PersonBody {
 
   /** What lasts. `handFull`: something is held in the right hand, so a folder goes into the left one. */
   want(next: Wanted, handFull: boolean): void {
-    if (next.carrying && !this.wanted.carrying) this.side = handFull ? 'left' : 'right';
+    if (next.carrying && !this.wanted.carrying) this.folderHand = handFull ? 'left' : 'right';
     this.wanted = next;
+    if (next.stopped) this.queue.drop('sleeves');
     this.runtime.setMoving(this.key, true);
   }
 
   /** A gesture to play; false with reduced motion or when too much is waiting. */
   take(cue: Cue): boolean {
-    if (this.runtime.reducedMotion || !this.queue.add(cue)) return false;
+    if (this.runtime.reducedMotion || (this.wanted.stopped && cue.gesture === 'sleeves') || !this.queue.add(cue)) return false;
     this.runtime.setMoving(this.key, true, gentle(cue.gesture));
     return true;
   }
@@ -109,7 +116,7 @@ export class PersonBody {
   }
 
   get handsOverLeft(): boolean {
-    return this.wanted.carrying && this.side === 'left';
+    return this.wanted.carrying && this.folderHand === 'left';
   }
 
   /**
@@ -119,13 +126,20 @@ export class PersonBody {
   frame(rig: { gestures: GestureRig; holder: THREE.Object3D }, group: THREE.Object3D, camera: THREE.Camera, s: MotionState, target: Spot, f: BodyFrame): boolean {
     const still = this.runtime.reducedMotion;
     const walking = s.walk !== null;
+    // By the clock and not by the frame: what keeps somebody in their place for a gesture (logic/gestureCues.ts) goes by
+    // the clock too, and with few frames a second a gesture that is late would be broken off half way. The first frame
+    // after a rest is another matter: nothing went on before it.
+    const dt = this.moving ? f.dt : Math.min(f.dt, FIRST_STEP);
     if (still && this.queue.busy) this.queue.clear();
-    const acting = this.act(rig, group, walking, still, f.dt);
-    if (walking && !still) this.greet(s, f.dt);
+    const acting = this.act(rig, group, walking, still, dt);
+    if (walking && !still) this.greet(s, dt);
 
     const last = this.queue.current;
-    const now = still ? null : this.queue.step(f.dt, walking, f.emoting);
-    if (now && now !== last) noteGesture(this.id, now.cue.gesture);
+    const now = still ? null : this.queue.step(dt, walking, f.emoting);
+    if (now && now !== last) {
+      noteGesture(this.id, now.cue.gesture);
+      this.stood = target.pose === 'stand' && !walking;
+    }
     const stirring = walking || now !== null || f.emoting;
     this.asleep = asleepInPicture(this.wanted, target.pose, stirring);
     // Told only of those who would be asleep otherwise: the Zz goes while they are up.
@@ -135,7 +149,7 @@ export class PersonBody {
     let pitch = 0;
     let turn = 0;
     if (now) {
-      const p = gesturePose(now.cue.gesture, now.seconds, this.pose);
+      const p = scalePose(gesturePose(now.cue.gesture, now.seconds, this.pose), now.weight);
       if (arms && (f.handFull || this.seed > LEFT_HANDED)) mirrorPose(p);
       // A cup does not get longer with the arm.
       if (f.handFull) p.reach = 0;
@@ -144,7 +158,7 @@ export class PersonBody {
         const dx = at.x - s.pos.x;
         const dz = at.z - s.pos.z;
         // Somebody standing turns to whom they wave to; somebody seated only turns the head.
-        if (target.pose === 'stand' && !walking) turn = angleDelta(s.heading, Math.atan2(dx, dz)) * p.turn;
+        if (this.stood) turn = angleDelta(s.heading, Math.atan2(dx, dz)) * p.turn;
         const look = gazeYaw(s.pos, s.heading + turn, at);
         if (look !== null) {
           yaw = look * p.look;
@@ -157,8 +171,8 @@ export class PersonBody {
     } else if (this.wanted.gaze && !walking) yaw = gazeYaw(s.pos, s.heading, this.wanted.gaze) ?? 0;
     // A head that shakes or nods by itself looks ahead.
     if (f.emoting) yaw = pitch = 0;
-    this.yaw = still ? yaw : followGaze(this.yaw, yaw, f.dt);
-    this.pitch = still ? pitch : followGaze(this.pitch, pitch, f.dt);
+    this.yaw = still ? yaw : followGaze(this.yaw, yaw, dt);
+    this.pitch = still ? pitch : followGaze(this.pitch, pitch, dt);
     const beat = f.typing && this.wanted.headphones && !f.emoting && !arms ? beatNod(f.seconds, this.seed) : 0;
     if (beat > 0) {
       clearPose(this.pose);
@@ -169,16 +183,17 @@ export class PersonBody {
     group.rotation.y = s.heading + turn;
 
     const carry = this.wanted.carrying ? 1 : 0;
-    this.carry = still ? carry : fade(this.carry, carry, f.dt);
-    if (!f.emoting) rig.gestures.hold(this.side, this.carry);
+    this.carry = still ? carry : fade(this.carry, carry, dt);
+    if (!f.emoting) rig.gestures.hold(this.folderHand, this.carry);
 
     if (this.sweat) {
       const dx = camera.position.x - s.pos.x;
       const dz = camera.position.z - s.pos.z;
       const h = group.rotation.y;
-      this.sweat.move(still || !this.runtime.animate ? null : f.seconds + this.seed * 3, dx * Math.cos(h) - dz * Math.sin(h));
+      this.sweat.move(still || !this.runtime.animate || this.runtime.everyDrop ? null : f.seconds + this.seed * 3, dx * Math.cos(h) - dz * Math.sin(h));
     }
     const moving = acting || this.queue.busy || this.yaw !== yaw || this.pitch !== pitch || this.carry !== carry;
+    this.moving = moving;
     this.runtime.setMoving(this.key, moving, !acting && this.carry === carry && (now === null || gentle(now.cue.gesture)));
     return arms || (this.actWeight > 0 && usesHands(this.doing));
   }

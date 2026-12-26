@@ -45,6 +45,8 @@ function team(threads: Record<string, Status>, connected = true): OfficeMember[]
     ({ id: 't-' + agentId, sessionId: 's', runId: 'r', agentId, agentName: agentId, title: '任务', status, updatedAt: 1, progress: 0, latestLine: '' }) as unknown as ThreadNode);
   return deriveMembers({ agents, threads: list, supervisorAgentId: 'claude', planStatus: 'EXECUTING', signals: deskSignals('s', [], list, [], connected), connected } as Parameters<typeof deriveMembers>[0]);
 }
+/** The same, but the task of `id` does not go on. */
+const halted = (id: string, what: 'PAUSED' | 'PARTLY') => team({ [id]: 'REWORKING' }).map(m => (m.id === id ? { ...m, activity: what === 'PAUSED' ? 'paused' as const : 'partly' as const, phase: undefined } : m));
 const desks = IDS.map((_, i) => ({ x: i * 0.8, z: 0 }));
 const seatOf = (id: string) => deskSeat(desks[IDS.indexOf(id)], { corridorX: -1 });
 const loungeOf = (id: string): Spot => ({ x: -2, z: 3 + IDS.indexOf(id) / 2, kind: 'lounge', rotationY: 0, pose: 'sit', way: [{ x: -1, z: 3 }] });
@@ -142,6 +144,23 @@ test('back to the same task: head up from the desk, sleeves rolled up for all to
   assert.equal(kimi().spot.pose, 'sit');
   assert.equal(kimi().working, true);
   assert.deepEqual(s.result().chairsBack, [], 'the chair comes along');
+});
+
+test('paused while they show that they start again: back in their seat at once, chair and all; going on after the pause is no new start', () => {
+  for (const halt of ['PAUSED', 'PARTLY'] as const) {
+    const s = mountHook(team({ kimi: 'RUNNING' }));
+    s.show(team({ kimi: 'REWORKING' }));
+    const kimi = () => s.result().people.find(p => p.id === 'kimi')!;
+    assert.equal(kimi().spot.pose, 'stand');
+    const rolled = of('sleeves').length;
+    s.show(halted('kimi', halt));
+    assert.deepEqual([kimi().spot.pose, kimi().working, s.result().chairsBack.length], ['sit', false, 0], halt);
+    s.show(team({ kimi: 'REWORKING' }));
+    assert.equal(of('sleeves').length, rolled, `${halt}: the same start as before`);
+    assert.equal(kimi().spot.pose, 'sit');
+    unmount!();
+    unmount = null;
+  }
 });
 
 test('gone wrong: a worried face and a drop of sweat at once, sorry instead of a wave, and only once news', () => {

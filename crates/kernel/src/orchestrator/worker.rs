@@ -16,8 +16,10 @@ use tokio::sync::watch;
 use super::Overlay;
 use super::complexity::Level;
 use super::exit_confirm::{self, AbandonTransition, AbandonedInfo};
+use super::lineup::Pinned;
 use super::managed::{RunRef, emit, get_thread, persist_logged, update_thread};
-use super::receipt::{Exit, ReceiptInput, ReceiptMeta, cli_args, prompt, prompt_too_long_message, receipt_with};
+use super::receipt::{Exit, ReceiptInput, ReceiptMeta, prompt, prompt_too_long_message, receipt_with, worker_args};
+use super::stopping::{self, Decision};
 use super::text::{js_head, js_len, js_tail};
 use crate::process::cmdline::TooLong;
 use crate::pty::{Confirmation, PtyError, PtySpec};
@@ -86,7 +88,9 @@ pub struct Runtime {
     pub session_id: String,
     pub aborted_by_user: AtomicBool,
     pub abort: watch::Sender<bool>,
-    pub paused: AtomicBool,
+    pub task_id: String,
+    /// Whether the user ended the task or the worker settled it.
+    fate: Decision,
     log: StdMutex<String>,
 }
 
@@ -106,23 +110,49 @@ impl Runtime {
         self.log.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    /// Asks the worker to stop (`abortController.abort()` with `abortedByUser`).
-    pub fn cancel(&self) {
-        self.aborted_by_user.store(true, Ordering::SeqCst);
-        let _ = self.abort.send(true);
-    }
-
-    #[cfg(test)]
-    pub(super) fn test_runtime(thread_id: &str, session_id: &str) -> Runtime {
-        let (abort, _) = watch::channel(false);
+    pub(super) fn new(thread_id: &str, session_id: &str, task_id: &str) -> Runtime {
         Runtime {
             thread_id: thread_id.into(),
             session_id: session_id.into(),
             aborted_by_user: AtomicBool::new(false),
-            abort,
-            paused: AtomicBool::new(false),
+            abort: watch::channel(false).0,
+            task_id: task_id.into(),
+            fate: Decision::default(),
             log: StdMutex::new(String::new()),
         }
+    }
+
+    /// The user ends this task: `false` when its worker has settled it, and nothing is stopped then.
+    /// `then` runs before the worker can go on.
+    pub(super) fn end_task(&self, then: impl FnOnce()) -> bool {
+        let ended = self.fate.end(then);
+        if ended {
+            self.cancel();
+        }
+        ended
+    }
+
+    fn ended(&self) -> bool {
+        self.aborted_by_user.load(Ordering::SeqCst) || self.fate.ended()
+    }
+
+    /// The worker is about to act on its result: `false` when it was stopped before. A stop of this task
+    /// alone is refused from here on.
+    fn settle(&self) -> bool {
+        self.fate.settle() && !self.aborted_by_user.load(Ordering::SeqCst)
+    }
+
+    /// Asks the worker to stop (`abortController.abort()` with `abortedByUser`).
+    pub fn cancel(&self) {
+        self.fate.end(|| {});
+        self.aborted_by_user.store(true, Ordering::SeqCst);
+        // Kept also while nobody listens yet: the executor asks for it once its process is there.
+        self.abort.send_replace(true);
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_runtime(thread_id: &str, session_id: &str) -> Runtime {
+        Runtime::new(thread_id, session_id, "")
     }
 }
 
@@ -131,7 +161,8 @@ pub struct Job {
     pub thread_id: String,
     pub task: Value,
     pub agent: Value,
-    pub route: Value,
+    /// Who does it and with which model; nothing that comes after it chooses another one.
+    pub pinned: Pinned,
     pub base: String,
     pub level: Level,
 }
@@ -188,15 +219,11 @@ async fn execute(
     let preface = policy["workerDispatchPreface"].as_str().unwrap_or_default();
     let text = prompt(thread, &job.task, job.level, preface, input.revision, &input.blocks);
     let prompt_chars = js_len(&text);
-    let model = job.route["modelId"]
-        .as_str()
-        .filter(|m| job.route["targetKind"] == "cli" && *m != "default-model" && Some(*m) != agent["modelId"].as_str())
-        .map(str::to_string);
-    super::usage::dispatched(state, job, thread, &text, model.as_deref(), None, input).await;
-    super::usage::worker_prompt(state, job, thread, &text, model.as_deref()).await;
-    let (args, mut env) = cli_args(id, &text, &dir, job.level, model.as_deref());
+    super::usage::dispatched(state, job, thread, &text, None, input).await;
+    super::usage::worker_prompt(state, job, thread, &text).await;
+    let (args, mut env) = worker_args(&job.pinned, &text, &dir, job.level);
     let level = job.level;
-    let preview = super::receipt::cli_preview(id, level, model.as_deref());
+    let preview = super::receipt::cli_preview(id, level, job.pinned.model());
     let program = std::path::Path::new(exe).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     rt.append(
         state,
@@ -245,6 +272,11 @@ async fn execute(
             }
         },
     };
+    // Whoever wants to say something to the member has to know this run of it (say.rs). Nothing waits for that here.
+    tokio::spawn({
+        let (state, tid) = (state.clone(), rt.thread_id.clone());
+        async move { super::managed::emit_thread(&state, get_thread(&state, &tid).await) }
+    });
     let target = Target {
         path: ctx.execution_path.clone(),
         workspace_path: ctx.workspace_path.clone(),
@@ -339,7 +371,8 @@ async fn execute(
     let mut abort = rt.abort.subscribe();
     let limit = async {
         if timeout_s > 0 {
-            tokio::time::sleep(Duration::from_secs(timeout_s as u64)).await;
+            // How long it has run: while the user has it paused it uses nothing up.
+            watched.has_run(Duration::from_secs(timeout_s as u64)).await;
         } else {
             std::future::pending::<()>().await;
         }
@@ -351,13 +384,12 @@ async fn execute(
                 break;
             }
             if let Some(t) = get_thread(state, &rt.thread_id).await
-                && t["status"] == "RUNNING"
-                && t["progress"].as_i64().unwrap_or(0) < 82
+                && let Some(progress) = next_progress(state, &t)
             {
                 if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
                     break;
                 }
-                update_thread(state, &rt.thread_id, json!({"progress": (t["progress"].as_i64().unwrap_or(0) + 3).min(82)})).await;
+                update_thread(state, &rt.thread_id, json!({"progress": progress})).await;
             }
         }
     };
@@ -517,18 +549,21 @@ where
     Fut: std::future::Future<Output = RunOutcome>,
 {
     let tid = job.thread_id.clone();
-    let Some(thread) = get_thread(state, &tid).await else { return };
-    let (abort_tx, _) = watch::channel(false);
-    let rt = Arc::new(Runtime {
-        thread_id: tid.clone(),
-        session_id: s(&thread, "sessionId").into(),
-        aborted_by_user: AtomicBool::new(false),
-        abort: abort_tx,
-        paused: AtomicBool::new(false),
-        log: StdMutex::new(s(&thread, "logSnapshot").into()),
-    });
     let registry = state.orchestrator.registry();
-    registry.runtimes.lock().unwrap_or_else(|p| p.into_inner()).insert(tid.clone(), rt.clone());
+    // The scheduler has registered it with the task, so that the task can be stopped from the start.
+    let given = registry.runtime(&tid);
+    let Some(thread) = get_thread(state, &tid).await else {
+        if let Some(rt) = given {
+            registry.drop_runtime(&rt);
+        }
+        return;
+    };
+    let rt = given.unwrap_or_else(|| {
+        let rt = Arc::new(Runtime::new(&tid, s(&thread, "sessionId"), s(&job.task, "id")));
+        registry.add_runtime(rt.clone());
+        rt
+    });
+    *rt.log.lock().unwrap_or_else(|p| p.into_inner()) = s(&thread, "logSnapshot").into();
     let mut run_abort = run_ref.lock().await.abort.clone();
     let watcher = {
         let rt = rt.clone();
@@ -547,19 +582,18 @@ where
             Err(message) => {
                 if !state.orchestrator.shutting_down() && !exit_confirm::is_shutdown_abandoned(state) {
                     rt.append(state, &format!("\r\n\x1b[31m[执行异常]\x1b[0m {message}\r\n"));
-                    update_thread(state, &tid, json!({"status": "FAILED", "latestLine": message, "logSnapshot": rt.log()})).await;
+                    let mut patch = json!({"status": "FAILED", "latestLine": message, "logSnapshot": rt.log()});
+                    if !rt.settle() {
+                        patch["reworkReason"] = json!(stopping::ENDED_BY_USER);
+                    }
+                    update_thread(state, &tid, patch).await;
                 }
                 break;
             }
         }
     }
     watcher.abort();
-    {
-        let mut map = registry.runtimes.lock().unwrap_or_else(|p| p.into_inner());
-        if map.get(&tid).is_some_and(|r| Arc::ptr_eq(r, &rt)) {
-            map.remove(&tid);
-        }
-    }
+    registry.drop_runtime(&rt);
     state.orchestrator.set_overlay(&agent_id, None);
     if !state.orchestrator.shutting_down() && !exit_confirm::is_shutdown_abandoned(state) {
         super::finish::recompute_completion(state, s(&thread, "sessionId")).await;
@@ -570,6 +604,13 @@ where
             }
         }
     }
+}
+
+/// How far a member at work is shown to be next; `None` when that does not move, as while it is paused.
+pub(super) fn next_progress(state: &Shared, thread: &Value) -> Option<i64> {
+    let progress = thread["progress"].as_i64().unwrap_or(0);
+    let moves = thread["status"] == "RUNNING" && progress < 82 && !state.pty.is_paused(s(thread, "id"));
+    moves.then(|| (progress + 3).min(82))
 }
 
 /// One attempt; `Ok(Some(thread))` asks for another (`NEEDS_REWORK`).
@@ -586,6 +627,9 @@ where
     Fut: std::future::Future<Output = RunOutcome>,
 {
     let tid = &job.thread_id;
+    if rt.ended() {
+        return Err("任务已取消，未启动执行器".into());
+    }
     let task_id = s(&job.task, "id").to_string();
     let (resumed, integration, workspace, skill_folder, session_id, supervisor) = {
         let run = run_ref.lock().await;
@@ -607,7 +651,8 @@ where
         .prepare(&state.db, std::path::Path::new(&workspace), &session_id, tid, Some(&job.base))
         .await
         .map_err(|e| e.to_string())?;
-    if rt.aborted_by_user.load(Ordering::SeqCst) {
+    if rt.ended() {
+        worktrees.cleanup(&ctx).await;
         return Err("任务已取消，未启动执行器".into());
     }
     let dir = ctx.execution_path.to_string_lossy().into_owned();
@@ -650,7 +695,7 @@ where
             .filter_map(Value::as_str)
             .map(|d| (d.to_string(), json!(run.commits.get(d))))
             .collect();
-        let model = job.route["modelId"].as_str().or(job.agent["modelId"].as_str()).unwrap_or("unknown").to_string();
+        let model = job.pinned.reckoned().unwrap_or("unknown").to_string();
         let record = json!({"id": attempt_id, "threadId": tid, "taskId": task_id, "agentId": s(&job.agent, "id"), "input": job.base,
             "dependencies": deps, "path": dir, "branch": ctx.branch_name, "startedAt": util::now_ms()});
         run.attempts_mut().push(record);
@@ -691,26 +736,27 @@ where
         thread_id: job.thread_id.clone(),
         task: job.task.clone(),
         agent: job.agent.clone(),
-        route: job.route.clone(),
+        pinned: job.pinned.clone(),
         base: job.base.clone(),
         level: job.level,
     };
     let run_outcome = exec(state.clone(), rt.clone(), job_clone, thread.clone(), ctx.clone(), timeout_s, prompt_input).await;
     let exit = run_outcome.exit;
-    let aborted = rt.aborted_by_user.load(Ordering::SeqCst);
+    let mut aborted = rt.ended();
     // Design 3.5 step 4: once `abandon_all` marks this kernel shutdown-abandoned, a late-waking
     // worker must not touch the database, emit updates, or clean up its worktree. During `settle`
     // (`shutting_down() && !is_shutdown_abandoned`), `exitedAt` is still persisted.
     if exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
+    let now = util::now_ms();
+    let row = super::usage::attempt_ended(state, job, thread, attempt_no, &exit, aborted).await;
     {
         let mut run = run_ref.lock().await;
         if exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
         }
         let (feedback, finalizing) = (run.feedback_emitted, run.finalizing);
-        let now = util::now_ms();
         if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str())
             && a.get("exitedAt").is_none_or(Value::is_null)
         {
@@ -731,7 +777,7 @@ where
     if exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
-    super::usage::attempt_finished(state, job, thread, attempt_no, &exit, aborted).await;
+    super::usage::attempt_finished(state, job, attempt_no, &exit, aborted, row).await;
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
@@ -773,6 +819,7 @@ where
         prior: &prior,
         assistant: &assistant,
     };
+    let confirmed = run_outcome.abandoned.is_none();
     let meta = ReceiptMeta {
         timeout_s,
         abandoned: run_outcome.abandoned,
@@ -784,10 +831,23 @@ where
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
+    let attempts_max = current["maxAttempts"].as_i64().unwrap_or(3);
+    let again = rec["status"] == "NEEDS_REWORK" && attempt_no < attempts_max;
+    // The result was collected meanwhile. Whether it counts is decided here, once: a task the user ended by
+    // now delivers nothing and is not tried again; one that is settled can no longer be ended alone.
+    if !aborted && (if again { rt.ended() } else { !rt.settle() }) {
+        aborted = true;
+        rec["status"] = json!("FAILED");
+        // A worker whose exit is not confirmed keeps its folder, and its receipt says so.
+        if confirmed {
+            rec["summary"] = json!("任务已被用户手动终止");
+            worktrees.cleanup(&ctx).await;
+        }
+    }
     let status = rec["status"].as_str().unwrap_or_default().to_string();
     {
         let mut run = run_ref.lock().await;
-        let model = job.route["modelId"].as_str().unwrap_or("unknown").to_string();
+        let model = job.pinned.reckoned().unwrap_or("unknown").to_string();
         let mark = checkpoint && status == "FAILED" && !aborted && !run.cancelled;
         if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
             a["receipt"] = json!(status);
@@ -800,8 +860,7 @@ where
             run.evidence.insert("dismissed".into(), json!(false));
         }
     }
-    let attempts_max = current["maxAttempts"].as_i64().unwrap_or(3);
-    if status == "NEEDS_REWORK" && !aborted && attempt_no < attempts_max {
+    if again && !aborted {
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
         }
@@ -840,18 +899,11 @@ where
             }
             run.commits.insert(task_id.clone(), staged.sha.clone());
             run.candidate_sha = staged.sha.clone();
-            let patch = json!({"receipt": rec, "status": "DONE", "progress": 100, "latestLine": rec["summary"]});
-            let (id, snapshot, rid) = (tid.clone(), run.snapshot("RUNNING", None), run.run_id.clone());
-            let _ = state
-                .db
-                .call(move |conn| {
-                    let tx = conn.transaction()?;
-                    super::runs::update_thread(&tx, &id, &patch)?;
-                    super::runs::save_run(&tx, &rid, &snapshot)?;
-                    tx.commit()?;
-                    Ok(())
-                })
-                .await;
+            let patch = json!({"receipt": rec, "status": "DONE", "progress": 100, "latestLine": rec["summary"], "attempt": attempt_no});
+            // The member's paid work: without its receipt it would be asked for again.
+            if let Err(e) = super::late::keep_run(state, &run, "RUNNING", Some((tid.clone(), patch))).await {
+                crate::logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
+            }
         }
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
@@ -888,6 +940,10 @@ where
 #[cfg(test)]
 #[path = "worker_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "worker_abort_tests.rs"]
+mod abort_tests;
 
 #[cfg(test)]
 mod spawn_error_tests {

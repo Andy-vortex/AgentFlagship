@@ -7,7 +7,7 @@
 //   - 'short':   avatar + name + status icon (one line)
 //   - 'minimal': avatar + status icon circular badge (<= 32px)
 //
-// Urgent tags (hovered/focused > selected > waitingUser/failed) resist degradation; normal tags degrade
+// Urgent tags (focused by keyboard > selected > waitingUser/failed) resist degradation; normal tags degrade
 // full -> short -> minimal when space, anchor distance, or room coverage requires it.
 
 export type TagSize = 'full' | 'short' | 'minimal';
@@ -40,7 +40,7 @@ export interface TagInput {
   nameHeight?: number;
   /** Space kept free right above the tag (the payday coin float sits there). */
   reserveTop?: number;
-  /** Priority for keeping a tag larger: 0=normal, 1=waiting/error, 2=selected, 3=hovered/focused. */
+  /** Priority for keeping a tag larger: 0=normal, 1=waiting/error, 2=selected, 3=focused. */
   priority?: TagPriority;
 }
 
@@ -68,7 +68,7 @@ export interface TagPlacement {
   size: TagSize;
   /** Drawn in a reduced form (short or minimal). Kept for compatibility. */
   compact: boolean;
-  /** 0: normal layer. 1: elevated (hovered/focused, or fallback overlay above others' state line). */
+  /** 0: normal layer. 1: elevated (focused, or fallback overlay above others' state line). */
   layer: 0 | 1;
   /** 1px leader line from tag center to anchor when center is > 28px from anchor (never for minimal). */
   leader: TagLeader | null;
@@ -244,7 +244,7 @@ function sizeChain(t: NormTag, start: TagSize): TagSize[] {
   const chain: TagSize[] = [start];
   if (start === 'full' && canShrink(t, 'full', 'short')) chain.push('short');
   const last = chain[chain.length - 1];
-  // Urgent members (hovered/focused, selected, waiting/error) stop at 'short' in the normal chain so they
+  // Urgent members (focused, selected, waiting/error) stop at 'short' in the normal chain so they
   // always keep a readable name + status; only genuine space exhaustion (overflow) can fall back to minimal.
   if (!isUrgent(t.priority) && last !== 'minimal' && canShrink(t, last, 'minimal')) chain.push('minimal');
   return chain;
@@ -758,7 +758,7 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
 
   // If room coverage exceeds budget (or a large crowd's full tags exceed the room budget),
   // progressively degrade normal tags (full -> short -> minimal), then lower-priority urgent tags
-  // (full -> short), never degrading hovered/focused tags.
+  // (full -> short), never degrading focused tags.
   if (roomRect) {
     const byId = new Map(norm.map(t => [t.id, t]));
     const sizes = new Map<string, TagSize>(res.placements.map(p => [p.id, p.size]));
@@ -881,6 +881,35 @@ export function anyOverlap(
     for (let j = i + 1; j < rects.length; j++) if (overlaps(rects[i], rects[j], gap)) return true;
   }
   return false;
+}
+
+/**
+ * Where the whole tag of the hovered member is drawn: always over all of `rest`, the place their own tag keeps
+ * meanwhile, and as far as that allows inside the view and off the controls. It grows upwards, away from the face,
+ * or `down` where something sits right above the tag.
+ */
+export function raisedPlace(
+  rest: { left: number; top: number; width: number; height: number },
+  size: { width: number; height: number },
+  opts: { viewWidth: number; viewHeight: number; obstacles?: readonly Rect[]; margin?: number; down?: boolean },
+): { left: number; top: number } {
+  const margin = opts.margin ?? DEFAULT_MARGIN;
+  // From the lowest to the highest start that covers `at`..`at + length` within the margins; in a view too small, one that covers.
+  const range = (at: number, length: number, whole: number, view: number): [number, number] => {
+    const least = Math.min(at, at + length - whole);
+    const low = Math.max(least, margin);
+    const high = Math.min(at, view - margin - whole);
+    if (low <= high) return [low, high];
+    const start = Math.max(least, Math.min(at, margin));
+    return [start, start];
+  };
+  const [left, right] = range(rest.left, rest.width, size.width, opts.viewWidth);
+  const [up, down] = range(rest.top, rest.height, size.height, opts.viewHeight);
+  const middle = Math.min(right, Math.max(left, Math.round(rest.left + (rest.width - size.width) / 2)));
+  const tries = (opts.down ? [down, up] : [up, down]).flatMap(y => [middle, left, right].map(x => ({ left: x, top: y })));
+  const clear = (p: { left: number; top: number }) => !opts.obstacles?.some(o =>
+    overlaps(o, { left: p.left, top: p.top, right: p.left + size.width, bottom: p.top + size.height }, 0));
+  return tries.find(clear) ?? tries[0];
 }
 
 export interface BubbleBox {

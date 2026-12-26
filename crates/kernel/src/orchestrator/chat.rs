@@ -20,6 +20,11 @@ use super::{Overlay, store};
 use crate::repo;
 use crate::server::Shared;
 
+/// Whether a message is the command that compacts the session's memory.
+pub(crate) fn is_compact_command(text: &str) -> bool {
+    COMPACT.is_match(text)
+}
+
 static COMPACT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:/compact|/压缩记忆)(?:\s+([\s\S]+))?$").expect("compact pattern"));
 
 /// `orchestrateUserDirective`.
@@ -43,10 +48,16 @@ pub(super) async fn orchestrate(
         attachment_count: attachments.len(),
     };
     let directive = intent::parse(&req, &agents);
-    if directive.confirm_plan {
-        return confirm_plan(state, session_id).await;
+    let compact = is_compact_command(&directive.clean_content) && !directive.plan_only;
+    // Checked before it was posted (`schedule::gate`). A member renamed since then can still make the
+    // sentence name one; it neither approves a plan nor sends anybody to work.
+    if request.scheduled && (directive.confirm_plan || compact || directive.target_agent_id.is_some()) {
+        return Err("定时任务不能替你确认方案，也不能点名成员直接派活".into());
     }
-    if COMPACT.is_match(&directive.clean_content) && !directive.plan_only {
+    if directive.confirm_plan {
+        return confirm_plan(state, &session, request.shown.as_deref()).await;
+    }
+    if compact {
         return super::compact::directive(state, &session, &agents).await;
     }
     if directive.target_agent_id.is_some() {
@@ -58,7 +69,7 @@ pub(super) async fn orchestrate(
         }
         return super::mention::dispatch(state, &session, &directive, &assessment, attachments, message_id).await;
     }
-    plan_directive(state, &session, &supervisor, agents, directive, attachments, message_id).await
+    plan_directive(state, &session, &supervisor, agents, directive, attachments, (message_id, request.scheduled)).await
 }
 
 fn assess(directive: &Directive, attachments: &[Value], files: usize, skill: Option<&str>) -> complexity::Assessment {
@@ -72,9 +83,15 @@ fn assess(directive: &Directive, attachments: &[Value], files: usize, skill: Opt
     })
 }
 
-/// The `confirmPlan` branch: the one pending card with tasks is approved.
-async fn confirm_plan(state: &Shared, session_id: &str) -> StepResult<()> {
-    let sid = session_id.to_string();
+/// What typing an approval is answered with where the results go to the user's own folder.
+const ON_THE_CARD: &str = "这个项目的成果会写回你的文件夹，打字不能批准。请在方案卡片上查看说明后点批准。";
+
+/// The `confirmPlan` branch: the one pending card with tasks is approved. Not for a local folder: what
+/// the approval lets happen to the user's files is told on the card, and only its button says which
+/// version was read. For any other project the words count when they come with what that card showed (`shown`).
+async fn confirm_plan(state: &Shared, session: &Value, shown: Option<&str>) -> StepResult<()> {
+    let session_id = &str_of(session, "id");
+    let sid = session_id.clone();
     let messages = state.db.call(move |conn| repo::list_messages(conn, &sid)).await.map_err(msg)?;
     let cards: Vec<&Value> = messages.iter().filter(|m| store::is_pending_card(m)).collect();
     let pending: Vec<&&Value> =
@@ -86,9 +103,15 @@ async fn confirm_plan(state: &Shared, session_id: &str) -> StepResult<()> {
         return Err("当前会话有多个待确认方案，请在对应的方案卡片上确认。".into());
     }
     let Some(card) = pending.first() else { return Err("当前会话没有待确认的方案。".into()) };
-    let request =
-        json!({"planId": card["planPayload"]["planId"], "messageId": card["id"], "revisionCount": card["planPayload"]["revisionCount"]});
-    super::approve::approve(state, session_id, &request).await
+    if crate::local::work::needs_card(state, &str_of(session, "workspacePath")).await {
+        let sid = session_id.clone();
+        let added = state.db.call(move |conn| store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", ON_THE_CARD)).await;
+        emit(state, "MESSAGE_ADDED", "message", added.map_err(msg)?);
+        return Ok(());
+    }
+    let plan = &card["planPayload"];
+    let request = json!({"planId": plan["planId"], "messageId": card["id"], "revisionCount": plan["revisionCount"], "shown": shown});
+    super::approve::approve(state, session_id, &request).await.map_err(|refused| refused.message)
 }
 
 async fn plan_directive(
@@ -98,9 +121,11 @@ async fn plan_directive(
     agents: Vec<Value>,
     directive: Directive,
     attachments: Vec<Value>,
-    message_id: &str,
+    (message_id, scheduled): (&str, bool),
 ) -> StepResult<()> {
     let session_id = str_of(session, "id");
+    // Before the supervisor answers himself or plans (P1).
+    super::plan_gate::may_begin(state, &session_id, supervisor, &agents).await?;
     let workspace = str_of(session, "workspacePath");
     let files = intent::file_paths(&directive.clean_content);
     let skills = skill_use::project_skills(state, &workspace).await;
@@ -118,6 +143,7 @@ async fn plan_directive(
         BlockOptions { exclude_message_id: Some(message_id), query: Some(&directive.clean_content), ..Default::default() },
     )
     .await;
+    let said_by = super::scheduled_turn::said_by(state, Some(message_id)).await?;
     let status_inquiry = intent::is_status_inquiry(&directive.clean_content);
     let light = assessment.level == Level::Low
         && attachments.is_empty()
@@ -138,6 +164,7 @@ async fn plan_directive(
             supervisor,
             agents: &agents,
             goal: &directive.clean_content,
+            said_by: said_by.as_deref(),
             session_memory: &session_memory,
             status_inquiry,
             policy: &policy,
@@ -157,7 +184,7 @@ async fn plan_directive(
             Vec::new()
         };
 
-    let routes = routing_for(state, supervisor, &agents, assessment.level).await?;
+    let routes = routing_for(state, &session_id, supervisor, &agents, assessment.level, placeholder.as_deref()).await?;
     let sid = session_id.clone();
     let planning = state.db.call(move |conn| store::set_status(conn, &sid, "PLANNING", Some(10.0))).await.map_err(msg)?;
     if let Some(s) = planning {
@@ -195,6 +222,7 @@ async fn plan_directive(
         workspace: reading,
         supervisor_id: supervisor.to_string(),
         goal: directive.clean_content.clone(),
+        said_by,
         attachments: attachments.clone(),
         memories,
         agents,
@@ -208,6 +236,11 @@ async fn plan_directive(
         session_memory,
     };
     let Some(planned) = generate(state, &session_id, input, placeholder.clone()).await? else {
+        // Nobody reads the session of a task as it runs: its run says so too, before the session does.
+        // The next start notes a turn that the end of the kernel cut off.
+        if scheduled && !state.orchestrator.shutting_down() {
+            super::scheduled_turn::failed(state, message_id, "规划已取消").await;
+        }
         close_cancelled(state, placeholder).await;
         return Ok(());
     };
@@ -226,7 +259,7 @@ async fn plan_directive(
         assessment,
         routes,
         existing_message_id: placeholder,
-        require_approval: directive.plan_only,
+        require_approval: directive.plan_only || scheduled,
         attachments,
         skill_name,
         prerequisite_names,

@@ -4,9 +4,11 @@
 // Pure; covered by test/office3d/gestures.test.ts.
 import type { Spot } from '../logic/layout.ts';
 import { clamp01 } from '../logic/motion.ts';
+import { SLEEPING_ACTS, type RoutineAct } from '../logic/routine.ts';
 import { aim, bump, clearPose, hold, type GesturePose } from './gestures.ts';
 
-export type Act = 'stretch' | 'doze' | 'nap' | 'sip' | 'read' | 'play' | 'run' | 'lift' | 'sway' | 'water';
+/** The routines say who is at what (block SW-A), here is how it looks. */
+export type Act = RoutineAct;
 
 /** Seconds of the acts that are played once; the others go on. */
 export const ACT_ONCE: Readonly<Partial<Record<Act, number>>> = { stretch: 3.6, sip: 2.6, water: 4 };
@@ -103,18 +105,14 @@ export function actPose(act: Act, t: number, seed: number, out: GesturePose): Ge
   return out;
 }
 
-/** Really asleep: the closed eyes go with these, and the Zz over the name tag (block SW-A has the same set in logic/routine.ts). */
-export const SLEEPING_ACTS: ReadonlySet<Act> = new Set<Act>(['doze', 'nap']);
-
 /**
  * Asleep in the picture. The one answer for the eyes (scene/personBody.ts) and for the Zz over the name tag
  * (Office3DView.tsx, logic/bubbles.ts persistentMoods), so nobody has one without the other: somebody at an act that is
- * sleep, or who rests in the lunch break (`napping`) and has a seat; nobody sleeps on their feet or with a folder in the hand.
+ * sleep, in a seat; nobody sleeps on their feet or with a folder in the hand.
  * `stirring`: on the way, making a gesture or cheering at this moment.
  */
-export function asleepInPicture(p: { act?: Act; napping?: boolean; carrying?: boolean }, pose: Spot['pose'], stirring: boolean): boolean {
-  if (stirring || p.carrying) return false;
-  return p.act ? SLEEPING_ACTS.has(p.act) : !!p.napping && pose === 'sit';
+export function asleepInPicture(p: { act?: Act; carrying?: boolean }, pose: Spot['pose'], stirring: boolean): boolean {
+  return !stirring && !p.carrying && pose === 'sit' && !!p.act && SLEEPING_ACTS.has(p.act);
 }
 
 /** Whether the act uses the right hand (a held cup then moves with the arm instead of staying level). */
@@ -125,7 +123,7 @@ export function usesHands(act: Act | null): boolean {
 /** Scales a pose, for an act that comes or goes. */
 export function scalePose(p: GesturePose, k: number): GesturePose {
   if (k >= 1) return p;
-  p.left.w *= k; p.right.w *= k;
+  p.left.w *= k; p.right.w *= k; p.reach *= k;
   p.headPitch *= k; p.headYaw *= k; p.headRoll *= k;
   p.torsoPitch *= k; p.torsoRoll *= k; p.recline *= k;
   p.crouch *= k; p.lift *= k; p.look *= k; p.turn *= k;

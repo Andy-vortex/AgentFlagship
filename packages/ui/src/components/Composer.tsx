@@ -8,6 +8,7 @@ import { formatBytes } from '../utils/format';
 import { MOTION_BASE } from '../utils/motion';
 import { sendHintSegments } from '../utils/teamVoice';
 import { joinWithName } from './uiNames.ts';
+import { composing, spendHeldKeys } from './heldKeys.ts';
 import { ComposerMenu, THINKING_WORDS } from './ComposerMenu';
 import { MemberAvatar } from './MemberAvatar';
 import { keyLabel } from '../utils/shortcutLabel.ts';
@@ -181,6 +182,8 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // 输入法正在组字：回车、方向键、Esc 都是给输入法的
+    if (composing(e.nativeEvent)) return;
     if (command && candidates.length > 0) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
@@ -191,6 +194,8 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
         apply(candidates[highlight].insert);
+        // 选中就用掉了这一下：按住 ⌘/Ctrl + 回车不会接着把消息发出去
+        spendHeldKeys();
         return;
       }
       if (e.key === 'Escape') {
@@ -202,6 +207,8 @@ export const Composer: React.FC<{ onSent: () => void }> = ({ onSent }) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
       void send();
+      // 按一下发一次：没发成时草稿还在，按住不放也不会再发
+      spendHeldKeys();
     }
   };
 

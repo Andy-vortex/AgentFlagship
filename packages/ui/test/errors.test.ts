@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ACTION_LABELS, ERROR_COPY, KernelError, NOT_CONNECTED, describeFailure, explainAny, kernelHttpError, kernelTransportError,
+  ACTION_LABELS, ERROR_COPY, asksAgain, KernelError, NOT_CONNECTED, describeFailure, explainAny, kernelHttpError, kernelTransportError,
 } from '../src/api/errors.ts';
 
 const CJK = /[\u4e00-\u9fff]/;
@@ -23,6 +23,12 @@ const KERNEL_CODES: Array<[string, number, string]> = [
   ['INTERNAL_ERROR', 500, 'SQLITE_BUSY: database is locked'],
   ['API_KEY_REQUIRED', 400, '请先填写 API Key'], ['DELIVERY_CONFLICT', 409, '候选提交已变化，请重新核对'],
   ['RECOVERY_CONFLICT', 409, '请重新核对现场'],
+  ['ALREADY_MERGED', 409, '已经合入，来不及中止。'], ['TASK_NOT_STOPPABLE', 409, '这个任务已经做完，这一轮也结束了，没有可以中止的。'],
+  ['LOCAL_PROJECT_NOT_FOUND', 404, '没有这个本地文件夹项目'], ['LOCAL_PROJECT_EXISTS', 409, '这个文件夹已经登记过了'],
+  ['LOCAL_PROJECT_BUSY', 409, '这个文件夹正在导入或刷新，等它做完或先取消'], ['LOCAL_PROJECT_ASK_GONE', 409, '这个确认已经用过或过期了，请重新导入'],
+  ['LOCAL_PROJECT_IN_USE', 409, '这个文件夹正在派工或规划，或者还有一轮任务没结束。请等它结束或取消后再试，你的文件夹没有动过'],
+  ['LOCAL_PROJECT_DELETE_FAILED', 409, '内部副本没有删干净，请再删一次'], ['LOCAL_FOLDER_IS_GIT', 409, '这个文件夹在一个 Git 仓库里，请按 Git 项目打开'],
+  ['GIT_MISSING', 409, '需要先安装 Git（2.31 或更新）才能导入本地文件夹'], ['INVALID_LOCAL_PROJECT', 400, '找不到这个文件夹'],
   // The INVALID_* / MISSING_* family: the kernel's own sentence is the reason.
   ['INVALID_PROVIDER', 400, '服务商名称与 Base URL 不能为空'], ['MISSING_PATH', 400, '缺少文件路径参数 path'],
   ['INVALID_EXTERNAL_SOURCE_CONSENT', 400, '请说明是否同意'], ['INVALID_WORKSPACE_COMMAND_DECISION', 400, '请选择执行或不执行'],
@@ -56,6 +62,26 @@ test('errors: specific kernel copy', () => {
   const internalZh = describeFailure('sendMessage', kernelHttpError(500, { error: '数据库写入失败', code: 'INTERNAL_ERROR' }, ''));
   assert.equal(internalZh.headline, '发送消息失败：本地服务处理时出错了：数据库写入失败');
   assert.ok(Object.keys(ERROR_COPY).length >= 20);
+  // A yes that did not count is told where it was given (asksAgain), with these words.
+  assert.deepEqual(asksAgain(kernelHttpError(409, { error: '变了（文件夹）', code: 'SHOWN_CHANGED' }, '')), { headline: '内容变了，请重新确认', why: '变了（文件夹）' });
+  assert.ok(asksAgain(kernelHttpError(409, { error: '没带', code: 'SHOWN_MISSING' }, '')));
+  assert.equal(asksAgain(kernelHttpError(409, { error: '恢复版本已变化', code: 'RECOVERY_CONFLICT' }, '')), undefined);
+});
+
+test('errors: a revised plan that is kept and comes later is not asked for again', () => {
+  const error = '方案已经做好，也保住了。数据库现在写不进去，多半是正被别的程序占着；等它空出来，方案卡片会自己出现，不用重新规划。';
+  const kept = describeFailure('revisePlan', kernelHttpError(404, { error, code: 'STORED_LATER' }, ''));
+  assert.ok(kept.known && kept.headline.endsWith(error), kept.headline);
+  assert.doesNotMatch(kept.hint, /再试|刷新/);
+});
+
+test('errors: a stop that came too late is told in the words of the answer', () => {
+  const late = describeFailure('stopAll', kernelHttpError(409, { error: '已经合入，来不及中止。其他还在进行的事已经停下。', code: 'ALREADY_MERGED' }, ''));
+  assert.equal(late.headline, '停止全部任务失败：已经合入，来不及中止。其他还在进行的事已经停下。');
+  assert.equal(late.hint, '交付回执里有这一轮的结果。');
+  const handedIn = describeFailure('intervene', kernelHttpError(409, { error: '这个任务已经做完、交回来了，不能再单独中止。要停下整轮，请用“全部停止”。', code: 'TASK_NOT_STOPPABLE' }, ''));
+  assert.equal(handedIn.headline, '操作任务失败：这个任务已经做完、交回来了，不能再单独中止。要停下整轮，请用“全部停止”。');
+  assert.doesNotMatch(handedIn.headline + handedIn.hint + late.hint, /内核|runtime|409/);
 });
 
 test('errors: an unknown code falls back to copy by status and keeps the original text', () => {
@@ -183,7 +209,7 @@ test('errors: every error code the kernel source can send is in the copy table',
 
 test('errors: a refusal by a position says which limit stopped whom and where to change it', () => {
   const said = '“小码”的职位“员工”不接受用 @ 直接派活。';
-  for (const code of ['SUPERVISOR_NOT_PERMITTED', 'ORG_ASSIGNMENT_REFUSED']) {
+  for (const code of ['SUPERVISOR_NOT_PERMITTED', 'ORG_NO_WORKERS', 'ORG_ASSIGNMENT_REFUSED']) {
     const ui = describeFailure('createSession', kernelHttpError(409, { error: said, code }, ''));
     assert.ok(ui.known && ui.headline.includes(said), ui.headline);
     assert.match(ui.hint ?? '', /设置 → 团队 → 组织架构/);

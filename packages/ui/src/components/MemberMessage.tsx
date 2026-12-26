@@ -18,15 +18,17 @@ export const MemberMessage: React.FC<{
   actions?: React.ReactNode;
   testId?: string;
   pendingPlan?: boolean;
+  /** Handlers for the whole message (oneClick.ts). */
+  mouse?: Pick<React.DOMAttributes<HTMLDivElement>, 'onMouseDownCapture' | 'onClickCapture'>;
   children?: React.ReactNode;
-}> = ({ senderId, name, timestamp, status, actions, testId, pendingPlan, children }) => {
+}> = ({ senderId, name, timestamp, status, actions, testId, pendingPlan, mouse, children }) => {
   const agent = useOfficeStore((s) => s.agents.find((a) => a.id === senderId || a.name === senderId || a.displayName === name));
   // Ruling 28: the sender's current name, looked up by id, so older messages follow a rename too. A sender
   // that is not (or no longer) a member, or a member without a world name, keeps the name it was stored with.
   const current = useMemberName(agent?.id ?? '');
   const shown = agent && current.tool ? current : { name, tool: null };
   return (
-    <div data-testid={testId} data-pending-plan={pendingPlan || undefined} className="flex gap-3">
+    <div data-testid={testId} data-pending-plan={pendingPlan || undefined} {...mouse} className="flex gap-3">
       <MemberAvatar agent={agent} fallbackName={senderId || name} size="md" className="mt-0.5" />
       <div className="flex-1 min-w-0">
         <div className="min-h-7 flex flex-wrap items-center gap-x-2">
@@ -34,7 +36,7 @@ export const MemberMessage: React.FC<{
             <MemberNameLabel name={shown} />
           </span>
           {status}
-          <time dateTime={new Date(timestamp).toISOString()} title={fullTime(timestamp)} className="text-ao-caption text-ao-muted">
+          <time dateTime={new Date(timestamp).toISOString()} title={fullTime(timestamp)} className="text-ao-caption text-ao-secondary">
             {humanTime(timestamp)}
           </time>
           {actions && <span className="ml-auto flex items-center gap-1">{actions}</span>}
@@ -47,4 +49,4 @@ export const MemberMessage: React.FC<{
 
 /** 消息右上角的小按钮 */
 export const messageAction =
-  'h-6 px-2 rounded-md flex items-center gap-1 text-ao-caption text-ao-muted hover:text-ao-primary ao-btn-quiet cursor-pointer whitespace-nowrap';
+  'h-6 px-2 rounded-md flex items-center gap-1 text-ao-caption text-ao-secondary hover:text-ao-primary ao-btn-quiet cursor-pointer whitespace-nowrap';

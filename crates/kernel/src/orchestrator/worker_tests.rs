@@ -109,7 +109,7 @@ async fn init_test_repo(tag: &str) -> util::TestDir {
     dir
 }
 
-async fn setup_lifecycle_fixture(tag: &str) -> (util::TestDir, util::TestDir, Shared, RunRef, Job, String, String) {
+pub(super) async fn setup_lifecycle_fixture(tag: &str) -> (util::TestDir, util::TestDir, Shared, RunRef, Job, String, String) {
     setup_lifecycle_fixture_with_pty(tag, crate::pty::PtyManager::new).await
 }
 
@@ -183,6 +183,7 @@ async fn setup_lifecycle_fixture_with_pty(
         abort: abort_rx,
         candidate_sha: base.clone(),
         disable_prerequisites: true,
+        stops: Arc::default(),
     };
     {
         let (rid, snap) = (run_id.clone(), run.snapshot("RUNNING", None));
@@ -193,7 +194,7 @@ async fn setup_lifecycle_fixture_with_pty(
         thread_id: tid.clone(),
         task: json!({"id": "task1", "role": "implement", "title": "task-1", "writeScope": ["b.txt"]}),
         agent: json!({"id": "codex", "kind": "cli", "displayName": "Codex CLI", "modelId": "gpt-5"}),
-        route: json!({"modelId": "gpt-5", "targetKind": "cli"}),
+        pinned: super::super::lineup::Pinned::for_test(json!({"agentId": "codex", "modelId": "gpt-5", "targetKind": "cli"})),
         base,
         level: Level::Low,
     };
@@ -223,7 +224,7 @@ async fn abandoned_lifecycle_waking_after_db_close_does_not_touch_db_or_emit_upd
             let last_kill_clone = last_kill_clone.clone();
             async move {
                 // Record prompt usage so `usage::attempt_finished` would write telemetry if not guarded.
-                super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt", None).await;
+                super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt").await;
                 let target = Target {
                     path: ctx.execution_path.clone(),
                     workspace_path: ctx.workspace_path.clone(),
@@ -304,7 +305,7 @@ async fn normal_lifecycle_exit_writes_db_telemetry_and_thread_updates() {
     let mut hub_rx = state.hub.tap_for_test();
 
     lifecycle_with(&state, run_ref.clone(), job, |state, _rt, job, thread, ctx, _timeout_s, _prompt| async move {
-        super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt", None).await;
+        super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt").await;
         std::fs::write(ctx.execution_path.join("b.txt"), "hello\n").unwrap();
         RunOutcome {
             exit: Exit { code: Some(0), timed_out: false, started: true },
@@ -455,6 +456,41 @@ async fn unknown_and_cancelled_exits_do_not_create_actionable_checkpoint() {
         assert_eq!(thread["status"], json!("FAILED"));
         exit_confirm::clear_for_test(&state);
     }
+}
+
+// A crashed member keeps its task: the kernel ties the two together for the resume. That is no choice
+// of the user's, so how the task came to the member stays what the run's record says.
+#[tokio::test]
+async fn a_task_tied_to_its_member_after_a_crash_keeps_how_it_came_to_them() {
+    let (_ws, _data_dir, state, run_ref, job, run_id, _tid) = setup_lifecycle_fixture("worker-crash-way").await;
+    mark_run_has_plan(&state, &run_id).await;
+    let ways = json!({ "task1": "auto", "task2": "mention" });
+    let (rid, stamp) = (run_id.clone(), ways.clone());
+    let stamped = move |conn: &mut rusqlite::Connection| {
+        let mut record = super::super::runs::get_run(conn, &rid)?.expect("run must exist");
+        record["taskWays"] = stamp;
+        super::super::runs::save_run(conn, &rid, &record).map(|_| ())
+    };
+    state.db.call(stamped).await.unwrap();
+
+    lifecycle_with(&state, run_ref.clone(), job, |_state, _rt, _job, _thread, _ctx, _timeout_s, _prompt| async move {
+        RunOutcome {
+            exit: Exit { code: Some(17), timed_out: false, started: true },
+            abandoned: None,
+            setup_failed: None,
+            prompt_chars: 0,
+            too_long: None,
+        }
+    })
+    .await;
+    super::super::managed::persist(&state, &*run_ref.lock().await, "INTERRUPTED", None).await.unwrap();
+
+    let rid = run_id.clone();
+    let saved = state.db.call(move |conn| super::super::runs::get_run(conn, &rid)).await.unwrap().unwrap();
+    assert_eq!(saved["lockedAgentIds"], json!({ "task1": "codex" }), "the crash must tie the task to its member: {saved}");
+    assert_eq!(saved["attempts"][0]["checkpoint"]["kind"], "cli-exit", "{saved}");
+    assert_eq!(saved["taskWays"], ways);
+    exit_confirm::clear_for_test(&state);
 }
 
 // TS: exit-confirm.test.ts — 退出未确认期间不释放工位、不清理、不返工；确认结束后照常返工
@@ -702,10 +738,9 @@ impl Drop for WorkerTestSurvivor {
 }
 
 fn write_rework_cli_fixture(dir: &std::path::Path, calls_file: &std::path::Path) -> std::path::PathBuf {
-    let script = dir.join("rework-cli.js");
-    std::fs::write(
-        &script,
-        format!(
+    write_cli_fixture(
+        dir,
+        &format!(
             "const fs = require('fs');\n\
                  const callsFile = {};\n\
                  fs.appendFileSync(callsFile, process.cwd() + '\\n');\n\
@@ -720,7 +755,12 @@ fn write_rework_cli_fixture(dir: &std::path::Path, calls_file: &std::path::Path)
             serde_json::to_string(&calls_file.to_string_lossy()).unwrap()
         ),
     )
-    .unwrap();
+}
+
+/// A CLI that is this script.
+fn write_cli_fixture(dir: &std::path::Path, text: &str) -> std::path::PathBuf {
+    let script = dir.join("rework-cli.js");
+    std::fs::write(&script, text).unwrap();
 
     #[cfg(windows)]
     {
@@ -767,7 +807,7 @@ async fn unconfirmed_exit_on_a_real_terminal_holds_the_slot_then_reworks_in_the_
                     real.clone()
                 }
             })),
-            skip_kill: None,
+            ..Default::default()
         };
         crate::pty::PtyManager::with_test_tuning(events, timing, hooks)
     })
@@ -853,7 +893,7 @@ async fn abandoned_exit_on_a_real_terminal_fails_the_thread_and_quarantines_with
         };
         let hooks = crate::pty::TestHooks {
             check: Some(Arc::new(move |_| crate::containment::Check { confirmed: false, pids: vec![spid] })),
-            skip_kill: None,
+            ..Default::default()
         };
         crate::pty::PtyManager::with_test_tuning(events, timing, hooks)
     })
@@ -950,4 +990,57 @@ async fn skills_of_a_local_folder_run_come_from_the_users_folder() {
         assert_eq!(folder, if local { &user } else { &ws });
         assert!(hint.contains("l7-discipline"), "local={local} hint={hint:?}");
     }
+}
+
+/// See `in_git_hook`: a whole worker run, in the work tree the kernel made for it.
+#[tokio::test]
+async fn a_worker_does_not_get_the_git_variables_of_a_hook() {
+    let Some(probe) =
+        crate::process::git::tests::in_git_hook(concat!(module_path!(), "::a_worker_does_not_get_the_git_variables_of_a_hook")).await
+    else {
+        return;
+    };
+    let (ws, _data_dir, state, run_ref, mut job, _run_id, _tid) = setup_lifecycle_fixture("worker-git-hook").await;
+    job.agent["installed"] = json!(true);
+    job.agent["executablePath"] = json!(probe.cli());
+    tokio::time::timeout(Duration::from_secs(120), lifecycle(&state, run_ref, job)).await.expect("the worker run ends");
+    probe.check(&ws, true);
+    exit_confirm::clear_for_test(&state);
+}
+
+/// Whoever wants to say something to a member has to know its run: that is told as soon as there is one, before anything
+/// else about the member changes, and every attempt is another one.
+#[tokio::test]
+async fn the_run_of_a_member_is_told_as_soon_as_it_is_at_work() {
+    let (_ws, data_dir, state, run_ref, mut job, _run_id, tid) = setup_lifecycle_fixture("worker-run-told").await;
+    let cli = write_cli_fixture(&data_dir, "process.stdin.on('data', () => process.exit(0)); setInterval(() => {}, 1000);");
+    job.agent["installed"] = json!(true);
+    job.agent["executablePath"] = json!(cli.to_string_lossy());
+    let mut events = state.hub.tap_for_test();
+    let member = tokio::spawn({
+        let state = state.clone();
+        async move { lifecycle(&state, run_ref, job).await }
+    });
+    let mut runs: Vec<String> = Vec::new();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while runs.len() < 2 {
+            let event = events.recv().await.expect("the hub is there");
+            let Some(run) = event["thread"]["memberRun"].as_str().filter(|_| event["type"] == "THREAD_UPDATED") else { continue };
+            if runs.iter().any(|known| known == run) {
+                continue;
+            }
+            assert_eq!(event["thread"]["progress"], json!(20), "nothing has changed since it was started");
+            runs.push(run.to_string());
+            let line = super::super::say::Line { text: "go", id: Some("a-1"), run: Some(run), received: tokio::time::Instant::now() };
+            // It leaves when it reads that: whether it was still there afterwards does not matter here.
+            if let Err(error) = super::super::say::say(&state, &tid, line).await {
+                assert_eq!(error.code, Some("THREAD_INPUT_UNCONFIRMED"));
+            }
+        }
+    })
+    .await
+    .expect("two attempts are told");
+    state.pty.abandon_all(Duration::from_secs(10)).await;
+    member.abort();
+    exit_confirm::clear_for_test(&state);
 }

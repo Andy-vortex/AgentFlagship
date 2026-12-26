@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
 import type { Spot } from '../../src/office3d/logic/layout.ts';
+import { DONE_HOLD_MS } from '../../src/office3d/logic/gestureCues.ts';
 import { ACT_FADE, asleepInPicture, type Act } from '../../src/office3d/scene/acts.ts';
-import { GAZE_YAW, GESTURE_SECONDS, GestureRig, onGesture, type Cue } from '../../src/office3d/scene/gestures.ts';
-import { PersonBody, type BodyFrame } from '../../src/office3d/scene/personBody.ts';
+import { GAZE_YAW, GESTURE_SECONDS, GestureRig, LEAVE_SECONDS, onGesture, type Cue } from '../../src/office3d/scene/gestures.ts';
+import { FIRST_STEP, PersonBody, type BodyFrame } from '../../src/office3d/scene/personBody.ts';
 import { restingAt, startWalk, type MotionState } from '../../src/office3d/scene/personMotion.ts';
 import type { ModelCache } from '../../src/office3d/scene/modelCache.ts';
 import type { SweatDrop } from '../../src/office3d/scene/sweat.ts';
@@ -14,8 +15,8 @@ import { SceneRuntime } from '../../src/office3d/scene/sceneContext.ts';
 const desk: Spot = { x: 1, z: 1, kind: 'desk', rotationY: 0, pose: 'sit', way: [{ x: 1, z: 1.4 }, { x: -1, z: 1.4 }] };
 const board: Spot = { x: 0, z: 0, kind: 'waiting', rotationY: 0, pose: 'stand', way: [] };
 
-function stage(id: string, spot: Spot, reducedMotion = false) {
-  const runtime = new SceneRuntime({} as ModelCache, reducedMotion);
+function stage(id: string, spot: Spot, reducedMotion = false, everyDrop = false) {
+  const runtime = new SceneRuntime({} as ModelCache, reducedMotion, everyDrop);
   const bones = new Map(['torso', 'head', 'arm-left', 'arm-right', 'leg-left', 'leg-right'].map(n => [n, new THREE.Bone()]));
   const rig = { gestures: new GestureRig(n => bones.get(n) ?? null, []), holder: new THREE.Group() };
   const group = new THREE.Group();
@@ -234,7 +235,7 @@ test('sweat: runs while the animations do; the frame after they come to rest sho
 test('a folder goes into the free hand', () => {
   const s = stage('gemini', board);
   s.body.want({ carrying: true, headphones: false }, false);
-  assert.equal(s.body.side, 'right');
+  assert.equal(s.body.folderHand, 'right');
   assert.equal(s.body.handsOverLeft, false);
   s.body.want({ carrying: false, headphones: false }, false);
   s.body.want({ carrying: true, headphones: false }, true);
@@ -254,22 +255,20 @@ test('asleep: the eyes close for a nap and in the lunch break, with reduced moti
     assert.equal(after({ ...quiet, act: 'nap' }), true, 'in the nap pod');
     assert.equal(after({ ...quiet, act: 'doze' }), true);
     assert.equal(after({ ...quiet, act: 'read' }), false);
-    assert.equal(after({ ...quiet, act: 'read', napping: true }), false, 'nobody reads asleep');
-    assert.equal(after({ ...quiet, napping: true }), true, 'resting in the lunch break');
-    assert.equal(after({ ...quiet, napping: true, carrying: true }), false);
-    assert.equal(after({ ...quiet, napping: true }, { emoting: true }), false);
-    assert.equal(after({ ...quiet, napping: true }), true);
+    assert.equal(after({ ...quiet, act: 'doze', carrying: true }), false);
+    assert.equal(after({ ...quiet, act: 'doze' }, { emoting: true }), false);
+    assert.equal(after({ ...quiet, act: 'doze' }), true);
     s.state.walk = startWalk(s.state, desk, board);
-    assert.equal(after({ ...quiet, act: 'nap', napping: true }), false, 'on the way');
+    assert.equal(after({ ...quiet, act: 'nap' }), false, 'on the way');
     s.state.walk = null;
     assert.equal(after(quiet), false, 'awake again');
   }
   const standing = stage('gemini', board);
-  standing.body.want({ ...quiet, napping: true }, false);
+  standing.body.want({ ...quiet, act: 'doze' }, false);
   standing.frame(1 / 60);
   assert.equal(standing.body.asleep, false, 'nobody sleeps on their feet');
   const s = stage('gemini', desk);
-  s.body.want({ ...quiet, napping: true }, false);
+  s.body.want({ ...quiet, act: 'doze' }, false);
   s.body.take({ gesture: 'glance', at: { x: 9, z: 1 } });
   s.frame(0.3);
   assert.equal(s.body.asleep, false, 'a gesture is made with open eyes');
@@ -284,16 +283,80 @@ test('the eyes and the Zz over the name tag are decided by one and the same func
     assert.doesNotMatch(read(path), /SLEEPING_ACTS/, `${path}: no answer of its own`);
   }
   const quiet = { carrying: false, headphones: false };
-  for (const spot of [desk, board]) for (const act of [undefined, 'nap', 'doze', 'read'] as const) for (const napping of [false, true]) for (const carrying of [false, true]) {
+  for (const spot of [desk, board]) for (const act of [undefined, 'nap', 'doze', 'read'] as const) for (const carrying of [false, true]) {
     for (const still of [false, true]) {
       const s = stage('gemini', spot, still);
-      s.body.want({ ...quiet, act, napping, carrying }, false);
+      s.body.want({ ...quiet, act, carrying }, false);
       s.frame(1 / 60);
-      const what = JSON.stringify({ pose: spot.pose, act, napping, carrying, still });
-      assert.equal(s.body.asleep, asleepInPicture({ act, napping, carrying }, spot.pose, false), what);
+      const what = JSON.stringify({ pose: spot.pose, act, carrying, still });
+      assert.equal(s.body.asleep, asleepInPicture({ act, carrying }, spot.pose, false), what);
       s.frame(1 / 60, { emoting: true });
       assert.equal(s.body.asleep, false, what);
     }
   }
-  assert.deepEqual([asleepInPicture({ napping: true }, 'sit', false), asleepInPicture({ napping: true }, 'stand', false), asleepInPicture({ act: 'nap' }, 'sit', false)], [true, false, true]);
+  assert.deepEqual([asleepInPicture({ act: 'doze' }, 'sit', false), asleepInPicture({ act: 'doze' }, 'stand', false), asleepInPicture({}, 'sit', false)], [true, false, false]);
+});
+
+test('few frames a second: a gesture takes as long by the clock as with many, so it is over before its owner has to go; after a rest it starts at its beginning', () => {
+  for (const fps of [60, 10, 4, 2]) {
+    const s = stage('gemini', board);
+    s.body.take({ gesture: 'pump', at: 'user' });
+    // Nothing was drawn for a while: that time is not the gesture's.
+    assert.ok(s.frame(20), `${fps}: begins`);
+    let t = FIRST_STEP;
+    while (s.frame(1 / fps)) t += 1 / fps;
+    assert.ok(Math.abs(t - GESTURE_SECONDS.pump) <= 1 / fps + 0.1, `${fps} frames a second: ${t} s`);
+    assert.ok(t * 1000 < DONE_HOLD_MS + 1000 / fps, `${fps}: not broken off half way`);
+  }
+});
+
+test('somebody called away in the middle of a gesture lowers the arms and turns back step by step', () => {
+  const s = stage('gemini', board);
+  s.body.take({ gesture: 'pump', at: 'user' });
+  while (s.arm() < 1.3) s.frame(1 / 60);
+  let [arm, turn] = [s.arm(), s.group.rotation.y];
+  assert.ok(turn > 1);
+  s.state.walk = startWalk(s.state, desk, board);
+  const heading = s.state.heading;
+  let steps = 0;
+  while ((arm !== 1 || turn !== 0) && steps < 60) {
+    s.frame(1 / 60);
+    assert.ok(Math.abs(s.arm() - arm) < 0.12 && Math.abs(s.group.rotation.y - heading - turn) < 0.35, `step ${steps}: arm ${arm} -> ${s.arm()}, turn ${turn} -> ${s.group.rotation.y}`);
+    [arm, turn] = [s.arm(), s.group.rotation.y - heading];
+    steps++;
+  }
+  assert.ok(steps >= LEAVE_SECONDS * 60 - 1 && steps < 30, String(steps));
+  assert.deepEqual([arm, turn], [1, 0]);
+});
+
+test('a task that does not go on (paused, or gone wrong): nobody rolls their sleeves up, and whoever is at it stops', () => {
+  const usual = { carrying: false, headphones: false };
+  const s = stage('gemini', board);
+  s.body.want({ ...usual, stopped: true }, false);
+  assert.equal(s.body.take({ gesture: 'sleeves', at: 'user' }), false, 'not while it is halted');
+  assert.equal(s.body.take({ gesture: 'wave', at: 'user' }), true, 'a wave is no work');
+  const t = stage('gemini', board);
+  t.body.want(usual, false);
+  assert.equal(t.body.take({ gesture: 'sleeves', at: 'user' }), true);
+  for (let i = 0; i < 60; i++) t.frame(1 / 60);
+  assert.equal(t.frame(1 / 60), true, 'rolling them up');
+  t.body.want({ ...usual, stopped: true }, false);
+  let still = 0;
+  while (t.frame(1 / 60)) still += 1 / 60;
+  assert.ok(still > 0.1 && still <= LEAVE_SECONDS + 0.02, `lets go within a moment: ${still}`);
+  const w = stage('gemini', board);
+  w.body.want(usual, false);
+  w.body.take({ gesture: 'sleeves', delay: 1 });
+  w.body.want({ ...usual, stopped: true }, false);
+  for (let i = 0; i < 120; i++) assert.equal(w.frame(1 / 60), false, 'what was about to start does not');
+});
+
+test('a drop of sweat pauses between two runs, but in benchmark mode every frame has it', () => {
+  for (const every of [false, true]) {
+    const s = stage('gemini', desk, false, every);
+    const at: Array<number | null> = [];
+    s.body.sweats({ move: (seconds: number | null) => { at.push(seconds); }, remove: () => {} } as unknown as SweatDrop);
+    for (let t = 0; t < 3; t += 0.1) s.frame(0.1, { seconds: t });
+    assert.ok(at.length >= 30 && at.every(x => (x === null) === every), `${every}: ${at.slice(0, 4)}`);
+  }
 });

@@ -19,7 +19,7 @@
 //! whose events reach no socket (the app reads its state from the database).
 
 mod schema;
-mod tools;
+pub(crate) mod tools;
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;

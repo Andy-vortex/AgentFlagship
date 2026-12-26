@@ -7,7 +7,9 @@ import { checkSessionTitle, type RenameSurface } from '../store/sessionRename';
 import { MOTION_BASE } from '../utils/motion';
 import { formatWorkspaceSegments } from '../utils/format';
 import { headerAvatarSlice, headerLayout } from '../utils/headerLayout';
+import { stateOf } from '../utils/shownStatus';
 import { isLiveThread } from '../utils/teamVoice';
+import { composing } from './heldKeys.ts';
 import { MemberAvatar } from './MemberAvatar';
 import { useTeam } from './useTeam';
 import { VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, showInspectorLiveDot } from './uiNames.ts';
@@ -118,7 +120,7 @@ export const SessionTitleEditor: React.FC<{ session: SessionSummary; surface: Re
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (composing(e.nativeEvent)) return;
             e.preventDefault();
             finish('save');
           } else if (e.key === 'Escape') {
@@ -159,7 +161,7 @@ export const ConversationHeader: React.FC = () => {
   const { members, latestThreads } = useTeam();
   const wsStatus = useOfficeStore((s) => s.wsStatus);
   const present = members.filter((m) => m.presence.tone !== 'absent');
-  const busy = showInspectorLiveDot(latestThreads.some(isLiveThread), wsStatus);
+  const busy = showInspectorLiveDot(latestThreads.some((t) => isLiveThread(t) && !stateOf(t).shape), wsStatus);
   const segments = formatWorkspaceSegments(session?.workspacePath || '');
   const project = segments[segments.length - 1];
   const renaming = useOfficeStore((s) => s.renaming);
@@ -239,7 +241,7 @@ export const ConversationHeader: React.FC = () => {
             <p
               data-testid="conversation-subtitle"
               title={project ? `${who} · ${session?.workspacePath}` : who}
-              className="h-4 leading-[16px] overflow-hidden flex flex-wrap text-ao-caption text-ao-muted"
+              className="h-4 leading-[16px] overflow-hidden flex flex-wrap text-ao-caption text-ao-secondary"
             >
               <span className="min-w-0 max-w-full truncate">{who}</span>
               {project && <span className="whitespace-pre">{` · ${project}`}</span>}
@@ -270,7 +272,7 @@ export const ConversationHeader: React.FC = () => {
               title={title}
               onClick={() => toggleStageFloat(v.key)}
               className={`relative h-7 px-2 rounded-md flex items-center gap-1 text-ao-body transition-colors duration-ao-fast cursor-pointer whitespace-nowrap ${
-                active ? 'text-ao-primary' : 'text-ao-muted hover:text-ao-primary'
+                active ? 'text-ao-primary' : 'text-ao-secondary hover:text-ao-primary'
               }`}
             >
               {active && <motion.span layoutId="view-mode-pill" transition={MOTION_BASE} className="absolute inset-0 rounded-md bg-ao-active -z-10" />}
@@ -292,7 +294,7 @@ export const ConversationHeader: React.FC = () => {
         onClick={toggleInspector}
         title={`${inspectorOpen ? '收起过程' : '看过程：终端输出和改动的代码'}（${shortcutLabel('Mod+J', isMacPlatform())}）`}
         className={`h-8 px-2 rounded-lg flex items-center gap-1 text-ao-body cursor-pointer shrink-0 ao-btn-quiet ${
-          inspectorOpen ? 'bg-ao-active text-ao-primary' : 'text-ao-muted hover:text-ao-primary'
+          inspectorOpen ? 'bg-ao-active text-ao-primary' : 'text-ao-secondary hover:text-ao-primary'
         }`}
       >
         {inspectorOpen ? <PanelRightClose className="w-4 h-4" aria-hidden="true" /> : <PanelRightOpen className="w-4 h-4" aria-hidden="true" />}

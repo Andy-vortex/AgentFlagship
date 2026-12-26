@@ -1,4 +1,4 @@
-// Client for the twelve world routes (packages/shared/src/world.ts WORLD_ROUTES).
+// Client for the thirteen world routes (packages/shared/src/world.ts WORLD_ROUTES).
 // This is the only place that decides between the real kernel and the fake one in fixture.ts.
 //
 // WORLD_ROUTES and WORLD_ERROR_CODES are the shared constants themselves, imported via the
@@ -11,7 +11,9 @@ import type {
   EquipmentSlot,
   LedgerPage,
   LedgerQuery,
+  MarkMilestonesSeenRequest,
   MemberProfileResponse,
+  MilestonesSeenResponse,
   PlaceFurnitureRequest,
   PurchaseRequest,
   PurchaseResponse,
@@ -76,7 +78,7 @@ export function worldErrorCode(error: WorldApiError | null | undefined): WorldEr
   return error && error.kind === 'world' ? error.code : null;
 }
 
-/** The twelve operations; the HTTP client and the fake kernel both implement it. */
+/** The thirteen operations; the HTTP client and the fake kernel both implement it. */
 export interface WorldAdapter {
   getWorld(): Promise<WorldResult<WorldSnapshot>>;
   updateWorldProfile(body: UpdateWorldProfileRequest): Promise<WorldResult<WorldProfileResponse>>;
@@ -90,6 +92,7 @@ export interface WorldAdapter {
   putAwayFurniture(ownedId: string): Promise<WorldResult<WorldLayoutResponse>>;
   chooseDecor(slot: DecorSlot, ownedId: string): Promise<WorldResult<WorldLayoutResponse>>;
   clearDecor(slot: DecorSlot): Promise<WorldResult<WorldLayoutResponse>>;
+  markMilestonesSeen(body: MarkMilestonesSeenRequest): Promise<WorldResult<MilestonesSeenResponse>>;
   /**
    * Only the fake kernel has this: it delivers its own events. The real kernel's events come
    * over the office WebSocket (useOfficeStore -> world/events.ts).
@@ -163,6 +166,7 @@ export function createHttpWorldAdapter(fetchImpl: WorldFetch = kernelFetch): Wor
     putAwayFurniture: (ownedId) => call(fillPath(R.putAwayFurniture.path, { ownedId }), R.putAwayFurniture.method),
     chooseDecor: (slot, ownedId) => call(fillPath(R.chooseDecor.path, { slot }), R.chooseDecor.method, { ownedId }),
     clearDecor: (slot) => call(fillPath(R.clearDecor.path, { slot }), R.clearDecor.method),
+    markMilestonesSeen: (body) => call(R.markMilestonesSeen.path, R.markMilestonesSeen.method, body),
   };
 }
 

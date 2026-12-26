@@ -4,6 +4,7 @@ import { createContext, useContext } from 'react';
 import type * as THREE from 'three';
 import type { CameraFocus } from '../logic/cameraControl.ts';
 import { ZONE_IDS, type ZoneId } from '../logic/officePlan.ts';
+import type { Chest } from './chestBadge';
 import type { ModelCache } from './modelCache';
 
 export interface PersonHandle {
@@ -16,6 +17,8 @@ export class SceneRuntime {
   readonly people = new Map<string, PersonHandle>();
   /** Where the desk ornaments stand, by the id they are known by in `near`. */
   readonly ornaments = new Map<string, { x: number; y: number; z: number }>();
+  /** Where each person's position badge hangs (scene/chestBadge.ts); set by Accessories. */
+  readonly chests = new Map<string, Chest>();
   /** Who and what is drawn in full right now (logic/detail.ts); everything else shows its simple version. */
   private near: ReadonlySet<string> = new Set();
   private readonly nearListeners = new Set<() => void>();
@@ -23,13 +26,18 @@ export class SceneRuntime {
   private readonly moving = new Map<string, boolean>();
   private readonly stirring = new Set<string>();
   private stirringListener: ((ids: ReadonlySet<string>) => void) | null = null;
+  /** Turns the bench of the garden's swing (set by scene/Facilities.tsx, used by scene/SwingRide.tsx); null without one. */
+  swingTo: ((angle: number) => void) | null = null;
   /** True while looping animations (idle breathing, sitting) should advance. */
   animate = true;
+  /** Benchmark mode: no drop of sweat pauses, so every frame has all of them. */
+  readonly everyDrop: boolean;
   readonly models: ModelCache;
   reducedMotion: boolean;
 
-  constructor(models: ModelCache, reducedMotion: boolean) {
+  constructor(models: ModelCache, reducedMotion: boolean, everyDrop = false) {
     this.models = models;
+    this.everyDrop = everyDrop;
     this.reducedMotion = reducedMotion;
   }
 
@@ -42,6 +50,10 @@ export class SceneRuntime {
     const rests = this.animate && !on;
     this.animate = on;
     return rests;
+  }
+
+  setSwing(turn: ((angle: number) => void) | null): void {
+    this.swingTo = turn;
   }
 
   setMoving(id: string, on: boolean, gently = false): void {

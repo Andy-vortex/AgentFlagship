@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 use contain::linux::{adopted_children, is_child_subreaper, probe_cgroup, reap_adopted, set_child_subreaper};
 use contain::posix::{Signal, Verified};
 
+mod support;
+use support::unix::Ends;
+
 fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
@@ -32,6 +35,7 @@ fn orphans_are_adopted_listed_killed_and_reaped() {
     let mut line = String::new();
     BufReader::new(parent.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let orphan: u32 = line.trim().parse().unwrap();
+    let _ends = Ends::of(orphan);
     parent.wait().unwrap();
     let known: HashSet<u32> = HashSet::from([parent.id()]);
 
@@ -65,6 +69,7 @@ fn orphans_are_adopted_listed_killed_and_reaped() {
 #[test]
 fn a_stopped_shim_is_resumed_through_its_pin() {
     let child = Command::new("/bin/sleep").arg("60").stdin(Stdio::null()).spawn().unwrap();
+    let _ends = Ends::of(child.id());
     let pinned = contain::posix::Pinned::new(child.id()).unwrap();
     assert!(!contain::linux::resume_if_stopped(&pinned).unwrap(), "running: nothing to do");
     assert!(pinned.signal(Signal::Stop).unwrap());

@@ -166,6 +166,8 @@ test('Rust 二进制：打包态在 resources/kernel；开发态 AF_KERNEL_BIN �
   const release = path.join(repoRoot, 'target', 'release', 'agentflagship-kernel');
   const debug = path.join(repoRoot, 'target', 'debug', 'agentflagship-kernel');
   assert.deepEqual(resolveRustKernelBinary({ packaged: false, repoRoot, platform: 'linux', env: {}, exists: has(release) }), { bin: release });
+  const kept = path.resolve('/kept/release/agentflagship-kernel');
+  assert.deepEqual(resolveRustKernelBinary({ packaged: false, repoRoot, platform: 'linux', env: { CARGO_TARGET_DIR: path.resolve('/kept') }, exists: has(release, kept) }), { bin: kept }, 'where cargo builds');
   const override = path.resolve('/custom/kernel');
   assert.deepEqual(resolveRustKernelBinary({ packaged: false, repoRoot, platform: 'linux', env: { AF_KERNEL_BIN: override }, exists: has(release, override) }), { bin: override });
   assert.match(resolveRustKernelBinary({ packaged: false, repoRoot, platform: 'linux', env: { AF_KERNEL_BIN: override }, exists: has(release) }).error, /AF_KERNEL_BIN 指向的 Rust 内核不存在/, 'an explicit override that is missing is an error, not a fallback');

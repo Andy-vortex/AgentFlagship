@@ -12,7 +12,7 @@
 //!    terminal reaches the whole foreground group, and the shim must survive it);
 //! 3. on Linux becomes a child subreaper, so every orphaned descendant of the CLI is re-parented
 //!    to it (macOS has no subreaper; there the shim finds members by subtree, process group,
-//!    session and environment token);
+//!    session, environment token and recorded descent);
 //! 4. connects to the kernel (5 s, every 50 ms), sends `hello` with
 //!    [`crate::common::protocol::PROTOCOL_VERSION`], waits
 //!    for `go` (5 s); any failure ends it with exit code 125 and one line on standard error, and
@@ -86,15 +86,18 @@ mod unix {
     use crate::common::scan::DrainConfirm;
     #[cfg(target_os = "macos")]
     use crate::common::scan::{ScanEntry, TokenRead, scan_macos_subtree};
+    use crate::common::stop::Reading;
     use crate::common::{
         Identity, Pid, SHIM_CONNECT_LIMIT, SHIM_CONNECT_RETRY, SHIM_DRAIN_LIMIT, SHIM_GO_LIMIT, SHIM_KERNEL_GONE, SHIM_SETUP_FAILED,
         ShimKey, ShimLine, ShimStdio,
     };
     #[cfg(target_os = "macos")]
     use crate::common::{StartTime, Token};
+    #[cfg(target_os = "macos")]
+    use crate::macos::Lineage;
     use crate::posix::control::Address;
     use crate::posix::process_table;
-    use crate::posix::{ExitInfo, Signal, signal_all};
+    use crate::posix::{ExitInfo, Signal, children_first, signal_all, stands, stop_within_limit};
     #[cfg(target_os = "macos")]
     use crate::posix::{own_pid, own_uid, read_token, start_time};
 
@@ -182,6 +185,9 @@ mod unix {
         }
         #[cfg(target_os = "macos")]
         let not_before = start_time(own_pid()).ok().flatten();
+        // Before the CLI: everything that runs now is not a descendant of this process.
+        #[cfg(target_os = "macos")]
+        let lineage = Lineage::before_start();
         let mut shim = Shim {
             link,
             cli: None,
@@ -190,9 +196,13 @@ mod unix {
             token: args.token,
             #[cfg(target_os = "macos")]
             not_before,
+            #[cfg(target_os = "macos")]
+            lineage,
         };
         match cmd.spawn() {
             Ok(child) => {
+                #[cfg(target_os = "macos")]
+                shim.lineage.follow(own_pid());
                 // Reaped below with waitpid(-1); std's `Child` never reaps on drop.
                 shim.cli = Some(child.id());
                 if args.stdio == ShimStdio::Pipes {
@@ -200,6 +210,11 @@ mod unix {
                 }
             }
             Err(e) => {
+                // std's `spawn` (fork and exec, because of `pre_exec`) fails only when there was no
+                // fork, or when the forked child reported that it could not exec and has been
+                // reaped. That child ran nothing but the closure above.
+                #[cfg(target_os = "macos")]
+                shim.lineage.never_started();
                 say(&format!("cannot start {}: {e}", args.program.to_string_lossy()));
                 if args.stdio == ShimStdio::Pipes {
                     release_stdio();
@@ -329,67 +344,77 @@ mod unix {
         token: Token,
         #[cfg(target_os = "macos")]
         not_before: Option<StartTime>,
+        #[cfg(target_os = "macos")]
+        lineage: Lineage,
     }
 
     impl Shim {
-        /// The live members of the subtree (the shim itself excluded) and whether the table was
-        /// read completely.
+        /// The live members of the subtree (the shim itself excluded), parents first, each with whether it is
+        /// stopped, and whether the table was read completely.
         #[cfg(target_os = "linux")]
-        fn subtree(&self) -> (Vec<Identity>, bool) {
-            match process_table() {
-                Ok(table) => {
-                    let records: Vec<_> = table.entries.iter().map(|e| e.record()).collect();
-                    let tree: std::collections::HashSet<Pid> = descendants(std::process::id(), &records).iter().map(|r| r.pid).collect();
-                    let live = table.entries.iter().filter(|e| tree.contains(&e.pid) && !e.zombie).map(|e| e.identity()).collect();
-                    (live, table.unreadable == 0)
-                }
-                Err(_) => (Vec::new(), false),
-            }
+        fn read_subtree(&self) -> io::Result<Reading> {
+            let table = process_table()?;
+            let records: Vec<_> = table.entries.iter().map(|e| e.record()).collect();
+            let live: std::collections::HashMap<Pid, _> = table.entries.iter().filter(|e| !e.zombie).map(|e| (e.pid, e)).collect();
+            let tree = descendants(std::process::id(), &records);
+            let members = tree.iter().filter_map(|r| live.get(&r.pid)).map(|e| (e.identity(), stands(e, &table.entries))).collect();
+            Ok(Reading { members, complete: table.unreadable == 0 })
         }
 
         /// The live members belonging to this shim on macOS (the shim itself excluded): live
-        /// descendants, same process group, same session, and any same-user process carrying this
-        /// shim's token that started no earlier than the shim (catches `setsid` / double-forked
-        /// descendants reparented to PID 1).
+        /// descendants, same process group, same session, and any same-user process that started no
+        /// earlier than the shim and carries this shim's token (catches `setsid` / double-forked
+        /// descendants reparented to PID 1) or is known to descend from the shim
+        /// ([`crate::macos::Lineage`]; programs that dropped the token, and the system's own, whose
+        /// environment is withheld with System Integrity Protection on).
         ///
-        /// If a same-user non-zombie process starting at or after `not_before` outside the
-        /// already-claimed subtree/group/session fails `KERN_PROCARGS2` reading (for example during
-        /// an `execve` transition), the scan is marked incomplete so `drain()` keeps polling and
-        /// never falsely reports `drained: true`.
+        /// If such a process has no token, or its environment is not given, and nothing is known
+        /// about its descent, the scan is marked incomplete so `drain()` keeps polling and never falsely
+        /// reports `drained: true`; the process is not signalled.
         #[cfg(target_os = "macos")]
-        fn subtree(&self) -> (Vec<Identity>, bool) {
+        fn read_subtree(&self) -> io::Result<Reading> {
             let me = own_pid();
             let uid = own_uid();
-            match process_table() {
-                Ok(table) => {
-                    let entries: Vec<ScanEntry> = table
-                        .entries
-                        .iter()
-                        .map(|e| ScanEntry {
-                            pid: e.pid,
-                            ppid: e.ppid,
-                            pgid: e.pgid,
-                            sid: e.sid,
-                            uid: e.uid,
-                            start: e.start,
-                            zombie: e.zombie,
-                        })
-                        .collect();
-                    let scan =
-                        scan_macos_subtree(&entries, table.unreadable, me, uid, self.token, self.not_before, |pid| match read_token(pid) {
-                            Ok(Some(t)) => TokenRead::Token(t),
-                            Ok(None) => TokenRead::NoToken,
-                            Err(err) if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH) => TokenRead::Gone,
-                            Err(_) => TokenRead::Error,
-                        });
-                    (scan.members, scan.complete)
-                }
+            let table = process_table()?;
+            let entries: Vec<ScanEntry> = table
+                .entries
+                .iter()
+                .map(|e| ScanEntry { pid: e.pid, ppid: e.ppid, pgid: e.pgid, sid: e.sid, uid: e.uid, start: e.start, zombie: e.zombie })
+                .collect();
+            let scan = scan_macos_subtree(
+                &entries,
+                table.unreadable,
+                me,
+                uid,
+                self.token,
+                self.not_before,
+                |pid| TokenRead::from_result(read_token(pid)),
+                &mut self.lineage.after_table(),
+            );
+            let stopped: std::collections::HashSet<Pid> =
+                table.entries.iter().filter(|e| stands(e, &table.entries)).map(|e| e.pid).collect();
+            Ok(scan.reading(&stopped))
+        }
+
+        /// The live members of the subtree and whether they are all of it.
+        fn subtree(&self) -> (Vec<Identity>, bool) {
+            match self.read_subtree() {
+                Ok(reading) => (reading.members.into_iter().map(|(id, _)| id).collect(), reading.complete),
                 Err(_) => (Vec::new(), false),
             }
         }
 
+        /// How many were signalled, and how many were not that should have been.
         fn signal_tree(&self, signal: Signal) -> (u32, u32) {
-            signal_all(&self.subtree().0, signal)
+            match signal {
+                // A member may start others while it is being stopped; all of them, or the kernel lets them go on.
+                Signal::Stop => match stop_within_limit(&mut Vec::new(), || self.read_subtree()) {
+                    Ok(members) => (u32::try_from(members).unwrap_or(u32::MAX), 0),
+                    Err(_) => (0, 1),
+                },
+                Signal::Kill => signal_all(&children_first(self.subtree().0), signal),
+                _ => signal_all(&self.subtree().0, signal),
+            }
         }
 
         /// Reaps every exited child. Returns whether the CLI's exit was seen just now.
@@ -437,7 +462,7 @@ mod unix {
                     return (false, u32::try_from(left.len()).unwrap_or(u32::MAX).max(1));
                 }
                 signal_all(&left, Signal::Stop);
-                signal_all(&self.subtree().0, Signal::Kill);
+                signal_all(&children_first(self.subtree().0), Signal::Kill);
                 thread::sleep(Duration::from_millis(20));
             }
         }

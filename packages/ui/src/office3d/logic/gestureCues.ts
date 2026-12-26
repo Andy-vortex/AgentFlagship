@@ -11,7 +11,7 @@ import type { LedgerEntry } from '@agent-office/shared';
 import type { Gesture } from '../scene/gestures.ts';
 import { idleHash } from './idle.ts';
 import { PLAN, type Spot, type Vec2 } from './layout.ts';
-import type { OfficeMember } from './members.ts';
+import { isHalted, type OfficeMember } from './members.ts';
 
 type Snapshot = Pick<OfficeMember, 'id' | 'activity' | 'phase' | 'threadId' | 'taskTitle' | 'doneThreads'>;
 
@@ -30,7 +30,7 @@ export function doneBetween(before: readonly Snapshot[] | null, after: readonly 
   return [...after].sort(byId).flatMap(m => {
     const p = prev.get(m.id);
     // The very thread they were on: threads of another run coming into view finished long ago.
-    if (!p?.threadId || (p.activity !== 'working' && p.activity !== 'waitingUser')) return [];
+    if (!p?.threadId || (p.activity !== 'working' && p.activity !== 'waitingUser' && !isHalted(p.activity))) return [];
     if (p.doneThreads?.includes(p.threadId) || !m.doneThreads?.includes(p.threadId)) return [];
     return [{ id: m.id, title: p.taskTitle ?? null }];
   });
@@ -44,7 +44,8 @@ export function startedBetween(before: readonly Snapshot[] | null, after: readon
   for (const m of [...after].sort(byId)) {
     const p = prev.get(m.id);
     if (!p) continue;
-    if (m.phase === 'reworking' && p.phase !== 'reworking') out.rework.push(m.id);
+    // Going on after a pause is no new rework (the same as with the bubble of a start, logic/bubbles.ts).
+    if (m.phase === 'reworking' && p.phase !== 'reworking' && !isHalted(p.activity)) out.rework.push(m.id);
     if (m.phase === 'failed' && p.phase !== 'failed') out.failed.push(m.id);
     if (p.activity === 'absent' && m.activity !== 'absent') out.arrived.push(m.id);
   }

@@ -1,0 +1,19 @@
+{
+  "note": "Which badge shape number each position has: `assign(kept, ids)` of crates/kernel/src/org/badge_shape.rs and assignBadgeShapes of packages/shared/src/org.ts must both give `expect`.",
+  "cases": [
+    { "name": "presets have the number of their place, in any order and company", "kept": {}, "ids": ["pos.staff", "pos.chairman", "pos.manager", "pos.gm", "pos.director"],
+      "expect": { "pos.chairman": 0, "pos.gm": 1, "pos.director": 2, "pos.manager": 3, "pos.staff": 4 } },
+    { "name": "nothing kept yet: the user's own get the lowest numbers in their order", "kept": {}, "ids": ["pos_000000000000000b", "pos.staff", "pos_000000000000000a"],
+      "expect": { "pos_000000000000000b": 5, "pos.staff": 4, "pos_000000000000000a": 6 } },
+    { "name": "a kept number stays, also when another position now stands before it", "kept": { "pos_000000000000000a": 6 }, "ids": ["pos_000000000000000b", "pos_000000000000000c", "pos_000000000000000a"],
+      "expect": { "pos_000000000000000b": 5, "pos_000000000000000c": 7, "pos_000000000000000a": 6 } },
+    { "name": "the number of a deleted position is used again", "kept": { "pos_000000000000000a": 5, "pos_000000000000000b": 6, "pos_000000000000000c": 7 }, "ids": ["pos_000000000000000a", "pos_000000000000000c", "pos_000000000000000d"],
+      "expect": { "pos_000000000000000a": 5, "pos_000000000000000c": 7, "pos_000000000000000d": 6 } },
+    { "name": "the number of a missing preset is not given to anybody else", "kept": {}, "ids": ["pos_000000000000000a"], "expect": { "pos_000000000000000a": 5 } },
+    { "name": "a kept number of two positions stays with the first", "kept": { "pos_000000000000000a": 8, "pos_000000000000000b": 8 }, "ids": ["pos_000000000000000b", "pos_000000000000000a"],
+      "expect": { "pos_000000000000000b": 8, "pos_000000000000000a": 5 } },
+    { "name": "a kept number that is a preset's or beyond the last counts as none", "kept": { "pos_000000000000000a": 4, "pos_000000000000000b": 37, "pos_000000000000000c": -1, "pos_000000000000000d": 36, "pos.staff": 9 },
+      "ids": ["pos_000000000000000a", "pos_000000000000000b", "pos_000000000000000c", "pos_000000000000000d", "pos.staff"],
+      "expect": { "pos_000000000000000a": 5, "pos_000000000000000b": 6, "pos_000000000000000c": 7, "pos_000000000000000d": 36, "pos.staff": 4 } }
+  ]
+}

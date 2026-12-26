@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { subscribeLedgerAppended } from '../../world/store.ts';
 import type { IdleAction } from '../logic/idle.ts';
 import type { Spot } from '../logic/layout.ts';
-import type { OfficeMember } from '../logic/members.ts';
+import { isHalted, type OfficeMember } from '../logic/members.ts';
 import {
   AUDIENCE_GAP_MS, MAX_HOPS, chairsBack, cleanPaydays, cuesOverride, holdsAt, holdsBetween, newsCues, nextHoldChange, placesKept, sweatingOf, worriedOf, type Hold,
 } from '../logic/gestureCues.ts';
@@ -53,8 +53,10 @@ export function useGestures({ members, people, shown, inEpisode, visits, clock, 
   const [track, setTrack] = useState<Track>(() => ({ members, places: placesOf(people), holds: new Map(), now: 0 }));
   if (track.members !== members) {
     const t = clock.now();
+    // A task that stops takes whoever got up for it back to their place at once.
+    const stopped = new Set(members.filter(m => isHalted(m.activity)).map(m => m.id));
     const fresh = enabled ? placesKept(holdsBetween(track.members, members), track.places, desks, t, new Set(people.filter(p => p.seatFixed).map(p => p.id))) : new Map<string, Hold>();
-    setTrack({ members, places: placesOf(people), holds: new Map([...holdsAt(track.holds, t), ...fresh]), now: t });
+    setTrack({ members, places: placesOf(people), holds: new Map([...holdsAt(track.holds, t), ...fresh].filter(([id]) => !stopped.has(id))), now: t });
   }
   useEffect(() => {
     const next = nextHoldChange(track.holds, track.now);

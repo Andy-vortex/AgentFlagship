@@ -263,7 +263,7 @@ test('text rule: trimmed first, limits on the trimmed text, characters not UTF-1
   assert.equal(cleanText('😀'.repeat(17), 'memberDisplayName'), null);
   for (const bad of ['a\nb', 'a\tb', 'a\u202Eb', 'a\u200Bb', 'a\uFEFFb', 'a\u2066b']) assert.equal(cleanText(bad, 'toneText'), null, JSON.stringify(bad));
   assert.equal(cleanText(42, 'toneText'), null);
-  assert.deepEqual(TEXT_LIMITS, { worldDisplayName: { min: 1, max: 24 }, memberDisplayName: { min: 1, max: 16 }, toneText: { min: 0, max: 60 }, catchphrase: { min: 0, max: 20 } });
+  assert.deepEqual(TEXT_LIMITS, { worldDisplayName: { min: 1, max: 24 }, memberDisplayName: { min: 1, max: 16 }, toneText: { min: 0, max: 60 }, catchphrase: { min: 0, max: 20 }, habit: { min: 0, max: 20 } });
   assert.equal(textProblem(' 好 ', 'memberDisplayName'), null);
   assert.equal(textProblem('  ', 'memberDisplayName'), '不能为空');
   assert.equal(textProblem('x'.repeat(21), 'catchphrase'), '最多 20 个字');

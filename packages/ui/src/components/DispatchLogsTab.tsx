@@ -14,6 +14,7 @@ import { apiClient, type TokenEfficiencySummaryDto } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { formatTimeHms } from '../utils/format';
 import { RouteStageBadge } from './ThinkingLevelBadge';
+import { useRefusal } from './useRefusal';
 
 type ScopeFilter = 'all' | 'session';
 type DispatchTypeFilter = 'all' | 'supervisor' | 'direct';
@@ -26,6 +27,7 @@ export const DispatchLogsTab: React.FC = () => {
   const [logs, setLogs] = useState<DispatchTranscriptItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const { attempt, refusal } = useRefusal();
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all');
   const [typeFilter, setTypeFilter] = useState<DispatchTypeFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -71,14 +73,10 @@ export const DispatchLogsTab: React.FC = () => {
   const handleClear = async () => {
     if (clearing) return;
     setClearing(true);
-    try {
-      const targetSessionId =
-        scopeFilter === 'session' && activeSession?.id ? activeSession.id : undefined;
-      await apiClient.clearDispatchTranscripts(targetSessionId);
-      await loadLogs();
-    } finally {
-      setClearing(false);
-    }
+    const targetSessionId =
+      scopeFilter === 'session' && activeSession?.id ? activeSession.id : undefined;
+    if (await attempt('clear', 'clearLogs', () => apiClient.clearDispatchTranscripts(targetSessionId))) await loadLogs();
+    setClearing(false);
   };
 
   const handleCopyPrompt = async (id: string, prompt: string) => {
@@ -143,16 +141,19 @@ export const DispatchLogsTab: React.FC = () => {
           </button>
           <button
             type="button"
-            disabled={clearing || logs.length === 0}
+            disabled={logs.length === 0}
+            aria-disabled={clearing}
             onClick={() => void handleClear()}
             title="清空已持久化的派单记录（不包含历史任务台账回填）"
-            className="h-6 px-2 rounded-md hover:bg-red-500/10 hover:border-red-500/30 text-ao-caption text-ao-secondary hover:text-red-500 flex items-center gap-1 cursor-pointer disabled:opacity-40 ao-btn"
+            className="h-6 px-2 rounded-md hover:bg-red-500/10 hover:border-red-500/30 text-ao-caption text-ao-secondary hover:text-red-500 flex items-center gap-1 cursor-pointer disabled:opacity-40 aria-disabled:opacity-40 ao-btn"
           >
             <Trash2 className="w-2.5 h-2.5" />
             <span>{clearing ? '清空中…' : '清空记录'}</span>
           </button>
         </div>
       </div>
+
+      {refusal('clear', '记录都还在。')}
 
       {/* Token 效率与省流归因看板 */}
       {efficiency && (

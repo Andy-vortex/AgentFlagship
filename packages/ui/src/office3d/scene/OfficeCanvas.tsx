@@ -9,19 +9,28 @@ import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
 import type { OfficeDecor } from '../logic/decor.ts';
 import type { Placement } from '../logic/furniture.ts';
+import type { DeskGear } from '../logic/gear.ts';
+import type { MemberPosition } from '../logic/positions.ts';
 import type { Quality } from '../logic/quality.ts';
 import type { Rect, TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
-import type { Act } from './acts.ts';
+import type { HabitId } from '../logic/habits.ts';
+import type { RoutineAct, RoutineProp } from '../logic/routine.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
 import { Confetti } from './Confetti';
+import { ChestBadges } from './ChestBadges';
 import { DetailDriver } from './DetailDriver';
 import { Lights } from './Lights';
+import { hangingIn } from './hanging.ts';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
+import { Pets, type PetsProps } from './Pets';
 import { Room, type DeskView } from './Room';
+import { HabitTokens, RoutineProps } from './RoutineProps';
+import { SwingRide } from './SwingRide';
 import { WALL_H } from './instancing.ts';
 import { roomPalette, type RoomTheme } from './palette.ts';
+import { setRimLight } from './rimLight.ts';
 import { SceneContext, SceneRuntime, useSceneRuntime } from './sceneContext';
 
 export interface ScenePerson {
@@ -31,18 +40,20 @@ export interface ScenePerson {
   working: boolean;
   /** Carries a folder to a colleague (logic/handoff.ts, block WU6). */
   carrying?: boolean;
-  /** A drop of sweat (`failed`), what they are at for a while, and where they keep looking (block SW-F). */
+  /** What the body does where it is (scene/acts.ts), and what is in the right hand for it (logic/routine.ts, block U8). */
+  act?: RoutineAct;
+  prop?: RoutineProp;
+  /** A drop of sweat (`failed`), and where they keep looking (block SW-F). */
   sweating?: boolean;
   /** A worried face (`failed`, everybody; the drops are only for the first few). */
   worried?: boolean;
-  /** Rests in the lunch break (logic/bubbles.ts napsAt). */
-  napping?: boolean;
   /**
    * Their seat goes nowhere and they never leave it for a gesture (a wheelchair, block SW-C): they celebrate and roll up
    * their sleeves where they sit, no chair rolls back, nothing lifts them off the floor. Nobody sets it yet.
    */
   seatFixed?: boolean;
-  act?: Act;
+  /** Their task is halted (logic/members.ts isHalted): nothing looks like work. */
+  halted?: boolean;
   gaze?: { x: number; z: number };
 }
 
@@ -52,6 +63,8 @@ export interface OfficeCanvasProps {
   desks: readonly DeskView[];
   pieces: ReadonlyArray<{ id: string; model: string; at: Placement; scale: number }>;
   light: LightState;
+  /** The little habit of each member (logic/habits.ts): one small thing on their desk. */
+  habits: ReadonlyMap<string, HabitId>;
   /** What is put up in the room, and the sky outside the windows (block U3). */
   decor: OfficeDecor;
   sky: SkyState;
@@ -73,6 +86,8 @@ export interface OfficeCanvasProps {
   onCameraReport?: (report: CameraReport) => void;
   /** Bumped by the view on any change or pointer activity: looping animations run for a while after it. */
   activityToken: string;
+  /** Position badges to wear on the chest, by member id. */
+  positions: ReadonlyMap<string, MemberPosition>;
   /** Confetti over this part of the floor (block U17); null: none. */
   confetti?: { seed: number; area: Bounds } | null;
   onConfettiDone?: () => void;
@@ -87,6 +102,12 @@ export interface OfficeCanvasProps {
   onFrameTiming: (averageMs: number) => void;
   /** The door leaf stands open (hooks/useIdleMotion: somebody comes in or goes out; block WU6b). */
   doorOpen?: boolean;
+  /** The members' own desk equipment (block U12c). */
+  gear?: ReadonlyMap<string, DeskGear>;
+  /** Who has which executive office (L6). */
+  offices?: ReadonlyMap<string, number>;
+  /** The company's pets (block U9); absent: none. */
+  pets?: PetsProps;
 }
 
 /** Looping animations (breathing, sitting) keep running this long after the last change, then rest. */
@@ -207,8 +228,9 @@ function FrameProbe() {
       shadow.current,
       { geometries: info.memory.geometries, textures: info.memory.textures, programs: (info.programs ?? []).length },
     );
+    const [drops, folders] = [hangingIn(scene, 'ao-sweat'), hangingIn(scene, 'ao-folder')];
     publishStats({
-      frame: { ...frame, people: runtime.people.size, frame: info.render.frame, renderer: renderer.current, at: Date.now() },
+      frame: { ...frame, small: { drops: drops.count, folders: folders.count, drawn: drops.drawn + folders.drawn }, people: runtime.people.size, frame: info.render.frame, renderer: renderer.current, at: Date.now() },
       gpuBytesEstimate: gpu.current,
     });
   });
@@ -403,11 +425,12 @@ function TagProjector({
   return null;
 }
 
-function SceneRoot(props: OfficeCanvasProps) {
+/** Everything in the canvas; test/office3d/materialTable.test.ts mounts it without one. */
+export function SceneRoot(props: OfficeCanvasProps) {
   const gl = useThree(s => s.gl);
   const scene = useThree(s => s.scene);
   // One runtime per mounted canvas; reduced motion is updated in place so a change never rebuilds the scene.
-  const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion));
+  const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion, benchOverride(window)));
   useEffect(() => runtime.setReducedMotion(props.reducedMotion), [runtime, props.reducedMotion]);
   const { onStirring } = props;
   useEffect(() => (onStirring ? runtime.listenStirring(onStirring) : undefined), [runtime, onStirring]);
@@ -416,8 +439,9 @@ function SceneRoot(props: OfficeCanvasProps) {
   const exposure = roomPalette(theme).exposure;
   useEffect(() => {
     setExposure(gl, exposure);
+    setRimLight(theme === 'dark');
     invalidate();
-  }, [gl, invalidate, exposure]);
+  }, [gl, invalidate, exposure, theme]);
   const peak = useRef({ geometries: 0, textures: 0 });
   // Test-only benchmark switch, read once per mounted canvas (see logic/demoTeam.ts).
   const [bench] = useState(() => benchOverride(window));
@@ -455,11 +479,16 @@ function SceneRoot(props: OfficeCanvasProps) {
   return (
     <SceneContext.Provider value={runtime}>
       <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} lampColor={props.decor.light?.lamp} />
-      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} theme={theme}
+      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} gear={props.gear} offices={props.offices} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
-        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} napping={p.napping} seatFixed={p.seatFixed} act={p.act} gaze={p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
+        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} seatFixed={p.seatFixed} halted={p.halted} act={p.act} gaze={p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
+      {props.pets && <Pets {...props.pets} />}
+      <ChestBadges people={props.people} positions={props.positions} />
+      <RoutineProps people={props.people} />
+      <SwingRide places={props.plan.facilities} />
+      <HabitTokens desks={props.desks} habits={props.habits} evening={props.light.lamps > 0.5} />
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
       <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />

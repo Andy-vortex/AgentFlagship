@@ -60,7 +60,7 @@ const script: Script = {
   workers: [{ write: { 'src/core.ts': 'export const core = 1;\n' }, lines: ['正在写入 src/core.ts', '已写入 src/core.ts'] }],
 };
 
-interface Recorded { name: string; role: string; pid: number; args: string[]; stdin: string | null }
+interface Recorded { name: string; role: string; args: string[]; stdin: string | null }
 
 interface PersonaKernel {
   kernel: FlowKernel;
@@ -90,13 +90,13 @@ async function start(t: TestContext, reuse?: FlowKernel): Promise<PersonaKernel>
     kernel, events,
     recorded() {
       if (!existsSync(log)) return [];
-      const calls = new Map<number, Recorded>();
+      const calls = new Map<string, Recorded>();
       for (const line of readFileSync(log, 'utf8').split('\n').filter(Boolean)) {
-        const entry = JSON.parse(line) as { name: string; role: string; pid: number; args?: string[]; stdin?: string };
-        const call = calls.get(entry.pid) ?? { name: entry.name, role: entry.role, pid: entry.pid, args: [], stdin: null };
+        const entry = JSON.parse(line) as { name: string; role: string; callId: string; args?: string[]; stdin?: string };
+        const call = calls.get(entry.callId) ?? { name: entry.name, role: entry.role, args: [], stdin: null };
         if (entry.args) call.args = entry.args;
         if (entry.stdin !== undefined) call.stdin = entry.stdin;
-        calls.set(entry.pid, call);
+        calls.set(entry.callId, call);
       }
       return [...calls.values()];
     },

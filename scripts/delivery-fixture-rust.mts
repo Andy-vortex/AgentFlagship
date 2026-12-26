@@ -3,6 +3,7 @@
 // seeds scenarios primarily via HTTP + scripted CLI stubs (reusing packages/kernel-conformance),
 // and falls back to direct SQLite writes (node:sqlite) only for states unreachable via HTTP + stubs.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -36,6 +37,8 @@ const BASE_ENV_KEYS = [
   'OS',
   'LANG',
   'LC_ALL',
+  // Lower size limits for the local folder script (docs/kernel-contract/process.md).
+  'AGENTHUB_LOCAL_TEST_FILE_LIMITS',
 ] as const;
 
 export function resolveRustKernelBin(
@@ -54,7 +57,7 @@ export function resolveRustKernelBin(
     return resolved;
   }
   const exe = process.platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel';
-  const candidate = path.join(repoRoot, 'target', 'release', exe);
+  const candidate = path.join(path.resolve(repoRoot, env.CARGO_TARGET_DIR || 'target'), 'release', exe);
   if (!existsSync(candidate)) {
     throw new Error(
       `Rust kernel binary not found at ${candidate}. ` +
@@ -515,6 +518,13 @@ async function lookAtSession(kernel: RunningRustKernel, sessionId: string): Prom
   return res.body.session;
 }
 
+/** The user's yes to the card as it stands now: with the digest of what it shows. */
+async function approveCard(kernel: RunningRustKernel, sessionId: string, card: { id: string; planPayload?: { planId: string } }) {
+  const planId = card.planPayload!.planId;
+  const shown = await kernel.api<{ digest?: string }>('GET', `/api/sessions/${sessionId}/plan/${planId}/card?messageId=${card.id}`);
+  return kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, { planId, messageId: card.id, shown: shown.body.digest });
+}
+
 /** The pending plan card with exactly `tasks` tasks; a card without them can never become one. */
 async function waitForPlanCard(
   kernel: RunningRustKernel, seed: SeedKernel, sessionId: string, tasks: number, step: string,
@@ -840,6 +850,50 @@ async function seedScenario(
     return;
   }
 
+  if (scenario === 'LOCAL_PLAN') {
+    // A folder without .git, opened as a local folder project, with a plan that waits for approval; HTTP + stub only.
+    // Its name is long and has no place to break, so the card has to wrap it.
+    const folder = path.join(homeDir, `读书笔记 & 草稿 (2026) ${'NotesWithoutABreak'.repeat(5)}`);
+    mkdirSync(folder);
+    writeFileSync(path.join(folder, '说明.txt'), '第一版\n');
+    const textHash = createHash('sha256').update('the text the user saw').digest('hex');
+    const created = await kernel.api<{ project: { id: string } }>('POST', '/api/local-projects', {
+      path: folder, consent: { accepted: true, textHash },
+    });
+    if (created.status !== 202) throw new Error(`LOCAL_PLAN import failed (${created.status}): ${JSON.stringify(created.body)}`);
+    await waitForSeed(seed, sessionId, 'LOCAL_PLAN import', async () => {
+      const { body } = await kernel.api<{ project: { status: string; progress: unknown } }>('GET', `/api/local-projects/${created.body.project.id}`);
+      if (body.project.progress) return { state: body.project.status };
+      return body.project.status === 'READY' ? { done: true } : { failed: JSON.stringify(body.project) };
+    });
+    const opened = await kernel.api<{ session: { session: { id: string } } }>('POST', '/api/sessions', { title: '整理读书笔记', workspacePath: folder });
+    if (opened.status < 200 || opened.status >= 300) throw new Error(`LOCAL_PLAN session failed (${opened.status}): ${JSON.stringify(opened.body)}`);
+    const localSession = opened.body.session.session.id;
+    writeScript(homeDir, {
+      plan: {
+        markdown: '把说明改成第二版',
+        tasks: [
+          {
+            id: 'notes',
+            agentId: 'codex',
+            title: '改写说明',
+            executionSpec: '按照方案交付',
+            role: 'implement',
+            writeScope: ['说明.txt'],
+            targetFiles: ['说明.txt'],
+            dependsOn: [],
+            acceptanceCriteria: ['交付 说明.txt'],
+          },
+        ],
+        delayMs: 1,
+      },
+    });
+    const sent = await kernel.api('POST', `/api/sessions/${localSession}/messages`, { content: '/plan 请把 说明.txt 改写成第二版' });
+    if (sent.status < 200 || sent.status >= 300) throw new Error(`LOCAL_PLAN message failed (${sent.status}): ${JSON.stringify(sent.body)}`);
+    await waitForPlanCard(kernel, seed, localSession, 1, 'LOCAL_PLAN plan card');
+    return;
+  }
+
   if (scenario === 'QUALITY' || scenario === 'QUALITY_PASS') {
     // Seeded 100% via HTTP + scripted CLI stubs (zero SQL): real plan, real workers, real npm test check
     // after approving the workspace-commands consent gate via a throwaway bootstrap session, real batch review.
@@ -900,10 +954,7 @@ async function seedScenario(
       content: '/plan 请为工作区生成并执行一次验证命令授权探测任务，写入 probe.txt 并提交验收',
     });
     const consentCard = await waitForPlanCard(kernel, seed, consentSessionId, 1, `${scenario} consent plan card`);
-    await kernel.api('POST', `/api/sessions/${consentSessionId}/plan/approve`, {
-      planId: consentCard.planPayload!.planId,
-      messageId: consentCard.id,
-    });
+    await approveCard(kernel, consentSessionId, consentCard);
     const pendingCmd = await waitForPendingCommand(kernel, seed, consentSessionId, consentCard, workspaceKey, `${scenario} pending workspace command`);
     const decided = await kernel.api('POST', `/api/workspace-commands/${pendingCmd.id}/decision`, {
       decision: 'approve',
@@ -958,7 +1009,7 @@ async function seedScenario(
     const card = await waitForPlanCard(kernel, seed, sessionId, 2, `${scenario} plan card`);
     const planId = card.planPayload!.planId;
     const runId = `run_${planId}`;
-    const approved = await kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, { planId, messageId: card.id });
+    const approved = await approveCard(kernel, sessionId, card);
     if (approved.status !== 200) throw new Error(`${scenario} approve failed (${approved.status}): ${JSON.stringify(approved.body)}`);
 
     const expectedReason = scenario === 'QUALITY_PASS' ? 'MERGED' : 'QUALITY_INCOMPLETE';
@@ -1045,10 +1096,7 @@ async function seedScenario(
       content: '/plan 请为工作区生成并执行一次验证命令授权探测任务，写入 probe.txt 并提交验收',
     });
     const consentCard = await waitForPlanCard(kernel, seed, consentSessionId, 1, `${scenario} consent plan card`);
-    await kernel.api('POST', `/api/sessions/${consentSessionId}/plan/approve`, {
-      planId: consentCard.planPayload!.planId,
-      messageId: consentCard.id,
-    });
+    await approveCard(kernel, consentSessionId, consentCard);
     const pendingCmd = await waitForPendingCommand(kernel, seed, consentSessionId, consentCard, workspaceKey, `${scenario} pending workspace command`);
     const decided = await kernel.api('POST', `/api/workspace-commands/${pendingCmd.id}/decision`, {
       decision: 'approve',
@@ -1151,7 +1199,7 @@ async function seedScenario(
     const card = await waitForPlanCard(kernel, seed, sessionId, 2, `${scenario} plan card`);
     const planId = card.planPayload!.planId;
     const runId = `run_${planId}`;
-    const approved = await kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, { planId, messageId: card.id });
+    const approved = await approveCard(kernel, sessionId, card);
     if (approved.status !== 200) throw new Error(`${scenario} approve failed (${approved.status}): ${JSON.stringify(approved.body)}`);
 
     await waitForSeed(seed, sessionId, `${scenario} delivery (MERGED)`, async () => {
@@ -1224,10 +1272,7 @@ async function seedScenario(
     });
     if (sent.status < 200 || sent.status >= 300) throw new Error(`RELAY plan message failed (${sent.status})`);
     const card = await waitForPlanCard(kernel, seed, sessionId, 2, 'RELAY plan card');
-    const approved = await kernel.api('POST', `/api/sessions/${sessionId}/plan/approve`, {
-      planId: card.planPayload!.planId,
-      messageId: card.id,
-    });
+    const approved = await approveCard(kernel, sessionId, card);
     if (approved.status !== 200) throw new Error(`RELAY approve failed (${approved.status})`);
     const relayRunId = `run_${card.planPayload!.planId}`;
     await waitForSeed(seed, sessionId, 'RELAY interrupted recovery preview', async () => {
@@ -1243,7 +1288,16 @@ async function seedScenario(
     // whose scripted CLI exits 1, putting the gemini thread in FAILED without creating a plan card.
     initGitRepo(workspace, gitEnv);
     writeScript(homeDir, {
-      workers: [{ match: '复核预约接口', lines: ['未成功退出'], exit: 1, lineDelayMs: 1 }],
+      workers: [
+        // Asked for by check_injection_across_runs (held_form_checks.py): the first run leaves an empty file, so that the
+        // member runs once more; both say back what they are told.
+        { match: '强制回读：', lines: ['第二次运行'], hang: true },
+        { match: '整理预约说明', write: { 'docs/empty.txt': '' }, lines: ['等着'], hang: true, leaveAt: '收工' },
+        // Asked for by check_live_injection (held_form_checks.py): waits and says back what it is told. First, since its
+        // prompt also names the task before it.
+        { match: '改写预约接口', lines: ['等着'], hang: true },
+        { match: '复核预约接口', lines: ['未成功退出'], exit: 1, lineDelayMs: 1 },
+      ],
     });
     const sent = await kernel.api('POST', `/api/sessions/${sessionId}/messages`, {
       content: '@gemini 复核预约接口',

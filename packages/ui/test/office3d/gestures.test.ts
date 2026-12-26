@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { ACT_ONCE, actPose, scalePose, type Act } from '../../src/office3d/scene/acts.ts';
 import {
-  BEAT_NOD, GAZE_REACH, GAZE_YAW, GESTURES, GESTURE_SECONDS, GestureQueue, GestureRig, PASS_GAP_MS, PASS_PAIR_GAP_MS, PassingGreetings, QUEUE_MAX, STALE_SECONDS,
+  BEAT_NOD, GAZE_REACH, GAZE_YAW, GESTURES, GESTURE_SECONDS, LEAVE_SECONDS, GestureQueue, GestureRig, PASS_GAP_MS, PASS_PAIR_GAP_MS, PassingGreetings, QUEUE_MAX, STALE_SECONDS,
   beatNod, emptyPose, followGaze, gazeYaw, gesturePose, mirrorPose, onGesture, passing, playGesture, type Cue, type GesturePose,
 } from '../../src/office3d/scene/gestures.ts';
 import { STILL_SWEAT, SWEAT_SECONDS, hangSweat, sweatAt } from '../../src/office3d/scene/sweat.ts';
@@ -268,8 +268,20 @@ test('queue: one after the other, arms only when standing still, delays kept, ol
   assert.equal(q.current, null, 'the fist waits for the end of the walk');
   assert.equal(q.step(0.1, false, true), null, 'and for the head shake');
   assert.equal(q.step(0.1, false, false)?.cue.gesture, 'pump');
-  assert.equal(q.step(0.1, true, false), null, 'setting off ends it');
+  // Setting off breaks it off: the arms sink, a little less of it each time, and are not down from one picture to the next.
+  const weights: number[] = [];
+  while (q.step(0.05, true, false)) weights.push(q.current!.weight);
+  assert.ok(weights.length >= 3 && weights.every((w, i) => w > 0 && w < (weights[i - 1] ?? 1)), weights.join());
+  assert.ok(Math.abs((weights.length + 1) * 0.05 - LEAVE_SECONDS) <= 0.051, 'and it is over soon');
   assert.equal(q.busy, false);
+  q.add({ gesture: 'nod' });
+  assert.equal(q.step(0.1, true, false)?.weight, 1, 'the next one is all there');
+  q.drop('nod');
+  while (q.step(0.05, false, false)) assert.ok(q.current!.weight < 1);
+  assert.equal(q.busy, false, 'broken off by hand');
+  q.add({ gesture: 'sleeves', delay: 3 });
+  q.drop('sleeves');
+  assert.equal(q.busy, false, 'what waits is forgotten');
   q.add({ gesture: 'sleeves', delay: 1 });
   q.step(0.5, false, false);
   assert.equal(q.current, null, 'not before its delay');

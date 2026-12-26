@@ -244,6 +244,11 @@ impl Kernel {
         (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
     }
 
+    /// What the card shows now, as its approval brings it back.
+    async fn shown(&self, session_id: &str, plan_id: &str) -> Value {
+        self.get(&format!("/api/sessions/{session_id}/plan/{plan_id}/card")).await["digest"].clone()
+    }
+
     async fn get(&self, path: &str) -> Value {
         let (status, body) = self.call(reqwest::Method::GET, path, None).await;
         assert_eq!(status, 200, "GET {path}: {body}");
@@ -433,7 +438,8 @@ async fn handoff_two_stage_draft() {
 
     let msg_id = seed_consent_and_two_stage_plan(&folders.home, &session_id, &ws);
     let approve_path = format!("/api/sessions/{session_id}/plan/approve");
-    let (status, body) = kernel.call(reqwest::Method::POST, &approve_path, Some(json!({ "planId": PLAN_ID, "messageId": msg_id }))).await;
+    let approve = json!({ "planId": PLAN_ID, "messageId": msg_id, "shown": kernel.shown(&session_id, PLAN_ID).await });
+    let (status, body) = kernel.call(reqwest::Method::POST, &approve_path, Some(approve)).await;
     assert_eq!(status, 200, "{body}");
 
     let detail = wait_feedback(&kernel, &folders.home, &session_id, 1).await;
@@ -615,7 +621,8 @@ async fn handoff_two_stage_prepare() {
 
     let msg_id = seed_consent_and_two_stage_plan(&folders.home, &session_id, &ws);
     let approve_path = format!("/api/sessions/{session_id}/plan/approve");
-    let (status, body) = kernel.call(reqwest::Method::POST, &approve_path, Some(json!({ "planId": PLAN_ID, "messageId": msg_id }))).await;
+    let approve = json!({ "planId": PLAN_ID, "messageId": msg_id, "shown": kernel.shown(&session_id, PLAN_ID).await });
+    let (status, body) = kernel.call(reqwest::Method::POST, &approve_path, Some(approve)).await;
     assert_eq!(status, 200, "{body}");
 
     let detail = wait_feedback(&kernel, &folders.home, &session_id, 1).await;

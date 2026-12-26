@@ -205,7 +205,11 @@ fn window_of(attempts: &[&Value]) -> (Option<f64>, Option<f64>) {
 /// `inspectRun`.
 fn inspect_run(run: &Value) -> Result<(Vec<Member>, Observation), Excluded> {
     let phase = run["phase"].as_str().unwrap_or_default();
-    if truthy(&run["cancelled"]) || !truthy(&run["settled"]) || !["PUBLISHED", "REVIEWED", "BLOCKED", "NEEDS_REWORK"].contains(&phase) {
+    if truthy(&run["cancelled"])
+        || super::stopping::has_ended_task(run)
+        || !truthy(&run["settled"])
+        || !["PUBLISHED", "REVIEWED", "BLOCKED", "NEEDS_REWORK"].contains(&phase)
+    {
         return Err(Excluded::Unfinished);
     }
     let (Some(tasks), Some(attempts)) = (run["tasks"].as_array(), run["attempts"].as_array()) else { return Err(Excluded::Incomplete) };
@@ -547,6 +551,15 @@ mod tests {
 
     fn sessions() -> Vec<Value> {
         vec![json!({"id": "s1", "workspacePath": "/w"}), json!({"id": "s2", "workspacePath": "/other"})]
+    }
+
+    // Its end says nothing about the members.
+    #[test]
+    fn a_run_in_which_the_user_ended_a_task_is_left_out() {
+        let mut ended = run("run_e", "BLOCKED");
+        assert!(inspect_run(&ended).is_ok());
+        ended["endedTasks"] = json!(["core"]);
+        assert_eq!(inspect_run(&ended).err(), Some(Excluded::Unfinished));
     }
 
     #[test]

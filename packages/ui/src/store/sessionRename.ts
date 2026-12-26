@@ -138,6 +138,8 @@ export function createSessionRenameSlice<T extends RenameHost>(api: RenameApi): 
             hint: '标题没有改。去掉换行等字符、控制在 100 字以内后再试。',
             raw: '',
             known: true,
+            report: false,
+            unsure: false,
           };
           set({ errorBanner: error.headline, errorDetail: error } as Partial<T>);
           announce('failed', error.headline);

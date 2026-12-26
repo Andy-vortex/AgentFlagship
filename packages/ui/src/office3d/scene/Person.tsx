@@ -12,13 +12,17 @@ import { RUN_SPEED, type Act } from './acts.ts';
 import { eyelids } from './closedEyes.ts';
 import { hangFolder, keepHeld, type HeldItem } from './dress';
 import { GestureRig, noteGesture, onGesture } from './gestures.ts';
+import { lightMaterial, setLight, whiteCorners } from './materials.ts';
 import { useLoadedModel } from './Model';
 import { cutMesh, looksWorried } from './meshCuts.ts';
+import { OnePerson } from './onePerson.ts';
+import { useDisposed } from './OneThing';
 import {
   CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, restingAt, shareSkeletons, startWalk, advanceMotion, typingSwing, workLean,
   type ClipName, type Emote, type MotionState,
 } from './personMotion';
-import { PersonBody } from './personBody.ts';
+import { FIRST_STEP, PersonBody } from './personBody.ts';
+import { letGoOfArm } from './routineHand.ts';
 import { useSceneRuntime } from './sceneContext';
 import { hangSweat } from './sweat.ts';
 
@@ -40,10 +44,10 @@ interface PersonProps {
   sweating?: boolean;
   /** The corners of the mouth down, the brows up (scene/meshCuts.ts). */
   worried?: boolean;
-  /** Rests in the lunch break: asleep while sitting. */
-  napping?: boolean;
   /** Never leaves the seat, not even for a hop (OfficeCanvas.tsx ScenePerson). */
   seatFixed?: boolean;
+  /** Their task is halted: nothing looks like work. */
+  halted?: boolean;
   /** What the person is at for a while (scene/acts.ts). */
   act?: Act;
   /** A place on the floor to keep looking at. */
@@ -57,10 +61,21 @@ const folderMatrix = (side: 'left' | 'right') => {
   const s = side === 'left' ? 1 : -1;
   return new THREE.Matrix4().makeRotationY(1.05 * s).setPosition(0.275 * s, 0.075, 0.03);
 };
-/** One white point: with a picture on it the ring is drawn by the same program as the shadow under the room (FloatShadow in Room.tsx). */
-const WHITE_POINT = new Uint8Array([255, 255, 255, 255]);
 
-export function Person({ id, model, spot, working, carrying = false, sweating = false, worried = false, napping = false, seatFixed = false, act, gaze, selected, onPick }: PersonProps) {
+/** The ring on the floor around whoever is selected, `y` above their own zero. */
+function SelectionRing({ y }: { y: number }) {
+  const geometry = useMemo(() => whiteCorners(new THREE.RingGeometry(0.3, 0.36, 48)), []);
+  const material = useMemo(() => {
+    const m = lightMaterial('over');
+    setLight(m, { color: '#0284c7', opacity: 0.55 });
+    return m;
+  }, []);
+  useDisposed(geometry);
+  useDisposed(material);
+  return <mesh geometry={geometry} material={material} rotation={[-Math.PI / 2, 0, 0]} position={[0, y, 0]} />;
+}
+
+export function Person({ id, model, spot, working, carrying = false, sweating = false, worried = false, seatFixed = false, halted = false, act, gaze, selected, onPick }: PersonProps) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
   const scene = useThree(s => s.scene);
@@ -76,6 +91,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     const skeletons = shareSkeletons(root);
     const eyes = eyelids(root);
     const holder = new THREE.Group();
+    holder.name = 'person-body'; // turned by scene/SwingRide.tsx
     root.position.copy(loaded.offset);
     holder.add(root);
     const mixer = new THREE.AnimationMixer(root);
@@ -85,7 +101,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
       if (clip) actions.set(name, mixer.clipAction(clip));
     }
     const bone = (name: string) => skeletons[0]?.bones.find(b => b.name === name) ?? null;
-    return { holder, mixer, actions, skeletons, eyes, arms: new TypingArms(bone('arm-left'), bone('arm-right')), holding: new HoldingArm(bone('arm-right')), gestures: new GestureRig(bone, loaded.gltf.animations), bone };
+    return { holder, mixer, actions, skeletons, eyes, one: OnePerson.of(root), arms: new TypingArms(bone('arm-left'), bone('arm-right')), holding: new HoldingArm(bone('arm-right')), gestures: new GestureRig(bone, loaded.gltf.animations), bone, armRight: bone('arm-right') };
   }, [loaded]);
 
   /** What the person has in the right hand (look slot `hand`), set by Accessories. */
@@ -108,9 +124,9 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
   }, [headKey]);
   const [body] = useState(() => new PersonBody(id, runtime));
   useEffect(() => {
-    body.want({ act, gaze, carrying, headphones, napping, seatFixed }, held.current !== null);
+    body.want({ act, gaze, carrying, headphones, seatFixed, stopped: halted || worried }, held.current !== null);
     invalidate();
-  }, [body, act, gaze, carrying, headphones, napping, seatFixed, invalidate]);
+  }, [body, act, gaze, carrying, headphones, seatFixed, halted, worried, invalidate]);
   useEffect(() => {
     const off = onGesture(id, cue => {
       if (!rig || !body.take(cue)) return false;
@@ -126,7 +142,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
   // The folder hangs in the hand, so it goes where the arm goes.
   useEffect(() => {
     if (!rig || !carrying) return;
-    const side = body.side;
+    const side = body.folderHand;
     const arm = rig.bone('arm-' + side);
     if (!arm) return;
     const folder = hangFolder(scene, arm);
@@ -226,6 +242,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
       // The clone shares geometry and materials with the cached model (the cache frees those), but its
       // skeleton is its own: free the bone texture it uploaded.
       for (const skeleton of rig.skeletons) skeleton.dispose();
+      rig.one?.dispose();
     };
     // play reads rig; re-run only when the rig changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -254,10 +271,11 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     g.position.set(s.pos.x, s.y, s.pos.z);
     g.rotation.y = s.heading;
     if (!rig) return;
-    const dt = Math.min(rawDelta, 0.1);
+    // What is under way goes by the clock, however few the frames (scene/personBody.ts); after a rest nothing jumps ahead.
+    const e = emote.current;
+    const dt = e.action ? rawDelta : Math.min(rawDelta, FIRST_STEP);
 
     // Emote: start once standing still, stop after its repeats.
-    const e = emote.current;
     if (e.pending && (!s.walk || e.pending === CLIPS.jump)) {
       const pose = s.walk ? 'stand' : target.pose;
       const asked = emoteClip(e.pending, pose);
@@ -299,7 +317,8 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     const seconds = performance.now() / 1000;
     rig.holder.rotation.set(typing ? workLean(seconds) : 0, 0, 0);
     // With reduced motion the pose is applied but looping clips do not advance.
-    // Last applied, first undone: during a cheer both turn the right arm.
+    // Last applied, first undone: a thing in the hand (RoutineProps.tsx) and during a cheer all of these turn the right arm.
+    letGoOfArm(rig.armRight);
     rig.holding.reset();
     rig.gestures.reset();
     rig.arms.reset();
@@ -308,7 +327,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     // The typing dip goes on top of the clip's arms (and is undone before the next mixer update).
     if (c.seconds < CHEER_SECONDS) rig.arms.apply(cheerSwing(c.seconds));
     else if (typing) rig.arms.apply(typingSwing(seconds, seed));
-    const hands = body.frame(rig, g, camera, s, target, { dt, seconds, typing, emoting: !!e.action || e.pending !== null, handFull: !!held.current && !(target.kind === 'desk' && target.pose === 'sit') });
+    const hands = body.frame(rig, g, camera, s, target, { dt: rawDelta, seconds, typing, emoting: !!e.action || e.pending !== null, handFull: !!held.current && !(target.kind === 'desk' && target.pose === 'sit') });
     if (rig.eyes(body.asleep)) noteGesture(id, body.asleep ? 'eyes-shut' : 'eyes-open');
     // Something to hold: on the desk while sitting at it, otherwise in the hand (a gesture keeps the arm).
     const item = held.current;
@@ -317,6 +336,8 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
       keepHeld(item, rig.holding, g, target, { walking: !!s.walk, gesturing: !!e.action || hands, grip: grip.current });
     }
     runtime.setMoving('grip:' + id, !!item && !e.action && !hands && grip.current < 1);
+    // Body, head, hat and cup are drawn as one mesh, as they are now.
+    rig.one?.update(g);
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
@@ -329,14 +350,7 @@ export function Person({ id, model, spot, working, carrying = false, sweating = 
     <group ref={group} name={'person:' + id}>
       {rig && <primitive object={rig.holder} />}
       {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} onHold={hold} />}
-      {selected && (
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, spot.pose === 'sit' ? 0.012 - SEAT_Y : 0.012, 0]} receiveShadow={false}>
-          <ringGeometry args={[0.3, 0.36, 48]} />
-          <meshBasicMaterial color="#0284c7" transparent opacity={0.55} depthWrite={false}>
-            <dataTexture attach="map" args={[WHITE_POINT, 1, 1]} needsUpdate />
-          </meshBasicMaterial>
-        </mesh>
-      )}
+      {selected && <SelectionRing y={spot.pose === 'sit' ? 0.012 - SEAT_Y : 0.012} />}
       {/*
         Hit zone for picking and hover. Not drawn (no draw call, nothing uploaded): three's raycaster and
         React Three Fiber's events test meshes whether visible or not, so picking is unchanged.

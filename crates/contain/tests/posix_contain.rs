@@ -16,6 +16,22 @@ use std::time::{Duration, Instant};
 use contain::common::{DirUse, HowFound, Identity, IdentityStrength, StartTime, TOKEN_ENV, Token};
 use contain::posix::{self, Claim, ExitInfo, Pinned, Signal, Verified};
 
+mod support;
+use support::unix::Ends;
+
+/// Whether the environment of `/bin/sleep` can be read at all (macOS withholds it with System
+/// Integrity Protection on).
+fn system_environments_are_given() -> bool {
+    #[cfg(target_os = "macos")]
+    return support::macos::system_environments_are_given();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+fn assert_withheld(pid: u32) {
+    assert_eq!(posix::read_token(pid).unwrap_err().kind(), io::ErrorKind::PermissionDenied, "withheld is not \"no token\"");
+}
+
 const LIMIT: Duration = Duration::from_secs(10);
 
 fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -50,7 +66,7 @@ fn finish(mut child: Child) {
 }
 
 /// A group leader that starts a background sleep in its group, prints its pid and exits with 4.
-fn leader_with_member() -> (Child, u32) {
+fn leader_with_member() -> (Child, u32, Ends) {
     let mut child = Command::new("/bin/sh")
         .args(["-c", "sleep 60 & echo $!; exit 4"])
         .process_group(0)
@@ -60,12 +76,13 @@ fn leader_with_member() -> (Child, u32) {
         .unwrap();
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    (child, line.trim().parse().unwrap())
+    let member = line.trim().parse().unwrap();
+    (child, member, Ends::of(member))
 }
 
 #[test]
 fn a_pinned_leader_reports_its_exit_without_reaping_and_keeps_its_group_reachable() {
-    let (child, member) = leader_with_member();
+    let (child, member, _ends) = leader_with_member();
     let pinned = Pinned::group_leader(child.id()).expect("our unreaped child, started with process_group(0)");
     assert!(pinned.leads_group());
     assert_eq!(pinned.wait_exit().unwrap(), ExitInfo::exited(4));
@@ -91,6 +108,7 @@ fn a_pinned_leader_reports_its_exit_without_reaping_and_keeps_its_group_reachabl
 #[test]
 fn one_thread_can_wait_while_another_signals_and_reaps() {
     let child = Command::new("/bin/sleep").arg("60").process_group(0).stdin(Stdio::null()).spawn().unwrap();
+    let _ends = Ends::of(child.id());
     let pinned = Arc::new(Pinned::new(child.id()).unwrap());
     let waiter = {
         let pinned = pinned.clone();
@@ -109,6 +127,7 @@ fn one_thread_can_wait_while_another_signals_and_reaps() {
 #[test]
 fn only_our_own_children_can_be_pinned() {
     let plain = Command::new("/bin/sleep").arg("60").stdin(Stdio::null()).spawn().unwrap();
+    let _ends = Ends::of(plain.id());
     assert_eq!(Pinned::group_leader(plain.id()).unwrap_err().kind(), io::ErrorKind::InvalidInput, "a child in our own group leads none");
     assert!(!Pinned::new(plain.id()).unwrap().leads_group());
     finish(plain);
@@ -121,6 +140,7 @@ fn only_our_own_children_can_be_pinned() {
 #[test]
 fn a_verified_process_is_signalled_and_a_changed_identity_is_refused() {
     let child = Command::new("/bin/sleep").arg("60").stdin(Stdio::null()).spawn().unwrap();
+    let _ends = Ends::of(child.id());
     let pid = child.id();
     let id = posix::identity_of(pid).unwrap().expect("running");
     assert_eq!(id.pid, pid);
@@ -166,11 +186,17 @@ fn token_of(pid: u32) -> Option<Token> {
 
 #[test]
 fn table_token_and_current_directory_of_a_child() {
+    let given = system_environments_are_given();
     let dir = scratch("table");
     let token = Token::generate().unwrap();
     let child = sleeper_with(Some(&token), &dir, true);
+    let _child_ends = Ends::of(child.id());
     let pid = child.id();
-    assert_eq!(token_of(pid), Some(token), "token read from another process's environment");
+    if given {
+        assert_eq!(token_of(pid), Some(token), "token read from another process's environment");
+    } else {
+        assert_withheld(pid);
+    }
 
     let table = posix::process_table().unwrap();
     let row = *table.entries.iter().find(|e| e.pid == pid).expect("child listed");
@@ -188,8 +214,13 @@ fn table_token_and_current_directory_of_a_child() {
     assert_eq!(posix::dir_use(&dir).unwrap(), DirUse::InUse { pids: inside.iter().map(|i| i.pid).collect() });
 
     let none = sleeper_with(None, &std::env::temp_dir(), false);
-    assert!(until(LIMIT, || posix::read_token(none.id()).is_ok()));
-    assert_eq!(posix::read_token(none.id()).unwrap(), None);
+    let _none_ends = Ends::of(none.id());
+    if given {
+        assert!(until(LIMIT, || posix::read_token(none.id()).is_ok()));
+        assert_eq!(posix::read_token(none.id()).unwrap(), None);
+    } else {
+        assert_withheld(none.id());
+    }
 
     finish(child);
     finish(none);
@@ -201,14 +232,20 @@ fn table_token_and_current_directory_of_a_child() {
 
 #[test]
 fn members_are_found_by_group_session_and_token_and_strangers_are_left_alone() {
+    let given = system_environments_are_given();
     let dir = scratch("members");
     let token = Token::generate().unwrap();
-    let (leader, group_member) = leader_with_member();
+    let (leader, group_member, _member_ends) = leader_with_member();
     let pinned = Pinned::new(leader.id()).unwrap();
     pinned.wait_exit().unwrap();
     let detached = sleeper_with(Some(&token), &dir, true); // setsid, carries the token
     let stranger = sleeper_with(None, &dir, true); // setsid, no token: an outsider
-    assert_eq!(token_of(detached.id()), Some(token));
+    let _others_end = [Ends::of(detached.id()), Ends::of(stranger.id())];
+    if given {
+        assert_eq!(token_of(detached.id()), Some(token));
+    } else {
+        assert_withheld(detached.id());
+    }
     let leader_start = posix::process_table().unwrap().entries.iter().find(|e| e.pid == leader.id()).map(|e| e.start);
 
     let claim = Claim {
@@ -219,17 +256,29 @@ fn members_are_found_by_group_session_and_token_and_strangers_are_left_alone() {
         skip: vec![std::process::id()],
         ..Claim::default()
     };
-    let (found, _complete) = posix::members(&claim).unwrap();
+    // Nobody is followed, so nothing is known about descent.
+    #[cfg(target_os = "macos")]
+    let (found, complete) = posix::members_with(&claim, &contain::macos::Lineage::before_start()).unwrap();
+    #[cfg(not(target_os = "macos"))]
+    let (found, complete) = posix::members(&claim).unwrap();
     let how = |pid: u32| found.iter().find(|m| m.id.pid == pid).map(|m| m.how_found);
     assert_eq!(how(group_member), Some(HowFound::ProcessGroup));
-    assert_eq!(how(detached.id()), Some(HowFound::Token));
+    if given {
+        assert_eq!(how(detached.id()), Some(HowFound::Token));
+    } else {
+        // Nothing but the token was asked for here (descent: tests/macos_lineage.rs), so nobody
+        // knows whose it is: not a member, and the list is not complete.
+        assert_eq!(how(detached.id()), None);
+        assert!(!complete);
+    }
     assert_eq!(how(stranger.id()), None, "no token, own session: not ours");
     assert_eq!(how(leader.id()), None, "the pinned leader is a zombie, not a live member");
 
     let ids: Vec<Identity> = found.iter().map(|m| m.id).collect();
     let (signalled, failed) = posix::signal_all(&ids, Signal::Kill);
     assert_eq!((signalled as usize, failed), (ids.len(), 0));
-    assert!(until(LIMIT, || dead(group_member) && dead(detached.id())));
+    assert!(until(LIMIT, || dead(group_member) && (dead(detached.id()) || !given)));
+    assert_eq!(dead(detached.id()), given, "a process that cannot be attributed is not signalled");
     assert!(!dead(stranger.id()), "the outsider was not touched");
     let outsiders = posix::processes_inside(&dir).unwrap();
     assert!(outsiders.iter().any(|i| i.pid == stranger.id()), "but it is reported as being inside");
@@ -254,6 +303,7 @@ fn the_token_is_found_when_argv0_is_empty() {
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
+    let _ends = Ends::of(child.id());
     assert_eq!(token_of(child.id()), Some(token), "an empty argv[0] does not hide the first environment entry");
     finish(child);
 }

@@ -6,6 +6,7 @@
 // Triangle limits: test/office3d/accessories.test.ts.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { seasonHandParts, seasonOrnamentParts, seasonWearableParts } from './seasonShapes.ts';
 import type { AccessoryModel, HandShape, OrnamentShape, SkinTone, WearableShape } from '../logic/appearance.ts';
 
 export type Part = THREE.BufferGeometry;
@@ -64,7 +65,8 @@ export function boxy(geometry: THREE.BufferGeometry): THREE.BufferGeometry {
 export function ridged(geometry: THREE.BufferGeometry, steps: number, inner: number): THREE.BufferGeometry {
   const pos = geometry.getAttribute('position');
   for (let i = 0; i < pos.count; i++) {
-    const step = Math.round((Math.atan2(pos.getX(i), pos.getZ(i)) / (Math.PI * 2)) * steps);
+    // The hair keeps corners that lie half a step on (a ball of 14 begins there) on one side, so the ball closes.
+    const step = Math.round((Math.atan2(pos.getX(i), pos.getZ(i)) / (Math.PI * 2)) * steps + 1e-4);
     if (Math.abs(step) % 2 === 0) continue;
     pos.setX(i, pos.getX(i) * inner);
     pos.setZ(i, pos.getZ(i) * inner);
@@ -73,10 +75,10 @@ export function ridged(geometry: THREE.BufferGeometry, steps: number, inner: num
 }
 
 /** The same for an arch in the xy plane (a hair band over the top of the head). */
-const boxyArch = (geometry: THREE.BufferGeometry) => boxy(geometry.rotateX(-Math.PI / 2)).rotateX(Math.PI / 2);
+export const boxyArch = (geometry: THREE.BufferGeometry) => boxy(geometry.rotateX(-Math.PI / 2)).rotateX(Math.PI / 2);
 
 /** A bent tube through `path` (x, y, z, radius); closed at an end whose radius is 0. `level`: it starts on a level ring. */
-function bent(path: readonly (readonly [number, number, number, number])[], sides: number, level = false): THREE.BufferGeometry {
+export function bent(path: readonly (readonly [number, number, number, number])[], sides: number, level = false): THREE.BufferGeometry {
   const at = path.map(p => new THREE.Vector3(p[0], p[1], p[2]));
   const rings = at.map((p, i) => {
     const along = new THREE.Vector3().subVectors(at[Math.min(i + 1, at.length - 1)], at[Math.max(i - 1, 0)]).normalize();
@@ -119,7 +121,7 @@ export function withoutSlivers(g: THREE.BufferGeometry): THREE.BufferGeometry {
 
 export const dome = (around = 12, up = 4) => new THREE.SphereGeometry(1, around, up, 0, Math.PI * 2, 0, Math.PI / 2);
 export const tube = (top: number, bottom: number, height: number, sides: number, open = false) => new THREE.CylinderGeometry(top, bottom, height, sides, 1, open);
-const ring = (radius: number, thickness: number, around: number, sides = 4) => new THREE.TorusGeometry(radius, thickness, sides, around).rotateX(Math.PI / 2);
+export const ring = (radius: number, thickness: number, around: number, sides = 4) => new THREE.TorusGeometry(radius, thickness, sides, around).rotateX(Math.PI / 2);
 export const box = (x: number, y: number, z: number) => new THREE.BoxGeometry(x, y, z);
 export const ball = (radius: number, detail = 0) => new THREE.IcosahedronGeometry(radius, detail);
 
@@ -133,7 +135,7 @@ function flower(color: string, at: Vec3, yaw: number, size: number, heart = '#ff
 }
 
 /** A heart outline of about `size` across, centred on the origin, in the xy plane. */
-function heart(size: number): THREE.Shape {
+export function heart(size: number): THREE.Shape {
   const s = new THREE.Shape();
   s.moveTo(0, -0.5 * size);
   s.bezierCurveTo(-0.32 * size, -0.22 * size, -0.55 * size, 0.02 * size, -0.52 * size, 0.24 * size);
@@ -406,6 +408,8 @@ export function wearableParts(shape: WearableShape, color: string, accent: strin
       ]);
     case 'freckles':
       return [-1, 1].flatMap(side => FRECKLES.map(([x, y, r]) => part(new THREE.CircleGeometry(r, 7), FRECKLE_COLOR[skin] ?? color, [side * x, y, FACE_Z])));
+    default:
+      return seasonWearableParts(shape, color, accent);
   }
 }
 
@@ -485,6 +489,8 @@ export function ornamentParts(shape: OrnamentShape, color: string): Part[] {
         part(new THREE.SphereGeometry(0.006, 4, 3), '#1f2228', [-0.016, 0.1, 0.054]),
         part(new THREE.SphereGeometry(0.006, 4, 3), '#1f2228', [0.016, 0.1, 0.054]),
       ];
+    default:
+      return seasonOrnamentParts(shape, color);
   }
 }
 
@@ -600,6 +606,8 @@ export function handParts(shape: HandShape, color: string, accent: string): Part
         // The little weight that keeps it down on a desk.
         part(new THREE.OctahedronGeometry(0.02), accent, [0, -0.04, 0]),
       ];
+    default:
+      return seasonHandParts(shape, color, accent);
   }
 }
 

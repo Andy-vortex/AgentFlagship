@@ -10,11 +10,15 @@ use serde_json::{Value, json};
 
 use super::adjustment::{Adjust, affected, can_resume_with, suggest};
 use super::delivery::{has_review, may_check_target, returned};
-use super::git_run::{self, Base, RunIntegration};
+use super::git_run::{self, Answers, Base, RunIntegration};
 use super::graph::{self, GraphOptions};
+use super::lineup::{self, Crew};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::runs;
+use super::stopping::has_ended_task;
 use crate::error::ApiResult;
+use crate::local::publish;
+use crate::local::work::LOCAL_FOLDER;
 use crate::repo;
 use crate::server::Shared;
 use rusqlite::Connection;
@@ -59,11 +63,28 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
     let feedback = live.as_ref().is_some_and(|c| c.feedback.load(Ordering::SeqCst));
     let settled = run["settled"] == true;
     match s(run, "phase") {
-        "RUNNING" => live.as_ref().is_some_and(|c| !c.finalizing.load(Ordering::SeqCst)) && !live_cancelled && run["dismissed"] != true,
+        "RUNNING" => live.as_ref().is_some_and(|c| !c.is_finalizing()) && !live_cancelled && run["dismissed"] != true,
         "INTERRUPTED" => live.is_none() || (settled && feedback && !live_cancelled),
-        "REVIEWED" => run["resumed"] == true && (live.is_none() || settled),
+        "REVIEWED" => (run["resumed"] == true || run["targetKind"] == LOCAL_FOLDER) && (live.is_none() || settled),
         "PUBLISHED" | "NO_CHANGES" => live.is_none() && !settled && run["schemaVersion"] == 1,
-        "BLOCKED" | "NEEDS_REWORK" => run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true,
+        "BLOCKED" | "NEEDS_REWORK" => {
+            run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true && !has_ended_task(run)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a stored run on a local folder still waits for its user: its result can be merged, or the
+/// rest of it continued, only while the target stays where the run began.
+pub fn undecided(run: &Value) -> bool {
+    if run["cancelled"] == true {
+        return false;
+    }
+    match s(run, "phase") {
+        "INTERRUPTED" | "REVIEWED" => true,
+        "BLOCKED" | "NEEDS_REWORK" => {
+            run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true && !has_ended_task(run)
+        }
         _ => false,
     }
 }
@@ -166,13 +187,17 @@ struct Facts {
     approved: Result<Vec<Value>, String>,
     policy: Result<(), String>,
     threads: HashMap<String, Value>,
+    /// The digest of what is shown of a result that can be written into the user's folder.
+    shown: Option<String>,
+    crew: Crew,
 }
 
 async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
-    let run = run.clone();
+    let (run, st) = (run.clone(), state.clone());
     state
         .db
         .call(move |conn| {
+            let crew = Crew::read(&st, conn, s(&run, "supervisorId"), Some(&run["policy"]), lineup::asked_of(&run))?;
             let mut ids: Vec<String> = run["taskThreads"]
                 .as_object()
                 .map(|m| m.values().filter_map(|v| v.as_str().map(str::to_string)).collect())
@@ -184,7 +209,8 @@ async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
                     threads.insert(id, t);
                 }
             }
-            Ok(Facts { approved: assert_approved(conn, &run).map(|(t, _)| t), policy: assert_policy(conn, &run), threads })
+            let shown = if run["targetKind"] == LOCAL_FOLDER { Some(super::shown::write_back(conn, &run)?) } else { None };
+            Ok(Facts { approved: assert_approved(conn, &run).map(|(t, _)| t), policy: assert_policy(conn, &run), threads, shown, crew })
         })
         .await
 }
@@ -196,6 +222,28 @@ fn set(row: &mut Value, status: &str, reason: &str) {
 
 /// `RunRecovery.inspect`.
 pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool) -> ApiResult<Inspection> {
+    // Of this one check of this one run, and gone with it: the next one asks Git again.
+    let mut found = inspect_with(state, run, agents, active, &Answers::of_one_check()).await?;
+    if active {
+        return Ok(found);
+    }
+    let mut actions = arr(&found.preview["actions"]).to_vec();
+    actions.retain(|a| a == "end" || a == "dismiss");
+    // The buttons by the names they have on the card.
+    let way_out = match actions.iter().any(|a| a == "end") {
+        true => "可以点“保留现场并结束”来收掉这一轮。",
+        false if !actions.is_empty() => "可以点“不采纳建议”来收起这张卡片，这一轮保持原样。",
+        false => "",
+    };
+    if let Some(why) = super::late::held_up(state, s(run, "runId"), way_out).await {
+        found.preview["actions"] = json!(actions);
+        found.preview["reason"] = json!(why);
+    }
+    Ok(found)
+}
+
+/// Nothing below may change a repository: what Git answered once is taken to hold until the end.
+pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], active: bool, answers: &Answers) -> ApiResult<Inspection> {
     let facts = facts(state, run).await?;
     let thread = |id: &str| facts.threads.get(id);
     let prepare = run["phase"] == "BLOCKED"
@@ -229,6 +277,13 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
         "workspace": if run["workspaceKey"].is_string() { &run["workspaceKey"] } else { &run["workspace"] },
         "goal": run["goal"], "phase": run["phase"], "revision": run["revision"].as_i64().unwrap_or(0), "expectedSha": expected,
         "candidateBranch": run["candidateBranch"], "tasks": [], "reason": "缺少完整审批或执行记录，仅可查看", "actions": []});
+    let local = run["targetKind"] == LOCAL_FOLDER;
+    if local {
+        preview["targetKind"] = json!(LOCAL_FOLDER);
+        if run["writeBack"].is_object() {
+            preview["writeBack"] = publish::shown(&run["writeBack"]);
+        }
+    }
     if preview["candidateBranch"].is_null() {
         preview.as_object_mut().map(|m| m.remove("candidateBranch"));
     }
@@ -247,8 +302,19 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
     }
     let phase = s(run, "phase");
     let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";
-    if !active && !reviewing {
+    // A run on a local folder can always be ended: until then it keeps the copy where it is.
+    if !active && (!reviewing || local) {
         actions.push("end");
+    }
+    // The user ended one of its tasks: that is not offered again, and without it nothing is merged.
+    if has_ended_task(run) {
+        for row in rows.iter_mut().filter(|r| arr(&run["endedTasks"]).contains(&r["id"])) {
+            set(row, "blocked", "你已经中止了这个任务，不会重做");
+        }
+        if !active {
+            preview["reason"] = json!("你中止了其中的任务，这一轮不会再继续，也不会合入。可以结束这一轮。");
+            return finish(preview, rows, actions, None);
+        }
     }
     let mut invalidated: Vec<String> = vec![];
     let mut exit_models: HashMap<String, String> = HashMap::new();
@@ -266,7 +332,7 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
         let approved = facts.approved.clone()?;
         let base = git_base(run)?;
         if !active && (prepare || !reviewing) {
-            let head = git_run::check_target(&base).await.map_err(|e| e.to_string())?;
+            let head = answers.check_target(&base).await.map_err(|e| e.to_string())?;
             facts.policy.clone()?;
             let intent = s(run, "publishIntent");
             if !intent.is_empty()
@@ -290,8 +356,9 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
             }
             let (branch, path, sha) = (s(run, "candidateBranch"), s(run, "candidatePath"), s(run, "candidateSha"));
             if !branch.is_empty() && !path.is_empty() && !sha.is_empty() {
-                integration =
-                    Some(Arc::new(RunIntegration::reconnect(&base, Path::new(path), branch, sha).await.map_err(|e| e.to_string())?));
+                integration = Some(Arc::new(
+                    RunIntegration::reconnect_in(answers, &base, Path::new(path), branch, sha).await.map_err(|e| e.to_string())?,
+                ));
             } else if run["interruptedPhase"] != "PREPARING"
                 || !branch.is_empty()
                 || !path.is_empty()
@@ -339,8 +406,14 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
                     set(row, "blocked", "尚不能确认旧执行器已退出或交付记录不完整");
                     row["worktree"] = attempt["path"].clone();
                     if !present(&attempt, "after") && present(&attempt, "path") {
-                        match git_run::inspect_attempt(&base, Path::new(s(&attempt, "path")), s(&attempt, "branch"), s(&attempt, "input"))
-                            .await
+                        match git_run::inspect_attempt(
+                            answers,
+                            &base,
+                            Path::new(s(&attempt, "path")),
+                            s(&attempt, "branch"),
+                            s(&attempt, "input"),
+                        )
+                        .await
                         {
                             Ok((files, diff)) => {
                                 row["files"] = json!(files);
@@ -365,7 +438,7 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
                     let scope: Option<Vec<String>> =
                         task["writeScope"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
                     let files = integ
-                        .verify_delivery(s(&attempt, "input"), s(&attempt, "before"), s(&attempt, "after"), scope.as_deref())
+                        .verify_delivery(answers, s(&attempt, "input"), s(&attempt, "before"), s(&attempt, "after"), scope.as_deref())
                         .await
                         .map_err(|e| e.to_string())?;
                     let stale = arr(&task["dependsOn"]).iter().any(|dep| {
@@ -387,10 +460,15 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
                     row["files"] = json!(files);
                 } else if !present(&attempt, "after") && !present(&attempt, "before") && attempt["receipt"] != "PASSED" {
                     row["worktree"] = attempt["path"].clone();
-                    let (files, diff) =
-                        git_run::inspect_attempt(&base, Path::new(s(&attempt, "path")), s(&attempt, "branch"), s(&attempt, "input"))
-                            .await
-                            .map_err(|e| e.to_string())?;
+                    let (files, diff) = git_run::inspect_attempt(
+                        answers,
+                        &base,
+                        Path::new(s(&attempt, "path")),
+                        s(&attempt, "branch"),
+                        s(&attempt, "input"),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
                     row["files"] = json!(files);
                     row["diff"] = json!(diff);
                     set(row, "retry", "已退出，保留旧工作树并另开一次尝试");
@@ -470,12 +548,37 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
                 }
                 actions.push("publish");
                 preview["reason"] = json!("已通过复核，等待确认合入");
+                if local {
+                    preview["shown"] = json!(facts.shown);
+                    let record = &run["writeBack"];
+                    preview["reason"] =
+                        json!(record["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("已通过复核，等你确认写回文件夹"));
+                    if record["state"] == "conflict" && record["canOverwrite"] == true {
+                        actions.push("overwrite");
+                    }
+                }
             } else {
-                actions.push("resume");
-                preview["reason"] = json!(if all_reuse {
-                    "只重新验收当前候选，不重做实现"
-                } else {
-                    "继续剩余任务，合入前另行确认"
+                // Who would go on, and with what: agreed to with the click.
+                let lists = lineup::resumed(&facts.crew, run);
+                let open = |id: &str| rows.iter().any(|r| r["id"] == id && r["status"] != "reuse");
+                let nobody = lists.iter().find(|(id, next)| next.entries.is_empty() && open(id)).map(|(id, _)| id.clone());
+                // With nobody there is nothing to agree to: going on would only stop again.
+                if nobody.is_none() {
+                    actions.push("resume");
+                }
+                preview["shown"] = json!(super::shown::resume(run, &lists));
+                for (id, next) in lists {
+                    if let Some(row) = rows.iter_mut().find(|r| r["id"] == id.as_str()) {
+                        if next.changed {
+                            row["agreed"] = json!(lineup::kept(run, &id));
+                        }
+                        row["routes"] = json!(next.entries);
+                    }
+                }
+                preview["reason"] = json!(match nobody {
+                    Some(id) => format!("现在没有能做 {id} 的成员和模型，继续不了。请检查成员、额度和设置后重新核对。"),
+                    None if all_reuse => "只重新验收当前候选，不重做实现".into(),
+                    None => "继续剩余任务，合入前另行确认".into(),
                 });
             }
         }
@@ -489,6 +592,11 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
                 })
                 .filter(|f| !f.is_empty());
             let has_failure = failure.is_some();
+            // Before it goes on, a run shows all of this at once (`resume`).
+            let stuck = tasks
+                .iter()
+                .filter(|t| active && rows.iter().any(|r| r["id"] == t["id"] && r["status"] == "pending"))
+                .find_map(|t| Some((s(t, "id").to_string(), lineup::stuck(&facts.crew, run, t)?)));
             let suggestion = suggest(Adjust {
                 tasks: &tasks,
                 rows: &rows,
@@ -497,8 +605,20 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
                 invalidated: &invalidated,
                 failure,
                 exit_models: &exit_models,
+                stuck,
             });
-            if let Some(sg) = suggestion {
+            if let Some(mut sg) = suggestion {
+                // Each offer says with which model, and brings its own digest.
+                if let Some(task) = tasks.iter().find(|t| t["id"] == sg["taskId"]) {
+                    let offer = |mut a: Value| {
+                        let entries = lineup::shown(&facts.crew.usable(task, a["id"].as_str()));
+                        a["shown"] = json!(super::shown::reassign(run, s(task, "id"), s(&a, "id"), &entries));
+                        a["routes"] = json!(entries);
+                        a
+                    };
+                    let offers: Vec<Value> = arr(&sg["alternatives"]).into_iter().map(offer).collect();
+                    sg["alternatives"] = json!(offers.into_iter().filter(|a| !arr(&a["routes"]).is_empty()).collect::<Vec<_>>());
+                }
                 preview["reason"] = sg["reason"].clone();
                 if exit_models.is_empty() {
                     actions.push("dismiss");
@@ -560,7 +680,13 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
         let inspection = inspect(state, run, &agents, active).await?;
         let preview = inspection.preview;
         let has_prepare = preview["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == "prepare"));
-        if !preview["suggestion"].is_object() && !has_prepare && (active || run["phase"] == "BLOCKED" || run["phase"] == "NEEDS_REWORK") {
+        // A run on a local folder keeps the copy from being updated until the user decided: always shown.
+        let kept = run["targetKind"] == LOCAL_FOLDER && undecided(run);
+        if !kept
+            && !preview["suggestion"].is_object()
+            && !has_prepare
+            && (active || run["phase"] == "BLOCKED" || run["phase"] == "NEEDS_REWORK")
+        {
             continue;
         }
         out.push(preview);

@@ -3,6 +3,7 @@
 import { ORG_LIMITS, ORG_USER_NODE } from '@agent-office/shared/org';
 import type { OrgDepartmentInput, OrgMemberInput } from '@agent-office/shared';
 import { hasForbidden } from '../../world/model.ts';
+import { cleanName } from './orgDraft.ts';
 import type { OrgDraft } from './orgDraft.ts';
 
 export interface OrgTreeNode { id: string; children: OrgTreeNode[] }
@@ -78,18 +79,18 @@ export function newDepartmentId(random: () => string = () => crypto.randomUUID()
 
 /** Why a department cannot be called that; null when it can. */
 export function departmentProblem(draft: OrgDraft, name: string): string | null {
-  const text = name.trim();
+  const text = cleanName(name);
   const { min, max } = ORG_LIMITS.departmentName;
   if (hasForbidden(text)) return '不能包含换行或不可见的控制字符';
   if ([...text].length < min) return '先填部门名称';
   if ([...text].length > max) return `最多 ${max} 个字`;
-  if (draft.departments.some((d) => d.name === text)) return '已经有这个部门了';
+  if (draft.departments.some((d) => cleanName(d.name) === text)) return '已经有这个部门了';
   return draft.departments.length >= ORG_LIMITS.departments.max ? `最多 ${ORG_LIMITS.departments.max} 个部门` : null;
 }
 
 export function addDepartment(draft: OrgDraft, id: string, name: string): OrgDraft {
   if (departmentProblem(draft, name)) return draft;
-  const department: OrgDepartmentInput = { id, name: name.trim(), sortOrder: Math.max(-1, ...draft.departments.map((d) => d.sortOrder)) + 1 };
+  const department: OrgDepartmentInput = { id, name: cleanName(name), sortOrder: Math.max(-1, ...draft.departments.map((d) => d.sortOrder)) + 1 };
   return { ...draft, departments: [...draft.departments, department] };
 }
 

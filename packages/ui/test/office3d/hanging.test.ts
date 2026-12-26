@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { MAX_HANDOFFS } from '../../src/office3d/logic/handoff.ts';
 import { hangFolder } from '../../src/office3d/scene/dress.ts';
 import { chairParts, partsBatch } from '../../src/office3d/scene/instancing.ts';
+import { hangingIn } from '../../src/office3d/scene/hanging.ts';
 import { hangSweat } from '../../src/office3d/scene/sweat.ts';
 
 /** What three.js compiles a program by, of all that is set here. */
@@ -38,6 +39,23 @@ test('folders and drops bring no shader program: they are set up like the instan
   chairs.dispose();
   folder.remove();
   drop.remove();
+});
+
+test('how many hang there, and how many the last picture had: none of what is out of view', () => {
+  const scene = new THREE.Scene();
+  assert.deepEqual(hangingIn(scene, 'ao-sweat'), { count: 0, drawn: 0 });
+  const drops = [0, 1].map(() => hangSweat(scene, new THREE.Object3D()));
+  drops[0].move(null, 0);
+  drops[1].move(null, 0);
+  const batch = batchOf(scene, 'ao-sweat');
+  const drawBatch = () => batch.onBeforeRender(null as never, scene, null as never, batch.geometry, batch.material as THREE.Material, null as never);
+  scene.updateMatrixWorld();
+  assert.deepEqual(hangingIn(scene, 'ao-sweat'), { count: 2, drawn: 0 });
+  drawBatch();
+  assert.deepEqual(hangingIn(scene, 'ao-sweat'), { count: 2, drawn: 2 });
+  scene.updateMatrixWorld();
+  assert.deepEqual(hangingIn(scene, 'ao-sweat'), { count: 2, drawn: 0 }, 'the next picture did not have them');
+  drops.forEach(d => d.remove());
 });
 
 test('one batch a scene, each thing where its bone is, never more than there is room for, and nothing left after the last', () => {

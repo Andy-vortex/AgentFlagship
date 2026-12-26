@@ -227,7 +227,7 @@ export type RustKernelBinaryResolution = { bin: string } | { error: string };
  * 找 Rust 内核二进制：
  * - 打包态：`<resourcesPath>/kernel/agentflagship-kernel[.exe]`，不看 AF_KERNEL_BIN。
  * - 开发态：`AF_KERNEL_BIN`（显式覆盖，相对路径按 cwd 解析；指定了却不存在就报错，不再往下找），
- *   否则 `<repoRoot>/target/release/agentflagship-kernel[.exe]`。
+ *   否则 `<repoRoot>/target/release/agentflagship-kernel[.exe]`（设了 CARGO_TARGET_DIR 就在那里面找，和 cargo 一致）。
  *   不回退到 `target/debug`，免得拿到旧版本而不自知。
  */
 export function resolveRustKernelBinary(input: {
@@ -254,7 +254,7 @@ export function resolveRustKernelBinary(input: {
     if (exists(bin)) return { bin };
     return { error: `${KERNEL_BIN_ENV} 指向的 Rust 内核不存在: ${bin}` };
   }
-  const bin = path.join(input.repoRoot, 'target', 'release', name);
+  const bin = path.join(path.resolve(input.repoRoot, (input.env ?? process.env).CARGO_TARGET_DIR || 'target'), 'release', name);
   if (exists(bin)) return { bin };
   return {
     error: `未找到 Rust 内核二进制: ${bin}。请先运行 cargo build --release -p agentflagship-kernel，或用 ${KERNEL_BIN_ENV} 指定路径。`,

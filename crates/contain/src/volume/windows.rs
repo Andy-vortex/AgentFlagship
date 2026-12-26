@@ -1,4 +1,5 @@
-//! `GetDiskFreeSpaceExW` for the space, `GetVolumeInformationByHandleW` for the type.
+//! `GetDiskFreeSpaceExW` for the space, `GetVolumeInformationByHandleW` for the type,
+//! `MoveFileExW` for the rename.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -8,7 +9,10 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, GetDiskFreeSpaceExW, GetVolumeInformationByHandleW};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, GetDiskFreeSpaceExW, GetVolumeInformationByHandleW, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
 
 use crate::windows::check;
 
@@ -68,6 +72,28 @@ fn type_name(dir: &Path) -> io::Result<String> {
 
 pub(super) fn query(dir: &Path) -> io::Result<(u64, String)> {
     Ok((space(dir)?.0, type_name(dir)?))
+}
+
+pub(super) const NO_SUCH_RENAME: [i32; 2] = [ERROR_INVALID_FUNCTION as i32, ERROR_NOT_SUPPORTED as i32];
+
+/// `path` for a Win32 call: the real folder it is in, for names beyond 260 characters, the name in it
+/// as given, and a final NUL.
+fn wide_entry(path: &Path) -> io::Result<Vec<u16>> {
+    let absolute = std::path::absolute(path)?;
+    let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let mut text = wide(parent)?;
+    text.pop();
+    text.extend(name.encode_wide());
+    text.push(0);
+    Ok(text)
+}
+
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (wide_entry(from)?, wide_entry(to)?);
+    // SAFETY: both texts end with a NUL and live past the call, which only reads them.
+    check(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) })
 }
 
 /// A network share is refused without the closing backslash; a local folder is not, so only this

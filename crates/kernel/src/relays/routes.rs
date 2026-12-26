@@ -37,9 +37,8 @@ fn trimmed(body: &Value, key: &str) -> Option<String> {
 
 /// `AGENTS_UPDATED` and `ROUTING_POLICY_UPDATED`; answers the agents and the pool.
 async fn announce_agents_and_routing(state: &Shared) -> ApiResult<(Vec<Value>, Value, Value)> {
-    let agents = state.agents(None).await?;
     let (policy, pool) = routing_state(state, None).await?;
-    state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store() }));
+    let agents = state.announce_agents(None).await?;
     state.hub.broadcast(&json!({ "type": "ROUTING_POLICY_UPDATED", "policy": policy, "pool": pool }));
     Ok((agents, policy, pool))
 }
@@ -148,10 +147,9 @@ async fn import(State(state): State<Shared>, headers: HeaderMap, body: Body) -> 
             state.db.call(move |conn| orchestrator::store::save_policy(conn, &patch)).await?;
         }
     }
-    let agents = state.agents(None).await?;
     let (policy, pool) = routing_state(&state, None).await?;
     state.hub.broadcast(&json!({ "type": "PROVIDERS_UPDATED", "providers": providers, "customAgents": custom_agents }));
-    state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store() }));
+    state.announce_agents(None).await?;
     state.hub.broadcast(&json!({ "type": "ROUTING_POLICY_UPDATED", "policy": policy, "pool": pool }));
     let snapshot = snapshot(&state, false).await?;
     ok(json!({ "provider": provider, "providers": providers, "routingPolicy": policy, "routingPool": pool, "snapshot": snapshot }))

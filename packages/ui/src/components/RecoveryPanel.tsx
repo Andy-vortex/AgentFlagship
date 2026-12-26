@@ -1,8 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { DeliveryBoard } from './DeliveryBoard';
 import { History, RefreshCw } from 'lucide-react';
 import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { focusOrPlace } from './disabledFocus';
+import { KernelGate, useKernelVersion } from './OtherKernel';
+import { Lineup, modelText, useEntryText } from './Lineup';
+import { oneClickPerBurst } from './oneClick';
 import { useMemberNames } from '../world/hooks';
 import { memberNameText, type MemberName } from '../world/model.ts';
 
@@ -22,12 +26,17 @@ const statusLabels = {
   reuse: '可复用', pending: '待执行', retry: '另开尝试', blocked: '需检查', waiting: '等待前置', running: '执行中',
 };
 const actionLabels = {
-  prepare:'准备依赖并仅重验', resume: '继续剩余任务', publish: '合入候选提交', end: '保留现场并结束',
+  prepare:'准备依赖并仅重验', resume: '继续剩余任务', publish: '合入候选提交', overwrite: '用成员的版本', end: '保留现场并结束',
   reassign: '改派成员', dismiss: '不采纳建议',
 };
 const confirmations = {
-  prepare:'确认离线准备并重验', resume: '确认继续', publish: '确认合入', end: '确认结束', reassign: '确认改派', dismiss: '确认不采纳',
+  prepare:'确认离线准备并重验', resume: '确认继续', publish: '确认合入', overwrite: '确认用成员的版本', end: '确认结束', reassign: '确认改派', dismiss: '确认不采纳',
 };
+/** A run on a local folder ends in the user's files, not in a Git branch. */
+function actionText(preview: RecoveryPreview, action: RecoveryAction, confirming = false): string {
+  if (action === 'publish' && preview.targetKind === 'localFolder') return confirming ? '确认写回' : '写回文件夹';
+  return (confirming ? confirmations : actionLabels)[action];
+}
 const button = 'ao-btn min-h-6 px-2 rounded-md text-ao-primary disabled:opacity-50 disabled:cursor-not-allowed';
 const primary = 'ao-btn-primary min-h-6 px-3 rounded-md disabled:opacity-50 disabled:cursor-not-allowed';
 
@@ -97,9 +106,10 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   const member = suggestion?.alternatives.find(a => a.id === agentId);
   const memberName = member ? nameOf(member.id) : null;
   const reviewOnly = tasks.every(t => t.status === 'reuse');
+  const entryText = useEntryText();
   return (
-    <section aria-label={confirmations[action]} className="rounded-lg bg-ao-subtle p-3 space-y-2">
-      <strong className="text-ao-primary">{actionLabels[action]} · {preview.goal}</strong>
+    <section aria-label={actionText(preview, action, true)} className="rounded-lg bg-ao-subtle p-3 space-y-2">
+      <strong className="text-ao-primary">{actionText(preview, action)} · {preview.goal}</strong>
       <div>工作区 <code>{preview.workspace}</code></div>
       {preview.expectedSha && <div>{preview.candidateBranch || '核对基线'} · <code>{preview.expectedSha}</code></div>}
       {action === 'prepare' && <p>在临时副本运行 npm ci --offline --ignore-scripts，再执行已授权的项目脚本并请求主控复核（可能计费）。副本不是沙箱。不会召回工作成员或自动合入。</p>}
@@ -108,30 +118,44 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
           <RelaySummary tasks={tasks} />
           <p>{reviewOnly ? '仅重新验收，保留已核对的交付。' : '按原授权继续。另开尝试会消耗剩余次数，模型调用可能计费。'}合入需要单独确认。</p>
           <ul className="space-y-1">
-            {tasks.map(t => (
-              <li key={t.id}>
-                {statusLabels[t.status]} · {t.id} {t.title} · {t.agentId ? who(t.agentId) : '成员待定'} · 剩余 {t.remaining} 次
-                {t.status === 'reuse' && t.sha && <code className="block select-text">{t.sha}</code>}
-              </li>
-            ))}
+            {tasks.map(t => {
+              const reused = t.status === 'reuse';
+              return (
+                <li key={t.id}>
+                  {statusLabels[t.status]} · {t.id} {t.title} · {t.agentId ? who(t.agentId) : '成员待定'} · 剩余 {t.remaining} 次
+                  {reused && t.sha && <code className="block select-text">{t.sha}</code>}
+                  {t.agreed && <p data-testid="lineup-changed" className="font-medium text-ao-primary">和你上次同意的不一样：原来{t.agreed.length ? `是 ${t.agreed.map(entryText).join('；')}` : '没有记下用谁、用什么模型'}。现在换成：</p>}
+                  {t.routes && reused && <p>验收要求返工时才会用到：</p>}
+                  {t.routes && <Lineup entries={t.routes} className="pl-4" />}
+                </li>
+              );
+            })}
           </ul>
         </>
       )}
-      {action === 'publish' && <p>仅将上述已验收的候选提交合入原目标分支。若目标已变化，将停止合入。</p>}
-      {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。</p>}
+      {action === 'publish' && preview.targetKind === 'localFolder' && <p>把成员改好的内容写进你的文件夹。你也改过的文件不会被覆盖，遇到就停下来告诉你；写回以后可以撤销。</p>}
+      {action === 'overwrite' && (
+        <>
+          <p>下面这些文件会换成成员的版本。你现在的版本会先存一份，撤销这次写回就能恢复。</p>
+          <ul className="max-h-36 overflow-auto select-text">{preview.writeBack?.conflicts?.map(c => <li key={c.path}>{c.path} · {c.text}</li>)}</ul>
+        </>
+      )}
+      {action === 'publish' && preview.targetKind !== 'localFolder' && <p>仅将上述已验收的候选提交合入原目标分支。若目标已变化，将停止合入。</p>}
+      {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。{preview.writeBack?.state === 'unfinished' && '写到一半的文件会先恢复原样。'}</p>}
       {action === 'reassign' && target && member && (
         <p>
           {target.id} · {target.title} 将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，剩余 {target.remaining} 次。
           {preview.phase === 'RUNNING' ? '确认后将按原授权立即继续调度。' : '改派后仍需另行确认续做。'}
         </p>
       )}
+      {action === 'reassign' && member && <Lineup entries={member.routes} />}
       {action === 'dismiss' && <p>忽略本次调整建议，原计划与成员分配不变。</p>}
       <div className="flex flex-wrap gap-2 justify-end">
         <button type="button" className={button} onClick={onCancel}>取消</button>
         <button type="button" className={primary}
           disabled={disabled || (action === 'reassign' && (!member || !target))}
           onClick={() => { onCancel(); void confirm(preview, action, agentId); }}>
-          {confirmations[action]}
+          {actionText(preview, action, true)}
         </button>
       </div>
     </section>
@@ -146,7 +170,8 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
   const connected = useOfficeStore(s => s.wsStatus === 'connected');
   const [decision, setDecision] = useState<Decision | null>(null);
   const [member, setMember] = useState('');
-  const disabled = loading || !!pending || !connected;
+  const version = useKernelVersion();
+  const disabled = loading || !!pending || !connected || version !== 'same';
   const nameOf = useMemberNames();
   const counts = Object.entries(statusLabels).flatMap(([status, label]) => {
     const count = tasks.filter(task => task.status === status).length;
@@ -167,7 +192,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
         </button>
       </header>
       {decision?.action !== 'resume' && <RelaySummary tasks={tasks} />}
-      {preview.reason !== suggestion?.reason && <p>{preview.reason}</p>}
+      {preview.reason !== suggestion?.reason && <p className="whitespace-pre-line">{preview.reason}</p>}
       <details>
         <summary className="cursor-pointer w-fit text-ao-primary">核对详情与文件 · {preview.runId} · 修订 {preview.revision}</summary>
         <div>工作区 <code className="select-text">{preview.workspace}</code></div>
@@ -183,7 +208,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
             <select aria-label="选择改派成员" value={member} onChange={event => { setMember(event.target.value); setDecision(null); }}
               disabled={disabled} className="mt-2 max-w-full min-h-6 bg-ao-surface border border-ao-hairline rounded-md p-1">
               <option value="">选择改派成员</option>
-              {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{alternativeLabel(a, nameOf(a.id))}</option>)}
+              {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{alternativeLabel(a, nameOf(a.id))}{a.routes[0] && ` · ${modelText(a.routes[0])}`}</option>)}
             </select>
           )}
         </section>
@@ -197,11 +222,12 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
             <button key={action} type="button" className={action === 'resume' || action === 'publish' ? primary : button}
               disabled={disabled || (action === 'resume' && !!member) || (action === 'reassign' && !suggestion?.alternatives.some(a => a.id === member))}
               onClick={() => setDecision({ preview, action, agentId: action === 'reassign' ? member : undefined })}>
-              {action === 'resume' && reviewOnly ? '仅重新验收' : actionLabels[action]}
+              {action === 'resume' && reviewOnly ? '仅重新验收' : actionText(preview, action)}
             </button>
           ))}
         </div>
       ) : <p>仅供查看</p>}
+      {connected && actions.length > 0 && <KernelGate version={version} />}
     </article>
   );
 }
@@ -210,13 +236,19 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
   const snapshots = useOfficeStore(s => s.recoveries);
   const error = useOfficeStore(s => s.recoveryError);
   const refresh = useOfficeStore(s => s.refreshRecoveries);
+  const askedAgain = useOfficeStore(s => s.recoveryAskedAgain);
+  const told = useRef<HTMLDivElement>(null);
+  // The button that was pressed is gone. Who went on to something else is left there.
+  useEffect(() => {
+    if (askedAgain && document.activeElement === document.body) focusOrPlace(told.current);
+  }, [askedAgain]);
   const items = snapshots.filter(item => !runId || runId === 'all' || item.runId === runId);
   const deliveries = useOfficeStore(s => s.deliveries).filter(d => !runId || runId === 'all' || d.runId === runId);
   if (!deliveries.length && !items.length && !error) return null;
   const content = (
-    <div className="space-y-2">
+    <div className="space-y-2" {...oneClickPerBurst}>
       {error && (
-        <div role="alert" className="bg-ao-surface rounded-md p-2 text-ao-body text-ao-primary break-words">
+        <div ref={told} role="alert" data-focus-place className="bg-ao-surface rounded-md p-2 text-ao-body text-ao-primary break-words">
           恢复核对提示 · {error} <button className={button} type="button" onClick={() => void refresh()}>重新核对</button>
         </div>
       )}

@@ -1,27 +1,31 @@
 //! Routes of approval, dispatch, worker intervention, recovery and delivery (server.ts).
 
+use std::collections::HashMap;
+
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
-use crate::orchestrator::{approve, control, delivery, recovery, recovery_ops, teams};
+use crate::orchestrator::{approve, control, delivery, recovery, recovery_ops, say, shown, teams};
 use crate::repo;
-use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body};
+use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body, to_the_end};
 
 pub fn routes(router: Router<Shared>) -> Router<Shared> {
     router
         .route("/api/sessions/{id}/plan/approve", post(approve_plan))
+        .route("/api/sessions/{id}/plan/{plan_id}/card", get(plan_card))
         .route("/api/sessions/{id}/plan/{plan_id}/teams", get(team_catalog).post(team_preview))
         .route("/api/sessions/{id}/plan/{plan_id}/dispatch-preview", get(dispatch_preview))
         .route("/api/threads/{id}/intervene", post(intervene))
         .route("/api/sessions/{id}/recoveries", get(recoveries))
         .route("/api/sessions/{id}/recoveries/{run_id}", post(confirm_recovery))
         .route("/api/sessions/{id}/deliveries/{run_id}/check", post(check_delivery))
+        .route("/api/sessions/{id}/deliveries/{run_id}/undo", post(undo_write_back))
         .route("/api/sessions/{id}/project-insights", get(project_insights))
         .route("/api/deliveries/pending", get(pending_deliveries))
 }
@@ -66,17 +70,6 @@ fn in_workspace(run: &Value, workspace: &Value) -> bool {
     key == workspace
 }
 
-/// Runs work that changes a run to its end even when the client goes away: axum drops the handler of a
-/// closed connection wherever it waits, which left an approved run without workers (and a local folder
-/// project taken until the kernel was started again).
-async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> ApiResult<T> {
-    match tokio::spawn(work).await {
-        Ok(done) => Ok(done),
-        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-        Err(_) => Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "内核正在关闭", None)),
-    }
-}
-
 pub(crate) async fn approve_plan(
     State(state): State<Shared>,
     Path(id): Path<String>,
@@ -87,8 +80,27 @@ pub(crate) async fn approve_plan(
     if !body["planId"].as_str().is_some_and(|p| !p.is_empty()) {
         return Err(ApiError::bad_request("缺少 planId", "INVALID_PLAN_REQUEST"));
     }
-    to_the_end(async move { approve::approve(&state, &id, &body).await }).await?.map_err(|m| ApiError::not_found(m, None))?;
+    to_the_end(async move { approve::approve(&state, &id, &body).await }).await?.map_err(|refused| match refused.code {
+        Some(code) => ApiError::conflict(refused.message, Some(code)),
+        None => ApiError::not_found(refused.message, None),
+    })?;
     ok(json!({"ok": true}))
+}
+
+/// What a plan card has to tell beside the plan, with the digest its approval brings back.
+async fn plan_card(
+    State(state): State<Shared>,
+    Path((id, plan_id)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let chosen = query.get("chosen").map_or(Ok(Value::Null), |text| serde_json::from_str::<Value>(text));
+    let Ok(chosen) = chosen else {
+        return with_no_store(ApiError::bad_request("卡片上的选择不是有效的 JSON", "INVALID_PLAN_REQUEST"));
+    };
+    match shown::plan_card(&state, &id, &plan_id, query.get("messageId").map(String::as_str), &chosen).await {
+        Ok(card) => stored(card),
+        Err(e) => with_no_store(e),
+    }
 }
 
 async fn team_catalog(State(state): State<Shared>, Path((id, plan_id)): Path<(String, String)>) -> Response {
@@ -127,14 +139,33 @@ async fn dispatch_preview(State(state): State<Shared>, Path((id, plan_id)): Path
 }
 
 async fn intervene(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    // Before the body is read: the sender has been waiting since then.
+    let received = tokio::time::Instant::now();
     let body = body_json(&headers, body).await?;
     let Some(action) = body["action"].as_str().filter(|a| !a.is_empty()) else {
         return Err(ApiError::bad_request("缺少干预动作 action", "INVALID_INTERVENE"));
     };
     let (action, input) = (action.to_string(), body["input"].as_str().map(str::to_string));
-    let thread = to_the_end(async move { control::intervene(&state, &id, &action, input.as_deref()).await })
-        .await?
-        .map_err(|m| ApiError::not_found(m, None))?;
+    if let ("input", Some(text)) = (action.as_str(), &input) {
+        let named = |name: &str| match &body[name] {
+            Value::Null => Ok(None),
+            Value::String(value) => Ok(Some(value.clone())),
+            _ => Err(ApiError::bad_request(format!("{name} 必须是字符串"), "INVALID_INTERVENE")),
+        };
+        let (line_id, run) = (named("inputId")?, named("memberRun")?);
+        let text = text.clone();
+        let said = to_the_end(async move {
+            say::say(&state, &id, say::Line { text: &text, id: line_id.as_deref(), run: run.as_deref(), received }).await
+        })
+        .await??;
+        // With the member's process, which is all the kernel knows; not "read" and not "done".
+        let mut answer = json!({"ok": true, "thread": said.thread, "delivery": "handed-over", "memberRun": said.run});
+        if said.repeated {
+            answer["repeated"] = json!(true);
+        }
+        return ok(answer);
+    }
+    let thread = to_the_end(async move { control::intervene(&state, &id, &action, input.as_deref()).await }).await??;
     ok(json!({"ok": true, "thread": thread}))
 }
 
@@ -188,6 +219,18 @@ async fn check_delivery(
     ok(to_the_end(async move { recovery_ops::check_delivery(&state, &id, &run_id, &input).await }).await?.map_err(conflict)?)
 }
 
+/// Takes a write-back into a local folder back out. The user's click only: nothing in the kernel calls it.
+async fn undo_write_back(
+    State(state): State<Shared>,
+    Path((id, run_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let input = body_json(&headers, body).await?;
+    let conflict = |m: String| ApiError::conflict(m, Some("WRITEBACK_UNDO_FAILED"));
+    ok(to_the_end(async move { recovery_ops::undo_write_back(&state, &id, &run_id, &input).await }).await?.map_err(conflict)?)
+}
+
 async fn project_insights(State(state): State<Shared>, Path(id): Path<String>) -> Response {
     let read = async {
         let session = session_or_404(&state, &id).await?;
@@ -211,20 +254,6 @@ async fn pending_deliveries(State(state): State<Shared>) -> ApiResult<Response> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn work_goes_on_after_its_caller_went_away() {
-        let (go, wait) = tokio::sync::oneshot::channel::<()>();
-        let (tell, told) = tokio::sync::oneshot::channel();
-        let work = async move {
-            wait.await.unwrap();
-            tell.send("done").unwrap();
-        };
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), to_the_end(work)).await.is_err());
-        go.send(()).unwrap();
-        assert_eq!(told.await, Ok("done"));
-        assert!(matches!(to_the_end(async { 7 }).await, Ok(7)));
-    }
 
     #[test]
     fn a_malformed_or_falsy_recovery_body_is_a_missing_request() {

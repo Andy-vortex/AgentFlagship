@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::skill_use;
-use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, parse_json, read_body};
+use crate::org::effective::Applied;
+use crate::org::supervise;
+use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, parse_json, read_body, to_the_end};
 use crate::{history, logging, repo, uploads, util};
 
 mod memories;
@@ -27,6 +29,7 @@ pub fn api(router: Router<Shared>) -> Router<Shared> {
         crate::provider_routes::routes(crate::settings_routes::routes(router)),
     ))));
     let router = crate::org::routes::routes(crate::local::routes::routes(crate::world::routes::routes(router)));
+    let router = crate::schedule::routes::routes(router);
     crate::run_routes::routes(crate::plan_routes::routes(crate::consent::routes(router)))
         .route("/api/health", get(health))
         .route("/api/bootstrap", get(bootstrap))
@@ -102,14 +105,16 @@ async fn bootstrap(State(state): State<Shared>, Query(query): Q) -> ApiResult<Re
                 path,
                 crate::orchestrator::store::read_policy(conn)?,
                 repo::routing_providers(conn, &secrets)?,
+                Applied::now(conn).ok(),
             ))
         })
         .await?;
-    let (summary, mut detail, sessions, providers, custom_agents, memories, path, policy, routing_providers) = data;
+    let (summary, mut detail, sessions, providers, custom_agents, memories, path, policy, routing_providers, org) = data;
     crate::orchestrator::exit_confirm::overlay_session(&state, &mut detail);
     let supervisor = summary["supervisorAgentId"].as_str().unwrap_or_default().to_string();
     let agents = state.agents(Some(supervisor.clone())).await?;
-    let pool = crate::orchestrator::routing::pool(&supervisor, &agents, &routing_providers, &policy);
+    let may_plan = supervise::planners(org.as_ref(), &agents, &supervisor);
+    let pool = crate::orchestrator::routing::pool(&supervisor, &agents, &routing_providers, &policy, &may_plan);
     let worker = state.clone();
     let skills = tokio::task::spawn_blocking(move || worker.skills.list_json()).await.map_err(|e| ApiError::internal(e.to_string()))?;
     ok(json!({
@@ -137,10 +142,8 @@ async fn scan_agents(State(state): State<Shared>) -> ApiResult<Response> {
     *state.cli_store.write().unwrap_or_else(|p| p.into_inner()) = store;
     crate::quota::refresh_all(&state).await?;
     tokio::spawn(crate::relays::rescan(state.clone()));
-    let agents = state.agents(None).await?;
-    let cli_store = state.cli_store();
-    state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": cli_store }));
-    ok(json!({ "agents": agents, "cliStore": cli_store }))
+    let agents = state.announce_agents(None).await?;
+    ok(json!({ "agents": agents, "cliStore": state.cli_store() }))
 }
 
 async fn cli_store(State(state): State<Shared>) -> ApiResult<Response> {
@@ -181,6 +184,7 @@ async fn create_session(State(state): State<Shared>, Query(query): Q, headers: H
     let windowed = query.get("timeline").is_some_and(|t| t == "1");
     let workspace = state.workspace.clone();
     let first = state.first_installed_cli.clone();
+    let members = supervise::members(&state).await?;
     let (summary, mut detail) = state
         .db
         .call(move |conn| {
@@ -190,6 +194,7 @@ async fn create_session(State(state): State<Shared>, Query(query): Q, headers: H
                 supervisor_agent_id: request.supervisor_agent_id,
                 require_plan_approval: request.require_plan_approval,
             };
+            supervise::permitted(&Applied::now(conn)?, &members, &input.supervisor(&first))?;
             let summary = repo::create_session(conn, input, &workspace, &first)?;
             let id = summary["id"].as_str().unwrap_or_default().to_string();
             let cursor = repo::Cursor::default();
@@ -236,6 +241,7 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
     let request: UpdateSessionRequest = parse_json(&bytes, "会话参数无效", "INVALID_SESSION")?;
     let title = request.title.as_deref().map(checked_title).transpose()?;
     let supervisor_changed = request.supervisor_agent_id.is_some();
+    let members = if supervisor_changed { supervise::members(&state).await? } else { Vec::new() };
     let updated = state
         .db
         .call(move |conn| {
@@ -244,6 +250,14 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
                 if current.as_ref().and_then(|s| s["workspacePath"].as_str()) != Some(path.as_str()) {
                     return Err(ApiError::conflict("不可移动原会话，请打开另一个项目或新建会话", None));
                 }
+            }
+            // Only a change of supervisor is asked about (P1): one who may not lead any more does not keep
+            // the user from renaming the session.
+            if let Some(new) = &request.supervisor_agent_id
+                && let Some(session) = repo::get_session(conn, &id)?
+                && supervise::is_another(&members, session["supervisorAgentId"].as_str().unwrap_or_default(), new)
+            {
+                supervise::permitted(&Applied::now(conn)?, &members, new)?;
             }
             let patch = repo::SessionPatch {
                 title,
@@ -257,8 +271,7 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
         .ok_or_else(ApiError::session_not_found)?;
     state.hub.broadcast(&json!({ "type": "SESSION_UPDATED", "session": updated }));
     if supervisor_changed {
-        let agents = state.agents(updated["supervisorAgentId"].as_str().map(str::to_string)).await?;
-        state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store() }));
+        state.announce_agents_of(updated["id"].as_str().unwrap_or_default()).await?;
     }
     ok(json!({ "session": updated }))
 }
@@ -354,6 +367,7 @@ struct SendMessageRequest {
     target_agent_id: Option<String>,
     thinking_mode: Option<String>,
     disable_prerequisites: Option<bool>,
+    shown: Option<String>,
 }
 
 /// `handleUserMessage`: stores the user's message, announces it and plans it in the background
@@ -361,9 +375,13 @@ struct SendMessageRequest {
 async fn send_message(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
     let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
     let request: SendMessageRequest = parse_json(&bytes, "消息内容不能为空", "INVALID_MESSAGE")?;
-    let Some(content) = request.content.filter(|c| !c.trim().is_empty()) else {
+    let Some(content) = request.content.clone().filter(|c| !c.trim().is_empty()) else {
         return Err(ApiError::bad_request("消息内容不能为空", "INVALID_MESSAGE"));
     };
+    to_the_end(take_message(state, id, request, content)).await?
+}
+
+async fn take_message(state: Shared, id: String, request: SendMessageRequest, content: String) -> ApiResult<Response> {
     let session = session_or_404(&state, &id, Some("SESSION_NOT_FOUND")).await?;
     let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
     if let Some(name) = skill_use::requested_name(request.skill_name.as_deref(), &content) {
@@ -392,6 +410,8 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
         target_agent_id: request.target_agent_id.clone(),
         thinking_mode: request.thinking_mode.clone(),
         disable_prerequisites: request.disable_prerequisites.unwrap_or(false),
+        shown: request.shown.clone(),
+        scheduled: false,
     };
     let skill_used = parsed.explicit_skill_name.clone();
     let (message, attachments) = state
@@ -412,13 +432,28 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
                     content,
                     attachments: attachments.clone(),
                     skill_used,
+                    source: None,
                 },
             )?;
             Ok((message, attachments))
         })
         .await?;
+    begin_turn(&state, session_id, directive, attachments, &message, !parsed.plan_only && !parsed.confirm_plan);
+    Ok(json_response(StatusCode::CREATED, json!({ "message": message })))
+}
+
+/// Announces a stored user message and plans it in the background: the one way in for a message the
+/// user typed and for one a scheduled task says for them (`schedule::tick`).
+pub(crate) fn begin_turn(
+    state: &Shared,
+    session_id: String,
+    directive: crate::orchestrator::plans::UserRequest,
+    attachments: Vec<Value>,
+    message: &Value,
+    refresh_summary: bool,
+) {
     state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
-    if !parsed.plan_only && !parsed.confirm_plan {
+    if refresh_summary {
         // `maybeRefreshSessionRollingSummary`: a background checkpoint refresh.
         let (state, sid) = (state.clone(), session_id.clone());
         tokio::spawn(async move {
@@ -427,7 +462,6 @@ async fn send_message(State(state): State<Shared>, Path(id): Path<String>, heade
     }
     let message_id = message["id"].as_str().unwrap_or_default().to_string();
     crate::orchestrator::plans::spawn_directive(state.clone(), session_id, directive, attachments, message_id);
-    Ok(json_response(StatusCode::CREATED, json!({ "message": message })))
 }
 
 /// `Number(text ?? fallback)` of a query parameter: an absent parameter is the fallback, an
@@ -545,45 +579,174 @@ async fn enabled_skills(State(state): State<Shared>, Path(id): Path<String>) -> 
 
 /// A forced compaction (`compactSessionHistory({ force: true })`).
 async fn compact(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
+    to_the_end(forced_compaction(state, id)).await?
+}
+
+async fn forced_compaction(state: Shared, id: String) -> ApiResult<Response> {
     session_or_404(&state, &id, Some("SESSION_NOT_FOUND")).await?;
     ok(crate::orchestrator::compact::compact_session(&state, &id, true).await.to_json())
 }
 
-/// `stopAll`: cancels the session's runs and stops their workers, then records the event, resets
-/// the plan status and announces both.
+/// `stopAll`: cancels the session's planning and runs and stops their workers. The event and the plan
+/// status are stored and announced by `late::stop`, now or as soon as the database takes them; the answer
+/// says which of the two.
 async fn stop_all(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
-    state.orchestrator.cancel_planner(&id);
-    crate::orchestrator::control::stop_session(&state, &id).await;
-    let stopped = state
-        .db
-        .call(move |conn| {
-            if repo::get_session(conn, &id)?.is_none() {
-                return Ok(None);
-            }
-            let message = repo::add_message(
-                conn,
-                repo::NewMessage {
-                    session_id: id.clone(),
-                    sender_id: "system".into(),
-                    sender_name: Some("系统".into()),
-                    kind: "SYSTEM_EVENT",
-                    content: "已紧急终止当前会话全部活跃执行线程。".into(),
-                    attachments: Vec::new(),
-                    skill_used: None,
-                },
-            )?;
-            let session = repo::set_plan_status(conn, &id, "IDLE")?;
-            Ok(Some((message, session)))
-        })
-        .await?;
-    if let Some((message, session)) = stopped {
-        state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
-        let supervisor = session.as_ref().and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string));
-        if let Some(session) = session {
-            state.hub.broadcast(&json!({ "type": "SESSION_UPDATED", "session": session }));
-        }
-        let agents = state.agents(supervisor).await?;
-        state.hub.broadcast(&json!({ "type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store() }));
+    to_the_end(stop_session(state, id)).await?
+}
+
+async fn stop_session(state: Shared, id: String) -> ApiResult<Response> {
+    let halted = crate::orchestrator::control::stop_session(&state, &id).await?;
+    if let Some(told) = halted.told() {
+        return Err(ApiError::conflict(told, Some("ALREADY_MERGED")));
     }
-    ok(json!({ "ok": true }))
+    if halted.stored {
+        return ok(json!({ "ok": true }));
+    }
+    // Said now and not stored: what is stored later says that it was stopped.
+    let told =
+        "正在停止：成员已经叫停，不会再往下做，也不会合入。数据库现在写不进去，多半是正被别的程序占着；等它空出来，这里会补上停止的记录。";
+    let message = repo::message_value(repo::NewMessage {
+        session_id: id,
+        sender_id: "system".into(),
+        sender_name: Some("系统".into()),
+        kind: "SYSTEM_EVENT",
+        content: told.into(),
+        attachments: Vec::new(),
+        skill_used: None,
+        source: None,
+    });
+    state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
+    ok(json!({ "ok": true, "stopping": true, "message": told }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// Polls `handler` once while the database stands still, drops it as axum does when the client goes
+    /// away, and lets the database go on.
+    async fn client_gone(state: &Shared, handler: impl Future<Output = ApiResult<Response>>) {
+        let (go, wait) = mpsc::channel::<()>();
+        let (standing, stands) = tokio::sync::oneshot::channel();
+        let blocked = state.clone();
+        let blocker = tokio::spawn(async move {
+            blocked
+                .db
+                .call(move |_| {
+                    let _ = standing.send(());
+                    let _ = wait.recv();
+                    Ok(())
+                })
+                .await
+        });
+        stands.await.unwrap();
+        {
+            let mut handler = std::pin::pin!(handler);
+            let once = std::future::poll_fn(|cx| std::task::Poll::Ready(handler.as_mut().poll(cx).is_pending()));
+            assert!(once.await);
+        }
+        go.send(()).unwrap();
+        blocker.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_and_a_stop_go_through_after_their_window_closed() {
+        let (_data, state) = crate::orchestrator::exit_confirm::test_state("routes-client-gone");
+        let session = state
+            .db
+            .call(|conn| {
+                let new = repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None };
+                repo::create_session(conn, new, "/work", "claude")
+            })
+            .await
+            .unwrap();
+        let id = session["id"].as_str().unwrap().to_string();
+        let mut events = state.hub.tap_for_test();
+        let mut told = async |text: &str| {
+            let wait = async {
+                while let Some(event) = events.recv().await {
+                    if event["type"] == "MESSAGE_ADDED" && event["message"]["content"].as_str().is_some_and(|c| c.contains(text)) {
+                        return true;
+                    }
+                }
+                false
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(30), wait).await.unwrap_or(false)
+        };
+        client_gone(&state, stop_all(State(state.clone()), Path(id.clone()))).await;
+        assert!(told("已紧急终止").await, "the stop ended halfway");
+        let body = Body::from(json!({ "content": "窗口关了也要记下" }).to_string());
+        client_gone(&state, send_message(State(state.clone()), Path(id.clone()), HeaderMap::new(), body)).await;
+        assert!(told("窗口关了也要记下").await, "the message was lost");
+        state.orchestrator.cancel_planner(&id);
+    }
+
+    /// The database is busy: the click counts, the answer says what is still missing, and it is stored later.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_never_fails_for_a_busy_database() {
+        let (data, state) = crate::orchestrator::exit_confirm::test_state("routes-stop-busy");
+        let start = |conn: &mut rusqlite::Connection| {
+            conn.busy_timeout(std::time::Duration::ZERO)?;
+            let new = repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None };
+            let id = repo::create_session(conn, new, "/work", "claude")?["id"].as_str().unwrap().to_string();
+            conn.execute("UPDATE sessions SET plan_status = 'PLANNING' WHERE id = ?", [&id])?;
+            Ok(id)
+        };
+        let id = state.db.call(start).await.unwrap();
+        let read = async || {
+            let sid = id.clone();
+            state.db.call(move |conn| Ok((repo::list_messages(conn, &sid)?, repo::get_session(conn, &sid)?.unwrap()))).await.unwrap()
+        };
+        let mut events = state.hub.tap_for_test();
+        let other = crate::db::open_database(&data).unwrap().conn;
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let answer = stop_all(State(state.clone()), Path(id.clone())).await.unwrap_or_else(|e| panic!("{}: {}", e.status, e.message));
+        let status = answer.status();
+        let body: Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!((status.as_u16(), &body["ok"], &body["stopping"]), (200, &json!(true), &json!(true)));
+        assert!(body["message"].as_str().unwrap().starts_with("正在停止"), "{body}");
+        let mut said = vec![];
+        while let Ok(event) = events.try_recv() {
+            said.push(event["message"]["content"].clone());
+        }
+        assert_eq!(said, [body["message"].clone()], "the window is told the same, and nothing that is not so yet");
+        assert_eq!((read().await.0.len(), &read().await.1["planStatus"]), (0, &json!("PLANNING")));
+        other.execute_batch("COMMIT").unwrap();
+        let stored = async {
+            while events.recv().await.unwrap()["message"]["content"] != "已紧急终止当前会话全部活跃执行线程。" {}
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), stored).await.expect("the stop is not stored");
+        let (all, session) = read().await;
+        assert_eq!((all.len(), &session["planStatus"]), (1, &json!("IDLE")), "{all:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_compaction_goes_through_after_its_window_closed() {
+        let (_data, state) = crate::orchestrator::exit_confirm::test_state("routes-compact-gone");
+        let id = state
+            .db
+            .call(|conn| {
+                let new = repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None };
+                let id = repo::create_session(conn, new, "/work", "nobody")?["id"].as_str().unwrap().to_string();
+                for n in 0..4 {
+                    crate::orchestrator::store::add_message(conn, &id, ("user", "指挥官"), "USER_TEXT", &format!("第 {n} 个要求"))?;
+                }
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        client_gone(&state, compact(State(state.clone()), Path(id.clone()))).await;
+        let kept = async {
+            loop {
+                let sid = id.clone();
+                let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
+                if session["rollingSummary"].as_str().is_some_and(|text| text.contains("个要求")) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), kept).await.expect("the compaction ended halfway");
+    }
 }

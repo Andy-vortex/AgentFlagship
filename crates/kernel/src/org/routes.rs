@@ -1,19 +1,23 @@
-//! `GET /api/org`, `PUT /api/org` and `GET /api/org/presets` (packages/shared/src/org.ts). The
-//! answers and `ORG_UPDATED` carry the whole organization.
+//! `GET /api/org`, `PUT /api/org`, `GET /api/org/presets`, and the export file: `GET
+//! /api/org/export`, `POST /api/org/check` and `POST /api/org/import` (packages/shared/src/org.ts).
+//! The answers and `ORG_UPDATED` carry the whole organization.
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use rusqlite::Connection;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::diagnose::{self, Agent, Supervised};
 use super::model::{self, Draft, Problem};
+use super::pay;
 use super::store::{self, Org, OrgError, Times};
+use super::transfer;
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::batch_review;
 use crate::repo;
@@ -30,7 +34,12 @@ pub const ENFORCEABLE: bool = false;
 const PRESETS: &str = include_str!("../../assets/org-presets.json");
 
 pub fn routes(router: Router<Shared>) -> Router<Shared> {
-    router.route("/api/org", get(read).put(write)).route("/api/org/presets", get(presets))
+    router
+        .route("/api/org", get(read).put(write))
+        .route("/api/org/presets", get(presets))
+        .route("/api/org/export", get(export))
+        .route("/api/org/check", post(check))
+        .route("/api/org/import", post(import))
 }
 
 /// `GET /api/org` → `OrgSnapshot`.
@@ -71,14 +80,20 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
         .db
         .call(move |conn| {
             let sessions = supervised(conn)?;
-            let Request { revision, acknowledge, draft } = request;
+            let Request { revision, acknowledge, pay_changes, draft } = request;
             let allow = |old: &Draft, new: &Draft| {
-                may_enforce(old, new, &acknowledge, enforceable, |draft| diagnose::diagnose(draft, &agents, &sessions))
+                may_enforce(old, new, &acknowledge, enforceable, |draft| diagnose::diagnose(draft, &agents, &sessions))?;
+                pay::confirmed(old, new, &pay_changes).map_err(OrgError::PayNotConfirmed)
             };
             Ok(store::replace(conn, revision, draft, allow)
                 .map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
         })
         .await?;
+    answer(outcome)
+}
+
+/// The status and body for what `store::replace` did, and the event after a real change.
+fn answer(outcome: Result<(Value, bool), OrgError>) -> ApiResult<(StatusCode, Value, Option<Value>)> {
     match outcome {
         Ok((org, changed)) => {
             let event = changed.then(|| json!({ "type": "ORG_UPDATED", "org": org }));
@@ -89,8 +104,129 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
         Err(OrgError::NotReady { message, diagnostics }) => {
             Ok((StatusCode::CONFLICT, json!({ "error": message, "code": "ORG_NOT_READY", "diagnostics": diagnostics }), None))
         }
+        Err(OrgError::PayNotConfirmed(differences)) => {
+            let message = "有职位的工资系数会变，但没有逐行确认，或者确认时看到的不是现在的数，没有保存";
+            Ok((StatusCode::CONFLICT, json!({ "error": message, "code": "ORG_PAY_NOT_CONFIRMED", "payDifferences": differences }), None))
+        }
         Err(OrgError::Sql(error)) => Err(error.into()),
     }
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    members: Option<String>,
+}
+
+/// `GET /api/org/export` → `OrgExportDocument`; `?members=false` leaves the assignments out.
+async fn export(State(state): State<Shared>, Query(query): Query<ExportQuery>) -> ApiResult<Response> {
+    let members = match query.members.as_deref() {
+        None | Some("true") => true,
+        Some("false") => false,
+        Some(_) => return Err(ApiError::bad_request("members 应是 true 或 false", "INVALID_ORG")),
+    };
+    let document = state.db.call(move |conn| Ok(transfer::export(&store::load(conn)?.draft, members))).await?;
+    Ok(json_response(StatusCode::OK, document))
+}
+
+/// A request that carries an export file as text: at worst every byte of it is escaped to two. The
+/// rest is for the rows of `acceptPay`, one for every position and member at most.
+const FILE_BODY_LIMIT: usize = 2 * model::EXPORT_BYTES + 256 * 1024;
+
+/// `POST /api/org/check` (`OrgCheckRequest`) → `OrgCheckResponse`. Stores and sends nothing.
+async fn check(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let bytes = read_body(&headers, body, FILE_BODY_LIMIT).await?;
+    let (status, answer) = preview(&state, &bytes).await?;
+    Ok(json_response(status, answer))
+}
+
+/// `POST /api/org/import` (`OrgImportRequest`) → `OrgSnapshot`, `ORG_UPDATED` after a real change.
+async fn import(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let bytes = read_body(&headers, body, FILE_BODY_LIMIT).await?;
+    let (status, answer, event) = bring_in(&state, &bytes, ENFORCEABLE).await?;
+    if let Some(event) = event {
+        state.hub.broadcast(&event);
+    }
+    Ok(json_response(status, answer))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckRequest {
+    file: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ImportRequest {
+    /// The one the check answered with: what the user saw is what is stored.
+    revision: i64,
+    file: String,
+    /// The rows whose salary multiplier may change (`pay::Row`); every other one keeps its own.
+    #[serde(default)]
+    accept_pay: Vec<Value>,
+}
+
+/// The body as an object; serde alone would also take a list.
+fn object<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Problem> {
+    let object = bytes.trim_ascii_start().starts_with(b"{");
+    parse_json(bytes, "导入参数无效", "INVALID_ORG").ok().filter(|_| object).ok_or_else(|| shape(""))
+}
+
+/// The first step of an import: what the file would change, and the findings afterwards.
+pub(super) async fn preview(state: &Shared, bytes: &[u8]) -> ApiResult<(StatusCode, Value)> {
+    let document = match object(bytes).and_then(|CheckRequest { file }| transfer::read(&file)) {
+        Ok(document) => document,
+        Err(problem) => return Ok(refused(problem)),
+    };
+    let agents = agents(state).await?;
+    let found = state
+        .db
+        .call(move |conn| {
+            let org = store::load(conn)?;
+            let sessions = supervised(conn)?;
+            Ok(document.draft(&org.draft).map(|draft| {
+                let pay = pay::rows(&org.draft, &draft);
+                json!({
+                    "revision": org.revision,
+                    "changes": pay::take_out(transfer::changes(&org.draft, &draft), &pay),
+                    "pay": pay.into_iter().map(|change| change.json).collect::<Vec<_>>(),
+                    "diagnostics": diagnose::diagnose(&draft, &agents, &sessions),
+                })
+            }))
+        })
+        .await?;
+    Ok(found.map_or_else(refused, |answer| (StatusCode::OK, answer)))
+}
+
+/// The second step, after the user has seen the first: replaces the organization the check compared
+/// with, and nothing newer. `enforced` is off afterwards, whatever it was (ruling Q8), and a salary
+/// multiplier changes only in the rows the request accepts.
+pub(super) async fn bring_in(state: &Shared, bytes: &[u8], enforceable: bool) -> ApiResult<(StatusCode, Value, Option<Value>)> {
+    let read = |ImportRequest { revision, file, accept_pay }| -> Result<_, Problem> {
+        let document = transfer::read(&file)?;
+        Ok((revision, document, transfer::list::<pay::Row>(Some(accept_pay.into()), "acceptPay")?))
+    };
+    let (revision, document, accepted) = match object(bytes).and_then(read) {
+        Ok(read) => read,
+        Err(problem) => return Ok(invalid(problem)),
+    };
+    let agents = agents(state).await?;
+    let outcome = state
+        .db
+        .call(move |conn| {
+            let sessions = supervised(conn)?;
+            // `Document::draft` leaves `enforced` off, so there is nothing to allow.
+            let next = |old: &Draft| document.draft(old).and_then(|file| pay::settle(old, file, &accepted)).map_err(OrgError::Invalid);
+            Ok(store::replace_with(conn, revision, next).map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
+        })
+        .await?;
+    answer(outcome)
+}
+
+/// 400 `INVALID_ORG` of a request that has no event.
+fn refused(problem: Problem) -> (StatusCode, Value) {
+    let (status, answer, _) = invalid(problem);
+    (status, answer)
 }
 
 /// 400 `INVALID_ORG` with the refused field (`""` for the request as a whole).
@@ -102,6 +238,8 @@ struct Request {
     revision: i64,
     /// Codes of findings the user has seen and accepts.
     acknowledge: Vec<String>,
+    /// The stored positions whose salary multiplier the user agreed to change.
+    pay_changes: Vec<pay::Confirmation>,
     draft: Draft,
 }
 
@@ -119,7 +257,7 @@ fn list<T: DeserializeOwned>(value: Option<Value>, path: &str) -> Result<Vec<T>,
 }
 
 /// `PutOrgRequest`, taken apart so that a refusal names the part that is wrong. Nothing in it is
-/// optional but `acknowledge`, and nothing else may be in it.
+/// optional but `acknowledge` and `payChanges`, and nothing else may be in it.
 fn parse(request: Value) -> Result<Request, Problem> {
     let mut fields: Map<String, Value> = part(Some(request), "")?;
     let mut take = |name: &str| fields.remove(name);
@@ -131,6 +269,14 @@ fn parse(request: Value) -> Result<Request, Problem> {
     if let Some(i) = acknowledge.iter().position(|code| !diagnose::SEVERITY.iter().any(|(known, _)| known == code)) {
         return Err(Problem { path: format!("acknowledge[{i}]"), message: "没有这项体检".into() });
     }
+    let pay_changes = match take("payChanges") {
+        None => Vec::new(),
+        Some(rows) => list::<pay::Confirmation>(Some(rows), "payChanges")?,
+    };
+    let twice = |i: &usize| pay_changes[..*i].iter().any(|row| row.position_id == pay_changes[*i].position_id);
+    if let Some(i) = (0..pay_changes.len()).find(twice) {
+        return Err(Problem { path: format!("payChanges[{i}]"), message: "同一个职位的工资系数写了两遍".into() });
+    }
     let draft = Draft {
         enforced: part(take("enforced"), "enforced")?,
         rules: part(take("rules"), "rules")?,
@@ -138,7 +284,7 @@ fn parse(request: Value) -> Result<Request, Problem> {
         departments: list(take("departments"), "departments")?,
         members: list(take("members"), "members")?,
     };
-    if fields.is_empty() { Ok(Request { revision, acknowledge, draft }) } else { Err(shape("")) }
+    if fields.is_empty() { Ok(Request { revision, acknowledge, pay_changes, draft }) } else { Err(shape("")) }
 }
 
 /// Ruling Q4: `enforced` goes on only by itself (so no template or import brings it along), only
@@ -241,6 +387,7 @@ fn snapshot(org: &Org, agents: &[Agent], sessions: &[Supervised], enforceable: b
         .map(|p| {
             let mut value = timed(p, &org.position_times[&p.id]);
             value["isPreset"] = json!(model::is_preset(&p.id));
+            value["badgeShape"] = json!(org.badge_shapes[&p.id]);
             value
         })
         .collect();
@@ -255,6 +402,7 @@ fn snapshot(org: &Org, agents: &[Agent], sessions: &[Supervised], enforceable: b
             value["positionName"] = json!(position.map(|p| &p.name));
             value["rank"] = json!(position.map(|p| p.rank));
             value["badge"] = json!(position.map(|p| &p.badge));
+            value["badgeShape"] = json!(position.map(|p| org.badge_shapes[&p.id]));
             value["departmentName"] = json!(department.map(|d| &d.name));
             value["known"] = json!(agents.iter().any(|a| a.id == m.agent_id));
             value

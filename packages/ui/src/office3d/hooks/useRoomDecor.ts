@@ -9,13 +9,14 @@ import { decorChoiceOf } from '../logic/itemPreview.ts';
 
 export interface DecorPreview { slot: DecorSlot; assetKey: string }
 
-let preview: DecorPreview | null = null;
+let preview: readonly DecorPreview[] = [];
 const listeners = new Set<() => void>();
 
-/** Shows one piece of decor in the room until cleared (null). */
-export function setDecorPreview(next: DecorPreview | null): void {
-  if (next === preview || (next && preview && next.slot === preview.slot && next.assetKey === preview.assetKey)) return;
-  preview = next;
+/** Shows one piece of decor (or those of a whole set) in the room until cleared (null). */
+export function setDecorPreview(next: DecorPreview | readonly DecorPreview[] | null): void {
+  const list = next === null ? [] : 'slot' in next ? [next] : next;
+  if (list.length === preview.length && list.every((p, i) => p.slot === preview[i].slot && p.assetKey === preview[i].assetKey)) return;
+  preview = list;
   for (const l of listeners) l();
 }
 
@@ -27,7 +28,7 @@ function subscribe(listener: () => void): () => void {
 /** The decor keys to draw. A new object only when a key changes: moving a sofa does not paint the floor again. */
 export function useRoomDecor(): DecorChoice {
   const inUse = useWorldLayout()?.decor;
-  const looking = useSyncExternalStore(subscribe, () => preview, () => null);
+  const looking = useSyncExternalStore(subscribe, () => preview, () => preview);
   const next = decorChoiceOf(inUse, looking);
   const { floor, wall, light, window } = next;
   return useMemo(() => ({ floor, wall, light, window }), [floor, wall, light, window]);

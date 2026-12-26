@@ -420,13 +420,13 @@ function registerIpcHandlers(): void {
     const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     const result = owner
       ? await dialog.showOpenDialog(owner, {
-          title: '选择本地代码仓库或工作目录',
-          buttonLabel: '打开工作区',
+          title: '选择项目文件夹（代码仓库或普通文件夹都可以）',
+          buttonLabel: '打开项目',
           properties: ['openDirectory', 'createDirectory'],
         })
       : await dialog.showOpenDialog({
-          title: '选择本地代码仓库或工作目录',
-          buttonLabel: '打开工作区',
+          title: '选择项目文件夹（代码仓库或普通文件夹都可以）',
+          buttonLabel: '打开项目',
           properties: ['openDirectory', 'createDirectory'],
         });
     if (result.canceled || result.filePaths.length === 0) {

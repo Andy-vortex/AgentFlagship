@@ -12,12 +12,17 @@ import type { LightState, SkyState } from '../logic/lighting.ts';
 import { floorShades, type FloorDecor, type OfficeDecor } from '../logic/decor.ts';
 import { FURNITURE_MODELS, drawnModel } from '../logic/furniture.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
-import { dressRoomShared } from '../logic/roomDressing.ts';
+import type { DeskGear } from '../logic/gear.ts';
+import { dressRoomShared, withoutExecDesks } from '../logic/roomDressing.ts';
 import { BoardSigns, DoorLeaf, InstancedFurniture, PlacedFurniture, RoomShell, WindowGlass } from './InstancedFurniture';
 import { DeskOrnaments } from './DeskOrnaments';
 import { RoomWingsGlow, RoomWingsShell } from './RoomWings';
+import { Facilities } from './Facilities';
 import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
-import { DecorLayer } from './DecorLayer';
+import { gearInOffices } from './officeGear.ts';
+import { DecorLayer, LampGlow } from './DecorLayer';
+import { lightMaterial, setSurface, whiteCorners } from './materials.ts';
+import { OneThing, useDisposed, usePictureMaterial } from './OneThing';
 import { FLOOR_PX, paintFloor } from './decorPaint.ts';
 import { roomPalette, shellMeshTint, themedScreenLook, type RoomPalette, type RoomTheme } from './palette.ts';
 
@@ -41,6 +46,10 @@ interface RoomProps {
   /** How many people wait for the user: the board gets a soft accent and one pin each. */
   waitingCount: number;
   pieces: readonly PieceView[];
+  /** The members' own desk equipment (block U12c). */
+  gear?: ReadonlyMap<string, DeskGear>;
+  /** Who has which executive office (L6). */
+  offices?: ReadonlyMap<string, number>;
   theme?: RoomTheme;
   /** The door leaf stands open (block WU6b: somebody comes in or goes out). */
   doorOpen?: boolean;
@@ -98,12 +107,12 @@ function drawFloor(ctx: CanvasRenderingContext2D, s: number, palette: Readonly<R
 /** Soft shadow under the floating slab, from a radial gradient. */
 function FloatShadow({ plan }: { plan: RoomPlan }) {
   const texture = useCanvasTexture(drawFloatShadow, 128);
-  return (
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0.15, -SLAB_T - 0.3, 0.25]} renderOrder={-1}>
-      <planeGeometry args={[plan.halfW * 2 + 2.4, plan.halfD * 2 + 2.4]} />
-      <meshBasicMaterial map={texture} transparent depthWrite={false} />
-    </mesh>
-  );
+  const { halfW, halfD } = plan;
+  const geometry = useMemo(() => whiteCorners(new THREE.PlaneGeometry(halfW * 2 + 2.4, halfD * 2 + 2.4)), [halfW, halfD]);
+  const material = useMemo(() => lightMaterial('over', texture), [texture]);
+  useDisposed(geometry);
+  useDisposed(material);
+  return <mesh geometry={geometry} material={material} rotation={[-Math.PI / 2, 0, 0]} position={[0.15, -SLAB_T - 0.3, 0.25]} renderOrder={-1} />;
 }
 
 /** Repeat a texture over a surface (one tile is 1.6 x 1.6 room units on the floor). */
@@ -131,8 +140,8 @@ function Floor({ plan, footprint, palette, decor, theme }: { plan: OfficePlan; f
     return { canvas: c, texture: t };
   }, [size]);
   useEffect(() => () => texture.dispose(), [texture]);
-  const multiGeometry = useMemo(() => {
-    if (!multi) return null;
+  const geometry = useMemo(() => {
+    if (!multi) return whiteCorners(new THREE.PlaneGeometry(w, d));
     const positions: number[] = [];
     const normals: number[] = [];
     const uvs: number[] = [];
@@ -159,9 +168,14 @@ function Floor({ plan, footprint, palette, decor, theme }: { plan: OfficePlan; f
     g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     g.setIndex(indices);
-    return g;
-  }, [multi, footprint, plan.origin.x, plan.origin.z]);
-  useEffect(() => () => multiGeometry?.dispose(), [multiGeometry]);
+    return whiteCorners(g);
+  }, [multi, footprint, plan.origin.x, plan.origin.z, w, d]);
+  useDisposed(geometry);
+  const material = usePictureMaterial(texture, 1);
+  useLayoutEffect(() => {
+    setSurface(material, { roughness });
+    invalidate();
+  }, [material, roughness, invalidate]);
   useLayoutEffect(() => {
     const ctx = canvas.getContext('2d');
     if (ctx && decor) paintFloor(ctx, canvas.width, decor, floorShades(decor, theme));
@@ -169,37 +183,29 @@ function Floor({ plan, footprint, palette, decor, theme }: { plan: OfficePlan; f
     tileTexture(texture, multi ? 1 : w / 1.6, multi ? 1 : d / 1.6);
     invalidate();
   }, [canvas, texture, palette, decor, theme, multi, w, d, invalidate]);
-  if (multiGeometry) {
-    return (
-      <mesh geometry={multiGeometry} receiveShadow>
-        <meshStandardMaterial map={texture} roughness={roughness} />
-      </mesh>
-    );
-  }
-  return (
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-      <planeGeometry args={[w, d]} />
-      <meshStandardMaterial map={texture} roughness={roughness} />
-    </mesh>
-  );
+  return <OneThing geometry={geometry} material={material} rotation={[multi ? 0 : -Math.PI / 2, 0, 0]} receiveShadow />;
 }
 
-export function Room({ plan, decor, sky, particles, desks, light, waitingCount, pieces, theme = 'light', doorOpen = false, doorStill = false }: RoomProps) {
+export function Room({ plan, decor, sky, particles, desks, light, waitingCount, pieces, gear, offices, theme = 'light', doorOpen = false, doorStill = false }: RoomProps) {
   const dressing = useMemo(() => dressRoomShared(plan), [plan]);
+  const officeGear = useMemo(() => gearInOffices(plan, dressing, offices, gear), [plan, dressing, offices, gear]);
   const screens = useMemo(() => {
     const active = deskScreens(desks, theme);
-    if (plan.emptyDesks.length === 0) return active;
+    if (plan.emptyDesks.length === 0 && officeGear.length === 0) return active;
     const offLook = themedScreenLook(screenLook('off', '#000000'), 'off', theme);
-    return [...active, ...plan.emptyDesks.map(() => offLook)];
-  }, [desks, plan.emptyDesks, theme]);
+    const dimLook = themedScreenLook(screenLook('dim', '#000000'), 'dim', theme);
+    return [...active, ...plan.emptyDesks.map(() => offLook), ...officeGear.map(() => dimLook)];
+  }, [desks, plan.emptyDesks, officeGear, theme]);
+  // What an office comes with goes away where its member has something of their own.
   const extraChairs = useMemo(
-    () => dressing.items.filter(it => it.kind === 'chair').map(it => placeMatrix(it.x, 0, it.z, it.rotationY)),
-    [dressing],
+    () => dressing.items.filter(it => it.kind === 'chair' && !officeGear.some(o => o.gear.chair && o.office === it.office)).map(it => placeMatrix(it.x, 0, it.z, it.rotationY)),
+    [dressing, officeGear],
   );
   const ownPieces = useMemo<PieceView[]>(
-    () => dressing.pieces.map(p => ({ id: p.id, model: drawnModel(FURNITURE_MODELS[p.model]), at: p.at, scale: p.scale })),
-    [dressing],
+    () => dressing.pieces.filter(p => !officeGear.some(o => o.gear.monitor && p.id === o.screenId)).map(p => ({ id: p.id, model: drawnModel(FURNITURE_MODELS[p.model]), at: p.at, scale: p.scale })),
+    [dressing, officeGear],
   );
+  const furnished = useMemo(() => withoutExecDesks(dressing, new Set(officeGear.filter(o => o.gear.deskset).map(o => o.office))), [dressing, officeGear]);
   const palette = roomPalette(theme);
   const shellRef = useRef<THREE.Group>(null);
   const invalidate = useThree(s => s.invalidate);
@@ -221,7 +227,7 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
       }
     });
     invalidate();
-  }, [palette, plan, invalidate]);
+  }, [palette, plan, furnished, invalidate]);
   return (
     <group>
       <FloatShadow plan={plan} />
@@ -230,9 +236,10 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
       <group ref={shellRef}>
         <RoomShell plan={plan} footprint={dressing.footprint} />
         <DoorLeaf plan={plan} open={doorOpen} still={doorStill} />
-        <RoomWingsShell dressing={dressing} />
+        <RoomWingsShell dressing={furnished} />
+        <Facilities places={plan.facilities} />
       </group>
-      <RoomWingsGlow dressing={dressing} lamps={light.lamps} />
+      <RoomWingsGlow dressing={furnished} lamps={light.lamps} />
       <WindowGlass plan={plan} light={light} sky={sky} scene={decor.window?.scene ?? 'sky'} />
       <BoardSigns plan={plan} waitingCount={waitingCount} />
       <InstancedFurniture
@@ -243,8 +250,12 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
         lamps={light.lamps}
         emptyDesks={plan.emptyDesks}
         extraChairs={extraChairs}
+        gear={gear}
+        offices={officeGear}
+        sway={particles}
       />
-      <PlacedFurniture pieces={pieces} />
+      <PlacedFurniture pieces={pieces} sway={particles} />
+      <LampGlow pieces={pieces} lamps={light.lamps} theme={theme} />
       <DeskOrnaments desks={desks} />
     </group>
   );

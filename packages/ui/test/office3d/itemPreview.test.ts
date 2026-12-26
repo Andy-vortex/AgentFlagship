@@ -18,16 +18,16 @@ const store = () => useWorldStore.getState();
 /** The room as the 3D view draws it for the store's state (hooks/useRoomDecor.ts does the same). */
 const room = (preview: Parameters<typeof decorChoiceOf>[1] = null) => officeDecorOf(decorChoiceOf(selectLayout(store())?.decor, preview));
 
-test('V1: every piece of clothing and decor of the catalog can be looked at in its own place; furniture and rooms cannot', () => {
+test('V1: every piece of clothing, gear and decor of the catalog can be looked at in its own place; furniture, rooms and pets cannot', () => {
   for (const item of CATALOG.items) {
     const p = previewOf(item);
-    if (item.category === 'apparel') assert.deepEqual(p, { kind: 'look', place: item.slot, assetKey: item.assetKey }, item.id);
+    if (item.category === 'apparel' || item.category === 'gear') assert.deepEqual(p, { kind: 'look', place: item.slot, assetKey: item.assetKey }, item.id);
     else if (item.category === 'decor') assert.deepEqual(p, { kind: 'decor', slot: item.decorSlot, assetKey: item.assetKey }, item.id);
     else assert.equal(p, null, item.id);
   }
   const hand: WorldCatalogItem = { ...byId('apparel.face.glasses-round'), slot: 'hand', assetKey: 'hand.mug.coffee' };
   assert.deepEqual(previewOf(hand), { kind: 'look', place: 'hand', assetKey: 'hand.mug.coffee' });
-  assert.equal(previewOf({ ...hand, category: 'gear', slot: 'chair', assetKey: 'chair.ergonomic.default' }), null, 'no look yet: no button that shows nothing');
+  assert.equal(previewOf({ ...hand, category: 'gear', slot: 'chair', assetKey: 'chair.throne.gold' }), null, 'no look yet: no button that shows nothing');
   assert.equal(previewOf({ ...byId('decor.wall.brick'), decorSlot: 'floor' }), null);
 });
 

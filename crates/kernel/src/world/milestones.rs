@@ -28,8 +28,8 @@ use serde_json::{Map, Value, json};
 use super::catalog::{self, Catalog};
 use super::ledger::{self, Detail, NewEntry, TREASURY};
 use super::{events, layout, purchase};
-use crate::error::ApiResult;
-use crate::{logging, util};
+use crate::error::{ApiError, ApiResult};
+use crate::{logging, repo, util};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -347,13 +347,86 @@ fn milestones_json(conn: &Connection, keys: Option<&[(String, String)]>) -> ApiR
     Ok(out)
 }
 
+/// Whether `id` is a milestone a member can reach, so a badge a member can wear.
+pub fn is_member_badge(id: &str) -> bool {
+    definitions().iter().any(|d| d.scope == Scope::Member && d.id == id)
+}
+
+/// Whether `agent` has reached milestone `id`.
+pub fn reached(conn: &Connection, id: &str, agent: &str) -> ApiResult<bool> {
+    Ok(conn
+        .query_row("SELECT 1 FROM world_milestones WHERE milestone_id = ? AND agent_id = ?", [id, agent], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+/// Where the milestones the user has seen are kept: one `app_settings` row, a list of `{ id, agentId }`.
+const SEEN_KEY: &str = "world:milestones-seen:v1";
+/// The most milestones one request may name.
+const SEEN_MAX: usize = 5000;
+
+/// `WorldSnapshot.milestonesSeen`: null while nobody has ever looked. A row that cannot be read counts as that.
+fn seen(conn: &Connection) -> ApiResult<Value> {
+    Ok(match repo::read_setting(conn, SEEN_KEY)? {
+        Some(Some(list @ Value::Array(_))) => list,
+        _ => Value::Null,
+    })
+}
+
+/// `PUT /api/world/milestones/seen`: adds the milestones named in `body` (`MarkMilestonesSeenRequest`)
+/// to the seen ones; one that was not reached is left out. An empty list is a look at an office
+/// without news. Nothing is ever unseen. Returns `milestonesSeen`.
+pub fn mark_seen(conn: &mut Connection, body: &Value) -> ApiResult<Value> {
+    let invalid = |message: &str| ApiError::bad_request(message, "INVALID_MILESTONES_SEEN");
+    let Some(named) = body["milestones"].as_array() else {
+        return Err(invalid("缺少看过的里程碑"));
+    };
+    if named.len() > SEEN_MAX {
+        return Err(invalid("一次最多标记 5000 个里程碑"));
+    }
+    let mut keys: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut read = |list: &[Value]| {
+        list.iter().all(|m| {
+            let agent = match &m["agentId"] {
+                Value::Null => "",
+                Value::String(agent) if !agent.is_empty() => agent,
+                _ => return false,
+            };
+            let Some(id) = m["id"].as_str() else {
+                return false;
+            };
+            keys.insert((id.to_string(), agent.to_string()));
+            true
+        })
+    };
+    if !read(named) {
+        return Err(invalid("里程碑写法无效"));
+    }
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let before = seen(&tx)?;
+    // A damaged entry of the stored row is dropped with the rewrite.
+    for old in before.as_array().into_iter().flatten() {
+        read(std::slice::from_ref(old));
+    }
+    let list: Vec<Value> = milestones_json(&tx, Some(&keys.into_iter().collect::<Vec<_>>()))?
+        .into_iter()
+        .map(|m| json!({ "id": m["id"], "agentId": m["agentId"] }))
+        .collect();
+    let after = Value::Array(list);
+    if after != before {
+        repo::write_setting(&tx, SEEN_KEY, &after)?;
+    }
+    tx.commit()?;
+    Ok(after)
+}
+
 /// `WORLD_MILESTONE` for the noted milestones that are stored (a rolled-back note is not), or `None`.
 pub fn event(conn: &Connection, keys: &[(String, String)]) -> ApiResult<Option<Value>> {
     let milestones = if keys.is_empty() { Vec::new() } else { milestones_json(conn, Some(keys))? };
     Ok((!milestones.is_empty()).then(|| json!({ "type": "WORLD_MILESTONE", "milestones": milestones })))
 }
 
-/// The milestone part of `WorldSnapshot`: `milestones` and `memberStats`.
+/// The milestone part of `WorldSnapshot`: `milestones`, `memberStats` and `milestonesSeen`.
 pub fn snapshot_fields(conn: &Connection) -> ApiResult<Map<String, Value>> {
     let milestones = milestones_json(conn, None)?;
     let mut stats: BTreeMap<String, Value> = BTreeMap::new();
@@ -389,6 +462,7 @@ pub fn snapshot_fields(conn: &Connection) -> ApiResult<Map<String, Value>> {
     let mut fields = Map::new();
     fields.insert("milestones".into(), Value::Array(milestones));
     fields.insert("memberStats".into(), json!(stats));
+    fields.insert("milestonesSeen".into(), seen(conn)?);
     Ok(fields)
 }
 

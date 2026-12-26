@@ -194,7 +194,8 @@ export type CameraFocus = ZoneId | 'home' | 'person' | 'free';
 
 /** A keyboard or toolbar move for the camera. */
 export type CameraMove =
-  | { kind: 'zone'; zone: ZoneId; bounds: Bounds }
+  /** `focus`: what is shown when that is not the zone itself. */
+  | { kind: 'zone'; zone: ZoneId; bounds: Bounds; focus?: CameraFocus }
   | { kind: 'orbit'; azimuth: number; polar: number }
   | { kind: 'pan'; right: number; forward: number }
   | { kind: 'zoom'; dir: 1 | -1 };

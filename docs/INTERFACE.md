@@ -21,7 +21,7 @@
 
 ## HTTP 路由
 
-[`openapi.yaml`](./kernel-contract/openapi.yaml) 里共有 **109** 个操作：108 个在 `/api` 下，另一个是静态界面。可以这样数：
+[`openapi.yaml`](./kernel-contract/openapi.yaml) 里共有 **122** 个操作：121 个在 `/api` 下，另一个是静态界面。可以这样数：
 
 ```sh
 grep -cE '^    (get|post|put|delete|patch):' docs/kernel-contract/openapi.yaml
@@ -32,28 +32,29 @@ grep -cE '^    (get|post|put|delete|patch):' docs/kernel-contract/openapi.yaml
 | 类别 | 路径前缀 | 操作数 |
 | --- | --- | --- |
 | 健康检查与首屏数据 | `/api/health`、`/api/bootstrap` | 2 |
-| 会话、消息、方案、交付、恢复、草稿、附件 | `/api/sessions`、`/api/messages`、`/api/threads`、`/api/deliveries`、`/api/uploads`、`/api/workbench` | 34 |
+| 会话、消息、方案、交付、恢复、草稿、附件 | `/api/sessions`、`/api/messages`、`/api/threads`、`/api/deliveries`、`/api/uploads`、`/api/workbench` | 36 |
 | 成员、CLI、服务商、本地中转 | `/api/agents`、`/api/cli-store`、`/api/custom-agents`、`/api/providers`、`/api/local-relays` | 15 |
 | 调度策略与用量 | `/api/routing-policy`、`/api/telemetry` | 6 |
 | Skill 与项目记忆 | `/api/skills`、`/api/memories` | 8 |
 | 代码索引与工作区文件 | `/api/repo`、`/api/workspace` | 11 |
 | 用户同意 | `/api/external-sources`、`/api/workspace-commands` | 5 |
 | 其他 | `/api/logs`、`/api/office3d` | 3 |
-| 小世界 | `/api/world` | 12 |
+| 小世界 | `/api/world` | 13 |
 | 本地文件夹项目 | `/api/local-projects` | 9 |
-| 组织架构 | `/api/org` | 3 |
+| 组织架构 | `/api/org` | 6 |
+| 定时任务 | `/api/schedules`、`/api/sessions/{id}/schedules` | 7 |
 | 静态界面 | `/{uiPath}` | 1 |
 
 每个操作的参数、返回结构和错误码（`x-codes`）都在 `openapi.yaml` 里。所有 `/api` 路由还可能返回 401、403 和 `500 INTERNAL_ERROR`。
 
 ## WebSocket 事件
 
-服务端有 23 种事件，客户端有 3 种消息（[`ws.md`](./kernel-contract/ws.md)，结构定义在 [`ws/`](./kernel-contract/ws/server-events.schema.json)）。用平常话说：
+服务端有 25 种事件，客户端有 3 种消息（[`ws.md`](./kernel-contract/ws.md)，结构定义在 [`ws/`](./kernel-contract/ws/server-events.schema.json)）。用平常话说：
 
 - **会话与消息**：会话新建或变化、消息新增或更新、主控回答的流式文字、重连时发给本连接的会话快照。
 - **执行**：线程状态变化、任务从一个线程交接到另一个线程、批次验收状态、执行成员终端的输出。
 - **配置变化**：成员列表、Skill、服务商、调度策略、项目记忆变了；CLI 安装进度。
-- **小世界、本地文件夹与组织架构**：账本、里程碑、布局和个人资料变化；本地文件夹项目的状态与进度；组织架构被替换。
+- **小世界、本地文件夹、组织架构与定时任务**：账本、里程碑、布局和个人资料变化；本地文件夹项目的状态与进度；组织架构被替换；定时任务变化、运行或跳过。
 - **错误**：HTTP 请求已经应答之后，后台调度失败。
 
 客户端可以订阅某个会话（可要求补一份快照），向某个线程的终端输入文字，或调整终端尺寸。事件没有序号，也不重放；断线后靠订阅时的快照和 REST 路由补齐。
@@ -64,7 +65,7 @@ grep -cE '^    (get|post|put|delete|patch):' docs/kernel-contract/openapi.yaml
 
 ## 协议版本
 
-`GET /api/health` 返回 `protocolVersion`，当前为 **1**，也是 `openapi.yaml` 的 `info.version`。只增加内容（新路由、新事件、新的可选字段）时不变；任何可能让现有客户端出错的改动都要加一。客户端发现版本不符时不应默默配对，应该停下并提示用户。当前界面还没有做这项检查（契约 README 已记录）。
+`GET /api/health` 返回 `protocolVersion`，当前为 **2**，也是 `openapi.yaml` 的 `info.version`。只增加内容（新路由、新事件、新的可选字段）时不变；任何可能让现有客户端出错的改动都要加一。客户端发现版本不符时不应默默配对，应该停下并提示用户。界面每次连上都会核对：没读到版本之前，确认类按钮不能按并写明原因，这期间的点击不补发；版本不符时除了停止、暂停和保存草稿，什么改动都不发，并提示“内核和界面不是同一版，请重启应用”。
 
 ## 怎么核对一个内核
 
@@ -81,4 +82,4 @@ AO_KERNEL_CMD='["/path/to/kernel"]' pnpm --filter @agent-office/kernel-conforman
 
 ## English
 
-This is a reader's guide; [`docs/kernel-contract/`](./kernel-contract/README.md) is the single source. The kernel (`crates/kernel`) is the local service behind the desktop app. The desktop shell picks a free port from 3001, passes it as `PORT` along with `--ready-file <path>`, and reads `{"type":"kernel-ready","port","token"}` from that file (there is no Node IPC channel). Every `/api` request carries `Authorization: Bearer <token>` and a loopback `Host`/`Origin`; the WebSocket carries the token in the sub-protocol `agentflagship.v1, auth.<token>`. `openapi.yaml` has 109 operations (108 under `/api` plus the static UI); count them with the `grep` above. There are 23 server events and 3 client messages, and 11 MCP tools in `--mcp-stdio` mode. `protocolVersion` is 1; a client must not pair silently with a different version (the current UI does not check yet). Check any kernel with `pnpm --filter @agent-office/kernel-conformance test`, pointing `AO_KERNEL_CMD` at it.
+This is a reader's guide; [`docs/kernel-contract/`](./kernel-contract/README.md) is the single source. The kernel (`crates/kernel`) is the local service behind the desktop app. The desktop shell picks a free port from 3001, passes it as `PORT` along with `--ready-file <path>`, and reads `{"type":"kernel-ready","port","token"}` from that file (there is no Node IPC channel). Every `/api` request carries `Authorization: Bearer <token>` and a loopback `Host`/`Origin`; the WebSocket carries the token in the sub-protocol `agentflagship.v1, auth.<token>`. `openapi.yaml` has 122 operations (121 under `/api` plus the static UI); count them with the `grep` above. There are 26 server events and 3 client messages, and 11 MCP tools in `--mcp-stdio` mode. `protocolVersion` is 2 and is `info.version` of `openapi.yaml`; a client must not pair silently with a different version. The UI checks it on every connection: until the kernel has answered, the buttons that agree to something are off and say why, and to a kernel of another version it sends no change at all except a stop, a pause and the draft of a message. Check any kernel with `pnpm --filter @agent-office/kernel-conformance test`, pointing `AO_KERNEL_CMD` at it.

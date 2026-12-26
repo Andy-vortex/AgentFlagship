@@ -28,6 +28,7 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { useOfficeStore: store } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
 const { setKernelSession } = await vite.ssrLoadModule('/src/api/session.ts');
 const undo = await vite.ssrLoadModule('/src/store/deleteUndo.ts');
 const { UNDO_DELETE_MS, UNDO_RESUME_MIN_MS, PENDING_DELETES_KEY } = undo;
@@ -56,6 +57,7 @@ function serve(custom: Handler) {
     requests.push(method + ' ' + path.split('?')[0]);
     const answer = await handler(method, path);
     if (answer) return answer;
+    if (path === '/api/health') return Response.json({ ok: true, protocolVersion: PROTOCOL_VERSION });
     if (path.startsWith('/api/workbench')) return Response.json({ projects: [], tabs: [] });
     if (path.includes('/recoveries')) return Response.json({ recoveries: [], deliveries: [] });
     return Response.json({});

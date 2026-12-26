@@ -3,12 +3,13 @@
 //! queries-runs.ts and repository.ts). Every function takes the connection of one `Db::call`, so a
 //! caller can put several of them in one transaction.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 
 use super::delivery;
 use super::text::js_tail;
 use crate::error::{ApiError, ApiResult};
+use crate::local::publish::is_over;
 use crate::{repo, util};
 
 /// `MAX_PERSISTED_LOG_SNAPSHOT_CHARS`.
@@ -119,7 +120,19 @@ pub fn get_run(conn: &Connection, run_id: &str) -> ApiResult<Option<Value>> {
 /// `saveManagedRun`: merges `state` over the stored snapshot (absent keys keep their value), bumps
 /// the revision, keeps the approval facts of the first snapshot, and writes a delivery event when
 /// the phase, candidate, review, cancellation or settlement changed. Returns the saved snapshot.
+///
+/// All of it or nothing: in the caller's transaction, else in one of its own.
 pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Value> {
+    if !conn.is_autocommit() {
+        return save_run_in(conn, run_id, state);
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let saved = save_run_in(&tx, run_id, state)?;
+    tx.commit()?;
+    Ok(saved)
+}
+
+fn save_run_in(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Value> {
     let previous = get_run(conn, run_id)?;
     let session = state["sessionId"].as_str().unwrap_or_default();
     if previous.as_ref().is_some_and(|p| p["sessionId"] != session) {
@@ -127,10 +140,11 @@ pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Val
     }
     let mut snapshot: Map<String, Value> = previous.as_ref().and_then(|p| p.as_object().cloned()).unwrap_or_default();
     if let Some(patch) = state.as_object() {
-        for (k, v) in patch {
+        for (k, v) in patch.iter().filter(|(k, _)| *k != super::late::STAMP) {
             snapshot.insert(k.clone(), v.clone());
         }
     }
+    super::late::note_stored(conn, run_id, state)?;
     let prev = previous.as_ref();
     let mut set = |key: &str, value: Option<Value>| match value {
         Some(v) if !v.is_null() || key == "cancelled" => {
@@ -163,7 +177,8 @@ pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Val
             snapshot.remove("cancelled");
         }
     }
-    let snapshot = Value::Object(snapshot);
+    let mut snapshot = Value::Object(snapshot);
+    note_undo_from(prev, &mut snapshot);
     repo::write_setting(conn, &run_key(run_id), &snapshot)?;
     let changed = |key: &dyn Fn(&Value) -> Value| prev.map(key) != Some(key(&snapshot));
     let receipt = delivery::project(&snapshot);
@@ -196,6 +211,39 @@ pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Val
     Ok(snapshot)
 }
 
+/// Changes a few fields of the stored run as it is now, whatever others stored since it ended in `phase`
+/// with the message `feedback`; nothing when it is not at that end any more. The caller's transaction.
+pub fn amend(conn: &Connection, run_id: &str, phase: &str, feedback: &Value, change: impl FnOnce(&mut Value)) -> ApiResult<()> {
+    if let Some(mut run) = get_run(conn, run_id)?.filter(|run| run["phase"] == phase && run["feedbackId"] == *feedback) {
+        change(&mut run);
+        save_run(conn, run_id, &run)?;
+    }
+    Ok(())
+}
+
+/// The first revision of a run that shows the write-back it shows now, while that can be undone. Later ones
+/// only wrap the run up, so an undo asked for from any of them means the same write-back.
+const UNDO_FROM: &str = "undoFrom";
+
+fn note_undo_from(prev: Option<&Value>, next: &mut Value) {
+    if !is_over(next) {
+        if let Some(next) = next.as_object_mut() {
+            next.remove(UNDO_FROM);
+        }
+        return;
+    }
+    let same = prev.filter(|p| is_over(p) && p["writeBack"] == next["writeBack"]);
+    // Stored by an earlier version, a run has no such field yet.
+    next[UNDO_FROM] = same.map_or(&next["revision"], |p| if p[UNDO_FROM].is_i64() { &p[UNDO_FROM] } else { &p["revision"] }).clone();
+}
+
+/// Whether `run` showed the write-back it shows now at its `revision` already.
+pub fn shows_write_back(run: &Value, revision: &Value) -> bool {
+    let last = run["revision"].as_i64();
+    let first = run[UNDO_FROM].as_i64().or(last);
+    revision.as_i64().is_some_and(|r| first.is_some_and(|first| first <= r) && last.is_some_and(|last| r <= last))
+}
+
 /// A JavaScript truthiness test for the JSON values a snapshot holds.
 pub fn truthy(v: &Value) -> bool {
     match v {
@@ -207,18 +255,45 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
+/// A run whose dispatch failed before anything of it was started.
+pub fn mark_unstarted(conn: &Connection, run_id: &str, why: &str) -> ApiResult<()> {
+    if let Some(mut run) = get_run(conn, run_id)? {
+        run["interruptedPhase"] = run["phase"].clone();
+        run["phase"] = json!("INTERRUPTED");
+        run["summary"] = json!(why);
+        save_run(conn, run_id, &run)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
+    recover_where(conn, |_| true)
+}
+
 /// `recoverManagedRuns`, run once at start-up before any socket connects: runs that were preparing,
 /// running, reviewing or publishing when the kernel stopped are marked interrupted, their open
 /// threads failed, and the session told so. One transaction.
-pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
-    let tx = conn.transaction()?;
+///
+/// Most starts find none. Those only read, so another process that writes for long cannot stop them.
+///
+/// Only runs whose id is `wanted`: the end of another one may still be on its way (`late::at_start`).
+pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> ApiResult<usize> {
+    if interrupted(&*conn.transaction_with_behavior(TransactionBehavior::Deferred)?, &wanted)?.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| {
+        if crate::db::busy::is_busy(&error) {
+            ApiError::from(error).retold("数据库正被别的程序占着，稍后再打开。你的数据没有损坏。", "DATABASE_BUSY")
+        } else {
+            error.into()
+        }
+    })?;
     let mut count = 0;
-    for run in repo::list_managed_runs(&tx, None)? {
+    // Read again: they may have been dealt with while this waited for the write lock.
+    for run in interrupted(&tx, &wanted)? {
         let phase = run["phase"].as_str().unwrap_or_default();
         let Some(run_id) = run["runId"].as_str().map(str::to_string) else { continue };
-        if !["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&phase) {
-            continue;
-        }
         let session_id = run["sessionId"].as_str().unwrap_or_default().to_string();
         let Some(session) = repo::get_session(&tx, &session_id)? else { continue };
         let cancelled = run["cancelled"] == true;
@@ -243,11 +318,20 @@ pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
         if let Some(p) = run["candidatePath"].as_str().filter(|p| !p.is_empty()) {
             note.push_str(&format!("候选工作树：{p}。"));
         }
-        if phase == "PUBLISHING" {
+        if phase == "PUBLISHING" && run["targetKind"] == crate::local::work::LOCAL_FOLDER {
+            // What was found of the write-back (`local::settle::recover_all`, before this).
+            note = run["writeBack"]["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("重启前正要写回你的文件夹，还没有写。").into();
+        } else if phase == "PUBLISHING" {
             note.push_str("重启前有合入操作，请先核对实际 Git 提交。");
         }
         let mut next = run.clone();
         next["phase"] = json!("INTERRUPTED");
+        if phase == "PUBLISHING" && run["targetKind"] == crate::local::work::LOCAL_FOLDER && !cancelled && super::delivery::has_review(&run)
+        {
+            // Reviewed already: only the user's click on the write-back is missing.
+            next["phase"] = json!("REVIEWED");
+            next["settled"] = json!(true);
+        }
         next["interruptedPhase"] = json!(phase);
         next["summary"] = json!(note);
         save_run(&tx, &run_id, &next)?;
@@ -259,6 +343,21 @@ pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
     }
     tx.commit()?;
     Ok(count)
+}
+
+/// The runs `recover` has to mark: at work when the kernel stopped, in a session that still exists.
+fn interrupted(conn: &Connection, wanted: impl Fn(&str) -> bool) -> ApiResult<Vec<Value>> {
+    let mut found = Vec::new();
+    for run in repo::list_managed_runs(conn, None)? {
+        let at_work = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&run["phase"].as_str().unwrap_or_default());
+        if at_work
+            && wanted(run["runId"].as_str().unwrap_or_default())
+            && repo::get_session(conn, run["sessionId"].as_str().unwrap_or_default())?.is_some()
+        {
+            found.push(run);
+        }
+    }
+    Ok(found)
 }
 
 /// `inspectRecoveryClaim`: the stored claim key and payload of a recovery request, and whether the
@@ -382,6 +481,71 @@ mod tests {
         assert!(run["summary"].as_str().unwrap().starts_with("本轮执行因重启而中断，未自动重跑。候选分支：agentoffice/run-q。"));
         assert_eq!(get_thread(&conn, "thr_x").unwrap().unwrap()["status"], "FAILED");
         assert_eq!(recover(&mut conn).unwrap(), 0, "safe to repeat");
+    }
+
+    // A CLI's `--mcp-stdio` process may be writing when the kernel starts again. The check of
+    // interrupted runs waits for it; failing would stop the start.
+    #[test]
+    fn recovery_waits_for_a_write_of_another_process() {
+        use std::cell::RefCell;
+        thread_local!(static WRITER: RefCell<Option<Connection>> = const { RefCell::new(None) });
+
+        let dir = util::test_dir("runs-busy");
+        let mut conn = crate::db::open_database(&dir).unwrap().conn;
+        repo::ensure_default_session(&conn, "/w", "claude").unwrap();
+        let session = repo::list_sessions(&conn).unwrap()[0]["id"].as_str().unwrap().to_string();
+        save_run(&conn, "run_b", &json!({"sessionId": session, "phase": "RUNNING", "threadIds": []})).unwrap();
+
+        let writer = crate::db::open_database(&dir).unwrap().conn;
+        writer.execute_batch("BEGIN IMMEDIATE; UPDATE sessions SET title = 'written meanwhile';").unwrap();
+        WRITER.set(Some(writer));
+        // SQLite calls this only where it is willing to wait: there the other process finishes.
+        conn.busy_handler(Some(|_| WRITER.take().is_some_and(|writer| writer.execute_batch("COMMIT").is_ok()))).unwrap();
+
+        let recovered = recover(&mut conn);
+        assert_eq!(recovered.map_err(|e| e.message), Ok(1));
+        assert!(WRITER.take().is_none(), "the write was in the way");
+        assert_eq!(get_run(&conn, "run_b").unwrap().unwrap()["phase"], "INTERRUPTED");
+        assert_eq!(repo::list_sessions(&conn).unwrap()[0]["title"], "written meanwhile");
+    }
+
+    // An index build of the MCP process can write for longer than anyone waits.
+    #[test]
+    fn a_start_with_nothing_to_recover_needs_no_write_lock() {
+        let dir = util::test_dir("runs-idle");
+        let mut conn = crate::db::open_database(&dir).unwrap().conn;
+        repo::ensure_default_session(&conn, "/w", "claude").unwrap();
+        let session = repo::list_sessions(&conn).unwrap()[0]["id"].as_str().unwrap().to_string();
+        save_run(&conn, "run_d", &json!({"sessionId": session, "phase": "MERGED", "threadIds": []})).unwrap();
+        let writer = crate::db::open_database(&dir).unwrap().conn;
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        assert_eq!(recover(&mut conn).map_err(|e| e.message), Ok(0));
+    }
+
+    #[test]
+    fn a_run_recovered_by_another_process_meanwhile_is_left_alone() {
+        use std::cell::RefCell;
+        thread_local!(static WRITER: RefCell<Option<Connection>> = const { RefCell::new(None) });
+
+        let dir = util::test_dir("runs-twice");
+        let mut conn = crate::db::open_database(&dir).unwrap().conn;
+        repo::ensure_default_session(&conn, "/w", "claude").unwrap();
+        let session = repo::list_sessions(&conn).unwrap()[0]["id"].as_str().unwrap().to_string();
+        save_run(&conn, "run_t", &json!({"sessionId": session, "phase": "RUNNING", "threadIds": []})).unwrap();
+
+        // Not committed yet, so the first look still finds the run at work.
+        let writer = crate::db::open_database(&dir).unwrap().conn;
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let theirs = json!({"sessionId": session, "phase": "INTERRUPTED", "threadIds": [], "summary": "另一个进程记下的"});
+        let theirs = save_run(&writer, "run_t", &theirs).unwrap();
+        WRITER.set(Some(writer));
+        conn.busy_handler(Some(|_| WRITER.take().is_some_and(|writer| writer.execute_batch("COMMIT").is_ok()))).unwrap();
+
+        assert_eq!(recover(&mut conn).map_err(|e| e.message), Ok(0));
+        assert!(WRITER.take().is_none(), "the write was in the way");
+        assert_eq!(get_run(&conn, "run_t").unwrap().unwrap(), theirs);
+        assert!(repo::list_messages(&conn, &session).unwrap().is_empty(), "said twice");
     }
 
     #[test]

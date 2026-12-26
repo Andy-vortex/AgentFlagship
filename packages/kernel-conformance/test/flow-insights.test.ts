@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type PlanCardEvent, type Script } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type PlanCardEvent, type Script } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 
 // Project insights and the usage of delivery receipts, through HTTP and WebSocket only: a project
@@ -58,8 +58,7 @@ describe('project insights and receipt usage', () => {
     throw new Error(error.message + ': ' + JSON.stringify((await deliveries()).find(d => d.runId === runId)) + kernelLogTail(kernel), { cause: error });
   });
   const approve = async (card: PlanCardEvent) => {
-    const res = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId },
-      body: { planId: card.message.planPayload.planId, messageId: card.message.id } });
+    const res = await approveAsShown(kernel, sessionId, { planId: card.message.planPayload.planId, messageId: card.message.id });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     return 'run_' + card.message.planPayload.planId;
   };

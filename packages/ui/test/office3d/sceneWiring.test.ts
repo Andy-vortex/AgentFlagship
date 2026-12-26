@@ -16,7 +16,7 @@ import type { DeskPlace, Spot } from '../../src/office3d/logic/layout.ts';
 import type { ModelCache } from '../../src/office3d/scene/modelCache.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-interface TestPage { __AO_CANVAS_PROPS__?: OfficeCanvasProps; __AO_CHAIRS_BACK__?: readonly string[]; __AO_ALL_REST__?: boolean; __AO_OFFICE3D_GESTURE_LOG__?: Array<{ id: string; what: string }> }
+interface TestPage { __AO_CANVAS_PROPS__?: OfficeCanvasProps; __AO_CHAIRS_BACK__?: readonly string[]; __AO_ALL_REST__?: boolean; __AO_ACTIVITY__?: string; __AO_OFFICE3D_GESTURE_LOG__?: Array<{ id: string; what: string }> }
 const page = globalThis as unknown as TestPage;
 const events = new EventTarget();
 Object.assign(globalThis, {
@@ -36,7 +36,7 @@ const SAID_HERE: ReadonlyArray<[string, string, string]> = [
   // Room for a chip on everybody, so the cap (bubbles.test.ts) hides no wrong one.
   ['/logic/bubbles.ts', 'export const MAX_CHIPS = 6;', 'export const MAX_CHIPS = 20;'],
   // The stand-in people, all at rest at once: more than there are seats in the lounge.
-  ['/logic/demoTeam.ts', 'const activity = PATTERN[i];', "const activity = globalThis.__AO_ALL_REST__ ? 'resting' : PATTERN[i];"],
+  ['/logic/demoTeam.ts', 'const activity = PATTERN[i];', "const activity = globalThis.__AO_ALL_REST__ ? 'resting' : globalThis.__AO_ACTIVITY__ ?? PATTERN[i];"],
 ];
 const vite = await createServer({
   root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
@@ -58,6 +58,10 @@ const { createRoot, act, extend } = await import('@react-three/fiber');
 extend(THREE as unknown as Parameters<typeof extend>[0]);
 const { Person } = await load<typeof import('../../src/office3d/scene/Person.tsx')>('/src/office3d/scene/Person.tsx');
 const { InstancedFurniture } = await load<typeof import('../../src/office3d/scene/InstancedFurniture.tsx')>('/src/office3d/scene/InstancedFurniture.tsx');
+const { RoutineProps } = await load<typeof import('../../src/office3d/scene/RoutineProps.tsx')>('/src/office3d/scene/RoutineProps.tsx');
+const { GEAR_REGISTRY } = await load<typeof import('../../src/office3d/logic/gear.ts')>('/src/office3d/logic/gear.ts');
+const { gearGeometry } = await load<typeof import('../../src/office3d/scene/gearShapes.ts')>('/src/office3d/scene/gearShapes.ts');
+const { leanGeometry } = await load<typeof import('../../src/office3d/scene/leanMesh.ts')>('/src/office3d/scene/leanMesh.ts');
 const { SceneContext, SceneRuntime } = await load<typeof import('../../src/office3d/scene/sceneContext.ts')>('/src/office3d/scene/sceneContext.ts');
 const { playGesture } = await load<typeof import('../../src/office3d/scene/gestures.ts')>('/src/office3d/scene/gestures.ts');
 const { playEmote } = await load<typeof import('../../src/office3d/scene/personMotion.ts')>('/src/office3d/scene/personMotion.ts');
@@ -92,6 +96,7 @@ afterEach(async () => {
   delete page.__AO_OFFICE3D_GESTURE_LOG__;
   delete page.__AO_CHAIRS_BACK__;
   delete page.__AO_ALL_REST__;
+  delete page.__AO_ACTIVITY__;
 });
 
 /** A scene of React Three Fiber that draws nothing. */
@@ -111,10 +116,10 @@ async function mountScene(reducedMotion = false) {
       await act(async () => { store = scene.render(React.createElement(SceneContext.Provider, { value: runtime }, children)); });
       await stage.run(seconds);
     },
-    /** Frames of 1/60 s, and the matrices as the renderer has them when it draws. */
-    run: async (seconds: number, each?: () => void) => {
-      for (let t = 0; t < seconds; t += 1 / 60) {
-        clock += 1 / 60;
+    /** Frames of `dt`, and the matrices as the renderer has them when it draws. */
+    run: async (seconds: number, each?: () => void, dt = 1 / 60) => {
+      for (let t = 0; t < seconds; t += dt) {
+        clock += dt;
         await act(async () => store!.getState().advance(clock));
         stage.scene.updateMatrixWorld();
         each?.();
@@ -166,7 +171,7 @@ test('the lunch break: whoever sits has the eyes shut, whoever stands has them o
   for (const reduced of [false, true]) {
     const s = await mountScene(reduced);
     page.__AO_OFFICE3D_GESTURE_LOG__ = [];
-    await s.show(people([person('a', { napping: true }), person('b', { napping: true, spot: board }), person('c')]));
+    await s.show(people([person('a', { act: 'doze' }), person('b', { act: 'doze', spot: board }), person('c')]));
     assert.deepEqual(['a', 'b', 'c'].map(id => shut(s, id)), [true, false, false], `reduced motion ${reduced}`);
     assert.deepEqual(log(), [{ id: 'a', what: 'eyes-shut' }]);
     await s.show(people([person('a'), person('b'), person('c')]));
@@ -181,9 +186,9 @@ test('the scene says who of the sleepers is up: on the way and during a gesture,
   const s = await mountScene();
   const heard: string[][] = [];
   const quit = s.runtime.listenStirring(ids => heard.push([...ids]));
-  await s.show(people([person('a', { napping: true, spot: board }), person('b')]));
+  await s.show(people([person('a', { act: 'doze', spot: board }), person('b')]));
   assert.deepEqual(heard, [], 'whoever is awake anyway is no news');
-  await s.show(people([person('a', { napping: true }), person('b')]));
+  await s.show(people([person('a', { act: 'doze' }), person('b')]));
   assert.deepEqual(heard, [['a']], 'walks to the seat');
   assert.equal(shut(s, 'a'), false);
   await s.run(8);
@@ -321,6 +326,58 @@ test('getting up: the chair rolls away from the desk, step by step and all the w
   assert.equal(chairPlace(new THREE.Matrix4().makeTranslation(0, 0, 0.6), { x: 0, z: 0 }), null, 'on the way it is nowhere');
 });
 
+test('few frames a second: the chair waits until its owner is out of its way, and then rolls in', async () => {
+  const s = await mountScene();
+  const desk = deskOf('codex', 0, { chairBack: true });
+  await s.show(furniture([desk]));
+  await s.run(1);
+  const owner = new THREE.Group();
+  owner.position.set(0.05, 0, 0.75);
+  s.runtime.people.set('codex', { group: owner, anchorHeight: () => 1 });
+  const leaving = [deskOf('codex', 0, { occupied: false })];
+  await s.show(furniture(leaving));
+  await s.run(2, undefined, 0.25);
+  assert.ok(Math.abs(chairsNow(s, leaving)[0] - CHAIR_AT.back) < 1e-3, 'does not roll through them');
+  assert.equal(s.runtime.busy, true, 'and goes on looking');
+  owner.position.set(1.4, 0, 1.4);
+  await s.run(3, undefined, 0.25);
+  assert.ok(Math.abs(chairsNow(s, leaving)[0] - CHAIR_AT.in) < 1e-3);
+  assert.equal(s.runtime.busy, false);
+});
+
+test('a chair of somebody\'s own rolls as the usual ones do, and they are told apart', async () => {
+  const s = await mountScene();
+  log();
+  const shape = Object.values(GEAR_REGISTRY).find(e => e.place === 'chair')!.shape;
+  const gear = new Map([['codex', { chair: shape }]]);
+  const show = (desks: readonly DeskPlace[]) => s.show(React.createElement(InstancedFurniture, { plan, desks, gear, screens: desks.map(() => ({ color: '#ffffff', glow: 0 })) as never, pieces: [], lamps: 0 } as never));
+  const own = () => {
+    let mesh: THREE.Mesh | undefined;
+    s.scene.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh && m.geometry.name === 'gear') mesh = m; });
+    const p = mesh!.geometry.getAttribute('position');
+    const chair = leanGeometry(gearGeometry(shape)).getAttribute('position').count;
+    // The chair comes first: it is the first thing of the first desk.
+    let z = 0;
+    for (let i = 0; i < chair; i++) z += p.getZ(i) / chair;
+    return { z, rest: Array.from({ length: p.count - chair }, (_, i) => p.getZ(chair + i)).join() };
+  };
+  const [mine, usual] = [deskOf('codex', 0), deskOf('kimi', 1.2)];
+  await show([mine, usual]);
+  const seated = own();
+  await show([{ ...mine, chairBack: true }, usual]);
+  let last = own().z;
+  let steps = 0;
+  await s.run(3, () => { const { z } = own(); assert.ok(z >= last - 1e-6, `${last} -> ${z}`); if (z > last + 1e-6) steps++; last = z; });
+  assert.ok(steps > 5, `rolls, does not jump: ${steps}`);
+  assert.ok(Math.abs(last - seated.z - (CHAIR_AT.back - CHAIR_AT.seat)) < 2e-3, `${seated.z} -> ${last}`);
+  assert.equal(own().rest, seated.rest, 'nothing else moved');
+  assert.deepEqual(log().filter(l => l.id.startsWith('chair:')).map(l => [l.id, l.what]), [['chair:kimi', 'seat'], ['chair:codex', 'seat'], ['chair:codex', 'back']]);
+  await show([mine, { ...usual, chairBack: true }]);
+  await s.run(3);
+  assert.ok(Math.abs(own().z - seated.z) < 2e-3);
+  assert.deepEqual(log().slice(-2).map(l => [l.id, l.what]).sort(), [['chair:codex', 'seat'], ['chair:kimi', 'back']]);
+});
+
 test('with reduced motion the chair is there at once', async () => {
   const s = await mountScene(true);
   await s.show(furniture([deskOf('codex', 0)]));
@@ -359,18 +416,69 @@ test('the view: the chair of whoever got up is rolled back, and nobody else\'s',
   assert.deepEqual(scene.desks.filter(d => d.chairBack).map(d => d.memberId), [who]);
 });
 
-test('the view: at noon those who rest are told to nap, at ten nobody; the Zz are over those who sit, never over somebody on their feet', async () => {
-  const morning = await viewAt(600);
-  assert.ok(morning.scene.people.length === 20 && morning.scene.people.every(p => !p.napping));
-  assert.deepEqual(zz(morning.html), []);
-  const lunch = await viewAt(750);
-  assert.deepEqual(lunch.scene.people.filter(p => p.napping).map(p => p.id).sort(), ['codex', 'cursor', 'opencode', 'grok', 'droid', 'iflow'].sort());
-  assert.deepEqual(zz(lunch.html).sort(), ['codex', 'cursor', 'opencode', 'grok', 'droid', 'iflow'].sort());
-  // Everybody at rest: some find no seat and stand about.
-  page.__AO_ALL_REST__ = true;
-  const crowd = await viewAt(750);
-  const byPose = (pose: Spot['pose']) => crowd.scene.people.filter(p => p.spot.pose === pose).map(p => p.id).sort();
-  assert.ok(byPose('stand').length > 0 && byPose('sit').length > 6, 'some have a seat, some do not');
-  assert.ok(crowd.scene.people.every(p => p.napping));
-  assert.deepEqual(zz(crowd.html).sort(), byPose('sit'));
+test('the view: the Zz are over exactly those who doze or nap in a seat, never over somebody on their feet, and nobody dozes at ten', async () => {
+  const dozing = (scene: OfficeCanvasProps) => scene.people.filter(p => p.act === 'doze' || p.act === 'nap');
+  Object.assign(globalThis, { __AO_OFFICE3D_IDLE_CLOCK__: 1_800_000_000_000 });
+  try {
+    const morning = await viewAt(600);
+    assert.equal(morning.scene.people.length, 20);
+    assert.deepEqual([dozing(morning.scene), zz(morning.html)], [[], []]);
+    page.__AO_ALL_REST__ = true;
+    const crowd = await viewAt(750);
+    const asleep = dozing(crowd.scene);
+    assert.ok(asleep.some(p => p.spot.pose === 'sit') && asleep.length < 20, 'some sleep, not everybody');
+    assert.deepEqual(zz(crowd.html).sort(), asleep.filter(p => p.spot.pose === 'sit').map(p => p.id).sort());
+  } finally {
+    delete (globalThis as Record<string, unknown>).__AO_OFFICE3D_IDLE_CLOCK__;
+  }
+});
+
+test('the view: whoever is paused, or done with a part only, is given as halted and not at work; nobody else is', async () => {
+  for (const activity of ['paused', 'partly']) {
+    page.__AO_ACTIVITY__ = activity;
+    const { scene } = await viewAt(600);
+    assert.ok(scene.people.length === 20 && scene.people.every(p => p.halted && !p.working && !p.act), activity);
+  }
+  page.__AO_ACTIVITY__ = 'working';
+  assert.ok((await viewAt(600)).scene.people.every(p => !p.halted));
+});
+
+test('somebody halted keeps their hands still: no typing, and no rolling up of sleeves', async () => {
+  const s = await mountScene();
+  log();
+  await s.show(people([person('a', { halted: true, spot: board }), person('b', { spot: board })]));
+  const arms = (id: string) => ['arm-left', 'arm-right'].map(n => groupOf(s, id).getObjectByName(n)!.scale.x);
+  assert.equal(playGesture('a', { gesture: 'sleeves', at: 'user' }), false);
+  assert.equal(playGesture('b', { gesture: 'sleeves', at: 'user' }), true);
+  let [mine, other] = [1, 1];
+  await s.run(1.5, () => { mine = Math.max(mine, ...arms('a')); other = Math.max(other, ...arms('b')); });
+  assert.ok(mine < 1.001 && other > 1.1, `${mine} ${other}`);
+  assert.deepEqual(log().filter(l => l.what === 'sleeves').map(l => l.id), ['b']);
+  // Halted in the middle of it.
+  playGesture('b', { gesture: 'pump' });
+  await s.show(people([person('a', { halted: true, spot: board }), person('b', { halted: true, spot: board })]));
+  await s.run(0.3);
+  assert.ok(Math.max(...arms('b')) < 1.3 || log().at(-1)!.what === 'pump', 'what comes next is no work');
+});
+
+test('the arm comes down when the cup is taken away, also straight after a sip', async () => {
+  const s = await mountScene();
+  const show = (more: Partial<ScenePerson>, seconds: number) => {
+    const list = [person('a', { spot: board, ...more }), person('b', { spot: board })];
+    return s.show([...people(list), React.createElement(RoutineProps, { key: 'props', people: list })], seconds);
+  };
+  const arm = (id: string) => groupOf(s, id).getObjectByName('arm-right')!.quaternion;
+  // The two breathe in step: they came at the same moment.
+  const apart = () => THREE.MathUtils.radToDeg(arm('a').angleTo(arm('b')));
+  await show({}, 0.5);
+  assert.ok(apart() < 1, `alike to begin with: ${apart()}`);
+  await show({ prop: 'cup' }, 1);
+  assert.ok(apart() > 30, `holds the cup up: ${apart()}`);
+  await show({}, 1);
+  assert.ok(apart() < 1, `put away: ${apart()}`);
+  await show({ prop: 'cup' }, 1);
+  await show({ prop: 'cup', act: 'sip' }, 1);
+  await show({ prop: 'cup' }, 0.2);
+  await show({}, 1);
+  assert.ok(apart() < 1, `after a sip: ${apart()}`);
 });

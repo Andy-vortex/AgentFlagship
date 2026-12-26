@@ -9,9 +9,12 @@ import { fixtureGlow, wallFaces, wallTint, type LightDecor, type OfficeDecor, ty
 import type { SkyState } from '../logic/lighting.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import type { RoomDressing } from '../logic/roomDressing.ts';
-import { WALL_H, WALL_T } from './instancing.ts';
+import { WALL_H, WALL_T, type PieceView } from './instancing.ts';
 import { PANE_PX, WALL_PX, paintView, paintWall, type Paint } from './decorPaint.ts';
 import { fallBatch, fixtureGeometry, wallGeometry } from './decorParts.ts';
+import { lampGlow } from './lampGlow.ts';
+import { lightMaterial, litBothSides, setLight, setSurface, whiteCorners } from './materials.ts';
+import { OneThing, useDisposed, usePictureMaterial } from './OneThing';
 import type { RoomTheme } from './palette.ts';
 import { useSceneRuntime } from './sceneContext';
 
@@ -58,13 +61,16 @@ export function useWindowView(windows: number, scene: WindowScene, sky: SkyState
 function WallPicture({ decor, faces, theme }: { decor: WallDecor; faces: readonly WallFace[]; theme: RoomTheme }) {
   const paint = useMemo(() => (c: Paint) => paintWall(c, WALL_PX.width, WALL_PX.height, decor), [decor]);
   const texture = usePainted(WALL_PX.width, WALL_PX.height, true, paint);
-  const geometry = useMemo(() => wallGeometry(faces, WALL_H), [faces]);
-  useEffect(() => () => geometry.dispose(), [geometry]);
-  return (
-    <mesh geometry={geometry} receiveShadow name="decor-wall">
-      <meshStandardMaterial map={texture} color={wallTint(decor, theme)} roughness={0.95} />
-    </mesh>
-  );
+  const geometry = useMemo(() => whiteCorners(wallGeometry(faces, WALL_H)), [faces]);
+  const material = usePictureMaterial(texture, 0.95);
+  useDisposed(geometry);
+  const invalidate = useThree(s => s.invalidate);
+  const color = wallTint(decor, theme);
+  useLayoutEffect(() => {
+    setSurface(material, { color });
+    invalidate();
+  }, [material, color, invalidate]);
+  return <OneThing geometry={geometry} material={material} receiveShadow name="decor-wall" />;
 }
 
 const paintHalo = (c: Paint) => {
@@ -85,19 +91,61 @@ function Fixture({ decor, faces, windows, lamps, theme }: { decor: LightDecor; f
     parts?.halo?.dispose();
   }, [parts]);
   const halo = usePainted(64, 64, false, paintHalo);
+  const hasSolid = !!parts?.solid;
+  const solid = useMemo(() => (hasSolid ? litBothSides(0.7) : null), [hasSolid]);
+  useDisposed(solid);
   if (!parts) return null;
-  const glow = fixtureGlow(lamps, theme);
   return (
     <group name="decor-light">
-      {parts.solid && <mesh geometry={parts.solid}><meshStandardMaterial vertexColors roughness={0.7} side={THREE.DoubleSide} /></mesh>}
-      {parts.glow && <mesh geometry={parts.glow}><meshBasicMaterial vertexColors color={[glow, glow, glow]} /></mesh>}
-      {/* Light is only added, and the canvas stays as see-through as it was: over the page a halo never turns into a pale disc. */}
-      {parts.halo && lamps > 0 && (
-        <mesh geometry={parts.halo} renderOrder={2}>
-          <meshBasicMaterial vertexColors map={halo} transparent opacity={(theme === 'dark' ? 0.5 : 0.62) * lamps} depthWrite={false}
-            blending={THREE.CustomBlending} blendSrc={THREE.SrcAlphaFactor} blendDst={THREE.OneFactor} blendSrcAlpha={THREE.ZeroFactor} blendDstAlpha={THREE.OneFactor} />
-        </mesh>
-      )}
+      {parts.solid && solid && <mesh geometry={parts.solid} material={solid} />}
+      {parts.glow && <Bulbs geometry={parts.glow} lamps={lamps} theme={theme} />}
+      {parts.halo && lamps > 0 && <Halos geometry={parts.halo} picture={halo} lamps={lamps} theme={theme} />}
+    </group>
+  );
+}
+
+/** What shines of a lamp. `over`: it lies on the same faces of the furniture itself, so it is a little nearer in depth. */
+function Bulbs({ geometry, lamps, theme, over = false }: { geometry: THREE.BufferGeometry; lamps: number; theme: RoomTheme; over?: boolean }) {
+  const invalidate = useThree(s => s.invalidate);
+  const material = useMemo(() => Object.assign(lightMaterial('solid'), over ? { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 } : null), [over]);
+  useDisposed(material);
+  const glow = fixtureGlow(lamps, theme);
+  useLayoutEffect(() => {
+    setLight(material, { color: [glow, glow, glow] });
+    invalidate();
+  }, [material, glow, invalidate]);
+  return <mesh geometry={geometry} material={material} />;
+}
+
+/** Light is only added, and the canvas stays as see-through as it was: over the page a halo never turns into a pale disc. */
+function Halos({ geometry, picture, lamps, theme }: { geometry: THREE.BufferGeometry; picture: THREE.Texture; lamps: number; theme: RoomTheme }) {
+  const invalidate = useThree(s => s.invalidate);
+  const material = useMemo(() => lightMaterial('added', picture), [picture]);
+  useDisposed(material);
+  const opacity = (theme === 'dark' ? 0.5 : 0.62) * lamps;
+  useLayoutEffect(() => {
+    setLight(material, { opacity });
+    invalidate();
+  }, [material, opacity, invalidate]);
+  return <mesh geometry={geometry} material={material} renderOrder={2} />;
+}
+
+/** The lamps the user put out, shining while the office's lamps are on (scene/lampGlow.ts). */
+export function LampGlow({ pieces, lamps, theme }: { pieces: readonly PieceView[]; lamps: number; theme: RoomTheme }) {
+  const parts = useMemo(() => lampGlow(pieces), [pieces]);
+  return parts && lamps > 0 ? <LitLamps parts={parts} lamps={lamps} theme={theme} /> : null;
+}
+
+function LitLamps({ parts, lamps, theme }: { parts: { glow: THREE.BufferGeometry; halo: THREE.BufferGeometry }; lamps: number; theme: RoomTheme }) {
+  useEffect(() => () => {
+    parts.glow.dispose();
+    parts.halo.dispose();
+  }, [parts]);
+  const halo = usePainted(64, 64, false, paintHalo);
+  return (
+    <group name="lamp-glow">
+      <Bulbs geometry={parts.glow} lamps={lamps} theme={theme} over />
+      <Halos geometry={parts.halo} picture={halo} lamps={lamps} theme={theme} />
     </group>
   );
 }

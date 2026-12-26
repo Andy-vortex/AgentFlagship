@@ -1,10 +1,11 @@
 // Small things that hang on people's bones and look alike (block SW-F: drops of sweat, folders): however many there are
 // in a scene, they are one draw call. A thing on a bone would be a draw call each; here every one is an instance whose
 // matrix is worked out from its bone just before the picture is drawn, so it follows the bone exactly as a child would.
-// Drawn with the setup of the furniture's instances (scene/instancing.ts partsBatch), so no shader program is added;
+// Of the furniture's kind of material and drawn as instances like it (scene/materials.ts), so no shader program is added;
 // that one is not flat shaded, so the corners are pulled apart and every triangle has its own normal: the same look.
 // Covered by test/office3d/hanging.test.ts and, on real people, test/office3d/sceneWiring.test.ts.
 import * as THREE from 'three';
+import { litMaterial } from './materials.ts';
 
 export interface HangingKind {
   name: string;
@@ -34,21 +35,25 @@ function faceted(source: THREE.BufferGeometry): THREE.BufferGeometry {
 
 class HangingBatch extends THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> {
   readonly items: Array<Hanging & { bone: THREE.Object3D }> = [];
+  /** How many of them the last picture really had: none when all of them were out of view. */
+  drawn = 0;
   private readonly at = new THREE.Matrix4();
 
   constructor(kind: HangingKind) {
-    super(faceted(kind.geometry()), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0 }), kind.capacity);
+    super(faceted(kind.geometry()), litMaterial({ roughness: 0.62 }), kind.capacity);
     this.name = kind.name;
     this.castShadow = false;
     this.receiveShadow = false;
     this.matrixAutoUpdate = false;
     this.count = 0;
     this.visible = false;
+    this.onBeforeRender = () => { this.drawn = this.count; };
   }
 
   /** The renderer calls this once before every picture, after everybody has moved. */
   override updateMatrixWorld(force?: boolean): void {
     super.updateMatrixWorld(force);
+    this.drawn = 0;
     const capacity = this.instanceMatrix.count;
     let n = 0;
     for (const item of this.items) {
@@ -65,6 +70,12 @@ class HangingBatch extends THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshS
 }
 
 const batches = new WeakMap<THREE.Object3D, Map<string, HangingBatch>>();
+
+/** How many things of a kind hang in `scene`, and how many of them the last picture had (benchmark mode, scene/OfficeCanvas.tsx). */
+export function hangingIn(scene: THREE.Object3D, name: string): { count: number; drawn: number } {
+  const batch = batches.get(scene)?.get(name);
+  return { count: batch?.count ?? 0, drawn: batch?.drawn ?? 0 };
+}
 
 /** Hangs one more of `kind` on `bone`, somewhere in `scene`. The first one makes the batch, the last one frees it. */
 export function hang(scene: THREE.Object3D, kind: HangingKind, bone: THREE.Object3D): Hanging {

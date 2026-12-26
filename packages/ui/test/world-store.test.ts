@@ -247,6 +247,19 @@ test('store member profile: optimistic, sends the revision, conflict and rollbac
   assert.equal(!ghost.ok && ghost.error.kind === 'world' && ghost.error.code, 'MEMBER_NOT_FOUND');
 });
 
+test('store member profile: a habit goes out trimmed; one over the limit is refused here, no request sent', async () => {
+  const sent: unknown[] = [];
+  const { api } = install({}, {});
+  setWorldAdapter({ ...api, updateMemberProfile: (id, body) => { sent.push(body.habit); return api.updateMemberProfile(id, body); } });
+  await store().load();
+  const long = await store().updateMemberProfile('a', { habit: '泡'.repeat(21) });
+  assert.equal(!long.ok && long.error.kind === 'world' && long.error.code, 'INVALID_MEMBER_PROFILE');
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await store().updateMemberProfile('a', { habit: ' 爱泡茶 ' }), { ok: true });
+  assert.deepEqual(sent, ['爱泡茶']);
+  assert.equal(store().members.a.habit, '爱泡茶');
+});
+
 test('store member profile: an event newer than the optimistic copy is not rolled back over', async () => {
   const { fx, api } = install({ eventDelivery: 'manual' });
   await store().load();

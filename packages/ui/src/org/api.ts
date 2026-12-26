@@ -1,6 +1,8 @@
 // Client for the organization routes (packages/shared/src/org.ts ORG_ROUTES). The only place that
 // decides between the real local service, "not served yet" and the fake one in fakeServer.ts.
-import type { ApiErrorResponse, OrgDiagnostic, OrgPresetCatalog, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
+import type {
+  ApiErrorResponse, OrgCheckResponse, OrgDiagnostic, OrgExportDocument, OrgImportRequest, OrgPayDifference, OrgPresetCatalog, OrgSnapshot, PutOrgRequest,
+} from '@agent-office/shared';
 import { ORG_ROUTES } from '@agent-office/shared/org';
 import { kernelHttpError, kernelTransportError, type KernelError } from '../api/errors.ts';
 import { kernelFetch } from '../api/session.ts';
@@ -25,7 +27,7 @@ export type OrgApiError =
   /** No organization routes: ORG_SERVED is false, or a kernel without them (404 without a code, 501). */
   | { kind: 'unavailable' }
   /** Anything else, ready for describeFailure(). `code` and `path` (400 INVALID_ORG: which field of what was sent) are the kernel's. */
-  | { kind: 'failed'; code: string | null; error: KernelError; path?: string; diagnostics?: OrgDiagnostic[] };
+  | { kind: 'failed'; code: string | null; error: KernelError; path?: string; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] };
 
 export type OrgResult<T> = { ok: true; value: T } | { ok: false; error: OrgApiError };
 
@@ -33,17 +35,22 @@ export interface OrgAdapter {
   getOrg(): Promise<OrgResult<OrgSnapshot>>;
   putOrg(body: PutOrgRequest): Promise<OrgResult<OrgSnapshot>>;
   getPresets(): Promise<OrgResult<OrgPresetCatalog>>;
+  /** The saved organization as an export file, with or without who holds which position. */
+  exportOrg(members: boolean): Promise<OrgResult<OrgExportDocument>>;
+  /** What importing this file would change; stores nothing. `file` is its text. */
+  checkOrg(file: string): Promise<OrgResult<OrgCheckResponse>>;
+  importOrg(body: OrgImportRequest): Promise<OrgResult<OrgSnapshot>>;
   /** Whether turning enforcement on would do anything. */
   enforceable: boolean;
 }
 
 export type OrgFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
-const failed = (error: KernelError, more: { path?: string; diagnostics?: OrgDiagnostic[] } = {}): OrgApiError =>
+const failed = (error: KernelError, more: { path?: string; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] } = {}): OrgApiError =>
   ({ kind: 'failed', code: error.code ?? null, error, ...more });
 
 async function readError(res: Response): Promise<OrgApiError> {
-  let body: (Partial<ApiErrorResponse> & { path?: unknown; diagnostics?: unknown }) | undefined;
+  let body: (Partial<ApiErrorResponse> & { path?: unknown; diagnostics?: unknown; payDifferences?: unknown }) | undefined;
   try {
     body = (await res.json()) as typeof body;
   } catch {
@@ -55,6 +62,7 @@ async function readError(res: Response): Promise<OrgApiError> {
   return failed(kernelHttpError(res.status, body, ''), {
     ...(typeof body?.path === 'string' ? { path: body.path } : {}),
     ...(Array.isArray(body?.diagnostics) ? { diagnostics: body.diagnostics as OrgDiagnostic[] } : {}),
+    ...(Array.isArray(body?.payDifferences) ? { payDifferences: body.payDifferences as OrgPayDifference[] } : {}),
   });
 }
 
@@ -80,6 +88,9 @@ export function createHttpOrgAdapter(fetchImpl: OrgFetch = kernelFetch, enforcea
     getOrg: () => call(ORG_ROUTES.getOrg),
     putOrg: (body) => call(ORG_ROUTES.putOrg, body),
     getPresets: () => call(ORG_ROUTES.getPresets),
+    exportOrg: (members) => call({ ...ORG_ROUTES.exportOrg, path: ORG_ROUTES.exportOrg.path + (members ? '' : '?members=false') }),
+    checkOrg: (file) => call(ORG_ROUTES.checkOrg, { file }),
+    importOrg: (body) => call(ORG_ROUTES.importOrg, body),
     enforceable,
   };
 }
@@ -87,7 +98,7 @@ export function createHttpOrgAdapter(fetchImpl: OrgFetch = kernelFetch, enforcea
 /** For a kernel without the routes: answers without sending anything. */
 export function createUnservedOrgAdapter(): OrgAdapter {
   const no = () => Promise.resolve({ ok: false as const, error: { kind: 'unavailable' as const } });
-  return { getOrg: no, putOrg: no, getPresets: no, enforceable: false };
+  return { getOrg: no, putOrg: no, getPresets: no, exportOrg: no, checkOrg: no, importOrg: no, enforceable: false };
 }
 
 /**

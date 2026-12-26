@@ -30,7 +30,7 @@ use crate::pty::PtyManager;
 use crate::secret::SecretBox;
 use crate::server::{AppState, Hub, Shared};
 use crate::worktree::Worktrees;
-use crate::{code_index, install, quota, relays, repo, skills};
+use crate::{code_index, install, org, quota, relays, repo, skills};
 
 const PLAN_ID: &str = "plan_matrix";
 const RUN_ID: &str = "run_plan_matrix";
@@ -52,7 +52,7 @@ impl Drop for TempRoot {
     }
 }
 
-fn find_on_path(name: &str) -> PathBuf {
+pub(super) fn find_on_path(name: &str) -> PathBuf {
     let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ""] } else { &[""] };
     let path = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&path) {
@@ -72,18 +72,20 @@ fn git_raw(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn git(cwd: &Path, args: &[&str]) -> String {
+pub(super) fn git(cwd: &Path, args: &[&str]) -> String {
     git_raw(cwd, args).trim().to_string()
 }
 
-/// Writes a per-test stub executable that bakes `AF_STUB_LOG` and `AF_SCRIPT` into its own JS
+/// Writes a per-test stub executable that logs what it was started with (`argv`) and bakes `AF_STUB_LOG` and `AF_SCRIPT` into its own JS
 /// entry point before importing `scripted-cli.mjs`, so parallel tests never touch process-global
 /// environment variables.
-fn write_stub(bin: &Path, name: &str, node: &Path, script: &Path, stub_log: &Path, script_json: &Path) -> PathBuf {
+pub(super) fn write_stub(bin: &Path, name: &str, node: &Path, script: &Path, stub_log: &Path, script_json: &Path) -> PathBuf {
     let preamble = format!(
-        "process.env.AF_STUB_LOG = {};\nprocess.env.AF_SCRIPT = {};\n",
+        "import {{ appendFileSync }} from 'node:fs';\nprocess.env.AF_STUB_LOG = {};\nprocess.env.AF_SCRIPT = {};\n\
+         appendFileSync(process.env.AF_STUB_LOG, JSON.stringify({{ event: 'argv', member: {}, role: process.env.AGENT_OFFICE_ROLE ?? '', args: process.argv.slice(2) }}) + '\\n');\n",
         json!(stub_log.to_string_lossy()),
-        json!(script_json.to_string_lossy())
+        json!(script_json.to_string_lossy()),
+        json!(name)
     );
     if cfg!(windows) {
         let dir = bin.join("node_modules").join("af-stubs");
@@ -147,16 +149,20 @@ fn task_spec(id: &str, depends_on: &[&str]) -> Value {
 }
 
 fn recovery_request(preview: &Value, action: &str) -> Value {
-    json!({
+    let mut request = json!({
         "action": action,
         "revision": preview["revision"],
         "expectedSha": preview["expectedSha"],
         "idempotencyKey": format!("matrix-{action}"),
-    })
+    });
+    if action == "resume" && preview["shown"].is_string() {
+        request["shown"] = preview["shown"].clone();
+    }
+    request
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Point {
+pub(super) enum Point {
     ApprovedNotDispatched,
     WorkerExitUnknown,
     StagedFirstItem,
@@ -176,23 +182,23 @@ impl Point {
     }
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _permit: OwnedSemaphorePermit,
     _guard: TempRoot,
-    root: PathBuf,
+    pub(super) root: PathBuf,
     home: PathBuf,
-    data_dir: PathBuf,
-    workspace: PathBuf,
+    pub(super) data_dir: PathBuf,
+    pub(super) workspace: PathBuf,
     claude_bin: PathBuf,
     codex_bin: PathBuf,
-    session_id: String,
-    baseline: String,
+    pub(super) session_id: String,
+    pub(super) baseline: String,
     tasks: Vec<Value>,
     state: Option<Shared>,
 }
 
 impl Fixture {
-    async fn setup(point: Point, approve_commands: bool) -> Fixture {
+    pub(super) async fn setup(point: Point, approve_commands: bool) -> Fixture {
         let permit = acquire_slot().await;
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -479,7 +485,10 @@ impl Fixture {
             db_handle.call(move |conn| runs::save_run(conn, RUN_ID, &r)).await.unwrap();
         }
 
-        drop(db_handle);
+        // Dropping the handle would leave its thread to close the connection later. The last close
+        // folds the WAL back under an exclusive lock on the file, so the next `open_database` would
+        // race it. `close` returns once the connection is closed.
+        tokio::task::spawn_blocking(move || db_handle.close()).await.unwrap();
 
         Fixture {
             _permit: permit,
@@ -520,7 +529,7 @@ impl Fixture {
         ]
     }
 
-    async fn shutdown_current(&mut self) {
+    pub(super) async fn shutdown_current(&mut self) {
         if let Some(st) = self.state.take() {
             st.orchestrator.shut_down();
             let lifecycles = crate::orchestrator::control::shut_down(&st).await;
@@ -535,7 +544,7 @@ impl Fixture {
     /// Simulates a kernel restart: tears down the previous in-memory `AppState`, re-opens
     /// `history.db`, runs `runs::recover` and `recovery_ops::reconcile`, and returns the new
     /// `Shared` state.
-    async fn restart(&mut self) -> Shared {
+    pub(super) async fn restart(&mut self) -> Shared {
         self.shutdown_current().await;
         let opened = db::open_database(&self.data_dir).unwrap();
         let database = Db::start(opened.conn);
@@ -567,7 +576,7 @@ impl Fixture {
         state
     }
 
-    async fn snapshot(&self) -> Value {
+    pub(super) async fn snapshot(&self) -> Value {
         if let Some(st) = &self.state {
             st.db.call(|conn| runs::get_run(conn, RUN_ID)).await.unwrap().unwrap()
         } else {
@@ -634,7 +643,7 @@ impl Fixture {
         git(&self.workspace, &["rev-parse", "HEAD"])
     }
 
-    fn stub_calls(&self) -> Vec<Value> {
+    pub(super) fn stub_calls(&self) -> Vec<Value> {
         std::fs::read_to_string(self.root.join("stub-calls.log"))
             .unwrap_or_default()
             .lines()
@@ -804,6 +813,44 @@ async fn run_point_test(point: Point) {
     }
     assert_eq!(f.worker_calls(), expected_calls);
     assert_eq!(f.next_stage_cards().await.len(), 1);
+    f.shutdown_current().await;
+}
+
+// The merge of a reviewed candidate is the user's own act: positions are not asked about it, so taking
+// the review away from the reviewer afterwards does not hold it up. What was asked before still is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_position_neither_stops_nor_replaces_the_users_own_merge() {
+    let mut f = Fixture::setup(Point::Reviewing, true).await;
+    let state = f.restart().await;
+    let preview = f.preview(&state).await;
+    recovery_ops::confirm(&state, &f.session_id, RUN_ID, &recovery_request(&preview, "resume")).await.unwrap();
+    f.wait_for_feedback_and_phase("REVIEWED").await;
+    let reviewed = f.snapshot().await["candidateSha"].clone();
+    let limit = |may: bool| {
+        state.db.call(move |conn| {
+            let org::store::Org { revision, mut draft, .. } = org::store::load(conn)?;
+            draft.enforced = true;
+            draft.positions[0].grants.can_supervise = may;
+            draft.positions[0].grants.can_review = may;
+            let seat = json!({"agentId": "claude", "positionId": draft.positions[0].id, "departmentId": null, "reportsTo": null,
+                "personalDuty": "", "limits": {}});
+            draft.members = vec![serde_json::from_value(seat).unwrap()];
+            assert!(org::store::replace(conn, revision, draft, |_, _| Ok(())).is_ok());
+            Ok(())
+        })
+    };
+    // Allowed by the position, but the check the plan was approved with is no longer granted.
+    limit(true).await.unwrap();
+    let publish = recovery_request(&f.preview(&state).await, "publish");
+    f.save_policy_checks(json!([])).await;
+    let refused = recovery_ops::confirm(&state, &f.session_id, RUN_ID, &publish).await.unwrap_err();
+    assert_eq!((refused.code, f.head() == f.baseline), (Some("RECOVERY_CONFLICT"), true), "{}", refused.message);
+    // Granted again, and the reviewer may no longer review.
+    f.save_policy_checks(json!(["test"])).await;
+    limit(false).await.unwrap();
+    let publish = recovery_request(&f.preview(&state).await, "publish");
+    recovery_ops::confirm(&state, &f.session_id, RUN_ID, &publish).await.unwrap();
+    assert_eq!((json!(f.head()), &f.snapshot().await["phase"]), (reviewed, &json!("PUBLISHED")));
     f.shutdown_current().await;
 }
 
@@ -1023,6 +1070,44 @@ async fn invalid_evidence_squash() {
 #[tokio::test(flavor = "multi_thread")]
 async fn invalid_evidence_revoked() {
     run_invalid_evidence("revoked").await;
+}
+
+/// A merge is first recorded: when that fails nothing is merged, and the user is told why and where
+/// the result is.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_merged_when_the_merge_cannot_be_recorded_first() {
+    let mut f = Fixture::setup(Point::ApprovedNotDispatched, true).await;
+    let history = f.reflog();
+    let state = f.restart().await;
+    // Approved, so with the lists the user was shown: without them nobody starts.
+    let mut run = f.snapshot().await;
+    let (st, supervisor) = (state.clone(), run["supervisorId"].as_str().unwrap().to_string());
+    let crew = state.db.call(move |conn| crate::orchestrator::lineup::Crew::read(&st, conn, &supervisor, None, None)).await.unwrap();
+    run["routes"] = crew.routes(&f.tasks, &Default::default());
+    f.save_snapshot(&run).await;
+    let refuse = |conn: &mut rusqlite::Connection| {
+        Ok(["INSERT", "UPDATE"].iter().try_for_each(|event| {
+            conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER refuse_{event} BEFORE {event} ON main.app_settings \
+                 WHEN NEW.key LIKE 'orchestration_run:%' AND json_extract(NEW.value_json, '$.phase') = 'PUBLISHING' \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            ))
+        })?)
+    };
+    state.db.call(refuse).await.unwrap();
+    let mut events = state.hub.tap_for_test();
+    let opts = crate::orchestrator::dispatch::DispatchOptions { run_id: RUN_ID.into(), allow_auto_publish: true, ..Default::default() };
+    crate::orchestrator::dispatch::dispatch(&state, &f.session_id, &f.tasks, "交付接口", opts).await.unwrap();
+    let ended = async { while events.recv().await.unwrap()["message"]["type"] != "EXECUTION_FEEDBACK" {} };
+    tokio::time::timeout(RECOVERY_TIMEOUT, ended).await.expect("the run ends");
+    assert_eq!(f.reflog(), history, "merged without a record of it");
+    assert_eq!(f.snapshot().await["phase"], "REVIEWED");
+    let said = f.messages().await.into_iter().find(|m| m["type"] == "EXECUTION_FEEDBACK").unwrap();
+    let branch = f.snapshot().await["candidateBranch"].as_str().unwrap().to_string();
+    let told = said["content"].as_str().unwrap();
+    assert!(told.contains("没法先记下这次合入") && told.contains(&branch), "{told}");
+    assert_ne!(git(&f.workspace, &["rev-parse", &branch]), f.baseline, "the result is kept");
+    f.shutdown_current().await;
 }
 
 // -----------------------------------------------------------------------------------------------

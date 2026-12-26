@@ -1,7 +1,11 @@
 """Real Chrome, production renderer and local kernel; no model calls. Only generated projects."""
 import os, shutil, socket, subprocess, sys, tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from browser_session import STOP_ON_STDIN, connect, slowed, stop_fixture
+from held_form_checks import check_held_forms, check_held_shortcuts, check_injection_across_runs, check_live_injection, check_system_text
+from held_key_checks import check_held_keys
+from world_name_checks import check_names_hold
 from playwright.sync_api import expect, sync_playwright
 
 def fixture_env(tmp):
@@ -164,11 +168,26 @@ def check_idle_motion(browser,root,out):
         finally:
             stop_fixture(proc,tmp)
 
+@contextmanager
+def fixture(scenario):
+    # A fixture kernel of its own: its address, and what connects a page to it.
+    with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp:
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
+        proc=subprocess.Popen([shutil.which('node'),'--experimental-strip-types',
+            'scripts/delivery-fixture.mts',str(port),scenario,STOP_ON_STDIN],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
+            env=fixture_env(tmp))
+        try:
+            assert any(line.startswith('AF_READY') for line in proc.stdout)
+            yield f'http://127.0.0.1:{port}/',lambda page: connect(page,tmp)
+        finally:
+            stop_fixture(proc,tmp)
+
 root=Path(__file__).resolve().parents[1]
 out=Path(sys.argv[1]).resolve()
 out.mkdir(parents=True,exist_ok=True)
 with sync_playwright() as api:
-    browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking','--enable-unsafe-swiftshader'])
+    browser=slowed(api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking','--enable-unsafe-swiftshader']))
     # case, the inbox label (deskSignals), and the member whose name tag carries it with the line the new office
     # says over that person (office3d/README.md): 「方案等你确认」 for the supervisor's plan, 「……，等你看看」 for a failed
     # thread, 「……，等你处理」 for a receipt, 「做完了」 (beside the state word 歇着) once the batch is merged and nothing waits.
@@ -274,5 +293,12 @@ with sync_playwright() as api:
             finally:
                 page.close()
                 stop_fixture(proc,tmp)
+    check_held_keys(browser,fixture,out)
+    check_held_forms(browser,fixture,out)
+    check_live_injection(browser,fixture,out)
+    check_injection_across_runs(browser,fixture,out)
+    check_held_shortcuts(browser,fixture,out)
+    check_system_text(browser,fixture,out)
     check_idle_motion(browser,root,out)
+    check_names_hold(browser,fixture,out)
     browser.close()

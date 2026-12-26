@@ -5,6 +5,8 @@
 //! is not `api`, so those take the CLI path.
 //!
 //! Differences from the TypeScript kernel (each one on purpose):
+//! - the model is the one of the place the user agreed to (`lineup.rs`), where the thinking level has had
+//!   its say already; nothing here chooses one;
 //! - the answer is read in one piece, not streamed (planning ruling 10): the log and the terminal
 //!   get it once it is complete, and the run's feedback message gets no live preview of it;
 //! - attachments and the providers' extended-thinking options are not sent, as for the API planner
@@ -22,8 +24,9 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use super::api_model::{ApiTarget, describe, effective_model};
+use super::api_model::describe;
 use super::complexity::Level;
+use super::lineup::Pinned;
 use super::receipt::{Exit, prompt};
 use super::text::{ThinkingFilter, js_head, js_tail, strip_ansi_and_control};
 use super::worker::{Job, PromptInput, Runtime};
@@ -46,8 +49,6 @@ const DEFAULT_LIMIT: Duration = Duration::from_secs(600);
 const CALL_GRACE: Duration = Duration::from_secs(5);
 /// The most of a provider's error text shown.
 const ERROR_BODY_CHARS: usize = 300;
-/// Route stages whose model is used as is (`lockModelId`).
-const LOCKED_STAGES: [&str; 3] = ["worker-free", "worker-cheap", "worker-fallback"];
 
 fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
@@ -57,13 +58,16 @@ fn text<'a>(v: Option<&'a Value>, key: &str) -> Option<&'a str> {
     v.and_then(|v| v[key].as_str()).filter(|s| !s.is_empty())
 }
 
-/// Which provider an API worker calls and the model it asks for, before the provider's own
-/// selected model and the adaptive choice: `(provider id, model, locked)`.
-fn choice(agent: &Value, custom: Option<&Value>, route: &Value) -> (Option<String>, Option<String>, bool) {
-    let provider = text(Some(route), "providerId").or(text(custom, "providerId")).or(text(Some(agent), "providerId"));
-    let model = text(Some(route), "modelId").filter(|m| *m != "default-model").or(text(custom, "modelId")).or(text(Some(agent), "modelId"));
-    let locked = LOCKED_STAGES.contains(&s(route, "stage"));
-    (provider.map(str::to_string), model.map(str::to_string), locked)
+/// Where a member's request goes and with which key. It names no model: that one comes with the place the
+/// user agreed to.
+struct Service {
+    agent_id: String,
+    provider_id: String,
+    name: String,
+    kind: Kind,
+    base_url: String,
+    api_key: String,
+    system: String,
 }
 
 /// The custom agent's system prompt, else the default one of `executeApiWorker`.
@@ -78,30 +82,34 @@ fn system_prompt(agent: &Value, custom: Option<&Value>) -> String {
     }
 }
 
-/// The member's provider (key opened) and model; `None` when the provider or its key is missing.
-fn resolve(conn: &Connection, secrets: &SecretBox, agent: &Value, route: &Value) -> ApiResult<Option<(ApiTarget, String)>> {
+/// The member's service of the place agreed to (key opened); `None` when it or its key is missing.
+fn resolve(conn: &Connection, secrets: &SecretBox, agent: &Value, pinned: &Pinned) -> ApiResult<Option<Service>> {
     let id = s(agent, "id");
     let custom = repo::get_custom_agent(conn, id)?;
-    let (provider_id, model, lock) = choice(agent, custom.as_ref(), route);
-    let Some(provider_id) = provider_id else { return Ok(None) };
-    let Some(provider) = repo::provider_with_key(conn, secrets, &provider_id)? else { return Ok(None) };
+    let Some(provider_id) = pinned.provider() else { return Ok(None) };
+    let Some(provider) = repo::provider_with_key(conn, secrets, provider_id)? else { return Ok(None) };
     let api_key = provider["apiKey"].as_str().unwrap_or_default().to_string();
     if api_key.is_empty() {
         return Ok(None);
     }
-    let model = model.or(text(Some(&provider), "selectedModel").map(str::to_string)).unwrap_or_else(|| "gpt-4o".into());
-    let target = ApiTarget {
+    Ok(Some(Service {
         agent_id: id.to_string(),
-        provider_id: provider_id.clone(),
+        provider_id: provider_id.to_string(),
+        name: s(&provider, "name").to_string(),
         kind: Kind::of(s(&provider, "type")),
         base_url: s(&provider, "baseUrl").to_string(),
         api_key,
-        model,
-        lock,
-        models: provider["models"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
-        system: Some(system_prompt(agent, custom.as_ref())),
-    };
-    Ok(Some((target, s(&provider, "name").to_string())))
+        system: system_prompt(agent, custom.as_ref()),
+    }))
+}
+
+/// The model of a request: only [`Told::by`] makes one, from the place the user agreed to.
+struct Told<'a>(&'a str);
+
+impl<'a> Told<'a> {
+    fn by(pinned: &'a Pinned) -> Option<Told<'a>> {
+        pinned.model().map(Told)
+    }
 }
 
 /// How one call ended.
@@ -115,14 +123,14 @@ enum Outcome {
 
 /// One call to the provider within `limit`, given up when `abort` turns true. Dropping the request
 /// closes its connection.
-async fn call(target: &ApiTarget, model: &str, system: &str, prompt: &str, limit: Duration, abort: &watch::Sender<bool>) -> Outcome {
+async fn call(service: &Service, model: &Told<'_>, prompt: &str, limit: Duration, abort: &watch::Sender<bool>) -> Outcome {
     let policy = Policy { total_timeout: limit + CALL_GRACE, connect_timeout: limit.min(Duration::from_secs(10)), ..Policy::default() };
     let request = ChatRequest {
-        kind: target.kind,
-        base_url: &target.base_url,
-        api_key: &target.api_key,
-        model,
-        system: Some(system),
+        kind: service.kind,
+        base_url: &service.base_url,
+        api_key: &service.api_key,
+        model: model.0,
+        system: Some(&service.system),
         prompt,
         max_tokens: MAX_OUTPUT_TOKENS,
     };
@@ -164,7 +172,7 @@ fn answer_text(raw: &str) -> String {
     js_tail(&clean, ANSWER_CHARS).to_string()
 }
 
-/// The line `resolveAdaptiveApiModel` reports when it changed the model.
+/// The line `resolveAdaptiveApiModel` reports: the card said the same.
 fn switch_line(level: Level, from: &str, to: &str) -> String {
     let reason = if level == Level::High { "深度思考已自动升级模型" } else { "快速响应已自动切换轻量模型" };
     format!("\x1b[35m[模型自适应切换]\x1b[0m {reason}：{from} → {to}\r\n\r\n")
@@ -188,39 +196,39 @@ pub async fn execute(
 
 /// `executeApiWorker`.
 async fn run(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, timeout_s: i64, input: &PromptInput) -> Exit {
-    let (agent, route, secrets) = (job.agent.clone(), job.route.clone(), state.secrets.clone());
-    let resolved = state.db.call(move |conn| resolve(conn, &secrets, &agent, &route)).await.ok().flatten();
-    let Some((target, provider_name)) = resolved else {
+    let (agent, pinned, secrets) = (job.agent.clone(), job.pinned.clone(), state.secrets.clone());
+    let resolved = state.db.call(move |conn| resolve(conn, &secrets, &agent, &pinned)).await.ok().flatten();
+    let (Some(service), Some(model)) = (resolved, Told::by(&job.pinned)) else {
         rt.append(state, "\x1b[31m[配置缺失]\x1b[0m 未找到有效第三方服务商或 API Key，请在右上角 ⚙️ 设置中配置。\r\n");
         return Exit { code: Some(1), timed_out: false, started: false };
     };
     let level = job.level;
-    let system = target.system.clone().unwrap_or_default();
+    let system = service.system.clone();
     let policy = state.db.call(|c| super::store::read_policy(c)).await.unwrap_or(Value::Null);
     let preface = policy["workerDispatchPreface"].as_str().unwrap_or_default();
     let text = prompt(thread, &job.task, level, preface, input.revision, &input.blocks);
-    super::usage::dispatched(state, job, thread, &text, Some(&target.model), Some(&system), input).await;
-    super::usage::worker_prompt(state, job, thread, &format!("{system}\n{text}"), Some(&target.model)).await;
+    super::usage::dispatched(state, job, thread, &text, Some(&system), input).await;
+    super::usage::worker_prompt(state, job, thread, &format!("{system}\n{text}")).await;
     rt.append(
         state,
         &format!(
-            "\x1b[32m[API 推理]\x1b[0m 模型: {} ({provider_name})\r\n\x1b[36m[思考调度]\x1b[0m {} ({})\r\n\r\n",
-            target.model,
+            "\x1b[32m[API 推理]\x1b[0m 模型: {} ({})\r\n\x1b[36m[思考调度]\x1b[0m {} ({})\r\n\r\n",
+            model.0,
+            service.name,
             level.label(),
             level.as_str().to_uppercase()
         ),
     );
-    let model = effective_model(&target, Some(level.as_str()));
-    if model != target.model {
-        rt.append(state, &switch_line(level, &target.model, &model));
+    if let Some(base) = job.pinned.instead_of() {
+        rt.append(state, &switch_line(level, base, model.0));
     }
     if rt.aborted_by_user.load(Ordering::SeqCst) {
         super::usage::api_failed(state, job, thread).await;
         return Exit { code: Some(1), timed_out: false, started: false };
     }
     let limit = if timeout_s > 0 { Duration::from_secs(timeout_s as u64) } else { DEFAULT_LIMIT };
-    super::usage::api_started(state, job, &target.provider_id, &model);
-    let outcome = call(&target, &model, &system, &text, limit, &rt.abort).await;
+    super::usage::api_started(state, job, &service.provider_id, model.0);
+    let outcome = call(&service, &model, &text, limit, &rt.abort).await;
     // `onTelemetry` for an answer; a call without one takes its prompt estimate back.
     match &outcome {
         Outcome::Answer(completion) => {
@@ -237,11 +245,11 @@ async fn run(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, timeo
         }
         Outcome::Answer(completion) => {
             rt.append(state, js_tail(&completion.text.replace('\n', "\r\n"), LOG_PIECE_CHARS));
-            failed(state, rt, &target, &model, "模型输出达到长度上限被截断，结果未采用。".into())
+            failed(state, rt, &service, model.0, "模型输出达到长度上限被截断，结果未采用。".into())
         }
         Outcome::Failed(error) => {
-            let message = failure_text(&error, &target.api_key);
-            failed(state, rt, &target, &model, message)
+            let message = failure_text(&error, &service.api_key);
+            failed(state, rt, &service, model.0, message)
         }
         Outcome::TimedOut => {
             // The receipt uses the structured `timed_out` flag and configured timeout; this line is for log display only.
@@ -258,11 +266,11 @@ async fn run(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, timeo
     }
 }
 
-fn failed(state: &Shared, rt: &Runtime, target: &ApiTarget, model: &str, message: String) -> Exit {
+fn failed(state: &Shared, rt: &Runtime, service: &Service, model: &str, message: String) -> Exit {
     crate::logging::warn(
         "WORKER",
         "API 执行成员调用失败",
-        json!({"thread": rt.thread_id, "agent": target.agent_id, "model": model, "reason": message}),
+        json!({"thread": rt.thread_id, "agent": service.agent_id, "model": model, "reason": message}),
     );
     rt.append(state, &format!("\r\n\x1b[31m[API 调用失败]\x1b[0m {message}\r\n"));
     Exit { code: Some(1), timed_out: false, started: true }
@@ -274,21 +282,6 @@ mod tests {
     use crate::net::stub::{self, Reply};
     use crate::repo::{CustomAgentInput, ProviderInput};
     use crate::util;
-
-    #[test]
-    fn the_route_then_the_custom_agent_then_the_agent_pick_provider_and_model() {
-        let agent = json!({"id": "api_a", "kind": "api", "providerId": "p-agent", "modelId": "m-agent"});
-        let custom = json!({"providerId": "p-custom", "modelId": "m-custom"});
-        let route = json!({"providerId": "p-route", "modelId": "m-route", "stage": "worker-cheap"});
-        assert_eq!(choice(&agent, Some(&custom), &route), (Some("p-route".into()), Some("m-route".into()), true));
-        let default_model = json!({"modelId": "default-model", "stage": "worker-default"});
-        assert_eq!(choice(&agent, Some(&custom), &default_model), (Some("p-custom".into()), Some("m-custom".into()), false));
-        assert_eq!(choice(&agent, None, &json!({})), (Some("p-agent".into()), Some("m-agent".into()), false));
-        assert_eq!(choice(&json!({}), None, &json!({"providerId": ""})), (None, None, false));
-        for stage in LOCKED_STAGES {
-            assert!(choice(&agent, None, &json!({"stage": stage})).2, "{stage}");
-        }
-    }
 
     #[test]
     fn the_system_prompt_is_the_custom_agents_own_or_the_default() {
@@ -377,32 +370,27 @@ mod tests {
         let (conn, secrets) = db();
         let pid = provider(&conn, &secrets, "sk-worker-key-0001", false);
         let agent = custom(&conn, &pid, "");
-        let (target, name) = resolve(&conn, &secrets, &agent, &json!({"stage": "worker-default"})).unwrap().unwrap();
-        assert_eq!(
-            (target.api_key.as_str(), target.model.as_str(), target.lock, name.as_str()),
-            ("sk-worker-key-0001", "stub-model", false, "假服务商")
-        );
-        assert_eq!(target.system.as_deref(), Some("你是 API 成员（审阅）。请严格按照任务规范输出高质量实现方案、代码补丁与验收总结。"));
-        assert_eq!(target.models, vec!["stub-model".to_string(), "other".to_string()]);
+        let at = |provider: &str| Pinned::for_test(json!({"providerId": provider, "modelId": "stub-model"}));
+        let service = resolve(&conn, &secrets, &agent, &at(&pid)).unwrap().unwrap();
+        assert_eq!((service.api_key.as_str(), service.name.as_str()), ("sk-worker-key-0001", "假服务商"));
+        assert_eq!(service.system, "你是 API 成员（审阅）。请严格按照任务规范输出高质量实现方案、代码补丁与验收总结。");
         // A verified provider without a key can be dispatched to, but the worker has nothing to send.
         let keyless = provider(&conn, &secrets, "", true);
         let agent = custom(&conn, &keyless, "stub-model");
-        assert!(resolve(&conn, &secrets, &agent, &json!({})).unwrap().is_none());
+        assert!(resolve(&conn, &secrets, &agent, &at(&keyless)).unwrap().is_none());
         // An unknown provider.
-        assert!(resolve(&conn, &secrets, &json!({"id": "api_none", "providerId": "nope"}), &json!({})).unwrap().is_none());
+        assert!(resolve(&conn, &secrets, &agent, &at("nope")).unwrap().is_none());
     }
 
-    fn target(base: &str) -> ApiTarget {
-        ApiTarget {
+    fn target(base: &str) -> Service {
+        Service {
             agent_id: "api_t".into(),
             provider_id: "prov_t".into(),
             kind: Kind::OpenAi,
             base_url: base.into(),
             api_key: "sk-worker-secret-key".into(),
-            model: "m".into(),
-            lock: true,
-            models: vec![],
-            system: None,
+            name: "假服务商".into(),
+            system: "sys".into(),
         }
     }
 
@@ -413,7 +401,7 @@ mod tests {
     async fn one_call_answers_fails_runs_out_of_time_or_is_stopped() {
         let (abort, _) = watch::channel(false);
         let stub = stub::start(vec![Reply::json(200, ANSWER)]).await;
-        let Outcome::Answer(done) = call(&target(&stub.base), "m", "sys", "任务", Duration::from_secs(20), &abort).await else {
+        let Outcome::Answer(done) = call(&target(&stub.base), &Told("m"), "任务", Duration::from_secs(20), &abort).await else {
             panic!("expected an answer")
         };
         assert_eq!(
@@ -425,7 +413,7 @@ mod tests {
         assert!(seen[0].contains("Bearer sk-worker-secret-key"), "the key goes to the provider");
 
         let stub = stub::start(vec![Reply::json(401, r#"{"error":{"message":"bad key sk-worker-secret-key"}}"#)]).await;
-        let Outcome::Failed(error) = call(&target(&stub.base), "m", "s", "p", Duration::from_secs(20), &abort).await else {
+        let Outcome::Failed(error) = call(&target(&stub.base), &Told("m"), "p", Duration::from_secs(20), &abort).await else {
             panic!("expected a failure")
         };
         let shown = failure_text(&error, "sk-worker-secret-key");
@@ -433,7 +421,7 @@ mod tests {
 
         let slow = stub::start(vec![Reply { delay_ms: 5_000, ..Reply::json(200, ANSWER) }]).await;
         let started = std::time::Instant::now();
-        assert!(matches!(call(&target(&slow.base), "m", "s", "p", Duration::from_millis(300), &abort).await, Outcome::TimedOut));
+        assert!(matches!(call(&target(&slow.base), &Told("m"), "p", Duration::from_millis(300), &abort).await, Outcome::TimedOut));
         assert!(started.elapsed() < Duration::from_secs(4), "the limit stops the call");
 
         let stopper = abort.clone();
@@ -442,9 +430,9 @@ mod tests {
             let _ = stopper.send(true);
         });
         let started = std::time::Instant::now();
-        assert!(matches!(call(&target(&slow.base), "m", "s", "p", Duration::from_secs(20), &abort).await, Outcome::Aborted));
+        assert!(matches!(call(&target(&slow.base), &Told("m"), "p", Duration::from_secs(20), &abort).await, Outcome::Aborted));
         assert!(started.elapsed() < Duration::from_secs(4), "stopping ends the call");
-        assert!(matches!(call(&target(&slow.base), "m", "s", "p", Duration::from_secs(20), &abort).await, Outcome::Aborted));
+        assert!(matches!(call(&target(&slow.base), &Told("m"), "p", Duration::from_secs(20), &abort).await, Outcome::Aborted));
     }
 
     #[tokio::test]
@@ -486,7 +474,9 @@ mod tests {
             thread_id: tid.into(),
             task: json!({"id": "t1", "title": "审阅", "role": "design", "executionSpec": "请审阅项目结构。"}),
             agent: agent.clone(),
-            route: json!({"modelId": "stub-model", "stage": "worker-default"}),
+            pinned: Pinned::for_test(
+                json!({"agentId": agent_id, "targetKind": "api", "providerId": agent["providerId"], "modelId": "stub-model"}),
+            ),
             base: String::new(),
             level: Level::Medium,
         };

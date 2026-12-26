@@ -18,6 +18,8 @@ use super::plan_json::{self, Draft};
 use super::routing::DEFAULT_SUPERVISOR_SYSTEM_PROMPT;
 use super::text::{js_head, js_trim};
 use super::usage::{CliMeter, PromptPrefix};
+use crate::org::effective::Applied;
+use crate::org::supervise;
 use crate::process::{self, Env, Output, Spec};
 
 /// Live output of a planner run.
@@ -33,6 +35,8 @@ pub struct PlanInput {
     pub workspace: String,
     pub supervisor_id: String,
     pub goal: String,
+    /// Who set the goal when it was not the user in person (`scheduled_turn::speaker`).
+    pub said_by: Option<String>,
     pub attachments: Vec<Value>,
     pub memories: Vec<Value>,
     pub agents: Vec<Value>,
@@ -146,7 +150,10 @@ pub fn planning_prompt_parts(input: &PlanInput, workers: &[Value]) -> (String, S
         super::skill_use::matched_section(input.skill.as_ref()),
         input.session_memory.clone(),
         feedback,
-        format!("[用户目标]\n{}", input.goal),
+        match &input.said_by {
+            Some(who) => format!("[用户目标]\n（{who}到点发来的话，用户此刻不在说话）\n{}", input.goal),
+            None => format!("[用户目标]\n{}", input.goal),
+        },
         attachments,
         OUTPUT_RULES.to_string(),
     ]
@@ -532,6 +539,8 @@ pub async fn review_call_metered(
 pub enum DraftError {
     /// The planning total ran out between requests.
     TotalLimit,
+    /// Positions leave nobody to plan for; no model was asked.
+    Refused(String),
     /// The local template failed its graph check (reported as an `ERROR` event).
     Invalid(String),
 }
@@ -543,8 +552,9 @@ impl From<TotalLimitReached> for DraftError {
 }
 
 /// `buildPlanDraft`.
-pub async fn build_draft(input: &PlanInput, budget: &mut Budget, out: &mpsc::Sender<Stream>) -> Result<Planned, DraftError> {
+pub async fn build_draft(input: &PlanInput, org: &Applied, budget: &mut Budget, out: &mpsc::Sender<Stream>) -> Result<Planned, DraftError> {
     let workers = candidate_workers(&input.agents, &input.supervisor_id);
+    let workers = supervise::roster(org, &input.agents, &input.supervisor_id, workers).map_err(|e| DraftError::Refused(e.message))?;
     let level = input.assessment.level;
     if level == super::complexity::Level::Low && input.attachments.is_empty() && input.feedback.is_empty() && input.skill.is_none() {
         let mut draft = template_draft(input, &workers).map_err(DraftError::Invalid)?;
@@ -573,8 +583,12 @@ pub async fn build_draft(input: &PlanInput, budget: &mut Budget, out: &mpsc::Sen
     let usable = |a: &&Value| {
         a["id"] == "claude" && a["kind"] == "cli" && a["installed"] == true && a["executablePath"].as_str().is_some_and(|p| !p.is_empty())
     };
-    let planner = [routed_cli, supervisor, installed_claude].into_iter().flatten().find(usable);
+    // Claude stands in only if its own position lets it plan (P1).
+    let barred = installed_claude.and_then(|a| supervise::permitted(org, &input.agents, s(a, "id")).err());
+    let stand_in = installed_claude.filter(|_| barred.is_none());
+    let planner = [routed_cli, supervisor, stand_in].into_iter().flatten().find(usable);
     let Some(planner) = planner else {
+        budget.diagnostics.extend(barred.map(|refused| refused.message));
         budget.diagnostics.push("CLI 规划已跳过：当前规划路由未配置支持禁用工具和 MCP 的 Claude CLI。".into());
         return Ok(blocked(budget));
     };
@@ -628,7 +642,7 @@ pub async fn build_draft(input: &PlanInput, budget: &mut Budget, out: &mpsc::Sen
                             prefix_hash: prefix.hash,
                             ..Default::default()
                         };
-                        m.plan.planning_row(row).await;
+                        m.plan.planning_row(row);
                     }
                     Some(Answer::from(answer))
                 }

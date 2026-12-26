@@ -14,6 +14,7 @@ import { Dialog } from '../Dialog';
 import { retryWorld } from './walletActions.ts';
 import { LedgerDrawer } from './LedgerDrawer';
 import { goToShop } from './shopEntry.ts';
+import { usePressGate } from './usePressGate.ts';
 
 /** The treasury number rolls to a new value (design 6.6); with reduced motion it jumps. */
 function useCountUp(value: number, reduced: boolean): number {
@@ -47,6 +48,8 @@ export const WalletChip: React.FC = () => {
   const [place, setPlace] = useState({ top: 44, right: 8 });
   const [ledger, setLedger] = useState<LedgerFilter | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  // Closing the ledger by key brings the focus back here: the same press does not open the wallet again.
+  usePressGate(triggerRef);
 
   if (!walletVisible(status, error)) return null;
   const ready = status === 'ready';

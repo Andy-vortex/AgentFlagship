@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, TEST_SCRIPT, until, WORKER, type FlowKernel, type PlanCardEvent } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, policyFor, requestPlan, seenOn, startFlowKernel, task, TEST_SCRIPT, until, WORKER, type FlowKernel, type PlanCardEvent } from '../src/flow.js';
 import { startKernel, type EventSocket } from '../src/kernel.js';
 
 // The project workbench across sessions and restarts, through HTTP and WebSocket only (moved from
@@ -105,7 +105,7 @@ describe('project workbench', () => {
   const deliveries = async (id: string): Promise<Array<Record<string, unknown>>> =>
     (await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id }, headers: { 'X-Delivery-View': '1' } })).body.deliveries;
   const approve = async (sessionId: string, card: PlanCardEvent, extra: Record<string, unknown> = {}) => {
-    const res = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId: card.message.planPayload.planId, messageId: card.message.id, ...extra } });
+    const res = await approveAsShown(kernel, sessionId, { planId: card.message.planPayload.planId, messageId: card.message.id, ...extra });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     return 'run_' + card.message.planPayload.planId;
   };
@@ -229,7 +229,7 @@ describe('project workbench', () => {
     const confirm = async (action: string, extra: Record<string, unknown> = {}) => {
       const p = await offered(action);
       const res = await kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: s0, runId },
-        body: { action, revision: p.revision, expectedSha: p.expectedSha, idempotencyKey: action + '-' + p.revision, ...extra } });
+        body: { action, revision: p.revision, expectedSha: p.expectedSha, idempotencyKey: action + '-' + p.revision, ...seenOn(p, action, extra.agentId), ...extra } });
       assert.equal(res.status, 200, JSON.stringify(res.body));
     };
     await confirm('reassign', { taskId: 'docs', agentId: WORKER });

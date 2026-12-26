@@ -50,7 +50,8 @@ const SECTIONS: [&str; 5] = [
     "## 5. 待跟进事项",
 ];
 
-static USER_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"^-\s+\[[0-9]{2}-[0-9]{2}\s+[0-9]{2}:[0-9]{2}\]\s+指挥官:"));
+static USER_LINE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^-\s+(?:\[[0-9]{2}-[0-9]{2}\s+[0-9]{2}:[0-9]{2}\]\s+)?(?:指挥官|定时任务(?:「.*?」)?（由用户设定）):"));
 static WARNING_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^warning:\s+--mode auto"));
 static FOLLOW_UP: LazyLock<Regex> = LazyLock::new(|| re(r"(?:❌|未能完成|失败|⚠️|待跟进|需要.*补充|缺少)"));
 static FINDING: LazyLock<Regex> = LazyLock::new(|| re(r"(?:原因|发现|避坑|规范|架构|决定|注意)"));
@@ -70,7 +71,7 @@ fn checkpoint_buckets(raw: Option<&str>) -> [Vec<String>; 5] {
             current = i;
             continue;
         }
-        if line.starts_with("- 指挥官:") || USER_LINE.is_match(line) {
+        if USER_LINE.is_match(line) {
             buckets[0].push(line.to_string());
         } else if !WARNING_LINE.is_match(line) {
             buckets[current].push(line.to_string());

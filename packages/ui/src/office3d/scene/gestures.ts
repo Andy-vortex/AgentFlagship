@@ -350,13 +350,18 @@ export function onGesture(memberId: string, listener: CueListener): () => void {
 export const QUEUE_MAX = 3;
 /** A gesture that could not start for this long is about something long gone. */
 export const STALE_SECONDS = 15;
+/** Somebody who has to go, or whose gesture is not true any more, lets the arms sink in this time: never from one picture to the next. */
+export const LEAVE_SECONDS = 0.25;
 
 interface Waiting extends Cue { waited: number }
+/** `weight`: how much of it is still seen, 1 until it is broken off. */
+export interface Playing { cue: Cue; seconds: number; weight: number }
 
 /** What one person does now and next. `step` moves on by `dt` and gives the gesture under way, or null. */
 export class GestureQueue {
   private readonly waiting: Waiting[] = [];
-  current: { cue: Cue; seconds: number } | null = null;
+  current: Playing | null = null;
+  private leaving = false;
 
   add(cue: Cue): boolean {
     // The same thing twice is once; a full queue drops the news.
@@ -370,15 +375,23 @@ export class GestureQueue {
     this.current = null;
   }
 
+  /** Nothing of this kind any more: what waits is forgotten, what is under way is broken off. */
+  drop(gesture: Gesture): void {
+    for (let i = this.waiting.length - 1; i >= 0; i--) if (this.waiting[i].gesture === gesture) this.waiting.splice(i, 1);
+    if (this.current?.cue.gesture === gesture) this.leaving = true;
+  }
+
   get busy(): boolean {
     return this.current !== null || this.waiting.length > 0;
   }
 
   /** `walking`: only gestures of the head start. `blocked`: a clip gesture is playing, nothing starts. */
-  step(dt: number, walking: boolean, blocked: boolean): { cue: Cue; seconds: number } | null {
+  step(dt: number, walking: boolean, blocked: boolean): Playing | null {
     if (this.current) {
       this.current.seconds += dt;
-      if (this.current.seconds >= GESTURE_SECONDS[this.current.cue.gesture] || (walking && !headOnly(this.current.cue.gesture))) this.current = null;
+      if (walking && !headOnly(this.current.cue.gesture)) this.leaving = true;
+      if (this.leaving) this.current.weight -= dt / LEAVE_SECONDS;
+      if (this.current.seconds >= GESTURE_SECONDS[this.current.cue.gesture] || this.current.weight <= 0) this.current = null;
     }
     for (let i = this.waiting.length - 1; i >= 0; i--) {
       const w = this.waiting[i];
@@ -387,7 +400,10 @@ export class GestureQueue {
     }
     if (!this.current && !blocked) {
       const next = this.waiting.findIndex(w => w.waited >= (w.delay ?? 0) && (!walking || headOnly(w.gesture)));
-      if (next >= 0) this.current = { cue: this.waiting.splice(next, 1)[0], seconds: 0 };
+      if (next >= 0) {
+        this.current = { cue: this.waiting.splice(next, 1)[0], seconds: 0, weight: 1 };
+        this.leaving = false;
+      }
     }
     return this.current;
   }

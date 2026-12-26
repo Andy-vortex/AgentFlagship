@@ -24,7 +24,7 @@ export function shownPlacements(layout: Pick<WorldLayout, 'placements'> | null, 
 }
 
 /**
- * Pieces the kernel keeps where the room no longer allows them: the office grew since they were put out
+ * Pieces the kernel keeps where the room no longer allows them: the office grew or got a facility since they were put out
  * (ruling: the interface puts them away and says so once). Only pieces standing on each other are not among
  * them; the user moves those.
  */
@@ -52,16 +52,24 @@ export function outgrownText(names: readonly string[]): string {
   return `办公室扩建后，${piecesText(names)}原来的位置放不下了，已经收回仓库。`;
 }
 
-/** A piece put away by itself, and whether its own new size is the reason (outgrownBySize). */
-export interface PutAway { name: string; resized: boolean }
+/** A piece put away by itself, and why: its own new size (outgrownBySize), a facility that took its place (logic/putAwayTries.ts), or the grown room. */
+export interface PutAway { ownedId: string; name: string; resized: boolean; facility: boolean }
 
 export function putAwayText(pieces: readonly PutAway[]): string {
-  const resized = pieces.filter(p => p.resized).map(p => p.name);
-  const others = pieces.filter(p => !p.resized).map(p => p.name);
+  const names = (of: (p: PutAway) => boolean) => pieces.filter(of).map(p => p.name);
+  const resized = names(p => p.resized);
+  const pressed = names(p => !p.resized && p.facility);
+  const others = names(p => !p.resized && !p.facility);
   return [
     others.length ? outgrownText(others) : '',
+    pressed.length ? `新设施占了这块地方，${piecesText(pressed)}已经收回仓库。` : '',
     resized.length ? `${piecesText(resized)}的尺寸调整过，原来的位置放不下了，已经先收进仓库。` : '',
   ].join('');
+}
+
+/** The list after `more` went away too: a piece told about before counts once, with its latest reason. */
+export function withPutAway(before: readonly PutAway[], more: readonly PutAway[]): PutAway[] {
+  return [...before.filter(p => !more.some(m => m.ownedId === p.ownedId)), ...more];
 }
 
 /** What to say about refused changes: one line for those overtaken by another page, one for each other reason. */

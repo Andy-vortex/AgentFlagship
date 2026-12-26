@@ -46,7 +46,7 @@ test('a chair that got a bigger size is put away for that reason, not because th
   assert.equal(outgrownBySize(chair(tight), plan, blocked), true, 'one cell is free, two are not');
   assert.equal(outgrownBySize(chair(taken), plan, blocked), false, 'not even the old size stands there now: the room changed');
   assert.equal(outgrownBySize(chair(tight, 'furniture.tv-cabinet'), plan, blocked), false, 'always two cells wide');
-  const [a, b] = [{ name: '设计师椅', resized: true }, { name: '沙发', resized: false }];
+  const [a, b] = [{ ownedId: 'a', name: '设计师椅', resized: true, facility: false }, { ownedId: 'b', name: '沙发', resized: false, facility: false }];
   assert.equal(putAwayText([a]), '「设计师椅」的尺寸调整过，原来的位置放不下了，已经先收进仓库。');
   assert.equal(putAwayText([b]), outgrownText(['沙发']));
   assert.equal(putAwayText([a, b]), '办公室扩建后，「沙发」原来的位置放不下了，已经收回仓库。「设计师椅」的尺寸调整过，原来的位置放不下了，已经先收进仓库。');

@@ -5,6 +5,7 @@ import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
 import { usageBreakdown, type DeliveryReason, type DeliveryReceipt } from '@agent-office/shared';
 import { apiClient } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { runHalt } from '../utils/shownStatus';
 
 const copy: Record<DeliveryReason, [string,string]> = {
   ACTIVE: ['成员正在工作','结果回传后再验收。'],
@@ -12,6 +13,8 @@ const copy: Record<DeliveryReason, [string,string]> = {
   WORK_INCOMPLETE: ['还有任务未交付','回看任务回执，再决定是否调整方案。'],
   CHECK_PERMISSION: ['等待验证授权','只在可信项目上授权验证脚本。修改授权不会自动运行检查。'],
   REVIEW_UNAVAILABLE: ['复核成员不可用','检查主控配置与本工作区复核授权。'],
+  REVIEW_NOT_PERMITTED: ['主控的职位不允许复核','候选已保留，没有合入。到“设置 → 团队 → 组织架构”里允许他当主控和复核，或换一位主控，再重新发起这一轮。'],
+  REVIEW_RANK: ['主控的职级不够复核','候选已保留，没有合入。主控的职级要高过这一轮所有干活的人。到“设置 → 团队 → 组织架构”里改职级或这条规则，或换一位主控，再重新发起这一轮。'],
   MISSING_DEPENDENCY: ['隔离环境缺少依赖','工作成果已保留。请在独立环境准备依赖，不能据此判定代码有误。'],
   INCOMPLETE_DIFF: ['差异未完整覆盖','差异超限、包含二进制或读取不完整。请人工检查或拆成更小阶段。'],
   INSUFFICIENT_EVIDENCE: ['验收证据不足','请核对原始提交和检查结果；不能仅凭成员回传判定通过。'],
@@ -22,6 +25,7 @@ const copy: Record<DeliveryReason, [string,string]> = {
   NO_CODE: ['已回传，无代码变更','本次没有要合入的代码。'],
   INTERRUPTED: ['中断，等待核对','展开恢复核对确认哪些结果可以复用。'],
   CANCELLED: ['本轮已结束','保留原有记录，不再自动接续。'],
+  TASK_ENDED: ['你中止了其中的任务','其他任务照常做完了，但这一轮不会合入。被中止的任务不会自己重做，需要的话请重新规划。'],
 };
 
 export async function replanFromRun(runId?: string, fallback = '') {
@@ -107,14 +111,49 @@ function Evidence({item:d}:{item:DeliveryReceipt}) {
   </>;
 }
 
+/** What a write-back did to the user's folder, and the way back. */
+function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
+  const [asking,setAsking] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [note,setNote] = useState('');
+  const connected = useOfficeStore(s=>s.wsStatus === 'connected');
+  const w = d.writeBack;
+  if (!w?.message) return null;
+  const undo = async () => {
+    if (busy || !connected || !w.id) return;
+    setBusy(true);
+    setNote('');
+    try {
+      await apiClient.undoWriteBack(d.sessionId, d.runId, {revision:d.revision, writeBackId:w.id});
+    } catch(e) { setNote(e instanceof Error ? e.message : '没有撤销，请刷新后再试。'); }
+    const state = useOfficeStore.getState();
+    if (state.activeSession?.id === d.sessionId) await state.refreshRecoveries();
+    setBusy(false);
+    setAsking(false);
+  };
+  return <section aria-label="写回结果" className="rounded-md bg-ao-subtle p-2 space-y-1">
+    <p className="whitespace-pre-line text-ao-primary">{w.message}</p>
+    {w.undo?.message && <p>{w.undo.message}</p>}
+    {note && <p role="alert" className="text-amber-700 dark:text-amber-400">{note}</p>}
+    {w.undoAvailable && (asking
+      ? <p>把这些文件恢复成写回之前的内容？你写回以后又改过的文件不会动。
+          <button className={button} disabled={busy} onClick={()=>setAsking(false)}>取消</button>
+          <button className={primary} disabled={busy || !connected} onClick={()=>void undo()}>{busy?'正在撤销…':'确认撤销'}</button></p>
+      : <button className={button} disabled={!connected} onClick={()=>setAsking(true)}>撤销这次写回</button>)}
+  </section>;
+}
+
 export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const [checking,setChecking] = useState(false);
   const [note,setNote] = useState('');
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
   const openSettings = useOfficeStore(s=>s.openSettings);
-  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : copy[d.reason];
+  const threads = useOfficeStore(s=>s.threads);
+  const halt = d.execution==='working' ? runHalt(d,threads) : null;
+  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : halt && d.reason==='ACTIVE' ? (halt.remedy ? [`有成员${halt.stuck}`,`打开它的过程，${halt.remedy}；结果回传后再验收。`] : [`成员${halt.list}`,'恢复后接着做，结果回传后再验收。']) : copy[d.reason];
   const configure = d.quality?.state!=='conflict' && ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
-  const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','TARGET_CHANGED'].includes(d.reason);
+  const organize = d.quality?.state!=='conflict' && ['REVIEW_NOT_PERMITTED','REVIEW_RANK'].includes(d.reason);
+  const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','TARGET_CHANGED','TASK_ENDED'].includes(d.reason) || organize;
   const check = async () => {
     if (checking || !connected) return;
     setChecking(true);
@@ -127,7 +166,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
     finally { setChecking(false); }
   };
   const values = [
-    ['执行', {working:'进行中',returned:'已回传',incomplete:'未全部交付',unknown:'待核对'}[d.execution]],
+    ['执行', {working:halt?.list ?? '进行中',returned:'已回传',incomplete:'未全部交付',unknown:'待核对'}[d.execution]],
     ['验收', {waiting:'待验收',passed:'通过',rework:'需返工',blocked:'受阻',none:'不适用'}[d.review]],
     ['合入', {pending:'待合入',merged:'已合入',none:'未合入'}[d.integration]],
   ];
@@ -142,13 +181,14 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
       <div className="grid grid-cols-3 rounded-lg bg-ao-subtle py-2 divide-x divide-ao-hairline">
         {values.map(([label,value],i)=>(
           <div key={label} className="px-2"><div className="text-ao-caption flex items-center gap-1">
-            <span className="font-mono-tabular text-ao-muted">0{i+1}</span>{label}</div>
+            <span className="font-mono-tabular text-ao-secondary">0{i+1}</span>{label}</div>
             <span className="font-medium text-ao-primary">{value}</span>
             {label==='执行' && d.total>0 && <span> {d.completed}/{d.total}</span>}
           </div>
         ))}
       </div>
       <p>{d.quality?.state==='conflict'?'主控参与过执行，未调用复核模型，也没有合入。':hint}</p>
+      <WriteBackResult item={d}/>
       {d.quality && <QualityMatrix key={d.quality.sha} report={d.quality} runId={d.runId} required={d.authorized}/>}
       {d.usage && <UsageCard usage={d.usage}/>}
       <Evidence item={d}/>
@@ -169,6 +209,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
         {d.canCheck && <button className={primary} disabled={checking || !connected} onClick={() => void check()}>
           {checking ? '正在核对…' : '只核对目标'}</button>}
         {configure && <button className={primary} onClick={()=>openSettings('routing')}>查看工作区授权</button>}
+        {organize && <button className={primary} onClick={()=>openSettings('org')}>打开组织架构</button>}
         {replan && <button className={primary} onClick={()=>replanFromRun(d.runId)}>带回原指令 · 不发送</button>}
         <button className={button+' flex items-center gap-1'} onClick={()=>exportReceipt(d)}>
           <Download size={13}/>导出接班单</button>

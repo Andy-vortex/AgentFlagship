@@ -5,14 +5,17 @@ import { useLedgerAnnouncements } from '../../world/hooks.ts';
 import { subscribeMilestones, useWorldStore, type LedgerAnnouncement } from '../../world/store.ts';
 import { cueForAnnouncement } from './cues.ts';
 import { soundEngine } from './engine.ts';
+import { startTune } from './music.ts';
 
 export interface OfficeSoundsProps {
   visible: boolean;
   typing: number;
   reducedMotion: boolean;
+  /** Somebody listens at the music corner (block U10). */
+  music?: boolean;
 }
 
-export function OfficeSounds({ visible, typing, reducedMotion }: OfficeSoundsProps): null {
+export function OfficeSounds({ visible, typing, reducedMotion, music = false }: OfficeSoundsProps): null {
   useEffect(() => {
     const engine = soundEngine();
     const syncEnvironment = () => {
@@ -43,6 +46,11 @@ export function OfficeSounds({ visible, typing, reducedMotion }: OfficeSoundsPro
       reducedMotion,
     });
   }, [visible, typing, reducedMotion]);
+
+  const tune = music && visible;
+  useEffect(() => (tune
+    ? startTune(cue => soundEngine().play(cue), { set: (fn, ms) => window.setTimeout(fn, ms), clear: id => window.clearTimeout(id) })
+    : undefined), [tune]);
 
   const onAnnouncement = useCallback((announcement: LedgerAnnouncement) => {
     const items = useWorldStore.getState().catalog?.items;

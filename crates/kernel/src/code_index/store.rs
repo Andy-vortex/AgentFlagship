@@ -2,13 +2,13 @@
 //! table), shared with the TypeScript kernel: the same rows, ids and JSON fields
 //! (queries-indexing.ts). Everything here runs on the database thread.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, params_from_iter};
 use serde_json::{Value, json};
 
-use super::{Edge, Symbol};
+use super::Symbol;
 use crate::error::ApiResult;
 
 #[derive(Debug, Clone)]
@@ -40,6 +40,79 @@ pub struct EdgeRec {
     pub specifier: String,
     pub resolved: Option<String>,
     pub names: Vec<String>,
+    pub kind: String,
+}
+
+/// Between a project's path and the rest of a storage key. No path holds it.
+const KEY_MARK: char = '\u{1f}';
+
+/// The rows of a project's index are stored under a key (their `workspace_path`): the project's path,
+/// or, for a build too long for one transaction (`write`), a key of that build. This settings row
+/// names the key that is read; without it, it is the path.
+fn head_row(ws: &str) -> String {
+    format!("code_index_head:{ws}")
+}
+
+pub(super) fn head(conn: &Connection, ws: &str) -> ApiResult<String> {
+    let stored: Option<String> =
+        conn.prepare_cached("SELECT value_json FROM app_settings WHERE key = ?")?.query_row([head_row(ws)], |r| r.get(0)).optional()?;
+    let key = stored.and_then(|text| serde_json::from_str::<String>(&text).ok());
+    Ok(key.filter(|k| k.strip_prefix(ws).is_some_and(|rest| rest.starts_with(KEY_MARK))).unwrap_or_else(|| ws.to_string()))
+}
+
+pub(super) fn set_head(conn: &Connection, ws: &str, key: &str, now: i64) -> ApiResult<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+        params![head_row(ws), json!(key).to_string(), now],
+    )?;
+    Ok(())
+}
+
+/// A key for a new build of `ws`.
+pub(super) fn new_key(ws: &str) -> String {
+    format!("{ws}{KEY_MARK}{}", crate::util::uuid_prefix(36))
+}
+
+/// Every key of `ws` that has rows and is not read: what an ended build replaced, and what a build
+/// that was stopped had written.
+pub(super) fn unread_keys(conn: &Connection, ws: &str) -> ApiResult<Vec<String>> {
+    let head = head(conn, ws)?;
+    let from = format!("{ws}{KEY_MARK}");
+    let to = format!("{ws}{}", char::from(KEY_MARK as u8 + 1));
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT workspace_path FROM repo_files WHERE workspace_path = ?1 OR (workspace_path >= ?2 AND workspace_path < ?3)",
+    )?;
+    let keys = stmt.query_map([ws, &from, &to], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(keys.into_iter().filter(|k| *k != head).collect())
+}
+
+/// One look at a project's index. Everything read through it comes from the same finished build,
+/// whatever other processes store meanwhile.
+pub struct View<'c> {
+    tx: Transaction<'c>,
+    ws: String,
+    key: String,
+}
+
+impl<'c> View<'c> {
+    pub fn open(conn: &'c mut Connection, ws: &str) -> ApiResult<View<'c>> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let key = head(&tx, ws)?;
+        Ok(View { tx, ws: ws.to_string(), key })
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.tx
+    }
+
+    /// The key the rows seen here are stored under.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    fn parts(&self) -> (&Connection, &str) {
+        (&self.tx, &self.key)
+    }
 }
 
 fn text(row: &Row, column: &str) -> String {
@@ -99,150 +172,43 @@ fn edge_row(row: &Row) -> EdgeRec {
         _ => None,
     };
     let names = serde_json::from_str::<Vec<String>>(&text(row, "imported_names_json")).unwrap_or_default();
-    EdgeRec { id: text(row, "id"), source: text(row, "source_rel_path"), specifier: text(row, "target_specifier"), resolved, names }
+    EdgeRec {
+        id: text(row, "id"),
+        source: text(row, "source_rel_path"),
+        specifier: text(row, "target_specifier"),
+        resolved,
+        names,
+        kind: text(row, "kind"),
+    }
 }
 
-pub fn list_files(conn: &Connection, ws: &str) -> ApiResult<Vec<FileRec>> {
+pub fn list_files(view: &View) -> ApiResult<Vec<FileRec>> {
+    let (conn, ws) = view.parts();
     let mut stmt = conn.prepare_cached("SELECT * FROM repo_files WHERE workspace_path = ? ORDER BY rel_path ASC")?;
     Ok(stmt.query_map([ws], |r| Ok(file_row(r)))?.collect::<Result<_, _>>()?)
 }
 
-/// One file's new index rows, or a newer modification time for unchanged content.
-pub enum Change {
-    Replace { file: FileRec, symbols: Vec<Symbol>, edges: Vec<Edge> },
-    Touch { rel_path: String, mtime_ms: i64 },
+pub(super) fn all_symbols(view: &View) -> ApiResult<Vec<SymbolRec>> {
+    let mut stmt = view.tx.prepare_cached("SELECT * FROM repo_symbols WHERE workspace_path = ?")?;
+    Ok(stmt.query_map([&view.key], |r| Ok(symbol_row(r)))?.collect::<Result<_, _>>()?)
 }
 
-/// Applies one build in a single transaction: replaced and touched files, removed files, and
-/// (when anything changed or `resolve` is set) the resolved targets of relative imports.
-/// Returns the number of removed files.
-pub fn apply(conn: &mut Connection, ws: &str, changes: Vec<Change>, keep: &HashSet<String>, now: i64, resolve: bool) -> ApiResult<usize> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let mut indexed = 0usize;
-    let existing: Vec<String> = {
-        let mut stmt = tx.prepare_cached("SELECT rel_path FROM repo_files WHERE workspace_path = ?")?;
-        stmt.query_map([ws], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?
-    };
-    let stale: Vec<String> = existing.into_iter().filter(|p| !p.is_empty() && !keep.contains(p)).collect();
-    // The shared schema's delete trigger removes a symbol's full-text row by `symbol_id`, an
-    // unindexed column, so each deleted symbol scans the whole full-text table. Removing the rows
-    // of every file about to be replaced or dropped first, a few statements for the whole build,
-    // and deleting all old rows before inserting new ones, leaves those scans little to look at.
-    // The end state is the same as the TypeScript kernel's file-by-file replacement.
-    let replaced: Vec<String> = changes
-        .iter()
-        .filter_map(|c| match c {
-            Change::Replace { file, .. } => Some(file.rel_path.clone()),
-            Change::Touch { .. } => None,
-        })
-        .chain(stale.iter().cloned())
-        .collect();
-    for chunk in replaced.chunks(200) {
-        let sql = format!("DELETE FROM repo_symbols_fts WHERE workspace_path = ? AND rel_path IN ({})", vec!["?"; chunk.len()].join(", "));
-        tx.execute(&sql, params_from_iter(std::iter::once(ws.to_string()).chain(chunk.iter().cloned())))?;
-    }
-    for rel in &stale {
-        tx.execute("DELETE FROM repo_files WHERE workspace_path = ? AND rel_path = ?", params![ws, rel])?;
-    }
-    {
-        let mut delete = tx.prepare_cached("DELETE FROM repo_files WHERE workspace_path = ? AND rel_path = ?")?;
-        let mut insert_file = tx.prepare_cached(
-            "INSERT INTO repo_files (id, workspace_path, rel_path, language, size_bytes, line_count, mtime_ms, content_hash, \
-             imports_count, exports_count, summary, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )?;
-        let mut insert_symbol = tx.prepare_cached(
-            "INSERT INTO repo_symbols (id, workspace_path, rel_path, name, qualified_name, kind, signature, start_line, end_line, \
-             exported, doc_summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )?;
-        let mut insert_edge = tx.prepare_cached(
-            "INSERT INTO repo_edges (id, workspace_path, source_rel_path, target_specifier, resolved_rel_path, imported_names_json, kind) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )?;
-        let mut touch =
-            tx.prepare_cached("UPDATE repo_files SET mtime_ms = ?, indexed_at = ? WHERE workspace_path = ? AND rel_path = ?")?;
-        // Every old row goes before any new one, so the delete trigger's scans (above) never see
-        // the rows this build inserts.
-        for change in &changes {
-            if let Change::Replace { file, .. } = change {
-                delete.execute(params![ws, file.rel_path])?;
-            }
-        }
-        for change in changes {
-            match change {
-                Change::Touch { rel_path, mtime_ms } => {
-                    touch.execute(params![mtime_ms, now, ws, rel_path])?;
-                }
-                Change::Replace { file, symbols, edges } => {
-                    indexed += 1;
-                    insert_file.execute(params![
-                        file.id,
-                        ws,
-                        file.rel_path,
-                        file.language,
-                        file.size_bytes,
-                        file.line_count,
-                        file.mtime_ms,
-                        file.content_hash,
-                        file.imports_count,
-                        file.exports_count,
-                        file.summary,
-                        file.indexed_at
-                    ])?;
-                    for s in &symbols {
-                        let id = format!("sym_{}", crate::util::uuid_prefix(12));
-                        insert_symbol.execute(params![
-                            id,
-                            ws,
-                            file.rel_path,
-                            s.name,
-                            s.qualified_name,
-                            s.kind,
-                            s.signature,
-                            s.start_line,
-                            s.end_line,
-                            s.exported as i64,
-                            s.doc_summary
-                        ])?;
-                    }
-                    for e in &edges {
-                        let id = format!("edge_{}", crate::util::uuid_prefix(12));
-                        let names = serde_json::to_string(&e.names).unwrap_or_else(|_| "[]".into());
-                        insert_edge.execute(params![id, ws, file.rel_path, e.specifier, Option::<String>::None, names, e.kind])?;
-                    }
-                }
-            }
-        }
-    }
-    if indexed > 0 || !stale.is_empty() || resolve {
-        let known: HashSet<String> = {
-            let mut stmt = tx.prepare_cached("SELECT rel_path FROM repo_files WHERE workspace_path = ?")?;
-            stmt.query_map([ws], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?
-        };
-        let edges: Vec<EdgeRec> = {
-            let mut stmt = tx.prepare_cached("SELECT * FROM repo_edges WHERE workspace_path = ?")?;
-            stmt.query_map([ws], |r| Ok(edge_row(r)))?.collect::<Result<_, _>>()?
-        };
-        let mut update = tx.prepare_cached("UPDATE repo_edges SET resolved_rel_path = ? WHERE workspace_path = ? AND id = ?")?;
-        for edge in edges {
-            let next = super::resolve_import(&edge.source, &edge.specifier, &known);
-            if next != edge.resolved {
-                update.execute(params![next, ws, edge.id])?;
-            }
-        }
-    }
-    tx.commit()?;
-    Ok(stale.len())
+pub(super) fn all_edges(view: &View) -> ApiResult<Vec<EdgeRec>> {
+    let mut stmt = view.tx.prepare_cached("SELECT * FROM repo_edges WHERE workspace_path = ?")?;
+    Ok(stmt.query_map([&view.key], |r| Ok(edge_row(r)))?.collect::<Result<_, _>>()?)
 }
 
-pub fn stats(conn: &Connection, ws: &str) -> ApiResult<Value> {
+pub fn stats(view: &View) -> ApiResult<Value> {
+    let (conn, ws) = view.parts();
     let (files, last): (i64, Option<i64>) =
         conn.query_row("SELECT COUNT(*), MAX(indexed_at) FROM repo_files WHERE workspace_path = ?", [ws], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let symbols: i64 = conn.query_row("SELECT COUNT(*) FROM repo_symbols WHERE workspace_path = ?", [ws], |r| r.get(0))?;
     let edges: i64 = conn.query_row("SELECT COUNT(*) FROM repo_edges WHERE workspace_path = ?", [ws], |r| r.get(0))?;
-    Ok(json!({"workspacePath": ws, "fileCount": files, "symbolCount": symbols, "edgeCount": edges, "lastIndexedAt": last}))
+    Ok(json!({"workspacePath": view.ws, "fileCount": files, "symbolCount": symbols, "edgeCount": edges, "lastIndexedAt": last}))
 }
 
-pub fn in_degrees(conn: &Connection, ws: &str) -> ApiResult<HashMap<String, i64>> {
+pub fn in_degrees(view: &View) -> ApiResult<HashMap<String, i64>> {
+    let (conn, ws) = view.parts();
     let mut stmt = conn.prepare_cached(
         "SELECT resolved_rel_path AS rel_path, COUNT(DISTINCT source_rel_path) AS in_degree FROM repo_edges \
          WHERE workspace_path = ? AND resolved_rel_path IS NOT NULL GROUP BY resolved_rel_path",
@@ -263,14 +229,16 @@ fn chunked<T>(conn: &Connection, sql: &str, ws: &str, items: &[String], size: us
     Ok(out)
 }
 
-pub fn symbols_by_files(conn: &Connection, ws: &str, rels: &[String]) -> ApiResult<Vec<SymbolRec>> {
+pub fn symbols_by_files(view: &View, rels: &[String]) -> ApiResult<Vec<SymbolRec>> {
+    let (conn, ws) = view.parts();
     let sql = "SELECT * FROM repo_symbols WHERE workspace_path = ? AND rel_path IN ({}) ORDER BY rel_path ASC, start_line ASC";
     chunked(conn, sql, ws, rels, 200, symbol_row)
 }
 
 /// `queryRepoEdgesByColumn`: edges leaving (`source_rel_path`) or reaching (`resolved_rel_path`)
 /// the given files.
-pub fn edges_by(conn: &Connection, ws: &str, column: &str, rels: &[String]) -> ApiResult<Vec<EdgeRec>> {
+pub fn edges_by(view: &View, column: &str, rels: &[String]) -> ApiResult<Vec<EdgeRec>> {
+    let (conn, ws) = view.parts();
     let column = if column == "source_rel_path" { "source_rel_path" } else { "resolved_rel_path" };
     let sql = format!("SELECT * FROM repo_edges WHERE workspace_path = ? AND {column} IN ({{}})");
     chunked(conn, &sql, ws, rels, 150, edge_row)
@@ -279,7 +247,8 @@ pub fn edges_by(conn: &Connection, ws: &str, column: &str, rels: &[String]) -> A
 /// `searchRepoSymbols`: trigram full-text candidates for words of three or more characters, then
 /// `LIKE` candidates, ranked by name, qualified name, signature and path matches, export and how
 /// often the file is imported.
-pub fn search(conn: &Connection, ws: &str, query: &str, kind: Option<&str>, prefix: Option<&str>, limit: f64) -> ApiResult<Vec<SymbolRec>> {
+pub fn search(view: &View, query: &str, kind: Option<&str>, prefix: Option<&str>, limit: f64) -> ApiResult<Vec<SymbolRec>> {
+    let (conn, ws) = view.parts();
     let raw = query.trim();
     if raw.is_empty() {
         return Ok(Vec::new());
@@ -342,7 +311,7 @@ pub fn search(conn: &Connection, ws: &str, query: &str, kind: Option<&str>, pref
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    let degrees = in_degrees(conn, ws)?;
+    let degrees = in_degrees(view)?;
     let mut scored: Vec<(i64, SymbolRec)> = candidates
         .into_iter()
         .map(|s| {
@@ -398,7 +367,8 @@ pub fn js_clamp_floor(x: f64, lo: f64, hi: f64) -> f64 {
 
 /// `findRepoSymbolInFile`: exact qualified name, then name (case-insensitive), then a `.name`
 /// suffix of the qualified name.
-pub fn find_in_file(conn: &Connection, ws: &str, rel: &str, name: &str) -> ApiResult<Option<SymbolRec>> {
+pub fn find_in_file(view: &View, rel: &str, name: &str) -> ApiResult<Option<SymbolRec>> {
+    let (conn, ws) = view.parts();
     let target = name.trim();
     if target.is_empty() {
         return Ok(None);
@@ -420,7 +390,8 @@ pub fn find_in_file(conn: &Connection, ws: &str, rel: &str, name: &str) -> ApiRe
 
 /// `findRepoEdgesForReferences`: edges into the defining files, and edges importing the name
 /// (or everything).
-pub fn edges_for_references(conn: &Connection, ws: &str, files: &[String], symbol: &str) -> ApiResult<Vec<EdgeRec>> {
+pub fn edges_for_references(view: &View, files: &[String], symbol: &str) -> ApiResult<Vec<EdgeRec>> {
+    let (conn, ws) = view.parts();
     let mut out: Vec<EdgeRec> = Vec::new();
     let add = |e: EdgeRec, out: &mut Vec<EdgeRec>| match out.iter().position(|x| x.id == e.id) {
         Some(i) => out[i] = e,
@@ -501,72 +472,4 @@ pub fn save_context_pack(conn: &Connection, pack: &Value) -> ApiResult<()> {
         ],
     )?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn file(rel: &str) -> FileRec {
-        FileRec {
-            id: format!("rf_{rel}"),
-            rel_path: rel.into(),
-            language: "typescript".into(),
-            size_bytes: 1,
-            line_count: 1,
-            mtime_ms: 1,
-            content_hash: "h".into(),
-            imports_count: 1,
-            exports_count: 1,
-            summary: String::new(),
-            indexed_at: 1,
-        }
-    }
-
-    fn symbol(name: &str) -> Symbol {
-        Symbol {
-            name: name.into(),
-            qualified_name: name.into(),
-            kind: "function".into(),
-            signature: format!("export function {name}()"),
-            start_line: 1,
-            end_line: 1,
-            exported: true,
-            doc_summary: String::new(),
-        }
-    }
-
-    fn replace(rel: &str, names: &[&str], import: &str) -> Change {
-        let edges = vec![Edge { specifier: import.into(), names: vec!["x".into()], kind: "import" }];
-        Change::Replace { file: file(rel), symbols: names.iter().map(|n| symbol(n)).collect(), edges }
-    }
-
-    fn count(conn: &Connection, sql: &str) -> i64 {
-        conn.query_row(sql, ["/w"], |r| r.get(0)).unwrap()
-    }
-
-    #[test]
-    fn builds_keep_full_text_rows_in_step_and_resolve_imports() {
-        let dir = crate::util::test_dir("index-store");
-        let mut conn = crate::db::open_database(&dir).unwrap().conn;
-        let keep: HashSet<String> = ["a.ts", "b.ts"].iter().map(|s| s.to_string()).collect();
-        let changes = vec![replace("a.ts", &["alpha", "alphaTwo"], "./b.js"), replace("b.ts", &["beta"], "./a")];
-        assert_eq!(apply(&mut conn, "/w", changes, &keep, 1, false).unwrap(), 0);
-        let fts = "SELECT count(*) FROM repo_symbols_fts WHERE workspace_path = ?";
-        let symbols = "SELECT count(*) FROM repo_symbols WHERE workspace_path = ?";
-        assert_eq!((count(&conn, symbols), count(&conn, fts)), (3, 3));
-        let edges = edges_by(&conn, "/w", "source_rel_path", &["a.ts".into(), "b.ts".into()]).unwrap();
-        let resolved: Vec<Option<&str>> = edges.iter().map(|e| e.resolved.as_deref()).collect();
-        assert_eq!(resolved, vec![Some("b.ts"), Some("a.ts")]);
-
-        // A forced rebuild replaces everything; a file that went away is dropped with its rows.
-        let keep: HashSet<String> = ["a.ts".to_string()].into();
-        let removed = apply(&mut conn, "/w", vec![replace("a.ts", &["alpha"], "./b.js")], &keep, 2, true).unwrap();
-        assert_eq!(removed, 1);
-        assert_eq!((count(&conn, symbols), count(&conn, fts)), (1, 1));
-        let edges = edges_by(&conn, "/w", "source_rel_path", &["a.ts".into()]).unwrap();
-        assert_eq!(edges[0].resolved, None);
-        assert_eq!(search(&conn, "/w", "alpha", None, None, 10.0).unwrap().len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

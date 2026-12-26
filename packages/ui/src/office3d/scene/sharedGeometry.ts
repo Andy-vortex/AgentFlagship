@@ -3,11 +3,16 @@
 import type * as THREE from 'three';
 
 const geometries = new Map<string, { geometry: THREE.BufferGeometry; users: number }>();
+const names = new WeakMap<THREE.BufferGeometry, string>();
+
+/** What tells one geometry from another: made again under the same key it is the same again, though another object. */
+export const geometryName = (geometry: THREE.BufferGeometry): string => names.get(geometry) ?? geometry.uuid;
 
 export function acquireGeometry(key: string, build: () => THREE.BufferGeometry): THREE.BufferGeometry {
   let entry = geometries.get(key);
   if (!entry) {
     entry = { geometry: build(), users: 0 };
+    names.set(entry.geometry, key);
     geometries.set(key, entry);
   }
   entry.users += 1;

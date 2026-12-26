@@ -23,7 +23,7 @@ function presetRows(): Record<string, unknown>[] {
 }
 
 test('the migration adds the positions the fixture shows after an upgrade', () => {
-  const rows = presetRows().map((r) => ({
+  const rows = presetRows().map((r, i) => ({
     id: r.id,
     name: r.name,
     rank: r.rank,
@@ -33,6 +33,7 @@ test('the migration adds the positions the fixture shows after an upgrade', () =
     payMultiplierPct: r.pay_multiplier_pct,
     sortOrder: r.sort_order,
     isPreset: r.is_preset === 1,
+    badgeShape: i,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   }));
@@ -49,9 +50,9 @@ test('the kernel checks the shared limits', () => {
     return { min: Number(found[1]), max: Number(found[2]) };
   };
   const max = (name: string) => {
-    const found = new RegExp(`^pub const ${name}: usize = (\\d+);$`, 'm').exec(model);
+    const found = new RegExp(`^pub const ${name}: usize = ([\\d_]+);$`, 'm').exec(model);
     assert.ok(found, name);
-    return Number(found[1]);
+    return Number(found[1].replaceAll('_', ''));
   };
   const L = ORG_LIMITS;
   const bounds = ({ min, max }: { min: number; max: number }) => ({ min, max });
@@ -73,6 +74,7 @@ test('the kernel checks the shared limits', () => {
   assert.equal(max('DUTY_ITEMS_MAX'), L.dutyItems.maxCount);
   assert.equal(max('DUTY_TAGS_MAX'), L.dutyTags.maxCount);
   assert.equal(max('WRITE_SCOPES_MAX'), L.writeScope.maxCount);
+  assert.equal(max('EXPORT_BYTES'), L.exportBytes);
   const strings = (name: string) => {
     const found = new RegExp(`^pub const ${name}: [^=]+ = \\[?([^\\]]*?)\\]?;$`, 'ms').exec(model);
     assert.ok(found, name);

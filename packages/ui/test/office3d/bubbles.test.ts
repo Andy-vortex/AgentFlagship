@@ -14,7 +14,6 @@ import {
   lunchFacts,
   moodOfKind,
   offerBubbles,
-  napsAt,
   persistentMoods,
   sleepingLabel,
   salaryFacts,
@@ -522,8 +521,3 @@ test('layoutBubbles: when two bubbles would overlap, the earlier one stays and t
   assert.equal(res.has('b2'), false, 'later overlapping bubble is dropped');
 });
 
-test('who naps: resting members, from the first to the last minute of the lunch break', () => {
-  assert.deepEqual([LUNCH.from - 1, LUNCH.from, LUNCH.to - 1, LUNCH.to].map(m => napsAt(m, 'resting')), [false, true, true, false]);
-  assert.equal(napsAt(LUNCH.from, 'working'), false);
-  assert.equal(napsAt(LUNCH.from, 'waitingUser'), false);
-});

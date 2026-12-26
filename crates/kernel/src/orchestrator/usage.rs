@@ -15,11 +15,12 @@
 //! events through [`overlay_thread`], which the thread overlay of `managed.rs` calls (block K5).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use tokio::task::JoinHandle;
 
 use super::complexity::Level;
 use super::receipt::Exit;
@@ -146,26 +147,14 @@ pub fn overlay_thread(thread: &mut Value) {
 
 /// `broadcastAgentsUpdated(sessionId)`: the agent list as the session's supervisor sees it.
 async fn agents_updated(state: &Shared, session_id: &str) {
-    let sid = session_id.to_string();
-    let supervisor = state
-        .db
-        .call(move |conn| repo::get_session(conn, &sid))
-        .await
-        .ok()
-        .flatten()
-        .and_then(|s| s["supervisorAgentId"].as_str().map(str::to_string));
-    match supervisor {
-        Some(supervisor) => super::plans::agents_updated(state, &supervisor).await,
-        None => {
-            let _ = state.broadcast_agents().await;
-        }
-    }
+    let _ = state.announce_agents_of(session_id).await;
 }
 
-/// The model a worker's attempt runs: the route's override, else the agent's quota model, else
-/// its configured one (`cliEffectiveModel`).
-fn effective_model(job: &Job, model: Option<&str>) -> Option<String> {
-    model
+/// The model a worker's attempt is counted under: the one it was started with, else the agent's quota model,
+/// else its configured one (`cliEffectiveModel`).
+fn counted_model(job: &Job) -> Option<String> {
+    job.pinned
+        .model()
         .or_else(|| job.agent["quota"]["modelId"].as_str())
         .or_else(|| job.agent["modelId"].as_str())
         .filter(|m| !m.is_empty())
@@ -302,11 +291,10 @@ pub fn released(_state: &Shared, worker: &Worker) {
     attempts().remove(&worker.thread_id);
 }
 
-/// The prompt of one attempt was built (`recordPromptTokens`). `model` is the model the route
-/// asks for, if any.
-pub async fn worker_prompt(state: &Shared, job: &Job, thread: &Value, prompt: &str, model: Option<&str>) {
+/// The prompt of one attempt was built (`recordPromptTokens`).
+pub async fn worker_prompt(state: &Shared, job: &Job, thread: &Value, prompt: &str) {
     let agent = s(&job.agent, "id");
-    let effective = effective_model(job, model);
+    let effective = counted_model(job);
     let est = state.quotas.record_prompt(agent, prompt, effective.as_deref());
     {
         let mut all = attempts();
@@ -338,18 +326,9 @@ pub async fn worker_prompt(state: &Shared, job: &Job, thread: &Value, prompt: &s
 /// The dispatch transcript of one attempt (`recordWorkerDispatchTranscript`). `system_prompt` is
 /// set for API workers only. Also records the attempt's thinking level and routed model
 /// (`setAgentThinkingLevel` at dispatch) and the prompt's stable prefix for the telemetry row.
-pub async fn dispatched(
-    state: &Shared,
-    job: &Job,
-    thread: &Value,
-    prompt: &str,
-    model: Option<&str>,
-    system_prompt: Option<&str>,
-    input: &PromptInput,
-) {
+pub async fn dispatched(state: &Shared, job: &Job, thread: &Value, prompt: &str, system_prompt: Option<&str>, input: &PromptInput) {
     let agent_id = s(&job.agent, "id");
-    let route_model = job.route["modelId"].as_str().filter(|m| !m.is_empty());
-    state.quotas.set_thinking_level(agent_id, job.level.as_str(), route_model);
+    state.quotas.set_thinking_level(agent_id, job.level.as_str(), job.pinned.reckoned());
     let prefix = worker_static_prefix(prompt, input);
     let pack = &input.blocks.context;
     {
@@ -377,7 +356,7 @@ pub async fn dispatched(
         Some((run, _)) => run.lock().await.locks.contains_key(&task_id),
         None => false,
     };
-    let model = effective_model(job, model).unwrap_or_else(|| "default-model".into());
+    let model = counted_model(job).unwrap_or_else(|| "default-model".into());
     let mut item = Map::new();
     item.insert("sessionId".into(), json!(session_id));
     item.insert("threadId".into(), json!(job.thread_id));
@@ -387,7 +366,7 @@ pub async fn dispatched(
     item.insert("workerAgentId".into(), json!(agent_id));
     item.insert("workerAgentName".into(), job.agent["displayName"].clone());
     item.insert("modelId".into(), json!(model));
-    if let Some(stage) = job.route["stage"].as_str() {
+    if let Some(stage) = job.pinned.stage() {
         item.insert("routeStage".into(), json!(stage));
     }
     item.insert("taskTitle".into(), thread["title"].clone());
@@ -435,14 +414,17 @@ pub fn call_finished(call: &mut Value, _state: &Shared, job: &Job, exit: &Exit, 
     }
 }
 
+/// How long a planning waits for its usage rows before it goes on to store the plan.
+const ROWS_WAIT: Duration = Duration::from_secs(1);
+
 /// How long the end of an attempt waits for the terminal's exit event, which comes after its last
 /// output (the process may be seen to exit before the terminal's reader has passed everything on).
 const EXIT_EVENT_WAIT: Duration = Duration::from_secs(3);
 
 /// `finalizeCliOutputs` of `onExit`: once the terminal's output is all through, the stream ends and
 /// the totals it read reach the quota; the call entry then takes them (`measure` with
-/// `cliFinalAggTokens`), as before the telemetry row is written.
-async fn end_of_stream(state: &Shared, job: &Job, attempt_no: i64, exit: &Exit, aborted: bool) {
+/// `cliFinalAggTokens`; [`measure_call`]).
+async fn end_of_stream(state: &Shared, job: &Job, exit: &Exit, aborted: bool) {
     if exit.started && !aborted && !exit.timed_out && !state.orchestrator.shutting_down() {
         let deadline = Instant::now() + EXIT_EVENT_WAIT;
         while !super::live::exit_seen(&job.thread_id) && !state.orchestrator.shutting_down() && Instant::now() < deadline {
@@ -450,10 +432,9 @@ async fn end_of_stream(state: &Shared, job: &Job, attempt_no: i64, exit: &Exit, 
         }
     }
     super::live::end_stream(state, &job.thread_id);
-    if aborted || exit.timed_out || !exit.started {
-        return;
-    }
-    let Some(agg) = attempts().get(&job.thread_id).and_then(|a| a.aggregate) else { return };
+}
+
+async fn measure_call(state: &Shared, job: &Job, attempt_no: i64, agg: ParsedTokens) {
     let Some((run, _)) = state.orchestrator.registry().run_of_thread(&job.thread_id) else { return };
     let mut run = run.lock().await;
     let task = s(&job.task, "id").to_string();
@@ -469,21 +450,23 @@ async fn end_of_stream(state: &Shared, job: &Job, attempt_no: i64, exit: &Exit, 
     }
 }
 
+/// The telemetry row of an attempt on its way into the database.
+pub type RowStored = std::pin::Pin<Box<dyn Future<Output = crate::error::ApiResult<()>> + Send>>;
+
 /// One attempt ended: the telemetry row of phase `worker` or `rework` (not for an attempt that was
-/// stopped, timed out or never started, as in the TypeScript kernel).
-pub async fn attempt_finished(state: &Shared, job: &Job, thread: &Value, attempt_no: i64, exit: &Exit, aborted: bool) {
+/// stopped, timed out or never started, as in the TypeScript kernel). The row is safe when this returns,
+/// before the run is waited for or stored; [`attempt_finished`] does the rest.
+pub async fn attempt_ended(state: &Shared, job: &Job, thread: &Value, attempt_no: i64, exit: &Exit, aborted: bool) -> Option<RowStored> {
     if super::exit_confirm::is_shutdown_abandoned(state) {
-        return;
+        return None;
     }
-    end_of_stream(state, job, attempt_no, exit, aborted).await;
-    if super::exit_confirm::is_shutdown_abandoned(state) {
-        return;
+    end_of_stream(state, job, exit, aborted).await;
+    if aborted || exit.timed_out || !exit.started || super::exit_confirm::is_shutdown_abandoned(state) {
+        return None;
     }
-    let Some(attempt) = attempts().remove(&job.thread_id) else { return };
+    let all = attempts();
     // An API worker's row is written when its provider answers (`onTelemetry`), never at exit.
-    if aborted || exit.timed_out || !exit.started || !attempt.prompt_recorded || attempt.api {
-        return;
-    }
+    let attempt = all.get(&job.thread_id).filter(|a| a.prompt_recorded && !a.api)?;
     let prompt = attempt.aggregate.and_then(|a| a.input).map_or(attempt.prompt_est as f64, |n| n as f64);
     let streamed = attempt.stream.as_ref().and_then(|(c, _)| c.completion_tokens);
     let completion = attempt.aggregate.and_then(|a| a.output).or(streamed).map_or(attempt.est_completion as f64, |n| n as f64);
@@ -502,11 +485,22 @@ pub async fn attempt_finished(state: &Shared, job: &Job, thread: &Value, attempt
         prefix_hash: attempt.prefix_hash.clone(),
         ..TelemetryRow::default()
     };
+    drop(all);
+    Some(Box::pin(super::late::usage(state, row)))
+}
+
+/// After [`attempt_ended`]: the attempt's call entry takes the totals its output named.
+pub async fn attempt_finished(state: &Shared, job: &Job, attempt_no: i64, exit: &Exit, aborted: bool, row: Option<RowStored>) {
     if super::exit_confirm::is_shutdown_abandoned(state) {
         return;
     }
-    if let Err(error) = state.db.call(move |conn| repo::record_telemetry(conn, &row)).await {
-        crate::logging::warn("TELEMETRY", "用量遥测未保存", json!({"error": error.message}));
+    let Some(attempt) = attempts().remove(&job.thread_id) else { return };
+    if let Some(agg) = attempt.aggregate.filter(|_| !aborted && !exit.timed_out && exit.started) {
+        measure_call(state, job, attempt_no, agg).await;
+    }
+    let Some(row) = row else { return };
+    if let Err(error) = row.await {
+        crate::logging::warn("TELEMETRY", "用量遥测还没有保存，稍后再存", json!({"error": error.message}));
     }
     if super::exit_confirm::is_shutdown_abandoned(state) {
         return;
@@ -578,7 +572,7 @@ pub async fn api_answered(state: &Shared, job: &Job, thread: &Value, usage: &Tel
         (reconcile, row)
     };
     state.quotas.reconcile_telemetry(&reconcile.0, &reconcile.1, usage, reconcile.2, reconcile.3);
-    if let Err(error) = state.db.call(move |conn| repo::record_telemetry(conn, &row)).await {
+    if let Err(error) = super::late::usage(state, row).await {
         crate::logging::warn("TELEMETRY", "用量遥测未保存", json!({"error": error.message}));
     }
     agents_updated(state, s(thread, "sessionId")).await;
@@ -633,16 +627,37 @@ impl PromptPrefix {
 pub struct PlanMeter {
     state: Shared,
     session_id: String,
+    /// The usage rows that are being stored.
+    rows: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    /// The refreshes of the agent list that were started.
+    refreshes: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl PlanMeter {
     pub fn new(state: &Shared, session_id: &str) -> PlanMeter {
-        PlanMeter { state: state.clone(), session_id: session_id.to_string() }
+        PlanMeter { state: state.clone(), session_id: session_id.to_string(), refreshes: Arc::default(), rows: Arc::default() }
     }
 
     fn refresh_agents(&self) {
         let (state, session) = (self.state.clone(), self.session_id.clone());
-        tokio::spawn(async move { agents_updated(&state, &session).await });
+        let refresh = tokio::spawn(async move { agents_updated(&state, &session).await });
+        self.refreshes.lock().unwrap_or_else(|p| p.into_inner()).push(refresh);
+    }
+
+    /// Waits until every refresh started so far has been told, and a moment for the usage rows: they are
+    /// safe, and the plan that was paid for with them is not yet.
+    pub async fn told(&self) {
+        let refreshes = std::mem::take(&mut *self.refreshes.lock().unwrap_or_else(|p| p.into_inner()));
+        for refresh in refreshes {
+            let _ = refresh.await;
+        }
+        let rows = std::mem::take(&mut *self.rows.lock().unwrap_or_else(|p| p.into_inner()));
+        let all = async {
+            for row in rows {
+                let _ = row.await;
+            }
+        };
+        let _ = tokio::time::timeout(ROWS_WAIT, all).await;
     }
 
     /// `recordPromptTokens`, then the agent list is refreshed.
@@ -669,12 +684,18 @@ impl PlanMeter {
         self.refresh_agents();
     }
 
-    /// `recordTelemetryMetric` of phase `planning` for this session.
-    pub async fn planning_row(&self, row: TelemetryRow) {
+    /// `recordTelemetryMetric` of phase `planning` for this session. It is kept when this returns; the
+    /// planning, which has a time limit and can be stopped, does not wait for the database ([`Self::told`]
+    /// does, after it).
+    pub fn planning_row(&self, row: TelemetryRow) {
         let row = TelemetryRow { session_id: self.session_id.clone(), phase: "planning".into(), attempt: 1, ..row };
-        if let Err(error) = self.state.db.call(move |conn| repo::record_telemetry(conn, &row)).await {
-            crate::logging::warn("TELEMETRY", "用量遥测未保存", json!({"error": error.message}));
-        }
+        let stored = super::late::usage(&self.state, row);
+        let waits = tokio::spawn(async move {
+            if let Err(error) = stored.await {
+                crate::logging::warn("TELEMETRY", "用量遥测还没有保存，稍后再存", json!({"error": error.message}));
+            }
+        });
+        self.rows.lock().unwrap_or_else(|p| p.into_inner()).push(waits);
     }
 }
 
@@ -777,7 +798,7 @@ mod tests {
             thread_id: thread_id.into(),
             task: json!({"id": "t1", "title": "task"}),
             agent: json!({"id": agent_id, "displayName": agent_id, "kind": "cli", "modelId": "stub-model"}),
-            route: json!({"modelId": "stub-model"}),
+            pinned: super::super::lineup::Pinned::for_test(json!({"agentId": agent_id, "targetKind": "cli", "modelId": "stub-model"})),
             base: String::new(),
             level: Level::Medium,
         }
@@ -799,7 +820,7 @@ mod tests {
             let job = dummy_job(&tid, "grok");
             let exit = Exit { code: Some(1), timed_out, started: true };
             let start = Instant::now();
-            end_of_stream(&state, &job, 1, &exit, aborted).await;
+            end_of_stream(&state, &job, &exit, aborted).await;
             assert!(
                 start.elapsed() < Duration::from_millis(500),
                 "case {idx} waited {:?} (aborted={aborted}, timed_out={timed_out}, shutdown={shutdown})",
@@ -815,7 +836,7 @@ mod tests {
         let tid = "usage-api-failed-empty-source";
         let job = dummy_job(tid, "api_empty_src");
         let thread = json!({"id": tid, "sessionId": "s1"});
-        worker_prompt(&state, &job, &thread, "hello world prompt text", Some("stub-model")).await;
+        worker_prompt(&state, &job, &thread, "hello world prompt text").await;
         assert_eq!(thread_usage(tid).unwrap().source, "estimated");
         assert!(thread_usage(tid).unwrap().used > 0);
         api_failed(&state, &job, &thread).await;
