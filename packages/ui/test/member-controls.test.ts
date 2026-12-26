@@ -333,6 +333,9 @@ for (const [name, partlyPaused, word, stuck] of [
   look(tid('rail-cli-slot-codex'), `${stuck}，到那里点「再恢复一次」`, 'the left rail, from elsewhere');
   await show(h(RunningWorkLine, { key: opened++, onShowPendingPlan() {}, onShowDelivery() {} }));
   look(tid('chat-live-task-bar'), `「任务」${stuck}：点「看过程」，再点「再恢复一次」`, 'the bar at the bottom');
+  useOfficeStore.setState({ agents: [] });
+  await settle();
+  look(tid('chat-live-task-bar'), stuck, 'the bar, of a member who is not in the list');
   const item = { sessionId: 's', runId: 'r', revision: 1, reason: 'ACTIVE', execution: 'working', review: 'waiting', integration: 'none', completed: 0, total: 1, authorized: [], verified: [], canCheck: false, attention: false };
   await show(h(DeliveryCard, { key: opened++, item }));
   look(tid('delivery-card'), new RegExp(`有成员${stuck}.*执行${word}.*点「再恢复一次」`), 'the receipt of the run', false);

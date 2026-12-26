@@ -99,6 +99,7 @@ test('the office and the lists of a member of whom a part stands, also when it i
   const { sentence, tone } = memberPresence({ agent: away, isLeader: false, latestThreads: [], officeMember: there });
   assert.deepEqual([sentence, tone], ['别的对话里的事有一部分还停着，到那里点「再恢复一次」', 'partly']);
   assert.equal(isAgentBusy(away, []), false);
+  assert.deepEqual([PART, UNSEEN].map((partlyPaused) => deskSignals('s', [], [thread({ partlyPaused })], [], true).byThread.get('t1')?.label), ['部分停着', '可能部分停着']);
   // It waits for the user: named before what the same member does besides, and before what others do.
   const both = [thread({ partlyPaused: PART }), thread({ id: 't2', title: '接口', updatedAt: 9 })];
   assert.equal(at(both)[0].threadId, 't1');
