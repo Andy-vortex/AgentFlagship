@@ -134,10 +134,15 @@ async fn stopped(w: &World, first: Asked) -> (Arc<Pause>, Told) {
 
 /// Lets `second` come in between: it waits for its turn, or it is through.
 async fn between(w: &World, second: Asked) -> Told {
+    waiting(w, second, 1).await
+}
+
+/// The same behind `others`, who have the turn or wait for it.
+async fn waiting(w: &World, second: Asked, others: usize) -> Told {
     let run = second.run.clone();
     let second = second.go();
     let began = Instant::now();
-    while !second.is_finished() && w.registry().verdicts.asked(&run) < 2 {
+    while !second.is_finished() && w.registry().verdicts.asked(&run) <= others {
         assert!(began.elapsed() < LIMIT, "neither waits nor ends");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -202,6 +207,38 @@ async fn a_run_is_begun_gone_on_with_or_given_back_and_only_one_of_these() {
         wrong.extend(done.err().map(|e| e.to_string()));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// Between the two turns of one click on the card, the first to approve it and the second to see what became of its
+// run, somebody else can have one: a run that was gone on with then is not given back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_gone_on_with_between_the_two_turns_of_a_click_is_not_given_back() {
+    let mut w = world().await;
+    Who::GoOn.before(&mut w, 1).await;
+    let nothing_to_do = Who::Interrupt.asks(&mut w, 1).await;
+    let (click, go_on) = (Who::GiveBack.asks(&mut w, 1).await, Who::GoOn.asks(&mut w, 1).await);
+    let (free, holds) = stopped(&w, nothing_to_do).await;
+    // They get their turns in this order; the click asks for its second one when the other has the first already.
+    let click = waiting(&w, click, 1).await;
+    let at = Arc::new(Pause { at: At::GoingOn, reached: Default::default(), go: Default::default() });
+    *w.registry().verdicts.pause.lock().unwrap() = Some(at.clone());
+    let go_on = waiting(&w, go_on, 2).await;
+    free.go.notify_one();
+    told(holds).await.unwrap();
+    tokio::time::timeout(LIMIT, at.reached.notified()).await.expect("it goes on");
+    let began = Instant::now();
+    while !click.is_finished() && w.registry().verdicts.asked("run_p1") < 2 {
+        assert!(began.elapsed() < LIMIT, "the click neither waits nor ends");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    at.go.notify_one();
+    let (go_on, click) = (told(go_on).await, told(click).await);
+    assert_eq!((go_on, click), (Ok(()), Ok(())));
+    assert_eq!(super::plan(&w, 1).await["status"], "APPROVED");
+    w.started().await;
+    w.over().await;
+    assert_eq!(starts(&w, "a1"), 1);
+    w.f.shutdown_current().await;
 }
 
 /// The kernel is killed now: the next one has what is stored at this moment.
