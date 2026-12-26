@@ -49,6 +49,8 @@ pub struct DispatchOptions {
     /// How the tasks came to their members, for a run nobody approved (a direct mention, the MCP tool),
     /// which has no record yet. With a record it is ignored: what the record says stands.
     pub way: Option<Way>,
+    /// The turn of whoever decided that this run starts (`take_back::alone`). Without one it is taken here.
+    pub turn: Option<take_back::Turn>,
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -66,6 +68,10 @@ fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
 
 /// `dispatchProposedTasks`: creates the run's threads and candidate, then schedules them.
 pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &str, mut opts: DispatchOptions) -> Result<(), String> {
+    let _turn = match opts.turn.take() {
+        Some(turn) => turn,
+        None => take_back::alone(state, &opts.run_id).await,
+    };
     let sid = session_id.to_string();
     let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await.map_err(|e| e.message)?;
     let Some(session) = session.filter(|_| !state.orchestrator.shutting_down()) else {
@@ -190,6 +196,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         disable_prerequisites: snapshot["disablePrerequisites"].as_bool().unwrap_or(opts.disable_prerequisites),
         stops: Arc::default(),
         not_begun: None,
+        unstarted: vec![],
     };
     let run_ref: RunRef = Arc::new(Mutex::new(run));
     let Some(ctl) = registry.insert(run_ref.clone(), |order| RunCtl::new(&opts.run_id, session_id, abort_tx, order).marked(mark)) else {
@@ -851,6 +858,7 @@ mod tests {
             disable_prerequisites: false,
             stops: Arc::default(),
             not_begun: None,
+            unstarted: vec![],
         }
     }
 

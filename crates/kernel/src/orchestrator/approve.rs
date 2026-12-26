@@ -70,7 +70,8 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     let plan_id = req["planId"].as_str().unwrap_or_default().to_string();
     let message_id = req["messageId"].as_str().map(str::to_string);
     // When another click before this one came to nothing, the card tells so, and this one was not given to that (`shown`).
-    let _turn = take_back::alone(state, session_id, &plan_id).await;
+    let run_id = format!("run_{plan_id}");
+    let turn = take_back::alone(state, &run_id).await;
     let (sid, pid, mid) = (session_id.to_string(), plan_id.clone(), message_id.clone());
     let (card, session, origin) = state
         .db
@@ -141,7 +142,6 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
         }
     }
     let Choice { tasks: final_tasks, locked, ways, team, decisions } = choice(state, session_id, &plan, req, same_card).await?;
-    let run_id = format!("run_{plan_id}");
     if plan[take_back::NOT_BEGUN].is_object() && !super::late::is_free(state, &run_id, session_id).await {
         return Err(
             "上一次批准留下的记录还没有存好，多半是数据库正被别的程序占着，所以这次没有开始。方案还在，请稍后在方案卡片上再点批准。".into(),
@@ -193,6 +193,8 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     let start = Start { locked: locked.clone(), approval, ways };
     let updated = record_approval(state, session_id, &card, next, start, yes).await?;
     let Some(updated) = updated else { return Ok(()) };
+    #[cfg(test)]
+    take_back::reach(state, super::wrap_up::At::Approved).await;
     emit(state, "MESSAGE_UPDATED", "message", updated);
     let opts = DispatchOptions {
         run_id: run_id.clone(),
@@ -204,9 +206,10 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
         disable_prerequisites: false,
         hold,
         way: None, // in the record already, task by task
+        turn: Some(turn.clone()),
     };
     match dispatch(state, session_id, &final_tasks, &goal, opts).await {
-        Err(why) => Err(take_back::take_back(state, &run_id, &folder, &why).await.into()),
+        Err(why) => Err(take_back::take_back(state, &turn, &folder, &why).await.into()),
         begun => Ok(begun?),
     }
 }

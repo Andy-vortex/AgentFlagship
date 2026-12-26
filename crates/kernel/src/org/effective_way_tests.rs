@@ -57,6 +57,7 @@ fn resumed(session_id: &str, tasks: &[Value], locks: &Map<String, Value>, attemp
         disable_prerequisites: false,
         stops: Default::default(),
         not_begun: None,
+        unstarted: vec![],
     }
 }
 

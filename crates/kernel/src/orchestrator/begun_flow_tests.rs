@@ -7,6 +7,9 @@ use super::*;
 use crate::process::Spec;
 use crate::process::pretend::{End, in_dir, pretend};
 
+#[path = "verdict_tests.rs"]
+mod verdict;
+
 async fn plan(w: &World, round: usize) -> Value {
     let id = format!("m{round}");
     w.state.db.call(move |conn| repo::get_message(conn, &id)).await.unwrap().unwrap()["planPayload"].clone()
@@ -208,9 +211,39 @@ async fn a_tool_that_cannot_be_started_is_no_start() {
         }
     }
     assert!(told.as_ref().unwrap().contains("批准没有用掉"), "{told:?}");
+    // Why the first task was not started, not that the second waited for it.
+    let why = plan(&w, 1).await["notBegun"]["why"].as_str().unwrap().to_string();
+    assert!(why.contains("CODEX 启动不起来（") && !why.contains("前置任务"), "{why}");
     w.show_up();
     waits_again(&mut w, 1, "no tool").await;
     starts_once(&mut w, 1, "no tool").await;
+    w.f.shutdown_current().await;
+}
+
+// The key of a service is gone when its member comes to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_without_its_key_is_the_reason_on_the_card() {
+    let mut w = one(&[], json!({"workerCliOnly": false, "enabled": false})).await;
+    (w.talk, w.away) = (true, MEMBERS.to_vec());
+    w.show_up();
+    w.card(1).await;
+    w.script(1, 0, "PASS");
+    for change in ["INSERT", "UPDATE"] {
+        w.sql(format!(
+            "CREATE TRIGGER no_key_{change} AFTER {change} ON app_settings WHEN {RUNNING} AND json_array_length(NEW.value_json, '$.attempts') > 0
+               BEGIN UPDATE providers SET api_key = ''; END;"
+        ))
+        .await;
+    }
+    let _ = click(&mut w, 1).await;
+    let began = Instant::now();
+    while plan(&w, 1).await["status"] != "PENDING" {
+        assert!(began.elapsed() < LIMIT, "{}", w.run(1).await);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let why = plan(&w, 1).await["notBegun"]["why"].as_str().unwrap().to_string();
+    assert!(why.contains("缺少有效的 API Key 或服务商配置") && !why.contains("前置任务"), "{why}");
+    assert_eq!(w.judge(), 0);
     w.f.shutdown_current().await;
 }
 
@@ -287,11 +320,11 @@ async fn a_start_after_one_that_came_to_nothing_uses_the_yes_up() {
     w.f.shutdown_current().await;
 }
 
-// Not even that nothing began can be stored. What is told is so, nothing starts, and there are two ways out: the next
-// start of the program, and the same click again.
+// Not even that nothing began can be stored. What is told is so, nothing starts, and there are three ways out: the next
+// start of the program, the same click again, and "go on", which gives the card back when it cannot go on either.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_card_that_cannot_be_put_back_at_once_is_later() {
-    for restarts in [true, false] {
+    for way in ["restart", "click", "go on"] {
         let mut w = world().await;
         w.card(1).await;
         w.script(1, 0, "PASS");
@@ -305,16 +338,25 @@ async fn a_card_that_cannot_be_put_back_at_once_is_later() {
         let told = click(&mut w, 1).await.unwrap_err();
         assert!(told.contains("没有开始，但没能把方案放回待批准，重新打开程序后会放回"), "{told}");
         assert_eq!((plan(&w, 1).await["status"].clone(), w.judge()), (json!("APPROVED"), 0));
-        w.sql("DROP TRIGGER no_row; DROP TRIGGER no_card;".into()).await;
-        if restarts {
-            w.restart().await;
+        if way == "go on" {
+            w.sql("DROP TRIGGER no_card;".into()).await;
+            let preview = w.preview(&w.run(1).await).await;
+            let request = json!({"action": "resume", "revision": preview["revision"], "expectedSha": preview["expectedSha"], "idempotencyKey": "k", "shown": preview["shown"]});
+            let told = recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &request).await.unwrap_err().message;
+            assert!(told.contains("方案回到了待批准"), "{told}");
+            w.sql("DROP TRIGGER no_row;".into()).await;
         } else {
+            w.sql("DROP TRIGGER no_row; DROP TRIGGER no_card;".into()).await;
+        }
+        if way == "restart" {
+            w.restart().await;
+        } else if way == "click" {
             let (sid, again) = (w.f.session_id.clone(), json!({"planId": "p1", "messageId": "m1", "revisionCount": 0}));
             let told = approve::approve(&w.state, &sid, &again).await.unwrap_err().message;
             assert!(told.contains("方案回到了待批准"), "{told}");
         }
-        waits_again(&mut w, 1, "later").await;
-        starts_once(&mut w, 1, "later").await;
+        waits_again(&mut w, 1, way).await;
+        starts_once(&mut w, 1, way).await;
         w.f.shutdown_current().await;
     }
 }

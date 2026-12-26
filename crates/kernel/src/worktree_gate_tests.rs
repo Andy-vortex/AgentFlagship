@@ -262,6 +262,17 @@ async fn a_branch_of_which_only_the_log_is_left_is_no_missing_branch() {
     }
 }
 
+// Within one check nothing is looked at twice; but what was looked at for one question is not what another one needs.
+#[tokio::test]
+async fn a_look_for_one_question_is_none_for_another() {
+    let repo = Repo::new().await;
+    settled(&repo.dir, &repo.plain.join("linked")).await;
+    std::fs::remove_file(repo.dir.join(".git").join(ENTRY).join("gitdir")).unwrap();
+    let answers = Answers::of_one_check(std::time::Duration::from_secs(30));
+    assert_eq!(answers.is_tracked(&repo.dir, "no-such").await, Ok(false));
+    assert!(answers.work_trees(&repo.dir, true).await.is_err());
+}
+
 // What the disk says, in the user's words: which part it is, not a remark of Git.
 #[tokio::test]
 async fn the_reason_names_the_part() {

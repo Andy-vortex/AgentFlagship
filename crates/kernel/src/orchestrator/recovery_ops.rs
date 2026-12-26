@@ -117,6 +117,11 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
 async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value) -> Result<Value, ApiError> {
     let request = read_request(value).map_err(conflict)?;
     let duplicate = json!({"ok": true, "duplicate": true});
+    // Before anything is read of the run. A merge or a write-back neither begins it nor gives it back, and can take long.
+    let turn = match s(&request, "action") {
+        "publish" | "overwrite" => None,
+        _ => Some(take_back::alone(state, run_id).await),
+    };
     let (sid, rid, req) = (session_id.to_string(), run_id.to_string(), request.clone());
     let (dup, run, session) = state
         .db
@@ -259,13 +264,15 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     if action == "reassign" && active {
         super::dispatch::schedule(state);
     }
-    if action == "resume" || action == "prepare" {
+    if let Some(turn) = turn.as_ref().filter(|_| action == "resume" || action == "prepare") {
+        #[cfg(test)]
+        take_back::reach(state, super::wrap_up::At::GoingOn).await;
         // `prepareLock`: only the `prepare` dispatch installs the locked packages for its review.
         match s(&run["preflight"], "lockHash") {
             lock if action == "prepare" => super::preflight::set_prepare_lock(run_id, lock),
             _ => super::preflight::clear_prepare_lock(run_id),
         }
-        if let Err(e) = resume(state, session_id, run_id, &run, preview, integration.clone()).await {
+        if let Err(e) = resume(state, turn, &run, preview, integration.clone()).await {
             super::preflight::clear_prepare_lock(run_id);
             return Err(conflict(e));
         }
@@ -541,12 +548,12 @@ fn claim_change(
 /// Dispatches a resumed run again from the inspected rows.
 async fn resume(
     state: &Shared,
-    session_id: &str,
-    run_id: &str,
+    turn: &take_back::Turn,
     run: &Value,
     preview: &Value,
     integration: Option<Arc<git_run::RunIntegration>>,
 ) -> Result<(), String> {
+    let (session_id, run_id) = (s(run, "sessionId"), s(run, "runId"));
     let registry = state.orchestrator.registry();
     if registry.run(run_id).is_some_and(|(_, c)| c.feedback.load(Ordering::SeqCst)) {
         registry.remove(run_id);
@@ -574,12 +581,13 @@ async fn resume(
         disable_prerequisites: false,
         hold: None,
         way: None, // the record's
+        turn: Some(turn.clone()),
     };
     let done = dispatch(state, session_id, &tasks, s(run, "goal"), options).await;
     match done {
-        // It waited for a member and was handed on before any was started: the card still has its approval.
+        // No member was started, and the record still has the card: it could not be put back before.
         Err(why) if run[take_back::CARD_BEFORE].is_object() && take_back::never_began(run) => {
-            Err(take_back::take_back(state, run_id, s(run, "workspaceKey"), &why).await)
+            Err(take_back::take_back(state, turn, s(run, "workspaceKey"), &why).await)
         }
         done => done,
     }

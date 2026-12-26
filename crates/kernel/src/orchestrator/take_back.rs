@@ -6,8 +6,7 @@
 //! costs money is never taken for nothing. Until then the record keeps the card as it was before the click
 //! (`cardBefore`). Every way a run can end without that leads here: nothing asks which step it was that failed.
 
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
+use std::sync::Arc;
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -30,31 +29,39 @@ pub const NOT_BEGUN: &str = "notBegun";
 /// Told to a click that is not answered yet when the kernel is closed.
 pub const CLOSING: &str = "程序正在退出，这一轮还没有开始。重新打开程序后，没有开始的方案会回到待批准。";
 
-static CLICKS: LazyLock<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> = LazyLock::new(Mutex::default);
+/// The right to decide about one run: whether it is begun, gone on with, or given back to its card. A run has one end of
+/// these, so whoever acts on "is it registered" or "was somebody started" has this first, reads that anew then, and
+/// keeps it until what was decided is stored and the run registered, or neither: an approval, a click on "go on" (or on
+/// what else changes a run that is not at work), a plan that starts by itself, the end of a run that never began, and
+/// what a start leaves for later. Not taken by a holder of the run's own lock.
+#[derive(Clone)]
+pub struct Turn {
+    run_id: String,
+    _held: Arc<OwnedMutexGuard<()>>,
+}
 
-/// One approval of a card at a time: whoever comes second is told what became of the first, not that all is well
-/// while nobody knows yet.
-pub async fn alone(state: &Shared, session_id: &str, plan_id: &str) -> OwnedMutexGuard<()> {
-    let key = json!([state.data_dir.to_string_lossy(), session_id, plan_id]).to_string();
-    let turn = {
-        let mut clicks = CLICKS.lock().unwrap_or_else(PoisonError::into_inner);
-        clicks.retain(|_, turn| turn.strong_count() > 0);
-        let turn = clicks.get(&key).and_then(Weak::upgrade).unwrap_or_default();
-        clicks.insert(key, Arc::downgrade(&turn));
-        turn
-    };
-    turn.lock_owned().await
+pub async fn alone(state: &Shared, run_id: &str) -> Turn {
+    let held = state.orchestrator.registry().verdicts.turn(run_id).await;
+    Turn { run_id: run_id.into(), _held: Arc::new(held) }
+}
+
+/// Where a test stops whoever has the turn, between what was read or stored and what follows from it.
+#[cfg(test)]
+pub(super) async fn reach(state: &Shared, at: super::wrap_up::At) {
+    state.orchestrator.registry().verdicts.reach(at).await;
 }
 
 /// What an approval that was stored came to: `Ok` when a member of its run was started, or the run waits for one that
 /// is busy; otherwise why not, with the card back. As long as neither is known, this waits.
 pub async fn came_to(state: &Shared, session_id: &str, plan_id: &str) -> Result<(), String> {
     let run_id = format!("run_{plan_id}");
-    if let Some((_, ctl)) = state.orchestrator.registry().run(&run_id) {
-        if state.orchestrator.shutting_down() {
-            ctl.answer(Err(CLOSING.into()));
-        }
-        return ctl.answered().await;
+    if let Some(told) = answer_of(state, &run_id).await {
+        return told;
+    }
+    let turn = alone(state, &run_id).await;
+    if state.orchestrator.registry().run(&run_id).is_some() {
+        drop(turn); // begun or gone on with while this waited
+        return answer_of(state, &run_id).await.unwrap_or(Ok(()));
     }
     // It is over already, or a kernel that was closed, or an earlier version, left it.
     let (sid, pid) = (session_id.to_string(), plan_id.to_string());
@@ -66,13 +73,22 @@ pub async fn came_to(state: &Shared, session_id: &str, plan_id: &str) -> Result<
     if card["planPayload"]["status"] != "APPROVED" {
         return if card["planPayload"][NOT_BEGUN].is_object() { Err(words(&card)) } else { Ok(()) };
     }
-    match run.filter(never_began) {
-        None => Ok(()),
-        Some(run) => {
-            let workspace = session.map(|s| text(&s, "workspacePath").to_string()).unwrap_or_default();
-            Err(take_back(state, text(&run, "runId"), &workspace, "上次批准之后没能开始").await)
-        }
+    if !run.as_ref().is_some_and(never_began) {
+        return Ok(());
     }
+    #[cfg(test)]
+    reach(state, super::wrap_up::At::PuttingBack).await;
+    let workspace = session.map(|s| text(&s, "workspacePath").to_string()).unwrap_or_default();
+    Err(take_back(state, &turn, &workspace, "上次批准之后没能开始").await)
+}
+
+/// What the run that is registered tells the click on its card, once it is known.
+async fn answer_of(state: &Shared, run_id: &str) -> Option<Result<(), String>> {
+    let (_, ctl) = state.orchestrator.registry().run(run_id)?;
+    if state.orchestrator.shutting_down() {
+        ctl.answer(Err(CLOSING.into()));
+    }
+    Some(ctl.answered().await)
 }
 
 /// What is told of a card that waits again: what it says itself.
@@ -150,7 +166,8 @@ pub fn make_room(conn: &Connection, run_id: &str, never: &Value) -> ApiResult<()
 }
 
 /// [`put_back`] for the approval that has just come to nothing, told to everybody; what to tell the user of it.
-pub async fn take_back(state: &Shared, run_id: &str, workspace: &str, why: &str) -> String {
+pub async fn take_back(state: &Shared, turn: &Turn, workspace: &str, why: &str) -> String {
+    let run_id = turn.run_id.as_str();
     let why = why.trim_end_matches('。');
     let (rid, reason) = (run_id.to_string(), format!("{why}。"));
     let put = state

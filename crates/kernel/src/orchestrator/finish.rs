@@ -164,14 +164,24 @@ fn release(state: &Shared, run_id: &str) {
 
 /// `finishManagedRun`.
 pub async fn finish(state: &Shared, run_ref: RunRef) {
-    let mut run = run_ref.lock().await;
+    // A run that goes back to its card needs the turn for that, and whoever has the turn may wait for the run's lock.
+    let mut turn = None;
+    let mut run = loop {
+        let run = run_ref.lock().await;
+        if turn.is_some() || !run.may_go_back() {
+            break run;
+        }
+        let run_id = run.run_id.clone();
+        drop(run);
+        turn = Some(super::take_back::alone(state, &run_id).await);
+    };
     if run.finalizing || run.feedback_emitted || state.orchestrator.shutting_down() {
         return;
     }
     run.finalizing = true;
     set_finalizing(state, &run.run_id, true);
-    if run.may_go_back() {
-        return never_began(state, &mut run).await;
+    if let Some(turn) = turn.filter(|_| run.may_go_back()) {
+        return never_began(state, &mut run, &turn).await;
     }
     if run.evidence.contains_key(CARD_BEFORE) {
         run.evidence.insert(CARD_BEFORE.into(), Value::Null);
@@ -324,17 +334,10 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
 }
 
 /// The end of a run that was approved on a card and of which no member was started: the card waits again.
-async fn never_began(state: &Shared, run: &mut Run) {
+async fn never_began(state: &Shared, run: &mut Run, turn: &super::take_back::Turn) {
     run.stops.close();
     run.feedback_emitted = true;
-    let mut why = run.not_begun.take();
-    for id in run.thread_ids.clone() {
-        if why.is_none() {
-            let line = get_thread(state, &id).await.and_then(|t| t["latestLine"].as_str().map(str::to_string));
-            why = line.filter(|line| !line.is_empty());
-        }
-    }
-    let why = why.unwrap_or_else(|| "没有成员能启动".into());
+    let why = run.why_unstarted().unwrap_or_else(|| "没有成员能启动".into());
     if let Some(candidate) = run.integration.take()
         && let Err(e) = candidate.close(false).await
     {
@@ -344,7 +347,9 @@ async fn never_began(state: &Shared, run: &mut Run) {
     let registry = state.orchestrator.registry();
     let ctl = registry.run(&run.run_id).map(|(_, ctl)| ctl);
     registry.remove(&run.run_id);
-    let told = super::take_back::take_back(state, &run.run_id, &run.workspace_key, &why).await;
+    #[cfg(test)]
+    super::take_back::reach(state, super::wrap_up::At::Ending).await;
+    let told = super::take_back::take_back(state, turn, &run.workspace_key, &why).await;
     let Some(ctl) = ctl else { return };
     let first = ctl.answer(Err(told.clone()));
     ctl.reported();

@@ -106,8 +106,10 @@ pub struct Run {
     pub disable_prerequisites: bool,
     /// Whether it was stopped or has landed, and the tasks the user ended; shared with its `RunCtl`.
     pub stops: Arc<Stops>,
-    /// Why nothing was begun, as far as it is known: no candidate could be made, or no member could be started.
+    /// Why nothing was begun of a run that keeps no card: no candidate could be made.
     pub not_begun: Option<String>,
+    /// Task id and why it was not started, while no member has been: what the card tells ([`Run::why_unstarted`]).
+    pub unstarted: Vec<(String, String)>,
 }
 
 impl Run {
@@ -117,6 +119,30 @@ impl Run {
         self.stops.ended_tasks().is_empty()
             && self.evidence.get(CARD_BEFORE).is_some_and(Value::is_object)
             && !launched(self.evidence.get("attempts").unwrap_or(&Value::Null))
+    }
+
+    /// Notes why `task` was not started. The last word on a task counts, as for one that was tried again.
+    pub fn note_unstarted(&mut self, task: &str, why: &str) {
+        if self.may_go_back() {
+            self.unstarted.retain(|(id, _)| id != task);
+            self.unstarted.push((task.into(), why.into()));
+        }
+    }
+
+    /// Why no member was started. A task that only waited for one of these is no reason. When several that did not wait
+    /// for each other could not be started, each is told once, in the order of the plan; what they have in common alone.
+    pub fn why_unstarted(&self) -> Option<String> {
+        let why = |task: &str| self.unstarted.iter().find(|(id, _)| id == task).map(|(_, why)| why.trim_end_matches('。'));
+        let id = |task: &Value| task["id"].as_str().unwrap_or_default().to_string();
+        let waited =
+            |task: &Value| task["dependsOn"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|dep| why(dep).is_some());
+        let first: Vec<(&Value, &str)> = self.tasks.iter().filter(|t| !waited(t)).filter_map(|t| Some((t, why(&id(t))?))).collect();
+        let (_, one) = first.first()?;
+        if first.iter().all(|(_, why)| why == one) {
+            return Some(one.to_string());
+        }
+        let told: Vec<String> = first.iter().map(|(t, why)| format!("“{}”：{why}", t["title"].as_str().unwrap_or_default())).collect();
+        Some(told.join("；"))
     }
 
     pub fn thread_of(&self, task: &str) -> Option<&str> {
@@ -330,6 +356,8 @@ pub struct Registry {
     next: AtomicU64,
     /// The ends of runs and the undos of their write-backs take turns.
     pub(crate) wrap_ups: super::wrap_up::WrapUps,
+    /// Who decides whether a run is begun, gone on with or given back (`take_back::alone`).
+    pub(crate) verdicts: super::wrap_up::WrapUps,
     /// How often each session was stopped (`stopping::Asked`).
     pub stops: Epochs,
 }
@@ -533,9 +561,7 @@ pub(crate) async fn persist_logged(state: &Shared, run: &Run, phase: &str) {
 pub(crate) async fn end_unstarted(state: &Shared, run: &mut Run, task: &str, reason: &str) {
     let Some(tid) = run.thread_of(task).map(str::to_string) else { return };
     run.states.insert(task.into(), TaskState::Failed);
-    if run.may_go_back() {
-        run.not_begun.get_or_insert_with(|| reason.into());
-    }
+    run.note_unstarted(task, reason);
     update_thread(state, &tid, json!({"status": "FAILED", "latestLine": reason})).await;
 }
 
@@ -736,6 +762,47 @@ mod tests {
         drop(b);
     }
 
+    // However long the chain, whichever task of it cannot be started, and in whatever order that is noted: the reason
+    // is that task's, not that those behind it waited.
+    #[test]
+    fn the_reason_on_the_card_is_that_of_the_first_task_that_could_not_be_started() {
+        let (mut run, _abort) = sample_run("run_1", "s");
+        run.evidence.insert(CARD_BEFORE.into(), json!({}));
+        for n in 1..=5 {
+            for k in 0..n {
+                let id = |i: usize| format!("t{i}");
+                run.tasks = (0..n)
+                    .map(|i| json!({"id": id(i), "title": id(i), "dependsOn": if i == 0 { vec![] } else { vec![id(i - 1)] }}))
+                    .collect();
+                for first in k..n {
+                    run.unstarted.clear();
+                    for i in (first..n).chain(k..first) {
+                        run.note_unstarted(&id(i), &if i == k { format!("原因{k}。") } else { "前置任务未交付，本任务未派发".into() });
+                    }
+                    assert_eq!(run.why_unstarted(), Some(format!("原因{k}")), "{k} of {n}, noted from {first}");
+                }
+            }
+        }
+        // Several that do not wait for each other: each with its own, in the order of the plan; the same one once.
+        run.tasks = vec![
+            json!({"id": "a", "title": "甲"}),
+            json!({"id": "b", "title": "乙", "dependsOn": []}),
+            json!({"id": "c", "title": "丙", "dependsOn": ["a", "b"]}),
+        ];
+        run.unstarted.clear();
+        assert_eq!(run.why_unstarted(), None);
+        for (task, why) in [("c", "前置"), ("b", "没有额度"), ("a", "旧的"), ("a", "没有密钥。")] {
+            run.note_unstarted(task, why);
+        }
+        assert_eq!(run.why_unstarted().unwrap(), "“甲”：没有密钥；“乙”：没有额度");
+        run.note_unstarted("b", "没有密钥");
+        assert_eq!(run.why_unstarted().unwrap(), "没有密钥");
+        // Once a member was started nothing is noted any more.
+        run.evidence.insert("attempts".into(), json!([{"id": "x"}]));
+        run.note_unstarted("a", "别的");
+        assert_eq!(run.why_unstarted().unwrap(), "没有密钥");
+    }
+
     fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
         let (tx, rx) = watch::channel(false);
         let run = Run {
@@ -764,6 +831,7 @@ mod tests {
             disable_prerequisites: false,
             stops: Arc::default(),
             not_begun: None,
+            unstarted: vec![],
         };
         (run, tx)
     }

@@ -396,6 +396,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     // The plan was paid for: it waits for a database that is busy, and is kept beside one that stays so.
     let new_id = repo::new_message_id();
     let record = super::late::plan(&sid, (&sup, &sup_name), existing.as_deref(), &new_id, &plan, p.skill_name.as_deref());
+    // One that starts by itself: nobody finds its record before it is registered.
+    let turn = if awaiting { None } else { Some(super::take_back::alone(state, &format!("run_{plan_id}")).await) };
     let stored = super::late::store(state, record, move |tx, record| {
         if super::late::after_a_stop(tx, record)? {
             let done = super::late::put(tx, record)?;
@@ -480,6 +482,7 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
             level: Some(p.assessment.level),
             allow_auto_publish: true,
             hold,
+            turn: turn.clone(),
             ..Default::default()
         };
         let tasks = plan_for_dispatch["proposedTasks"].as_array().cloned().unwrap_or_default();

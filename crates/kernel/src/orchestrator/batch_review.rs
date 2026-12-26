@@ -809,6 +809,7 @@ mod tests {
             disable_prerequisites: false,
             stops: Arc::default(),
             not_begun: None,
+            unstarted: vec![],
         }
     }
 

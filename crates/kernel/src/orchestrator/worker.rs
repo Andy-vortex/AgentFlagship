@@ -92,6 +92,8 @@ pub struct Runtime {
     /// Whether the user ended the task or the worker settled it.
     fate: Decision,
     log: StdMutex<String>,
+    /// Why the executor could not be started, in the last attempt.
+    refused: StdMutex<Option<String>>,
 }
 
 impl Runtime {
@@ -104,6 +106,11 @@ impl Runtime {
             }
         }
         state.hub.broadcast(&json!({"type": "PTY_DATA", "threadId": self.thread_id, "sessionId": self.session_id, "data": data, "timestamp": util::now_ms()}));
+    }
+
+    /// The executor cannot be started: what the user is told of it.
+    pub(super) fn refuse(&self, why: String) {
+        *self.refused.lock().unwrap_or_else(|p| p.into_inner()) = Some(why);
     }
 
     fn log(&self) -> String {
@@ -119,6 +126,7 @@ impl Runtime {
             task_id: task_id.into(),
             fate: Decision::default(),
             log: StdMutex::new(String::new()),
+            refused: StdMutex::default(),
         }
     }
 
@@ -206,6 +214,7 @@ async fn execute(
                 s(agent, "name")
             ),
         );
+        rt.refuse(format!("本机没有找到 {display}，成员没有启动"));
         return RunOutcome {
             exit: Exit { code: Some(1), timed_out: false, started: false },
             abandoned: None,
@@ -252,6 +261,7 @@ async fn execute(
             SpawnFailure::TooLong(too_long) => {
                 let msg = prompt_too_long_message(prompt_chars);
                 rt.append(state, &format!("\r\n\x1b[33m[任务说明太长]\x1b[0m {msg}\r\n"));
+                rt.refuse(msg);
                 return RunOutcome {
                     exit: Exit { code: Some(1), timed_out: false, started: false },
                     abandoned: None,
@@ -262,6 +272,7 @@ async fn execute(
             }
             SpawnFailure::Other(line) => {
                 rt.append(state, &format!("\r\n\x1b[31m[执行异常]\x1b[0m {line}\r\n"));
+                rt.refuse(format!("{display} 启动不起来（{line}）"));
                 return RunOutcome {
                     exit: Exit { code: Some(1), timed_out: false, started: false },
                     abandoned: None,
@@ -428,6 +439,9 @@ async fn execute(
     if !exit_confirm::is_shutdown_abandoned(state) {
         rt.append(state, &format!("\r\n\x1b[90m[进程退出 code={shown}]\x1b[0m\r\n"));
     }
+    if let Some(why) = &pty_exit.setup_failed {
+        rt.refuse(format!("{display} 启动不起来（{why}）"));
+    }
     RunOutcome {
         exit: Exit { code, timed_out, started: pty_exit.setup_failed.is_none() },
         abandoned: abandoned_info,
@@ -544,11 +558,8 @@ pub async fn lifecycle(state: &Shared, run_ref: RunRef, job: Job) {
 }
 
 /// Why no executor was started for a task: told on the card, when it comes to none for the whole run (`take_back`).
-async fn never_came(run: &RunRef, why: &str) {
-    let mut run = run.lock().await;
-    if run.may_go_back() {
-        run.not_begun.get_or_insert_with(|| why.into());
-    }
+async fn never_came(run: &RunRef, task: &Value, why: &str) {
+    run.lock().await.note_unstarted(s(task, "id"), why);
 }
 
 async fn lifecycle_with<F, Fut>(state: &Shared, run_ref: RunRef, job: Job, mut exec: F)
@@ -564,7 +575,7 @@ where
         if let Some(rt) = given {
             registry.drop_runtime(&rt);
         }
-        return never_came(&run_ref, "没能读出要做的任务，成员没有启动").await;
+        return never_came(&run_ref, &job.task, "没能读出要做的任务，成员没有启动").await;
     };
     let rt = given.unwrap_or_else(|| {
         let rt = Arc::new(Runtime::new(&tid, s(&thread, "sessionId"), s(&job.task, "id")));
@@ -588,7 +599,7 @@ where
             Ok(Some(retry)) => attempt_thread = retry,
             Ok(None) => break,
             Err(message) => {
-                never_came(&run_ref, &message).await;
+                never_came(&run_ref, &job.task, &message).await;
                 if !state.orchestrator.shutting_down() && !exit_confirm::is_shutdown_abandoned(state) {
                     rt.append(state, &format!("\r\n\x1b[31m[执行异常]\x1b[0m {message}\r\n"));
                     let mut patch = json!({"status": "FAILED", "latestLine": message, "logSnapshot": rt.log()});
@@ -789,6 +800,10 @@ where
             if !exit.started {
                 a["launched"] = json!(false);
             }
+        }
+        if !exit.started {
+            let why = rt.refused.lock().unwrap_or_else(|p| p.into_inner()).take();
+            run.note_unstarted(&task_id, &why.unwrap_or_else(|| "执行程序没有启动".into()));
         }
         if let Some(c) =
             run.evidence.get_mut("calls").and_then(Value::as_array_mut).and_then(|c| c.iter_mut().find(|c| c["id"] == attempt_id.as_str()))
