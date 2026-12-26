@@ -1,6 +1,8 @@
-//! Balance probes of the quota view (`probeProviderBalance` of model-quota-tracker.ts): DeepSeek's
-//! `/user/balance` and OpenRouter's key endpoint, each only for a provider whose own address is on
-//! that service, with a 3.5 s limit. Failures are silent, as in the TypeScript kernel.
+//! The balance query of the quota view: what is left on an OpenRouter key, asked at OpenRouter's
+//! documented key endpoint and nowhere else, with a 3.5 s limit. It sends the user's key, so the
+//! user can switch it off (`repo::balance_query`, asked by `quota::refresh_providers` before every
+//! query). Failures are silent, as in the TypeScript kernel; its DeepSeek query is gone, because
+//! nothing used the answer.
 
 use std::time::Duration;
 
@@ -8,84 +10,46 @@ use serde_json::Value;
 
 use crate::net::{self, Request};
 
-pub const PROBE_TIMEOUT: Duration = Duration::from_millis(3500);
+pub const QUERY_TIMEOUT: Duration = Duration::from_millis(3500);
+/// <https://openrouter.ai/docs/api-reference/limits>
+pub const OPENROUTER_KEY_URL: &str = "https://openrouter.ai/api/v1/key";
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Balance {
-    pub label: Option<String>,
-    pub percent: Option<f64>,
+    pub label: String,
+    pub percent: f64,
 }
 
 /// `clampPercent`.
-pub fn clamp_percent(value: f64) -> f64 {
+fn clamp_percent(value: f64) -> f64 {
     if !value.is_finite() {
         return 0.0;
     }
     ((value * 10.0).round() / 10.0).clamp(0.0, 100.0)
 }
 
-/// The host of a provider address when it is on (or under) `domain`. The TypeScript kernel tests
-/// `origin.includes(domain)`; this is the stricter host match (a difference in the list).
-fn host_on(base: &str, domain: &str) -> Option<String> {
-    let url = reqwest::Url::parse(base.trim()).ok()?;
-    let host = url.host_str()?.to_ascii_lowercase();
-    (host == domain || host.ends_with(&format!(".{domain}"))).then(|| url.origin().ascii_serialization())
+/// Whether a provider at this address is asked for its balance: only one on (or under)
+/// openrouter.ai. The settings page tells the user by the same rule (`asksBalance` in
+/// packages/ui/src/utils/balanceQuery.ts).
+pub fn asks(base_url: &str) -> bool {
+    let host = reqwest::Url::parse(base_url.trim()).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
+    host.is_some_and(|host| host == "openrouter.ai" || host.ends_with(".openrouter.ai"))
 }
 
-fn two_places(value: f64) -> String {
-    format!("{value:.2}")
-}
-
-/// DeepSeek's answer to a label.
-pub fn deepseek_label(payload: &Value) -> Option<String> {
-    let first = payload["balance_infos"].get(0)?;
-    let total = first["total_balance"].as_str().filter(|t| !t.is_empty())?;
-    let currency = first["currency"].as_str();
-    let symbol = match currency {
-        Some("CNY") => "¥".to_string(),
-        Some("USD") => "$".to_string(),
-        other => format!("{} ", other.unwrap_or_default()),
-    };
-    Some(match total.trim().parse::<f64>() {
-        Ok(n) if n.is_finite() => format!("{symbol}{}", two_places(n)),
-        _ => format!("{symbol}{total}"),
-    })
-}
-
-/// OpenRouter's key answer to a balance.
-pub fn openrouter_balance(payload: &Value) -> Option<Balance> {
+/// OpenRouter's key answer to a balance; none for a key without a limit.
+fn openrouter_balance(payload: &Value) -> Option<Balance> {
     let info = &payload["data"];
     let limit = info["limit"].as_f64().filter(|l| *l > 0.0)?;
     let remaining = info["limit_remaining"].as_f64().unwrap_or_else(|| (limit - info["usage"].as_f64().unwrap_or(0.0)).max(0.0));
-    Some(Balance { label: Some(format!("${}", two_places(remaining))), percent: Some(clamp_percent(remaining / limit * 100.0)) })
+    Some(Balance { label: format!("${remaining:.2}"), percent: clamp_percent(remaining / limit * 100.0) })
 }
 
-pub async fn probe(base_url: &str, api_key: &str) -> Option<Balance> {
-    if base_url.trim().is_empty() || api_key.is_empty() {
-        return None;
-    }
-    if let Some(origin) = host_on(base_url, "deepseek.com") {
-        let url = format!("{origin}/user/balance");
-        let request =
-            Request::get(&url, PROBE_TIMEOUT).header("authorization", format!("Bearer {api_key}")).header("accept", "application/json");
-        if let Ok(answer) = net::send(request).await
-            && answer.ok()
-            && let Some(label) = answer.json().as_ref().and_then(deepseek_label)
-        {
-            return Some(Balance { label: Some(label), percent: None });
-        }
-    }
-    if host_on(base_url, "openrouter.ai").is_some() {
-        let request = Request::get("https://openrouter.ai/api/v1/auth/key", PROBE_TIMEOUT)
-            .header("authorization", format!("Bearer {api_key}"))
-            .header("accept", "application/json");
-        if let Ok(answer) = net::send(request).await
-            && answer.ok()
-        {
-            return answer.json().as_ref().and_then(openrouter_balance);
-        }
-    }
-    None
+/// Asks `url` ([`OPENROUTER_KEY_URL`]; a stand-in in tests) what is left on `api_key`.
+pub async fn query(url: &str, api_key: &str) -> Option<Balance> {
+    let request =
+        Request::get(url, QUERY_TIMEOUT).header("authorization", format!("Bearer {api_key}")).header("accept", "application/json");
+    let answer = net::send(request).await.ok().filter(net::Answer::ok)?;
+    openrouter_balance(&answer.json()?)
 }
 
 #[cfg(test)]
@@ -95,22 +59,34 @@ mod tests {
 
     #[test]
     fn balances_read_like_the_typescript_tracker() {
-        assert_eq!(deepseek_label(&json!({"balance_infos":[{"currency":"CNY","total_balance":"12.5"}]})).unwrap(), "¥12.50");
-        assert_eq!(deepseek_label(&json!({"balance_infos":[{"currency":"EUR","total_balance":"x"}]})).unwrap(), "EUR x");
-        assert!(deepseek_label(&json!({"balance_infos":[]})).is_none());
         let b = openrouter_balance(&json!({"data":{"limit":10.0,"usage":2.5}})).unwrap();
-        assert_eq!(b.label.as_deref(), Some("$7.50"));
-        assert_eq!(b.percent, Some(75.0));
+        assert_eq!((b.label.as_str(), b.percent), ("$7.50", 75.0));
+        let b = openrouter_balance(&json!({"data":{"limit":10.0,"limit_remaining":1.0,"usage":2.5}})).unwrap();
+        assert_eq!((b.label.as_str(), b.percent), ("$1.00", 10.0));
         assert!(openrouter_balance(&json!({"data":{"limit":null}})).is_none());
         assert_eq!(clamp_percent(33.333), 33.3);
         assert_eq!(clamp_percent(f64::NAN), 0.0);
     }
 
     #[test]
-    fn probes_go_only_to_the_services_own_hosts() {
-        assert!(host_on("https://api.deepseek.com/v1", "deepseek.com").is_some());
-        assert!(host_on("https://deepseek.com.example.net/v1", "deepseek.com").is_none());
-        assert!(host_on("https://openrouter.ai/api/v1", "openrouter.ai").is_some());
-        assert!(host_on("http://127.0.0.1:9/v1", "openrouter.ai").is_none());
+    fn only_a_provider_on_openrouter_is_asked() {
+        for yes in ["https://openrouter.ai/api/v1", " https://OpenRouter.ai/api/v1 ", "https://eu.openrouter.ai/v1"] {
+            assert!(asks(yes), "{yes}");
+        }
+        for no in [
+            "https://api.deepseek.com/v1",
+            "https://openrouter.ai.example.net/v1",
+            "https://notopenrouter.ai/v1",
+            "https://example.com/openrouter.ai",
+            "http://127.0.0.1:9/v1",
+            "openrouter.ai",
+            "",
+        ] {
+            assert!(!asks(no), "{no}");
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "balance_tests.rs"]
+mod query_tests;

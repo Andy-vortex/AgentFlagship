@@ -50,11 +50,13 @@ import { CliInstallButton } from './CliInstallButton';
 import { CliCommandLine } from './CliCommandLine';
 import { keyLabel } from '../utils/shortcutLabel.ts';
 import { FormFailure } from './FormFailure';
+import { BalanceQuerySetting, useBalanceQuery } from './BalanceQuerySetting';
 import { useRefusal } from './useRefusal';
 import { DispatchLogsTab } from './DispatchLogsTab';
 import { LocalRelaysTab } from './LocalRelaysTab';
 import { RoutingPolicyTab } from './RoutingPolicyTab';
 import { MOTION_FAST } from '../utils/motion';
+import { keyNotice } from '../utils/balanceQuery.ts';
 import { useWorldAvailable } from '../world/hooks';
 import { WorldSettingsTab } from './world/WorldSettingsTab';
 import { OrgSettingsTab } from './org/OrgSettingsTab';
@@ -347,6 +349,9 @@ const ProvidersTab: React.FC = () => {
     }
   };
 
+  const balanceQuery = useBalanceQuery();
+  const balanceNotice = keyNotice(provBaseUrl, balanceQuery.state.enabled);
+
   const { attempt, refusal } = useRefusal();
   const editingNow = useRef(editingProviderId);
   useEffect(() => { editingNow.current = editingProviderId; });
@@ -624,10 +629,17 @@ const ProvidersTab: React.FC = () => {
                     value={provApiKey}
                     onChange={(e) => setProvApiKey(e.target.value)}
                     placeholder="sk-..."
+                    aria-describedby={balanceNotice ? 'provider-key-balance' : undefined}
                     className={`${inputClass} font-mono-tabular`}
                   />
                 </div>
               </div>
+
+              {balanceNotice && (
+                <p id="provider-key-balance" data-testid="provider-key-balance" className="text-ao-caption text-ao-secondary">
+                  {balanceNotice}
+                </p>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                 <div>
@@ -720,6 +732,8 @@ const ProvidersTab: React.FC = () => {
             </motion.form>
           )}
         </AnimatePresence>
+
+        <BalanceQuerySetting state={balanceQuery.state} onChange={balanceQuery.save} onRetry={balanceQuery.reload} />
       </section>
 
       {/* 区块 2：自定义 API 虚拟群成员 */}

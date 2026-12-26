@@ -527,6 +527,21 @@ pub fn delete_custom_agent(conn: &Connection, id: &str) -> ApiResult<bool> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Balance query (`provider_balance_query` in app_settings)
+
+const BALANCE_QUERY_KEY: &str = "provider_balance_query";
+
+/// Whether a provider may be asked, with its key, what is left on it. On until the user switches it
+/// off; a stored value that cannot be read counts as off.
+pub fn balance_query(conn: &Connection) -> ApiResult<bool> {
+    Ok(super::read_setting(conn, BALANCE_QUERY_KEY)?.is_none_or(|stored| stored == Some(Value::Bool(true))))
+}
+
+pub fn save_balance_query(conn: &Connection, on: bool) -> ApiResult<()> {
+    super::write_setting(conn, BALANCE_QUERY_KEY, &Value::Bool(on))
+}
+
+// ---------------------------------------------------------------------------------------------
 // CLI model overrides (`cli_model_overrides` in app_settings)
 
 const CLI_MODEL_OVERRIDES_KEY: &str = "cli_model_overrides";
