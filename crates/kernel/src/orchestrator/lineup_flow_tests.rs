@@ -64,6 +64,8 @@ struct World {
     offered: Vec<&'static str>,
     /// Whether the tasks of this round only talk, so that a service can do them.
     talk: bool,
+    /// Nothing changes and nobody else is at work, so it has to be the first place of the list.
+    first: bool,
 }
 
 impl World {
@@ -100,6 +102,7 @@ impl World {
             asked: 0,
             offered: OFFERED.to_vec(),
             talk: false,
+            first: false,
         };
         world.show_up();
         for member in SERVICES {
@@ -282,6 +285,10 @@ impl World {
                 panic!("{task}: {member} was asked for {}; agreed to: {}", body["model"], lineup::labels(list))
             };
             assert_eq!(place["tier"], routing::classify(body["model"].as_str().unwrap()).0, "{place}");
+            if self.first {
+                assert_eq!(place, &list[0], "{task}: the first of the list was free");
+                *self.seen.entry("kept at a high level").or_default() += 1;
+            }
             *self.seen.entry(if place["insteadOf"].is_null() { "service" } else { "thinking level" }).or_default() += 1;
         }
         let new = requests.len() - self.asked;
@@ -368,7 +375,12 @@ impl World {
                 Ok(()) => {
                     assert!(!nobody, "a yes to nobody was taken: {}", card["routes"]);
                     assert_eq!(now["routes"], card["routes"], "approved although the card would say something else");
-                    assert_eq!(self.run(round).await["routes"], card["routes"], "the run keeps something else than was shown");
+                    let run = self.run(round).await;
+                    assert_eq!(run["routes"], card["routes"], "the run keeps something else than was shown");
+                    let mid = format!("m{round}");
+                    let plan = self.state.db.call(move |conn| repo::get_message(conn, &mid)).await.unwrap().unwrap()["planPayload"].clone();
+                    let asked = if plan["thinkingMode"] == "auto" { Value::Null } else { plan["thinkingLevel"].clone() };
+                    assert_eq!(run["thinking"], asked, "the thinking level the lists were made with");
                     return true;
                 }
                 Err(refused) if refused.code.is_none() => {
@@ -529,7 +541,8 @@ async fn whatever_changes_only_whom_the_user_agreed_to_is_started() {
     let seed = std::env::var("AF_LINEUP_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1225);
     // Without a number: until everything came up, eight rounds at least.
     let asked: Option<usize> = std::env::var("AF_LINEUP_ROUNDS").ok().and_then(|s| s.parse().ok());
-    let kinds = ["refused", "waits", "reassign", "resume", "restart", "named", "service", "thinking level", "mention"];
+    let kinds =
+        ["refused", "waits", "reassign", "resume", "restart", "named", "service", "thinking level", "kept at a high level", "mention"];
     let mut dice = Dice(seed);
     let began = Instant::now();
     let mut w = World::new().await;
@@ -558,20 +571,25 @@ async fn whatever_changes_only_whom_the_user_agreed_to_is_started() {
         w.talk = round % 3 == 0;
         // The first of these is certain to come to a model the thinking level put in.
         let deep = round == 3;
+        // Here routing by cost chose the light model itself, so the level must not put another one in after the list.
+        let kept = round == 6;
+        let set = deep || kept;
         for member in SERVICES {
-            let model = if deep { "gpt-4o-mini" } else { dice.one(&OFFERED) };
+            let model = if set { "gpt-4o-mini" } else { dice.one(&OFFERED) };
             w.service_model(member, model).await;
         }
-        w.policy(json!({"workerCliOnly": dice.below(4) == 0 && !deep, "enabled": dice.below(4) != 0 && !deep, "preferFreeForWorkers": dice.below(2) == 0, "fallbackToCheapForWorkers": dice.below(4) != 0,
+        w.policy(json!({"workerCliOnly": dice.below(4) == 0 && !set, "enabled": (dice.below(4) != 0 || kept) && !deep,
+            "preferFreeForWorkers": dice.below(2) == 0 && !kept, "fallbackToCheapForWorkers": dice.below(4) != 0 || kept,
             "manualFallback": fallback, "maxTokensPerModel": if dice.below(2) == 0 { 0 } else { used + 4000 }}))
             .await;
         let level =
-            [None, Some(Level::High), Some(Level::High), Some(Level::Low), Some(Level::Medium)][if deep { 1 } else { dice.below(5) }];
+            [None, Some(Level::High), Some(Level::High), Some(Level::Low), Some(Level::Medium)][if set { 1 } else { dice.below(5) }];
         if w.talk {
             // A member named in a message, before the card.
-            let member = if deep { "api_one" } else { dice.one(&["api_one", "api_two", "codex"]) };
+            let member = if set { "api_one" } else { dice.one(&["api_one", "api_two", "codex"]) };
+            w.first = kept;
             w.mention(member, level.unwrap_or(Level::High)).await;
-            for _ in 0..dice.below(2) {
+            for _ in 0..if kept { 0 } else { dice.below(2) } {
                 w.change(&mut dice).await;
             }
             let began = Instant::now();
@@ -586,6 +604,7 @@ async fn whatever_changes_only_whom_the_user_agreed_to_is_started() {
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
             w.judge();
+            w.first = false;
             w.note("mention");
         }
         w.card_at(round, level).await;
@@ -836,6 +855,9 @@ async fn a_service_is_asked_for_the_model_on_the_card_at_every_thinking_level() 
             let mut request = json!({"planId": format!("p{round}"), "messageId": format!("m{round}"), "revisionCount": 0});
             let mut edited = w.tasks(round).await;
             edited[0]["agentId"] = json!("api_one");
+            // Named too: whom else the other task may go to is in the order of their usage, and that of the
+            // round before may still come in between the card and the click.
+            edited[1]["agentId"] = json!("api_two");
             request["editedTasks"] = json!(edited);
             let sid = w.f.session_id.clone();
             let card = shown::plan_card(&w.state, &sid, &format!("p{round}"), Some(&format!("m{round}")), &request).await.unwrap();
@@ -1035,7 +1057,7 @@ impl World {
 async fn a_yes_is_not_lost_where_it_cannot_be_read_who_may_work() {
     for phase in ["RUNNING", "PREPARING"] {
         let mut w = one(&[("codex", Some("gpt-5-mini"))], json!({"enabled": true})).await;
-        w.card(1).await;
+        w.card_at(1, Some(Level::High)).await;
         w.script(1, 0, "PASS");
         let sid = w.f.session_id.clone();
         let card = shown::plan_card(&w.state, &sid, "p1", Some("m1"), &json!({})).await.unwrap();
@@ -1063,6 +1085,7 @@ async fn a_yes_is_not_lost_where_it_cannot_be_read_who_may_work() {
             assert_eq!(w.thread(1, "a1").await["latestLine"], "没有开始：读不到成员和路由设置，没有派工");
         }
         assert_eq!((w.run(1).await["phase"].clone(), w.judge()), (json!("INTERRUPTED"), 0), "{phase}");
+        assert_eq!(w.run(1).await["thinking"], "high", "{phase}: going on makes its lists with the level of the yes");
         let session = w.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
         assert_eq!(session["planStatus"], "IDLE", "{phase}: nobody works");
         w.readable().await;

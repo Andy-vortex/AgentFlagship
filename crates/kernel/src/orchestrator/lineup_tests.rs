@@ -193,6 +193,12 @@ fn the_list_names_the_model_the_thinking_level_comes_to() {
     let rest = with_service("gpt-4o-mini", json!({"preferFreeForWorkers": false, "fallbackToCheapForWorkers": false}), Some(Level::High));
     let list = names(&rest.entries(&talk, Some("api_a")));
     assert_eq!(list.iter().collect::<HashSet<_>>().len(), list.len(), "{list:?}");
+    let light = with_service("o3", json!({"preferFreeForWorkers": false}), Some(Level::Low));
+    assert_eq!(
+        names(&light.entries(&talk, Some("api_a"))),
+        ["api_a gpt-4o-mini", "api_a gpt-5"],
+        "o3 comes to the cheap one, which is there"
+    );
     // Without one for the whole plan each task has the level of its own words.
     let deep = json!({"id": "a", "agentId": "api_a", "title": "架构重构", "executionSpec": "对核心调度模块做跨模块架构重构，排查并发死锁与竞态条件，分析性能瓶颈并给出系统设计方案。".repeat(4)});
     assert_eq!(level(&deep, None), Level::High);
