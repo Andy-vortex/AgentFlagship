@@ -4,8 +4,8 @@ import type { LocalProject, LocalProjectDetail, LocalProjectReport, UpdateLocalP
 import { explainAny } from '../api/errors.ts';
 import { useLocalFolders } from '../localFolder';
 import {
-  ASK_TITLE, CONSENT_TITLE, MIN_GIT, SINGLE_FILE_CEILING, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderName, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections,
-  listNote, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings,
+  ASK_TITLE, CONSENT_TITLE, MIN_GIT, SINGLE_FILE_CEILING, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderName, folderStep, gitSteps, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections,
+  listNote, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, shownPath, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings,
   type FolderStep, type GitPlatform,
 } from '../localFolder/model.ts';
 import { useOfficeStore } from '../store/useOfficeStore';
@@ -57,7 +57,7 @@ function LargestFolders({ report, picked, onPick }: { report: LocalProjectReport
       {report.largestDirs.map(dir => (
         <label key={dir.path} className={ROW}>
           <input type="checkbox" className={BOX} checked={picked.includes(dir.path)} onChange={() => onPick(dir.path)} />
-          <span className="min-w-0 flex-1 break-all">{dir.path}</span>
+          <span className="min-w-0 flex-1 break-all">{shownPath(dir.path)}</span>
           <span className="shrink-0 font-mono-tabular text-ao-muted">{countText(dir.files)} 个文件 · {sizeText(dir.bytes)}</span>
         </label>
       ))}
@@ -70,6 +70,7 @@ function ReportBody({ project, report, defaultRules, ticked, onTick, raise, onRa
   project: LocalProject; report: LocalProjectReport; defaultRules: LocalProjectDetail['defaultRules']; ticked: string[]; onTick: (path: string) => void; raise: boolean; onRaise: () => void;
   restored: string[]; onRestore: (rule: string) => void;
 }) {
+  const ignored = ignoredSection(report);
   return (
     <div className="space-y-3" data-testid="local-folder-report">
       <p className="text-ao-body text-ao-secondary">{summaryText(report)}</p>
@@ -93,10 +94,10 @@ function ReportBody({ project, report, defaultRules, ticked, onTick, raise, onRa
                   {list.include === 'tick' ? (
                     <label className={ROW}>
                       <input type="checkbox" className={BOX} checked={ticked.includes(item.path)} onChange={() => onTick(item.path)} />
-                      <span className="break-all">{item.path}</span>
+                      <span className="break-all">{shownPath(item.path)}</span>
                     </label>
                   ) : (
-                    <span className="break-all">{item.path}{item.bytes === undefined ? '' : ` · ${sizeText(item.bytes)}`}{item.reason ? ` · ${item.reason}` : ''}</span>
+                    <span className="break-all"><bdi>{shownPath(item.path)}</bdi>{item.bytes === undefined ? '' : ` · ${sizeText(item.bytes)}`}{item.reason ? ` · ${item.reason}` : ''}</span>
                   )}
                 </li>
               ))}
@@ -114,12 +115,24 @@ function ReportBody({ project, report, defaultRules, ticked, onTick, raise, onRa
               <li key={rule}>
                 <label className={ROW}>
                   <input type="checkbox" className={BOX} checked={!restored.includes(rule)} onChange={() => onRestore(rule)} />
-                  <span className="break-all">{ruleText(rule)}</span>
+                  <span className="break-all">{shownPath(ruleText(rule))}</span>
                 </label>
               </li>
             ))}
           </ul>
           <ListNote shown={project.ignore.length} total={project.ignore.length} />
+        </details>
+      )}
+      {ignored && (
+        <details data-testid="local-ignored-folders" className="rounded-md border border-ao-hairline p-2">
+          <summary className="cursor-pointer text-ao-body text-ao-primary">{ignored.title}</summary>
+          <p className="mt-1 text-ao-caption text-ao-muted">{ignored.hint}</p>
+          {ignored.list && <>
+            <ul className={LIST}>
+              {ignored.list.items.map(({ path }) => <li key={path} className="text-ao-body text-ao-secondary break-all"><bdi>{shownPath(path)}</bdi></li>)}
+            </ul>
+            <ListNote shown={ignored.list.items.length} total={ignored.list.total} />
+          </>}
         </details>
       )}
       {report.ignored > 0 && defaultRules.length > 0 && (
@@ -132,7 +145,7 @@ function ReportBody({ project, report, defaultRules, ticked, onTick, raise, onRa
       {noteLines(report).map(note => (
         <details key={note.key} className="text-ao-body text-ao-secondary">
           <summary className="cursor-pointer">{note.text}</summary>
-          <p className="mt-1 break-all text-ao-caption text-ao-muted">{note.paths.join('、')}</p>
+          <p className="mt-1 break-all text-ao-caption text-ao-muted">{note.paths.map(shownPath).join('、')}</p>
         </details>
       ))}
     </div>

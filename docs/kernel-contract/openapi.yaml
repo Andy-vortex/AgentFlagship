@@ -7444,6 +7444,8 @@ components:
               - "bytes"
         ignored:
           type: "number"
+        ignoredFolders:
+          $ref: "#/components/schemas/LocalLeftOutList"
         leftOut:
           type: "object"
           properties:

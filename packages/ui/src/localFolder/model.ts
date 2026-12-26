@@ -3,6 +3,7 @@
 import type {
   LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectReport, LocalProjectVolume, UpdateLocalProjectRequest,
 } from '@agent-office/shared';
+import { revealInvisibleCommandCharacters } from '@agent-office/shared/consent';
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -50,6 +51,21 @@ export const countText = (n: number) => n.toLocaleString('en-US');
 /** The last part of a path, with either separator. */
 export function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() || path;
+}
+
+const PATH_SHOWN = 240;
+
+/**
+ * A path from the user's disk as the report shows it. What cannot be seen, or turns the reading direction round, is
+ * written out (`\u202E`), so that no name passes for another; a very long one is cut in the middle and says so.
+ */
+export function shownPath(path: string): string {
+  // Cut between characters, never inside one, and before writing out, so that no `\u202E` is cut in two.
+  const all = [...path];
+  const half = PATH_SHOWN / 2;
+  if (all.length <= PATH_SHOWN) return revealInvisibleCommandCharacters(path);
+  const [start, end] = [all.slice(0, half), all.slice(-half)].map(part => revealInvisibleCommandCharacters(part.join('')));
+  return `${start}…（中间省略 ${countText(all.length - PATH_SHOWN)} 个字）…${end}`;
 }
 
 /** The shortest end of a path that no other project of the list shares, for its tab. */
@@ -170,7 +186,7 @@ export function skippedNames(rules: ReadonlyArray<{ rule: string }>, disabled: r
 
 /** Under a list that scrolls: how many there are, so that nobody takes the visible rows for all of them. */
 export function listNote(shown: number, total: number): string {
-  if (total > shown) return `共 ${countText(total)} 个，这里列出前 ${countText(shown)} 个，往下滚动查看。`;
+  if (total > shown) return `共 ${countText(total)} 个，这里列出前 ${countText(shown)} 个，还有 ${countText(total - shown)} 个没有列出。往下滚动查看。`;
   return shown > 7 ? `共 ${countText(shown)} 个，往下滚动查看全部。` : '';
 }
 
@@ -276,6 +292,21 @@ const LEFT_OUT: Array<Pick<LeftOutSection, 'key' | 'title' | 'hint'>> = [
 export function leftOutSections(report: LocalProjectReport, include: readonly string[]): LeftOutSection[] {
   return LEFT_OUT.map(section => ({ ...section, list: report.leftOut[section.key] }))
     .filter(section => section.list.total > 0 || (section.key === 'sensitive' && include.length > 0));
+}
+
+/** What the ignore rules left out: the folders by name, the files as a number. `null` when nothing was. */
+export function ignoredSection(report: LocalProjectReport): { title: string; hint: string; list: LocalLeftOutList | null } | null {
+  if (!report.ignored) return null;
+  const list = report.ignoredFolders;
+  // Stored by a version that only counted: that is not "no folder".
+  if (!list) return { title: `按忽略规则跳过的：${countText(report.ignored)} 项`, hint: '那次读取只记了个数。重新读取一次文件夹，这里就会列出跳过的文件夹。', list: null };
+  const files = report.ignored - list.total;
+  if (!list.total) return { title: `按忽略规则跳过的：${countText(files)} 个文件`, hint: '跳过的都是单个的文件，没有整个跳过的文件夹。', list: null };
+  return {
+    title: `按忽略规则跳过的文件夹：${countText(list.total)} 个`,
+    hint: `它们整个没有导入，成员看不到里面的内容。${files > 0 ? `另外还跳过了 ${countText(files)} 个单个的文件，这里不列出。` : ''}`,
+    list,
+  };
 }
 
 const NOTES: Array<{ key: keyof LocalProjectReport['notes']; text: (n: string) => string }> = [

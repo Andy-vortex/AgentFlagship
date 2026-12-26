@@ -6,8 +6,8 @@ import type { AgentInfo, LocalFolderInspection, LocalLeftOutList, LocalProject, 
 import { LOCAL_PROJECT_PROBLEM_CODES } from '@agent-office/shared/local-projects';
 import type { LocalFolderApi } from '../src/localFolder/api.ts';
 import {
-  ASK_TITLE, CONSENT_TITLE, MIN_GIT, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
-  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, reportChange, ruleText, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
+  ASK_TITLE, CONSENT_TITLE, MIN_GIT, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderStep, gitSteps, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
+  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, reportChange, ruleText, shownPath, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
 } from '../src/localFolder/model.ts';
 import { createPressGate } from '../src/components/world/pressGate.ts';
 import { usePressGate } from '../src/components/world/usePressGate.ts';
@@ -176,7 +176,34 @@ test('the names skipped by default, folders first; a rule that was switched off 
 
 test('a list that scrolls says how many there are', () => {
   assert.deepEqual([listNote(7, 7), listNote(200, 200), listNote(200, 1340)],
-    ['', '共 200 个，往下滚动查看全部。', '共 1,340 个，这里列出前 200 个，往下滚动查看。']);
+    ['', '共 200 个，往下滚动查看全部。', '共 1,340 个，这里列出前 200 个，还有 1,140 个没有列出。往下滚动查看。']);
+});
+
+test('the folders an ignore rule left out are listed by name; the files and what is past the limit are counted', () => {
+  assert.equal(ignoredSection(report()), null);
+  const folders = (paths: string[], total = paths.length, ignored = total) => ({ ...report(), ignored, ignoredFolders: list(paths.map(path => ({ path })), 'no', total) });
+  const some = ignoredSection(folders(['build/', '网站/node_modules/'], 2, 5))!;
+  assert.equal(some.title, '按忽略规则跳过的文件夹：2 个');
+  assert.match(some.hint, /另外还跳过了 3 个单个的文件/);
+  assert.deepEqual(some.list?.items.map(i => i.path), ['build/', '网站/node_modules/']);
+  assert.doesNotMatch(ignoredSection(folders(['build/']))!.hint, /另外/);
+  assert.deepEqual([ignoredSection(folders([], 0, 4))!.title, ignoredSection(folders([], 0, 4))!.list], ['按忽略规则跳过的：4 个文件', null]);
+  // A report stored before the names were kept: not told as if no folder had been left out.
+  const old = ignoredSection({ ...report(), ignored: 7 })!;
+  assert.deepEqual([old.title, old.list], ['按忽略规则跳过的：7 项', null]);
+  assert.match(old.hint, /只记了个数.*重新读取/);
+});
+
+test('a path is shown so that no name passes for another, however long it is', () => {
+  assert.equal(shownPath('项目 测试/文件 名.txt'), '项目 测试/文件 名.txt');
+  assert.equal(shownPath('<b>x</b>&amp;'), '<b>x</b>&amp;', 'markup is text, the page escapes it');
+  assert.equal(shownPath('a\u202Egpj.exe\nb\u200B/'), 'a\\u202Egpj.exe\\u000Ab\\u200B/');
+  const long = shownPath('头' + '😀'.repeat(40_000) + '尾/');
+  assert.ok(long.startsWith('头😀') && long.endsWith('😀尾/'), long.slice(0, 20));
+  assert.match(long, /…（中间省略 39,763 个字）…/);
+  assert.ok([...long].length < 270 && long.isWellFormed(), String([...long].length));
+  // Both ends full of hidden characters: each is written out whole.
+  assert.match(shownPath('\u202E'.repeat(5000)), /^(\\u202E){120}…（中间省略 4,760 个字）…(\\u202E){120}$/);
 });
 
 test('the title bar tells how an import that was put away stands', () => {
