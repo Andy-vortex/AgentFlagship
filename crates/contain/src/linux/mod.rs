@@ -15,7 +15,7 @@ use nix::errno::Errno;
 use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
 use nix::unistd::Pid as NixPid;
 
-use crate::common::{Pid, StartTime};
+use crate::common::{Pid, StartTime, Token};
 use crate::posix::{ExitInfo, ProcEntry, ProcTable};
 
 /// The fields of `/proc/<pid>/stat` containment uses.
@@ -100,12 +100,25 @@ pub(crate) fn process_table() -> io::Result<ProcTable> {
                 uid,
                 start: s.start,
                 zombie: s.state == 'Z' || s.state == 'X',
+                stopped: s.state == 'T' || s.state == 't',
             }),
             Ok(None) => {}
             Err(_) => table.unreadable += 1,
         }
     }
     Ok(table)
+}
+
+/// Whether every thread of `pid` is stopped, gone, or (`for_child`) waits inside the system. `false` when that could not be read, unless the process is gone.
+pub(crate) fn every_thread_stopped(pid: Pid, for_child: bool) -> bool {
+    let threads = match fs::read_dir(proc_path(pid).join("task")) {
+        Ok(threads) => threads,
+        Err(e) => return gone(&e),
+    };
+    threads.into_iter().all(|thread| match thread.and_then(|t| fs::read_to_string(t.path().join("stat"))) {
+        Ok(text) => parse_stat(&text).is_some_and(|s| matches!(s.state, 'T' | 't' | 'Z' | 'X') || (for_child && s.state == 'D')),
+        Err(e) => gone(&e),
+    })
 }
 
 /// The effective uid from the `Uid:` line of `/proc/<pid>/status` (readable for every process).
@@ -119,10 +132,10 @@ fn parse_status_uid(text: &str) -> Option<u32> {
     text.lines().find_map(|l| l.strip_prefix("Uid:"))?.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// `/proc/<pid>/environ`, one entry per NUL-separated item.
-pub(crate) fn environ(pid: Pid) -> io::Result<Vec<Vec<u8>>> {
+/// The token in `/proc/<pid>/environ` (entries separated by NULs).
+pub(crate) fn token(pid: Pid) -> io::Result<Option<Token>> {
     let raw = fs::read(proc_path(pid).join("environ"))?;
-    Ok(raw.split(|&b| b == 0).filter(|e| !e.is_empty()).map(<[u8]>::to_vec).collect())
+    Ok(Token::find_in_environ(raw.split(|&b| b == 0)))
 }
 
 /// `/proc/<pid>/cwd`.

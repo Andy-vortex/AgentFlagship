@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
-use crate::orchestrator::{approve, control, delivery, recovery, recovery_ops, teams};
+use crate::orchestrator::{approve, control, delivery, recovery, recovery_ops, say, teams};
 use crate::repo;
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, read_body, to_the_end};
 
@@ -117,11 +117,32 @@ async fn dispatch_preview(State(state): State<Shared>, Path((id, plan_id)): Path
 }
 
 async fn intervene(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    // Before the body is read: the sender has been waiting since then.
+    let received = tokio::time::Instant::now();
     let body = body_json(&headers, body).await?;
     let Some(action) = body["action"].as_str().filter(|a| !a.is_empty()) else {
         return Err(ApiError::bad_request("缺少干预动作 action", "INVALID_INTERVENE"));
     };
     let (action, input) = (action.to_string(), body["input"].as_str().map(str::to_string));
+    if let ("input", Some(text)) = (action.as_str(), &input) {
+        let named = |name: &str| match &body[name] {
+            Value::Null => Ok(None),
+            Value::String(value) => Ok(Some(value.clone())),
+            _ => Err(ApiError::bad_request(format!("{name} 必须是字符串"), "INVALID_INTERVENE")),
+        };
+        let (line_id, run) = (named("inputId")?, named("memberRun")?);
+        let text = text.clone();
+        let said = to_the_end(async move {
+            say::say(&state, &id, say::Line { text: &text, id: line_id.as_deref(), run: run.as_deref(), received }).await
+        })
+        .await??;
+        // With the member's process, which is all the kernel knows; not "read" and not "done".
+        let mut answer = json!({"ok": true, "thread": said.thread, "delivery": "handed-over", "memberRun": said.run});
+        if said.repeated {
+            answer["repeated"] = json!(true);
+        }
+        return ok(answer);
+    }
     let thread = to_the_end(async move { control::intervene(&state, &id, &action, input.as_deref()).await }).await??;
     ok(json!({"ok": true, "thread": thread}))
 }

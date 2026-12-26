@@ -28,6 +28,7 @@ import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time,
 from pathlib import Path
 from urllib.request import Request, urlopen
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from held_form_checks import IN_SIGHT
 from held_key_checks import Keyboard
 from world_shop_checks import COUNTS, fixed_day
 from playwright.sync_api import expect, sync_playwright
@@ -2193,13 +2194,21 @@ def scene_habit_held(s):
         tid(s, 'habit-edit').click()
         tid(s, 'habit-text').fill('一到下午就想喝茶')
         held(tid(s, 'habit-text'), s.page.locator('[data-testid=habit-note][role=alert]'))
-        s.shot(scene, 'member-habit-refused-light-1440')
+        assert tid(s, 'habit-note').evaluate(IN_SIGHT), 'the refusal on the card'
+        each_theme(s, lambda theme: s.shot(scene, f'member-habit-refused-{theme}-1440'))
         s.page.keyboard.press('Escape')
         close_stage(s)
         open_profile(s, 'codex', 'form')
         tid(s, 'profile-catchphrase').fill('稳了')
         held(tid(s, 'profile-catchphrase'), tid(s, 'member-profile-error'))
-        s.shot(scene, 'member-form-refused-light-1440')
+        # Said beside the button, wherever the form is scrolled to, in a low window too.
+        for height in (900, 700):
+            s.size(1440, height)
+            for to in ('0', 'el.scrollHeight'):
+                tid(s, 'member-profile-scroll').evaluate('el => { el.scrollTop = %s; }' % to)
+                assert tid(s, 'member-profile-error').evaluate(IN_SIGHT), ('the refusal in the form', height, to)
+        s.size(1440, 900)
+        each_theme(s, lambda theme: s.shot(scene, f'member-form-refused-{theme}-1440'))
         s.page.unroute('**/api/world/members/codex', refuse)
     run_scene(s, 'member-habit-held', body, console_ok=lambda c: c[1].startswith('Failed to load resource') and c[2].endswith('/api/world/members/codex'))
 

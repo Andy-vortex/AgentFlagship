@@ -87,7 +87,6 @@ pub struct Runtime {
     pub session_id: String,
     pub aborted_by_user: AtomicBool,
     pub abort: watch::Sender<bool>,
-    pub paused: AtomicBool,
     pub task_id: String,
     /// Whether the user ended the task or the worker settled it.
     fate: Decision,
@@ -116,7 +115,6 @@ impl Runtime {
             session_id: session_id.into(),
             aborted_by_user: AtomicBool::new(false),
             abort: watch::channel(false).0,
-            paused: AtomicBool::new(false),
             task_id: task_id.into(),
             fate: Decision::default(),
             log: StdMutex::new(String::new()),
@@ -276,6 +274,11 @@ async fn execute(
             }
         },
     };
+    // Whoever wants to say something to the member has to know this run of it (say.rs). Nothing waits for that here.
+    tokio::spawn({
+        let (state, tid) = (state.clone(), rt.thread_id.clone());
+        async move { super::managed::emit_thread(&state, get_thread(&state, &tid).await) }
+    });
     let target = Target {
         path: ctx.execution_path.clone(),
         workspace_path: ctx.workspace_path.clone(),
@@ -370,7 +373,8 @@ async fn execute(
     let mut abort = rt.abort.subscribe();
     let limit = async {
         if timeout_s > 0 {
-            tokio::time::sleep(Duration::from_secs(timeout_s as u64)).await;
+            // How long it has run: while the user has it paused it uses nothing up.
+            watched.has_run(Duration::from_secs(timeout_s as u64)).await;
         } else {
             std::future::pending::<()>().await;
         }
@@ -382,13 +386,12 @@ async fn execute(
                 break;
             }
             if let Some(t) = get_thread(state, &rt.thread_id).await
-                && t["status"] == "RUNNING"
-                && t["progress"].as_i64().unwrap_or(0) < 82
+                && let Some(progress) = next_progress(state, &t)
             {
                 if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
                     break;
                 }
-                update_thread(state, &rt.thread_id, json!({"progress": (t["progress"].as_i64().unwrap_or(0) + 3).min(82)})).await;
+                update_thread(state, &rt.thread_id, json!({"progress": progress})).await;
             }
         }
     };
@@ -605,6 +608,13 @@ where
     }
 }
 
+/// How far a member at work is shown to be next; `None` when that does not move, as while it is paused.
+pub(super) fn next_progress(state: &Shared, thread: &Value) -> Option<i64> {
+    let progress = thread["progress"].as_i64().unwrap_or(0);
+    let moves = thread["status"] == "RUNNING" && progress < 82 && !state.pty.is_paused(s(thread, "id"));
+    moves.then(|| (progress + 3).min(82))
+}
+
 /// One attempt; `Ok(Some(thread))` asks for another (`NEEDS_REWORK`).
 async fn attempt<F, Fut>(
     state: &Shared,
@@ -741,13 +751,14 @@ where
     if exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
+    let now = util::now_ms();
+    let row = super::usage::attempt_ended(state, job, thread, attempt_no, &exit, aborted).await;
     {
         let mut run = run_ref.lock().await;
         if exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
         }
         let (feedback, finalizing) = (run.feedback_emitted, run.finalizing);
-        let now = util::now_ms();
         if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str())
             && a.get("exitedAt").is_none_or(Value::is_null)
         {
@@ -768,7 +779,7 @@ where
     if exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
-    super::usage::attempt_finished(state, job, thread, attempt_no, &exit, aborted).await;
+    super::usage::attempt_finished(state, job, attempt_no, &exit, aborted, row).await;
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
@@ -890,18 +901,11 @@ where
             }
             run.commits.insert(task_id.clone(), staged.sha.clone());
             run.candidate_sha = staged.sha.clone();
-            let patch = json!({"receipt": rec, "status": "DONE", "progress": 100, "latestLine": rec["summary"]});
-            let (id, snapshot, rid) = (tid.clone(), run.snapshot("RUNNING", None), run.run_id.clone());
-            let _ = state
-                .db
-                .call(move |conn| {
-                    let tx = conn.transaction()?;
-                    super::runs::update_thread(&tx, &id, &patch)?;
-                    super::runs::save_run(&tx, &rid, &snapshot)?;
-                    tx.commit()?;
-                    Ok(())
-                })
-                .await;
+            let patch = json!({"receipt": rec, "status": "DONE", "progress": 100, "latestLine": rec["summary"], "attempt": attempt_no});
+            // The member's paid work: without its receipt it would be asked for again.
+            if let Err(e) = super::late::keep_run(state, &run, "RUNNING", Some((tid.clone(), patch))).await {
+                crate::logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
+            }
         }
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);

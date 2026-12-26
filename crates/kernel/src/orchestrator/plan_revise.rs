@@ -6,11 +6,13 @@ use serde_json::{Map, Value, json};
 use super::Overlay;
 use super::complexity::{self, Level};
 use super::intent;
+use super::late::STORED_LATER;
 use super::planner::PlanInput;
 use super::plans::{
-    StepResult, agents_updated, close_cancelled, display_name, emit, generate, has_active_threads, msg, new_plan_id, plan_origin,
-    put_plan_tail, put_thinking, routing_for, str_of, streaming, terminal,
+    StepResult, Stored, agents_updated, close_cancelled, display_name, emit, generate, has_active_threads, msg, new_plan_id, plan_origin,
+    put_plan_tail, put_thinking, routing_for, str_of, streaming, tell_after_stop, terminal,
 };
+use super::scheduled_turn;
 use super::skill_use::Role;
 use super::store::{self, MessagePatch};
 use crate::error::{ApiError, ApiResult};
@@ -25,13 +27,28 @@ pub struct CardRequest {
 }
 
 /// `revisePlan`: marks the card as revised, records the feedback and plans again. 409 when positions do
-/// not let the session plan, and the card stays; any other failure is 404, as in the TypeScript kernel.
+/// not let the session plan, and the card stays; any other failure is 404, as in the TypeScript kernel. A
+/// plan that is kept and comes later is one too, with a code of its own: it must not be asked for again.
 pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> ApiResult<()> {
     super::plan_gate::may_revise(state, session_id).await?;
-    plan_again(state, session_id, req).await.map_err(|m| ApiError::not_found(m, None))
+    plan_again(state, session_id, req).await.map_err(|failed| match failed {
+        Failed::Said(message) => ApiError::not_found(message, None),
+        Failed::Kept(message) => ApiError::not_found(message, Some(STORED_LATER)),
+    })
 }
 
-async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepResult<()> {
+enum Failed {
+    Said(String),
+    Kept(String),
+}
+
+impl From<String> for Failed {
+    fn from(message: String) -> Failed {
+        Failed::Said(message)
+    }
+}
+
+async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Result<(), Failed> {
     let raw_feedback = req.text.clone().unwrap_or_default();
     let feedback = raw_feedback.trim().to_string();
     // Before the card changes: a project that cannot be read now leaves it as it is.
@@ -63,7 +80,10 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
             old["feedbackHistory"] = json!(history);
             let patch = MessagePatch { plan_payload: Some(old), ..MessagePatch::default() };
             let previous = store::update_message(&tx, card["id"].as_str().unwrap_or_default(), patch)?;
-            let note = store::add_message(&tx, &sid, ("user", "指挥官"), "USER_TEXT", &format!("修改意见：{feedback}"))?;
+            let note = store::add_message(&tx, &sid, ("user", "指挥官"), "USER_TEXT", &super::intent::revision_note(&feedback))?;
+            if let Some(origin) = &origin {
+                scheduled_turn::open(&tx, origin)?;
+            }
             let planning = store::set_status(&tx, &sid, "PLANNING", None)?;
             tx.commit()?;
             Ok((session, card, goal, attachments, origin, history, previous, note, planning))
@@ -71,6 +91,8 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
         .await
         .map_err(msg)?;
     let (session, card, goal, attachments, origin, history, previous, note, planning) = prepared;
+    // Until the revised plan is there (or this breaks off), nobody is sent to work for a scheduled turn.
+    let _planning = origin.as_deref().map(|id| scheduled_turn::Planning::new(state, id));
     let note_id = note["id"].as_str().map(str::to_string);
     if let Some(m) = previous {
         emit(state, "MESSAGE_UPDATED", "message", m);
@@ -134,6 +156,7 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     let api = super::plans::api_planner(state, routes.supervisor_route.as_ref(), &agents, &supervisor).await?;
     // A revision always carries feedback, so it is never the local template.
     let (project_blueprint, repo_map) = super::plans::context_blocks(state, &reading, false).await;
+    let said_by = scheduled_turn::said_by(state, origin.as_deref()).await?;
     let input = PlanInput {
         api,
         project_blueprint,
@@ -141,6 +164,7 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
         workspace: reading,
         supervisor_id: supervisor.clone(),
         goal: goal.clone(),
+        said_by,
         attachments: attachments.clone(),
         memories,
         agents,
@@ -194,24 +218,33 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> StepR
     payload.extend(crate::local::work::card_target(state, &workspace).await);
     let sid = session_id.to_string();
     let content = planned.draft.plan_markdown.clone();
-    let (card, session) = state
-        .db
-        .call(move |conn| {
-            let tx = conn.transaction()?;
-            let patch = MessagePatch {
-                kind: Some("PLAN_APPROVAL_CARD".into()),
-                content: Some(content),
-                skill_used: skill.map(Some),
-                plan_payload: Some(Value::Object(payload)),
-            };
-            let card = store::update_message(&tx, &placeholder_id, patch)?;
-            let session = store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
-            tx.commit()?;
-            Ok((card, session))
-        })
-        .await
-        .map_err(msg)?;
-    if let Some(card) = card {
+    // The plan was paid for: it waits for a database that is busy, and is kept beside one that stays so.
+    let plan = Value::Object(payload.clone());
+    let record = super::late::plan(&sid, (&supervisor, &name), Some(&placeholder_id), &placeholder_id, &plan, skill.as_deref());
+    let stored = super::late::store(state, record, move |tx, record| {
+        if super::late::after_a_stop(tx, record)? {
+            let done = super::late::put(tx, record)?;
+            return Ok(Stored::AfterStop(done, repo::get_session(tx, &sid)?));
+        }
+        let patch = MessagePatch {
+            kind: Some("PLAN_APPROVAL_CARD".into()),
+            content: Some(content.clone()),
+            skill_used: skill.clone().map(Some),
+            plan_payload: Some(Value::Object(payload.clone())),
+        };
+        let card = store::update_message(tx, &placeholder_id, patch)?;
+        let session = store::set_status(tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
+        Ok(Stored::InTime(card.unwrap_or_default(), session))
+    });
+    let (card, session) =
+        match stored.await.map_err(|e| if e.code == Some(STORED_LATER) { Failed::Kept(e.message) } else { Failed::Said(e.message) })? {
+            Stored::InTime(card, session) => (card, session),
+            Stored::AfterStop(done, session) => {
+                tell_after_stop(state, &done, session, &supervisor).await;
+                return Ok(());
+            }
+        };
+    if card.is_object() {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&card, false));
     }
     if let Some(session) = session {

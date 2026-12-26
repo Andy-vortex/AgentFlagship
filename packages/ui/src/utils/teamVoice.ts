@@ -8,14 +8,14 @@ import type {
 import { UI_TERMS, joinWithName } from '../components/uiNames.ts';
 import { plainGitStart } from './gitStartText.ts';
 import type { OfficeMember } from '../office3d/logic/members.ts';
-import { endedByUser } from './deskSignals.ts';
+import { isAtWork, isPartlyPaused, isPaused, partlyAmong, stateNamed, stateOf, stateOfAgent } from './shownStatus.ts';
 
 /**
  * 主界面的「人话」投影：只从真实状态推导一句话，不编造。状态不足以支撑时，宁可少说。
  * 成员用「我」说话，对用户用「你」。纯函数，便于测试。
  */
 
-export type MemberTone = 'working' | 'waiting' | 'failed' | 'done' | 'idle' | 'absent';
+export type MemberTone = 'working' | 'paused' | 'partly' | 'waiting' | 'failed' | 'done' | 'idle' | 'absent';
 
 export interface MemberPresence {
   /** 用大白话说这位成员在团队里做什么，最多两个词，放得进名单的一行 */
@@ -31,7 +31,6 @@ export interface MemberPresence {
   threadId?: string;
 }
 
-const ACTIVE: ReadonlySet<ThreadStatus> = new Set(['DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
 const LIVE: ReadonlySet<ThreadStatus> = new Set(['PENDING', 'DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
 
 export const isLiveThread = (t: ThreadNode) => LIVE.has(t.status);
@@ -108,7 +107,10 @@ export function memberRole(agent: AgentInfo, isLeader: boolean, plan?: PlanPaylo
 function pickThread(own: ThreadNode[]): ThreadNode | undefined {
   const byRecent = [...own].sort((a, b) => b.updatedAt - a.updatedAt);
   return (
-    byRecent.find((t) => ACTIVE.has(t.status)) ??
+    // One that stands in part waits for the user: before what goes on by itself.
+    byRecent.find(isPartlyPaused) ??
+    byRecent.find(isAtWork) ??
+    byRecent.find(isPaused) ??
     byRecent.find((t) => t.status === 'FAILED') ??
     byRecent.find((t) => t.status === 'PENDING') ??
     byRecent.find((t) => t.status === 'DONE')
@@ -122,7 +124,13 @@ function shortReason(text: string | undefined): string {
 
 function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidth?: number): Pick<MemberPresence, 'sentence' | 'tone'> {
   const more = queued > 0 ? `，后面还有 ${queued} 件` : '';
-  switch (t.status) {
+  const { kind, stuck, remedy } = stateOf(t);
+  switch (kind) {
+    case 'PAUSED':
+      return { sentence: `我被你暂停了，「${title}」${stuck}${more}`, tone: 'paused' };
+    case 'PARTLY':
+    case 'MAYBE_PARTLY':
+      return { sentence: `「${title}」${stuck}，${remedy}${more}`, tone: 'partly' };
     case 'RUNNING':
       return { sentence: `我在做「${title}」${more}`, tone: 'working' };
     case 'DISPATCHING':
@@ -133,8 +141,9 @@ function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidt
       return { sentence: '我做完了，在等验收', tone: 'waiting' };
     case 'PENDING':
       return { sentence: `排着队，还没开始「${title}」`, tone: 'waiting' };
+    case 'ENDED':
+      return { sentence: `你中止了「${title}」，我停下了`, tone: 'idle' };
     case 'FAILED': {
-      if (endedByUser(t)) return { sentence: `你中止了「${title}」，我停下了`, tone: 'idle' };
       const full = shortReason(t.receipt?.summary || t.reworkReason || t.latestLine);
       const reason = reasonWidth ? clipText(full, reasonWidth) : full;
       return { sentence: reason ? `我这步没做成：${reason}` : '我这步没做成', tone: 'failed' };
@@ -194,6 +203,9 @@ export function memberPresence(params: {
   }
   if (agent.status === 'RUNNING' || agent.status === 'REWORKING' || agent.status === 'PLANNING') {
     const title = agent.currentTaskTitle;
+    const task = stateOfAgent(agent);
+    if (task?.shape === 'pause') return say('paused', `我被你暂停了，手上的事${task.stuck}`);
+    if (task?.shape === 'partly') return say('partly', `别的对话里的事${task.stuck}，到那里${task.remedy}`);
     return title
       ? say('working', `我在忙「${title}」`, `我在忙「${clipText(title, BRIEF_TITLE_WIDTH)}」`)
       : say('working', '我在忙');
@@ -232,15 +244,23 @@ export function fullTime(ts: number): string {
 
 /** 进行中的一句话：谁在做什么，以及做到哪了。交了等验收的不算「在做」，排队的不说什么时候开始。 */
 /** nameOf: the member's display name by agent id (world/hooks useMemberNames); without it the thread's own agentName. */
-export function workLine(threads: ThreadNode[], plan?: PlanPayload, nameOf?: (agentId: string) => string): { who: string; progress: string } | null {
+export function workLine(threads: ThreadNode[], plan?: PlanPayload, nameOf?: (agentId: string) => string): { who: string; progress: string; paused: boolean; partly: boolean } | null {
   const nameFor = (t: ThreadNode) => (nameOf ? nameOf(t.agentId) : t.agentName);
-  const working = threads.filter((t) => t.status === 'RUNNING' || t.status === 'DISPATCHING' || t.status === 'REWORKING');
-  const reviewing = threads.filter((t) => t.status === 'REVIEWING');
+  const paused = threads.filter(isPaused);
+  const { list: pausedWord, stuck: pausedStuck } = stateNamed('PAUSED');
+  const standing = threads.filter(isPartlyPaused);
+  const partly = partlyAmong(standing);
+  const reviewing = threads.filter((t) => isAtWork(t) && t.status === 'REVIEWING');
+  const working = threads.filter((t) => isAtWork(t) && t.status !== 'REVIEWING');
   const pending = threads.filter((t) => t.status === 'PENDING');
-  if (working.length === 0 && reviewing.length === 0 && pending.length === 0) return null;
+  if (working.length === 0 && reviewing.length === 0 && pending.length === 0 && paused.length === 0 && !partly) return null;
   const done = threads.filter((t) => t.status === 'DONE').length;
   let who: string;
-  if (working.length === 1) {
+  if (partly) {
+    // First of all: it does not go on as a whole until the user does something. The button beside it opens that.
+    const what = standing.length === 1 ? `「${standing[0].title}」` : ` ${standing.length} 件事`;
+    who = `${[...new Set(standing.map(nameFor))].join('、')} 的${what}${partly.stuck}：点「看过程」，再${partly.remedy}`;
+  } else if (working.length === 1) {
     const t = working[0];
     who =
       t.status === 'DISPATCHING'
@@ -251,6 +271,10 @@ export function workLine(threads: ThreadNode[], plan?: PlanPayload, nameOf?: (ag
   } else if (working.length > 1) {
     const names = [...new Set(working.map(nameFor))];
     who = `${names.join('、')} 在同时做 ${working.length} 件事`;
+  } else if (paused.length === 1) {
+    who = `${nameFor(paused[0])} ${pausedWord}，「${paused[0].title}」${pausedStuck}`;
+  } else if (paused.length > 1) {
+    who = `${[...new Set(paused.map(nameFor))].join('、')} ${pausedWord}，${paused.length} 件事${pausedStuck}`;
   } else if (reviewing.length === 1) {
     who = `${nameFor(reviewing[0])} 交了「${reviewing[0].title}」，在等验收`;
   } else if (reviewing.length > 1) {
@@ -258,28 +282,21 @@ export function workLine(threads: ThreadNode[], plan?: PlanPayload, nameOf?: (ag
   } else {
     who = pending.length === 1 ? `「${pending[0].title}」排着队，还没开始` : `${pending.length} 件事排着队，还没开始`;
   }
-  if (working.length > 0 && reviewing.length > 0) who += `，另有 ${reviewing.length} 件在等验收`;
+  if (partly && working.length > 0) who += `，另有 ${working.length} 件在做`;
+  if ((partly || working.length > 0) && paused.length > 0) who += `，另有 ${paused.length} 件${pausedWord}`;
+  if (standing.length + working.length + paused.length > 0 && reviewing.length > 0) who += `，另有 ${reviewing.length} 件在等验收`;
   const parts: string[] = [];
   const info = plan?.planningInfo;
   if (info && info.stageCount > 1) parts.push(`第 ${info.stage} 步，共 ${info.stageCount} 步`);
   parts.push(`${threads.length} 件事做完 ${done} 件`);
-  return { who, progress: parts.join(' · ') };
+  return { who, progress: parts.join(' · '), paused: !partly && working.length === 0 && paused.length > 0, partly: !!partly };
 }
 
 /** 线程在对话里的一行经过 */
 export function threadEvent(t: ThreadNode): { text: string; state: string } {
-  const state: Record<ThreadStatus, string> = {
-    PENDING: '排队中',
-    DISPATCHING: '准备中',
-    RUNNING: '在做',
-    REVIEWING: '等验收',
-    REWORKING: '在重做',
-    DONE: '做完了',
-    FAILED: '没做成',
-  };
-  // 还在排队、刚要开始或没做成的，不一定真的接手过，只说这件事归谁
+  // 还在排队、刚要开始、没做成或被中止的，不一定真的接手过，只说这件事归谁
   const picked = t.status !== 'PENDING' && t.status !== 'DISPATCHING' && t.status !== 'FAILED';
-  return { text: picked ? `${t.agentName} 接手了「${t.title}」` : `${t.agentName} 负责「${t.title}」`, state: state[t.status] };
+  return { text: picked ? `${t.agentName} 接手了「${t.title}」` : `${t.agentName} 负责「${t.title}」`, state: stateOf(t).chat };
 }
 
 /** 输入框下方的一句提示（按词组分段，便于窄栏在词组间折行而不拆词） */

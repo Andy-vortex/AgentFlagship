@@ -13,17 +13,22 @@
 //! - [`member`]: the containment results the kernel reports ([`Member`], [`HowFound`],
 //!   [`Containment`], [`IdentityStrength`], [`Stop`], [`DirUse`]).
 //! - [`tree`]: descendants of a root in a process snapshot.
+//! - [`stop`]: how a whole tree is stopped with signals.
+//! - [`lineage`]: descent by the numbers the macOS kernel gives every process, for programs whose
+//!   environment it withholds.
 //! - [`shim_args`]: the hidden `--contain-shim` command line, built by the kernel and parsed by the
 //!   shim (both shims, Linux and Windows).
 //! - [`protocol`]: the line-delimited JSON messages between the kernel and the Linux shim (2.2.1),
 //!   with size-limited framing.
 
 pub mod identity;
+pub mod lineage;
 pub mod member;
 pub mod procargs;
 pub mod protocol;
 pub mod scan;
 pub mod shim_args;
+pub mod stop;
 pub mod token;
 pub mod tree;
 
@@ -39,6 +44,9 @@ use std::time::Duration;
 pub const EXIT_CONFIRM_RETRY: Duration = Duration::from_secs(2);
 /// An unconfirmed exit is abandoned (work tree quarantined) after 60 s (design 3.1).
 pub const EXIT_CONFIRM_LIMIT: Duration = Duration::from_secs(60);
+/// How long a pause looks for members that still run (POSIX) before it is given up; below the time that the kernel
+/// waits for one answer of the shim.
+pub const PAUSE_LIMIT: Duration = Duration::from_secs(2);
 /// Grace between the polite and the forced stop step (design 3.1, `process/mod.rs:43`).
 pub const KILL_GRACE: Duration = Duration::from_millis(1500);
 

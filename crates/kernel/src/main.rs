@@ -25,6 +25,7 @@ mod install;
 mod logging;
 mod mcp;
 mod net;
+mod numbers;
 mod orchestrator;
 mod plan_routes;
 mod provider_retry;
@@ -416,16 +417,11 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
             fail_start(&format!("无法创建默认会话: {}", error.message));
         }
     }
-    // A write-back into a user's folder that was cut off is ended first: the runs below are told by it.
-    if let Err(error) = local::settle::recover_all(&data_dir, &database).await {
-        logging::error("LOCAL", "没做完的写回没有处理完", json!({ "error": error }));
-    }
-    // Runs that were active when the kernel stopped are marked interrupted before anyone connects.
-    match database.call(|conn: &mut rusqlite::Connection| orchestrator::runs::recover(conn)).await {
-        Ok(0) => {}
-        Ok(n) => logging::info("RUN", "已标记中断的运行", json!({ "count": n })),
+    // Runs that were active when the kernel stopped are dealt with before anyone connects.
+    let late = match orchestrator::late::at_start(&data_dir, &database).await {
+        Ok(late) => late,
         Err(error) => fail_start(&format!("无法核对中断的运行: {}", error.message)),
-    }
+    };
     // Candidate folders of runs whose repository was deleted, and that no run names, are removed.
     if let Ok(references) = database.call(|conn| orchestrator::orphans::referenced(conn)).await {
         let owner = orchestrator::orphans::owner_of(&data_dir);
@@ -463,6 +459,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         relays: relays::Cache::default(),
         code_index: code_index::Indexer::default(),
     });
+    // What the database could not take yet goes in after this kernel's next write.
+    late.go_on(&state);
     // Salaries written inside other jobs reach sockets as LEDGER_APPENDED once committed.
     world::events::start(&state);
     // Small world, still before anyone connects: balances are checked against the ledger and
@@ -479,6 +477,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     tokio::spawn(quota::refresh_providers_logged(state.clone()));
     // Results that already landed get their missing feedback; nothing is started or merged.
     orchestrator::recovery_ops::reconcile(&state).await;
+    // Scheduled tasks: what was missed is noted, then due sentences are said for the user.
+    schedule::tick::start(&state).await;
     let app = server::router(state.clone());
 
     let (shutdown_sender, shutdown) = tokio::sync::oneshot::channel::<()>();
@@ -619,8 +619,7 @@ mod tests {
 #[allow(dead_code)]
 mod local;
 
-// Scheduled tasks: schedule shapes and due times only, wired in by later blocks (O4c-O4e).
-#[allow(dead_code)]
+// Scheduled tasks: sentences the user wrote, said for them when they fall due.
 mod schedule;
 
 mod org;

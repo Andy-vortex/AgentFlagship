@@ -5,10 +5,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { OrgPreset, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
 import {
-  addPosition, applyPreset, assignPosition, draftAfterSave, draftOf, overLatest, patchDuties, patchGrants, patchPosition, payClashes, presetFits, presetPay,
+  addPosition, applyPreset, assignPosition, draftAfterSave, draftOf, overLatest, patchDuties, patchGrants, patchPosition, payChangesOf, payClashes, presetFits, presetPay,
   problemsOf, removePosition, requestOf, typePay, type OrgDraft,
 } from '../src/components/org/orgDraft.ts';
-import { payKey, readPct } from '../src/components/org/orgPay.ts';
+import { payKey, payMoved, readPct } from '../src/components/org/orgPay.ts';
 import { createHttpOrgAdapter } from '../src/org/api.ts';
 import { createFakeOrg } from '../src/org/fakeServer.ts';
 import { FIXTURE_ORG_DEMO, FIXTURE_ORG_PRESETS } from '../src/org/fixture.ts';
@@ -120,6 +120,48 @@ test('some ticked, some typed: exactly those rows change, and the request says f
     assert.deepEqual(body.payChanges ?? [], changes, `round ${round}`);
   }
   assert.ok(ticked > 500 && typed > 500 && kept > 5000, JSON.stringify({ ticked, typed, kept }));
+});
+
+test('a difference nobody said yes to is never told to the kernel as agreed', () => {
+  seed = 20261228;
+  let [differ, agreed] = [0, 0];
+  for (let round = 0; round < 2000; round++) {
+    const org = company();
+    const yes = pick(org.positions).id, to = pick(PCT);
+    const clean = below(2) ? typePay(draftOf(org), yes, String(to)) : draftOf(org);
+    // Multipliers in the draft that went past every yes, as a mistake elsewhere in the page would leave them.
+    const draft: OrgDraft = { ...clean, positions: clean.positions.map((p) => ({ ...p, payMultiplierPct: below(2) ? pick(PCT) : p.payMultiplierPct })) };
+    const from = org.positions.find((p) => p.id === yes)!.payMultiplierPct;
+    const rows = clean.yes[yes] && from !== to ? [{ positionId: yes, from, to }] : [];
+    assert.deepEqual(payChangesOf(draft), rows, `round ${round}`);
+    const body = requestOf(draft, false);
+    assert.deepEqual(body.payChanges ?? [], rows, `round ${round}`);
+    for (const p of body.positions) assert.equal(p.payMultiplierPct, p.id === yes && rows.length ? to : org.positions.find((x) => x.id === p.id)!.payMultiplierPct, `round ${round}`);
+    differ += draft.positions.filter((p, i) => p.payMultiplierPct !== org.positions[i].payMultiplierPct && p.id !== yes).length;
+    agreed += rows.length;
+  }
+  assert.ok(differ > 1000 && agreed > 500, JSON.stringify({ differ, agreed }));
+});
+
+test('who is moved by hand to another multiplier is told, from what is saved, and nobody else', () => {
+  const org: OrgSnapshot = {
+    ...demo, positions: demo.positions.map((p) => ({ ...p, payMultiplierPct: p.id === 'pos.director' ? 150 : p.id === 'pos.gm' ? 50 : 100 })),
+    members: ['a', 'b', 'c'].map((agentId) => ({ ...demo.members[0], agentId, positionId: agentId === 'c' ? 'pos.staff' : 'pos.director', departmentId: null, reportsTo: null })),
+  };
+  const told = (draft: OrgDraft) => payMoved(org, draft).map((r) => [r.id, r.before, r.after]);
+  const start = draftOf(org), NEW = 'pos_00000000000000cc';
+  assert.deepEqual(told(start), []);
+  const gone = removePosition(start, 'pos.director');
+  assert.deepEqual(told(gone), [['a', 150, 100], ['b', 150, 100]]);
+  const named = (name: string) => assignPosition(patchPosition(addPosition(gone, NEW), NEW, { name }), 'a', NEW);
+  assert.deepEqual(told(named('总监2')), [['a', 150, 100], ['b', 150, 100]], 'another name: another position, at the usual multiplier');
+  assert.deepEqual(told(named('总监')), [['b', 150, 100]], 'the same name: the same position');
+  assert.deepEqual(told(assignPosition(start, 'a', 'pos.gm')), [['a', 150, 50]]);
+  assert.deepEqual(told(assignPosition(start, 'c', 'pos.manager')), [], 'the same multiplier there');
+  assert.deepEqual(told(assignPosition(start, 'c', 'pos.director')), [['c', 100, 150]]);
+  assert.deepEqual(told(assignPosition(typePay(start, 'pos.director', '100'), 'c', 'pos.director')), [], 'typed there to what it was');
+  assert.deepEqual(told(assignPosition(assignPosition(start, 'a', null), 'a', 'pos.director')), [], 'and back');
+  assert.deepEqual(told(assignPosition(typePay(start, 'pos.gm', 'x'), 'a', 'pos.gm')), [], 'no number yet');
 });
 
 test('a yes is for one saved position: deleted, renamed or made anew, it goes to no other', () => {

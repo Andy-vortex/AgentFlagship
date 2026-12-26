@@ -46,6 +46,19 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     return (view.body.deliveries as Array<Record<string, unknown>>).find(d => d.runId === runId && match(d));
   }, 'delivery receipt of ' + runId, 90_000);
 
+  /** Nobody is there any more: the kernel says so, and neither the events nor the log show the line as said. */
+  async function refusesInput(threadId: string) {
+    const said = '这条谁也收不到';
+    const late = await kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id: threadId }, body: { action: 'input', input: said } });
+    assert.deepEqual([late.status, late.body.code], [409, 'THREAD_ENDED'], JSON.stringify(late.body));
+    assert.match(late.body.error, /没有送到/);
+    const detail = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } });
+    const thread = detail.body.session.threads.find((t: { id: string }) => t.id === threadId);
+    assert.ok(thread);
+    assert.ok(!JSON.stringify(thread).includes(said), 'the log does not show it');
+    assert.ok(!events.events.some(e => e.type === 'PTY_DATA' && e.data.includes(said)), 'nor does the terminal');
+  }
+
   it('intervene: input reaches the running worker; PTY_INPUT too; abort stops it', { timeout: 120_000 }, async () => {
     const { runId, thread } = await startRun('steer', [{ hang: true, lines: ['等待指挥官输入'] }]);
     await hanging(1);
@@ -54,6 +67,30 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     assert.equal(input.status, 200);
     assert.equal(input.body.ok, true);
     assert.equal(input.body.thread.id, thread.id);
+    assert.equal(input.body.delivery, 'handed-over', 'with the process, which is not to say that it was read');
+    await events.waitFor('PTY_DATA', e => e.threadId === thread.id && e.data.includes('[指挥官纠偏输入] 继续写'));
+    // One number is one line, sent twice at once and once more; the echo of a line of its own shows that nothing else came.
+    const memberRun = input.body.thread.memberRun;
+    assert.match(memberRun, /^[0-9a-f]{32}$/);
+    assert.equal(input.body.memberRun, memberRun, 'the run that has it is the one at work');
+    await events.waitFor('THREAD_UPDATED', e => e.thread.id === thread.id && e.thread.memberRun === memberRun);
+    const again = { params: { id: thread.id }, body: { action: 'input', input: '只说一次', inputId: 'once-1', memberRun } };
+    const twice = [...await Promise.all([1, 2].map(() => kernel.api<any>('POST /api/threads/{id}/intervene', again))), await kernel.api<any>('POST /api/threads/{id}/intervene', again)];
+    assert.deepEqual(twice.map(r => [r.status, r.body.delivery]), Array(3).fill([200, 'handed-over']));
+    assert.deepEqual(twice.map(r => r.body.repeated ?? false).sort(), [false, true, true]);
+    assert.deepEqual(twice.map(r => r.body.memberRun), Array(3).fill(memberRun));
+    // For another run than the one at work, or for none, a number is not typed, and the answer names the run that is there.
+    for (const other of [{ memberRun: '0'.repeat(32) }, {}]) {
+      const refused = await kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id: thread.id }, body: { action: 'input', input: '给上一次的', inputId: 'other-1', ...other } });
+      assert.deepEqual([refused.status, refused.body.code, refused.body.memberRun], [409, 'THREAD_RUN_CHANGED', memberRun]);
+    }
+    await kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id: thread.id }, body: { action: 'input', input: '说完了' } });
+    await events.waitFor('PTY_DATA', e => e.threadId === thread.id && e.data.includes('[指挥官纠偏输入] 说完了'));
+    const told = events.events.filter(e => e.type === 'PTY_DATA' && e.data.includes('[指挥官纠偏输入] 只说一次'));
+    assert.equal(told.length, 1);
+    assert.ok(!events.events.some(e => e.type === 'PTY_DATA' && e.data.includes('给上一次的')));
+    const nothing = await kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id: thread.id }, body: { action: 'input' } });
+    assert.deepEqual([nothing.status, nothing.body.code], [400, 'INVALID_INTERVENE']);
     await events.waitFor('PTY_DATA', e => e.threadId === thread.id && e.data.includes('stub-echo:继续写'), 30_000);
     // Enter, as the UI terminal (xterm.js) sends it: a Windows console only ends a line on \r.
     events.send({ type: 'PTY_INPUT', threadId: thread.id, data: '从终端输入\r' });
@@ -68,6 +105,7 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     await until(() => !alive(pid), 'the worker process exited', 30_000);
     const receipt = await waitDelivery(runId, d => d.reason === 'TASK_ENDED');
     assert.equal(receipt.integration, 'none');
+    await refusesInput(thread.id);
   });
 
   it('a worker that exits non-zero fails its thread and nothing is merged', { timeout: 120_000 }, async () => {
@@ -78,6 +116,7 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     const receipt = await waitDelivery(runId, d => d.execution !== 'working');
     assert.equal(receipt.integration, 'none');
     assert.equal(kernel.git('rev-parse', 'HEAD'), head, 'nothing was merged');
+    await refusesInput(thread.id);
   });
 
   // 30 s is the shortest limit the routing policy accepts, so this case takes about half a minute.

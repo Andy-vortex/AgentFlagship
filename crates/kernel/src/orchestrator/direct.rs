@@ -32,6 +32,8 @@ pub struct Ask<'a> {
     pub supervisor: &'a str,
     pub agents: &'a [Value],
     pub goal: &'a str,
+    /// Who said it when it was not the user in person (`scheduled_turn::speaker`).
+    pub said_by: Option<&'a str>,
     pub session_memory: &'a str,
     pub status_inquiry: bool,
     pub policy: &'a Value,
@@ -88,7 +90,8 @@ impl<'a> Live<'a> {
             self.saved = Some(Instant::now());
             let (id, content) = (self.message.clone(), self.text.clone());
             let patch = MessagePatch { content: Some(content), ..MessagePatch::default() };
-            let _ = self.state.db.call(move |conn| store::update_message(conn, &id, patch)).await;
+            // Only a preview: the answer must not wait for it while the database is busy.
+            let _ = self.state.db.write_soon(move |tx| store::update_message(tx, &id, patch.clone())).await;
         }
     }
 }
@@ -144,8 +147,10 @@ pub async fn reply(state: &Shared, ask: Ask<'_>) -> StepResult<Outcome> {
         }
         return Ok(Outcome::Plan(id));
     }
-    let patch = MessagePatch { content: Some(answer), ..MessagePatch::default() };
-    if let Some(m) = state.db.call(move |conn| store::update_message(conn, &id, patch)).await.map_err(msg)? {
+    let patch = MessagePatch { content: Some(answer.clone()), ..MessagePatch::default() };
+    let record = super::late::Record::Answer { message_id: id.clone(), content: answer, at: util::now_ms() };
+    let stored = super::late::store(state, record, move |tx, _| store::update_message(tx, &id, patch.clone()));
+    if let Some(m) = stored.await.map_err(msg)? {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&m, false));
     }
     let sid = ask.session_id.to_string();
@@ -176,6 +181,14 @@ fn persona(policy: &Value) -> &str {
     policy["supervisorSystemPrompt"].as_str().map(js_trim).filter(|p| !p.is_empty()).unwrap_or(DEFAULT_SUPERVISOR_SYSTEM_PROMPT)
 }
 
+/// The heading over the message: `own`, or that a scheduled task says it.
+pub(super) fn heading(said_by: Option<&str>, own: &str) -> String {
+    match said_by {
+        Some(who) => format!("[{who}到点发来的话，用户此刻不在说话]"),
+        None => format!("[{own}]"),
+    }
+}
+
 /// `tryDirectSupervisorReply`: `None` when the supervisor gave no usable answer.
 async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<String> {
     let supervisor = find_agent(ask.agents, ask.supervisor)?.clone();
@@ -188,7 +201,7 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
         if let Some(target) = target {
             let base = target.system.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| persona.to_string());
             let system = if tone.is_empty() { format!("{base}\n\n{MEMORY_RULE}") } else { format!("{base}\n\n{MEMORY_RULE}\n\n{tone}") };
-            let current = format!("[指挥官当前消息]\n{}", ask.goal);
+            let current = format!("{}\n{}", heading(ask.said_by, "指挥官当前消息"), ask.goal);
             let user: Vec<&str> = [ask.session_memory, &current, if ask.status_inquiry { STATUS_RULE } else { "" }]
                 .into_iter()
                 .filter(|p| !p.is_empty())
@@ -215,7 +228,11 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
         format!("[皇冠主控管理者人设]\n{persona}\n{MEMORY_RULE}"),
         tone,
         ask.session_memory.to_string(),
-        format!("[用户指令]\n请用自然、准确、简洁的中文 Markdown 直接回答以下问题（无需修改代码或输出 JSON 方案书）：\n{}", ask.goal),
+        format!(
+            "{}\n请用自然、准确、简洁的中文 Markdown 直接回答以下问题（无需修改代码或输出 JSON 方案书）：\n{}",
+            heading(ask.said_by, "用户指令"),
+            ask.goal
+        ),
     ]
     .into_iter()
     .filter(|p| !p.is_empty())

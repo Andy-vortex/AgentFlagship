@@ -161,6 +161,7 @@ impl Run {
         if !ended.is_empty() {
             s.insert("endedTasks".into(), json!(ended));
         }
+        s.insert(super::late::STAMP.into(), super::late::stamp());
         s.insert("qualityRequired".into(), json!(true));
         s.insert("taskThreads".into(), Value::Object(self.threads.iter().map(|(t, th)| (t.clone(), json!(th))).collect()));
         s.insert("lockedAgentIds".into(), Value::Object(self.locks.clone()));
@@ -293,6 +294,8 @@ pub struct Registry {
     slots: StdMutex<Slots>,
     lifecycles: StdMutex<Vec<(Option<String>, tokio::task::JoinHandle<()>)>>,
     next: AtomicU64,
+    /// The ends of runs and the undos of their write-backs take turns.
+    pub(crate) wrap_ups: super::wrap_up::WrapUps,
     /// How often each session was stopped (`stopping::Asked`).
     pub stops: Epochs,
 }

@@ -18,7 +18,7 @@
 
 pub mod control;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -27,7 +27,10 @@ use nix::errno::Errno;
 use nix::sys::signal::{self as nsig, Signal as NixSignal};
 use nix::unistd::Pid as NixPid;
 
+use crate::common::lineage::{Kin, Kinship, NoKinship};
 use crate::common::protocol::TreeSignal;
+use crate::common::scan::{Attribution, TokenRead, attribute, kin_by_token};
+use crate::common::stop::{LetGo, Reading};
 use crate::common::{DirUse, HowFound, Identity, IdentityStrength, Member, Pid, StartTime, Stop, Token, same_process};
 
 #[cfg(target_os = "linux")]
@@ -422,6 +425,139 @@ pub fn signal_all(ids: &[Identity], signal: Signal) -> (u32, u32) {
     (signalled, failed)
 }
 
+/// `ids` (parents first) the other way round, as a tree is ended: once a process has gone, the system lets a stopped
+/// process group that has nobody left to continue it run again (`SIGHUP`, `SIGCONT`). By then it has its `SIGKILL`.
+pub fn children_first(mut ids: Vec<Identity>) -> Vec<Identity> {
+    ids.reverse();
+    ids
+}
+
+/// Ends every process that `claim` finds, children before their parents ([`children_first`]).
+///
+/// Not on macOS, like [`members`] and [`stop_members`]: there a scan without the evidence of descent misses what the
+/// system withholds the environment of, so whoever has a [`crate::macos::Lineage`] has to pass it.
+#[cfg(not(target_os = "macos"))]
+pub fn kill_members(claim: &Claim) -> io::Result<()> {
+    let table = process_table()?;
+    let found = collect_claims(&table.entries, claim, read_token);
+    kill_found(&table, &found);
+    Ok(())
+}
+
+/// The last resort of whoever has lost the shim, and with it the record of descent: ends what is in the group or carries
+/// the token. It says nothing about what is left, and on macOS it may miss members: the tree is not confirmed then.
+pub fn kill_without_descent(claim: &Claim) -> io::Result<()> {
+    let table = process_table()?;
+    let found = collect_claims(&table.entries, claim, read_token);
+    kill_found(&table, &found);
+    Ok(())
+}
+
+/// `kill_members` with the evidence of descent that `lineage` has gathered ([`members_with`]).
+#[cfg(target_os = "macos")]
+pub fn kill_members_with(claim: &Claim, lineage: &crate::macos::Lineage) -> io::Result<()> {
+    let table = process_table()?;
+    let found = collect_claims_with(&table.entries, claim, read_token, &mut lineage.after_table());
+    kill_found(&table, &found);
+    Ok(())
+}
+
+fn kill_found(table: &ProcTable, found: &Claims) {
+    let records: Vec<_> = table.entries.iter().map(ProcEntry::record).collect();
+    let parents: HashMap<Pid, Pid> = records.iter().map(|r| (r.pid, r.ppid)).collect();
+    let depth = |pid: Pid| std::iter::successors(Some(pid), |p| parents.get(p).copied().filter(|up| up != p)).take(records.len()).count();
+    let mut ids: Vec<Identity> = found.members.iter().map(|m| m.id).collect();
+    ids.sort_by_key(|id| depth(id.pid));
+    signal_all(&children_first(ids), Signal::Kill);
+}
+
+/// Whether nothing of the process runs: the table shows the state of its first thread only, and the others stop on
+/// their own (Linux).
+///
+/// Linux: one that was stopped while it starts another (`vfork`) waits inside the system for that one, which is stopped
+/// itself. It is not shown as stopped, and does nothing before the other goes on.
+pub(crate) fn stands(entry: &ProcEntry, table: &[ProcEntry]) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let for_child = table.iter().any(|child| child.ppid == entry.pid && child.stopped);
+        (entry.stopped || for_child) && sys::every_thread_stopped(entry.pid, for_child)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = table;
+        entry.stopped
+    }
+}
+
+/// Stops every process that `claim` finds until it is sent `SIGCONT` ([`crate::common::stop::stop_tree`]), for at most
+/// [`crate::common::PAUSE_LIMIT`]. A process that could be a member and cannot be told is not passed over. Whoever is
+/// signalled is added to `stopped`, also when it fails in the end.
+#[cfg(not(target_os = "macos"))]
+pub fn stop_members(claim: &Claim, stopped: &mut Vec<Identity>) -> Result<usize, String> {
+    stop_within_limit(stopped, || {
+        let table = process_table()?;
+        let found = collect_claims(&table.entries, claim, read_token);
+        Ok(standing(&table, found, stands))
+    })
+}
+
+/// `stop_members` with the evidence of descent that `lineage` has gathered ([`members_with`]).
+#[cfg(target_os = "macos")]
+pub fn stop_members_with(claim: &Claim, lineage: &crate::macos::Lineage, stopped: &mut Vec<Identity>) -> Result<usize, String> {
+    stop_within_limit(stopped, || {
+        let table = process_table()?;
+        let found = collect_claims_with(&table.entries, claim, read_token, &mut lineage.after_table());
+        Ok(standing(&table, found, stands))
+    })
+}
+
+/// Only members are stopped; whoever cannot be attributed is not, and then the tree is not called stopped either.
+fn standing(table: &ProcTable, found: Claims, stands: impl Fn(&ProcEntry, &[ProcEntry]) -> bool) -> Reading {
+    let stopped: HashSet<Pid> = table.entries.iter().filter(|e| stands(e, &table.entries)).map(|e| e.pid).collect();
+    Reading {
+        members: found.members.iter().map(|m| (m.id, stopped.contains(&m.id.pid))).collect(),
+        complete: table.unreadable == 0 && found.unattributed.is_empty(),
+    }
+}
+
+/// Lets go whoever is a member `now` or was `stopped` as one ([`crate::common::stop::let_go`]).
+pub fn let_go(now: &[Identity], stopped: &[Identity]) -> LetGo {
+    let send = |id: &Identity| Verified::open(id).and_then(|v| v.map_or(Ok(false), |v| v.signal(Signal::Cont)));
+    let table = std::cell::OnceCell::new();
+    crate::common::stop::let_go(now, stopped, send, |id| {
+        let table = table.get_or_init(|| process_table().ok()).as_ref()?;
+        match table.entries.iter().find(|e| e.identity() == *id) {
+            Some(e) => Some(stands(e, &table.entries)),
+            // Gone, unless it is one of those that could not be read.
+            None => (table.unreadable == 0).then_some(false),
+        }
+    })
+}
+
+/// Which of `ids` stand now.
+pub fn standing_of(ids: &[Identity]) -> io::Result<Vec<Pid>> {
+    let table = process_table()?;
+    Ok(table.entries.iter().filter(|e| ids.contains(&e.identity()) && stands(e, &table.entries)).map(|e| e.pid).collect())
+}
+
+/// [`crate::common::stop::stop_tree`] with `SIGSTOP` and the clock; `stopped` as in `stop_members`.
+pub(crate) fn stop_within_limit(stopped: &mut Vec<Identity>, read: impl FnMut() -> io::Result<Reading>) -> Result<usize, String> {
+    let deadline = std::time::Instant::now() + crate::common::PAUSE_LIMIT;
+    crate::common::stop::stop_tree(
+        read,
+        |ids| {
+            stopped.extend_from_slice(ids);
+            signal_all(ids, Signal::Stop).1
+        },
+        |new| {
+            if !new {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            std::time::Instant::now() < deadline
+        },
+    )
+}
+
 /// One row of the process table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProcEntry {
@@ -437,6 +573,8 @@ pub struct ProcEntry {
     pub start: StartTime,
     /// Exited but not reaped yet.
     pub zombie: bool,
+    /// Stopped by a signal (`SIGSTOP`), or by a debugger.
+    pub stopped: bool,
 }
 
 impl ProcEntry {
@@ -473,10 +611,11 @@ pub fn identity_of(pid: Pid) -> io::Result<Option<Identity>> {
 }
 
 /// The containment token in `pid`'s environment, if any (Linux `/proc/<pid>/environ`; macOS
-/// `KERN_PROCARGS2`). Another user's process is an error (`EACCES`/`EPERM`/`EINVAL`).
+/// `KERN_PROCARGS2`). Another user's process is an error (`EACCES`/`EPERM`/`EINVAL`), and so is an
+/// environment macOS leaves out of its answer (its own programs, with System Integrity Protection
+/// on): `Ok(None)` means that an environment was read and holds no token.
 pub fn read_token(pid: Pid) -> io::Result<Option<Token>> {
-    let env = sys::environ(pid)?;
-    Ok(Token::find_in_environ(env.iter().map(Vec::as_slice)))
+    sys::token(pid)
 }
 
 /// The current directory of `pid`, as the system reports it (symbolic links resolved).
@@ -538,7 +677,8 @@ pub struct Claim {
 /// members. Each process is reported once, with the first rule that matched in the order subtree,
 /// process group, session, token. `token_of` is only asked about processes not claimed otherwise
 /// and that pass the user and start-time filters.
-pub fn collect_members(entries: &[ProcEntry], claim: &Claim, mut token_of: impl FnMut(Pid) -> Option<Token>) -> Vec<Member> {
+#[cfg(test)]
+fn collect_members(entries: &[ProcEntry], claim: &Claim, mut token_of: impl FnMut(Pid) -> Option<Token>) -> Vec<Member> {
     collect_claims(entries, claim, |pid| Ok(token_of(pid))).members
 }
 
@@ -549,18 +689,25 @@ pub struct Claims {
     /// Processes that passed every filter of the token rule (this user, not older than the
     /// attempt, and on Linux adopted by the kernel when `adopted_by` is set) but whose environment
     /// could not be read — typically a process that made itself non-dumpable
-    /// (`PR_SET_DUMPABLE 0`). They cannot be attributed, so they are never signalled; while any is
+    /// (`PR_SET_DUMPABLE 0`) — or, where descent is recorded (macOS), processes without a token,
+    /// readable or not, of unknown descent ([`Kin::Unknown`]). They cannot be attributed, so they are never signalled; while any is
     /// alive the tree is **not** confirmed dead (H3).
     pub unattributed: Vec<Identity>,
 }
 
-fn is_gone(err: &io::Error) -> bool {
-    err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH)
+/// Applies `claim` without evidence of descent. Reports also the processes whose token could not be read
+/// (`token_of` returns an error for them) and adopted processes of another user.
+fn collect_claims(entries: &[ProcEntry], claim: &Claim, token_of: impl FnMut(Pid) -> io::Result<Option<Token>>) -> Claims {
+    collect_claims_with(entries, claim, token_of, &mut NoKinship)
 }
 
-/// [`collect_members`] that also reports the processes whose token could not be read
-/// (`token_of` returns an error for them) and adopted processes of another user.
-pub fn collect_claims(entries: &[ProcEntry], claim: &Claim, mut token_of: impl FnMut(Pid) -> io::Result<Option<Token>>) -> Claims {
+/// [`collect_claims`] with evidence of descent for the processes without our token ([`attribute`]). A member found by it is reported as [`HowFound::Subtree`].
+pub fn collect_claims_with(
+    entries: &[ProcEntry],
+    claim: &Claim,
+    mut token_of: impl FnMut(Pid) -> io::Result<Option<Token>>,
+    kinship: &mut dyn Kinship,
+) -> Claims {
     let records: Vec<_> = entries.iter().map(ProcEntry::record).collect();
     let subtree: HashSet<Pid> = match claim.subtree {
         Some(root) => crate::common::descendants(root, &records).iter().map(|r| r.pid).collect(),
@@ -568,6 +715,12 @@ pub fn collect_claims(entries: &[ProcEntry], claim: &Claim, mut token_of: impl F
     };
     let mut out = Claims::default();
     let mut claimed: HashSet<Pid> = HashSet::new();
+    let ours = |t: &Token| claim.tokens.contains(t);
+    // Members by evidence read after the table, without a start time that ties it to the row. They
+    // are reported and never signalled; that must hold for the children listed under their pid too.
+    let mut loose: HashSet<Pid> = HashSet::new();
+    // Decided last, so that descent can build on everything group, session and tokens say.
+    let mut open: Vec<(&ProcEntry, Option<TokenRead>)> = Vec::new();
     for e in entries {
         if e.zombie || claim.skip.contains(&e.pid) {
             continue;
@@ -588,33 +741,57 @@ pub fn collect_claims(entries: &[ProcEntry], claim: &Claim, mut token_of: impl F
             None
         } else if !claim.tokens.is_empty()
             && claim.uid.is_none_or(|u| u == e.uid)
-            && e.start != StartTime(0)
-            && claim.not_before.is_none_or(|t| e.start >= t)
+            && claim.not_before.is_none_or(|t| e.start == StartTime(0) || e.start >= t)
         {
-            match token_of(e.pid) {
-                Ok(Some(t)) if claim.tokens.contains(&t) => Some(HowFound::Token),
-                Ok(_) => None,
-                Err(err) if is_gone(&err) => None,
-                Err(_) => {
-                    if claim.adopted_by.is_none_or(|k| e.ppid == k) {
-                        out.unattributed.push(e.identity());
-                    }
-                    None
-                }
+            let read = TokenRead::from_result(token_of(e.pid));
+            if let Some(kin) = kin_by_token(read, ours) {
+                kinship.learn(&e.identity(), kin);
+            }
+            if matches!(&read, TokenRead::Token(t) if ours(t)) {
+                Some(HowFound::Token)
+            } else {
+                open.push((e, Some(read)));
+                None
             }
         } else {
+            if claim.uid.is_some_and(|u| u != e.uid) {
+                open.push((e, None));
+            }
             None
         };
         if let Some(how_found) = how {
             claimed.insert(e.pid);
+            if how_found != HowFound::Token {
+                kinship.learn(&e.identity(), Kin::Ours);
+            } else if e.start == StartTime(0) {
+                loose.insert(e.pid);
+            }
             out.members.push(Member { id: e.identity(), how_found });
+        }
+    }
+    for (e, read) in open {
+        let id = e.identity();
+        match attribute(read, ours, || kinship.kin(&id)) {
+            Attribution::Ours => {
+                claimed.insert(e.pid);
+                if e.start == StartTime(0) {
+                    loose.insert(e.pid);
+                }
+                out.members.push(Member { id, how_found: HowFound::Subtree });
+            }
+            Attribution::NotOurs => {}
+            Attribution::Unknown => {
+                if claim.adopted_by.is_none_or(|k| e.ppid == k) {
+                    out.unattributed.push(id);
+                }
+            }
         }
     }
     // Any live non-zombie descendant of an already-claimed member is also a member (for example,
     // a child spawned by `sudo` in a new session/pty while `sudo` itself stays in our process
     // group on macOS).
     if !claimed.is_empty() {
-        let roots: Vec<Pid> = out.members.iter().map(|m| m.id.pid).collect();
+        let roots: Vec<Pid> = out.members.iter().map(|m| m.id.pid).filter(|pid| !loose.contains(pid)).collect();
         let derived: HashSet<Pid> = crate::common::descendants_of_any(&roots, &records).iter().map(|r| r.pid).collect();
         if !derived.is_empty() {
             for e in entries {
@@ -628,12 +805,36 @@ pub fn collect_claims(entries: &[ProcEntry], claim: &Claim, mut token_of: impl F
     out
 }
 
-/// [`collect_members`] on the live process table. The flag is false when part of the table could
-/// not be read, in which case an empty list does not prove the tree is gone (design 3.2 c).
+/// [`collect_claims`] on the live process table. The flag is false when an empty list does not prove
+/// the tree is gone (design 3.2 c): part of the table could not be read, or, without a subreaper
+/// (macOS, `adopted_by` not set), there is a process that cannot be attributed. With one, an
+/// unattributed process is any the kernel adopted, whichever attempt it came from; [`sweep`] reports
+/// those for the attempt that lost its shim.
+#[cfg(not(target_os = "macos"))]
 pub fn members(claim: &Claim) -> io::Result<(Vec<Member>, bool)> {
     let table = process_table()?;
-    let found = collect_members(&table.entries, claim, |pid| read_token(pid).ok().flatten());
-    Ok((found, table.unreadable == 0))
+    Ok(judge_claims(&table, claim, collect_claims(&table.entries, claim, read_token)))
+}
+
+/// `members` with the evidence of descent that `lineage` has gathered since before the leader
+/// started.
+#[cfg(target_os = "macos")]
+pub fn members_with(claim: &Claim, lineage: &crate::macos::Lineage) -> io::Result<(Vec<Member>, bool)> {
+    let table = process_table()?;
+    let found = collect_claims_with(&table.entries, claim, read_token, &mut lineage.after_table());
+    Ok(judge_claims(&table, claim, found))
+}
+
+/// The live processes below `root` while it runs. Parents alone say so: no environment is read, and nobody else is judged.
+pub fn live_descendants(root: Pid) -> io::Result<Vec<Identity>> {
+    let claim = Claim { subtree: Some(root), skip: vec![own_pid()], ..Claim::default() };
+    let found = collect_claims(&process_table()?.entries, &claim, read_token);
+    Ok(found.members.iter().map(|m| m.id).collect())
+}
+
+fn judge_claims(table: &ProcTable, claim: &Claim, found: Claims) -> (Vec<Member>, bool) {
+    let attributed = claim.adopted_by.is_some() || found.unattributed.is_empty();
+    (found.members, table.unreadable == 0 && attributed)
 }
 
 /// What [`sweep`] did and found.
@@ -663,10 +864,12 @@ impl Sweep {
 /// (token included) after an identity check, waits up to `settle` for them to disappear, and
 /// reports what is left. Unattributable candidates are only reported. The caller treats anything
 /// but [`Sweep::confirmed`] as "not confirmed dead".
+#[cfg(not(target_os = "macos"))]
 pub fn sweep(leader: Option<&Pinned>, claim: &Claim, settle: std::time::Duration) -> io::Result<Sweep> {
     sweep_with(leader, claim, settle, process_table, read_token)
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn sweep_with(
     leader: Option<&Pinned>,
     claim: &Claim,
@@ -704,7 +907,7 @@ mod tests {
     use super::*;
 
     fn entry(pid: Pid, ppid: Pid, pgid: Pid, sid: Pid, start: u64) -> ProcEntry {
-        ProcEntry { pid, ppid, pgid, sid: Some(sid), uid: 1000, start: StartTime(start), zombie: false }
+        ProcEntry { pid, ppid, pgid, sid: Some(sid), uid: 1000, start: StartTime(start), zombie: false, stopped: false }
     }
 
     #[test]
@@ -792,6 +995,112 @@ mod tests {
     }
 
     #[test]
+    fn a_process_nothing_is_known_about_keeps_a_direct_start_unconfirmed() {
+        #[derive(Default)]
+        struct Descent(Vec<(Pid, Kin)>);
+        impl Kinship for Descent {
+            fn learn(&mut self, id: &Identity, kin: Kin) {
+                self.0.push((id.pid, kin));
+            }
+            fn kin(&mut self, id: &Identity) -> Kin {
+                match id.pid {
+                    410 | 413 | 415 => Kin::Ours,
+                    411 => Kin::Stranger,
+                    _ => Kin::Unknown,
+                }
+            }
+        }
+        let (token, other) = (Token::generate().unwrap(), Token::generate().unwrap());
+        let table = ProcTable {
+            entries: vec![
+                entry(409, 1, 300, 300, 49),                         // in the leader's group
+                entry(410, 1, 410, 410, 50),                         // a descendant
+                entry(411, 1, 411, 411, 51),                         // someone else's
+                entry(412, 1, 412, 412, 52),                         // nobody knows
+                ProcEntry { uid: 0, ..entry(413, 1, 413, 413, 53) }, // a descendant, now root
+                ProcEntry { uid: 0, ..entry(414, 1, 414, 414, 54) }, // any daemon
+                entry(415, 1, 415, 415, 55),                         // a descendant with another token
+                entry(416, 1, 416, 416, 56),                         // another worker's
+            ],
+            unreadable: 0,
+        };
+        let claim = Claim { group: Some(300), tokens: vec![token], not_before: Some(StartTime(10)), uid: Some(1000), ..Claim::default() };
+        // Withheld, and read but without a token: the same.
+        for withheld in [true, false] {
+            let read = |pid| match pid {
+                415 | 416 => Ok(Some(other)),
+                _ if withheld => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+                _ => Ok(None),
+            };
+            let mut descent = Descent::default();
+            let found = collect_claims_with(&table.entries, &claim, read, &mut descent);
+            assert_eq!(descent.0, [(409, Kin::Ours), (415, Kin::Stranger), (416, Kin::Stranger)]);
+            assert_eq!(found.unattributed.iter().map(|i| i.pid).collect::<Vec<_>>(), [412]);
+            let (members, complete) = judge_claims(&table, &claim, found);
+            assert_eq!(members.iter().map(|m| m.id.pid).collect::<Vec<_>>(), [409, 410, 413, 415]);
+            assert!(!complete, "no token is not proof that it is someone else's (withheld: {withheld})");
+        }
+    }
+
+    /// The same for a terminal: what a pause stops and a resume lets go on.
+    #[test]
+    fn a_descendant_without_a_token_is_stopped_with_the_others_and_one_nobody_knows_is_not() {
+        struct Descent;
+        impl Kinship for Descent {
+            fn learn(&mut self, _: &Identity, _: Kin) {}
+            fn kin(&mut self, id: &Identity) -> Kin {
+                match id.pid {
+                    410 => Kin::Ours,
+                    411 => Kin::Stranger,
+                    _ => Kin::Unknown,
+                }
+            }
+        }
+        let known = vec![
+            ProcEntry { stopped: true, ..entry(300, 1, 300, 300, 49) }, // the leader, stopped with its group
+            entry(410, 1, 410, 410, 50),                                // a descendant
+            entry(411, 1, 411, 411, 51),                                // someone else's
+        ];
+        let unknown = [known.clone(), vec![entry(412, 1, 412, 412, 52)]].concat();
+        let claim = Claim {
+            group: Some(300),
+            tokens: vec![Token::generate().unwrap()],
+            not_before: Some(StartTime(10)),
+            uid: Some(1000),
+            ..Claim::default()
+        };
+        for (entries, complete) in [(known, true), (unknown, false)] {
+            let table = ProcTable { entries, unreadable: 0 };
+            let withheld = |_| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            let found = collect_claims_with(&table.entries, &claim, withheld, &mut Descent);
+            let reading = standing(&table, found, |e, _| e.stopped);
+            assert_eq!(reading.members.iter().map(|(id, stands)| (id.pid, *stands)).collect::<Vec<_>>(), [(300, true), (410, false)]);
+            assert_eq!(reading.complete, complete);
+        }
+    }
+
+    #[test]
+    fn a_process_without_a_start_time_is_judged_but_places_nobody() {
+        struct Descent;
+        impl Kinship for Descent {
+            fn learn(&mut self, _: &Identity, _: Kin) {}
+            fn kin(&mut self, id: &Identity) -> Kin {
+                if id.pid == 500 { Kin::Ours } else { Kin::Unknown }
+            }
+        }
+        let entries = [
+            entry(500, 1, 500, 500, 0),    // a descendant, says a look at the pid after the table
+            entry(501, 500, 501, 501, 60), // child of whoever had the pid in the table
+            entry(502, 1, 502, 502, 0),    // nobody knows
+        ];
+        let claim =
+            Claim { tokens: vec![Token::generate().unwrap()], not_before: Some(StartTime(10)), uid: Some(1000), ..Claim::default() };
+        let found = collect_claims_with(&entries, &claim, |_| Ok(None), &mut Descent);
+        assert_eq!(found.members.iter().map(|m| m.id.pid).collect::<Vec<_>>(), [500]);
+        assert_eq!(found.unattributed.iter().map(|i| i.pid).collect::<Vec<_>>(), [501, 502]);
+    }
+
+    #[test]
     fn gone_candidates_are_not_unattributed_and_sweep_retries_transient_unattributed() {
         let kernel = 100;
         let token = Token::generate().unwrap();
@@ -871,10 +1180,10 @@ mod tests {
         let token = Token::generate().unwrap();
         let entries = [
             ProcEntry { zombie: true, ..entry(200, 100, 200, 200, 10) },
-            ProcEntry { pid: 700, ppid: 1, pgid: 200, sid: Some(200), uid: 0, start: StartTime(0), zombie: false },
-            ProcEntry { pid: 701, ppid: 700, pgid: 701, sid: Some(701), uid: 0, start: StartTime(0), zombie: false },
-            ProcEntry { pid: 702, ppid: 701, pgid: 701, sid: Some(701), uid: 0, start: StartTime(0), zombie: true },
-            ProcEntry { pid: 800, ppid: 1, pgid: 800, sid: Some(800), uid: 0, start: StartTime(0), zombie: false },
+            ProcEntry { pid: 700, ppid: 1, pgid: 200, sid: Some(200), uid: 0, start: StartTime(0), zombie: false, stopped: false },
+            ProcEntry { pid: 701, ppid: 700, pgid: 701, sid: Some(701), uid: 0, start: StartTime(0), zombie: false, stopped: false },
+            ProcEntry { pid: 702, ppid: 701, pgid: 701, sid: Some(701), uid: 0, start: StartTime(0), zombie: true, stopped: false },
+            ProcEntry { pid: 800, ppid: 1, pgid: 800, sid: Some(800), uid: 0, start: StartTime(0), zombie: false, stopped: false },
         ];
         let claim = Claim {
             subtree: None,

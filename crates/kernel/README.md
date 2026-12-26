@@ -2,7 +2,7 @@
 
 The Rust kernel implementation: a single native binary that publishes the ready file, enforces the
 local access rules (including `--dev-ui` and `--version`), opens and migrates the shared SQLite
-database (versions 1–6 inherited from the TypeScript kernel (removed in D1), plus version 7 for the small world, version 8 for the local folder registry, version 9 for the world layout and ledger rebuild, version 10 for the organization, and version 11 for work on local folder projects),
+database (versions 1–6 inherited from the TypeScript kernel (removed in D1), plus version 7 for the small world, version 8 for the local folder registry, version 9 for the world layout and ledger rebuild, version 10 for the organization, version 11 for work on local folder projects, and version 12 for scheduled tasks),
 serves all HTTP + WebSocket routes (including the small-world routes, settings, providers, local
 relays, skills, workbench, workspace views and code index), runs child processes, terminals and git
 work trees with cross-platform process-tree containment (`crates/contain`), exit confirmation and
@@ -40,9 +40,10 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `containment.rs` | kernel side of process-tree containment (`crates/contain`): shim diversion, process hardening, Linux subreaper & control socket, macOS pipe-mode shim, Windows job objects, adopted-process sweep |
 | `error.rs` | `ApiError` and the `{"error","code"}` body; 500 is generic, the detail goes to the log |
 | `logging.rs` | JSON-lines log in `<data>/logs`, rotation, redaction of secrets |
-| `db.rs` | opening `history.db`, pragmas, migrations 1–11 (`sql/*.sql`, v1–v6 inherited from the TypeScript kernel (removed in D1), v7 small world, v8 local folder registry, v9 world layout and ledger rebuild, v10 organization, v11 local folder turns), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
+| `db.rs` | opening `history.db`, pragmas, migrations 1–12 (`sql/*.sql`, v1–v6 inherited from the TypeScript kernel (removed in D1), v7 small world, v8 local folder registry, v9 world layout and ledger rebuild, v10 organization, v11 work on local folder projects, v12 scheduled tasks), newer-version refusal, backup before upgrade, the database thread (`Db::call`) |
 | `local/` | folders that are not Git repositories as projects: the `local_projects` registry, the read-only scanner, the internal copy (`mirror.rs`), the `/api/local-projects` routes with their jobs and rules, and `git_workspace` (reached by the orchestrator through `work.rs`; dispatch in such a project is still switched off) |
 | `org/` | the organization: positions with permissions and duties, departments, assignments; the model's checks (`model.rs`), storage with one revision (`store.rs`), the findings (`diagnose.rs`), the export file and what an import would change (`transfer.rs`), the salary multipliers in it (`pay.rs`) and the `/api/org` routes (`routes.rs`); dispatch and review do not read it yet, so it cannot be enforced |
+| `schedule/` | scheduled tasks: schedule shapes (`spec.rs`), slots and daylight saving (`occurrence.rs`), storage (`store.rs`), what is due and the wait after a wake (`due.rs`), what a run may never do (`gate.rs`), how its words are stored (`words.rs`), the loop that posts through `routes::begin_turn` (`tick.rs`) and the routes (`routes.rs`) |
 | `repo/` | reads and writes of sessions, messages, timeline and managed runs (`mod.rs`), memories and consent (`memories.rs`), providers and API agents (`providers.rs`), transcripts, token telemetry and office settings (`telemetry.rs`), app settings, layout, drafts, attachments and context packs (`workbench.rs`); JSON built in the TypeScript field order |
 | `history.rs` | history search (tokens, date hints, FTS then LIKE, scoring, excerpts) and message detail |
 | `uploads.rs` | streamed multipart uploads with size/count limits, stored names, previews, download lookup |
@@ -95,6 +96,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `compact.rs` | `ops-directives.ts`, `session-memory.ts` | `/compact` and background compaction: deterministic checkpoint, then the supervisor's refinement |
 | `memory/` | `session-memory.ts`, `ops-context.ts` | the session memory block (long-term memories, checkpoint, recall, task ledger, recent turns), the status report, checkpoint compaction rules |
 | `skill_use.rs` | `ops-directives.ts`, `skill-manager.ts` | granted project skills, matching and named skills, prerequisite skills and their prompt sections, usage records |
+| `scheduled_turn.rs` | – | turns posted by scheduled tasks: the mark on the message, the rule that nobody works before the user approved the plan of the turn (also for MCP `dispatch_worker`), notes on turns that broke off, how such a message is named in prompts and memory |
 | `api_model.rs` | `ops-planning.ts`, `ops-scheduling.ts` `getBatchReviewModel`, `resolveAdaptiveApiModel` | the API planner and API reviewer: provider, key and model of the agent, the call through `providers/call.rs` with its retry policy, failure texts |
 | `api_worker.rs` | `ops-workers.ts` `executeApiWorker` | API model worker execution (whole answer, worker timeout, error truncation/redaction) |
 | `store.rs` | `queries-timeline.ts` and others | message patches, session status, plan card lookups, routing policy row |
@@ -121,7 +123,8 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `control.rs` | `ops-lifecycle.ts` | `interveneThread`, `stopAll`, shutdown of runs and workers |
 | `git_run.rs` | `pty/run-integration.ts` | the candidate branch and work tree, staging an attempt, publishing (fast-forward only), target checks, recovery reconnection |
 | `orphans.rs` | (none; open-questions.md item 26) | at start, removes `agentoffice-run-*` candidate folders whose repository was deleted and that no run names |
-| `finish.rs` | `ops-scheduling.ts` `finishManagedRun`, `requeueReviewedTasks` | the end of a run: feedback message, merge result, session completion |
+| `late.rs` | (none) | paid results (run ends, deliveries, reviews, plans, answers, usage): each is put down in a file under `<data>/late-verdicts` before the database is waited for, stored by a task no caller can cancel (retried with growing pauses while the write lock is taken, and at the next start), and the file goes once it is stored; stored once and never over something newer, however often a file is read and by whichever kernel: what is stored is noted in the same transaction (`app_settings`, `late_marks:<run>`); the user's stop, which goes the same way and before any plan of its session; why a run at rest cannot go on (`held_up`); the order of a start's clean-up |
+| `finish.rs` | `ops-scheduling.ts` `finishManagedRun`, `requeueReviewedTasks` | the end of a run: feedback message, merge result, session completion; the verdict is stored through `late::keep`, so a busy database does not lose it |
 | `batch_review.rs` | `ops-scheduling.ts` | preflight, coverage, the consent gate, trusted checks and the supervisor review of a candidate |
 | `review.rs` | `run-review.ts`, `coverage.ts` | the review prompt and its validation, trusted checks with bounded output, the review diff |
 | `delivery.rs` | `delivery.ts`, `quality.ts` | delivery receipts (`projectDelivery`, `liveDelivery`), quality report, project insights |
@@ -156,8 +159,8 @@ Managed run phases (`managed_runs.state_json.phase`) and how each is written:
 | attempt passed ─▶ task `DONE` | thread `DONE` + attempt `after` + run snapshot | one transaction |
 | `RUNNING` ─▶ `REVIEWING` ─▶ `REVIEWED`/`BLOCKED`/`NEEDS_REWORK` | snapshot with review facts | snapshot merge; repeatable |
 | `NEEDS_REWORK` ─▶ `RUNNING` | attempts invalidated, tasks pending again | snapshot merge; repeatable |
-| `REVIEWED` ─▶ `PUBLISHING` ─▶ `PUBLISHED`/`NO_CHANGES` | snapshot, then `git merge --ff-only`, then snapshot | the merge is checked against the recorded intent, so a repeat finds it landed |
-| finish | feedback message + `feedbackId` + settled | one transaction |
+| `REVIEWED` ─▶ `PUBLISHING` ─▶ `PUBLISHED`/`NO_CHANGES` | snapshot, then `git merge --ff-only`, then snapshot | the merge is checked against the recorded intent, so a repeat finds it landed; an intent that cannot be recorded means no merge |
+| finish | feedback message + `feedbackId` + settled | in a file first (`late.rs`), then one transaction; stored once, however late |
 | start-up: `PREPARING`/`RUNNING`/`REVIEWING`/`PUBLISHING` ─▶ `INTERRUPTED` | runs, their open threads `FAILED`, one system message per run | one transaction |
 | recovery claim (`resume`/`end`/`dismiss`/`reassign`/`publish`) | idempotency key + changed snapshot | one transaction |
 | settle a landed result | feedback message + phase + `settled` | one transaction, guarded by the run's revision |
@@ -177,10 +180,11 @@ no query blocks the async runtime.
 
 | module | ported from | what it does |
 |---|---|---|
-| `mod.rs` | `indexer/repo-indexer.ts` | walk (TypeScript order, ignored folders, `.gitignore` and `.git/info/exclude` through the `ignore` crate's matcher, no symlinks, sensitive names and large files skipped, 1500-file limit), change detection by mtime and SHA-256, parse on a few threads, one build per workspace, cancellation on shutdown |
+| `mod.rs` | `indexer/repo-indexer.ts` | walk (TypeScript order, ignored folders, `.gitignore` and `.git/info/exclude` through the `ignore` crate's matcher, no symlinks, sensitive names and large files skipped, 1500-file limit), change detection by mtime and SHA-256, parse on a few threads, one build per workspace over all processes (`local::lock::index`), cancellation on shutdown |
 | `lex.rs`, `js.rs`, `js_decl.rs` | `parseTypeScriptOrJsFile` | a small scanner for TypeScript and JavaScript declarations and import edges, instead of the TypeScript compiler |
 | `generic.rs` | `parseGenericFile` | Python, Go, Rust and Java declarations by line rules |
-| `store.rs` | `queries-repo.ts` | the shared tables (`repo_files`, `repo_symbols`, `repo_symbols_fts`, `repo_edges`): one transaction per build, search, in-degrees, blueprint and context pack rows |
+| `store.rs` | `queries-repo.ts` | the shared tables (`repo_files`, `repo_symbols`, `repo_symbols_fts`, `repo_edges`): which key of them is read (`code_index_head:<workspace>`), search, in-degrees, blueprint and context pack rows |
+| `write.rs` | (none) | stores a build in short transactions: a small one in place, a large one under a key of its own that is then switched to; unread rows are removed first, so a folder has at most one partial index beside the one that is read; leaves the write lock free from time to time |
 | `query.rs` | `repo-map.ts`, `symbol-body.ts`, `references.ts` | repo map, symbol lookup, symbol body (real-path check, sensitive files refused), references |
 | `blueprint.rs` | `project-blueprint.ts` | the project blueprint and its fingerprint |
 | `pack.rs` | `context-pack.ts` | the task context pack and its budgets |

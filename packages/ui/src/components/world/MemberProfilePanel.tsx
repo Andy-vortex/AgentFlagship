@@ -11,6 +11,7 @@ import { useMemberDisplayName, useMemberProfile, useWorldStatus } from '../../wo
 import { useWorldStore } from '../../world/store.ts';
 import type { UiError } from '../../api/errors.ts';
 import { Dialog } from '../Dialog';
+import { FormFailure } from '../FormFailure';
 import { joinWithName } from '../uiNames.ts';
 import {
   canSave,
@@ -36,7 +37,6 @@ import { MemberProfileHead } from './MemberProfileHead';
 import { goToShop } from './shopEntry.ts';
 import { CharacterPicker } from './CharacterPicker';
 import { HabitPicker } from './HabitPicker';
-import { usePressGate } from './usePressGate.ts';
 import { habitChoices, habitSource } from './habitSeam.ts';
 
 /** Mounted once in App: renders the panel for whichever member an entry point opened. */
@@ -94,9 +94,6 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirming, setConfirming] = useState(false);
   const savingRef = useRef(false);
-  // One press saves once: after a refusal the form could be sent again under a key that is still down.
-  const formRef = useRef<HTMLFormElement>(null);
-  usePressGate(formRef);
   const mounted = useRef(true);
   const firstFieldRef = useRef<HTMLInputElement>(null);
   const tabRef = useRef<HTMLButtonElement>(null);
@@ -232,7 +229,7 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
             ))}
           </div>
           {/* Unsaved text is kept while another page is looked at; the save row then stays in sight. */}
-          <form ref={formRef} onSubmit={(e) => void save(e)} className="flex-1 min-h-0 flex flex-col" noValidate>
+          <form onSubmit={(e) => void save(e)} className="flex-1 min-h-0 flex flex-col" noValidate>
             {/* key: each page starts at its top. */}
             <div key={tab} data-testid="member-profile-scroll" className="flex-1 min-h-0 overflow-y-auto px-4 py-3 ao-panel-scroll" {...tabs.panel()}>
               {tab === 'growth' ? <MemberGrowthTab agentId={agentId} /> : tab === 'position' ? <MemberPositionTab agentId={agentId} onOpenOrg={openOrg} /> : (
@@ -243,15 +240,7 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
                 </p>
               )}
 
-              {notice?.kind === 'conflict' ? (
-                <div role="alert" data-testid="member-profile-conflict" className="px-3 py-2 rounded-md border border-amber-500/60 bg-amber-500/10 space-y-1">
-                  <p className="text-ao-body font-medium text-amber-700 dark:text-amber-300">{notice.error.headline}</p>
-                  <p className="text-ao-caption text-ao-secondary">{notice.error.hint}</p>
-                  <button type="button" data-testid="member-profile-reload" onClick={reloadLatest} className="h-7 px-2 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">
-                    用最新的重新编辑
-                  </button>
-                </div>
-              ) : elsewhere ? (
+              {notice?.kind !== 'conflict' && elsewhere && (
                 <div role="status" data-testid="member-profile-elsewhere" className="px-3 py-2 rounded-md border border-ao-hairline bg-ao-subtle space-y-1">
                   <p className="text-ao-caption text-ao-secondary">
                     这份资料刚在别处改过。你填的内容还在，保存时只会改你动过的项；也可以先看看最新的。
@@ -259,13 +248,6 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
                   <button type="button" data-testid="member-profile-reload" onClick={reloadLatest} className="h-7 px-2 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">
                     用最新的重新编辑
                   </button>
-                </div>
-              ) : null}
-
-              {notice?.kind === 'failed' && (
-                <div role="alert" data-testid="member-profile-error" className="px-3 py-2 rounded-md border border-red-500/50 bg-red-500/10 space-y-1">
-                  <p className="text-ao-body font-medium text-red-700 dark:text-red-300">{notice.error.headline}</p>
-                  <p className="text-ao-caption text-ao-secondary">{notice.error.hint} 刚才填的内容还在，可以再点一次保存。</p>
                 </div>
               )}
 
@@ -321,6 +303,17 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
             </div>
 
             {(tab === 'form' || confirming || notice || (form && closeNeedsConfirm(form))) && <div className="shrink-0 px-4 py-3 border-t border-ao-hairline space-y-2">
+              {/* Here, not among the fields: those scroll, and what was saved from may be far from their top. */}
+              {notice?.kind === 'conflict' && (
+                <FormFailure kind="changed" testId="member-profile-conflict" headline={notice.error.headline} hint={notice.error.hint}>
+                  <button type="button" data-testid="member-profile-reload" onClick={reloadLatest} className="h-7 px-2 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">
+                    用最新的重新编辑
+                  </button>
+                </FormFailure>
+              )}
+              {notice?.kind === 'failed' && (
+                <FormFailure testId="member-profile-error" detail={notice.error} headline={notice.error.headline} hint={`${notice.error.hint} 刚才填的内容还在，可以再点一次保存。`} />
+              )}
               <p role="status" aria-live="polite" data-testid="member-profile-status" className="text-ao-caption text-ao-muted min-h-[1em]">
                 {saving ? '正在保存…' : notice?.kind === 'saved' ? '已保存。' : ''}
               </p>

@@ -73,7 +73,7 @@ export function ProjectWorkbench() {
           <button type="button" title={local ? path + '\n' + LOCAL_HINT : path} aria-pressed={selected} ref={selected ? current : undefined} data-testid="project-tab"
             className="h-7 flex items-center gap-2 px-2 cursor-pointer" onClick={() => { if (!selected) go(p.lastSessionId); }}>
             {p.activeRuns > 0
-              ? <span className="w-1.5 h-1.5 rounded-full bg-ao-accent-dot ao-breathe" aria-label={`${p.activeRuns} 件事在做`}/>
+              ? <span className="w-1.5 h-1.5 rounded-full bg-ao-accent-dot ao-breathe" aria-label={`${p.activeRuns} 轮进行中`}/>
               : <ProjectIcon local={local} className="w-3.5 h-3.5 opacity-70"/>}
             <span className="max-w-44 truncate">{projectLabel(path, paths)}</span>
             {local && <span className="sr-only">{LOCAL_HINT}</span>}
@@ -101,7 +101,7 @@ export function ProjectWorkbench() {
           <p className="text-ao-secondary break-all select-text">{p.path}</p>
           {local && <p className="text-ao-secondary">{LOCAL_HINT} · <button type="button" data-testid="open-local-report" className="underline underline-offset-2 hover:text-ao-primary cursor-pointer"
             onClick={() => { dialog.current?.close(); void showReport(local); }}>查看导入情况</button></p>}
-          <p className="text-ao-secondary">{p.activeRuns} 轮运行中 · 已回传 {p.returned}/{p.tasks} 项任务</p>
+          <p className="text-ao-secondary">{p.activeRuns} 轮进行中 · 已回传 {p.returned}/{p.tasks} 项任务</p>
           <Usage usage={p.usage}/>
           {p.pluginUsage && p.pluginUsage.calls + p.pluginUsage.denied > 0 &&
             <p className="text-ao-muted text-ao-body">插件 · 调用 {p.pluginUsage.calls} · 失败 {p.pluginUsage.failures} · 拒绝 {p.pluginUsage.denied} · {p.pluginUsage.elapsedMs} ms · 返回 {p.pluginUsage.outputBytes} B</p>}

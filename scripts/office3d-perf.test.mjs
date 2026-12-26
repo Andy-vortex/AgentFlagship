@@ -174,6 +174,8 @@ function goodReport(pieces = 65) {
   const badges = { placed: 20, worn: 20, trianglesEach: 8 };
   cases.push({ name: FULLEST, values: values(60000), badges }, { name: `${FULLEST}, coming closer`, values: values(80000), places: [...near, ...party, ...zones[6].map(z => 'zone-' + z)], badges });
   const { textureBytes, ...frame } = values(20000);
+  const switching = [['noon', true], ['night', false], ['noon again', true], ['simplest picture', false], ['best picture again', true], ['after 20 times round', true]]
+    .map(([state, shadowsOn]) => ({ state, values: values(60000), counts: held({ leftoverPrograms: 0, shadowsOn, geometries: shadowsOn ? 40 : 38 }) }));
   return {
     team: 20,
     frame: { ...frame, people: 20 },
@@ -182,8 +184,8 @@ function goodReport(pieces = 65) {
       mount: { base: held(), cycles: [1, 2].map(cycle => ({ cycle, afterUnmount: { geometries: 0, textures: 0, programs: 3 }, remounted: held() })) },
       people: { base: held(), steps: [1, 2].flatMap(cycle => [{ cycle, people: 5, counts: held({ geometries: 30 }) }, { cycle, people: 20, counts: held() }]) },
     },
-    worst: { cases, changes: ['outfits', 'decors'].map(what => ({ what, turns: 30, before: held({ textureBytes: 5 }), after: held({ textureBytes: 5 }) })) },
-    pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
+    worst: { cases, switching, changes: ['outfits', 'decors'].map(what => ({ what, turns: 30, before: held({ textureBytes: 5 }), after: held({ textureBytes: 5 }) })) },
+    pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
   };
 }
 const judged = (change, report = goodReport()) => { change(report); return judgeReport(report, caps); };
@@ -197,7 +199,7 @@ test('office3d perf: a whole report passes, with any number of pieces and in any
 });
 
 test('office3d perf: any one scene left out fails and is named, whatever kind it is', () => {
-  const lists = r => [r.baseline.mount.cycles, r.baseline.people.steps, r.worst.cases, r.worst.changes, r.pages, ...r.worst.cases.flatMap(c => c.places ? [c.places] : [])];
+  const lists = r => [r.baseline.mount.cycles, r.baseline.people.steps, r.worst.cases, r.worst.switching, r.worst.changes, r.pages, ...r.worst.cases.flatMap(c => c.places ? [c.places] : [])];
   const scenesOf = r => reportScenes(r, caps).map(s => s.name);
   let left = 0;
   for (const [i, list] of lists(goodReport()).entries()) for (let n = 0; n < list.length; n++) {
@@ -209,7 +211,7 @@ test('office3d perf: any one scene left out fails and is named, whatever kind it
     assert.deepEqual(judgeReport(report, caps), gone);
     left += 1;
   }
-  assert.equal(left, 2 + 4 + 52 + 2 + 12 + (6 + 10) + 2 * (8 + 9 + 11 + 12) + 12);
+  assert.equal(left, 2 + 4 + 52 + 6 + 2 + 13 + (6 + 10) + 2 * (8 + 9 + 11 + 12) + 12);
   // The three that are no part of a list.
   assert.deepEqual(['20 people', 'baseline before unmounting', 'baseline with 20 members'].filter(name => !SCENES.includes(name)), []);
 });
@@ -310,6 +312,23 @@ test('office3d perf: every resource baseline is compared again, and a count that
   }
   assert.deepEqual(judged(r => { r.worst.changes[1].after.textureBytes = 6; }), ['baseline after 30 decors: texture bytes 5 -> 6']);
   assert.deepEqual(judged(r => { for (const at of ['before', 'after']) delete r.worst.changes[0][at].textureBytes; }), ['baseline after 30 outfits: texture bytes undefined -> undefined']);
+});
+
+test('office3d perf: left open from day to night and in a simpler picture, no program of another state is kept', () => {
+  const states = goodReport().worst.switching.map(s => s.state);
+  const wrong = (state, change) => judged(r => change(r.worst.switching.find(s => s.state === state)));
+  for (const [i, state] of states.entries()) {
+    for (const [key, cap] of Object.entries({ ...HIGHEST_CAPS, ...HIGHEST_CROWDED })) {
+      assert.deepEqual(wrong(state, s => { s.values[key] = cap + 1; }), [`switching: ${state}: ${key} ${cap + 1} > ${cap}`]);
+    }
+    // Three.js as it is: what was compiled for the other state stays.
+    assert.ok(wrong(state, s => { s.counts.programs += 7; s.counts.glPrograms += 7; s.counts.leftoverPrograms = 7; }).includes(`switching: ${state}: 7 programs of another state are still held`));
+    assert.ok(wrong(state, s => { s.counts.shadowsOn = !s.counts.shadowsOn; }).some(f => f.startsWith(`switching: ${state}: shadows `)));
+    assert.ok(wrong(state, s => { s.counts.glPrograms += 1; }).some(f => f.startsWith(`switching: ${state}: program census `)));
+    if (i === 0 || !/again|round/.test(state)) continue;
+    for (const key of ['geometries', 'textures']) assert.equal(wrong(state, s => { s.counts[key] += 1; }).length, 1, `${state} ${key}`);
+    assert.match(wrong(state, s => { s.counts.programs += 1; s.counts.glPrograms += 1; }).join(), /programs in use 12 -> 13/);
+  }
 });
 
 test('office3d perf: an error or a request to elsewhere on any page fails', () => {

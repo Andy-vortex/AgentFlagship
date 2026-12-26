@@ -29,6 +29,7 @@ pub fn api(router: Router<Shared>) -> Router<Shared> {
         crate::provider_routes::routes(crate::settings_routes::routes(router)),
     ))));
     let router = crate::org::routes::routes(crate::local::routes::routes(crate::world::routes::routes(router)));
+    let router = crate::schedule::routes::routes(router);
     crate::run_routes::routes(crate::plan_routes::routes(crate::consent::routes(router)))
         .route("/api/health", get(health))
         .route("/api/bootstrap", get(bootstrap))
@@ -408,6 +409,7 @@ async fn take_message(state: Shared, id: String, request: SendMessageRequest, co
         target_agent_id: request.target_agent_id.clone(),
         thinking_mode: request.thinking_mode.clone(),
         disable_prerequisites: request.disable_prerequisites.unwrap_or(false),
+        scheduled: false,
     };
     let skill_used = parsed.explicit_skill_name.clone();
     let (message, attachments) = state
@@ -428,13 +430,28 @@ async fn take_message(state: Shared, id: String, request: SendMessageRequest, co
                     content,
                     attachments: attachments.clone(),
                     skill_used,
+                    source: None,
                 },
             )?;
             Ok((message, attachments))
         })
         .await?;
+    begin_turn(&state, session_id, directive, attachments, &message, !parsed.plan_only && !parsed.confirm_plan);
+    Ok(json_response(StatusCode::CREATED, json!({ "message": message })))
+}
+
+/// Announces a stored user message and plans it in the background: the one way in for a message the
+/// user typed and for one a scheduled task says for them (`schedule::tick`).
+pub(crate) fn begin_turn(
+    state: &Shared,
+    session_id: String,
+    directive: crate::orchestrator::plans::UserRequest,
+    attachments: Vec<Value>,
+    message: &Value,
+    refresh_summary: bool,
+) {
     state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
-    if !parsed.plan_only && !parsed.confirm_plan {
+    if refresh_summary {
         // `maybeRefreshSessionRollingSummary`: a background checkpoint refresh.
         let (state, sid) = (state.clone(), session_id.clone());
         tokio::spawn(async move {
@@ -443,7 +460,6 @@ async fn take_message(state: Shared, id: String, request: SendMessageRequest, co
     }
     let message_id = message["id"].as_str().unwrap_or_default().to_string();
     crate::orchestrator::plans::spawn_directive(state.clone(), session_id, directive, attachments, message_id);
-    Ok(json_response(StatusCode::CREATED, json!({ "message": message })))
 }
 
 /// `Number(text ?? fallback)` of a query parameter: an absent parameter is the fallback, an
@@ -569,55 +585,36 @@ async fn forced_compaction(state: Shared, id: String) -> ApiResult<Response> {
     ok(crate::orchestrator::compact::compact_session(&state, &id, true).await.to_json())
 }
 
-/// `stopAll`: cancels the session's runs and stops their workers, then records the event, resets
-/// the plan status and announces both.
+/// `stopAll`: cancels the session's planning and runs and stops their workers. The event and the plan
+/// status are stored and announced by `late::stop`, now or as soon as the database takes them; the answer
+/// says which of the two.
 async fn stop_all(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
     to_the_end(stop_session(state, id)).await?
 }
 
 async fn stop_session(state: Shared, id: String) -> ApiResult<Response> {
-    let planning = state.orchestrator.cancel_planner(&id);
     let halted = crate::orchestrator::control::stop_session(&state, &id).await?;
-    let late = halted.late.first().map(|late| {
-        let others = if halted.stopped || planning { "其他还在进行的事已经停下。" } else { "" };
-        format!("{}{others}", late.told())
+    if let Some(told) = halted.told() {
+        return Err(ApiError::conflict(told, Some("ALREADY_MERGED")));
+    }
+    if halted.stored {
+        return ok(json!({ "ok": true }));
+    }
+    // Said now and not stored: what is stored later says that it was stopped.
+    let told =
+        "正在停止：成员已经叫停，不会再往下做，也不会合入。数据库现在写不进去，多半是正被别的程序占着；等它空出来，这里会补上停止的记录。";
+    let message = repo::message_value(repo::NewMessage {
+        session_id: id,
+        sender_id: "system".into(),
+        sender_name: Some("系统".into()),
+        kind: "SYSTEM_EVENT",
+        content: told.into(),
+        attachments: Vec::new(),
+        skill_used: None,
+        source: None,
     });
-    let told = late.clone();
-    let stopped = state
-        .db
-        .call(move |conn| {
-            if repo::get_session(conn, &id)?.is_none() {
-                return Ok(None);
-            }
-            let message = repo::add_message(
-                conn,
-                repo::NewMessage {
-                    session_id: id.clone(),
-                    sender_id: "system".into(),
-                    sender_name: Some("系统".into()),
-                    kind: "SYSTEM_EVENT",
-                    content: told.clone().unwrap_or_else(|| "已紧急终止当前会话全部活跃执行线程。".into()),
-                    attachments: Vec::new(),
-                    skill_used: None,
-                },
-            )?;
-            // A run that was merged after all sets the state of its session itself.
-            let session =
-                if told.is_none() || planning { repo::set_plan_status(conn, &id, "IDLE")? } else { repo::get_session(conn, &id)? };
-            Ok(Some((message, session)))
-        })
-        .await?;
-    if let Some((message, session)) = stopped {
-        state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
-        if let Some(session) = session {
-            state.hub.broadcast(&json!({ "type": "SESSION_UPDATED", "session": session }));
-        }
-        state.announce_agents_of(message["sessionId"].as_str().unwrap_or_default()).await?;
-    }
-    match late {
-        Some(told) => Err(ApiError::conflict(told, Some("ALREADY_MERGED"))),
-        None => ok(json!({ "ok": true })),
-    }
+    state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
+    ok(json!({ "ok": true, "stopping": true, "message": told }))
 }
 
 #[cfg(test)]
@@ -681,6 +678,45 @@ mod tests {
         client_gone(&state, send_message(State(state.clone()), Path(id.clone()), HeaderMap::new(), body)).await;
         assert!(told("窗口关了也要记下").await, "the message was lost");
         state.orchestrator.cancel_planner(&id);
+    }
+
+    /// The database is busy: the click counts, the answer says what is still missing, and it is stored later.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_never_fails_for_a_busy_database() {
+        let (data, state) = crate::orchestrator::exit_confirm::test_state("routes-stop-busy");
+        let start = |conn: &mut rusqlite::Connection| {
+            conn.busy_timeout(std::time::Duration::ZERO)?;
+            let new = repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None };
+            let id = repo::create_session(conn, new, "/work", "claude")?["id"].as_str().unwrap().to_string();
+            conn.execute("UPDATE sessions SET plan_status = 'PLANNING' WHERE id = ?", [&id])?;
+            Ok(id)
+        };
+        let id = state.db.call(start).await.unwrap();
+        let read = async || {
+            let sid = id.clone();
+            state.db.call(move |conn| Ok((repo::list_messages(conn, &sid)?, repo::get_session(conn, &sid)?.unwrap()))).await.unwrap()
+        };
+        let mut events = state.hub.tap_for_test();
+        let other = crate::db::open_database(&data).unwrap().conn;
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let answer = stop_all(State(state.clone()), Path(id.clone())).await.unwrap_or_else(|e| panic!("{}: {}", e.status, e.message));
+        let status = answer.status();
+        let body: Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!((status.as_u16(), &body["ok"], &body["stopping"]), (200, &json!(true), &json!(true)));
+        assert!(body["message"].as_str().unwrap().starts_with("正在停止"), "{body}");
+        let mut said = vec![];
+        while let Ok(event) = events.try_recv() {
+            said.push(event["message"]["content"].clone());
+        }
+        assert_eq!(said, [body["message"].clone()], "the window is told the same, and nothing that is not so yet");
+        assert_eq!((read().await.0.len(), &read().await.1["planStatus"]), (0, &json!("PLANNING")));
+        other.execute_batch("COMMIT").unwrap();
+        let stored = async {
+            while events.recv().await.unwrap()["message"]["content"] != "已紧急终止当前会话全部活跃执行线程。" {}
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), stored).await.expect("the stop is not stored");
+        let (all, session) = read().await;
+        assert_eq!((all.len(), &session["planStatus"]), (1, &json!("IDLE")), "{all:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

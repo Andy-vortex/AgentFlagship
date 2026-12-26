@@ -72,6 +72,9 @@ impl Decision {
 pub enum Phase {
     /// Nothing irreversible has begun.
     Open,
+    /// The merge is being recorded, which may wait for the database; `wanted`: the user asked to stop
+    /// meanwhile, and there will be none.
+    Recording { wanted: bool },
     /// The merge or the write-back is going on; `wanted`: the user asked to stop meanwhile.
     Landing { wanted: bool },
     /// It is in the project, or in the user's folder.
@@ -117,10 +120,12 @@ impl Stops {
         self.phase() == Phase::Stopped
     }
 
-    /// The user stops the run. `Stopped` holds from here on; a merge that has begun is only told.
+    /// The user stops the run. `Stopped` holds from here on; a merge that has begun is only told, and one
+    /// that is being recorded does not begin.
     pub fn stop(&self) -> Phase {
         self.step(|phase| match phase {
             Phase::Open => Phase::Stopped,
+            Phase::Recording { .. } => Phase::Recording { wanted: true },
             Phase::Landing { .. } => Phase::Landing { wanted: true },
             other => other,
         })
@@ -129,17 +134,26 @@ impl Stops {
     /// What became of the merge that was going on.
     pub async fn landed(&self) -> bool {
         let mut phase = self.phase.subscribe();
-        let end = phase.wait_for(|p| !matches!(p, Phase::Landing { .. })).await;
+        let end = phase.wait_for(|p| !matches!(p, Phase::Recording { .. } | Phase::Landing { .. })).await;
         end.is_ok_and(|p| *p == Phase::Landed)
     }
 
     /// The last look before the merge or the write-back; `None` when the run was stopped. Until the
     /// answer is dropped, no stop is promised.
     pub fn begin_landing(self: &Arc<Self>) -> Option<Landing> {
+        self.leave_open(Phase::Landing { wanted: false })
+    }
+
+    /// The merge is recorded first; [`Landing::begin`] is its last look.
+    pub fn begin_recording(self: &Arc<Self>) -> Option<Landing> {
+        self.leave_open(Phase::Recording { wanted: false })
+    }
+
+    fn leave_open(self: &Arc<Self>, to: Phase) -> Option<Landing> {
         let mut begun = false;
         self.step(|phase| {
             begun = phase == Phase::Open;
-            if begun { Phase::Landing { wanted: false } } else { phase }
+            if begun { to } else { phase }
         });
         begun.then(|| Landing { stops: self.clone(), landed: false })
     }
@@ -168,6 +182,15 @@ pub struct Landing {
 }
 
 impl Landing {
+    /// The last look before a recorded merge; `false` when a stop came while it was being recorded.
+    pub fn begin(&self) -> bool {
+        let now = self.stops.step(|phase| match phase {
+            Phase::Recording { wanted: false } => Phase::Landing { wanted: false },
+            other => other,
+        });
+        matches!(now, Phase::Landing { .. })
+    }
+
     /// Nobody can say whether it went through: no stop is promised for this run any more.
     pub fn unsure(self) {
         self.stops.step(|_| Phase::Unsure);
@@ -187,8 +210,8 @@ impl Drop for Landing {
         let landed = self.landed;
         self.stops.step(|phase| match phase {
             Phase::Landing { .. } if landed => Phase::Landed,
-            Phase::Landing { wanted: true } => Phase::Stopped,
-            Phase::Landing { wanted: false } => Phase::Open,
+            Phase::Recording { wanted: true } | Phase::Landing { wanted: true } => Phase::Stopped,
+            Phase::Recording { wanted: false } | Phase::Landing { wanted: false } => Phase::Open,
             other => other,
         });
     }
@@ -345,6 +368,18 @@ mod tests {
             }
             drop(landing);
             assert_eq!(stops.stopped(), wanted);
+        }
+
+        // A stop that comes while the merge is being recorded: it does not begin.
+        for wanted in [true, false] {
+            let stops = Arc::new(Stops::default());
+            let landing = stops.begin_recording().unwrap();
+            assert!(stops.begin_recording().is_none() && stops.begin_landing().is_none(), "only one at a time");
+            if wanted {
+                assert_eq!(stops.stop(), Phase::Recording { wanted: true });
+            }
+            assert_eq!((landing.begin(), landing.done(!wanted)), (!wanted, wanted));
+            assert_eq!(stops.phase(), if wanted { Phase::Stopped } else { Phase::Landed });
         }
 
         let stops = Stops::default();

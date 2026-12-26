@@ -1,6 +1,6 @@
 //! `history.db`: opened with the pragmas of process.md, migrated to the same schema as the
 //! TypeScript kernel (`SCHEMA_MIGRATIONS` in packages/kernel/src/db/database.ts) up to version 6
-//! and then to this kernel's own versions 7 to 11, and used only from one dedicated thread so a slow
+//! and then to this kernel's own versions 7 to 12, and used only from one dedicated thread so a slow
 //! query never blocks the async server.
 
 use std::fs;
@@ -17,8 +17,8 @@ use crate::error::ApiError;
 use crate::{fsutil, logging, util};
 
 /// Highest schema version this kernel knows. Versions 1–6 are shared with the TypeScript kernel
-/// (`LATEST_SCHEMA_VERSION` there is 6); versions 7 (the small world), 8 (local folder projects), 9 (the world's layout and ledger rebuild), 10 (the organization) and 11 (work on local folder projects) exist only here.
-pub const LATEST_SCHEMA_VERSION: i64 = 11;
+/// (`LATEST_SCHEMA_VERSION` there is 6); versions 7 (the small world), 8 (local folder projects), 9 (the world's layout and ledger rebuild), 10 (the organization), 11 (work on local folder projects) and 12 (scheduled tasks) exist only here.
+pub const LATEST_SCHEMA_VERSION: i64 = 12;
 
 pub struct Migration {
     pub version: i64,
@@ -68,6 +68,8 @@ pub(crate) fn v8(conn: &Connection) -> rusqlite::Result<()> {
 pub(crate) fn v11(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(include_str!("../sql/011_local_turns.sql"))
 }
+#[path = "db_busy.rs"]
+pub mod busy;
 #[path = "db_world_upgrade.rs"]
 mod world_upgrade;
 
@@ -83,10 +85,11 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 9, name: "world_layout_and_ledger_rebuild", up: world_upgrade::up },
     Migration { version: 10, name: "organization", up: crate::org::store::up },
     Migration { version: 11, name: "local_folder_turns", up: v11 },
+    Migration { version: 12, name: "scheduled_tasks", up: crate::schedule::store::up },
 ];
 
 /// Adds a column only when the table lacks it (`ensureColumn` in the TypeScript kernel).
-fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> rusqlite::Result<()> {
+pub(crate) fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let exists = stmt.query_map([], |row| row.get::<_, String>(1))?.flatten().any(|name| name == column);
     if !exists {
@@ -433,6 +436,8 @@ type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 pub struct Db {
     sender: Mutex<Option<mpsc::Sender<Job>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// Told after every job that changed rows.
+    written: std::sync::Arc<tokio::sync::Notify>,
     #[cfg(test)]
     closed_calls: std::sync::atomic::AtomicUsize,
 }
@@ -440,11 +445,17 @@ pub struct Db {
 impl Db {
     pub fn start(mut conn: Connection) -> Db {
         let (sender, receiver) = mpsc::channel::<Job>();
+        let written = std::sync::Arc::new(tokio::sync::Notify::new());
+        let tell = written.clone();
         let thread = std::thread::Builder::new()
             .name("af-db".into())
             .spawn(move || {
                 while let Ok(job) = receiver.recv() {
+                    let before = conn.total_changes();
                     job(&mut conn);
+                    if conn.total_changes() != before {
+                        tell.notify_waiters();
+                    }
                     crate::world::events::hand_off(&conn);
                 }
                 if let Err((_, error)) = conn.close() {
@@ -455,6 +466,7 @@ impl Db {
         Db {
             sender: Mutex::new(Some(sender)),
             thread: Mutex::new(Some(thread)),
+            written,
             #[cfg(test)]
             closed_calls: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -483,6 +495,11 @@ impl Db {
                 ApiError::unavailable()
             })?;
         answer.await.map_err(|_| ApiError::unavailable())?
+    }
+
+    /// Ends after the next job, from now on, that wrote something: the write lock could be had.
+    pub fn written(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(self.written.clone().notified_owned())
     }
 
     /// Stops accepting jobs, lets queued ones finish and closes the connection.

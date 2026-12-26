@@ -1,10 +1,11 @@
-//! Free space and file system type of the volume a folder is on, and whether files on such a
-//! volume can have hard links.
+//! Free space and file system type of the volume a folder is on, whether files on such a volume can
+//! have hard links, and a rename that never replaces anything.
 //!
-//! For the local folder import: a copy needs room on the data volume, and writing back needs hard
-//! links, which FAT32 and exFAT (most USB sticks) do not have. The hard-link answer comes from the
-//! type name alone: nothing is written and no command is started. It is for telling the user
-//! early; the write-back itself still tries a real link before it touches a file.
+//! For the local folder import: a copy needs room on the data volume, and writing back places files
+//! with hard links, or, where there are none (FAT32 and exFAT, most USB sticks), with
+//! [`rename_no_replace`]. The hard-link answer comes from the type name alone: nothing is written and
+//! no command is started. The write-back itself tries both on names of its own before it touches a
+//! file.
 
 use std::io;
 use std::path::Path;
@@ -67,6 +68,35 @@ pub fn volume_info(dir: &Path) -> io::Result<VolumeInfo> {
     let (free_bytes, fs_type) = sys::query(dir)?;
     let hard_links = HardLinks::by_type(&fs_type);
     Ok(VolumeInfo { free_bytes, fs_type, hard_links })
+}
+
+/// Gives the file or folder `from` the name `to`, unless anything (a file, a folder, a link, even one
+/// that leads nowhere) is there: then it fails with `AlreadyExists`, and neither is changed. One step
+/// of the file system, not a look and a rename. Handles that are open on `from` stay with it. Never
+/// copies: another volume is an error.
+///
+/// `Unsupported` where the system or the file system cannot do that; nothing has happened then.
+/// Linux says `EINVAL` for this, and also for a folder moved into itself.
+///
+/// - Windows: `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` and `MOVEFILE_COPY_ALLOWED`:
+///   <https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-movefileexw>
+/// - Linux: `renameat2` with `RENAME_NOREPLACE` (`EEXIST`; `EINVAL` where the file system lacks it;
+///   vfat has it since 4.9): <https://man7.org/linux/man-pages/man2/rename.2.html>
+/// - macOS: `renamex_np` with `RENAME_EXCL` (`EEXIST`; `ENOTSUP` where the volume lacks it):
+///   <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/rename.2>
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    sys::rename_no_replace(from, to).map_err(|e| {
+        if e.raw_os_error().is_some_and(|code| sys::NO_SUCH_RENAME.contains(&code)) {
+            return io::Error::new(io::ErrorKind::Unsupported, e);
+        }
+        e
+    })
+}
+
+#[cfg(unix)]
+fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
 #[cfg(test)]

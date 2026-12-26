@@ -2,17 +2,25 @@
 //! `history/`: the same journal and the same comparison as a write-back. A file the user changed since is
 //! left alone and named. The internal copy gets a commit of its own on top; its `main` never goes back.
 
+use std::collections::HashSet;
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use super::drift::Now;
-use super::journal::{JournalOp, OpKind};
+use super::journal::{Journal, JournalOp, OpKind};
 use super::mirror::out::{self, Back};
-use super::publish::{AWAY, Fate, Place, Theirs, UNDO, also, blocking, every, half, names, new_id, store, text, writer};
+use super::publish::{
+    AWAY, COPY_BEHIND, Fate, Held, Place, Theirs, UNDO, UNTOLD, WRITE, also, blocking, every, half, names, new_id, store, text, writer,
+};
+use super::receipt::put_back_words;
+use super::registry::{self, LocalProject};
 use super::settle::{self, By};
-use super::writeback::{Conflict, Outcome, RefusalReason, Request, WritebackError, half_written, undo_request};
+use super::writeback::{Conflict, Outcome, RefusalReason, Request, WritebackError, undo_request};
 use super::{drift, journal, work};
+use crate::orchestrator::runs;
 use crate::server::Shared;
-use crate::{logging, util};
+use crate::{logging, repo, util};
 
 /// The files of `request` that are not as the write-back left them; those it finds as they were before
 /// the write-back already need nothing and are dropped silently. The error names files that cannot be read
@@ -44,8 +52,10 @@ enum Took {
 
 /// That nothing came of an undo, and what the user did to its files meanwhile.
 fn not_undone(theirs: &Theirs) -> String {
-    if theirs.is_empty() {
+    if theirs.nothing_done() {
         AS_IT_IS.into()
+    } else if theirs.is_empty() {
+        format!("没有撤销。已经换回去的又都恢复了：{}。", every(&theirs.back))
     } else {
         format!("没有撤销。除了下面点名的文件，已经换回去的又都恢复了。{}", theirs.words("撤销"))
     }
@@ -76,6 +86,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
         Err(unread) => return Took::Not(format!("{}{AS_IT_IS}{FREED}再撤销一次。", held(&unread))),
     };
     let mut theirs = Theirs::default();
+    let held_by = |files: Vec<String>| place.held(id, files);
     // A file changed between the look above and the writer's own is left alone as well.
     for _ in 0..3 {
         if request.changes.is_empty() {
@@ -92,7 +103,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
                 return Took::Not(format!("{}{}{FREED}再撤销一次。", held(&busy), not_undone(&theirs)));
             }
             Ok(Outcome::Refused(found)) if found.iter().any(|r| r.reason == RefusalReason::Elsewhere) => {
-                return Took::Not(format!("{AWAY}。{AS_IT_IS}"));
+                return Took::Not(format!("{AWAY}。{}", not_undone(&theirs)));
             }
             Ok(Outcome::Refused(found)) => {
                 logging::warn(
@@ -100,9 +111,11 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
                     "撤销被拒绝",
                     json!({ "refusals": found.iter().take(20).map(|r| format!("{r:?}")).collect::<Vec<_>>() }),
                 );
-                return Took::Not(format!("撤销前的核对没有通过，{AS_IT_IS}"));
+                return Took::Not(format!("撤销前的核对没有通过，{}", not_undone(&theirs)));
             }
-            Ok(Outcome::Busy { not_restored, .. }) => return Took::Not(halfway(&not_restored)),
+            Ok(Outcome::Busy { not_restored, .. }) => {
+                return Took::Not(format!("{}{}", halfway(&held_by(not_restored)), theirs.words("撤销")));
+            }
             Err(error) => {
                 logging::error("LOCAL", "撤销出错", json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }));
                 let dir = place.journal().join(id);
@@ -113,15 +126,17 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
                     WritebackError::Io { error, .. } if !open => {
                         format!("磁盘报错：{error}。{}请再撤销一次。", not_undone(&theirs))
                     }
-                    WritebackError::Unfinished { not_restored, .. } => halfway(&not_restored),
-                    _ => halfway(&journal.map(|j| half_written(&j)).unwrap_or_default()),
+                    WritebackError::Unfinished { not_restored, .. } => {
+                        format!("{}{}", halfway(&held_by(not_restored)), theirs.words("撤销"))
+                    }
+                    _ => format!("{}{}", halfway(&place.half_done(id)), theirs.words("撤销")),
                 });
             }
         };
         theirs.add(place.theirs(id));
         // Rolled back whole: out of the way before the next try uses the same id.
         if place.journal().join(id).exists() && place.file(id).is_err() {
-            return Took::Not(halfway(&[]));
+            return Took::Not(format!("{}{}", halfway(&Held::default()), theirs.words("撤销")));
         }
         for conflict in changed {
             request.changes.retain(|c| c.path != conflict.path);
@@ -138,8 +153,8 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
 const UNREADABLE: &str = "上次撤销的记录读不出来了，没法确认撤到了哪一步。请看一眼文件夹里的内容，需要的话再撤销一次。";
 const HALF: &str = "撤销中途出了问题，没有做完，过程都记下来了。";
 
-fn halfway(left: &[String]) -> String {
-    format!("{HALF}{}请再撤销一次，程序会先把没做完的接着理好；下次派工、刷新文件夹或重启程序时也会。", half(left))
+fn halfway(left: &Held) -> String {
+    format!("{HALF}{}请再撤销一次，程序会先把没做完的接着理好；下次派工、刷新文件夹或重启程序时也会。", left.half_words())
 }
 
 fn done(id: &str, kept: &[String], restored: usize, later: bool, theirs: &Theirs) -> Value {
@@ -154,7 +169,7 @@ fn done(id: &str, kept: &[String], restored: usize, later: bool, theirs: &Theirs
         format!("这些文件你后来又改过，没有动：{}。", names(kept.iter().map(String::as_str)))
     };
     let start = if later { "上次撤销被中断，现在已经接着做完。" } else { "" };
-    let more = theirs.words("撤销");
+    let more = [theirs.words("撤销"), put_back_words(&theirs.back, "上次撤销")].concat();
     let mut undo =
         json!({ "id": id, "state": "undone", "at": util::now_ms(), "kept": kept, "message": format!("{start}{what}{left}{more}") });
     if !theirs.rescued.is_empty() {
@@ -198,19 +213,134 @@ fn left_alone(place: &Place, record_id: &str, undo_id: &str) -> Vec<String> {
     ops.iter().filter(changed).map(|op| op.path.clone()).collect()
 }
 
-/// The commit in the copy. When it fails, the next sync brings the same content in from the folder.
-async fn record_in_copy(place: &Place, record_id: &str, undo_id: &str) {
+/// The commit in the copy; whether it is there now. Without it the next sync brings the same content in
+/// from the folder, but a stage planned on the undone result would pass for one that may start: that has to
+/// be kept on the record (`with_copy`).
+async fn record_in_copy(place: &Place, record_id: &str, undo_id: &str) -> bool {
     let files = backs(place, record_id, undo_id);
     if files.is_empty() {
-        return;
+        return false;
     }
     let taken = match place.area() {
         Ok(area) => out::take_back(&area, &files).await.map_err(|e| e.to_string()),
         Err(why) => Err(why),
     };
-    if let Err(error) = taken {
+    taken.unwrap_or_else(|error| {
         logging::warn("LOCAL", "撤销没有记进内部副本，下次同步时会补上", json!({ "project": place.project.id, "error": error }));
+        false
+    })
+}
+
+/// `undo`, which is done, with what the copy has of it.
+fn with_copy(mut undo: Value, recorded: bool) -> Value {
+    if !recorded {
+        undo[COPY_BEHIND] = json!(true);
     }
+    undo
+}
+
+fn is_of(run: &Value, project: &LocalProject) -> bool {
+    run["targetKind"] == work::LOCAL_FOLDER
+        && registry::normalize(Path::new(text(run, "workspace"))) == registry::normalize(&project.mirror_path)
+}
+
+async fn runs_of(state: &Shared, project: &LocalProject) -> Result<Vec<Value>, String> {
+    let all = state.db.call(|conn| repo::list_managed_runs(conn, None)).await.map_err(|e| e.message)?;
+    Ok(all.into_iter().filter(|run| is_of(run, project)).collect())
+}
+
+/// Whether `previous`, the result a stage was planned on, was taken back, as far as the records say; the
+/// copy itself may not know it. Only for the holder of the project's lock.
+pub(super) async fn took_back(state: &Shared, project: &LocalProject, previous: &str) -> Result<bool, String> {
+    // An undo that stopped in the middle is carried through first.
+    settle::before_sync(state, project).await?;
+    let undone = |run: &Value| {
+        let undo = &run["writeBack"]["undo"];
+        undo[COPY_BEHIND] == true || !undo.is_null() && run["candidateSha"] == previous
+    };
+    Ok(runs_of(state, project).await?.iter().any(undone))
+}
+
+/// Before the copy takes in the folder: the commit of every undo it does not have yet. Only for the holder
+/// of the project's lock, and while no run needs the copy where it is; the error is for the user.
+pub(super) async fn catch_up(state: &Shared, project: &LocalProject) -> Result<(), String> {
+    settle::before_sync(state, project).await?;
+    let runs = runs_of(state, project).await?;
+    let behind: Vec<String> =
+        runs.iter().filter(|run| run["writeBack"]["undo"][COPY_BEHIND] == true).map(|run| text(run, "runId").to_string()).collect();
+    if behind.is_empty() {
+        return Ok(());
+    }
+    let marked = match Place::new(&state.data_dir, project)?.area() {
+        Ok(area) => out::mark_back(&area).await.map_err(|e| e.to_string()),
+        Err(why) => Err(why),
+    };
+    if let Err(error) = marked {
+        logging::warn("LOCAL", "撤销还是没有记进内部副本", json!({ "project": project.id, "error": error }));
+        // No restart takes away what a Git that was killed left behind.
+        let lock = project.mirror_path.join(".git").join("index.lock");
+        let hint = match lock.exists() {
+            true => format!("一直这样的话，请确认没有 Git 程序正在用它，再删掉留下的锁文件：{}", lock.display()),
+            false => "一直这样的话，请重启程序。".into(),
+        };
+        return Err(format!("上次撤销还没有记进程序里保存的那一份，这次也没记上，没有派工。你的文件夹没有改动，请重试；{hint}"));
+    }
+    let stored = state.db.call(move |conn| {
+        let tx = conn.transaction()?;
+        for id in &behind {
+            let Some(mut run) = runs::get_run(&tx, id)? else { continue };
+            if let Some(undo) = run["writeBack"]["undo"].as_object_mut() {
+                undo.remove(COPY_BEHIND);
+                runs::save_run(&tx, id, &run)?;
+            }
+        }
+        Ok(tx.commit()?)
+    });
+    stored.await.map_err(|e| e.message)
+}
+
+/// The files that hold what the write-back `record_id` wrote, but maybe by another hand: a later write-back
+/// wrote the same there and still counts, or this one was taken back before without its run being told
+/// (`told`: the undos that runs know of). `counts`: whether a write-back is not undone.
+fn unclear(place: &Place, record_id: &str, told: &HashSet<String>, counts: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
+    let all = place.all_carried_out()?;
+    let Some(record) = all.iter().find(|journal| journal.id == record_id) else { return Ok(Vec::new()) };
+    let later = |journal: &&Journal| journal.id != record_id && journal.created_at_ms >= record.created_at_ms;
+    let wrote = |journal: &Journal, op: &JournalOp| {
+        journal.ops.iter().any(|o| o.path == op.path && o.new_hash == op.new_hash && o.old_hash != o.new_hash)
+    };
+    let again: Vec<&Journal> = all.iter().filter(later).filter(|journal| journal.id.starts_with(WRITE) && counts(&journal.id)).collect();
+    let reverses = |journal: &Journal| {
+        !journal.ops.is_empty()
+            && journal
+                .ops
+                .iter()
+                .all(|o| record.ops.iter().any(|op| op.path == o.path && op.old_hash == o.new_hash && op.new_hash == o.old_hash))
+    };
+    let undone: Vec<&Journal> =
+        all.iter().filter(later).filter(|j| j.id.starts_with(UNDO) && !told.contains(&j.id) && reverses(j)).collect();
+    let doubtful = |op: &&JournalOp| {
+        (again.iter().any(|journal| wrote(journal, op)) || undone.iter().any(|journal| journal.ops.iter().any(|o| o.path == op.path)))
+            && matches!(drift::look(&place.project.root_path, &op.path), Now::Is(blob) if blob == op.new_hash)
+    };
+    Ok(record.ops.iter().filter(doubtful).map(|op| op.path.clone()).collect())
+}
+
+/// Why nobody can say that `run`'s own result is what an undo would take out.
+async fn not_its_own(state: &Shared, place: &Place, run: &Value) -> Result<Option<String>, String> {
+    let runs = runs_of(state, &place.project).await?;
+    let told: HashSet<String> = runs.iter().map(|r| text(&r["writeBack"]["undo"], "id").to_string()).collect();
+    let gone: HashSet<String> =
+        runs.iter().filter(|r| r["writeBack"]["undo"]["state"] == "undone").map(|r| text(&r["writeBack"], "id").to_string()).collect();
+    let (p, id) = (place.clone(), text(&run["writeBack"], "id").to_string());
+    let files = blocking(move || unclear(&p, &id, &told, |id| !gone.contains(id))).await??;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let files = names(files.iter().map(String::as_str));
+    Ok(Some(format!(
+        "分不清这些文件现在的内容是不是这一次写回的：{files}。这次写回可能已经撤销过，或者后来又写进去过同样的内容。{AS_IT_IS}要撤销的话，请从最近的那一次写回开始；没有更近的，就请自己改回去。"
+    )))
 }
 
 /// The project whose folder `run` was written into.
@@ -239,23 +369,33 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
     if place.carried_out(&earlier).is_some() {
         // The last try stopped in the middle and has just been carried through.
         let (restored, kept) = (backs(&place, &record_id, &earlier).len(), left_alone(&place, &record_id, &earlier));
-        record_in_copy(&place, &record_id, &earlier).await;
-        record["undo"] = done(&earlier, &kept, restored, true, &place.theirs(&earlier));
+        let recorded = record_in_copy(&place, &record_id, &earlier).await;
+        record["undo"] = with_copy(done(&earlier, &kept, restored, true, &place.theirs(&earlier)), recorded);
         store(&state.db, &run_id, &record).await?;
         return Ok(record);
     }
     // The last try stopped in the middle and gave way to the user: told together with this one.
-    let before = place.theirs(&earlier);
+    let mut before = place.theirs(&earlier);
     let said = |why: String| {
-        if before.is_empty() { why } else { format!("上次撤销停在半路，已经收拾好了。{}{why}", before.words("撤销")) }
+        if before.nothing_done() {
+            return why;
+        }
+        let why = why.replacen(AS_IT_IS, "没有撤销。", 1);
+        let told = [before.words("撤销"), put_back_words(&before.back, "上次撤销")].concat();
+        format!("上次撤销停在半路，已经收拾好了。{told}{why}")
     };
     let p = place.clone();
     if !blocking(move || p.folder_there()).await? {
         return Err(said(format!("{AWAY}。{AS_IT_IS}")));
     }
+    if let Some(why) = not_its_own(state, &place, run).await.map_err(&said)? {
+        return Err(said(why));
+    }
     let id = new_id(UNDO);
+    // With the new id nothing leads to the last try any more.
+    also(&mut record, &before);
     record["undo"] = json!({ "id": id, "state": "writing", "at": util::now_ms() });
-    store(&state.db, &run_id, &record).await.map_err(|why| format!("没法先记下这次撤销：{why}。{AS_IT_IS}"))?;
+    store(&state.db, &run_id, &record).await.map_err(|why| said(format!("没法先记下这次撤销：{why}。{AS_IT_IS}")))?;
     let (p, of, at) = (place.clone(), record_id.clone(), id.clone());
     let (kept, mut theirs) = match blocking(move || put_back(&p, &of, &at)).await? {
         Took::Back(kept, theirs) => (kept, theirs),
@@ -269,9 +409,7 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
             }
             if !place.journal().join(&id).exists() {
                 record["undo"] = Value::Null;
-                let mut left = before.clone();
-                left.add(place.theirs(&id));
-                also(&mut record, &left);
+                also(&mut record, &place.theirs(&id));
                 let _ = store(&state.db, &run_id, &record).await;
             }
             return Err(said(why));
@@ -285,16 +423,16 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
     let restored = backs(&place, &record_id, &id).len();
     if restored == 0 && !kept.is_empty() {
         record["undo"] = Value::Null;
-        let mut left = before.clone();
-        left.add(theirs.clone());
-        also(&mut record, &left);
+        also(&mut record, &theirs);
         let _ = store(&state.db, &run_id, &record).await;
         let all = names(kept.iter().map(String::as_str));
         return Err(said(format!("这次写回的文件你后来都改过：{all}。{}", not_undone(&theirs))));
     }
-    record_in_copy(&place, &record_id, &id).await;
-    theirs.rescued.extend(before.rescued.iter().cloned());
-    record["undo"] = done(&id, &kept, restored, false, &theirs);
+    let recorded = record_in_copy(&place, &record_id, &id).await;
+    // What the last try did is told too, but for the files that this one wrote.
+    before.written_over(&theirs);
+    theirs.add(before);
+    record["undo"] = with_copy(done(&id, &kept, restored, false, &theirs), recorded);
     store(&state.db, &run_id, &record).await?;
     logging::info(
         "LOCAL",
@@ -319,29 +457,33 @@ pub async fn record_after_restart(state: &Shared, run: &Value) -> Result<(), Str
     let place = Place::new(&state.data_dir, hold.project())?;
     let mut record = run["writeBack"].clone();
     let (of, id) = (text(&record, "id").to_string(), text(&record["undo"], "id").to_string());
-    // A run of today works from where the copy is now; the next sync brings the same content in.
-    if hold.free(state, "撤销").await.is_ok() {
-        record_in_copy(&place, &of, &id).await;
-    }
+    // A run of today works from where the copy is now: then the commit waits for the next sync.
+    let recorded = hold.free(state, "撤销").await.is_ok() && record_in_copy(&place, &of, &id).await;
+    let mut untold = false;
     if let Some(undo) = record["undo"].as_object_mut() {
-        undo.remove("copyBehind");
+        untold = undo.remove(UNTOLD).is_some();
+        if recorded {
+            undo.remove(COPY_BEHIND);
+        }
     }
     store(&state.db, text(run, "runId"), &record).await?;
-    tell(state, run, &record).await;
+    if untold {
+        tell(state, run, &record).await;
+    }
     Ok(())
 }
 
 /// What became of an undo that stopped in the middle. At a `start` the copy follows once everything is
-/// up; at any other time the sync that comes next brings the same content in. With what to say of it.
+/// up; at any other time before the next sync. With what to say of it.
 pub(super) fn after(place: &Place, record_id: &str, undo: &Value, fate: Option<&Fate>, start: bool) -> (Value, String) {
     let id = text(undo, "id");
     let open = |message: String| json!({ "id": id, "state": "writing", "message": message });
     let now = match fate {
         Some(Fate::Forward(theirs)) => {
-            let mut now = done(id, &left_alone(place, record_id, id), backs(place, record_id, id).len(), true, theirs);
+            let mut now = with_copy(done(id, &left_alone(place, record_id, id), backs(place, record_id, id).len(), true, theirs), false);
             if start {
                 // For `recovery_ops::reconcile`.
-                now["copyBehind"] = json!(true);
+                now[UNTOLD] = json!(true);
             }
             now
         }

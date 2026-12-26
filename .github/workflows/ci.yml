@@ -131,6 +131,8 @@ jobs:
           - os: windows-2025
             shard: local
           - os: windows-2025
+            shard: local-states
+          - os: windows-2025
             shard: local-runs
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

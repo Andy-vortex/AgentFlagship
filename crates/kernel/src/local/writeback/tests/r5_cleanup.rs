@@ -235,6 +235,7 @@ fn r5_a_refusal_with_a_failed_cleanup_says_why() {
     let req = mk_req("r5x_h", &root, vec![mk_modify("a.txt", h0, s0, n0)]);
     let hooks = TestHooks {
         no_hard_links_for: Some(Arc::new(|_: &str| true)),
+        rename: TestRename::Unsupported,
         fail_cleanup_stage: Some(Arc::new(|_: &Path| Some(io::Error::other("cleanup failed")))),
         ..Default::default()
     };

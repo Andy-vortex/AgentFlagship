@@ -182,12 +182,11 @@ impl Tree {
     /// Lists the child's live subtree and remembers it. Only useful while the child runs: once it
     /// exited its children belong to someone else and cannot be told from strangers.
     pub fn remember_descendants(&self) {
-        let claim = contain::posix::Claim { subtree: Some(self.pinned.pid()), skip: vec![contain::posix::own_pid()], ..Default::default() };
-        if let Ok((found, _)) = contain::posix::members(&claim) {
+        if let Ok(found) = contain::posix::live_descendants(self.pinned.pid()) {
             let mut known = self.known();
-            for member in found {
-                if !known.contains(&member.id) {
-                    known.push(member.id);
+            for id in found {
+                if !known.contains(&id) {
+                    known.push(id);
                 }
             }
         }
@@ -251,9 +250,10 @@ impl Tree {
         self.send(contain::posix::Signal::Term)
     }
 
-    /// Fallback kill when the Unix pipe shim's control link is broken or unreachable: kills the
-    /// pinned process group and every live member claimed by the shim's token (matching
-    /// `Contained::kill_tree` in `containment.rs`, design 2.2.1).
+    /// Fallback kill when the Unix pipe shim's control link is broken or unreachable (matching
+    /// `Contained::kill_tree` in `containment.rs`, design 2.2.1). First the pinned process group as a whole, the
+    /// parent with its children and in no order; then whoever is still found by the group or the shim's token,
+    /// and only those go children before parents.
     fn kill_shim_fallback(&self, shim: &PipeShim) {
         let _ = self.pinned.signal_group(contain::posix::Signal::Kill);
         let me = contain::posix::own_pid();
@@ -270,10 +270,8 @@ impl Tree {
             uid: Some(contain::posix::own_uid()),
             skip: vec![me],
         };
-        if let Ok((members, _)) = contain::posix::members(&claim) {
-            let ids: Vec<_> = members.iter().map(|m| m.id).collect();
-            contain::posix::signal_all(&ids, contain::posix::Signal::Kill);
-        }
+        // The record of descent (macOS) went with the shim; the tree stays unconfirmed ([`Tree::is_empty`]).
+        let _ = contain::posix::kill_without_descent(&claim);
     }
 
     /// The forced step: `SIGKILL` to the group and to every remembered descendant (or `KillTree`

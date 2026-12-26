@@ -6,6 +6,7 @@ import {
   DockedWorkspacePanel,
   FloatingWorkspaceWindow,
 } from './components/FloatingWorkspaceWindow';
+import { useAppShortcuts } from './components/appShortcuts.ts';
 import { GroupChat } from './components/GroupChat';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { Dialog } from './components/Dialog';
@@ -14,6 +15,7 @@ import { UndoDeleteToast } from './components/UndoDeleteToast';
 import { deferredPanel } from './components/DeferredPanel';
 import { LeftRail } from './components/LeftRail';
 import { hasOpenDialog } from './components/dialogLogic.ts';
+import { isNewPress } from './components/heldKeys.ts';
 import { separatorWidthForKey, type SeparatorRange } from './components/separatorKeys.ts';
 import { MemberProfileHost } from './components/world/MemberProfilePanel';
 import { PayrollToasts } from './components/world/PayrollToasts';
@@ -22,7 +24,6 @@ import { TopBar } from './components/TopBar';
 import { useOfficeStore } from './store/useOfficeStore';
 import {
   initDesktopEnvironment,
-  isElectronDesktop,
   pickWorkspaceDirectory,
 } from './utils/desktop';
 import {
@@ -58,6 +59,13 @@ const MIN_CENTER_CHAT_WIDTH = 560;
 /** The docked inspector's width limits (the store clamps to the same range) and the width Enter restores. */
 const INSPECTOR_RESIZE: SeparatorRange = { min: 360, max: 620, reset: 460, panel: 'right' };
 
+/** The desktop's folder picker, then the same check as everywhere a folder is picked. */
+const openWorkspace = async () => {
+  const dir = await pickWorkspaceDirectory();
+  if (!dir) return;
+  await useLocalFolders.getState().pick(dir);
+};
+
 export const App: React.FC = () => {
   const activeId = useOfficeStore(s => s.activeSession?.id);
   const bootstrapped = useOfficeStore((s) => s.bootstrapped);
@@ -76,11 +84,6 @@ export const App: React.FC = () => {
   const setInspectorOpen = useOfficeStore((s) => s.setInspectorOpen);
   const setInspectorWidthPx = useOfficeStore((s) => s.setInspectorWidthPx);
   const setLeftRailExpanded = useOfficeStore((s) => s.setLeftRailExpanded);
-  const toggleCommandPalette = useOfficeStore((s) => s.toggleCommandPalette);
-  const toggleLeftRail = useOfficeStore((s) => s.toggleLeftRail);
-  const toggleInspector = useOfficeStore((s) => s.toggleInspector);
-  const openSettings = useOfficeStore((s) => s.openSettings);
-  const createSession = useOfficeStore((s) => s.createSession);
 
   // The small world's data: loaded here once for the whole app (main.tsx mounts App only after the
   // kernel session is set) and fetched again after a WebSocket reconnect. The only place that calls
@@ -119,36 +122,7 @@ export const App: React.FC = () => {
     initDesktopEnvironment();
   }, []);
 
-  useEffect(() => {
-    const unsubscribe = window.agentOfficeDesktop?.onMenuAction?.((action) => {
-      if (action === 'new-session') {
-        void createSession();
-      } else if (action === 'open-workspace') {
-        void (async () => {
-          const dir = await pickWorkspaceDirectory();
-          if (!dir) return;
-          await useLocalFolders.getState().pick(dir);
-        })();
-      } else if (action === 'open-settings') {
-        openSettings('cli');
-      } else if (action === 'toggle-sidebar') {
-        toggleLeftRail();
-      } else if (action === 'toggle-inspector') {
-        toggleInspector();
-      } else if (action === 'command-palette') {
-        toggleCommandPalette();
-      }
-    });
-    return () => {
-      unsubscribe?.();
-    };
-  }, [
-    createSession,
-    openSettings,
-    toggleCommandPalette,
-    toggleInspector,
-    toggleLeftRail,
-  ]);
+  useAppShortcuts(() => void openWorkspace());
 
   useEffect(() => {
     void bootstrap();
@@ -198,42 +172,10 @@ export const App: React.FC = () => {
     return () => media.removeEventListener('change', onChange);
   }, [syncSystemTheme]);
 
-  // 全局 IDE 快捷键：⌘K 指令面板、⌘B 左侧栏、⌘J 右侧监视栏、⌘, 设置、⌘⇧N (或桌面端 ⌘N) 新建会话、Esc 收起浮层
+  // Esc 收起浮层，按一下收一层；其余全局快捷键在 components/appShortcuts.ts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
-      const mod = e.metaKey || e.ctrlKey;
-      const keyLower = e.key.toLowerCase();
-
-      if (mod && !e.altKey) {
-        if (keyLower === 'k') {
-          e.preventDefault();
-          toggleCommandPalette();
-          return;
-        }
-        if (keyLower === 'b' && !e.shiftKey) {
-          e.preventDefault();
-          toggleLeftRail();
-          return;
-        }
-        if (keyLower === 'j' && !e.shiftKey) {
-          e.preventDefault();
-          toggleInspector();
-          return;
-        }
-        if (e.key === ',') {
-          e.preventDefault();
-          openSettings('cli');
-          return;
-        }
-        if (keyLower === 'n' && (e.shiftKey || isElectronDesktop())) {
-          e.preventDefault();
-          void createSession();
-          return;
-        }
-      }
-
-      if (e.key !== 'Escape') return;
+      if (e.isComposing || e.key !== 'Escape' || !isNewPress(e)) return;
       // A card or panel that closes itself on Escape (3D office) keeps the workspace open.
       if (e.target instanceof Element && e.target.closest('[data-handles-escape]')) return;
       // A dialog or drawer is open (command palette, settings, history, attachment preview): Escape is
@@ -253,15 +195,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [
-    closeStageFloat,
-    createSession,
-    openSettings,
-    setInspectorOpen,
-    toggleCommandPalette,
-    toggleInspector,
-    toggleLeftRail,
-  ]);
+  }, [closeStageFloat, setInspectorOpen]);
 
   // 左右拖拽调整右侧停靠监视栏宽度
   const handleStartResizeInspector = (e: React.PointerEvent<HTMLDivElement>) => {

@@ -364,6 +364,8 @@ export function purchaseFailure(
       hint: '刚才没收到本地服务明确的回答，正在重新读取办公室和账本；账本里一出现这一笔，就说明买成了，这里会马上告诉你。',
       raw: why.raw,
       known: why.known,
+      report: why.report,
+      unsure: true,
       detail: '点「再试一次」会沿用这一笔请求，不会重复扣钱。',
       refreshCatalog: false,
     };

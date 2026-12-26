@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::batch_review::{Outcome, review_candidate};
 use super::delivery::{self, Reason};
-use super::managed::{Run, RunRef, emit, get_thread, persist, persist_logged, update_thread};
+use super::managed::{Run, RunRef, emit, get_thread, persist_logged, update_thread};
 use super::stopping;
 use super::text::js_head;
 use crate::error::ApiResult;
@@ -212,10 +212,6 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         && failed
             .iter()
             .all(|t| exits.contains(t) || (downstream.contains(t) && !attempts.iter().any(|a| a["threadId"].as_str() == run.thread_of(t))));
-    let candidate_label = match &candidate {
-        Some(c) if changed => format!("候选分支：`{}`（`{}`）。", c.candidate_branch, &sha[..12.min(sha.len())]),
-        _ => String::new(),
-    };
     persist_logged(state, &run, "REVIEWING").await;
     let outcome: Result<Outcome, String> = if run.cancelled || run.aborted() {
         Ok(Outcome::Done { phase: "INTERRUPTED", result: CANCELLED.into(), reviewed: false, keep: changed })
@@ -298,13 +294,32 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             (phase, result, reviewed, keep) = ("INTERRUPTED", CANCELLED.into(), false, changed);
         }
     }
+    report(state, &mut run, &threads, &sha, relay, Ended { phase, result, reviewed, keep }).await;
+}
+
+/// What the review of a run came to. `keep`: its candidate branch stays.
+pub(super) struct Ended {
+    pub phase: &'static str,
+    pub result: String,
+    pub reviewed: bool,
+    pub keep: bool,
+}
+
+/// The last part of `finishManagedRun`: stores the end of the run with its message, and puts the candidate away.
+pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha: &str, relay: bool, ended: Ended) {
+    let Ended { phase, mut result, reviewed, keep } = ended;
+    let candidate = run.integration.clone();
+    let candidate_label = match &candidate {
+        Some(c) if sha != c.original_head => format!("候选分支：`{}`（`{}`）。", c.candidate_branch, &sha[..12.min(sha.len())]),
+        _ => String::new(),
+    };
     // The branch lives in the internal copy, where the user has no business.
     let local = run.evidence.get("targetKind") == Some(&json!(crate::local::work::LOCAL_FOLDER));
     if !candidate_label.is_empty() && keep && !local {
         result.push_str(&format!("\n\n{candidate_label}"));
     }
     let mut receipt_lines = Vec::new();
-    for t in &threads {
+    for t in threads {
         receipt_lines.push(format!("- {} · {}：{}", s(t, "title"), s(t, "agentName"), get_line(state, t).await));
     }
     if !receipt_lines.is_empty() {
@@ -329,46 +344,32 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     if !success {
         run.evidence.insert("settled".into(), json!(true));
     }
-    let (sid, first, rid) = (run.session_id.clone(), run.thread_ids.first().cloned(), run.run_id.clone());
-    let mut snapshot = run.snapshot(phase, Some(&result));
-    let content = result.clone();
-    // Commit EXECUTION_FEEDBACK and the terminal run phase in one transaction before closing the
-    // candidate work tree, so no observer can see a terminal phase before its feedback message
-    // exists, and a crash during work-tree cleanup still preserves the merged/terminal outcome.
-    // Non-success terminal phases carry `settled: true` in this same transaction so no observer
-    // can see the terminal phase or `MESSAGE_ADDED` while `settled` is false or before the final
-    // revision is persisted.
-    let saved = state
-        .db
-        .call(move |conn| {
-            let tx = conn.transaction()?;
-            if repo::get_session(&tx, &sid)?.is_none() {
-                return Ok(None);
-            }
-            let message = add_linked(&tx, &sid, (&sender, &supervisor_name), "EXECUTION_FEEDBACK", &content, first.as_deref())?;
-            snapshot["feedbackId"] = message["id"].clone();
-            let run_saved = super::runs::save_run(&tx, &rid, &snapshot)?;
-            tx.commit()?;
-            Ok(Some((message, super::runs::truthy(&run_saved["planId"]))))
-        })
-        .await;
-    let (mut message, planned) = match saved {
-        Ok(Some((message, planned))) => {
-            run.feedback_emitted = true;
-            release(state, &run.run_id);
-            run.evidence.insert("feedbackId".into(), message["id"].clone());
-            (message, planned)
-        }
+    // From the next lines on the user may click on the undo: it waits until the run is given back.
+    let turn = if local { Some(state.orchestrator.registry().wrap_ups.turn(&run.run_id).await) } else { None };
+    // The EXECUTION_FEEDBACK and the terminal run phase go into one transaction before the candidate work
+    // tree is closed, so no observer can see a terminal phase before its feedback message exists, and a
+    // crash during work-tree cleanup still preserves the merged/terminal outcome. Non-success terminal
+    // phases carry `settled: true` in this same transaction so no observer can see the terminal phase or
+    // `MESSAGE_ADDED` while `settled` is false or before the final revision is persisted.
+    // The verdict was paid for: it is in a file before the database is asked, and waits there for one
+    // that is busy.
+    let Some((mut message, planned)) = super::late::keep(state, run, phase, &result, (&sender, &supervisor_name)).await else {
         // Nothing works for this run any more, whatever could be stored: it must not count as working
         // until the next start.
-        Ok(None) => return release(state, &run.run_id),
-        Err(e) => {
-            logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
-            return release(state, &run.run_id);
-        }
+        run.feedback_emitted = true;
+        return release(state, &run.run_id);
     };
+    run.feedback_emitted = true;
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Stored).await;
+    release(state, &run.run_id);
+    run.evidence.insert("feedbackId".into(), message["id"].clone());
+    // Others change the stored run from now on (an undo, a click in the recovery list): what follows
+    // changes its own fields of what is stored then, and never puts back what is in memory here.
+    drop(turn);
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::PutAway).await;
     let resumed = run.evidence.get("resumed") == Some(&json!(true));
-    let local = run.evidence.get("targetKind") == Some(&json!(crate::local::work::LOCAL_FOLDER));
     if let Some(c) = &candidate
         && !(relay && phase == "INTERRUPTED" && !run.cancelled)
         && !retain_for_checks(phase, &run.evidence, planned)
@@ -381,7 +382,7 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         let mid = message["id"].as_str().map(str::to_string);
         let updated_content = result.clone();
         let rid = run.run_id.clone();
-        let updated_snapshot = (!success).then(|| run.snapshot(phase, Some(&result)));
+        let feedback = run.evidence["feedbackId"].clone();
         match state
             .db
             .call(move |conn| {
@@ -390,12 +391,12 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
                     Some(mid) => super::store::update_message(
                         &tx,
                         &mid,
-                        super::store::MessagePatch { content: Some(updated_content), ..Default::default() },
+                        super::store::MessagePatch { content: Some(updated_content.clone()), ..Default::default() },
                     )?,
                     None => None,
                 };
-                if let Some(snap) = updated_snapshot {
-                    super::runs::save_run(&tx, &rid, &snap)?;
+                if !success {
+                    super::runs::amend(&tx, &rid, phase, &feedback, |run| run["summary"] = json!(updated_content))?;
                 }
                 tx.commit()?;
                 Ok(updated)
@@ -412,10 +413,19 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     recompute(state, &session, Some((&run_id, success))).await;
     if success {
         if !run.aborted() {
-            super::stages::offer_next(state, &session, &run_id, &sha).await;
+            super::stages::offer_next(state, &session, &run_id, sha).await;
         }
         run.evidence.insert("settled".into(), json!(true));
-        if let Err(e) = persist(state, &run, phase, Some(&result)).await {
+        let (rid, feedback) = (run.run_id.clone(), run.evidence["feedbackId"].clone());
+        let settled = state.db.call(move |conn| {
+            let tx = conn.transaction()?;
+            super::runs::amend(&tx, &rid, phase, &feedback, |run| {
+                run["settled"] = json!(true);
+                run["summary"] = json!(result);
+            })?;
+            Ok(tx.commit()?)
+        });
+        if let Err(e) = settled.await {
             logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
         }
     }
