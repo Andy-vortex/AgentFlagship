@@ -65,6 +65,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         held = dict(on=False, kept=[], ids=set())
 
         sockets = []
+        # What the kernel told the page about its folders, in order.
+        told = []
 
         def socket_route(ws):
             sockets.append(ws)
@@ -72,6 +74,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
             def on_message(text):
                 event = json.loads(text) if isinstance(text, str) and '"LOCAL_PROJECT_UPDATED"' in text else None
+                if event:
+                    told.append(event)
                 if event and held['on'] and (event['id'] in held['ids'] or not (event['project'] or {}).get('progress')):
                     held['ids'].add(event['id'])
                     held['kept'].append((ws, text))
@@ -92,6 +96,19 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         writes = []
         page.on('request', lambda r: writes.append(f'{r.method} {r.url}') if r.method != 'GET' and '/api/local-projects' in r.url else None)
         page.add_init_script("window.__clicks = []; addEventListener('click', e => window.__clicks.push(e.target.textContent), true);")
+        # The page's own record, in order: each request about a folder and its answer, and each step the panel went to.
+        page.add_init_script("""(() => {
+          const log = window.__log = [], ask = window.fetch;
+          window.fetch = async (url, how) => {
+            const what = `${how?.method ?? 'GET'} ${url}`, ours = String(url).startsWith('/api/local-projects/');
+            if (ours) log.push(what);
+            const answer = await ask(url, how);
+            if (ours) log.push(`${answer.status} ${what}`);
+            return answer;
+          };
+          new MutationObserver(all => { for (const m of all) if (m.target.dataset.testid === 'local-folder-body') log.push('step ' + m.target.dataset.step); })
+            .observe(document, { subtree: true, attributes: true, attributeFilter: ['data-step'] });
+        })();""")
         page.goto(url, wait_until='domcontentloaded')
         connect(page, tmp)
         dialog = page.get_by_test_id('local-folder-dialog')
@@ -180,6 +197,36 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 page.wait_for_timeout(100)
             raise AssertionError(f'the kernel is still importing: {listed_now}')
 
+        def reads_again(path):
+            """From its report, the folder is read again and the panel is back at the report. The proof is in the records:
+            how long the reading shows is up to the kernel, and with a few small files it can be over between two looks."""
+            step('report')
+            here = next(p['id'] for p in page.kernel_get(url + 'api/local-projects').json()['projects'] if p['path'] == str(path))
+            own = '/api/local-projects/' + here
+            scanned = lambda: page.kernel_get(url + own[1:]).json()['report']['scannedAt']
+            before_it = scanned()
+            told.clear()
+            page.evaluate('window.__log.length = 0')
+            page.get_by_test_id('local-folder-refresh').click()
+            # The request leaves within the click itself: what is not in the record now was never sent.
+            log = page.evaluate('window.__log')
+            assert log.count(f'POST {own}/refresh') == 1, f'the click did not ask for one reading: {log}'
+            # Told of the end, the page goes to its next step and asks for the new report in one go. The limit only guards against a hang.
+            for _ in range(600):
+                news = [e['project'] for e in told if e['id'] == here]
+                log = page.evaluate('window.__log')
+                if news and not news[-1]['progress'] and f'GET {own}' in log:
+                    break
+                page.wait_for_timeout(100)
+            assert news and news[0]['progress'], f'the kernel told of no reading: {news} {log}'
+            assert not news[-1]['progress'], f'the kernel never told that the reading ended: {news} {log}'
+            assert f'GET {own}' in log, f'told that the reading ended, the page did not ask for its report: {log}'
+            last = news[-1]
+            assert (last['status'], last['hasCopy'], last['problem'], last['ask']) == ('READY', True, None, None), f'the reading did not go through: {last}'
+            assert scanned() > before_it, 'the report is still the one from before the click'
+            steps = [x.removeprefix('step ') for x in log if x.startswith('step ')]
+            assert steps == ['running', 'report'], f'the panel went through {steps}, not through the reading and back to the report'
+
         def agree(button):
             """Clicks it; the hash that is sent is of the very text on the screen."""
             seen = '\n'.join([dialog.locator('h2').inner_text(), *body.locator('ul').first.locator('li').all_inner_texts()])
@@ -251,9 +298,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         agree('local-folder-answer')
         step('report')
         # The yes holds up to that size; one file more asks again.
-        page.get_by_test_id('local-folder-refresh').click()
-        step('running')
-        step('report')
+        reads_again(large)
         (large / '6.txt').write_bytes(b'6')
         before[large] = snapshot(large)
         page.get_by_test_id('local-folder-refresh').click()
