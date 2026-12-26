@@ -379,7 +379,7 @@ def check_held_forms(browser, start, out):
                 page.unroute('**/api/threads/*/intervene', answers.hear)
             # This member has failed and is gone. The kernel itself says so, and the page keeps the words.
             words('ok').press('Enter')
-            expect(tid('terminal-quick-inject-error')).to_contain_text('成员已经结束，这条没有送到')
+            expect(tid('terminal-quick-inject-error')).to_contain_text('成员当时已经结束，这条没有送到')
             expect(field).to_have_value('改一下')
             expect(field).to_be_focused()
             shots(page)('injection-ended')
@@ -488,7 +488,7 @@ def check_live_injection(browser, start, out):
             response = held[1].fetch()
             assert response.json()['code'] == 'THREAD_ENDED', response.text()
             held[1].fulfill(response=response)
-            expect(tid('error-banner-text')).to_have_text('这一次没有送（成员已经结束）；更早那次还不知道「丙丙丙」有没有送到')
+            expect(tid('error-banner-text')).to_have_text('这一次没有送（成员当时已经结束）；更早那次还不知道「丙丙丙」有没有送到')
             page.screenshot(path=str(out / 'live-injection-in-doubt.png'))
             assert echoed('丙丙丙') == 1
             page.unroute(path, keep_every_answer)
