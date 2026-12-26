@@ -82,6 +82,11 @@ pub(crate) async fn recompute(state: &Shared, session_id: &str, completed: Optio
                 return Ok((!newest).then_some(session));
             }
             let (progress, status) = at_rest(conn, &runs[at].1.thread_ids(), success)?;
+            // Stored with the end already: only told. Written again it would count as the last thing the user's
+            // projects saw, and move this one before what was touched while the candidate was put away.
+            if session["planStatus"] == status && session["progress"].as_f64() == Some(progress) {
+                return Ok(Some(session));
+            }
             super::store::set_status(conn, &sid, status, Some(progress))
         })
         .await;
@@ -91,7 +96,7 @@ pub(crate) async fn recompute(state: &Shared, session_id: &str, completed: Optio
 }
 
 /// The progress of a run that is not completed.
-fn progress_of(conn: &Connection, threads: &[String]) -> ApiResult<f64> {
+pub(super) fn progress_of(conn: &Connection, threads: &[String]) -> ApiResult<f64> {
     let (mut sum, mut n) = (0.0, 0.0);
     for id in threads {
         if let Some(t) = super::runs::get_thread(conn, id)? {
