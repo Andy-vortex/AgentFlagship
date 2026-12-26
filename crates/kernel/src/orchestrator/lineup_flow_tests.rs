@@ -560,6 +560,8 @@ impl World {
             self.between = Some(("codex", "o3"));
         }
         if kinds.contains(&"restart") {
+            // Nobody was started yet: with its card this run would not be gone on with, but the card would wait again.
+            self.without_card(round).await;
             self.restart().await;
         }
         drop(busy);
@@ -849,7 +851,7 @@ async fn going_on_counts_only_for_the_lists_that_were_shown() {
     let busy = w.registry().try_acquire("/elsewhere", "codex", 9, None).unwrap();
     w.approve(1, &mut Dice(1), 0).await;
     w.settled().await;
-    w.without_card().await;
+    w.without_card(1).await;
     w.restart().await;
     drop(busy);
     let click = async |w: &World, preview: &Value, shown: Option<&Value>, key: &str| {
@@ -1017,7 +1019,7 @@ async fn cut_off() -> World {
     assert!(w.approve(1, &mut Dice(1), 0).await);
     assert_eq!(w.agreed["a1"].iter().map(|e| e["agentId"].clone()).collect::<Vec<_>>(), ["codex", "claude"]);
     w.settled().await;
-    w.without_card().await;
+    w.without_card(1).await;
     w.restart().await;
     drop(busy);
     w
@@ -1107,13 +1109,14 @@ async fn nothing_is_agreed_to_and_nothing_waits_where_nobody_can_do_the_task() {
 }
 
 impl World {
-    /// Makes the run of round 1 one without a card, or of an earlier version. With one and nobody started, its card
+    /// Makes the run of round `round` one without a card, or of an earlier version. With one and nobody started, its card
     /// would wait again (`take_back`), and there would be nothing to go on with.
-    async fn without_card(&self) {
-        self.registry().run("run_p1").unwrap().0.lock().await.evidence.remove("cardBefore");
-        self.sql(
-            "UPDATE app_settings SET value_json = json_remove(value_json, '$.cardBefore') WHERE key = 'orchestration_run:run_p1';".into(),
-        )
+    async fn without_card(&self, round: usize) {
+        let run_id = format!("run_p{round}");
+        self.registry().run(&run_id).unwrap().0.lock().await.evidence.remove("cardBefore");
+        self.sql(format!(
+            "UPDATE app_settings SET value_json = json_remove(value_json, '$.cardBefore') WHERE key = 'orchestration_run:{run_id}';"
+        ))
         .await;
     }
 
