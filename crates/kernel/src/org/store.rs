@@ -52,8 +52,8 @@ pub struct Org {
 
 #[derive(Debug)]
 pub enum OrgError {
-    /// The content breaks a rule (400 `INVALID_ORG` with the field's path).
-    Invalid(Problem),
+    /// The content breaks rules (400 `INVALID_ORG` with the fields' paths); never empty.
+    Invalid(Vec<Problem>),
     /// Somebody else changed it since `revision` was read (409 `REVISION_CONFLICT`).
     RevisionConflict,
     /// Positions cannot be enforced now (409 `ORG_NOT_READY` with the findings).
@@ -164,7 +164,7 @@ pub fn replace(
     mut draft: Draft,
     allow: impl FnOnce(&Draft, &Draft) -> Result<(), OrgError>,
 ) -> Result<(Org, bool), OrgError> {
-    draft.check().map_err(OrgError::Invalid)?;
+    draft.check().map_err(|problem| OrgError::Invalid(vec![problem]))?;
     replace_with(conn, revision, |old| allow(old, &draft).map(|()| draft))
 }
 

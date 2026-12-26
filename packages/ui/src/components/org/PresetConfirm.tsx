@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import type { OrgPreset } from '@agent-office/shared';
-import { applyPreset, presetDrops, presetFits, presetLosses, presetPay, problemsOf, type OrgDraft } from './orgDraft.ts';
-import { NOTHING_ACCEPTED, PAY_TEXT, PRESET_WORDS, payCount, payDropped, payKept, withPay } from './orgPay.ts';
+import { applyPreset, presetDrops, presetLosses, presetPay, problemsOf, type OrgDraft } from './orgDraft.ts';
+import { plainRefusal } from './orgImport.ts';
+import { NOTHING_ACCEPTED, PAY_TEXT, PRESET_WORDS, payCount, payDropped, payKept, presetClashes, withPay } from './orgPay.ts';
 import { presetWarning } from './orgText.ts';
 import { PaySection } from './PaySection';
+import { Refused } from './Refused';
 
 const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -26,7 +28,7 @@ export const PresetConfirm: React.FC<{
   const drops = invalid ? [] : presetDrops(draft);
   const losses = presetLosses(draft, preset, accepted);
   const kept = next.positions.filter((p) => !preset.document.positions.some((x) => x.id === p.id));
-  const problem = invalid ? PAY_TEXT.presetInvalid : presetFits(next) ? null : PAY_TEXT.presetBlocked;
+  const problems = invalid ? [PAY_TEXT.presetInvalid] : presetClashes(next, preset.document.positions, nameOf);
   return (
     <div role="group" aria-label={`换成「${preset.name}」模板`} data-testid="org-preset-confirm" className="mt-2 p-3 rounded-lg border border-amber-500/60 bg-amber-500/10 space-y-2">
       <p role="alert" className="text-ao-body text-ao-primary">{presetWarning(preset.name, losses.members.map(nameOf), losses.departments, enforced)}</p>
@@ -41,9 +43,11 @@ export const PresetConfirm: React.FC<{
           <p data-testid="org-preset-pay-count" className="text-ao-body text-ao-primary">{payCount(pay, accepted)}</p>
         </>
       )}
-      {problem && <p role="alert" data-testid="org-preset-problem" className="text-ao-body text-red-600 dark:text-red-400">{problem}</p>}
+      {problems.length > 0 && (
+        <Refused refusal={problems.length === 1 ? plainRefusal(problems[0]) : { text: '按现在的勾选不能换，原因都在下面：', items: problems }} testId="org-preset-problem" />
+      )}
       <div className="flex gap-2">
-        <button type="button" data-testid="org-preset-yes" disabled={problem !== null} onClick={() => onTake(next)} className={button}>换成它</button>
+        <button type="button" data-testid="org-preset-yes" disabled={problems.length > 0} onClick={() => onTake(next)} className={button}>换成它</button>
         <button type="button" data-testid="org-preset-no" onClick={onClose} className={button}>先不换</button>
       </div>
     </div>
