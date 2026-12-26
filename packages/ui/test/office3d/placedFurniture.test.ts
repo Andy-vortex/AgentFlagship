@@ -4,10 +4,13 @@ import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
+import { blockedCells, placementAt } from '../../src/office3d/logic/furnitureGrid.ts';
 import { isMadeModel } from '../../src/office3d/logic/furniture.ts';
+import { createOfficePlanner } from '../../src/office3d/logic/officePlan.ts';
+import { FULL_WITHIN } from '../../src/office3d/scene/farFurniture.ts';
 import { bakeModel, bulbParts, chairParts, mugParts, placeMatrix, type Part, type PieceView } from '../../src/office3d/scene/instancing.ts';
 import { madeScene } from '../../src/office3d/scene/madeFurniture.ts';
-import { mergePieces, quarterOf } from '../../src/office3d/scene/placedFurniture.ts';
+import { farViewOf, mergePieces, quarterBatch, SQUARE, squareOf } from '../../src/office3d/scene/placedFurniture.ts';
 import { roundedBox } from '../../src/office3d/scene/wingParts.ts';
 
 const triangles = (g: THREE.BufferGeometry) => (g.index?.count ?? g.getAttribute('position').count) / 3;
@@ -29,21 +32,21 @@ async function baked(model: string): Promise<THREE.BufferGeometry> {
   return bakeModel(scene, new THREE.Vector3(-middle.x, -box.min.y, -middle.z));
 }
 
-test('P1: every kind of furniture at once is at most four meshes, one per quarter, with every piece whole and in its place', async () => {
+test('P1: every kind of furniture at once is one mesh per square of the floor, with every piece whole and in its place', async () => {
   const kinds = [...new Set(Object.values(FURNITURE_BY_ASSET_KEY))];
   assert.ok(kinds.length >= 65, String(kinds.length));
   const models = new Map<string, THREE.BufferGeometry>();
   for (const k of kinds) models.set(k, await baked(k));
   const pieces: PieceView[] = kinds.map((model, i) => ({ id: 'p' + i, model, at: { x: (i % 6) * 1.5 - 4, y: i % 5 ? 0 : 0.4, z: Math.floor(i / 6) * 1.5 - 3.5, rotationY: i * 90 }, scale: i % 3 ? 1 : 0.8 }));
   const meshes = mergePieces(pieces, models);
-  assert.equal(meshes.length, 4);
   assert.equal(meshes.reduce((n, g) => n + triangles(g), 0), kinds.reduce((n, k) => n + triangles(models.get(k)!), 0));
-  const quarters = new Map<number, PieceView[]>();
-  for (const p of pieces) quarters.set(quarterOf(p.at), [...(quarters.get(quarterOf(p.at)) ?? []), p]);
-  [...quarters.keys()].sort().forEach((q, i) => {
+  const squares = new Map<string, PieceView[]>();
+  for (const p of pieces) squares.set(squareOf(p.at), [...(squares.get(squareOf(p.at)) ?? []), p]);
+  assert.equal(meshes.length, squares.size);
+  [...squares.keys()].forEach((q, i) => {
     const want = new THREE.Box3();
     let from = 0;
-    for (const p of quarters.get(q)!) {
+    for (const p of squares.get(q)!) {
       const alone = models.get(p.model)!.clone().applyMatrix4(placeMatrix(p.at.x, p.at.y, p.at.z, (p.at.rotationY * Math.PI) / 180, p.scale));
       alone.computeBoundingBox();
       want.union(alone.boundingBox!);
@@ -54,6 +57,52 @@ test('P1: every kind of furniture at once is at most four meshes, one per quarte
     assert.ok(meshes[i].boundingSphere!.containsPoint(want.getCenter(new THREE.Vector3())));
     assert.ok(meshes[i].getAttribute('color') && meshes[i].getAttribute('normal'));
   });
+});
+
+test('P5: a square is as wide as it says, everywhere on the floor, also left of and behind the middle', () => {
+  for (const x of [-2 * SQUARE, -SQUARE, 0, SQUARE]) for (const z of [-SQUARE, 0]) {
+    const [first, last] = [{ x, z }, { x: x + SQUARE * 0.99, z: z + SQUARE * 0.99 }];
+    assert.equal(squareOf(first), squareOf(last));
+    assert.notEqual(squareOf(first), squareOf({ x: x + SQUARE, z }));
+    assert.notEqual(squareOf(first), squareOf({ x, z: z + SQUARE }));
+  }
+  assert.equal(squareOf({ x: -0, z: -0 }), squareOf({ x: 0, z: 0 }));
+});
+
+test('P6: the camera close to one piece has its square drawn in full and the rest of that half of the room not', async () => {
+  const model = '/models/furniture/trashcan.glb';
+  const models = new Map([[model, await baked(model)]]);
+  // Four squares in a row on one side of the middle: one mesh of quarters would draw all of them in full.
+  const pieces: PieceView[] = [0, 1, 2, 3].map(i => ({ id: 'p' + i, model, at: { x: (i + 0.5) * SQUARE, y: 0, z: 1, rotationY: 0 }, scale: 1 }));
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(pieces[0].at.x, 1, 1);
+  camera.updateMatrixWorld();
+  const meshes = mergePieces(pieces, models);
+  assert.equal(meshes.length, 4);
+  const inFull = meshes.map(merged => {
+    const simple = farViewOf(merged).index.length;
+    const batch = quarterBatch(merged);
+    const [mesh] = batch.meshes;
+    (mesh.onBeforeRender as unknown as (...a: unknown[]) => void)(null, null, camera, mesh.geometry, mesh.material, null);
+    const full = mesh.geometry.drawRange.start === simple;
+    batch.dispose();
+    return full;
+  });
+  assert.deepEqual(inFull, pieces.map(p => Math.hypot(p.at.x - pieces[0].at.x, 1) < FULL_WITHIN));
+  assert.ok(inFull[0] && !inFull[3]);
+});
+
+test('P7: the fullest room, pieces on every spot of the floor, is few enough meshes for the draw calls there are', () => {
+  // 96 draw calls in the picture and 39 for the shadow with one mesh per quarter, of 160 and 100 (scripts/office3d-budget.json).
+  for (const level of [0, 1, 2, 3, 4, 5, 6] as const) {
+    const { plan } = createOfficePlanner<{ id: string }>(() => 'desks')({ level, facilities: new Set() }, [], new Map());
+    const blocked = blockedCells(plan);
+    const keys = new Set<string>();
+    for (let row = 0; row < plan.gridRows; row++) for (let col = 0; col < plan.gridCols; col++) {
+      if (!blocked[row * plan.gridCols + col]) keys.add(squareOf(placementAt(plan, { ownedId: 'x', col, row, turns: 0 }, { w: 1, d: 1 })));
+    }
+    assert.ok(keys.size >= 4 && keys.size <= 32, `level ${level}: ${keys.size}`);
+  }
 });
 
 test('P2: a model that is not loaded is left out, and an empty room has no mesh', async () => {
