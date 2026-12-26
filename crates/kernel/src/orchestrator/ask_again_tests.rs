@@ -20,8 +20,9 @@ use crate::local::work::{self, Hold};
 use crate::local::writeback::{CrashPoint, TestHooks};
 use crate::org;
 
-/// Only against a test that hangs; it says nothing about how fast anything is.
-pub(crate) const HANG_GUARD: Duration = Duration::from_secs(60);
+/// Only against a test that hangs; it says nothing about how fast anything is. A whole review, with its checks
+/// in processes of their own, may come before what is waited for.
+pub(crate) const HANG_GUARD: Duration = Duration::from_secs(180);
 
 /// Returns once somebody stands in line for the project that is `held`.
 pub(crate) async fn in_line(held: &Hold) {
