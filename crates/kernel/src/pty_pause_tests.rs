@@ -462,7 +462,8 @@ async fn a_member_of_whom_a_part_stands_is_ended_without_letting_it_go_on() {
 #[tokio::test]
 async fn a_stop_during_a_pause_that_is_done_in_part_does_not_ask_first() {
     let shared: Arc<std::sync::OnceLock<PtyManager>> = Arc::default();
-    let stopping: Arc<Mutex<Option<tokio::task::JoinHandle<Option<Arc<PtyExit>>>>>> = Arc::default();
+    type Stopping = tokio::task::JoinHandle<Option<Arc<PtyExit>>>;
+    let stopping: Arc<Mutex<Option<Stopping>>> = Arc::default();
     let (at, stop, runtime) = (shared.clone(), stopping.clone(), tokio::runtime::Handle::current());
     let hook = Arc::new(move |pause: bool| {
         assert!(pause);
