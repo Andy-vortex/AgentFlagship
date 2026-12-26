@@ -22,6 +22,7 @@ const workflow = readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'),
 
 // One test of every claimed prefix, and one integration test.
 const NAMES = [...SHARDS.flatMap(s => s.owns.map(p => p + (p.endsWith('_') ? 'x_tests::' : 'tests::') + 'works')), 'full_cycle'];
+const CRASH = ['accept_matrix', 'r3_io_matrix', 'undo_and_matrix'].map(m => `local::writeback::tests::${m}::`);
 /** A copy of SHARDS in which the shard `name` is changed. */
 const changed = (name, change) => SHARDS.map(s => (s.name === name ? { ...s, ...change(s) } : s));
 
@@ -61,7 +62,7 @@ test('every top-level module of the kernel is in exactly one shard', () => {
   const main = readFileSync(path.join(root, 'crates', 'kernel', 'src', 'main.rs'), 'utf8');
   const modules = [...main.matchAll(/^(?:pub(?:\(crate\))? )?mod (\w+)(?:;| \{)/gm)].map(m => m[1] + '::tests::works');
   assert.ok(modules.includes('local::tests::works') && modules.includes('tests::tests::works'));
-  const runs = ['orchestrator::local_x_tests::works', 'local::small_model_tests::works', 'full_cycle'];
+  const runs = ['orchestrator::local_x_tests::works', 'local::small_model_tests::works', ...CRASH.map(p => p + 'works'), 'full_cycle'];
   assert.deepEqual(shardProblems([...modules, ...runs]), []);
 });
 
@@ -77,8 +78,9 @@ test('a shard without tests, and a table without exactly one rest, are refused',
 });
 
 test('filters are read as libtest reads them', () => {
-  assert.deepEqual(shardFilters(SHARDS[0]), ['--skip', 'local::', '--skip', 'local::small_model_tests::', '--skip', 'orchestrator::local_']);
-  assert.deepEqual(shardFilters(SHARDS[1]), ['local::', '--skip', 'local::small_model_tests::']);
+  assert.deepEqual(shardFilters(SHARDS[0]), ['--skip', 'local::', ...CRASH.flatMap(p => ['--skip', p]), '--skip', 'local::small_model_tests::', '--skip', 'orchestrator::local_']);
+  assert.deepEqual(shardFilters(SHARDS[1]), ['local::', '--skip', 'local::small_model_tests::', ...CRASH.flatMap(p => ['--skip', p])]);
+  assert.deepEqual(shardFilters(SHARDS[2]), CRASH);
   assert.ok(selects([], 'a::b'));
   assert.ok(selects(['x', 'a::'], 'a::b'));
   assert.ok(selects(['b'], 'a::b'));
@@ -107,8 +109,8 @@ test('the job matrix in ci.yml runs every shard on Windows and splits no other s
 
 test('a job matrix that misses, repeats or misspells a shard is refused', () => {
   const row = shard => ({ os: 'windows-2025', shard });
-  assert.deepEqual(matrixProblems([row('core'), row('local'), row('local-states'), row('local-runs')]), []);
-  assertProblem(matrixProblems([row('core'), row('local'), row('local-states')]), /expected "core local local-runs local-states"/);
+  assert.deepEqual(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states'), row('local-runs')]), []);
+  assertProblem(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states')]), /expected "core local local-crash local-runs local-states"/);
   assertProblem(matrixProblems([row('core')]), /runs the shards "core"/);
   assertProblem(matrixProblems([row('core'), row('local'), row('local'), row('local-states'), row('local-runs')]), /"core local local local-runs local-states"/);
   assertProblem(matrixProblems([row('core'), row('lokal'), row('local-states'), row('local-runs')]), /"core local-runs local-states lokal"/);

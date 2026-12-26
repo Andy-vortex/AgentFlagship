@@ -7,18 +7,20 @@ on:
   workflow_dispatch:
     inputs:
       macos:
-        description: macOS test runner (use arm64 for native Apple Silicon checks)
+        description: macOS test runner (macos-15 and self-hosted are Apple silicon; self-hosted is our own Mac)
         type: choice
-        default: macos-15-intel
+        default: self-hosted
         options:
+          - self-hosted
           - macos-15-intel
           - macos-15
 
 permissions:
   contents: read
 
+# A run started by hand names its Mac, a push has none: so neither cancels the other.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.macos || 'macos-15-intel' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.macos || 'none' }}
   cancel-in-progress: true
 
 # macOS has one job, `macos`. In the other jobs a step with `if: runner.os == 'macOS'` therefore never
@@ -130,6 +132,8 @@ jobs:
           - os: windows-2025
             shard: local
           - os: windows-2025
+            shard: local-crash
+          - os: windows-2025
             shard: local-states
           - os: windows-2025
             shard: local-runs
@@ -178,20 +182,28 @@ jobs:
           key: rust-debug-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
         run: cargo fmt --all --check
+      # Every test binary that the steps below run, so that they only have to run it. Apart from them, because
+      # whether the build cache is saved depends on what was compiled and never on a test.
+      - name: Build the tests
+        if: ${{ !matrix.shard || matrix.shard == 'core' }}
+        shell: bash
+        run: |
+          cargo test --locked -p agentflagship-kernel --no-run
+          cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit --no-run
+          cargo test --locked -p contain --no-run
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
         run: cargo clippy --locked --all-targets -- -D warnings
       # The fault-injection feature only exists for tests/fatal_exit.rs; a release build with it does not compile.
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
+        id: clippy-fault
         run: cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings
       - name: Check that every kernel test is in exactly one shard
         if: runner.os == 'Linux'
         run: node scripts/kernel-unit.mjs --check
       - if: ${{ !matrix.shard }}
-        id: test
         run: cargo test --locked -p agentflagship-kernel
       # Makes the same check on the tests of this system first.
       - if: ${{ matrix.shard }}
-        id: test-shard
         run: node scripts/kernel-unit.mjs --shard ${{ matrix.shard }}
       - if: ${{ !matrix.shard || matrix.shard == 'core' }}
         run: cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit
@@ -201,15 +213,16 @@ jobs:
       # what a block branch saved, a block branch seldom ran twice before it was gone, and the 1.6 GB of each
       # pushed the caches of the integration branches out of the repository's 10 GB (docs/CI-GATES.md).
       # Our own crates are built anew by every run, so they are left out, with their incremental files.
-      # Only the core shard builds the clippy half of it, so the other shards never save one without; nor is
-      # one saved before the tests were built. Red tests do not matter: a branch that is red for a while needs
-      # its cache as well. These two stay the last steps: anything after them would build our crates again.
+      # Only the core shard builds the clippy half of it, so the other shards never save one without. It is
+      # saved once everything is compiled ("clippy-fault" is the last step that compiles), whatever the tests
+      # say: a branch that is red for a while needs its cache as well. These two stay the last steps all the
+      # same: anything after them would build our crates again.
       - name: Leave our own crates out of the build cache
-        if: ${{ !cancelled() && (steps.test.outcome != 'skipped' || steps.test-shard.outcome != 'skipped') && (!matrix.shard || matrix.shard == 'core') && steps.cache.outputs.cache-hit != 'true' && contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
+        if: ${{ !cancelled() && steps.clippy-fault.outcome == 'success' && (!matrix.shard || matrix.shard == 'core') && steps.cache.outputs.cache-hit != 'true' && contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
         run: cargo clean --locked -p agentflagship-kernel -p contain || echo '::warning::the build cache is saved with our own crates in it'
         shell: bash
       - name: Save the build cache
-        if: ${{ !cancelled() && (steps.test.outcome != 'skipped' || steps.test-shard.outcome != 'skipped') && (!matrix.shard || matrix.shard == 'core') && steps.cache.outputs.cache-hit != 'true' && contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
+        if: ${{ !cancelled() && steps.clippy-fault.outcome == 'success' && (!matrix.shard || matrix.shard == 'core') && steps.cache.outputs.cache-hit != 'true' && contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -282,7 +295,10 @@ jobs:
             ~/.cargo/registry/cache
             target
           key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-      # Builds the release binary and runs this part of the conformance suite; every file must pass.
+      # Apart from the suite, so that the phase of `macos` can save its cache before the first case runs.
+      - name: Build the Rust kernel (release)
+        run: cargo build --release --locked -p agentflagship-kernel
+      # Runs this part of the conformance suite against that binary; every file must pass.
       - run: pnpm test:kernel-rs --shard ${{ matrix.shard }}
       # The desktop launcher against the release binary the step above built: start, health, stop.
       - name: Desktop launcher smoke test with the real Rust kernel
@@ -454,16 +470,25 @@ jobs:
   #     the job of that name would not have had.
   #   - A phase cannot take longer than its job could: short steps have a fixed limit, and "Time left"
   #     gives a long one what the phase has left, less RESERVE, the limits of the steps after it.
-  #   - Caches are saved by hand at the end of a phase; actions/cache would save every one of them at
-  #     the end of the job, with the files of phase 4.
+  #   - Caches are saved by hand, right after the last step of a phase that compiles: actions/cache would
+  #     save every one of them at the end of the job, with the files of phase 4. A test that fails or runs
+  #     out of time must not cost the next run its cache: without one phase 2 does not fit its 30 minutes,
+  #     so it would never get one (run 51786894460).
   macos:
-    name: macos (${{ inputs.macos || 'macos-15-intel' }})
-    # A push to a branch not listed here does not ask for a Mac: there are too few, and the integration
-    # branches must get theirs. To check such a branch on macOS, run this workflow on it by hand.
-    if: ${{ github.event_name != 'push' || contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
-    runs-on: ${{ inputs.macos || 'macos-15-intel' }}
-    # 40 + 30 + 45 + 30, the limits of the four jobs.
-    timeout-minutes: 145
+    name: macos (${{ inputs.macos || 'none' }})
+    # Only by hand, on every branch: no push and no pull request asks for a Mac. GitHub's Intel machines differ
+    # by a factor of two, and the slow ones no longer finish in the time of this job (run 51904818746); its Apple
+    # silicon is rarely there; and our own Mac is not always on, so a push would wait for it. Green without this
+    # job says nothing about macOS: see docs/CI-GATES.md.
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    # Our own Mac runs only what someone with write access started by hand. The repository is public: a push
+    # or a pull request must not reach that machine, so no other event gets its labels, whatever `inputs` holds.
+    # (A pull request from a fork brings its own copy of this file. What stops that one is the approval of
+    # workflow runs in the settings of the repository; see docs/CI-GATES.md.)
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos == 'self-hosted' && fromJSON('["self-hosted", "macOS", "ARM64", "af-ci"]') || github.event_name == 'workflow_dispatch' && inputs.macos == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
+    # 40 + 5 * 30 + 45 + 30: the limits of the four jobs. rust-kernel counts once for each shard of the kernel
+    # tests, as on Windows, where each shard is a job with 30 minutes.
+    timeout-minutes: 265
     env:
       GIT_AUTHOR_NAME: AgentFlagship CI
       GIT_AUTHOR_EMAIL: ci@example.invalid
@@ -479,18 +504,79 @@ jobs:
         run: |
           echo '===== [1/4 verify] starts, at most 40 minutes ====='
           echo "PHASE_ENDS=$(( $(date +%s) + 40 * 60 ))" >> "$GITHUB_ENV"
+      # The steps "[own Mac]" are for the machine that is ours. It is not new for each run, has other work to do,
+      # and pays for every byte it exchanges with GitHub. So it keeps what it downloaded and built, and uses no
+      # cache of GitHub's: those steps are skipped there. Their 4 minutes pay for these; the one that sets up Node
+      # stands in for another.
+      - name: '[own Mac] Before the checkout'
+        id: own-before
+        if: ${{ runner.environment != 'github-hosted' }}
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          # The log is public, and the path of the home folder names the account.
+          echo "::add-mask::$HOME"
+          keep="$HOME/Library/Caches/agentflagship-ci"
+          # What the last run left running. Its files are removed by the checkout.
+          end_all() {
+            # What pkill returns does not say whether all of them ended; pgrep does, with 1 for "there is none".
+            for signal in TERM KILL; do
+              pkill -$signal -f "$1" || true
+              for _ in 1 2 3 4 5; do
+                left=0
+                pgrep -f "$1" > /dev/null || left=$?
+                [ "$left" -ne 1 ] || return 0
+                sleep 1
+              done
+            done
+            echo "::error::still running and cannot be ended, pid $(pgrep -f "$1" | tr '\n' ' ')"
+            pgrep -fl "$1"
+            return 1
+          }
+          end_all "$GITHUB_WORKSPACE/"
+          end_all "$keep/"
+          echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-16}" >> "$GITHUB_ENV"
+          # By default the store is inside the folder that pnpm/action-setup deletes in every job.
+          echo "pnpm_config_store_dir=$keep/pnpm-store" >> "$GITHUB_ENV"
       - name: '[setup] Check out'
         id: checkout
         timeout-minutes: 2
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: '[own Mac] Keep the build between runs'
+        id: own-build
+        if: ${{ runner.environment != 'github-hosted' }}
+        timeout-minutes: 2
+        shell: bash
+        env:
+          BUILD: target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+        run: |
+          keep="$HOME/Library/Caches/agentflagship-ci"
+          mkdir -p "$keep/$BUILD"
+          # Builds for another toolchain or Cargo.lock go, and this one once it has grown past 30 GB.
+          find "$keep" -mindepth 1 -maxdepth 1 -name 'target-*' ! -name "$BUILD" -exec rm -rf {} +
+          if [ "$(du -sk "$keep/$BUILD" | cut -f1)" -gt $((30 * 1024 * 1024)) ]; then
+            rm -rf "${keep:?}/$BUILD"
+            mkdir -p "$keep/$BUILD"
+          fi
+          echo "CARGO_TARGET_DIR=$keep/$BUILD" >> "$GITHUB_ENV"
+      # The machine has no Node of its own, and pnpm/action-setup needs one on the PATH: the install script of
+      # pnpm runs it. This is for the whole job, in place of "[setup] Node", with the same limit and no cache.
+      - name: '[own Mac] Node'
+        id: own-node
+        if: ${{ runner.environment != 'github-hosted' }}
+        timeout-minutes: 6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
       - name: '[setup] pnpm'
         id: pnpm
         timeout-minutes: 3
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
       - name: '[setup] Node'
         id: node
+        if: ${{ runner.environment == 'github-hosted' }}
         timeout-minutes: 6
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -505,6 +591,19 @@ jobs:
           rustup toolchain install
           rustc --version
           cargo --version
+      # Cargo takes a build for current when no source is newer than it, so after the clock went back it would
+      # test the program of an earlier run. The dependencies stay: their sources never change. A run compiles our
+      # own packages once for this, about 2.5 minutes in all. Without --release only the debug builds go.
+      - name: '[own Mac] Build our own packages anew'
+        id: own-clean
+        if: ${{ runner.environment != 'github-hosted' }}
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          # Nothing built yet, and perhaps no crate index either, which cargo clean would have to download.
+          [ -n "$(ls -A "${CARGO_TARGET_DIR:?}")" ] || exit 0
+          cargo clean --locked -p agentflagship-kernel -p contain
+          cargo clean --locked --release -p agentflagship-kernel -p contain
 
       - name: '[1/4 verify] Install locked dependencies'
         id: verify-install
@@ -529,7 +628,7 @@ jobs:
           pnpm store path
       - name: '[1/4 verify] Restore the build cache'
         id: verify-cache
-        if: ${{ !cancelled() && steps.verify-native.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.verify-native.outcome == 'success' && runner.environment == 'github-hosted' }}
         timeout-minutes: 4
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -540,7 +639,7 @@ jobs:
           key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[1/4 verify] Lint'
         id: verify-lint
-        if: ${{ !cancelled() && steps.verify-cache.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.verify-native.outcome == 'success' && steps.verify-cache.outcome != 'failure' }}
         timeout-minutes: 6
         run: pnpm lint
       - name: '[1/4 verify] Type check'
@@ -572,6 +671,16 @@ jobs:
         if: ${{ !cancelled() && steps.verify-build-kernel.outcome == 'success' }}
         timeout-minutes: 3
         run: cargo fetch --locked
+      - name: '[1/4 verify] Save the build cache'
+        if: ${{ !cancelled() && steps.verify-fetch.outcome == 'success' && steps.verify-cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[1/4 verify] Time left'
         id: verify-test-time
         if: ${{ !cancelled() && steps.verify-fetch.outcome == 'success' }}
@@ -594,16 +703,6 @@ jobs:
         if: ${{ !cancelled() && steps.verify-build.outcome == 'success' }}
         timeout-minutes: 3
         run: pnpm --filter @agent-office/desktop test:mac-image
-      - name: '[1/4 verify] Save the build cache'
-        if: ${{ !cancelled() && steps.verify-image.outcome == 'success' && steps.verify-cache.outputs.cache-hit != 'true' }}
-        timeout-minutes: 2
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            target
-          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[1/4 verify] Result'
         if: ${{ !cancelled() }}
         timeout-minutes: 1
@@ -633,9 +732,31 @@ jobs:
           echo "PHASE_ENDS=$(( $(date +%s) + LIMIT * 60 ))" >> "$GITHUB_ENV"
           # Nothing an earlier phase built, downloaded or left running may help or disturb this one.
           pgrep -fl "$GITHUB_WORKSPACE/" || echo 'no process of an earlier phase is left'
-          pkill -f "$GITHUB_WORKSPACE/" || true
-          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-          rm -rf ~/.cargo/registry ~/.cargo/git ~/Library/Caches/electron ~/Library/Caches/electron-builder ~/.agenthub
+          # As in "[own Mac] Before the checkout".
+          end_all() {
+            # What pkill returns does not say whether all of them ended; pgrep does, with 1 for "there is none".
+            for signal in TERM KILL; do
+              pkill -$signal -f "$1" || true
+              for _ in 1 2 3 4 5; do
+                left=0
+                pgrep -f "$1" > /dev/null || left=$?
+                [ "$left" -ne 1 ] || return 0
+                sleep 1
+              done
+            done
+            echo "::error::still running and cannot be ended, pid $(pgrep -f "$1" | tr '\n' ' ')"
+            pgrep -fl "$1"
+            return 1
+          }
+          end_all "$GITHUB_WORKSPACE/"
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+            rm -rf ~/.cargo/registry ~/.cargo/git ~/Library/Caches/electron ~/Library/Caches/electron-builder ~/.agenthub
+          else
+            # Our own Mac: the checkout after this step empties the workspace (git clean -ffdx, git reset --hard)
+            # but keeps .git, so it fetches only what is new. The build and the downloads stay.
+            end_all "${CARGO_TARGET_DIR:?}/"
+          fi
       - name: '[2/4 rust-kernel] Check out'
         id: kernel-checkout
         if: ${{ !cancelled() && steps.kernel-start.outcome == 'success' }}
@@ -650,7 +771,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: '[2/4 rust-kernel] Restore the build cache'
         id: kernel-cache
-        if: ${{ !cancelled() && steps.kernel-install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.kernel-install.outcome == 'success' && runner.environment == 'github-hosted' }}
         timeout-minutes: 4
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -661,12 +782,28 @@ jobs:
           key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[2/4 rust-kernel] Format'
         id: kernel-fmt
-        if: ${{ !cancelled() && steps.kernel-cache.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.kernel-install.outcome == 'success' && steps.kernel-cache.outcome != 'failure' }}
         timeout-minutes: 2
         run: cargo fmt --all --check
       - name: '[2/4 rust-kernel] Time left'
-        id: kernel-clippy-time
+        id: kernel-build-time
         if: ${{ !cancelled() && steps.kernel-fmt.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 9
+        run: *minutes-left
+      - name: '[2/4 rust-kernel] Build the tests'
+        id: kernel-build
+        if: ${{ !cancelled() && steps.kernel-build-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-build-time.outputs.minutes || '1') }}
+        shell: bash
+        run: |
+          cargo test --locked -p agentflagship-kernel --no-run
+          cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit --no-run
+          cargo test --locked -p contain --no-run
+      - name: '[2/4 rust-kernel] Time left'
+        id: kernel-clippy-time
+        if: ${{ !cancelled() && steps.kernel-build.outcome == 'success' }}
         timeout-minutes: 1
         env:
           RESERVE: 8
@@ -688,21 +825,94 @@ jobs:
         if: ${{ !cancelled() && steps.kernel-clippy-fault-time.outcome == 'success' }}
         timeout-minutes: ${{ fromJSON(steps.kernel-clippy-fault-time.outputs.minutes || '1') }}
         run: cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings
+      - name: '[2/4 rust-kernel] Save the build cache'
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      # One step for each shard of rust-kernel on Windows (scripts/kernel-unit.mjs), whatever became of the others.
+      # The first gets the minutes that are left, as every step after "Time left", and the clock then goes back
+      # for each of the others: it has the time that the first one had, no more. "core" is the last, as on Windows
+      # the job of that shard is the one that goes on with the steps after it.
       - name: '[2/4 rust-kernel] Time left'
-        id: kernel-test-time
+        id: kernel-test-local-time
         if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
         timeout-minutes: 1
         env:
           RESERVE: 6
-        run: *minutes-left
-      - name: '[2/4 rust-kernel] Kernel tests'
-        id: kernel-test
-        if: ${{ !cancelled() && steps.kernel-test-time.outcome == 'success' }}
-        timeout-minutes: ${{ fromJSON(steps.kernel-test-time.outputs.minutes || '1') }}
-        run: cargo test --locked -p agentflagship-kernel
+        run: &shard-minutes |
+          now=$(date +%s)
+          PHASE_ENDS=$(( PHASE_ENDS + now - ${SHARD_BEGAN:-$now} ))
+          echo "PHASE_ENDS=$PHASE_ENDS" >> "$GITHUB_ENV"
+          echo "SHARD_BEGAN=$now" >> "$GITHUB_ENV"
+          minutes=$(( (PHASE_ENDS - now) / 60 - RESERVE ))
+          echo "the next step may take $minutes minutes"
+          if [ "$minutes" -lt 1 ]; then
+            echo '::error::this phase has used up its time'
+            exit 1
+          fi
+          echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+      - name: '[2/4 rust-kernel] Kernel tests (local)'
+        id: kernel-test-local
+        if: ${{ !cancelled() && steps.kernel-test-local-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-test-local-time.outputs.minutes || '1') }}
+        run: node scripts/kernel-unit.mjs --shard local
+      - name: '[2/4 rust-kernel] Time left'
+        id: kernel-test-local-crash-time
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 6
+        run: *shard-minutes
+      - name: '[2/4 rust-kernel] Kernel tests (local-crash)'
+        id: kernel-test-local-crash
+        if: ${{ !cancelled() && steps.kernel-test-local-crash-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-test-local-crash-time.outputs.minutes || '1') }}
+        run: node scripts/kernel-unit.mjs --shard local-crash
+      - name: '[2/4 rust-kernel] Time left'
+        id: kernel-test-local-states-time
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 6
+        run: *shard-minutes
+      - name: '[2/4 rust-kernel] Kernel tests (local-states)'
+        id: kernel-test-local-states
+        if: ${{ !cancelled() && steps.kernel-test-local-states-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-test-local-states-time.outputs.minutes || '1') }}
+        run: node scripts/kernel-unit.mjs --shard local-states
+      - name: '[2/4 rust-kernel] Time left'
+        id: kernel-test-local-runs-time
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 6
+        run: *shard-minutes
+      - name: '[2/4 rust-kernel] Kernel tests (local-runs)'
+        id: kernel-test-local-runs
+        if: ${{ !cancelled() && steps.kernel-test-local-runs-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-test-local-runs-time.outputs.minutes || '1') }}
+        run: node scripts/kernel-unit.mjs --shard local-runs
+      - name: '[2/4 rust-kernel] Time left'
+        id: kernel-test-core-time
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 6
+        run: *shard-minutes
+      - name: '[2/4 rust-kernel] Kernel tests (core)'
+        id: kernel-test-core
+        if: ${{ !cancelled() && steps.kernel-test-core-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-test-core-time.outputs.minutes || '1') }}
+        run: node scripts/kernel-unit.mjs --shard core
       - name: '[2/4 rust-kernel] Time left'
         id: kernel-fatal-exit-time
-        if: ${{ !cancelled() && steps.kernel-test.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
         timeout-minutes: 1
         env:
           RESERVE: 5
@@ -717,25 +927,16 @@ jobs:
         if: ${{ !cancelled() && steps.kernel-fatal-exit.outcome == 'success' }}
         timeout-minutes: 2
         run: cargo test --locked -p contain
-      - name: '[2/4 rust-kernel] Save the build cache'
-        if: ${{ !cancelled() && steps.kernel-contain.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true' }}
-        timeout-minutes: 2
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            target
-          key: rust-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[2/4 rust-kernel] Result'
         if: ${{ !cancelled() }}
         timeout-minutes: 1
         env:
           PHASE: 2/4 rust-kernel
-          OUTCOME: ${{ steps.kernel-contain.outcome }}
+          OUTCOME: ${{ steps.kernel-test-local.outcome == 'success' && steps.kernel-test-local-crash.outcome == 'success' && steps.kernel-test-local-states.outcome == 'success' && steps.kernel-test-local-runs.outcome == 'success' && steps.kernel-test-core.outcome == 'success' && steps.kernel-contain.outcome || 'failure' }}
         run: *phase-result
 
-      # AO_TEST_SUDO is set as in the job rust-kernel-conformance, for this phase only.
+      # AO_TEST_SUDO is set as in the job rust-kernel-conformance, for this phase only, and on every machine: one
+      # without passwordless sudo fails here (scripts/kernel-rs.mjs says why) and does not run fewer tests.
       - name: '[3/4 rust-kernel-conformance] Start from an empty workspace'
         id: conformance-start
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -759,7 +960,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: '[3/4 rust-kernel-conformance] Restore the build cache'
         id: conformance-cache
-        if: ${{ !cancelled() && steps.conformance-install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.conformance-install.outcome == 'success' && runner.environment == 'github-hosted' }}
         timeout-minutes: 4
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -769,8 +970,30 @@ jobs:
             target
           key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[3/4 rust-kernel-conformance] Time left'
+        id: conformance-build-time
+        if: ${{ !cancelled() && steps.conformance-install.outcome == 'success' && steps.conformance-cache.outcome != 'failure' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 11
+        run: *minutes-left
+      - name: '[3/4 rust-kernel-conformance] Build the Rust kernel (release)'
+        id: conformance-build
+        if: ${{ !cancelled() && steps.conformance-build-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.conformance-build-time.outputs.minutes || '1') }}
+        run: cargo build --release --locked -p agentflagship-kernel
+      - name: '[3/4 rust-kernel-conformance] Save the build cache'
+        if: ${{ !cancelled() && steps.conformance-build.outcome == 'success' && steps.conformance-cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: '[3/4 rust-kernel-conformance] Time left'
         id: conformance-suite-time
-        if: ${{ !cancelled() && steps.conformance-cache.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.conformance-build.outcome == 'success' }}
         timeout-minutes: 1
         env:
           RESERVE: 10
@@ -803,16 +1026,6 @@ jobs:
         env:
           AO_TEST_SUDO: '1'
         run: pnpm --filter @agent-office/desktop test:mac-image
-      - name: '[3/4 rust-kernel-conformance] Save the build cache'
-        if: ${{ !cancelled() && steps.conformance-image.outcome == 'success' && steps.conformance-cache.outputs.cache-hit != 'true' }}
-        timeout-minutes: 2
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            target
-          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[3/4 rust-kernel-conformance] Result'
         if: ${{ !cancelled() }}
         timeout-minutes: 1
@@ -844,7 +1057,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: '[4/4 desktop-package] Restore the build cache'
         id: package-cache
-        if: ${{ !cancelled() && steps.package-install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package-install.outcome == 'success' && runner.environment == 'github-hosted' }}
         timeout-minutes: 4
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -855,7 +1068,7 @@ jobs:
           key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[4/4 desktop-package] Packaged kernel verifier self-test'
         id: package-selftest
-        if: ${{ !cancelled() && steps.package-cache.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package-install.outcome == 'success' && steps.package-cache.outcome != 'failure' }}
         timeout-minutes: 3
         run: node --test scripts/verify-packaged-kernel.test.mjs
       - name: '[4/4 desktop-package] Time left'
@@ -870,6 +1083,16 @@ jobs:
         if: ${{ !cancelled() && steps.package-bundle-time.outcome == 'success' }}
         timeout-minutes: ${{ fromJSON(steps.package-bundle-time.outputs.minutes || '1') }}
         run: pnpm --filter @agent-office/desktop package:dir
+      - name: '[4/4 desktop-package] Save the build cache'
+        if: ${{ !cancelled() && steps.package-bundle.outcome == 'success' && steps.package-cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[4/4 desktop-package] Verify packaged Rust kernel'
         id: package-verify-kernel
         if: ${{ !cancelled() && steps.package-bundle.outcome == 'success' }}
@@ -921,7 +1144,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: desktop-app-smoke-logs-${{ inputs.macos || 'macos-15-intel' }}
+          name: desktop-app-smoke-logs-${{ inputs.macos || 'none' }}
           path: ${{ runner.temp }}/desktop-app-smoke
           if-no-files-found: ignore
           retention-days: 14
@@ -930,16 +1153,6 @@ jobs:
         timeout-minutes: 1
         shell: bash
         run: find packages/desktop/release -maxdepth 4 -ls || true
-      - name: '[4/4 desktop-package] Save the build cache'
-        if: ${{ !cancelled() && steps.package-launch.outcome == 'success' && steps.package-cache.outputs.cache-hit != 'true' }}
-        timeout-minutes: 2
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            target
-          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: '[4/4 desktop-package] Result'
         if: ${{ !cancelled() }}
         timeout-minutes: 1

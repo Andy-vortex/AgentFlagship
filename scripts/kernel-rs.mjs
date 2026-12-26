@@ -23,6 +23,19 @@ export const PLATFORM_RULES = {
   'flow-pause.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
 };
 
+/**
+ * Why this machine cannot run the tests that AO_TEST_SUDO=1 asks for, or undefined when it can. They would
+ * fail one by one without a word about sudo; and no machine may run fewer tests than another.
+ */
+export function sudoProblem({ env = process.env, platform = process.platform, spawn = spawnSync } = {}) {
+  if (platform === 'win32' || env.AO_TEST_SUDO !== '1') return undefined;
+  const result = spawn('sudo', ['-n', 'true'], { encoding: 'utf8', timeout: 10_000 });
+  if (result.status === 0) return undefined;
+  const said = String(result.error?.message ?? result.stderr ?? '').trim() || 'exit ' + result.status;
+  return 'AO_TEST_SUDO=1 asks for the isolation tests that need sudo without a password (P3 and D1), and '
+    + `\`sudo -n true\` does not work for this account: ${said}`;
+}
+
 /** Discovers every conformance test file in `<suiteDir>/test` in deterministic order. */
 export function listSuiteFiles(suiteDir) {
   return readdirSync(path.join(suiteDir, 'test'))
@@ -282,7 +295,7 @@ async function main() {
     perFileTimeoutMs[match[1]] = Number(match[2]);
   }
   const exe = process.platform === 'win32' ? '.exe' : '';
-  const bin = path.resolve(option('--bin') ?? path.join(root, 'target', 'release', 'agentflagship-kernel' + exe));
+  const bin = path.resolve(option('--bin') ?? path.join(path.resolve(root, process.env.CARGO_TARGET_DIR || 'target'), 'release', 'agentflagship-kernel' + exe));
   let shard;
   if (args.includes('--shard')) {
     try {
@@ -313,6 +326,12 @@ async function main() {
     selected = parts[shard.index - 1].files;
     console.log(`shard ${shard.index}/${shard.count}: ${selected.length} of ${allFiles.length} files, about ${parts[shard.index - 1].seconds}s on windows-2025`);
     console.log('  ' + (selected.join(' ') || '(none)'));
+  }
+
+  const problem = sudoProblem();
+  if (problem) {
+    console.error(problem);
+    process.exit(1);
   }
 
   if (!skipBuild && !option('--bin')) {

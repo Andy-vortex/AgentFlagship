@@ -1,6 +1,6 @@
 // Starts the release Rust kernel binary in --dev-ui mode for `pnpm dev` / `pnpm dev:kernel`.
-// Looks up AF_KERNEL_BIN or <repo>/target/release/agentflagship-kernel[.exe] and fails clearly
-// when missing (never falls back to target/debug).
+// Looks up AF_KERNEL_BIN or <repo>/target/release/agentflagship-kernel[.exe], with CARGO_TARGET_DIR in
+// place of target when it is set, and fails clearly when missing (never falls back to target/debug).
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -24,7 +24,7 @@ export function resolveDevKernelBinary({
     if (exists(bin)) return bin;
     throw new Error(`AF_KERNEL_BIN points to a missing Rust kernel binary: ${bin}`);
   }
-  const bin = path.join(repoRoot, 'target', 'release', rustKernelBinaryName(platform));
+  const bin = path.join(path.resolve(repoRoot, env.CARGO_TARGET_DIR || 'target'), 'release', rustKernelBinaryName(platform));
   if (exists(bin)) return bin;
   throw new Error(
     `Rust kernel release binary not found: ${bin}. Build it first with: cargo build --release -p agentflagship-kernel (target/debug is not used as a fallback).`,

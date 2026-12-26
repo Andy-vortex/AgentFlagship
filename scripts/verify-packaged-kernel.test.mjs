@@ -212,6 +212,7 @@ test('prepareRustKernelBundle：调用 cargo build --release --locked 并拷贝�
     repoRoot: root,
     outDir,
     target: '',
+    env: {},
     runCmd: (cmd, args, cwd) => {
       calls.push({ cmd, args, cwd });
       fs.mkdirSync(path.dirname(builtPath), { recursive: true });
@@ -224,6 +225,13 @@ test('prepareRustKernelBundle：调用 cargo build --release --locked 并拷贝�
   ]);
   assert.equal(result.dstBin, path.join(outDir, binName));
   assert.equal(fs.readFileSync(result.dstBin, 'utf8'), 'rust-release-binary');
+
+  // Where cargo builds when CARGO_TARGET_DIR says so.
+  const elsewhere = path.join(root, 'kept build');
+  fs.mkdirSync(path.join(elsewhere, 'release'), { recursive: true });
+  fs.writeFileSync(path.join(elsewhere, 'release', binName), 'kept', 'utf8');
+  const kept = prepareRustKernelBundle({ repoRoot: root, outDir, target: '', env: { CARGO_TARGET_DIR: elsewhere }, runCmd: () => {} });
+  assert.equal(fs.readFileSync(kept.dstBin, 'utf8'), 'kept');
 
   assert.throws(
     () => prepareRustKernelBundle({

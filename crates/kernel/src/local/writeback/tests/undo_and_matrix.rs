@@ -178,9 +178,36 @@ fn names_are_written_exactly_as_given() {
 // ---------- Rule 11: Deterministic crash-injection matrix ----------
 
 // L5 rule 11: exhaustive crash-point matrix across n=1..=3 ops and user edits preserves invariants.
+// Four tests, so that they can run side by side: as one it took a quarter of an hour on macOS, where every
+// sync reaches the disk. Each case is in one of them, with the number and the bytes it had in the one.
+const CRASH_CASES: usize = 1541;
+const CRASH_CASES_OF_PART: [usize; 4] = [272, 426, 462, 381];
+const _: () = assert!(CRASH_CASES_OF_PART[0] + CRASH_CASES_OF_PART[1] + CRASH_CASES_OF_PART[2] + CRASH_CASES_OF_PART[3] == CRASH_CASES);
+
 #[test]
-fn every_crash_point_leaves_each_file_old_or_new_and_keeps_user_edits() {
+fn every_crash_point_of_one_or_two_changes_leaves_each_file_old_or_new_and_keeps_user_edits() {
+    crash_matrix(0);
+}
+
+#[test]
+fn every_crash_point_of_three_changes_from_an_added_file_leaves_each_file_old_or_new_and_keeps_user_edits() {
+    crash_matrix(1);
+}
+
+#[test]
+fn every_crash_point_of_three_changes_from_a_changed_file_leaves_each_file_old_or_new_and_keeps_user_edits() {
+    crash_matrix(2);
+}
+
+#[test]
+fn every_crash_point_of_three_changes_from_a_deleted_file_leaves_each_file_old_or_new_and_keeps_user_edits() {
+    crash_matrix(3);
+}
+
+/// Part 0 has the cases of one and two changes, parts 1 to 3 those of three, by the kind of the first.
+fn crash_matrix(part: usize) {
     let started = Instant::now();
+    let mut mine: usize = 0;
     let mut lcg: u64 = 0x5eed_cafe_1234_5678;
     let mut next_bytes = |len: usize| -> Vec<u8> {
         let mut out = Vec::with_capacity(len);
@@ -239,6 +266,19 @@ fn every_crash_point_leaves_each_file_old_or_new_and_keeps_user_edits() {
 
                 for action in actions {
                     combo_id += 1;
+                    if part != if n < 3 { 0 } else { 1 + kc % 3 } {
+                        // The case of another part: only its bytes are drawn.
+                        for (k, kind) in kinds.iter().enumerate() {
+                            match kind {
+                                OpKind::Add => drop(next_bytes(17 + k)),
+                                OpKind::Modify => drop((next_bytes(19 + k), next_bytes(23 + k))),
+                                OpKind::Delete => drop(next_bytes(29 + k)),
+                                OpKind::Chmod => unreachable!(),
+                            }
+                        }
+                        continue;
+                    }
+                    mine += 1;
                     let root = test_dir(&format!("w42-r-{combo_id}"));
                     let data = test_dir(&format!("w42-d-{combo_id}"));
                     let src_dir = test_dir(&format!("w42-s-{combo_id}"));
@@ -387,7 +427,8 @@ fn every_crash_point_leaves_each_file_old_or_new_and_keeps_user_edits() {
         }
     }
 
-    eprintln!("W42 crash-injection matrix: {combo_id} combinations passed in {:.2?}", started.elapsed());
+    assert_eq!((combo_id, mine), (CRASH_CASES, CRASH_CASES_OF_PART[part]));
+    eprintln!("W42 crash-injection matrix, part {part}: {mine} combinations passed in {:.2?}", started.elapsed());
 }
 
 // L5 rule 11: Writer::new() carries no test hooks; non-test builds exclude crash injection entirely.
