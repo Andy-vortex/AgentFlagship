@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::git_run::RunIntegration;
 use super::git_silence_tests::{commit, on_git};
 use super::local_run_tests::{Fixture, git, task};
+use super::managed::RunCtl;
 use super::take_back::{self, CARD_BEFORE, NOT_BEGUN};
 use super::{late, recovery, runs};
 use crate::process::Spec;
@@ -53,8 +54,8 @@ enum Closed {
     Approved,
     /// The candidate is made, or could not be, and its run is not stored as begun.
     Making,
-    /// The run has begun.
-    Begun,
+    /// The candidate is made, and the run waits for its member, who is busy.
+    Waiting,
 }
 
 /// The second time an approval asks where the project is: the first answer is what is approved, the second what is begun.
@@ -122,17 +123,19 @@ async fn end(f: Fixture, left: Vec<Arc<RunIntegration>>) {
     f.end().await;
 }
 
-/// Whether the approval is used up. That it is only by a run that has begun, and that a card which waits again is as
-/// it was before the click and tells where the project is, is checked here every time.
-async fn used_up(f: &Fixture, dir: &Path, before: &Value, scene: &str) -> bool {
+/// Whether the run of the card is at work. That it was made from what was approved, or else that the card waits again
+/// as it was before the click, tells where the project is, and is asked for nowhere else, is checked here every time.
+/// The member is busy, so nobody is ever started here (with members who are: `begun_flow_tests`).
+async fn works(f: &Fixture, dir: &Path, before: &Value, scene: &str) -> bool {
     let (plan, run) = (f.plan("plan_a").await, f.run(RUN).await.unwrap());
-    assert!(run[CARD_BEFORE].is_null(), "{scene}: still undecided: {run}");
     if plan["status"] == "APPROVED" {
-        let begun = !run["candidateSha"].as_str().unwrap_or_default().is_empty() && run["interruptedPhase"] != "PREPARING";
-        assert!(begun, "{scene}: the approval is used up and nothing has begun: {run}");
+        assert!(f.state.orchestrator.registry().run(RUN).is_some(), "{scene}: approved, and nothing works: {run}");
+        assert_eq!((&run["phase"], run[CARD_BEFORE].is_object()), (&json!("RUNNING"), true), "{scene}");
+        assert!(!run["candidateSha"].as_str().unwrap_or_default().is_empty(), "{scene}");
         assert_eq!(run["candidateSha"], run["originalSha"], "{scene}: not from the commit that was approved");
         return true;
     }
+    assert!(run[CARD_BEFORE].is_null(), "{scene}: still undecided: {run}");
     assert_eq!(plan["status"], "PENDING", "{scene}");
     let mut same = plan.clone();
     let told = same.as_object_mut().unwrap().remove(NOT_BEGUN).unwrap();
@@ -148,10 +151,16 @@ async fn used_up(f: &Fixture, dir: &Path, before: &Value, scene: &str) -> bool {
         f.state.db.call(move |conn| Ok((repo::get_session(conn, &sid)?.unwrap(), repo::list_threads(conn, &sid)?))).await.unwrap();
     assert_eq!(session["planStatus"], "AWAITING_PLAN_APPROVAL", "{scene}");
     assert!(threads.iter().all(|t| t["status"] == "FAILED"), "{scene}: {threads:?}");
-    let shown = f.preview().await;
-    assert_eq!(shown["actions"], json!(["end"]), "{scene}: {shown}");
-    assert!(shown["reason"].as_str().unwrap().contains("方案在卡片上等你重新批准"), "{scene}: {shown}");
+    assert!(listed(f).await.is_empty(), "{scene}: the recovery list has it too");
     false
+}
+
+/// What the recovery list shows.
+async fn listed(f: &Fixture) -> Vec<Value> {
+    let sid = f.session.clone();
+    let stored = f.state.db.call(move |conn| Ok((repo::get_session(conn, &sid)?.unwrap(), repo::list_managed_runs(conn, Some(&sid))?)));
+    let (session, runs) = stored.await.unwrap();
+    recovery::previews(&f.state, &session, &runs).await.map_err(|e| e.message).unwrap()
 }
 
 async fn ready(label: &str) -> (Fixture, TestDir, Value) {
@@ -162,16 +171,16 @@ async fn ready(label: &str) -> (Fixture, TestDir, Value) {
 }
 
 /// Whatever the user does before, between and after, wherever the making of the candidate fails and whenever the
-/// kernel is closed: used up means begun, and otherwise the next click on the card starts the work.
+/// kernel is closed: approved means at work, and otherwise the next click on the card starts it.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_approval_that_is_used_up_has_begun() {
+async fn a_card_is_approved_only_while_its_run_works() {
     let mut count = 0;
     for between in Change::ALL {
         for fails in [false, true] {
-            for closed in [Closed::Never, Closed::Approved, Closed::Making, Closed::Begun] {
-                // The candidate is not even tried when the project has moved, and no run begins that could be closed.
+            for closed in [Closed::Never, Closed::Approved, Closed::Making, Closed::Waiting] {
+                // The candidate is not even tried when the project has moved, and no run waits that could be closed.
                 if (between != Change::Nothing && (fails || closed == Closed::Making))
-                    || (closed == Closed::Begun && (fails || between != Change::Nothing))
+                    || (closed == Closed::Waiting && (fails || between != Change::Nothing))
                 {
                     continue;
                 }
@@ -207,18 +216,18 @@ async fn an_approval_that_is_used_up_has_begun() {
                     let said = f.approve("plan_a").await;
                     drop((asked, making));
                     if closed == Closed::Never {
-                        let used = used_up(&f, &dir, &before, &scene).await;
+                        let used = works(&f, &dir, &before, &scene).await;
                         assert_eq!(said.is_ok(), used, "{scene}: {said:?}");
                     } else {
                         left = restart(&f, &stored).await;
                     }
-                    let used = used_up(&f, &dir, &before, &scene).await;
-                    assert_eq!(used, between == Change::Nothing && !fails && [Closed::Never, Closed::Begun].contains(&closed), "{scene}");
+                    let used = works(&f, &dir, &before, &scene).await;
+                    assert_eq!(used, between == Change::Nothing && !fails && closed == Closed::Never, "{scene}");
                     after.make(&dir);
                     if !used {
                         // Another click, for what the project is now.
                         f.approve("plan_a").await.unwrap_or_else(|e| panic!("{scene}: {e}"));
-                        assert!(used_up(&f, &dir, &before, &scene).await, "{scene}");
+                        assert!(works(&f, &dir, &before, &scene).await, "{scene}");
                         let run = f.run(RUN).await.unwrap();
                         let now = (json!(git(&dir, &["symbolic-ref", "HEAD"]).await), json!(git(&dir, &["rev-parse", "HEAD"]).await));
                         assert_eq!((&run["phase"], &run[NOT_BEGUN]), (&json!("RUNNING"), &Value::Null), "{scene}");
@@ -246,13 +255,13 @@ async fn a_project_that_moves_during_the_click_gives_the_approval_back() {
     {
         assert!(told.contains(part), "{part}: {told}");
     }
-    assert!(!used_up(&f, &dir, &before, "A").await);
+    assert!(!works(&f, &dir, &before, "A").await);
     let on_card = f.plan("plan_a").await[NOT_BEGUN].clone();
     assert_eq!((&on_card["branch"], &on_card["commit"]), (&json!("main"), &json!(now)));
     // Nothing was made of it, and it is not said to be on its way.
     assert_eq!(git(&dir, &["branch", "--list", "agentoffice/*"]).await, "");
     f.approve("plan_a").await.unwrap();
-    assert!(used_up(&f, &dir, &before, "A").await);
+    assert!(works(&f, &dir, &before, "A").await);
     f.end().await;
 }
 
@@ -266,7 +275,7 @@ async fn another_branch_at_the_same_commit_is_another_project_to_approve() {
     drop(moving);
     assert_eq!(git(&dir, &["rev-parse", "HEAD"]).await, was);
     assert!(told.contains("审批后的仓库或基线已变化") && told.contains("分支 another"), "{told}");
-    assert!(!used_up(&f, &dir, &before, "branch").await);
+    assert!(!works(&f, &dir, &before, "branch").await);
     f.end().await;
 }
 
@@ -279,11 +288,8 @@ async fn a_candidate_that_could_not_be_made_gives_the_approval_back() {
     assert_eq!(failing.hits(), 1);
     drop(failing);
     assert!(told.contains("git 没有及时回应") && told.contains("回到了待批准"), "{told}");
-    assert!(!used_up(&f, &dir, &before, "B").await);
-    // The recovery list offers nothing that cannot be done, and the end of it takes nothing from the card.
+    assert!(!works(&f, &dir, &before, "B").await);
     let now = commit(&dir, "用户.txt", "x\n").await;
-    f.click("end").await.unwrap();
-    assert_eq!(f.plan("plan_a").await["status"], "PENDING");
     f.approve("plan_a").await.unwrap();
     let run = f.run(RUN).await.unwrap();
     assert_eq!((&run["phase"], &run["originalSha"], &run["cancelled"]), (&json!("RUNNING"), &json!(now), &Value::Null));
@@ -299,14 +305,14 @@ async fn a_kernel_closed_while_the_candidate_is_made_gives_the_approval_back() {
     f.approve("plan_a").await.unwrap();
     drop(closing);
     let left = restart(&f, &stored).await;
-    assert!(!used_up(&f, &dir, &before, "C").await);
+    assert!(!works(&f, &dir, &before, "C").await);
     let sid = f.session.clone();
     let messages = f.state.db.call(move |conn| repo::list_messages(conn, &sid)).await.unwrap();
     let told = messages.last().unwrap()["content"].as_str().unwrap().to_string();
     assert!(told.contains("批准没有用掉") && told.contains("重新批准"), "{told}");
     assert_eq!(f.state.db.call(runs::recover).await.unwrap(), 0, "told twice");
     f.approve("plan_a").await.unwrap();
-    assert!(used_up(&f, &dir, &before, "C").await);
+    assert!(works(&f, &dir, &before, "C").await);
     end(f, left).await;
 }
 
@@ -342,29 +348,7 @@ async fn the_second_click_is_not_told_what_did_not_happen() {
     // The second one had not seen that the first came to nothing: it is no approval of what the card shows now.
     assert_eq!(failing.hits(), 1);
     drop(failing);
-    assert!(!used_up(&f, &dir, &before, "two").await);
-    f.end().await;
-}
-
-// The start could not be stored: nobody is given anything.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_start_that_cannot_be_stored_is_none() {
-    let (f, dir, before) = ready("take-back-store").await;
-    let trigger = |on: bool| {
-        let sql = if on {
-            "CREATE TEMP TRIGGER no_start BEFORE INSERT ON app_settings WHEN json_extract(NEW.value_json, '$.phase') = 'RUNNING'
-             BEGIN SELECT RAISE(ABORT, 'storage failed'); END;"
-        } else {
-            "DROP TRIGGER no_start;"
-        };
-        f.state.db.call(move |conn| Ok(conn.execute_batch(sql)?))
-    };
-    trigger(true).await.unwrap();
-    let told = f.approve("plan_a").await.unwrap_err();
-    assert!(told.contains("没能记下这一轮已经开始") && told.contains("回到了待批准"), "{told}");
-    assert!(!used_up(&f, &dir, &before, "store").await);
-    trigger(false).await.unwrap();
-    f.approve("plan_a").await.unwrap();
+    assert!(!works(&f, &dir, &before, "two").await);
     f.end().await;
 }
 
@@ -378,9 +362,12 @@ async fn a_local_folder_is_free_after_a_run_that_never_began() {
     std::fs::write(f.user.join("别的.txt"), "用户改的\n").unwrap();
     let before = f.plan("plan_a").await;
     let failing = pretend(End::TimedOut, in_dir(&f.mirror, &["worktree", "add"]));
+    let another =
+        json!({"id": "gemini", "name": "gemini", "displayName": "Gemini", "installed": true, "executablePath": "/fixture/gemini"});
+    f.state.cli_store.write().unwrap().push(another);
     let edited = json!([{"id": "t1", "agentId": "gemini", "title": "改说明", "executionSpec": "改 说明.txt", "targetFiles": ["说明.txt"]}]);
     let request = json!({"planId": "plan_a", "revisionCount": 0, "editedTasks": edited});
-    let told = super::approve::approve(&f.state, &f.session, &request).await.unwrap_err();
+    let told = super::approve::as_shown(&f.state, &f.session, &request).await.unwrap_err();
     assert!(told.contains("回到了待批准") && !told.contains("分支"), "{told}");
     drop(failing);
     let mut plan = f.plan("plan_a").await;
@@ -388,6 +375,7 @@ async fn a_local_folder_is_free_after_a_run_that_never_began() {
     assert_eq!((&plan, &left["branch"]), (&before, &Value::Null));
     let run = f.run(RUN).await.unwrap();
     assert!(!recovery::undecided(&run));
+    f.state.cli_store.write().unwrap().pop();
     f.approve("plan_a").await.unwrap();
     let run = f.run(RUN).await.unwrap();
     assert_eq!((&run["phase"], &run["tasks"][0]["agentId"]), (&json!("RUNNING"), &task()["agentId"]));
@@ -406,7 +394,7 @@ async fn a_stop_of_the_run_that_never_began_does_not_reach_the_next_one() {
     late::stop_reached(&f.state, &f.session, &[RUN.into()]);
     let told = f.approve("plan_a").await.unwrap_err();
     assert!(told.contains("还没有存好") && told.contains("再点批准"), "{told}");
-    assert!(!used_up(&f, &dir, &before, "stop").await);
+    assert!(!works(&f, &dir, &before, "stop").await);
     // Stored, and the file stays.
     let stored = f.state.db.call(|conn| {
         let mut run = runs::get_run(conn, RUN)?.unwrap();
@@ -415,9 +403,29 @@ async fn a_stop_of_the_run_that_never_began_does_not_reach_the_next_one() {
     });
     stored.await.unwrap();
     f.approve("plan_a").await.unwrap();
-    assert!(used_up(&f, &dir, &before, "stop").await);
+    assert!(works(&f, &dir, &before, "stop").await);
     // The next kernel looks for what the last one put down.
     late::at_start(&f.data, &f.state.db).await.unwrap();
     assert_ne!(f.run(RUN).await.unwrap()["cancelled"], true);
+    f.end().await;
+}
+
+// Whoever still waits to hear what a click came to hears it when the kernel is closed, and does not keep it open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_that_waits_is_answered_when_the_kernel_is_closed() {
+    let (f, _dir, _) = ready("take-back-closing").await;
+    f.approve("plan_a").await.unwrap();
+    // The same run, as it is before anybody knows.
+    let registry = f.state.orchestrator.registry();
+    let (run, _) = registry.run(RUN).unwrap();
+    registry.remove(RUN);
+    let ctl = registry.insert(run, |order| RunCtl::new(RUN, &f.session, tokio::sync::watch::channel(false).0, order)).unwrap();
+    let mut click = Box::pin(take_back::came_to(&f.state, &f.session, "plan_a"));
+    let mut hears = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(click.as_mut().poll(&mut hears).is_pending(), "nothing is known yet");
+    f.state.orchestrator.shut_down();
+    assert_eq!(click.as_mut().poll(&mut hears), std::task::Poll::Ready(Err(take_back::CLOSING.to_string())));
+    assert!(!ctl.answer(Ok(())), "the first answer counts");
+    drop(click);
     f.end().await;
 }

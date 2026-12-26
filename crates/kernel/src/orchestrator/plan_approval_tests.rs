@@ -152,7 +152,7 @@ async fn approval_rejects_stale_revision_rolls_back_on_run_storage_failure_and_a
         )
         .await;
 
-    let stale_err = approve::approve(&f.state, &f.session_id, &json!({"planId": "plan_atomic", "revisionCount": 1})).await.unwrap_err();
+    let stale_err = approve::as_shown(&f.state, &f.session_id, &json!({"planId": "plan_atomic", "revisionCount": 1})).await.unwrap_err();
     assert!(stale_err.contains("版本"), "unexpected stale error: {stale_err}");
 
     f.state
@@ -168,7 +168,7 @@ async fn approval_rejects_stale_revision_rolls_back_on_run_storage_failure_and_a
         .await
         .unwrap();
 
-    let err = approve::approve(&f.state, &f.session_id, &json!({"planId": "plan_atomic", "revisionCount": 0})).await.unwrap_err();
+    let err = approve::as_shown(&f.state, &f.session_id, &json!({"planId": "plan_atomic", "revisionCount": 0})).await.unwrap_err();
     assert!(!err.is_empty(), "expected non-empty error when run storage fails");
     assert_eq!(f.card(&msg_id).await["planPayload"]["status"], "PENDING");
     assert!(f.state.db.call(|conn| runs::get_run(conn, "run_plan_atomic")).await.unwrap().is_none());
@@ -182,7 +182,7 @@ async fn approval_rejects_stale_revision_rolls_back_on_run_storage_failure_and_a
         .await
         .unwrap();
 
-    approve::approve(&f.state, &f.session_id, &json!({"planId": "plan_atomic", "revisionCount": 0})).await.unwrap();
+    approve::as_shown(&f.state, &f.session_id, &json!({"planId": "plan_atomic", "revisionCount": 0})).await.unwrap();
     assert_eq!(f.card(&msg_id).await["planPayload"]["status"], "APPROVED");
     assert!(f.state.db.call(|conn| runs::get_run(conn, "run_plan_atomic")).await.unwrap().is_some());
     f.shutdown().await;
@@ -223,8 +223,8 @@ async fn approval_binds_run_id_locks_only_reassigned_member_and_keeps_disable_pr
         )
         .await;
 
-    approve::approve(&f.state, &f.session_id, &json!({"planId": "plan_lock", "editedTasks": [first, second_reassigned]})).await.unwrap();
-    approve::approve(&f.state, &f.session_id, &json!({"planId": "plan_lock"})).await.unwrap();
+    approve::as_shown(&f.state, &f.session_id, &json!({"planId": "plan_lock", "editedTasks": [first, second_reassigned]})).await.unwrap();
+    approve::as_shown(&f.state, &f.session_id, &json!({"planId": "plan_lock"})).await.unwrap();
 
     assert_eq!(f.card(&msg_id).await["planPayload"]["runId"], "run_plan_lock");
     let run = f.state.db.call(|conn| runs::get_run(conn, "run_plan_lock")).await.unwrap().unwrap();
@@ -268,10 +268,12 @@ async fn approval_copies_stage_one_planning_attempts_into_run_calls() {
     )
     .await;
 
-    approve::approve(&f.state, &f.session_id, &json!({"planId": "plan_calls"})).await.unwrap();
+    approve::as_shown(&f.state, &f.session_id, &json!({"planId": "plan_calls"})).await.unwrap();
     let run = f.state.db.call(|conn| runs::get_run(conn, "run_plan_calls")).await.unwrap().unwrap();
     let calls = run["calls"].as_array().unwrap();
-    assert_eq!(calls.len(), 2, "calls={calls:?}");
+    // The approval is answered when a member was started, whose own call comes after these.
+    assert_eq!(calls.iter().filter(|c| c["kind"] == "plan").count(), 2, "calls={calls:?}");
+    assert!(calls[2..].iter().all(|c| c["role"] == "worker"), "calls={calls:?}");
     assert_eq!(calls[0]["status"], "failed");
     assert_eq!(calls[1]["status"], "completed");
     f.shutdown().await;
@@ -357,24 +359,24 @@ async fn run_dispatch_advice_approval(action: &str) {
 
     let mut mixed = request.clone();
     mixed["editedTasks"] = json!([task]);
-    let mixed_err = approve::approve(&f.state, &f.session_id, &mixed).await.unwrap_err();
+    let mixed_err = approve::as_shown(&f.state, &f.session_id, &mixed).await.unwrap_err();
     assert!(mixed_err.contains("单独确认"), "unexpected mixed error: {mixed_err}");
 
     let mut stale_rev = request.clone();
     stale_rev["revisionCount"] = json!(1);
-    let rev_err = approve::approve(&f.state, &f.session_id, &stale_rev).await.unwrap_err();
+    let rev_err = approve::as_shown(&f.state, &f.session_id, &stale_rev).await.unwrap_err();
     assert!(rev_err.contains("版本"), "unexpected revision error: {rev_err}");
 
     let extra = prior_base.clone();
     f.state.db.call(move |conn| runs::save_run(conn, "new", &extra)).await.unwrap();
-    let changed_err = approve::approve(&f.state, &f.session_id, &request).await.unwrap_err();
+    let changed_err = approve::as_shown(&f.state, &f.session_id, &request).await.unwrap_err();
     assert!(changed_err.contains("变化"), "unexpected changed error: {changed_err}");
     assert!(f.state.db.call(|conn| runs::get_run(conn, "run_p")).await.unwrap().is_none());
 
     let refreshed = teams::preview(&f.state, &f.session_id, "p").await.unwrap();
     request["dispatchSelection"]["stamp"] = refreshed["stamp"].clone();
-    approve::approve(&f.state, &f.session_id, &request).await.unwrap();
-    approve::approve(&f.state, &f.session_id, &request).await.unwrap();
+    approve::as_shown(&f.state, &f.session_id, &request).await.unwrap();
+    approve::as_shown(&f.state, &f.session_id, &request).await.unwrap();
 
     let sid = f.session_id.clone();
     let run_p_count = f

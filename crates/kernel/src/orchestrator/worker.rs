@@ -16,9 +16,11 @@ use tokio::sync::watch;
 use super::Overlay;
 use super::complexity::Level;
 use super::exit_confirm::{self, AbandonTransition, AbandonedInfo};
+use super::lineup::Pinned;
 use super::managed::{RunRef, emit, get_thread, persist_logged, update_thread};
-use super::receipt::{Exit, ReceiptInput, ReceiptMeta, cli_args, prompt, prompt_too_long_message, receipt_with};
+use super::receipt::{Exit, ReceiptInput, ReceiptMeta, prompt, prompt_too_long_message, receipt_with, worker_args};
 use super::stopping::{self, Decision};
+use super::take_back::CARD_BEFORE;
 use super::text::{js_head, js_len, js_tail};
 use crate::process::cmdline::TooLong;
 use crate::pty::{Confirmation, PtyError, PtySpec};
@@ -160,7 +162,8 @@ pub struct Job {
     pub thread_id: String,
     pub task: Value,
     pub agent: Value,
-    pub route: Value,
+    /// Who does it and with which model; nothing that comes after it chooses another one.
+    pub pinned: Pinned,
     pub base: String,
     pub level: Level,
 }
@@ -217,15 +220,11 @@ async fn execute(
     let preface = policy["workerDispatchPreface"].as_str().unwrap_or_default();
     let text = prompt(thread, &job.task, job.level, preface, input.revision, &input.blocks);
     let prompt_chars = js_len(&text);
-    let model = job.route["modelId"]
-        .as_str()
-        .filter(|m| job.route["targetKind"] == "cli" && *m != "default-model" && Some(*m) != agent["modelId"].as_str())
-        .map(str::to_string);
-    super::usage::dispatched(state, job, thread, &text, model.as_deref(), None, input).await;
-    super::usage::worker_prompt(state, job, thread, &text, model.as_deref()).await;
-    let (args, mut env) = cli_args(id, &text, &dir, job.level, model.as_deref());
+    super::usage::dispatched(state, job, thread, &text, None, input).await;
+    super::usage::worker_prompt(state, job, thread, &text).await;
+    let (args, mut env) = worker_args(&job.pinned, &text, &dir, job.level);
     let level = job.level;
-    let preview = super::receipt::cli_preview(id, level, model.as_deref());
+    let preview = super::receipt::cli_preview(id, level, job.pinned.model());
     let program = std::path::Path::new(exe).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     rt.append(
         state,
@@ -542,7 +541,15 @@ pub async fn lifecycle(state: &Shared, run_ref: RunRef, job: Job) {
     lifecycle_with(state, run_ref, job, |state, rt, job, thread, ctx, timeout_s, prompt_input| async move {
         execute(&state, &rt, &job, &thread, &ctx, timeout_s, &prompt_input).await
     })
-    .await;
+    .await
+}
+
+/// Why no executor was started for a task: told on the card, when it comes to none for the whole run (`take_back`).
+async fn never_came(run: &RunRef, why: &str) {
+    let mut run = run.lock().await;
+    if run.may_go_back() {
+        run.not_begun.get_or_insert_with(|| why.into());
+    }
 }
 
 async fn lifecycle_with<F, Fut>(state: &Shared, run_ref: RunRef, job: Job, mut exec: F)
@@ -558,7 +565,7 @@ where
         if let Some(rt) = given {
             registry.drop_runtime(&rt);
         }
-        return;
+        return never_came(&run_ref, "没能读出要做的任务，成员没有启动").await;
     };
     let rt = given.unwrap_or_else(|| {
         let rt = Arc::new(Runtime::new(&tid, s(&thread, "sessionId"), s(&job.task, "id")));
@@ -582,6 +589,7 @@ where
             Ok(Some(retry)) => attempt_thread = retry,
             Ok(None) => break,
             Err(message) => {
+                never_came(&run_ref, &message).await;
                 if !state.orchestrator.shutting_down() && !exit_confirm::is_shutdown_abandoned(state) {
                     rt.append(state, &format!("\r\n\x1b[31m[执行异常]\x1b[0m {message}\r\n"));
                     let mut patch = json!({"status": "FAILED", "latestLine": message, "logSnapshot": rt.log()});
@@ -697,9 +705,10 @@ where
             .filter_map(Value::as_str)
             .map(|d| (d.to_string(), json!(run.commits.get(d))))
             .collect();
-        let model = job.route["modelId"].as_str().or(job.agent["modelId"].as_str()).unwrap_or("unknown").to_string();
+        let model = job.pinned.reckoned().unwrap_or("unknown").to_string();
         let record = json!({"id": attempt_id, "threadId": tid, "taskId": task_id, "agentId": s(&job.agent, "id"), "input": job.base,
             "dependencies": deps, "path": dir, "branch": ctx.branch_name, "startedAt": util::now_ms()});
+        let first = run.may_go_back();
         run.attempts_mut().push(record);
         let mut call = json!({"id": attempt_id, "role": "worker", "attempt": attempt_no, "task": task_id, "channel": s(&job.agent, "kind"),
             "model": model, "source": "unknown", "status": "pending"});
@@ -708,7 +717,21 @@ where
         if let Some(list) = calls.as_array_mut() {
             list.push(call);
         }
-        persist_logged(state, &run, "RUNNING").await;
+        if !first {
+            persist_logged(state, &run, "RUNNING").await;
+        } else if let Err(e) = super::late::persist(state, &run, "RUNNING").await {
+            // The first member uses the approval up. Not stored, a kernel that is closed now would start the work twice.
+            run.attempts_mut().retain(|a| a["id"] != attempt_id.as_str());
+            if let Some(calls) = run.evidence.get_mut("calls").and_then(Value::as_array_mut) {
+                calls.retain(|c| c["id"] != attempt_id.as_str());
+            }
+            drop(run);
+            worktrees.cleanup(&ctx).await;
+            return Err(format!("没能记下这一轮已经开始（{}），成员没有启动", e.message));
+        }
+        if let Some((_, ctl)) = state.orchestrator.registry().run(&run.run_id) {
+            ctl.answer(Ok(()));
+        }
     }
     let started_at = util::now_ms();
     let timeout_s =
@@ -738,7 +761,7 @@ where
         thread_id: job.thread_id.clone(),
         task: job.task.clone(),
         agent: job.agent.clone(),
-        route: job.route.clone(),
+        pinned: job.pinned.clone(),
         base: job.base.clone(),
         level: job.level,
     };
@@ -764,6 +787,12 @@ where
         {
             a["exitedAt"] = json!(now);
             a["exitCode"] = json!(exit.code);
+            if !exit.started {
+                a["launched"] = json!(false);
+            }
+        }
+        if exit.started && run.evidence.contains_key(CARD_BEFORE) {
+            run.evidence.insert(CARD_BEFORE.into(), Value::Null);
         }
         if let Some(c) =
             run.evidence.get_mut("calls").and_then(Value::as_array_mut).and_then(|c| c.iter_mut().find(|c| c["id"] == attempt_id.as_str()))
@@ -849,7 +878,7 @@ where
     let status = rec["status"].as_str().unwrap_or_default().to_string();
     {
         let mut run = run_ref.lock().await;
-        let model = job.route["modelId"].as_str().unwrap_or("unknown").to_string();
+        let model = job.pinned.reckoned().unwrap_or("unknown").to_string();
         let mark = checkpoint && status == "FAILED" && !aborted && !run.cancelled;
         if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
             a["receipt"] = json!(status);

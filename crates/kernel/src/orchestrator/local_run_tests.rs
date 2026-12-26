@@ -127,7 +127,7 @@ impl Fixture {
     }
 
     pub(crate) async fn approve(&self, plan: &str) -> Result<(), String> {
-        approve::approve(&self.state, &self.session, &json!({"planId": plan, "revisionCount": 0})).await
+        approve::as_shown(&self.state, &self.session, &json!({"planId": plan, "revisionCount": 0})).await
     }
 
     pub(crate) async fn plan(&self, plan: &str) -> Value {

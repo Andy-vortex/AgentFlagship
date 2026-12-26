@@ -27,6 +27,7 @@ pub mod insights;
 pub mod intent;
 pub mod js_syntax;
 pub mod late;
+pub mod lineup;
 pub mod live;
 pub mod managed;
 pub mod memory;
@@ -51,6 +52,7 @@ pub mod routing;
 pub mod runs;
 pub mod say;
 pub mod scheduled_turn;
+pub mod shown;
 pub mod skill_use;
 pub mod stages;
 pub mod stopping;
@@ -72,6 +74,8 @@ mod git_held_tests;
 pub(crate) mod git_landing_tests;
 #[cfg(test)]
 mod git_silence_tests;
+#[cfg(test)]
+mod lineup_flow_tests;
 #[cfg(test)]
 mod local_away_tests;
 #[cfg(test)]
@@ -110,6 +114,8 @@ mod plan_gate_tests;
 mod recovery_matrix_tests;
 #[cfg(test)]
 mod recovery_questions_tests;
+#[cfg(test)]
+mod shown_tests;
 #[cfg(test)]
 mod take_back_tests;
 
@@ -235,6 +241,9 @@ impl Orchestrator {
         self.shutting_down.store(true, Ordering::SeqCst);
         for (_, (_, tx)) in self.planners.lock().unwrap_or_else(|p| p.into_inner()).drain() {
             let _ = tx.send(true);
+        }
+        for (_, run) in self.registry.all() {
+            run.answer(Err(take_back::CLOSING.into()));
         }
     }
 

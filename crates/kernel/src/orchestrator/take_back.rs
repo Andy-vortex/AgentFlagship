@@ -2,8 +2,9 @@
 //! card goes back to waiting for the user's yes, with what the project is now; the run's record says that it
 //! never began, and makes room for the next approval of the same card.
 //!
-//! "Begun" is one fact: the candidate was made from the state that was approved, and the record of the run says
-//! `RUNNING`. Until then the record keeps the card as it was before the click (`cardBefore`).
+//! "Begun" is one fact: a member of the run was started ([`launched`]). It is stored before the member is, so what
+//! costs money is never taken for nothing. Until then the record keeps the card as it was before the click
+//! (`cardBefore`). Every way a run can end without that leads here: nothing asks which step it was that failed.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
@@ -25,6 +26,8 @@ use crate::{logging, repo};
 pub const CARD_BEFORE: &str = "cardBefore";
 /// On the record: this run never began. On the card: why its last approval came to nothing.
 pub const NOT_BEGUN: &str = "notBegun";
+/// Told to a click that is not answered yet when the kernel is closed.
+pub const CLOSING: &str = "程序正在退出，这一轮还没有开始。重新打开程序后，没有开始的方案会回到待批准。";
 
 static CLICKS: LazyLock<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> = LazyLock::new(Mutex::default);
 
@@ -42,15 +45,62 @@ pub async fn alone(state: &Shared, session_id: &str, plan_id: &str) -> OwnedMute
     turn.lock_owned().await
 }
 
+/// What an approval that was stored came to: `Ok` when a member of its run was started, or the run waits for one that
+/// is busy; otherwise why not, with the card back. As long as neither is known, this waits.
+pub async fn came_to(state: &Shared, session_id: &str, plan_id: &str) -> Result<(), String> {
+    let run_id = format!("run_{plan_id}");
+    if let Some((_, ctl)) = state.orchestrator.registry().run(&run_id) {
+        if state.orchestrator.shutting_down() {
+            ctl.answer(Err(CLOSING.into()));
+        }
+        return ctl.answered().await;
+    }
+    // It is over already, or a kernel that was closed, or an earlier version, left it.
+    let (sid, pid) = (session_id.to_string(), plan_id.to_string());
+    let (card, run, session) = state
+        .db
+        .call(move |conn| Ok((store::plan_card(conn, &sid, &pid, None)?, runs::get_run(conn, &run_id)?, repo::get_session(conn, &sid)?)))
+        .await
+        .map_err(|e| e.message)?;
+    if card["planPayload"]["status"] != "APPROVED" {
+        return if card["planPayload"][NOT_BEGUN].is_object() { Err(words(&card)) } else { Ok(()) };
+    }
+    match run.filter(never_began) {
+        None => Ok(()),
+        Some(run) => {
+            let workspace = session.map(|s| text(&s, "workspacePath").to_string()).unwrap_or_default();
+            Err(take_back(state, text(&run, "runId"), &workspace, "上次批准之后没能开始").await)
+        }
+    }
+}
+
+/// What is told of a card that waits again: what it says itself.
+fn words(card: &Value) -> String {
+    let now = &card["planPayload"][NOT_BEGUN];
+    let place = match (now["branch"].as_str(), now["commit"].as_str()) {
+        (Some(branch), Some(commit)) => format!("项目现在在分支 {branch}（提交 {}）。", commit.get(..7).unwrap_or(commit)),
+        _ => String::new(),
+    };
+    let why = text(now, "why");
+    format!("{why}这一轮没有开始，这次批准没有用掉，方案回到了待批准。{place}请看过之后在方案卡片上重新批准。")
+}
+
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
-/// Whether nothing was ever made for `run`: no candidate, and no member was given anything.
+/// Whether a member was started, as far as these attempts of a run tell. One that is only noted counts: whether its
+/// executor came up is noted when that has ended (`launched: false`), and a kernel closed in between does not know.
+pub fn launched(attempts: &Value) -> bool {
+    attempts.as_array().into_iter().flatten().any(|a| a["launched"] != false)
+}
+
+/// Whether `run` ended, or was cut off, before any member was started. One of an earlier version that its user has ended
+/// stays ended.
 pub fn never_began(run: &Value) -> bool {
-    ["candidateSha", "candidateBranch", "candidatePath"].iter().all(|key| text(run, key).is_empty())
-        && run["attempts"].as_array().is_none_or(Vec::is_empty)
-        && ["PREPARING", "INTERRUPTED", "BLOCKED"].contains(&text(run, "phase"))
+    !launched(&run["attempts"])
+        && (run[CARD_BEFORE].is_object() || run["cancelled"] != true)
+        && ["PREPARING", "RUNNING", "REVIEWING", "INTERRUPTED", "BLOCKED"].contains(&text(run, "phase"))
 }
 
 /// Puts the approved card of `run_id` back to `PENDING`, and has the record say that the run never began. `None`,
@@ -108,10 +158,16 @@ pub async fn take_back(state: &Shared, run_id: &str, workspace: &str, why: &str)
             let card = put_back(&tx, &rid, &reason)?;
             let session = card.as_ref().map(|c| repo::get_session(&tx, text(c, "sessionId"))).transpose()?.flatten();
             tx.commit()?;
-            Ok(card.zip(session))
+            let mut threads = Vec::new();
+            if let Some(run) = runs::get_run(conn, &rid)?.filter(|_| card.is_some()) {
+                for id in run["threadIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    threads.extend(runs::get_thread(conn, id)?);
+                }
+            }
+            Ok(card.zip(session).map(|(card, session)| (card, session, threads)))
         })
         .await;
-    let (card, session) = match put {
+    let (card, session, threads) = match put {
         Ok(Some(put)) => put,
         Ok(None) => return format!("{why}。这一轮没有开始。"),
         Err(e) => {
@@ -120,18 +176,17 @@ pub async fn take_back(state: &Shared, run_id: &str, workspace: &str, why: &str)
         }
     };
     let card = with_place(state, &card, workspace).await.unwrap_or(card);
-    let now = &card["planPayload"][NOT_BEGUN];
-    let place = match (now["branch"].as_str(), now["commit"].as_str()) {
-        (Some(branch), Some(commit)) => format!("项目现在在分支 {branch}（提交 {}）。", commit.get(..7).unwrap_or(commit)),
-        _ => String::new(),
-    };
+    let told = words(&card);
     let supervisor = text(&card, "senderId").to_string();
+    for thread in threads {
+        emit(state, "THREAD_UPDATED", "thread", thread);
+    }
     emit(state, "MESSAGE_UPDATED", "message", card);
     emit(state, "SESSION_UPDATED", "session", session);
     let waiting = Overlay { status: "AWAITING_PLAN_APPROVAL", progress: 25, title: Some("等待方案确认".into()) };
     state.orchestrator.set_overlay(&supervisor, Some(waiting));
     agents_updated(state, &supervisor).await;
-    format!("{why}。这一轮没有开始，这次批准没有用掉，方案回到了待批准。{place}请看过之后在方案卡片上重新批准。")
+    told
 }
 
 /// Writes on a card that was put back where the project is now. `None` when it is not known, or not the user's to

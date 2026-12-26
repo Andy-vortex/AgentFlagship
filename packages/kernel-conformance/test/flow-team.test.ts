@@ -4,7 +4,7 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { startFakeProvider } from '../src/fake-provider.js';
-import { policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type Script } from '../src/flow.js';
+import { approveAsShown, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type Script } from '../src/flow.js';
 import { type EventSocket } from '../src/kernel.js';
 
 // Team templates on a pending plan, through HTTP and WebSocket only (moved from the TypeScript
@@ -79,7 +79,7 @@ describe('team templates on a pending plan', () => {
 
   const catalog = () => kernel.api<any>('GET /api/sessions/{id}/plan/{planId}/teams', { params: { id: sessionId, planId } });
   const preview = (body: unknown) => kernel.api<any>('POST /api/sessions/{id}/plan/{planId}/teams', { params: { id: sessionId, planId }, body });
-  const approve = (body: Record<string, unknown>) => kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body });
+  const approve = (body: Record<string, unknown>) => approveAsShown(kernel, sessionId, body);
   const deliveries = async (): Promise<Array<Record<string, unknown>>> =>
     (await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId }, headers: { 'X-Delivery-View': '1' } })).body.deliveries;
   const workerCalls = () => kernel.calls().filter(c => c.event === 'worker');

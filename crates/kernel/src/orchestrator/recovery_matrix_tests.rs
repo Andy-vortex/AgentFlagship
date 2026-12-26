@@ -52,7 +52,7 @@ impl Drop for TempRoot {
     }
 }
 
-fn find_on_path(name: &str) -> PathBuf {
+pub(super) fn find_on_path(name: &str) -> PathBuf {
     let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ""] } else { &[""] };
     let path = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&path) {
@@ -76,14 +76,16 @@ pub(super) fn git(cwd: &Path, args: &[&str]) -> String {
     git_raw(cwd, args).trim().to_string()
 }
 
-/// Writes a per-test stub executable that bakes `AF_STUB_LOG` and `AF_SCRIPT` into its own JS
+/// Writes a per-test stub executable that logs what it was started with (`argv`) and bakes `AF_STUB_LOG` and `AF_SCRIPT` into its own JS
 /// entry point before importing `scripted-cli.mjs`, so parallel tests never touch process-global
 /// environment variables.
-fn write_stub(bin: &Path, name: &str, node: &Path, script: &Path, stub_log: &Path, script_json: &Path) -> PathBuf {
+pub(super) fn write_stub(bin: &Path, name: &str, node: &Path, script: &Path, stub_log: &Path, script_json: &Path) -> PathBuf {
     let preamble = format!(
-        "process.env.AF_STUB_LOG = {};\nprocess.env.AF_SCRIPT = {};\n",
+        "import {{ appendFileSync }} from 'node:fs';\nprocess.env.AF_STUB_LOG = {};\nprocess.env.AF_SCRIPT = {};\n\
+         appendFileSync(process.env.AF_STUB_LOG, JSON.stringify({{ event: 'argv', member: {}, role: process.env.AGENT_OFFICE_ROLE ?? '', args: process.argv.slice(2) }}) + '\\n');\n",
         json!(stub_log.to_string_lossy()),
-        json!(script_json.to_string_lossy())
+        json!(script_json.to_string_lossy()),
+        json!(name)
     );
     if cfg!(windows) {
         let dir = bin.join("node_modules").join("af-stubs");
@@ -147,12 +149,16 @@ fn task_spec(id: &str, depends_on: &[&str]) -> Value {
 }
 
 fn recovery_request(preview: &Value, action: &str) -> Value {
-    json!({
+    let mut request = json!({
         "action": action,
         "revision": preview["revision"],
         "expectedSha": preview["expectedSha"],
         "idempotencyKey": format!("matrix-{action}"),
-    })
+    });
+    if action == "resume" && preview["shown"].is_string() {
+        request["shown"] = preview["shown"].clone();
+    }
+    request
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -637,7 +643,7 @@ impl Fixture {
         git(&self.workspace, &["rev-parse", "HEAD"])
     }
 
-    fn stub_calls(&self) -> Vec<Value> {
+    pub(super) fn stub_calls(&self) -> Vec<Value> {
         std::fs::read_to_string(self.root.join("stub-calls.log"))
             .unwrap_or_default()
             .lines()
@@ -1092,6 +1098,12 @@ async fn nothing_is_merged_when_the_merge_cannot_be_recorded_first() {
     let mut f = Fixture::setup(Point::ApprovedNotDispatched, true).await;
     let history = f.reflog();
     let state = f.restart().await;
+    // Approved, so with the lists the user was shown: without them nobody starts.
+    let mut run = f.snapshot().await;
+    let (st, supervisor) = (state.clone(), run["supervisorId"].as_str().unwrap().to_string());
+    let crew = state.db.call(move |conn| crate::orchestrator::lineup::Crew::read(&st, conn, &supervisor, None, None)).await.unwrap();
+    run["routes"] = crew.routes(&f.tasks, &Default::default());
+    f.save_snapshot(&run).await;
     let refuse = |conn: &mut rusqlite::Connection| {
         Ok(["INSERT", "UPDATE"].iter().try_for_each(|event| {
             conn.execute_batch(&format!(

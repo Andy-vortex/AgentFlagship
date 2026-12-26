@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { GOAL, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type PlanCardEvent, type Script } from '../src/flow.js';
+import { approveAsShown, shownOn, GOAL, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type PlanCardEvent, type Script } from '../src/flow.js';
 import { type EventSocket } from '../src/kernel.js';
 
 // Plan approval guards, through HTTP and WebSocket only (moved from the TypeScript kernel's
@@ -50,7 +50,7 @@ describe('plan approval guards', () => {
   const card = async (planId: string, messageId?: string, id = sessionId) =>
     (await messages(id)).find(m => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.planId === planId && (!messageId || m.id === messageId));
   const approve = (body: Record<string, unknown>, id = sessionId) =>
-    kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id }, body });
+    approveAsShown(kernel, id, body);
   const deliveries = async (id = sessionId): Promise<Array<Record<string, unknown>>> =>
     (await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id }, headers: { 'X-Delivery-View': '1' } })).body.deliveries;
   /** The run reached the workspace-command gate, that is, its worker ran and it settled. */
@@ -157,7 +157,7 @@ describe('plan approval guards', () => {
     const pending = (await cardFor(origin.id)).message;
     const planId = pending.planPayload.planId;
     const before = workers();
-    await send('开始执行方案');
+    await send('开始执行方案', { shown: await shownOn(kernel, sessionId, planId) });
     await settled('run_' + planId);
     const approved = await card(planId);
     assert.equal(approved?.planPayload?.status, 'APPROVED');

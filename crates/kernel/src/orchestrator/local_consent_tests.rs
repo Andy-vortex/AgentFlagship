@@ -4,14 +4,20 @@ use serde_json::{Value, json};
 
 use super::local_run_tests::{Fixture, files, git, proposal};
 use super::plans::{UserRequest, propose};
-use super::{approve, chat, stages};
+use super::{approve, chat, shown, stages};
 use crate::local::work;
 use crate::repo;
 use crate::util::{TestDir, test_dir};
 
 impl Fixture {
     async fn type_in(&self, text: &str) -> Result<(), String> {
-        chat::orchestrate(&self.state, &self.session, UserRequest { content: text.into(), ..Default::default() }, vec![], "m_typed").await
+        self.type_in_shown(text, None).await
+    }
+
+    /// `shown`: the digest of the card in front of the user, which the UI sends along.
+    pub(super) async fn type_in_shown(&self, text: &str, shown: Option<&str>) -> Result<(), String> {
+        let request = UserRequest { content: text.into(), shown: shown.map(str::to_string), ..Default::default() };
+        chat::orchestrate(&self.state, &self.session, request, vec![], "m_typed").await
     }
 
     async fn messages(&self) -> Vec<Value> {
@@ -25,7 +31,7 @@ impl Fixture {
     }
 
     /// The session is on a Git project from now on.
-    async fn on_git(&self, label: &str) -> TestDir {
+    pub(super) async fn on_git(&self, label: &str) -> TestDir {
         let dir = test_dir(label);
         std::fs::write(dir.join("说明.txt"), "a\n").unwrap();
         for args in [
@@ -77,7 +83,8 @@ async fn a_plan_for_a_git_project_is_still_approved_by_typing() {
     let f = Fixture::new("l6-typed-git").await;
     let _repo = f.on_git("l6-typed-git-repo").await;
     f.card("plan_a", json!({"revisionCount": 2})).await;
-    f.type_in("确认方案").await.unwrap();
+    let card = shown::plan_card(&f.state, &f.session, "plan_a", None, &json!({})).await.unwrap();
+    f.type_in_shown("确认方案", card["digest"].as_str()).await.unwrap();
     assert_eq!(f.plan("plan_a").await["status"], "APPROVED");
     assert!(f.run("run_plan_a").await.is_some());
     assert!(!f.messages().await.iter().any(|m| m["type"] == "SYSTEM_EVENT" && m["senderName"] == "本地文件夹"));
@@ -93,7 +100,7 @@ async fn an_approval_for_a_local_folder_names_the_version_it_is_for() {
         for (k, v) in more.as_object().unwrap() {
             request[k] = v.clone();
         }
-        approve::approve(&f.state, &f.session, &request).await
+        approve::as_shown(&f.state, &f.session, &request).await
     };
     for missing in [json!({}), json!({"revisionCount": null})] {
         let refused = approve(missing).await.unwrap_err();
@@ -115,7 +122,7 @@ async fn a_git_approval_may_leave_the_version_out() {
     let f = Fixture::new("l6-revision-git").await;
     let _repo = f.on_git("l6-revision-git-repo").await;
     f.card("plan_a", json!({"revisionCount": 1})).await;
-    approve::approve(&f.state, &f.session, &json!({"planId": "plan_a"})).await.unwrap();
+    approve::as_shown(&f.state, &f.session, &json!({"planId": "plan_a"})).await.unwrap();
     assert!(f.run("run_plan_a").await.is_some());
     f.end().await;
 }

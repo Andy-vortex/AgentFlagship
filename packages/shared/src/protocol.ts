@@ -41,8 +41,9 @@ export const DEFAULT_KERNEL_PORT = 3001 as const;
  * reported by GET /api/health. Additive changes (a new route, event or optional field) keep it.
  * Bump it by one when a change can break an existing client: a removed or renamed route, event
  * or field, a changed type or meaning, or a field that becomes required. See docs/kernel-contract.
+ * 2: an approval brings back what the card showed. The UI sends no change to a kernel of another version (session.ts).
  */
-export const PROTOCOL_VERSION: number = 1;
+export const PROTOCOL_VERSION: number = 2;
 
 /**
  * 皇冠主控在右侧实时终端中使用的虚拟流式线程 ID
@@ -627,12 +628,39 @@ export interface SendMessageRequest {
   disablePrerequisites?: boolean;
   /** 思考强度模式（默认 auto 自适应，也可手动锁定 low/medium/high） */
   thinkingMode?: ThinkingMode;
+  /** 只对“确认方案”这类话有用：待确认的那张卡片的 `PlanCardShown.digest`，原样带回。没有它，打字不能批准方案 */
+  shown?: string;
+}
+
+/** 批准或写回被拒绝的错误码：用户点头的内容已经不是现在的内容 / 请求没说明用户看到的是什么。两种都什么也没做 */
+export const SHOWN_ERROR_CODES = ['SHOWN_CHANGED', 'SHOWN_MISSING'] as const;
+
+/** 待确认的方案卡片除方案本身以外要告诉用户的，和批准时要原样带回的摘要（GET /api/sessions/{id}/plan/{planId}/card） */
+export interface PlanCardShown {
+  /** 内核算的“所见摘要”。界面不解释、不自己拼，只在批准时带回 */
+  digest: string;
+  /** 与 `LocalFolderInspection.kind` 相同 */
+  kind: 'git' | 'localFolder' | 'unsupported';
+  /** 登记过的本地文件夹项目 */
+  project: { id: string; path: string } | null;
+  volume: { writeBack: import('./local-projects.js').LocalWriteBack; fileSystem: string | null };
+  /** 派工试算用的并行上限，和摘要来自同一次读取 */
+  cost: { workerConcurrency: number };
+  /**
+   * 每个任务（按任务 ID）谁来做、用什么模型：第一个先做，后面的是后备。批准只对这份清单有效，
+   * 内核不会派给清单以外的成员或模型；清单里的都不可用时，任务停下来等用户再点头。卡片上选的已经不成立时是 null
+   */
+  routes: Record<string, import('./recovery.js').LineupEntry[]> | null;
+  /** 职位限制的提示，留位：现在总是 null */
+  limits: null;
 }
 
 /**
  * 确认方案并派发执行请求参数
  */
 export interface PlanApproveRequest {
+  /** 用户点头时卡片的 `PlanCardShown.digest`，原样带回。没有它，或者和现在的内容对不上，都不批准 */
+  shown?: string;
   teamChoice?: import('./team.js').TeamChoice;
   dispatchSelection?: import('./dispatch.js').DispatchSelection;
   /** 可选的乐观并发校验，旧客户端按独立方案 ID 确认 */

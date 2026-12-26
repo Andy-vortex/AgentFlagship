@@ -18,7 +18,7 @@ describe('local folder projects: conflicts', () => {
     const click = async (action: 'publish' | 'overwrite') => {
       const preview = await recoveryOf(p, run);
       return p.kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: p.sessionId, runId: run },
-        body: { action, revision: preview.revision, expectedSha: preview.expectedSha, idempotencyKey: action + preview.revision } });
+        body: { action, revision: preview.revision, expectedSha: preview.expectedSha, idempotencyKey: action + preview.revision, shown: preview.shown } });
     };
     const refused = await click('publish');
     assert.deepEqual([refused.status, refused.body.code], [409, 'WRITEBACK_CONFLICT']);

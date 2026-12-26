@@ -42,6 +42,9 @@ pub struct Record {
     pub source: String,
     pub updated_at: i64,
     pub live_balance_label: bool,
+    /// The model the tool's own configuration names, when it was read: not what the tool printed since, and
+    /// not the guess for a tool nobody configured. Read again at every start, never stored.
+    pub configured: Option<String>,
 }
 
 impl Record {
@@ -64,6 +67,7 @@ impl Record {
             source: if defaults.is_some() { "cli-config" } else { "session-budget" }.into(),
             updated_at: now,
             live_balance_label: false,
+            configured: None,
         }
     }
 
@@ -363,6 +367,11 @@ impl Tracker {
         self.lock().get(agent).map(Record::to_json)
     }
 
+    /// The model this tool is configured with, when that is known.
+    pub fn configured(&self, agent: &str) -> Option<String> {
+        self.lock().get(agent).and_then(|r| r.configured.clone())
+    }
+
     /// `getAgentModelId`.
     pub fn model(&self, agent: &str) -> Option<String> {
         self.lock().get(agent).map(|r| r.model_id.clone()).or_else(|| default_model(agent).map(|(m, _)| m.to_string()))
@@ -373,14 +382,17 @@ impl Tracker {
         let now = util::now_ms();
         let mut records = self.lock();
         for (agent, model, limit) in probes {
+            let configured = Some(model.clone()).filter(|m| default_model(agent).is_none_or(|(guess, _)| guess != m));
             match records.get_mut(agent) {
                 None => {
                     let mut rec = Record::new(agent, Some(&model), now);
                     rec.limit_tokens = limit;
                     rec.source = "cli-config".into();
+                    rec.configured = configured;
                     records.insert(agent.to_string(), rec);
                 }
                 Some(rec) => {
+                    rec.configured = configured;
                     if rec.source == "cli-config" || rec.source == "session-budget" {
                         rec.model_id = model;
                     }

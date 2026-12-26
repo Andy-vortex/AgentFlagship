@@ -21,6 +21,7 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
 });
 const load = (path: string) => vite.ssrLoadModule(path);
+const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
 const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { window, document } = openMiniPage();
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
@@ -98,6 +99,7 @@ Object.assign(globalThis, {
   fetch: async (path: string, init: RequestInit = {}) => {
     const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
     if ((init.method ?? 'GET') === 'GET') {
+      if (path === '/api/health') return json({ ok: true, protocolVersion: PROTOCOL_VERSION });
       if (listsFail) return json({ error: 'boom' }, 500);
       return path.startsWith('/api/world') ? world.fetch(path, init) : json(read(path));
     }

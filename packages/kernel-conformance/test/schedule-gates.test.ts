@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { grantTestCommand, kernelLogTail, policyFor, startFlowKernel, task, TEST_SCRIPT, until, waitForDelivery, WORKER, type FlowKernel, type Script } from '../src/flow.js';
+import { approveAsShown, grantTestCommand, kernelLogTail, policyFor, startFlowKernel, task, TEST_SCRIPT, until, waitForDelivery, WORKER, type FlowKernel, type Script } from '../src/flow.js';
 import { kernelFeatures } from '../src/kernel.js';
 import { contents, openForWork } from './local.js';
 import { approvalOff, approve, begin, detail, granted, mcpClients, planOf, REFUSED, save, send, session, workers } from './schedule.js';
@@ -91,8 +91,8 @@ describe('the gates of the user in a scheduled turn', { skip }, () => {
     const choice = await look(planId);
     await untouched(kernel, sessionId, planId, 0);
 
-    const answer = (plan: any, more: object) => kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId },
-      body: { planId: plan.planPayload.planId, messageId: plan.id, revisionCount: plan.planPayload.revisionCount, ...more } });
+    const answer = (plan: any, more: object) => approveAsShown(kernel, sessionId,
+      { planId: plan.planPayload.planId, messageId: plan.id, revisionCount: plan.planPayload.revisionCount, ...more });
     const revised = await kernel.api<any>('POST /api/sessions/{id}/plan/revise', { params: { id: sessionId }, body: { planId, messageId: card.id, feedback: '再细一点' } });
     assert.equal(revised.status, 200, JSON.stringify(revised.body));
     const next = await until(async () => (await detail(kernel, sessionId)).messages.find((m: any) => m.planPayload && m.planPayload.planId !== planId), 'the revised plan', 120_000);
@@ -153,13 +153,13 @@ describe('the gates of the user in a scheduled turn', { skip }, () => {
     const { planId, targetKind, revisionCount } = card.planPayload;
     assert.equal(targetKind, 'localFolder');
     const body = { planId, messageId: card.id };
-    const unsaid = await p.kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body });
+    const unsaid = await approveAsShown(p.kernel, sessionId, body);
     assert.notEqual(unsaid.status, 200, 'an approval that names no version');
     assert.match(unsaid.body.error, /没有说明批准的是哪一版方案/);
     await untouched(p.kernel, sessionId, planId, started);
     assert.deepEqual(contents(p.folder), before);
 
-    const approved = await p.kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { ...body, revisionCount } });
+    const approved = await approveAsShown(p.kernel, sessionId, { ...body, revisionCount });
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     const receipt = await waitForDelivery(p.kernel, sessionId, 'run_' + planId, ['MERGED', 'AWAITING_MERGE', 'REWORK', 'INTERRUPTED', 'CHECK_PERMISSION']);
     assert.equal(receipt.reason, 'MERGED', JSON.stringify(receipt) + kernelLogTail(p.kernel));

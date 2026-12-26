@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::batch_review::MERGE_LEFT;
 use super::delivery;
-use super::take_back::{CARD_BEFORE, put_back};
+use super::take_back::{CARD_BEFORE, never_began, put_back};
 use super::text::js_tail;
 use crate::error::{ApiError, ApiResult};
 use crate::local::publish::is_over;
@@ -346,6 +346,9 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
             next["phase"] = json!("REVIEWED");
             next["settled"] = json!(true);
         }
+        if run[CARD_BEFORE].is_object() {
+            next[CARD_BEFORE] = Value::Null; // a member was at work
+        }
         next["interruptedPhase"] = json!(phase);
         next["summary"] = json!(note);
         save_run(&tx, &run_id, &next)?;
@@ -365,7 +368,7 @@ fn interrupted(conn: &Connection, wanted: impl Fn(&str) -> bool) -> ApiResult<Ve
     for run in repo::list_managed_runs(conn, None)? {
         // One that keeps its card has not begun, whatever else could still be stored of it.
         let at_work = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&run["phase"].as_str().unwrap_or_default())
-            || run[CARD_BEFORE].is_object();
+            || (run[CARD_BEFORE].is_object() && never_began(&run));
         if at_work
             && wanted(run["runId"].as_str().unwrap_or_default())
             && repo::get_session(conn, run["sessionId"].as_str().unwrap_or_default())?.is_some()

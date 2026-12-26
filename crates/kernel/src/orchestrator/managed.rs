@@ -16,6 +16,7 @@ use tokio::sync::{Mutex, watch};
 use super::complexity::Level;
 use super::git_run::RunIntegration;
 use super::stopping::{self, Epochs, Stops};
+use super::take_back::{CARD_BEFORE, launched};
 use super::{runs, worker};
 use crate::error::ApiError;
 use crate::logging;
@@ -105,11 +106,16 @@ pub struct Run {
     pub disable_prerequisites: bool,
     /// Whether it was stopped or has landed, and the tasks the user ended; shared with its `RunCtl`.
     pub stops: Arc<Stops>,
-    /// Why no candidate could be made for it: no member was given anything, it can still be begun.
+    /// Why nothing was begun, as far as it is known: no candidate could be made, or no member could be started.
     pub not_begun: Option<String>,
 }
 
 impl Run {
+    /// Whether its approval is not used up: it came from a card, and no member has been started (`take_back`).
+    pub fn may_go_back(&self) -> bool {
+        self.evidence.get(CARD_BEFORE).is_some_and(Value::is_object) && !launched(self.evidence.get("attempts").unwrap_or(&Value::Null))
+    }
+
     pub fn thread_of(&self, task: &str) -> Option<&str> {
         self.threads.iter().find(|(t, _)| t == task).map(|(_, th)| th.as_str())
     }
@@ -199,6 +205,8 @@ pub struct RunCtl {
     threads: StdMutex<Vec<String>>,
     /// A run on a local folder project: what tells other processes that it works (`local::lock`).
     mark: StdMutex<Option<crate::local::lock::FileLock>>,
+    /// What the click that approved it came to, once that is known.
+    answer: watch::Sender<Option<Result<(), String>>>,
 }
 
 impl RunCtl {
@@ -213,6 +221,7 @@ impl RunCtl {
             stops: Arc::default(),
             threads: StdMutex::new(vec![]),
             mark: StdMutex::new(None),
+            answer: watch::channel(None).0,
         }
     }
 
@@ -221,8 +230,27 @@ impl RunCtl {
         self
     }
 
+    /// Tells whoever approved the run what that came to: work, or waiting for a member (`Ok`), or nothing. The first
+    /// answer counts; `false` when there was one.
+    pub fn answer(&self, what: Result<(), String>) -> bool {
+        self.answer.send_if_modified(|told| {
+            let first = told.is_none();
+            if first {
+                *told = Some(what);
+            }
+            first
+        })
+    }
+
+    pub async fn answered(&self) -> Result<(), String> {
+        let mut told = self.answer.subscribe();
+        // The sender is this very `self`.
+        told.wait_for(Option::is_some).await.ok().and_then(|told| told.clone()).unwrap_or(Ok(()))
+    }
+
     /// The run's result is posted: it no longer works.
     pub fn reported(&self) {
+        self.answer(Ok(()));
         self.feedback.store(true, std::sync::atomic::Ordering::SeqCst);
         *lock(&self.mark) = None;
     }
@@ -502,6 +530,9 @@ pub(crate) async fn persist_logged(state: &Shared, run: &Run, phase: &str) {
 pub(crate) async fn end_unstarted(state: &Shared, run: &mut Run, task: &str, reason: &str) {
     let Some(tid) = run.thread_of(task).map(str::to_string) else { return };
     run.states.insert(task.into(), TaskState::Failed);
+    if run.may_go_back() {
+        run.not_begun.get_or_insert_with(|| reason.into());
+    }
     update_thread(state, &tid, json!({"status": "FAILED", "latestLine": reason})).await;
 }
 

@@ -19,6 +19,7 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
 });
 const load = (path: string) => vite.ssrLoadModule(path);
+const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
 const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { window, document } = openMiniPage();
 const { createRoot } = await import('react-dom/client');
@@ -32,6 +33,7 @@ const session = { id: 's', title: '', workspacePath: '/w', supervisorAgentId: 'c
 Object.assign(globalThis, {
   fetch: async (path: string, init: RequestInit = {}) => {
     if (init.method === 'POST' && path.startsWith('/api/sessions')) done.push('new-session');
+    if (path === '/api/health') return Response.json({ ok: true, protocolVersion: PROTOCOL_VERSION });
     return new Response(JSON.stringify({ session, messages: [], threads: [], memories: [], attachments: [] }), { headers: { 'Content-Type': 'application/json' } });
   },
 });

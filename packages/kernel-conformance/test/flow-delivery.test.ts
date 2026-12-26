@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { kernelLogTail, planAndApprove, policyFor, requestPlan, startFlowKernel, task, until, type FlowKernel, type WorkerRule } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, planAndApprove, policyFor, requestPlan, startFlowKernel, task, until, type FlowKernel, type WorkerRule } from '../src/flow.js';
 import { type EventSocket } from '../src/kernel.js';
 
 // The forced read-back of a worker's delivery and the delivery check of its receipt (D24, D27):
@@ -61,8 +61,7 @@ describe('worker delivery: forced read-back and delivery check', () => {
   const approve = async (tasks: ReturnType<typeof task>[], workers: WorkerRule[]) => {
     kernel.setScript({ plan: { tasks }, workers });
     const card = await requestPlan(kernel, events, sessionId);
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId },
-      body: { planId: card.message.planPayload.planId, messageId: card.message.id } });
+    const approved = await approveAsShown(kernel, sessionId, { planId: card.message.planPayload.planId, messageId: card.message.id });
     assert.equal(approved.status, 200);
     return 'run_' + card.message.planPayload.planId;
   };

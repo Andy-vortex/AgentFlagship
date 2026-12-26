@@ -13,10 +13,10 @@ use super::batch_review::{MERGE_LEFT, NO_ANSWER};
 use super::delivery::{has_review, may_check_target, returned};
 use super::git_run::{self, Answers, Base, GitError, Held, RunIntegration};
 use super::graph::{self, GraphOptions};
+use super::lineup::{self, Crew};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::runs;
 use super::stopping::has_ended_task;
-use super::store::is_pending_card;
 use super::take_back;
 use crate::error::ApiResult;
 use crate::local::publish;
@@ -57,7 +57,8 @@ pub fn retries_left(attempts: &[Value], saved: Option<i64>) -> i64 {
 
 /// `recoveryVisible`: whether a stored run shows in the recovery list.
 pub fn visible(state: &Shared, run: &Value) -> bool {
-    if run["cancelled"] == true || s(run, "runId").is_empty() {
+    // What never began waits on its card, not here.
+    if run["cancelled"] == true || run[take_back::NOT_BEGUN] == true || s(run, "runId").is_empty() {
         return false;
     }
     let live = state.orchestrator.registry().run(s(run, "runId")).map(|(_, ctl)| ctl);
@@ -188,16 +189,18 @@ pub struct Inspection {
 struct Facts {
     approved: Result<Vec<Value>, String>,
     policy: Result<(), String>,
-    /// The card of the plan waits for the user's yes.
-    waits: bool,
     threads: HashMap<String, Value>,
+    /// The digest of what is shown of a result that can be written into the user's folder.
+    shown: Option<String>,
+    crew: Crew,
 }
 
 async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
-    let run = run.clone();
+    let (run, st) = (run.clone(), state.clone());
     state
         .db
         .call(move |conn| {
+            let crew = Crew::read(&st, conn, s(&run, "supervisorId"), Some(&run["policy"]), lineup::asked_of(&run))?;
             let mut ids: Vec<String> = run["taskThreads"]
                 .as_object()
                 .map(|m| m.values().filter_map(|v| v.as_str().map(str::to_string)).collect())
@@ -209,9 +212,8 @@ async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
                     threads.insert(id, t);
                 }
             }
-            let of_run = |m: &Value| is_pending_card(m) && m["planPayload"]["planId"] == run["planId"];
-            let waits = repo::list_messages(conn, s(&run, "sessionId"))?.iter().any(of_run);
-            Ok(Facts { approved: assert_approved(conn, &run).map(|(t, _)| t), policy: assert_policy(conn, &run), waits, threads })
+            let shown = if run["targetKind"] == LOCAL_FOLDER { Some(super::shown::write_back(conn, &run)?) } else { None };
+            Ok(Facts { approved: assert_approved(conn, &run).map(|(t, _)| t), policy: assert_policy(conn, &run), threads, shown, crew })
         })
         .await
 }
@@ -305,14 +307,8 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         for row in &mut rows {
             set(row, "blocked", "没有开始");
         }
-        let way_on = if facts.waits {
-            "方案在卡片上等你重新批准；不需要了就结束这一轮。"
-        } else {
-            "方案已经不在等批准了，可以结束这一轮。"
-        };
-        let why = s(run, "summary");
-        preview["reason"] = json!(format!("这一轮没有开始，没有交给任何成员，项目没有任何改动。原因：{why}{way_on}"));
-        return finish(preview, rows, vec!["end"], None);
+        preview["reason"] = json!(format!("这一轮没有开始，没有交给任何成员，项目没有任何改动。原因：{}", s(run, "summary")));
+        return finish(preview, rows, vec![], None);
     }
     let phase = s(run, "phase");
     let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";
@@ -580,6 +576,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 actions.push("publish");
                 preview["reason"] = json!("已通过复核，等待确认合入");
                 if local {
+                    preview["shown"] = json!(facts.shown);
                     let record = &run["writeBack"];
                     preview["reason"] =
                         json!(record["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("已通过复核，等你确认写回文件夹"));
@@ -588,11 +585,27 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     }
                 }
             } else {
-                actions.push("resume");
-                preview["reason"] = json!(if all_reuse {
-                    "只重新验收当前候选，不重做实现"
-                } else {
-                    "继续剩余任务，合入前另行确认"
+                // Who would go on, and with what: agreed to with the click.
+                let lists = lineup::resumed(&facts.crew, run);
+                let open = |id: &str| rows.iter().any(|r| r["id"] == id && r["status"] != "reuse");
+                let nobody = lists.iter().find(|(id, next)| next.entries.is_empty() && open(id)).map(|(id, _)| id.clone());
+                // With nobody there is nothing to agree to: going on would only stop again.
+                if nobody.is_none() {
+                    actions.push("resume");
+                }
+                preview["shown"] = json!(super::shown::resume(run, &lists));
+                for (id, next) in lists {
+                    if let Some(row) = rows.iter_mut().find(|r| r["id"] == id.as_str()) {
+                        if next.changed {
+                            row["agreed"] = json!(lineup::kept(run, &id));
+                        }
+                        row["routes"] = json!(next.entries);
+                    }
+                }
+                preview["reason"] = json!(match nobody {
+                    Some(id) => format!("现在没有能做 {id} 的成员和模型，继续不了。请检查成员、额度和设置后重新核对。"),
+                    None if all_reuse => "只重新验收当前候选，不重做实现".into(),
+                    None => "继续剩余任务，合入前另行确认".into(),
                 });
             }
         }
@@ -606,6 +619,11 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 })
                 .filter(|f| !f.is_empty());
             let has_failure = failure.is_some();
+            // Before it goes on, a run shows all of this at once (`resume`).
+            let stuck = tasks
+                .iter()
+                .filter(|t| active && rows.iter().any(|r| r["id"] == t["id"] && r["status"] == "pending"))
+                .find_map(|t| Some((s(t, "id").to_string(), lineup::stuck(&facts.crew, run, t)?)));
             let suggestion = suggest(Adjust {
                 tasks: &tasks,
                 rows: &rows,
@@ -615,8 +633,20 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 failure,
                 unanswered: run[NO_ANSWER] == true,
                 exit_models: &exit_models,
+                stuck,
             });
-            if let Some(sg) = suggestion {
+            if let Some(mut sg) = suggestion {
+                // Each offer says with which model, and brings its own digest.
+                if let Some(task) = tasks.iter().find(|t| t["id"] == sg["taskId"]) {
+                    let offer = |mut a: Value| {
+                        let entries = lineup::shown(&facts.crew.usable(task, a["id"].as_str()));
+                        a["shown"] = json!(super::shown::reassign(run, s(task, "id"), s(&a, "id"), &entries));
+                        a["routes"] = json!(entries);
+                        a
+                    };
+                    let offers: Vec<Value> = arr(&sg["alternatives"]).into_iter().map(offer).collect();
+                    sg["alternatives"] = json!(offers.into_iter().filter(|a| !arr(&a["routes"]).is_empty()).collect::<Vec<_>>());
+                }
                 preview["reason"] = sg["reason"].clone();
                 if exit_models.is_empty() {
                     actions.push("dismiss");

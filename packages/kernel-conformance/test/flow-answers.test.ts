@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, type FlowKernel, type Script } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, type FlowKernel, type Script } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 
 // The answer a user reads (cli-output-cleaner.ts): a worker's receipt keeps only the model's
@@ -73,8 +73,7 @@ describe('clean answers of workers and supervisors', () => {
   it('a worker receipt keeps the answer of OpenCode, Grok and Aider output; no worker output is streamed into a message', { timeout: 180_000 }, async () => {
     const sessionId = (await kernel.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
     const card = await requestPlan(kernel, events, sessionId);
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId },
-      body: { planId: card.message.planPayload.planId, messageId: card.message.id, editedTasks: EDITED } });
+    const approved = await approveAsShown(kernel, sessionId, { planId: card.message.planPayload.planId, messageId: card.message.id, editedTasks: EDITED });
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     const receipt = async (title: string) => (await events.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sessionId &&
       e.thread.title === title && e.thread.receipt && ['DONE', 'FAILED'].includes(e.thread.status), 120_000)).thread;

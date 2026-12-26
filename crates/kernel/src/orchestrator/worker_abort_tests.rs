@@ -390,7 +390,7 @@ async fn the_usage_of_a_member_is_kept_before_its_run_is_waited_for() {
         lifecycle_with(&state, run.clone(), job, |state, _rt, job, thread, _ctx, _x, _p| {
             let (run, tx, data) = (run.clone(), tx.clone(), data.clone());
             async move {
-                super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt", None).await;
+                super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt").await;
                 let _ = tx.send((run.lock_owned().await, lock(&data))).await;
                 exited(1)
             }

@@ -399,6 +399,11 @@ pub fn candidates(
     out
 }
 
+/// Whether models are chosen by cost at all; otherwise each member keeps its own.
+pub fn enabled(policy: &Value) -> bool {
+    truthy(&policy["enabled"])
+}
+
 fn decision(stage: &str, c: &Value, trail: Vec<String>, reason: String) -> Value {
     let mut d = Map::new();
     d.insert("stage".into(), json!(stage));

@@ -1,21 +1,37 @@
 // Which projects are local folders (not Git repositories). Only the kernel can tell: it looks for `.git` at and
 // above the folder and knows the registered folders by their real path, so the UI asks it instead of comparing paths.
-import type { LocalFolderInspection, LocalProjectServerEvent, LocalWriteBack } from '@agent-office/shared';
+import type { LocalProjectServerEvent, LocalWriteBack, PlanCardShown } from '@agent-office/shared';
 
 /** `failed`: nobody could tell, which is not the same as `other` (the kernel said: not a local folder project). */
-export type FolderAnswer =
+export type FolderAnswer = (
   | { state: 'asking' | 'failed' | 'other' }
-  | { state: 'local'; id: string; path: string; writeBack: LocalWriteBack; fileSystem: string | null };
+  | { state: 'local'; id: string; path: string; writeBack: LocalWriteBack; fileSystem: string | null }
+) & {
+  /** `PlanCardShown.digest`: what an approval of the card brings back. Absent when the kernel did not answer. */
+  shown?: string;
+  /** How many members may work at once, as of the same answer. */
+  concurrency?: number;
+  /** `PlanCardShown.routes`, as of the same answer. */
+  routes?: NonNullable<PlanCardShown['routes']>;
+};
+
+/** The part of a `PlanCardShown` (and of a `LocalFolderInspection`) that is about the folder, and the rest if it is there. */
+export type FolderFacts = {
+  kind: PlanCardShown['kind'];
+  project: { id: string; path: string } | null;
+  volume?: { writeBack: LocalWriteBack; fileSystem: string | null } | null;
+} & Partial<Pick<PlanCardShown, 'digest' | 'cost' | 'routes'>>;
 
 const ASKING: FolderAnswer = { state: 'asking' };
 const FAILED: FolderAnswer = { state: 'failed' };
 const OTHER: FolderAnswer = { state: 'other' };
 
 /** A folder that is gone or cannot be read (`unsupported`, a disk that is not plugged in) may still be a registered one. */
-export function readInspection({ kind, project, volume }: LocalFolderInspection): FolderAnswer {
-  if (kind === 'unsupported') return FAILED;
-  if (kind !== 'localFolder' || !project) return OTHER;
-  return { state: 'local', id: project.id, path: project.path, writeBack: volume?.writeBack ?? 'unknown', fileSystem: volume?.fileSystem ?? null };
+export function readInspection({ kind, project, volume, digest, cost, routes }: FolderFacts): FolderAnswer {
+  const rest = { ...(digest ? { shown: digest } : {}), ...(cost ? { concurrency: cost.workerConcurrency } : {}), ...(routes ? { routes } : {}) };
+  if (kind === 'unsupported') return { ...FAILED, ...rest };
+  if (kind !== 'localFolder' || !project) return { ...OTHER, ...rest };
+  return { ...rest, state: 'local', id: project.id, path: project.path, writeBack: volume?.writeBack ?? 'unknown', fileSystem: volume?.fileSystem ?? null };
 }
 
 /** The last part of a path, as the user calls the folder; a disk's root has none and keeps its whole path. */
@@ -29,7 +45,7 @@ export const ASK_LIMIT_MS = 15_000;
 
 /** What the kernel says of the workspaces somebody looks at. Nothing is remembered once nobody does. */
 export function createFolderLookup(
-  inspect: (path: string, signal: AbortSignal) => Promise<LocalFolderInspection>,
+  inspect: (workspace: string, signal: AbortSignal) => Promise<FolderFacts>,
   limitMs = ASK_LIMIT_MS,
 ) {
   const known = new Map<string, { answer: FolderAnswer; asked: number; watchers: number }>();

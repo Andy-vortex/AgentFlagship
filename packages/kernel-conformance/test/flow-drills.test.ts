@@ -9,7 +9,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
 import {
-  grantTestCommand, policyFor, receiptOf, requestPlan, startFlowKernel, task, until, waitForDelivery, WORKER,
+  approveAsShown,
+  grantTestCommand, policyFor, receiptOf, requestPlan, seenOn, startFlowKernel, task, until, waitForDelivery, WORKER,
   type FlowKernel, type PlanTask, type WorkerRule,
 } from '../src/flow.js';
 import { type EventSocket } from '../src/kernel.js';
@@ -64,11 +65,12 @@ function recover(k: FlowKernel, sid: string, runId: string, body: Record<string,
   return k.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: sid, runId }, body });
 }
 
-const req = (p: any, action: string, key = action + '-' + p.revision) => ({
+const req = (p: any, action: string, key = action + '-' + p.revision, agentId?: string) => ({
   action,
   revision: p.revision,
   expectedSha: p.expectedSha,
   idempotencyKey: key,
+  ...seenOn(p, action, agentId),
 });
 
 async function boot(k: FlowKernel, policy: object): Promise<{ ev: EventSocket<any>; sid: string }> {
@@ -81,10 +83,7 @@ async function boot(k: FlowKernel, policy: object): Promise<{ ev: EventSocket<an
 async function approve(k: FlowKernel, ev: EventSocket<any>, sid: string, edited?: PlanTask[]): Promise<string> {
   const card = await requestPlan(k, ev, sid);
   const planId = card.message.planPayload.planId;
-  const res = await k.api<any>('POST /api/sessions/{id}/plan/approve', {
-    params: { id: sid },
-    body: { planId, messageId: card.message.id, ...(edited ? { editedTasks: edited } : {}) },
-  });
+  const res = await approveAsShown(k, sid, { planId, messageId: card.message.id, ...(edited ? { editedTasks: edited } : {}) });
   assert.equal(res.status, 200, JSON.stringify(res.body));
   return 'run_' + planId;
 }
@@ -257,7 +256,7 @@ async function drill(t: TestContext, route: Route): Promise<void> {
   const p = await offered(k, sid, runId, 'reassign');
   assert.equal(p.phase, 'INTERRUPTED');
   assert.deepEqual(p.tasks.map((x: any) => x.status), ['reuse', 'pending']);
-  const re = await recover(k, sid, runId, { ...req(p, 'reassign'), taskId: 'docs', agentId: WORKER });
+  const re = await recover(k, sid, runId, { ...req(p, 'reassign', undefined, WORKER), taskId: 'docs', agentId: WORKER });
   assert.equal(re.status, 200, JSON.stringify(re.body));
   assert.deepEqual(re.body, { ok: true, duplicate: false });
   if (route === 'restart') await restart();
