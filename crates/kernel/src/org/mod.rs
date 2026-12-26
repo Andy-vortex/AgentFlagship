@@ -38,6 +38,7 @@ pub mod routes;
 pub mod store;
 pub mod supervise;
 pub mod transfer;
+pub mod unreadable;
 
 #[cfg(test)]
 mod badge_shape_tests;

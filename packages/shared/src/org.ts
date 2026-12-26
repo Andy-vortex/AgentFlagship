@@ -278,6 +278,7 @@ export const ORG_DIAGNOSTIC_CODES = [
   'REPORTS_CYCLE',
   'UNKNOWN_MEMBER',
   'UNKNOWN_MCP_TOOL',
+  'POSITION_LOST',
 ] as const;
 export type OrgDiagnosticCode = (typeof ORG_DIAGNOSTIC_CODES)[number];
 export type OrgDiagnosticSeverity = 'error' | 'warn';
@@ -292,6 +293,7 @@ export const ORG_DIAGNOSTIC_SEVERITY: Readonly<Record<OrgDiagnosticCode, OrgDiag
   REPORTS_CYCLE: 'error',
   UNKNOWN_MEMBER: 'warn',
   UNKNOWN_MCP_TOOL: 'warn',
+  POSITION_LOST: 'error',
 };
 
 export interface OrgDiagnostic {
@@ -497,6 +499,8 @@ export const ORG_ROUTES = {
   /** `?members=false` leaves the assignments out. */
   exportOrg: { method: 'GET', path: '/api/org/export' },
   importOrg: { method: 'POST', path: '/api/org/import' },
+  /** 204. Only for an organization that cannot be read (409 ORG_UNREADABLE): the limits go off, nothing else changes. */
+  switchOffOrg: { method: 'POST', path: '/api/org/switch-off' },
   getEffective: { method: 'GET', path: '/api/org/effective/{agentId}' },
 } as const;
 export type OrgRouteName = keyof typeof ORG_ROUTES;
@@ -507,6 +511,7 @@ export const ORG_ERROR_CODES = [
   'REVISION_CONFLICT',         // 409
   'ORG_NOT_READY',             // 409, enforcing with unacknowledged error diagnostics
   'ORG_PAY_NOT_CONFIRMED',     // 409, with `payDifferences`: a stored salary multiplier would change without its row in `payChanges`
+  'ORG_UNREADABLE',            // 409, the stored data is damaged; the organization's own routes add `limits`: 'on' (nobody is let through) or 'off'
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id
   'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again
   'ORG_NO_WORKERS',            // 409, plan/revise when no member may be given a task of the plan

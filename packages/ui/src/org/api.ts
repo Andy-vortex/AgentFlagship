@@ -27,7 +27,7 @@ export type OrgApiError =
   /** No organization routes: ORG_SERVED is false, or a kernel without them (404 without a code, 501). */
   | { kind: 'unavailable' }
   /** Anything else, ready for describeFailure(). `code` and `path` (400 INVALID_ORG: which field of what was sent) are the kernel's. */
-  | { kind: 'failed'; code: string | null; error: KernelError; path?: string; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] };
+  | { kind: 'failed'; code: string | null; error: KernelError; path?: string; limits?: 'on' | 'off'; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] };
 
 export type OrgResult<T> = { ok: true; value: T } | { ok: false; error: OrgApiError };
 
@@ -40,17 +40,19 @@ export interface OrgAdapter {
   /** What importing this file would change; stores nothing. `file` is its text. */
   checkOrg(file: string): Promise<OrgResult<OrgCheckResponse>>;
   importOrg(body: OrgImportRequest): Promise<OrgResult<OrgSnapshot>>;
+  /** Turns the limits of an organization that cannot be read off; sent by the user's click only. */
+  switchOff(): Promise<OrgResult<null>>;
   /** Whether turning enforcement on would do anything. */
   enforceable: boolean;
 }
 
 export type OrgFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
-const failed = (error: KernelError, more: { path?: string; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] } = {}): OrgApiError =>
+const failed = (error: KernelError, more: { path?: string; limits?: 'on' | 'off'; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] } = {}): OrgApiError =>
   ({ kind: 'failed', code: error.code ?? null, error, ...more });
 
 async function readError(res: Response): Promise<OrgApiError> {
-  let body: (Partial<ApiErrorResponse> & { path?: unknown; diagnostics?: unknown; payDifferences?: unknown }) | undefined;
+  let body: (Partial<ApiErrorResponse> & { path?: unknown; limits?: unknown; diagnostics?: unknown; payDifferences?: unknown }) | undefined;
   try {
     body = (await res.json()) as typeof body;
   } catch {
@@ -61,6 +63,8 @@ async function readError(res: Response): Promise<OrgApiError> {
   if (res.status === 501 || (res.status === 404 && (code === undefined || code === 'NOT_FOUND'))) return { kind: 'unavailable' };
   return failed(kernelHttpError(res.status, body, ''), {
     ...(typeof body?.path === 'string' ? { path: body.path } : {}),
+    // What is not said is taken for the worse: then the way out is offered.
+    ...(code === 'ORG_UNREADABLE' ? { limits: body?.limits === 'off' ? 'off' : 'on' } : {}),
     ...(Array.isArray(body?.diagnostics) ? { diagnostics: body.diagnostics as OrgDiagnostic[] } : {}),
     ...(Array.isArray(body?.payDifferences) ? { payDifferences: body.payDifferences as OrgPayDifference[] } : {}),
   });
@@ -78,6 +82,7 @@ export function createHttpOrgAdapter(fetchImpl: OrgFetch = kernelFetch, enforcea
       return { ok: false, error: failed(kernelTransportError(err)) };
     }
     if (!res.ok) return { ok: false, error: await readError(res) };
+    if (res.status === 204) return { ok: true, value: null as T };
     try {
       return { ok: true, value: (await res.json()) as T };
     } catch {
@@ -91,6 +96,7 @@ export function createHttpOrgAdapter(fetchImpl: OrgFetch = kernelFetch, enforcea
     exportOrg: (members) => call({ ...ORG_ROUTES.exportOrg, path: ORG_ROUTES.exportOrg.path + (members ? '' : '?members=false') }),
     checkOrg: (file) => call(ORG_ROUTES.checkOrg, { file }),
     importOrg: (body) => call(ORG_ROUTES.importOrg, body),
+    switchOff: () => call(ORG_ROUTES.switchOffOrg),
     enforceable,
   };
 }
@@ -98,7 +104,7 @@ export function createHttpOrgAdapter(fetchImpl: OrgFetch = kernelFetch, enforcea
 /** For a kernel without the routes: answers without sending anything. */
 export function createUnservedOrgAdapter(): OrgAdapter {
   const no = () => Promise.resolve({ ok: false as const, error: { kind: 'unavailable' as const } });
-  return { getOrg: no, putOrg: no, getPresets: no, exportOrg: no, checkOrg: no, importOrg: no, enforceable: false };
+  return { getOrg: no, putOrg: no, getPresets: no, exportOrg: no, checkOrg: no, importOrg: no, switchOff: no, enforceable: false };
 }
 
 /**

@@ -57,9 +57,9 @@ test('S3: ORG_UNRESTRICTED_GRANTS enables every boolean, allows all roles, and s
   assert.equal(ORG_UNRESTRICTED_GRANTS.maxAttempts, null);
 });
 
-test('S4: ORG_ROUTES defines the seven organization endpoints with unique method+path under /api/org', () => {
+test('S4: ORG_ROUTES defines the eight organization endpoints with unique method+path under /api/org', () => {
   const entries = Object.values(ORG_ROUTES);
-  assert.equal(entries.length, 7);
+  assert.equal(entries.length, 8);
   assert.deepEqual(entries, [
     { method: 'GET', path: '/api/org' },
     { method: 'PUT', path: '/api/org' },
@@ -67,6 +67,7 @@ test('S4: ORG_ROUTES defines the seven organization endpoints with unique method
     { method: 'GET', path: '/api/org/presets' },
     { method: 'GET', path: '/api/org/export' },
     { method: 'POST', path: '/api/org/import' },
+    { method: 'POST', path: '/api/org/switch-off' },
     { method: 'GET', path: '/api/org/effective/{agentId}' },
   ]);
   const signatures = entries.map((r) => `${r.method} ${r.path}`);

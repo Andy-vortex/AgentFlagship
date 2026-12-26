@@ -1983,7 +1983,8 @@
             "SUBTREE_EMPTY",
             "REPORTS_CYCLE",
             "UNKNOWN_MEMBER",
-            "UNKNOWN_MCP_TOOL"
+            "UNKNOWN_MCP_TOOL",
+            "POSITION_LOST"
           ]
         },
         "severity": {

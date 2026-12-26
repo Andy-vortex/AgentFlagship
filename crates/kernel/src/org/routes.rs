@@ -18,6 +18,7 @@ use super::model::{self, Draft, Problem};
 use super::pay;
 use super::store::{self, Org, OrgError, Times};
 use super::transfer;
+use super::unreadable;
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::batch_review;
 use crate::repo;
@@ -40,6 +41,7 @@ pub fn routes(router: Router<Shared>) -> Router<Shared> {
         .route("/api/org/export", get(export))
         .route("/api/org/check", post(check))
         .route("/api/org/import", post(import))
+        .route("/api/org/switch-off", post(switch_off))
 }
 
 /// `GET /api/org` → `OrgSnapshot`.
@@ -50,7 +52,7 @@ async fn read(State(state): State<Shared>) -> ApiResult<Response> {
 /// The stored organization as `OrgSnapshot`.
 pub(super) async fn current(state: &Shared, enforceable: bool) -> ApiResult<Value> {
     let agents = agents(state).await?;
-    state.db.call(move |conn| Ok(snapshot(&store::load(conn)?, &agents, &supervised(conn)?, enforceable))).await
+    state.db.call(move |conn| Ok(snapshot(&unreadable::load(conn, enforceable)?, &agents, &supervised(conn)?, enforceable))).await
 }
 
 /// `PUT /api/org` (`PutOrgRequest`) → `OrgSnapshot`, `ORG_UPDATED` after a real change.
@@ -61,6 +63,13 @@ async fn write(State(state): State<Shared>, headers: HeaderMap, body: Body) -> A
         state.hub.broadcast(&event);
     }
     Ok(json_response(status, answer))
+}
+
+/// `POST /api/org/switch-off` → 204: the limits of an organization that cannot be read go off
+/// (`unreadable::switch_off`). Only a click of the user sends it. No event: there is no organization to send.
+async fn switch_off(State(state): State<Shared>) -> ApiResult<StatusCode> {
+    state.db.call(unreadable::switch_off).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /api/org/presets` → `OrgPresetCatalog`.
@@ -85,7 +94,8 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
                 may_enforce(old, new, &acknowledge, enforceable, |draft| diagnose::diagnose(draft, &agents, &sessions))?;
                 pay::confirmed(old, new, &pay_changes).map_err(OrgError::PayNotConfirmed)
             };
-            Ok(store::replace(conn, revision, draft, allow)
+            let done = store::replace(conn, revision, draft, allow);
+            Ok(unreadable::explained(conn, enforceable, done)?
                 .map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
         })
         .await?;
@@ -124,7 +134,7 @@ async fn export(State(state): State<Shared>, Query(query): Query<ExportQuery>) -
         Some("false") => false,
         Some(_) => return Err(ApiError::bad_request("members 应是 true 或 false", "INVALID_ORG")),
     };
-    let document = state.db.call(move |conn| Ok(transfer::export(&store::load(conn)?.draft, members))).await?;
+    let document = state.db.call(move |conn| Ok(transfer::export(&unreadable::load(conn, ENFORCEABLE)?.draft, members))).await?;
     Ok(json_response(StatusCode::OK, document))
 }
 
@@ -182,7 +192,7 @@ pub(super) async fn preview(state: &Shared, bytes: &[u8]) -> ApiResult<(StatusCo
     let found = state
         .db
         .call(move |conn| {
-            let org = store::load(conn)?;
+            let org = unreadable::load(conn, ENFORCEABLE)?;
             let sessions = supervised(conn)?;
             Ok(document.draft(&org.draft).map(|draft| {
                 let pay = pay::rows(&org.draft, &draft);
@@ -217,7 +227,9 @@ pub(super) async fn bring_in(state: &Shared, bytes: &[u8], enforceable: bool) ->
             let sessions = supervised(conn)?;
             // `Document::draft` leaves `enforced` off, so there is nothing to allow.
             let next = |old: &Draft| document.draft(old).and_then(|file| pay::settle(old, file, &accepted)).map_err(OrgError::Invalid);
-            Ok(store::replace_with(conn, revision, next).map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
+            let done = store::replace_with(conn, revision, next);
+            Ok(unreadable::explained(conn, enforceable, done)?
+                .map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
         })
         .await?;
     answer(outcome)

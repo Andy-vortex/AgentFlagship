@@ -2,6 +2,7 @@ use serde_json::{Map, Value, json};
 
 use super::effective::{Applied, Code, Company, Effective, RUN_KEY, Rule, Way, draft_in_force, of_run, read_in_force, stamp, tasks_taken};
 use super::model::{Draft, TaskRole};
+use super::unreadable::REFUSED;
 use super::{model, store};
 use crate::orchestrator::exit_confirm::test_state;
 
@@ -99,18 +100,56 @@ fn the_switch_off_changes_nothing() {
     }
 }
 
-// R3a: on, a member without a position (no row, an empty row, a position that is not there) is not
-// restricted while the two rules are off.
+// R3a: on, a member without a position (no row, an empty row) is not restricted while the two rules are off.
 #[test]
 fn a_member_without_a_position_is_not_restricted() {
     let tight = position(5, json!({ "canSupervise": false, "roles": [], "writeScope": ["x/"] }));
-    let draft =
-        org(json!([tight]), json!([seat("codex", Some("p5"), None), seat("free", None, Some("codex")), seat("lost", Some("p7"), None)]));
+    let draft = org(json!([tight]), json!([seat("codex", Some("p5"), None), seat("free", None, Some("codex"))]));
     let applied = now(&draft);
     assert!(applied.in_force() && applied.may_supervise("codex").is_err());
-    for agent in ["free", "lost", "unknown", "~user"] {
+    for agent in ["free", "unknown", "~user"] {
         assert_unrestricted(&applied, agent);
     }
+}
+
+// ORG-K: a position that is not there forbade something nobody knows any more. So its holder may do nothing,
+// by no way, his rank is above nobody's and nobody's above his, and the sentence says what is the matter.
+#[test]
+fn a_member_whose_position_is_gone_may_do_nothing() {
+    let mut draft = org(
+        json!([position(1, json!({})), position(5, json!({}))]),
+        json!([seat("boss", Some("p1"), None), seat("lost", Some("p7"), Some("boss")), seat("codex", Some("p5"), Some("boss"))]),
+    );
+    let applied = now(&draft);
+    assert!(applied.may_supervise("lost").is_err() && applied.may_review("lost", &["codex"]).is_err());
+    assert!(!applied.may_plan_for("boss", "lost") && applied.may_plan_for("boss", "codex"));
+    for way in WAYS.into_iter().chain([Way::Unknown]) {
+        for job in [task(None, None), task(Some("verify"), Some(&[])), task(Some("implement"), Some(&["src/"]))] {
+            assert!(applied.may_take("lost", &job, way, "boss", 0).is_err(), "{way:?} {job}");
+        }
+    }
+    let e = applied.effective("lost");
+    assert!(!e.can_supervise && !e.can_review && !e.can_write && e.roles.is_empty() && !e.allows_skill("a") && !e.allows_tool("x"));
+    assert_eq!(applied.delivery_scope("lost", None), Some(vec![]));
+    let told = "“小码”的职位在组织架构里找不到了，不知道它允许什么，所以没有放行。可以在“设置 → 团队 → 组织架构”里改。";
+    assert_eq!(applied.may_supervise("lost").unwrap_err().message("小码"), told);
+    assert_eq!(applied.may_supervise("lost").unwrap_err().position_id, None);
+    let skill = applied.skill_refusal("lost", "小码", ("a", "甲")).unwrap();
+    assert!(skill.contains("找不到了") && skill.contains("技能“甲”"), "{skill}");
+
+    assert_eq!(applied.may_review("boss", &["lost"]), Ok(()), "ranks do not count");
+    draft.rules.reviewer_outranks = true;
+    let applied = now(&draft);
+    assert_eq!(applied.may_review("boss", &["codex"]), Ok(()));
+    let refusal = applied.may_review("boss", &["codex", "lost"]).unwrap_err();
+    assert_eq!((refusal.code, refusal.rule), (Code::ReviewRank, Rule::G2));
+    assert!(refusal.message("老板").contains("有人的职位在组织架构里找不到了"), "{}", refusal.message("老板"));
+    let level = applied.may_review("codex", &["boss"]).unwrap_err();
+    assert!(level.message("小码").contains("职级没有高过"), "{}", level.message("小码"));
+
+    // Off, it says nothing, as everything else.
+    draft.enforced = false;
+    assert_unrestricted(&now(&draft), "lost");
 }
 
 // R3a: each permission closes its own way and no other.
@@ -600,6 +639,14 @@ async fn damaged_rows_matter_only_while_enforced() {
             conn.execute("UPDATE org_settings SET enforced = 1", [])?;
             assert!(draft_in_force(conn, true).is_err() && Applied::now(conn).is_err());
             assert!(draft_in_force(conn, false).unwrap().is_none());
+            // ORG-K: a switch that is not there is not off.
+            conn.execute("DELETE FROM org_settings", [])?;
+            assert!(draft_in_force(conn, true).is_err() && draft_in_force(conn, false).unwrap().is_none());
+            let error = Applied::now(conn).unwrap_err();
+            assert_eq!(
+                (error.status, error.code, error.message.as_str()),
+                (axum::http::StatusCode::CONFLICT, Some("ORG_UNREADABLE"), REFUSED)
+            );
             Ok(())
         })
         .await

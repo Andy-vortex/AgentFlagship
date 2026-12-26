@@ -6,12 +6,13 @@
 //! The supervisor is always the session's current one. A session may name him as the user typed it
 //! (`Claude`), and the orchestrator finds the member all the same, so the member found is the one asked.
 
+use rusqlite::Connection;
 use serde_json::Value;
 
 use super::effective::Applied;
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::planner::find_agent;
-use crate::server::Shared;
+use crate::server::AppState;
 
 /// 409 when a plan cannot begin because no member may be given a task of it.
 pub const NO_WORKERS_CODE: &str = "ORG_NO_WORKERS";
@@ -23,11 +24,6 @@ pub fn member<'a>(agents: &'a [Value], id: &'a str) -> &'a str {
     find_agent(agents, id).and_then(|a| a["id"].as_str()).unwrap_or(id)
 }
 
-/// Whether `new` is another member than `old`.
-pub fn is_another(agents: &[Value], old: &str, new: &str) -> bool {
-    member(agents, old) != member(agents, new)
-}
-
 /// P1: 409 `SUPERVISOR_NOT_PERMITTED` with the sentence for the user.
 pub fn permitted(org: &Applied, agents: &[Value], supervisor: &str) -> ApiResult<()> {
     let id = member(agents, supervisor);
@@ -37,10 +33,20 @@ pub fn permitted(org: &Applied, agents: &[Value], supervisor: &str) -> ApiResult
     })
 }
 
-/// The members, for [`permitted`] inside a write; nothing is looked up while nothing is enforced.
-pub async fn members(state: &Shared) -> ApiResult<Vec<Value>> {
-    let in_force = state.db.call(|conn| Ok(Applied::now(conn)?.in_force())).await?;
-    if in_force { state.agents(None).await } else { Ok(Vec::new()) }
+/// P1 inside the write that makes `new` the supervisor in place of `old`; who stays is not asked. The
+/// organization and the members are read in the transaction of `conn`, which begins as a write: read
+/// before it, a switch turned on in between would meet a list of nobody. Nobody is looked up while
+/// nothing is enforced.
+pub fn may_take_over(state: &AppState, conn: &Connection, old: Option<&str>, new: &str) -> ApiResult<()> {
+    let org = Applied::now(conn)?;
+    if !org.in_force() {
+        return Ok(());
+    }
+    let agents = state.agents_in(conn, None)?;
+    if old.is_some_and(|old| member(&agents, old) == member(&agents, new)) {
+        return Ok(());
+    }
+    permitted(&org, &agents, new)
 }
 
 /// Who may be routed to as the planner of `supervisor`'s session: nobody while he may not lead it, or

@@ -22,6 +22,7 @@ import {
 import { CLASH_WORDS, NOTHING_ACCEPTED, PAY_TEXT, payMoved, payMovedText, payUnconfirmed, storedRow, withPay } from './orgPay.ts';
 import { ORG_TEXT, orgText } from './orgText.ts';
 import { PaySection } from './PaySection';
+import { UnreadableOrg } from './UnreadableOrg';
 
 /** The unsaved draft outlives the settings window: closing it by accident loses nothing. Never stored. */
 const useDraftStore = create<{ draft: OrgDraft | null; selectedId: string | null }>(() => ({ draft: null, selectedId: null }));
@@ -36,8 +37,10 @@ export const OrgSettingsTab: React.FC = () => {
   const org = useOrgStore((s) => s.org);
   const error = useOrgStore((s) => s.error);
   const load = useOrgStore((s) => s.load);
+  const unreadable = useOrgStore((s) => s.unreadable);
 
   if (status === 'unavailable') return <Unavailable />;
+  if (unreadable && error) return <UnreadableOrg limits={unreadable} what={error.serverMessage} />;
   if (org) return <OrgPage org={org} />;
   if (status === 'error' && error) {
     const copy = describeFailure('loadOrg', error);

@@ -134,3 +134,56 @@ test('org: every badge has a name and a colour with 3:1 on both themes\' surface
     }
   }
 });
+
+test('org: damaged data is shown with its place, and only the user\'s click turns its limits off', async () => {
+  const fake = createFakeOrg({ mode: 'demo' });
+  const sent: string[] = [];
+  let state: 'fine' | 'on' | 'off' = 'fine';
+  let answer = 204;
+  const damaged = (limits?: string) => new Response(JSON.stringify({ error: '组织架构的数据读不出来：职位“员工”的权限读不懂。', code: 'ORG_UNREADABLE', limits }), { status: 409 });
+  setOrgAdapter(createHttpOrgAdapter((path, init) => {
+    sent.push(`${init?.method ?? 'GET'} ${path}`);
+    if (path === '/api/org/switch-off') {
+      if (answer === 204) state = 'off';
+      return Promise.resolve(answer === 204 ? new Response(null, { status: 204 }) : new Response(JSON.stringify({ error: '坏了' }), { status: answer }));
+    }
+    return state === 'fine' ? fake.fetch(path, init) : Promise.resolve(damaged(state));
+  }, true));
+  store().reset();
+  await store().load();
+  const held = store().org!;
+  assert.deepEqual([store().status, store().unreadable], ['ready', null]);
+
+  // A save that meets the damage takes the page that is not true any more away.
+  state = 'on';
+  const outcome = await store().save(requestOf(held));
+  assert.equal(outcome.ok, false);
+  assert.deepEqual([store().status, store().org, store().unreadable], ['error', null, 'on']);
+  assert.match(store().error!.serverMessage!, /职位“员工”的权限读不懂/);
+  await store().load();
+  assert.equal(store().unreadable, 'on');
+  assert.equal(sent.includes('POST /api/org/switch-off'), false, 'never by itself');
+  // An answer that does not say it is taken for the worse, so the way out is there.
+  const silent = await createHttpOrgAdapter(() => Promise.resolve(damaged()), true).getOrg();
+  assert.equal(!silent.ok && silent.error.kind === 'failed' && silent.error.limits, 'on');
+
+  answer = 500;
+  assert.equal((await store().switchOff())?.serverMessage, '坏了');
+  assert.equal(store().unreadable, 'on', 'nothing says it is off before it is');
+  answer = 204;
+  assert.equal(await store().switchOff(), null);
+  assert.equal(store().unreadable, 'off');
+  state = 'fine';
+  await store().load();
+  assert.deepEqual([store().status, store().unreadable, store().org!.revision], ['ready', null, held.revision]);
+});
+
+test('org: the page for damaged data says in words whether limits hold, and asks before it turns them off', () => {
+  const page = readFileSync(new URL('../src/components/org/UnreadableOrg.tsx', import.meta.url), 'utf8');
+  assert.match(page, /on \? ORG_TEXT\.unreadableOn : ORG_TEXT\.unreadableOff/);
+  assert.match(page, /on \? Lock : LockOpen/, 'an icon of its own for each, not a colour');
+  assert.equal(page.match(/switchOff\(\)/g)?.length, 1);
+  assert.match(page, /const confirm = async \(\) => \{\s+setBusy\(true\);\s+const error = await switchOff\(\);/);
+  assert.match(page, /onConfirm=\{\(\) => void confirm\(\)\}/);
+  assert.equal(page.includes('useEffect'), false, 'nothing happens by looking at it');
+});

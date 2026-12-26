@@ -18,13 +18,13 @@
 //! A member has one position at most (`org_members.agent_id` is the primary key), so there is no
 //! question of adding up or intersecting several.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::duty_block::clean;
 use super::model::{self, Draft, Grants, Limits, Rules, TaskRole};
-use super::{routes, store};
+use super::{routes, store, unreadable};
 use crate::error::{ApiError, ApiResult};
 
 /// The key of the run record that keeps the organization a run began under. Absent = the run began
@@ -119,6 +119,27 @@ impl Effective {
             max_attempts: None,
             skills: None,
             mcp_tools: None,
+        }
+    }
+
+    /// For a member whose position cannot be read: every permission closed, every list empty.
+    fn nothing() -> Effective {
+        Effective {
+            can_supervise: false,
+            can_review: false,
+            can_write: false,
+            roles: Vec::new(),
+            auto_dispatch: false,
+            advisable: false,
+            mentionable: false,
+            mcp_dispatchable: false,
+            recovery_pickable: false,
+            write_scope: Some(Vec::new()),
+            time_limit_secs: None,
+            max_tasks_per_run: None,
+            max_attempts: None,
+            skills: Some(Vec::new()),
+            mcp_tools: Some(Vec::new()),
         }
     }
 
@@ -325,6 +346,8 @@ pub struct Refusal {
     pub agent_id: String,
     pub position_id: Option<String>,
     position_name: Option<String>,
+    /// The position of the member is not there any more; with G2, the one of somebody who worked on the run.
+    lost: bool,
     /// Today's organization would allow it; the one the run began under does not.
     pub since_start: bool,
     /// The run does not say how the task came to the member, and one way it may have come is closed.
@@ -337,6 +360,10 @@ impl Refusal {
         let name = clean(name, 40);
         let words = self.rule.words();
         let what = match &self.position_name {
+            _ if self.lost && self.rule == Rule::G2 => {
+                format!("这一轮干活的人里，有人的职位在组织架构里找不到了，比不出职级，不能由“{name}”复核")
+            }
+            _ if self.lost => format!("“{name}”的职位在组织架构里找不到了，不知道它允许什么，所以没有放行"),
             _ if matches!(self.rule, Rule::G1 | Rule::G2) => format!("“{name}”{words}"),
             Some(position) => {
                 let own = if matches!(self.rule, Rule::P10 | Rule::P12) { "或个人限制" } else { "" };
@@ -521,15 +548,23 @@ impl Company {
         self.members.iter().find(|m| m.agent_id == agent_id)
     }
 
-    /// The position held. A position that is not there (only after an edit by hand: deleting one
-    /// clears it from its members) is no position, as `diagnose` takes it.
+    /// The position held; `None` also when it is not there, which is not the same as none ([`Self::is_lost`]).
     fn position(&self, agent_id: &str) -> Option<&Held> {
         let held = self.seat(agent_id)?.position_id.as_deref()?;
         self.positions.iter().find(|p| p.id == held)
     }
 
+    /// The member holds a position that is not there (only after an edit by hand: deleting one clears it
+    /// from its members). What it forbade is not known, so it allows nothing.
+    fn is_lost(&self, agent_id: &str) -> bool {
+        self.seat(agent_id).is_some_and(|s| s.position_id.is_some()) && self.position(agent_id).is_none()
+    }
+
     /// The position's grants narrowed by the member's own limits (P10 to P12, ruling Q7).
     pub fn effective(&self, agent_id: &str) -> Effective {
+        if self.is_lost(agent_id) {
+            return Effective::nothing();
+        }
         let position = self.position(agent_id).map_or_else(Effective::unrestricted, Effective::of);
         let Some(limits) = self.seat(agent_id).map(|s| &s.limits) else { return position };
         position.and(Effective {
@@ -547,9 +582,10 @@ impl Company {
 
     /// G2: the reviewer ranks higher (a smaller number) than each of them. The same rank is not
     /// higher, so a reviewer without a position never is. Above nobody is not above everybody: a run
-    /// that cannot say who worked on it is not reviewed.
+    /// that cannot say who worked on it is not reviewed, and neither is one by somebody whose position is
+    /// lost, as his rank is with it.
     fn outranks(&self, reviewer: &str, executors: &[&str]) -> bool {
-        !executors.is_empty() && executors.iter().all(|e| self.rank(reviewer) < self.rank(e))
+        !executors.is_empty() && !self.is_lost(reviewer) && executors.iter().all(|e| !self.is_lost(e) && self.rank(reviewer) < self.rank(e))
     }
 
     /// G1: `agent_id` reports to `leader`, directly or through others. Nobody is below itself. Takes
@@ -574,6 +610,7 @@ impl Company {
             agent_id: agent_id.into(),
             position_id: position.map(|p| p.id.clone()),
             position_name: position.map(|p| p.name.clone()),
+            lost: self.is_lost(agent_id),
             since_start: false,
             way_unknown: false,
         }
@@ -626,7 +663,8 @@ pub struct Applied {
 }
 
 /// The organization if it is in force. Off, nothing but the switch is read, so rows damaged by hand
-/// cannot disturb a kernel that does not use them; on, they are an error. One transaction, as the MCP
+/// cannot disturb a kernel that does not use them; on, they are an error, and so is a switch that is not
+/// there: nobody can say it was off. One transaction, as the MCP
 /// process reads while the kernel writes.
 pub(super) fn draft_in_force(conn: &Connection, applied: bool) -> rusqlite::Result<Option<Draft>> {
     read_in_force(conn, applied, || ())
@@ -639,9 +677,9 @@ pub(super) fn read_in_force(conn: &Connection, applied: bool, between: impl FnOn
         return Ok(None);
     }
     let _tx = if conn.is_autocommit() { Some(Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?) } else { None };
-    let on: Option<bool> = conn.query_row("SELECT enforced FROM org_settings WHERE id = 1", [], |r| r.get(0)).optional()?;
+    let on: bool = conn.query_row("SELECT enforced FROM org_settings WHERE id = 1", [], |r| r.get(0))?;
     between();
-    if on == Some(true) { Ok(Some(store::load(conn)?.draft)) } else { Ok(None) }
+    if on { Ok(Some(store::load(conn)?.draft)) } else { Ok(None) }
 }
 
 /// [`draft_in_force`] for the callers of this build.
@@ -678,7 +716,8 @@ fn is_stored(run: &Value) -> bool {
 impl Applied {
     /// For what does not belong to a run: choosing a supervisor, planning, advice, approving.
     pub fn now(conn: &Connection) -> ApiResult<Applied> {
-        Ok(Applied { now: draft_now(conn)?.as_ref().and_then(Company::of), ..Applied::default() })
+        let draft = draft_now(conn).map_err(unreadable::refused)?;
+        Ok(Applied { now: draft.as_ref().and_then(Company::of), ..Applied::default() })
     }
 
     /// For a run: `run` is its stored record, just read with `runs::get_run`, and is looked at only while
@@ -742,8 +781,12 @@ impl Applied {
 
     fn against_use(&self, agent_id: &str, name: &str, what: &str, allows: impl Fn(&Effective) -> bool) -> Option<String> {
         let company = self.each().find(|company| !allows(&company.effective(agent_id)))?;
-        let position = company.position(agent_id).map(|p| clean(&p.name, model::POSITION_NAME.1)).unwrap_or_default();
-        Some(format!("“{}”的职位“{position}”不允许用{what}。可以在“设置 → 团队 → 组织架构”里改。", clean(name, 40)))
+        let name = clean(name, 40);
+        let why = match company.position(agent_id) {
+            Some(position) => format!("“{name}”的职位“{}”不允许用{what}", clean(&position.name, model::POSITION_NAME.1)),
+            None => format!("“{name}”的职位在组织架构里找不到了，不知道它允不允许用{what}，所以没有放行"),
+        };
+        Some(format!("{why}。可以在“设置 → 团队 → 组织架构”里改。"))
     }
 
     /// P1.
@@ -764,6 +807,12 @@ impl Applied {
             } else {
                 (c.rules.reviewer_outranks && !c.outranks(reviewer, executors)).then_some(Rule::G2)
             }
+        })
+        .map_err(|refusal| {
+            // The record a run began with has every position its members hold (`of_run`).
+            let lost = |c: &Company| executors.iter().any(|e| c.is_lost(e));
+            let unknown = refusal.rule == Rule::G2 && self.now.as_ref().is_some_and(lost);
+            Refusal { lost: refusal.lost || unknown, ..refusal }
         })
     }
 

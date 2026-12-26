@@ -1342,6 +1342,16 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - $ref: "#/components/schemas/OrgUnreadable"
+                x-codes:
+                  - "ORG_UNREADABLE"
         "500":
           $ref: "#/components/responses/InternalError"
     put:
@@ -1388,6 +1398,7 @@ paths:
               schema:
                 allOf:
                   - $ref: "#/components/schemas/ApiErrorResponse"
+                  - $ref: "#/components/schemas/OrgUnreadable"
                   - type: "object"
                     properties:
                       diagnostics:
@@ -1402,6 +1413,7 @@ paths:
                   - "ORG_NOT_READY"
                   - "ORG_PAY_NOT_CONFIRMED"
                   - "REVISION_CONFLICT"
+                  - "ORG_UNREADABLE"
         "500":
           $ref: "#/components/responses/InternalError"
       x-events:
@@ -1444,6 +1456,16 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - $ref: "#/components/schemas/OrgUnreadable"
+                x-codes:
+                  - "ORG_UNREADABLE"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/org/export":
@@ -1481,6 +1503,16 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - $ref: "#/components/schemas/OrgUnreadable"
+                x-codes:
+                  - "ORG_UNREADABLE"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/org/import":
@@ -1528,12 +1560,38 @@ paths:
               schema:
                 allOf:
                   - $ref: "#/components/schemas/ApiErrorResponse"
+                  - $ref: "#/components/schemas/OrgUnreadable"
                 x-codes:
                   - "REVISION_CONFLICT"
+                  - "ORG_UNREADABLE"
         "500":
           $ref: "#/components/responses/InternalError"
       x-events:
         - "ORG_UPDATED"
+  "/api/org/switch-off":
+    post:
+      operationId: "postApiOrgSwitchOff"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "The way out of the limits of an organization that cannot be read (409 ORG_UNREADABLE): enforced goes off and nothing else is touched, so the damaged rows stay as they are; a settings row that is missing is written anew with everything off. Takes no body. An organization that can be read is not changed (409 REVISION_CONFLICT); it is switched off by PUT /api/org. Sent only when the user confirms it: nothing in the kernel does this by itself, no MCP tool reaches it, and members never get the session token. Sends no event."
+      responses:
+        "204":
+          description: "The limits are off"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "REVISION_CONFLICT"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/org/presets":
     get:
       operationId: "getApiOrgPresets"
@@ -8068,6 +8126,14 @@ components:
         - "id"
         - "name"
         - "sortOrder"
+    OrgUnreadable:
+      type: "object"
+      description: "With code ORG_UNREADABLE only."
+      properties:
+        limits:
+          enum:
+            - "on"
+            - "off"
     OrgDiagnostic:
       type: "object"
       properties:
@@ -8082,6 +8148,7 @@ components:
             - "REPORTS_CYCLE"
             - "UNKNOWN_MEMBER"
             - "UNKNOWN_MCP_TOOL"
+            - "POSITION_LOST"
         severity:
           enum:
             - "error"
@@ -9483,6 +9550,7 @@ components:
               - "REPORTS_CYCLE"
               - "UNKNOWN_MEMBER"
               - "UNKNOWN_MCP_TOOL"
+              - "POSITION_LOST"
         payChanges:
           type: "array"
           items:

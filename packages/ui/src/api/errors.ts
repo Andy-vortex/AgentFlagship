@@ -160,6 +160,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   THREAD_PARTLY_PAUSED: { reason: '这个成员只有一部分在跑', withServer: true, hint: '点「再恢复一次」；还是不行，就中止它再重新规划。' },
   // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
+  ORG_UNREADABLE: { reason: '组织架构的数据读不出来', hint: '到“设置 → 团队 → 组织架构”里看坏在哪里；限制开着的话，也在那里关。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
   ORG_PAY_NOT_CONFIRMED: { reason: '有职位的工资系数会变，但没有经过你逐行确认', hint: '看清楚现在的数，再改一次工资系数并保存。' },
   // Positions (ruling Q9): which limit it was is in the service's own sentence; where to change it is here.

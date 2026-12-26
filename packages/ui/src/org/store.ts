@@ -25,6 +25,8 @@ export interface OrgStoreState {
   status: OrgStatus;
   org: OrgSnapshot | null;
   error: KernelError | null;
+  /** The stored data is damaged (then `org` is null): whether its limits hold everybody up now. */
+  unreadable: 'on' | 'off' | null;
   presets: OrgPreset[] | null;
   /** Turning enforcement on would do something (api.ts ORG_ENFORCEABLE). */
   enforceable: boolean;
@@ -36,6 +38,8 @@ export interface OrgStoreState {
   check(file: string): Promise<OrgResult<OrgCheckResponse>>;
   /** Imports the checked file over the revision the check answered with; only the rows in `acceptPay` may change their salary multiplier. */
   importFile(revision: number, file: string, acceptPay: OrgPayRow[]): Promise<OrgSaveOutcome>;
+  /** Turns the limits off while the organization cannot be read, then asks for it again. Null when it worked. */
+  switchOff(): Promise<KernelError | null>;
   /** A snapshot from anywhere (answer or ORG_UPDATED): kept unless it is older than the one held. */
   receive(org: OrgSnapshot): void;
   reset(): void;
@@ -43,12 +47,14 @@ export interface OrgStoreState {
 
 let inFlight: Promise<void> | null = null;
 
-const initial = { status: 'idle' as OrgStatus, org: null, error: null, presets: null, enforceable: false };
+const initial = { status: 'idle' as OrgStatus, org: null, error: null, unreadable: null, presets: null, enforceable: false };
 
 export const useOrgStore = create<OrgStoreState>((set, get) => {
   const unavailable = () => set({ ...initial, status: 'unavailable' });
   const failure = (error: OrgApiError) => {
     if (error.kind === 'unavailable') return unavailable();
+    // What is on screen is not what is stored any more, and its switch would not work.
+    if (error.limits) return set({ org: null, error: error.error, status: 'error', unreadable: error.limits });
     // A failed refresh keeps what is on screen; only a failed first load is an error page.
     set((s) => ({ error: error.error, status: s.org ? 'ready' : 'error' }));
   };
@@ -67,6 +73,7 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
       await get().load();
       return { ok: false, reason: 'conflict' };
     }
+    if (error.limits) failure(error);
     if (error.code === 'ORG_NOT_READY') {
       if (!error.diagnostics) await get().load();
       return { ok: false, reason: 'notReady', diagnostics: error.diagnostics ?? get().org?.diagnostics ?? [] };
@@ -101,10 +108,17 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
     check: (file) => getOrgAdapter().checkOrg(file),
     importFile: async (revision, file, acceptPay) => stored(await getOrgAdapter().importOrg({ revision, file, acceptPay })),
 
+    async switchOff() {
+      const result = await getOrgAdapter().switchOff();
+      await get().load();
+      // Readable again meanwhile: the page is back, with a switch of its own.
+      return result.ok || result.error.kind === 'unavailable' || get().org ? null : result.error.error;
+    },
+
     receive(org) {
       const held = get().org;
       if (held && org.revision < held.revision) return;
-      set({ org, status: 'ready', error: null });
+      set({ org, status: 'ready', error: null, unreadable: null });
     },
 
     reset() {

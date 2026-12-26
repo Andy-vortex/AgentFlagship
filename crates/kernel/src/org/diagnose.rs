@@ -10,7 +10,7 @@ use super::model::{Draft, Grants, Member, Position, TaskRole, USER_NODE};
 
 /// `ORG_DIAGNOSTIC_SEVERITY`, in the order the findings are listed. `REPORTS_CYCLE` is never found
 /// in a stored organization: a write with a circle is refused.
-pub const SEVERITY: [(&str, &str); 9] = [
+pub const SEVERITY: [(&str, &str); 10] = [
     ("NO_SUPERVISOR_ELIGIBLE", "error"),
     ("CURRENT_SUPERVISOR_NOT_ELIGIBLE", "error"),
     ("NO_REVIEWER_PATH", "error"),
@@ -20,6 +20,7 @@ pub const SEVERITY: [(&str, &str); 9] = [
     ("REPORTS_CYCLE", "error"),
     ("UNKNOWN_MEMBER", "warn"),
     ("UNKNOWN_MCP_TOOL", "warn"),
+    ("POSITION_LOST", "error"),
 ];
 
 /// A member of the current list, as far as the findings need it.
@@ -57,8 +58,10 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
         let held = row(id)?.position_id.as_deref()?;
         org.positions.iter().find(|p| p.id == held)
     };
+    // A position that is not there (only after an edit by hand) allows nothing, as in `effective`.
+    let is_lost = |id: &str| row(id).is_some_and(|m| m.position_id.is_some()) && position(id).is_none();
     // No position, no restriction.
-    let allows = |id: &str, permission: fn(&Grants) -> bool| position(id).is_none_or(|p| permission(&p.grants));
+    let allows = |id: &str, permission: fn(&Grants) -> bool| !is_lost(id) && position(id).is_none_or(|p| permission(&p.grants));
     let mut found = Vec::new();
 
     let present: Vec<&Agent> = agents.iter().filter(|a| a.installed).collect();
@@ -95,8 +98,11 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
         (TaskRole::Docs, "docs", "文档"),
     ] {
         let writes = matches!(role, TaskRole::Implement | TaskRole::Docs);
-        let takes =
-            |a: &&&Agent| a.workspace && position(&a.id).is_none_or(|p| p.grants.roles.contains(&role) && (p.grants.can_write || !writes));
+        let takes = |a: &&&Agent| {
+            a.workspace
+                && !is_lost(&a.id)
+                && position(&a.id).is_none_or(|p| p.grants.roles.contains(&role) && (p.grants.can_write || !writes))
+        };
         if present.iter().find(takes).is_none() {
             let mut one = finding("NO_EXECUTOR_FOR_ROLE", format!("没有成员能接“{name}”任务。"));
             one["role"] = json!(key);
@@ -109,8 +115,9 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
         let rank = |a: &Agent| position(&a.id).map_or(9, |p| p.rank);
         let highest = reviewers.iter().map(|a| rank(a)).min().unwrap_or(9);
         let is_reviewer = |a: &Agent| reviewers.iter().any(|r| r.id == a.id);
-        let mut doers =
-            present.iter().filter(|a| a.workspace && !is_reviewer(a) && position(&a.id).is_none_or(|p| !p.grants.roles.is_empty()));
+        let mut doers = present
+            .iter()
+            .filter(|a| a.workspace && !is_reviewer(a) && !is_lost(&a.id) && position(&a.id).is_none_or(|p| !p.grants.roles.is_empty()));
         if doers.any(|a| rank(a) <= highest) {
             found.push(finding("REVIEWER_RANK_UNSATISFIABLE", "没有一位能复核的成员职级高过所有干活的人，复核会一直受阻。".into()));
         }
@@ -148,6 +155,14 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
     if !odd.is_empty() {
         let names = odd.iter().map(|name| format!("“{name}”")).collect::<Vec<_>>().join("、");
         found.push(finding("UNKNOWN_MCP_TOOL", format!("职位{names}允许的 MCP 工具里，有这一版没有的名字，写了也用不上。")));
+    }
+
+    let mut lost: Vec<&str> = org.members.iter().map(|m| m.agent_id.as_str()).filter(|id| is_lost(id)).collect();
+    if !lost.is_empty() {
+        lost.sort_unstable();
+        let mut one = finding("POSITION_LOST", "有成员的职位在组织架构里找不到了。限制生效时他们什么都不能做，请重新给他们选职位。".into());
+        one["agentIds"] = json!(lost);
+        found.push(one);
     }
     found
 }

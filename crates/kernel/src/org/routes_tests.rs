@@ -2,9 +2,11 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::diagnose::{Agent, Supervised, diagnose, error_codes};
+use super::effective::Applied;
 use super::model::Draft;
-use super::routes::{ENFORCEABLE, current, edit};
+use super::routes::{ENFORCEABLE, bring_in, current, edit, preview};
 use super::store::{self, OrgError};
+use super::unreadable::switch_off;
 use crate::orchestrator::exit_confirm::test_state;
 use crate::server::Shared;
 
@@ -119,6 +121,103 @@ async fn enforcement_cannot_be_switched_on_while_nothing_applies_it() {
     assert!(answer["diagnostics"].is_array() && event.is_none());
     let org = stored(&state).await;
     assert!(!org.draft.enforced && org.revision == 1);
+}
+
+/// Whether a question to the organization is refused.
+async fn refuses(state: &Shared) -> bool {
+    state.db.call(|conn| Ok(Applied::now(conn).is_err())).await.unwrap()
+}
+
+async fn sql(state: &Shared, sql: &'static str) -> usize {
+    state.db.call(move |conn| Ok(conn.execute(sql, [])?)).await.unwrap()
+}
+
+/// The stored rows as they are, damaged or not, but for the switch, the revision and the time.
+async fn raw(state: &Shared) -> Vec<String> {
+    let read = |conn: &mut rusqlite::Connection| {
+        let mut all = Vec::new();
+        for table in ["org_settings", "org_positions", "org_departments", "org_members"] {
+            let mut stmt = conn.prepare(&format!("SELECT * FROM {table}"))?;
+            let names: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                for (i, name) in names.iter().enumerate() {
+                    if table != "org_settings" || !matches!(name.as_str(), "enforced" | "revision" | "updated_at") {
+                        all.push(format!("{table}.{name}={:?}", row.get::<_, rusqlite::types::Value>(i)?));
+                    }
+                }
+            }
+        }
+        Ok(all)
+    };
+    state.db.call(read).await.unwrap()
+}
+
+// ORG-K: damaged data is told of by every route that needs it, with the place and whether it holds everybody
+// up, and nothing is written; the user's switch turns the limits off and leaves the damaged rows alone.
+#[tokio::test]
+async fn damaged_data_is_shown_and_its_limits_can_be_switched_off() {
+    let (_dir, state) = test_state("org-damaged");
+    let body = request(&state).await;
+    let export =
+        json!({ "file": state.db.call(|conn| Ok(super::transfer::export(&store::load(conn)?.draft, true).to_string())).await.unwrap() });
+    let mut import = export.clone();
+    import["revision"] = json!(1);
+    sql(&state, "INSERT INTO org_members (agent_id, limits_json, created_at, updated_at) VALUES ('codex', '{\"maxAttempts\":9}', 1, 1)")
+        .await;
+    sql(&state, "UPDATE org_positions SET grants_json = '{}' WHERE id = 'pos.staff'").await;
+    sql(&state, "UPDATE org_settings SET enforced = 1").await;
+    let before = raw(&state).await;
+    let told = |error: crate::error::ApiError| async move {
+        assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("ORG_UNREADABLE")));
+        let body = axum::response::IntoResponse::into_response(error).into_body();
+        serde_json::from_slice::<Value>(&axum::body::to_bytes(body, 1 << 20).await.unwrap()).unwrap()
+    };
+    let sentence = "组织架构的数据读不出来：职位“员工”的权限读不懂；成员“codex”的个人限制读不懂。";
+    for (enforceable, limits) in [(true, "on"), (false, "off")] {
+        let expected = json!({ "error": sentence, "code": "ORG_UNREADABLE", "limits": limits });
+        assert_eq!(told(current(&state, enforceable).await.unwrap_err()).await, expected);
+        assert_eq!(told(edit(&state, body.to_string().as_bytes(), enforceable).await.unwrap_err()).await, expected);
+        assert_eq!(told(bring_in(&state, import.to_string().as_bytes(), enforceable).await.unwrap_err()).await, expected);
+    }
+    assert_eq!(told(preview(&state, export.to_string().as_bytes()).await.unwrap_err()).await["error"], sentence);
+    // Looking turns nothing off.
+    let enforced =
+        async || state.db.call(|conn| Ok(conn.query_row("SELECT enforced FROM org_settings", [], |r| r.get::<_, bool>(0))?)).await.unwrap();
+    assert!(enforced().await && refuses(&state).await);
+
+    state.db.call(switch_off).await.unwrap();
+    assert!(!enforced().await && !refuses(&state).await);
+    assert_eq!(raw(&state).await, before, "nothing else was touched");
+    let after = told(current(&state, true).await.unwrap_err()).await;
+    assert_eq!((&after["error"], &after["limits"]), (&json!(sentence), &json!("off")));
+}
+
+// ORG-K: a lost settings row holds everybody up as damage does, and the switch writes it anew, off.
+#[tokio::test]
+async fn a_missing_settings_row_is_damage_and_comes_back_switched_off() {
+    let (_dir, state) = test_state("org-no-settings");
+    assert_eq!(sql(&state, "UPDATE org_settings SET revision = 7, enforced = 1, rule_subtree_dispatch = 1").await, 1);
+    // What can be read is switched off as it is changed: with its revision, and the page's own switch.
+    let error = state.db.call(switch_off).await.unwrap_err();
+    assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("REVISION_CONFLICT")));
+    assert!(stored(&state).await.draft.enforced && stored(&state).await.revision == 7);
+
+    sql(&state, "DELETE FROM org_settings").await;
+    assert!(refuses(&state).await);
+    let error = current(&state, true).await.unwrap_err();
+    assert_eq!((error.code, error.message.as_str()), (Some("ORG_UNREADABLE"), "组织架构的数据读不出来：总开关和规则的那一行不见了。"));
+    // Nobody can say it was off, so the way out is offered.
+    for (enforceable, limits) in [(true, "on"), (false, "off")] {
+        let answer = axum::response::IntoResponse::into_response(current(&state, enforceable).await.unwrap_err());
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["limits"], limits);
+    }
+    state.db.call(switch_off).await.unwrap();
+    let org = stored(&state).await;
+    assert!(!org.draft.enforced && org.draft.rules == super::model::Rules { subtree_dispatch: false, reviewer_outranks: false });
+    assert!(org.revision > 7 && org.draft.positions.len() == 5, "a page that knows an older one takes it");
+    assert_eq!(current(&state, true).await.unwrap()["enforced"], json!(false));
 }
 
 // R2 acceptance M1: a file whose switch is on, while nothing applies positions, reads as off, can be
@@ -305,6 +404,16 @@ fn each_finding_has_its_case() {
     let lone = company(downwards, json!([member("claude", Some("pos.gm"), None), member("codex", Some("pos.manager"), None)]));
     let found = diagnose(&lone, &two, &[]);
     assert_eq!((codes(&found), &found[0]["agentIds"]), (vec!["SUBTREE_EMPTY".to_string()], &json!(["claude"])));
+
+    // A position that is not there: its holder counts for nothing, and is named.
+    let mut lost = fine.clone();
+    lost.members[1].position_id = Some("pos_0000000000000009".into());
+    let found = diagnose(&lost, &two, &[Supervised { session_id: "s1".into(), agent_id: "codex".into() }]);
+    let nobody = ["CURRENT_SUPERVISOR_NOT_ELIGIBLE", "NO_EXECUTOR_FOR_ROLE", "NO_EXECUTOR_FOR_ROLE", "POSITION_LOST"];
+    assert_eq!(
+        (codes(&found), &found[3]["agentIds"], &found[3]["severity"]),
+        (nobody.map(String::from).to_vec(), &json!(["codex"]), &json!("error"))
+    );
 
     // A tool this version does not have: only told, by the position's name.
     let mut tools = fine.clone();
