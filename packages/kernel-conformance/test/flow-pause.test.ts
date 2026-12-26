@@ -184,6 +184,8 @@ describe('pausing a worker', () => {
     assert.equal((await act(anew.id, 'input', '收工')).status, 200);
     await waitForDelivery(k, beside, runId, ['MERGED'], 120_000);
     await stands('another run was merged');
+    // The receipt says so a moment before the session is free for a scheduled task.
+    await until(async () => (await k.api<any>('GET /api/sessions/{id}', { params: { id: beside } })).body.session.session.planStatus === 'COMPLETED' || undefined, 'the other run is over', 60_000);
 
     const set = await k.api<any>('POST /api/sessions/{id}/schedules', { params: { id: beside }, body: { name: '早会', content: GOAL, spec: { kind: 'daily', time: '09:00' }, costAck: true } });
     assert.equal(set.status, 201, JSON.stringify(set.body));
@@ -210,7 +212,7 @@ describe('pausing a worker', () => {
     const back = await w.k.ws<any>();
     back.send({ type: 'SUBSCRIBE_SESSION', sessionId: w.sid, resume: true });
     const { detail } = await back.waitFor('SESSION_RESUMED');
-    const told = detail.session.threads.find((x: any) => x.id === w.tid);
+    const told = detail.threads.find((x: any) => x.id === w.tid);
     assert.deepEqual([told.paused, told.pausedAt], [true, pausedAt], 'the same pause');
     await w.standsStill();
     assert.deepEqual(w.sizes(), at, 'it ran while the page was away or came back' + kernelLogTail(w.k));
