@@ -244,7 +244,9 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
   }, [askedAgain]);
   const items = snapshots.filter(item => !runId || runId === 'all' || item.runId === runId);
   const deliveries = useOfficeStore(s => s.deliveries).filter(d => !runId || runId === 'all' || d.runId === runId);
-  if (!deliveries.length && !items.length && !error) return null;
+  // Before the first answer an empty list is not「没有」. Later checks, one per burst of events, say nothing here.
+  const checking = useOfficeStore(s => s.recoveryLoading && !s.recoveriesKnown) && !error;
+  if (!deliveries.length && !items.length && !error && !checking) return null;
   const content = (
     <div className="space-y-2" {...oneClickPerBurst}>
       {error && (
@@ -252,6 +254,7 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
           恢复核对提示 · {error} <button className={button} type="button" onClick={() => void refresh()}>重新核对</button>
         </div>
       )}
+      {checking && <p role="status" data-testid="recovery-checking" className="p-2 text-ao-body text-ao-secondary">正在核对有没有没做完的任务和交付回执…</p>}
       <DeliveryBoard rows={deliveries} />
       {items.map(item => <RecoveryCard key={`${item.sessionId}:${item.runId}:${item.revision}`} preview={item} />)}
     </div>
@@ -259,7 +262,7 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
   if (!flow) return content;
   return (
     <details className="absolute top-12 right-11 z-10 max-w-[calc(100%-4rem)] max-h-[calc(100%-6rem)] overflow-auto rounded-lg shadow-ao-card open:w-[460px] bg-ao-surface border border-ao-hairline">
-      <summary className="cursor-pointer px-2 py-1 text-ao-body text-ao-primary">交付回执 · {deliveries.length || items.length || '异常'}</summary>
+      <summary className="cursor-pointer px-2 py-1 text-ao-body text-ao-primary">交付回执 · {deliveries.length || items.length || (checking ? '正在核对' : '异常')}</summary>
       {content}
     </details>
   );
