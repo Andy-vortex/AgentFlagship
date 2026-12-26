@@ -3,9 +3,9 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, sy
 import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
-import { startKernel, STUB_CLI_NAMES, type EventSocket, type Kernel, type ServerEvent, type StartOptions } from './kernel.js';
-import { killByIdentity, type ProcessIdentity } from './process.js';
-import { kernelLogTail, removeFolder, step, stepSync } from './steps.js';
+import { endFolder, startKernel, STUB_CLI_NAMES, type EventSocket, type Kernel, type ServerEvent, type StartOptions } from './kernel.js';
+import type { ProcessIdentity } from './process.js';
+import { kernelLogTail, step, stepSync } from './steps.js';
 
 export {
   assertDescendantDead,
@@ -20,6 +20,7 @@ export {
   type ProcessIdentity,
 } from './process.js';
 export { kernelLogTail };
+export { killLeftoverStubs } from './leftovers.js';
 
 /** The supervisor CLI and the worker CLI the flow tests script. Other CLI names keep the plain stub. */
 export const SUPERVISOR = 'claude';
@@ -228,42 +229,6 @@ export async function requestPlan(kernel: Kernel, events: EventSocket<PlanCardEv
 }
 
 /**
- * Stops worker stubs that logged a start but no exit, and any spawned descendants recorded in
- * `stubLog`, verifying process identity before sending SIGKILL (design 7.1).
- */
-export function killLeftoverStubs(stubLog: string, root: string): void {
-  if (!existsSync(stubLog)) return;
-  const lines = readFileSync(stubLog, 'utf8')
-    .split('\n')
-    .filter(Boolean)
-    .map(line => {
-      try {
-        return JSON.parse(line) as { event?: string; pid?: number; callId?: string; startTime?: string | null; kind?: string };
-      } catch {
-        return {};
-      }
-    });
-  // By call, not by pid: Windows gives the pid of a worker that exited to a later one, which would
-  // then count as exited too and be left running.
-  const exited = new Set(lines.filter(l => l.event === 'exit').map(l => l.callId));
-  for (const pid of new Set(lines.filter(l => l.event === 'worker' && !exited.has(l.callId)).map(l => l.pid))) {
-    if (!pid) continue;
-    killByIdentity({ pid, marker: root });
-  }
-  const seenSpawned = new Set<string>();
-  for (const entry of lines) {
-    // One process is a pid and its start time; a reused pid is another process.
-    const key = `${entry.pid} ${entry.startTime ?? ''}`;
-    if (entry.event !== 'spawned' || !entry.pid || seenSpawned.has(key)) continue;
-    seenSpawned.add(key);
-    killByIdentity(
-      { pid: entry.pid, startToken: entry.startTime ?? undefined, marker: root },
-      { sudo: entry.kind === 'sudo' },
-    );
-  }
-}
-
-/**
  * Formats diagnostic context for timeout/assertion failures on platforms that cannot be run
  * locally: the scripted stub calls recorded so far plus the tail of the kernel log.
  */
@@ -336,8 +301,6 @@ export async function startFlowKernel(t: TestContext | { after(fn: () => unknown
       options.prepare?.(folders);
     },
   } as StartOptions);
-  // Runs after the kernel stopped (cleanups run in reverse order of registration).
-  t.after(() => killLeftoverStubs(stubLog, kernel.root));
   return Object.assign(kernel, {
     scriptFile, stubLog,
     setScript(script: Script) { writeFileSync(scriptFile, JSON.stringify(script)); },
@@ -456,21 +419,13 @@ export interface CopiedFlowKernel extends FlowKernel {
 export async function startFlowKernelOnCopy(t: TestContext | { after(fn: () => unknown): void }, from: { root: string; home: string; workspace: string },
   options: StartOptions & FlowOptions = {}): Promise<CopiedFlowKernel> {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-conformance-')));
-  const started: FlowKernel[] = [];
   // Registered before any kernel starts, so the copy is removed even when the start fails; the
   // kernels of the copy are stopped first (stop() of an ended kernel only returns its exit code).
-  t.after(async () => {
-    for (const kernel of started) await kernel.stop();
-    removeFolder(root);
-  });
+  t.after(() => endFolder(root));
   cpSync(from.root, root, { recursive: true, verbatimSymlinks: true });
   const inCopy = (p: string) => path.join(root, path.relative(from.root, p));
   const reuse = { root, home: inCopy(from.home), workspace: inCopy(from.workspace) };
-  const start = async () => {
-    const kernel = await startFlowKernel(t, { ...options, reuse });
-    started.push(kernel);
-    return kernel;
-  };
+  const start = () => startFlowKernel(t, { ...options, reuse });
   return Object.assign(await start(), { restart: start });
 }
 

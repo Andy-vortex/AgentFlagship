@@ -49,6 +49,34 @@ export function checkCI(data, commit) {
   assert.equal(data.status, 'completed');
 }
 
+/**
+ * A push asks for no Mac, so its green CI says nothing about macOS. The same commit must also have a run started
+ * by hand that is green and whose job `macos` passed, on any machine. `jobsOf(id)` gives the jobs of a run.
+ */
+export function checkMac(data, commit, jobsOf) {
+  const found = data.workflow_runs.filter(r => r.event === 'workflow_dispatch' && r.head_sha === commit);
+  const why = [];
+  for (const r of found) {
+    const state = x => (x.status === 'completed' ? x.conclusion : x.status);
+    if (state(r) !== 'success') {
+      why.push('运行 ' + r.id + ' 的结果是 ' + state(r));
+      continue;
+    }
+    const macs = jobsOf(r.id).jobs.filter(j => /^macos \(/.test(j.name));
+    if (macs.length === 1 && state(macs[0]) === 'success') return r.id;
+    why.push('运行 ' + r.id + ' 的 macOS 任务' + (macs.length ? '结果是 ' + macs.map(state).join('、') : '不存在'));
+  }
+  assert.fail('缺少 macOS 验证：提交 ' + commit + (why.length ? ' 的手动 CI 都不算数（' + why.join('；') + '）' : ' 没有手动触发的 CI')
+    + '。补法：gh workflow run ci.yml --ref <指向这个提交的分支> -f macos=self-hosted，等它全部通过后再试');
+}
+
+/** Both runs that a release needs of its commit: the push to main, and the one by hand with macOS. */
+export function checkRuns(get, commit) {
+  const runs = 'actions/workflows/ci.yml/runs?head_sha=' + commit;
+  checkCI(get(runs + '&event=push&branch=main').workflow_runs[0], commit);
+  checkMac(get(runs + '&event=workflow_dispatch&per_page=100'), commit, id => get('actions/runs/' + id + '/jobs?per_page=100'));
+}
+
 export function checkPairs(tags, releases) {
   const published = releases.filter(r => !r.draft).map(r => r.tag_name).sort();
   assert.deepEqual(published, [...tags].sort(), '远端标签与公开 Release 不一致');
@@ -95,8 +123,7 @@ async function main(mode) {
     const origin = git('remote','get-url','origin');
     assert.ok(['https://github.com/','git@github.com:'].some(base => [base+repo,base+repo+'.git'].includes(origin)));
     checkRefs(git('ls-remote','origin','refs/heads/main','refs/tags/'+tag+'^{}'), commit, tag);
-    const runs = api('actions/workflows/ci.yml/runs?event=push&branch=main&head_sha='+commit);
-    checkCI(runs.workflow_runs[0], commit);
+    checkRuns(api, commit);
   };
   verifyRemote();
   const release = (...args) => gh('release', ...args, '-R', repo);

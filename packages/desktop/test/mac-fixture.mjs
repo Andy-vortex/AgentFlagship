@@ -34,7 +34,7 @@ export function requireLocalRustKernelBinary(platform = process.platform) {
     }
     throw new Error(`AF_KERNEL_BIN 指向的 Rust 内核不存在: ${resolved}`);
   }
-  const release = join(repoRoot, 'target', 'release', binName);
+  const release = join(resolve(repoRoot, process.env.CARGO_TARGET_DIR || 'target'), 'release', binName);
   if (fs.existsSync(release) && fs.statSync(release).isFile()) {
     return release;
   }

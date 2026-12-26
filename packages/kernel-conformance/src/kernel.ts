@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, type TestContext } from 'node:test';
 import { checkClientMessage, checkResponse, checkServerEvent, operation, packageDir, repoRoot } from './contract.js';
+import { killLeftoverStubs } from './leftovers.js';
 import { removeFolder, step, stepSync, trackFolder, trackKernel } from './steps.js';
 import { upgrade, type WsConnection } from './ws-client.js';
 
@@ -24,7 +25,7 @@ export const DEFAULT_RUST_FEATURES = ['exit-when-stdin-closes', 'world', 'proces
 
 export function rustKernelBinaryPath(platform: NodeJS.Platform = process.platform): string {
   const name = platform === 'win32' ? 'agentflagship-kernel.exe' : 'agentflagship-kernel';
-  return path.join(repoRoot, 'target', 'release', name);
+  return path.join(path.resolve(repoRoot, process.env.CARGO_TARGET_DIR || 'target'), 'release', name);
 }
 
 /**
@@ -196,6 +197,24 @@ const kernelsIn = new Map<string, Set<() => Promise<unknown>>>();
 /** Whether startKernel was called for this folder; one started with `ownsRoot` then removes it. */
 export const kernelStartedIn = (root: string): boolean => kernelsIn.has(root);
 
+/**
+ * Ends a test folder: stops the kernels started in it, then ends what their stubs left running, then removes
+ * it. In this order, as the folder holds the record of what the stubs started. Each part runs even when one
+ * before it failed, and the failures are thrown at the end.
+ */
+export async function endFolder(root: string): Promise<void> {
+  const errors: unknown[] = [];
+  const attempt = async (part: () => unknown) => {
+    try { await part(); } catch (error) { errors.push(error); }
+  };
+  for (const stopKernel of kernelsIn.get(root) ?? []) await attempt(stopKernel);
+  kernelsIn.delete(root);
+  await attempt(() => killLeftoverStubs(path.join(root, 'stub-calls.log'), root));
+  await attempt(() => removeFolder(root));
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, errors.map(e => (e instanceof Error ? e.message : String(e))).join('\n'));
+}
+
 export async function startKernel(t: TestContext | { after(fn: () => unknown): void }, options: StartOptions = {}): Promise<Kernel> {
   const root = options.reuse?.root ?? realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-conformance-')));
   const home = options.reuse?.home ?? path.join(root, 'home');
@@ -213,11 +232,7 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     // one stops every kernel of the folder first (a restart may have added one): on Windows a
     // running kernel's open database and working folder cannot be removed, and a kernel left
     // running would keep the test process from ever exiting.
-    t.after(async () => {
-      for (const stopKernel of kernels) await stopKernel();
-      kernelsIn.delete(root);
-      removeFolder(root);
-    });
+    t.after(() => endFolder(root));
   }
   const bin = path.join(root, 'bin');
   const pathDirs = makeBin(bin, options.scripted);
@@ -357,7 +372,8 @@ export async function startKernel(t: TestContext | { after(fn: () => unknown): v
     return exited;
   });
   stopThis = stop;
-  t.after(() => stop());
+  // Otherwise endFolder does it, and does not miss the rest when it fails.
+  if (options.reuse && !options.ownsRoot) t.after(() => stop());
 
   const kernel: Kernel = {
     root, home, workspace, port: ready.port, token: ready.token, base, pid: child.pid!, readyAfterMs,

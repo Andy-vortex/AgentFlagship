@@ -1,5 +1,6 @@
 // The Rust tests of agentflagship-kernel in shards. CI runs them on windows-2025 as one
-// rust-kernel job per shard, because in one job they no longer fit its 30-minute limit.
+// rust-kernel job per shard, because in one job they no longer fit its 30-minute limit, and on macOS as one
+// step per shard of the job macos.
 //
 //   node scripts/kernel-unit.mjs --shard <name>    checks the shards, then runs one of them
 //   node scripts/kernel-unit.mjs --check [<file>]  only checks the shards, against the output of
@@ -13,6 +14,10 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+const CRASH_MATRICES = [
+  'local::writeback::tests::accept_matrix::', 'local::writeback::tests::r3_io_matrix::', 'local::writeback::tests::undo_and_matrix::',
+];
+
 /**
  * `owns`: the start of the full test name. A shard runs the names that match its own `owns`; the
  * one shard with `rest: true` runs everything the other shards do not, so a test is never left out
@@ -22,8 +27,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
  * `integration: true` claims the tests of crates/kernel/tests/, whose names have no module.
  *
  * Seconds on windows-2025 (4 test threads), from the per-test times of run 51419015183, the slowest
- * so far: core 380, local 660 (one test alone takes 530), local-runs 590. On top of that a job takes
- * about 5 minutes to set up and compile, and core another 4 for clippy, fatal_exit and contain.
+ * so far: core 380, local-runs 590. On top of that a job takes about 5 minutes to set up and compile,
+ * and core another 4 for clippy, fatal_exit and contain. Our own Mac with 12 cores (523e20c6): core 114,
+ * local-states 250, local-runs 84, and 1584 for what local and local-crash are now.
  */
 export const SHARDS = [
   {
@@ -43,8 +49,11 @@ export const SHARDS = [
     // The part of a module above that another shard owns.
     except: ['orchestrator::local_'],
   },
-  // Projects on a local folder: the mirror, the write-back and their crash matrices.
-  { name: 'local', owns: ['local::'], except: ['local::small_model_tests::'] },
+  // Projects on a local folder: the mirror and the write-back.
+  { name: 'local', owns: ['local::'], except: ['local::small_model_tests::', ...CRASH_MATRICES] },
+  // A write-back that stops or fails at every point: about half the time of what local was with them
+  // (815 seconds on windows-2025, run 51919229721), and on macOS more than a phase of the CI job has.
+  { name: 'local-crash', owns: CRASH_MATRICES },
   // Every state a stopped write-back can be found in: 450 seconds in run 51692647197, where the shard above
   // would have come too near the limit with it.
   { name: 'local-states', owns: ['local::small_model_tests::'] },
