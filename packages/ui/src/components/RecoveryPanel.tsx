@@ -118,15 +118,18 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
           <RelaySummary tasks={tasks} />
           <p>{reviewOnly ? '仅重新验收，保留已核对的交付。' : '按原授权继续。另开尝试会消耗剩余次数，模型调用可能计费。'}合入需要单独确认。</p>
           <ul className="space-y-1">
-            {tasks.map(t => (
-              <li key={t.id}>
-                {statusLabels[t.status]} · {t.id} {t.title} · {t.agentId ? who(t.agentId) : '成员待定'} · 剩余 {t.remaining} 次
-                {t.status === 'reuse' && t.sha && <code className="block select-text">{t.sha}</code>}
-                {t.agreed && <p data-testid="lineup-changed" className="font-medium text-ao-primary">和你上次同意的不一样：原来{t.agreed.length ? `是 ${t.agreed.map(entryText).join('；')}` : '没有记下用谁、用什么模型'}。现在换成：</p>}
-                {t.routes && t.status === 'reuse' && <p>验收要求返工时才会用到：</p>}
-                {t.routes && <Lineup entries={t.routes} className="pl-4" />}
-              </li>
-            ))}
+            {tasks.map(t => {
+              const reused = t.status === 'reuse';
+              return (
+                <li key={t.id}>
+                  {statusLabels[t.status]} · {t.id} {t.title} · {t.agentId ? who(t.agentId) : '成员待定'} · 剩余 {t.remaining} 次
+                  {reused && t.sha && <code className="block select-text">{t.sha}</code>}
+                  {t.agreed && <p data-testid="lineup-changed" className="font-medium text-ao-primary">和你上次同意的不一样：原来{t.agreed.length ? `是 ${t.agreed.map(entryText).join('；')}` : '没有记下用谁、用什么模型'}。现在换成：</p>}
+                  {t.routes && reused && <p>验收要求返工时才会用到：</p>}
+                  {t.routes && <Lineup entries={t.routes} className="pl-4" />}
+                </li>
+              );
+            })}
           </ul>
         </>
       )}

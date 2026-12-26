@@ -256,6 +256,10 @@ fn members_are_found_by_group_session_and_token_and_strangers_are_left_alone() {
         skip: vec![std::process::id()],
         ..Claim::default()
     };
+    // Nobody is followed, so nothing is known about descent.
+    #[cfg(target_os = "macos")]
+    let (found, complete) = posix::members_with(&claim, &contain::macos::Lineage::before_start()).unwrap();
+    #[cfg(not(target_os = "macos"))]
     let (found, complete) = posix::members(&claim).unwrap();
     let how = |pid: u32| found.iter().find(|m| m.id.pid == pid).map(|m| m.how_found);
     assert_eq!(how(group_member), Some(HowFound::ProcessGroup));

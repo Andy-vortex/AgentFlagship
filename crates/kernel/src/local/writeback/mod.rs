@@ -1,8 +1,11 @@
 //! Safe local-folder write-back engine with pre-write journaling, move-aside-and-verify
-//! protocol, no-clobber hard-link placement, full rollback, crash recovery, and undo support.
+//! protocol, no-clobber placement (a hard link, or a rename that replaces nothing), full
+//! rollback, crash recovery, and undo support.
 
 mod exec;
+mod guard;
 mod helpers;
+mod look;
 mod place;
 mod recover;
 
@@ -18,8 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::local::journal::{
-    self, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, blob_id_file, copy_hashed,
-    sync_dir,
+    self, Away, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, blob_id_file,
+    copy_hashed, sync_dir,
 };
 use crate::local::registry;
 use crate::orchestrator::git_run;
@@ -28,14 +31,14 @@ use crate::{fsutil, util, workspace_files};
 pub(crate) use self::helpers::volume_ignores_case;
 use self::helpers::{
     check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, create_own_dir, dir_depth, fresh_probe_names, fresh_temp_names,
-    io_err, is_hard_linked, is_initial_phase, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel,
-    parent_rels, probe_rel, prune_empty_dirs, validate_journal_names,
+    io_err, is_begun, is_hard_linked, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels,
+    probe_rel, prune_empty_dirs, validate_journal_names,
 };
 pub(crate) use self::recover::UNREADABLE;
 
 pub(crate) const TMP_PREFIX: &str = ".agentoffice-";
-pub(crate) const HARD_LINKS_UNSUPPORTED_MSG: &str =
-    "这个文件夹所在的磁盘不支持安全写回（例如 exFAT 或 FAT32 的 U 盘）。请把文件夹放到本机硬盘上再试。";
+pub(crate) const HARD_LINKS_UNSUPPORTED_MSG: &str = "这个文件夹所在的磁盘没法保证不盖掉你刚放进去的同名文件（个别网络盘、苹果电脑上的 exFAT 或 FAT32 U 盘会这样），所以没有写回，你的文件一个都没动。请把文件夹复制到电脑自带的硬盘上再试。";
+pub(crate) const FOLDER_NOT_SYNCED_MSG: &str = "这个文件夹所在的磁盘没法确认改动已经存稳（个别网络共享文件夹会这样），万一断电或断网，文件可能会丢，所以没有写回，你的文件一个都没动。请把文件夹复制到电脑自带的硬盘上再试。";
 pub(crate) const MODE_FILE: u32 = 0o100644;
 pub(crate) const MODE_EXEC: u32 = 0o100755;
 pub(crate) const MODE_LINK: u32 = 0o120000;
@@ -87,6 +90,8 @@ pub(crate) enum CrashPoint {
     AfterMovedAside(usize),
     AfterPlaced(usize),
     InRevert(usize),
+    /// The journal has it that the user's file is put back next.
+    BeforePutBack(usize),
     AfterOp(usize),
     BeforeFinish,
     InRollbackAfter(usize),
@@ -110,6 +115,21 @@ pub(crate) type PathErrHook = Arc<dyn Fn(&Path) -> Option<io::Error> + Send + Sy
 #[cfg(test)]
 pub(crate) type JournalWriteErrHook = Arc<dyn Fn(&Journal) -> Option<io::Error> + Send + Sync>;
 
+/// What `rename_no_replace` does on the volume of a test.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TestRename {
+    #[default]
+    Real,
+    Unsupported,
+    /// Replaces what is there.
+    Replaces,
+    /// Refuses a name that is taken, and a free one too.
+    OnlyRefuses,
+    /// Refuses a name that is taken, but with an error that does not say so.
+    RefusesVaguely,
+}
+
 #[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct TestHooks {
@@ -125,6 +145,8 @@ pub(crate) struct TestHooks {
     pub before_probe_link: Option<ProbeLinkHook>,
     pub no_hard_links: bool,
     pub no_hard_links_for: Option<DirPredHook>,
+    pub rename: TestRename,
+    pub probe_link_error: Option<io::ErrorKind>,
     pub fail_attempt: Option<FailAttemptHook>,
     pub fail_sync_dir: Option<PathErrHook>,
     pub fail_cleanup_stage: Option<PathErrHook>,
@@ -176,6 +198,7 @@ pub(crate) enum RefusalReason {
     CaseCollision(String),
     Duplicate,
     SourceMismatch,
+    /// Files in this folder cannot be given their names safely; `message` says why.
     HardLinksUnsupported {
         dir: String,
         message: String,
@@ -211,6 +234,14 @@ pub(crate) struct Recovered {
     pub not_restored: Vec<String>,
     pub tmp_removed: Vec<String>,
     pub rescued: Vec<String>,
+    /// A power cut lost the user's file: it is the one from before the write-back again. Not what they
+    /// may have saved in the very moment of the write-back.
+    pub from_backup: Vec<String>,
+    /// As `from_backup`, but the backup is gone or damaged as well: there is no file.
+    pub lost: Vec<String>,
+    /// Temporary files left in the user's folder: they may share their content on the disk with the
+    /// target, which deleting them would ruin.
+    pub left: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -239,7 +270,7 @@ enum TargetClass {
     Old,
     New,
     Other,
-    /// There, but not readable now, or the whole folder is not where it was: not known.
+    /// There, but not readable now, or its folder is not where it was: not known.
     Unreadable,
 }
 
@@ -253,16 +284,6 @@ struct JournalCtx<'a> {
     jdir: &'a Path,
     real_root: &'a Path,
     journal: &'a mut Journal,
-}
-
-#[derive(Default)]
-struct RecoverLists {
-    completed: Vec<String>,
-    restored: Vec<String>,
-    kept_user: Vec<String>,
-    not_restored: Vec<String>,
-    tmp_removed: Vec<String>,
-    rescued: Vec<String>,
 }
 
 impl Writer {
@@ -342,6 +363,21 @@ impl Writer {
 
     #[cfg(not(test))]
     fn fire_place(&self, _op: usize, _target: &Path) {}
+
+    /// `contain::volume::rename_no_replace`: gives `from` the name `to` unless that is taken.
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        match self.hooks.rename {
+            TestRename::Real => {}
+            TestRename::Unsupported => return Err(io::ErrorKind::Unsupported.into()),
+            TestRename::Replaces => return fs::rename(from, to),
+            TestRename::OnlyRefuses if to.exists() => return Err(io::ErrorKind::AlreadyExists.into()),
+            TestRename::RefusesVaguely if to.exists() => return Err(io::Error::other("no")),
+            TestRename::RefusesVaguely => {}
+            TestRename::OnlyRefuses => return Err(io::ErrorKind::Unsupported.into()),
+        }
+        contain::volume::rename_no_replace(from, to)
+    }
 
     #[cfg(test)]
     fn fire_probe_link(&self, rel_dir: &str, dst_path: &Path) {
@@ -458,14 +494,19 @@ impl Writer {
     /// Probe hard-link support in every target directory (deduplicated, using the nearest
     /// existing ancestor for planned new directories) before touching any user file.
     /// Probe names are registered in a `Probing` journal so crash recovery cleans them up.
-    fn probe_hard_links(&self, jdir: &Path, real_root: &Path, req: &Request) -> Result<Option<Refusal>, WritebackError> {
+    /// Says for each change whether its folder has no hard links and it is to be placed with a rename
+    /// that replaces nothing; a folder where that does not work either is refused.
+    fn probe_hard_links(&self, jdir: &Path, real_root: &Path, req: &Request) -> Result<Result<Vec<bool>, Refusal>, WritebackError> {
         if req.changes.is_empty() {
-            return Ok(None);
+            return Ok(Ok(Vec::new()));
         }
+        let mut rename_dirs = BTreeSet::new();
+        let mut dirs = Vec::with_capacity(req.changes.len());
         let mut seen = BTreeSet::new();
         let mut probes = Vec::new();
         for ch in &req.changes {
             let dir = nearest_existing_parent_rel(&req.root, &ch.path);
+            dirs.push(dir.clone());
             if seen.insert(dir.clone()) {
                 let (src, dst) = fresh_probe_names();
                 probes.push(JournalProbe { dir, src, dst });
@@ -500,7 +541,7 @@ impl Writer {
                             not_restored: Vec::new(),
                         });
                     }
-                    return Ok(Some(Refusal { path: probe.dir.clone(), reason }));
+                    return Ok(Err(Refusal { path: probe.dir.clone(), reason }));
                 }
                 join_rel(&req.root, &probe.dir)
             };
@@ -517,6 +558,8 @@ impl Writer {
             } else {
                 fs::hard_link(&src_path, &dst_path)
             };
+            #[cfg(test)]
+            let link_res = self.hooks.probe_link_error.map_or(link_res, |kind| Err(kind.into()));
             match link_res {
                 Ok(()) => {
                     #[cfg(test)]
@@ -543,36 +586,56 @@ impl Writer {
                     }
                 }
                 Err(err) => {
+                    let by_rename = match links_unsupported(&err).then(|| self.probe_rename(idx, &src_path, &dst_path)).transpose() {
+                        Ok(by_rename) => by_rename == Some(true),
+                        #[cfg(test)]
+                        Err(e @ WritebackError::InjectedCrash(_)) => return Err(e),
+                        Err(e) => {
+                            let mut not_restored = vec![dst_rel];
+                            if src_path.exists() && self.remove_probe_path(&src_path).is_err() {
+                                not_restored.push(src_rel);
+                            }
+                            return Err(WritebackError::Unfinished { conflicts: Vec::new(), cause: Some(format!("{e:?}")), not_restored });
+                        }
+                    };
                     // Only remove `src` which we created via create_new; never remove `dst`
                     // because hard_link failed (e.g. AlreadyExists means another file owns `dst`).
-                    if let Err(rm_err) = self.remove_probe_path(&src_path) {
+                    // The rename probe has removed the `dst` it created, and moved `src` away.
+                    if !by_rename
+                        && src_path.exists()
+                        && let Err(rm_err) = self.remove_probe_path(&src_path)
+                    {
                         return Err(WritebackError::Unfinished {
                             conflicts: Vec::new(),
                             cause: Some(format!("probe hard link failed ({err}); remove hard-link probe {src_rel}: {rm_err}")),
                             not_restored: vec![src_rel],
                         });
                     }
+                    // `sync_renamed` would never let go of a journal with files in such a folder.
+                    let not_synced = if by_rename { self.sync_dir_checked(&pdir).err() } else { None };
+                    if by_rename && not_synced.is_none() {
+                        rename_dirs.insert(probe.dir.clone());
+                        continue;
+                    }
                     if links_unsupported(&err) {
+                        let (message, err) = not_synced.map_or((HARD_LINKS_UNSUPPORTED_MSG, err), |e| (FOLDER_NOT_SYNCED_MSG, e));
                         if let Err(clean_err) = self.cleanup_stage_dirs_checked(jdir, None) {
                             return Err(WritebackError::Unfinished {
                                 conflicts: Vec::new(),
-                                cause: Some(format!("{HARD_LINKS_UNSUPPORTED_MSG} ({err}); cleanup journal dir failed: {clean_err}")),
+                                cause: Some(format!("{message} ({err}); cleanup journal dir failed: {clean_err}")),
                                 not_restored: Vec::new(),
                             });
                         }
-                        return Ok(Some(Refusal {
+                        return Ok(Err(Refusal {
                             path: probe.dir.clone(),
-                            reason: RefusalReason::HardLinksUnsupported {
-                                dir: probe.dir.clone(),
-                                message: HARD_LINKS_UNSUPPORTED_MSG.to_string(),
-                            },
+                            reason: RefusalReason::HardLinksUnsupported { dir: probe.dir.clone(), message: message.to_string() },
                         }));
                     }
                     return Err(self.fail_before_prepared(jdir, None, "probe hard link", err));
                 }
             }
         }
-        Ok(None)
+        Ok(Ok(dirs.iter().map(|dir| rename_dirs.contains(dir)).collect()))
     }
 
     pub(crate) fn apply(&self, journal_root: &Path, req: &Request) -> Result<Outcome, WritebackError> {
@@ -583,7 +646,7 @@ impl Writer {
         }
         let real_root = real_root.expect("real_root present when refusals is empty");
 
-        // Step 0.5: Probe hard-link support in every target directory before touching user files.
+        // Step 0.5: Probe in every target directory how files can be placed, before touching user files.
         // The journal directory is made here, by this call alone: every clean-up below deletes it, and
         // must never delete the one another write-back with the same id is working with.
         let jdir = journal_root.join(&req.id);
@@ -595,9 +658,10 @@ impl Writer {
             }
             Err(e) => return Err(io_err("create journal dir", e)),
         }
-        if let Some(refusal) = self.probe_hard_links(&jdir, &real_root, req)? {
-            return Ok(Outcome::Refused(vec![refusal]));
-        }
+        let by_rename = match self.probe_hard_links(&jdir, &real_root, req)? {
+            Ok(by_rename) => by_rename,
+            Err(refusal) => return Ok(Outcome::Refused(vec![refusal])),
+        };
 
         // Step 1: Full comparison + capture pre-images (still do not touch user folder).
         // Set once this call has made `<replaced_dir>/<id>`: until then a clean-up must leave it alone.
@@ -767,6 +831,11 @@ impl Writer {
                 phase: init_phase,
                 dir: Direction::Forward,
                 rescued: Vec::new(),
+                by_rename: by_rename[idx],
+                mark: None,
+                left: Vec::new(),
+                away: Away::default(),
+                end: None,
             });
         }
 
@@ -1185,17 +1254,9 @@ pub(crate) fn half_written(journal: &Journal) -> Vec<String> {
     if journal.state == JournalState::Probing {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    let mut next = true;
-    for op in &journal.ops {
-        let untouched = op.status == OpStatus::Pending && is_initial_phase(op.phase);
-        // A deletion and a change of the mode are done before the journal has them.
-        let unsaid = untouched && std::mem::take(&mut next) && matches!(op.kind, OpKind::Delete | OpKind::Chmod);
-        if (!untouched || unsaid) && !matches!(op.status, OpStatus::RolledBack | OpStatus::Kept) {
-            out.push(op.path.clone());
-        }
-    }
-    out
+    let ops = journal.ops.iter().enumerate();
+    let half = ops.filter(|(k, op)| is_begun(&journal.ops, *k) && !matches!(op.status, OpStatus::RolledBack | OpStatus::Kept));
+    half.map(|(_, op)| op.path.clone()).collect()
 }
 
 /// Build the reverse `Request` for a finished write-back (`Applied`, or `Recovered` with outcome `"forward"`).

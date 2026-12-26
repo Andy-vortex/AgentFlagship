@@ -303,7 +303,7 @@ export const PlanApprovalCard: React.FC<{
                         {task.targetFiles.map((file) => (
                           <span
                             key={file}
-                            className="text-ao-caption text-ao-muted font-mono-tabular px-1  rounded bg-ao-hover"
+                            className="text-ao-caption text-ao-secondary font-mono-tabular px-1  rounded bg-ao-hover"
                           >
                             {file}
                           </span>

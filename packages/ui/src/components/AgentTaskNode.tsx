@@ -22,6 +22,8 @@ import {
 } from '../utils/modelQuota';
 import { useMemberDisplayName } from '../world/hooks';
 import { flowThreadStatusLabel } from './uiNames';
+import { shownStatus, stateNamed } from '../utils/shownStatus';
+import { HaltMark } from './HaltMark';
 
 export interface AgentTaskNodeData {
   thread: ThreadNode;
@@ -46,7 +48,9 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const nowMs = useSharedSecondClock(isExitUnconfirmed);
   const exitView = describeExitConfirmation(thread.exitConfirmation, nowMs);
   const nodeHeight = getTaskNodeHeight(thread);
-  const statusShortLabel = flowThreadStatusLabel(thread.status);
+  const statusShortLabel = flowThreadStatusLabel(shownStatus(thread));
+  const shown = shownStatus(thread);
+  const { atWork: isRunningActive, shape, remedy } = stateNamed(shown);
   const impacted = useOfficeStore(s=>s.impactFocus?.threads.includes(thread.id));
   const selectThread = useOfficeStore((s) => s.selectThread);
   const interveneThread = useOfficeStore((s) => s.interveneThread);
@@ -67,11 +71,6 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
     ptyBuffers,
   });
 
-  const isRunningActive =
-    thread.status === 'RUNNING' ||
-    thread.status === 'DISPATCHING' ||
-    thread.status === 'REVIEWING' ||
-    thread.status === 'REWORKING';
   const threadUsedTokens = thread.usedTokens;
   const usageTone = getUsageVisualTone(threadUsedTokens, isRunningActive);
   const usedTokensText = threadUsedTokens === undefined ? '暂无用量' : `${tokenSourceLabel(thread.tokenSource)} ${formatUsedTokensLabel(threadUsedTokens)}`;
@@ -79,25 +78,28 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const progress =
     thread.status === 'DONE' ? 100 : Math.min(100, Math.max(0, Math.round(thread.progress)));
 
+  const ownColor =
+    shown === 'FAILED'
+      ? '#EF4444'
+      : shown === 'ENDED'
+        ? 'var(--ao-text-secondary)'
+        : thread.status === 'REWORKING'
+          ? '#F97316'
+          : thread.status === 'DONE'
+            ? '#10B981'
+            : cliTheme.brandColor;
   const progressBarColor = exitView
     ? exitView.color
-    : thread.status === 'FAILED'
-      ? '#EF4444'
-      : thread.status === 'REWORKING'
-        ? '#F97316'
-        : thread.status === 'DONE'
-          ? '#10B981'
-          : cliTheme.brandColor;
-
+    : ownColor;
   const statusDotColor = exitView
     ? exitView.color
-    : thread.status === 'FAILED'
-      ? '#EF4444'
-      : thread.status === 'REWORKING'
-        ? '#F97316'
-        : thread.status === 'DONE'
-          ? '#10B981'
-          : cliTheme.brandColor;
+    : ownColor;
+
+  const statusSign = shape ? (
+    <HaltMark shape={shape} className="w-2.5 h-2.5 shrink-0 text-ao-primary" />
+  ) : (
+    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: statusDotColor }} aria-hidden="true" />
+  );
 
   const exitTitleLines = exitView
     ? exitView.countdownText
@@ -105,7 +107,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
       : exitView.announcement
     : '';
 
-  const hoverTitle = `${memberDisplayName} · ${statusShortLabel} · ${thread.title}\n模型：${formatShortModelName(thread.modelId ?? quota.modelId)} · ${usedTokensText}${
+  const hoverTitle = `${memberDisplayName} · ${statusShortLabel}${remedy ? `，${remedy}` : ''} · ${thread.title}\n模型：${formatShortModelName(thread.modelId ?? quota.modelId)} · ${usedTokensText}${
     thread.promptTokens !== undefined
       ? ` (输入 ${formatTokenCount(thread.promptTokens)} / 输出 ${formatTokenCount(
           thread.completionTokens,
@@ -144,7 +146,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
                   }
                 : {
                     borderColor:
-                      thread.status === 'FAILED'
+                      shown === 'FAILED'
                         ? 'rgba(239, 68, 68, 0.45)'
                         : 'var(--ao-border-hairline)',
                     boxShadow: 'var(--ao-card-shadow)',
@@ -225,7 +227,9 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-ao-surface flex items-center justify-center border border-ao-hairline"
             aria-hidden="true"
           >
-            {isRunningActive ? (
+            {shape ? (
+              <HaltMark shape={shape} className="w-2 h-2 text-ao-primary" />
+            ) : isRunningActive ? (
               <Loader2
                 className="w-2 h-2 animate-spin"
                 style={{ color: statusDotColor }}
@@ -251,11 +255,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
               data-testid={`node-status-${thread.id}`}
               className="inline-flex items-center gap-1 shrink-0 text-ao-caption text-ao-secondary"
             >
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: statusDotColor }}
-                aria-hidden="true"
-              />
+              {statusSign}
               <span>{statusShortLabel}</span>
             </span>
           </div>

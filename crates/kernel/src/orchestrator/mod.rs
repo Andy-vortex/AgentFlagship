@@ -50,6 +50,7 @@ pub mod review;
 pub mod route_sim;
 pub mod routing;
 pub mod runs;
+pub mod say;
 pub mod scheduled_turn;
 pub mod shown;
 pub mod skill_use;
@@ -75,6 +76,8 @@ mod local_consent_tests;
 #[cfg(test)]
 mod local_early_undo_tests;
 #[cfg(test)]
+mod local_gone_tests;
+#[cfg(test)]
 mod local_guard_tests;
 #[cfg(test)]
 mod local_kept_tests;
@@ -90,6 +93,8 @@ mod local_settle_tests;
 mod local_turn_tests;
 #[cfg(test)]
 pub(crate) mod local_wait_tests;
+#[cfg(test)]
+pub(crate) mod member_fixture_tests;
 #[cfg(test)]
 mod org_stamp_tests;
 #[cfg(test)]
@@ -126,10 +131,20 @@ pub struct Overlay {
     pub title: Option<String>,
 }
 
+/// How much of a paused member stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Standing {
+    Whole,
+    /// `partlyPaused` as its thread tells it.
+    Part(Value),
+}
+
 /// Orchestrator state kept in memory: agent overlays and the running planner of each session.
 #[derive(Default)]
 pub struct Orchestrator {
     overlays: Mutex<HashMap<String, Overlay>>,
+    /// Members whose task the user has paused, whole or in part; over with the overlay that it was said about.
+    paused: Mutex<HashMap<String, Standing>>,
     planners: Mutex<HashMap<String, (u64, watch::Sender<bool>)>>,
     next_planner: AtomicU64,
     shutting_down: AtomicBool,
@@ -138,6 +153,7 @@ pub struct Orchestrator {
 
 impl Orchestrator {
     pub fn set_overlay(&self, agent: &str, overlay: Option<Overlay>) {
+        self.set_paused(agent, None);
         let mut map = self.overlays.lock().unwrap_or_else(|p| p.into_inner());
         match overlay {
             Some(o) => map.insert(agent.to_string(), o),
@@ -145,11 +161,21 @@ impl Orchestrator {
         };
     }
 
+    /// Whether the task of a member is paused, for the list of members.
+    pub fn set_paused(&self, agent: &str, standing: Option<Standing>) {
+        let mut paused = self.paused.lock().unwrap_or_else(|p| p.into_inner());
+        match standing {
+            Some(standing) => paused.insert(agent.to_string(), standing),
+            None => paused.remove(agent),
+        };
+    }
+
     /// `buildAgentsList`'s use of overlays: status, progress and the task title after progress.
     pub fn apply_overlays(&self, agents: &mut [Value]) {
         let map = self.overlays.lock().unwrap_or_else(|p| p.into_inner());
+        let paused = self.paused.lock().unwrap_or_else(|p| p.into_inner());
         for agent in agents.iter_mut() {
-            let Some(overlay) = agent["id"].as_str().and_then(|id| map.get(id)) else { continue };
+            let Some((id, overlay)) = agent["id"].as_str().and_then(|id| map.get_key_value(id)) else { continue };
             let Value::Object(fields) = agent else { continue };
             let mut next = Map::new();
             for (key, value) in std::mem::take(fields) {
@@ -162,6 +188,11 @@ impl Orchestrator {
                         if let Some(title) = &overlay.title {
                             next.insert("currentTaskTitle".into(), json!(title));
                         }
+                        match paused.get(id) {
+                            Some(Standing::Whole) => next.insert("currentTaskPaused".into(), json!(true)),
+                            Some(Standing::Part(partly)) => next.insert("currentTaskPartlyPaused".into(), partly.clone()),
+                            None => None,
+                        };
                     }
                     _ => {
                         next.insert(key, value);
@@ -227,6 +258,22 @@ mod tests {
         let keys: Vec<&str> = agents[0].as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["id", "status", "isSupervisor", "progress", "currentTaskTitle", "roleTag"]);
         assert_eq!(agents[0]["status"], json!("PLANNING"));
+        // Paused until it is not, or until the member does something else.
+        let paused = |o: &Orchestrator| {
+            let mut agents = vec![json!({"id": "claude", "status": "IDLE", "progress": 0})];
+            o.apply_overlays(&mut agents);
+            (agents[0]["currentTaskPaused"] == true, agents[0].get("currentTaskPartlyPaused").cloned())
+        };
+        let partly = json!({"pids": [7], "reason": "part"});
+        o.set_paused("claude", Some(Standing::Whole));
+        assert_eq!(paused(&o), (true, None));
+        o.set_paused("claude", None);
+        assert_eq!(paused(&o), (false, None));
+        o.set_paused("claude", Some(Standing::Whole));
+        o.set_paused("claude", Some(Standing::Part(partly.clone())));
+        assert_eq!(paused(&o), (false, Some(partly)), "one of the two");
+        o.set_overlay("claude", Some(Overlay { status: "RUNNING", progress: 25, title: None }));
+        assert_eq!(paused(&o), (false, None));
         o.set_overlay("claude", None);
         let mut again = vec![json!({"id": "claude", "status": "IDLE", "progress": 0})];
         o.apply_overlays(&mut again);

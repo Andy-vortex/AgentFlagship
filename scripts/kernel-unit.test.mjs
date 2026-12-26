@@ -48,6 +48,8 @@ test('two shards that overlap are refused', () => {
   assertProblem(problems, /^local::tests::works: is run by local and local-runs$/);
   const noExcept = changed('core', () => ({ except: [] }));
   assertProblem(shardProblems(NAMES, noExcept), /^orchestrator::local_x_tests::works: belongs to core and local-runs$/);
+  const twice = shardProblems(NAMES, changed('local', () => ({ except: [] })));
+  assertProblem(twice, /^local::small_model_tests::tests::works: is run by local and local-states$/);
 });
 
 test('a new module that nobody put into a shard is refused', () => {
@@ -59,7 +61,7 @@ test('every top-level module of the kernel is in exactly one shard', () => {
   const main = readFileSync(path.join(root, 'crates', 'kernel', 'src', 'main.rs'), 'utf8');
   const modules = [...main.matchAll(/^(?:pub(?:\(crate\))? )?mod (\w+)(?:;| \{)/gm)].map(m => m[1] + '::tests::works');
   assert.ok(modules.includes('local::tests::works') && modules.includes('tests::tests::works'));
-  const runs = ['orchestrator::local_x_tests::works', 'full_cycle'];
+  const runs = ['orchestrator::local_x_tests::works', 'local::small_model_tests::works', 'full_cycle'];
   assert.deepEqual(shardProblems([...modules, ...runs]), []);
 });
 
@@ -75,7 +77,8 @@ test('a shard without tests, and a table without exactly one rest, are refused',
 });
 
 test('filters are read as libtest reads them', () => {
-  assert.deepEqual(shardFilters(SHARDS[0]), ['--skip', 'local::', '--skip', 'orchestrator::local_']);
+  assert.deepEqual(shardFilters(SHARDS[0]), ['--skip', 'local::', '--skip', 'local::small_model_tests::', '--skip', 'orchestrator::local_']);
+  assert.deepEqual(shardFilters(SHARDS[1]), ['local::', '--skip', 'local::small_model_tests::']);
   assert.ok(selects([], 'a::b'));
   assert.ok(selects(['x', 'a::'], 'a::b'));
   assert.ok(selects(['b'], 'a::b'));
@@ -104,12 +107,12 @@ test('the job matrix in ci.yml runs every shard on Windows and splits no other s
 
 test('a job matrix that misses, repeats or misspells a shard is refused', () => {
   const row = shard => ({ os: 'windows-2025', shard });
-  assert.deepEqual(matrixProblems([row('core'), row('local'), row('local-runs')]), []);
-  assertProblem(matrixProblems([row('core'), row('local')]), /expected "core local local-runs"/);
+  assert.deepEqual(matrixProblems([row('core'), row('local'), row('local-states'), row('local-runs')]), []);
+  assertProblem(matrixProblems([row('core'), row('local'), row('local-states')]), /expected "core local local-runs local-states"/);
   assertProblem(matrixProblems([row('core')]), /runs the shards "core"/);
-  assertProblem(matrixProblems([row('core'), row('local'), row('local'), row('local-runs')]), /"core local local local-runs"/);
-  assertProblem(matrixProblems([row('core'), row('lokal'), row('local-runs')]), /"core local-runs lokal"/);
-  assertProblem(matrixProblems([row(undefined), row('core'), row('local'), row('local-runs')]), /\(all\)/);
+  assertProblem(matrixProblems([row('core'), row('local'), row('local'), row('local-states'), row('local-runs')]), /"core local local local-runs local-states"/);
+  assertProblem(matrixProblems([row('core'), row('lokal'), row('local-states'), row('local-runs')]), /"core local-runs local-states lokal"/);
+  assertProblem(matrixProblems([row(undefined), row('core'), row('local'), row('local-states'), row('local-runs')]), /\(all\)/);
   assertProblem(matrixProblems([]), /no rows/);
   assert.throws(() => matrixRows(workflow.replace('            shard: local-runs', '            part: local-runs')), /cannot read this line/);
   assert.throws(() => rustKernelJob('jobs:\n'), /no rust-kernel job/);

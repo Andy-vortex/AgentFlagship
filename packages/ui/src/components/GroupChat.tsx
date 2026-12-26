@@ -263,7 +263,7 @@ export const GroupChat: React.FC = () => {
       </AnimatePresence>
 
       {page.total > HISTORY_PAGE_SIZE && (
-        <nav aria-label="对话历史" className="shrink-0 h-9 px-4 flex flex-wrap justify-center items-center gap-x-4 text-ao-caption text-ao-muted border-b border-ao-hairline">
+        <nav aria-label="对话历史" className="shrink-0 h-9 px-4 flex flex-wrap justify-center items-center gap-x-4 text-ao-caption text-ao-secondary border-b border-ao-hairline">
           <button type="button" data-testid="history-older" disabled={!page.older} className="text-ao-accent disabled:text-ao-muted disabled:opacity-50 cursor-pointer disabled:cursor-default" onClick={() => (history ? void turnPage('older') : setHistoryEnd(page.older))}>
             往前翻
           </button>

@@ -9,7 +9,7 @@
 //   "reply":  { "text": "..." },
 //   "review": { "verdict": "PASS" | "NEEDS_REWORK" | "BLOCKED" },
 //   "workers": [{ "match": "text in the prompt", "write": { "file": "content" }, "lines": ["..."],
-//                 "exit": 0, "hang": false, "lineDelayMs": 30, "env": ["NAME"] }]
+//                 "exit": 0, "hang": false, "leaveAt": "words that end a hang", "lineDelayMs": 30, "env": ["NAME"] }]
 // }
 // The supervisor speaks Claude's stream-json format (system, stream_event text deltas, assistant,
 // result), as the kernel reads it. Workers print plain text lines in their terminal.
@@ -69,13 +69,16 @@ async function streamClaude(text, { pieces = 6, delayMs = 15, exitCode = 0 } = {
   process.exitCode = exitCode;
 }
 
-async function hang() {
+/** `leaveAt`: words at which a worker is done and exits 0. */
+async function hang(leaveAt) {
   log({ event: 'hang' });
   // Kept alive until the kernel stops it. Whatever reaches stdin (the worker's terminal) is echoed
   // back with a marker, so a test can see that its input arrived.
   if (role === 'worker') {
     process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (chunk) => { process.stdout.write(`stub-echo:${chunk.trim()}\n`); });
+    process.stdin.on('data', (chunk) => {
+      process.stdout.write(`stub-echo:${chunk.trim()}\n`, () => { if (leaveAt && chunk.includes(leaveAt)) process.exit(0); });
+    });
     process.stdin.on('error', () => {});
   }
   setInterval(() => {}, 60_000);
@@ -226,7 +229,7 @@ async function worker(script) {
       await sleep(50);
     }
   }
-  if (rule.hang) return hang();
+  if (rule.hang) return hang(rule.leaveAt);
   process.exitCode = rule.exit ?? 0;
 }
 

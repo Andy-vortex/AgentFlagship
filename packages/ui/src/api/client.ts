@@ -17,6 +17,7 @@ import type {
   ImportLocalRelayRequest,
   ImportSkillRequest,
   InterveneThreadRequest,
+  InterveneThreadResponse,
   LocalFolderInspection,
   LocalRelaySnapshot,
   ModelRoutingPolicy,
@@ -377,7 +378,7 @@ export const apiClient = {
   },
 
   /** 对单个子任务线程执行人工干预（暂停/恢复/纠偏插话/中止/重试） */
-  interveneThread(threadId: string, payload: InterveneThreadRequest): Promise<unknown> {
+  interveneThread(threadId: string, payload: InterveneThreadRequest): Promise<InterveneThreadResponse> {
     return requestJson(`/api/threads/${encodeURIComponent(threadId)}/intervene`, {
       method: 'POST',
       body: JSON.stringify(payload),

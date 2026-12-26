@@ -1,13 +1,17 @@
 mod accept_and_r2;
 mod accept_matrix;
+mod by_rename;
+mod last_look;
 mod r3_io_matrix;
 mod r3_tamper_and_fixes;
 mod r4_regressions;
 mod r5_cleanup;
 mod r6_left;
+mod r7_folder_away;
 mod recovery;
 mod safety_and_busy;
 mod state_machine;
+mod touch_only;
 mod undo_and_matrix;
 
 use super::*;
@@ -32,6 +36,20 @@ fn writer(hooks: TestHooks) -> Writer {
 
 fn plain_writer() -> Writer {
     writer(TestHooks::default())
+}
+
+/// Which way files are placed in a matrix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Vol {
+    Links,
+    /// As on exFAT and FAT32: every placement is a rename that replaces nothing.
+    NoLinks,
+}
+
+impl Vol {
+    fn hooks(self) -> TestHooks {
+        TestHooks { no_hard_links: self == Vol::NoLinks, ..Default::default() }
+    }
 }
 
 fn write_src(dir: &Path, name: &str, bytes: &[u8]) -> (PathBuf, String) {

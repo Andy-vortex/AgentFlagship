@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
-import { startKernel, type EventSocket, type Kernel, type ServerEvent, type StartOptions } from './kernel.js';
+import { startKernel, STUB_CLI_NAMES, type EventSocket, type Kernel, type ServerEvent, type StartOptions } from './kernel.js';
 import { killByIdentity, type ProcessIdentity } from './process.js';
 import { kernelLogTail, removeFolder, step, stepSync } from './steps.js';
 
@@ -63,6 +63,8 @@ export interface WorkerRule {
   lines?: string[];
   exit?: number;
   hang?: boolean;
+  /** Words on its input at which a hanging worker is done and exits 0. */
+  leaveAt?: string;
   lineDelayMs?: number;
   /** Descendant processes to spawn before printing lines or exiting (design 7.1). */
   spawn?: WorkerSpawnRule[];
@@ -206,6 +208,14 @@ export interface PlanCardEvent extends ServerEvent {
     planPayload: { planId: string; status: string; originMessageId?: string; [key: string]: unknown };
     [key: string]: unknown;
   };
+}
+
+/** Leaves only the supervisor and `keep` installed (keep: file names in the bin folder). */
+export function onlyMembers(bin: string, keep: readonly string[]): void {
+  for (const name of STUB_CLI_NAMES) {
+    if (name === SUPERVISOR || keep.includes(name)) continue;
+    rmSync(process.platform === 'win32' ? path.join(bin, name + '.cmd') : path.join(bin, name));
+  }
 }
 
 /** Sends the goal and waits for the plan card the supervisor's answer turns into. */

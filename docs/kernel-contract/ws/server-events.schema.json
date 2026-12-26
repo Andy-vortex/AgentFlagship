@@ -28,6 +28,9 @@
       "$ref": "#/$defs/message.THREAD_UPDATED"
     },
     {
+      "$ref": "#/$defs/message.THREAD_INPUT_SETTLED"
+    },
+    {
       "$ref": "#/$defs/message.PTY_DATA"
     },
     {
@@ -266,6 +269,43 @@
       "required": [
         "type",
         "thread"
+      ]
+    },
+    "message.THREAD_INPUT_SETTLED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "THREAD_INPUT_SETTLED"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "inputId": {
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "unconfirmed",
+            "handed-over",
+            "not-typed"
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "threadId",
+        "inputId",
+        "outcome"
       ]
     },
     "message.PTY_DATA": {
@@ -636,6 +676,12 @@
         },
         "currentTaskTitle": {
           "type": "string"
+        },
+        "currentTaskPaused": {
+          "type": "boolean"
+        },
+        "currentTaskPartlyPaused": {
+          "$ref": "#/$defs/PartlyPaused"
         },
         "roleTag": {
           "type": "string"
@@ -2433,6 +2479,24 @@
         "ledgerId"
       ]
     },
+    "PartlyPaused": {
+      "type": "object",
+      "properties": {
+        "pids": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pids",
+        "reason"
+      ]
+    },
     "PlanPayload": {
       "type": "object",
       "properties": {
@@ -3737,6 +3801,18 @@
           "type": "string"
         },
         "worktreePath": {
+          "type": "string"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "pausedAt": {
+          "type": "number"
+        },
+        "partlyPaused": {
+          "$ref": "#/$defs/PartlyPaused"
+        },
+        "memberRun": {
           "type": "string"
         },
         "exitConfirmation": {

@@ -11,6 +11,7 @@ import {
 import { useOfficeStore } from '../store/useOfficeStore';
 import { getDesktopPlatform, isMacPlatform, openExternalUrl } from '../utils/desktop';
 import { Dialog } from './Dialog';
+import { FormFailure } from './FormFailure';
 import { usePressGate } from './world/usePressGate.ts';
 
 const PRIMARY = 'h-8 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
@@ -234,7 +235,7 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
             restored={restored} onRestore={rule => setRestored(list => toggled(list, rule))} />
         )}
         {step === 'report' && !report && !busy && <p className="text-ao-body text-ao-muted">没有上次的导入记录，点「重新读取文件夹」会再读一次。</p>}
-        {failure && <p role="alert" data-testid="local-folder-error" className="text-ao-body text-red-600 dark:text-red-400">{failure.reason}。{failure.hint}</p>}
+        {failure && <FormFailure testId="local-folder-error" detail={failure} headline={`${failure.reason}。`} hint={failure.hint} />}
       </div>
       <footer className="px-4 py-3 border-t border-ao-hairline flex flex-wrap items-center justify-end gap-2">
         {/* What says no comes first: the Tab key passes it on the way to anything that agrees. */}

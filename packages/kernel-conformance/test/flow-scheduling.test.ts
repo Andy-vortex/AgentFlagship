@@ -4,15 +4,15 @@
 // nothing here measures how fast something is.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
 import {
   approveAsShown,
-  policyFor, requestPlan, SUPERVISOR, startFlowKernel, task, TEST_SCRIPT, until, waitForDelivery, withFlowDiagnostics, WORKER, WORKING_REASONS,
+  onlyMembers, policyFor, requestPlan, startFlowKernel, task, TEST_SCRIPT, until, waitForDelivery, withFlowDiagnostics, WORKER, WORKING_REASONS,
   type FlowKernel, type PlanTask, type StubCall, type WorkerRule,
 } from '../src/flow.js';
-import { STUB_CLI_NAMES, type EventSocket } from '../src/kernel.js';
+import type { EventSocket } from '../src/kernel.js';
 
 /** Eight members besides the supervisor: more than the global limit of six. */
 const MEMBERS = [WORKER, 'opencode', 'aider', 'grok', 'gemini', 'qwen', 'kimi', 'copilot'];
@@ -32,14 +32,6 @@ function gitProject(dir: string, owner: string): void {
   git(dir, 'config', 'commit.gpgsign', 'false');
   git(dir, 'add', '.');
   git(dir, 'commit', '-q', '-m', 'fixture');
-}
-
-/** Leaves only the supervisor and `keep` installed (keep: file names in the bin folder). */
-function onlyMembers(bin: string, keep: readonly string[]): void {
-  for (const name of STUB_CLI_NAMES) {
-    if (name === SUPERVISOR || keep.includes(name)) continue;
-    rmSync(process.platform === 'win32' ? path.join(bin, name + '.cmd') : path.join(bin, name));
-  }
 }
 
 /** A hang guard for a wait, not an expectation about speed. */

@@ -76,5 +76,29 @@ fn no_name_is_left_off_the_record() {
     theirs.list(&mut record);
     assert_eq!((&record["kept"], &record["rescued"]), (&json!(all), &json!(all)));
     assert_eq!(Theirs::of(&record), theirs);
-    assert_eq!(unfinished_stuck("wb-1", &all)["notRestored"], json!(all));
+    assert_eq!(unfinished_stuck("wb-1", &Held { files: all.clone(), ..Held::default() })["notRestored"], json!(all));
+}
+
+// Each of them alone is something to tell, in words of its own.
+#[test]
+fn what_a_power_cut_left_behind_is_told() {
+    let one = || vec!["a.txt".to_string()];
+    let each = [
+        (Theirs { lost: one(), ..Theirs::default() }, "没能恢复"),
+        (Theirs { from_backup: one(), ..Theirs::default() }, "备份恢复"),
+        (Theirs { left: one(), ..Theirs::default() }, "没有删"),
+    ];
+    for (theirs, words) in each {
+        assert!(!theirs.is_empty() && theirs.taken_back().contains("除了"), "{theirs:?}");
+        let said = theirs.words("写回");
+        assert!(said.contains(words) && said.contains("a.txt"), "{said}");
+        let mut record = waiting("restored", String::new());
+        theirs.list(&mut record);
+        assert_eq!(Theirs::of(&record), theirs);
+        let mut all = Theirs::default();
+        all.add(theirs.clone());
+        all.add(theirs.clone());
+        assert_eq!(all, theirs, "named once");
+        assert_eq!(shown(&record), json!({"state": "restored", "at": record["at"], "message": ""}));
+    }
 }

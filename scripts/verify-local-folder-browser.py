@@ -475,6 +475,12 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                         expect(rows.locator('input:checked')).to_have_count(0)
                         assert rows.evaluate('e => e.scrollHeight > e.clientHeight'), 'a list of 200 does not scroll'
                         expect(body).to_contain_text('共 1,340 个，这里列出前 200 个')
+                    if name == 'consent':
+                        expect(body).to_contain_text('exFAT 或 FAT32 格式的 U 盘、移动硬盘一般能写回')
+                        expect(body).to_contain_text('就会接着写完，或者恢复原样')
+                    if name == 'consent-usb':
+                        expect(body).to_contain_text('（exFAT 格式）不支持安全写回：可以导入，但成员的改动写不回去')
+                        expect(body).not_to_contain_text('一般能写回')
                     if name == 'report-clean':
                         page.get_by_test_id('local-skipped-names').locator('summary').click()
                     if name == 'too-large':

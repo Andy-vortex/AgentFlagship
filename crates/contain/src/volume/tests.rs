@@ -101,3 +101,185 @@ fn linux_magic_numbers_have_names() {
     // Sign-extended from a 32-bit field.
     assert_eq!(linux::type_name(0xffff_ffff_9123_683e), "btrfs");
 }
+
+fn exists_error(from: &Path, to: &Path) {
+    let error = rename_no_replace(from, to).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error:?}");
+}
+
+#[test]
+fn a_rename_takes_a_free_name() {
+    let scratch = Scratch::new();
+    let (a, b) = (scratch.0.join("a"), scratch.0.join("b"));
+    fs::write(&a, "content").unwrap();
+    rename_no_replace(&a, &b).unwrap();
+    assert_eq!(fs::read(&b).unwrap(), b"content");
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+}
+
+/// Whatever has the name keeps it, and the file keeps its own.
+#[test]
+fn a_rename_never_replaces() {
+    let scratch = Scratch::new();
+    let (a, b, dir) = (scratch.0.join("a"), scratch.0.join("b"), scratch.0.join("dir"));
+    fs::create_dir(&dir).unwrap();
+    for (mine, theirs) in [("mine", "theirs"), ("mine", ""), ("", "theirs"), ("", ""), ("same", "same")] {
+        fs::write(&a, mine).unwrap();
+        fs::write(&b, theirs).unwrap();
+        exists_error(&a, &b);
+        assert_eq!((fs::read_to_string(&a).unwrap(), fs::read_to_string(&b).unwrap()), (mine.into(), theirs.into()));
+    }
+    // An empty folder too, which a POSIX rename of a folder would replace.
+    exists_error(&a, &dir);
+    let other = scratch.0.join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("inside"), "x").unwrap();
+    exists_error(&other, &dir);
+    exists_error(&other, &b);
+    assert!(a.is_file() && dir.is_dir() && other.join("inside").is_file());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    // A name in use by an open file, and one that is read-only.
+    let held = fs::File::open(&b).unwrap();
+    exists_error(&a, &b);
+    drop(held);
+    let mut read_only = fs::metadata(&b).unwrap().permissions();
+    let before = read_only.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&b, read_only).unwrap();
+    exists_error(&a, &b);
+    fs::set_permissions(&b, before).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_nowhere_keeps_its_name() {
+    let scratch = Scratch::new();
+    let (a, link) = (scratch.0.join("a"), scratch.0.join("link"));
+    fs::write(&a, "mine").unwrap();
+    std::os::unix::fs::symlink("nowhere", &link).unwrap();
+    exists_error(&a, &link);
+    assert_eq!(fs::read_link(&link).unwrap(), Path::new("nowhere"));
+    assert_eq!(fs::read(&a).unwrap(), b"mine");
+}
+
+#[test]
+fn a_missing_source_or_folder_is_an_error() {
+    let scratch = Scratch::new();
+    let (a, b) = (scratch.0.join("a"), scratch.0.join("b"));
+    assert_eq!(rename_no_replace(&a, &b).unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert!(!b.exists());
+    fs::write(&a, "x").unwrap();
+    assert_eq!(rename_no_replace(&a, &scratch.0.join("no/b")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert_eq!(rename_no_replace(&a, Path::new("nul\0inside")).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(fs::read(&a).unwrap(), b"x");
+}
+
+#[test]
+fn a_folder_is_renamed_with_what_is_in_it() {
+    let scratch = Scratch::new();
+    let (a, b) = (scratch.0.join("a"), scratch.0.join("b"));
+    fs::create_dir(&a).unwrap();
+    fs::write(a.join("inside"), "x").unwrap();
+    rename_no_replace(&a, &b).unwrap();
+    assert!(!a.exists());
+    assert_eq!(fs::read(b.join("inside")).unwrap(), b"x");
+}
+
+/// What a program writes into a file it has open lands under the new name.
+#[test]
+fn an_open_handle_follows_the_file() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let (a, b) = (scratch.0.join("a"), scratch.0.join("b"));
+    fs::write(&a, "one").unwrap();
+    let mut held = fs::OpenOptions::new().append(true).open(&a).unwrap();
+    rename_no_replace(&a, &b).unwrap();
+    held.write_all(b" two").unwrap();
+    drop(held);
+    assert_eq!(fs::read(&b).unwrap(), b"one two");
+}
+
+/// Of many that want one name, one gets it, and nobody's file is lost.
+#[test]
+fn only_one_of_many_gets_the_name() {
+    let scratch = Scratch::new();
+    let target = scratch.0.join("target");
+    let start = std::sync::Barrier::new(8);
+    let won: Vec<bool> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let (mine, target, start) = (scratch.0.join(format!("m{i}")), &target, &start);
+                fs::write(&mine, i.to_string()).unwrap();
+                scope.spawn(move || {
+                    start.wait();
+                    rename_no_replace(&mine, target).is_ok()
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert_eq!(won.iter().filter(|w| **w).count(), 1, "{won:?}");
+    let winner = won.iter().position(|w| *w).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), winner.to_string());
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 8);
+}
+
+#[test]
+fn long_and_unusual_names_are_renamed() {
+    let scratch = Scratch::new();
+    let mut dir = scratch.0.join("空 格 é");
+    for _ in 0..6 {
+        dir.push("d".repeat(50));
+    }
+    fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("甲 a.txt"), dir.join(".b é"));
+    fs::write(&a, "x").unwrap();
+    rename_no_replace(&a, &b).unwrap();
+    assert_eq!(fs::read(&b).unwrap(), b"x");
+    fs::write(&a, "y").unwrap();
+    exists_error(&a, &b);
+}
+
+/// Where there is a second volume to try: the temporary folder (often `C:`, with the build on `D:`), or
+/// `/dev/shm`.
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn another_volume_is_an_error_and_not_a_copy() {
+    let scratch = Scratch::new();
+    let a = scratch.0.join("a");
+    fs::write(&a, "x").unwrap();
+    #[cfg(windows)]
+    let (volume, elsewhere) = {
+        let root = |path: &Path| fs::canonicalize(path).unwrap().components().next().unwrap().as_os_str().to_ascii_lowercase();
+        let temp = std::env::temp_dir();
+        (temp.clone(), root(&temp) != root(&a))
+    };
+    #[cfg(target_os = "linux")]
+    let (volume, elsewhere) = {
+        use std::os::unix::fs::MetadataExt;
+        let shm = Path::new("/dev/shm");
+        (shm.to_path_buf(), fs::metadata(shm).is_ok_and(|m| m.dev() != fs::metadata(&a).unwrap().dev()))
+    };
+    if elsewhere {
+        let other = volume.join(format!("af-volume-{}", std::process::id()));
+        let result = rename_no_replace(&a, &other);
+        let copied = fs::remove_file(&other).is_ok();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::CrossesDevices);
+        assert!(!copied);
+    }
+    assert_eq!(fs::read(&a).unwrap(), b"x");
+}
+
+/// The errors that mean "cannot do that here", as the systems report them.
+#[test]
+fn the_codes_for_unsupported_are_known() {
+    #[cfg(windows)]
+    let codes = [1, 50];
+    #[cfg(target_os = "linux")]
+    let codes = [libc::EINVAL, libc::ENOSYS, libc::EOPNOTSUPP];
+    #[cfg(target_os = "macos")]
+    let codes = [libc::ENOTSUP, libc::EINVAL, libc::ENOSYS];
+    assert!(codes.iter().all(|code| sys::NO_SUCH_RENAME.contains(code)));
+    let kind = |code: &i32| io::Error::from_raw_os_error(*code).kind();
+    assert!(sys::NO_SUCH_RENAME.iter().all(|code| !matches!(kind(code), io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound)));
+}

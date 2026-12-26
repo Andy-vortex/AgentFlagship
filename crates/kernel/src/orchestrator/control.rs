@@ -8,10 +8,12 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-use super::managed::{RunCtl, TaskState, get_thread};
+use super::Standing;
+use super::managed::{RunCtl, TaskState, emit_thread, get_thread};
 use super::stopping::{self, Late, Phase};
 use super::worker::Runtime;
 use crate::error::{ApiError, ApiResult};
+use crate::pty::{self, Meant, Typed};
 use crate::server::Shared;
 use crate::util;
 
@@ -27,42 +29,137 @@ pub async fn intervene(state: &Shared, thread_id: &str, action: &str, input: Opt
     };
     match (action, input) {
         ("pause", _) => {
-            if let Some(rt) = rt {
-                rt.paused.store(true, Ordering::SeqCst);
-                let (pty, id) = (state.pty.clone(), thread_id.to_string());
-                let _ = tokio::task::spawn_blocking(move || pty.pause(&id)).await;
-                rt.append(state, "\r\n[指挥官干预] 线程已暂停\r\n");
-            }
+            halt_member(state, &thread, rt.as_deref(), true).await?;
             Ok(current(thread).await)
         }
         ("resume", _) => {
-            if rt.is_none() && thread["status"] == "PENDING" {
+            // A task that waits (for its member, say): look again whether it can start now.
+            if rt.is_none() && thread["status"] == "PENDING" && registry.run_of_thread(thread_id).is_some() {
                 super::dispatch::schedule(state);
-            }
-            if let Some(rt) = rt {
-                rt.paused.store(false, Ordering::SeqCst);
-                let (pty, id) = (state.pty.clone(), thread_id.to_string());
-                let _ = tokio::task::spawn_blocking(move || pty.resume(&id)).await;
-                rt.append(state, "\r\n[指挥官干预] 线程已恢复运行\r\n");
+            } else {
+                halt_member(state, &thread, rt.as_deref(), false).await?;
             }
             Ok(current(thread).await)
         }
         ("input", Some(text)) => {
-            match &rt {
-                Some(rt) => rt.append(state, &format!("\r\n[指挥官纠偏输入] {text}\r\n")),
-                None => state.hub.broadcast(&json!({"type": "PTY_DATA", "threadId": thread_id, "sessionId": thread["sessionId"], "data": format!("\r\n[指挥官纠偏输入] {text}\r\n"), "timestamp": util::now_ms()})),
-            }
-            state.pty.write(thread_id, &format!("{text}\n"));
-            Ok(current(thread).await)
+            let line = super::say::Line { text, id: None, run: None, received: tokio::time::Instant::now() };
+            Ok(super::say::say(state, thread_id, line).await?.thread)
         }
+        ("input", None) => Err(ApiError::bad_request("缺少要对成员说的内容 input", "INVALID_INTERVENE")),
         ("abort", _) => abort_task(state, thread).await,
         ("retry", _) => Err(ApiError::not_found("请重新提交方案：旧任务可能已被依赖或纳入候选，不能单独重跑", None)),
-        _ => {
-            let mut result = thread;
-            super::exit_confirm::overlay_thread(state, &mut result);
-            Ok(result)
-        }
+        _ => Err(ApiError::bad_request(format!("没有这种干预动作：{action}"), "INVALID_INTERVENE")),
     }
+}
+
+fn not_at_work(why: &str) -> ApiError {
+    ApiError::conflict(why, Some("THREAD_NOT_RUNNING"))
+}
+
+/// Told in the terminal. Not that no file changes any more: what the member had handed to the system before may still end
+/// (platforms.md 16), and nothing tells for certain that there is no such thing.
+const PAUSED_LINE: &str = "线程已暂停：它不会再开始新的操作，暂停前已经交给系统的文件改动可能还会落完（暂停期间不计运行时限）";
+
+/// Pauses or resumes a member. `Ok` means that its processes are stopped (or run) now; the line in the
+/// terminal and the event that says so come after that. What could not be done is an error, and then the
+/// member is as it was, or, where that is the answer, partly paused (told in the same ways).
+async fn halt_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, pause: bool) -> ApiResult<()> {
+    let Some(rt) = rt.filter(|rt| !rt.aborted_by_user.load(Ordering::SeqCst)) else {
+        let waiting = matches!(thread["status"].as_str(), Some("PENDING" | "DISPATCHING"));
+        return Err(not_at_work(if waiting { "成员还没有开始这个任务" } else { "成员已经结束，或正在结束" }));
+    };
+    let was_partly = state.pty.partly_paused(&rt.thread_id).is_some();
+    let (pty, id) = (state.pty.clone(), rt.thread_id.clone());
+    let halted = tokio::task::spawn_blocking(move || if pause { pty.pause(&id) } else { pty.resume(&id) }).await;
+    match halted.map_err(|e| ApiError::internal(format!("pausing a member: {e}")))? {
+        pty::Halted::Done => {
+            let line = if pause { PAUSED_LINE } else { "线程已恢复运行" };
+            rt.append(state, &format!("\r\n[指挥官干预] {line}\r\n"));
+            emit_thread(state, get_thread(state, &rt.thread_id).await);
+            state.orchestrator.set_paused(thread["agentId"].as_str().unwrap_or_default(), pause.then_some(Standing::Whole));
+            let _ = state.announce_agents_of(&rt.session_id).await;
+            Ok(())
+        }
+        pty::Halted::Already => Ok(()),
+        pty::Halted::Ended => Err(not_at_work("成员已经结束，或正在结束")),
+        // Not paused, so running is what it does already.
+        pty::Halted::NoTerminal if !pause => Ok(()),
+        pty::Halted::NoTerminal => {
+            Err(ApiError::conflict("成员现在没有能暂停的进程（还没启动、正在收尾，或者用的是 API 模型）", Some("THREAD_NOT_PAUSABLE")))
+        }
+        // Neither paused nor running: told as it is, to everybody, and to whoever asked as not done.
+        pty::Halted::Partly(partly) => {
+            let what = if pause { "线程没有暂停成" } else { "线程只恢复了一部分" };
+            rt.append(state, &format!("\r\n[指挥官干预] {what}，可能有进程还停着：{}\r\n", partly.why));
+            emit_thread(state, get_thread(state, &rt.thread_id).await);
+            let standing = Standing::Part(partly.told());
+            state.orchestrator.set_paused(thread["agentId"].as_str().unwrap_or_default(), Some(standing));
+            let _ = state.announce_agents_of(&rt.session_id).await;
+            Err(ApiError::conflict(partly.why, Some("THREAD_PARTLY_PAUSED")))
+        }
+        pty::Halted::Failed(why) if pause => {
+            if was_partly {
+                // Taken back whole: now all of it runs.
+                emit_thread(state, get_thread(state, &rt.thread_id).await);
+                state.orchestrator.set_paused(thread["agentId"].as_str().unwrap_or_default(), None);
+                let _ = state.announce_agents_of(&rt.session_id).await;
+            }
+            Err(ApiError::conflict(why, Some("THREAD_NOT_PAUSABLE")))
+        }
+        pty::Halted::Failed(why) => Err(ApiError::conflict(why, Some("THREAD_NOT_RESUMED"))),
+    }
+}
+
+/// Types what the user says into the member's terminal. `Ok` means the member's process has it, not that it was
+/// read or followed. The line that shows it in the terminal comes after the write, so that a line nobody got
+/// is never shown as said. `in_time` is asked when the write is about to begin. The answer is given with the
+/// name of the run that is there, if there is one.
+pub(super) async fn type_to_member(
+    state: &Shared,
+    thread: &Value,
+    rt: Option<&Runtime>,
+    meant: Meant,
+    text: &str,
+    in_time: impl Fn() -> bool + Send + 'static,
+) -> (ApiResult<()>, Option<String>) {
+    let ended = || Err(ApiError::conflict("成员已经结束，这条没有送到", Some("THREAD_ENDED")));
+    let nobody = |why: &str| Err(ApiError::conflict(why, Some("THREAD_NOT_RECEIVING")));
+    let Some(rt) = rt else {
+        let waiting = matches!(thread["status"].as_str(), Some("PENDING" | "DISPATCHING"));
+        return (if waiting { nobody("成员还没有开始这个任务") } else { ended() }, None);
+    };
+    if rt.aborted_by_user.load(Ordering::SeqCst) {
+        return (ended(), None);
+    }
+    let (pty, id, line) = (state.pty.clone(), rt.thread_id.clone(), text.to_string());
+    // On a blocking thread: a process that reads nothing can hold the write up.
+    let typed = tokio::task::spawn_blocking(move || pty.type_line_for(&id, &meant, &line, &in_time)).await;
+    let (typed, run) = match typed {
+        Ok(typed) => typed,
+        Err(e) => return (Err(ApiError::internal(format!("typing for a member: {e}"))), None),
+    };
+    let told = match typed {
+        Typed::HandedOver => {
+            // A paused member has it waiting in its terminal.
+            let later = match state.pty.partly_paused(&rt.thread_id) {
+                Some(_) => "·成员可能有一部分还停着，不一定会马上读到",
+                None if state.pty.is_paused(&rt.thread_id) => "·成员暂停着，恢复后才会读到",
+                None => "",
+            };
+            rt.append(state, &format!("\r\n[指挥官纠偏输入{later}] {text}\r\n"));
+            Ok(())
+        }
+        Typed::LeftMeanwhile => {
+            rt.append(state, &format!("\r\n[指挥官纠偏输入·未确认送到] {text}\r\n[成员随即结束了，不确定有没有读到上面这条]\r\n"));
+            Err(super::say::unconfirmed())
+        }
+        Typed::Ended => ended(),
+        Typed::TooLate => Err(super::say::too_late()),
+        Typed::OtherRun => Err(super::say::other_run(run.as_deref())),
+        Typed::InputClosed => nobody("成员的输入通道已经关闭"),
+        Typed::NoTerminal => nobody("成员现在没有能输入的进程（还没启动、正在收尾，或者用的是 API 模型）"),
+    };
+    (told, run)
 }
 
 /// Ends one member's task and nothing else of its run (the others go on; nothing of the run is merged).
@@ -373,6 +470,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
+    use super::super::member_fixture_tests::{node, stored_thread, working};
     use super::*;
 
     // The shutdown's two waits, scaled down: an exit recorded after the first wait is still awaited by the second.
@@ -590,6 +688,332 @@ mod tests {
         assert_eq!(result["exitConfirmation"]["state"], json!("abandoned"));
         assert_eq!(result["exitConfirmation"]["quarantinedPath"], json!("/tmp/q"));
         crate::orchestrator::exit_confirm::clear_for_test(&state);
+    }
+
+    /// Everything the terminal was sent that is the kernel's own word about the line.
+    fn shown(events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> String {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|e| e["type"] == "PTY_DATA")
+            .filter_map(|e| e["data"].as_str().filter(|d| d.contains("指挥官")).map(str::to_string))
+            .collect()
+    }
+
+    async fn type_it(state: &Shared, tid: &str) -> Result<Value, (u16, Option<&'static str>, String)> {
+        intervene(state, tid, "input", Some("换一种写法")).await.map_err(|e| (e.status.as_u16(), e.code, e.message))
+    }
+
+    const STAYS: &str = "console.log('ready');process.stdin.resume();setInterval(()=>{},1000)";
+
+    #[tokio::test]
+    async fn what_nobody_can_receive_is_refused_and_not_shown_as_said() {
+        let (_dir, state) = super::super::exit_confirm::test_state("control-input-nobody");
+        // No worker: over (also a status left behind by a kernel that was killed), or not started.
+        for (status, code) in [
+            ("FAILED", "THREAD_ENDED"),
+            ("DONE", "THREAD_ENDED"),
+            ("RUNNING", "THREAD_ENDED"),
+            ("PENDING", "THREAD_NOT_RECEIVING"),
+            ("DISPATCHING", "THREAD_NOT_RECEIVING"),
+        ] {
+            let (tid, mut events) = stored_thread(&state, "none", status).await;
+            let (http, got, _) = type_it(&state, &tid).await.unwrap_err();
+            assert_eq!((http, got), (409, Some(code)), "{status}");
+            assert_eq!(shown(&mut events), "", "{status}");
+        }
+        // A worker without a terminal: getting ready, finishing, or an API model.
+        let (tid, mut events) = stored_thread(&state, "no-terminal", "RUNNING").await;
+        let rt = working(&state, &tid);
+        assert_eq!(type_it(&state, &tid).await.unwrap_err().1, Some("THREAD_NOT_RECEIVING"));
+        // One that was told to stop.
+        rt.cancel();
+        assert_eq!(type_it(&state, &tid).await.unwrap_err().1, Some("THREAD_ENDED"));
+        assert_eq!(shown(&mut events), "");
+        // Nothing to say is a malformed request, not a success.
+        let empty = intervene(&state, &tid, "input", None).await.unwrap_err();
+        assert_eq!((empty.status.as_u16(), empty.code), (400, Some("INVALID_INTERVENE")));
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    #[tokio::test]
+    async fn a_line_is_shown_as_said_once_the_running_process_has_it() {
+        let (_dir, state) = super::super::exit_confirm::test_state("control-input-ok");
+        let (tid, mut events) = stored_thread(&state, "ok", "RUNNING").await;
+        working(&state, &tid);
+        state.pty.create(node(&tid, STAYS)).unwrap();
+        let thread = type_it(&state, &tid).await.unwrap();
+        assert_eq!(thread["id"], tid.as_str());
+        assert_eq!(shown(&mut events), "\r\n[指挥官纠偏输入] 换一种写法\r\n");
+        state.pty.abandon_all(Duration::from_secs(10)).await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // The terminal is still there while the exit is confirmed; its process is not.
+    #[tokio::test]
+    async fn a_line_for_a_process_that_has_exited_is_refused_while_its_exit_is_confirmed() {
+        let hooks = crate::pty::TestHooks {
+            check: Some(Arc::new(|_| crate::containment::Check { confirmed: false, pids: vec![1] })),
+            ..Default::default()
+        };
+        let make = |events| crate::pty::PtyManager::with_test_tuning(events, crate::pty::ConfirmTiming::DEFAULT, hooks);
+        let (_dir, state) = super::super::exit_confirm::test_state_with_pty("control-input-exited", make);
+        let (tid, mut events) = stored_thread(&state, "exited", "RUNNING").await;
+        working(&state, &tid);
+        let (_, watched) = state.pty.create_watched(node(&tid, "process.exit(1)")).unwrap();
+        watched.leader_exited().await.expect("the process exits");
+        assert!(state.pty.has(&tid));
+        let (http, code, message) = type_it(&state, &tid).await.unwrap_err();
+        assert_eq!((http, code), (409, Some("THREAD_ENDED")), "{message}");
+        assert_eq!(shown(&mut events), "");
+        state.pty.abandon_all(Duration::from_secs(10)).await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // It exits between the write and the answer: neither "it has it" nor "it does not" would be true.
+    #[tokio::test]
+    async fn a_line_for_a_process_that_exits_meanwhile_is_shown_and_answered_as_uncertain() {
+        let leaving: Arc<std::sync::OnceLock<crate::pty::PtyManager>> = Arc::default();
+        let (handle, name) = (leaving.clone(), Arc::new(std::sync::OnceLock::<String>::new()));
+        let id = name.clone();
+        let after_typing: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let (pty, tid) = (handle.get().unwrap(), id.get().unwrap());
+            for _ in 0..2000 {
+                if pty.leader_left_for_test(tid) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the process did not exit");
+        });
+        let hooks = crate::pty::TestHooks { after_typing: Some(after_typing), ..Default::default() };
+        let make = |events| crate::pty::PtyManager::with_test_tuning(events, crate::pty::ConfirmTiming::DEFAULT, hooks);
+        let (_dir, state) = super::super::exit_confirm::test_state_with_pty("control-input-race", make);
+        let (tid, mut events) = stored_thread(&state, "race", "RUNNING").await;
+        working(&state, &tid);
+        let _ = (leaving.set(state.pty.clone()), name.set(tid.clone()));
+        state.pty.create(node(&tid, "process.stdin.on('data',()=>process.exit(0));setInterval(()=>{},1000)")).unwrap();
+        let (http, code, _) = type_it(&state, &tid).await.unwrap_err();
+        assert_eq!((http, code), (409, Some("THREAD_INPUT_UNCONFIRMED")));
+        let shown = shown(&mut events);
+        assert!(shown.contains("未确认送到] 换一种写法") && shown.contains("不确定有没有读到"), "{shown}");
+        assert!(!shown.contains("[指挥官纠偏输入]"), "{shown}");
+        state.pty.abandon_all(Duration::from_secs(10)).await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    async fn act(state: &Shared, tid: &str, action: &str) -> Result<Value, (u16, Option<&'static str>, String)> {
+        intervene(state, tid, action, None).await.map_err(|e| (e.status.as_u16(), e.code, e.message))
+    }
+
+    /// Whether each event about the thread so far called it paused, and what the terminal was told.
+    fn told(events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> (Vec<bool>, String) {
+        let all: Vec<Value> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        let paused = all.iter().filter(|e| e["type"] == "THREAD_UPDATED").map(|e| e["thread"]["paused"] == true).collect();
+        let lines = all.iter().filter(|e| e["type"] == "PTY_DATA").filter_map(|e| e["data"].as_str());
+        (paused, lines.filter(|d| d.contains("指挥官")).collect())
+    }
+
+    #[tokio::test]
+    async fn a_member_is_called_paused_and_running_again_once_it_is_so() {
+        let (_dir, state) = super::super::exit_confirm::test_state("control-pause");
+        let (tid, mut events) = stored_thread(&state, "pause", "RUNNING").await;
+        working(&state, &tid);
+        state.pty.create(node(&tid, STAYS)).unwrap();
+        // It runs: nothing to resume, and nothing to tell.
+        assert_eq!(act(&state, &tid, "resume").await.unwrap().get("paused"), None);
+        assert_eq!(told(&mut events), (vec![], String::new()));
+        assert_eq!(act(&state, &tid, "pause").await.unwrap()["paused"], true);
+        assert!(state.pty.is_paused(&tid));
+        assert_eq!(told(&mut events), (vec![true], format!("\r\n[指挥官干预] {PAUSED_LINE}\r\n")));
+        // Again: it is so already.
+        assert_eq!(act(&state, &tid, "pause").await.unwrap()["paused"], true);
+        assert_eq!(told(&mut events), (vec![], String::new()));
+        // What is said to it now is not called read.
+        assert_eq!(type_it(&state, &tid).await.unwrap()["paused"], true);
+        assert_eq!(told(&mut events).1, "\r\n[指挥官纠偏输入·成员暂停着，恢复后才会读到] 换一种写法\r\n");
+        // The list of members says so too, and since when is told with the thread.
+        *state.cli_store.write().unwrap() = vec![json!({"id": "claude", "name": "Claude", "installed": true})];
+        state.orchestrator.set_overlay("claude", Some(crate::orchestrator::Overlay { status: "RUNNING", progress: 25, title: None }));
+        act(&state, &tid, "resume").await.unwrap();
+        let since = act(&state, &tid, "pause").await.unwrap()["pausedAt"].as_i64().expect("since when");
+        assert!(since > 0 && since <= crate::util::now_ms(), "{since}");
+        let listed = || async {
+            let agents = state.agents(None).await.unwrap();
+            agents.iter().find(|a| a["id"] == "claude").expect("listed")["currentTaskPaused"] == true
+        };
+        assert!(listed().await);
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).filter(|e| e["type"] == "AGENTS_UPDATED").count() >= 2);
+        // Shown to get further only while it runs.
+        let mut stored = get_thread(&state, &tid).await.unwrap();
+        stored["progress"] = json!(20);
+        assert_eq!(super::super::worker::next_progress(&state, &stored), None);
+        assert_eq!(act(&state, &tid, "resume").await.unwrap().get("paused"), None);
+        assert_eq!(told(&mut events), (vec![false], "\r\n[指挥官干预] 线程已恢复运行\r\n".into()));
+        assert_eq!(super::super::worker::next_progress(&state, &stored), Some(23));
+        assert!(!listed().await);
+        stored["progress"] = json!(82);
+        assert_eq!(super::super::worker::next_progress(&state, &stored), None);
+        state.pty.abandon_all(Duration::from_secs(10)).await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    /// A pause stops the clock of the time limit: nothing but the request of a person may lead to one.
+    #[test]
+    fn only_the_intervene_request_pauses_or_resumes_a_member() {
+        fn sources(dir: &std::path::Path, found: &mut Vec<(String, String)>) {
+            for entry in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if entry.is_dir() {
+                    sources(&entry, found);
+                } else if entry.extension().is_some_and(|e| e == "rs") && !entry.to_string_lossy().ends_with("tests.rs") {
+                    let text = std::fs::read_to_string(&entry).unwrap();
+                    let code = text.split("\nmod tests {").next().unwrap().to_string();
+                    found.push((entry.file_name().unwrap().to_string_lossy().into_owned(), code));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let naming = |what: &str| {
+            let mut at: Vec<_> = files.iter().filter(|(_, code)| code.contains(what)).map(|(name, _)| name.as_str()).collect();
+            at.sort_unstable();
+            at.join(" ")
+        };
+        assert_eq!(naming("pty.pause("), "control.rs");
+        // Nor may anything else let a paused member go on (`nothing_but_the_request_for_it_resumes_a_member`).
+        assert_eq!(naming("pty.resume("), "control.rs");
+        assert_eq!(naming("contained.resume("), "pty.rs");
+        assert_eq!(files.iter().map(|(_, code)| code.matches("pty.resume(").count()).sum::<usize>(), 1, "in halt_member");
+        assert_eq!(naming("control::intervene("), "run_routes.rs");
+    }
+
+    #[tokio::test]
+    async fn a_pause_or_resume_that_failed_is_an_answer_and_not_told_as_done() {
+        let hooks = crate::pty::TestHooks {
+            halt: Some(Arc::new(|pause| Some(crate::containment::Halt::Failed(if pause { "停不住" } else { "动不了" }.into())))),
+            ..Default::default()
+        };
+        let make = |events| crate::pty::PtyManager::with_test_tuning(events, crate::pty::ConfirmTiming::DEFAULT, hooks);
+        let (_dir, state) = super::super::exit_confirm::test_state_with_pty("control-pause-failed", make);
+        let (tid, mut events) = stored_thread(&state, "failed", "RUNNING").await;
+        working(&state, &tid);
+        state.pty.create(node(&tid, STAYS)).unwrap();
+        assert_eq!(act(&state, &tid, "pause").await.unwrap_err(), (409, Some("THREAD_NOT_PAUSABLE"), "停不住".into()));
+        assert!(!state.pty.is_paused(&tid));
+        state.pty.set_paused_for_test(&tid);
+        assert_eq!(act(&state, &tid, "resume").await.unwrap_err(), (409, Some("THREAD_NOT_RESUMED"), "动不了".into()));
+        assert!(state.pty.is_paused(&tid), "it still stands");
+        assert_eq!(told(&mut events), (vec![], String::new()));
+        state.pty.abandon_all(Duration::from_secs(10)).await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    /// Done in part: that is what everybody is told, neither paused nor running, until it is done whole.
+    #[tokio::test]
+    async fn a_member_of_whom_a_part_stands_is_called_so_until_all_of_it_goes_on() {
+        use crate::containment::{Halt, Partly};
+        let next: Arc<std::sync::Mutex<Option<Halt>>> = Arc::default();
+        let said = next.clone();
+        let hooks = crate::pty::TestHooks { halt: Some(Arc::new(move |_| said.lock().unwrap().take())), ..Default::default() };
+        let make = |events| crate::pty::PtyManager::with_test_tuning(events, crate::pty::ConfirmTiming::DEFAULT, hooks);
+        let (_dir, state) = super::super::exit_confirm::test_state_with_pty("control-partly", make);
+        let (tid, mut events) = stored_thread(&state, "partly", "RUNNING").await;
+        working(&state, &tid);
+        state.pty.create(node(&tid, STAYS)).unwrap();
+        let part = |left: &[u32], why: &str| *next.lock().unwrap() = Some(Halt::Partly(Partly { left: left.to_vec(), why: why.into() }));
+        *state.cli_store.write().unwrap() = vec![json!({"id": "claude", "name": "Claude", "installed": true})];
+        state.orchestrator.set_overlay("claude", Some(crate::orchestrator::Overlay { status: "RUNNING", progress: 25, title: None }));
+        let shown = || async {
+            let mut thread = get_thread(&state, &tid).await.unwrap();
+            super::super::exit_confirm::overlay_thread(&state, &mut thread);
+            // The list of members says the same, for whoever looks at another conversation.
+            let agents = state.agents(None).await.unwrap();
+            let listed = agents.iter().find(|a| a["id"] == "claude").expect("listed");
+            assert_eq!(
+                (listed.get("currentTaskPaused"), listed.get("currentTaskPartlyPaused")),
+                (thread.get("paused"), thread.get("partlyPaused"))
+            );
+            (thread.get("paused").cloned(), thread.get("partlyPaused").cloned())
+        };
+        for asked in ["resume", "pause"] {
+            if asked == "resume" {
+                act(&state, &tid, "pause").await.unwrap();
+            }
+            told(&mut events);
+            part(&[12, 34], "没放开");
+            assert_eq!(act(&state, &tid, asked).await.unwrap_err(), (409, Some("THREAD_PARTLY_PAUSED"), "没放开".into()));
+            assert_eq!(shown().await, (None, Some(json!({"pids": [12, 34], "reason": "没放开"}))), "{asked}");
+            let (paused, line) = told(&mut events);
+            assert!(
+                paused == [false] && line.contains("可能有进程还停着：没放开") && !line.contains("已恢复"),
+                "{asked}: {paused:?} {line}"
+            );
+            type_it(&state, &tid).await.unwrap();
+            assert!(told(&mut events).1.contains("不一定会马上读到"));
+            // Once more, and again a part of it.
+            part(&[34], "还是没放开");
+            act(&state, &tid, "resume").await.unwrap_err();
+            assert_eq!(shown().await.1, Some(json!({"pids": [34], "reason": "还是没放开"})));
+            // Nobody at all this time: it is as it was.
+            *next.lock().unwrap() = Some(Halt::Failed("动不了".into()));
+            assert_eq!(act(&state, &tid, "resume").await.unwrap_err().1, Some("THREAD_PARTLY_PAUSED"));
+            assert_eq!(shown().await.1, Some(json!({"pids": [34], "reason": "还是没放开"})));
+            // Nor is it said to be done already.
+            assert!(act(&state, &tid, "resume").await.unwrap().get("partlyPaused").is_none());
+            assert_eq!(shown().await, (None, None), "{asked}");
+            assert!(told(&mut events).1.contains("线程已恢复运行"));
+        }
+        // From there it can be paused as a whole, too; and a pause that failed and was taken back whole leaves nobody.
+        for whole in [true, false] {
+            part(&[], "没看清");
+            act(&state, &tid, "pause").await.unwrap_err();
+            assert_eq!(shown().await.1, Some(json!({"pids": [], "reason": "没看清"})));
+            if whole {
+                assert_eq!(act(&state, &tid, "pause").await.unwrap()["paused"], true);
+                assert_eq!(shown().await, (Some(json!(true)), None));
+                act(&state, &tid, "resume").await.unwrap();
+            } else {
+                *next.lock().unwrap() = Some(Halt::Failed("停不住".into()));
+                told(&mut events);
+                act(&state, &tid, "pause").await.unwrap_err();
+                assert_eq!(told(&mut events).0, [false], "told, since something is different now");
+                assert_eq!(shown().await, (None, None));
+            }
+        }
+        state.pty.abandon_all(Duration::from_secs(10)).await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    #[tokio::test]
+    async fn what_does_not_run_is_not_called_paused_resumed_or_stopped() {
+        let (_dir, state) = super::super::exit_confirm::test_state("control-nobody");
+        // Without a worker, whatever the stored status says.
+        for status in ["FAILED", "DONE", "RUNNING", "PENDING", "DISPATCHING"] {
+            let (tid, mut events) = stored_thread(&state, "none", status).await;
+            for action in ["pause", "resume", "abort"] {
+                // Aborting what has failed: it is over, and the answer shows how.
+                let over = action == "abort" && status == "FAILED";
+                let code = if action == "abort" { "TASK_NOT_STOPPABLE" } else { "THREAD_NOT_RUNNING" };
+                match act(&state, &tid, action).await {
+                    Ok(thread) => assert!(over && thread["status"] == status, "{action} {status}: {thread}"),
+                    Err((http, told, _)) => {
+                        assert!(!over, "{action} {status}");
+                        assert_eq!((http, told), (409, Some(code)), "{action} {status}");
+                    }
+                }
+            }
+            assert_eq!(told(&mut events), (vec![], String::new()), "{status}");
+            assert_eq!(get_thread(&state, &tid).await.unwrap()["status"], status);
+        }
+        // A worker without a process that could be paused: getting ready, finishing, or an API model.
+        let (tid, mut events) = stored_thread(&state, "no-terminal", "RUNNING").await;
+        let rt = working(&state, &tid);
+        assert_eq!(act(&state, &tid, "pause").await.unwrap_err().1, Some("THREAD_NOT_PAUSABLE"));
+        act(&state, &tid, "resume").await.unwrap();
+        rt.cancel();
+        assert_eq!(act(&state, &tid, "pause").await.unwrap_err().1, Some("THREAD_NOT_RUNNING"));
+        let (http, code, _) = act(&state, &tid, "freeze").await.unwrap_err();
+        assert_eq!((http, code), (400, Some("INVALID_INTERVENE")));
+        assert_eq!(told(&mut events), (vec![], String::new()));
+        super::super::exit_confirm::clear_for_test(&state);
     }
 
     // TS: managed-run.test.ts — shutdown returns only after a delivery read-back already under way has stopped

@@ -2,6 +2,7 @@ import { refreshBoardSoon, updateBoard } from './workbench';
 import { carryStreams, liveWindow, restoreWindow, viewingPast } from '../utils/timeline';
 import { recordFlowEvent, type FlowEvent } from '../utils/flowEvents';
 import { applyThreadUpdated } from '../utils/exitConfirmation';
+import { hearAnswer, hearThreads } from './memberRuns.ts';
 import { create } from 'zustand';
 import {
   DEFAULT_MODEL_ROUTING_POLICY,
@@ -18,6 +19,7 @@ import {
   type ImportLocalRelayRequest,
   type ImportSkillRequest,
   type InterveneThreadRequest,
+  type InterveneThreadResponse,
   type LocalRelaySnapshot,
   type ModelRoutingPolicy,
   type ProjectMemory,
@@ -50,6 +52,7 @@ import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 import { routeWorldEvent } from '../world/events';
 import { useLocalFolders } from '../localFolder';
 import { routeOrgEvent } from '../org/store';
+import { routeSettledInput } from './settledInputs';
 import { cardKey, folderLookup } from './folderLookup';
 
 // The old 3D engine kept a scene theme and a quality level in localStorage. The new office has
@@ -246,6 +249,8 @@ let wsReconnectTimer: number | null = null;
 let wsHeartbeatTimer: number | null = null;
 let wsAttempt = 0;
 let sessionRequest = 0;
+/** The 「新建对话」 that has no answer yet, by its sessionRequest. Going to another conversation meanwhile ends it. */
+let newConversation = 0;
 let pageRequest = 0;
 
 /** 选取最活跃的线程作为默认聚焦对象 */
@@ -413,7 +418,8 @@ export interface OfficeStoreState extends RecoverySlice, DeleteUndoSlice, Sessio
   revisePlan: (planId: string, feedback: string, messageId?: string) => Promise<boolean>;
   cancelPlan: (planId: string, messageId?: string, reason?: string) => Promise<void>;
   stopAll: () => Promise<void>;
-  interveneThread: (threadId: string, payload: InterveneThreadRequest) => Promise<void>;
+  /** Whether the kernel took it. `sayHere` gets the reason first: true when it says it itself, then the bar under the top bar does not. */
+  interveneThread: (threadId: string, payload: InterveneThreadRequest, sayHere?: (failure: UiError) => boolean) => Promise<InterveneThreadResponse | null>;
 
   // 系统管理动作（扫描、刷新额度、CLI 安装、Skill、Provider、自定义成员、记忆）
   scanAgents: () => Promise<void>;
@@ -428,12 +434,15 @@ export interface OfficeStoreState extends RecoverySlice, DeleteUndoSlice, Sessio
   deleteCustomAgent: (agentId: string) => Promise<void>;
   upsertMemory: (payload: UpsertMemoryRequest) => Promise<ProjectMemory>;
   deleteMemory: (memoryId: string) => Promise<void>;
-  refreshRoutingPolicy: () => Promise<void>;
+  /** What went wrong; what is shown then is worked out from what this page last knew. */
+  refreshRoutingPolicy: () => Promise<UiError | null>;
   updateRoutingPolicy: (patch: UpdateModelRoutingPolicyRequest) => Promise<ModelRoutingPolicy>;
   simulateRoutingPolicy: (override?: UpdateModelRoutingPolicyRequest) => Promise<{
     report: RoutingSimulationReport;
     policy: ModelRoutingPolicy;
     pool: RoutingPoolSummary;
+    /** Worked out here: the kernel did not answer. */
+    estimated?: true;
   }>;
   refreshLocalRelays: (forceScan?: boolean) => Promise<LocalRelaySnapshot | null>;
   importLocalRelay: (payload: ImportLocalRelayRequest) => Promise<void>;
@@ -477,6 +486,19 @@ function cardInFront(session: SessionSummary, messages: ChatMessage[]): { shown?
 function failed(action: ActionId, err: unknown): Pick<OfficeStoreState, 'errorBanner' | 'errorDetail'> {
   const error = describeFailure(action, err);
   return { errorBanner: error.headline, errorDetail: error };
+}
+
+// After a change that was made, the lists are read again. Not getting them is no failure of the change: whoever asked
+// must not be told that nothing was deleted or saved when it was. What the kernel's answer holds has to do then.
+
+async function providerLists(answer: unknown): Promise<Partial<Pick<OfficeStoreState, 'providers' | 'customAgents'>>> {
+  const fresh = await apiClient.listProviders().catch(() => null);
+  const { providers, customAgents } = (fresh ?? answer ?? {}) as Partial<Pick<OfficeStoreState, 'providers' | 'customAgents'>>;
+  return { ...(Array.isArray(providers) && { providers }), ...(Array.isArray(customAgents) && { customAgents }) };
+}
+
+async function skillsWith(saved: SkillItem, known: SkillItem[]): Promise<SkillItem[]> {
+  return apiClient.listSkills().catch(() => (known.some((k) => k.id === saved.id) ? known.map((k) => (k.id === saved.id ? saved : k)) : [...known, saved]));
 }
 
 export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
@@ -705,6 +727,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       return;
     }
     if (routeOrgEvent(event)) return;
+    if (routeSettledInput(event)) return;
     const state = get();
     if (['SESSION_RESUMED','SESSION_UPDATED','THREAD_UPDATED','MESSAGE_ADDED','MESSAGE_UPDATED','BATCH_REVIEW_UPDATED'].includes(event.type)) {
       refreshBoardSoon();
@@ -1184,8 +1207,11 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   requestInsertMention: (agentName) => set({ pendingMentionInsert: agentName }),
   consumePendingMention: () => set({ pendingMentionInsert: null }),
 
-  createSession: async (payload = {}) => {
+  createSession: async (payload) => {
+    // Clicked again before the first one is there: that one is it. A caller that needs one of its own passes a payload.
+    if (!payload && newConversation && newConversation === sessionRequest) return;
     const request = ++sessionRequest;
+    if (!payload) newConversation = request;
     try {
       const res = await apiClient.createSession({
         workspacePath: get().workspacePath || undefined,
@@ -1229,6 +1255,8 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     } catch (err) {
       if (request !== sessionRequest) return;
       set(failed('createSession', err));
+    } finally {
+      if (newConversation === request) newConversation = 0;
     }
   },
 
@@ -1382,11 +1410,25 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     }
   },
 
-  interveneThread: async (threadId, payload) => {
+  interveneThread: async (threadId, payload, sayHere) => {
+    // Every answer about a line says which run of the member is at work. It is news only while the page still has the run
+    // that it sent: what the page was told since is newer.
+    const hear = (memberRun: string | undefined) => {
+      if (payload.action !== 'input') return;
+      hearAnswer(threadId, payload.memberRun, memberRun);
+      const known = get().threads.find((t) => t.id === threadId);
+      if (!known || known.memberRun !== payload.memberRun || known.memberRun === memberRun) return;
+      set({ threads: get().threads.map((t) => (t === known ? { ...t, memberRun } : t)) });
+    };
     try {
-      await apiClient.interveneThread(threadId, payload);
+      const answer = await apiClient.interveneThread(threadId, payload);
+      if (answer.thread) hear(answer.thread.memberRun);
+      return answer;
     } catch (err) {
-      set(failed('intervene', err));
+      if (err instanceof KernelError && err.memberRun) hear(err.memberRun);
+      const failure = describeFailure(payload.action === 'input' ? 'inject' : 'intervene', err);
+      if (!sayHere?.(failure)) set({ errorBanner: failure.headline, errorDetail: failure });
+      return null;
     }
   },
 
@@ -1422,17 +1464,19 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
           refreshingQuotas: false,
         }));
       }
-    } catch {
-      // 兼容旧版未重启动的内核（404 等），降级重新扫描而不弹出错误横幅
+    } catch (err) {
+      // 兼容旧版未重启动的内核（404），降级重新扫描而不弹出错误横幅；其余失败要说：屏上还是原来的数字
+      const missing = err instanceof KernelError && err.status === 404;
       try {
         const scanRes = await apiClient.scanAgents();
         set({
           agents: scanRes.agents,
           cliStore: scanRes.cliStore,
           refreshingQuotas: false,
+          ...(missing ? {} : failed('refreshUsage', err)),
         });
       } catch {
-        set({ refreshingQuotas: false });
+        set({ refreshingQuotas: false, ...failed('refreshUsage', err) });
       }
     }
   },
@@ -1461,8 +1505,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
   upsertSkill: async (payload) => {
     const saved = await apiClient.upsertSkill(payload);
-    const list = await apiClient.listSkills();
-    set({ skills: list });
+    set({ skills: await skillsWith(saved, get().skills) });
     return saved;
   },
 
@@ -1473,45 +1516,31 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
   importSkill: async (payload) => {
     const imported = await apiClient.importSkill(payload);
-    const list = await apiClient.listSkills();
-    set({ skills: list });
+    set({ skills: await skillsWith(imported, get().skills) });
     return imported;
   },
 
   upsertProvider: async (payload) => {
-    await apiClient.upsertProvider(payload);
-    const data = await apiClient.listProviders();
-    set({ providers: data.providers, customAgents: data.customAgents });
+    set(await providerLists(await apiClient.upsertProvider(payload)));
   },
 
   deleteProvider: async (providerId) => {
-    await apiClient.deleteProvider(providerId);
-    const data = await apiClient.listProviders();
-    set({ providers: data.providers, customAgents: data.customAgents });
+    const lists = await providerLists(await apiClient.deleteProvider(providerId));
+    set((s) => ({ providers: s.providers.filter((p) => p.id !== providerId), ...lists }));
   },
 
   upsertCustomAgent: async (payload) => {
-    await apiClient.upsertCustomAgent(payload);
-    const [provData, scanData] = await Promise.all([
-      apiClient.listProviders(),
-      apiClient.scanAgents().catch(() => null),
-    ]);
-    set((s) => ({
-      providers: provData.providers,
-      customAgents: provData.customAgents,
-      agents: scanData ? scanData.agents : s.agents,
-    }));
+    const done = await apiClient.upsertCustomAgent(payload);
+    const [lists, scanData] = await Promise.all([providerLists(done), apiClient.scanAgents().catch(() => null)]);
+    set((s) => ({ ...lists, agents: scanData ? scanData.agents : s.agents }));
   },
 
   deleteCustomAgent: async (agentId) => {
-    await apiClient.deleteCustomAgent(agentId);
-    const [provData, scanData] = await Promise.all([
-      apiClient.listProviders(),
-      apiClient.scanAgents().catch(() => null),
-    ]);
+    const done = await apiClient.deleteCustomAgent(agentId);
+    const [lists, scanData] = await Promise.all([providerLists(done), apiClient.scanAgents().catch(() => null)]);
     set((s) => ({
-      providers: provData.providers,
-      customAgents: provData.customAgents,
+      customAgents: s.customAgents.filter((a) => a.id !== agentId),
+      ...lists,
       agents: scanData ? scanData.agents : s.agents,
     }));
   },
@@ -1532,7 +1561,8 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       const res = await apiClient.getRoutingPolicy();
       saveLocalRoutingPolicy(res.policy);
       set({ routingPolicy: res.policy, routingPool: res.pool });
-    } catch {
+      return null;
+    } catch (err) {
       const s = get();
       const pool = summarizeRoutingPool({
         supervisorAgentId: s.activeSession?.supervisorAgentId ?? 'claude',
@@ -1541,6 +1571,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         policy: s.routingPolicy,
       });
       set({ routingPool: pool });
+      return describeFailure('refreshPool', err);
     }
   },
 
@@ -1577,7 +1608,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         providers: s.providers,
         policy: effective,
       });
-      return { report, policy: effective, pool };
+      return { report, policy: effective, pool, estimated: true };
     }
   },
 
@@ -1618,3 +1649,5 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     });
   },
 }));
+
+useOfficeStore.subscribe(({ threads }, before) => { if (threads !== before.threads) hearThreads(threads); });

@@ -36,7 +36,7 @@ export const MemberMessage: React.FC<{
             <MemberNameLabel name={shown} />
           </span>
           {status}
-          <time dateTime={new Date(timestamp).toISOString()} title={fullTime(timestamp)} className="text-ao-caption text-ao-muted">
+          <time dateTime={new Date(timestamp).toISOString()} title={fullTime(timestamp)} className="text-ao-caption text-ao-secondary">
             {humanTime(timestamp)}
           </time>
           {actions && <span className="ml-auto flex items-center gap-1">{actions}</span>}
@@ -49,4 +49,4 @@ export const MemberMessage: React.FC<{
 
 /** 消息右上角的小按钮 */
 export const messageAction =
-  'h-6 px-2 rounded-md flex items-center gap-1 text-ao-caption text-ao-muted hover:text-ao-primary ao-btn-quiet cursor-pointer whitespace-nowrap';
+  'h-6 px-2 rounded-md flex items-center gap-1 text-ao-caption text-ao-secondary hover:text-ao-primary ao-btn-quiet cursor-pointer whitespace-nowrap';
