@@ -248,6 +248,11 @@ impl Writer {
         } else if there && op.dir == Direction::Restore && op.phase == Phase::A1 {
             may.sure = !exists(&join_rel(&ctx.journal.root, &op.path));
         }
+        // On its way out it was moved aside, in whatever state the journal is by now, and it is nowhere here. Made anew
+        // from the backup it looks as if nothing had happened: so that is kept on record.
+        let set_aside =
+            op.kind == OpKind::Delete && op.dir == Direction::Forward && op.status == OpStatus::Pending && op.phase == Phase::D1;
+        may.sure |= there && set_aside && !exists(&target);
         may.temps.retain(|name| !here.contains(name));
         may.old = may.old.filter(|name| !here.contains(name));
         may.gone = !live && !there && may != Away::default();

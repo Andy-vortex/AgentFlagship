@@ -75,6 +75,10 @@ impl User {
         for rel in all.into_iter().filter(|rel| !is_temp(rel) && now.get(*rel) != self.last.get(*rel)) {
             let folder = now.get(rel) == Some(&None);
             self.log.push(format!("program: {rel} is {:?}", now.get(rel).map(|b| b.as_deref().map(String::from_utf8_lossy))));
+            if !now.contains_key(rel) {
+                // Taken back: one of that name that comes later is the user's.
+                self.made.remove(rel);
+            }
             if folder {
                 self.made.insert(rel.clone());
             } else if self.last.get(rel) != Some(&None) {
@@ -490,6 +494,34 @@ fn what_the_user_does_in_the_middle_of_a_step_is_told_with_its_names() {
         scene.hooks(TestHooks { no_hard_links, before_place: put, ..Default::default() });
         let record = scene.click(&json!({ "state": "", "message": "" }));
         assert!(text(&record, "message").contains("这些文件夹是写回时新建的，里面有别的内容，留着没删：d3。"), "{record}");
+    }
+}
+
+// The folder of a file that is to be deleted is taken away right after the file was set aside in it. The file is made
+// anew from the backup, now or by the next start, and it is told where the one from before is.
+#[test]
+fn a_deleted_file_that_went_with_its_folder_is_told_when_it_is_there_again() {
+    for no_hard_links in [false, true] {
+        for crash in [None, Some(CrashPoint::InRollbackAfter(2)), Some(CrashPoint::InRollbackAfter(0))] {
+            let scene = Scene::new(1);
+            let (dir, away) = (scene.root().join("d2"), scene.user.lock().unwrap().away.join("d2"));
+            let to = away.clone();
+            let swap = once(3, move || {
+                fs::rename(&dir, &to).unwrap();
+                fs::create_dir(&dir).unwrap();
+            });
+            scene.hooks(TestHooks { no_hard_links, crash, before_verify: swap, ..Default::default() });
+            let mut record = scene.click(&json!({ "state": "", "message": "" }));
+            scene.hooks(TestHooks { no_hard_links, ..Default::default() });
+            if record["state"] == "unfinished" {
+                record = scene.settle(record, true);
+            }
+            let label = format!("no links {no_hard_links} {crash:?}: {record}");
+            assert_eq!(fs::read_to_string(target(scene.root(), "d2/c.txt")).unwrap(), "old c", "{label}");
+            let old = tree(&away).into_keys().find(|rel| rel.ends_with(".old")).unwrap();
+            let old = old.rsplit('/').next().unwrap();
+            assert!(text(&record, "message").contains(&format!("“d2/c.txt”的叫“{old}”")), "{label}");
+        }
     }
 }
 
