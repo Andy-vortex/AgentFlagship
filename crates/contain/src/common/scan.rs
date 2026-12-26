@@ -9,6 +9,7 @@ use std::io;
 
 use super::identity::{Identity, Pid, StartTime};
 use super::lineage::{Kin, Kinship};
+use super::stop::Reading;
 use super::token::Token;
 use super::tree::{ProcessRecord, descendants};
 
@@ -120,6 +121,14 @@ pub struct SubtreeScan {
     /// environment was not given) and about whose descent nothing is known. Never signalled, but their presence prevents the scan from being
     /// reported as complete.
     pub unreadable: Vec<Identity>,
+}
+
+impl SubtreeScan {
+    /// For [`super::stop::stop_tree`]; `stopped` are the processes that stand. Only members are ever signalled; with
+    /// anybody about whom nothing is known the tree is not called stopped.
+    pub fn reading(self, stopped: &HashSet<Pid>) -> Reading {
+        Reading { members: self.members.into_iter().map(|id| (id, stopped.contains(&id.pid))).collect(), complete: self.complete }
+    }
 }
 
 /// Pure member-and-completeness decision for the macOS pipe shim's `subtree()` scan.
@@ -290,6 +299,51 @@ mod tests {
         assert!(scan.unreadable.is_empty());
         // Only the unclaimed detached process was asked for its token.
         assert_eq!(env_asked, vec![105]);
+    }
+
+    /// A pause and a resume go by this scan. The system's own programs that left the session have no token to show.
+    #[test]
+    fn a_descendant_without_a_token_is_stopped_and_one_nobody_knows_is_not_and_is_not_passed_over() {
+        struct Descent;
+        impl Kinship for Descent {
+            fn learn(&mut self, _: &Identity, _: Kin) {}
+            fn kin(&mut self, id: &Identity) -> Kin {
+                match id.pid {
+                    105 => Kin::Ours,
+                    106 => Kin::Stranger,
+                    _ => Kin::Unknown,
+                }
+            }
+        }
+        let known = [
+            proc_row(SHIM, 1, SHIM, Some(1), UID, 1_000, false),
+            proc_row(101, SHIM, SHIM, Some(1), UID, 1_001, false),
+            proc_row(105, 1, 105, Some(105), UID, 1_005, false), // a descendant
+            proc_row(106, 1, 106, Some(106), UID, 1_006, false), // the user's own
+        ];
+        let unknown = [&known[..], &[proc_row(107, 1, 107, Some(107), UID, 1_007, false)]].concat();
+        for (entries, done) in [(&known[..], Ok(2)), (&unknown[..], Err("有进程看不出是不是它的".to_string()))] {
+            for read in [TokenRead::Error, TokenRead::NoToken] {
+                let scan = || super::scan_macos_subtree(entries, 0, SHIM, UID, tok(0xAA), Some(T0), |_| read, &mut Descent);
+                let stopped = std::cell::RefCell::new(HashSet::new());
+                let mut looks = 5;
+                let ended = crate::common::stop::stop_tree(
+                    || Ok(scan().reading(&stopped.borrow())),
+                    |ids| {
+                        stopped.borrow_mut().extend(ids.iter().map(|id| id.pid));
+                        0
+                    },
+                    |_| {
+                        looks -= 1;
+                        looks > 0
+                    },
+                );
+                assert_eq!(ended, done, "{read:?}");
+                assert_eq!(stopped.into_inner(), HashSet::from([101, 105]), "{read:?}");
+                // And these are the ones that a resume signals.
+                assert_eq!(scan().members.iter().map(|id| id.pid).collect::<Vec<_>>(), [101, 105], "{read:?}");
+            }
+        }
     }
 
     #[test]

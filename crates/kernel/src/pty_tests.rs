@@ -101,6 +101,12 @@ impl Tracked {
         }
     }
 
+    /// The processor time each of them has used for itself.
+    #[cfg(windows)]
+    fn used(&self) -> Vec<u64> {
+        self.processes.iter().map(|p| p.user_time().unwrap()).collect()
+    }
+
     /// Test clean-up only: ends what a failed assertion left running.
     fn end(&self) {
         #[cfg(windows)]
@@ -426,19 +432,20 @@ async fn a_natural_exit_ends_a_setsid_system_program_before_the_exit() {
     assert!(survivors.is_empty(), "alive at the exit: {survivors:?}; {exit:?}");
 }
 
-/// Design 5: pause and resume reach the tree only while the leader runs; never on Windows.
+/// Design 5: pause and resume reach the tree only while the leader runs.
 #[tokio::test]
 async fn pause_and_resume_reach_the_tree_only_while_the_leader_runs() {
     let (manager, data, _, _) = manager();
     let script = "process.stdin.setEncoding('utf8');process.stdout.write('ready\\n');process.stdin.on('data',()=>process.exit(0))";
     let (_, watched) = manager.create_watched(node("t11", script, &[])).unwrap();
     assert!(wait_for_output(&data, "t11", "ready").await, "{}", output(&data, "t11"));
-    assert_eq!(manager.pause("t11"), cfg!(unix));
-    assert_eq!(manager.resume("t11"), cfg!(unix));
+    assert_eq!(manager.pause("t11"), Halted::Done);
+    assert_eq!(manager.resume("t11"), Halted::Done);
     assert!(manager.write("t11", "go\n"));
     assert!(watched.leader_exited().await.is_some());
-    assert!(!manager.pause("t11"), "no pause after the leader exited");
-    assert!(!manager.resume("t11"));
+    // The terminal may be gone by now, too.
+    assert!(matches!(manager.pause("t11"), Halted::Ended | Halted::NoTerminal), "no pause after the leader exited");
+    assert!(matches!(manager.resume("t11"), Halted::Ended | Halted::NoTerminal));
     let (exit, _) = watched.wait().await;
     assert_eq!(exit.code, Some(0));
 }
@@ -1032,7 +1039,8 @@ async fn confirm_abandons_after_the_injected_limit_with_survivors() {
     let mut survivor = TestSurvivor::spawn();
     let spid = survivor.pid();
     let timing = ConfirmTiming { quick: Duration::from_millis(50), retry: Duration::from_millis(30), limit: Duration::from_millis(300) };
-    let hooks = TestHooks { check: Some(Arc::new(move |_| containment::Check { confirmed: false, pids: vec![spid] })), skip_kill: None };
+    let hooks =
+        TestHooks { check: Some(Arc::new(move |_| containment::Check { confirmed: false, pids: vec![spid] })), ..Default::default() };
     let (manager, _, exits, order) = tuned_manager(timing, hooks);
 
     let started = Instant::now();
@@ -1089,7 +1097,7 @@ async fn confirm_succeeds_once_members_are_gone_with_the_injected_timing() {
             let n = calls_hook.fetch_add(1, Ordering::SeqCst);
             if n < 3 { containment::Check { confirmed: false, pids: vec![spid] } } else { real.clone() }
         })),
-        skip_kill: None,
+        ..Default::default()
     };
     let (manager, _, _, _) = tuned_manager(timing, hooks);
 
@@ -1133,7 +1141,7 @@ async fn stop_enters_stop_unconfirmed_until_the_forced_kill_lands() {
 
     let skip_kill = Arc::new(AtomicBool::new(true));
     let timing = ConfirmTiming { quick: Duration::from_millis(50), retry: Duration::from_millis(50), limit: Duration::from_secs(5) };
-    let hooks = TestHooks { check: None, skip_kill: Some(skip_kill.clone()) };
+    let hooks = TestHooks { skip_kill: Some(skip_kill.clone()), ..Default::default() };
     let (manager, _, _, _) = tuned_manager(timing, hooks);
 
     let mut spec = node("t-e6-stop", script, &[&pid_file.to_string_lossy()]);
@@ -1212,3 +1220,95 @@ async fn a_terminal_does_not_get_the_git_variables_of_a_hook() {
     assert_eq!(watched.wait().await.0.code, Some(0));
     probe.check(&probe.own(), true);
 }
+
+/// The confirmation never sees the tree gone, so the terminal stays after its process has exited, as it does
+/// while a grandchild survives.
+fn never_confirmed() -> CheckHook {
+    Arc::new(|_| Check { confirmed: false, pids: vec![1] })
+}
+
+fn with_hooks(hooks: TestHooks) -> PtyManager {
+    PtyManager::with_test_tuning(Arc::new(|_| {}), ConfirmTiming::DEFAULT, hooks)
+}
+
+/// Prints every line it gets; `quit` ends it.
+const READER: &str = "let b='';process.stdin.on('data',d=>{b+=d;for(let i;(i=b.search(/[\\r\\n]/))>=0;){const l=b.slice(0,i);\
+    b=b.slice(i+1);if(l==='quit')process.exit(0);if(l)console.log('got:'+l);}});console.log('ready');setInterval(()=>{},1000)";
+
+#[tokio::test]
+async fn a_typed_line_is_handed_over_while_the_process_runs() {
+    let (manager, seen, _, _) = manager();
+    let (_, watched) = manager.create_watched(node("type-ok", READER, &[])).unwrap();
+    assert!(wait_for_output(&seen, "type-ok", "ready").await);
+    assert_eq!(manager.type_line_if("type-ok", "hello", &|| true), Typed::HandedOver);
+    assert!(wait_for_output(&seen, "type-ok", "got:hello").await, "{}", output(&seen, "type-ok"));
+    // No longer wanted when its turn came: the process does not get it.
+    assert_eq!(manager.type_line_if("type-ok", "unwanted", &|| false), Typed::TooLate);
+    assert_eq!(manager.type_line_if("type-ok", "next", &|| true), Typed::HandedOver);
+    assert!(wait_for_output(&seen, "type-ok", "got:next").await);
+    assert!(!output(&seen, "type-ok").contains("unwanted"));
+    assert_eq!(manager.type_line_if("nobody", "hello", &|| true), Typed::NoTerminal);
+    // The process runs, its input is closed.
+    lock(&watched.0.writer).take();
+    assert_eq!(manager.type_line_if("type-ok", "hello", &|| true), Typed::InputClosed);
+    // Being stopped: whatever is written now, nobody will act on it.
+    lock(&watched.0.stop).take();
+    assert_eq!(manager.type_line_if("type-ok", "hello", &|| true), Typed::Ended);
+    manager.abandon_all(Duration::from_secs(10)).await;
+}
+
+#[tokio::test]
+async fn a_line_typed_after_the_process_exited_is_refused_although_the_terminal_is_still_there() {
+    let manager = with_hooks(TestHooks { check: Some(never_confirmed()), ..Default::default() });
+    let (_, watched) = manager.create_watched(node("type-late", "process.exit(1)", &[])).unwrap();
+    watched.leader_exited().await.expect("the process exits");
+    assert!(manager.has("type-late"), "the terminal outlives its process");
+    assert_eq!(manager.type_line_if("type-late", "hello", &|| true), Typed::Ended);
+    manager.abandon_all(Duration::from_secs(10)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_process_that_exits_right_after_the_write_is_not_reported_as_having_the_line() {
+    let terminal: Arc<std::sync::OnceLock<Arc<Terminal>>> = Arc::default();
+    let handle = terminal.clone();
+    let after_typing: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let terminal = handle.get().expect("the terminal was started");
+        for _ in 0..2000 {
+            if terminal.leader_left() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the process did not exit");
+    });
+    let hooks = TestHooks { check: Some(never_confirmed()), after_typing: Some(after_typing), ..Default::default() };
+    let manager = with_hooks(hooks);
+    let (_, watched) = manager.create_watched(node("type-race", READER, &[])).unwrap();
+    let _ = terminal.set(watched.0.clone());
+    assert!(until(Duration::from_secs(20), || manager.scrollback("type-race").is_some_and(|t| t.contains("ready"))).await);
+    let typing = manager.clone();
+    let typed = tokio::task::spawn_blocking(move || typing.type_line_if("type-race", "quit", &|| true)).await.unwrap();
+    assert_eq!(typed, Typed::LeftMeanwhile);
+    manager.abandon_all(Duration::from_secs(10)).await;
+}
+
+#[tokio::test]
+async fn a_process_that_is_being_stopped_is_no_longer_at_work_although_it_has_not_exited() {
+    let manager = with_hooks(TestHooks { check: Some(never_confirmed()), ..Default::default() });
+    manager.create_watched(node("type-stop", "setInterval(()=>{},1000)", &[])).unwrap();
+    let (typed, run) = manager.type_line_for("type-stop", &Meant::Whoever, "hello", &|| true);
+    assert!(run.is_some(), "there is a process");
+    assert_eq!(typed, Typed::HandedOver);
+    assert_eq!(manager.run_at_work("type-stop"), run);
+    // Both on this thread, the second right after the first has asked for the end: nothing has been killed yet.
+    let looking = async {
+        assert!(!manager.leader_left_for_test("type-stop"), "not gone yet");
+        assert_eq!(manager.run_at_work("type-stop"), None);
+        manager.abandon("type-stop");
+    };
+    tokio::join!(manager.stop("type-stop"), looking);
+    manager.abandon_all(Duration::from_secs(10)).await;
+}
+
+#[path = "pty_pause_tests.rs"]
+mod pause;

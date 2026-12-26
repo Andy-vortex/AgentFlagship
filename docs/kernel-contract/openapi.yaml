@@ -4608,6 +4608,15 @@ paths:
                     const: true
                   thread:
                     $ref: "#/components/schemas/ThreadNode"
+                  delivery:
+                    description: "Only for action input: the member's process has the line. Not that it was read, let alone followed."
+                    const: "handed-over"
+                  repeated:
+                    description: "Only with an inputId that was handed over before: nothing was typed this time."
+                    const: true
+                  memberRun:
+                    description: "Only for action input: the run that has the line. Another one in thread.memberRun, or none, means that the member as it runs now has not got it; a new inputId for that run is a new line."
+                    type: "string"
                 required:
                   - "ok"
                   - "thread"
@@ -4638,6 +4647,17 @@ paths:
                 allOf:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
+                  - "THREAD_ENDED"
+                  - "THREAD_NOT_RECEIVING"
+                  - "THREAD_INPUT_UNCONFIRMED"
+                  - "THREAD_NOT_RUNNING"
+                  - "THREAD_NOT_PAUSABLE"
+                  - "THREAD_NOT_RESUMED"
+                  - "THREAD_PARTLY_PAUSED"
+                  - "THREAD_INPUT_TOO_LATE"
+                  - "THREAD_INPUT_PENDING"
+                  - "THREAD_INPUT_WRITING"
+                  - "THREAD_RUN_CHANGED"
                   - "ALREADY_MERGED"
                   - "TASK_NOT_STOPPABLE"
         "500":
@@ -5787,6 +5807,11 @@ components:
           type: "number"
         currentTaskTitle:
           type: "string"
+        currentTaskPaused:
+          type: "boolean"
+        currentTaskPartlyPaused:
+          description: "As partlyPaused of the thread of this task. Never together with currentTaskPaused."
+          $ref: "#/components/schemas/PartlyPaused"
         roleTag:
           type: "string"
         cliPackage:
@@ -6989,6 +7014,13 @@ components:
             - "pause"
             - "abort"
         input:
+          type: "string"
+        inputId:
+          description: "For action input: the sender's number for this line. The run that memberRun names is given a line of one number once, however often it is sent; another run is given nothing."
+          type: "string"
+          pattern: "^[A-Za-z0-9-]{1,64}$"
+        memberRun:
+          description: "For action input: ThreadNode.memberRun as the sender saw it, left out if there was none. If inputId or this is given and another run is at work, nothing is typed: 409 THREAD_RUN_CHANGED with the memberRun that is at work."
           type: "string"
       required:
         - "action"
@@ -10443,6 +10475,19 @@ components:
       required:
         - "ok"
         - "message"
+    PartlyPaused:
+      type: "object"
+      properties:
+        pids:
+          description: "The processes that still stand; empty when that could not be seen."
+          type: "array"
+          items:
+            type: "number"
+        reason:
+          type: "string"
+      required:
+        - "pids"
+        - "reason"
     ThreadNode:
       type: "object"
       properties:
@@ -10536,6 +10581,16 @@ components:
         reworkReason:
           type: "string"
         worktreePath:
+          type: "string"
+        paused:
+          type: "boolean"
+        pausedAt:
+          type: "number"
+        partlyPaused:
+          description: "A pause or a resume that was done in part: some processes of the member still stand, the others run. Never together with paused, never stored."
+          $ref: "#/components/schemas/PartlyPaused"
+        memberRun:
+          description: "Names the run of the member that is at work: another one after a retry, a rework or a new start of the kernel, none while no process is there. Never stored."
           type: "string"
         exitConfirmation:
           $ref: "#/components/schemas/ExitConfirmation"

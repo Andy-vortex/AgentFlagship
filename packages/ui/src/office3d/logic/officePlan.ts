@@ -529,7 +529,7 @@ function byKey(a: PlanMember, b: PlanMember): number {
 
 /** Who gets into the room first when more than 20 are present (same order as the older layout). */
 const SCREEN_PRIORITY: Record<Activity, number> = {
-  waitingUser: 0, working: 1, waitingColleague: 2, offline: 3, resting: 4, absent: 9,
+  waitingUser: 0, working: 1, paused: 1, partly: 1, waitingColleague: 2, offline: 3, resting: 4, absent: 9,
 };
 
 /**

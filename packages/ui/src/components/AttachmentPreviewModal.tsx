@@ -1,10 +1,11 @@
 import { kernelFetch } from '../api/session';
 import { usePreviewImage } from './LocalPreview';
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Check, Copy, FileText, Image as ImageIcon, X } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { formatBytes } from '../utils/format';
 import { Dialog } from './Dialog';
+import { FormFailure } from './FormFailure';
 
 /**
  * 多模态附件居中预览模态框
@@ -17,8 +18,18 @@ export const AttachmentPreviewModal: React.FC = () => {
 
   const [fetchedText, setFetchedText] = useState<string | null>(null);
   const [loadingText, setLoadingText] = useState(false);
-  const [copied, setCopied] = useState(false);
+  // Of one attachment: the next one shown was not copied yet.
+  const [copy, setCopy] = useState<{ of: string; went: 'ok' | 'failed' } | null>(null);
+  const copied = copy?.of === attachment?.id ? copy?.went : undefined;
+  const pathRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
+
+  useEffect(() => {
+    if (copied === 'failed' && pathRef.current) window.getSelection?.()?.selectAllChildren(pathRef.current);
+    if (copied !== 'ok') return;
+    const id = window.setTimeout(() => setCopy(null), 1500);
+    return () => window.clearTimeout(id);
+  }, [copied]);
 
   useEffect(() => {
     if (!attachment) {
@@ -42,9 +53,15 @@ export const AttachmentPreviewModal: React.FC = () => {
 
   const handleCopyPath = async () => {
     if (!attachment?.localPath) return;
-    await navigator.clipboard.writeText(attachment.localPath).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    const of = attachment.id;
+    setCopy(null);
+    try {
+      await navigator.clipboard.writeText(attachment.localPath);
+      setCopy({ of, went: 'ok' });
+    } catch {
+      // No clipboard, or no permission: the path below is shown whole and selected instead.
+      setCopy({ of, went: 'failed' });
+    }
   };
 
   return (
@@ -81,7 +98,7 @@ export const AttachmentPreviewModal: React.FC = () => {
                     onClick={() => void handleCopyPath()}
                     className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 font-mono-tabular cursor-pointer ao-btn"
                   >
-                    {copied ? (
+                    {copied === 'ok' ? (
                       <>
                         <Check className="w-2.5 h-2.5 text-emerald-500" />
                         <span>已复制路径</span>
@@ -107,8 +124,26 @@ export const AttachmentPreviewModal: React.FC = () => {
 
             {/* 本机绝对路径展示条 */}
             {attachment.localPath && (
-              <div className="px-4 py-1 bg-ao-canvas border-b border-ao-hairline text-ao-caption text-ao-muted font-mono-tabular truncate">
-                {attachment.localPath}
+              <div className="px-4 py-1 bg-ao-canvas border-b border-ao-hairline text-ao-caption">
+                <div
+                  ref={pathRef}
+                  data-testid="attachment-path"
+                  title={attachment.localPath}
+                  className={`font-mono-tabular select-text ${copied === 'failed' ? 'text-ao-primary break-all' : 'text-ao-muted truncate'}`}
+                >
+                  {attachment.localPath}
+                </div>
+                {/* The browser gives no reason worth unfolding: hence no detail. */}
+                {copied === 'failed' && (
+                  <FormFailure
+                    detail={null}
+                    testId="attachment-copy-failed"
+                    headline="没有复制成功"
+                    hint="上面是完整的路径，已经选中：按 Ctrl+C（Mac 上是 ⌘C）复制，或自己选中再复制。"
+                    className="my-1"
+                  />
+                )}
+                <span role="status" className="sr-only">{copied === 'ok' ? '已复制路径' : ''}</span>
               </div>
             )}
 

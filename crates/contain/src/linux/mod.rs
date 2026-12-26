@@ -100,12 +100,25 @@ pub(crate) fn process_table() -> io::Result<ProcTable> {
                 uid,
                 start: s.start,
                 zombie: s.state == 'Z' || s.state == 'X',
+                stopped: s.state == 'T' || s.state == 't',
             }),
             Ok(None) => {}
             Err(_) => table.unreadable += 1,
         }
     }
     Ok(table)
+}
+
+/// Whether every thread of `pid` is stopped, gone, or (`for_child`) waits inside the system. `false` when that could not be read, unless the process is gone.
+pub(crate) fn every_thread_stopped(pid: Pid, for_child: bool) -> bool {
+    let threads = match fs::read_dir(proc_path(pid).join("task")) {
+        Ok(threads) => threads,
+        Err(e) => return gone(&e),
+    };
+    threads.into_iter().all(|thread| match thread.and_then(|t| fs::read_to_string(t.path().join("stat"))) {
+        Ok(text) => parse_stat(&text).is_some_and(|s| matches!(s.state, 'T' | 't' | 'Z' | 'X') || (for_child && s.state == 'D')),
+        Err(e) => gone(&e),
+    })
 }
 
 /// The effective uid from the `Uid:` line of `/proc/<pid>/status` (readable for every process).

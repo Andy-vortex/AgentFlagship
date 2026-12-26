@@ -1,6 +1,8 @@
 //! A stop at every point between a member's exit and the merge (AB1). The work is held at the point by
 //! the lock it needs there, never by time.
 
+use std::path::Path;
+
 use super::super::batch_review::merge;
 use super::super::control::{Halted, intervene, stop_session};
 use super::super::finish::finish;
@@ -911,6 +913,93 @@ async fn a_member_stopped_with_the_whole_session_is_marked_as_ended_by_the_user(
     lifecycle_with(&b.state, b.run.clone(), job, |_s, _rt, _j, _t, _c, _x, _p| async move { panic!("a stopped task was started") }).await;
     let thread = b.thread().await;
     assert_eq!((&thread["status"], &thread["reworkReason"]), (&json!("FAILED"), &json!("用户手动终止")), "{thread}");
+}
+
+/// Counts into the file of its name as long as it runs.
+const COUNTS: &str = "setInterval(()=>require('fs').appendFileSync(process.argv[1],'.'),20)";
+
+fn counted(file: &Path) -> u64 {
+    std::fs::metadata(file).map_or(0, |m| m.len())
+}
+
+// A pause lasts until the request for this very member to go on: whatever else the kernel does meanwhile, by itself or for
+// somebody, it neither runs nor is called running. (That nobody else has a way to: control.rs,
+// `only_the_intervene_request_pauses_or_resumes_a_member`.)
+#[tokio::test]
+async fn nothing_but_the_request_for_it_resumes_a_member() {
+    let b = Bench::new("ab-paused").await;
+    let state = &b.state;
+    let registry = state.orchestrator.registry();
+    let files = util::test_dir("ab-paused-counts");
+    let start = |tid: &str, sid: &str| {
+        let file = files.join(tid);
+        let args = vec!["-e".into(), COUNTS.into(), file.to_string_lossy().into_owned()];
+        state.pty.create(crate::pty::PtySpec::new(tid, sid, "node", args, std::env::temp_dir())).unwrap();
+        file
+    };
+    registry.add_runtime(Arc::new(Runtime::new(&b.tid, &b.sid, "task1")));
+    let paused = start(&b.tid, &b.sid);
+    // Another member, of another conversation, that goes on.
+    let (other, _) = super::super::member_fixture_tests::stored_thread(state, "ab-other", "RUNNING").await;
+    let other_session = get_thread(state, &other).await.unwrap()["sessionId"].as_str().unwrap().to_string();
+    registry.add_runtime(Arc::new(Runtime::new(&other, &other_session, "task1")));
+    let runs = start(&other, &other_session);
+    let further = async |file: &Path, n: u64| {
+        let from = counted(file);
+        soon("it goes on", async {
+            while counted(file) < from + n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    };
+    further(&paused, 1).await;
+    further(&runs, 1).await;
+    assert_eq!(intervene(state, &b.tid, "pause", None).await.unwrap()["paused"], true);
+    further(&runs, 3).await;
+    let at = counted(&paused);
+    let stands = |what: &str| {
+        assert!(state.pty.is_paused(&b.tid), "resumed by: {what}");
+        assert_eq!(counted(&paused), at, "it ran after: {what}");
+    };
+
+    // The scheduler has more to do in the very same run, and in none.
+    b.run.lock().await.tasks.push(json!({"id": "task2", "role": "implement", "title": "task-2", "dependsOn": ["task1"]}));
+    b.run.lock().await.states.insert("task2".into(), TaskState::Pending);
+    super::super::dispatch::schedule(state);
+    further(&runs, 5).await;
+    drop(b.run.lock().await);
+    stands("schedule");
+    for action in ["pause", "resume", "input"] {
+        intervene(state, &other, action, Some("继续")).await.unwrap();
+        stands(action);
+    }
+    assert_eq!(intervene(state, &b.tid, "input", Some("恢复后再看")).await.unwrap()["paused"], true);
+    stands("a line for it");
+    assert_eq!(intervene(state, &b.tid, "pause", None).await.unwrap()["paused"], true);
+    stands("a second pause");
+    // What is looked at from time to time, and what a start of the kernel puts in order.
+    crate::schedule::tick::Runner::default().look(state, crate::schedule::tick::Moment::current(0)).await;
+    stands("the scheduled tasks");
+    assert_eq!(super::super::worker::next_progress(state, &b.thread().await), None);
+    stands("the progress shown");
+    for listed in state.agents(None).await.unwrap() {
+        assert!(listed["id"].is_string());
+    }
+    stands("the list of members");
+    soon("the other member's end", intervene(state, &other, "abort", None)).await.unwrap();
+    stands("the end of another member");
+    soon("the other session's end", stop_session(state, &other_session)).await.unwrap();
+    stands("another conversation stopped");
+    state.db.call(runs::recover).await.unwrap();
+    stands("the recovery");
+    let ended = Bench::new("ab-paused-ended").await;
+    soon("the end of another run", finish(&ended.state, ended.run.clone())).await;
+    stands("the end of another run");
+
+    assert_eq!(intervene(state, &b.tid, "resume", None).await.unwrap().get("paused"), None);
+    further(&paused, 3).await;
+    state.pty.abandon_all(Duration::from_secs(10)).await;
 }
 
 // One member's CLI crashed (that alone can be taken up again), and the user ended the task that waited for it.

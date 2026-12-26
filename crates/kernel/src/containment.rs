@@ -649,9 +649,13 @@ impl Start {
                 pid,
                 containment,
                 leader_gone: AtomicBool::new(false),
+                halted: AtomicBool::new(false),
+                #[cfg(unix)]
+                stopped: Mutex::default(),
                 released: AtomicBool::new(false),
                 process,
                 job: Mutex::new(self.job),
+                suspended: Mutex::default(),
             })
         }
         #[cfg(unix)]
@@ -679,6 +683,9 @@ impl Start {
                     pid,
                     containment,
                     leader_gone: AtomicBool::new(false),
+                    halted: AtomicBool::new(false),
+                    #[cfg(unix)]
+                    stopped: Mutex::default(),
                     released: AtomicBool::new(false),
                     leader,
                     not_before,
@@ -694,6 +701,9 @@ impl Start {
                     pid,
                     containment: Containment::Group,
                     leader_gone: AtomicBool::new(false),
+                    halted: AtomicBool::new(false),
+                    #[cfg(unix)]
+                    stopped: Mutex::default(),
                     released: AtomicBool::new(false),
                     leader,
                     not_before,
@@ -901,6 +911,14 @@ pub(crate) struct Contained {
     process: contain::windows::Process,
     #[cfg(windows)]
     job: Mutex<Option<contain::windows::Job>>,
+    /// Whether a pause stands, or went only halfway.
+    halted: AtomicBool,
+    /// Whom a pause stopped, until all of them were let go.
+    #[cfg(unix)]
+    stopped: Mutex<Vec<contain::common::Identity>>,
+    /// The members a pause stopped, to resume just those.
+    #[cfg(windows)]
+    suspended: Mutex<contain::windows::Suspended>,
     #[cfg(unix)]
     leader: contain::posix::Pinned,
     #[cfg(unix)]
@@ -951,6 +969,21 @@ impl Contained {
         let exit = self.wait_leader_inner();
         self.leader_gone.store(true, Ordering::SeqCst);
         exit
+    }
+
+    /// Whether the leader has exited, asked of the system and not only of `wait_leader`. Never blocks.
+    pub(crate) fn leader_left(&self) -> bool {
+        if self.leader_gone.load(Ordering::SeqCst) {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            self.process.wait(Duration::ZERO)
+        }
+        #[cfg(unix)]
+        {
+            matches!(self.leader.try_exit(), Ok(Some(_)))
+        }
     }
 
     #[cfg(windows)]
@@ -1106,19 +1139,25 @@ impl Contained {
         contain::posix::members(&self.claim())
     }
 
-    /// Sends a stop step, pause or resume to the whole tree. `false` when nothing was signalled:
-    /// always on Windows (the polite step is `\x03` on the terminal, which `pty.rs` writes; the
-    /// forced step is [`Contained::kill_tree`]; there is no pause, platforms.md 16), and for pause
-    /// and resume once the leader has exited (design 5).
+    /// Ends every one of [`Contained::members`], children before their parents.
+    #[cfg(unix)]
+    fn kill_members(&self) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        return contain::posix::kill_members_with(&self.claim(), &self.lineage);
+        #[cfg(not(target_os = "macos"))]
+        contain::posix::kill_members(&self.claim())
+    }
+
+    /// Sends a stop step to the whole tree. `false` when nothing was signalled: always on Windows
+    /// (the polite step is `\x03` on the terminal, which `pty.rs` writes; the forced step is
+    /// [`Contained::kill_tree`]).
     pub(crate) fn signal(&self, signal: TreeSignal) -> bool {
         if self.released.load(Ordering::SeqCst) {
             return false;
         }
-        if matches!(signal, TreeSignal::Pause | TreeSignal::Resume) && self.leader_gone.load(Ordering::SeqCst) {
-            return false;
-        }
         #[cfg(windows)]
         {
+            let _ = signal;
             false
         }
         #[cfg(unix)]
@@ -1165,12 +1204,13 @@ impl Contained {
             #[cfg(not(target_os = "linux"))]
             let through_shim = false;
             if !through_shim {
+                // A stopped tree: whoever stands in a group of its own before the leader, whose end would let it go on.
+                if self.halted.load(Ordering::SeqCst) {
+                    let _ = self.kill_members();
+                }
                 let _ = self.leader.signal_group(contain::posix::Signal::Kill);
             }
-            if let Ok((members, _)) = self.members() {
-                let ids: Vec<_> = members.iter().map(|m| m.id).collect();
-                contain::posix::signal_all(&ids, contain::posix::Signal::Kill);
-            }
+            let _ = self.kill_members();
         }
     }
 
@@ -1401,6 +1441,10 @@ pub(crate) fn link_loop(
     }
     link.close();
 }
+
+#[path = "containment_halt.rs"]
+mod halt;
+pub(crate) use halt::{Halt, Partly};
 
 #[cfg(test)]
 #[path = "containment_tests.rs"]

@@ -360,3 +360,57 @@ describe('contract rename rework: multiple approved checks and consumer compatib
     assert.deepEqual(events.invalid.map(e => e.message), []);
   });
 });
+
+// What the acceptor of block HK1 saw: the answer to a line was lost, the review gave the task back, and the line sent once
+// more under its number was typed for the new worker too.
+describe('a line for a worker whose task is given back', () => {
+  const cleanups: Array<() => unknown> = [];
+  after(async () => { for (const fn of cleanups.reverse()) await fn(); });
+
+  it('sent again under its number it is not typed for the next run; as a new line it is, once', { timeout: 240_000 }, async () => {
+    const kernel = await startFlowKernel({ after: (fn: () => unknown) => { cleanups.push(fn); } }, {
+      script: { plan: { tasks: [task('first', 'src/first.ts')] }, workers: [{ match: '[执行单] first ', write: { 'src/first.ts': 'export const first = 1;\n' } }] },
+    });
+    const events = await kernel.ws<any>();
+    const sessionId = (await kernel.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
+    assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: { ...policyFor(kernel.workspace), workerConcurrency: 1 } })).status, 200);
+    await grantTestCommand(kernel, events, sessionId);
+    kernel.setScript({
+      plan: { tasks: [task('said', 'src/said.ts')] },
+      review: { verdicts: ['NEEDS_REWORK', 'PASS'] },
+      workers: [{
+        match: '[执行单] said ', hang: true, leaveAt: '收工',
+        attempts: [1, 2].map(n => ({ write: { 'src/said.ts': `export const said = ${n};\n` } })),
+      }],
+    });
+    const runId = await approveNextPlan(kernel, events, sessionId);
+    /** The worker is at work and reads: its thread, with the run that a page is told. */
+    const working = async (count: number, but?: string) => {
+      await until(() => kernel.calls().filter(c => c.event === 'hang').length >= count, `worker ${count} waits` + kernelLogTail(kernel), 90_000);
+      return (await events.waitFor('THREAD_UPDATED', e => e.thread.title === '写入 src/said.ts' && e.thread.memberRun && e.thread.memberRun !== but, 60_000)).thread;
+    };
+    const say = (id: string, input: string, inputId?: string, memberRun?: string) =>
+      kernel.api<any>('POST /api/threads/{id}/intervene', { params: { id }, body: { action: 'input', input, inputId, memberRun } });
+    const heard = () => events.events.filter(e => e.type === 'PTY_DATA').map(e => e.data).join('').split('stub-echo:云雨').length - 1;
+
+    const first = await working(1);
+    assert.equal((await say(first.id, '云雨', 'line-1', first.memberRun)).status, 200);
+    await until(() => heard() === 1, 'the first worker has it');
+    assert.equal((await say(first.id, '收工')).status, 200);
+
+    const second = await working(2, first.memberRun);
+    assert.equal(second.id, first.id, 'the same task');
+    const again = await say(first.id, '云雨', 'line-1', first.memberRun);
+    assert.deepEqual([again.status, again.body.code, again.body.memberRun], [409, 'THREAD_RUN_CHANGED', second.memberRun], JSON.stringify(again.body));
+    // A line of its own after it: whatever was typed before that one has been echoed by then.
+    assert.equal((await say(first.id, '晴天', 'line-2', second.memberRun)).status, 200);
+    await until(() => events.events.some(e => e.type === 'PTY_DATA' && e.data.includes('stub-echo:晴天')), 'the second worker reads');
+    assert.equal(heard(), 1, 'both workers together');
+    const anew = await say(first.id, '云雨', 'line-3', second.memberRun);
+    assert.deepEqual([anew.status, anew.body.memberRun], [200, second.memberRun]);
+    await until(() => heard() === 2, 'as a new line it arrives');
+    assert.equal((await say(first.id, '收工')).status, 200);
+    await waitForDelivery(kernel, sessionId, runId, ['MERGED'], 120_000);
+    assert.deepEqual(events.invalid.map(e => e.message), []);
+  });
+});

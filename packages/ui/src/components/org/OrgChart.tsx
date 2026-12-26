@@ -2,6 +2,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Ban, Check, Plus, UserRound, X } from 'lucide-react';
 import type { AgentInfo } from '@agent-office/shared';
 import { ORG_USER_NODE } from '@agent-office/shared/org';
+import { composing } from '../heldKeys.ts';
 import { MemberAvatar } from '../MemberAvatar';
 import { PositionMark } from './BadgeMark';
 import type { OrgDraft } from './orgDraft.ts';
@@ -210,7 +211,7 @@ export const OrgChart: React.FC<OrgChartProps> = ({ enforced, draft, shapes, peo
         <input
           aria-label="新部门名称" data-testid="org-department-name" value={department} placeholder="新部门" autoComplete="off" aria-invalid={departmentNote ? true : undefined}
           onChange={(e) => { setDepartmentName(e.target.value); setDepartmentNote(null); }}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); add(); } }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !composing(e.nativeEvent)) { e.preventDefault(); add(); } }}
           className={`${fieldClass} !w-28`}
         />
         <button type="button" data-testid="org-department-add" onClick={add} className="h-7 px-2 rounded-md flex items-center gap-1 text-ao-body text-ao-secondary ao-btn-quiet cursor-pointer"><Plus className="w-3 h-3" aria-hidden="true" />加部门</button>
