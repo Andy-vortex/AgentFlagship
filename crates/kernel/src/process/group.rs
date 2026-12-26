@@ -250,9 +250,10 @@ impl Tree {
         self.send(contain::posix::Signal::Term)
     }
 
-    /// Fallback kill when the Unix pipe shim's control link is broken or unreachable: kills the
-    /// pinned process group and every live member claimed by the shim's token (matching
-    /// `Contained::kill_tree` in `containment.rs`, design 2.2.1).
+    /// Fallback kill when the Unix pipe shim's control link is broken or unreachable (matching
+    /// `Contained::kill_tree` in `containment.rs`, design 2.2.1). First the pinned process group as a whole, the
+    /// parent with its children and in no order; then whoever is still found by the group or the shim's token,
+    /// and only those go children before parents.
     fn kill_shim_fallback(&self, shim: &PipeShim) {
         let _ = self.pinned.signal_group(contain::posix::Signal::Kill);
         let me = contain::posix::own_pid();
