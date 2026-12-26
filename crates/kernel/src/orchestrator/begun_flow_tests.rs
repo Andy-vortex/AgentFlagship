@@ -257,6 +257,36 @@ async fn after_the_first_member_what_is_left_goes_on_from_the_recovery_list() {
     w.f.shutdown_current().await;
 }
 
+// The first task comes to nothing and the second, which does not need it, is started: that is a start, and what is told
+// at the end is not that nothing began.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_after_one_that_came_to_nothing_uses_the_yes_up() {
+    let mut w = world().await;
+    w.card(1).await;
+    w.script(1, 0, "PASS");
+    let gone = "BEGIN DELETE FROM thread_nodes WHERE id = json_extract(NEW.value_json, '$.taskThreads.a1'); END;";
+    w.sql(format!(
+        "UPDATE messages SET plan_payload_json = json_set(plan_payload_json, '$.proposedTasks[1].dependsOn', json('[]')) WHERE id = 'm1';
+         CREATE TRIGGER gone_i AFTER INSERT ON app_settings WHEN {RUNNING} {gone}
+         CREATE TRIGGER gone_u AFTER UPDATE ON app_settings WHEN {RUNNING} {gone}"
+    ))
+    .await;
+    click(&mut w, 1).await.unwrap();
+    let began = Instant::now();
+    while !w.run(1).await["phase"].as_str().is_some_and(|phase| ["BLOCKED", "INTERRUPTED"].contains(&phase)) {
+        assert!(began.elapsed() < LIMIT, "{}", w.run(1).await);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert_eq!(w.judge(), 1);
+    let (card, run) = (plan(&w, 1).await, w.run(1).await);
+    assert_eq!((&card["status"], &card["notBegun"], &run["notBegun"]), (&json!("APPROVED"), &Value::Null, &Value::Null), "{run}");
+    let of = |task: &str| run["attempts"].as_array().unwrap().iter().filter(|a| a["taskId"] == task).count();
+    assert_eq!((of("a1"), of("b1")), (0, 1), "{run}");
+    let told = run["summary"].as_str().unwrap();
+    assert!(told.contains("本轮存在未完成或未交付任务") && !told.contains("还没有开始"), "{told}");
+    w.f.shutdown_current().await;
+}
+
 // Not even that nothing began can be stored. What is told is so, nothing starts, and there are two ways out: the next
 // start of the program, and the same click again.
 #[tokio::test(flavor = "multi_thread")]
