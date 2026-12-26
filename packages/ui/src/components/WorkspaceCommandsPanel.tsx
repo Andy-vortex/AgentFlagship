@@ -12,6 +12,7 @@ import {
   type CommandListApi,
   type CommandListState,
 } from './consentPanelState';
+import { oneClickPerBurst } from './oneClick.ts';
 
 const STATUS_LABEL: Record<WorkspaceCommandRequest['status'], { text: string; cls: string }> = {
   pending: { text: '等你确认', cls: 'text-amber-700 dark:text-amber-300 border-amber-500/25 bg-amber-500/10' },
@@ -37,6 +38,17 @@ export function commandText(request: WorkspaceCommandRequest): string {
     .join('\n');
 }
 
+/** 允许以后，这组命令什么时候、在哪里运行。两种来源在内核里走的是两条路（batch_review.rs、worktree.rs）。 */
+export function whatAllowingDoes(source: string): string {
+  if (source === 'package.json') {
+    return '每次验收时，在应用另建的一份隔离副本里（不在你的项目文件夹里），用 npm run 运行上面的命令。副本里是执行成员这一轮改过的候选代码，命令调用的文件可能已被改写。';
+  }
+  if (source === '.agentoffice.json') {
+    return '每次给执行成员新建工作副本时，在那份副本里（不在你的项目文件夹里）依次运行上面的命令。';
+  }
+  return `需要用到 ${source} 里的命令时，运行上面的命令。`;
+}
+
 export interface WorkspaceCommandsViewProps {
   state: CommandListState;
   onRefresh: () => void;
@@ -60,12 +72,13 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
       </div>
       <p className="text-ao-caption text-ao-muted">
         项目里写好的命令（例如 package.json 的 test）第一次要执行、或内容有变化时，会先停下来等你在这里看过原文再决定。
-        你确认的只是这一行命令文字没变：允许后，每次验收都会用它运行执行成员这一轮改过的候选代码（命令调用的文件可能已被改写），运行时不断网。
-        撤销后，下次遇到会重新询问。
+        你确认的只是这一行命令文字没变。命令以你的身份运行，不断网，能读写你能访问的其他文件。
       </p>
       {loadError && <div role="alert" className="text-ao-caption text-red-600 dark:text-red-400">读取失败：{loadError}</div>}
       {actionError && <div role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{actionError}</div>}
-      {requests.length === 0 ? (
+      {!state.workspacePath ? (
+        <div className="text-ao-caption text-ao-muted">先打开一个项目，才能看到它的命令。</div>
+      ) : requests.length === 0 ? (
         loading ? (
           <div className="text-ao-caption text-ao-muted">正在读取…</div>
         ) : loadError ? null : (
@@ -76,11 +89,20 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
           const status = STATUS_LABEL[request.status];
           const hidden = hiddenCharacters(request);
           return (
-            <div key={request.id} className="p-2.5 rounded-md border border-ao-hairline bg-ao-surface space-y-1.5">
+            <div
+              key={request.id}
+              role="group"
+              aria-label={`来自 ${request.origin} 的命令`}
+              data-focus-place
+              data-testid="workspace-command-set"
+              className="p-2.5 rounded-md border border-ao-hairline bg-ao-surface space-y-1.5"
+              {...oneClickPerBurst}
+            >
               <div className="flex flex-wrap items-center gap-1.5 text-ao-caption">
                 <span className={`px-1.5 py-0.5 rounded text-ao-caption border ${status.cls}`}>{status.text}</span>
                 <span className="text-ao-secondary">来自 {request.origin}</span>
               </div>
+              <div className="text-ao-caption text-ao-secondary break-all">项目：{revealInvisibleCommandCharacters(request.workspaceKey)}</div>
               {hidden.length > 0 && (
                 <div className="text-ao-caption text-red-600 dark:text-red-400">
                   含看不见的字符（{hidden.join('、')}），下面已显示为转义写法。显示的和实际执行的可能不一样，不会执行。
@@ -88,9 +110,16 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
               )}
               <pre
                 aria-label={`来自 ${request.origin} 的命令原文`}
-                className="text-ao-caption font-mono text-ao-primary whitespace-pre-wrap break-all bg-ao-canvas border border-ao-hairline rounded p-2">
+                // 字符一律按先后从左到右排：希伯来文、阿拉伯文不用控制符也会把旁边的 && 和 ; 换到别处去显示。
+                // break-spaces：一长串空格照样占地方，不会缩成一个看着像换行的断口。
+                style={{ direction: 'ltr', unicodeBidi: 'bidi-override' }}
+                className="text-ao-caption font-mono text-ao-primary whitespace-break-spaces break-all bg-ao-canvas border border-ao-hairline rounded p-2">
                 {commandText(request)}
               </pre>
+              <ul className="list-disc pl-4 text-ao-caption text-ao-secondary space-y-0.5">
+                <li>{request.status === 'approved' ? '已允许' : '允许后'}：{whatAllowingDoes(request.source)}</li>
+                <li>撤销：删掉这条记录，不再运行，下次遇到会重新询问。已经运行过的，造成的改动撤不回来。</li>
+              </ul>
               <div className="flex flex-wrap gap-2">
                 {request.status !== 'approved' && (
                   <button
@@ -116,7 +145,6 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                   type="button"
                   disabled={busy === request.id}
                   onClick={() => onAct(request, 'revoke')}
-                  title="删掉这条记录；下次遇到同样的命令会重新询问"
                   className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-muted cursor-pointer disabled:opacity-50"
                 >
                   撤销

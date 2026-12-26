@@ -82,6 +82,7 @@ const INVISIBLE_COMMAND_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0x00ad, 0x00ad], // 软连字符
   [0x034f, 0x034f], // 组合字形连接符
   [0x061c, 0x061c], // 阿拉伯字母标记（双向）
+  [0x070f, 0x070f], // 叙利亚文缩写标记
   [0x115f, 0x1160], // 谚文填充符
   [0x1680, 0x1680], // 欧甘空格
   [0x17b4, 0x17b5], // 高棉文不发音元音
@@ -89,6 +90,7 @@ const INVISIBLE_COMMAND_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0x2000, 0x200f], // 各种宽度的空格、零宽字符、LRM/RLM
   [0x2028, 0x202f], // 行/段分隔符、双向嵌入与覆盖 U+202A–U+202E、窄不换行空格
   [0x205f, 0x206f], // 数学空格、词连接符、不可见运算符、双向隔离 U+2066–U+2069 等
+  [0x2800, 0x2800], // 空白盲文，看起来就是空格
   [0x3000, 0x3000], // 全角空格
   [0x3164, 0x3164], // 谚文填充符
   [0xd800, 0xdfff], // 孤立的代理项（只会出现在 JS 字符串里）
@@ -96,7 +98,9 @@ const INVISIBLE_COMMAND_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0xfeff, 0xfeff], // 零宽不换行空格 / BOM
   [0xffa0, 0xffa0], // 半角谚文填充符
   [0xfff0, 0xfffb], // 未分配的特殊区与行间注释符
+  [0x13430, 0x1343f], // 埃及圣书体格式控制符
   [0x1bca0, 0x1bca3], // 速记格式控制符
+  [0x1d159, 0x1d159], // 空符头
   [0x1d173, 0x1d17a], // 音乐符号格式控制符
   [0xe0000, 0xe0fff], // 标签字符与补充变体选择符
 ];

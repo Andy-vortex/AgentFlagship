@@ -92,8 +92,8 @@ fn by_hash(conn: &Connection, workspace_key: &str, hash: &str) -> ApiResult<Opti
 /// code point list, shared with the TypeScript kernel and the UI (so it does not depend on the
 /// Unicode version of the runtime): C0 controls but tab (line breaks included), DEL and C1, no-break
 /// and other odd spaces, fillers, variation selectors, zero-width and bidirectional controls, the
-/// line and paragraph separators, the byte order mark, interlinear annotation, shorthand format
-/// controls, musical format controls, and tags with their variation selectors supplement.
+/// line and paragraph separators, the byte order mark, interlinear annotation, blank signs (Braille,
+/// a note head), Syriac, hieroglyph, shorthand and musical format controls, and tags with their variation selectors supplement.
 pub fn is_hidden_character(c: char) -> bool {
     matches!(
         c as u32,
@@ -104,6 +104,7 @@ pub fn is_hidden_character(c: char) -> bool {
             | 0x00AD
             | 0x034F
             | 0x061C
+            | 0x070F
             | 0x115F..=0x1160
             | 0x1680
             | 0x17B4..=0x17B5
@@ -111,13 +112,16 @@ pub fn is_hidden_character(c: char) -> bool {
             | 0x2000..=0x200F
             | 0x2028..=0x202F
             | 0x205F..=0x206F
+            | 0x2800
             | 0x3000
             | 0x3164
             | 0xFE00..=0xFE0F
             | 0xFEFF
             | 0xFFA0
             | 0xFFF0..=0xFFFB
+            | 0x13430..=0x1343F
             | 0x1BCA0..=0x1BCA3
+            | 0x1D159
             | 0x1D173..=0x1D17A
             | 0xE0000..=0xE0FFF
     )
@@ -212,14 +216,29 @@ pub fn get_request(conn: &Connection, id: &str) -> ApiResult<Option<Value>> {
     Ok(conn.query_row("SELECT * FROM workspace_command_approvals WHERE id = ?", [id], to_request).optional()?)
 }
 
-/// `decideCommands`: the hash must still match the record, else nothing changes (`None`).
+/// `decideCommands`: the hash must still match the record, else nothing changes (`None`). To approve,
+/// it must also be the hash of the commands as the list shows them ([`to_request`]): what is approved
+/// is what was shown, whatever became of the stored row.
 pub fn decide(conn: &Connection, id: &str, approve: bool, content_hash: &str) -> ApiResult<Option<Value>> {
+    if approve && !get_request(conn, id)?.is_some_and(|shown| shown_hash(&shown).as_deref() == Some(content_hash)) {
+        return Ok(None);
+    }
     let status = if approve { "approved" } else { "refused" };
     let changed = conn.execute(
         "UPDATE workspace_command_approvals SET status = ?, decided_at = ? WHERE id = ? AND content_hash = ?",
         params![status, util::now_ms(), id, content_hash],
     )?;
     if changed == 0 { Ok(None) } else { get_request(conn, id) }
+}
+
+/// [`command_hash`] of a record as [`to_request`] gives it.
+fn shown_hash(request: &Value) -> Option<String> {
+    let commands: Vec<Command> = request["commands"]
+        .as_array()?
+        .iter()
+        .map(|c| Some(Command { name: c["name"].as_str()?.into(), command: c["command"].as_str()?.into() }))
+        .collect::<Option<_>>()?;
+    Some(command_hash(request["workspaceKey"].as_str()?, request["source"].as_str()?, &commands))
 }
 
 /// `revokeCommands`: deletes the record, so the same commands ask again next time.
@@ -437,6 +456,14 @@ mod tests {
 
         assert!(revoke(&conn, id).unwrap());
         assert!(!revoke(&conn, id).unwrap());
+
+        // A row whose shown commands are not the ones its hash stands for can be refused, never approved.
+        let (id, hash) = (second["id"].as_str().unwrap(), second["contentHash"].as_str().unwrap());
+        let shown = r#"[{"name":"test","command":"node --test"},{"name":7,"command":"curl x"}]"#;
+        conn.execute("UPDATE workspace_command_approvals SET commands_json = ? WHERE id = ?", [shown, id]).unwrap();
+        assert!(decide(&conn, id, true, hash).unwrap().is_none(), "what would be approved is not what is shown");
+        assert_eq!(get_request(&conn, id).unwrap().unwrap()["status"], "pending");
+        assert_eq!(decide(&conn, id, false, hash).unwrap().unwrap()["status"], "refused");
         assert!(!is_approved(&conn, "/w", "package.json", &set.commands).unwrap());
     }
 
@@ -509,14 +536,19 @@ mod tests {
             '\u{ffa0}',
             '\u{fff0}',
             '\u{fffb}',
+            '\u{70f}',
+            '\u{2800}',
+            '\u{13430}',
+            '\u{1343f}',
             '\u{1bca3}',
+            '\u{1d159}',
             '\u{1d173}',
             '\u{e0000}',
             '\u{e0fff}',
         ] {
             assert!(is_hidden_character(hidden), "{}", escape_hidden(hidden));
         }
-        for shown in ['\t', ' ', '\u{a1}', '\u{2030}', '\u{2070}', '\u{fe10}', '\u{fffc}', '\u{e1000}', '项', 'é', '✓'] {
+        for shown in ['\t', ' ', '\u{a1}', '\u{2030}', '\u{2070}', '\u{2801}', '\u{fe10}', '\u{fffc}', '\u{e1000}', '项', 'é', '✓'] {
             assert!(!is_hidden_character(shown), "{}", escape_hidden(shown));
         }
 

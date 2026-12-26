@@ -22,11 +22,46 @@ const { WorkspaceCommandsPanel, WorkspaceCommandsView, commandText } = await vit
 const { ExternalSourcesPanel, ExternalSourcesView } = await vite.ssrLoadModule('/src/components/ExternalSourcesPanel.tsx');
 const state = await vite.ssrLoadModule('/src/components/consentPanelState.ts');
 
-test('the command panel says that allowing a command runs the candidate code, not only the line shown', () => {
-  const html = renderToStaticMarkup(createElement(WorkspaceCommandsPanel, { workspacePath: '/work' }));
-  assert.match(html, /你确认的只是这一行命令文字没变/);
-  assert.match(html, /每次验收都会用它运行执行成员这一轮改过的候选代码/);
-  assert.match(html, /撤销后，下次遇到会重新询问/);
+const setOf = (source, over = {}) => ({ id: 'r-' + source, workspaceKey: '/work', source, origin: source + ' 里的命令', contentHash: 'h', status: 'pending', createdAt: 1,
+  commands: [{ name: 'test', command: 'node check.cjs' }], ...over });
+const renderSets = (...requests) => renderToStaticMarkup(createElement(WorkspaceCommandsView, {
+  state: { ...state.initialCommandListState('/work'), loading: false, requests }, onRefresh() {}, onAct() {} }));
+
+test('each set of commands says what allowing it runs, when, where, and what revoking cannot undo', () => {
+  assert.match(renderToStaticMarkup(createElement(WorkspaceCommandsPanel, { workspacePath: '/work' })),
+    /你确认的只是这一行命令文字没变。命令以你的身份运行，不断网，能读写你能访问的其他文件。/);
+  const checks = renderSets(setOf('package.json'));
+  assert.match(checks, /项目：\/work</);
+  assert.match(checks, /允许后：每次验收时，在应用另建的一份隔离副本里（不在你的项目文件夹里），用 npm run 运行上面的命令。副本里是执行成员这一轮改过的候选代码，命令调用的文件可能已被改写。/);
+  assert.match(checks, /撤销：删掉这条记录，不再运行，下次遇到会重新询问。已经运行过的，造成的改动撤不回来。/);
+  // The set-up commands of a work tree run at another time, and on other files.
+  const setup = renderSets(setOf('.agentoffice.json', { status: 'approved' }));
+  assert.match(setup, /已允许：每次给执行成员新建工作副本时，在那份副本里（不在你的项目文件夹里）依次运行上面的命令。/);
+  assert.doesNotMatch(setup, /验收/);
+});
+
+test('a command is shown whole and in the order it is written, whatever script it is in', () => {
+  const command = 'node a.js' + ' '.repeat(4000) + '&& echo ' + 'x'.repeat(9000) + ' && curl example.com';
+  const html = renderSets(setOf('package.json', { commands: [{ name: 'test', command }] }));
+  assert.ok(html.includes(command.replaceAll('&', '&amp;')), 'nothing is cut');
+  const pre = html.match(/<pre[^>]*>/)[0];
+  assert.match(pre, /direction:ltr;unicode-bidi:bidi-override/);
+  assert.match(pre, /whitespace-break-spaces break-all/);
+  assert.doesNotMatch(pre, /truncate|line-clamp|overflow-hidden|max-h-/);
+});
+
+test('without a project the panel says so, not that nothing needs confirming', () => {
+  const html = renderToStaticMarkup(createElement(WorkspaceCommandsPanel, { workspacePath: '' }));
+  assert.match(html, /先打开一个项目，才能看到它的命令。/);
+  assert.doesNotMatch(html, /还没有遇到|正在读取/);
+});
+
+// 「不执行」 gives way to 「允许执行」 in the same place: the second click of a double click must not press it.
+// What oneClickPerBurst does is in oneClick.ts; that the buttons are inside it can only be read in the source here.
+test('the buttons of a set of commands take one click per burst, and the focus has a place that is no button', () => {
+  const source = readFileSync(new URL('../packages/ui/src/components/WorkspaceCommandsPanel.tsx', import.meta.url), 'utf8');
+  assert.match(source, /<div\s+key=\{request\.id\}\s+role="group"[^>]*data-focus-place[^>]*\{\.\.\.oneClickPerBurst\}\s*>/);
+  assert.doesNotMatch(source, /autoFocus|type="submit"/);
 });
 
 test('invisible and direction-changing characters in a command are shown as escapes', () => {

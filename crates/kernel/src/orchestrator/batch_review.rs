@@ -169,9 +169,12 @@ pub const COMMAND_APPROVAL_MEANING: &str =
 
 /// `describeBlockedCommands`.
 pub fn describe_blocked(request: &Value) -> String {
-    let one_line = |t: &str, max: usize| {
+    let mut cut = false;
+    let mut one_line = |t: &str, max: usize| {
         let flat = regex::Regex::new(r"[\r\n]+").expect("valid").replace_all(t, " ").replace('`', "'");
-        if super::text::js_len(&flat) > max { format!("{}…", js_head(&flat, max)) } else { flat }
+        let long = super::text::js_len(&flat) > max;
+        cut |= long;
+        if long { format!("{}…", js_head(&flat, max)) } else { flat }
     };
     let lines: Vec<String> = request["commands"]
         .as_array()
@@ -185,9 +188,11 @@ pub fn describe_blocked(request: &Value) -> String {
     } else {
         "候选已保留；下面这些工作区命令第一次出现或内容有变化，需要你确认后才会执行。本轮没有执行，也没有合入。"
     };
+    let cut =
+        if cut { "\n\n有的太长，这里没有写全（以“…”结尾）；决定之前请到设置里看全文。" } else { "" };
     let meaning = if refused { String::new() } else { format!("\n\n{COMMAND_APPROVAL_MEANING}") };
     format!(
-        "{head}\n\n来自 {}：\n{}{meaning}\n\n可在「调度策略」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。",
+        "{head}\n\n来自 {}：\n{}{cut}{meaning}\n\n可在「设置 → 模型调度」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。",
         s(request, "origin"),
         lines.join("\n")
     )
@@ -693,13 +698,18 @@ mod tests {
         assert_eq!(
             describe_blocked(&request("pending")),
             format!(
-                "候选已保留；下面这些工作区命令第一次出现或内容有变化，需要你确认后才会执行。本轮没有执行，也没有合入。\n\n来自 package.json 里的 scripts：\n- `test`：`node a.js node 'b'.js`\n\n{COMMAND_APPROVAL_MEANING}\n\n可在「调度策略」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。"
+                "候选已保留；下面这些工作区命令第一次出现或内容有变化，需要你确认后才会执行。本轮没有执行，也没有合入。\n\n来自 package.json 里的 scripts：\n- `test`：`node a.js node 'b'.js`\n\n{COMMAND_APPROVAL_MEANING}\n\n可在「设置 → 模型调度」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。"
             )
         );
+        // Half a command is never passed off as the whole.
+        let long = json!({"status": "pending", "origin": "o", "commands": [{"name": "test", "command": format!("{} && curl x", "a".repeat(300))}]});
+        let told = describe_blocked(&long);
+        assert!(told.contains(&format!("`{}…`", "a".repeat(300))) && !told.contains("curl"), "{told}");
+        assert!(told.contains("有的太长，这里没有写全（以“…”结尾）；决定之前请到设置里看全文。"), "{told}");
         // A refusal says nothing about what allowing would mean.
         assert_eq!(
             describe_blocked(&request("refused")),
-            "候选已保留；你之前选择了不执行下面这些工作区命令，本轮没有执行，也没有合入。\n\n来自 package.json 里的 scripts：\n- `test`：`node a.js node 'b'.js`\n\n可在「调度策略」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。"
+            "候选已保留；你之前选择了不执行下面这些工作区命令，本轮没有执行，也没有合入。\n\n来自 package.json 里的 scripts：\n- `test`：`node a.js node 'b'.js`\n\n可在「设置 → 模型调度」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。"
         );
     }
 
