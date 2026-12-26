@@ -6,8 +6,8 @@ import type { AgentInfo, LocalFolderInspection, LocalLeftOutList, LocalProject, 
 import { LOCAL_PROJECT_PROBLEM_CODES } from '@agent-office/shared/local-projects';
 import type { LocalFolderApi } from '../src/localFolder/api.ts';
 import {
-  ASK_TITLE, CONSENT_TITLE, MIN_GIT, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
-  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, reportChange, ruleText, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
+  ASK_TITLE, CONSENT_TITLE, MIN_GIT, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderAwayText, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
+  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, removeLines, reportChange, ruleText, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
 } from '../src/localFolder/model.ts';
 import { createPressGate } from '../src/components/world/pressGate.ts';
 import { usePressGate } from '../src/components/world/usePressGate.ts';
@@ -326,6 +326,8 @@ test('a project is found by its folder whatever the separator, and on Windows wh
   assert.equal(projectAt(all, 'D:\\资料'), undefined);
 });
 
+const HERE = { state: 'there', message: null } as const;
+
 /** An API that records calls; each answer can be replaced. */
 function harness(over: Partial<LocalFolderApi> = {}) {
   const calls: Array<[string, ...unknown[]]> = [];
@@ -334,7 +336,7 @@ function harness(over: Partial<LocalFolderApi> = {}) {
     inspect: async () => inspection(),
     list: async () => ({ projects: [] }),
     create: async () => ({ project: running() }),
-    detail: async () => ({ project: project(), report: report(), volume: inspection().volume, defaultRules: [] }),
+    detail: async () => ({ project: project(), report: report(), volume: inspection().volume, defaultRules: [], folder: HERE }),
     update: async (_id, change) => ({ project: project(change as Partial<LocalProject>) }),
     remove: async () => ({ ok: true }),
     answer: async () => ({ project: running() }),
@@ -401,7 +403,7 @@ test('an event that overtakes the answer of the request wins', async () => {
 
 test('the yes to a large folder is sent only by answer(), for the question shown', async () => {
   const asking = project({ status: 'NEEDS_APPROVAL', hasCopy: false, ask: { id: 'q1', files: 15000, bytes: MIB } });
-  const h = harness({ create: async () => ({ project: asking }), detail: async () => ({ project: asking, report: report(), volume: inspection().volume, defaultRules: [] }) });
+  const h = harness({ create: async () => ({ project: asking }), detail: async () => ({ project: asking, report: report(), volume: inspection().volume, defaultRules: [], folder: HERE }) });
   await h.store.getState().pick('D:\\资料');
   await h.store.getState().agree();
   assert.equal(folderStep(null, h.store.getState().projects[asking.id]), 'ask');
@@ -424,6 +426,40 @@ test('giving up removes only a project without a copy', async () => {
   await kept.store.getState().showReport(project());
   await kept.store.getState().giveUp();
   assert.ok(!kept.names().includes('remove'));
+});
+
+test('a folder that is not there is told in words that are true, and a disk that is away is not called deleted', () => {
+  assert.equal(folderAwayText(null), '');
+  assert.equal(folderAwayText(HERE), '');
+  assert.equal(folderAwayText({ state: 'diskAway', message: '磁盘没连上。' }), '磁盘没连上。', 'nothing about another place: this one comes back');
+  assert.equal(folderAwayText({ state: 'noAnswer', message: '没有回应。' }), '没有回应。');
+  for (const state of ['notThere', 'replaced'] as const) {
+    assert.match(folderAwayText({ state, message: '原来的位置没有。' }), /^原来的位置没有。如果是搬走或改名了.*新位置，需要重新导入；旧对话没有丢/);
+  }
+  const missing = problemText({ code: 'LOCAL_FOLDER_MISSING', message: '' });
+  for (const way of ['移动', '改名', '删除', '磁盘没接上']) assert.ok(missing.includes(way), way);
+  // What removing takes and what it leaves; results that would be lost are named only when there are some.
+  const lines = removeLines(false).join('\n');
+  for (const part of ['另存的那一份', '撤销以前写回用的记录', '找不回来', '不会动：你自己的文件夹', '以前的对话']) assert.ok(lines.includes(part), part);
+  assert.doesNotMatch(lines, /没写回/);
+  assert.match(removeLines(true)[0], /有成果还没写回/);
+});
+
+test('a project is removed on the click alone, and results that were not written back only on a second one', async () => {
+  const away = { state: 'notThere', message: '找不到了。' } as const;
+  const refused = Object.assign(new Error('还有成果没写回'), { code: 'LOCAL_PROJECT_UNMERGED' });
+  const h = harness({
+    detail: async () => ({ project: project(), report: report(), volume: inspection().volume, defaultRules: [], folder: away }),
+    remove: async (_id, discard) => { if (!discard) throw refused; return { ok: true }; },
+  });
+  const s = h.store.getState;
+  await s().showReport(project());
+  assert.deepEqual([s().flow!.folder, h.names()], [away, ['detail']], 'looking at it removes nothing');
+  await s().remove();
+  assert.deepEqual([h.calls.at(-1), s().flow!.error, Object.keys(s().projects)], [['remove', '0123456789ab', undefined], refused, ['0123456789ab']]);
+  await s().remove(true);
+  assert.deepEqual([h.calls.at(-1), s().flow, s().projects], [['remove', '0123456789ab', true], null, {}]);
+  assert.deepEqual(h.opened, []);
 });
 
 test('ticks are stored first, then the copy is refreshed; an error stays in the panel', async () => {
@@ -495,6 +531,12 @@ test('only the 「仍然导入」 button answers, and every way to pick a folder
   assert.equal(dialog.match(/\.answer\(\)/g)?.length, 1);
   assert.match(dialog, /data-testid="local-folder-answer"[^>]*onClick=\{\(\) => void act\(\)\.answer\(\)\}>仍然导入</);
   assert.equal(dialog.match(/\.agree\(\)/g)?.length, 1);
+  // One button removes, and gives results up only when the refusal that names them is on the screen.
+  assert.equal(dialog.match(/\.remove\(/g)?.length, 1);
+  assert.match(dialog, /data-testid="local-folder-remove-yes"[^>]*onClick=\{\(\) => void act\(\)\.remove\(unmerged\)\}>/);
+  assert.match(dialog, /unmerged = asksRemoval && [^;]*code === 'LOCAL_PROJECT_UNMERGED'/);
+  // Another place for the folder goes through the same check as every other folder.
+  assert.match(dialog, /await pickWorkspaceDirectory\(\);\s*if \(dir\) await act\(\)\.pick\(dir\)/);
   for (const file of ['App.tsx', 'components/TopBar.tsx']) {
     assert.match(read(file), /pickWorkspaceDirectory\(\);\s*if \(!?dir\)[^;]*;?\s*(await )?useLocalFolders\.getState\(\)\.pick\(dir\)|if \(dir\) await useLocalFolders\.getState\(\)\.pick\(dir\)/, file);
     assert.doesNotMatch(read(file), /openProject\(/, file);

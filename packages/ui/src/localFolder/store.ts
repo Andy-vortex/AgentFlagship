@@ -16,6 +16,8 @@ export interface FolderFlow {
   volume: LocalProjectVolume | null;
   /** The kernel's own ignore list, read together with the report. */
   defaultRules: LocalProjectDetail['defaultRules'];
+  /** Where the folder itself is, read together with the report. */
+  folder: LocalProjectDetail['folder'] | null;
   /** A request is under way. */
   busy: boolean;
   error: unknown;
@@ -43,6 +45,11 @@ export interface LocalFolderState {
   cancel(): Promise<void>;
   /** The user does not want the folder after all: removes the record (there is no copy yet) and closes. */
   giveUp(): Promise<void>;
+  /**
+   * The user's yes to removing a project with everything the app keeps of it; the folder stays as it is.
+   * `discardUnmerged` only after the user was told which results would be lost.
+   */
+  remove(discardUnmerged?: boolean): Promise<void>;
   /** Drops the open question of a project that already has a copy. */
   keepOld(): Promise<void>;
   open(): Promise<void>;
@@ -96,7 +103,7 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       const before = count(id);
       const detail = await api.detail(id);
       if (count(id) === before) put(detail.project);
-      if (get().flow?.projectId === id) patch({ report: detail.report, volume: detail.volume, defaultRules: detail.defaultRules });
+      if (get().flow?.projectId === id) patch({ report: detail.report, volume: detail.volume, defaultRules: detail.defaultRules, folder: detail.folder ?? null });
     };
     const inspect = async (path: string) => {
       const inspection = await api.inspect(path);
@@ -119,7 +126,7 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       }
     };
     const fresh = (path: string): FolderFlow =>
-      ({ path, inspection: null, projectId: null, report: null, volume: null, defaultRules: [], busy: false, error: null });
+      ({ path, inspection: null, projectId: null, report: null, volume: null, defaultRules: [], folder: null, busy: false, error: null });
     const current = () => {
       const id = get().flow?.projectId;
       return id ? get().projects[id] : undefined;
@@ -210,6 +217,14 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
           drop(project.id);
         }
         set({ flow: null });
+      }),
+      remove: discardUnmerged => step(async () => {
+        const project = current();
+        if (!project) return;
+        await api.remove(project.id, discardUnmerged);
+        drop(project.id);
+        takeBack(project.id);
+        if (get().flow?.projectId === project.id) set({ flow: null });
       }),
       keepOld: () => step(async () => {
         const project = current();

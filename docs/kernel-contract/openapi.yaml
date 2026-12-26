@@ -7383,11 +7383,34 @@ components:
             required:
               - "rule"
               - "locked"
+        folder:
+          $ref: "#/components/schemas/LocalProjectFolder"
       required:
         - "project"
         - "report"
         - "volume"
         - "defaultRules"
+        - "folder"
+    LocalProjectFolder:
+      type: "object"
+      description: "Where the user's folder is, looked at when the detail is asked for. A folder that was moved, renamed or deleted cannot be told apart (notThere), and one on a disk that is not connected is diskAway."
+      properties:
+        state:
+          type: "string"
+          enum:
+            - "there"
+            - "diskAway"
+            - "notThere"
+            - "replaced"
+            - "unreadable"
+            - "noAnswer"
+        message:
+          anyOf:
+            - type: "null"
+            - type: "string"
+      required:
+        - "state"
+        - "message"
     LocalProjectProgress:
       type: "object"
       properties:

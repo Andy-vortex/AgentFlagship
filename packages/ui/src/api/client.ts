@@ -176,7 +176,7 @@ export const apiClient = {
     create: request => requestJson('/api/local-projects', { method: 'POST', body: JSON.stringify(request) }),
     detail: id => requestJson('/api/local-projects/' + encodeURIComponent(id)),
     update: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(request) }),
-    remove: id => requestJson('/api/local-projects/' + encodeURIComponent(id), { method: 'DELETE' }),
+    remove: (id, discardUnmerged) => requestJson('/api/local-projects/' + encodeURIComponent(id) + (discardUnmerged ? '?discardUnmerged=true' : ''), { method: 'DELETE' }),
     answer: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/answer', { method: 'POST', body: JSON.stringify(request) }),
     cancel: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
     refresh: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/refresh', { method: 'POST' }),

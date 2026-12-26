@@ -32,12 +32,12 @@ use crate::orchestrator::runs;
 use crate::server::Shared;
 use crate::{db::Db, logging, util};
 
-const JOURNAL: &str = "journal";
+pub(super) const JOURNAL: &str = "journal";
 pub(super) const HISTORY: &str = "history";
-const REPLACED: &str = "replaced";
+pub(super) const REPLACED: &str = "replaced";
 /// Undone at most this many write-backs back, or this long ago (ruling D9).
 const KEPT: usize = 20;
-const KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+pub(super) const KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const LISTED: usize = 500;
 pub(super) const WRITE: &str = "wb-";
 pub(super) const UNDO: &str = "un-";

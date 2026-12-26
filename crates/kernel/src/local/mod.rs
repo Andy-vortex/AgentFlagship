@@ -4,6 +4,8 @@
 //! Git commands run in, the `/api/local-projects` routes and the jobs behind them. The orchestrator
 //! reaches it through `work`.
 
+mod away;
+pub mod cleanup;
 pub mod drift;
 mod files;
 pub mod jobs;
@@ -18,6 +20,7 @@ pub mod routes;
 mod rules;
 pub mod scan;
 pub mod settle;
+mod tidy;
 pub mod undo;
 mod view;
 pub mod volume;

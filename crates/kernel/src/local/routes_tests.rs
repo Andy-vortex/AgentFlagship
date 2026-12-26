@@ -548,6 +548,34 @@ async fn deleting_removes_only_the_copy() {
     }
 }
 
+// Stopped after some or all of the files are gone and before the row is: as the start finds it.
+#[tokio::test]
+async fn a_deletion_that_does_not_come_to_its_end_is_told_by_the_project() {
+    let mut w = world("delete-stopped").await;
+    let user = util::test_dir("local-routes-delete-stopped");
+    put(&user, "a.txt", b"a");
+    let project = w.import(&user, json!({})).await;
+    let before = snapshot(&user);
+    let sql = |w: &World, sql: &'static str| {
+        let state = w.state.clone();
+        async move { state.db.call(move |conn| Ok(conn.execute_batch(sql)?)).await.map_err(|e| e.message).unwrap() }
+    };
+    // It cannot be written down: then nothing is deleted.
+    sql(&w, "CREATE TRIGGER no_word BEFORE UPDATE ON local_projects BEGIN SELECT RAISE(ABORT, 'no'); END").await;
+    assert!(w.send("DELETE", &url(&project, ""), Value::Null).await.0 >= 400);
+    assert!(w.project_dir(&project).join("mirror/a.txt").exists());
+    sql(&w, "DROP TRIGGER no_word; CREATE TRIGGER no_end BEFORE DELETE ON local_projects BEGIN SELECT RAISE(ABORT, 'no'); END").await;
+    assert!(w.send("DELETE", &url(&project, ""), Value::Null).await.0 >= 400);
+    assert!(!w.project_dir(&project).exists());
+    let (_, detail) = w.send("GET", &url(&project, ""), Value::Null).await;
+    let told = (detail["project"]["status"].as_str(), detail["project"]["problem"]["code"].as_str());
+    assert_eq!(told, (Some("FAILED"), Some("LOCAL_PROJECT_DELETE_FAILED")));
+    // And the user can end it.
+    sql(&w, "DROP TRIGGER no_end").await;
+    assert_eq!(w.send("DELETE", &url(&project, ""), Value::Null).await, (200, json!({ "ok": true })));
+    assert_eq!(snapshot(&user), before);
+}
+
 // R8
 #[tokio::test]
 async fn every_route_needs_the_session_token() {
@@ -675,6 +703,17 @@ fn only_files_rs_and_the_mirror_write() {
     {
         assert_eq!(text.matches(word).count(), times, "{word}");
     }
+    // The cleanup renames and deletes a whole copy in one place each, and packing one only runs git.
+    let text = &files.iter().find(|(r, _)| r == "local/cleanup.rs").unwrap().1;
+    for (word, times) in [("fs::write", 0), ("fs::rename(&base, &going)", 1), ("fs::rename", 1), ("fs::remove", 1), ("create_dir", 0)] {
+        assert_eq!(text.matches(word).count(), times, "{word}");
+    }
+    for rel in ["local/tidy.rs", "local/away.rs"] {
+        let text = &files.iter().find(|(r, _)| r == rel).unwrap().1;
+        for word in WRITES {
+            assert!(!text.contains(word), "{rel} contains {word}");
+        }
+    }
     let text = &files.iter().find(|(r, _)| r == "local/files.rs").unwrap().1;
     for (word, times) in [("fs::write", 1), ("fs::rename", 1), ("fs::remove_dir_all(&base)", 1), ("remove_", 3), ("create", 0)] {
         assert_eq!(text.matches(word).count(), times, "{word}");
@@ -721,6 +760,8 @@ async fn one_operation_at_a_time_and_an_interrupted_import_can_be_repeated() {
     let gone = w.settled(&row.id).await;
     assert_eq!((gone["status"].as_str(), gone["problem"]["code"].as_str()), (Some("READY"), Some("LOCAL_FOLDER_MISSING")));
     assert!(w.project_dir(&project).join("mirror/a.txt").exists());
+    let whereabouts = async |w: &World| w.send("GET", &url(&project, ""), Value::Null).await.1["folder"]["state"].clone();
+    assert_eq!(whereabouts(&w).await, "notThere");
     // Another folder put in its place through a link is not the folder the user agreed to.
     let other = util::test_dir("local-routes-busy-other");
     put(&other, "foreign.txt", b"x");
@@ -728,6 +769,7 @@ async fn one_operation_at_a_time_and_an_interrupted_import_can_be_repeated() {
     assert_eq!(w.send("POST", &url(&project, "/refresh"), Value::Null).await.0, 202);
     assert_eq!(w.settled(&row.id).await["problem"]["code"], "LOCAL_FOLDER_MISSING");
     assert!(!w.project_dir(&project).join("mirror/foreign.txt").exists());
+    assert_eq!(whereabouts(&w).await, "replaced");
     fs::remove_dir(&*user).or_else(|_| fs::remove_file(&*user)).unwrap();
     let _ = fs::remove_file(user.parent().unwrap().join(format!("{}-a.txt", row.id)));
 }

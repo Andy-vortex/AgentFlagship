@@ -269,7 +269,7 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
     let synced = match taken {
         Ok(Ok(turn)) => Hold { project: project.clone(), turn: Arc::new(turn) }.sync(state).await.map(|_| ()),
         Ok(Err(why)) => Err(why),
-        Err(_) => Err("这个文件夹正在导入、刷新或派工。".into()),
+        Err(_) => Err("这个文件夹正在导入、刷新或派工，或者程序正在整理保存的那一份。".into()),
     };
     let note = synced.err().map(|why| {
         let at = project.last_sync_at.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());

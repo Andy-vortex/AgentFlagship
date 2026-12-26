@@ -178,6 +178,18 @@ export interface LocalProjectsResponse {
   projects: LocalProject[];
 }
 
+/** Where the user's folder is, looked at when the detail is asked for. */
+export interface LocalProjectFolder {
+  /**
+   * `there`: it can be read. `diskAway`: its drive, disk or network place is not connected. `notThere`: nothing
+   * is at its place; moved, renamed or deleted cannot be told apart. `replaced`: a link or a file stands there.
+   * `unreadable`: no permission to look. `noAnswer`: the disk did not answer in time.
+   */
+  state: 'there' | 'diskAway' | 'notThere' | 'replaced' | 'unreadable' | 'noAnswer';
+  /** For the user; `null` when it is there. */
+  message: string | null;
+}
+
 export interface LocalProjectDetail {
   project: LocalProject;
   /** The last scan; `null` before the first and, for a project without a copy, after a restart. */
@@ -185,6 +197,7 @@ export interface LocalProjectDetail {
   volume: LocalProjectVolume;
   /** The default ignore list; `locked` rules cannot be switched off. */
   defaultRules: Array<{ rule: string; locked: boolean }>;
+  folder: LocalProjectFolder;
 }
 
 export interface InspectLocalFolderRequest {

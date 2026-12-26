@@ -436,7 +436,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         project = lambda **over: {**base, **over}
         first = lambda **over: project(hasCopy=False, lastSyncAt=None, **over)
         trouble = lambda code, message='': dict(code=code, message=message)
-        # name: (step, inspection, project, report, volume)
+        gone = dict(state='notThere', message='原来的位置找不到这个文件夹了：可能被移动、改名或删除，也可能是它所在的磁盘没挂上，或者换了盘符。')
+        unplugged = dict(state='diskAway', message='文件夹所在的磁盘或网络位置（E:）现在没连上：可能没插好、没挂上，或者换了盘符。文件夹不一定有问题，接好后再重新读取就行。')
+        # name: (step, inspection, project, report, volume[, folder])
         states = {
             'no-git': ('noGit', dict(gitAvailable=False, gitVersion=None), None, None, None),
             'old-git': ('noGit', dict(gitAvailable=False, gitVersion='2.17.1'), None, None, None),
@@ -457,12 +459,16 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             'report-full': ('report', {}, project(include=['网站旧版/keys.pem'], ignore=['/历年照片/']), full, None),
             'report-many': ('report', {}, project(), many, None),
             'report-stale': ('report', {}, project(problem=trouble('LOCAL_FOLDER_UNREADABLE')), full, {**volume, 'writeBack': 'no', 'fileSystem': 'exFAT'}),
+            'report-gone': ('report', {}, project(problem=trouble('LOCAL_FOLDER_MISSING')), plain, None, gone),
+            'report-unplugged': ('report', {}, project(), plain, None, unplugged),
+            'report-half-deleted': ('report', {}, project(status='FAILED', problem=trouble('LOCAL_PROJECT_DELETE_FAILED')), None, None),
             'offline': ('checking', None, None, None, None),
         }
         now = {}
 
         def answer(route):
-            step_, inspection, shown, shown_report, disk = now['state']
+            step_, inspection, shown, shown_report, disk = now['state'][:5]
+            folder = now['state'][5] if len(now['state']) > 5 else dict(state='there', message=None)
             if route.request.url.endswith('/inspect'):
                 if inspection is None:
                     return route.abort()
@@ -470,7 +476,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 return route.fulfill(json={**look, **inspection, 'project': shown if shown and not shown['hasCopy'] else None})
             if route.request.url.endswith('/api/local-projects') and route.request.method == 'POST':
                 return route.fulfill(status=202, json=dict(project=shown))
-            return route.fulfill(json=dict(project=shown, report=shown_report, volume=disk or volume, defaultRules=skipped))
+            return route.fulfill(json=dict(project=shown, report=shown_report, volume=disk or volume, defaultRules=skipped, folder=folder))
 
         page.route(re.compile(r'/api/local-projects(/inspect|/0123456789ab)?$'), answer)
         LUMA = """el => {
@@ -529,6 +535,22 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                         expect(body).not_to_contain_text('一般能写回')
                     if name == 'report-clean':
                         page.get_by_test_id('local-skipped-names').locator('summary').click()
+                    if name in ('report-gone', 'report-unplugged'):
+                        expect(page.get_by_test_id('local-folder-away')).to_contain_text(state[5]['message'])
+                        expect(page.get_by_test_id('local-folder-away').locator('svg')).to_have_count(1)
+                        expect(page.get_by_test_id('local-folder-elsewhere')).to_be_visible()
+                        expect(page.get_by_test_id('local-folder-refresh')).to_be_enabled()
+                    if name == 'report-unplugged':
+                        expect(body).not_to_contain_text('删除')
+                    if name.startswith('report-') and name not in ('report-clean', 'report-full', 'report-many', 'report-stale'):
+                        # Looked at before the yes, and left without one.
+                        page.get_by_test_id('local-folder-remove').click()
+                        expect(dialog.locator('h2')).to_have_text('移除这个项目？')
+                        expect(dialog.locator('h2')).to_be_focused()
+                        expect(page.get_by_test_id('local-folder-remove-lines')).to_contain_text('不会动：你自己的文件夹')
+                        page.screenshot(path=out / f'state-{name}-remove-{theme}-{width}.png')
+                        page.get_by_test_id('local-folder-keep').click()
+                        expect(page.get_by_test_id('local-folder-remove')).to_be_visible()
                     if name == 'too-large':
                         box('历年照片/').check()
                     if name == 'report-full':
@@ -707,6 +729,32 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             assert len({text for text, _ in seen.values()}) == 3 == len({icon for _, icon in seen.values()}), f'{length} characters: outcomes look the same: {seen}'
             sockets[-1].send(json.dumps(dict(type='LOCAL_PROJECT_UPDATED', id=base['id'], project=None)))
             expect(pill).to_have_count(0)
+        # A project whose folder is gone is removed by a yes; results not written back take a second one, after they were named.
+        now['state'] = (*states['report-gone'][:2], {**states['report-gone'][2], 'id': real['id'], 'path': real['path']}, *states['report-gone'][3:])
+        removals = []
+
+        def removal(route):
+            if route.request.method != 'DELETE':
+                return answer(route)
+            removals.append(route.request.url.split(real['id'])[1])
+            if len(removals) == 1:
+                return route.fulfill(status=409, json=dict(code='LOCAL_PROJECT_UNMERGED', error='还没写回的成果：改说明'))
+            return route.fulfill(json=dict(ok=True))
+        page.route(re.compile('/api/local-projects/' + real['id']), removal)
+        page.get_by_test_id('project-overview').click()
+        overview.get_by_test_id('project-card').filter(has_text=small.name).get_by_test_id('open-local-report').click()
+        step('report')
+        assert removals == []
+        page.get_by_test_id('local-folder-remove').click()
+        expect(page.get_by_test_id('local-folder-remove-yes')).to_have_text('移除')
+        page.get_by_test_id('local-folder-remove-yes').click()
+        expect(page.get_by_test_id('local-folder-error')).to_contain_text('改说明')
+        expect(page.get_by_test_id('local-folder-remove-yes')).to_have_text('不要没写回的成果，移除')
+        assert removals == [''], removals
+        page.get_by_test_id('local-folder-remove-yes').click()
+        expect(dialog).to_have_count(0)
+        assert removals == ['', '?discardUnmerged=true'], removals
+        print('PASS: a folder that is gone or unplugged is told as such; removing the project takes a yes of its own')
         assert not errors, errors
         print('PASS: title bar with names of 20 and 60 characters: a question, a failure and a success differ in words and icon')
         print(f'PASS: {len(states)} states of the panel in both themes at 1024 and 1440: no overflow, contrast, names, focus, Escape, no first, keys held down')

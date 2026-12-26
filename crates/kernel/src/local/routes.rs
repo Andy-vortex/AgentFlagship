@@ -21,7 +21,7 @@ use super::registry::{self, Consent, LocalProject, RegistryError, Status};
 use super::rules::Rules;
 use super::scan::UserApproval;
 use super::view::Problem;
-use super::{ProjectKind, files, settle, view, volume, work};
+use super::{ProjectKind, away, files, settle, view, volume, work};
 use crate::error::{ApiError, ApiResult};
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body, to_the_end};
 use crate::{logging, util, worktree};
@@ -250,11 +250,14 @@ async fn read(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiR
         tokio::task::spawn_blocking(move || (jobs::report(&worker.data_dir, &id), volume::look(&root, &worker.data_dir)))
             .await
             .map_err(|e| ApiError::internal(e.to_string()))?;
+    // Not in the same go: a disk that does not answer must not keep the report back.
+    let folder = away::look(&row.root_path).await;
     let content = report.as_ref().and_then(|r| r["totalBytes"].as_u64());
     let mut answer = body_of(&row);
     answer["report"] = report.unwrap_or(Value::Null);
     answer["volume"] = volume::json(&volume, content);
     answer["defaultRules"] = view::default_rules();
+    answer["folder"] = folder.json();
     Ok(json_response(StatusCode::OK, answer))
 }
 
@@ -359,6 +362,16 @@ async fn delete(state: Shared, id: String, discard: bool) -> ApiResult<Response>
     let (row, turn) = take(&state, &id, "DELETING").await?;
     ask(&row).await?;
     settle::before_deletion(&state, &row, discard).await?;
+    // Said before the first file goes: stopped half way, the project tells it after the next start as well.
+    let problem = Problem::new("LOCAL_PROJECT_DELETE_FAILED", "程序里保存的那一份没有删干净，请再删一次");
+    let (target, stored) = (id.clone(), problem.stored());
+    let row = state
+        .db
+        .call(move |conn| {
+            registry::set_status(conn, &target, Status::Failed, &stored)?;
+            registry::get(conn, &target)?.ok_or_else(not_found)
+        })
+        .await?;
     jobs::announce(&state, &row);
     let (data_dir, target, root) = (state.data_dir.clone(), id.clone(), row.root_path.clone());
     let removed = tokio::task::spawn_blocking(move || files::remove_copy(&data_dir, &target, &root))
@@ -367,17 +380,8 @@ async fn delete(state: Shared, id: String, discard: bool) -> ApiResult<Response>
     let target = id.clone();
     if let Err(e) = removed {
         logging::error("LOCAL", "删除内部副本失败", json!({ "project": id, "error": e.to_string() }));
-        let problem = Problem::new("LOCAL_PROJECT_DELETE_FAILED", "程序里保存的那一份没有删干净，请再删一次");
-        let stored = problem.stored();
-        let failed = state
-            .db
-            .call(move |conn| {
-                registry::set_status(conn, &target, Status::Failed, &stored)?;
-                Ok(registry::get(conn, &target)?)
-            })
-            .await;
         drop(turn);
-        jobs::announce(&state, &failed.ok().flatten().unwrap_or(row));
+        jobs::announce(&state, &row);
         return Err(ApiError::conflict(problem.message, Some("LOCAL_PROJECT_DELETE_FAILED")));
     }
     state.db.call(move |conn| Ok(registry::remove(conn, &target)?)).await?;

@@ -1,7 +1,7 @@
 // Opening a folder that is not a Git repository: what each step shows, and the texts the user agrees
 // to. Pure; the state lives in store.ts, the panel in components/LocalFolderDialog.tsx.
 import type {
-  LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectReport, LocalProjectVolume, UpdateLocalProjectRequest,
+  LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectDetail, LocalProjectReport, LocalProjectVolume, UpdateLocalProjectRequest,
 } from '@agent-office/shared';
 
 const MIB = 1024 * 1024;
@@ -186,6 +186,28 @@ export function remainingText(project: LocalProject, now: number): string {
   return minutes <= 1 ? '不到 1 分钟就好' : `大约还要 ${countText(minutes)} 分钟`;
 }
 
+/** What to do when the folder has moved: another place is another project, and nothing of the old one is lost. */
+export const MOVED_TEXT = '如果是搬走或改名了，请打开新位置：那是一个新位置，需要重新导入；旧对话没有丢，还在原来的路径下。';
+
+/** The folder is not where it was, or nobody can tell: told in the words that came with it, and what can be done. '' when it is there. */
+export function folderAwayText(folder: LocalProjectDetail['folder'] | null): string {
+  if (!folder || folder.state === 'there') return '';
+  return (folder.message ?? '') + (folder.state === 'notThere' || folder.state === 'replaced' ? MOVED_TEXT : '');
+}
+
+export const FOLDER_BACK_TEXT = '上次读取时没有找到这个文件夹，现在它在了。重新读取一次就行。';
+
+export const REMOVE_TITLE = '移除这个项目？';
+
+/** What the user agrees to before a project is removed. */
+export function removeLines(unmerged: boolean): string[] {
+  return [
+    ...(unmerged ? ['有成果还没写回你的文件夹，继续移除，它们就没有了。'] : []),
+    '会删掉：本软件为这个项目另存的那一份，以及撤销以前写回用的记录。删掉后找不回来。',
+    '不会动：你自己的文件夹和里面的文件，以及以前的对话。',
+  ];
+}
+
 /** Why the last import, refresh or delete did not end well, in the panel's own words. */
 export function problemText(problem: NonNullable<LocalProject['problem']>): string {
   switch (problem.code) {
@@ -196,7 +218,7 @@ export function problemText(problem: NonNullable<LocalProject['problem']>): stri
     case 'LOCAL_PROJECT_CHANGED': return '你改了要导入的内容，需要重新读取一次。';
     case 'LOCAL_PROJECT_COPY_FAILED': return '文件没有另存成功。请再试一次；如果总是这样，重启本软件后再试。';
     case 'LOCAL_PROJECT_DELETE_FAILED': return '给成员用的那一份没有删干净。关掉可能正在用它的程序，再试一次。';
-    case 'LOCAL_FOLDER_MISSING': return '文件夹找不到了，可能被移动、改名或删除。如果是搬走了，请打开新位置：那是一个新位置，需要重新导入；旧对话没有丢，还在原来的路径下。';
+    case 'LOCAL_FOLDER_MISSING': return '文件夹找不到了：可能被移动、改名或删除，也可能是它所在的磁盘没接上。' + MOVED_TEXT;
     case 'LOCAL_FOLDER_IS_GIT': return '这个文件夹现在在一个 Git 仓库里，不再按普通文件夹读取。';
     case 'LOCAL_FOLDER_UNREADABLE': return '读不了这个文件夹，请检查权限。';
     default: return problem.message;
