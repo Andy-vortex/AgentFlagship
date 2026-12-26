@@ -3,9 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(not(unix))]
-use crate::local::journal::OpStatus;
-use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, Phase, blob_id_file, is_absent, sync_dir};
+use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, OpStatus, Phase, blob_id_file, is_absent, sync_dir, sync_file};
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
 
@@ -135,12 +133,20 @@ pub(super) fn apply_exec_bit(orig_mode: u32, target_mode: u32) -> u32 {
     if target_mode == MODE_EXEC { orig_mode | 0o111 } else { orig_mode & !0o111 }
 }
 
-pub(super) fn stage_file(src_img: &Path, dst: &Path, orig_mode: Option<u32>, target_mode: u32) -> Result<(), WritebackError> {
+/// With `modes_optional` a volume that refuses to set permissions is no failure: those without hard
+/// links often have none of their own.
+pub(super) fn stage_file(
+    src_img: &Path,
+    dst: &Path,
+    orig_mode: Option<u32>,
+    target_mode: u32,
+    modes_optional: bool,
+) -> Result<(), WritebackError> {
     let mut src = File::open(src_img).map_err(|e| io_err("open staged source image", e))?;
     let mut out = OpenOptions::new().write(true).create_new(true).open(dst).map_err(|e| io_err("create staged file", e))?;
     let res = (|| -> io::Result<()> {
         io::copy(&mut src, &mut out)?;
-        out.sync_all()?;
+        sync_file(&out)?;
         Ok(())
     })();
     if let Err(e) = res {
@@ -164,11 +170,14 @@ pub(super) fn stage_file(src_img: &Path, dst: &Path, orig_mode: Option<u32>, tar
                 }
             }
         };
-        fs::set_permissions(dst, fs::Permissions::from_mode(mode)).map_err(|e| io_err("set staged perms", e))?;
+        match fs::set_permissions(dst, fs::Permissions::from_mode(mode)) {
+            Err(e) if !modes_optional => return Err(io_err("set staged perms", e)),
+            _ => {}
+        }
     }
     #[cfg(not(unix))]
     {
-        let _ = (orig_mode, target_mode);
+        let _ = (orig_mode, target_mode, modes_optional);
     }
     Ok(())
 }
@@ -424,9 +433,8 @@ pub(super) fn collect_residual_temp_ops(journal: &Journal, not_restored: &mut Ve
     for op in &journal.ops {
         let target = join_rel(&journal.root, &op.path);
         let parent = target.parent().unwrap_or(&journal.root);
-        let has_residual = fs::symlink_metadata(parent.join(&op.tmp)).is_ok()
-            || fs::symlink_metadata(parent.join(&op.rtmp)).is_ok()
-            || fs::symlink_metadata(parent.join(&op.old)).is_ok();
+        let ours = |name: &String| !super::guard::is_apart(op, name) && fs::symlink_metadata(parent.join(name)).is_ok();
+        let has_residual = ours(&op.tmp) || ours(&op.rtmp) || ours(&op.old);
         if has_residual && !not_restored.contains(&op.path) {
             not_restored.push(op.path.clone());
         }
@@ -435,6 +443,17 @@ pub(super) fn collect_residual_temp_ops(journal: &Journal, not_restored: &mut Ve
 
 pub(super) fn is_initial_phase(phase: Phase) -> bool {
     matches!(phase, Phase::M0 | Phase::D0 | Phase::A0 | Phase::C0)
+}
+
+/// The journal has it that the op has not begun.
+pub(super) fn is_ahead(op: &JournalOp) -> bool {
+    op.status == OpStatus::Pending && is_initial_phase(op.phase)
+}
+
+/// The write-back may have touched the op number `k`. One that the journal has as not begun can be a
+/// deletion or a change of the mode that is done, if every op before it was begun.
+pub(super) fn is_begun(ops: &[JournalOp], k: usize) -> bool {
+    !is_ahead(&ops[k]) || (matches!(ops[k].kind, OpKind::Delete | OpKind::Chmod) && !ops[..k].iter().any(is_ahead))
 }
 
 /// Find the deepest existing ancestor directory for `rel` under `root` ("" for `root` itself).
@@ -451,7 +470,12 @@ pub(super) fn nearest_existing_parent_rel(root: &Path, rel: &str) -> String {
 pub(super) fn prune_empty_dirs(root: &Path, dirs: &[String]) {
     let mut sorted = dirs.to_vec();
     sorted.sort_by(|a, b| dir_depth(b).cmp(&dir_depth(a)).then_with(|| b.cmp(a)));
+    let Ok(real_root) = git_run::realpath(root) else { return };
     for d in sorted {
+        // Not behind a link, and not the link itself.
+        if check_parents_live(root, &real_root, &probe_rel(&d, "x")).is_err() {
+            continue;
+        }
         let p = join_rel(root, &d);
         let _ = fs::remove_dir(&p);
     }

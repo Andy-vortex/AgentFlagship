@@ -400,4 +400,5 @@ fn crash_injection_is_test_only() {
     assert!(w.hooks.before_place.is_none());
     assert!(w.hooks.fail_attempt.is_none());
     assert!(!w.hooks.no_hard_links);
+    assert!(w.hooks.rename == TestRename::Real && w.hooks.no_hard_links_for.is_none());
 }
