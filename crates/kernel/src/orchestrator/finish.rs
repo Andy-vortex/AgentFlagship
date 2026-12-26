@@ -14,6 +14,7 @@ use super::batch_review::{Outcome, review_candidate};
 use super::delivery::{self, Reason};
 use super::managed::{Run, RunRef, emit, get_thread, persist_logged, update_thread};
 use super::stopping;
+use super::take_back::CARD_BEFORE;
 use super::text::js_head;
 use crate::error::ApiResult;
 use crate::server::Shared;
@@ -171,6 +172,9 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     set_finalizing(state, &run.run_id, true);
     if run.may_go_back() {
         return never_began(state, &mut run).await;
+    }
+    if run.evidence.contains_key(CARD_BEFORE) {
+        run.evidence.insert(CARD_BEFORE.into(), Value::Null);
     }
     let candidate = run.integration.clone();
     let sha = match &candidate {

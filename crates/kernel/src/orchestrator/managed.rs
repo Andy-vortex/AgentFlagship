@@ -111,9 +111,12 @@ pub struct Run {
 }
 
 impl Run {
-    /// Whether its approval is not used up: it came from a card, and no member has been started (`take_back`).
+    /// Whether its approval is not used up: it came from a card, and no member has been started (`take_back`). A user
+    /// who ended one of its tasks has decided about the run: it did not fail to begin.
     pub fn may_go_back(&self) -> bool {
-        self.evidence.get(CARD_BEFORE).is_some_and(Value::is_object) && !launched(self.evidence.get("attempts").unwrap_or(&Value::Null))
+        self.stops.ended_tasks().is_empty()
+            && self.evidence.get(CARD_BEFORE).is_some_and(Value::is_object)
+            && !launched(self.evidence.get("attempts").unwrap_or(&Value::Null))
     }
 
     pub fn thread_of(&self, task: &str) -> Option<&str> {

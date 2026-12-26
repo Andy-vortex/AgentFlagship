@@ -12,7 +12,7 @@ use super::git_silence_tests::{commit, on_git};
 use super::local_run_tests::{Fixture, git, task};
 use super::managed::RunCtl;
 use super::take_back::{self, CARD_BEFORE, NOT_BEGUN};
-use super::{late, recovery, runs};
+use super::{control, late, recovery, runs};
 use crate::process::Spec;
 use crate::process::pretend::{End, Pretend, in_dir, pretend};
 use crate::repo;
@@ -407,6 +407,30 @@ async fn a_stop_of_the_run_that_never_began_does_not_reach_the_next_one() {
     // The next kernel looks for what the last one put down.
     late::at_start(&f.data, &f.state.db).await.unwrap();
     assert_ne!(f.run(RUN).await.unwrap()["cancelled"], true);
+    f.end().await;
+}
+
+// The user ends the only task before its member is free: that is their decision about the run, not a start that failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_the_user_ended_before_its_start_does_not_ask_again() {
+    let (f, _dir, _) = ready("take-back-ended").await;
+    f.approve("plan_a").await.unwrap();
+    let thread = f.run(RUN).await.unwrap()["threadIds"][0].as_str().unwrap().to_string();
+    control::intervene(&f.state, &thread, "abort", None).await.map_err(|e| e.message).unwrap();
+    let ctl = f.state.orchestrator.registry().run(RUN).unwrap().1;
+    let began = std::time::Instant::now();
+    while !ctl.feedback.load(Ordering::SeqCst) {
+        assert!(began.elapsed().as_secs() < 60, "the run does not end");
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    // Neither a click that comes late nor the next start of the program makes it a card that waits.
+    f.approve("plan_a").await.unwrap();
+    f.state.orchestrator.registry().remove(RUN);
+    f.state.db.call(runs::recover).await.unwrap();
+    f.approve("plan_a").await.unwrap();
+    let (plan, run) = (f.plan("plan_a").await, f.run(RUN).await.unwrap());
+    assert_eq!((&plan["status"], &run["blockReason"]), (&json!("APPROVED"), &json!("TASK_ENDED")), "{run}");
+    assert!(run[CARD_BEFORE].is_null(), "{run}");
     f.end().await;
 }
 

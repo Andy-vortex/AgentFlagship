@@ -15,6 +15,7 @@ use tokio::sync::OwnedMutexGuard;
 
 use super::managed::{approval_workspace, emit};
 use super::plans::{agents_updated, has_active_threads};
+use super::stopping::has_ended_task;
 use super::store::{self, MessagePatch};
 use super::{Overlay, runs};
 use crate::error::ApiResult;
@@ -99,6 +100,7 @@ pub fn launched(attempts: &Value) -> bool {
 /// stays ended.
 pub fn never_began(run: &Value) -> bool {
     !launched(&run["attempts"])
+        && !has_ended_task(run) // the user's own decision
         && (run[CARD_BEFORE].is_object() || run["cancelled"] != true)
         && ["PREPARING", "RUNNING", "REVIEWING", "INTERRUPTED", "BLOCKED"].contains(&text(run, "phase"))
 }

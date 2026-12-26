@@ -69,8 +69,7 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
 async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: &mut Option<Value>) -> Result<(), Refusal> {
     let plan_id = req["planId"].as_str().unwrap_or_default().to_string();
     let message_id = req["messageId"].as_str().map(str::to_string);
-    let (sid, pid, mid) = (session_id.to_string(), plan_id.clone(), message_id.clone());
-    let clicked = state.db.call(move |conn| super::store::plan_card(conn, &sid, &pid, mid.as_deref())).await.map_err(|e| e.message)?;
+    // When another click before this one came to nothing, the card tells so, and this one was not given to that (`shown`).
     let _turn = take_back::alone(state, session_id, &plan_id).await;
     let (sid, pid, mid) = (session_id.to_string(), plan_id.clone(), message_id.clone());
     let (card, session, origin) = state
@@ -96,11 +95,6 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     }
     if plan["status"] != "PENDING" {
         return Err("此方案已取消或已被修订，不能执行。".into());
-    }
-    // While this click waited its turn, another one came to nothing. This one was not given to what the card tells now.
-    if plan[take_back::NOT_BEGUN] != clicked["planPayload"][take_back::NOT_BEGUN] {
-        let why = plan[take_back::NOT_BEGUN]["why"].as_str().unwrap_or_default();
-        return Err(format!("{why}另一次批准没能开始，方案回到了待批准，这一次也没有开始。请看过之后在方案卡片上重新批准。").into());
     }
     if plan["proposedTasks"].as_array().is_none_or(Vec::is_empty) {
         return Err("方案没有可执行任务，请在受阻卡片上点击“重新规划”。".into());
