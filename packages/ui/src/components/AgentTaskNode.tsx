@@ -2,7 +2,7 @@ import { replanFromRun } from './DeliveryBoard';
 import { tokenSourceLabel } from '../utils/flowEvents';
 import React from 'react';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
-import { AlertTriangle, FileDiff, Loader2, Pause, RotateCcw, ShieldAlert, Terminal } from 'lucide-react';
+import { AlertTriangle, FileDiff, Loader2, RotateCcw, ShieldAlert, Terminal } from 'lucide-react';
 import type { ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
@@ -22,7 +22,8 @@ import {
 } from '../utils/modelQuota';
 import { useMemberDisplayName } from '../world/hooks';
 import { flowThreadStatusLabel } from './uiNames';
-import { isAtWork, isPaused, shownStatus } from '../utils/shownStatus';
+import { shownStatus, stateNamed } from '../utils/shownStatus';
+import { HaltMark } from './HaltMark';
 
 export interface AgentTaskNodeData {
   thread: ThreadNode;
@@ -49,6 +50,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const nodeHeight = getTaskNodeHeight(thread);
   const statusShortLabel = flowThreadStatusLabel(shownStatus(thread));
   const shown = shownStatus(thread);
+  const { atWork: isRunningActive, shape, remedy } = stateNamed(shown);
   const impacted = useOfficeStore(s=>s.impactFocus?.threads.includes(thread.id));
   const selectThread = useOfficeStore((s) => s.selectThread);
   const interveneThread = useOfficeStore((s) => s.interveneThread);
@@ -69,7 +71,6 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
     ptyBuffers,
   });
 
-  const isRunningActive = isAtWork(thread);
   const threadUsedTokens = thread.usedTokens;
   const usageTone = getUsageVisualTone(threadUsedTokens, isRunningActive);
   const usedTokensText = threadUsedTokens === undefined ? '暂无用量' : `${tokenSourceLabel(thread.tokenSource)} ${formatUsedTokensLabel(threadUsedTokens)}`;
@@ -94,13 +95,19 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
     ? exitView.color
     : ownColor;
 
+  const statusSign = shape ? (
+    <HaltMark shape={shape} className="w-2.5 h-2.5 shrink-0 text-ao-primary" />
+  ) : (
+    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: statusDotColor }} aria-hidden="true" />
+  );
+
   const exitTitleLines = exitView
     ? exitView.countdownText
       ? `${exitView.announcement}（${exitView.countdownText}）`
       : exitView.announcement
     : '';
 
-  const hoverTitle = `${memberDisplayName} · ${statusShortLabel} · ${thread.title}\n模型：${formatShortModelName(thread.modelId ?? quota.modelId)} · ${usedTokensText}${
+  const hoverTitle = `${memberDisplayName} · ${statusShortLabel}${remedy ? `，${remedy}` : ''} · ${thread.title}\n模型：${formatShortModelName(thread.modelId ?? quota.modelId)} · ${usedTokensText}${
     thread.promptTokens !== undefined
       ? ` (输入 ${formatTokenCount(thread.promptTokens)} / 输出 ${formatTokenCount(
           thread.completionTokens,
@@ -220,8 +227,8 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-ao-surface flex items-center justify-center border border-ao-hairline"
             aria-hidden="true"
           >
-            {isPaused(thread) ? (
-              <Pause className="w-2 h-2 text-ao-primary" />
+            {shape ? (
+              <HaltMark shape={shape} className="w-2 h-2 text-ao-primary" />
             ) : isRunningActive ? (
               <Loader2
                 className="w-2 h-2 animate-spin"
@@ -248,11 +255,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
               data-testid={`node-status-${thread.id}`}
               className="inline-flex items-center gap-1 shrink-0 text-ao-caption text-ao-secondary"
             >
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: statusDotColor }}
-                aria-hidden="true"
-              />
+              {statusSign}
               <span>{statusShortLabel}</span>
             </span>
           </div>

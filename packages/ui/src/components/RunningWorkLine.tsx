@@ -3,8 +3,9 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Network, Square, SquareTerminal } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { MOTION_BASE } from '../utils/motion';
-import { isAtWork, isPaused } from '../utils/shownStatus';
+import { isAtWork, isPartlyPaused, isPaused } from '../utils/shownStatus';
 import { isLiveThread, workLine } from '../utils/teamVoice';
+import { HaltMark } from './HaltMark';
 import { MemberAvatar } from './MemberAvatar';
 import { useTeam } from './useTeam';
 import { useMemberNames } from '../world/hooks';
@@ -37,10 +38,10 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   const line = workLine(latestThreads, plan, (id) => nameOf(id).name);
   const leaderName = leader?.displayName ?? '带队的成员';
 
-  const firstThread = live.find(isAtWork) ?? live.find(isPaused) ?? live[0] ?? latestThreads[0];
-  let content: { key: string; who?: string; text: string; sub?: string; tone: 'work' | 'paused' | 'wait' | 'off' } | null = null;
+  const firstThread = live.find(isPartlyPaused) ?? live.find(isAtWork) ?? live.find(isPaused) ?? live[0] ?? latestThreads[0];
+  let content: { key: string; who?: string; text: string; sub?: string; tone: 'work' | 'paused' | 'partly' | 'wait' | 'off' } | null = null;
   if (line) {
-    content = { key: 'work', who: firstThread?.agentId, text: line.who, sub: line.progress, tone: line.paused ? 'paused' : 'work' };
+    content = { key: 'work', who: firstThread?.agentId, text: line.who, sub: line.progress, tone: line.partly ? 'partly' : line.paused ? 'paused' : 'work' };
   } else if (session?.planStatus === 'EXECUTING') {
     // 会话还在执行，但这一轮没有人手上有事：只说这个，不猜带队的在干什么
     content = { key: 'wrap', text: '这一轮还没结束，眼下没有人在做具体的事', tone: 'work' };
@@ -76,7 +77,9 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
           style={{ ['--ao-dot-ring' as string]: 'var(--ao-bg-surface)' }}
         >
           {whoAgent ? (
-            <MemberAvatar agent={whoAgent} size="sm" tone={content.tone === 'work' ? 'working' : content.tone === 'paused' ? 'paused' : content.tone === 'wait' ? 'waiting' : 'idle'} />
+            <MemberAvatar agent={whoAgent} size="sm" tone={content.tone === 'work' ? 'working' : content.tone === 'paused' || content.tone === 'partly' ? content.tone : content.tone === 'wait' ? 'waiting' : 'idle'} />
+          ) : content.tone === 'paused' || content.tone === 'partly' ? (
+            <HaltMark shape={content.tone === 'paused' ? 'pause' : 'partly'} className="w-3 h-3 mx-1 shrink-0 text-ao-primary" />
           ) : (
             <span className={`w-2 h-2 mx-1.5 rounded-full shrink-0 ${content.tone === 'work' ? 'bg-ao-accent-dot ao-breathe' : content.tone === 'wait' ? 'bg-amber-500' : 'bg-ao-muted'}`} aria-hidden="true" />
           )}

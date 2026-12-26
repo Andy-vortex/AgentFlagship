@@ -7,6 +7,7 @@ import { checkSessionTitle, type RenameSurface } from '../store/sessionRename';
 import { MOTION_BASE } from '../utils/motion';
 import { formatWorkspaceSegments } from '../utils/format';
 import { headerAvatarSlice, headerLayout } from '../utils/headerLayout';
+import { stateOf } from '../utils/shownStatus';
 import { isLiveThread } from '../utils/teamVoice';
 import { composing } from './heldKeys.ts';
 import { MemberAvatar } from './MemberAvatar';
@@ -160,7 +161,7 @@ export const ConversationHeader: React.FC = () => {
   const { members, latestThreads } = useTeam();
   const wsStatus = useOfficeStore((s) => s.wsStatus);
   const present = members.filter((m) => m.presence.tone !== 'absent');
-  const busy = showInspectorLiveDot(latestThreads.some(isLiveThread), wsStatus);
+  const busy = showInspectorLiveDot(latestThreads.some((t) => isLiveThread(t) && !stateOf(t).shape), wsStatus);
   const segments = formatWorkspaceSegments(session?.workspacePath || '');
   const project = segments[segments.length - 1];
   const renaming = useOfficeStore((s) => s.renaming);

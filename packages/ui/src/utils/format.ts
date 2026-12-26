@@ -1,5 +1,5 @@
 import type { AgentStatus, PlanStatus } from '@agent-office/shared';
-import { ENDED_WORD, type ShownStatus } from './shownStatus.ts';
+import { stateNamed, type ShownStatus } from './shownStatus.ts';
 
 /** 信号灯色彩常量（严格遵循 Design Tokens） */
 export const SIGNAL_COLORS = {
@@ -15,30 +15,17 @@ export interface StatusMeta {
   isActive: boolean;
 }
 
+/** The colour of a thread's state; the grey of the signals is too dark for a word that is read on the dark theme. */
+const THREAD_COLOR: Record<ShownStatus, string> = {
+  PENDING: SIGNAL_COLORS.idle, DISPATCHING: SIGNAL_COLORS.thinking, RUNNING: SIGNAL_COLORS.running,
+  REVIEWING: SIGNAL_COLORS.thinking, REWORKING: SIGNAL_COLORS.error, DONE: SIGNAL_COLORS.running, FAILED: SIGNAL_COLORS.error,
+  PAUSED: 'var(--ao-text-secondary)', PARTLY: 'var(--ao-text-primary)', MAYBE_PARTLY: 'var(--ao-text-primary)', ENDED: 'var(--ao-text-secondary)',
+};
+
 /** 映射子线程状态至信号灯色与极简中文标签 */
 export function getThreadStatusMeta(status: ShownStatus): StatusMeta {
-  switch (status) {
-    case 'PAUSED':
-      // Read as text: the grey of the signals is too dark for that on the dark theme.
-      return { color: 'var(--ao-text-secondary)', label: '已暂停', isActive: true };
-    case 'RUNNING':
-      return { color: SIGNAL_COLORS.running, label: '执行中', isActive: true };
-    case 'DISPATCHING':
-      return { color: SIGNAL_COLORS.thinking, label: '派发中', isActive: true };
-    case 'REVIEWING':
-      return { color: SIGNAL_COLORS.thinking, label: '验收中', isActive: true };
-    case 'REWORKING':
-      return { color: SIGNAL_COLORS.error, label: '返工中', isActive: true };
-    case 'DONE':
-      return { color: SIGNAL_COLORS.running, label: '已落地', isActive: false };
-    case 'ENDED':
-      return { color: 'var(--ao-text-secondary)', label: ENDED_WORD, isActive: false };
-    case 'FAILED':
-      return { color: SIGNAL_COLORS.error, label: '已失败', isActive: false };
-    case 'PENDING':
-    default:
-      return { color: SIGNAL_COLORS.idle, label: '队列中', isActive: false };
-  }
+  const { list, atWork, shape } = stateNamed(status);
+  return { color: THREAD_COLOR[status], label: list, isActive: atWork || shape !== null };
 }
 
 /** 映射智能体状态至信号灯色与极简中文标签 */

@@ -276,6 +276,96 @@ test('the avatar in the left rail bears two bars for a paused member, and only f
   useOfficeStore.setState({ agents: [], sessions: [] });
 });
 
+// A part of it stands: nobody has to open its details to see that, nor to read what to do. One look at every place, on the real components.
+for (const [name, partlyPaused, word, stuck] of [
+  ['seen which', { pids: [12, 34], reason: '没放开' }, '部分停着', '有一部分还停着'], ['not seen which', { pids: [], reason: '没有回应' }, '可能部分停着', '可能有一部分还停着'],
+] as const) test(`every place says and draws that a part of a member stands (${name})`, async () => {
+  const { OfficeDirectoryView } = await load('/src/components/OfficeDirectoryView.tsx');
+  const { CommandPaletteModal } = await load('/src/components/CommandPaletteModal.tsx');
+  const { AgentTaskNode } = await load('/src/components/AgentTaskNode.tsx');
+  const { LeftRail } = await load('/src/components/LeftRail.tsx');
+  const { RunningWorkLine } = await load('/src/components/RunningWorkLine.tsx');
+  const { DispatchEvent, RunSummary } = await load('/src/components/ChatTimeline.tsx');
+  const { FallbackList, KeyboardList, StatusBadge } = await load('/src/office3d/ui/Lists.tsx');
+  const { deriveMembers } = await load('/src/office3d/logic/members.ts');
+  const { deskSignals } = await load('/src/utils/deskSignals.ts');
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const agent = { id: 'codex', name: 'codex', displayName: 'Codex CLI', kind: 'cli', installed: true, status: 'RUNNING', currentTaskTitle: '任务' };
+  const own = { ...thread, runId: 'r', partlyPaused };
+  const wrong = /在做|正在执行|执行中(?! \(0\))|正在工作|进行中|传输中|人在忙|已暂停/;
+  const signs = (el: PageElement) => el.querySelectorAll('svg').map((svg) => svg.getAttribute('class') ?? '').filter((c) => /lucide-(step-forward|pause|keyboard|loader)/.test(c));
+  const show = async (what: React.ReactElement) => {
+    useOfficeStore.setState({ activeSession: { ...session, planStatus: 'EXECUTING' }, sessions: [session], agents: [agent], threads: [own], skills: [], wsStatus: 'connected', leftRailExpanded: true });
+    app.render(what);
+    await settle();
+  };
+  const look = (el: PageElement, words: RegExp | string, where: string, sign = true) => {
+    const text = el.textContent;
+    assert.ok(typeof words === 'string' ? text.includes(words) : words.test(text), `${where}: ${text}`);
+    assert.doesNotMatch(text, wrong, where);
+    if (sign) assert.ok(signs(el).length > 0 && signs(el).every((c) => /step-forward/.test(c)), `${where}: ${signs(el)}`);
+  };
+  await inspector({ partlyPaused });
+  look(document.body, word, 'the details', false);
+  look(tid('member-partly-paused'), stuck, 'their note');
+  look(tid('terminal-live-status'), `${stuck}，输出可能不全`, 'the title of the terminal', false);
+  assert.ok(!tid('terminal-live-status').querySelectorAll('span').some((el) => /animate-pulse|emerald/.test(el.getAttribute('class') ?? '')));
+  await show(h(OfficeDirectoryView, { key: opened++ }));
+  look(tid('directory-thread-row-t1'), word, 'the list of tasks', false);
+  look(tid('directory-agent-card-codex'), `${word}：任务（点「再恢复一次」）`, 'the card of the roster');
+  look(tid('directory-agent-status-codex'), word, 'the state on it');
+  await user.mouse(tid('directory-roster-filter-busy'));
+  assert.equal(find('directory-agent-card-codex') === null, true, 'not among those at work');
+  useOfficeStore.setState({ commandPaletteOpen: true });
+  await show(h(CommandPaletteModal, { key: opened++ }));
+  assert.match(document.body.textContent, new RegExp(`的终端：任务[^，]*${word}`), 'the command palette');
+  await show(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, agentKind: 'cli', selected: false } }) }));
+  useOfficeStore.setState({ commandPaletteOpen: false });
+  look(tid('node-status-t1'), word, 'the chart');
+  look(tid('agent-task-node-t1'), word, 'its node');
+  assert.ok(tid('agent-task-node-t1').getAttribute('title')?.includes(`${word}，点「再恢复一次」`));
+  await show(h(LeftRail, { key: opened++ }));
+  look(tid('rail-cli-slot-codex'), `「任务」${stuck}，点「再恢复一次」`, 'the left rail');
+  assert.doesNotMatch(document.body.textContent, /人在忙/);
+  // In another conversation: by the list of members alone.
+  useOfficeStore.setState({ threads: [], agents: [{ ...agent, currentTaskPartlyPaused: partlyPaused }] });
+  await settle();
+  look(tid('rail-cli-slot-codex'), `${stuck}，到那里点「再恢复一次」`, 'the left rail, from elsewhere');
+  await show(h(RunningWorkLine, { key: opened++, onShowPendingPlan() {}, onShowDelivery() {} }));
+  look(tid('chat-live-task-bar'), `「任务」${stuck}：点「看过程」，再点「再恢复一次」`, 'the bar at the bottom');
+  const item = { sessionId: 's', runId: 'r', revision: 1, reason: 'ACTIVE', execution: 'working', review: 'waiting', integration: 'none', completed: 0, total: 1, authorized: [], verified: [], canCheck: false, attention: false };
+  await show(h(DeliveryCard, { key: opened++, item }));
+  look(tid('delivery-card'), new RegExp(`有成员${stuck}.*执行${word}.*点「再恢复一次」`), 'the receipt of the run', false);
+  const batch = { runId: 'r', startedAt: 1, threads: [own] };
+  for (const [where, what] of [['the conversation', h(DispatchEvent, { key: opened++, batch })], ['the end of the run', h(RunSummary, { key: opened++, batch, leaderName: '主控' })]] as const) {
+    await show(what);
+    look(document.body, word, where, false);
+  }
+  const { Flow2DView } = await load('/src/components/Flow2DView.tsx');
+  await show(h(Flow2DView, { key: opened++ }));
+  look(tid('flow-run-summary'), `运行实例 0 · 执行成员 0 · ${word} 1`, 'under the chart', false);
+  const { DockedWorkspacePanel } = await load('/src/components/FloatingWorkspaceWindow.tsx');
+  useOfficeStore.setState({ stageFloatOpen: true, stageDisplayMode: 'docked', viewMode: 'list' });
+  await show(h(DockedWorkspacePanel, { key: opened++ }));
+  look(document.body, `1 件${word}`, 'the window of the workspace', false);
+  const { ConversationHeader } = await load('/src/components/ConversationHeader.tsx');
+  await show(h(ConversationHeader, { key: opened++ }));
+  assert.ok(!document.body.querySelectorAll('span').some((el) => /ao-breathe/.test(el.getAttribute('class') ?? '')), 'no light as if it went on');
+  await told({ runId: 'r' });
+  assert.ok(document.body.querySelectorAll('span').some((el) => /ao-breathe/.test(el.getAttribute('class') ?? '')), 'which there is once it does');
+  // The office: the badge of the plate, and the two lists, one of which is there for the keyboard and the screen reader.
+  const members = deriveMembers({ agents: [agent], threads: [own], planStatus: 'EXECUTING', signals: deskSignals('s', [], [own], [], true), connected: true });
+  const profiles = new Map([['codex', { id: 'codex', displayName: 'Codex CLI', toolName: 'Codex CLI', avatar: { brand: 'codex', tileBg: '#123456', tileBorder: '#123456' } }]]);
+  await show(h(StatusBadge, { member: members[0] }));
+  look(document.body, word, 'the plate');
+  await show(h(FallbackList, { members, profiles, positions: new Map(), onOpen() {}, note: '' }));
+  look(document.body, /点「再恢复一次」/, 'the list without the picture');
+  await show(h(KeyboardList, { members, profiles, positions: new Map(), onOpen() {}, onFocusMember() {} }));
+  const spoken = document.body.querySelectorAll('button').map((b) => `${b.getAttribute('aria-label') ?? ''}${b.textContent}`).join();
+  assert.ok(spoken.includes(`${word}：点「再恢复一次」`), spoken);
+  useOfficeStore.setState({ agents: [], sessions: [] });
+});
+
 // Ended with 中止 or with 全部停止: the panel, the lists and the rail call it the same, and nobody calls it failed.
 test('a task that the user ended is nowhere called failed', async () => {
   const { OfficeDirectoryView } = await load('/src/components/OfficeDirectoryView.tsx');

@@ -3,7 +3,7 @@
 // Pure, so the unit tests check it under node.
 import type { PlanStatus } from '@agent-office/shared';
 import type { ViewMode, WsConnectionStatus } from '../store/useOfficeStore';
-import type { ShownStatus } from '../utils/shownStatus.ts';
+import { stateNamed, type MemberState, type ShownStatus } from '../utils/shownStatus.ts';
 
 /** The four ways to look at a conversation. The conversation header's buttons set these names. */
 export const VIEW_NAMES: Readonly<Record<ViewMode, string>> = { '2d': '流程', '3d': '办公室', list: '名单', split: '分屏' };
@@ -52,15 +52,13 @@ export const UI_TERMS = Object.freeze({
   flowStatusIdle: '就绪',
   flowStatusPlanning: '规划',
   flowStatusWaiting: '等你',
-  flowStatusWorking: '在做',
-  flowStatusPaused: '已暂停',
-  flowStatusDone: '完成',
-  flowStatusPending: '排队',
-  flowStatusDispatching: '派发',
-  flowStatusReviewing: '验收',
-  flowStatusReworking: '返工',
-  flowStatusFailed: '出错',
-  flowStatusEnded: '中止',
+  flowStatusWorking: stateNamed('RUNNING').node,
+  flowStatusDone: stateNamed('DONE').node,
+  flowStatusPending: stateNamed('PENDING').node,
+  flowStatusDispatching: stateNamed('DISPATCHING').node,
+  flowStatusReviewing: stateNamed('REVIEWING').node,
+  flowStatusReworking: stateNamed('REWORKING').node,
+  flowStatusFailed: stateNamed('FAILED').node,
 });
 
 /** Two-character Chinese status label for a supervisor node in the 2D flowchart. */
@@ -82,27 +80,7 @@ export function flowPlanStatusLabel(status: PlanStatus): string {
 
 /** Two-character Chinese status label for a task node in the 2D flowchart. */
 export function flowThreadStatusLabel(status: ShownStatus): string {
-  switch (status) {
-    case 'PAUSED':
-      return UI_TERMS.flowStatusPaused;
-    case 'DISPATCHING':
-      return UI_TERMS.flowStatusDispatching;
-    case 'RUNNING':
-      return UI_TERMS.flowStatusWorking;
-    case 'REVIEWING':
-      return UI_TERMS.flowStatusReviewing;
-    case 'REWORKING':
-      return UI_TERMS.flowStatusReworking;
-    case 'DONE':
-      return UI_TERMS.flowStatusDone;
-    case 'ENDED':
-      return UI_TERMS.flowStatusEnded;
-    case 'FAILED':
-      return UI_TERMS.flowStatusFailed;
-    case 'PENDING':
-    default:
-      return UI_TERMS.flowStatusPending;
-  }
+  return stateNamed(status).node;
 }
 
 /** Shared connection check for live indicators across the rail, header and workspace bar. */
@@ -118,12 +96,14 @@ export function workspaceActiveBadge(
   activeCount: number,
   wsStatus: WsConnectionStatus,
   pausedCount = 0,
+  partly: Pick<MemberState, 'list'> & { count: number } | null = null,
 ): { text: string; live: boolean } | null {
-  if (activeCount <= 0 && pausedCount <= 0) return null;
+  if (activeCount <= 0 && pausedCount <= 0 && !partly) return null;
   const live = isWsConnected(wsStatus);
   const parts: string[] = [];
   if (activeCount > 0) parts.push(live ? `${activeCount} 件在做` : `${activeCount} 个在跑`);
-  if (pausedCount > 0) parts.push(`${pausedCount} 件已暂停`);
+  if (pausedCount > 0) parts.push(`${pausedCount} 件${stateNamed('PAUSED').list}`);
+  if (partly) parts.push(`${partly.count} 件${partly.list}`);
   return { text: `${live ? '' : '断开前 '}${parts.join(' · ')}`, live: live && activeCount > 0 };
 }
 

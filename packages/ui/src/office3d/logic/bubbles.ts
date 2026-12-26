@@ -1,6 +1,6 @@
 // Speech bubble facts, frequency rules, mood icons and test switch for the 3D office.
 // Pure; runs under node --test with injected timestamps.
-import type { OfficeMember } from './members.ts';
+import { isHalted, type OfficeMember } from './members.ts';
 import { TEMPLATES, type VoiceFact, type VoiceKind } from './voice.ts';
 
 export const BUBBLE_MS = 4_000;        // a line stays 4 s
@@ -106,7 +106,7 @@ export function factsBetween(before: readonly OfficeMember[] | null, after: read
     } else if (m.phase === 'reworking') {
       if (title) out.push({ memberId: m.id, fact: { kind: 'rework', title } });
     } else if (m.activity === 'working') {
-      if (prev.activity !== 'working' && prev.activity !== 'paused' && !m.planning && title) {
+      if (prev.activity !== 'working' && !isHalted(prev.activity) && !m.planning && title) {
         out.push({ memberId: m.id, fact: { kind: 'start', title } });
       }
     } else if (m.activity === 'waitingColleague') {

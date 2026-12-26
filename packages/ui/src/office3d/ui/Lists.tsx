@@ -2,15 +2,16 @@
 // tag shows the ring) and the plain list used when the 3D picture cannot be drawn. Also the state badge
 // every view uses (icon + the same word) and the screen-reader announcer that speaks only changes.
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Coffee, DoorOpen, Ellipsis, Hourglass, Keyboard, Pause, Repeat, Search, TriangleAlert, WifiOff, type LucideIcon } from 'lucide-react';
+import { Coffee, DoorOpen, Ellipsis, Hourglass, Keyboard, Repeat, Search, TriangleAlert, WifiOff, type LucideIcon } from 'lucide-react';
 import { describeChanges, lineBesideStatus, memberStatus, statusSnapshot, type OfficeMember, type StatusIcon as IconKey, type StatusSnapshot } from '../logic/members.ts';
 import type { MemberPosition } from '../logic/positions.ts';
+import { HALT_ICONS } from '../../components/HaltMark';
 import { nameWithTool, type MemberProfile } from '../logic/profile.ts';
 import { Avatar } from './Avatar';
 
 const ICONS: Record<IconKey, LucideIcon> = {
   keyboard: Keyboard, hourglass: Hourglass, ellipsis: Ellipsis, coffee: Coffee, door: DoorOpen,
-  unplugged: WifiOff, search: Search, repeat: Repeat, alert: TriangleAlert, pause: Pause,
+  unplugged: WifiOff, search: Search, repeat: Repeat, alert: TriangleAlert, ...HALT_ICONS,
 };
 
 /** The drawn icon of a state; decorative, the word next to it carries the meaning. */
@@ -23,7 +24,7 @@ const BADGE: CSSProperties = { display: 'inline-flex', alignItems: 'center', gap
 
 /** Icon + word of a member's state, as one inline piece. `className` picks the look (chip, tag line, …). */
 export function StatusBadge({ member, className, size, style }: {
-  member: Pick<OfficeMember, 'activity' | 'phase'>; className?: string; size?: number; style?: CSSProperties;
+  member: Pick<OfficeMember, 'activity' | 'phase' | 'unseen'>; className?: string; size?: number; style?: CSSProperties;
 }) {
   const s = memberStatus(member);
   // Outside a chip (which colours itself by data-wait), a waiting state takes the waiting colour here.

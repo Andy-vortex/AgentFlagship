@@ -50,7 +50,7 @@ import {
   describeReceiptQuarantine,
 } from '../utils/exitConfirmation';
 import { useSharedSecondClock } from '../utils/useSharedClock';
-import { ENDED_WORD, endedByUser, isPartlyPaused, isPaused, shownStatus } from '../utils/shownStatus';
+import { ENDED_WORD, endedByUser, stateOf } from '../utils/shownStatus';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import {
   type WorktreeFileNode,
@@ -1299,9 +1299,8 @@ export const InspectorPane: React.FC = () => {
     );
   }
 
-  const paused = isPaused(activeThread);
-  const ended = endedByUser(activeThread);
-  const meta = getThreadStatusMeta(shownStatus(activeThread));
+  const state = stateOf(activeThread);
+  const meta = getThreadStatusMeta(state.kind);
   const exitView = describeExitConfirmation(activeThread.exitConfirmation, exitNowMs);
   const activeAgentObj = agents.find((a) => a.id === activeThread.agentId);
   const activeQuota = resolveAgentQuota({
@@ -1478,8 +1477,8 @@ export const InspectorPane: React.FC = () => {
             {isRunning && controls.abort}
           </div>
         </div>
-        {paused && <PausedNote since={activeThread.pausedAt} />}
-        {isPartlyPaused(activeThread) && <PartlyPausedNote partly={activeThread.partlyPaused!} />}
+        {state.shape === 'pause' && <PausedNote since={activeThread.pausedAt} />}
+        {state.shape === 'partly' && <PartlyPausedNote partly={activeThread.partlyPaused!} />}
         {controls.notice}
 
         {/* 退出确认 / 工作区已隔离提示 */}
@@ -1611,25 +1610,17 @@ export const InspectorPane: React.FC = () => {
                 <div className="flex items-center gap-2 min-w-0">
                   <span
                     className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      paused || ended
+                      state.shape || state.kind === 'ENDED' || state.kind === 'PENDING'
                         ? 'bg-ao-secondary'
-                        : isRunning
+                        : state.atWork
                         ? 'bg-emerald-500 animate-pulse'
-                        : activeThread.status === 'FAILED'
+                        : state.kind === 'FAILED'
                           ? 'bg-red-500'
                           : 'bg-emerald-500'
                     }`}
                   />
-                  <span className={isRunning && !paused ? 'text-emerald-500 font-medium shrink-0' : 'shrink-0'}>
-                    {paused
-                      ? '已暂停，没有新输出'
-                      : isRunning
-                      ? '实时输出传输中'
-                      : ended
-                      ? `${ENDED_WORD}，没有新输出`
-                      : activeThread.status === 'FAILED'
-                        ? '执行异常结束'
-                        : '执行完成'}
+                  <span className={state.atWork ? 'text-emerald-500 font-medium shrink-0' : 'shrink-0'}>
+                    {state.output}
                   </span>
                   <span className="shrink-0">· {lineCount} 行</span>
                   <span className="truncate hidden sm:inline">
@@ -1671,7 +1662,7 @@ export const InspectorPane: React.FC = () => {
 
         {activeTab === 'spec' && (
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {ended ? (
+            {state.kind === 'ENDED' ? (
               <p data-testid="spec-ended" className="px-3 py-2 rounded-md bg-ao-surface border border-ao-hairline text-ao-body text-ao-primary">你中止了这个任务。</p>
             ) : activeThread.reworkReason && (
               <div className="px-3 py-2 rounded-md bg-red-500/10 border border-red-500/25 text-ao-body text-red-700 dark:text-red-300 flex items-start gap-2">

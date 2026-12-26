@@ -5,7 +5,7 @@ import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
 import { usageBreakdown, type DeliveryReason, type DeliveryReceipt } from '@agent-office/shared';
 import { apiClient } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { isRunPaused } from '../utils/shownStatus';
+import { runHalt } from '../utils/shownStatus';
 
 const copy: Record<DeliveryReason, [string,string]> = {
   ACTIVE: ['成员正在工作','结果回传后再验收。'],
@@ -148,8 +148,9 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const [note,setNote] = useState('');
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
   const openSettings = useOfficeStore(s=>s.openSettings);
-  const paused = useOfficeStore(s=>d.execution==='working' && isRunPaused(d,s.threads));
-  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : paused && d.reason==='ACTIVE' ? ['成员已暂停','恢复后接着做，结果回传后再验收。'] : copy[d.reason];
+  const threads = useOfficeStore(s=>s.threads);
+  const halt = d.execution==='working' ? runHalt(d,threads) : null;
+  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : halt && d.reason==='ACTIVE' ? (halt.remedy ? [`有成员${halt.stuck}`,`打开它的过程，${halt.remedy}；结果回传后再验收。`] : [`成员${halt.list}`,'恢复后接着做，结果回传后再验收。']) : copy[d.reason];
   const configure = d.quality?.state!=='conflict' && ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
   const organize = d.quality?.state!=='conflict' && ['REVIEW_NOT_PERMITTED','REVIEW_RANK'].includes(d.reason);
   const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','TARGET_CHANGED','TASK_ENDED'].includes(d.reason) || organize;
@@ -165,7 +166,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
     finally { setChecking(false); }
   };
   const values = [
-    ['执行', {working:paused?'已暂停':'进行中',returned:'已回传',incomplete:'未全部交付',unknown:'待核对'}[d.execution]],
+    ['执行', {working:halt?.list ?? '进行中',returned:'已回传',incomplete:'未全部交付',unknown:'待核对'}[d.execution]],
     ['验收', {waiting:'待验收',passed:'通过',rework:'需返工',blocked:'受阻',none:'不适用'}[d.review]],
     ['合入', {pending:'待合入',merged:'已合入',none:'未合入'}[d.integration]],
   ];

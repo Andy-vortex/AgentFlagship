@@ -17,6 +17,8 @@ export type TimelineItem = { kind: 'message'; msg: ChatMessage } | { kind: 'disp
 
 const STATE_TONE: Record<ShownStatus, string> = {
   PAUSED: 'text-ao-primary',
+  PARTLY: 'text-ao-primary',
+  MAYBE_PARTLY: 'text-ao-primary',
   PENDING: 'text-ao-muted',
   DISPATCHING: 'text-ao-accent',
   RUNNING: 'text-ao-accent',

@@ -55,7 +55,7 @@ import { UI_TERMS } from './uiNames';
 
 /** Colour of the roster state chip; the icon and the word (same as the office view) carry the meaning. */
 const STATUS_COLOR: Record<StatusKey, string> = {
-  paused: 'var(--ao-text-primary)',
+  paused: 'var(--ao-text-primary)', partly: 'var(--ao-text-primary)',
   working: SIGNAL_COLORS.running, reviewing: SIGNAL_COLORS.running, reworking: SIGNAL_COLORS.thinking,
   waitingUser: SIGNAL_COLORS.thinking, failed: SIGNAL_COLORS.error, waitingColleague: 'var(--ao-text-secondary)',
   resting: 'var(--ao-text-secondary)', absent: 'var(--ao-text-secondary)', offline: 'var(--ao-text-secondary)',
@@ -566,7 +566,7 @@ export const OfficeDirectoryView: React.FC = () => {
             {(
               [
                 { id: 'all', label: '全部状态' },
-                { id: 'active', label: '运行中' },
+                { id: 'active', label: '没结束' },
                 { id: 'done', label: '已落地' },
                 { id: 'failed', label: '失败' },
               ] as const
