@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { EquipmentSlot, MemberAid } from '@agent-office/shared';
 import { MEMBER_AIDS } from '@agent-office/shared/world';
-import { CircleSlash2, Loader2, Search, ShoppingBag, X } from 'lucide-react';
+import { Check, CircleSlash2, Loader2, Search, ShoppingBag, X } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { useWorldStore } from '../../world/store.ts';
 import { describeWorldFailure, getWorldAdapter, type WorldApiError } from '../../world/api.ts';
@@ -343,7 +343,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
                             const state = c.equipped ? '穿着' : c.ownedId ? '已有' : c.reward ? '里程碑奖励' : formatCoinAmount(c.price, currency);
                             return (
                               <li key={c.itemId} data-state={c.equipped ? 'worn' : c.ownedId ? 'owned' : 'missing'} title={`${c.name} · ${state}`}>
-                                <span className="o3d-wardrobe__art">{item && <WardrobeArt item={item} />}</span>
+                                <span className="o3d-wardrobe__art">{item && <WardrobeArt item={item} />}{c.equipped && <i className="o3d-wardrobe__mark"><Check size={11} strokeWidth={3} aria-hidden="true" /></i>}</span>
                                 <span className="o3d-wardrobe__sr">{`${PLACE_LABEL[place]}：${c.name}，${c.ownedId ? state : `还没有，${state}`}`}</span>
                               </li>
                             );

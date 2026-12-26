@@ -175,6 +175,12 @@ test('work that comes in while somebody is dressed is said, once it has come, an
   assert.match(panel, /<p className="o3d-wardrobe__work" role="status" data-testid="wardrobe-work-came">\{workCame \? workCameText\(name\) : ''\}<\/p>/);
 });
 
+test('what is worn has a tick, in the grid and in an outfit: not only another colour', () => {
+  const read = (file: string) => readFileSync(new URL('../../src/office3d/ui/' + file, import.meta.url), 'utf8');
+  assert.match(read('WardrobeGrid.tsx'), /t\.state === 'worn' \? <i className="o3d-wardrobe__mark"><Check /);
+  assert.match(read('WardrobePanel.tsx'), /\{c\.equipped && <i className="o3d-wardrobe__mark"><Check /);
+});
+
 test('arrow keys in the grid: along rows and columns, never out of it', () => {
   const go = (key: string, at: number) => gridStep(key, at, 8, 3); // rows of 3, 3 and 2
   assert.deepEqual([go('ArrowRight', 0), go('ArrowLeft', 0), go('ArrowRight', 7), go('ArrowDown', 1), go('ArrowUp', 4), go('ArrowUp', 1)], [1, 0, 7, 4, 1, 1]);
