@@ -20,7 +20,6 @@ use super::lineup::Pinned;
 use super::managed::{RunRef, emit, get_thread, persist_logged, update_thread};
 use super::receipt::{Exit, ReceiptInput, ReceiptMeta, prompt, prompt_too_long_message, receipt_with, worker_args};
 use super::stopping::{self, Decision};
-use super::take_back::CARD_BEFORE;
 use super::text::{js_head, js_len, js_tail};
 use crate::process::cmdline::TooLong;
 use crate::pty::{Confirmation, PtyError, PtySpec};
@@ -790,9 +789,6 @@ where
             if !exit.started {
                 a["launched"] = json!(false);
             }
-        }
-        if exit.started && run.evidence.contains_key(CARD_BEFORE) {
-            run.evidence.insert(CARD_BEFORE.into(), Value::Null);
         }
         if let Some(c) =
             run.evidence.get_mut("calls").and_then(Value::as_array_mut).and_then(|c| c.iter_mut().find(|c| c["id"] == attempt_id.as_str()))

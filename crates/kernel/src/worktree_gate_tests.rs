@@ -241,6 +241,27 @@ async fn a_work_tree_whose_registration_is_damaged_gives_no_no() {
     }
 }
 
+// The list of the packed refs is whole and does not have it, but its log is left: Git takes that away with a branch.
+#[tokio::test]
+async fn a_branch_of_which_only_the_log_is_left_is_no_missing_branch() {
+    let repo = Repo::new().await;
+    let answers = Answers::never_reused();
+    assert!(git(&repo.dir, &["pack-refs", "--all"]).await.ok);
+    for (name, lost) in [("removed", false), ("lost", true)] {
+        let reference = format!("refs/heads/{name}");
+        assert!(git(&repo.dir, &["-c", "core.logAllRefUpdates=true", "branch", name]).await.ok);
+        assert!(repo.dir.join(".git/logs").join(&reference).is_file());
+        if lost {
+            std::fs::remove_file(repo.dir.join(".git").join(&reference)).unwrap();
+            let silent = answers.tip(&repo.dir, &reference).await.unwrap_err();
+            assert!(silent.told().contains("refs/heads/lost 有记录，现在却找不到它"), "{silent:?}");
+        } else {
+            assert!(git(&repo.dir, &["branch", "-D", name]).await.ok);
+            assert_eq!(answers.tip(&repo.dir, &reference).await, Ok(None));
+        }
+    }
+}
+
 // What the disk says, in the user's words: which part it is, not a remark of Git.
 #[tokio::test]
 async fn the_reason_names_the_part() {

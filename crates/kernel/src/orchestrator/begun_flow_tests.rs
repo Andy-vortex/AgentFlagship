@@ -239,6 +239,8 @@ async fn after_the_first_member_what_is_left_goes_on_from_the_recovery_list() {
     let (card, run) = (plan(&w, 1).await, w.run(1).await);
     assert_eq!((&card["status"], &card["notBegun"], &run["notBegun"]), (&json!("APPROVED"), &Value::Null, &Value::Null), "{run}");
     assert!(run["cardBefore"].is_null(), "{run}");
+    let told = run["summary"].as_str().unwrap();
+    assert!(told.contains("有 1 项没有派工") && !told.contains("这一轮还没有开始"), "{told}");
     assert_eq!(w.thread(1, "b1").await["latestLine"], super::super::dispatch::UNREAD);
     w.readable().await;
     // The card gives no second start, and the list has the rest.
