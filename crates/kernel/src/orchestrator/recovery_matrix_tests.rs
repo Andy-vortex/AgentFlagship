@@ -1079,6 +1079,12 @@ async fn nothing_is_merged_when_the_merge_cannot_be_recorded_first() {
     let mut f = Fixture::setup(Point::ApprovedNotDispatched, true).await;
     let history = f.reflog();
     let state = f.restart().await;
+    // Approved, so with the lists the user was shown: without them nobody starts.
+    let mut run = f.snapshot().await;
+    let (st, supervisor) = (state.clone(), run["supervisorId"].as_str().unwrap().to_string());
+    let crew = state.db.call(move |conn| crate::orchestrator::lineup::Crew::read(&st, conn, &supervisor, None, None)).await.unwrap();
+    run["routes"] = crew.routes(&f.tasks, &Default::default());
+    f.save_snapshot(&run).await;
     let refuse = |conn: &mut rusqlite::Connection| {
         Ok(["INSERT", "UPDATE"].iter().try_for_each(|event| {
             conn.execute_batch(&format!(
