@@ -878,6 +878,11 @@ impl PtyManager {
             before: pauses.before + pauses.since.map_or(Duration::ZERO, |(since, _)| let_go.duration_since(since)),
         };
         let warn = |what: &str, why: &str| logging::warn("PTY", what, json!({ "id": id, "error": why }));
+        if let Halt::Partly(partly) = &became {
+            // Before anything else: whoever stops it meanwhile must not ask it to go first (`stop_terminal`).
+            terminal.pauses.send_replace(running());
+            *lock(&terminal.partly) = Some(partly.clone());
+        }
         match became {
             Halt::Done => {
                 *lock(&terminal.partly) = None;
@@ -901,8 +906,6 @@ impl PtyManager {
                 Halted::Failed(why)
             }
             Halt::Partly(partly) => {
-                terminal.pauses.send_replace(running());
-                *lock(&terminal.partly) = Some(partly.clone());
                 warn("终端只有一部分停着", &partly.why);
                 Halted::Partly(partly)
             }

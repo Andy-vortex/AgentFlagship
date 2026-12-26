@@ -457,6 +457,38 @@ async fn a_member_of_whom_a_part_stands_is_ended_without_letting_it_go_on() {
     assert_eq!(manager.partly_paused("partly"), None);
 }
 
+/// The stop comes while the pause is under way, and the pause is done in part only: that is known to whoever ends the
+/// member, so it is not asked to go first either.
+#[tokio::test]
+async fn a_stop_during_a_pause_that_is_done_in_part_does_not_ask_first() {
+    let shared: Arc<std::sync::OnceLock<PtyManager>> = Arc::default();
+    let stopping: Arc<Mutex<Option<tokio::task::JoinHandle<Option<Arc<PtyExit>>>>>> = Arc::default();
+    let (at, stop, runtime) = (shared.clone(), stopping.clone(), tokio::runtime::Handle::current());
+    let hook = Arc::new(move |pause: bool| {
+        assert!(pause);
+        let manager = at.get().unwrap().clone();
+        let terminal = manager.get("meanwhile").unwrap();
+        *lock(&stop) = Some(runtime.spawn(async move { manager.stop("meanwhile").await }));
+        while lock(&terminal.stop).is_some() {
+            std::thread::yield_now();
+        }
+        Some(Halt::Partly(Partly { left: vec![7], why: "part".into() }))
+    });
+    let (manager, seen, _, _) = tuned_manager(ConfirmTiming::DEFAULT, TestHooks { halt: Some(hook), ..Default::default() });
+    let _ = shared.set(manager.clone());
+    let dir = crate::util::test_dir("pty-meanwhile");
+    let mut spec = node("meanwhile", MEMBER, &[&dir.to_string_lossy(), COUNT, "stays"]);
+    spec.grace = Duration::from_secs(3600);
+    manager.create(spec).unwrap();
+    assert!(wait_for_output(&seen, "meanwhile", "ready").await, "{}", output(&seen, "meanwhile"));
+    let pausing = manager.clone();
+    assert_eq!(tokio::task::spawn_blocking(move || pausing.pause("meanwhile")).await.unwrap(), Halted::Ended);
+    let stop = lock(&stopping).take().unwrap();
+    let exit = tokio::time::timeout(HANGS, stop).await.expect("it was asked to go, and had an hour for it").unwrap().unwrap();
+    assert!(exit.survivors.is_empty(), "{exit:?}");
+    assert!(!output(&seen, "meanwhile").contains("left:SIG"), "{}", output(&seen, "meanwhile"));
+}
+
 /// An orphan of one of the system's own programs, in a session of its own: nobody of its member is above it any more, and
 /// macOS withholds its environment with System Integrity Protection on. Then nothing but the record of descent finds it,
 /// for the pause, the resume and the end. `sleep` ends on its own at some time.
