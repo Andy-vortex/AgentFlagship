@@ -1,0 +1,369 @@
+// Block SW-H: 「看看摆哪」 in the shop. The real components/world/ShopPanel.tsx in the real Office3DView.tsx on the small page of
+// fixtures/miniPage.ts, with the world of world/fixture.ts answering: what is drawn, where the camera goes and comes back to,
+// and that looking sends nothing to anybody. Only the canvas is a stand-in; it keeps what it was given.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import test, { type TestContext } from 'node:test';
+import { act, createElement } from 'react';
+import * as THREE from 'three';
+import type { WorldCatalog } from '@agent-office/shared';
+import { mountScene } from '../fixtures/mountScene.ts';
+import { PageElement, PageEvent, User, openMiniPage, settle } from '../fixtures/miniPage.ts';
+import { companyFurniture, freePlaceFor } from '../../src/office3d/logic/companyFurniture.ts';
+import { blockedCells } from '../../src/office3d/logic/furnitureGrid.ts';
+import { MARKER_MODELS } from '../../src/office3d/logic/furniture.ts';
+import { createOfficePlanner } from '../../src/office3d/logic/officePlan.ts';
+import { placeFinder, placeSpot } from '../../src/office3d/logic/placePreview.ts';
+import { madeGeometry } from '../../src/office3d/scene/madeFurniture.ts';
+import type { OfficeCanvasProps } from '../../src/office3d/scene/OfficeCanvas.tsx';
+
+let given: OfficeCanvasProps | null = null;
+Object.assign(globalThis, { __given: (props: OfficeCanvasProps) => { given = props; } });
+registerHooks({
+  resolve: (specifier, context, next) => (specifier.endsWith('/OfficeCanvas') ? { url: 'data:text/javascript,export default (props) => { globalThis.__given(props); return null; }', shortCircuit: true }
+    : specifier.endsWith('.css') ? { url: 'data:text/javascript,', shortCircuit: true } : next(specifier, context)),
+});
+const { window, document } = openMiniPage();
+let width = 1440;
+const dashed = (name: string | symbol) => 'data-' + String(name).replace(/[A-Z]/g, c => '-' + c.toLowerCase());
+Object.defineProperties(PageElement.prototype, {
+  clientWidth: { get: () => width },
+  options: { get(this: PageElement) { return this.querySelectorAll('option'); } },
+  classList: { value: { add() {}, remove() {}, toggle() {} } },
+  dataset: { get(this: PageElement) { return new Proxy({}, { get: (_, name) => this.getAttribute(dashed(name)) ?? undefined, set: (_, name, value) => { this.setAttribute(dashed(name), value); return true; } }); } },
+});
+Object.assign(document, { hasFocus: () => true, querySelectorAll: (s: string) => document.documentElement.querySelectorAll(s) });
+Object.assign(PageElement.prototype, { scrollIntoView() {}, scrollBy() {}, getContext: (kind: string) => (kind === '2d' ? null : { getExtension: () => null }) });
+const observers = { ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} } };
+Object.assign(window, observers, { location: { origin: 'http://localhost', search: '' }, navigator, setTimeout, clearTimeout, setInterval, clearInterval, __AO_OFFICE3D_TEAM__: 8 });
+Object.assign(globalThis, observers);
+const { createRoot } = await import('react-dom/client');
+const { Office3DView } = await import('../../src/office3d/Office3DView.tsx');
+const { useShopEntry } = await import('../../src/components/world/shopEntry.ts');
+const { useOfficeStore } = await import('../../src/store/useOfficeStore.ts');
+const { useWorldStore } = await import('../../src/world/store.ts');
+const { createHttpWorldAdapter, setWorldAdapter } = await import('../../src/world/api.ts');
+const { createFixtureWorld } = await import('../../src/world/fixture.ts');
+const { apiClient } = await import('../../src/api/client.ts');
+/** What is written beside the world: the 3D settings, where an older version kept placements. */
+const saved: unknown[] = [];
+const settings = { config: { items: [], lightingMode: 'auto' } } as unknown as Awaited<ReturnType<typeof apiClient.getOffice3DDiyConfig>>;
+Object.assign(apiClient, { getOffice3DDiyConfig: async () => settings, saveOffice3DDiyConfig: async (config: unknown) => { saved.push(config); return settings; } });
+const { CameraRig } = await import('../../src/office3d/scene/CameraRig.tsx');
+const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sceneContext.ts');
+
+const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+for (const item of CATALOG.items) delete item.availability;
+const SHELF = CATALOG.items.filter(i => i.category === 'furniture');
+const PLANT = 'furniture.plant-small';
+const byId = (id: string) => CATALOG.items.find(i => i.id === id)!;
+const user = new User();
+const MARKS = new Set<string>(Object.values(MARKER_MODELS));
+
+/** The 3D view with the shop open on its furniture, a treasury full of coins and `more.bought` pieces, `more.out` of them put out. */
+async function openShop(t: TestContext, more: { width?: number; level?: number } = {}) {
+  width = more.width ?? 1440;
+  window.__AO_OFFICE3D_LEVEL__ = more.level ?? 3;
+  const fx = createFixtureWorld({ catalog: CATALOG, agents: ['claude', 'codex'], now: () => 1000 });
+  for (let i = 0; i < 60; i++) fx.paySalaries('r' + i, [{ taskId: 't' + i, agentId: 'claude', baseTier: 3 }]);
+  setWorldAdapter({ ...createHttpWorldAdapter(fx.fetch), subscribe: fx.subscribe });
+  useWorldStore.getState().reset();
+  await useWorldStore.getState().load();
+  await useWorldStore.getState().loadCatalog();
+  useOfficeStore.setState({ wsStatus: 'connected' });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  let gone = false;
+  const unmount = async () => { if (!gone) { gone = true; await act(async () => { root.unmount(); await settle(); }); } };
+  t.after(async () => {
+    await unmount();
+    document.body.removeChild(container);
+    useWorldStore.getState().reset();
+    setWorldAdapter(null);
+    useShopEntry.setState({ shopOpen: false, wide: false, tab: 'apparel' });
+  });
+  await act(async () => { root.render(createElement(Office3DView)); await settle(); await settle(); });
+  const find = (selector: string) => container.querySelector(selector.startsWith('[') ? selector : `[data-testid="${selector}"]`);
+  const must = (selector: string) => { const at = find(selector); assert.ok(at, selector); return at; };
+  const view = {
+    fx, find, must, unmount,
+    canvas: () => { assert.ok(given); return given; },
+    click: (selector: string, nth = 1) => act(async () => { await user.mouse(must(selector), nth); }),
+    act: (what: () => Promise<void> | void) => act(async () => { await what(); await settle(); }),
+    /** What the rig says when it has done what it was asked. */
+    arrives: (focus: 'home' | 'free' | 'lounge' | 'desks' | 'person') => act(async () => { given!.onCameraReport?.({ focus, x: 0, z: 0, distance: 5, view: 'v' }); await settle(); }),
+    /** 看看摆哪 / 不看了 of an item. */
+    look: async (id: string) => {
+      if (!find(`[data-item-id="${id}"]`)) await act(async () => { await user.write(must('shop-search'), byId(id).name); await settle(); });
+      await act(async () => { await user.mouse(tryOf(id)); await settle(); });
+    },
+    button: (id: string) => tryOf(id),
+    ghost: () => view.canvas().pieces.filter(p => /^(preview:|grid:preview)/.test(p.id)),
+    writes: () => [...fx.requests.filter(r => r.method !== 'GET').map(r => `${r.method} ${r.path}`), ...saved.map(() => '3D settings')],
+  };
+  function tryOf(id: string) {
+    const at = must(`[data-item-id="${id}"]`).querySelector('[data-testid="shop-try"]');
+    assert.ok(at, `no 看看摆哪 on ${id}`);
+    return at;
+  }
+  await view.click('office3d-shop-btn');
+  await view.click('shop-tab-furniture');
+  assert.equal(view.button(PLANT).getAttribute('aria-disabled'), null, view.button(PLANT).getAttribute('title')!);
+  fx.requests.length = 0;
+  saved.length = 0;
+  return view;
+}
+
+/** Where 「摆上」 would put it in the room as it is. */
+function wouldStand(id: string, v: { canvas: () => OfficeCanvasProps }) {
+  const { inventory, catalog, layout } = useWorldStore.getState();
+  const { plan } = v.canvas();
+  const placements = layout!.placements.map(p => ({ ownedId: p.ownedId, col: p.col, row: p.row, turns: p.rotation / 90 }));
+  return placeSpot(byId(id), companyFurniture(inventory, catalog, placements, plan), plan, blockedCells(plan));
+}
+
+test('looking draws the piece and its marks where 「摆上」 would put it, says where, and moves the camera there; nothing is sent', async t => {
+  const v = await openShop(t);
+  // One of them is in the store room already: it stays there.
+  await v.act(async () => { assert.ok((await useWorldStore.getState().purchase(PLANT, { kind: 'treasury' })).ok); });
+  v.fx.requests.length = 0;
+  const before = v.canvas();
+  const spot = wouldStand(PLANT, v);
+  assert.ok(spot && spot !== 'full');
+  await v.look(PLANT);
+  const now = v.canvas();
+  assert.deepEqual(now.pieces.slice(0, before.pieces.length), before.pieces, 'what stands there stays');
+  assert.deepEqual(now.pieces.slice(before.pieces.length), spot.pieces);
+  assert.deepEqual(now.cameraCommand?.move, { kind: 'zone', zone: 'lounge', focus: 'free', bounds: spot.bounds });
+  const said = v.must('shop-trying').textContent;
+  assert.ok(said.includes(spot.where) && said.includes('不会购买') && said.includes('不会保存'), said);
+  assert.match(v.must('shop-looking').textContent, /正在看「.+」摆哪不看了/);
+  assert.equal(v.button(PLANT).getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(v.writes(), []);
+  assert.deepEqual(useWorldStore.getState().layout?.placements, []);
+  assert.deepEqual(useWorldStore.getState().layoutSave.changes, []);
+  assert.equal(useWorldStore.getState().inventory.filter(o => o.itemId === PLANT).length, 1);
+});
+
+test('no key, held or not, and no burst of clicks buys while a place is looked at, wherever the focus went by itself', async t => {
+  const v = await openShop(t);
+  const coins = useWorldStore.getState().balances.treasury;
+  assert.ok(coins > byId(PLANT).price, 'there is enough to buy it');
+  await v.look(PLANT);
+  assert.ok(v.ghost().length > 0);
+  for (const key of ['Enter', ' ']) {
+    for (const says of [true, false]) await v.act(async () => { await user.down(key); await user.keep(key, says); await user.up(key); });
+    for (let i = 0; i < 4; i++) await v.act(() => user.tap(key));
+    assert.deepEqual(v.writes(), [], JSON.stringify(key));
+    if (!v.find('shop-trying')) await v.look(PLANT);
+  }
+  // On the item itself Enter asks, as it does without looking: a question with the focus on 取消, and again no purchase.
+  await v.act(async () => { v.must(`[data-testid="shop-item"][data-item-id="${PLANT}"]`).focus(); await user.down('Enter'); await user.keep('Enter', true); await user.up('Enter'); });
+  assert.equal(document.activeElement.getAttribute('data-testid'), 'shop-confirm-cancel');
+  await v.act(() => user.tap('Enter'));
+  assert.deepEqual(v.writes(), []);
+  // Two and three clicks on the button.
+  for (const times of [2, 3]) await v.act(async () => { for (let nth = 1; nth <= times; nth++) await user.mouse(v.button(PLANT), nth); });
+  assert.deepEqual(v.writes(), []);
+  assert.equal(useWorldStore.getState().balances.treasury, coins);
+});
+
+for (const [way, leave] of [
+  ['不看了 at the foot', (v) => v.click('shop-looking-stop')],
+  ['the button again', (v) => v.look(PLANT)],
+  ['another tab', (v) => v.click('shop-tab-decor')],
+  ['closing the shop', (v) => v.click('office3d-shop-btn')],
+  ['the connection lost', (v) => v.act(() => { useOfficeStore.setState({ wsStatus: 'disconnected' }); })],
+] as Array<[string, (v: Awaited<ReturnType<typeof openShop>>) => Promise<unknown>]>) {
+  test(`after ${way} the room and the camera are as before: the usual view, or the zone it showed`, async t => {
+    const v = await openShop(t);
+    const before = v.canvas().pieces;
+    const reset = v.canvas().resetToken;
+    await v.look(PLANT);
+    assert.ok(v.ghost().length > 0);
+    await v.arrives('free');
+    await leave(v);
+    assert.deepEqual(v.canvas().pieces, before);
+    assert.equal(v.canvas().resetToken, reset + 1, 'home');
+    assert.deepEqual(v.writes(), []);
+    // From a zone, where it is not even there yet when the shop asks.
+    await v.act(() => { useOfficeStore.setState({ wsStatus: 'connected' }); });
+    if (!v.find('shop-panel')) await v.click('office3d-shop-btn');
+    if (!v.find(`[data-item-id="${PLANT}"]`)) await v.click('shop-tab-furniture');
+    await v.click('office3d-zone-desks');
+    const zone = v.canvas().cameraCommand!.move;
+    await v.look(PLANT);
+    assert.notDeepEqual(v.canvas().cameraCommand!.move, zone);
+    await leave(v);
+    assert.deepEqual(v.canvas().cameraCommand!.move, zone);
+    assert.equal(v.canvas().resetToken, reset + 1);
+    assert.deepEqual(v.canvas().pieces, before);
+  });
+}
+
+test('from one piece to the next the way back stays the first one', async t => {
+  const v = await openShop(t);
+  await v.click('office3d-zone-desks');
+  await v.arrives('desks');
+  const zone = v.canvas().cameraCommand!.move;
+  const [a, b] = SHELF.filter(i => v.find(`[data-item-id="${i.id}"]`));
+  await v.look(a.id);
+  await v.arrives('free');
+  await v.look(b.id);
+  assert.equal(v.must('office3d').getAttribute('data-placing'), b.id);
+  assert.equal(v.ghost().filter(p => p.id === 'preview:arrow').length, 1, 'one at a time');
+  await v.arrives('free');
+  await v.click('shop-looking-stop');
+  assert.deepEqual(v.canvas().cameraCommand!.move, zone);
+});
+
+test('a camera the user took meanwhile stays where it is: by hand, by a key, by a button; a click on the picture takes nothing', async t => {
+  const v = await openShop(t);
+  const canvas = document.createElement('canvas');
+  v.must('office3d').appendChild(canvas);
+  const hand = (type: string, more: object) => v.act(() => { canvas.dispatchEvent(new PageEvent(type, more)); });
+  const ways: Array<[string, () => Promise<unknown>, boolean]> = [
+    ['a click', async () => { await hand('pointerdown', { buttons: 1 }); await hand('pointerup', { buttons: 0 }); await hand('pointermove', { buttons: 0 }); }, true],
+    ['a drag', () => hand('pointermove', { buttons: 1 }), false],
+    ['the wheel', () => hand('wheel', { deltaY: 100 }), false],
+    ['another zone', () => v.click('office3d-zone-board'), false],
+    ['the usual view', () => v.click('office3d-reset-view'), false],
+  ];
+  for (const [name, take, back] of ways) {
+    await v.click('office3d-reset-view');
+    await v.arrives('home');
+    await v.look(PLANT);
+    await v.arrives('free');
+    await take();
+    const { resetToken, cameraCommand } = v.canvas();
+    await v.click('shop-looking-stop');
+    assert.equal(v.canvas().resetToken - resetToken, back ? 1 : 0, name);
+    assert.equal(v.canvas().cameraCommand, cameraCommand, name);
+    assert.deepEqual(v.ghost(), [], name);
+  }
+});
+
+test('a card opened over it keeps the camera: nobody is sent home while somebody is looked at', async t => {
+  const v = await openShop(t);
+  await v.look(PLANT);
+  const { resetToken, cameraCommand } = v.canvas();
+  await v.act(() => { v.canvas().onPick('claude'); });
+  assert.equal(v.find('shop-panel'), null);
+  assert.deepEqual(v.ghost(), []);
+  assert.equal(v.canvas().selectedId, 'claude');
+  assert.equal(v.canvas().resetToken, resetToken);
+  assert.equal(v.canvas().cameraCommand, cameraCommand);
+});
+
+test('bought and put out, it stands exactly where it was shown', async t => {
+  const v = await openShop(t, { level: 0 });
+  await v.look(PLANT);
+  const shown = v.ghost().find(p => p.id === 'grid:preview')!;
+  await v.click('shop-looking-stop');
+  let ownedId = '';
+  await v.act(async () => {
+    const bought = await useWorldStore.getState().purchase(PLANT, { kind: 'treasury' });
+    assert.ok(bought.ok);
+    ownedId = bought.response.owned.id;
+  });
+  await v.click('office3d-arrange-btn');
+  const add = v.must('office3d-arrange-grid').querySelectorAll('button').find(b => b.textContent === '摆上');
+  assert.ok(add);
+  await v.act(() => user.mouse(add));
+  assert.deepEqual(useWorldStore.getState().layoutSave.refused, []);
+  const stands = v.canvas().pieces.find(p => p.id === 'grid:' + ownedId)!;
+  assert.deepEqual([stands.model, stands.at], [shown.model, shown.at]);
+});
+
+test('no place, no connection, no layout: the button says why and does nothing', async t => {
+  const v = await openShop(t);
+  await v.act(() => { useOfficeStore.setState({ wsStatus: 'disconnected' }); });
+  const off = async (why: RegExp) => {
+    assert.equal(v.button(PLANT).getAttribute('aria-disabled'), 'true');
+    assert.match(v.button(PLANT).getAttribute('title')!, why);
+    const command = v.canvas().cameraCommand;
+    await v.look(PLANT);
+    assert.deepEqual(v.ghost(), []);
+    assert.equal(v.canvas().cameraCommand, command);
+  };
+  await off(/断开/);
+  await v.act(() => { useOfficeStore.setState({ wsStatus: 'connected' }); useWorldStore.setState({ layout: null }); });
+  await off(/版本太旧/);
+});
+
+test('in a room without a free place nothing is shown, and every piece of the catalog has its place in an empty one', () => {
+  const plan = createOfficePlanner<{ id: string }>(() => 'desks' as never)({ level: 3 } as never, [], new Map()).plan;
+  const find = placeFinder([], plan);
+  assert.equal(placeSpot(byId(PLANT), [], plan, new Uint8Array(plan.gridCols * plan.gridRows).fill(1)), 'full');
+  assert.equal(placeSpot(byId('decor.wall.brick'), [], plan, blockedCells(plan)), null);
+  for (const item of SHELF) {
+    const spot = find(item);
+    assert.ok(spot && spot !== 'full', item.id);
+    assert.equal(find(item), spot, 'worked out once');
+    const placement = freePlaceFor(plan, blockedCells(plan), [], 'x', item.footprint!)!;
+    assert.ok(spot.where.includes(String(placement.col + 1)) && spot.where.includes(String(placement.row + 1)));
+    // The marks: a bracket in each corner of its cells, all four different ways round, and one arrow above everything.
+    const marks = spot.pieces.filter(p => MARKS.has(p.model));
+    const corners = marks.filter(p => p.model === MARKER_MODELS.corner);
+    assert.deepEqual(corners.map(c => c.at.rotationY), [0, 90, 180, 270]);
+    const cells = placement.turns % 2 ? { w: item.footprint!.d, d: item.footprint!.w } : item.footprint!;
+    const box = new THREE.Box3();
+    for (const c of corners) {
+      const g = madeGeometry(MARKER_MODELS.corner).applyMatrix4(new THREE.Matrix4().makeRotationY((c.at.rotationY * Math.PI) / 180)).translate(c.at.x, c.at.y, c.at.z);
+      g.computeBoundingBox();
+      box.union(g.boundingBox!);
+      // Its two bars meet at the corner of the cells, not inside them.
+      const p = g.getAttribute('position');
+      const out = [Math.sign(c.at.x - (spot.bounds.minX + spot.bounds.maxX) / 2), Math.sign(c.at.z - (spot.bounds.minZ + spot.bounds.maxZ) / 2)];
+      const far = Array.from({ length: p.count }, (_, i) => p.getX(i) * out[0] + p.getZ(i) * out[1]);
+      const inner = Array.from({ length: p.count }, (_, i) => -p.getX(i) * out[0] - p.getZ(i) * out[1]);
+      assert.ok(Math.max(...far) - (c.at.x * out[0] + c.at.z * out[1]) > Math.max(...inner) + (c.at.x * out[0] + c.at.z * out[1]) + 0.05, `${item.id}: corner ${c.id}`);
+    }
+    assert.ok(Math.abs(box.max.x - box.min.x - cells.w * plan.cell) < 1e-6 && Math.abs(box.max.z - box.min.z - cells.d * plan.cell) < 1e-6, item.id);
+    const [arrow] = marks.filter(p => p.model === MARKER_MODELS.arrow);
+    assert.ok(arrow.at.y > 0.1 && marks.length === 5);
+  }
+});
+
+test('the marks differ from the floor by light, not by colour alone, and cost few triangles', () => {
+  let most = 0;
+  for (const model of Object.values(MARKER_MODELS)) {
+    const g = madeGeometry(model);
+    const c = g.getAttribute('color');
+    const light = Array.from({ length: c.count }, (_, i) => 0.2126 * c.getX(i) + 0.7152 * c.getY(i) + 0.0722 * c.getZ(i));
+    // Dark and pale side by side: a contrast of 7 whatever lies under them.
+    assert.ok((Math.max(...light) + 0.05) / (Math.min(...light) + 0.05) > 7, model);
+    most += (g.index!.count / 3) * (model === MARKER_MODELS.corner ? 4 : 1);
+  }
+  assert.ok(most <= 300, String(most));
+});
+
+for (const view of [700, 900, 1099, 1440]) {
+  test(`the place is beside the shop and not under it, ${view} wide`, async t => {
+    const v = await openShop(t, { width: view });
+    await v.look(PLANT);
+    const props = v.canvas();
+    const left = view - 12 - 360;
+    const spot = wouldStand(PLANT, v);
+    assert.ok(spot && spot !== 'full');
+    for (const height of [818, 480]) {
+      const camera = new THREE.PerspectiveCamera(30, view / height, 0.1, 80);
+      const runtime = new SceneRuntime(null as never, true);
+      const rig = (command: OfficeCanvasProps['cameraCommand']) => createElement(SceneContext.Provider, { value: runtime }, createElement(CameraRig, {
+        focusId: null, resetToken: 0, insetRight: props.insetRight, insetTop: 58, room: props.plan, command,
+      }));
+      const mounted = await mountScene(rig(null), { width: view, height, camera });
+      await mounted.render(rig({ seq: 1, move: props.cameraCommand!.move }));
+      await mounted.play(0.1);
+      camera.updateMatrixWorld();
+      for (const p of spot.pieces) {
+        const at = new THREE.Vector3(p.at.x, p.at.y + (p.model === MARKER_MODELS.arrow ? 0.33 : 0), p.at.z).project(camera);
+        const [x, y] = [((at.x + 1) / 2) * view, ((1 - at.y) / 2) * height];
+        assert.ok(x > 0 && x < left && y > 58 && y < height, `${height} high, ${p.id}: ${x.toFixed()},${y.toFixed()}, the shop from ${left}`);
+      }
+      await mounted.unmount();
+    }
+  });
+}

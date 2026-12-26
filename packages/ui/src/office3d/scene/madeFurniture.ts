@@ -3,8 +3,9 @@
 // its corners, without textures or files. Fronts face +z, everything stands on y = 0 around x = z = 0, sizes in room
 // units (FURNITURE_MODEL_SIZE in logic/catalogArt.ts). test/office3d/madeFurniture.test.ts.
 import * as THREE from 'three';
-import { MADE_MODELS, isCushionModel, isSeasonModel, type CushionModel, type MadeModel, type SeasonModel } from '../logic/furniture.ts';
+import { MADE_MODELS, MARKER_MODELS, isCushionModel, isSeasonModel, type CushionModel, type MadeModel, type SeasonModel } from '../logic/furniture.ts';
 import { lighten, mergeParts, part, shade, solidStar, type Part, type Vec3 } from './accessoryShapes.ts';
+import { BRACKET_ARM } from '../logic/placePreview.ts';
 import { cushionParts } from './cushions.ts';
 import { litMaterial } from './materials.ts';
 import { seasonFurnitureParts } from './seasonFurniture.ts';
@@ -164,8 +165,30 @@ function meetingTable(): Part[] {
   ];
 }
 
+/** One corner of a place that is being looked at: two bars that meet at the back left, dark with a pale top, so they stand out on any floor. */
+function placeCorner(): Part[] {
+  const [arm, wide] = [BRACKET_ARM, 0.045];
+  const edge = (arm - wide) / 2;
+  const bar = (inset: number, h: number, y: number, color: string) => [
+    box(arm - inset, h, wide - inset, color, [0, y, -edge]),
+    box(wide - inset, h, arm - wide, color, [-edge, y, wide / 2]),
+  ];
+  return [...bar(0, 0.05, 0.025, INK), ...bar(0.018, 0.012, 0.056, CREAM)];
+}
+
+/** The arrow over such a place, pointing down at it: dark with a pale middle. */
+function placeArrow(): Part[] {
+  return [
+    rod(0.13, 0.004, 0.17, 4, INK, [0, 0.085, 0]),
+    rod(0.05, 0.05, 0.16, 4, INK, [0, 0.25, 0]),
+    rod(0.062, 0.062, 0.05, 4, CREAM, [0, 0.25, 0]),
+    rod(0.136, 0.136, 0.025, 4, CREAM, [0, 0.18, 0]),
+  ];
+}
+
 const BUILD: Record<Exclude<MadeModel, SeasonModel | CushionModel>, () => Part[]> = {
   [MADE_MODELS.teddy]: teddy, [MADE_MODELS.plaque]: plaque, [MADE_MODELS.goldenSign]: goldenSign, [MADE_MODELS.statue]: statue, [MADE_MODELS.meetingTable]: meetingTable,
+  [MARKER_MODELS.corner]: placeCorner, [MARKER_MODELS.arrow]: placeArrow,
 };
 
 /** The geometry of a piece drawn by code: position, normal, color and an index, like a file's. The caller owns it. */

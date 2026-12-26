@@ -67,6 +67,7 @@ import { useWorldStore } from '../world/store.ts';
 import { useCompanyFurniture } from './hooks/useCompanyFurniture';
 import { useLayoutUpkeep } from './hooks/useLayoutUpkeep';
 import { LayoutNotice } from './ui/LayoutNotice';
+import { usePlaceCamera, usePlacePreview } from './hooks/usePlacePreview';
 import { useCelebration } from './hooks/useCelebration';
 import { useWidth } from './hooks/useWidth';
 import { useIdleMotion } from './hooks/useIdleMotion';
@@ -253,8 +254,10 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     },
   }), [petsNow, petsMove, scenePeople, petFriends]);
   const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);
+  // 「看看摆哪」 in the shop: the piece where it would stand, in the picture only.
+  const { spot: placing, control: placeControl } = usePlacePreview(arrangement, furniture.rows, layout.plan);
   const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
-    .map(p => ({ id: p.piece.id, model: drawnModel(p.piece.model), at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
+    .map(p => ({ id: p.piece.id, model: drawnModel(p.piece.model), at: p.at, scale: p.piece.scale })), ...furniture.pieces, ...(placing?.pieces ?? [])], [arrangement.pieces, layout.plan, furniture.pieces, placing]);
   // What is put up in the room: the kernel's choice (hooks/useRoomDecor.ts); the screenshot driver may set
   // window.__AO_OFFICE3D_DECOR__ instead.
   const roomDecor = useRoomDecor();
@@ -423,6 +426,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   // Milestones: jump, confetti, a short visit to a new part of the office (block U17).
   const goHome = useCallback(() => setResetToken(t => t + 1), []);
+  usePlaceCamera(placing, {
+    root: rootRef, plan: layout.plan, report: cameraReport, command: cameraCommand, resetToken, taken: !!(openId ?? wardrobeMember ?? tryMember), moveCamera, goToZone, goHome,
+  });
   const { party, partyOver } = useCelebration({
     live: visible && !broken, reducedMotion, confetti: quality.shadowMapSize > 0, peopleIds: scenePeople.map(p => p.id), places: scenePeople.map(p => p.spot), plan: layout.plan, focus: cameraReport?.focus,
     touches: pokes + resetToken, commandSeq: cameraCommand?.seq ?? 0, goToZone, goHome,
@@ -512,6 +518,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       className="o3d"
       data-testid="office3d"
       data-trying={tryMember ?? undefined}
+      data-placing={placing?.itemId}
       data-handles-escape={selected || arranging || sidePanel ? '' : undefined}
       tabIndex={-1}
       data-camera-zone={cameraReport?.focus ?? 'home'}
@@ -549,8 +556,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               selectedId={openId ?? wardrobeMember ?? tryMember}
               resetToken={resetToken}
               insetRight={selected || arranging ? PANEL_INSET : shopOpen && shopWide && viewWidth >= ROOM_BESIDE_WIDE ? SPREAD_INSET : sidePanel && viewWidth >= WIDE_MIN ? WIDE_INSET
-                // Too narrow for the whole room beside the panel, but whoever is being dressed stands in what is left.
-                : tryMember || wardrobeMember ? Math.min(WIDE_INSET, viewWidth / 2) : 0}
+                // Too narrow for the whole room beside the panel, but whoever is being dressed, or the place being looked at, is in what is left.
+                : tryMember || wardrobeMember || placing ? Math.min(WIDE_INSET, viewWidth / 2) : 0}
               insetTop={toolbarBottom}
               cameraCommand={cameraCommand}
               onCameraReport={setCameraReport}
@@ -696,7 +703,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       )}
       {shopOpen && (
         <ShopPanel onClose={closeShop} returnTo={shopBtnRef} defaultMemberId={openId}
-          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={page => { closeShop(); setArrangePage(page); setArranging(true); }} visibleIds={shown.map(m => m.id)} seePet={seePet} viewWidth={viewWidth} />
+          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={page => { closeShop(); setArrangePage(page); setArranging(true); }} visibleIds={shown.map(m => m.id)} seePet={seePet} place={broken ? undefined : placeControl} viewWidth={viewWidth} />
       )}
       {wardrobeMember && !broken && (
         <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={setWardrobeId} onClose={() => setWardrobeId(null)}
