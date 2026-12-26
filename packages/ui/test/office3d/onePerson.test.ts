@@ -11,9 +11,9 @@ import * as assets from '../../../../scripts/assets-notices.mjs';
 import { APPEARANCE_REGISTRY } from '../../src/office3d/logic/appearance.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { chestOf } from '../../src/office3d/scene/chestBadge.ts';
-import { dressPerson, holdInHand, type HeldItem } from '../../src/office3d/scene/dress.ts';
+import { dressPerson, giveAid, holdInHand, type HeldItem } from '../../src/office3d/scene/dress.ts';
 import { OnePerson } from '../../src/office3d/scene/onePerson.ts';
-import { PAINT_ATTRIBUTE, REGION, REGION_ATTRIBUTE, isOutfit, thingViews } from '../../src/office3d/scene/palette.ts';
+import { CLOTH_ATTRIBUTE, PAINT_ATTRIBUTE, REGION, REGION_ATTRIBUTE, isOutfit, thingViews } from '../../src/office3d/scene/palette.ts';
 import { CLIPS, HoldingArm, shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
 import { HandProp } from '../../src/office3d/scene/routineHand.ts';
 import { sharedGeometryCount } from '../../src/office3d/scene/sharedGeometry.ts';
@@ -229,6 +229,31 @@ test('the shader is told what each corner is: head, clothes, thing; and a thing 
   p.one.dispose();
 });
 
+test('hoodie, pattern and wheelchair are in the one mesh: every corner knows where it is on the cloth, and which part it is', () => {
+  const p = person(CHARACTER_MODELS[2]);
+  const undress = dressPerson(p.root, p.model, { ...LOOK, top: 'top.hoodie.blue', bottom: 'bottom.plaid.khaki' });
+  const aid = giveAid(p.root, p.model, 'wheelchair-blue')!;
+  p.one.update(p.group);
+  assertSamePlaces(p, 'hoodie and wheelchair');
+  const g = p.one.mesh.geometry;
+  const cloth = g.getAttribute(CLOTH_ATTRIBUTE);
+  let at = 0;
+  const regions = new Set<number>();
+  for (const part of partsOf(p)) {
+    const own = part.geometry.getAttribute(CLOTH_ATTRIBUTE);
+    for (let i = 0; i < corners(part.geometry); i++, at++) {
+      if (part !== p.body) continue;
+      const [v, w] = [cornerOf(part.geometry, i), cornerOf(g, at)];
+      assert.deepEqual([cloth.getX(w), cloth.getY(w), cloth.getZ(w)], [own.getX(v), own.getY(v), own.getZ(v)], `corner ${i}`);
+      regions.add(g.getAttribute(REGION_ATTRIBUTE).getX(w));
+    }
+  }
+  assert.ok([REGION.top, REGION.bottom, REGION.strings, REGION.rib].every(r => regions.has(r)), [...regions].join());
+  aid.remove();
+  undress();
+  p.one.dispose();
+});
+
 test('another shirt is another colour and the same geometry; another hat leaves the body alone', () => {
   const p = person();
   let undress = dressPerson(p.root, p.model, LOOK);
@@ -427,7 +452,13 @@ test('three.js draws a person once, and once for the shadow without what they we
   camera.lookAt(0, 0, 0);
   const plain = person(CHARACTER_MODELS[1]);
   const dressed = [person(), person(CHARACTER_MODELS[2])];
-  const undo = dressed.flatMap(p => [dressPerson(p.root, p.model, LOOK), holdInHand(p.root, p.model, keyOf('hand', 'mug'))!.undo]);
+  // One in a pattern, one in a hoodie and a wheelchair.
+  const looks = [{ ...LOOK, top: 'top.dot.pink', bottom: 'bottom.plaid.khaki' }, { ...LOOK, top: 'top.hoodie.blue' }];
+  const undo = dressed.flatMap((p, i) => {
+    const undress = [dressPerson(p.root, p.model, looks[i]), holdInHand(p.root, p.model, keyOf('hand', 'mug'))!.undo];
+    const aid = i ? giveAid(p.root, p.model, 'wheelchair-blue')! : null;
+    return [() => aid?.remove(), ...undress];
+  });
   const people = [plain, ...dressed];
   for (const p of people) {
     p.one.update(p.group);

@@ -247,6 +247,37 @@ test('the chair, the screens and the desk a member bought are drawn at their des
   assert.ok(!plain.own('chair-gaming', seat));
 });
 
+test('a member in a wheelchair has no chair at their desk, whatever they bought; the screens and the desk are theirs', async t => {
+  const members = wears('claude', BOUGHT);
+  const v = await openView(t, { members: { claude: { ...members.claude, aid: 'wheelchair-blue' } } });
+  const props = v.canvas();
+  const desk = props.desks.find(d => d.memberId === 'claude')!;
+  const frame = placeMatrix(desk.x, 0, desk.z, Math.PI);
+  const seat = frame.clone().multiply(placeMatrix(0, 0, desk.occupied ? -0.5 : -0.34));
+  const spot = new THREE.Vector3().setFromMatrixPosition(seat);
+  const r = await room(t, props);
+  assert.ok(!r.own('chair-gaming', seat), 'their own chair');
+  assert.equal(r.usual(spot.x, spot.z), 0, 'the usual chair');
+  assert.ok(r.own('monitor-triple', frame) && r.own('desk-standing', frame));
+});
+
+test('who changes clothes comes to the mirror; among the chairs, screens and desks they stay where these stand', async t => {
+  const v = await openView(t);
+  assert.equal(v.canvas().shownId, null);
+  await v.click('office3d-wardrobe-btn');
+  const member = v.find('wardrobe-panel')!.getAttribute('data-member');
+  await v.click('wardrobe-tab-top');
+  assert.equal(v.canvas().shownId, member);
+  for (const place of ['chair', 'monitor', 'deskset']) {
+    await v.click('wardrobe-tab-' + place);
+    assert.equal(v.canvas().shownId, null, place);
+  }
+  await v.click('wardrobe-tab-head');
+  assert.equal(v.canvas().shownId, member);
+  await v.click('office3d-wardrobe-btn');
+  assert.equal(v.canvas().shownId, null, 'back once it is closed');
+});
+
 test('in an executive office the chair and the screen it came with go away for the member\'s own, each for its own kind only', async t => {
   const v = await openView(t, { level: 6 });
   const { plan } = v.canvas();

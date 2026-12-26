@@ -128,6 +128,8 @@ test('at everything there is to do in the office a wheelchair stops clear of it,
   for (const level of LEVELS) {
     const plan = planOfficeRoom({ level, facilities: new Set(FACILITY_IDS) }, 8);
     const things = [...plan.facilities.flatMap(f => f.things), ...plan.obstacles, ...plan.fixtures].map(box);
+    const floor = furnitureFloor(plan);
+    for (const t of plan.facilities.flatMap(f => f.things)) assert.ok(floor.some(b => b.minX === t.minX && b.maxZ === t.maxZ), `L${level}: ${t.name} is kept clear, soft or not`);
     // Nobody in a wheelchair is sent to the other three (logic/routine.ts).
     const stops = plan.facilities.flatMap(f => f.spots).filter(s => !['nap', 'run', 'swing'].includes(s.use)).map(s => ({ use: s.use, floor: wheelchairFloor(wheeledSpot(s.spot)) }));
     for (const [i, a] of stops.entries()) {

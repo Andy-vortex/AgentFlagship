@@ -122,6 +122,9 @@ test('the pictures of the shop show the pattern of the office: the same numbers,
   // Stripes as wide as they are said to be, round dots, both colours of a plaid.
   assert.ok(Math.abs(share('stripe', 'top') - CLOTH.stripe.width.top) < 0.03 && Math.abs(share('stripe', 'bottom') - CLOTH.stripe.width.bottom) < 0.03);
   assert.ok(Math.abs(share('dot', 'top') - Math.PI * CLOTH.dot.radius ** 2) < 0.03);
+  // A dot in the middle of every other place: one row on, half a place aside.
+  const dots = CLOTH.dot.period;
+  assert.deepEqual([[0.5, 0.5], [1, 0.5], [1, 1.5], [0.5, 1.5], [0.5, 2.5]].map(([x, y]) => accentAt('dot', 'top', x * dots, y * dots)), [1, 0, 1, 0, 1]);
   assert.deepEqual([0, 0.5, 1].map(at => accentAt('plaid', 'top', (at / 2) * CLOTH.plaid.period, (at / 2) * CLOTH.plaid.period) > 0.8), [false, false, true]);
   const [from, to] = CLOTH.gradient.top;
   assert.deepEqual([from, (from + to) / 2, to].map(y => Math.round(accentAt('gradient', 'top', 0, y) * 100) / 100), [1, 0.5, 0]);

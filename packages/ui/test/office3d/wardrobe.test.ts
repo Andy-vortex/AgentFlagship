@@ -120,6 +120,9 @@ test('an outfit: tried on whole, put on from what is owned, never bought', () =>
   const steps = outfitSteps(set);
   assert.deepEqual(steps.equip, [{ slot: second.slot, ownedId: 'own_2', name: second.name }], 'what is worn already is left alone');
   assert.deepEqual([...steps.missing].sort(), rest.map(i => i.name).sort());
+  // All of it bought, nothing of it worn: every piece goes on.
+  const all = wardrobeSets(builtIn, wardrobeSlots({ members: { a: member({}) }, inventory: pieces.map((p, i) => own('own_' + i, p.id)), catalog: builtIn }, 'a')).find(s => s.id === 'seaside')!;
+  assert.deepEqual(outfitSteps(all).equip.map(e => e.slot).sort(), pieces.map(p => p.slot).sort());
   assert.deepEqual(outfitLook(set).map(p => p.assetKey).sort(), pieces.map(i => i.assetKey).sort());
   for (const s of sets) assert.equal(outfitLook(s).length, s.pieces.length, `${s.name}: every piece can be drawn`);
   assert.deepEqual(wardrobeSets({ items: builtIn.items }, []), []);
