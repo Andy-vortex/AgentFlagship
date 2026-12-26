@@ -309,7 +309,7 @@ pub fn add_dispatch_transcript(conn: &Connection, item: &Value) -> ApiResult<Val
 }
 
 /// One row of `task_token_telemetry` (`recordTelemetryMetric`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TelemetryRow {
     pub session_id: String,
     pub thread_id: Option<String>,
@@ -336,8 +336,15 @@ fn tokens(n: f64) -> i64 {
 /// `recordTelemetryMetric` with `recordTaskTokenTelemetry`: id `tel_` + 12 characters, the
 /// model `default-model` when blank, a rework row's whole usage as rework waste; only the latest
 /// 500 rows are kept. Answers the id.
+#[cfg(test)]
 pub fn record_telemetry(conn: &Connection, row: &TelemetryRow) -> ApiResult<String> {
     let id = format!("tel_{}", util::uuid_prefix(12));
+    record_telemetry_as(conn, &id, util::now_ms(), row)?;
+    Ok(id)
+}
+
+/// The same under an id and a time given beforehand, so that a second time changes nothing.
+pub fn record_telemetry_as(conn: &Connection, id: &str, at: i64, row: &TelemetryRow) -> ApiResult<()> {
     let (prompt, completion) = (tokens(row.prompt_tokens), tokens(row.completion_tokens));
     let waste = if row.phase == "rework" { prompt + completion } else { 0 };
     let model = if row.model_id.is_empty() { "default-model" } else { row.model_id.as_str() };
@@ -362,14 +369,14 @@ pub fn record_telemetry(conn: &Connection, row: &TelemetryRow) -> ApiResult<Stri
             waste,
             tokens(row.saved_diag_chars),
             row.prefix_hash,
-            util::now_ms()
+            at
         ],
     )?;
     conn.execute(
         "DELETE FROM task_token_telemetry WHERE id NOT IN (SELECT id FROM task_token_telemetry ORDER BY created_at DESC LIMIT 500)",
         [],
     )?;
-    Ok(id)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------

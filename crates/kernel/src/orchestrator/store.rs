@@ -10,7 +10,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::{repo, util};
 
 /// Fields `updateMessage` may change; `None` keeps the stored value.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MessagePatch {
     pub kind: Option<String>,
     pub content: Option<String>,
@@ -82,19 +82,20 @@ pub fn set_checkpoint(conn: &Connection, id: &str, summary: &str, summarized: us
 }
 
 pub fn add_message(conn: &Connection, session_id: &str, sender: (&str, &str), kind: &'static str, content: &str) -> ApiResult<Value> {
-    repo::add_message(
-        conn,
-        repo::NewMessage {
-            session_id: session_id.into(),
-            sender_id: sender.0.into(),
-            sender_name: Some(sender.1.into()),
-            kind,
-            content: content.into(),
-            attachments: Vec::new(),
-            skill_used: None,
-            source: None,
-        },
-    )
+    repo::add_message(conn, text_message(session_id, sender, kind, content))
+}
+
+pub fn text_message(session_id: &str, sender: (&str, &str), kind: &'static str, content: &str) -> repo::NewMessage {
+    repo::NewMessage {
+        session_id: session_id.into(),
+        sender_id: sender.0.into(),
+        sender_name: Some(sender.1.into()),
+        kind,
+        content: content.into(),
+        attachments: Vec::new(),
+        skill_used: None,
+        source: None,
+    }
 }
 
 pub fn is_pending_card(m: &Value) -> bool {

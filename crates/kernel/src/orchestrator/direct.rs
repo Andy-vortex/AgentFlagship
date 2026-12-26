@@ -90,7 +90,8 @@ impl<'a> Live<'a> {
             self.saved = Some(Instant::now());
             let (id, content) = (self.message.clone(), self.text.clone());
             let patch = MessagePatch { content: Some(content), ..MessagePatch::default() };
-            let _ = self.state.db.call(move |conn| store::update_message(conn, &id, patch)).await;
+            // Only a preview: the answer must not wait for it while the database is busy.
+            let _ = self.state.db.write_soon(move |tx| store::update_message(tx, &id, patch.clone())).await;
         }
     }
 }
@@ -146,8 +147,10 @@ pub async fn reply(state: &Shared, ask: Ask<'_>) -> StepResult<Outcome> {
         }
         return Ok(Outcome::Plan(id));
     }
-    let patch = MessagePatch { content: Some(answer), ..MessagePatch::default() };
-    if let Some(m) = state.db.call(move |conn| store::update_message(conn, &id, patch)).await.map_err(msg)? {
+    let patch = MessagePatch { content: Some(answer.clone()), ..MessagePatch::default() };
+    let record = super::late::Record::Answer { message_id: id.clone(), content: answer, at: util::now_ms() };
+    let stored = super::late::store(state, record, move |tx, _| store::update_message(tx, &id, patch.clone()));
+    if let Some(m) = stored.await.map_err(msg)? {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&m, false));
     }
     let sid = ask.session_id.to_string();

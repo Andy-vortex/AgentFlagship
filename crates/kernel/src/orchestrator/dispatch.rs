@@ -376,6 +376,20 @@ pub(super) async fn not_started(state: &Shared, session_id: &str, run_id: &str, 
     stopping::NOT_STARTED.into()
 }
 
+/// Takes a worker's end into its run. The run itself knows whether the task was delivered; the thread in the
+/// database may not say so yet (`late`), and must not make a failure of paid work.
+pub(super) async fn worker_ended(state: &Shared, run: &RunRef, task: String) {
+    let mut run = run.lock().await;
+    if state.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(state) {
+        return;
+    }
+    let done = run.commits.contains_key(&task);
+    run.states.insert(task, if done { TaskState::Done } else { TaskState::Failed });
+    if !run.feedback_emitted && !run.finalizing {
+        persist_logged(state, &run, "RUNNING").await;
+    }
+}
+
 /// `scheduleManagedRuns`: one pump per run, in turn.
 pub fn schedule(state: &Shared) {
     if state.orchestrator.shutting_down() {
@@ -594,7 +608,11 @@ async fn pump(state: &Shared, run_ref: RunRef) {
                 Some(t) => get_thread(state, t).await,
                 None => None,
             };
-            let receipt = prior.map(|p| p["receipt"].clone()).unwrap_or(Value::Null);
+            let waiting = match run.thread_of(dep) {
+                Some(t) => super::late::waiting_receipt(state, &run.run_id, t).await,
+                None => None,
+            };
+            let receipt = waiting.or(prior.map(|p| p["receipt"].clone())).unwrap_or(Value::Null);
             let summary: String = [receipt["summary"].as_str(), receipt["outputExcerpt"].as_str()]
                 .into_iter()
                 .flatten()
@@ -652,20 +670,7 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             if state2.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(&state2) {
                 return;
             }
-            let done = get_thread(&state2, &tid).await.is_some_and(|t| t["status"] == "DONE");
-            if state2.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(&state2) {
-                return;
-            }
-            {
-                let mut run = run2.lock().await;
-                if state2.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(&state2) {
-                    return;
-                }
-                run.states.insert(id, if done { TaskState::Done } else { TaskState::Failed });
-                if !run.feedback_emitted && !run.finalizing {
-                    persist_logged(&state2, &run, "RUNNING").await;
-                }
-            }
+            worker_ended(&state2, &run2, id).await;
             if !state2.orchestrator.shutting_down() && !super::exit_confirm::is_shutdown_abandoned(&state2) {
                 schedule(&state2);
             }
