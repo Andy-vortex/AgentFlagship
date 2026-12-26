@@ -654,9 +654,15 @@ async fn a_member_who_may_not_take_over_is_not_offered() {
     let shown = seen["suggestion"]["alternatives"].as_array().unwrap().iter().find(|a| a["id"] == "qwen").unwrap()["shown"].clone();
     s.organize(limited(json!({ "recoveryPickable": false }), &["qwen"])).await;
     assert_eq!(offers().await.1, ["gemini"]);
-    let request = json!({ "action": "reassign", "taskId": "direct", "agentId": "qwen", "shown": shown, "revision": run["revision"],
-        "expectedSha": run["candidateSha"], "idempotencyKey": "k" });
-    assert!(recovery_ops::confirm(&s.f.state, &s.f.session, &id, &request).await.is_err());
+    let click = async |shown: Value, key: &str| {
+        let request = json!({ "action": "reassign", "taskId": "direct", "agentId": "qwen", "shown": shown, "revision": run["revision"],
+            "expectedSha": run["candidateSha"], "idempotencyKey": key });
+        recovery_ops::confirm(&s.f.state, &s.f.session, &id, &request).await.unwrap_err()
+    };
+    assert_eq!(click(shown, "k1").await.code, Some("RECOVERY_CONFLICT"));
+    // Nor by a yes to nobody at all.
+    let nobody = super::shown::reassign(&run, "direct", "qwen", &[]);
+    assert_eq!(click(json!(nobody), "k2").await.code, Some("RECOVERY_CONFLICT"));
     assert_eq!(s.stored(&id).await["lockedAgentIds"]["direct"], "kimi");
     s.f.end().await;
 }

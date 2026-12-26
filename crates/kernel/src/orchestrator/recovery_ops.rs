@@ -94,9 +94,6 @@ fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value]) ->
         let Some(task) = task else { return Err(ApiError::conflict("改派成员或任务状态已变化", None)) };
         let entries = lineup::shown(&crew.takeover(&task, Some(member)));
         shown::check_reassign(run, task_id, member, &entries, sent)?;
-        if entries.is_empty() && crew.positions.in_force() {
-            return Err(ApiError::conflict("这位成员现在不能接手这项任务，没有改派", None));
-        }
         routes.insert(task_id.into(), json!(entries));
     }
     Ok(Some(Value::Object(routes)))
