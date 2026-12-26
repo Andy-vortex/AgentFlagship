@@ -994,7 +994,7 @@ async fn the_list_names_the_model_the_user_chose_and_not_the_last_one_that_was_u
     let shown = async |w: &World, member: &str| {
         let (st, member) = (w.state.clone(), member.to_string());
         let read = move |conn: &mut rusqlite::Connection| {
-            let crew = lineup::Crew::read(&st, conn, "claude", None, Some(Level::Medium))?;
+            let crew = lineup::Crew::read(&st, conn, "claude", None, Some(Level::Medium), Default::default())?;
             Ok(lineup::shown(&crew.entries(&json!({"id": "a"}), Some(&member))))
         };
         w.state.db.call(read).await.unwrap()[0]["modelId"].clone()
@@ -1228,3 +1228,6 @@ async fn a_task_waits_for_the_end_of_another_one_where_it_cannot_be_read_who_may
 
 #[path = "begun_flow_tests.rs"]
 mod begun;
+
+#[path = "limits_flow_tests.rs"]
+mod limits;

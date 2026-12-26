@@ -9,7 +9,7 @@ use super::graph::{self, GraphOptions};
 use super::lineup;
 use super::managed::{approval_facts, emit, not_checked, not_startable};
 use super::runs;
-use super::shown::{self, Yes};
+use super::shown::{self, Chosen, Yes};
 use super::stopping::{self, Asked};
 use super::take_back;
 use crate::error::ApiError;
@@ -19,17 +19,29 @@ use crate::repo;
 use crate::server::Shared;
 use crate::worktree::{Answers, NoStart, Place, can_look};
 
-/// Why an approval was not taken. With a `code` the user agreed to something else than what holds now
-/// (`shown.rs`), and has to be asked again.
+/// Why an approval was not taken. With a `code` the user agreed to something else than what holds now, or to what
+/// positions do not allow (`shown.rs`), and has to be asked again.
 #[derive(Debug)]
 pub struct Refusal {
     pub message: String,
     pub code: Option<&'static str>,
+    /// The error it was, with whatever else that says; for the answer to the client.
+    error: Option<ApiError>,
+}
+
+impl Refusal {
+    /// As the answer to the click.
+    pub fn answer(self) -> ApiError {
+        match (self.code, self.error) {
+            (Some(_), Some(error)) => error,
+            _ => ApiError::not_found(self.message, None),
+        }
+    }
 }
 
 impl From<String> for Refusal {
     fn from(message: String) -> Self {
-        Refusal { message, code: None }
+        Refusal { message, code: None, error: None }
     }
 }
 
@@ -42,7 +54,7 @@ impl From<&str> for Refusal {
 impl From<ApiError> for Refusal {
     fn from(error: ApiError) -> Self {
         let code = error.code.filter(|_| shown::is_refusal(&error));
-        Refusal { message: error.message, code }
+        Refusal { message: error.message.clone(), code, error: Some(error) }
     }
 }
 
@@ -104,7 +116,7 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     let disk = shown::disk(state, &workspace).await?;
     let same_card = message_id.as_deref() == card["id"].as_str() && req["revisionCount"] == plan["revisionCount"];
     let (st, session_now, card_now) = (state.clone(), session.clone(), card.clone());
-    let tasks = choice(state, session_id, &plan, req, same_card).await.ok().map(|c| (c.tasks, c.locked));
+    let tasks = choice(state, session_id, &plan, req, same_card).await.ok().map(Choice::chosen);
     let yes = Yes { sent: sent.clone(), picked: shown::picked(req), disk, tasks };
     state.db.call(move |conn| shown::check_plan(&st, conn, &session_now, &card_now, &yes)).await?;
     let (goal, attachments, _) = origin.map_err(|e| e.message)?;
@@ -183,7 +195,7 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
             facts
         }
     };
-    let tasks = Some((final_tasks.clone(), locked.clone()));
+    let tasks = Some(Chosen { tasks: final_tasks.clone(), locked: locked.clone(), ways: ways.clone() });
     // The hold may have waited for long: what the user agreed to has to be so at this moment.
     let yes = Yes { sent, picked: shown::picked(req), disk: shown::disk(state, &folder).await?, tasks };
     // The card stays as it is, to be approved again.
@@ -222,6 +234,12 @@ pub struct Choice {
     ways: Vec<(String, Way)>,
     team: Option<Value>,
     decisions: Option<Vec<Value>>,
+}
+
+impl Choice {
+    pub fn chosen(self) -> Chosen {
+        Chosen { tasks: self.tasks, locked: self.locked, ways: self.ways }
+    }
 }
 
 /// `req`: an approval, or the question of a card about itself, which names a choice alike. `same_card`: it

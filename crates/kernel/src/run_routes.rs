@@ -80,10 +80,7 @@ pub(crate) async fn approve_plan(
     if !body["planId"].as_str().is_some_and(|p| !p.is_empty()) {
         return Err(ApiError::bad_request("缺少 planId", "INVALID_PLAN_REQUEST"));
     }
-    to_the_end(async move { approve::approve(&state, &id, &body).await }).await?.map_err(|refused| match refused.code {
-        Some(code) => ApiError::conflict(refused.message, Some(code)),
-        None => ApiError::not_found(refused.message, None),
-    })?;
+    to_the_end(async move { approve::approve(&state, &id, &body).await }).await?.map_err(approve::Refusal::answer)?;
     ok(json!({"ok": true}))
 }
 

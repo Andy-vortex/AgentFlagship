@@ -314,17 +314,22 @@ impl Started {
     }
 }
 
+/// A member without a position below the supervisor, who may then be given work (G1).
+fn below(id: &str) -> Value {
+    json!({ "agentId": id, "positionId": null, "departmentId": null, "reportsTo": "claude", "personalDuty": "", "limits": {} })
+}
+
 /// An enforced organization in which nobody is refused anything; two of them differ in `name` and `rank`.
 fn organization(name: &str, rank: i64) -> Value {
     let grants = json!({ "canSupervise": true, "canReview": true, "canWrite": true, "roles": ["design", "implement", "verify", "docs"],
         "autoDispatch": true, "advisable": true, "mentionable": true, "mcpDispatchable": true, "recoveryPickable": true,
-        "writeScope": ["a/"], "timeLimitSecs": 600, "maxTasksPerRun": 3, "maxAttempts": 2 });
+        "writeScope": ["a/", "b/", "c/", "d/", "direct/", "mention/", "task_1/"], "timeLimitSecs": 600, "maxTasksPerRun": 3, "maxAttempts": 2 });
     json!({ "enforced": true, "rules": { "subtreeDispatch": true, "reviewerOutranks": false },
         "positions": [{ "id": "pos_0000000000000001", "name": name, "rank": rank, "badge": "teal", "grants": grants,
             "duties": { "summary": "写代码", "items": [], "focusRoles": ["docs"], "tags": [] }, "payMultiplierPct": 100, "sortOrder": 0 }],
         "departments": [],
         "members": [{ "agentId": "gemini", "positionId": "pos_0000000000000001", "departmentId": null, "reportsTo": "claude",
-            "personalDuty": "细心", "limits": { "maxTasksPerRun": 2 } }] })
+            "personalDuty": "细心", "limits": { "maxTasksPerRun": 2 } }, below("kimi"), below("qwen")] })
 }
 
 /// `organization(name, rank)` as a run keeps it: names, ranks and permissions, no duties and no pay.
@@ -333,7 +338,9 @@ fn kept(name: &str, rank: i64) -> Value {
     json!({ "rules": { "subtreeDispatch": true, "reviewerOutranks": false },
         "positions": [{ "id": "pos_0000000000000001", "name": name, "rank": rank, "grants": all["positions"][0]["grants"],
             "focusRoles": ["docs"] }],
-        "members": [{ "agentId": "gemini", "positionId": "pos_0000000000000001", "reportsTo": "claude", "limits": { "maxTasksPerRun": 2 } }] })
+        "members": [{ "agentId": "gemini", "positionId": "pos_0000000000000001", "reportsTo": "claude", "limits": { "maxTasksPerRun": 2 } },
+            { "agentId": "kimi", "positionId": null, "reportsTo": "claude", "limits": {} },
+            { "agentId": "qwen", "positionId": null, "reportsTo": "claude", "limits": {} }] })
 }
 
 /// One start, with the switch off and with it on. Off: the way of each task and, apart from that, the
@@ -583,5 +590,73 @@ async fn a_task_without_a_name_starts_nothing() {
     s.card(vec![blank]).await;
     assert!(s.approve(json!({})).await.unwrap_err().contains("任务 ID 无效"));
     assert!(s.f.run("run_p").await.is_none());
+    s.f.end().await;
+}
+
+/// `organization`, in which `change` is laid over what the only position allows, and `members` hold it.
+fn limited(change: Value, members: &[&str]) -> Value {
+    let mut org = organization("员工", 5);
+    org["rules"]["subtreeDispatch"] = json!(false);
+    org["positions"][0]["grants"].as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+    let seat = |id: &&str| {
+        json!({ "agentId": id, "positionId": "pos_0000000000000001", "departmentId": null, "reportsTo": null,
+        "personalDuty": "", "limits": {} })
+    };
+    org["members"] = members.iter().map(seat).collect();
+    org
+}
+
+// A plan that would start by itself with a task positions keep everybody from becomes a card. The user finds the
+// reason in the session, and nothing has begun.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_nobody_may_do_does_not_start_by_itself() {
+    let s = Started::new("limits-auto").await;
+    s.organize(limited(json!({ "autoDispatch": false }), &["gemini", "qwen", "kimi"])).await;
+    s.unasked().await;
+    propose(&s.f.state, s.proposal()).await.unwrap();
+    assert!(s.f.state.orchestrator.registry().all().is_empty(), "started");
+    let sid = s.f.session.clone();
+    let read = move |conn: &mut rusqlite::Connection| {
+        Ok((repo::list_messages(conn, &sid)?, repo::list_managed_runs(conn, Some(&sid))?, repo::get_session(conn, &sid)?.unwrap()))
+    };
+    let (messages, runs, session) = s.f.state.db.call(read).await.unwrap();
+    assert_eq!((runs.len(), &session["planStatus"]), (0, &json!("AWAITING_PLAN_APPROVAL")));
+    let cards: Vec<&Value> = messages.iter().filter(|m| m["type"] == "PLAN_APPROVAL_CARD").collect();
+    assert_eq!((cards.len(), &cards[0]["planPayload"]["status"]), (1, &json!("PENDING")), "{messages:?}");
+    let told = messages.iter().find(|m| m["type"] == "SYSTEM_EVENT").unwrap_or_else(|| panic!("no reason: {messages:?}"));
+    let told = told["content"].as_str().unwrap();
+    assert!(
+        told.starts_with("方案没有自动开始，改成了等你批准。“改 a”、“改 b”、“改 c”：“gemini”的职位“员工”只接指名派给他的任务"),
+        "{told}"
+    );
+    assert!(told.contains("主控不会自己顶上"), "{told}");
+    s.f.end().await;
+}
+
+// The recovery list offers a task to nobody whose position keeps from taking over (P9), and a click made up for one is
+// refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_who_may_not_take_over_is_not_offered() {
+    let s = Started::new("limits-takeover").await;
+    s.organize(limited(json!({}), &["qwen"])).await;
+    let id = misnamed(&s).await;
+    s.f.state.cli_store.write().unwrap().iter_mut().filter(|c| c["id"] == "kimi").for_each(|c| c["installed"] = json!(false));
+    let run = s.stored(&id).await;
+    let sid = s.f.session.clone();
+    let session = s.f.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
+    let offers = async || {
+        let all = recovery::previews(&s.f.state, &session, std::slice::from_ref(&run)).await.unwrap();
+        let offers = all[0]["suggestion"]["alternatives"].as_array().unwrap().clone();
+        (all[0].clone(), offers.iter().map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>())
+    };
+    let (seen, names) = offers().await;
+    assert!(names.contains(&"qwen".into()) && names.contains(&"gemini".into()), "{names:?}");
+    let shown = seen["suggestion"]["alternatives"].as_array().unwrap().iter().find(|a| a["id"] == "qwen").unwrap()["shown"].clone();
+    s.organize(limited(json!({ "recoveryPickable": false }), &["qwen"])).await;
+    assert_eq!(offers().await.1, ["gemini"]);
+    let request = json!({ "action": "reassign", "taskId": "direct", "agentId": "qwen", "shown": shown, "revision": run["revision"],
+        "expectedSha": run["candidateSha"], "idempotencyKey": "k" });
+    assert!(recovery_ops::confirm(&s.f.state, &s.f.session, &id, &request).await.is_err());
+    assert_eq!(s.stored(&id).await["lockedAgentIds"]["direct"], "kimi");
     s.f.end().await;
 }
