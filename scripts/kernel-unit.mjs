@@ -18,6 +18,11 @@ const CRASH_MATRICES = [
   'local::writeback::tests::accept_matrix::', 'local::writeback::tests::r3_io_matrix::', 'local::writeback::tests::undo_and_matrix::',
 ];
 
+// The slowest modules of the orchestrator. A new module there is in core until it is named here.
+const ORCHESTRATOR_RUNS = [
+  'batch_review::', 'git_', 'late::', 'lineup_flow_tests::', 'recovery_', 'take_back_tests::', 'worker',
+].map(m => 'orchestrator::' + m);
+
 /**
  * `owns`: the start of the full test name. A shard runs the names that match its own `owns`; the
  * one shard with `rest: true` runs everything the other shards do not, so a test is never left out
@@ -26,10 +31,11 @@ const CRASH_MATRICES = [
  * knows how long its tests take on Windows.
  * `integration: true` claims the tests of crates/kernel/tests/, whose names have no module.
  *
- * Seconds on windows-2025 (4 test threads), from the per-test times of run 51419015183, the slowest
- * so far: core 380, local-runs 590. On top of that a job takes about 5 minutes to set up and compile,
- * and core another 4 for clippy, fatal_exit and contain. Our own Mac with 12 cores (523e20c6): core 114,
- * local-states 250, local-runs 84, and 1584 for what local and local-crash are now.
+ * Seconds on windows-2025 (4 test threads) in run 51959596912, the slowest so far: local 330, local-crash
+ * 570, local-states 545, local-runs 735, and by the times of its tests core 450 and core-runs 710. On top
+ * of that a job takes 5 to 7 minutes to set up and compile, and core another 5 for the rest of its compiling,
+ * clippy, fatal_exit and contain. Our own Mac with 12 cores (dc800dc3): local 169, local-crash 651,
+ * local-states 253, local-runs 84, and 77 for what core and core-runs are now.
  */
 export const SHARDS = [
   {
@@ -47,7 +53,7 @@ export const SHARDS = [
       'world::',
     ],
     // The part of a module above that another shard owns.
-    except: ['orchestrator::local_'],
+    except: ['orchestrator::local_', ...ORCHESTRATOR_RUNS],
   },
   // Projects on a local folder: the mirror and the write-back.
   { name: 'local', owns: ['local::'], except: ['local::small_model_tests::', ...CRASH_MATRICES] },
@@ -59,6 +65,9 @@ export const SHARDS = [
   { name: 'local-states', owns: ['local::small_model_tests::'] },
   // Whole runs of the orchestrator on such a project.
   { name: 'local-runs', owns: ['orchestrator::local_'] },
+  // Whole runs of the orchestrator on a repository, and what git and the user do in the middle of one. The job
+  // of core, which has every other step as well, came to the 30 minutes with them (run 51959596912).
+  { name: 'core-runs', owns: ORCHESTRATOR_RUNS },
 ];
 
 const CARGO_TEST = ['test', '--locked', '-p', 'agentflagship-kernel'];

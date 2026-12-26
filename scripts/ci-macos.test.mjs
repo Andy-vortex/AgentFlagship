@@ -353,7 +353,7 @@ test('no other job looks at the branch or the event, and what the job macos does
   // The whole job, byte for byte, without its condition and the comment above it. Its result is the
   // acceptance record for macOS: change this value only with a deliberate change of the job.
   const text = jobs.get('macos').replace(/^(?: {4}#.*\n)+ {4}if: .+\n/m, '').replace(/\n+(?: {2}#.*\n)*\n*$/, '\n');
-  assert.equal(createHash('sha256').update(text).digest('hex'), 'ae7cf9616118e265b584ebccecdb42b5c3e73f95ea2eab402b493e60a24bd97e');
+  assert.equal(createHash('sha256').update(text).digest('hex'), 'cc4b1652a343c6fc05b5dd1b8183e4f50e0a251ca62e3f2d31d92cb4c2387c17');
 });
 
 test('each phase runs every step that the job of its name has for macOS, in the same order', () => {
@@ -483,7 +483,7 @@ test('the kernel tests run once, in the shards of Windows, and each shard gets t
     const env = { PHASE_ENDS };
     let now = begin;
     clocks.forEach((clock, i) => {
-      if (i) now += [whole * 60, 5, 61, 700][i - 1];
+      if (i) now += [whole * 60, 5, 61, 700, 180][i - 1];
       assert.equal(minutes(clock, now, env), whole, `${clock.id}, ${left} minutes left`);
     });
     // After the last one the phase has what it would have after that one alone.
