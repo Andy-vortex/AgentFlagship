@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value, json};
 
 use crate::error::{ApiError, ApiResult};
+use crate::orchestrator::scheduled_turn;
 use crate::util;
 
 mod memories;
@@ -117,14 +118,20 @@ pub struct NewSession {
     pub require_plan_approval: Option<bool>,
 }
 
+impl NewSession {
+    /// The supervisor the session begins with: the one asked for, else `default`.
+    pub fn supervisor(&self, default: &str) -> String {
+        self.supervisor_agent_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(default).to_string()
+    }
+}
+
 pub fn create_session(conn: &Connection, input: NewSession, default_workspace: &str, default_supervisor: &str) -> ApiResult<Value> {
     let now = util::now_ms();
     let id = format!("sess_{}", util::uuid_prefix(8));
+    let supervisor = input.supervisor(default_supervisor);
     let workspace =
         input.workspace_path.map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).unwrap_or_else(|| default_workspace.to_string());
     let title = input.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| default_session_title(&workspace));
-    let supervisor =
-        input.supervisor_agent_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| default_supervisor.to_string());
     let approval = input.require_plan_approval.unwrap_or(true);
     conn.execute(
         "INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, require_plan_approval, plan_status, progress, created_at, updated_at)
@@ -197,6 +204,7 @@ pub fn map_message(row: &Row) -> Value {
     m.insert("content".into(), json!(text(row, "content")));
     m.insert("attachments".into(), parse_json(row, "attachments_json").unwrap_or(json!([])));
     put_opt(&mut m, "skillUsed", opt_text(row, "skill_used"));
+    put_opt(&mut m, "source", opt_text(row, "source_json").map(|raw| scheduled_turn::read_source(&raw)));
     put_opt(&mut m, "planPayload", parse_json(row, "plan_payload_json"));
     put_opt(&mut m, "linkedThreadId", opt_text(row, "linked_thread_id"));
     m.insert("timestamp".into(), number(row, "timestamp", 0));
@@ -222,29 +230,57 @@ pub struct NewMessage {
     pub content: String,
     pub attachments: Vec<Value>,
     pub skill_used: Option<String>,
+    /// Who said it when it was not the user in person (`scheduled_turn::source`).
+    pub source: Option<Value>,
 }
 
 pub fn add_message(conn: &Connection, input: NewMessage) -> ApiResult<Value> {
-    let id = format!("msg_{}", util::uuid_prefix(10));
-    let timestamp = util::now_ms();
-    let attachments = Value::Array(input.attachments);
-    conn.execute(
-        "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
-        params![id, input.session_id, input.sender_id, input.sender_name, input.kind, input.content, attachments.to_string(), input.skill_used, timestamp],
-    )?;
-    conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", params![timestamp, input.session_id])?;
+    let message = message_value(input);
+    insert_message(conn, &message)?;
+    Ok(message)
+}
+
+pub fn new_message_id() -> String {
+    format!("msg_{}", util::uuid_prefix(10))
+}
+
+/// A new message as clients see it, with its id and time; stored by [`insert_message`].
+pub fn message_value(input: NewMessage) -> Value {
     let mut m = Map::new();
-    m.insert("id".into(), json!(id));
+    m.insert("id".into(), json!(new_message_id()));
     m.insert("sessionId".into(), json!(input.session_id));
     m.insert("senderId".into(), json!(input.sender_id));
     put_opt(&mut m, "senderName", input.sender_name);
     m.insert("type".into(), json!(input.kind));
     m.insert("content".into(), json!(input.content));
-    m.insert("attachments".into(), attachments);
+    m.insert("attachments".into(), Value::Array(input.attachments));
     put_opt(&mut m, "skillUsed", input.skill_used);
-    m.insert("timestamp".into(), json!(timestamp));
-    Ok(Value::Object(m))
+    put_opt(&mut m, "source", input.source);
+    m.insert("timestamp".into(), json!(util::now_ms()));
+    Value::Object(m)
+}
+
+pub fn insert_message(conn: &Connection, m: &Value) -> ApiResult<()> {
+    let text = |key: &str| m[key].as_str();
+    conn.execute(
+        "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, skill_used, plan_payload_json, linked_thread_id, timestamp, source_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+        params![
+            text("id"),
+            text("sessionId"),
+            text("senderId"),
+            text("senderName"),
+            text("type"),
+            text("content"),
+            m["attachments"].to_string(),
+            text("skillUsed"),
+            text("linkedThreadId"),
+            m["timestamp"].as_i64(),
+            m.get("source").filter(|s| !s.is_null()).map(Value::to_string)
+        ],
+    )?;
+    conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", params![m["timestamp"].as_i64(), text("sessionId")])?;
+    Ok(())
 }
 
 #[derive(Default, Clone)]

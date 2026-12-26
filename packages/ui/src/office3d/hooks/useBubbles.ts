@@ -195,6 +195,8 @@ export function useBubbles(
   members: readonly OfficeMember[],
   /** Members carrying a folder over now (block WU6b): no mood chip for them. */
   carrying: ReadonlySet<string> = NOBODY,
+  /** Members who are asleep in the picture: the Zz chip is theirs. */
+  asleep: ReadonlySet<string> = NOBODY,
 ): { active: readonly Bubble[]; chips: ReadonlyArray<{ memberId: string; mood: MoodKey }> } {
   const [store] = useState(() => createBubbleStore());
   const worldMembers = useWorldStore(s => s.members);
@@ -247,7 +249,7 @@ export function useBubbles(
   }), [store]);
 
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const chips = useMemo(() => persistentMoods(members, minutes, state.active, carrying), [members, minutes, state.active, carrying]);
+  const chips = useMemo(() => persistentMoods(members, minutes, state.active, carrying, asleep), [members, minutes, state.active, carrying, asleep]);
 
   return { active: state.active, chips };
 }

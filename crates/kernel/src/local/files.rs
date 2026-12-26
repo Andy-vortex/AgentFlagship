@@ -36,7 +36,19 @@ pub fn is_link(path: &Path) -> io::Result<bool> {
 
 /// `base` is a real folder (not a link or junction) sitting exactly where its name says, and has
 /// nothing to do with the user's folder `root`. `Ok(false)` when there is no such folder.
-fn is_ours(base: &Path, root: &Path) -> io::Result<bool> {
+pub(super) fn is_ours(base: &Path, root: &Path) -> io::Result<bool> {
+    if !stands(base)? {
+        return Ok(false);
+    }
+    let root = registry::normalize(root);
+    if root.starts_with(base) || base.starts_with(&root) {
+        return Err(refuse("the project's data folder and the user's folder overlap"));
+    }
+    Ok(true)
+}
+
+/// [`is_ours`] without a look at the user's folder: for reading what is kept about it.
+pub(super) fn stands(base: &Path) -> io::Result<bool> {
     let meta = match fs::symlink_metadata(base) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -48,10 +60,6 @@ fn is_ours(base: &Path, root: &Path) -> io::Result<bool> {
     let real = registry::normalize(base);
     if real != base {
         return Err(refuse("the project's data folder is somewhere else"));
-    }
-    let root = registry::normalize(root);
-    if root.starts_with(&real) || real.starts_with(&root) {
-        return Err(refuse("the project's data folder and the user's folder overlap"));
     }
     Ok(true)
 }

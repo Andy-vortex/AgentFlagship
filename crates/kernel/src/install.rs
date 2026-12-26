@@ -266,7 +266,7 @@ async fn install_with(state: Shared, cli_id: String, limit: Duration, plan: impl
             send_progress(&state, event(&cli_id, "FAILED", 0, &log_line, Some(&error)));
         }
     }
-    if let Err(error) = state.broadcast_agents().await {
+    if let Err(error) = state.announce_agents(None).await {
         crate::logging::warn("CLI", "安装后刷新智能体列表失败", json!({ "error": error.message }));
     }
 }
@@ -445,7 +445,7 @@ mod tests {
     async fn a_failed_refresh_of_the_members_leaves_the_install_finished() {
         let (_dir, state) = crate::orchestrator::exit_confirm::test_state("install-refresh-fails");
         state.db.close();
-        assert!(state.broadcast_agents().await.is_err(), "the refresh must fail in this test");
+        assert!(state.announce_agents(None).await.is_err(), "the refresh must fail in this test");
         for (exit, last) in [(0, "COMPLETED"), (3, "FAILED")] {
             let mut rx = state.hub.tap_for_test();
             let install = install_with(state.clone(), "pf3-fake".into(), Duration::from_secs(15), |_| Plan::InApp {
@@ -528,5 +528,19 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(600)).await;
         let len_after_900ms = std::fs::metadata(&heartbeat).map(|m| m.len()).unwrap_or(0);
         assert_eq!(len_after_900ms, len_after_300ms, "timed-out installer process must no longer be writing");
+    }
+
+    /// See `in_git_hook`: a package's install script may run git.
+    #[tokio::test]
+    async fn an_installer_does_not_get_the_git_variables_of_a_hook() {
+        let Some(probe) =
+            crate::process::git::tests::in_git_hook(concat!(module_path!(), "::an_installer_does_not_get_the_git_variables_of_a_hook"))
+                .await
+        else {
+            return;
+        };
+        let ended = run_install(&probe.cli(), &[], &probe.own(), Duration::from_secs(60), |_, _| {}).await;
+        assert!(matches!(ended, Ended::Completed));
+        probe.check(&probe.own(), true);
     }
 }

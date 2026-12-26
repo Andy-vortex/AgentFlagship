@@ -478,3 +478,161 @@ fn busy_on_m3_and_putback_keeps_old_file_for_recover() {
     assert!(!old_path.exists());
     assert_no_tmp(&root);
 }
+
+// A file changed since it was planned is not touched at all, not even for the moment it takes to look
+// at it aside.
+#[test]
+fn a_changed_file_is_never_moved_aside() {
+    let (root, data, src_dir) = (test_dir("w61-root"), test_dir("w61-data"), test_dir("w61-src"));
+    let h0 = write_file(&root, "a.txt", b"old0");
+    let h1 = write_file(&root, "b.txt", b"old1");
+    let h2 = write_file(&root, "c.txt", b"old2");
+    let (s0, nh0) = write_src(&src_dir, "s0", b"new0");
+    let (s1, nh1) = write_src(&src_dir, "s1", b"new1");
+    for (id, second) in [("wb_w61a", mk_modify("b.txt", h1.clone(), s1, nh1)), ("wb_w61b", mk_delete("b.txt", h1))] {
+        fs::write(root.join("b.txt"), b"old1").unwrap();
+        let moved = Arc::new(AtomicU32::new(0));
+        let (user, seen) = (root.join("b.txt"), moved.clone());
+        let hooks = TestHooks {
+            before_verify: Some(Arc::new(move |k, _| {
+                if k == 0 {
+                    fs::write(&user, b"the user's").unwrap();
+                } else {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+            })),
+            ..Default::default()
+        };
+        let req = mk_req(id, &root, vec![mk_modify("a.txt", h0.clone(), s0.clone(), nh0.clone()), second, mk_delete("c.txt", h2.clone())]);
+        let ended = writer(hooks).apply(&data, &req).unwrap();
+        assert!(matches!(&ended, Outcome::Conflicts(found) if found.len() == 1 && found[0].path == "b.txt"), "{ended:?}");
+        assert_eq!(moved.load(Ordering::SeqCst), 0, "{id}: moved aside to look at it");
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old0");
+        assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"the user's");
+        assert_eq!(fs::read(root.join("c.txt")).unwrap(), b"old2");
+        assert_no_tmp(&root);
+    }
+}
+
+// One changed file ends the whole write-back: nothing more is written, not even to be put back again.
+#[test]
+fn a_cut_off_write_back_is_not_carried_on_over_a_changed_file() {
+    let (root, data, src_dir) = (test_dir("w62-root"), test_dir("w62-data"), test_dir("w62-src"));
+    let h0 = write_file(&root, "a.txt", b"old0");
+    let h1 = write_file(&root, "b.txt", b"old1");
+    let (s0, nh0) = write_src(&src_dir, "s0", b"new0");
+    let (s1, nh1) = write_src(&src_dir, "s1", b"new1");
+    let req = mk_req("wb_w62", &root, vec![mk_modify("a.txt", h0, s0, nh0), mk_modify("b.txt", h1, s1, nh1)]);
+    let hooks = TestHooks { crash: Some(CrashPoint::AfterJournal), ..Default::default() };
+    writer(hooks).apply(&data, &req).unwrap_err();
+    fs::write(root.join("b.txt"), b"the user's").unwrap();
+
+    let placed = Arc::new(AtomicU32::new(0));
+    let seen = placed.clone();
+    let hooks = TestHooks {
+        before_place: Some(Arc::new(move |_, _| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        })),
+        ..Default::default()
+    };
+    let recs = writer(hooks).recover(&data).unwrap();
+    assert_eq!((recs.len(), recs[0].forward), (1, false));
+    assert_eq!(placed.load(Ordering::SeqCst), 0, "went on writing");
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old0");
+    assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"the user's");
+    assert_no_tmp(&root);
+}
+
+// The folder goes away in the middle of a recovery (a disk pulled out, a link put in its place): its
+// files are not taken for deleted ones, and what stands there now is not touched.
+#[test]
+fn a_folder_that_goes_away_in_the_middle_of_a_recovery_is_waited_for() {
+    for linked in [false, true] {
+        let base = test_dir("w63-base");
+        let (root, away, other) = (base.join("root"), base.join("away"), base.join("other"));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&other).unwrap();
+        let (data, src_dir) = (test_dir("w63-data"), test_dir("w63-src"));
+        let h0 = write_file(&root, "a.txt", b"old0");
+        let h1 = write_file(&root, "b.txt", b"old1");
+        let (s0, nh0) = write_src(&src_dir, "s0", b"new0");
+        let (s1, nh1) = write_src(&src_dir, "s1", b"new1");
+        write_file(&other, "a.txt", b"new0");
+        write_file(&other, "b.txt", b"new1");
+        let not_ours = snapshot(&other);
+        let req = mk_req("wb_w63", &root, vec![mk_modify("a.txt", h0, s0, nh0), mk_modify("b.txt", h1, s1, nh1)]);
+        let hooks = TestHooks { crash: Some(CrashPoint::BeforeFinish), ..Default::default() };
+        writer(hooks).apply(&data, &req).unwrap_err();
+
+        // Both are looked at twice; the last look is at the first file, once the second is put back.
+        let looks = AtomicU32::new(0);
+        let (from, to, there) = (root.clone(), away.clone(), other.clone());
+        let hooks = TestHooks {
+            before_look: Some(Arc::new(move |_, _| {
+                if looks.fetch_add(1, Ordering::SeqCst) == 3 {
+                    fs::rename(&from, &to).unwrap();
+                    if linked {
+                        make_dir_link(&from, &there);
+                    }
+                }
+            })),
+            ..Default::default()
+        };
+        let each = writer(hooks).only_at(&root).recover_each(&data, |_| false).unwrap();
+        assert!(away.exists(), "never went away");
+        assert!(!matches!(&each[0].1, Ok(done) if done.not_restored.is_empty()), "{linked}: said to be over");
+        assert_eq!(snapshot(&other), not_ours, "{linked}: another folder was changed");
+        assert_eq!((fs::read(away.join("a.txt")).unwrap(), fs::read(away.join("b.txt")).unwrap()), (b"new0".to_vec(), b"old1".to_vec()));
+        assert!(journal::read(&data.join("wb_w63")).unwrap().is_open(), "{linked}");
+
+        if linked {
+            fs::remove_dir(&root).or_else(|_| fs::remove_file(&root)).unwrap();
+        }
+        fs::rename(&away, &root).unwrap();
+        let each = plain_writer().only_at(&root).recover_each(&data, |_| false).unwrap();
+        assert!(each[0].1.as_ref().unwrap().kept_user.is_empty(), "{linked}: taken for the user's");
+        assert_eq!((fs::read(root.join("a.txt")).unwrap(), fs::read(root.join("b.txt")).unwrap()), (b"old0".to_vec(), b"old1".to_vec()));
+        assert!(!journal::read(&data.join("wb_w63")).unwrap().is_open());
+        assert_no_tmp(&root);
+    }
+}
+
+// The same while a write-back gives way in the kernel that began it.
+#[test]
+fn a_folder_that_goes_away_while_a_write_back_gives_way_is_waited_for() {
+    let base = test_dir("w64-base");
+    let (root, away) = (base.join("root"), base.join("away"));
+    fs::create_dir(&root).unwrap();
+    let (data, src_dir) = (test_dir("w64-data"), test_dir("w64-src"));
+    let h0 = write_file(&root, "a.txt", b"old0");
+    let h1 = write_file(&root, "b.txt", b"old1");
+    let (s0, nh0) = write_src(&src_dir, "s0", b"new0");
+    let (s1, nh1) = write_src(&src_dir, "s1", b"new1");
+    let req = mk_req("wb_w64", &root, vec![mk_modify("a.txt", h0, s0, nh0), mk_modify("b.txt", h1, s1, nh1)]);
+    let (users, from, to) = (root.join("b.txt"), root.clone(), away.clone());
+    let hooks = TestHooks {
+        before_verify: Some(Arc::new(move |k, _| {
+            if k == 0 {
+                fs::write(&users, b"the user's").unwrap();
+            }
+        })),
+        // The first file is looked at last, to be put back.
+        before_look: Some(Arc::new(move |k, _| {
+            if k == 0 {
+                fs::rename(&from, &to).unwrap();
+            }
+        })),
+        ..Default::default()
+    };
+    let ended = writer(hooks).only_at(&root).apply(&data, &req);
+    assert!(
+        matches!(&ended, Err(WritebackError::Unfinished { not_restored, .. }) if not_restored.contains(&"a.txt".to_string())),
+        "{ended:?}"
+    );
+    assert!(journal::read(&data.join("wb_w64")).unwrap().is_open());
+    fs::rename(&away, &root).unwrap();
+    plain_writer().only_at(&root).recover_each(&data, |_| false).unwrap();
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old0", "taken for deleted by the user");
+    assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"the user's");
+    assert_no_tmp(&root);
+}

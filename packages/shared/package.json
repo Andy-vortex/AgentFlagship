@@ -16,6 +16,11 @@
       "import": "./src/world.ts",
       "default": "./src/world.ts"
     },
+    "./world-season": {
+      "types": "./src/world-season.ts",
+      "import": "./src/world-season.ts",
+      "default": "./src/world-season.ts"
+    },
     "./org": {
       "types": "./src/org.ts",
       "import": "./src/org.ts",

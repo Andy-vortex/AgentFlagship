@@ -28,6 +28,9 @@
       "$ref": "#/$defs/message.THREAD_UPDATED"
     },
     {
+      "$ref": "#/$defs/message.THREAD_INPUT_SETTLED"
+    },
+    {
       "$ref": "#/$defs/message.PTY_DATA"
     },
     {
@@ -71,6 +74,12 @@
     },
     {
       "$ref": "#/$defs/message.ORG_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.SCHEDULE_UPDATED"
+    },
+    {
+      "$ref": "#/$defs/message.SCHEDULE_RUN_ADDED"
     }
   ],
   "$defs": {
@@ -260,6 +269,43 @@
       "required": [
         "type",
         "thread"
+      ]
+    },
+    "message.THREAD_INPUT_SETTLED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "THREAD_INPUT_SETTLED"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "inputId": {
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "unconfirmed",
+            "handed-over",
+            "not-typed"
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "threadId",
+        "inputId",
+        "outcome"
       ]
     },
     "message.PTY_DATA": {
@@ -524,6 +570,55 @@
     "message.ORG_UPDATED": {
       "$ref": "#/$defs/OrgServerEvent"
     },
+    "message.SCHEDULE_UPDATED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "SCHEDULE_UPDATED"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "scheduleId": {
+          "type": "string"
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/ScheduleView"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "scheduleId",
+        "schedule"
+      ]
+    },
+    "message.SCHEDULE_RUN_ADDED": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "SCHEDULE_RUN_ADDED"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "run": {
+          "$ref": "#/$defs/ScheduleRunView"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "run"
+      ]
+    },
     "AgentInfo": {
       "type": "object",
       "properties": {
@@ -557,6 +652,9 @@
         "modelId": {
           "type": "string"
         },
+        "taskModel": {
+          "type": "string"
+        },
         "quota": {
           "$ref": "#/$defs/AgentModelQuota"
         },
@@ -578,6 +676,12 @@
         },
         "currentTaskTitle": {
           "type": "string"
+        },
+        "currentTaskPaused": {
+          "type": "boolean"
+        },
+        "currentTaskPartlyPaused": {
+          "$ref": "#/$defs/PartlyPaused"
         },
         "roleTag": {
           "type": "string"
@@ -825,6 +929,9 @@
         },
         "skillUsed": {
           "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/MessageSource"
         },
         "planPayload": {
           "$ref": "#/$defs/PlanPayload"
@@ -1651,6 +1758,25 @@
         "modelId"
       ]
     },
+    "MessageSource": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "schedule"
+        },
+        "scheduleId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "scheduleId",
+        "name"
+      ]
+    },
     "ModelRouteDecision": {
       "type": "object",
       "properties": {
@@ -2106,6 +2232,16 @@
             }
           ]
         },
+        "badgeShape": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
         "departmentName": {
           "anyOf": [
             {
@@ -2139,6 +2275,7 @@
         "positionName",
         "rank",
         "badge",
+        "badgeShape",
         "departmentName",
         "reportsTo"
       ]
@@ -2202,6 +2339,9 @@
         "isPreset": {
           "type": "boolean"
         },
+        "badgeShape": {
+          "type": "number"
+        },
         "createdAt": {
           "type": "number"
         },
@@ -2219,6 +2359,7 @@
         "payMultiplierPct",
         "sortOrder",
         "isPreset",
+        "badgeShape",
         "createdAt",
         "updatedAt"
       ]
@@ -2336,6 +2477,24 @@
         "owner",
         "acquiredAt",
         "ledgerId"
+      ]
+    },
+    "PartlyPaused": {
+      "type": "object",
+      "properties": {
+        "pids": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pids",
+        "reason"
       ]
     },
     "PlanPayload": {
@@ -2488,6 +2647,15 @@
           "items": {
             "type": "string"
           }
+        },
+        "targetKind": {
+          "const": "localFolder"
+        },
+        "targetName": {
+          "type": "string"
+        },
+        "targetPath": {
+          "type": "string"
         },
         "planMarkdown": {
           "type": "string"
@@ -2882,6 +3050,9 @@
             2,
             3
           ]
+        },
+        "payMultiplierPct": {
+          "type": "number"
         }
       },
       "required": [
@@ -2892,6 +3063,304 @@
         "baseTier",
         "reworkCount",
         "finalTier"
+      ]
+    },
+    "ScheduleRunView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "scheduleId": {
+          "type": "string"
+        },
+        "runNumber": {
+          "type": "number"
+        },
+        "trigger": {
+          "enum": [
+            "manual",
+            "scheduled"
+          ]
+        },
+        "scheduledFor": {
+          "type": "number"
+        },
+        "status": {
+          "enum": [
+            "failed",
+            "posted",
+            "skipped_missed",
+            "skipped_busy",
+            "skipped_gate"
+          ]
+        },
+        "reasonCode": {
+          "anyOf": [
+            {
+              "enum": [
+                "approval_off",
+                "approval_phrase",
+                "direct_mention",
+                "revision_prefix",
+                "skill_not_granted",
+                "compact_command",
+                "busy_planning",
+                "busy_executing",
+                "busy_pending_plan",
+                "busy_active_thread",
+                "missed",
+                "cost_unconfirmed",
+                "post_failed",
+                "stopped_before_start",
+                "turn_failed"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "messageId": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "occurrences": {
+          "type": "number"
+        },
+        "lastOccurrenceAt": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "startedAt": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "scheduleId",
+        "runNumber",
+        "trigger",
+        "scheduledFor",
+        "status",
+        "reasonCode",
+        "reason",
+        "messageId",
+        "occurrences",
+        "lastOccurrenceAt",
+        "startedAt",
+        "createdAt"
+      ]
+    },
+    "ScheduleView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "spec": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "daily"
+                },
+                "time": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "time"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "weekdays"
+                },
+                "time": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "time"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "weekly"
+                },
+                "days": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      1,
+                      2,
+                      3,
+                      4,
+                      5,
+                      6,
+                      7
+                    ]
+                  }
+                },
+                "time": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "days",
+                "time"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "every_hours"
+                },
+                "n": {
+                  "enum": [
+                    1,
+                    2,
+                    3,
+                    8,
+                    4,
+                    6,
+                    12
+                  ]
+                },
+                "minute": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "n",
+                "minute"
+              ]
+            }
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "missedPolicy": {
+          "enum": [
+            "skip",
+            "latest_within_grace"
+          ]
+        },
+        "graceMinutes": {
+          "type": "number"
+        },
+        "nextRunAt": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "spreadMs": {
+          "type": "number"
+        },
+        "lastRunAt": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "costAckAt": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "createdBy": {
+          "const": "user"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "name",
+        "content",
+        "spec",
+        "enabled",
+        "missedPolicy",
+        "graceMinutes",
+        "nextRunAt",
+        "spreadMs",
+        "lastRunAt",
+        "costAckAt",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
       ]
     },
     "SessionDetail": {
@@ -3334,6 +3803,18 @@
         "worktreePath": {
           "type": "string"
         },
+        "paused": {
+          "type": "boolean"
+        },
+        "pausedAt": {
+          "type": "number"
+        },
+        "partlyPaused": {
+          "$ref": "#/$defs/PartlyPaused"
+        },
+        "memberRun": {
+          "type": "string"
+        },
         "exitConfirmation": {
           "$ref": "#/$defs/ExitConfirmation"
         },
@@ -3530,6 +4011,9 @@
             "hearing-aid"
           ]
         },
+        "habit": {
+          "type": "string"
+        },
         "equipment": {
           "type": "object",
           "properties": {
@@ -3561,6 +4045,16 @@
               "$ref": "#/$defs/EquippedItem"
             }
           }
+        },
+        "pinnedBadge": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "revision": {
           "type": "number"

@@ -233,11 +233,13 @@ pub mod stub {
         pub body: String,
         /// Wait this long before answering.
         pub delay_ms: u64,
+        /// Wait for a permit before answering.
+        pub gate: Option<Arc<tokio::sync::Semaphore>>,
     }
 
     impl Reply {
         pub fn json(status: u16, body: &str) -> Reply {
-            Reply { status, headers: vec![("content-type".into(), "application/json".into())], body: body.into(), delay_ms: 0 }
+            Reply { status, headers: vec![("content-type".into(), "application/json".into())], body: body.into(), delay_ms: 0, gate: None }
         }
 
         pub fn with_header(mut self, name: &str, value: &str) -> Reply {
@@ -288,6 +290,9 @@ pub mod stub {
                         }
                     }
                     seen.lock().unwrap().push(String::from_utf8_lossy(&raw).to_string());
+                    if let Some(gate) = &reply.gate {
+                        gate.acquire().await.unwrap().forget();
+                    }
                     if reply.delay_ms > 0 {
                         tokio::time::sleep(std::time::Duration::from_millis(reply.delay_ms)).await;
                     }

@@ -3,6 +3,9 @@
 //! ops-directives.ts): messages that slid out of the recent window are folded into a rolling
 //! checkpoint, first deterministically, then refined by the supervisor when it answers with a
 //! structured summary.
+//!
+//! P1 (`plan_gate`) is not asked here: folding the conversation gives nobody work and changes nothing in
+//! the project, and a session whose supervisor may not lead any more still has to be kept in order.
 
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};

@@ -58,7 +58,7 @@ fn the_block_says_position_and_duties_only() {
 }
 
 /// Characters nobody sees, each of which has to go.
-const INVISIBLE: [char; 34] = [
+const INVISIBLE: [char; 36] = [
     '\u{ad}',
     '\u{34f}',
     '\u{61c}',
@@ -88,6 +88,8 @@ const INVISIBLE: [char; 34] = [
     '\u{fff9}',
     '\u{fffa}',
     '\u{fffb}',
+    '\u{1bca0}',
+    '\u{1bca3}',
     '\u{1d173}',
     '\u{e0001}',
     '\u{e0061}',

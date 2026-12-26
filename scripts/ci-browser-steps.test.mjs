@@ -1,0 +1,186 @@
+// The checks in a real Chrome are spread over several jobs of ci.yml, so that none runs into its time limit.
+// These tests hold what must not get lost when a check moves from one job to another: every check runs, once,
+// in the listed order, with its fonts, and nothing makes a red one look green.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { DOWNLOAD_SECONDS, fontPackage, installFonts, missingFamilies } from './ci-cjk-fonts.mjs';
+
+const root = new URL('../', import.meta.url);
+const read = name => readFileSync(new URL(name, root), 'utf8').replaceAll('\r\n', '\n');
+const workflow = read('.github/workflows/ci.yml');
+const jobs = new Map(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:\n)/m).map(text => [/^ {2}([\w-]+):\n/.exec(text)?.[1], text]));
+
+// job: its time limit in minutes, and its checks in order as [name, output folder under $RUNNER_TEMP].
+// Until 2026-12-24 verify-world-browser was the fourth step of the job verify-desk-browser.
+const CHECKS = {
+  'verify-desk-browser': [30, [
+    ['verify-desk-browser', 'verify-desk/rust'],
+    ['verify-errors-browser', 'verify-desk/errors-rust'],
+    ['verify-org-browser', 'verify-desk/org-rust'],
+    ['verify-delivery-browser', 'verify-flow/delivery'],
+    ['verify-team-browser', 'verify-flow/team'],
+    ['verify-history-browser', 'verify-flow/history'],
+    ['verify-rc-browser', 'verify-flow/rc'],
+    ['verify-workbench-browser', 'verify-flow/workbench'],
+    ['verify-plugins-browser', 'verify-flow/plugins'],
+  ]],
+  'verify-world-browser': [30, [['verify-world-browser', 'verify-world/rust']]],
+  'verify-view-browser': [30, [
+    ['verify-office3d-bubbles', 'verify-view/office3d-bubbles'],
+    ['verify-diff-highlight', 'verify-view/diff-highlight'],
+  ]],
+  'verify-local-folder-browser': [30, [['verify-local-folder-browser', 'verify-local-folder']]],
+  'verify-office3d-perf': [45, [['verify-office3d-perf', 'verify-office3d-perf']]],
+};
+const PERF = 'verify-office3d-perf';
+const command = ([name, out]) => `node scripts/ci-timed.mjs ${name} `
+  + (name === PERF ? `node scripts/${name}.mjs` : `"$RUNNER_TEMP/pw/bin/python" scripts/${name}.py`) + ` "$RUNNER_TEMP/${out}"`;
+
+/** The steps of a job as [{ name, text, <key>: value on the key's own line }]. */
+const steps = job => jobs.get(job).replace(/^ *#.*\n/gm, '').split(/^ {4}steps:\n/m)[1].split(/^ {6}- /m).slice(1).map(text => {
+  const keys = [...('        ' + text).matchAll(/^ {8}([\w-]+):(?: (.*))?$/gm)].map(([, key, value]) => [key, value ?? '']);
+  return { ...Object.fromEntries(keys), text };
+});
+
+test('each browser check runs once, in its job, in order, with its own command', () => {
+  const got = Object.fromEntries([...jobs.keys()].filter(Boolean).map(job => [job, steps(job)
+    .filter(s => /^verify-/.test(s.name ?? '') || /scripts\/verify-(?!packaged-)/.test(s.text)).map(s => [s.name, s.run])]).filter(([, list]) => list.length));
+  const wanted = Object.fromEntries(Object.entries(CHECKS).map(([job, [, list]]) => [job, list.map(check => [`${check[0]} (Rust kernel)`, command(check)])]));
+  assert.deepEqual(got, wanted);
+  // A check script that no job runs would never be red. verify-last-seat.py is for the example in
+  // examples/last-seat and has never been a CI step.
+  const scripts = readdirSync(new URL('scripts/', root)).filter(name => /^verify-.*\.py$/.test(name) && name !== 'verify-last-seat.py').map(name => name.slice(0, -3)).sort();
+  assert.deepEqual(Object.values(CHECKS).flatMap(([, list]) => list.map(([name]) => name)).filter(name => name !== PERF).sort(), scripts);
+});
+
+test('no check is skipped, tolerated, or given more time', () => {
+  for (const [job, [minutes, list]] of Object.entries(CHECKS)) {
+    const text = jobs.get(job).replace(/^ *#.*\n/gm, '');
+    assert.equal(/^ {4}timeout-minutes: (.+)$/m.exec(text)?.[1], String(minutes), job);
+    assert.doesNotMatch(text, /continue-on-error|^ {4}(if|needs|strategy):|\|\| true/m, job);
+    const all = steps(job);
+    for (const [name] of list) {
+      const step = all.find(s => s.name === `${name} (Rust kernel)`);
+      // Only the second check of verify-view-browser runs after a red one; the others stop at the first.
+      assert.equal(step.if, name === 'verify-diff-highlight' ? '${{ !cancelled() }}' : undefined, name);
+      assert.equal(step['timeout-minutes'], undefined, name);
+    }
+  }
+});
+
+test('the jobs are set up alike: kernel, UI, fonts, browser, then the checks, and the times last', () => {
+  const setup = job => {
+    const all = steps(job);
+    return all.slice(0, all.findIndex(s => /^verify-/.test(s.name ?? ''))).map(s => s.text.trimEnd());
+  };
+  const isSelfTest = text => text.startsWith('name: Fixture self-test');
+  const desk = setup('verify-desk-browser');
+  assert.equal(desk.filter(isSelfTest).length, 1);
+  assert.ok(desk.length >= 10);
+  for (const job of Object.keys(CHECKS)) {
+    const shared = desk.filter(text => !isSelfTest(text) && (job !== PERF || !text.startsWith('name: Install Playwright')));
+    if (job !== 'verify-desk-browser') assert.deepEqual(setup(job), shared, job);
+    const last = steps(job).at(-1);
+    assert.deepEqual([last.name, last.if, last.run], ['Step times', '${{ always() }}', 'node scripts/ci-timed.mjs --summary'], job);
+  }
+});
+
+test('fonts come through the cached action only, and a slow mirror ends that step, not the job', () => {
+  for (const name of readdirSync(new URL('.github/workflows/', root))) {
+    const text = read('.github/workflows/' + name);
+    assert.doesNotMatch(text, /apt-get install[^\n]*font/, name);
+    const uses = text.match(/uses: \.\/\.github\/actions\/cjk-fonts/g)?.length ?? 0;
+    assert.equal(text.match(/^ {8}timeout-minutes: 5\n {8}uses: \.\/\.github\/actions\/cjk-fonts$/gm)?.length ?? 0, uses, name);
+    if (name === 'ci.yml') assert.equal(uses, Object.keys(CHECKS).length);
+  }
+  assert.ok(DOWNLOAD_SECONDS < 5 * 60);
+  const action = read('.github/actions/cjk-fonts/action.yml');
+  assert.doesNotMatch(action, /continue-on-error|\|\| true/);
+  // The key names the package and the runner image; without the image it may still restore the package.
+  const prefix = "cjk-fonts-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/cjk-fonts/font-package.json') }}-";
+  assert.ok(action.includes(`key: ${prefix}\${{ steps.names.outputs.image }}\n`));
+  assert.ok(action.includes(`restore-keys: |\n          ${prefix}\n`));
+});
+
+test('the installer: cache, download, damage, wrong package, missing font', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ci-fonts-'));
+  const good = 'the package', wanted = { ...fontPackage, sha256: createHash('sha256').update(good).digest('hex') };
+  const file = path.join(dir, 'fonts-noto-cjk_20230817+repack1-3_all.deb');
+  const install = ({ sends = good, families = fontPackage.families } = {}) => {
+    const calls = [], logs = [];
+    let error;
+    const run = (name, args) => {
+      calls.push(name);
+      if (name === 'curl') {
+        if (sends === null) throw new Error('exit 28');
+        assert.equal(args.at(-1), fontPackage.url);
+        writeFileSync(args[args.indexOf('--output') + 1], sends);
+      }
+      if (name === 'sudo') assert.deepEqual([args, readFileSync(file, 'utf8')], [['dpkg', '--install', file], good]);
+      return name === 'fc-list' ? 'DejaVu Sans\n' + families.map(f => `${f},${f} Bold\n`).join('') : '';
+    };
+    try { installFonts(dir, { run, log: line => logs.push(line), wanted }); } catch (e) { error = e.message; }
+    return { calls, logs: logs.join('\n'), error };
+  };
+  try {
+    assert.deepEqual(install().calls, ['curl', 'sudo', 'fc-list']);
+    const cached = install({ sends: null });
+    assert.deepEqual([cached.calls, cached.error], [['sudo', 'fc-list'], undefined]);
+    writeFileSync(file, 'half a pack');
+    const repaired = install();
+    assert.deepEqual([repaired.calls, repaired.error], [['curl', 'sudo', 'fc-list'], undefined]);
+    assert.match(repaired.logs, /::warning::.*damaged/);
+    // Nothing that is not the pinned package is installed.
+    rmSync(file);
+    const wrong = install({ sends: 'something else' });
+    assert.deepEqual(wrong.calls, ['curl']);
+    assert.match(wrong.error, /not the pinned package/);
+    const slow = install({ sends: null });
+    assert.deepEqual(slow.calls, ['curl']);
+    assert.match(slow.error, /mirror is slow or down/);
+    // Installed is not enough: fontconfig has to find each family.
+    for (const gone of fontPackage.families) {
+      assert.match(install({ families: fontPackage.families.filter(f => f !== gone) }).error, new RegExp(`does not find: ${gone}$`));
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  assert.deepEqual(missingFamilies('Noto Sans CJK SC Bold\n', ['Noto Sans CJK SC']), ['Noto Sans CJK SC']);
+  assert.match(fontPackage.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(fontPackage.families.length, 5);
+});
+
+test('a timed step ends as its command did, and the table has the one that was cut off', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ci-timed-'));
+  const page = path.join(dir, 'summary.md');
+  const timed = (args, temp = dir) => spawnSync(process.execPath, [fileURLToPath(new URL('scripts/ci-timed.mjs', root)), ...args],
+    { encoding: 'utf8', timeout: 60_000, env: { ...process.env, RUNNER_TEMP: temp, GITHUB_STEP_SUMMARY: page, GITHUB_JOB: 'some-job' } });
+  const js = code => [process.execPath, '-e', code];
+  try {
+    const good = timed(['good', ...js('console.log(process.argv[1])'), 'two words']);
+    assert.equal(good.status, 0);
+    assert.match(good.stdout, /two words\r?\ngood: \d+\.\d s/);
+    assert.equal(timed(['bad', ...js('process.exit(3)')]).status, 3);
+    assert.equal(timed(['absent', path.join(dir, 'no-such-command')]).status, 127);
+    // Its time cannot be kept: the check still counts.
+    const file = path.join(dir, 'file');
+    writeFileSync(file, '');
+    assert.equal(timed(['unkept', ...js('')], file).status, 0);
+    assert.equal(timed(['unkept', ...js('process.exit(3)')], file).status, 3);
+    // As at the job's time limit: the wrapper is gone before the command ends.
+    timed(['killed', ...js("process.kill(process.ppid, 'SIGKILL')")]);
+    assert.equal(timed(['--summary']).status, 0);
+    const text = readFileSync(page, 'utf8');
+    assert.match(text, /^### some-job\n/);
+    assert.match(text, /\| good \| \d+ \| passed \|\n\| bad \| \d+ \| FAILED \(exit 3\) \|\n\| absent \| \d+ \| FAILED \(exit 127\) \|\n\| killed \| more than \d+ \| cut off \|\n/);
+    // A job that failed before its first timed step.
+    const empty = path.join(dir, 'empty');
+    mkdirSync(empty);
+    assert.equal(timed(['--summary'], empty).status, 0);
+    assert.ok(!existsSync(path.join(empty, 'step-times.jsonl')));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

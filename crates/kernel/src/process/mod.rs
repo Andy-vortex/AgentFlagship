@@ -74,6 +74,9 @@ pub enum Env {
     Exact(Vec<(String, String)>),
 }
 
+/// Receives stdout as it arrives, byte for byte.
+pub type ByteSink = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 /// Receives decoded output as it arrives (stdout and stderr interleaved).
 pub type OutputSink = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -87,6 +90,9 @@ pub enum Output {
     /// reader (and so the child) back; a dropped receiver makes the rest of that pipe be read and
     /// discarded, so the child never blocks on a pipe nobody reads.
     Channels { stdout: tokio::sync::mpsc::Sender<String>, stderr: tokio::sync::mpsc::Sender<String> },
+    /// Hand stdout to the sink undecoded and keep the start of stderr. What is still in the pipe
+    /// [`DRAIN_AFTER_EXIT`] after the end is lost, so the sink must know what a whole output is.
+    Bytes(ByteSink),
 }
 
 /// What to run and how.
@@ -411,17 +417,11 @@ impl Drop for KillOnDrop {
 }
 
 /// Polite step, grace, forced step; returns the child's exit once it is gone. Windows has no
-/// polite step, so the forced step comes at once. Tree operations run on tokio's blocking pool so
+/// polite step, so the forced step comes at once, as it does for a paused tree: that one does not run again. Tree operations run on tokio's blocking pool so
 /// Linux shim control requests never block an async worker thread.
 async fn terminate(tree: &Arc<Tree>, exited: &mut oneshot::Receiver<Exit>, grace: Duration, paused: bool) -> Exit {
-    if paused {
-        let resume_tree = tree.clone();
-        if tokio::task::spawn_blocking(move || resume_tree.pause(false)).await.is_err() {
-            tree.pause(false);
-        }
-    }
     let polite_tree = tree.clone();
-    let polite = tokio::task::spawn_blocking(move || polite_tree.polite()).await.unwrap_or_else(|_| tree.polite());
+    let polite = !paused && tokio::task::spawn_blocking(move || polite_tree.polite()).await.unwrap_or_else(|_| tree.polite());
     if polite && let Ok(exit) = tokio::time::timeout(grace, &mut *exited).await {
         return exit.unwrap_or_default();
     }
@@ -534,8 +534,20 @@ fn read_pipe<R: AsyncRead + Unpin + Send + 'static>(pipe: Option<R>, output: &Ou
                 }
             }))
         }
-        Output::Capture(limit) => {
-            let limit = *limit;
+        Output::Bytes(sink) if !is_stderr => {
+            let sink = sink.clone();
+            Reader::Stream(tokio::spawn(async move {
+                let mut buffer = vec![0u8; 64 * 1024];
+                while let Ok(n) = pipe.read(&mut buffer).await {
+                    if n == 0 {
+                        break;
+                    }
+                    sink(&buffer[..n]);
+                }
+            }))
+        }
+        Output::Capture(_) | Output::Bytes(_) => {
+            let limit = if let Output::Capture(limit) = output { *limit } else { DEFAULT_CAPTURE_BYTES };
             Reader::Capture(tokio::spawn(async move {
                 let mut capture = Capture::new(limit);
                 let mut buffer = vec![0u8; 16 * 1024];
@@ -636,9 +648,12 @@ fn batch_command(
     Err(SpawnError::Resolve(ResolveError::Unsupported(path)))
 }
 
-/// The environment a spec gives its child.
+/// The environment a spec gives its child. Every program the kernel starts, terminals included,
+/// gets its environment here, so none inherits the variables that tie git to one repository
+/// ([`git::LOCAL_VARS`]): an AI CLI that runs git in its work tree would change the repository
+/// they name instead.
 pub fn child_env(spec_env: &Env) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    match spec_env {
+    match &git::without_local_vars(spec_env.clone()) {
         Env::Worker(patch) => env::from_kernel(patch),
         Env::Exact(list) => list.iter().map(|(k, v)| (k.into(), v.into())).collect(),
     }
@@ -660,9 +675,17 @@ pub fn child_pids() -> Vec<u32> {
 
 /// Starts the command contained (see `group.rs`): Windows suspended, into its own Job, resumed;
 /// POSIX as the pinned leader of its own process group.
+///
+/// This process may be killed at any point in here, also right after the child was created. Windows:
+/// `tie_children` makes the system create the child in a Job that ends with this process, so a child
+/// that is not in its own Job yet, and still suspended, ends too. POSIX: the child is never stopped;
+/// it is in its own group before it runs the program and needs nothing more from this process.
 #[cfg(windows)]
 fn start_contained(mut command: std::process::Command) -> Result<(std::process::Child, Tree), SpawnError> {
     use std::os::windows::process::CommandExt;
+    // `init_process` did this already and `containment::start` logs a failure; asked here because the
+    // suspended child below depends on it. Without it the child is as safe as its own Job makes it.
+    let _ = contain::windows::tie_children();
     let job = match contain::windows::Job::new() {
         Ok(job) => Some(job),
         Err(error) => {
@@ -679,6 +702,8 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
     let (mut child, known_guard) = {
         let _spawning = crate::containment::spawn_lock();
         let child = command.spawn().map_err(SpawnError::Start)?;
+        #[cfg(test)]
+        tests::killed_parent::hold_after_creation(child.id());
         let guard = crate::containment::KnownChildGuard::register(child.id());
         (child, guard)
     };
@@ -710,6 +735,8 @@ fn start_contained_direct(
     let (mut child, known_guard) = {
         let _spawning = crate::containment::spawn_lock();
         let child = command.spawn().map_err(SpawnError::Start)?;
+        #[cfg(test)]
+        tests::killed_parent::hold_after_creation(child.id());
         let guard = crate::containment::KnownChildGuard::register(child.id());
         (child, guard)
     };

@@ -20,6 +20,7 @@ import {
   getThreadStatusMeta,
   SIGNAL_COLORS,
 } from '../utils/format';
+import { isAgentBusy, shownStatus } from '../utils/shownStatus';
 import { useOfficeData } from '../office3d/hooks/useOfficeData';
 import { memberStatus, type StatusKey } from '../office3d/logic/members.ts';
 import { StatusIcon } from '../office3d/ui/Lists';
@@ -31,8 +32,14 @@ import {
   getUsageVisualTone,
   resolveAgentQuota,
 } from '../utils/modelQuota';
+import { plainGitStart } from '../utils/gitStartText.ts';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { EditProfileButton } from './world/EditProfileButton';
+import { MemberTitle } from './org/MemberTitle';
+import { orgText } from './org/orgText.ts';
+import { useMemberOrgs } from '../org/hooks';
+import { supervisorRefusal } from '../org/refusal.ts';
+import { useOrgStore } from '../org/store.ts';
 import { MemberNameLabel } from './world/MemberNameLabel';
 import { useMemberNames } from '../world/hooks';
 import {
@@ -48,6 +55,7 @@ import { UI_TERMS } from './uiNames';
 
 /** Colour of the roster state chip; the icon and the word (same as the office view) carry the meaning. */
 const STATUS_COLOR: Record<StatusKey, string> = {
+  paused: 'var(--ao-text-primary)', partly: 'var(--ao-text-primary)',
   working: SIGNAL_COLORS.running, reviewing: SIGNAL_COLORS.running, reworking: SIGNAL_COLORS.thinking,
   waitingUser: SIGNAL_COLORS.thinking, failed: SIGNAL_COLORS.error, waitingColleague: 'var(--ao-text-secondary)',
   resting: 'var(--ao-text-secondary)', absent: 'var(--ao-text-secondary)', offline: 'var(--ao-text-secondary)',
@@ -64,13 +72,6 @@ const ROSTER_EMPTY_TEXT: Record<RosterFilter, string> = {
 };
 type LedgerScope = 'latest' | 'all';
 type LedgerStatus = 'all' | 'active' | 'done' | 'failed';
-
-const ACTIVE_AGENT_STATUSES = new Set([
-  'RUNNING',
-  'REWORKING',
-  'PLANNING',
-  'AWAITING_PLAN_APPROVAL',
-]);
 
 const ACTIVE_THREAD_STATUSES = new Set([
   'PENDING',
@@ -118,6 +119,8 @@ export const OfficeDirectoryView: React.FC = () => {
   // Same members as the office view, so the state chip says exactly what the name tag says.
   const { members: officeMembers } = useOfficeData();
   const nameOf = useMemberNames();
+  const org = useOrgStore((s) => s.org);
+  const orgOf = useMemberOrgs();
   const memberById = useMemo(() => new Map(officeMembers.map((m) => [m.id, m])), [officeMembers]);
   const runBatches = useMemo(() => groupThreadsIntoRuns(threads), [threads]);
 
@@ -138,7 +141,7 @@ export const OfficeDirectoryView: React.FC = () => {
         .sort((a, b) => b.updatedAt - a.updatedAt);
       const activeThread = agentThreads.find((t) => ACTIVE_THREAD_STATUSES.has(t.status));
       const latestThread = agentThreads[0];
-      const isBusy = ACTIVE_AGENT_STATUSES.has(agent.status) || Boolean(activeThread);
+      const isBusy = isAgentBusy(agent, agentThreads) || agentThreads.some((t) => t.status === 'PENDING');
       const isSupervisor = agent.id === supervisorId || agent.isSupervisor;
       const quota = resolveAgentQuota({
         agent,
@@ -201,7 +204,7 @@ export const OfficeDirectoryView: React.FC = () => {
       return base.filter((t) => t.status === 'DONE');
     }
     if (ledgerStatus === 'failed') {
-      return base.filter((t) => t.status === 'FAILED');
+      return base.filter((t) => shownStatus(t) === 'FAILED');
     }
     return base;
   }, [ledgerScope, ledgerStatus, runBatches, threads]);
@@ -292,6 +295,12 @@ export const OfficeDirectoryView: React.FC = () => {
             {ROSTER_OFFLINE_NOTE}
           </p>
         )}
+        {org && (
+          <p data-testid="directory-org-note" className="flex flex-wrap items-center gap-x-2 text-ao-caption text-ao-muted">
+            <span>{orgText(org.enforced).roster}</span>
+            <button type="button" data-testid="directory-open-org" onClick={() => openSettings('org')} className="h-6 px-1.5 -ml-1 rounded-md text-ao-secondary hover:text-ao-primary underline underline-offset-2 cursor-pointer">安排职位</button>
+          </p>
+        )}
         {filteredAgents.length === 0 && (
           <div
             role="status"
@@ -329,6 +338,8 @@ export const OfficeDirectoryView: React.FC = () => {
             const tone = getUsageVisualTone(quota.usedTokens, isBusy);
             const usedLabel = formatUsedTokensLabel(quota.usedTokens);
             const name = nameOf(agent.id);
+            const place = orgOf(agent.id);
+            const refusal = supervisorRefusal(org, agent.id);
             // The thread the state chip is about (the office view's pick), so the line and the chip agree.
             const chipThread = officeMember?.threadId ? threads.find((t) => t.id === officeMember.threadId) : undefined;
             const taskLine = rosterTaskLine(chipThread && ACTIVE_THREAD_STATUSES.has(chipThread.status) ? chipThread : activeThread, connected);
@@ -393,6 +404,13 @@ export const OfficeDirectoryView: React.FC = () => {
                       </span>
                     </div>
 
+                    {place?.position && (
+                      <div data-testid={`directory-agent-position-${agent.id}`} className="min-w-0">
+                        <MemberTitle agentId={agent.id} className="max-w-full text-ao-primary" />
+                        {place.position.duties.summary && <p className="text-ao-caption text-ao-muted truncate" title={place.position.duties.summary}>{place.position.duties.summary}</p>}
+                      </div>
+                    )}
+
                     {/* 模型与实时已用 Token 面板（无限额模式） */}
                     <div className="px-2 py-2 rounded-md bg-ao-canvas border border-ao-hairline space-y-1 text-ao-caption">
                       <div className="flex items-center justify-between gap-2">
@@ -454,8 +472,10 @@ export const OfficeDirectoryView: React.FC = () => {
                     {!isSupervisor && agent.installed && (
                       <button
                         type="button"
-                        onClick={() => void handleSetSupervisor(agent)}
-                        className={`${ROSTER_ACTION_BUTTON} text-ao-secondary hover:text-ao-primary`}
+                        aria-disabled={refusal ? true : undefined}
+                        title={refusal ?? undefined}
+                        onClick={() => { if (!refusal) void handleSetSupervisor(agent); }}
+                        className={`${ROSTER_ACTION_BUTTON} ${refusal ? 'ao-btn-disabled-muted' : 'text-ao-secondary hover:text-ao-primary'}`}
                       >
                         <Crown className="w-2.5 h-2.5 text-ao-muted" />
                         <span>设为主控</span>
@@ -546,7 +566,7 @@ export const OfficeDirectoryView: React.FC = () => {
             {(
               [
                 { id: 'all', label: '全部状态' },
-                { id: 'active', label: '运行中' },
+                { id: 'active', label: '没结束' },
                 { id: 'done', label: '已落地' },
                 { id: 'failed', label: '失败' },
               ] as const
@@ -578,7 +598,7 @@ export const OfficeDirectoryView: React.FC = () => {
         ) : (
           <div className="rounded-lg border border-ao-hairline bg-ao-surface divide-y divide-ao-hairline overflow-hidden">
             {scopedThreads.map((thr) => {
-              const meta = getThreadStatusMeta(thr.status);
+              const meta = getThreadStatusMeta(shownStatus(thr));
               const agentObj = agents.find((a) => a.id === thr.agentId);
               const theme = getCliTheme(thr.agentId || thr.agentName, agentObj?.kind);
               const dur =
@@ -636,7 +656,7 @@ export const OfficeDirectoryView: React.FC = () => {
                         {thr.latestLine && (
                           <>
                             <span>·</span>
-                            <span className="truncate max-w-[320px]">{thr.latestLine}</span>
+                            <span className="truncate max-w-[320px]">{plainGitStart(thr.latestLine)}</span>
                           </>
                         )}
                       </div>

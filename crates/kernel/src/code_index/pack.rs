@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use super::store::{self, SymbolRec};
+use super::store::{self, SymbolRec, View};
 use super::{ulen, uprefix};
 use crate::error::ApiResult;
 use crate::server::Shared;
@@ -113,7 +113,7 @@ pub async fn build(state: &Shared, input: PackInput) -> ApiResult<Value> {
     };
     let max_chars = x_clamp(max_chars);
     let ws = root.clone();
-    let files = state.db.call(move |conn| store::list_files(conn, &ws)).await?;
+    let files = state.db.call(move |conn| store::list_files(&View::open(conn, &ws)?)).await?;
     let known: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
 
     let mut targets = normalize_list(&input.target_files, &known);
@@ -125,7 +125,7 @@ pub async fn build(state: &Shared, input: PackInput) -> ApiResult<Value> {
         let mut hits: Vec<String> = Vec::new();
         'words: for word in task_words(&text) {
             let ws = root.clone();
-            let found = state.db.call(move |conn| store::search(conn, &ws, &word, None, None, 5.0)).await?;
+            let found = state.db.call(move |conn| store::search(&View::open(conn, &ws)?, &word, None, None, 5.0)).await?;
             for s in found {
                 if !hits.contains(&s.rel_path) {
                     hits.push(s.rel_path);
@@ -148,9 +148,10 @@ pub async fn build(state: &Shared, input: PackInput) -> ApiResult<Value> {
     let (target_syms, deps, dep_syms, callers): Gathered = state
         .db
         .call(move |conn| {
-            let target_syms = store::symbols_by_files(conn, &ws, &idx)?;
+            let view = View::open(conn, &ws)?;
+            let target_syms = store::symbols_by_files(&view, &idx)?;
             let mut deps: Vec<(String, Vec<String>)> = Vec::new();
-            for e in store::edges_by(conn, &ws, "source_rel_path", &idx)? {
+            for e in store::edges_by(&view, "source_rel_path", &idx)? {
                 let Some(resolved) = e.resolved.filter(|r| !tset.contains(r)) else { continue };
                 match deps.iter_mut().find(|(k, _)| *k == resolved) {
                     Some((_, names)) => push_unique(names, &e.names),
@@ -163,9 +164,9 @@ pub async fn build(state: &Shared, input: PackInput) -> ApiResult<Value> {
             }
             deps.truncate(6);
             let dep_files: Vec<String> = deps.iter().map(|d| d.0.clone()).collect();
-            let dep_syms = store::symbols_by_files(conn, &ws, &dep_files)?.into_iter().filter(|s| s.sym.exported).collect();
+            let dep_syms = store::symbols_by_files(&view, &dep_files)?.into_iter().filter(|s| s.sym.exported).collect();
             let mut callers: Vec<(String, Vec<String>)> = Vec::new();
-            for e in store::edges_by(conn, &ws, "resolved_rel_path", &idx)? {
+            for e in store::edges_by(&view, "resolved_rel_path", &idx)? {
                 if tset.contains(&e.source) {
                     continue;
                 }

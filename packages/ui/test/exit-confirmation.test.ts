@@ -417,7 +417,7 @@ test('header status label never duplicates exit confirmation strip shortLabel', 
   // 接线核对：AgentTaskNode 头部只显示原有状态短标签，不重复 exitView.shortLabel，同时保留边框/进度条警告错误色调
   const srcRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src');
   const cardText = readFileSync(path.join(srcRoot, 'components/AgentTaskNode.tsx'), 'utf8');
-  assert.match(cardText, /const statusShortLabel = flowThreadStatusLabel\(thread\.status\);/);
+  assert.match(cardText, /const statusShortLabel = flowThreadStatusLabel\(shownStatus\(thread\)\);/);
   assert.doesNotMatch(cardText, /statusShortLabel\s*=\s*exitView\s*\?/);
   assert.match(
     cardText,

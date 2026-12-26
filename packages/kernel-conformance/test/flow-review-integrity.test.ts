@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, type FlowKernel, type Script } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, type FlowKernel, type Script } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 
 // The review's evidence about the candidate itself: the coverage of its diff with integrity blocks
@@ -55,7 +55,7 @@ async function runOnce(kernel: FlowKernel, events: EventSocket<any>, sessionId: 
   const planId = card.message.planPayload.planId;
   const runId = 'run_' + planId;
   const seen = events.events.filter(e => e.type === 'MESSAGE_ADDED' && e.message.type === 'EXECUTION_FEEDBACK').length;
-  const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+  const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id });
   assert.equal(approved.status, 200);
   await until(() => events.events.filter(e => e.type === 'MESSAGE_ADDED' && e.message.type === 'EXECUTION_FEEDBACK').length > seen,
     'the result of ' + runId, 150_000);

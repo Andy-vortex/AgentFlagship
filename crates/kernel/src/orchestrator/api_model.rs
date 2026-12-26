@@ -307,9 +307,6 @@ pub(super) async fn plan(
             }
             match generate_with_usage(target, &model, &system, &text, limit).await {
                 Ok(Generated { text: answer, usage }) => {
-                    // Not streamed: the whole answer reaches the terminal and the plan preview at once.
-                    let _ = out.send(Stream::Terminal(answer.replace('\n', "\r\n"))).await;
-                    let _ = out.send(Stream::Answer(answer.clone())).await;
                     let rate = crate::accounting::snapshot_rate(Some(&target.provider_id), &model);
                     let as_i64 = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
                     let counts = crate::accounting::Counts {
@@ -330,8 +327,12 @@ pub(super) async fn plan(
                             prefix_hash: prefix.hash,
                             ..Default::default()
                         };
-                        m.planning_row(row).await;
+                        // Before the first wait: a stop there must not lose what was paid.
+                        m.planning_row(row);
                     }
+                    // Not streamed: the whole answer reaches the terminal and the plan preview at once.
+                    let _ = out.send(Stream::Terminal(answer.replace('\n', "\r\n"))).await;
+                    let _ = out.send(Stream::Answer(answer.clone())).await;
                     Some(super::budget::Answer { text: answer, input: i64::try_from(est).ok(), counts: Some(counts), rate })
                 }
                 Err(reason) => {

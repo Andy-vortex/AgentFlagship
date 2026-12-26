@@ -8,27 +8,28 @@ import {
   BALLOON_Y, EYE_X, EYE_Y, FACE_Z, FRECKLES, FRECKLE_COLOR, MASK_LINE, box, boxy, dome, lighten, mirrored, part, ridged, shade, sheet, star, tube, withoutSlivers,
   type Part, type Vec3,
 } from './accessoryShapes.ts';
+import { farSeasonHandParts, farSeasonOrnamentParts, farSeasonWearableParts } from './farSeasonShapes.ts';
 
 /** Most triangles of one thing, by where it goes: 104 for a person who wears one of each. */
 export const FAR_LIMIT = { head: 48, face: 16, hand: 24, desk: 16 } as const;
 
-const octa = (radius: number) => new THREE.OctahedronGeometry(radius);
+export const octa = (radius: number) => new THREE.OctahedronGeometry(radius);
 /** A cone or pyramid without its underside. */
-const cone = (radius: number, height: number, sides: number) => new THREE.ConeGeometry(radius, height, sides, 1, true);
+export const cone = (radius: number, height: number, sides: number) => new THREE.ConeGeometry(radius, height, sides, 1, true);
 /** A flat many-sided disc facing +z, drawn without a middle corner. */
-const disc = (radius: number, sides: number, turn = 0) => new THREE.ShapeGeometry(new THREE.Shape(
+export const disc = (radius: number, sides: number, turn = 0) => new THREE.ShapeGeometry(new THREE.Shape(
   Array.from({ length: sides }, (_, i) => new THREE.Vector2(Math.cos(turn + (i / sides) * Math.PI * 2) * radius, Math.sin(turn + (i / sides) * Math.PI * 2) * radius)),
 ));
 /** A diamond facing +z, two triangles. */
-const diamond = (radius: number) => disc(radius, 4);
+export const diamond = (radius: number) => disc(radius, 4);
 /** A flat rectangle facing +z. */
-const card = (width: number, height: number) => new THREE.PlaneGeometry(width, height);
-const lid = (radius: number, sides: number) => disc(radius, sides, Math.PI / 2).rotateX(-Math.PI / 2);
+export const card = (width: number, height: number) => new THREE.PlaneGeometry(width, height);
+export const lid = (radius: number, sides: number) => disc(radius, sides, Math.PI / 2).rotateX(-Math.PI / 2);
 /** A face and its mirror image on the other side of the head. */
-const pair = (color: string, ...faces: Vec3[][]): Part => sheet(color, ...faces.flatMap(f => [f, mirrored(f)]));
+export const pair = (color: string, ...faces: Vec3[][]): Part => sheet(color, ...faces.flatMap(f => [f, mirrored(f)]));
 
 /** Rings of the same number of points joined into a skin; a last ring of one point closes it. */
-function loft(color: string, rings: ReadonlyArray<readonly Vec3[]>): Part {
+export function loft(color: string, rings: ReadonlyArray<readonly Vec3[]>): Part {
   const faces: Vec3[][] = [];
   for (let i = 0; i + 1 < rings.length; i++) {
     const [low, high] = [rings[i], rings[i + 1]];
@@ -40,7 +41,7 @@ function loft(color: string, rings: ReadonlyArray<readonly Vec3[]>): Part {
   return sheet(color, ...faces);
 }
 /** Eight points around the head at height `y`, as a rounded square like the hats of the full version. */
-function around(y: number, x: number, z: number, cx = 0, cz = 0.01): Vec3[] {
+export function around(y: number, x: number, z: number, cx = 0, cz = 0.01): Vec3[] {
   return Array.from({ length: 8 }, (_, i) => {
     const a = (i / 8) * Math.PI * 2;
     const k = 1 / Math.pow(Math.sin(a) ** 4 + Math.cos(a) ** 4, 1 / 4);
@@ -49,7 +50,7 @@ function around(y: number, x: number, z: number, cx = 0, cz = 0.01): Vec3[] {
 }
 
 /** A hair band over the head: its top and its front, 20 triangles. */
-function band(color: string, wide: number, z: number, depth: number): Part {
+export function band(color: string, wide: number, z: number, depth: number): Part {
   const arch = [[0.206, -0.03], [0.2, 0.115], [0.115, 0.187]] as const;
   const [zf, zb] = [z + depth, z - depth];
   const faces: Vec3[][] = [];
@@ -243,11 +244,13 @@ export function farWearableParts(shape: WearableShape | 'sunglasses', color: str
       return [-1, 1].map(side => part(disc(0.027, 8), color, [side * 0.106, -0.066, FACE_Z], [0, 0, 0], [1.15, 0.8, 1]));
     case 'freckles':
       return [-1, 1].flatMap(side => FRECKLES.slice(0, 3).map(([x, y, r]) => part(diamond(r * 1.35), FRECKLE_COLOR[skin] ?? color, [side * x, y, FACE_Z])));
+    default:
+      return farSeasonWearableParts(shape, color, accent);
   }
 }
 
 /** A face that is also seen from its back. */
-const both = (tone: string, face: Vec3[]) => sheet(tone, face, [...face].reverse());
+export const both = (tone: string, face: Vec3[]) => sheet(tone, face, [...face].reverse());
 
 /** The simple version of a desk ornament (see ornamentParts). */
 export function farOrnamentParts(shape: OrnamentShape, color: string): Part[] {
@@ -278,6 +281,8 @@ export function farOrnamentParts(shape: OrnamentShape, color: string): Part[] {
         part(octa(0.04), color, [0, 0.092, 0.024], [0, Math.PI / 4, 0]),
         sheet('#ee8a3c', [[-0.014, 0.088, 0.05], [0.014, 0.088, 0.05], [0, 0.084, 0.086]], [[-0.014, 0.088, 0.05], [0, 0.084, 0.086], [0, 0.076, 0.05]], [[0.014, 0.088, 0.05], [0, 0.076, 0.05], [0, 0.084, 0.086]]),
       ];
+    default:
+      return farSeasonOrnamentParts(shape, color);
   }
 }
 
@@ -348,5 +353,7 @@ export function farHandParts(shape: HandShape, color: string, accent: string): P
         both('#8d93a0', string(0, 0.006)),
       ];
     }
+    default:
+      return farSeasonHandParts(shape, color, accent);
   }
 }

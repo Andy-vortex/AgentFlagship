@@ -27,6 +27,7 @@ import type {
 import type { WorldServerEvent } from './world.js';
 import type { LocalProjectServerEvent } from './local-projects.js';
 import type { OrgServerEvent } from './org.js';
+import type { ScheduleServerEvent } from './schedule.js';
 
 export type { PlanStatus };
 
@@ -40,8 +41,9 @@ export const DEFAULT_KERNEL_PORT = 3001 as const;
  * reported by GET /api/health. Additive changes (a new route, event or optional field) keep it.
  * Bump it by one when a change can break an existing client: a removed or renamed route, event
  * or field, a changed type or meaning, or a field that becomes required. See docs/kernel-contract.
+ * 2: an approval brings back what the card showed. The UI sends no change to a kernel of another version (session.ts).
  */
-export const PROTOCOL_VERSION: number = 1;
+export const PROTOCOL_VERSION: number = 2;
 
 /**
  * 皇冠主控在右侧实时终端中使用的虚拟流式线程 ID
@@ -129,6 +131,11 @@ export interface PlanPayload {
   skillName?: string;
   /** 本次规划生效的前置技能名称列表 */
   prerequisiteSkills?: string[];
+  /** 只有本地文件夹项目的方案才有：批准后成果会写回用户自己的文件夹。项目登记读不到时也按它处理 */
+  targetKind?: 'localFolder';
+  /** 这个文件夹的名字和完整路径 */
+  targetName?: string;
+  targetPath?: string;
   /** 完善后的 Markdown 技术执行方案书 */
   planMarkdown: string;
   /** 拆解后的子任务清单 */
@@ -152,6 +159,18 @@ export interface PlanPayload {
 }
 
 /**
+ * 不是用户当场发出的消息由谁发出。目前只有定时任务：任务由用户设定，到点由应用替他发到会话里。
+ * 随消息保存，任务被删除后仍在；用户当场发出的消息没有这一项。
+ */
+export interface MessageSource {
+  kind: 'schedule';
+  /** 发出它的定时任务（可能已被删除） */
+  scheduleId: string;
+  /** 发出时任务的名字 */
+  name: string;
+}
+
+/**
  * 群聊时间轴单条消息实体
  */
 export interface ChatMessage {
@@ -171,6 +190,8 @@ export interface ChatMessage {
   attachments: Attachment[];
   /** 关联命中的 Skill 名称 */
   skillUsed?: string;
+  /** 不是用户当场发出时由谁发出（仅 USER_TEXT）；界面与记忆不得把它显示成用户本人此刻说的话 */
+  source?: MessageSource;
   /** 方案审批卡片数据（仅 PLAN_APPROVAL_CARD / SUPERVISOR_PLAN） */
   planPayload?: PlanPayload;
   /** 关联的工作流线程节点 ID（仅 THREAD_CARD / EXECUTION_FEEDBACK） */
@@ -322,6 +343,12 @@ export interface ExitConfirmation {
   quarantinedPath?: string;
 }
 
+/** 成员只有一部分停着：哪些进程（没能看清时为空）、为什么 */
+export interface PartlyPaused {
+  pids: number[];
+  reason: string;
+}
+
 /**
  * 2D 拓扑流与 3D 办公室共享的子任务线程节点
  */
@@ -387,6 +414,14 @@ export interface ThreadNode {
   reworkReason?: string;
   /** 分配给该线程的独立 Git Worktree 路径 */
   worktreePath?: string;
+  /** 成员的全部进程现在停着（只在暂停期间有，不入库） */
+  paused?: boolean;
+  /** 从什么时候起停着（毫秒，和 paused 同时有） */
+  pausedAt?: number;
+  /** 恢复（或暂停后撤回）只成了一部分：有的进程还停着，其余的已经放开。和 paused 不会同时有，不入库 */
+  partlyPaused?: PartlyPaused;
+  /** 现在这次运行的代号：重试、退回重派、内核重启后都会变；没有进程在跑时没有，不入库 */
+  memberRun?: string;
   /** 执行器退出未确认期间的确认状态（确认完成后去掉） */
   exitConfirmation?: ExitConfirmation;
   /** 创建时间戳（毫秒） */
@@ -481,6 +516,20 @@ export type WsServerEvent =
       timestamp: number;
     }
   | { type: 'THREAD_UPDATED'; thread: ThreadNode }
+  /**
+   * What became of a line for a member (`inputId` of POST /api/threads/{id}/intervene) whose sender had been told that nobody
+   * knows yet, or had gone. `code` and `error` are what the answer would have said; both missing for `handed-over`. Sent once
+   * to every socket; not replayed. Rust kernel only.
+   */
+  | {
+      type: 'THREAD_INPUT_SETTLED';
+      sessionId: string;
+      threadId: string;
+      inputId: string;
+      outcome: 'handed-over' | 'not-typed' | 'unconfirmed';
+      code?: string;
+      error?: string;
+    }
   | {
       type: 'PTY_DATA';
       threadId: string;
@@ -501,7 +550,9 @@ export type WsServerEvent =
   /** Local folder projects (local-projects.ts). */
   | LocalProjectServerEvent
   /** The organization (org.ts). */
-  | OrgServerEvent;
+  | OrgServerEvent
+  /** Scheduled tasks (schedule.ts). */
+  | ScheduleServerEvent;
 
 /**
  * 前端发送至服务端的 WebSocket 指令联合类型
@@ -575,12 +626,39 @@ export interface SendMessageRequest {
   disablePrerequisites?: boolean;
   /** 思考强度模式（默认 auto 自适应，也可手动锁定 low/medium/high） */
   thinkingMode?: ThinkingMode;
+  /** 只对“确认方案”这类话有用：待确认的那张卡片的 `PlanCardShown.digest`，原样带回。没有它，打字不能批准方案 */
+  shown?: string;
+}
+
+/** 批准或写回被拒绝的错误码：用户点头的内容已经不是现在的内容 / 请求没说明用户看到的是什么。两种都什么也没做 */
+export const SHOWN_ERROR_CODES = ['SHOWN_CHANGED', 'SHOWN_MISSING'] as const;
+
+/** 待确认的方案卡片除方案本身以外要告诉用户的，和批准时要原样带回的摘要（GET /api/sessions/{id}/plan/{planId}/card） */
+export interface PlanCardShown {
+  /** 内核算的“所见摘要”。界面不解释、不自己拼，只在批准时带回 */
+  digest: string;
+  /** 与 `LocalFolderInspection.kind` 相同 */
+  kind: 'git' | 'localFolder' | 'unsupported';
+  /** 登记过的本地文件夹项目 */
+  project: { id: string; path: string } | null;
+  volume: { writeBack: import('./local-projects.js').LocalWriteBack; fileSystem: string | null };
+  /** 派工试算用的并行上限，和摘要来自同一次读取 */
+  cost: { workerConcurrency: number };
+  /**
+   * 每个任务（按任务 ID）谁来做、用什么模型：第一个先做，后面的是后备。批准只对这份清单有效，
+   * 内核不会派给清单以外的成员或模型；清单里的都不可用时，任务停下来等用户再点头。卡片上选的已经不成立时是 null
+   */
+  routes: Record<string, import('./recovery.js').LineupEntry[]> | null;
+  /** 职位限制的提示，留位：现在总是 null */
+  limits: null;
 }
 
 /**
  * 确认方案并派发执行请求参数
  */
 export interface PlanApproveRequest {
+  /** 用户点头时卡片的 `PlanCardShown.digest`，原样带回。没有它，或者和现在的内容对不上，都不批准 */
+  shown?: string;
   teamChoice?: import('./team.js').TeamChoice;
   dispatchSelection?: import('./dispatch.js').DispatchSelection;
   /** 可选的乐观并发校验，旧客户端按独立方案 ID 确认 */
@@ -625,6 +703,23 @@ export interface InterveneThreadRequest {
   action: 'pause' | 'resume' | 'input' | 'abort' | 'retry';
   /** 当 action 为 input 时，注入终端或对话的纠偏文本 */
   input?: string;
+  /** 只用于 input：这一句的编号（1 到 64 个字母、数字或连字符）。没等到回音时用同一个编号再发，成员只会收到一次 */
+  inputId?: string;
+  /** 只用于 input：发送时看到的 `ThreadNode.memberRun`（当时没有就不填）。带编号时，现在的运行不是它就不打字，答 THREAD_RUN_CHANGED */
+  memberRun?: string;
+}
+
+/** 干预成功后的回答，字段随动作而定 */
+export interface InterveneThreadResponse {
+  ok: true;
+  /** 只用于 input：已经交到成员的进程手里 */
+  delivery?: 'handed-over';
+  /** 这个编号之前已经交到过，这次没有再打字 */
+  repeated?: true;
+  /** 只用于 input：拿到它的那次运行；和 `thread.memberRun` 不同时，现在这次运行没有收到 */
+  memberRun?: string;
+  /** 动作之后的线程 */
+  thread?: ThreadNode;
 }
 
 /**

@@ -1,5 +1,6 @@
 import React, { useId, useState } from 'react';
 import { AlertCircle, Check, ChevronDown, ChevronUp, Copy, RefreshCw, X } from 'lucide-react';
+import { REPORT_HINT } from '../api/errors';
 import { useOfficeStore } from '../store/useOfficeStore';
 
 /**
@@ -20,9 +21,10 @@ export const ErrorBanner: React.FC = () => {
 
   // Detail written by an older error must not be shown under a newer headline set elsewhere.
   const detail = errorDetail && errorDetail.headline === errorBanner ? errorDetail : null;
+  const hint = detail && detail.report && detail.raw ? `${detail.hint}${REPORT_HINT}` : detail?.hint;
   const expanded = expandedFor === errorBanner;
   const expandable = Boolean(detail?.raw) || errorBanner.length > 40;
-  const copyText = [errorBanner, detail?.hint, detail?.raw].filter(Boolean).join('\n');
+  const copyText = [errorBanner, hint, detail?.raw].filter(Boolean).join('\n');
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(copyText);
@@ -45,9 +47,9 @@ export const ErrorBanner: React.FC = () => {
           <p data-testid="error-banner-text" title={errorBanner} className={`break-words ${expanded ? '' : 'line-clamp-2'}`}>
             {errorBanner}
           </p>
-          {detail?.hint && (
+          {hint && (
             <p data-testid="error-banner-hint" className={`text-ao-caption break-words opacity-90 ${expanded ? '' : 'line-clamp-2'}`}>
-              {detail.hint}
+              {hint}
             </p>
           )}
           {expanded && detail?.raw && (

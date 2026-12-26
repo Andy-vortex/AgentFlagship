@@ -54,6 +54,7 @@ const BESIDE = 0.34;
  */
 export function wheeledSpot(spot: Spot): Spot {
   if (spot.parked) return spot;
+  if (spot.wheels) return { ...spot, ...spot.wheels, pose: 'sit' };
   // Come in forwards and stay like that.
   if (spot.aisle) return { ...spot, pose: 'sit', rotationY: Math.PI / 2 };
   const front = spot.way[0];

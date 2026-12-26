@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
 import {
+  approveAsShown,
   assertDescendantDead,
   captureProcessIdentity,
   identityOf,
@@ -114,10 +115,7 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
     kernel.setScript({ plan: { tasks }, workers });
     const card = await requestPlan(kernel, events, targetSession);
     const planId = card.message.planPayload.planId;
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', {
-      params: { id: targetSession },
-      body: { planId, messageId: card.message.id },
-    });
+    const approved = await approveAsShown(kernel, targetSession, { planId, messageId: card.message.id });
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     return { runId: 'run_' + planId, planId };
   }
@@ -397,7 +395,7 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
     const card = await requestPlan(k1, ev1, sid);
     const planId = card.message.planPayload.planId;
     assert.equal(
-      (await k1.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid }, body: { planId, messageId: card.message.id } })).status,
+      (await approveAsShown(k1, sid, { planId, messageId: card.message.id })).status,
       200,
     );
 
@@ -478,7 +476,7 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
     const card = await requestPlan(k1, ev1, sid);
     const planId = card.message.planPayload.planId;
     assert.equal(
-      (await k1.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid }, body: { planId, messageId: card.message.id } })).status,
+      (await approveAsShown(k1, sid, { planId, messageId: card.message.id })).status,
       200,
     );
     const run = await ev1.waitFor(
@@ -546,7 +544,7 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
       const card = await requestPlan(k, ev, sid);
       const planId = card.message.planPayload.planId;
       assert.equal(
-        (await k.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid }, body: { planId, messageId: card.message.id } })).status,
+        (await approveAsShown(k, sid, { planId, messageId: card.message.id })).status,
         200,
       );
 
@@ -631,7 +629,7 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
       const card = await requestPlan(k, ev, sid);
       const planId = card.message.planPayload.planId;
       assert.equal(
-        (await k.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid }, body: { planId, messageId: card.message.id } })).status,
+        (await approveAsShown(k, sid, { planId, messageId: card.message.id })).status,
         200,
       );
       await ev.waitFor(

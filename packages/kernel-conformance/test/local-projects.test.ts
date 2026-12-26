@@ -1,52 +1,13 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, it, type TestContext } from 'node:test';
+import { describe, it } from 'node:test';
 import { GOAL, requestPlan, startFlowKernel, task } from '../src/flow.js';
-import { startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
+import { type World, textHash, id, open, snapshot, settled, importFolder, copyOf } from './local.js';
 
 // Folders that are not Git repositories, opened as projects through an internal copy
 // (docs/kernel-contract/README.md "Local folder projects"). Every response and event is checked
 // against openapi.yaml and ws/server-events.schema.json by the launcher.
-
-interface World { kernel: Kernel; events: EventSocket<any>; folder: string }
-
-const textHash = createHash('sha256').update('the text the user saw').digest('hex');
-const id = (project: { id: string }) => ({ params: { id: project.id } });
-
-async function open(t: TestContext, files: Record<string, string>, env: Record<string, string> = {}): Promise<World> {
-  const kernel = await startKernel(t, { env });
-  const folder = path.join(kernel.root, '我的 资料');
-  for (const [rel, text] of Object.entries(files)) {
-    mkdirSync(path.dirname(path.join(folder, rel)), { recursive: true });
-    writeFileSync(path.join(folder, rel), text);
-  }
-  return { kernel, events: await kernel.ws<any>(), folder };
-}
-
-/** Every entry of the folder with its size, modification time and content. */
-function snapshot(folder: string): string[] {
-  return (readdirSync(folder, { recursive: true }) as string[]).sort().map(rel => {
-    const file = path.join(folder, rel);
-    const stat = lstatSync(file);
-    return [rel, stat.mtimeMs, stat.isFile() ? readFileSync(file, 'base64') : 'dir'].join('|');
-  });
-}
-
-/** The next event that shows the project idle; call `w.events.clear()` before the request that starts the work. */
-async function settled(w: World, projectId: string): Promise<any> {
-  return (await w.events.waitFor('LOCAL_PROJECT_UPDATED', e => e.id === projectId && e.project?.progress === null, 60_000)).project;
-}
-
-async function importFolder(w: World): Promise<any> {
-  w.events.clear();
-  const created = await w.kernel.api<any>('POST /api/local-projects', { body: { path: w.folder, consent: { accepted: true, textHash } } });
-  assert.equal(created.status, 202, JSON.stringify(created.body));
-  return settled(w, created.body.project.id);
-}
-
-const copyOf = (w: World, project: { id: string }) => path.join(w.kernel.home, '.agenthub', 'local', project.id);
 
 describe('local folder projects', () => {
   it('inspects, imports, ticks a sensitive file, refreshes and deletes without touching the folder', async t => {
@@ -148,6 +109,31 @@ describe('local folder projects', () => {
     assert.deepEqual(kernel.calls().filter(c => path.resolve(String(c.cwd)) === path.resolve(folder)), []);
     assert.ok(!existsSync(path.join(mirror, '.env')));
     assert.deepEqual(snapshot(folder), before);
+  });
+
+  it('compacts a conversation from the internal copy, never in the folder', { timeout: 120_000 }, async t => {
+    const kernel = await startFlowKernel(t, { script: { reply: { text: '你好。' } } });
+    const folder = path.join(kernel.root, '我的 资料');
+    mkdirSync(folder);
+    writeFileSync(path.join(folder, 'a.txt'), 'a');
+    const w: World = { kernel, events: await kernel.ws<any>(), folder };
+    const project = await importFolder(w);
+    const created = await kernel.api<any>('POST /api/sessions', { body: { title: '压缩', workspacePath: folder } });
+    const sessionId = created.body.session.session.id;
+    for (const content of ['你好', '再问候一次', '第三次问候', '第四次问候']) {
+      const sent = await kernel.api<any>('POST /api/sessions/{id}/messages', { params: { id: sessionId }, body: { content } });
+      await w.events.waitFor('MESSAGE_UPDATED', e => e.message.sessionId === sessionId && e.message.type === 'EXECUTION_FEEDBACK' &&
+        e.message.streaming === false && e.message.timestamp >= sent.body.message.timestamp, 60_000);
+    }
+    const checkpoint = '## 1. 用户目标与关键请求\n- 指挥官多次问候主控\n## 5. 待跟进事项\n- 暂无';
+    kernel.setScript({ reply: { text: checkpoint } });
+    const before = kernel.calls().length;
+    const compacted = await kernel.api<any>('POST /api/sessions/{id}/compact', { params: { id: sessionId } });
+    assert.deepEqual([compacted.status, compacted.body.compacted, compacted.body.rollingSummary], [200, true, checkpoint]);
+    const calls = kernel.calls().slice(before);
+    assert.ok(calls.some(c => c.role === 'supervisor'), JSON.stringify(calls));
+    const mirror = realpathSync.native(path.join(copyOf(w, project), 'mirror'));
+    for (const call of calls) assert.equal(realpathSync.native(String(call.cwd)), mirror);
   });
 
   it('leaves Git projects alone', async t => {

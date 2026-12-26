@@ -364,7 +364,7 @@ export function itemParts(item: DressItem): { solid: Part[]; glass: Part[] } {
 
     case 'tv': {
       const sw = Math.min(0.76, W);
-      const bz = -D / 2 + 0.02;
+      const bz = -D / 2 + 0.05; // Its front stands clear of the wall's face, or the two flicker.
       solid.push(
         bodyBox([sw, 0.44, 0.04], M(T(0, 0.77, bz)), C.machine),
         boardShape(new THREE.PlaneGeometry(0.64, 0.32), M(T(0, 0.77, bz + 0.024)), C.note[1]),
@@ -470,9 +470,10 @@ export function itemParts(item: DressItem): { solid: Part[]; glass: Part[] } {
 
     case 'reception': {
       solid.push(
-        bodyRound([W, 0.42, D], 0.02, M(T(0, 0.21, 0)), WING.counter),
+        bodyRound([W, 0.42, D - 0.008], 0.02, M(T(0, 0.21, -0.004)), WING.counter),
         bodyBox([W, 0.03, D], M(T(0, 0.435, 0)), C.wood),
-        bodyBox([W - 0.1, 0.06, 0.005], M(T(0, 0.3, D / 2 - 0.0025)), WING.umbrella),
+        // Stands 8 mm out of the counter: in one plane with it the two would flicker in stripes.
+        bodyBox([W - 0.1, 0.06, 0.016], M(T(0, 0.3, D / 2 - 0.008)), WING.umbrella),
         bodyShape(ico(0.03, 0), M(T(W / 2 - 0.15, 0.47, D / 2 - 0.1)), WING.gold),
         bodyShape(new THREE.CylinderGeometry(0.015, 0.015, 0.14, 6), M(T(W / 2 - 0.12, 0.52, -D / 2 + 0.1)), WING.gold),
       );

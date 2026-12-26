@@ -43,6 +43,7 @@ fn acc_fallback_m3_does_not_clobber_a_file_created_in_the_window() {
     let before = snapshot(&root);
     let hooks = TestHooks {
         no_hard_links: true,
+        rename: TestRename::Unsupported,
         before_place: Some(Arc::new(|k, t: &Path| {
             if k == 0 && !t.exists() {
                 fs::write(t, b"user").unwrap();
@@ -74,6 +75,7 @@ fn acc_fallback_a2_does_not_clobber_a_file_created_in_the_window() {
     let before = snapshot(&root);
     let hooks = TestHooks {
         no_hard_links: true,
+        rename: TestRename::Unsupported,
         before_place: Some(Arc::new(|k, t: &Path| {
             if k == 0 && !t.exists() {
                 fs::write(t, b"user").unwrap();
@@ -108,6 +110,7 @@ fn acc_fallback_m6_does_not_clobber_a_file_created_in_the_window() {
     let pc = Arc::clone(&place_calls);
     let hooks = TestHooks {
         no_hard_links: true,
+        rename: TestRename::Unsupported,
         before_verify: Some(Arc::new(|k, o: &Path| {
             if k == 0 {
                 let mut b = fs::read(o).unwrap();
@@ -413,7 +416,7 @@ fn probe_two_dirs_second_unsupported_refuses_and_touches_nothing() {
     let req = mk_req("r2_probe_2d", &root, vec![mk_modify("a.txt", h0, s0, n0), mk_modify("sub/b.txt", h1, s1, n1)]);
     let before = snapshot(&root);
 
-    let hooks = TestHooks { no_hard_links_for: Some(Arc::new(|dir| dir == "sub")), ..Default::default() };
+    let hooks = TestHooks { no_hard_links_for: Some(Arc::new(|dir| dir == "sub")), rename: TestRename::Unsupported, ..Default::default() };
     let out = writer(hooks).apply(&data, &req).unwrap();
     assert_eq!(
         out,

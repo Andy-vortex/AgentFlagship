@@ -151,7 +151,7 @@ test('looks: trying on (B15 wardrobe) changes only the picture, and goes when th
   assert.equal(look('a').character, 'character.female-c.default');
   assert.equal(look('a').head, null, 'one try-on at a time');
   // A whole outfit is one try-on (U15): every piece shows at once, the rest of the look stays.
-  setLookPreview({ agentId: 'a', place: 'top', assetKey: 'top.stripe.navy', also: [{ place: 'head', assetKey: 'head.party-hat.yellow' }, { place: 'face', assetKey: 'face.glasses.round' }] });
+  setLookPreview([{ agentId: 'a', place: 'top', assetKey: 'top.stripe.navy' }, { agentId: 'a', place: 'head', assetKey: 'head.party-hat.yellow' }, { agentId: 'a', place: 'face', assetKey: 'face.glasses.round' }]);
   assert.deepEqual([look('a').top, look('a').head, look('a').face, look('a').character], ['top.stripe.navy', 'head.party-hat.yellow', 'face.glasses.round', defaultAppearance('a').character]);
   setLookPreview(null);
   assert.deepEqual(look('a'), defaultAppearance('a'));

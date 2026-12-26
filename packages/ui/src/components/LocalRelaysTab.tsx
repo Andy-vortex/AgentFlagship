@@ -14,6 +14,7 @@ import {
 import type { LocalRelayInfo, LocalRelayModelInfo, ModelTier } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { ExternalSourcesPanel } from './ExternalSourcesPanel';
+import { useRefusal } from './useRefusal';
 
 const TIER_BADGE: Record<ModelTier, { label: string; cls: string }> = {
   free: {
@@ -49,6 +50,7 @@ export const LocalRelaysTab: React.FC = () => {
   const [channelAppFilter, setChannelAppFilter] = useState<string>('all');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const { attempt, refusal } = useRefusal();
 
   useEffect(() => {
     void refreshLocalRelays(false);
@@ -76,47 +78,38 @@ export const LocalRelaysTab: React.FC = () => {
   };
 
   const handleImportRelay = async (relay: LocalRelayInfo, setAsFallback = false) => {
+    if (busyKey) return;
     setBusyKey(`import-${relay.id}-${setAsFallback ? 'fb' : 'prov'}`);
-    try {
-      await importLocalRelay({
-        relayId: relay.id,
-        setAsManualFallback: setAsFallback,
-      });
+    if (await attempt(`relay:${relay.id}`, 'importRelay', () => importLocalRelay({ relayId: relay.id, setAsManualFallback: setAsFallback }))) {
       showNotice(
         setAsFallback
           ? `已将「${relay.name}」导入服务商并设为第 3 级备用模型`
           : `已将「${relay.name}」导入至服务商列表`,
       );
-    } finally {
-      setBusyKey(null);
     }
+    setBusyKey(null);
   };
 
   const handleImportChannel = async (relayId: string, channelId: string, channelName: string) => {
+    if (busyKey) return;
     setBusyKey(`channel-${channelId}`);
-    try {
-      await importLocalRelay({
-        relayId,
-        channelId,
-      });
+    if (await attempt(`channel:${channelId}`, 'importRelay', () => importLocalRelay({ relayId, channelId }))) {
       showNotice(`已从 CC Switch 导入渠道「${channelName}」到服务商列表`);
-    } finally {
-      setBusyKey(null);
     }
+    setBusyKey(null);
   };
 
-  const handleOverrideChange = async (agentId: string, modelId: string | null) => {
+  const handleOverrideChange = async (agentId: string, modelId: string | null, at = `cli:${agentId}`) => {
+    if (busyKey) return;
     setBusyKey(`override-${agentId}`);
-    try {
-      await setCliModelOverride(agentId, modelId);
+    if (await attempt(at, 'assignModel', () => setCliModelOverride(agentId, modelId))) {
       showNotice(
         modelId
           ? `已将 ${agentId} 执行模型指定为 ${modelId}`
           : `已恢复 ${agentId} 跟随原生 CLI / Magpie 配置`,
       );
-    } finally {
-      setBusyKey(null);
     }
+    setBusyKey(null);
   };
 
   const relays = snapshot?.relays ?? [];
@@ -185,8 +178,8 @@ export const LocalRelaysTab: React.FC = () => {
           {cliBindings.map((b) => {
             const linkedRelay = relays.find((r) => r.id === b.viaRelayId);
             return (
+              <React.Fragment key={b.agentId}>
               <div
-                key={b.agentId}
                 className="p-2 rounded-md border border-ao-hairline bg-ao-surface flex flex-col sm:flex-row sm:items-center justify-between gap-2"
               >
                 <div className="min-w-0 space-y-0.5">
@@ -219,7 +212,7 @@ export const LocalRelaysTab: React.FC = () => {
                 <div className="flex items-center gap-1 shrink-0">
                   <select
                     data-testid={`cli-override-select-${b.agentId}`}
-                    disabled={busyKey === `override-${b.agentId}`}
+                    aria-disabled={Boolean(busyKey)}
                     value={b.overrideModel ?? ''}
                     onChange={(e) =>
                       void handleOverrideChange(b.agentId, e.target.value || null)
@@ -243,6 +236,8 @@ export const LocalRelaysTab: React.FC = () => {
                   </select>
                 </div>
               </div>
+              {refusal(`cli:${b.agentId}`, '还是原来的接入方式。')}
+              </React.Fragment>
             );
           })}
         </div>
@@ -310,9 +305,9 @@ export const LocalRelaysTab: React.FC = () => {
                     <button
                       type="button"
                       data-testid={`relay-import-btn-${relay.id}`}
-                      disabled={Boolean(busyKey)}
+                      aria-disabled={Boolean(busyKey)}
                       onClick={() => void handleImportRelay(relay, false)}
-                      className="h-6 px-2 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-ao-caption font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      className="h-6 px-2 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-ao-caption font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50 aria-disabled:opacity-50"
                     >
                       <DownloadCloud className="w-3 h-3" />
                       <span>
@@ -321,15 +316,17 @@ export const LocalRelaysTab: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      disabled={Boolean(busyKey)}
+                      aria-disabled={Boolean(busyKey)}
                       onClick={() => void handleImportRelay(relay, true)}
-                      className="h-6 px-2 rounded-md text-ao-caption text-ao-primary cursor-pointer disabled:opacity-50 ao-btn"
+                      className="h-6 px-2 rounded-md text-ao-caption text-ao-primary cursor-pointer disabled:opacity-50 aria-disabled:opacity-50 ao-btn"
                     >
                       导入并设为备用
                     </button>
                   </div>
                 )}
               </div>
+
+              {refusal(`relay:${relay.id}`, '服务商和备用模型都没有变。')}
 
               {/* Magpie / 通用代理模型浏览与快捷指派 */}
               {(relay.kind === 'magpie' || relay.kind === 'generic-local') &&
@@ -371,8 +368,8 @@ export const LocalRelaysTab: React.FC = () => {
                       {filteredModels.map((m) => {
                         const badge = TIER_BADGE[m.tier];
                         return (
+                          <React.Fragment key={m.modelId}>
                           <div
-                            key={m.modelId}
                             className="px-2 py-1 rounded border border-ao-hairline bg-ao-surface flex flex-wrap items-center justify-between gap-2 text-ao-caption"
                           >
                             <div className="flex items-center gap-2 min-w-0">
@@ -392,8 +389,8 @@ export const LocalRelaysTab: React.FC = () => {
                                 <button
                                   key={cliId}
                                   type="button"
-                                  disabled={Boolean(busyKey)}
-                                  onClick={() => void handleOverrideChange(cliId, m.modelId)}
+                                  aria-disabled={Boolean(busyKey)}
+                                  onClick={() => void handleOverrideChange(cliId, m.modelId, `model:${m.modelId}`)}
                                   className="px-1 py-0.5 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary cursor-pointer ao-btn"
                                 >
                                   指派给 {cliId}
@@ -401,6 +398,8 @@ export const LocalRelaysTab: React.FC = () => {
                               ))}
                             </div>
                           </div>
+                          {refusal(`model:${m.modelId}`, '还是原来的接入方式。')}
+                          </React.Fragment>
                         );
                       })}
                       {filteredModels.length === 0 && (
@@ -450,8 +449,8 @@ export const LocalRelaysTab: React.FC = () => {
 
                   <div className="max-h-48 overflow-y-auto pr-1 space-y-1">
                     {visibleChannels.map((ch) => (
+                      <React.Fragment key={`${ch.appType}-${ch.id}`}>
                       <div
-                        key={`${ch.appType}-${ch.id}`}
                         className="px-2 py-2 rounded border border-ao-hairline bg-ao-surface flex flex-wrap items-center justify-between gap-2"
                       >
                         <div className="min-w-0 space-y-0.5">
@@ -485,14 +484,16 @@ export const LocalRelaysTab: React.FC = () => {
                           <button
                             type="button"
                             data-testid={`relay-channel-import-${ch.id}`}
-                            disabled={Boolean(busyKey)}
+                            aria-disabled={Boolean(busyKey)}
                             onClick={() => void handleImportChannel(relay.id, ch.id, ch.name)}
-                            className="h-6 px-2 rounded-md text-ao-caption text-ao-primary cursor-pointer disabled:opacity-50 shrink-0 ao-btn"
+                            className="h-6 px-2 rounded-md text-ao-caption text-ao-primary cursor-pointer aria-disabled:opacity-50 shrink-0 ao-btn"
                           >
                             导入为服务商
                           </button>
                         )}
                       </div>
+                      {refusal(`channel:${ch.id}`, '没有导入，服务商列表没有变。')}
+                      </React.Fragment>
                     ))}
                   </div>
                 </div>

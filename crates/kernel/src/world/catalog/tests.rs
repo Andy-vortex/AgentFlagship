@@ -172,7 +172,7 @@ fn every_category_has_its_exact_count() {
         extra["assetKey"] = "furniture.radio.two".into();
         v["items"].as_array_mut().unwrap().push(extra);
     });
-    assert_refused(&error, "66 items of category furniture, expected 65");
+    assert_refused(&error, "79 items of category furniture, expected 78");
 }
 
 #[test]

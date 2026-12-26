@@ -67,6 +67,8 @@ export interface Spot extends Vec2 {
   way: Vec2[];
   /** A place found for a wheelchair (logic/wheelRoom.ts): it stops exactly here. */
   parked?: boolean;
+  /** Where a wheelchair stops for this place, when it has no room right there (logic/facilities.ts). */
+  wheels?: Vec2 & { rotationY: number };
   /** In the aisle behind the chairs, where a wheelchair has room only along it. */
   aisle?: boolean;
 }
@@ -257,7 +259,7 @@ export interface OfficeLayout {
 }
 
 const SCREEN_PRIORITY: Record<Activity, number> = {
-  waitingUser: 0, working: 1, waitingColleague: 2, offline: 3, resting: 4, absent: 9,
+  waitingUser: 0, working: 1, paused: 1, partly: 1, waitingColleague: 2, offline: 3, resting: 4, absent: 9,
 };
 
 /**

@@ -4,7 +4,7 @@
     {
       "method": "GET",
       "path": "/api/world",
-      "description": "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision), quarantined (damaged rows the upgrade to database version 9 set aside, normally 0), the milestones reached and memberStats (deliveries and badges per member). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client.",
+      "description": "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision), quarantined (damaged rows the upgrade to database version 9 set aside, normally 0), the milestones reached, memberStats (deliveries and badges per member) and milestonesSeen (those the user has seen, null while nobody has ever looked). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client.",
       "responses": { "200": "WorldSnapshot" },
       "errors": { "503": ["WORLD_LEDGER_CORRUPT"] }
     },
@@ -26,7 +26,7 @@
     {
       "method": "PATCH",
       "path": "/api/world/members/{agentId}",
-      "description": "Changes the fields present of a member's profile; displayName or characterKey null restores the default. aid is one of MEMBER_AIDS, a free look only, or null for none; the answer has the field only while the member has one. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet.",
+      "description": "Changes the fields present of a member's profile; displayName or characterKey null restores the default, pinnedBadge null takes the badge off. aid is one of MEMBER_AIDS, a free look only, or null for none; the answer has the field only while the member has one. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase and habit 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character; pinnedBadge null or a member milestone (MILESTONES with scope member) this member has reached, else 400 INVALID_MEMBER_PROFILE. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet.",
       "pathParameters": [{ "name": "agentId", "type": "string" }],
       "requestBody": "UpdateMemberProfileRequest",
       "responses": { "200": "MemberProfileResponse" },
@@ -63,16 +63,24 @@
     {
       "method": "POST",
       "path": "/api/world/purchases",
-      "description": "Buys a catalog item in one transaction: the ledger entry and the owned item are written together or not at all. Apparel and gear are paid by a member; furniture, decor, rooms, facilities and pets by the treasury (409 PAYER_MISMATCH). Checks in this order, each refusal changing nothing: the request shape (400 INVALID_PURCHASE); then the requestId, before any check of the item, the payer, ownership or the balance: a retry of a purchase that succeeded always gets the first answer (duplicate: true, nothing checked again), while a refused request leaves no trace under its requestId, so a retry of it is checked again like a new request; then the item (404 ITEM_NOT_FOUND; a free item 400 INVALID_PURCHASE), the paying member (404 MEMBER_NOT_FOUND) and 409 ITEM_RETIRED, ITEM_NOT_FOR_SALE, PAYER_MISMATCH, ITEM_LOCKED, ALREADY_OWNED, OWNED_LIMIT, INSUFFICIENT_FUNDS. 409 ITEM_NOT_FOR_SALE: a milestone reward (reward: true) is never sold; it is given when the milestone is reached. The same requestId with the same request answers the response stored for the first purchase, unchanged except duplicate: true, and charges nothing; its balances are the ones right after the first purchase, not the current ones, and a client must not use them when duplicate is true; with a different request it is 409 IDEMPOTENCY_KEY_REUSED. 409 INSUFFICIENT_FUNDS names balance and price in its message. A free item (a character) is not bought: 400 INVALID_PURCHASE. 503 WORLD_LEDGER_CORRUPT while money waits (as GET /api/world): until the start-up check of the ledger has run to the end and found it sound, or while it found it corrupt; the message says which. No money moves then. Answers 200, like the other routes.",
+      "description": "Buys a catalog item in one transaction: the ledger entry and the owned item are written together or not at all. Apparel and gear are paid by a member; furniture, decor, rooms, facilities and pets by the treasury (409 PAYER_MISMATCH). Checks in this order, each refusal changing nothing: the request shape (400 INVALID_PURCHASE); then the requestId, before any check of the item, the payer, ownership or the balance: a retry of a purchase that succeeded always gets the first answer (duplicate: true, nothing checked again), while a refused request leaves no trace under its requestId, so a retry of it is checked again like a new request; then the item (404 ITEM_NOT_FOUND; a free item 400 INVALID_PURCHASE), the paying member (404 MEMBER_NOT_FOUND) and 409 ITEM_RETIRED, ITEM_NOT_FOR_SALE, PAYER_MISMATCH, ITEM_OUT_OF_SEASON, ITEM_LOCKED, ALREADY_OWNED, OWNED_LIMIT, INSUFFICIENT_FUNDS. 409 ITEM_NOT_FOR_SALE: a milestone reward (reward: true) is never sold; it is given when the milestone is reached. 409 ITEM_OUT_OF_SEASON: a seasonal item (availability) is sold only from its first to its last day, both included, by the date on the kernel's own computer; the message names the two days. What was bought in season stays owned, wearable and placeable for good. The same requestId with the same request answers the response stored for the first purchase, unchanged except duplicate: true, and charges nothing; its balances are the ones right after the first purchase, not the current ones, and a client must not use them when duplicate is true; with a different request it is 409 IDEMPOTENCY_KEY_REUSED. 409 INSUFFICIENT_FUNDS names balance and price in its message. A free item (a character) is not bought: 400 INVALID_PURCHASE. 503 WORLD_LEDGER_CORRUPT while money waits (as GET /api/world): until the start-up check of the ledger has run to the end and found it sound, or while it found it corrupt; the message says which. No money moves then. Answers 200, like the other routes.",
       "requestBody": "PurchaseRequest",
       "responses": { "200": "PurchaseResponse" },
       "errors": {
         "400": ["INVALID_PURCHASE"],
         "404": ["ITEM_NOT_FOUND", "MEMBER_NOT_FOUND"],
-        "409": ["ITEM_RETIRED", "ITEM_NOT_FOR_SALE", "PAYER_MISMATCH", "ITEM_LOCKED", "ALREADY_OWNED", "OWNED_LIMIT", "INSUFFICIENT_FUNDS", "IDEMPOTENCY_KEY_REUSED"],
+        "409": ["ITEM_RETIRED", "ITEM_NOT_FOR_SALE", "PAYER_MISMATCH", "ITEM_OUT_OF_SEASON", "ITEM_LOCKED", "ALREADY_OWNED", "OWNED_LIMIT", "INSUFFICIENT_FUNDS", "IDEMPOTENCY_KEY_REUSED"],
         "503": ["WORLD_LEDGER_CORRUPT"]
       },
       "events": ["LEDGER_APPENDED", "WORLD_MILESTONE"]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/world/milestones/seen",
+      "description": "Adds milestones to the ones the user has seen, so that news is shown once however often the interface's own storage is emptied. A milestone that was not reached is left out, naming one twice changes nothing, and nothing is ever unseen; an empty list says that the user has looked and there was nothing. At most 5000 per request. Moves no money, works while the ledger is corrupt and sends no event: another open window learns of it with its next snapshot.",
+      "requestBody": "MarkMilestonesSeenRequest",
+      "responses": { "200": "MilestonesSeenResponse" },
+      "errors": { "400": ["INVALID_MILESTONES_SEEN"] }
     },
     {
       "method": "PUT",

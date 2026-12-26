@@ -3,13 +3,15 @@
 // (setWorldLooks) and otherwise from the member id, so it stays the same across sessions; by default
 // members on screen share a character model only when all 8 are in use.
 import { useMemo, useSyncExternalStore } from 'react';
-import type { MemberAid, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import type { EquippedItem, MemberAid, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import { GEAR_SLOTS, type GearSlot } from '@agent-office/shared/world';
 import { getCliTheme } from '../../utils/cliTheme';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import {
   characterModelOf, looksOverride, resolveAppearance, resolveAppearances, type Appearance, type LookPlace, type LookProfile,
 } from '../logic/appearance.ts';
 import { bringsOwnSeat } from '../logic/aids.ts';
+import { deskGearOf, gearOverride, type DeskGear } from '../logic/gear.ts';
 import { buildProfile, type MemberProfile } from '../logic/profile.ts';
 
 type DrawnProfile = LookProfile & { aid?: MemberAid };
@@ -75,37 +77,40 @@ export function rereadDemoLooks(): void {
 
 // ---- Trying on (换装, block B15) ----------------------------------------------------------------
 
-/** Something tried on by one member: shown in the 3D office only, never stored or sent. One item, or with `also` a whole outfit. */
-export interface LookPreview { agentId: string; place: LookPlace; assetKey: string; also?: ReadonlyArray<{ place: LookPlace; assetKey: string }> }
+/** One item tried on by one member: shown in the 3D office only, never stored or sent. */
+export interface LookPreview { agentId: string; place: LookPlace | GearSlot; assetKey: string }
 
-const everyPiece = (p: LookPreview) => [{ place: p.place, assetKey: p.assetKey }, ...(p.also ?? [])];
-const samePreview = (a: LookPreview, b: LookPreview) => a.agentId === b.agentId
-  && everyPiece(a).map(x => x.place + ' ' + x.assetKey).join() === everyPiece(b).map(x => x.place + ' ' + x.assetKey).join();
-
-let preview: LookPreview | null = null;
-let previewed: { base: Looks; preview: LookPreview; looks: Looks } | null = null;
+let preview: readonly LookPreview[] | null = null;
+let previewed: { base: Looks; preview: readonly LookPreview[]; looks: Looks } | null = null;
+const sameLook = (a: LookPreview, b: LookPreview) => a.agentId === b.agentId && a.place === b.place && a.assetKey === b.assetKey;
 
 /**
  * Shows `assetKey` in `place` on member `agentId` until cleared (null), on top of whatever the world
- * says; the world data is not touched. One preview at a time; a new one replaces the last.
+ * says; the world data is not touched. One preview at a time (a list is a whole set tried on at once); a new one
+ * replaces the last.
  */
-export function setLookPreview(next: LookPreview | null): void {
-  if (next === preview || (next && preview && samePreview(next, preview))) return;
-  preview = next;
+export function setLookPreview(next: LookPreview | readonly LookPreview[] | null): void {
+  const list = next === null ? null : 'agentId' in next ? [next] : next.length ? next : null;
+  if (list === preview || (list && preview && list.length === preview.length && list.every((p, i) => sameLook(p, preview![i])))) return;
+  preview = list;
   for (const l of listeners) l();
+}
+
+const gearOnly = (): boolean => !!preview && preview.every(p => (GEAR_SLOTS as readonly string[]).includes(p.place));
+/** What is tried on now stands at the desk (a chair, screens, a desk): nobody has to come to the mirror for it. */
+export function useTryingGear(): boolean {
+  return useSyncExternalStore(subscribe, gearOnly, gearOnly);
 }
 
 function withPreview(base: Looks, p: LookPreview): Looks {
   const before = base.profiles.get(p.agentId);
-  const look: DrawnProfile = {
+  const look: Omit<DrawnProfile, 'equipment'> & { equipment: NonNullable<LookProfile['equipment']> & Partial<Record<GearSlot, EquippedItem>> } = {
     ...(before?.aid ? { aid: before.aid } : {}),
     characterKey: before?.characterKey ?? null,
     equipment: { ...(before?.equipment ?? {}) },
   };
-  for (const { place, assetKey } of everyPiece(p)) {
-    if (place === 'character') look.characterKey = assetKey;
-    else look.equipment[place] = { ownedId: 'preview', itemId: assetKey, assetKey };
-  }
+  if (p.place === 'character') look.characterKey = p.assetKey;
+  else look.equipment[p.place] = { ownedId: 'preview', itemId: p.assetKey, assetKey: p.assetKey };
   const profiles = new Map(base.profiles);
   profiles.set(p.agentId, look);
   return { ...base, profiles };
@@ -115,7 +120,7 @@ function withPreview(base: Looks, p: LookPreview): Looks {
 function currentLooks(): Looks {
   const base = baseLooks();
   if (!preview) return base;
-  if (!previewed || previewed.base !== base || previewed.preview !== preview) previewed = { base, preview, looks: withPreview(base, preview) };
+  if (!previewed || previewed.base !== base || previewed.preview !== preview) previewed = { base, preview, looks: preview.reduce(withPreview, base) };
   return previewed.looks;
 }
 
@@ -190,4 +195,21 @@ export function useWheeled(ids: readonly string[]): ReadonlySet<string> {
 /** memberAid for components. */
 export function useMemberAid(agentId: string): MemberAid | null {
   return useLooks().profiles.get(agentId)?.aid ?? null;
+}
+
+const NO_GEAR: ReadonlyMap<string, DeskGear> = new Map();
+
+/** Every member's own chair, screens and desk (logic/gear.ts), a try-on included; the same map while none of them changes. */
+export function useDeskGear(): ReadonlyMap<string, DeskGear> {
+  const looks = useLooks();
+  const found = useMemo(() => {
+    const out = new Map(worldLooks || typeof window === 'undefined' ? null : gearOverride(window));
+    for (const [id, profile] of looks.profiles) {
+      const gear = deskGearOf(profile.equipment);
+      if (gear) out.set(id, gear);
+    }
+    return [...out].sort(([a], [b]) => (a < b ? -1 : 1));
+  }, [looks]);
+  const key = JSON.stringify(found);
+  return useMemo(() => (key === '[]' ? NO_GEAR : new Map(JSON.parse(key) as Array<[string, DeskGear]>)), [key]);
 }

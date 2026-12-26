@@ -1,0 +1,225 @@
+// The Rust tests of agentflagship-kernel in shards. CI runs them on windows-2025 as one
+// rust-kernel job per shard, because in one job they no longer fit its 30-minute limit, and on macOS as one
+// step per shard of the job macos.
+//
+//   node scripts/kernel-unit.mjs --shard <name>    checks the shards, then runs one of them
+//   node scripts/kernel-unit.mjs --check [<file>]  only checks the shards, against the output of
+//                                                  `cargo test ... -- --list` or a file holding it
+//
+// SHARDS below is the only place that says which test belongs where; the job matrix in ci.yml
+// only names the shards, and the check compares the two. The check passes only if every test cargo
+// lists is claimed by exactly one shard and selected by the libtest filters of that same shard.
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const CRASH_MATRICES = [
+  'local::writeback::tests::accept_matrix::', 'local::writeback::tests::r3_io_matrix::', 'local::writeback::tests::undo_and_matrix::',
+];
+
+// The slowest modules of the orchestrator. A new module there is in core until it is named here.
+const ORCHESTRATOR_RUNS = [
+  'batch_review::', 'git_', 'late::', 'lineup_flow_tests::', 'recovery_', 'take_back_tests::', 'worker',
+].map(m => 'orchestrator::' + m);
+
+/**
+ * `owns`: the start of the full test name. A shard runs the names that match its own `owns`; the
+ * one shard with `rest: true` runs everything the other shards do not, so a test is never left out
+ * even before the check fails. Its `owns` still lists each module of main.rs, also those whose tests
+ * exist on one system only: a new top-level module has to be put into a shard here, by whoever
+ * knows how long its tests take on Windows.
+ * `integration: true` claims the tests of crates/kernel/tests/, whose names have no module.
+ *
+ * Seconds on windows-2025 (4 test threads) in run 51959596912, the slowest so far: local 330, local-crash
+ * 570, local-states 545, local-runs 735, and by the times of its tests core 450 and core-runs 710. On top
+ * of that a job takes 5 to 7 minutes to set up and compile, and core another 5 for the rest of its compiling,
+ * clippy, fatal_exit and contain. Our own Mac with 12 cores (dc800dc3): local 169, local-crash 651,
+ * local-states 253, local-runs 84, and 77 for what core and core-runs are now.
+ */
+export const SHARDS = [
+  {
+    name: 'core',
+    rest: true,
+    integration: true,
+    owns: [
+      'access::', 'accounting::', 'cli::', 'cli_configs::', 'code_index::', 'consent::',
+      'containment::', 'db::', 'error::', 'external_read::', 'fsutil::', 'history::', 'install::',
+      'logging::', 'mcp::', 'net::', 'numbers::', 'orchestrator::', 'org::', 'plan_routes::', 'process::',
+      'provider_retry::', 'provider_routes::', 'providers::', 'pty::', 'quota::', 'relays::',
+      'repo::', 'routes::', 'run_routes::', 'schedule::', 'secret::', 'server::',
+      'settings_routes::', 'shutdown::', 'skills::', 'sources::', 'tests::', 'ui::', 'uploads::',
+      'util::', 'workbench::', 'workspace_files::', 'worktree::', 'worktree_quarantine::',
+      'world::',
+    ],
+    // The part of a module above that another shard owns.
+    except: ['orchestrator::local_', ...ORCHESTRATOR_RUNS],
+  },
+  // Projects on a local folder: the mirror and the write-back.
+  { name: 'local', owns: ['local::'], except: ['local::small_model_tests::', ...CRASH_MATRICES] },
+  // A write-back that stops or fails at every point: about half the time of what local was with them
+  // (815 seconds on windows-2025, run 51919229721), and on macOS more than a phase of the CI job has.
+  { name: 'local-crash', owns: CRASH_MATRICES },
+  // Every state a stopped write-back can be found in: 450 seconds in run 51692647197, where the shard above
+  // would have come too near the limit with it.
+  { name: 'local-states', owns: ['local::small_model_tests::'] },
+  // Whole runs of the orchestrator on such a project.
+  { name: 'local-runs', owns: ['orchestrator::local_'] },
+  // Whole runs of the orchestrator on a repository, and what git and the user do in the middle of one. The job
+  // of core, which has every other step as well, came to the 30 minutes with them (run 51959596912).
+  { name: 'core-runs', owns: ORCHESTRATOR_RUNS },
+];
+
+const CARGO_TEST = ['test', '--locked', '-p', 'agentflagship-kernel'];
+const startsWithAny = (name, prefixes = []) => prefixes.some(p => name.startsWith(p));
+
+/** True if `shard` says that the test `name` is its own. */
+export function claims(shard, name) {
+  if (!name.includes('::')) return Boolean(shard.integration);
+  return startsWithAny(name, shard.owns) && !startsWithAny(name, shard.except);
+}
+
+/** The arguments after `--` that make libtest run `shard`. */
+export function shardFilters(shard, shards = SHARDS) {
+  if (!shard.rest) return [...shard.owns, ...(shard.except ?? []).flatMap(p => ['--skip', p])];
+  return shards.filter(s => s !== shard).flatMap(s => s.owns.flatMap(p => ['--skip', p]));
+}
+
+/** Whether libtest runs `name` with `filters`. It looks for them anywhere in the name; --skip wins. */
+export function selects(filters, name) {
+  const wanted = [];
+  const skipped = [];
+  for (let i = 0; i < filters.length; i++) {
+    if (filters[i] === '--skip') skipped.push(filters[++i]);
+    else wanted.push(filters[i]);
+  }
+  return !skipped.some(f => name.includes(f)) && (wanted.length === 0 || wanted.some(f => name.includes(f)));
+}
+
+/** Names in the output of `cargo test -- --list`; throws when the output is not complete. */
+export function parseTestList(text) {
+  const names = [];
+  let inTarget = 0;
+  let targets = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const test = /^(\S+): (?:test|benchmark)$/.exec(line);
+    if (test) {
+      names.push(test[1]);
+      inTarget++;
+      continue;
+    }
+    const summary = /^(\d+) tests?, (\d+) benchmarks?$/.exec(line);
+    if (!summary) continue;
+    const said = Number(summary[1]) + Number(summary[2]);
+    if (said !== inTarget) throw new Error(`the test list is not complete: read ${inTarget} names where it says ${said}`);
+    inTarget = 0;
+    targets++;
+  }
+  if (inTarget) throw new Error(`the test list is not complete: no total after the last ${inTarget} names`);
+  if (!targets || !names.length) throw new Error('no tests in the test list');
+  return names;
+}
+
+/** Problems of `shards` against the listed test `names`; an empty array means exactly one shard each. */
+export function shardProblems(names, shards = SHARDS) {
+  const problems = [];
+  if (shards.filter(s => s.rest).length !== 1) problems.push('exactly one shard must have rest: true');
+  const filters = shards.map(s => shardFilters(s, shards));
+  const say = found => (found.length ? found.map(s => s.name).join(' and ') : 'no shard');
+  for (const name of names) {
+    const owners = shards.filter(s => claims(s, name));
+    const runners = shards.filter((_, i) => selects(filters[i], name));
+    if (owners.length !== 1) problems.push(`${name}: belongs to ${say(owners)}`);
+    if (runners.length !== 1) problems.push(`${name}: is run by ${say(runners)}`);
+    else if (owners.length === 1 && owners[0] !== runners[0]) {
+      problems.push(`${name}: belongs to ${say(owners)} but is run by ${say(runners)}`);
+    }
+  }
+  for (const s of shards) {
+    if (!names.some(n => claims(s, n))) problems.push(`shard ${s.name} has no test`);
+  }
+  return problems;
+}
+
+/** The text of the rust-kernel job in ci.yml. */
+export function rustKernelJob(workflow) {
+  const job = /^ {2}rust-kernel:\n(?:(?: {3,}.*)?\n)+/m.exec(workflow.replaceAll('\r\n', '\n'));
+  if (!job) throw new Error('ci.yml has no rust-kernel job');
+  return job[0];
+}
+
+/** The rows of its matrix as [{ os, shard }]; shard is undefined where one job runs every test. */
+export function matrixRows(workflow) {
+  const include = /^ {8}include:\n((?: {10,}.*\n)+)/m.exec(rustKernelJob(workflow));
+  const rows = [];
+  for (const line of (include?.[1] ?? '').split('\n').filter(Boolean)) {
+    const os = /^ {10}- os: (.+)$/.exec(line);
+    const shard = /^ {12}shard: (\S+)$/.exec(line);
+    if (os) rows.push({ os: os[1], shard: undefined });
+    else if (shard && rows.length) rows.at(-1).shard = shard[1];
+    else throw new Error('ci.yml: cannot read this line of the rust-kernel matrix: ' + line.trim());
+  }
+  return rows;
+}
+
+/** Problems of the job matrix: each system has one job for everything, or one job for each shard. */
+export function matrixProblems(rows, shards = SHARDS) {
+  const problems = rows.length ? [] : ['ci.yml: the rust-kernel matrix has no rows'];
+  const wanted = shards.map(s => s.name).sort().join(' ');
+  for (const os of new Set(rows.map(r => r.os))) {
+    const found = rows.filter(r => r.os === os).map(r => r.shard);
+    if (found.length === 1 && found[0] === undefined) continue;
+    const got = found.map(s => s ?? '(all)').sort().join(' ');
+    if (got !== wanted) problems.push(`ci.yml: ${os} runs the shards "${got}", expected "${wanted}"`);
+  }
+  return problems;
+}
+
+function main() {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const cargo = (args, options) => {
+    const result = spawnSync('cargo', args, { cwd: root, stdio: 'inherit', ...options });
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      console.error(`cargo ${args.join(' ')}: ${result.signal ?? 'exit ' + result.status}`);
+      process.exit(result.status || 1);
+    }
+    return result.stdout;
+  };
+  const list = filters => parseTestList(cargo([...CARGO_TEST, '--', '--list', ...filters], {
+    stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  }));
+
+  const [mode, value, ...more] = process.argv.slice(2);
+  const shard = SHARDS.find(s => s.name === value);
+  if (more.length || !(mode === '--check' || (mode === '--shard' && shard))) {
+    console.error('usage: node scripts/kernel-unit.mjs --check [<list file>] | --shard ' + SHARDS.map(s => s.name).join('|'));
+    process.exit(1);
+  }
+
+  const names = mode === '--check' && value ? parseTestList(readFileSync(value, 'utf8')) : list([]);
+  const problems = [
+    ...shardProblems(names),
+    ...matrixProblems(matrixRows(readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8'))),
+  ];
+  if (problems.length) {
+    console.error(problems.slice(0, 50).join('\n'));
+    console.error(`${problems.length} problem(s): every kernel test must be in exactly one shard, see SHARDS in scripts/kernel-unit.mjs`);
+    process.exit(1);
+  }
+  const counts = SHARDS.map(s => `${s.name} ${names.filter(n => claims(s, n)).length}`);
+  console.log(`${names.length} kernel tests, each in exactly one shard: ${counts.join(', ')}`);
+  if (mode === '--check') return;
+
+  // Ask libtest itself, so that `selects` above cannot disagree with it unnoticed.
+  const filters = shardFilters(shard);
+  const own = names.filter(n => claims(shard, n));
+  if (list(filters).sort().join('\n') !== own.sort().join('\n')) {
+    console.error(`cargo does not select the ${own.length} tests of shard ${shard.name} with: ${filters.join(' ')}`);
+    process.exit(1);
+  }
+  console.log(`shard ${shard.name}: ${own.length} tests, cargo ${CARGO_TEST.join(' ')} -- ${filters.join(' ')}`);
+  cargo([...CARGO_TEST, '--', ...filters]);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main();

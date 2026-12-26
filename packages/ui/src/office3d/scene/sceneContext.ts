@@ -4,6 +4,7 @@ import { createContext, useContext } from 'react';
 import type * as THREE from 'three';
 import type { CameraFocus } from '../logic/cameraControl.ts';
 import { ZONE_IDS, type ZoneId } from '../logic/officePlan.ts';
+import type { Chest } from './chestBadge';
 import type { ModelCache } from './modelCache';
 import { Traffic } from './traffic.ts';
 
@@ -17,6 +18,8 @@ export class SceneRuntime {
   readonly people = new Map<string, PersonHandle>();
   /** Where the desk ornaments stand, by the id they are known by in `near`. */
   readonly ornaments = new Map<string, { x: number; y: number; z: number }>();
+  /** Where each person's position badge hangs (scene/chestBadge.ts); set by Accessories. */
+  readonly chests = new Map<string, Chest>();
   /** Who and what is drawn in full right now (logic/detail.ts); everything else shows its simple version. */
   private near: ReadonlySet<string> = new Set();
   private readonly nearListeners = new Set<() => void>();
@@ -24,6 +27,8 @@ export class SceneRuntime {
   readonly traffic = new Traffic();
   /** Ids of things that move right now (walking people, camera moves, damping). */
   private readonly moving = new Set<string>();
+  /** Turns the bench of the garden's swing (set by scene/Facilities.tsx, used by scene/SwingRide.tsx); null without one. */
+  swingTo: ((angle: number) => void) | null = null;
   /** True while looping animations (idle breathing, sitting) should advance. */
   animate = true;
   readonly models: ModelCache;
@@ -40,6 +45,10 @@ export class SceneRuntime {
 
   setAnimate(on: boolean): void {
     this.animate = on;
+  }
+
+  setSwing(turn: ((angle: number) => void) | null): void {
+    this.swingTo = turn;
   }
 
   setMoving(id: string, on: boolean): void {

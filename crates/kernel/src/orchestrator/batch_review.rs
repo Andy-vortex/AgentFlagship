@@ -8,9 +8,15 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::delivery::{self, Reason, Verdict};
-use super::managed::{Run, get_thread, persist, persist_logged};
+use super::git_run::RunIntegration;
+use super::managed::{Run, get_thread, persist_logged};
 use super::review::{self, ReviewInput};
+use super::stopping::{self, Late};
 use super::text::js_head;
+use crate::local::publish::{self, Landing};
+use crate::local::settle;
+use crate::local::work::LOCAL_FOLDER;
+use crate::org::effective::Applied;
 use crate::server::Shared;
 use crate::{consent, util};
 
@@ -18,6 +24,114 @@ use super::finish::requeue;
 
 fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
+}
+
+fn is_local(run: &Run) -> bool {
+    run.evidence.get("targetKind") == Some(&json!(LOCAL_FOLDER))
+}
+
+/// The end of a passed run on a local folder: its phase and what the user is told. Only a plan the user
+/// approved themself is written into their folder here. One that started by itself (a session without
+/// plan approval) waits for their click in the recovery list, whatever the session is set to.
+pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunIntegration) -> (&'static str, String) {
+    if run.evidence.get("userApproved") != Some(&json!(true)) {
+        let told = "主控验收通过，还没有写回你的文件夹：这个方案没有经过你批准，写回要你点头。请在恢复区点“写回文件夹”确认。";
+        return ("REVIEWED", told.into());
+    }
+    persist_logged(state, run, "PUBLISHING").await;
+    let mut stored = run.snapshot("PUBLISHING", None);
+    stored["runId"] = json!(run.run_id);
+    // Taken with the project's lock in hand, as the last thing before the folder is touched: from there a
+    // stop waits for the outcome instead of being promised.
+    let begun: Mutex<Option<stopping::Landing>> = Mutex::new(None);
+    let stopped = || {
+        if run.aborted() {
+            return true;
+        }
+        let landing = run.stops.begin_landing();
+        let refused = landing.is_none();
+        *begun.lock().unwrap_or_else(|p| p.into_inner()) = landing;
+        refused
+    };
+    let landing = publish::land(state, integration, &stored, false, stopped).await;
+    // Files are in the folder, even when the copy did not follow.
+    let landed = matches!(&landing, Landing::Done(r) | Landing::Waiting(r) if r["state"] == "written");
+    let cancelled = match begun.into_inner().unwrap_or_else(|p| p.into_inner()) {
+        Some(begun) => begun.done(landed),
+        None => run.stops.stopped(),
+    };
+    let (mut phase, mut record) = match landing {
+        Landing::Done(record) => ("PUBLISHED", record),
+        Landing::Waiting(record) if record["state"] == "stopped" => ("INTERRUPTED", record),
+        Landing::Waiting(record) => ("REVIEWED", record),
+    };
+    if cancelled {
+        (phase, record) = ("INTERRUPTED", settle::cancelled(record));
+        run.cancelled = true;
+    }
+    let mut told = format!("主控验收通过。{}", record["message"].as_str().unwrap_or_default());
+    if landed && stop_missed(state, run) {
+        told.push_str(&format!("你点停止的时候，{}", Late::Written.told()));
+    }
+    run.evidence.insert("writeBack".into(), record);
+    (phase, told)
+}
+
+/// Whether the user's stop came after the result had begun to land. (A kernel that shuts down aborts too.)
+fn stop_missed(state: &Shared, run: &Run) -> bool {
+    run.aborted() && !state.orchestrator.shutting_down()
+}
+
+/// The end of a passed run on a Git project that may merge by itself: phase, whether the candidate is
+/// kept, and what the user is told.
+pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegration, sha: &str) -> (&'static str, bool, String) {
+    // From here a stop waits for the outcome instead of being promised.
+    let Some(landing) = run.stops.begin_recording() else { return ("INTERRUPTED", true, "本轮已取消，未合入。".into()) };
+    run.evidence.insert("publishIntent".into(), json!(sha));
+    // Invariant: no merge without a stored record of it. Whatever does the merge, `persist` comes
+    // first, and when it fails nothing is merged: after a crash an unrecorded merge would look like an
+    // interrupted review (`nothing_is_merged_when_the_merge_cannot_be_recorded_first`).
+    if super::late::persist(state, run, "PUBLISHING").await.is_err() {
+        let note = "数据库写不进去，没法先记下这次合入，所以没有合入；结果都留在候选分支里。";
+        if landing.done(false) {
+            run.cancelled = true;
+            return ("INTERRUPTED", true, format!("本轮已取消，未合入。{note}"));
+        }
+        return ("REVIEWED", true, format!("主控验收通过，尚未合入。{note}"));
+    }
+    // The last look. The record may have waited seconds for the database, and a stop that came meanwhile
+    // came before the merge.
+    if !landing.begin() {
+        landing.done(false);
+        run.cancelled = true;
+        return ("INTERRUPTED", true, "本轮已取消，未合入。".into());
+    }
+    let (merged, note) = integration.publish(sha).await;
+    // A merge that was carried out and could not be confirmed is not "stopped" either.
+    let landed = if merged { Some(true) } else { integration.target_is_at(sha).await };
+    let Some(landed) = landed else {
+        landing.unsure();
+        return ("REVIEWED", true, format!("主控验收通过，但没能确认有没有合入，请看一下项目里的文件。{}", note.unwrap_or_default()));
+    };
+    if landing.done(landed) {
+        run.cancelled = true;
+        return ("INTERRUPTED", true, format!("本轮已取消，未合入。{}", note.unwrap_or_default()));
+    }
+    if !landed {
+        return ("REVIEWED", true, format!("主控验收通过，尚未合入。{}", note.unwrap_or_default()));
+    }
+    // In the project, whatever failed after it (a hook of the project that takes too long, say).
+    let mut told = if merged {
+        "主控验收通过，已合入目标工作区。"
+    } else {
+        "主控验收通过，已合入目标工作区，但合并之后的步骤没有做完。"
+    }
+    .to_string();
+    if stop_missed(state, run) {
+        told.push_str(&format!("你点停止的时候，{}", Late::Merged.told()));
+    }
+    told.push_str(&note.unwrap_or_default());
+    ("PUBLISHED", false, told)
 }
 
 /// Who gives the supervisor's verdict.
@@ -120,6 +234,36 @@ pub(super) async fn current_checks(state: &Shared, key: &str) -> Vec<String> {
     checks_of(&state.db.call(|c| super::store::read_policy(c)).await.unwrap_or(Value::Null), key)
 }
 
+/// Whether positions keep the member who reviews this run from doing so (P1, P2, G2 of `org`), as
+/// (`blockReason`, sentence for the user). The reviewer is `run.supervisor_id`, whom
+/// [`pick_reviewer`] was asked for, not who leads the session by now or is named in the record.
+/// Every member who worked on the run counts, failed attempts too. The stored record is read anew
+/// each time, and what cannot be read is a refusal.
+///
+/// Only ever one more reason to stop: `delivery::independent` and the consents are asked as before.
+async fn org_refusal(state: &Shared, run: &Run, reviewer_name: &str) -> Option<(&'static str, String)> {
+    let (run_id, reviewer, attempts) = (run.run_id.clone(), run.supervisor_id.clone(), run.attempts());
+    let asked = state
+        .db
+        .call(move |conn| {
+            let stored = super::runs::get_run(conn, &run_id)?.unwrap_or(Value::Null);
+            let executors: Vec<&str> = attempts.iter().filter_map(|a| a["agentId"].as_str()).collect();
+            Ok(Applied::for_run(conn, &stored)?.may_review(&reviewer, &executors))
+        })
+        .await;
+    match asked {
+        Ok(Ok(())) => None,
+        Ok(Err(refusal)) => Some((refusal.code.as_str(), refusal.message(reviewer_name))),
+        Err(e) => {
+            crate::logging::error("REVIEW", "核对不了组织架构的规定", json!({"error": e.message}));
+            // Only a conflict's text is meant for the user.
+            let known = e.status == axum::http::StatusCode::CONFLICT;
+            let why = if known { e.message } else { "组织架构的规定读不出来，没有继续。请稍后重新发起。".into() };
+            Some(("INSUFFICIENT_EVIDENCE", why))
+        }
+    }
+}
+
 pub(super) enum Outcome {
     Done { phase: &'static str, result: String, reviewed: bool, keep: bool },
     Requeued,
@@ -198,6 +342,14 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
             reviewed: false,
             keep: true,
         });
+    }
+    // After the check above: who worked on the run cannot review it whatever their position says, so
+    // changing the position would not help. Before the consents: no command runs for a review that
+    // may not take place.
+    let reviewer_name = supervisor.as_ref().and_then(|a| a["displayName"].as_str()).unwrap_or(&run.supervisor_id).to_string();
+    if let Some((reason, why)) = org_refusal(state, run, &reviewer_name).await {
+        run.evidence.insert("blockReason".into(), json!(reason));
+        return Ok(Outcome::Done { phase: "BLOCKED", result: format!("候选已保留，未合入。{why}"), reviewed: false, keep: true });
     }
     if approved.is_empty() || !checks_approved(&current) || reviewer.is_none() {
         let permission = approved.is_empty() || !checks_approved(&current);
@@ -406,7 +558,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
                "passed": verdict.verdict == "PASS", "reasons": verdict.reasons.iter().take(12).map(|r| js_head(&r.message, 300).to_string()).collect::<Vec<_>>()}),
     );
     if verdict.verdict == "PASS" {
-        let saved = persist(state, run, "REVIEWING", None).await.map_err(|e| e.message)?;
+        let saved = super::late::keep_run(state, run, "REVIEWING", None).await.map_err(|e| e.message)?;
         if !delivery::has_review(&saved) {
             verdict.verdict = "BLOCKED";
             return Err("逐项验收证据未闭合".into());
@@ -469,20 +621,23 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     } else if reviewed && (!still_approved(state).await || (run.supervisor_id == "claude" && !cli_review_allowed(state, run).await)) {
         run.evidence.insert("blockReason".into(), json!("CHECK_PERMISSION"));
         result = "主控验收后验证授权已变更，未合入。".into();
-    } else if reviewed && run.allow_auto_publish {
+    } else if reviewed && let Some((reason, why)) = org_refusal(state, run, &reviewer_name).await {
+        // Asked last before the merge, of the record and the organization as they are now.
+        run.evidence.insert("blockReason".into(), json!(reason));
+        result = format!("主控验收后又核对了一次组织架构，候选已保留，未合入。{why}");
+    } else if reviewed && run.allow_auto_publish && is_local(run) {
         run.evidence.insert("publishIntent".into(), json!(sha));
-        persist_logged(state, run, "PUBLISHING").await;
-        let (merged, note) = integration.publish(sha).await;
-        phase = if merged { "PUBLISHED" } else { "REVIEWED" };
-        keep = !merged;
-        result = if merged {
-            "主控验收通过，已合入目标工作区。".into()
-        } else {
-            format!("主控验收通过，尚未合入。{}", note.unwrap_or_default())
-        };
+        (phase, result) = write_back(state, run, &integration).await;
+        keep = phase != "PUBLISHED";
+    } else if reviewed && run.allow_auto_publish {
+        (phase, keep, result) = merge(state, run, &integration, sha).await;
     } else if reviewed {
         phase = "REVIEWED";
-        result = if run.evidence.get("resumed") == Some(&json!(true)) {
+        result = if is_local(run) && run.evidence.get("resumed") == Some(&json!(true)) {
+            "主控验收通过，还没有写回你的文件夹。请在恢复区点“写回文件夹”确认。"
+        } else if is_local(run) {
+            "主控验收通过。直接点名成员做的改动不会写回你的文件夹；需要写回的话，请把同样的要求发给主控，批准方案后再执行。"
+        } else if run.evidence.get("resumed") == Some(&json!(true)) {
             "主控验收通过，等待单独确认合入。"
         } else {
             "主控验收通过；本次派发未授权自动合入。"
@@ -597,6 +752,7 @@ mod tests {
             abort,
             candidate_sha: String::new(),
             disable_prerequisites: false,
+            stops: Arc::default(),
         }
     }
 
@@ -641,3 +797,7 @@ mod tests {
         state.db.close();
     }
 }
+
+#[cfg(test)]
+#[path = "review_gate_tests.rs"]
+mod gate_tests;

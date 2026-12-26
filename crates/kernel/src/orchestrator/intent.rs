@@ -33,6 +33,19 @@ pub fn is_exact_plan_approval(text: &str) -> bool {
     EXACT_APPROVAL.is_match(js_trim(text))
 }
 
+const REVISION: &str = "修改意见：";
+
+/// What the session keeps of the feedback a plan is revised with.
+pub fn revision_note(feedback: &str) -> String {
+    format!("{REVISION}{feedback}")
+}
+
+/// Whether a stored message is such a note: it belongs to the plan it revises and begins no turn. Both
+/// who reads the messages of a session and who must keep a task from saying one ask here.
+pub fn is_revision_note(content: &str) -> bool {
+    content.starts_with(REVISION)
+}
+
 /// `readPlanIntent`: whether the user asked for a plan only, and the goal without a `/plan` prefix.
 pub fn read_plan_intent(text: &str) -> (bool, String) {
     if let Some(found) = PLAN_COMMAND.find(text) {

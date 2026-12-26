@@ -1,4 +1,4 @@
-// Said once after the office grew or a piece got another size: which pieces no longer fit where they stood and are in the store room now
+// Said after the office grew or got a facility, or a piece got another size: which pieces no longer fit and are in the store room now
 // (hooks/useLayoutUpkeep.ts).
 import { putAwayText, type PutAway } from '../logic/layoutShown.ts';
 

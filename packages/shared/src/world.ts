@@ -1,6 +1,6 @@
 // The small world (stages 2 and 3): world and member profiles, the ledger, the catalog and
 // owned items. Amounts are whole coins (integers). String lengths count Unicode characters.
-// Text fields (world name, member display name, tone text, catchphrase) are stored trimmed of
+// Text fields (world name, member display name, tone text, catchphrase, habit) are stored trimmed of
 // leading and trailing whitespace, and their length limits apply to the trimmed value.
 // Only the Rust kernel serves these routes and events; see docs/kernel-contract/world-operations.json.
 
@@ -75,8 +75,19 @@ export interface WorldMemberProfile {
   catchphrase: string;
   /** The aid the member is drawn with; absent: none. */
   aid?: MemberAid;
+  /**
+   * A small habit in the 3D office ("咖啡控"), 0..20 characters, single line, stored trimmed; empty: the UI picks one from
+   * the member id. Looks only: it is never part of a prompt and never changes how work is dispatched.
+   * Always sent by a kernel that knows it; optional here because it came later than the other fields.
+   */
+  habit?: string;
   /** A missing slot means the default appearance for that slot. */
   equipment: Partial<Record<EquipmentSlot, EquippedItem>>;
+  /**
+   * The badge worn next to the name: the id of a member milestone this member has reached; null: none chosen.
+   * Always sent by a kernel that knows it; optional here because it came later than the other fields.
+   */
+  pinnedBadge?: string | null;
   /**
    * 0 while the profile was never edited. Goes up by one on every change: a profile edit, and
    * equipping or emptying a slot when the equipment really changes (equipping the item already in
@@ -168,7 +179,10 @@ export interface OwnedItem {
   ledgerId: number;
 }
 
-/** Why a salary entry paid what it paid: the base tier from the complexity assessment, less one per rework. */
+/**
+ * Why a salary entry paid what it paid: the base tier from the complexity assessment, less one per
+ * rework, times the pay multiplier of the member's position: gross = finalTier × payMultiplierPct.
+ */
 export interface SalaryDetail {
   runId: string;
   taskId: string;
@@ -177,6 +191,12 @@ export interface SalaryDetail {
   baseTier: 1 | 2 | 3;
   reworkCount: number;
   finalTier: 1 | 2 | 3;
+  /**
+   * Multiplier in percent (50–300) of the position the member held when the salary was written; 100
+   * without a position. A later change of the position does not change it. Absent from kernels
+   * before it was added: read as 100.
+   */
+  payMultiplierPct?: number;
 }
 
 export interface PurchaseDetail {
@@ -294,6 +314,24 @@ export interface WorldMilestone {
   bonus: number;
 }
 
+/** Which milestone of whom; each is reached at most once. */
+export interface WorldMilestoneRef {
+  /** MilestoneDefinition.id. */
+  id: string;
+  /** null: the company. */
+  agentId: string | null;
+}
+
+export interface MarkMilestonesSeenRequest {
+  /** Added to the seen ones, at most 5000 at once; an empty list says the user has looked and there was nothing. */
+  milestones: WorldMilestoneRef[];
+}
+
+export interface MilestonesSeenResponse {
+  /** Every milestone seen so far, oldest first. */
+  milestonesSeen: WorldMilestoneRef[];
+}
+
 /**
  * What a member has done, counted from the salary entries up to WorldSnapshot.ledgerHead. A client
  * keeps it current itself: each later salary entry of the member adds to it.
@@ -391,6 +429,11 @@ export interface WorldSnapshot {
   milestones: WorldMilestone[];
   /** By agentId; a member without a delivery, a profile or a badge is absent and counts as zeros. */
   memberStats: Record<string, MemberStats>;
+  /**
+   * The milestones the user has seen; null while nobody has ever looked. Always sent by a kernel that knows it;
+   * optional here because it came later than the other fields.
+   */
+  milestonesSeen?: WorldMilestoneRef[] | null;
 }
 
 export interface UpdateWorldProfileRequest {
@@ -411,6 +454,9 @@ export interface UpdateMemberProfileRequest {
   toneText?: string;
   catchphrase?: string;
   aid?: MemberAid | null;
+  /** A member milestone this member has reached; null takes the badge off. */
+  pinnedBadge?: string | null;
+  habit?: string;
   /** When present and different from the stored revision: 409 REVISION_CONFLICT. */
   revision?: number;
 }
@@ -487,6 +533,7 @@ export const WORLD_ROUTES = {
   unequip: { method: 'DELETE', path: '/api/world/members/{agentId}/equipment/{slot}' },
   getLedger: { method: 'GET', path: '/api/world/ledger' },
   purchase: { method: 'POST', path: '/api/world/purchases' },
+  markMilestonesSeen: { method: 'PUT', path: '/api/world/milestones/seen' },
   placeFurniture: { method: 'PUT', path: '/api/world/layout/placements/{ownedId}' },
   putAwayFurniture: { method: 'DELETE', path: '/api/world/layout/placements/{ownedId}' },
   chooseDecor: { method: 'PUT', path: '/api/world/layout/decor/{slot}' },
@@ -504,6 +551,7 @@ export const WORLD_ERROR_CODES = [
   'INVALID_LEDGER_QUERY',
   'INVALID_PURCHASE',
   'INVALID_LAYOUT',
+  'INVALID_MILESTONES_SEEN',
   'NOT_PLACEABLE',
   'DECOR_SLOT_MISMATCH',
   'MEMBER_NOT_FOUND',
@@ -515,6 +563,7 @@ export const WORLD_ERROR_CODES = [
   'ITEM_RETIRED',
   'ITEM_NOT_FOR_SALE',
   'PAYER_MISMATCH',
+  'ITEM_OUT_OF_SEASON',
   'ITEM_LOCKED',
   'ALREADY_OWNED',
   'OWNED_LIMIT',

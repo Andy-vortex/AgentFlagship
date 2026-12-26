@@ -33,9 +33,17 @@ interface CatalogItem {
 }
 interface Catalog { version: string; currency: { name: string }; items: CatalogItem[]; sets?: Array<{ id: string; name: string; description?: string }> }
 
-/** Items per category: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, block K6; characters, patterns and hoodies: 2027.3); 0 for the categories nothing is drawn for yet. */
-/** 并入别的小世界块时由计划方重算; the only numbers of items in this file. */
-const COUNTS: Record<Category, number> = { character: 16, apparel: 87, gear: 0, furniture: 65, decor: 30, room: 6, facility: 0, pet: 0 };
+const COUNTED = readFileSync(path.join(repoRoot, 'crates/kernel/src/world/catalog/mod.rs'), 'utf8');
+/**
+ * Items per category, read from the one place that holds the numbers (EXPECTED_COUNTS of the kernel's catalog module).
+ * 并入别的小世界块时由计划方重算。 Sources: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, blocks K6 and SW-E; characters, patterns and hoodies: 2027.3, block SW-C; gear and pets, block SW-B; facilities, block SW-A).
+ */
+const COUNTS = Object.fromEntries(
+  [...(/EXPECTED_COUNTS[^=]*= \[([^;]*?)\];/.exec(COUNTED)?.[1] ?? '').matchAll(/Category::(\w+), (\d+)/g)]
+    .map(m => [m[1]!.toLowerCase(), Number(m[2])]),
+) as Record<Category, number>;
+/** How many sets, read from the same place. */
+const SETS = Number(/EXPECTED_SETS: usize = (\d+);/.exec(COUNTED)?.[1]);
 /** Who pays: apparel and gear the member; furniture, decor, rooms, facilities and pets the treasury; characters are free. */
 const PAYER: Record<Category, CatalogItem['payer']> = { character: 'free', apparel: 'member', gear: 'member', furniture: 'treasury', decor: 'treasury', room: 'treasury', facility: 'treasury', pet: 'treasury' };
 /** Price ranges of world-rulings.md 2 and ext-rulings.md part 3 point 3; characters cost nothing. */
@@ -68,11 +76,12 @@ describe('GET /api/world/catalog', { skip }, () => {
     assert.ok(catalog.items.every(i => typeof i.name === 'string' && i.name.trim().length > 0), 'every item has a name');
   });
 
-  it('holds as many items of each category as COUNTS says, and nothing that is not drawn yet', async t => {
+  it('holds as many items of every category as the kernel says it should: characters, apparel, gear, furniture, decor, rooms, facilities and pets', async t => {
+    assert.equal(Object.keys(COUNTS).length, Object.keys(PAYER).length, 'the table was read');
     const { catalog } = await catalogOf(t);
     const counts = Object.fromEntries(Object.keys(COUNTS).map(c => [c, catalog.items.filter(i => i.category === c).length]));
     assert.deepEqual(counts, COUNTS);
-    assert.equal(catalog.items.length, Object.values(COUNTS).reduce((sum, n) => sum + n, 0));
+    assert.equal(catalog.items.length, Object.values(COUNTS).reduce((n, c) => n + c, 0));
   });
 
   it('item ids and asset keys are unique; ids are `[a-z0-9]+(.[a-z0-9-]+)+`, asset keys `<slot or category>.<item>.<variant>`', async t => {
@@ -139,7 +148,20 @@ describe('GET /api/world/catalog', { skip }, () => {
     assert.deepEqual([...served].filter(k => !(k in properties)), [], 'served, but not in the contract');
     for (const item of catalog.items) assert.deepEqual(required.filter(k => !(k in item)), [], item.id);
     // The other way round: only what no item of this version uses may be missing from the answer.
-    assert.deepEqual(Object.keys(properties).filter(k => !served.has(k)).sort(), ['availability', 'decorative', 'retired', 'tags']);
+    assert.deepEqual(Object.keys(properties).filter(k => !served.has(k)).sort(), ['decorative', 'retired', 'tags']);
+  });
+
+  it('as many sets as the kernel says, of at least four items; every seasonal item belongs to one of six seasons', async t => {
+    const { catalog } = await catalogOf(t);
+    const sets = catalog.sets ?? [];
+    assert.ok(SETS > 0, 'the number was read');
+    assert.equal(sets.length, SETS);
+    assert.equal(new Set(sets.map(s => s.id)).size, SETS);
+    const known = new Set(sets.map(s => s.id));
+    for (const item of catalog.items) for (const id of item.sets ?? []) assert.ok(known.has(id), `${item.id} is in ${id}`);
+    for (const set of sets) assert.ok(catalog.items.filter(i => i.sets?.includes(set.id)).length >= 4, set.id);
+    const seasons = new Set(catalog.items.flatMap(i => (i.availability ? [`${i.availability.from}..${i.availability.to}`] : [])));
+    assert.deepEqual([...seasons].sort(), ['01-10..02-28', '03-10..04-20', '06-01..08-31', '09-01..10-10', '10-10..11-10', '12-01..01-10']);
   });
 
   it('requires names existing items the treasury pays for, without cycles; the rooms unlock one after another', async t => {

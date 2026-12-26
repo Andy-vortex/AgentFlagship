@@ -14,13 +14,17 @@
 //   (shownEpisodeViews; block WU6b);
 // - the door leaf swings open while somebody stands in the doorway coming in, and from just before a leaving
 //   member reaches it until they are gone (doorOpenAt; block WU6b);
-// - nobody vanishes or hands over half way: who is not there yet when the timetable says so (a long way, a wheelchair
-//   that goes round others) is waited for until they are, and everything after it moves back (keepWaiting, arrivedNow;
-//   block SW-C). They do get there: whoever finds no way for too long goes straight on (scene/traffic.ts).
+// - with the matching facility bought (block U10, `via` from withStops): the giver fetches the paper at the printer
+//   first, and somebody coming in says hello at the front desk before walking on;
+// - nobody vanishes, hands over or fetches anything half way: who is not there yet when the timetable says so (a long
+//   way, a wheelchair that goes round others) is waited for until they are, at each stop of the episode by itself, and
+//   everything after it moves back (keepWaiting, arrivedNow; block SW-C). They do get there: whoever finds no way for
+//   too long goes straight on (scene/traffic.ts).
 import type { OfficeMember } from './members.ts';
 import { pathLength, walkPath, type Spot } from './layout.ts';
 import { walkDuration } from './motion.ts';
 import type { OfficePlan } from './officePlan.ts';
+import { facilitySpots } from './facilities.ts';
 
 /** Someone who comes in stands at the door this long (waving) before walking to their place. */
 export const ENTER_DOOR_MS = 1500;
@@ -30,6 +34,9 @@ export const LEAVE_MS = 8000;
 export const PICK_MS = 1200;
 /** The giver stays beside the colleague's desk this long after arriving (hands it over), then walks back. */
 export const HANDOVER_MS = 2500;
+/** How long the stop on the way takes: at the printer, or at the front desk. */
+export const PRINT_MS = 2400;
+export const WELCOME_MS = 2000;
 /** At most this many hand-overs at the same time. */
 export const MAX_HANDOFFS = 2;
 /** The door starts to open this long before a leaving member reaches it. */
@@ -40,11 +47,17 @@ export const LOOK_AGAIN_MS = 30_000;
 export const HANDOFF_TAG_LABEL = '送文件夹';
 
 export type Episode =
-  | { kind: 'enter'; id: string; start: number }
+  | ({ kind: 'enter'; id: string; start: number; via?: Spot } & Late)
   | ({ kind: 'leave'; id: string; start: number } & Late)
-  | ({ kind: 'handoff'; id: string; to: string; start: number } & Late);
-/** `late`: how much later than planned they are there, once that is known; `awaited`: they are still on their way. */
-interface Late { late?: number; awaited?: boolean }
+  | ({ kind: 'handoff'; id: string; to: string; start: number; via?: Spot } & Late);
+/**
+ * `lates`: how much later than planned they were at each stop so far, in their order (the front desk; the door; the
+ * printer, if any, then the colleague); `awaited`: at the last one of these they are still on their way.
+ */
+interface Late { lates?: readonly number[]; awaited?: boolean }
+
+/** The part of the plan that says where the door is. */
+type DoorPlan = Pick<OfficePlan, 'door' | 'waiting'>;
 
 type Snapshot = Pick<OfficeMember, 'id' | 'activity' | 'isSupervisor' | 'waitingForId'>;
 
@@ -96,7 +109,7 @@ export function episodesBetween(
 }
 
 /** Where people come in and go out: in front of the door, facing into the room, leaving by the board's way. */
-export function doorSpot(plan: Pick<OfficePlan, 'door' | 'waiting'>): Spot {
+export function doorSpot(plan: DoorPlan): Spot {
   const way = plan.waiting[0]?.way ?? [];
   return { x: plan.door.x, z: plan.door.z + 0.3, rotationY: 0, pose: 'stand', kind: 'waiting', way: [...way] };
 }
@@ -116,6 +129,39 @@ export function walkMs(from: Spot, to: Spot): number {
   return Math.round(walkDuration(pathLength(walkPath(from, to))) * 1000);
 }
 
+/**
+ * Gives new episodes their stop on the way, when the company has the place for it and nobody of `running` or of the
+ * list before them uses it; the others go straight on.
+ */
+export function withStops(fresh: readonly Episode[], running: readonly Episode[], plan: Pick<OfficePlan, 'facilities'>): Episode[] {
+  const used = new Set(running.map(e => (e.kind === 'leave' ? undefined : e.via)));
+  return fresh.map(e => {
+    if (e.kind === 'leave') return e;
+    const via = facilitySpots(plan.facilities, e.kind === 'enter' ? 'welcome' : 'print')
+      .find(s => ![...used].some(u => u && Math.hypot(u.x - s.x, u.z - s.z) < 0.3));
+    if (!via) return e;
+    used.add(via);
+    return { ...e, via };
+  });
+}
+
+/** The moments of a hand-over: sets out, is at the printer (if any) and leaves it, arrives, leaves, is back home. */
+function handoffTimes(e: Extract<Episode, { kind: 'handoff' }>, home: Spot, target: Spot) {
+  const there = handoffSpot(target);
+  const go = e.start + PICK_MS;
+  const [lateVia, lateThere] = e.via ? [e.lates?.[0] ?? 0, e.lates?.[1] ?? 0] : [0, e.lates?.[0] ?? 0];
+  const atVia = e.via ? go + walkMs(home, e.via) + lateVia : go;
+  const leaveVia = e.via ? atVia + PRINT_MS : go;
+  const arrive = leaveVia + walkMs(e.via ?? home, there) + lateThere;
+  const back = arrive + HANDOVER_MS;
+  return { there, go, atVia, leaveVia, arrive, back, end: back + walkMs(there, home) };
+}
+
+/** When somebody coming in reaches the front desk; the walk there starts at the door. */
+function welcomeAt(e: Extract<Episode, { kind: 'enter' }>, door: Spot): number {
+  return e.start + ENTER_DOOR_MS + (e.via ? walkMs(door, e.via) + (e.lates?.[0] ?? 0) : 0);
+}
+
 export interface EpisodeView {
   /** Where the member should be now (Person walks there by itself). */
   spot: Spot;
@@ -124,14 +170,14 @@ export interface EpisodeView {
 }
 
 /** End of an episode, given the places it involves. */
-export function episodeEnd(e: Episode, places: ReadonlyMap<string, Spot>): number {
-  if (e.kind === 'enter') return e.start + ENTER_DOOR_MS;
-  if (e.kind === 'leave') return e.start + LEAVE_MS + (e.late ?? 0);
+/** End of an episode, given the places it involves. */
+export function episodeEnd(e: Episode, places: ReadonlyMap<string, Spot>, plan?: DoorPlan): number {
+  if (e.kind === 'enter') return e.via && plan ? welcomeAt(e, doorSpot(plan)) + WELCOME_MS : e.start + ENTER_DOOR_MS;
+  if (e.kind === 'leave') return e.start + LEAVE_MS + (e.lates?.[0] ?? 0);
   const home = places.get(e.id);
   const target = places.get(e.to);
   if (!home || !target) return e.start;
-  const there = handoffSpot(target);
-  return e.start + PICK_MS + walkMs(home, there) + (e.late ?? 0) + HANDOVER_MS + walkMs(there, home);
+  return handoffTimes(e, home, target).end;
 }
 
 /** The moment the giver of a hand-over arrives beside the colleague (for the nod and the hand-over gesture). */
@@ -139,41 +185,65 @@ export function handoffArrival(e: Extract<Episode, { kind: 'handoff' }>, places:
   const home = places.get(e.id);
   const target = places.get(e.to);
   if (!home || !target) return null;
-  return e.start + PICK_MS + walkMs(home, handoffSpot(target)) + (e.late ?? 0);
+  return handoffTimes(e, home, target).arrive;
 }
 
-/** When the timetable has the giver beside the colleague, or a leaving member out of the door; null: nobody is waited for. */
-function dueAt(e: Episode, places: ReadonlyMap<string, Spot>): number | null {
-  if (e.kind === 'enter') return null;
-  return e.kind === 'leave' ? e.start + LEAVE_MS : handoffArrival({ ...e, late: 0 }, places);
+/** The moment somebody gets to the stop on the way: the printer, or the front desk (which takes the plan to tell); null: they have none. */
+export function stopArrival(e: Episode, places: ReadonlyMap<string, Spot>, plan?: DoorPlan): number | null {
+  if (e.kind === 'leave' || !e.via) return null;
+  if (e.kind === 'enter') return plan ? welcomeAt(e, doorSpot(plan)) : null;
+  const home = places.get(e.id);
+  const target = places.get(e.to);
+  return home && target ? handoffTimes(e, home, target).atVia : null;
 }
 
+/** When the timetable has them at the first stop they were not at yet, as late as the ones before were; null: at all of them. */
+function dueAt(e: Episode, places: ReadonlyMap<string, Spot>, plan?: DoorPlan): number | null {
+  const lates = (e.lates ?? []).slice(0, e.awaited ? -1 : undefined);
+  const known = { ...e, lates };
+  if (known.kind === 'leave') return lates.length === 0 ? episodeEnd(known, places) : null;
+  if (known.kind === 'enter') return lates.length === 0 ? stopArrival(known, places, plan) : null;
+  const home = places.get(known.id);
+  const target = places.get(known.to);
+  if (!home || !target) return null;
+  const { atVia, arrive } = handoffTimes(known, home, target);
+  return ([...(known.via ? [atVia] : []), arrive] as const)[lates.length] ?? null;
+}
+
+/** How late they are at the stop they are due at. */
+const lateBy = <E extends Episode>(e: E, late: number, awaited: boolean): E =>
+  ({ ...e, lates: [...(e.lates ?? []).slice(0, e.awaited ? -1 : undefined), late], awaited });
 /** They are there at `now`, `due` was planned; at the door it takes a moment to open. */
 const there = <E extends Episode>(e: E, now: number, due: number): E =>
-  ({ ...e, late: Math.max(0, now - due + (e.kind === 'leave' ? DOOR_EARLY_MS : 0)), awaited: false });
+  lateBy(e, Math.max(0, now - due + (e.kind === 'leave' ? DOOR_EARLY_MS : 0)), false);
 
 /**
- * The episodes at `now`: whoever is still on their way (`going`) at the moment they were due is waited for. Asked once
- * per episode, so the walk back is not taken for it, and then every LOOK_AGAIN_MS. The same array when nothing changes.
+ * The episodes at `now`: whoever is still on their way (`going`) at the moment they were due at a stop is waited for.
+ * Asked once per stop, so the walk back is not taken for it, and then every LOOK_AGAIN_MS. Without the plan nobody is
+ * waited for at the front desk. The same array when nothing changes.
  */
-export function keepWaiting(episodes: readonly Episode[], now: number, places: ReadonlyMap<string, Spot>, going: (id: string) => boolean): readonly Episode[] {
+export function keepWaiting(episodes: readonly Episode[], now: number, places: ReadonlyMap<string, Spot>, going: (id: string) => boolean, plan?: DoorPlan): readonly Episode[] {
   let changed = false;
-  const next = episodes.map(e => {
-    const due = dueAt(e, places);
-    if (e.kind === 'enter' || due === null || now < due + (e.late ?? 0) || (e.late !== undefined && !e.awaited)) return e;
-    changed = true;
-    if (going(e.id)) return { ...e, late: now - due + LOOK_AGAIN_MS, awaited: true };
-    return e.awaited ? there(e, now, due) : { ...e, late: 0 };
+  const next = episodes.map(first => {
+    let e = first;
+    for (;;) {
+      const due = dueAt(e, places, plan);
+      if (due === null || now < due + (e.awaited ? e.lates?.at(-1) ?? 0 : 0)) return e;
+      changed = true;
+      if (going(e.id)) return lateBy(e, now - due + LOOK_AGAIN_MS, true);
+      e = e.awaited ? there(e, now, due) : lateBy(e, 0, false);
+    }
   });
   return changed ? next : episodes;
 }
 
 /** `id` got where they were going at `now`: if they were waited for, their episode goes on from here. */
-export function arrivedNow(episodes: readonly Episode[], now: number, places: ReadonlyMap<string, Spot>, id: string): readonly Episode[] {
+export function arrivedNow(episodes: readonly Episode[], now: number, places: ReadonlyMap<string, Spot>, id: string, plan?: DoorPlan): readonly Episode[] {
   let changed = false;
   const next = episodes.map(e => {
-    const due = dueAt(e, places);
-    if (e.id !== id || e.kind === 'enter' || !e.awaited || due === null) return e;
+    if (e.id !== id || !e.awaited) return e;
+    const due = dueAt(e, places, plan);
+    if (due === null) return e;
     changed = true;
     return there(e, now, due);
   });
@@ -188,22 +258,22 @@ export function episodeViews(
   episodes: readonly Episode[],
   now: number,
   places: ReadonlyMap<string, Spot>,
-  plan: Pick<OfficePlan, 'door' | 'waiting'>,
+  plan: DoorPlan,
 ): Map<string, EpisodeView> {
   const out = new Map<string, EpisodeView>();
   const door = doorSpot(plan);
   for (const e of episodes) {
-    if (now < e.start || now >= episodeEnd(e, places)) continue;
-    if (e.kind === 'enter') out.set(e.id, { spot: door, carrying: false });
+    if (now < e.start || now >= episodeEnd(e, places, plan)) continue;
+    if (e.kind === 'enter') out.set(e.id, { spot: e.via && now >= e.start + ENTER_DOOR_MS ? e.via : door, carrying: false });
     else if (e.kind === 'leave') out.set(e.id, { spot: door, carrying: false });
     else {
       const home = places.get(e.id);
       const target = places.get(e.to);
       if (!home || !target) continue;
-      const there = handoffSpot(target);
-      const arrive = e.start + PICK_MS + walkMs(home, there) + (e.late ?? 0);
-      const back = arrive + HANDOVER_MS;
-      if (now < e.start + PICK_MS) out.set(e.id, { spot: home, carrying: true });
+      const { there, go, atVia, leaveVia, arrive, back } = handoffTimes(e, home, target);
+      // With a printer there is nothing to carry until the paper is out of it.
+      if (now < go) out.set(e.id, { spot: home, carrying: !e.via });
+      else if (e.via && now < leaveVia) out.set(e.id, { spot: e.via, carrying: now >= atVia + PRINT_MS / 2 });
       else if (now < back) out.set(e.id, { spot: there, carrying: now < arrive + HANDOVER_MS / 2 });
       else out.set(e.id, { spot: home, carrying: false });
     }
@@ -221,7 +291,7 @@ export function shownEpisodeViews(
   episodes: readonly Episode[],
   now: number,
   places: ReadonlyMap<string, Spot>,
-  plan: Pick<OfficePlan, 'door' | 'waiting'>,
+  plan: DoorPlan,
 ): Map<string, EpisodeView> {
   return enabled ? episodeViews(episodes, now, places, plan) : new Map();
 }
@@ -230,7 +300,7 @@ export function shownEpisodeViews(
 export function doorWindow(
   e: Episode,
   places: ReadonlyMap<string, Spot>,
-  plan: Pick<OfficePlan, 'door' | 'waiting'>,
+  plan: DoorPlan,
 ): { from: number; to: number } | null {
   if (e.kind === 'enter') return { from: e.start, to: e.start + ENTER_DOOR_MS };
   if (e.kind === 'leave') {
@@ -247,7 +317,7 @@ export function doorOpenAt(
   episodes: readonly Episode[],
   now: number,
   places: ReadonlyMap<string, Spot>,
-  plan: Pick<OfficePlan, 'door' | 'waiting'>,
+  plan: DoorPlan,
 ): boolean {
   return episodes.some(e => {
     const w = doorWindow(e, places, plan);
@@ -263,18 +333,29 @@ export function nextEpisodeChange(
   episodes: readonly Episode[],
   now: number,
   places: ReadonlyMap<string, Spot>,
-  plan?: Pick<OfficePlan, 'door' | 'waiting'>,
+  plan?: DoorPlan,
 ): number | null {
   let next: number | null = null;
   const consider = (t: number) => { if (t > now && (next === null || t < next)) next = t; };
   for (const e of episodes) {
-    consider(episodeEnd(e, places));
+    consider(episodeEnd(e, places, plan));
+    if (e.kind === 'enter') {
+      consider(e.start + ENTER_DOOR_MS);
+      const desk = stopArrival(e, places, plan);
+      if (desk !== null) consider(desk);
+    }
     const door = plan ? doorWindow(e, places, plan) : null;
     if (door) consider(door.from);
     if (e.kind === 'handoff') {
       const arrive = handoffArrival(e, places);
       if (arrive !== null) {
         consider(e.start + PICK_MS);
+        const atVia = stopArrival(e, places, plan);
+        if (atVia !== null) {
+          consider(atVia);
+          consider(atVia + PRINT_MS / 2);
+          consider(atVia + PRINT_MS);
+        }
         consider(arrive);
         consider(arrive + HANDOVER_MS / 2);
         consider(arrive + HANDOVER_MS);

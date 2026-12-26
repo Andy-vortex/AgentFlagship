@@ -20,7 +20,6 @@ import { shopMembers } from '../../components/world/shopModel.ts';
 import { useDialogFocus } from '../../components/world/useDialogFocus.ts';
 import { currencyName, formatCoinAmount } from '../../components/world/walletFormat.ts';
 import { AID_TEXT } from '../logic/aids.ts';
-import type { LookPlace } from '../logic/appearance.ts';
 import { cancelOutfit, onOutfitChange, outfitUnderway, startOutfit, type OutfitStore } from '../logic/outfitChange.ts';
 import {
   PLACE_LABEL, cellLabel, drawnLook, isGearPlace, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots, workCameText,
@@ -43,6 +42,8 @@ export interface WardrobePanelProps {
   workCame?: boolean;
   /** How a whole outfit ended after the panel had closed or gone on to somebody else. */
   onLateResult?: (text: string) => void;
+  /** Whether the page open is one of what stands at the desk (chair, screens, desk), not of what is worn; false when the panel goes. */
+  onGearPage?: (gear: boolean) => void;
 }
 
 const OUTFIT_STORE: OutfitStore = {
@@ -60,7 +61,7 @@ const OUTFIT_STORE: OutfitStore = {
 
 /** What is on its way: a place and what goes there, or a whole outfit. */
 type Busy = { place: WardrobeTab; key: string } | null;
-interface Trying { key: string; name: string; look: LookPreview; missing: number; set: boolean }
+interface Trying { key: string; name: string; look: LookPreview | LookPreview[]; missing: number; set: boolean }
 
 const FILTERS: ReadonlyArray<{ id: OwnedFilter; label: string }> = [{ id: 'all', label: '全部' }, { id: 'owned', label: '已有' }, { id: 'missing', label: '还没有' }];
 
@@ -74,7 +75,7 @@ function useOpener(panel: RefObject<HTMLElement | null>, returnTo: RefObject<HTM
   return useMemo(() => ({ get current() { return before.current?.isConnected ? before.current : returnTo.current; } }), [returnTo]);
 }
 
-export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, returnTo, onOpenShop, workCame = false, onLateResult }: WardrobePanelProps) {
+export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, returnTo, onOpenShop, workCame = false, onLateResult, onGearPage }: WardrobePanelProps) {
   const world = useWorldStore();
   const agents = useOfficeStore(s => s.agents);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -106,6 +107,10 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
   useEffect(() => () => setLookPreview(null), []);
   // The connection to the kernel dropped: a try-on goes (it belongs to the world on screen, review fix 10).
   const connected = useOfficeStore(s => s.wsStatus === 'connected');
+  // Among the chairs, screens and desks they stay where these stand, instead of coming to the mirror.
+  const gearPage = tab !== 'sets' && tab !== 'aid' && isGearPlace(tab);
+  useEffect(() => { onGearPage?.(gearPage); }, [gearPage, onGearPage]);
+  useEffect(() => () => onGearPage?.(false), [onGearPage]);
   if (!connected && trying) setTrying(null);
   const shownMember = useRef(memberId);
   useEffect(() => { shownMember.current = memberId; }, [memberId]);
@@ -162,14 +167,14 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
     // Something this build can draw is in a place of the look (drawnLook), so the preview can show it.
     if (busy || !connected || !drawnLook(c.assetKey, slot)) return;
     setMessage(null);
-    setTrying(trying?.key === c.itemId ? null : { key: c.itemId, name: c.name, look: { agentId: memberId, place: slot as LookPlace, assetKey: c.assetKey }, missing: 1, set: false });
+    setTrying(trying?.key === c.itemId ? null : { key: c.itemId, name: c.name, look: { agentId: memberId, place: slot, assetKey: c.assetKey }, missing: 1, set: false });
   };
 
   const tryOutfit = (set: WardrobeSet) => {
-    const [first, ...also] = outfitLook(set);
-    if (busy || !connected || !first) return;
+    const pieces = outfitLook(set);
+    if (busy || !connected || pieces.length === 0) return;
     setMessage(null);
-    setTrying(trying?.key === set.id ? null : { key: set.id, name: set.name, look: { agentId: memberId, ...first, also }, missing: set.pieces.length - set.owned, set: true });
+    setTrying(trying?.key === set.id ? null : { key: set.id, name: set.name, look: pieces.map(p => ({ agentId: memberId, ...p })), missing: set.pieces.length - set.owned, set: true });
   };
 
   // All of it or nothing (logic/outfitChange.ts); the result is said here, or by the office when the panel is gone.

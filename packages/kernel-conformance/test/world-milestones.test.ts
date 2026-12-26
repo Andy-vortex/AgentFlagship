@@ -132,6 +132,46 @@ describe('milestones', { skip }, () => {
     await reaches('level-1', () => buy('room.open-plan'));
   });
 
+  it('a member wears a badge it has reached: in the answer, the event and the snapshot, and another edit keeps it', { timeout: 60_000 }, async () => {
+    const patch = (agentId: string, body: unknown) => kernel.api<any>('PATCH /api/world/members/{agentId}', { params: { agentId }, body });
+    const worn = async (agentId: string) => (await snapshot()).members.find((m: any) => m.agentId === agentId).pinnedBadge;
+    const put = await patch('codex', { pinnedBadge: 'member-days-100' });
+    assert.equal(put.status, 200, JSON.stringify(put.body));
+    assert.equal(put.body.member.pinnedBadge, 'member-days-100');
+    const event = await events.waitFor('MEMBER_PROFILE_UPDATED', e => e.member.pinnedBadge === 'member-days-100');
+    assert.deepEqual(event.member, put.body.member);
+    assert.equal((await patch('codex', { catchphrase: '稳了' })).body.member.pinnedBadge, 'member-days-100');
+    // claude's badges are not codex's, and the company's are nobody's.
+    for (const badge of ['member-rework-10', 'delivery-1']) {
+      const refused = await patch('codex', { pinnedBadge: badge });
+      assert.deepEqual([refused.status, refused.body.code], [400, 'INVALID_MEMBER_PROFILE'], badge);
+    }
+    assert.equal(await worn('codex'), 'member-days-100');
+    assert.equal((await patch('claude', { pinnedBadge: 'member-rework-10' })).status, 200);
+    assert.equal((await patch('claude', { pinnedBadge: null })).body.member.pinnedBadge, null);
+    assert.deepEqual([await worn('codex'), await worn('claude')], ['member-days-100', null]);
+  });
+
+  it('PUT /api/world/milestones/seen adds what the user has seen: only what was reached, never less, no event', { timeout: 60_000 }, async () => {
+    const see = (milestones: unknown) => kernel.api<any>('PUT /api/world/milestones/seen', { body: { milestones } });
+    const first = { id: 'delivery-1', agentId: null };
+    const mine = { id: 'member-delivery-1', agentId: 'codex' };
+    const mark = events.events.length;
+    assert.equal((await snapshot()).milestonesSeen, null);
+    const nothing = await see([]);
+    assert.deepEqual([nothing.status, nothing.body], [200, { milestonesSeen: [] }]);
+    assert.deepEqual((await snapshot()).milestonesSeen, []);
+    assert.deepEqual((await see([mine, first, { id: 'delivery-500', agentId: null }, { id: 'member-delivery-1', agentId: 'nobody' }])).body.milestonesSeen.map((m: any) => m.id).sort(), [first.id, mine.id]);
+    const { milestonesSeen } = (await see([first])).body;
+    assert.equal(milestonesSeen.length, 2, 'nothing is unseen again');
+    for (const bad of [undefined, {}, ['delivery-1'], [{ id: 'delivery-1', agentId: 1 }], [{ agentId: null }], Array.from({ length: 5001 }, () => first)]) {
+      const refused = await see(bad);
+      assert.deepEqual([refused.status, refused.body.code], [400, 'INVALID_MILESTONES_SEEN']);
+    }
+    assert.deepEqual((await snapshot()).milestonesSeen, milestonesSeen);
+    assert.deepEqual(await worldEvents(mark), []);
+  });
+
   it('a restart finds nothing more and pays nothing again', { timeout: 60_000 }, async () => {
     const was = await snapshot();
     await events.close();
@@ -139,6 +179,8 @@ describe('milestones', { skip }, () => {
     await start(kernel);
     const now = await snapshot();
     assert.deepEqual([now.milestones, now.memberStats, now.balances, now.ledgerHead], [was.milestones, was.memberStats, was.balances, was.ledgerHead]);
+    assert.equal(now.milestonesSeen.length, 2);
+    assert.deepEqual([now.milestonesSeen, now.members], [was.milestonesSeen, was.members], 'worn badges and what was seen are kept');
     assert.deepEqual((await worldEvents(0)).filter(e => e.type === 'WORLD_MILESTONE'), []);
     assert.deepEqual(events.invalid.map(e => e.message), []);
   });

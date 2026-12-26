@@ -9,6 +9,7 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 import {
   APPEARANCE_REGISTRY, BOTTOM_PATTERNS, HOODIES, TOP_COLORS, TOP_PATTERNS, clothOf, defaultAppearance, paletteColor, type Cloth, type ClothPattern,
 } from '../../src/office3d/logic/appearance.ts';
+import { CLOTH, accentAt } from '../../src/office3d/logic/clothPattern.ts';
 import { contrastRatio, hexToRgb } from '../../src/office3d/logic/contrast.ts';
 import { CHARACTER_MODELS, type CharacterModel } from '../../src/office3d/logic/profile.ts';
 import { accessoryResourceCount, dressPerson } from '../../src/office3d/scene/dress.ts';
@@ -102,6 +103,28 @@ test('plain or patterned, whatever the pattern: everybody compiles to one and th
   const main = shaders[0].fragmentShader.slice(shaders[0].fragmentShader.indexOf('void main'));
   assert.ok(main.indexOf('dFdx( vCloth )') < main.indexOf('if ( vOutfit > 0.5 )'));
   assert.doesNotMatch(shaders[0].fragmentShader.slice(0, shaders[0].fragmentShader.indexOf('void main')).match(/float clothBand[\s\S]*/)![0], /fwidth|dFdx|dFdy/);
+});
+
+test('the pictures of the shop show the pattern of the office: the same numbers, a share between nothing and all', () => {
+  const material = createOutfitMaterial(new THREE.MeshStandardMaterial(), CHARACTER_MODELS[0], plain, plain);
+  const code = compiled(material).fragmentShader;
+  const numbers = (v: unknown): number[] => (typeof v === 'number' ? [v] : Object.values(v as object).flatMap(numbers));
+  for (const n of numbers(CLOTH)) assert.ok(code.includes(n.toFixed(4)), `${n} in the shader`);
+  const share = (pattern: ClothPattern, part: 'top' | 'bottom') => {
+    let sum = 0;
+    for (let i = 0; i < 400; i++) for (let k = 0; k < 40; k++) {
+      const v = accentAt(pattern, part, k * 0.00315, i * 0.00187);
+      assert.ok(v >= 0 && v <= 1);
+      sum += v;
+    }
+    return sum / 16_000;
+  };
+  // Stripes as wide as they are said to be, round dots, both colours of a plaid.
+  assert.ok(Math.abs(share('stripe', 'top') - CLOTH.stripe.width.top) < 0.03 && Math.abs(share('stripe', 'bottom') - CLOTH.stripe.width.bottom) < 0.03);
+  assert.ok(Math.abs(share('dot', 'top') - Math.PI * CLOTH.dot.radius ** 2) < 0.03);
+  assert.deepEqual([0, 0.5, 1].map(at => accentAt('plaid', 'top', (at / 2) * CLOTH.plaid.period, (at / 2) * CLOTH.plaid.period) > 0.8), [false, false, true]);
+  const [from, to] = CLOTH.gradient.top;
+  assert.deepEqual([from, (from + to) / 2, to].map(y => Math.round(accentAt('gradient', 'top', 0, y) * 100) / 100), [1, 0.5, 0]);
 });
 
 test('dressing adds nothing per person: geometry and texture are the model\'s own, and undressing gives it its material back', () => {

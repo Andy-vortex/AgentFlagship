@@ -69,8 +69,8 @@ section 7.
 | R35 | `POST /api/sessions/{id}/plan/approve` | server.ts:778 | same | flow-run, flow-workers, flow-recovery |
 | R36 | `POST /api/sessions/{id}/plan/revise` | server.ts:793 | same (prompt blocks as in section 4) | flow-plan |
 | R37 | `POST /api/sessions/{id}/plan/cancel` | server.ts:808 | differs: with active threads the session status is left as is (TS recomputes completion) | flow-plan |
-| R38 | `POST /api/sessions/{id}/stop-all` | server.ts:823 | same | sessions, flow-workers |
-| R39 | `POST /api/threads/{id}/intervene` | server.ts:829 | same | flow-workers |
+| R38 | `POST /api/sessions/{id}/stop-all` | server.ts:823 | differs: 409 `ALREADY_MERGED` when a result had landed already; `stopping: true` while the database is busy (open question 33) | sessions, flow-workers, flow-abort |
+| R39 | `POST /api/threads/{id}/intervene` | server.ts:829 | differs: `abort` ends that task only and answers 409 `ALREADY_MERGED` / `TASK_NOT_STOPPABLE` when it can no longer take effect (open question 33) | flow-workers, flow-abort |
 | R40 | `GET /api/sessions/{id}/enabled-skills` | server.ts:848 | same | sessions |
 | R41 | `GET /api/sessions/{id}/plugins` | server.ts:854 | same | flow-plan, workspace |
 | R42 | `PATCH /api/sessions/{id}/plugins` | server.ts:860 | same | flow-plan |
@@ -166,13 +166,13 @@ section 7.
 | P18 | start: supervisor MCP config `mcp/supervisor-mcp.json` | mcp-server.ts:635 | differs: `command` is the Rust kernel binary; written at every start | none |
 | P19 | fatal exit on an uncaught fault | fatal-exit.ts | same (panic policy) | `tests/fatal_exit.rs` |
 | P20 | shutdown: wait for in-flight delivery read-back | ops-lifecycle.ts | differs: waits on tracked worker lifecycles (including read-back) for at most `SHUTDOWN_LIFECYCLE_WAIT` = 2 s per step, further bounded by `ShutdownBudget` (`crates/kernel/src/shutdown.rs:39`, `orchestrator/control.rs` `shut_down_with_budget`, followed by `settle_with_budget` up to `SETTLE_WAIT` = 2 s); TS waits up to 10 s for in-flight finishers (`ops-lifecycle.ts` `settleWithin(inFlight, 10_000)`) after a 2 s worker-exit wait | `control.rs` tests |
-| P21 | shutdown: abandon terminal exit confirmations | pty-manager.ts | differs: `PtyManager::abandon_all` (`crates/kernel/src/pty.rs:762`) abandons exit confirmation for every terminal (one last forced kill each) and returns the count still not released; TS's process pool abandons only processes still in confirmation and returns the abandoned count | `pty_tests.rs` |
+| P21 | shutdown: abandon terminal exit confirmations | pty-manager.ts | differs: `PtyManager::abandon_all` (`crates/kernel/src/pty.rs:811`) abandons exit confirmation for every terminal (one last forced kill each) and returns the count still not released; TS's process pool abandons only processes still in confirmation and returns the abandoned count | `pty_tests.rs` |
 
 ## 4. Chat directives and orchestration
 
 | # | item | TypeScript | Rust | test |
 |---|---|---|---|---|
-| D1 | plan approval phrase ("确认方案" etc.) approves the one pending card | ops-directives.ts:172 | same | flow-run |
+| D1 | plan approval phrase ("确认方案" etc.) approves the one pending card | ops-directives.ts:172 | same for Git projects; for a local folder project (Rust only) the phrase is answered with a system message that points to the card | local-approval |
 | D2 | `/plan` and plan-only phrases wait for approval | planning-intent.ts | same | flow-plan |
 | D3 | light chat answered directly by the supervisor (CLI or API), streamed into an `EXECUTION_FEEDBACK` message, session `COMPLETED` | ops-directives.ts:326 | differs: an API supervisor's answer arrives whole as one delta (TS streams it) | parity, flow-answers |
 | D4 | status question answered directly, with the deterministic task report as fallback | ops-directives.ts:401, session-memory.ts | same | parity, `memory::tests` (report against the TS fixture) |
@@ -210,7 +210,7 @@ section 7.
 | D36 | recovery after restart: interrupted runs, claims, landed results | run-recovery.ts, ops-recovery.ts | same | flow-recovery, `recovery_matrix_tests.rs` |
 | D37 | recovery suggestion's model explanation (`explainAdjustment`) | run-adjustment.ts | same (only a unit test called `explainAdjustment` in the baseline, so no model was asked for recovery explanations; the Rust kernel asks none either) | none (code reading) |
 | D38 | Git command output over its bound | run-integration.ts | differs: counts as failed | `git_run.rs` tests |
-| D39 | stop-all | ops-lifecycle.ts | same | sessions, flow-workers |
+| D39 | stop-all | ops-lifecycle.ts | differs: a stop and the merge (or write-back) exclude each other, and work asked for before the stop starts no run after it (open question 33) | sessions, flow-workers, flow-abort, `stopping.rs`, `worker_abort_tests.rs`, `abort_tests.rs` |
 | D40 | teams and dispatch preview | team.ts, dispatch-advice.ts | same | flow-run |
 | D41 | routing policy, supervisor and worker route choice | model-routing.ts | same | settings, `routing.rs` tests |
 | D42 | routes marked exhausted after a runtime failure (`markRouteExhausted`, 10 min circuit breaker) | ops-context.ts:83 | same (nothing called `markRouteExhausted` in the baseline, so it had no runtime-failure trigger; the Rust kernel has none either; usage-limit exhaustion is `isCandidateExhaustedByUsage` / `exhausted_by_usage`, D41) | line-by-line: `grep markRouteExhausted` finds only its definition and wrapper |

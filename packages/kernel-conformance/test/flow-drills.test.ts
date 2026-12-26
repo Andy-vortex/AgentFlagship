@@ -9,10 +9,12 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
 import {
-  grantTestCommand, policyFor, receiptOf, requestPlan, startFlowKernel, task, until, waitForDelivery, WORKER,
+  approveAsShown,
+  grantTestCommand, policyFor, receiptOf, requestPlan, seenOn, startFlowKernel, task, until, waitForDelivery, WORKER,
   type FlowKernel, type PlanTask, type WorkerRule,
 } from '../src/flow.js';
 import { type EventSocket } from '../src/kernel.js';
+import { stepSync, traced } from '../src/steps.js';
 import { dbPath } from '../src/world-db.js';
 
 /** A member whose stub is removed from the kernel's bin folder: not installed. */
@@ -63,11 +65,12 @@ function recover(k: FlowKernel, sid: string, runId: string, body: Record<string,
   return k.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: sid, runId }, body });
 }
 
-const req = (p: any, action: string, key = action + '-' + p.revision) => ({
+const req = (p: any, action: string, key = action + '-' + p.revision, agentId?: string) => ({
   action,
   revision: p.revision,
   expectedSha: p.expectedSha,
   idempotencyKey: key,
+  ...seenOn(p, action, agentId),
 });
 
 async function boot(k: FlowKernel, policy: object): Promise<{ ev: EventSocket<any>; sid: string }> {
@@ -80,10 +83,7 @@ async function boot(k: FlowKernel, policy: object): Promise<{ ev: EventSocket<an
 async function approve(k: FlowKernel, ev: EventSocket<any>, sid: string, edited?: PlanTask[]): Promise<string> {
   const card = await requestPlan(k, ev, sid);
   const planId = card.message.planPayload.planId;
-  const res = await k.api<any>('POST /api/sessions/{id}/plan/approve', {
-    params: { id: sid },
-    body: { planId, messageId: card.message.id, ...(edited ? { editedTasks: edited } : {}) },
-  });
+  const res = await approveAsShown(k, sid, { planId, messageId: card.message.id, ...(edited ? { editedTasks: edited } : {}) });
   assert.equal(res.status, 200, JSON.stringify(res.body));
   return 'run_' + planId;
 }
@@ -95,7 +95,7 @@ const WAIT_LINE = '等待指定成员 aider（未就绪或不具备所需执行�
 
 // ---------------------------------------------------------------------------------------------
 describe('locked member offline', () => {
-  it("dispatch-slots: a task locked to an offline member waits; aborting another run's waiting task ends only that one; after install, resume runs it on the same member", { timeout: 180_000 }, async t => {
+  it("dispatch-slots: a task locked to an offline member waits; aborting another run's waiting task ends only that one; after install, resume runs it on the same member", { timeout: 180_000 }, traced(async t => {
     let saved = Buffer.alloc(0);
     let stub = '';
     const k = await startFlowKernel(t, {
@@ -133,6 +133,11 @@ describe('locked member offline', () => {
     assert.equal(thA.status, 'PENDING');
     assert.equal(thA.agentId, OFFLINE);
     assert.equal(thB.status, 'PENDING');
+    // Nobody is at work on it yet: a line reaches nobody, and there is nothing to pause.
+    for (const [body, code] of [[{ action: 'input', input: '先看测试' }, 'THREAD_NOT_RECEIVING'], [{ action: 'pause' }, 'THREAD_NOT_RUNNING']] as const) {
+      const early = await k.api<any>('POST /api/threads/{id}/intervene', { params: { id: thA.id }, body });
+      assert.deepEqual([early.status, early.body.code], [409, code], JSON.stringify(early.body));
+    }
 
     const aborted = await k.api<any>('POST /api/threads/{id}/intervene', {
       params: { id: thB.id },
@@ -172,14 +177,14 @@ describe('locked member offline', () => {
       k.calls().filter(c => c.event === 'worker').map(c => [c.name, c.match]),
       [[OFFLINE, '[执行单] la ']],
     );
-    assert.equal(dB?.reason, 'CANCELLED');
+    assert.equal(dB?.reason, 'TASK_ENDED');
     const invalid = ev.invalid.map(e => e.message);
     await k.stop();
     const snapA = runSnapshot(k.home, runA);
     assert.equal(snapA.cancelled, undefined);
     assert.deepEqual(snapA.attempts.map((a: any) => [a.taskId, a.agentId]), [['la', OFFLINE]]);
     assert.deepEqual(invalid, []);
-  });
+  }));
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -234,7 +239,7 @@ async function drill(t: TestContext, route: Route): Promise<void> {
     90_000,
   );
   const git = (...a: string[]) =>
-    execFileSync('git', a, { cwd: k.workspace, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    stepSync('git ' + a[0], () => execFileSync('git', a, { cwd: k.workspace, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim());
   const base = git('rev-parse', 'HEAD');
   const history = () => git('reflog', 'show', '--format=%H', 'main');
   const baseHistory = history();
@@ -251,7 +256,7 @@ async function drill(t: TestContext, route: Route): Promise<void> {
   const p = await offered(k, sid, runId, 'reassign');
   assert.equal(p.phase, 'INTERRUPTED');
   assert.deepEqual(p.tasks.map((x: any) => x.status), ['reuse', 'pending']);
-  const re = await recover(k, sid, runId, { ...req(p, 'reassign'), taskId: 'docs', agentId: WORKER });
+  const re = await recover(k, sid, runId, { ...req(p, 'reassign', undefined, WORKER), taskId: 'docs', agentId: WORKER });
   assert.equal(re.status, 200, JSON.stringify(re.body));
   assert.deepEqual(re.body, { ok: true, duplicate: false });
   if (route === 'restart') await restart();
@@ -357,13 +362,13 @@ async function drill(t: TestContext, route: Route): Promise<void> {
 
 describe('delivery drills after a restart', () => {
   for (const route of ['restart', 'manual', 'draft-new', 'draft-tracked'] as const) {
-    it(DRILL_TITLES[route], { timeout: 240_000 }, async t => { await drill(t, route); });
+    it(DRILL_TITLES[route], { timeout: 240_000 }, traced(t => drill(t, route)));
   }
 });
 
 // ---------------------------------------------------------------------------------------------
 describe('exit checkpoints', () => {
-  it('exit-checkpoint: previews leave the snapshot alone, and the resumed attempt starts from the verified candidate without the draft', { timeout: 240_000 }, async t => {
+  it('exit-checkpoint: previews leave the snapshot alone, and the resumed attempt starts from the verified candidate without the draft', { timeout: 240_000 }, traced(async t => {
     let k = await startFlowKernel(t);
     const { ev, sid } = await boot(k, policyFor(k.workspace, { checks: false, review: false }));
     const invalid: string[] = [];
@@ -410,7 +415,7 @@ describe('exit checkpoints', () => {
     const held = await until(() => k.calls().find(c => c.event === 'waiting-file'), 'second docs attempt waits', 60_000);
     const cwd = String(held.cwd);
     const g = (...a: string[]) =>
-      execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      stepSync('git ' + a[0], () => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim());
     assert.notEqual(path.resolve(cwd), path.resolve(first.tasks[1].worktree));
     assert.equal(g('rev-parse', 'HEAD'), first.tasks[0].sha);
     assert.equal(lf(readFileSync(path.join(cwd, 'api.txt'), 'utf8')), 'verified\n');
@@ -424,9 +429,9 @@ describe('exit checkpoints', () => {
     );
     invalid.push(...ev2.invalid.map(e => e.message));
     assert.deepEqual(invalid, []);
-  });
+  }));
 
-  it('exit-checkpoint: three failed attempts keep three worktrees with their drafts and never move the candidate', { timeout: 240_000 }, async t => {
+  it('exit-checkpoint: three failed attempts keep three worktrees with their drafts and never move the candidate', { timeout: 240_000 }, traced(async t => {
     const k = await startFlowKernel(t, {
       script: {
         plan: { tasks: [task('solo', 'solo.txt')] },
@@ -460,9 +465,9 @@ describe('exit checkpoints', () => {
     assert.equal(snap.candidateSha, snap.originalSha);
     assert.equal(last.expectedSha, snap.originalSha);
     assert.deepEqual(invalid, []);
-  });
+  }));
 
-  it('exit-checkpoint: a drifted candidate and a revoked check approval leave only end and refuse stale confirmations', { timeout: 240_000 }, async t => {
+  it('exit-checkpoint: a drifted candidate and a revoked check approval leave only end and refuse stale confirmations', { timeout: 240_000 }, traced(async t => {
     const k = await startFlowKernel(t, {
       script: {
         plan: { tasks: [task('api', 'api.txt')] },
@@ -517,5 +522,5 @@ describe('exit checkpoints', () => {
     await k.stop();
     assert.equal(runSnapshot(k.home, runId).attempts.length, 1);
     assert.deepEqual(invalid, []);
-  });
+  }));
 });

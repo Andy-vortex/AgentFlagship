@@ -20,6 +20,8 @@ const { useOfficeStore: store } = await vite.ssrLoadModule('/src/store/useOffice
 const { setKernelSession } = await vite.ssrLoadModule('/src/api/session.ts');
 setKernelSession('x'.repeat(43));
 const session = { id: 's/1', workspacePath: '/work' };
+const codex = { agentId: 'codex', agentName: 'Codex', targetKind: 'cli', modelId: 'gpt-5-mini', tier: 'cheap' };
+const backup = { agentId: 'new', agentName: '备用成员', targetKind: 'cli', modelId: 'gpt-5-pro', tier: 'flagship' };
 const task = {
   id: 'B', agentId: 'old', attempts: 1, remaining: 2, title: '前端', status: 'retry',
   reason: '已停止', worktree: '/work/tmp', files: ['app.ts'], diff: '+<body>',
@@ -28,21 +30,26 @@ const preview = {
   sessionId: session.id, workspace: session.workspacePath, runId: 'r#1', goal: '设置页',
   phase: 'INTERRUPTED', revision: 2, expectedSha: 'b'.repeat(40), reason: '上次执行中断',
   tasks: [{ ...task, id: 'A', title: '接口', status: 'reuse', sha: 'a'.repeat(40) }, task],
-  actions: ['resume', 'end'],
+  actions: ['resume', 'end'], shown: 'seen-resume',
 };
 const suggestion = {
   kind: 'offline', reason: '原成员离线', taskId: 'B', affected: ['B', 'C'], preserved: ['A'],
-  alternatives: [{ id: 'new', name: '备用成员' }],
+  alternatives: [{ id: 'new', name: '备用成员', routes: [backup], shown: 'seen-new' }],
 };
 const proposed = { ...preview, actions: ['reassign', 'dismiss'], suggestion };
 const state = store.getState;
 const originalFetch = globalThis.fetch;
 const tick = () => new Promise(resolve => setImmediate(resolve));
+// 应答请求的是和界面同一版的内核：版本由它如实回答，其余请求由各条测试给 globalThis.fetch 赋的函数应答。
+const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
+let answer;
+const kernel = async (url, init) => (url === '/api/health' ? Response.json({ ok: true, protocolVersion: PROTOCOL_VERSION }) : answer(url, init));
 beforeEach(() => {
   store.setState({ ...store.getInitialState(), activeSession: session, workspacePath: '/work', wsStatus: 'connected' });
+  Object.defineProperty(globalThis, 'fetch', { configurable: true, get: () => kernel, set: (next) => { answer = next; } });
   globalThis.fetch = async () => { throw new Error('未声明的请求'); };
 });
-afterEach(() => { globalThis.fetch = originalFetch; });
+afterEach(() => { Object.defineProperty(globalThis, 'fetch', { configurable: true, writable: true, value: originalFetch }); });
 
 test('会话仅用于本机 API，保留请求头，禁止跳转；实时连接不把凭据写入 URL', async t => {
   const { kernelFetch, connectKernelSocket } = await vite.ssrLoadModule('/src/api/session.ts');
@@ -122,7 +129,7 @@ test('跨视图双击只提交一次，确认原修订号、精确 SHA，成功�
   const { url, body: { idempotencyKey, ...body } } = requests[0];
   assert.ok(idempotencyKey.length >= 8);
   assert.equal(url, '/api/sessions/s%2F1/recoveries/r%231');
-  assert.deepEqual(body, { action: 'resume', revision: 2, expectedSha: 'b'.repeat(40) });
+  assert.deepEqual(body, { action: 'resume', revision: 2, expectedSha: 'b'.repeat(40), shown: 'seen-resume' });
   assert.deepEqual(state().recoveries, []);
 });
 
@@ -140,7 +147,7 @@ test('改派只接受建议内的成员，拒绝建议不携带改派，冲突�
   assert.match(state().recoveryError, /快照已变化/);
   await state().confirmRecovery(state().recoveries[0], 'dismiss');
   assert.deepEqual(requests.map(({ idempotencyKey, ...body }) => body), [
-    { action: 'reassign', revision: 2, expectedSha: '', taskId: 'B', agentId: 'new' },
+    { action: 'reassign', revision: 2, expectedSha: '', taskId: 'B', agentId: 'new', shown: 'seen-new' },
     { action: 'dismiss', revision: 3, expectedSha: '', taskId: 'B' },
   ]);
 });
@@ -211,6 +218,20 @@ test('续做确认展示复用提交、重试成员和预算，改派确认展�
   const reassign = render({ preview: proposed, action: 'reassign', agentId: 'new' });
   for (const text of ['old', '备用成员', '确认改派']) assert.ok(reassign.includes(text), text);
   assert.doesNotMatch(reassign, /确认继续|确认合入/);
+});
+
+test('继续和改派都写明用谁、什么模型、有没有后备；和上次同意的不一样时先说原来的', async () => {
+  const { RecoveryCard, RecoveryConfirmation } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+  const render = (tasks, props) => renderToStaticMarkup(createElement(RecoveryConfirmation, { preview: { ...preview, ...props, tasks }, action: 'resume' }));
+  const same = render([{ ...task, routes: [codex, backup] }]);
+  for (const text of ['执行：Codex · gpt-5-mini（便宜档）', '后备 1 个', '备用成员 · gpt-5-pro（旗舰档）']) assert.ok(same.includes(text), text);
+  assert.doesNotMatch(same, /和你上次同意的不一样|没有后备/);
+  const other = render([{ ...task, routes: [backup], agreed: [codex] }]);
+  assert.match(other, /和你上次同意的不一样：原来是 Codex · gpt-5-mini（便宜档）。现在换成：/);
+  assert.match(other, /执行：备用成员 · gpt-5-pro（旗舰档）.*没有后备：在忙就等它，不可用时会停下来问你。/);
+  const given = renderToStaticMarkup(createElement(RecoveryConfirmation, { preview: proposed, action: 'reassign', agentId: 'new' }));
+  assert.match(given, /执行：备用成员 · gpt-5-pro（旗舰档）/);
+  assert.match(renderToStaticMarkup(createElement(RecoveryCard, { preview: proposed })), /<option value="new">[^<]*gpt-5-pro（旗舰档）/);
 });
 
 test('改派确认解释运行中将立即调度，中断批次仍需确认续做', async () => {

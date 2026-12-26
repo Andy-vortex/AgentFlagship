@@ -45,7 +45,7 @@ export interface Traveller {
   asked: Asked | null;
   tries: number;
   nextTry: number;
-  paused: number;
+  stoodFor: number;
   /** The place they are in, until they move; null: they are in the middle of the floor. */
   place: Spot | null;
   /** They have waited long enough and stop for nobody on this walk. */
@@ -55,12 +55,12 @@ export interface Traveller {
 const seen = { a: { x: 0, z: 0, heading: 0 }, b: { x: 0, z: 0, heading: 0 } };
 
 export function traveller(id: string, spot: Spot): Traveller {
-  return { id, state: restingAt(spot), at: null, wheels: false, asked: null, tries: 0, nextTry: 0, paused: 0, place: null, through: false };
+  return { id, state: restingAt(spot), at: null, wheels: false, asked: null, tries: 0, nextTry: 0, stoodFor: 0, place: null, through: false };
 }
 
 /** On their way right now: not while they wait for a way or for somebody to pass. */
 export function underWay(one: Traveller): boolean {
-  return !!one.state.walk && !one.state.walk.wait && one.paused === 0;
+  return !!one.state.walk && !one.state.walk.wait && one.stoodFor === 0;
 }
 
 /** Where they are to be drawn as being: as long as they have not set off, in the place they leave. */
@@ -109,7 +109,7 @@ export class Traffic {
         one.asked = { from: one.place, longest, attempt: 0, search: null };
         one.tries = 0;
         one.nextTry = 0;
-        one.paused = 0;
+        one.stoodFor = 0;
         state.walk = null;
       } else {
         one.asked = null;
@@ -129,15 +129,15 @@ export class Traffic {
       this.setOff(one, one.asked);
       if (one.asked) return STILL;
     } else if (state.walk && (state.walk.wait ?? 0) <= dt && this.floor && !one.through && this.inTheWay(one)) {
-      one.paused += dt;
-      if (one.paused >= PAUSE) {
+      one.stoodFor += dt;
+      if (one.stoodFor >= PAUSE) {
         one.asked = { from: one.place, attempt: 0, search: null };
         one.nextTry = 0;
         state.walk = null;
       }
       return STILL;
     }
-    one.paused = 0;
+    one.stoodFor = 0;
     const step = advanceMotion(state, at, rawDt);
     if (!state.walk) one.place = at;
     else if (!state.walk.wait) one.place = null;
@@ -265,7 +265,7 @@ export class Traffic {
     for (const o of this.others(one)) {
       if (Math.abs(one.state.pos.x - o.state.pos.x) > NEAR || Math.abs(one.state.pos.z - o.state.pos.z) > NEAR) continue;
       if (meet(poseOf(one), footOf(one, null, 0), poseOf(o), footOf(o, null, 0))) continue;
-      const theirs = o.paused ? null : o.state.walk;
+      const theirs = o.stoodFor ? null : o.state.walk;
       for (let t = one.place ? 0 : LOOK; t <= AHEAD; t += LOOK) {
         if (meet(poseIn(one, walk, t, seen.a), footOf(one, walk, t), poseIn(o, theirs, t, seen.b), footOf(o, theirs, t))) return true;
       }

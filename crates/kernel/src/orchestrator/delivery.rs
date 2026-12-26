@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use super::graph::{self, GraphOptions};
+use super::stopping::TASK_ENDED;
 
 /// A full Git commit id (40 or 64 lower-case hex digits).
 pub fn full_sha(sha: &str) -> bool {
@@ -221,8 +222,23 @@ pub fn project(run: &Value) -> Value {
         "canCheck".into(),
         json!(reason == "AWAITING_MERGE" && may_check_target(run) && !run["planId"].is_null() && run["allowAutoPublish"] == true),
     );
-    out.insert("attention".into(), json!(!["ACTIVE", "RETURNED", "MERGED", "NO_CODE", "CANCELLED"].contains(&reason.as_str())));
+    out.insert("attention".into(), json!(!["ACTIVE", "RETURNED", "MERGED", "NO_CODE", "CANCELLED", TASK_ENDED].contains(&reason.as_str())));
     Value::Object(out)
+}
+
+/// What a receipt says of a run on a local folder: where the result goes, and what became of it.
+fn local_part(run: &Value, receipt: &mut Value) {
+    if run["targetKind"] != crate::local::work::LOCAL_FOLDER {
+        return;
+    }
+    receipt["targetKind"] = run["targetKind"].clone();
+    // The check compares Git branches; the user's folder has none.
+    receipt["canCheck"] = json!(false);
+    if run["writeBack"].is_object() {
+        let mut record = crate::local::publish::shown(&run["writeBack"]);
+        record["undoAvailable"] = json!(crate::local::publish::can_undo(run));
+        receipt["writeBack"] = record;
+    }
 }
 
 /// `liveDelivery`'s replacement receipt when the target branch moved away from the review.
@@ -244,7 +260,8 @@ pub fn target_changed(receipt: &Value) -> Value {
 /// `liveDelivery`: an awaiting receipt counts only while the target still sits on the baseline
 /// or the candidate.
 pub async fn live(run: &Value) -> Value {
-    let receipt = project(run);
+    let mut receipt = project(run);
+    local_part(run, &mut receipt);
     if receipt["reason"] != "AWAITING_MERGE" {
         return receipt;
     }

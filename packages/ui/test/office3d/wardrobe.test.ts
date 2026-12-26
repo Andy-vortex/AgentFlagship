@@ -110,7 +110,10 @@ test('an outfit: tried on whole, put on from what is owned, never bought', () =>
   const inventory = [own('own_1', first.id), own('own_2', second.id), own('own_3', first.id)];
   const members = { a: member({ equipment: { [first.slot!]: { ownedId: 'own_3', itemId: first.id, assetKey: first.assetKey } } }) };
   const sets = wardrobeSets(builtIn, wardrobeSlots({ members, inventory, catalog: builtIn }, 'a'));
-  assert.equal(sets.length, builtIn.sets!.length);
+  // The room's own outfits have nothing to put on and are not shown here.
+  const worn = builtIn.sets!.filter(s => builtIn.items.some(i => i.sets?.includes(s.id) && i.category === 'apparel'));
+  assert.deepEqual(sets.map(s => s.id), worn.map(s => s.id));
+  assert.ok(sets.length >= 19 && sets.length < builtIn.sets!.length);
   const set = sets.find(s => s.id === 'seaside')!;
   assert.deepEqual([set.pieces.length, set.owned, set.worn], [pieces.length, 2, false], 'two copies of one thing are one piece');
   assert.equal(set.pieces.find(p => p.slot === first.slot)!.choice.ownedId, 'own_3', 'the copy that is worn');
@@ -149,7 +152,7 @@ test('the words above the aids are plain; every small picture of the panel comes
   assert.ok(panel.includes('轮椅、手杖、助听器都在这里。免费，只改样子，不影响分工。'));
   assert.ok(!panel.includes('想用就用'));
   assert.ok(!/\bShopArt\b/.test(panel) && (panel.match(/<WardrobeArt item=/g) ?? []).length === 2, 'the tiles and the pieces of an outfit');
-  assert.match(read('WardrobeArt.tsx'), /return <ShopArt item=\{item\} \/>;/);
+  assert.match(read('WardrobeArt.tsx'), /return <ItemThumb item=\{item\} [^>]*fallback=\{<ShopArt item=\{item\} \/>\} \/>;/);
 });
 
 test('work that comes in while somebody is dressed is said, once it has come, and no longer when it is over', () => {

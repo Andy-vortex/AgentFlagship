@@ -16,11 +16,14 @@ use super::budget::{Budget, Limits, Planned};
 use super::claude_stream::partial_plan_markdown;
 use super::complexity::{Assessment, Level};
 use super::graph::{self, GraphOptions};
-use super::intent::is_exact_plan_approval;
+use super::intent::{is_exact_plan_approval, is_revision_note};
+use super::lineup::Crew;
 use super::planner::{self, DraftError, PlanInput, Stream, find_agent, total_limit_draft};
 use super::store::{self, MessagePatch};
-use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, routing};
+use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, plan_gate, routing, scheduled_turn};
 use crate::error::ApiError;
+use crate::org::effective::{Way, start_facts};
+use crate::org::supervise::planners;
 use crate::server::Shared;
 use crate::{repo, util};
 
@@ -80,6 +83,11 @@ pub struct UserRequest {
     pub target_agent_id: Option<String>,
     pub thinking_mode: Option<String>,
     pub disable_prerequisites: bool,
+    /// What the card showed that "approve it" is about (`shown.rs`).
+    pub shown: Option<String>,
+    /// A scheduled task says it for the user: it is planned like `/plan`, so the plan waits for the
+    /// user whatever the session's setting becomes meanwhile (`scheduled_turn`).
+    pub scheduled: bool,
 }
 
 /// `emitSupervisorTerminal`.
@@ -107,9 +115,7 @@ pub(super) fn emit(state: &Shared, kind: &str, key: &str, value: Value) {
 
 /// `broadcastAgentsUpdated(sessionId)`.
 pub(crate) async fn agents_updated(state: &Shared, supervisor: &str) {
-    if let Ok(agents) = state.agents(Some(supervisor.to_string())).await {
-        state.hub.broadcast(&json!({"type": "AGENTS_UPDATED", "agents": agents, "cliStore": state.cli_store()}));
-    }
+    let _ = state.announce_agents(Some(supervisor.to_string())).await;
 }
 
 pub(super) fn display_name(agents: &[Value], id: &str) -> String {
@@ -127,7 +133,16 @@ pub(super) struct Routing {
     pub(super) worker_preview: Option<Value>,
 }
 
-pub(super) async fn routing_for(state: &Shared, supervisor: &str, agents: &[Value], level: Level) -> StepResult<Routing> {
+/// `placeholder`: the message that stands for the plan so far, if there is one.
+pub(super) async fn routing_for(
+    state: &Shared,
+    session: &str,
+    supervisor: &str,
+    agents: &[Value],
+    level: Level,
+    placeholder: Option<&str>,
+) -> StepResult<Routing> {
+    let org = plan_gate::may_go_on(state, session, &[supervisor], agents, placeholder).await?;
     let secrets = state.secrets.clone();
     let (policy, providers) =
         state.db.call(move |conn| Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?))).await.map_err(msg)?;
@@ -136,10 +151,10 @@ pub(super) async fn routing_for(state: &Shared, supervisor: &str, agents: &[Valu
     let exhausted = HashSet::new();
     let enabled = policy["enabled"] == true;
     let supervisor_route = (enabled && policy["supervisorUseBestThinking"] == true && level != Level::Low)
-        .then(|| routing::best_supervisor(supervisor, agents, &providers, &policy, &exhausted))
+        .then(|| routing::best_supervisor(supervisor, agents, &providers, &policy, &exhausted, &planners(Some(&org), agents, supervisor)))
         .flatten();
     let worker_preview =
-        enabled.then(|| routing::worker_route(supervisor, agents, &providers, &policy, None, &exhausted)).filter(|v| !v.is_null());
+        enabled.then(|| plan_gate::worker_preview(&org, supervisor, agents, &providers, &policy)).flatten().filter(|v| !v.is_null());
     Ok(Routing { policy, supervisor_route, worker_preview })
 }
 
@@ -172,6 +187,10 @@ pub(super) fn forward_stream(state: Shared, session: String, message: Option<Str
 
 /// `generateExecutionPlanDraft`: `Ok(None)` when the planner was cancelled.
 pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, message: Option<String>) -> StepResult<Option<Planned>> {
+    // The last check before a model is asked.
+    let routed = input.supervisor_route.as_ref().and_then(|r| r["agentId"].as_str()).filter(|a| !a.is_empty());
+    let leads: Vec<&str> = std::iter::once(input.supervisor_id.as_str()).chain(routed).collect();
+    let org = plan_gate::may_go_on(state, session, &leads, &input.agents, message.as_deref()).await?;
     let mut budget = Budget::new(Limits::from_json(&input.policy["planningTimeoutSeconds"]), input.assessment.level);
     let meter = super::usage::PlanMeter::new(state, session);
     // `setAgentThinkingLevel` before planning (ops-directives.ts, ops-approval.ts): the planner
@@ -179,13 +198,13 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
     let route = input.supervisor_route.as_ref();
     let planner = route.and_then(|r| r["agentId"].as_str()).filter(|a| !a.is_empty()).unwrap_or(&input.supervisor_id);
     meter.thinking(planner, input.assessment.level.as_str(), route.and_then(|r| r["modelId"].as_str()));
-    budget.meter = Some(meter);
+    budget.meter = Some(meter.clone());
     let total = budget.total();
     let (planner_id, mut cancel) = state.orchestrator.start_planner(session);
     let (tx, rx) = mpsc::channel(256);
-    let forwarder = forward_stream(state.clone(), session.to_string(), message, rx);
+    let forwarder = forward_stream(state.clone(), session.to_string(), message.clone(), rx);
     let outcome = {
-        let work = tokio::time::timeout(total, planner::build_draft(&input, &mut budget, &tx));
+        let work = tokio::time::timeout(total, planner::build_draft(&input, &org, &mut budget, &tx));
         tokio::select! {
             result = work => Some(result),
             // A closed channel means the planner was replaced or stopped as well.
@@ -194,10 +213,15 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
     };
     drop(tx);
     let _ = forwarder.await;
+    // What the planner used is told before what became of its plan.
+    meter.told().await;
     state.orchestrator.end_planner(session, planner_id);
     match outcome {
         None => Ok(None),
         Some(Ok(Ok(planned))) => Ok(Some(planned)),
+        Some(Ok(Err(DraftError::Refused(reason)))) => {
+            Err(plan_gate::stop(state, session, &input.supervisor_id, message.as_deref(), reason).await)
+        }
         Some(Ok(Err(DraftError::Invalid(reason)))) if budget.started.elapsed() < total => Err(reason),
         Some(_) => Ok(Some(total_limit_draft(&mut budget))),
     }
@@ -206,8 +230,7 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
 /// `closeCancelledPlanner`.
 pub(super) async fn close_cancelled(state: &Shared, message: Option<String>) {
     let Some(id) = message.filter(|_| !state.orchestrator.shutting_down()) else { return };
-    let patch = MessagePatch { content: Some("规划已取消，未派发任务。".into()), ..MessagePatch::default() };
-    if let Ok(Some(m)) = state.db.call(move |conn| store::update_message(conn, &id, patch)).await {
+    if let Ok(Some(m)) = super::late::closed(state, id, "规划已取消，未派发任务。").await {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&m, false));
     }
 }
@@ -246,12 +269,19 @@ pub(super) fn has_active_threads(conn: &Connection, session: &str) -> Result<boo
 }
 
 /// `handleUserMessage` after the user message is stored: plans the directive and reports a
-/// failure as an `ERROR` event.
+/// failure as an `ERROR` event, that of a scheduled turn also on its run row.
 pub fn spawn_directive(state: Shared, session: String, request: UserRequest, attachments: Vec<Value>, message_id: String) {
+    let asked = super::stopping::Asked::now(&state, &session);
+    let planning = request.scheduled.then(|| scheduled_turn::Planning::new(&state, &message_id));
     tokio::spawn(async move {
-        if let Err(message) = super::chat::orchestrate(&state, &session, request, attachments, &message_id).await {
+        let work = super::chat::orchestrate(&state, &session, request, attachments, &message_id);
+        if let Err(message) = super::stopping::on_behalf(asked, work).await {
             state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": session}));
+            if planning.is_some() {
+                scheduled_turn::failed(&state, &message_id, &message).await;
+            }
         }
+        drop(planning);
     });
 }
 
@@ -274,6 +304,21 @@ pub(super) struct Proposal {
     pub(super) prerequisite_names: Vec<String>,
 }
 
+/// What became of a proposed plan: its message and the session, or what the session has of a plan the user
+/// had stopped by then.
+pub(super) enum Stored {
+    InTime(Value, Option<Value>),
+    AfterStop(super::late::Put, Option<Value>),
+}
+
+pub(super) async fn tell_after_stop(state: &Shared, done: &super::late::Put, session: Option<Value>, supervisor: &str) {
+    super::late::tell_messages(state, done);
+    if let Some(session) = session {
+        emit(state, "SESSION_UPDATED", "session", session);
+    }
+    agents_updated(state, supervisor).await;
+}
+
 /// `proposeExecutionPlan` with `persistPlanMessage`; a plan that needs no approval is recorded as
 /// approved with its run and dispatched at once.
 pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
@@ -283,9 +328,17 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     } else {
         graph::validate(&draft.proposed_tasks, GraphOptions { strict: draft.graph_version == Some(1), full_plan: false })?
     };
-    let sid0 = p.session_id.clone();
-    let current = state.db.call(move |conn| repo::get_session(conn, &sid0)).await.map_err(msg)?;
-    let awaiting = current.as_ref().is_none_or(|s| s["requirePlanApproval"] != false) || p.require_approval || tasks.is_empty();
+    let (sid0, origin) = (p.session_id.clone(), p.origin_message_id.clone());
+    let (current, scheduled) = state
+        .db
+        .call(move |conn| Ok((repo::get_session(conn, &sid0)?, scheduled_turn::is_scheduled(conn, &origin)?)))
+        .await
+        .map_err(msg)?;
+    let awaiting = current.as_ref().is_none_or(|s| s["requirePlanApproval"] != false)
+        || p.require_approval
+        // Said by the stored message itself, whoever called.
+        || scheduled
+        || tasks.is_empty();
     let (approval, hold) = match (&current, awaiting) {
         (Some(session), false) => {
             let workspace = session["workspacePath"].as_str().unwrap_or_default();
@@ -328,71 +381,93 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     payload.insert("revisionCount".into(), json!(0));
     payload.insert("feedbackHistory".into(), json!([]));
     put_thinking(&mut payload, &p.assessment, &p.routes);
+    let folder = current.as_ref().map(|s| str_of(s, "workspacePath")).unwrap_or_default();
+    payload.extend(crate::local::work::card_target(state, &folder).await);
     if !awaiting {
         payload.insert("runId".into(), json!(format!("run_{plan_id}")));
     }
     let plan = Value::Object(payload);
+    let (st, level) = (state.clone(), p.assessment.level);
     let plan_for_dispatch = plan.clone();
     let kind = if awaiting { "PLAN_APPROVAL_CARD" } else { "SUPERVISOR_PLAN" };
     let (sid, sup, sup_name, origin, existing) =
         (p.session_id.clone(), p.supervisor.clone(), p.supervisor_name, p.origin_message_id, p.existing_message_id.clone());
     // `persistPlanMessage` records the plan's skill on the card message too.
     let skill_used = p.skill_name.clone().map(Some);
-    let (message, session) = state
-        .db
-        .call(move |conn| {
-            let tx = conn.transaction()?;
-            if repo::get_session(&tx, &sid)?.is_none() {
-                return Err(ApiError::not_found(format!("Session not found: {sid}"), None));
+    // The plan was paid for: it waits for a database that is busy, and is kept beside one that stays so.
+    let new_id = repo::new_message_id();
+    let record = super::late::plan(&sid, (&sup, &sup_name), existing.as_deref(), &new_id, &plan, p.skill_name.as_deref());
+    let stored = super::late::store(state, record, move |tx, record| {
+        if super::late::after_a_stop(tx, record)? {
+            let done = super::late::put(tx, record)?;
+            return Ok(Stored::AfterStop(done, repo::get_session(tx, &sid)?));
+        }
+        if repo::get_session(tx, &sid)?.is_none() {
+            return Err(ApiError::not_found(format!("Session not found: {sid}"), None));
+        }
+        let Some(session) = repo::get_session(tx, &sid)? else {
+            return Err(ApiError::not_found(format!("Session not found: {sid}"), None));
+        };
+        let from_origin = repo::get_message(tx, &origin)?;
+        if !from_origin.is_some_and(|m| m["sessionId"] == sid.as_str() && m["type"] == "USER_TEXT") {
+            return Err(ApiError::conflict("规划来源消息与当前会话不匹配", None));
+        }
+        let content = plan["planMarkdown"].as_str().unwrap_or_default().to_string();
+        let message = match &existing {
+            Some(id) => {
+                let current = repo::get_message(tx, id)?;
+                if !current.is_some_and(|m| {
+                    m["sessionId"] == sid.as_str() && m["senderId"] == sup.as_str() && m.get("planPayload").is_none_or(Value::is_null)
+                }) {
+                    return Err(ApiError::conflict("规划占位消息与当前会话不匹配", None));
+                }
+                let patch = MessagePatch {
+                    kind: Some(kind.into()),
+                    content: Some(content),
+                    skill_used: skill_used.clone(),
+                    plan_payload: Some(plan.clone()),
+                };
+                store::update_message(tx, id, patch)?.ok_or_else(|| ApiError::conflict("保存方案失败", None))?
             }
-            let Some(session) = repo::get_session(&tx, &sid)? else {
-                return Err(ApiError::not_found(format!("Session not found: {sid}"), None));
-            };
-            let from_origin = repo::get_message(&tx, &origin)?;
-            if !from_origin.is_some_and(|m| m["sessionId"] == sid.as_str() && m["type"] == "USER_TEXT") {
-                return Err(ApiError::conflict("规划来源消息与当前会话不匹配", None));
+            None => {
+                let mut m = repo::message_value(store::text_message(&sid, (&sup, &sup_name), kind, &content));
+                m["id"] = json!(new_id);
+                repo::insert_message(tx, &m)?;
+                let patch = MessagePatch { plan_payload: Some(plan.clone()), skill_used: skill_used.clone(), ..MessagePatch::default() };
+                store::update_message(tx, m["id"].as_str().unwrap_or_default(), patch)?
+                    .ok_or_else(|| ApiError::conflict("保存方案失败", None))?
             }
-            let content = plan["planMarkdown"].as_str().unwrap_or_default().to_string();
-            let message = match existing {
-                Some(id) => {
-                    let current = repo::get_message(&tx, &id)?;
-                    if !current.is_some_and(|m| {
-                        m["sessionId"] == sid.as_str() && m["senderId"] == sup.as_str() && m.get("planPayload").is_none_or(Value::is_null)
-                    }) {
-                        return Err(ApiError::conflict("规划占位消息与当前会话不匹配", None));
-                    }
-                    let patch = MessagePatch {
-                        kind: Some(kind.into()),
-                        content: Some(content),
-                        skill_used: skill_used.clone(),
-                        plan_payload: Some(plan.clone()),
-                    };
-                    store::update_message(&tx, &id, patch)?.ok_or_else(|| ApiError::conflict("保存方案失败", None))?
+        };
+        let session = match &approval {
+            None => store::set_status(tx, &sid, "AWAITING_PLAN_APPROVAL", None)?,
+            Some(approval) => {
+                let run_id = plan["runId"].as_str().unwrap_or_default();
+                if run_id.is_empty() || super::runs::get_run(tx, run_id)?.is_some() {
+                    return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
                 }
-                None => {
-                    let m = store::add_message(&tx, &sid, (&sup, &sup_name), kind, &content)?;
-                    let patch = MessagePatch { plan_payload: Some(plan.clone()), skill_used, ..MessagePatch::default() };
-                    store::update_message(&tx, m["id"].as_str().unwrap_or_default(), patch)?
-                        .ok_or_else(|| ApiError::conflict("保存方案失败", None))?
+                let mut record = super::approve::run_record(&session, &sup, &plan, &Map::new(), approval.clone(), store::read_policy(tx)?);
+                let ids = plan["proposedTasks"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_str());
+                let ways: Vec<(String, Way)> = ids.map(|id| (id.to_string(), Way::Auto)).collect();
+                for (key, value) in start_facts(tx, &ways)? {
+                    record[key] = value;
                 }
-            };
-            let session = match approval {
-                None => store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?,
-                Some(approval) => {
-                    let run_id = plan["runId"].as_str().unwrap_or_default();
-                    if run_id.is_empty() || super::runs::get_run(&tx, run_id)?.is_some() {
-                        return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
-                    }
-                    let record = super::approve::run_record(&session, &sup, &plan, &Map::new(), approval, store::read_policy(&tx)?);
-                    super::runs::save_run(&tx, run_id, &record)?;
-                    None
-                }
-            };
-            tx.commit()?;
-            Ok((message, session))
-        })
-        .await
-        .map_err(msg)?;
+                let tasks = plan["proposedTasks"].as_array().cloned().unwrap_or_default();
+                record["routes"] = Crew::read(&st, tx, &sup, Some(&record["policy"]), Some(level))?.routes(&tasks, &Map::new());
+                record["thinking"] = json!(level.as_str());
+                super::runs::save_run(tx, run_id, &record)?;
+                None
+            }
+        };
+        Ok(Stored::InTime(message, session))
+    });
+    let (message, session) = match stored.await.map_err(msg)? {
+        Stored::InTime(message, session) => (message, session),
+        // No run begins, whatever the session says about approvals.
+        Stored::AfterStop(done, session) => {
+            tell_after_stop(state, &done, session, &p.supervisor).await;
+            return Ok(());
+        }
+    };
     if p.existing_message_id.is_some() {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&message, false));
     } else {
@@ -409,7 +484,13 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
             ..Default::default()
         };
         let tasks = plan_for_dispatch["proposedTasks"].as_array().cloned().unwrap_or_default();
-        return super::dispatch::dispatch(state, &p.session_id, &tasks, &p.original_goal, opts).await;
+        let run_id = opts.run_id.clone();
+        return match super::dispatch::dispatch(state, &p.session_id, &tasks, &p.original_goal, opts).await {
+            Err(why) if why != super::stopping::NOT_STARTED => {
+                Err(super::dispatch::left_unstarted(state, &p.session_id, &run_id, &why).await)
+            }
+            done => done,
+        };
     }
     state
         .orchestrator
@@ -435,7 +516,7 @@ pub(crate) fn plan_origin(conn: &Connection, card: &Value) -> Result<(String, Ve
                 .rev()
                 .find(|m| {
                     let content = m["content"].as_str().unwrap_or_default();
-                    m["type"] == "USER_TEXT" && !is_exact_plan_approval(content) && !content.starts_with("修改意见：")
+                    m["type"] == "USER_TEXT" && !is_exact_plan_approval(content) && !is_revision_note(content)
                 })
                 .cloned()
         }

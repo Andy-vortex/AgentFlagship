@@ -7,6 +7,7 @@
 import type { ProfileWriteOutcome } from '../../world/store.ts';
 import type { WorldApiError } from '../../world/api.ts';
 import { describeWorldFailure } from '../../world/api.ts';
+import type { UiError } from '../../api/errors.ts';
 import { TEXT_LIMITS, cleanText, selectWorldDisplayName, textProblem, type WorldData } from '../../world/model.ts';
 
 /** What the top bar said before the world existed: the product name (also the img alt). */
@@ -146,7 +147,7 @@ export async function saveName(
 export type RenameFeedback =
   | { kind: 'saved'; text: string }
   | { kind: 'conflict'; headline: string; hint: string; latest: string | null }
-  | { kind: 'error'; headline: string; hint: string; raw: string };
+  | ({ kind: 'error' } & UiError);
 
 /**
  * What the form says after renameWorld() settled. `latest` is the name in the store afterwards
@@ -166,6 +167,6 @@ export function renameFeedback(outcome: ProfileWriteOutcome<string>, sent: strin
 }
 
 function failureCopy(error: WorldApiError) {
-  const { headline, hint, raw } = describeWorldFailure('renameWorld', error);
-  return { headline, hint: `${hint} 刚才填的名字还在，可以再点一次保存。`, raw };
+  const copy = describeWorldFailure('renameWorld', error);
+  return { ...copy, hint: `${copy.hint} 刚才填的名字还在，可以再点一次保存。` };
 }

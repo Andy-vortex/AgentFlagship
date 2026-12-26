@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { WORKER, policyFor, requestPlan, startFlowKernel, task, until, type FlowKernel, type PlanCardEvent } from '../src/flow.js';
+import { approveAsShown, WORKER, policyFor, requestPlan, startFlowKernel, task, until, type FlowKernel, type PlanCardEvent } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 
 // Behaviour the desktop app depends on that the other files did not pin
@@ -191,7 +191,7 @@ describe('staged plans', () => {
     const sessionId = created.body.session.session.id;
     const setup = await requestPlan(kernel, events as EventSocket<PlanCardEvent>, sessionId);
     const setupId = setup.message.planPayload.planId;
-    assert.equal((await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId: setupId, messageId: setup.message.id } })).status, 200);
+    assert.equal((await approveAsShown(kernel, sessionId, { planId: setupId, messageId: setup.message.id })).status, 200);
     const pending = await until(async () => {
       const commands = await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath: kernel.workspace } });
       return (commands.body.requests ?? []).find((r: { status: string }) => r.status === 'pending');
@@ -208,7 +208,7 @@ describe('staged plans', () => {
     assert.equal(plan.proposedTasks.length, 12);
     assert.equal(plan.remainingStages.length, 1);
     assert.equal(plan.planningInfo.stage, 1);
-    assert.equal((await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId: plan.planId, messageId: card.message.id } })).status, 200);
+    assert.equal((await approveAsShown(kernel, sessionId, { planId: plan.planId, messageId: card.message.id })).status, 200);
     const offered = await events.waitFor('MESSAGE_ADDED', e => e.message.sessionId === sessionId && e.message.planPayload?.previousPlanId === plan.planId, 150_000);
     const next = offered.message.planPayload;
     assert.equal(offered.message.type, 'PLAN_APPROVAL_CARD');

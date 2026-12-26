@@ -11,7 +11,7 @@ import type {
   OrgPresetCatalog,
   OrgSnapshot,
 } from '@agent-office/shared';
-import { ORG_EXPORT_FORMAT, ORG_UNRESTRICTED_GRANTS, ORG_USER_NODE } from '@agent-office/shared/org';
+import { ORG_EXPORT_FORMAT, ORG_PRESET_POSITION_IDS, ORG_UNRESTRICTED_GRANTS, ORG_USER_NODE } from '@agent-office/shared/org';
 
 type PresetRoleKey = 'chairman' | 'gm' | 'director' | 'manager' | 'staff';
 
@@ -162,6 +162,7 @@ function toPresetPosition(input: OrgPositionInput, now: number): OrgPosition {
     grants: grants(input.grants),
     duties: cloneDuties(input.duties),
     isPreset: true,
+    badgeShape: (ORG_PRESET_POSITION_IDS as readonly string[]).indexOf(input.id),
     createdAt: now,
     updatedAt: now,
   };
@@ -207,6 +208,7 @@ function buildDemoMember(spec: {
     positionName: pos ? pos.name : null,
     rank: pos ? pos.rank : null,
     badge: pos ? pos.badge : null,
+    badgeShape: pos ? pos.badgeShape : null,
     departmentId: spec.departmentId,
     departmentName: dept ? dept.name : null,
     reportsTo: spec.reportsTo,

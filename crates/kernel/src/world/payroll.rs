@@ -1,13 +1,19 @@
 //! Salaries: when a managed run is merged, every task of it pays its last executing member once
-//! (`salary:<runId>:<taskId>`), by difficulty tier less reworks, with 20% to the treasury.
+//! (`salary:<runId>:<taskId>`), by difficulty tier less reworks and by the multiplier of the member's
+//! position, with 20% to the treasury.
 //!
 //! - Base tier: the complexity assessment the dispatcher uses (`auto`, never the thinking level
 //!   the user picked), low 1, medium 2, high 3.
 //! - Reworks: the task's attempts with `receipt == "NEEDS_REWORK"` (the member's own check asked
 //!   for it) or `rework == "direct"` (the review sent this task back). A rework caused by a
 //!   prerequisite (`downstream`) and a failed attempt (crash, timeout, stop) do not count.
-//! - Final tier: `max(1, base − reworks)`; gross `100 × final`; `split`: the treasury takes `gross × TREASURY_PERCENT / 100` (20)
-//!   rounded down, the member gets the rest.
+//! - Final tier: `max(1, base − reworks)`; gross `100 × final × multiplier / 100` (`gross_of`); `split`: the treasury takes
+//!   `gross × TREASURY_PERCENT / 100` (20) rounded down, the member gets the rest.
+//! - Multiplier: the one of the position the member holds when the entry is written (`pay_multiplier`,
+//!   50–300%), 100 without a position. The entry keeps it (`pay_multiplier_pct`); a later change of
+//!   the position never touches entries already written. Back pay uses the position held when it
+//!   writes. It is no permission, so it applies whether or not positions are enforced; positions
+//!   change coins, coins never change who works or reviews.
 //! - Each salary records the percent it was paid with (`treasury_pct`); entries written before the
 //!   change keep theirs (10). Back pay uses the percent in force when it writes.
 //!
@@ -34,6 +40,8 @@ use crate::{logging, util};
 pub const BASE_SALARY: i64 = 100;
 /// The treasury's share of every salary, in percent (rounded down).
 pub const TREASURY_PERCENT: i64 = 20;
+/// The multiplier, in percent, of a member without a position.
+pub const NO_MULTIPLIER: i64 = 100;
 /// Characters of the task title kept on the entry.
 const TITLE_CHARS: usize = 120;
 /// Key prefix of the run snapshots in `app_settings` (`runs::run_key`).
@@ -48,15 +56,37 @@ pub struct Amounts {
 }
 
 /// Splits a salary of `gross` coins (never negative): the treasury takes `gross × percent / 100`
-/// rounded down, the member gets the rest.
+/// rounded down, the member gets the rest. Widened, so no `gross` overflows (`percent` is 0..=100;
+/// the ledger's CHECK refuses any other).
 pub fn split(gross: i64, percent: i64) -> Amounts {
-    let treasury = gross * percent / 100;
+    let treasury = (i128::from(gross) * i128::from(percent) / 100) as i64;
     Amounts { gross, member: gross - treasury, treasury }
 }
 
-/// The amounts of a salary of `final_tier` (1..=3).
+/// What a salary of `final_tier` (1..=3) pays in all at `multiplier_pct` (50..=300), rounded down:
+/// 50 to 900 coins. With `BASE_SALARY` 100 nothing is ever rounded away here.
+pub fn gross_of(final_tier: i64, multiplier_pct: i64) -> i64 {
+    BASE_SALARY * final_tier * multiplier_pct / 100
+}
+
+/// The amounts of a salary of `final_tier` (1..=3) without a multiplier.
+#[cfg(test)]
 pub fn amounts(final_tier: i64) -> Amounts {
-    split(BASE_SALARY * final_tier, TREASURY_PERCENT)
+    split(gross_of(final_tier, NO_MULTIPLIER), TREASURY_PERCENT)
+}
+
+/// The pay multiplier of `agent_id` now, in percent: the one of the position it holds (a member
+/// holds at most one), or `NO_MULTIPLIER`. Reads that one column of the organization and nothing
+/// else, `enforced` neither.
+fn pay_multiplier(conn: &Connection, agent_id: &str) -> ApiResult<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT p.pay_multiplier_pct FROM org_members m JOIN org_positions p ON p.id = m.position_id WHERE m.agent_id = ?",
+            [agent_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(NO_MULTIPLIER))
 }
 
 /// `max(1, base − reworks)`: a task that passed review always pays something.
@@ -250,7 +280,8 @@ fn pay_run(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<Payro
         let base = base_tier(task);
         let reworks = rework_count(snapshot, task_id);
         let tier = final_tier(base, reworks);
-        let pay = amounts(tier);
+        let multiplier = pay_multiplier(conn, agent_id)?;
+        let pay = split(gross_of(tier, multiplier), TREASURY_PERCENT);
         let title: String = task["title"].as_str().unwrap_or_default().chars().take(TITLE_CHARS).collect();
         let entry = NewEntry {
             entry_key,
@@ -266,6 +297,7 @@ fn pay_run(conn: &Connection, run_id: &str, snapshot: &Value) -> ApiResult<Payro
                 base_tier: base,
                 rework_count: reworks,
                 final_tier: tier,
+                pay_multiplier_pct: multiplier,
                 treasury_pct: TREASURY_PERCENT,
             },
             created_at: now,
@@ -307,6 +339,13 @@ pub fn back_pay(conn: &Connection, economy_started_at: i64) -> ApiResult<usize> 
 }
 
 #[cfg(test)]
+#[path = "payroll_multiplier_tests.rs"]
+mod multiplier_tests;
+/// For the test in `org/` that goes from an import to the salary.
+#[cfg(test)]
+pub(crate) use tests::{LOW, attempt, merged, save, session, task};
+
+#[cfg(test)]
 mod tests {
     use rusqlite::TransactionBehavior;
 
@@ -318,22 +357,22 @@ mod tests {
     const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     /// Task texts rated low, medium and high by the complexity assessment.
-    const LOW: (&str, &str, usize) = ("改个错字", "把说明里的一个错字改掉", 0);
-    const MEDIUM: (&str, &str, usize) = (
+    pub(crate) const LOW: (&str, &str, usize) = ("改个错字", "把说明里的一个错字改掉", 0);
+    pub(super) const MEDIUM: (&str, &str, usize) = (
         "实现功能模块",
         "请在 src/feature.ts 与 docs/notes.md 中实现完整的功能模块并补充文档，拆分任务后交给成员实现，验证通过后合入。",
         2,
     );
-    const HIGH: (&str, &str, usize) =
+    pub(super) const HIGH: (&str, &str, usize) =
         ("重构缓存层", "重构 the architecture of the cache layer and fix the deadlock in src/a.ts, src/b.ts and src/c.ts", 3);
 
-    fn task(id: &str, (title, spec, files): (&str, &str, usize)) -> Value {
+    pub(crate) fn task(id: &str, (title, spec, files): (&str, &str, usize)) -> Value {
         let targets: Vec<String> = (0..files).map(|i| format!("src/f{i}.ts")).collect();
         json!({ "id": id, "title": title, "executionSpec": spec, "targetFiles": targets, "acceptanceCriteria": ["c1"] })
     }
 
     /// One attempt of `task`; `kind` is how it ended.
-    fn attempt(task: &str, n: usize, agent: &str, kind: &str) -> Value {
+    pub(crate) fn attempt(task: &str, n: usize, agent: &str, kind: &str) -> Value {
         let mut a = json!({ "id": format!("{task}-{n}"), "taskId": task, "threadId": format!("thr_{task}"), "agentId": agent,
                             "exitedAt": 5, "exitCode": 0, "input": A, "dependencies": {} });
         match kind {
@@ -359,7 +398,7 @@ mod tests {
 
     /// A snapshot `delivery::project` calls MERGED: every task's last attempt passed on its
     /// current thread, review passed on the candidate, published at the candidate.
-    fn merged(session: &str, tasks: Vec<Value>, attempts: Vec<Value>) -> Value {
+    pub(crate) fn merged(session: &str, tasks: Vec<Value>, attempts: Vec<Value>) -> Value {
         let threads: serde_json::Map<String, Value> =
             tasks.iter().map(|t| (t["id"].as_str().unwrap().to_string(), json!(format!("thr_{}", t["id"].as_str().unwrap())))).collect();
         json!({
@@ -371,24 +410,24 @@ mod tests {
         })
     }
 
-    fn one_task(text: (&str, &str, usize), kinds: &[&str], agent: &str) -> Value {
+    pub(super) fn one_task(text: (&str, &str, usize), kinds: &[&str], agent: &str) -> Value {
         let attempts = kinds.iter().enumerate().map(|(n, k)| attempt("core", n, agent, k)).collect();
         merged("", vec![task("core", text)], attempts)
     }
 
-    fn session(conn: &Connection) -> String {
+    pub(crate) fn session(conn: &Connection) -> String {
         repo::ensure_default_session(conn, "/w", "claude").unwrap()["id"].as_str().unwrap().to_string()
     }
 
-    fn with_session(mut run: Value, session: &str) -> Value {
+    pub(super) fn with_session(mut run: Value, session: &str) -> Value {
         run["sessionId"] = json!(session);
         run
     }
 
     /// The milestone bonuses these tests meet: the first delivery, and the first of the hardest tier
     /// without a rework (`milestones.rs` has their own tests).
-    const FIRST: i64 = 200;
-    const FIRST_CLEAN: i64 = 300;
+    pub(super) const FIRST: i64 = 200;
+    pub(super) const FIRST_CLEAN: i64 = 300;
 
     /// Salary rows as (key, agent, gross, member, treasury, base, reworks, final).
     #[allow(clippy::type_complexity)]
@@ -403,19 +442,19 @@ mod tests {
     }
 
     /// How many salaries the ledger has.
-    fn count(conn: &Connection) -> i64 {
+    pub(super) fn count(conn: &Connection) -> i64 {
         conn.query_row("SELECT count(*) FROM world_ledger WHERE kind = 'salary'", [], |r| r.get(0)).unwrap()
     }
 
     /// Saves through `runs::save_run`, the way every merging path does. Holds the corrupt-flag
     /// lock so the start-up test cannot flip the flag in between.
-    fn save(conn: &Connection, run_id: &str, run: &Value) -> Value {
+    pub(crate) fn save(conn: &Connection, run_id: &str, run: &Value) -> Value {
         let _flag = super::super::CORRUPT_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         super::super::open_money_for_test();
         runs::save_run(conn, run_id, run).unwrap()
     }
 
-    fn back_pay_now(conn: &mut Connection) -> usize {
+    pub(super) fn back_pay_now(conn: &mut Connection) -> usize {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
         let started = super::super::economy_started_at(&tx).unwrap().unwrap();
         let paid = back_pay(&tx, started).unwrap();
@@ -759,7 +798,7 @@ mod tests {
 
     /// A merged run stored the way `save_run` leaves it, without the payroll having run: the
     /// kernel was killed (or the payroll's savepoint failed) after the snapshot was written.
-    fn store_merged_unpaid(conn: &mut Connection, run_id: &str, run: &Value) {
+    pub(super) fn store_merged_unpaid(conn: &mut Connection, run_id: &str, run: &Value) {
         let tx = conn.transaction().unwrap();
         let mut snapshot = run.clone();
         snapshot["runId"] = json!(run_id);

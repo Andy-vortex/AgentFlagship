@@ -1,7 +1,11 @@
 //! macOS: libproc process table, `waitid` through libc (nix 0.28 has none for Apple targets), the
 //! environment of another process through `KERN_PROCARGS2`, and the current directory through
 //! `PROC_PIDVNODEPATHINFO`. Owned by K1a (design `stage1-process-containment.md` 2.3, 8.2; K1v V6,
-//! V9, V10).
+//! V9, V10). [`Lineage`] keeps track of who descends from a containment's root (CT1).
+
+pub mod lineage;
+
+pub use lineage::Lineage;
 
 use std::ffi::CStr;
 use std::io;
@@ -9,7 +13,8 @@ use std::mem::{size_of, zeroed};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-use crate::common::{Pid, StartTime};
+use crate::common::lineage::answered;
+use crate::common::{Pid, StartTime, Token};
 use crate::posix::{ExitInfo, ProcEntry, ProcTable};
 
 fn raw_pid(pid: Pid) -> io::Result<libc::pid_t> {
@@ -40,31 +45,31 @@ fn all_pids() -> io::Result<Vec<libc::pid_t>> {
     Ok(pids)
 }
 
+/// `proc_pidinfo` into a structure of integers and byte arrays ([`answered`]).
+///
+/// # Safety
+/// All-zero bytes, and whatever the system writes for `flavor`, must be valid values of `T`.
+unsafe fn pid_info<T>(pid: libc::pid_t, flavor: libc::c_int, arg: u64) -> io::Result<T> {
+    // SAFETY: the caller vouches for all-zero bytes.
+    let mut info: T = unsafe { zeroed() };
+    let size = size_of::<T>() as libc::c_int;
+    // SAFETY: the buffer is `info`, writable for exactly `size` bytes, and outlives the call.
+    let call = || unsafe { libc::proc_pidinfo(pid, flavor, arg, (&raw mut info).cast(), size) };
+    answered(size, nix::errno::Errno::clear, call, nix::errno::Errno::last_raw)?;
+    Ok(info)
+}
+
 /// `proc_pidinfo(PROC_PIDTBSDINFO)`: same-user processes only (`EPERM` otherwise, K1v V10).
 fn bsdinfo(pid: libc::pid_t) -> io::Result<libc::proc_bsdinfo> {
-    // SAFETY: an all-zero `proc_bsdinfo` (integers and byte arrays) is a valid value.
-    let mut info: libc::proc_bsdinfo = unsafe { zeroed() };
-    let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    // SAFETY: the buffer is `info`, writable for exactly `size` bytes, and outlives the call.
-    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
-    if got != size {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(info)
+    // SAFETY: `proc_bsdinfo` is integers and byte arrays.
+    unsafe { pid_info(pid, libc::PROC_PIDTBSDINFO, 0) }
 }
 
 /// `proc_pidinfo(PROC_PIDT_SHORTBSDINFO)`: ppid, pgid, uid and status without the start time;
 /// used for processes `bsdinfo` refuses (another user's), which are reported but never signalled.
 fn shortinfo(pid: libc::pid_t) -> io::Result<libc::proc_bsdshortinfo> {
-    // SAFETY: an all-zero `proc_bsdshortinfo` is a valid value.
-    let mut info: libc::proc_bsdshortinfo = unsafe { zeroed() };
-    let size = size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
-    // SAFETY: the buffer is `info`, writable for exactly `size` bytes, and outlives the call.
-    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, (&raw mut info).cast(), size) };
-    if got != size {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(info)
+    // SAFETY: `proc_bsdshortinfo` is integers and byte arrays.
+    unsafe { pid_info(pid, libc::PROC_PIDT_SHORTBSDINFO, 0) }
 }
 
 fn start_of(info: &libc::proc_bsdinfo) -> StartTime {
@@ -95,6 +100,7 @@ pub(crate) fn process_table() -> io::Result<ProcTable> {
                 uid: info.pbi_uid,
                 start: start_of(&info),
                 zombie: info.pbi_status == libc::SZOMB,
+                stopped: info.pbi_status == libc::SSTOP,
             },
             Err(e) if gone(&e) => continue,
             Err(_) => match shortinfo(pid) {
@@ -106,6 +112,7 @@ pub(crate) fn process_table() -> io::Result<ProcTable> {
                     uid: info.pbsi_uid,
                     start: StartTime(0),
                     zombie: info.pbsi_status == libc::SZOMB,
+                    stopped: info.pbsi_status == libc::SSTOP,
                 },
                 Err(e) if gone(&e) => continue,
                 Err(_) => {
@@ -131,10 +138,10 @@ fn argmax() -> io::Result<usize> {
     Ok(value.max(4096) as usize)
 }
 
-/// The strings of `pid` from `KERN_PROCARGS2` (K1v V9): the environment, together with the
-/// arguments and Apple's strings, because an empty `argv[0]` cannot be told apart from padding
-/// ([`crate::common::procargs`]). Callers only look for `NAME=` entries.
-pub(crate) fn environ(pid: Pid) -> io::Result<Vec<Vec<u8>>> {
+/// The token in the environment of `pid` from `KERN_PROCARGS2` (K1v V9). With System Integrity
+/// Protection on, the call succeeds for the system's own programs but leaves the environment out;
+/// that is an error here ([`crate::common::procargs::token_in`]).
+pub(crate) fn token(pid: Pid) -> io::Result<Option<Token>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, raw_pid(pid)?];
     let mut buf = vec![0u8; argmax()?];
     let mut len = buf.len();
@@ -144,7 +151,7 @@ pub(crate) fn environ(pid: Pid) -> io::Result<Vec<Vec<u8>>> {
         return Err(io::Error::last_os_error());
     }
     buf.truncate(len);
-    Ok(crate::common::procargs::procargs_strings(&buf).map(|(_, strings)| strings).unwrap_or_default())
+    crate::common::procargs::token_in(&buf)
 }
 
 /// `pvi_cdir` of `proc_pidinfo(PROC_PIDVNODEPATHINFO)`: the real path (symbolic links resolved,
@@ -214,6 +221,15 @@ mod tests {
         assert_eq!(Some(row.start), start_time(me).unwrap());
         assert!(row.start != StartTime(0));
         assert_eq!(row.uid, nix::unistd::geteuid().as_raw());
+    }
+
+    #[test]
+    fn an_answer_of_another_length_is_no_missing_process() {
+        nix::errno::Errno::set_raw(libc::ESRCH);
+        // Room for more than the system has to say about a process.
+        // SAFETY: any bytes are valid.
+        let long = unsafe { pid_info::<[u8; 1024]>(std::process::id() as libc::pid_t, libc::PROC_PIDTBSDINFO, 0) };
+        assert!(!gone(&long.unwrap_err()));
     }
 
     #[test]

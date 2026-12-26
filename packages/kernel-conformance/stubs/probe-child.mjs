@@ -127,6 +127,14 @@ async function run() {
     } catch { /* best effort */ }
   };
   writeLine();
+  const log = (entry) => {
+    if (!cfg.stubLog) return;
+    try {
+      appendFileSync(cfg.stubLog, JSON.stringify(entry) + '\n');
+    } catch { /* best effort */ }
+  };
+  // Before the metadata, which takes a while: whatever ends the test meanwhile, its cleanup knows this pid.
+  log({ name: cfg.name, event: 'spawning', kind: cfg.kind, pid: process.pid, ppid: process.ppid });
 
   const meta = readSelfMeta();
   const entry = {
@@ -146,11 +154,7 @@ async function run() {
     workerPpid: cfg.workerPpid,
     ...(cfg.intermediatePid ? { intermediatePid: cfg.intermediatePid } : {}),
   };
-  if (cfg.stubLog) {
-    try {
-      appendFileSync(cfg.stubLog, JSON.stringify(entry) + '\n');
-    } catch { /* best effort */ }
-  }
+  log(entry);
 
   const intervalMs = Math.max(20, Number(cfg.writeEveryMs) || 100);
   setInterval(writeLine, intervalMs);

@@ -5,6 +5,7 @@ import test from 'node:test';
 import { bringsOwnSeat, wheeledSpot } from '../../src/office3d/logic/aids.ts';
 import { demoTeam } from '../../src/office3d/logic/demoTeam.ts';
 import { doorSpot, handoffSpot } from '../../src/office3d/logic/handoff.ts';
+import { FACILITY_IDS } from '../../src/office3d/logic/facilities.ts';
 import { visitSpot } from '../../src/office3d/logic/idle.ts';
 import type { Spot } from '../../src/office3d/logic/layout.ts';
 import { memberZoneOf } from '../../src/office3d/logic/members.ts';
@@ -121,6 +122,19 @@ test('a wheelchair at a desk or a table has no chair beneath it: neither the des
   const { taken, spots } = roomForWheels(people, new Set(['p0', 'p4']), plan);
   assert.equal(spots.size, 0, 'they stay at the table');
   assert.equal(chairs.filter(c => isTaken(c, taken)).length, 2);
+});
+
+test('at everything there is to do in the office a wheelchair stops clear of it, of the walls and of the next one', () => {
+  for (const level of LEVELS) {
+    const plan = planOfficeRoom({ level, facilities: new Set(FACILITY_IDS) }, 8);
+    const things = [...plan.facilities.flatMap(f => f.things), ...plan.obstacles, ...plan.fixtures].map(box);
+    // Nobody in a wheelchair is sent to the other three (logic/routine.ts).
+    const stops = plan.facilities.flatMap(f => f.spots).filter(s => !['nap', 'run', 'swing'].includes(s.use)).map(s => ({ use: s.use, floor: wheelchairFloor(wheeledSpot(s.spot)) }));
+    for (const [i, a] of stops.entries()) {
+      for (const t of things) assert.ok(!overlaps(a.floor, t), `L${level} ${a.use}: in what stands at ${t[0].x - plan.origin.x}, ${t[0].z - plan.origin.z}`);
+      for (const b of stops.slice(0, i)) assert.ok(!overlaps(a.floor, b.floor), `L${level}: ${a.use} in ${b.use}`);
+    }
+  }
 });
 
 test('on a walk: off the coffee bar, in the aisle behind a colleague, inside the door', () => {

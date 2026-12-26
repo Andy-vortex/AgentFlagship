@@ -8,7 +8,7 @@ import { wheeledSpot } from '../../src/office3d/logic/aids.ts';
 import { demoTeam } from '../../src/office3d/logic/demoTeam.ts';
 import {
   DOOR_EARLY_MS, HANDOVER_MS, LEAVE_MS, arrivedNow, doorOpenAt, doorSpot, episodeEnd, episodeViews, handoffArrival, handoffSpot, keepWaiting,
-  nextEpisodeChange,
+  nextEpisodeChange, stopArrival, withStops,
   type Episode,
 } from '../../src/office3d/logic/handoff.ts';
 import type { Spot } from '../../src/office3d/logic/layout.ts';
@@ -20,9 +20,10 @@ import { isOnTheWay, onArrival, reportWay } from '../../src/office3d/scene/perso
 import { Traffic, traveller } from '../../src/office3d/scene/traffic.ts';
 
 /** The whole office with one episode from its start, 60 pictures a second, as the hook and Person.tsx play it. */
-function play(level: OfficeLevel, wheeled: string | null, e: Episode, seconds: number, blocked?: (plan: OfficePlan) => Spot) {
+function play(level: OfficeLevel, wheeled: string | null, plain: Episode, seconds: number, blocked?: (plan: OfficePlan) => Spot, facilities: readonly string[] = []) {
   const team = demoTeam(20);
-  const { plan, spots } = createOfficePlanner(memberZoneOf)({ level }, team, new Map());
+  const { plan, spots } = createOfficePlanner(memberZoneOf)({ level, facilities: new Set(facilities) }, team, new Map());
+  const [e] = withStops([plain], [], plan);
   const wheels = new Set(wheeled ? [wheeled] : []);
   const people = team.flatMap(m => (spots.has(m.id) ? [{ id: m.id, spot: spots.get(m.id)! }] : []));
   const room = roomForWheels(people, wheels, plan);
@@ -46,12 +47,15 @@ function play(level: OfficeLevel, wheeled: string | null, e: Episode, seconds: n
   const distance = (to: Spot) => Math.hypot(me.state.pos.x - at(e.id, to).x, me.state.pos.z - at(e.id, to).z);
   let episodes: readonly Episode[] = [e];
   let carried = false;
-  const seen = { handedOver: null as null | { ms: number; off: number }, over: null as null | { ms: number; off: number }, doorOpen: false };
+  const seen = { stopped: [] as number[], picked: null as null | number, handedOver: null as null | { ms: number; off: number }, over: null as null | { ms: number; off: number }, doorOpen: false };
   for (let f = 0; f < seconds * 60; f++) {
     const ms = Math.round((f * 1000) / 60);
-    episodes = keepWaiting(episodes, ms, places, () => !!me.asked || !!me.state.walk);
+    episodes = keepWaiting(episodes, ms, places, () => !!me.asked || !!me.state.walk, plan);
     const view = episodeViews(episodes, ms, places, plan).get(e.id);
     if (carried && !view?.carrying && e.kind === 'handoff') seen.handedOver = { ms, off: distance(handoffSpot(places.get(e.to)!)) };
+    if (!carried && view?.carrying && e.kind === 'handoff' && e.via) seen.picked = distance(e.via);
+    const stop = stopArrival(episodes[0], places, plan);
+    if (stop !== null && !episodes[0].awaited && episodes[0].lates?.length === 1 && !seen.stopped.length) seen.stopped.push(stop, distance((e as { via: Spot }).via));
     carried = !!view?.carrying;
     if (!view) {
       seen.over = { ms, off: distance(e.kind === 'leave' ? doorSpot(plan) : places.get(e.id)!) };
@@ -59,9 +63,9 @@ function play(level: OfficeLevel, wheeled: string | null, e: Episode, seconds: n
     }
     seen.doorOpen = doorOpenAt(episodes, ms, places, plan);
     traffic.aim(me, at(e.id, view.spot), wheels.has(e.id), false);
-    for (const o of all) if (traffic.frame(o, 1 / 60, f / 60).arrived) episodes = arrivedNow(episodes, ms, places, o.id);
+    for (const o of all) if (traffic.frame(o, 1 / 60, f / 60).arrived) episodes = arrivedNow(episodes, ms, places, o.id, plan);
   }
-  return { ...seen, episode: episodes[0], places };
+  return { ...seen, planned: e, plan, episode: episodes[0], places };
 }
 
 const LEAVING: ReadonlyArray<readonly [string, OfficeLevel, string | null, string]> = [
@@ -90,6 +94,26 @@ for (const [from, to, level] of [['gemini', 'codebuddy', 1], ['goose', 'codebudd
     assert.ok(r.over && r.over.ms < 45_000, 'and it comes to an end');
   });
 }
+
+test('a sheet is taken from the printer, and somebody welcomed at the front desk, only once their wheelchair is there', () => {
+  const printed = play(1, 'codebuddy', { kind: 'handoff', id: 'codebuddy', to: 'warp', start: 0 }, 60, undefined, ['facility.print-corner']);
+  assert.ok(printed.planned.kind === 'handoff' && printed.planned.via, 'by way of the printer');
+  assert.ok(printed.picked !== null && printed.picked < 0.07, `the sheet in hand ${printed.picked} from the printer`);
+  assert.ok(printed.handedOver && printed.handedOver.off < 0.07, `handed over ${printed.handedOver?.off} from the colleague`);
+  assert.ok(printed.stopped[0] > stopArrival(printed.planned, printed.places, printed.plan)!, 'later than planned');
+  assert.ok(printed.over, 'and it comes to an end');
+  const welcomed = play(5, 'warp', { kind: 'enter', id: 'warp', start: 0 }, 60, undefined, ['facility.front-desk']);
+  assert.ok(welcomed.planned.kind === 'enter' && welcomed.planned.via, 'by way of the front desk');
+  assert.ok(welcomed.stopped[1] < 0.07, `counted as there ${welcomed.stopped[1]} from the front desk`);
+  assert.ok(welcomed.over);
+  // Held up on the way there: the welcome begins when they are there, not before.
+  const { planned, places, plan } = welcomed;
+  const due = stopArrival(planned, places, plan)!;
+  const waited = keepWaiting([planned], due, places, () => true, plan);
+  assert.ok(episodeEnd(waited[0], places, plan) > episodeEnd(planned, places, plan));
+  const there = arrivedNow(waited, due + 5000, places, 'warp', plan);
+  assert.equal(episodeEnd(there[0], places, plan), episodeEnd(planned, places, plan) + 5000);
+});
 
 test('who is there in time keeps the timetable, and the walk back is not taken for being late', () => {
   const at = (x: number, z: number): Spot => ({ x, z, rotationY: 0, pose: 'sit', kind: 'desk', way: [{ x, z: z + 0.5 }] });
@@ -155,9 +179,9 @@ test('people say when they set off and when they are there; the hook listens and
   assert.match(person, /if \(step\.arrived\) reportWay\(id, false\);/);
   assert.match(person, /runtime\.people\.delete\(id\);\s*runtime\.setMoving\('walk:' \+ id, false\);\s*reportWay\(id, false\);/);
   const hook = read('hooks/useIdleMotion.ts');
-  assert.match(hook, /keepWaiting\(track\.episodes, t, places, isOnTheWay\)\.filter/);
-  assert.match(hook, /keepWaiting\(tr\.episodes, t, tr\.places, isOnTheWay\)/);
-  assert.match(hook, /onArrival\(id => \{[\s\S]{0,120}arrivedNow\(tr\.episodes, t, tr\.places, id\)[\s\S]{0,120}goOn\(t\);/);
+  assert.match(hook, /keepWaiting\(track\.episodes, t, places, isOnTheWay, plan\)\.filter/);
+  assert.match(hook, /keepWaiting\(tr\.episodes, t, tr\.places, isOnTheWay, plan\)/);
+  assert.match(hook, /onArrival\(id => \{[\s\S]{0,120}arrivedNow\(tr\.episodes, t, tr\.places, id, plan\)[\s\S]{0,120}goOn\(t\);/);
   assert.match(hook, /window\.setTimeout\(\(\) => goOn\(clock\.now\(\)\)/);
   assert.match(hook, /const onArrive = \(\) => \{[\s\S]{0,120}if \(isOnTheWay\(e\.id\)\) return;/, 'no wave to somebody who is not there');
 });

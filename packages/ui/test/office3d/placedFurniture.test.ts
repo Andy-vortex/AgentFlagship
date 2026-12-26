@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { CATALOG_COUNTS } from '../catalogCounts.ts';
+import { CATALOG_COUNTS } from '../fixtures/catalogCounts.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';

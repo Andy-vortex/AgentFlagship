@@ -24,6 +24,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{Map, Value, json};
 
+use crate::db::busy::{ATTEMPT_BUSY_TIMEOUT, BUSY_BACKOFF, BusyTimeoutGuard, is_busy};
+#[cfg(test)]
+use crate::db::busy::{DEFAULT_BUSY_TIMEOUT, read_busy_timeout_ms};
 #[cfg(test)]
 use crate::error::ApiError;
 use crate::logging;
@@ -153,59 +156,10 @@ fn serialize(entries: &[Entry]) -> String {
     Value::Array(entries.iter().map(|e| Value::Object(e.0.clone())).collect()).to_string()
 }
 
-/// Pauses between attempts when another connection still holds the write lock after this
-/// connection's busy timeout; the number of attempts is this length + 1.
-const BUSY_BACKOFF: [std::time::Duration; 4] = [
-    std::time::Duration::from_millis(100),
-    std::time::Duration::from_millis(250),
-    std::time::Duration::from_millis(500),
-    std::time::Duration::from_millis(1000),
-];
-
-/// Per-attempt SQLite busy timeout inside a quarantine write so 5 attempts hold the database
-/// thread for at most ~5 s total (matching the connection's default timeout).
-const ATTEMPT_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// Fallback timeout restored if reading the connection's prior `PRAGMA busy_timeout` fails.
-const DEFAULT_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
-fn read_busy_timeout_ms(conn: &Connection) -> rusqlite::Result<u64> {
-    let ms: i64 = conn.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
-    Ok(ms.max(0) as u64)
-}
-
-/// Temporarily caps `conn`'s SQLite busy timeout for one attempt and restores it on drop.
-struct BusyTimeoutGuard<'a> {
-    conn: &'a mut Connection,
-    previous: std::time::Duration,
-}
-
-impl<'a> BusyTimeoutGuard<'a> {
-    fn enter(conn: &'a mut Connection, limit: std::time::Duration) -> rusqlite::Result<Self> {
-        let previous = read_busy_timeout_ms(conn).map(std::time::Duration::from_millis).unwrap_or(DEFAULT_BUSY_TIMEOUT);
-        conn.busy_timeout(limit.min(previous))?;
-        Ok(Self { conn, previous })
-    }
-}
-
-impl Drop for BusyTimeoutGuard<'_> {
-    fn drop(&mut self) {
-        let _ = self.conn.busy_timeout(self.previous);
-    }
-}
-
 enum Attempt<V> {
     Done(V),
     Busy(String),
     Failed(String),
-}
-
-fn is_busy(error: &rusqlite::Error) -> bool {
-    matches!(
-        error,
-        rusqlite::Error::SqliteFailure(err, _)
-            if matches!(err.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-    )
 }
 
 fn read_row_raw(conn: &Connection) -> rusqlite::Result<Option<String>> {

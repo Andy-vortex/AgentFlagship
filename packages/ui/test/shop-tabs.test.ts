@@ -10,13 +10,14 @@ import {
   SHOP_TABS, TABS_WHEN_STOCKED, canStartPurchase, equipRoute, equipSoonText, itemsForTab, itemsInGroup, paidByMember, purchaseFailure, rewardText, shopGroups, shopItemStatus, shownShopTabs, shownTab,
   statusText,
 } from '../src/components/world/shopModel.ts';
-import { APPAREL_COUNTS, CATALOG_COUNTS } from './catalogCounts.ts';
 import { itemIcon } from '../src/components/world/itemIcons.ts';
 import { createHttpWorldAdapter, setWorldAdapter } from '../src/world/api.ts';
 import { createFixtureWorld, FIXTURE_CATALOG } from '../src/world/fixture.ts';
 import { useWorldStore } from '../src/world/store.ts';
+import { CATALOG_COUNTS } from './fixtures/catalogCounts.ts';
 
 const CATALOG = JSON.parse(readFileSync(new URL('./fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const COUNTS = JSON.parse(readFileSync(new URL('./fixtures/shop-counts.json', import.meta.url), 'utf8')) as typeof import('./fixtures/shop-counts.json');
 const own = (id: string, itemId: string, owner: OwnedItem['owner']): OwnedItem => ({ id, itemId, owner, acquiredAt: 1, ledgerId: 1 });
 const member = (agentId: string, over: Partial<WorldMemberProfile> = {}): WorldMemberProfile => (
   { agentId, displayName: null, characterKey: null, tonePreset: 'default', toneText: '', catchphrase: '', equipment: {}, revision: 0, updatedAt: null, known: true, ...over });
@@ -28,12 +29,15 @@ const TEA: WorldCatalogItem = { id: 'facility.tea-room', category: 'facility', n
 const CAT: WorldCatalogItem = { id: 'pet.cat-orange', category: 'pet', name: '橘猫', price: 800, payer: 'treasury', stackable: false, assetKey: 'pet.cat-orange.default' };
 const CROWN: WorldCatalogItem = { id: 'apparel.head.crown-gold', category: 'apparel', name: '金色皇冠', price: 400, payer: 'member', slot: 'head', stackable: false, assetKey: 'head.crown.gold', reward: true };
 const TROPHY: WorldCatalogItem = { id: 'furniture.trophy-100', category: 'furniture', name: '百单奖杯', price: 1500, payer: 'treasury', stackable: false, footprint: { w: 1, d: 1 }, assetKey: 'furniture.trophy-100.default', reward: true };
-const withItems = (...items: WorldCatalogItem[]): WorldCatalog => ({ ...CATALOG, items: [...CATALOG.items, ...items] });
+/** The catalog as far as it goes without gear, facilities and pets. */
+const BARE: WorldCatalog = { ...CATALOG, items: CATALOG.items.filter(i => !['gear', 'facility', 'pet'].includes(i.category)) };
+const withItems = (...items: WorldCatalogItem[]): WorldCatalog => ({ ...BARE, items: [...BARE.items, ...items] });
 
 test('U1: 个人装备、设施、宠物 show only while the catalog lists something in them; the other five always show', () => {
   const ids = (c: WorldCatalog | null, inv: OwnedItem[] = []) => shownShopTabs(c, inv).map(t => t.id);
   assert.deepEqual([...TABS_WHEN_STOCKED].sort(), ['facility', 'gear', 'pet']);
-  assert.deepEqual(ids(CATALOG), ['character', 'apparel', 'furniture', 'decor', 'room'], 'today\'s catalog: the five tabs as before');
+  assert.deepEqual(ids(CATALOG), SHOP_TABS.map(t => t.id), 'today\'s catalog has something for all eight');
+  assert.deepEqual(ids(BARE), ['character', 'apparel', 'furniture', 'decor', 'room'], 'nothing of the three kinds: the five tabs');
   assert.deepEqual(ids(null), ['character', 'apparel', 'furniture', 'decor', 'room'], 'no catalog yet: still the five');
   assert.deepEqual(ids(withItems(CHAIR)), ['character', 'apparel', 'gear', 'furniture', 'decor', 'room']);
   assert.deepEqual(ids(withItems(TEA, CAT)), ['character', 'apparel', 'furniture', 'decor', 'room', 'facility', 'pet']);
@@ -45,7 +49,7 @@ test('U1: 个人装备、设施、宠物 show only while the catalog lists somet
 });
 
 test('U2: a tab asked for that is not shown falls back to 服装; gear is paid by the member like clothes', () => {
-  const five = shownShopTabs(CATALOG);
+  const five = shownShopTabs(BARE);
   assert.equal(shownTab('pet', five), 'apparel');
   assert.equal(shownTab('gear', five), 'apparel');
   assert.equal(shownTab('room', five), 'room');
@@ -146,7 +150,7 @@ test('a milestone reward says how to get it: which milestone, for whom, and how 
   assert.equal(rewardText({ id: 'furniture.from-the-future' }, {}), statusText({ kind: 'reward' }, '金币'));
   // All four, and nothing else, are rewards; no purchase can be started for them.
   const rewards = CATALOG.items.filter(i => i.reward);
-  assert.equal(rewards.length, 4);
+  assert.equal(rewards.length, COUNTS.rewards);
   for (const reward of rewards) {
     assert.match(rewardText(reward, {}), /里程碑「/, reward.id);
     const data = { catalog: CATALOG, members: {}, inventory: [], balances: { treasury: 99_999, members: { a: 99_999 } } };
@@ -156,22 +160,23 @@ test('a milestone reward says how to get it: which milestone, for whom, and how 
 
 test('a long tab can be narrowed: clothes by slot, furniture by zone, decor by place, each group with its count', () => {
   const groups = (tab: 'apparel' | 'furniture' | 'decor' | 'room' | 'character') => shopGroups(itemsForTab(CATALOG, tab)).map(g => `${g.label} ${g.count}`);
-  assert.deepEqual(groups('apparel'), [`上衣 ${APPAREL_COUNTS.top}`, `下装 ${APPAREL_COUNTS.bottom}`, `头饰 ${APPAREL_COUNTS.head}`, `脸部饰品 ${APPAREL_COUNTS.face}`, `工位摆件 ${APPAREL_COUNTS.desk}`, `手持 ${APPAREL_COUNTS.hand}`]);
-  assert.deepEqual(groups('furniture'), ['办公 16', '休息 26', '茶水 12', '摆设 11']);
-  assert.deepEqual(groups('decor'), ['地板 8', '墙面 10', '灯光 6', '窗景 6']);
+  assert.deepEqual(groups('apparel'), COUNTS.groups.apparel);
+  assert.deepEqual(groups('furniture'), COUNTS.groups.furniture);
+  assert.deepEqual(groups('decor'), COUNTS.groups.decor);
   assert.deepEqual([groups('room'), groups('character')], [[], []], 'nothing to choose between');
   const furniture = itemsForTab(CATALOG, 'furniture');
   assert.ok(itemsInGroup(furniture, 'pantry').every(i => i.zone === 'pantry'));
-  assert.equal(itemsInGroup(furniture, 'pantry').length, 12);
+  assert.equal(itemsInGroup(furniture, 'pantry').length, COUNTS.pantry);
   assert.equal(itemsInGroup(furniture, null).length, CATALOG_COUNTS.furniture);
   assert.equal(itemsInGroup(furniture, 'hand').length, CATALOG_COUNTS.furniture, 'a group of another tab hides nothing');
 });
 
-test('the small picture beside an item is its own kind: no clothes, no furniture, no room without one, and a book is no cup', () => {
-  const pictured = CATALOG.items.filter(i => i.category === 'apparel' || i.category === 'furniture' || i.category === 'room');
+test('the small picture beside an item is its own kind: no clothes, no gear, no furniture, no room, no pet without one, and a book is no cup', () => {
+  const pictured = CATALOG.items.filter(i => !['character', 'decor'].includes(i.category));
   assert.deepEqual(pictured.filter(i => !itemIcon(i)).map(i => i.id), []);
   const same = (a: string, b: string) => itemIcon({ id: a }) === itemIcon({ id: b });
   assert.ok(!same('apparel.hand.book-red', 'apparel.hand.mug-coffee') && !same('furniture.floor-lamp', 'furniture.lounge-sofa') && !same('furniture.fridge', 'furniture.coffee-table'));
+  assert.ok(!same('apparel.bottom.pants-denim', 'apparel.top.hoodie-blue'), 'trousers are no T-shirt');
   assert.ok(same('furniture.square-floor-lamp', 'furniture.floor-lamp') && same('furniture.corner-sofa', 'furniture.lounge-sofa'));
   const rooms = CATALOG.items.filter(i => i.category === 'room');
   assert.equal(new Set(rooms.map(itemIcon)).size, 6, 'each room its own');

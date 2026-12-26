@@ -67,11 +67,14 @@ fn platform_divert(argv: &[OsString]) -> Option<i32> {
 static SUBREAPER: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
 
 /// Process-wide setup right after the shim check, before the async runtime or any child exists:
-/// hardens the current process (Windows DACL/privileges; no-op elsewhere), and on Linux makes the
+/// hardens the current process (Windows DACL/privileges; no-op elsewhere), on Windows ties every
+/// child to the life of this process ([`contain::windows::tie_children`]), and on Linux makes the
 /// kernel the fallback child subreaper (design 2.2, skipped in `--mcp-stdio` mode, 8.4 #6).
 /// Logging is not set up yet, so outcomes are kept for `start`.
 pub fn init_process() {
     let _ = contain::harden_current_process(); // outcome kept for contain::hardening_outcome(), to log once logging is up
+    #[cfg(windows)]
+    let _ = contain::windows::tie_children(); // asked again, and logged, in `start`
     #[cfg(target_os = "linux")]
     if !std::env::args_os().skip(1).any(|a| a == "--mcp-stdio") {
         let _ = SUBREAPER.set(contain::linux::set_child_subreaper().map_err(|e| e.to_string()));
@@ -299,6 +302,14 @@ fn log_hardening_outcome() {
 /// subreaper and cgroup reports, and the sweep of adopted children.
 pub async fn start(state: &Shared) {
     log_hardening_outcome();
+    #[cfg(windows)]
+    if let Err(error) = contain::windows::tie_children() {
+        logging::warn(
+            "CONTAIN",
+            "无法把子进程和内核的生命周期绑定，内核在启动子进程的瞬间被强行结束时可能留下残留进程",
+            json!({ "error": error.to_string() }),
+        );
+    }
     #[cfg(target_os = "linux")]
     linux_start(state);
     #[cfg(target_os = "macos")]
@@ -476,6 +487,9 @@ pub(crate) struct Start {
     job: Option<contain::windows::Job>,
     #[cfg(target_os = "linux")]
     key: Option<contain::common::ShimKey>,
+    /// Who was there before the CLI started.
+    #[cfg(target_os = "macos")]
+    lineage: contain::macos::Lineage,
 }
 
 /// Arguments of the test binary that make it run [`tests::shim_entry`] (the kernel binary's
@@ -586,7 +600,7 @@ pub(crate) fn begin(program: OsString, args: Vec<OsString>) -> io::Result<Start>
     #[cfg(target_os = "macos")]
     {
         let _ = (program, args);
-        Ok(Start { token, shim: None })
+        Ok(Start { token, shim: None, lineage: contain::macos::Lineage::before_start() })
     }
 }
 
@@ -635,9 +649,13 @@ impl Start {
                 pid,
                 containment,
                 leader_gone: AtomicBool::new(false),
+                halted: AtomicBool::new(false),
+                #[cfg(unix)]
+                stopped: Mutex::default(),
                 released: AtomicBool::new(false),
                 process,
                 job: Mutex::new(self.job),
+                suspended: Mutex::default(),
             })
         }
         #[cfg(unix)]
@@ -665,6 +683,9 @@ impl Start {
                     pid,
                     containment,
                     leader_gone: AtomicBool::new(false),
+                    halted: AtomicBool::new(false),
+                    #[cfg(unix)]
+                    stopped: Mutex::default(),
                     released: AtomicBool::new(false),
                     leader,
                     not_before,
@@ -674,14 +695,19 @@ impl Start {
             }
             #[cfg(target_os = "macos")]
             {
+                self.lineage.follow(pid);
                 Ok(Contained {
                     token: self.token,
                     pid,
                     containment: Containment::Group,
                     leader_gone: AtomicBool::new(false),
+                    halted: AtomicBool::new(false),
+                    #[cfg(unix)]
+                    stopped: Mutex::default(),
                     released: AtomicBool::new(false),
                     leader,
                     not_before,
+                    lineage: self.lineage,
                 })
             }
         }
@@ -885,6 +911,14 @@ pub(crate) struct Contained {
     process: contain::windows::Process,
     #[cfg(windows)]
     job: Mutex<Option<contain::windows::Job>>,
+    /// Whether a pause stands, or went only halfway.
+    halted: AtomicBool,
+    /// Whom a pause stopped, until all of them were let go.
+    #[cfg(unix)]
+    stopped: Mutex<Vec<contain::common::Identity>>,
+    /// The members a pause stopped, to resume just those.
+    #[cfg(windows)]
+    suspended: Mutex<contain::windows::Suspended>,
     #[cfg(unix)]
     leader: contain::posix::Pinned,
     #[cfg(unix)]
@@ -893,6 +927,9 @@ pub(crate) struct Contained {
     key: Option<contain::common::ShimKey>,
     #[cfg(target_os = "linux")]
     link: Mutex<LinkState>,
+    /// Descent from the leader, for members whose environment macOS withholds or has no token.
+    #[cfg(target_os = "macos")]
+    lineage: contain::macos::Lineage,
 }
 
 /// Sends one request over a shim link channel; `None` when the link thread has exited or the
@@ -932,6 +969,21 @@ impl Contained {
         let exit = self.wait_leader_inner();
         self.leader_gone.store(true, Ordering::SeqCst);
         exit
+    }
+
+    /// Whether the leader has exited, asked of the system and not only of `wait_leader`. Never blocks.
+    pub(crate) fn leader_left(&self) -> bool {
+        if self.leader_gone.load(Ordering::SeqCst) {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            self.process.wait(Duration::ZERO)
+        }
+        #[cfg(unix)]
+        {
+            matches!(self.leader.try_exit(), Ok(Some(_)))
+        }
     }
 
     #[cfg(windows)]
@@ -1077,19 +1129,35 @@ impl Contained {
         }
     }
 
-    /// Sends a stop step, pause or resume to the whole tree. `false` when nothing was signalled:
-    /// always on Windows (the polite step is `\x03` on the terminal, which `pty.rs` writes; the
-    /// forced step is [`Contained::kill_tree`]; there is no pause, platforms.md 16), and for pause
-    /// and resume once the leader has exited (design 5).
+    /// The live processes [`Contained::claim`] finds, and whether the list is complete: on macOS a
+    /// process that cannot be attributed (no token to be seen, descent unknown) makes it incomplete.
+    #[cfg(unix)]
+    fn members(&self) -> io::Result<(Vec<contain::common::Member>, bool)> {
+        #[cfg(target_os = "macos")]
+        return contain::posix::members_with(&self.claim(), &self.lineage);
+        #[cfg(not(target_os = "macos"))]
+        contain::posix::members(&self.claim())
+    }
+
+    /// Ends every one of [`Contained::members`], children before their parents.
+    #[cfg(unix)]
+    fn kill_members(&self) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        return contain::posix::kill_members_with(&self.claim(), &self.lineage);
+        #[cfg(not(target_os = "macos"))]
+        contain::posix::kill_members(&self.claim())
+    }
+
+    /// Sends a stop step to the whole tree. `false` when nothing was signalled: always on Windows
+    /// (the polite step is `\x03` on the terminal, which `pty.rs` writes; the forced step is
+    /// [`Contained::kill_tree`]).
     pub(crate) fn signal(&self, signal: TreeSignal) -> bool {
         if self.released.load(Ordering::SeqCst) {
             return false;
         }
-        if matches!(signal, TreeSignal::Pause | TreeSignal::Resume) && self.leader_gone.load(Ordering::SeqCst) {
-            return false;
-        }
         #[cfg(windows)]
         {
+            let _ = signal;
             false
         }
         #[cfg(unix)]
@@ -1136,12 +1204,13 @@ impl Contained {
             #[cfg(not(target_os = "linux"))]
             let through_shim = false;
             if !through_shim {
+                // A stopped tree: whoever stands in a group of its own before the leader, whose end would let it go on.
+                if self.halted.load(Ordering::SeqCst) {
+                    let _ = self.kill_members();
+                }
                 let _ = self.leader.signal_group(contain::posix::Signal::Kill);
             }
-            if let Ok((members, _)) = contain::posix::members(&self.claim()) {
-                let ids: Vec<_> = members.iter().map(|m| m.id).collect();
-                contain::posix::signal_all(&ids, contain::posix::Signal::Kill);
-            }
+            let _ = self.kill_members();
         }
     }
 
@@ -1195,7 +1264,7 @@ impl Contained {
                     }
                 }
             }
-            match contain::posix::members(&self.claim()) {
+            match self.members() {
                 Ok((members, whole)) => {
                     complete &= whole;
                     for member in members {
@@ -1280,6 +1349,8 @@ impl Contained {
         }
         #[cfg(unix)]
         let outcome = apply_reap_outcome(outcome, self.reap_leader());
+        #[cfg(target_os = "macos")]
+        self.lineage.stop();
         attempt_ended(&self.token);
         outcome
     }
@@ -1370,6 +1441,10 @@ pub(crate) fn link_loop(
     }
     link.close();
 }
+
+#[path = "containment_halt.rs"]
+mod halt;
+pub(crate) use halt::{Halt, Partly};
 
 #[cfg(test)]
 #[path = "containment_tests.rs"]

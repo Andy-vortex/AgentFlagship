@@ -13,7 +13,7 @@ const STANDS_ON = 0.02;
 const MOST_ERROR = 1e-8;
 
 /** Which colour each corner has, as the cell of a colour table simplify.ts reads from `uv` (up to 32 colours). */
-function colourCells(color: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): THREE.BufferAttribute {
+export function colourCells(color: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): THREE.BufferAttribute {
   const known = new Map<string, number>();
   const uv = new Float32Array(color.count * 2);
   for (let i = 0; i < color.count; i++) {

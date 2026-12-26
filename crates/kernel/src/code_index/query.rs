@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use super::store::{self, SymbolRec};
+use super::store::{self, SymbolRec, View};
 use super::{compact, split_lines, ulen, uprefix};
 use crate::error::ApiResult;
 use crate::server::Shared;
@@ -41,7 +41,7 @@ fn is_entry_file(lower: &str) -> bool {
 pub async fn repo_map(state: &Shared, root: &str, opts: MapOptions) -> ApiResult<Value> {
     super::ensure_fresh(state, root).await?;
     let ws = root.to_string();
-    let (text, shown, stats) = state.db.call(move |conn| build_map(conn, &ws, &opts)).await?;
+    let (text, shown, stats) = state.db.call(move |conn| build_map(&View::open(conn, &ws)?, &opts)).await?;
     Ok(json!({"workspacePath": root, "map": text, "shownFiles": shown,
         "stats": {"fileCount": stats["fileCount"], "symbolCount": stats["symbolCount"], "edgeCount": stats["edgeCount"], "lastIndexedAt": stats["lastIndexedAt"]}}))
 }
@@ -65,13 +65,13 @@ pub async fn context_block(state: &Shared, root: &str, opts: MapOptions) -> Stri
     format!("[代码库结构骨架图 (Repo Map · {}/{count} 文件)]\n{text}", map["shownFiles"])
 }
 
-fn build_map(conn: &rusqlite::Connection, ws: &str, opts: &MapOptions) -> ApiResult<(String, usize, Value)> {
-    let stats = store::stats(conn, ws)?;
-    let files = store::list_files(conn, ws)?;
+fn build_map(view: &View, opts: &MapOptions) -> ApiResult<(String, usize, Value)> {
+    let stats = store::stats(view)?;
+    let files = store::list_files(view)?;
     if files.is_empty() {
         return Ok((String::new(), 0, stats));
     }
-    let degrees = store::in_degrees(conn, ws)?;
+    let degrees = store::in_degrees(view)?;
     let max_chars = clamp_floor(opts.max_chars, 800.0, 20_000.0) as usize;
     let max_files = clamp_floor(opts.max_files, 5.0, 120.0) as usize;
     let focus = opts.focus_dir.as_deref().unwrap_or_default().replace('\\', "/");
@@ -121,7 +121,7 @@ fn build_map(conn: &rusqlite::Connection, ws: &str, opts: &MapOptions) -> ApiRes
     ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| crate::util::locale_order(&a.2.rel_path, &b.2.rel_path)));
     ranked.truncate(max_files);
     let rels: Vec<String> = ranked.iter().map(|r| r.2.rel_path.clone()).collect();
-    let symbols = store::symbols_by_files(conn, ws, &rels)?;
+    let symbols = store::symbols_by_files(view, &rels)?;
     let header = format!(
         "工作区代码骨架 (共 {} 文件 / {} 符号{})",
         stats["fileCount"],
@@ -173,7 +173,8 @@ pub async fn find_symbol(
 ) -> ApiResult<Value> {
     super::ensure_fresh(state, root).await?;
     let ws = root.to_string();
-    let found = state.db.call(move |conn| store::search(conn, &ws, &query, kind.as_deref(), prefix.as_deref(), limit)).await?;
+    let found =
+        state.db.call(move |conn| store::search(&View::open(conn, &ws)?, &query, kind.as_deref(), prefix.as_deref(), limit)).await?;
     let symbols: Vec<Value> = found
         .iter()
         .map(|s| {
@@ -274,7 +275,7 @@ pub async fn symbol_body(state: &Shared, root: &str, opts: BodyOptions) -> ApiRe
     if let Some(name) = &symbol {
         super::ensure_fresh(state, root).await?;
         let (ws, r, n) = (root.to_string(), rel.clone(), name.clone());
-        match state.db.call(move |conn| store::find_in_file(conn, &ws, &r, &n)).await? {
+        match state.db.call(move |conn| store::find_in_file(&View::open(conn, &ws)?, &r, &n)).await? {
             Some(found) => {
                 start = (found.sym.start_line - context).max(1);
                 end = total.min(found.sym.end_line + context);
@@ -358,7 +359,8 @@ pub async fn references(state: &Shared, root: &str, symbol: &str, limit: f64) ->
     let (definitions, edges, files) = state
         .db
         .call(move |conn| {
-            let defs: Vec<SymbolRec> = store::search(conn, &ws, &n, None, None, 15.0)?
+            let view = View::open(conn, &ws)?;
+            let defs: Vec<SymbolRec> = store::search(&view, &n, None, None, 15.0)?
                 .into_iter()
                 .filter(|s| s.sym.name == n || s.sym.qualified_name == n || s.sym.qualified_name.ends_with(&format!(".{n}")))
                 .collect();
@@ -368,8 +370,8 @@ pub async fn references(state: &Shared, root: &str, symbol: &str, limit: f64) ->
                     def_files.push(d.rel_path.clone());
                 }
             }
-            let edges = store::edges_for_references(conn, &ws, &def_files, &n)?;
-            Ok((defs, edges, store::list_files(conn, &ws)?))
+            let edges = store::edges_for_references(&view, &def_files, &n)?;
+            Ok((defs, edges, store::list_files(&view)?))
         })
         .await?;
     let def_lines: HashSet<(String, i64)> = definitions.iter().map(|d| (d.rel_path.clone(), d.sym.start_line)).collect();

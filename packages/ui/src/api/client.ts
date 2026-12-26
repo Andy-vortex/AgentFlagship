@@ -1,5 +1,6 @@
 import { kernelFetch } from './session';
 import { kernelHttpError, kernelTransportError } from './errors';
+import type { LocalFolderApi } from '../localFolder/api.ts';
 import type {
   AgentInfo, PluginCatalog, PluginChange,
   ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
@@ -16,11 +17,14 @@ import type {
   ImportLocalRelayRequest,
   ImportSkillRequest,
   InterveneThreadRequest,
+  InterveneThreadResponse,
+  LocalFolderInspection,
   LocalRelaySnapshot,
   ModelRoutingPolicy,
   Office3DDiyConfig,
   PlanApproveRequest,
   PlanCancelRequest,
+  PlanCardShown,
   PlanReviseRequest,
   ProjectMemory,
   ProviderConfig,
@@ -40,10 +44,12 @@ import type {
   TestProviderResult,
   UpdateModelRoutingPolicyRequest,
   UpdateSessionRequest,
+  UndoWriteBackRequest,
   UploadAttachmentResponse,
   UpsertMemoryRequest,
   UpsertProviderRequest,
   UpsertSkillRequest,
+  WriteBack,
 } from '@agent-office/shared';
 import type {
   DecideWorkspaceCommandsRequest,
@@ -79,7 +85,7 @@ export interface TokenEfficiencySummaryDto {
 }
 
 /** 统一 REST 请求封装：处理 JSON 解析与服务端错误抛出 */
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(url: string, init?: RequestInit, anyKernel = false): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!(init?.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -90,7 +96,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     res = await kernelFetch(url, {
       ...init,
       headers,
-    });
+    }, anyKernel);
   } catch (err) {
     // Offline kernel, timeout, cancellation: a KernelError whose message is already Chinese (api/errors.ts).
     throw kernelTransportError(err);
@@ -163,6 +169,18 @@ export const apiClient = {
     return requestJson<TeamPreview>('/api/sessions/'+encodeURIComponent(sessionId)+'/plan/'+encodeURIComponent(planId)+'/teams',
       {method:'POST',body:JSON.stringify(value)});
   },
+  /** Folders that are not Git repositories (LOCAL_PROJECT_ROUTES in packages/shared/src/local-projects.ts). */
+  localProjects: {
+    inspect: path => requestJson('/api/local-projects/inspect', { method: 'POST', body: JSON.stringify({ path }) }),
+    list: () => requestJson('/api/local-projects'),
+    create: request => requestJson('/api/local-projects', { method: 'POST', body: JSON.stringify(request) }),
+    detail: id => requestJson('/api/local-projects/' + encodeURIComponent(id)),
+    update: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(request) }),
+    remove: id => requestJson('/api/local-projects/' + encodeURIComponent(id), { method: 'DELETE' }),
+    answer: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/answer', { method: 'POST', body: JSON.stringify(request) }),
+    cancel: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
+    refresh: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/refresh', { method: 'POST' }),
+  } satisfies LocalFolderApi as LocalFolderApi,
   workbench(action?: WorkbenchAction) {
     return requestJson<Workbench>('/api/workbench', action ? { method: 'PATCH', body: JSON.stringify(action) } : {});
   },
@@ -171,7 +189,7 @@ export const apiClient = {
   },
   saveDraft(id: string, patch: { text: string; revision: number; attachmentIds: string[] }) {
     return requestJson<{ revision: number }>('/api/sessions/' + encodeURIComponent(id) + '/draft',
-      { method: 'PUT', body: JSON.stringify(patch), keepalive: patch.text.length < 12000 });
+      { method: 'PUT', body: JSON.stringify(patch), keepalive: patch.text.length < 12000 }, true);
   },
   /** 获取启动初始化全量数据（历史会话、活跃会话、智能体、CLI 商店、Skill、Provider、记忆） */
   bootstrap(): Promise<BootstrapPayload> {
@@ -250,6 +268,13 @@ export const apiClient = {
       {cache:'no-store',signal});
   },
 
+  /** What a plan that waits for the user has to tell beside the plan, and the digest an approval brings back. `chosen`: the members chosen on the card. */
+  planCard(sessionId: string, planId: string, messageId: string, signal?: AbortSignal, chosen?: object): Promise<PlanCardShown> {
+    const query = new URLSearchParams({ messageId, ...(chosen ? { chosen: JSON.stringify(chosen) } : {}) });
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/plan/${encodeURIComponent(planId)}/card?${query}`,
+      { cache: 'no-store', signal });
+  },
+
   projectInsights(sessionId: string, signal: AbortSignal): Promise<ProjectInsights> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/project-insights`, { cache: 'no-store', signal });
   },
@@ -258,6 +283,13 @@ export const apiClient = {
     return requestJson('/api/deliveries/pending', { cache: 'no-store' });
   },
 
+  undoWriteBack(sessionId: string, runId: string, body: UndoWriteBackRequest): Promise<{ok:true;duplicate:boolean;writeBack:WriteBack}> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/deliveries/${encodeURIComponent(runId)}/undo`, { method: 'POST', body: JSON.stringify(body) });
+  },
+  /** What the kernel knows about this folder: a Git project, or a registered local folder project. Writes nothing. */
+  inspectLocalFolder(path: string, signal?: AbortSignal): Promise<LocalFolderInspection> {
+    return requestJson('/api/local-projects/inspect', { method: 'POST', body: JSON.stringify({ path }), signal });
+  },
   checkDelivery({sessionId,runId,revision,candidate}: DeliveryReceipt): Promise<{ok:true;duplicate:boolean}> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/deliveries/${encodeURIComponent(runId)}/check`, {
       method: 'POST', body: JSON.stringify({revision,candidate}),
@@ -342,15 +374,15 @@ export const apiClient = {
   stopAll(sessionId: string): Promise<unknown> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/stop-all`, {
       method: 'POST',
-    });
+    }, true);
   },
 
   /** 对单个子任务线程执行人工干预（暂停/恢复/纠偏插话/中止/重试） */
-  interveneThread(threadId: string, payload: InterveneThreadRequest): Promise<unknown> {
+  interveneThread(threadId: string, payload: InterveneThreadRequest): Promise<InterveneThreadResponse> {
     return requestJson(`/api/threads/${encodeURIComponent(threadId)}/intervene`, {
       method: 'POST',
       body: JSON.stringify(payload),
-    });
+    }, payload.action === 'abort' || payload.action === 'pause');
   },
 
   /** 获取 Skill 技能库列表 */

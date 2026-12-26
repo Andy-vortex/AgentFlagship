@@ -26,8 +26,13 @@
 //! [`CONFIRM_QUICK`]; while members remain, kill and list again every
 //! [`contain::common::EXIT_CONFIRM_RETRY`]. The state is published as [`Confirmation`].
 //!
-//! Stopping: pause first undone, the polite step (POSIX `SIGTERM` to the tree; Windows `\x03` on
-//! the terminal), `grace`, then the forced step for the whole tree until the leader exits.
+//! Pausing stops every process of the tree from running until it is resumed ([`Contained::pause`]);
+//! what it cannot stop is an answer ([`Halted::Failed`]), never a success. The time limit counts how
+//! long the tree ran ([`Pauses`]).
+//!
+//! Stopping: the polite step (POSIX `SIGTERM` to the tree; Windows `\x03` on the terminal), `grace`,
+//! then the forced step for the whole tree until the leader exits. A paused tree gets the forced step
+//! at once: it does not run again, not even to say goodbye.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -43,8 +48,9 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde_json::json;
 use tokio::sync::{oneshot, watch};
 
-use crate::containment::{self, Check, Contained, LeaderExit};
+use crate::containment::{self, Check, Contained, Halt, LeaderExit, Partly};
 use crate::logging;
+use crate::numbers::Numbers;
 use crate::process::output::{Tail, Utf8Stream};
 use crate::process::resolve::Launch;
 use crate::process::{self, Env, KILL_GRACE, env::EnvPatch};
@@ -231,7 +237,113 @@ impl std::fmt::Display for PtyError {
     }
 }
 
+/// What became of a line typed for a member ([`PtyManager::type_line`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typed {
+    /// The member's process ran before and after the write. It has the line; whether it read or followed
+    /// it, nobody here can know.
+    HandedOver,
+    /// Written, but the process has exited since: it may have read the line first, or not.
+    LeftMeanwhile,
+    /// The process had exited, or was being stopped. Nothing was written.
+    Ended,
+    /// It was no longer wanted when its turn came. Nothing was written.
+    TooLate,
+    /// The process runs, but its input is closed or the write failed.
+    InputClosed,
+    /// There is no such terminal.
+    NoTerminal,
+    /// Another run than the one that is meant is at work. Nothing was written.
+    OtherRun,
+}
+
+/// What became of [`PtyManager::pause`] or [`PtyManager::resume`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Halted {
+    Done,
+    /// It was so before.
+    Already,
+    /// The process had exited, or is being stopped.
+    Ended,
+    /// There is no such terminal.
+    NoTerminal,
+    /// Not done, and why: a tree that could not be paused goes on running, all of it, and one that could not be
+    /// resumed is as it was.
+    Failed(String),
+    /// Some of it stand and the others run ([`Halt::Partly`]).
+    Partly(Partly),
+}
+
+/// One run of a member: the process behind its terminal at one time. A member that is tried again, or whose task is
+/// given back or taken up by a kernel that was started anew, has another one.
+#[derive(Clone)]
+pub struct Run {
+    /// Names this run and no other one, of whatever kernel.
+    pub name: String,
+    /// Held while a line is typed for it.
+    pub numbers: Arc<tokio::sync::Mutex<Numbers>>,
+}
+
+/// Whom a line is meant for.
+#[derive(Clone, Debug)]
+pub enum Meant {
+    /// Whoever is at work when its turn comes.
+    Whoever,
+    /// The run of this name; `None`: the sender saw nobody at work, and nobody gets it.
+    Run(Option<String>),
+}
+
+/// When the tree was paused, for its time limit and for whoever looks at it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Pauses {
+    /// It is paused, since then.
+    since: Option<(tokio::time::Instant, i64)>,
+    /// How long the pauses before that one were, all together.
+    before: Duration,
+}
+
+impl Pauses {
+    /// How much of the pauses lay before `started`.
+    fn until(&self, started: tokio::time::Instant) -> Duration {
+        self.before + self.since.map_or(Duration::ZERO, |(since, _)| started.saturating_duration_since(since))
+    }
+
+    /// Those from `earlier` on only.
+    fn after(self, earlier: Duration) -> Pauses {
+        Pauses { before: self.before.saturating_sub(earlier), ..self }
+    }
+
+    /// How long it has run since `started`.
+    fn ran(&self, started: tokio::time::Instant, now: tokio::time::Instant) -> Duration {
+        self.since.map_or(now, |(since, _)| since).saturating_duration_since(started).saturating_sub(self.before)
+    }
+}
+
+/// Returns once the tree has run for `limit` since `started` (now); that moment moves on by every pause from then on,
+/// and does not come during one.
+async fn has_run(limit: Duration, started: tokio::time::Instant, mut pauses: watch::Receiver<Pauses>) {
+    let earlier = pauses.borrow().until(started);
+    loop {
+        let so_far = pauses.borrow_and_update().after(earlier);
+        if so_far.ran(started, tokio::time::Instant::now()) >= limit {
+            return;
+        }
+        let end = started.checked_add(limit).and_then(|end| end.checked_add(so_far.before));
+        let limit_comes = async {
+            match end.filter(|_| so_far.since.is_none()) {
+                Some(end) => tokio::time::sleep_until(end).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = limit_comes => {}
+            Ok(()) = pauses.changed() => {}
+        }
+    }
+}
+
 struct Terminal {
+    run: Run,
     session_id: String,
     pid: Option<u32>,
     contained: Arc<Contained>,
@@ -241,7 +353,11 @@ struct Terminal {
     /// The output reader has ended.
     output_ended: AtomicBool,
     input_closed_logged: AtomicBool,
-    paused: AtomicBool,
+    /// Held while the tree is paused or resumed, so that the two never overlap.
+    pausing: Mutex<()>,
+    pauses: watch::Sender<Pauses>,
+    /// Only a part of it stands: then it is not paused, and what it runs counts for its limit. Set with `pausing` held.
+    partly: Mutex<Option<Partly>>,
     scrollback: Mutex<Tail>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     leader: watch::Receiver<Option<Arc<PtyExit>>>,
@@ -250,6 +366,18 @@ struct Terminal {
     confirmation_tx: watch::Sender<Confirmation>,
     abandon: watch::Sender<bool>,
     done: watch::Receiver<Option<Arc<PtyExit>>>,
+}
+
+impl Terminal {
+    /// Whether the CLI has exited, also when the exit was not announced yet.
+    fn leader_left(&self) -> bool {
+        self.leader.borrow().is_some() || self.done.borrow().is_some() || self.contained.leader_left()
+    }
+
+    /// Whether the CLI has exited or is being stopped.
+    fn is_over(&self) -> bool {
+        self.leader_left() || lock(&self.stop).is_none()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,6 +402,10 @@ pub(crate) struct TestHooks {
     pub check: Option<CheckHook>,
     /// When true, skips forced kills inside `stop_terminal`.
     pub skip_kill: Option<Arc<AtomicBool>>,
+    /// Runs in `type_line` between the write and the second look at the process.
+    pub after_typing: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Asked before a pause (`true`) or resume: why it fails.
+    pub halt: Option<Arc<dyn Fn(bool) -> Option<Halt> + Send + Sync>>,
 }
 
 #[cfg(test)]
@@ -495,6 +627,7 @@ impl PtyManager {
         let (confirm_sender, confirmation) = watch::channel(Confirmation::Running);
         let (abandon, abandon_receiver) = watch::channel(false);
         let terminal = Arc::new(Terminal {
+            run: Run { name: crate::util::hex(&crate::util::random_bytes::<16>()), numbers: Arc::default() },
             session_id: spec.session_id.clone(),
             pid,
             contained: contained.clone(),
@@ -502,7 +635,9 @@ impl PtyManager {
             writer: Mutex::new(writer),
             output_ended: AtomicBool::new(false),
             input_closed_logged: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
+            pausing: Mutex::default(),
+            pauses: watch::channel(Pauses::default()).0,
+            partly: Mutex::default(),
             scrollback: Mutex::new(Tail::new(SCROLLBACK_CHARS)),
             stop: Mutex::new(Some(stop_sender)),
             leader,
@@ -579,12 +714,7 @@ impl PtyManager {
         tokio::spawn(async move {
             let mut leader_exited = leader_exited;
             let mut abandon = abandon_receiver;
-            let deadline = async {
-                match limit {
-                    Some(limit) => tokio::time::sleep(limit).await,
-                    None => std::future::pending().await,
-                }
-            };
+            let deadline = has_run(limit.unwrap_or(Duration::MAX), tokio::time::Instant::now(), terminal.pauses.subscribe());
             let (leader, stopped, timed_out) = tokio::select! {
                 exit = &mut leader_exited => (Some(exit.unwrap_or_default()), false, false),
                 _ = stop_receiver => (stop_terminal(&terminal, &mut leader_exited, grace, timing, &hooks, &confirm_sender, &mut abandon).await, true, false),
@@ -607,7 +737,7 @@ impl PtyManager {
                 blocking(move || contained.release()).await.unwrap_or_else(|| containment::ReleaseOutcome::unconfirmed(None))
             };
             let abandoned = finalize_confirmation(abandoned, &survivors, release, &confirm_sender);
-            lock(&terminal.writer).take();
+            close_input(&terminal);
             // The tree is gone and released, so nothing writes any more: close the terminal, then
             // let the reader drain what is left. ConPTY keeps its output open until the
             // pseudoconsole is closed and flushes the rest then, so on Windows the reader (and
@@ -651,11 +781,58 @@ impl PtyManager {
     /// first failure is logged (pty-manager.ts).
     pub fn write(&self, id: &str, data: &str) -> bool {
         let Some(terminal) = self.get(id) else { return false };
-        if terminal.done.borrow().is_some() {
-            return false;
+        write_line(&terminal, id, data, &|| true).unwrap_or(false)
+    }
+
+    /// Types one line for the member and says what became of it. Unlike [`PtyManager::write`] it does not
+    /// take a terminal for a reader: the terminal outlives its process (the exit confirmation of design 3.2)
+    /// and still takes what is written into it then. May block while the process reads nothing.
+    /// `wanted` is asked once nobody else is writing, right before the first byte. Also says which run is
+    /// there. Whether it is the one that is `meant` is asked of the very terminal that is written into.
+    pub fn type_line_for(&self, id: &str, meant: &Meant, line: &str, wanted: &dyn Fn() -> bool) -> (Typed, Option<String>) {
+        let Some(terminal) = self.get(id) else { return (Typed::NoTerminal, None) };
+        let typed = match meant {
+            Meant::Run(name) if name.as_ref() != Some(&terminal.run.name) => {
+                if terminal.is_over() {
+                    Typed::Ended
+                } else {
+                    Typed::OtherRun
+                }
+            }
+            _ => self.type_into(&terminal, id, line, wanted),
+        };
+        (typed, Some(terminal.run.name.clone()))
+    }
+
+    #[cfg(test)]
+    pub fn type_line_if(&self, id: &str, line: &str, wanted: &dyn Fn() -> bool) -> Typed {
+        self.type_line_for(id, &Meant::Whoever, line, wanted).0
+    }
+
+    /// The run behind terminal `id`, also one that is over and not released yet.
+    pub fn run_of(&self, id: &str) -> Option<Run> {
+        self.get(id).map(|terminal| terminal.run.clone())
+    }
+
+    /// The name of the run behind terminal `id`, unless it is gone or being stopped.
+    pub fn run_at_work(&self, id: &str) -> Option<String> {
+        self.get(id).filter(|terminal| !terminal.is_over()).map(|terminal| terminal.run.name.clone())
+    }
+
+    fn type_into(&self, terminal: &Terminal, id: &str, line: &str, wanted: &dyn Fn() -> bool) -> Typed {
+        if terminal.is_over() {
+            return Typed::Ended;
         }
-        let data = if cfg!(windows) { enter_keys(data) } else { std::borrow::Cow::Borrowed(data) };
-        write_raw(&terminal, Some(id), data.as_bytes())
+        match write_line(terminal, id, &format!("{line}\n"), wanted) {
+            None => return Typed::TooLate,
+            Some(true) => {}
+            Some(false) => return if terminal.is_over() { Typed::Ended } else { Typed::InputClosed },
+        }
+        #[cfg(test)]
+        if let Some(hook) = &self.hooks.after_typing {
+            hook();
+        }
+        if terminal.is_over() { Typed::LeftMeanwhile } else { Typed::HandedOver }
     }
 
     /// Changes the terminal size; sizes of 0 are ignored (`false`).
@@ -667,21 +844,91 @@ impl PtyManager {
         lock(&terminal.master).as_ref().is_some_and(|m| m.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).is_ok())
     }
 
-    /// POSIX: `SIGSTOP` to the terminal's tree, only while its leader has not exited (design 5).
-    /// Windows has no equivalent (platforms.md 16).
-    pub fn pause(&self, id: &str) -> bool {
-        let Some(terminal) = self.get(id) else { return false };
-        let paused = terminal.contained.signal(TreeSignal::Pause);
-        if paused {
-            terminal.paused.store(true, Ordering::SeqCst);
-        }
-        paused
+    /// Stops the terminal's whole tree from running (platforms.md 16), only while its leader has not
+    /// exited (design 5) and nobody is stopping it. Blocks until it is done.
+    pub fn pause(&self, id: &str) -> Halted {
+        self.halt(id, true)
     }
 
-    pub fn resume(&self, id: &str) -> bool {
-        let Some(terminal) = self.get(id) else { return false };
-        terminal.paused.store(false, Ordering::SeqCst);
-        terminal.contained.signal(TreeSignal::Resume)
+    /// Undoes [`PtyManager::pause`].
+    pub fn resume(&self, id: &str) -> Halted {
+        self.halt(id, false)
+    }
+
+    fn halt(&self, id: &str, pause: bool) -> Halted {
+        let Some(terminal) = self.get(id) else { return Halted::NoTerminal };
+        let _one_at_a_time = lock(&terminal.pausing);
+        if terminal.leader_left() || lock(&terminal.stop).is_none() {
+            return Halted::Ended;
+        }
+        let pauses = *terminal.pauses.borrow();
+        if pauses.since.is_some() == pause && lock(&terminal.partly).is_none() {
+            return Halted::Already;
+        }
+        // From when all of it stands until it is let go: what a process runs meanwhile counts for its limit.
+        let let_go = tokio::time::Instant::now();
+        let not_stopped = || lock(&terminal.stop).is_some();
+        let really = || if pause { terminal.contained.pause(&not_stopped) } else { terminal.contained.resume() };
+        #[cfg(test)]
+        let became = self.hooks.halt.as_ref().and_then(|hook| hook(pause)).unwrap_or_else(really);
+        #[cfg(not(test))]
+        let became = really();
+        let running = || Pauses {
+            since: None,
+            before: pauses.before + pauses.since.map_or(Duration::ZERO, |(since, _)| let_go.duration_since(since)),
+        };
+        let warn = |what: &str, why: &str| logging::warn("PTY", what, json!({ "id": id, "error": why }));
+        if let Halt::Partly(partly) = &became {
+            // Before anything else: whoever stops it meanwhile must not ask it to go first (`stop_terminal`).
+            terminal.pauses.send_replace(running());
+            *lock(&terminal.partly) = Some(partly.clone());
+        }
+        match became {
+            Halt::Done => {
+                *lock(&terminal.partly) = None;
+                terminal.pauses.send_replace(if pause {
+                    Pauses { since: Some((tokio::time::Instant::now(), crate::util::now_ms())), ..pauses }
+                } else {
+                    running()
+                });
+                Halted::Done
+            }
+            Halt::LeaderGone => Halted::Ended,
+            // Somebody stops it, which is more than a pause.
+            Halt::Failed(_) | Halt::Partly(_) if !not_stopped() => Halted::Ended,
+            Halt::Failed(why) => {
+                // Nobody was let go. Of one that stands in part that is still so, and still what is said.
+                if !pause && let Some(partly) = lock(&terminal.partly).clone() {
+                    return Halted::Partly(partly);
+                }
+                *lock(&terminal.partly) = None;
+                warn(if pause { "终端没有暂停成" } else { "终端没有恢复成" }, &why);
+                Halted::Failed(why)
+            }
+            Halt::Partly(partly) => {
+                warn("终端只有一部分停着", &partly.why);
+                Halted::Partly(partly)
+            }
+        }
+    }
+
+    /// Who of the terminal's tree still stands while the others run, if it was paused or resumed in part.
+    pub fn partly_paused(&self, id: &str) -> Option<Partly> {
+        let terminal = self.get(id)?;
+        let partly = lock(&terminal.partly).clone();
+        partly.filter(|_| !terminal.leader_left())
+    }
+
+    /// Whether the terminal's process is there and paused.
+    pub fn is_paused(&self, id: &str) -> bool {
+        self.paused_at(id).is_some()
+    }
+
+    /// Since when (epoch ms) it is paused, if it is.
+    pub fn paused_at(&self, id: &str) -> Option<i64> {
+        let terminal = self.get(id)?;
+        let since = terminal.pauses.borrow().since;
+        since.filter(|_| !terminal.leader_left()).map(|(_, at)| at)
     }
 
     pub fn session_of(&self, id: &str) -> Option<String> {
@@ -725,6 +972,44 @@ impl PtyManager {
         lock(&self.terminals)
             .values()
             .all(|t| matches!(*t.confirmation.borrow(), Confirmation::Unconfirmed { .. } | Confirmation::Abandoned { .. }))
+    }
+
+    /// Whether the process of terminal `id` has exited (a terminal already gone counts).
+    #[cfg(test)]
+    pub(crate) fn leader_left_for_test(&self, id: &str) -> bool {
+        self.get(id).is_none_or(|t| t.leader_left())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_paused_for_test(&self, id: &str) {
+        let since = Some((tokio::time::Instant::now(), crate::util::now_ms()));
+        self.get(id).expect("a terminal").pauses.send_modify(|p| p.since = since);
+    }
+
+    /// Takes the way into the process away, and gives it back.
+    #[cfg(test)]
+    pub(crate) fn take_input_for_test(&self, id: &str) -> Option<Box<dyn Write + Send>> {
+        lock(&self.get(id).expect("a terminal").writer).take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn give_input_for_test(&self, id: &str, input: Option<Box<dyn Write + Send>>) {
+        *lock(&self.get(id).expect("a terminal").writer) = input;
+    }
+
+    /// Keeps every write to the process waiting until the sender is used or dropped.
+    #[cfg(test)]
+    pub(crate) fn hold_input_for_test(&self, id: &str) -> std::sync::mpsc::Sender<()> {
+        let terminal = self.get(id).expect("a terminal");
+        let (release, held) = std::sync::mpsc::channel();
+        let (taken, is_taken) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _writer = lock(&terminal.writer);
+            let _ = taken.send(());
+            let _ = held.recv();
+        });
+        is_taken.recv().expect("the input is held");
+        release
     }
 
     /// Overrides a terminal's confirmation state (for shutdown/containment unit tests).
@@ -775,9 +1060,45 @@ impl PtyManager {
     }
 }
 
+/// Closes the input once the tree is gone. A write that nobody took keeps it until the terminal itself is closed, which
+/// must not wait for that.
+fn close_input(terminal: &Arc<Terminal>) {
+    if let Ok(mut writer) = terminal.writer.try_lock() {
+        writer.take();
+        return;
+    }
+    let terminal = terminal.clone();
+    let _ = std::thread::Builder::new().name("af-pty-input".into()).spawn(move || drop(lock(&terminal.writer).take()));
+}
+
+/// Writes unless somebody else is writing: `false` then, at once.
+fn write_now(terminal: &Terminal, bytes: &[u8]) -> bool {
+    match terminal.writer.try_lock() {
+        Ok(writer) => write_to(terminal, writer, None, bytes),
+        Err(std::sync::TryLockError::Poisoned(writer)) => write_to(terminal, writer.into_inner(), None, bytes),
+        Err(std::sync::TryLockError::WouldBlock) => false,
+    }
+}
+
+/// Typed input for a terminal that has not finished. `None` as in [`write_raw_if`].
+fn write_line(terminal: &Terminal, id: &str, data: &str, wanted: &dyn Fn() -> bool) -> Option<bool> {
+    if terminal.done.borrow().is_some() {
+        return Some(false);
+    }
+    let data = if cfg!(windows) { enter_keys(data) } else { std::borrow::Cow::Borrowed(data) };
+    write_raw_if(terminal, Some(id), data.as_bytes(), wanted)
+}
+
+/// `None`: `wanted` said no when it was this write's turn.
+fn write_raw_if(terminal: &Terminal, id: Option<&str>, bytes: &[u8], wanted: &dyn Fn() -> bool) -> Option<bool> {
+    let writer = lock(&terminal.writer);
+    wanted().then(|| write_to(terminal, writer, id, bytes))
+}
+
+type Input<'a> = std::sync::MutexGuard<'a, Option<Box<dyn Write + Send>>>;
+
 /// Writes bytes to the terminal's input; the first failure closes the input and is logged.
-fn write_raw(terminal: &Terminal, id: Option<&str>, bytes: &[u8]) -> bool {
-    let mut writer = lock(&terminal.writer);
+fn write_to(terminal: &Terminal, mut writer: Input<'_>, id: Option<&str>, bytes: &[u8]) -> bool {
     let Some(pipe) = writer.as_mut() else { return false };
     if let Err(error) = pipe.write_all(bytes).and_then(|_| pipe.flush()) {
         *writer = None;
@@ -819,6 +1140,11 @@ impl Watched {
         }
     }
 
+    /// Returns once the tree has run for `limit` from now on, pauses not counted.
+    pub async fn has_run(&self, limit: Duration) {
+        has_run(limit, tokio::time::Instant::now(), self.0.pauses.subscribe()).await;
+    }
+
     /// The confirmation state, to follow (design 3.2, 4.2 `exitConfirmation`).
     pub fn confirmation(&self) -> watch::Receiver<Confirmation> {
         self.0.confirmation.clone()
@@ -847,11 +1173,11 @@ async fn wait_done(terminal: &Terminal) -> Arc<PtyExit> {
     }
 }
 
-/// Stop (design 3.3): undo a pause, the polite step, `grace`, then the forced step for the whole
+/// Stop (design 3.3): the polite step and `grace` unless it is paused, then the forced step for the whole
 /// tree every [`contain::common::EXIT_CONFIRM_RETRY`] until the leader exits. `None` when the leader did
 /// not exit within [`contain::common::EXIT_CONFIRM_LIMIT`] or the stop was abandoned.
 async fn stop_terminal(
-    terminal: &Terminal,
+    terminal: &Arc<Terminal>,
     leader: &mut oneshot::Receiver<LeaderExit>,
     grace: Duration,
     timing: ConfirmTiming,
@@ -860,18 +1186,27 @@ async fn stop_terminal(
     abandon: &mut watch::Receiver<bool>,
 ) -> Option<LeaderExit> {
     let contained = terminal.contained.clone();
-    if terminal.paused.load(Ordering::SeqCst) {
-        signal(&contained, TreeSignal::Resume).await;
-    }
-    if !*abandon.borrow() {
-        if cfg!(windows) {
-            write_raw(terminal, None, b"\x03");
+    // Also when the time limit stops it: from here on nobody can pause it any more.
+    lock(&terminal.stop).take();
+    let this = terminal.clone();
+    // A pause that is under way decides it.
+    let paused = blocking(move || {
+        let _one_at_a_time = lock(&this.pausing);
+        // Also in part: the end of one that runs would let go one that stands.
+        this.pauses.borrow().since.is_some() || lock(&this.partly).is_some()
+    });
+    // One that does not take what is typed cannot be asked to leave there either: nobody waits for that.
+    let asked = paused.await != Some(true)
+        && !*abandon.borrow()
+        && if cfg!(windows) {
+            let this = terminal.clone();
+            tokio::time::timeout(grace, blocking(move || write_now(&this, b"\x03"))).await == Ok(Some(true))
         } else {
             signal(&contained, TreeSignal::Polite).await;
-        }
-        if let Ok(exit) = tokio::time::timeout(grace, &mut *leader).await {
-            return Some(exit.unwrap_or_default());
-        }
+            true
+        };
+    if asked && let Ok(exit) = tokio::time::timeout(grace, &mut *leader).await {
+        return Some(exit.unwrap_or_default());
     }
     let started = Instant::now();
     let mut since_ms = None;

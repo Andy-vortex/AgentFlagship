@@ -2,9 +2,9 @@
 // (components/org) and the 3D office (office3d/logic/positions.ts). Never optimistic: a change shows as
 // saved only after the local service answered.
 import { create } from 'zustand';
-import type { OrgDiagnostic, OrgPreset, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
+import type { OrgCheckResponse, OrgDiagnostic, OrgPayDifference, OrgPayRow, OrgPreset, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
 import type { KernelError } from '../api/errors.ts';
-import { getOrgAdapter, type OrgApiError } from './api.ts';
+import { getOrgAdapter, type OrgApiError, type OrgResult } from './api.ts';
 
 /** idle: never asked. unavailable: no organization routes (see api.ts). error: the first load failed. */
 export type OrgStatus = 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
@@ -15,6 +15,8 @@ export type OrgSaveOutcome =
   | { ok: false; reason: 'conflict' }
   /** Enforcing was refused: these findings are not acknowledged. */
   | { ok: false; reason: 'notReady'; diagnostics: OrgDiagnostic[] }
+  /** A saved salary multiplier would have changed without the user's yes; the store holds the newest. */
+  | { ok: false; reason: 'payNotConfirmed'; differences: OrgPayDifference[] }
   | { ok: false; reason: 'unavailable' }
   /** `path`: the refused field of the request, when the kernel named one. */
   | { ok: false; reason: 'failed'; error: KernelError; path?: string };
@@ -30,6 +32,10 @@ export interface OrgStoreState {
   load(): Promise<void>;
   loadPresets(): Promise<void>;
   save(request: PutOrgRequest): Promise<OrgSaveOutcome>;
+  /** What importing the file would change. Nothing here or in the kernel changes. */
+  check(file: string): Promise<OrgResult<OrgCheckResponse>>;
+  /** Imports the checked file over the revision the check answered with; only the rows in `acceptPay` may change their salary multiplier. */
+  importFile(revision: number, file: string, acceptPay: OrgPayRow[]): Promise<OrgSaveOutcome>;
   /** A snapshot from anywhere (answer or ORG_UPDATED): kept unless it is older than the one held. */
   receive(org: OrgSnapshot): void;
   reset(): void;
@@ -45,6 +51,31 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
     if (error.kind === 'unavailable') return unavailable();
     // A failed refresh keeps what is on screen; only a failed first load is an error page.
     set((s) => ({ error: error.error, status: s.org ? 'ready' : 'error' }));
+  };
+  /** The answer to a write: a success becomes the snapshot, a conflict loads the newest. */
+  const stored = async (result: OrgResult<OrgSnapshot>): Promise<OrgSaveOutcome> => {
+    if (result.ok) {
+      get().receive(result.value);
+      return { ok: true, org: result.value };
+    }
+    const error = result.error;
+    if (error.kind === 'unavailable') {
+      unavailable();
+      return { ok: false, reason: 'unavailable' };
+    }
+    if (error.code === 'REVISION_CONFLICT') {
+      await get().load();
+      return { ok: false, reason: 'conflict' };
+    }
+    if (error.code === 'ORG_NOT_READY') {
+      if (!error.diagnostics) await get().load();
+      return { ok: false, reason: 'notReady', diagnostics: error.diagnostics ?? get().org?.diagnostics ?? [] };
+    }
+    if (error.code === 'ORG_PAY_NOT_CONFIRMED') {
+      await get().load();
+      return { ok: false, reason: 'payNotConfirmed', differences: error.payDifferences ?? [] };
+    }
+    return { ok: false, reason: 'failed', error: error.error, ...(error.path ? { path: error.path } : {}) };
   };
   return {
     ...initial,
@@ -66,27 +97,9 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
       if (result.ok) set({ presets: result.value.presets });
     },
 
-    async save(request) {
-      const result = await getOrgAdapter().putOrg(request);
-      if (result.ok) {
-        get().receive(result.value);
-        return { ok: true, org: result.value };
-      }
-      const error = result.error;
-      if (error.kind === 'unavailable') {
-        unavailable();
-        return { ok: false, reason: 'unavailable' };
-      }
-      if (error.code === 'REVISION_CONFLICT') {
-        await get().load();
-        return { ok: false, reason: 'conflict' };
-      }
-      if (error.code === 'ORG_NOT_READY') {
-        if (!error.diagnostics) await get().load();
-        return { ok: false, reason: 'notReady', diagnostics: error.diagnostics ?? get().org?.diagnostics ?? [] };
-      }
-      return { ok: false, reason: 'failed', error: error.error, ...(error.path ? { path: error.path } : {}) };
-    },
+    save: async (request) => stored(await getOrgAdapter().putOrg(request)),
+    check: (file) => getOrgAdapter().checkOrg(file),
+    importFile: async (revision, file, acceptPay) => stored(await getOrgAdapter().importOrg({ revision, file, acceptPay })),
 
     receive(org) {
       const held = get().org;

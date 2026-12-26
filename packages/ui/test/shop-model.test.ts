@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { OwnedItem, WorldCatalog, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
-import { CATALOG_COUNTS } from './catalogCounts.ts';
+import { CATALOG_COUNTS } from './fixtures/catalogCounts.ts';
 import {
   CATALOG_OUTDATED_TEXT, SHOP_TABS, balanceAfterText, canStartPurchase, catalogOutdated, confirmText, itemsForTab, missingRequirements, ownedCountForItem, ownedCountText, payerFor, payerKindText,
   shopItemStatus, shopMembers, statusText, type ShopItemStatus,

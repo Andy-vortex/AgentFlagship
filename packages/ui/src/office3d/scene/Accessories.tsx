@@ -5,6 +5,7 @@ import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useMemberAid, useMemberLook } from '../hooks/useMemberProfile';
 import type { Detail } from '../logic/detail.ts';
+import { chestOf } from './chestBadge';
 import { EMPTY_GEOMETRY, dressMounted, giveAid, holdInHand, holdOrnament, type HeldItem, type WornAid } from './dress';
 import { useDetail } from './DetailDriver';
 import { useSceneRuntime } from './sceneContext';
@@ -18,10 +19,21 @@ export function Accessories({ id, model, root, onHold, onAid }: {
 }) {
   const look = useMemberLook(id);
   const aid = useMemberAid(id);
-  const { models } = useSceneRuntime();
+  const runtime = useSceneRuntime();
+  const { models } = runtime;
   const detail = useDetail(id);
   const invalidate = useThree(s => s.invalidate);
   const { top, bottom, head, face, hand } = look;
+  // First, while the body is still whole: where a position badge hangs.
+  useLayoutEffect(() => {
+    const chest = chestOf(root);
+    if (!chest) return;
+    runtime.chests.set(id, chest);
+    invalidate();
+    return () => {
+      if (runtime.chests.get(id) === chest) runtime.chests.delete(id);
+    };
+  }, [root, id, runtime, invalidate]);
   // Before the next frame: a character drawn once as it came would leave its full geometry on the graphics card.
   useLayoutEffect(() => dressMounted(root, model, { top, bottom, head, face }, detail, models, invalidate), [root, model, top, bottom, head, face, detail, models, invalidate]);
   useLayoutEffect(() => {

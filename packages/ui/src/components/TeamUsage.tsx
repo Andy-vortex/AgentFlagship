@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { RefreshCw } from 'lucide-react';
 import type { AgentInfo, AgentModelQuota, ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { isAgentBusy } from '../utils/shownStatus';
 import {
   formatResetCountdown,
   formatShortModelName,
@@ -26,7 +27,6 @@ interface UsageItem {
   isBusy: boolean;
 }
 
-const BUSY_AGENT = new Set(['RUNNING', 'REWORKING', 'PLANNING', 'AWAITING_PLAN_APPROVAL']);
 const BUSY_THREAD = new Set(['DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
 
 /** 团队人数与用量：名单标题旁的一句「几人可用」，点开看每个人用了多少、用的哪个模型。 */
@@ -51,7 +51,7 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
         agent,
         activeThread,
         latestThread,
-        isBusy: BUSY_AGENT.has(agent.status) || Boolean(activeThread),
+        isBusy: isAgentBusy(agent, own),
         quota: resolveAgentQuota({ agent, thread: activeThread ?? latestThread, providers, customAgents, threads, ptyBuffers }),
       };
     });

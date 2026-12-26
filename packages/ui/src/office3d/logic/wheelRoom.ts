@@ -54,11 +54,11 @@ function sofaFloor(plan: OfficePlan): Bounds {
   return { minX: x - length / 2, maxX: x + length / 2, minZ: z - 0.21, maxZ: z + 0.16 };
 }
 
-/** What stands on the floor of a room, without stools (they give way) and chairs. */
+/** What stands on the floor of a room, without stools (they give way) and chairs; what others lie or step on in a facility too. */
 export function furnitureFloor(plan: OfficePlan): Bounds[] {
   const flat = new Set(['nameplate', 'roomBoard', 'tv', 'chair']);
   return [
-    ...plan.obstacles, ...plan.fixtures.filter(f => !flat.has(f.what)), sofaFloor(plan),
+    ...plan.obstacles, ...plan.facilities.flatMap(f => f.things.filter(t => !t.solid)), ...plan.fixtures.filter(f => !flat.has(f.what)), sofaFloor(plan),
     ...plan.plants.map(p => ({ minX: p.x - 0.1, maxX: p.x + 0.1, minZ: p.z - 0.1, maxZ: p.z + 0.1 })),
   ];
 }

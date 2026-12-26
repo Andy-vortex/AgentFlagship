@@ -15,6 +15,7 @@ import {
   moodOfKind,
   offerBubbles,
   persistentMoods,
+  sleepingLabel,
   salaryFacts,
   sayOverride,
   type BubbleOffer,
@@ -221,6 +222,7 @@ test('moods: one icon per mood; status moods reuse the status icons and draw no 
     failed: { icon: 'TriangleAlert', chip: false, label: '出错' },
     tea: { icon: 'Coffee', chip: true, label: '喝水' },
     lunch: { icon: 'Moon', chip: true, label: '午休' },
+    asleep: { icon: 'Moon', chip: true, label: '睡着了' },
     celebrate: { icon: 'PartyPopper', chip: true, label: '庆祝' },
     hello: { icon: 'Hand', chip: true, label: '打招呼' },
     handoff: { icon: 'FolderOpen', chip: true, label: '交接' },
@@ -258,10 +260,11 @@ test('moods: one icon per mood; status moods reuse the status icons and draw no 
     member('rev', 'working', { phase: 'reviewing' }),
   ];
   // Outside lunch: only planning.
-  assert.deepEqual(persistentMoods(members, 600, []), [{ memberId: 'lead', mood: 'planning' }]);
-  // Inside lunch: planning first, then lunch by id, capped at MAX_CHIPS, skipping anyone with an active bubble.
+  assert.deepEqual(persistentMoods(members, 600, [], new Set(), new Set()), [{ memberId: 'lead', mood: 'planning' }]);
+  // Inside lunch: planning first, then those asleep by id, capped at MAX_CHIPS, skipping anyone with an active bubble.
   const active = [{ key: 'r1#1', memberId: 'r1', kind: 'lunch' as const, text: '午休中', mood: 'lunch' as const, until: 4000 }];
-  const chips = persistentMoods(members, LUNCH.from, active);
+  const asleep = new Set(members.map(m => m.id));
+  const chips = persistentMoods(members, LUNCH.from, active, new Set(), asleep);
   assert.equal(chips.length, MAX_CHIPS);
   assert.deepEqual(chips, [
     { memberId: 'lead', mood: 'planning' },
@@ -271,6 +274,15 @@ test('moods: one icon per mood; status moods reuse the status icons and draw no 
     { memberId: 'r5', mood: 'lunch' },
     { memberId: 'r6', mood: 'lunch' },
   ]);
+});
+
+test('Zz: only over somebody who is asleep in the picture, at lunch as well as at night; it says which', () => {
+  const members = [member('a', 'resting'), member('b', 'resting'), member('w', 'working', { taskTitle: '做活' })];
+  const none: ReadonlySet<string> = new Set();
+  assert.deepEqual(persistentMoods(members, LUNCH.from, [], none, none), [], 'resting at noon, wide awake');
+  assert.deepEqual(persistentMoods(members, LUNCH.from, [], none, new Set(['b', 'w'])), [{ memberId: 'b', mood: 'lunch' }]);
+  assert.deepEqual(persistentMoods(members, 23 * 60, [], none, new Set(['a'])), [{ memberId: 'a', mood: 'asleep' }]);
+  assert.deepEqual(['lunch', 'asleep', 'planning'].map(m => sleepingLabel(m as MoodKey)), ['午休中', '睡着了', null]);
 });
 
 test('lunch: once per member per lunch window, never on opening the view', () => {

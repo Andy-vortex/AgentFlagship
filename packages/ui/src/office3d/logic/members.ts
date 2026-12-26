@@ -3,11 +3,18 @@
 // so a person is never shown doing something that is not happening.
 import type { AgentInfo, PlanStatus, ThreadNode } from '@agent-office/shared';
 import type { DeskAction } from '../../utils/deskSignals.ts';
+import { stateNamed, stateOf, stateOfAgent, type HaltShape, type MemberState } from '../../utils/shownStatus.ts';
 import { leaderAwaitsTeam } from '../../utils/teamVoice.ts';
 import type { ZoneId } from './officePlan.ts';
 
+/** At a task that does not simply go on: paused, or only a part of it. */
+export type Halt = 'paused' | 'partly';
+
+const HALT_OF_SHAPE: Readonly<Record<HaltShape, Halt>> = { pause: 'paused', partly: 'partly' };
+export const isHalted = (activity: Activity): activity is Halt => activity === 'paused' || activity === 'partly';
+
 /** What a person is doing. `offline` = the kernel connection is down, so the state is an old snapshot. */
-export type Activity = 'working' | 'waitingUser' | 'waitingColleague' | 'resting' | 'absent' | 'offline';
+export type Activity = 'working' | Halt | 'waitingUser' | 'waitingColleague' | 'resting' | 'absent' | 'offline';
 
 /**
  * A finer step inside an activity, only where existing data says so. Layout, lists and tests keep
@@ -55,6 +62,8 @@ export interface OfficeMember {
   activity: Activity;
   /** Finer step of `activity`, see {@link Phase}; absent when the data says nothing finer. */
   phase?: Phase;
+  /** `partly` only: the kernel could not see which processes stand, so it is not said for certain. */
+  unseen?: true;
   /** Short line the person "says" under the name tag; null when there is no trustworthy text. */
   line: string | null;
   /** One sentence for the card. */
@@ -77,7 +86,6 @@ export interface OfficeMember {
   planning?: true;
 }
 
-const WORKING: ReadonlySet<ThreadNode['status']> = new Set(['DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
 const ACTIVE: ReadonlySet<ThreadNode['status']> = new Set(['PENDING', 'DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
 
 const PHASE_OF_THREAD: Partial<Record<ThreadNode['status'], Phase>> = { REVIEWING: 'reviewing', REWORKING: 'reworking' };
@@ -88,7 +96,7 @@ const STATUS_WORD: Partial<Record<ThreadNode['status'], string>> = {
 
 /** Labels shown on the card chip and in the plain list; one word each. */
 export const ACTIVITY_LABEL: Record<Activity, string> = {
-  working: '在做', waitingUser: '等你', waitingColleague: '等同事', resting: '歇着', absent: '不在', offline: '离线',
+  working: '在做', paused: stateNamed('PAUSED').list, partly: stateNamed('PARTLY').list, waitingUser: '等你', waitingColleague: '等同事', resting: '歇着', absent: '不在', offline: '离线',
 };
 
 /** Label of a phase; replaces the activity label wherever a member's state is named. */
@@ -100,10 +108,10 @@ export const PHASE_LABEL: Record<Phase, string> = {
 export type StatusKey = Activity | Phase;
 
 /** Icon of a state, named after what it shows; the DOM maps it to a drawn icon. Never the only signal. */
-export type StatusIcon = 'keyboard' | 'hourglass' | 'ellipsis' | 'coffee' | 'door' | 'unplugged' | 'search' | 'repeat' | 'alert';
+export type StatusIcon = 'keyboard' | 'hourglass' | 'ellipsis' | 'coffee' | 'door' | 'unplugged' | 'search' | 'repeat' | 'alert' | HaltShape;
 
 export const STATUS_ICON: Record<StatusKey, StatusIcon> = {
-  working: 'keyboard', waitingUser: 'hourglass', waitingColleague: 'ellipsis', resting: 'coffee', absent: 'door',
+  working: 'keyboard', paused: 'pause', partly: 'partly', waitingUser: 'hourglass', waitingColleague: 'ellipsis', resting: 'coffee', absent: 'door',
   offline: 'unplugged', reviewing: 'search', reworking: 'repeat', failed: 'alert',
 };
 
@@ -117,12 +125,12 @@ export interface MemberStatus {
 }
 
 /** The single source of the words and icon for a member's state; every view calls this. */
-export function memberStatus(m: Pick<OfficeMember, 'activity' | 'phase'>): MemberStatus {
+export function memberStatus(m: Pick<OfficeMember, 'activity' | 'phase' | 'unseen'>): MemberStatus {
   const key: StatusKey = m.phase ?? m.activity;
   return {
     key,
     icon: STATUS_ICON[key],
-    label: m.phase ? PHASE_LABEL[m.phase] : ACTIVITY_LABEL[m.activity],
+    label: m.phase ? PHASE_LABEL[m.phase] : m.unseen ? stateNamed('MAYBE_PARTLY').list : ACTIVITY_LABEL[m.activity],
     wait: m.activity === 'waitingUser',
   };
 }
@@ -166,7 +174,7 @@ export function screenToneFor(m: Pick<OfficeMember, 'activity' | 'phase'>): Scre
   if (m.phase === 'reviewing') return 'blue';
   if (m.phase === 'reworking') return 'amber';
   if (m.activity === 'working') return 'brand';
-  if (m.activity === 'waitingUser' || m.activity === 'waitingColleague') return 'dim';
+  if (isHalted(m.activity) || m.activity === 'waitingUser' || m.activity === 'waitingColleague') return 'dim';
   return 'off'; // resting, offline, absent
 }
 
@@ -177,13 +185,15 @@ function trimmed(text: string | undefined | null): string | null {
   return t ? t : null;
 }
 
-/** Picks the thread that best describes a member right now: needs the user > working > queued > newest. */
+/** Picks the thread that best describes a member right now: needs the user > stands in part > working > paused > queued > newest. */
 function primaryThread(own: ThreadNode[], signals: DeskSignalsLike): ThreadNode | undefined {
   const rank = (t: ThreadNode) => {
     if (signals.byThread.get(t.id)?.action) return 0;
-    if (WORKING.has(t.status)) return 1;
-    if (t.status === 'PENDING') return 2;
-    return 3;
+    const { shape, atWork } = stateOf(t);
+    if (shape) return shape === 'partly' ? 1 : 3;
+    if (atWork) return 2;
+    if (t.status === 'PENDING') return 4;
+    return 5;
   };
   return [...own].sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))[0];
 }
@@ -192,6 +202,14 @@ function userActionLine(action: DeskAction): string {
   if (action.type === 'approval') return '方案等你确认';
   if (action.type === 'thread') return `${action.label}，等你看看`;
   return `${action.label}，等你处理`;
+}
+
+/** How somebody is shown whose task is halted, or null when it is not. */
+function haltedAt(state: MemberState | null, title: string): Pick<OfficeMember, 'activity' | 'unseen' | 'line' | 'doing' | 'detail' | 'taskTitle'> | null {
+  if (!state?.shape) return null;
+  const taskTitle = trimmed(title);
+  return { activity: HALT_OF_SHAPE[state.shape], ...(state.kind === 'MAYBE_PARTLY' ? { unseen: true as const } : {}), line: state.remedy ?? taskTitle, doing: `${quote(title)}${state.stuck}，${state.remedy ? `${state.remedy}让它全部继续` : '恢复后接着做'}`,
+    detail: null, ...(taskTitle ? { taskTitle } : {}) };
 }
 
 /**
@@ -254,7 +272,12 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
         doing: `方案写好了，等你确认：${quote(approval.detail)}`, detail: null, threadId: thread?.id, action: approval });
       continue;
     }
-    if (thread && WORKING.has(thread.status)) {
+    const halted = thread && haltedAt(stateOf(thread), thread.title);
+    if (halted) {
+      members.push({ ...base, ...halted, threadId: thread.id });
+      continue;
+    }
+    if (thread && stateOf(thread).atWork) {
       const phase = PHASE_OF_THREAD[thread.status];
       const taskTitle = trimmed(thread.title);
       members.push({ ...base, activity: 'working', ...(phase ? { phase } : {}), line: taskTitle,
@@ -271,6 +294,11 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
     if (!thread && agent?.status === 'RUNNING' && trimmed(agent.currentTaskTitle)) {
       // Runtime overlay from the kernel for work outside the threads in view.
       const title = trimmed(agent.currentTaskTitle)!;
+      const away = haltedAt(stateOfAgent(agent), title);
+      if (away) {
+        members.push({ ...base, ...away });
+        continue;
+      }
       members.push({ ...base, activity: 'working', line: title, doing: `正在做${quote(title)}`, detail: null, taskTitle: title });
       continue;
     }
@@ -312,7 +340,7 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
  * The line shown next to the state word, without repeating it: null when the line is only that word, and the
  * word cut off when the line starts or ends with it (「做完了，歇着」 beside 歇着 is 「做完了」).
  */
-export function lineBesideStatus(m: Pick<OfficeMember, 'activity' | 'phase' | 'line'>): string | null {
+export function lineBesideStatus(m: Pick<OfficeMember, 'activity' | 'phase' | 'unseen' | 'line'>): string | null {
   const line = trimmed(m.line);
   if (!line) return null;
   const word = memberStatus(m).label;

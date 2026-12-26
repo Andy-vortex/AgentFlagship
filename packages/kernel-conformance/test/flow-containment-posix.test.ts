@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
 import {
+  approveAsShown,
   assertDescendantDead,
   flowDiagnostics,
   identityOf,
@@ -83,10 +84,7 @@ describe('process containment (POSIX: P1, P2, P3, E1)', { skip: skipSuite }, () 
     kernel.setScript({ plan: { tasks: [task(id, `src/${id}.ts`)] }, workers: worker });
     const card = await requestPlan(kernel, events, sessionId);
     const planId = card.message.planPayload.planId;
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', {
-      params: { id: sessionId },
-      body: { planId, messageId: card.message.id },
-    });
+    const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id });
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     return { runId: 'run_' + planId };
   }
@@ -186,7 +184,7 @@ describe('process containment (POSIX: P1, P2, P3, E1)', { skip: skipSuite }, () 
       const card = await requestPlan(k, ev, sid);
       const planId = card.message.planPayload.planId;
       assert.equal(
-        (await k.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid }, body: { planId, messageId: card.message.id } })).status,
+        (await approveAsShown(k, sid, { planId, messageId: card.message.id })).status,
         200,
       );
 

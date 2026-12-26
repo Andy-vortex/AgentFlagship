@@ -14,6 +14,7 @@ export * from './team.js';
 export * from './plugins.js';
 export * from './consent.js';
 export * from './world.js';
+export * from './world-season.js';
 export * from './org.js';
 export * from './schedule.js';
 export * from './local-projects.js';

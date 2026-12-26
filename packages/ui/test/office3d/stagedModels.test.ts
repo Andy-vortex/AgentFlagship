@@ -15,10 +15,6 @@ const ORIGIN = 'http://127.0.0.1:3001';
 
 const EXPECTED_STAGED_FURNITURE = [
   '/models/furniture/chairDesk.glb',
-  '/models/furniture/pillow.glb',
-  '/models/furniture/pillowBlue.glb',
-  '/models/furniture/pillowLong.glb',
-  '/models/furniture/pillowBlueLong.glb',
   '/models/furniture/chairModernFrameCushion.glb',
   '/models/furniture/deskCorner.glb',
 ] as const;
@@ -67,13 +63,13 @@ const manifest = assets.readManifest() as { files: ManifestFileEntry[] };
 const actualAssets = assets.readAssetFacts();
 const readGlbJson = (assets as unknown as { glbJson(buf: Buffer): GlbJsonLike | null }).glbJson;
 
-test('S1: staged model lists match the 7 furniture, no character is staged any more (all 8 are in use, block U13), the 1 accessory is in use, with no overlap and all allow-listed', () => {
+test('S1: staged model lists match the 3 furniture, no character is staged any more (all 8 are in use, block U13), the 1 accessory is in use, with no overlap and all allow-listed', () => {
   const stagedFurniture = Object.values(STAGED_FURNITURE_MODELS);
   assert.deepEqual(stagedFurniture, [...EXPECTED_STAGED_FURNITURE]);
   assert.deepEqual([...STAGED_CHARACTER_MODELS], []);
   for (const p of WM1_CHARACTERS) assert.ok((CHARACTER_MODELS as readonly string[]).includes(p), p);
   assert.deepEqual([...ACCESSORY_MODELS], [...EXPECTED_ACCESSORIES]);
-  assert.equal(stagedFurniture.length, 7);
+  assert.equal(stagedFurniture.length, 3);
   assert.equal(WM1_CHARACTERS.length, 8);
   assert.equal(ACCESSORY_MODELS.length, 1);
 
@@ -99,7 +95,7 @@ test('S1: staged model lists match the 7 furniture, no character is staged any m
 });
 
 test('S2: furniture keys are untouched; all 16 characters are in the appearance registry', () => {
-  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 67);
+  assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 80);
   assert.equal(CHARACTER_MODELS.length, 16);
   for (const modelPath of WM1_CHARACTERS) {
     const name = modelPath.slice(modelPath.lastIndexOf('/') + 1).replace(/^character-/, '').replace(/\.glb$/, '');

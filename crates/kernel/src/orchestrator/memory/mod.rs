@@ -86,13 +86,18 @@ pub(super) fn sender_or(m: &Value, fallback: &str) -> String {
     if name.is_empty() { fallback.to_string() } else { name.to_string() }
 }
 
+/// Who a `USER_TEXT` is from: the user, or a task the user scheduled.
+fn user_or_task(m: &Value) -> String {
+    super::scheduled_turn::speaker(m).unwrap_or_else(|| "指挥官".to_string())
+}
+
 /// `formatConversationLine`.
 pub(super) fn conversation_line(m: &Value, user_max: usize, reply_max: usize) -> Option<String> {
     let ts = time_prefix(num(m, "timestamp"));
     match s(m, "type") {
         "USER_TEXT" => {
             let body = truncate_compact(s(m, "content"), user_max);
-            (!body.is_empty()).then(|| format!("- {ts}指挥官: {body}"))
+            (!body.is_empty()).then(|| format!("- {ts}{}: {body}", user_or_task(m)))
         }
         "PLAN_APPROVAL_CARD" => {
             let plan = &m["planPayload"];
@@ -372,7 +377,7 @@ pub fn context(input: &ContextInput) -> String {
             if body.is_empty() {
                 continue;
             }
-            let who = if s(m, "type") == "USER_TEXT" { "指挥官".to_string() } else { sender_or(m, "主控") };
+            let who = if s(m, "type") == "USER_TEXT" { user_or_task(m) } else { sender_or(m, "主控") };
             let line = format!("- {}[{tag}] {who}: {body}", time_prefix(num(m, "timestamp")));
             if lines.len() > 1 && used + js_len(&line) + 1 > cap {
                 break;

@@ -2,7 +2,7 @@
 openapi: "3.1.0"
 info:
   title: "AgentFlagship kernel HTTP interface"
-  version: "1"
+  version: "2"
   description: "Normative HTTP interface specification, frozen from baseline commit 5cd67ea and maintained by hand since the TypeScript kernel was removed. Routes are implemented by the Rust kernel and verified by CONTRACT_OPERATIONS in crates/kernel/src/server.rs and packages/kernel-conformance. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md."
 servers:
   - url: "http://127.0.0.1:{port}"
@@ -633,6 +633,12 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "discardUnmerged"
+          in: "query"
+          required: false
+          description: "true once the user was told which results were never written back (LOCAL_PROJECT_UNMERGED) and wants to delete anyway."
+          schema:
+            type: "string"
       responses:
         "200":
           description: "Success"
@@ -669,6 +675,7 @@ paths:
                   - "LOCAL_PROJECT_BUSY"
                   - "LOCAL_PROJECT_IN_USE"
                   - "LOCAL_PROJECT_DELETE_FAILED"
+                  - "LOCAL_PROJECT_UNMERGED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-projects/{id}/answer":
@@ -1341,7 +1348,7 @@ paths:
       operationId: "putApiOrg"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "Replaces the whole organization in one transaction, or changes nothing. Checks in this order: the request (400 INVALID_ORG with path, the refused field; unknown and missing fields are refused, and position and department names must differ after trimming); the revision (409 REVISION_CONFLICT, also when nothing would change); then enforced: true. While the kernel does not apply positions that is always 409 ORG_NOT_READY, and enforced reads false whatever the file says. Once it does, switching it on must be the only change of the request (400 INVALID_ORG, path enforced), so a template or an import never brings it along, and every error-level finding must be named in acknowledge (otherwise 409 ORG_NOT_READY with diagnostics). A write that changes nothing keeps the revision and sends no event. Only the user edits the organization: no MCP tool does, and members never get the session token."
+      description: "Replaces the whole organization in one transaction, or changes nothing. Checks in this order: the request (400 INVALID_ORG with path, the refused field; unknown and missing fields are refused, and position and department names must differ after trimming and Unicode composition (NFC), and are stored that way); the revision (409 REVISION_CONFLICT, also when nothing would change); then enforced: true. While the kernel does not apply positions that is always 409 ORG_NOT_READY, and enforced reads false whatever the file says. Once it does, switching it on must be the only change of the request (400 INVALID_ORG, path enforced), so a template or an import never brings it along, and every error-level finding must be named in acknowledge (otherwise 409 ORG_NOT_READY with diagnostics); then the salary multipliers. payChanges must name exactly the stored positions whose payMultiplierPct this request changes, each with what is stored now (from) and what it becomes (to); a row that is missing, too many or not true is 409 ORG_PAY_NOT_CONFIRMED with payDifferences, the real ones. A stored position is the one of the same id or, when that id is gone, the new one of its name; any other new position may have any multiplier. A write that changes nothing keeps the revision and sends no event. Only the user edits the organization: no MCP tool does, and members never get the session token."
       requestBody:
         required: true
         content:
@@ -1387,8 +1394,141 @@ paths:
                         type: "array"
                         items:
                           $ref: "#/components/schemas/OrgDiagnostic"
+                      payDifferences:
+                        type: "array"
+                        items:
+                          $ref: "#/components/schemas/OrgPayDifference"
                 x-codes:
                   - "ORG_NOT_READY"
+                  - "ORG_PAY_NOT_CONFIRMED"
+                  - "REVISION_CONFLICT"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      x-events:
+        - "ORG_UPDATED"
+  "/api/org/check":
+    post:
+      operationId: "postApiOrgCheck"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "First step of an import: reads an export file (its text, up to 2 MiB) and answers with everything importing it would change against the stored organization, and the findings of the organization in the file. Salary multipliers that would change are listed apart in pay, one row for each position and each member that moves to a position with another one; changes leaves out what pay tells (payMultiplierPct of the position, positionId of the member). Stores nothing and sends no event. The file is untrusted: another format or version, a repeated, unknown, missing or mistyped field, nesting deeper than 8, and everything PUT /api/org refuses is 400 INVALID_ORG; path is the place in the file, and no words of the file are repeated in the answer."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/OrgCheckRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/OrgCheckResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      path:
+                        type: "string"
+                    required:
+                      - "path"
+                x-codes:
+                  - "INVALID_ORG"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/org/export":
+    get:
+      operationId: "getApiOrgExport"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "The stored organization as an export file: rules, positions, departments and, unless members=false, the assignments by member id with duty and limits. It carries neither enforced, revision nor times, and nothing of a member's profile, connection or folders."
+      parameters:
+        - name: "members"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            enum:
+              - "true"
+              - "false"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/OrgExportDocument"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_ORG"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/org/import":
+    post:
+      operationId: "postApiOrgImport"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "Second step of an import, sent only after the user has seen the changes of POST /api/org/check and confirmed them: replaces the organization with the same file in one transaction. revision is the one the check answered with; when the organization is at another by now it is 409 REVISION_CONFLICT and nothing changes. The file is read and refused as by the check. acceptPay names the rows of the check's pay the user accepted one by one, none when it is absent; the kernel compares them with the rows it finds itself, and one that is not among them or is named twice is 400 INVALID_ORG with path acceptPay[i]. A row that is not accepted keeps the multiplier it has now (a new one the default, 100) while everything else comes from the file: a position keeps its number, and a member moves only if the position it goes to pays the same afterwards; otherwise it stays on the one it has, which then stays too when the file does not have it, and a new member gets none. When such a position does not fit beside those of the file (the same name, or too many), it is 400 INVALID_ORG with path acceptPay. Afterwards enforced is false, whatever it was before. A file without members keeps the current assignments, less the positions and departments that go. An import that changes nothing keeps the revision and sends no event."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/OrgImportRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/OrgSnapshot"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      path:
+                        type: "string"
+                    required:
+                      - "path"
+                x-codes:
+                  - "INVALID_ORG"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
                   - "REVISION_CONFLICT"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -2430,6 +2570,287 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "Only while the organization is enforced: the supervisor may not lead a session"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SUPERVISOR_NOT_PERMITTED"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/schedules/{id}":
+    get:
+      operationId: "getApiSchedulesId"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      description: "One scheduled task."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScheduleResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SCHEDULE_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: "patchApiSchedulesId"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      x-events:
+        - "SCHEDULE_UPDATED"
+      description: "Replaces the fields present. Another content or spec takes the agreement to the cost back unless costAck is true in the same request; a task without it stays enabled but posts nothing. Saving either, enabled: true or costAck: true runs the checks of creation again. Switching on or another spec starts from the next slot after now. A request that changes nothing sends no event."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ScheduleUpdateRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScheduleResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      path:
+                        type: "string"
+                      specError:
+                        enum:
+                          - "not_object"
+                          - "unknown_kind"
+                          - "unknown_field"
+                          - "missing_field"
+                          - "bad_time"
+                          - "bad_days"
+                          - "bad_every_hours"
+                          - "bad_minute"
+                    required:
+                      - "path"
+                x-codes:
+                  - "INVALID_SCHEDULE"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SCHEDULE_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      reasonCode:
+                        enum:
+                          - "approval_off"
+                          - "approval_phrase"
+                          - "direct_mention"
+                          - "revision_prefix"
+                          - "skill_not_granted"
+                          - "compact_command"
+                          - "busy_planning"
+                          - "busy_executing"
+                          - "busy_pending_plan"
+                          - "busy_active_thread"
+                          - "missed"
+                          - "cost_unconfirmed"
+                          - "post_failed"
+                          - "stopped_before_start"
+                          - "turn_failed"
+                x-codes:
+                  - "SCHEDULE_CONTENT_REFUSED"
+                  - "SCHEDULE_LIMIT"
+                  - "SCHEDULE_SESSION_APPROVAL_OFF"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: "deleteApiSchedulesId"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      x-events:
+        - "SCHEDULE_UPDATED"
+      description: "Deletes the task and its runs. Messages it posted stay in the session."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SCHEDULE_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/schedules/{id}/run":
+    post:
+      operationId: "postApiSchedulesIdRun"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      x-events:
+        - "SCHEDULE_RUN_ADDED"
+        - "SCHEDULE_UPDATED"
+        - "MESSAGE_ADDED"
+      description: "Posts the sentence now, also for a task that is switched off, after the same checks as a due slot. The answer is the run row: posted, or skipped with the reason (never an error, never queued). What follows is a turn like any the user starts by typing: a plan waits for the user's approval. The task's own slots do not move."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScheduleRunResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SCHEDULE_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/schedules/{id}/runs":
+    get:
+      operationId: "getApiSchedulesIdRuns"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      description: "The runs, newest first, 20 per page; cursor is nextCursor of the page before. At most 100 are kept per task."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScheduleRunsPage"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      path:
+                        type: "string"
+                      specError:
+                        enum:
+                          - "not_object"
+                          - "unknown_kind"
+                          - "unknown_field"
+                          - "missing_field"
+                          - "bad_time"
+                          - "bad_days"
+                          - "bad_every_hours"
+                          - "bad_minute"
+                    required:
+                      - "path"
+                x-codes:
+                  - "INVALID_SCHEDULE"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SCHEDULE_NOT_FOUND"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions":
@@ -2496,6 +2917,15 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "Only while the organization is enforced: the supervisor may not lead a session"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SUPERVISOR_NOT_PERMITTED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}":
@@ -2590,11 +3020,14 @@ paths:
                 x-codes:
                   - "SESSION_NOT_FOUND"
         "409":
-          description: "409 Error"
+          description: "The session's project folder cannot be changed; with SUPERVISOR_NOT_PERMITTED, and only while the organization is enforced, the new supervisor may not lead a session"
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/ApiErrorResponse"
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SUPERVISOR_NOT_PERMITTED"
         "500":
           $ref: "#/components/responses/InternalError"
     delete:
@@ -2730,6 +3163,62 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "SESSION_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/deliveries/{runId}/undo":
+    post:
+      operationId: "postApiSessionsIdDeliveriesRunIdUndo"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/delivery.ts"
+      description: "Takes a write-back out of the user's local folder again. Only the UI sends it, on the user's click; no MCP tool does. A file the user changed since the write-back is left alone and named in writeBack.undo.kept. The internal copy gets a commit of its own on top; its branch never goes back. Asking again after it is done answers duplicate: true. Asked for before the end of the run is recorded, it waits for that, half a minute at most. The revision may be that of any receipt that showed the write-back as it is now."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "runId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/UndoWriteBackRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                  duplicate:
+                    type: "boolean"
+                  writeBack:
+                    $ref: "#/components/schemas/WriteBack"
+                required:
+                  - "ok"
+                  - "duplicate"
+                  - "writeBack"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WRITEBACK_UNDO_FAILED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/deliveries/{runId}/check":
@@ -3143,6 +3632,62 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/plan/{planId}/card":
+    get:
+      operationId: "getApiSessionsIdPlanPlanIdCard"
+      x-kernel: "rust-only"
+      description: "What the card of a plan that waits for the user has to tell beside the plan, and the digest of it all, which its approval brings back. 409 when the plan does not wait any more."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "planId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "messageId"
+          in: "query"
+          schema:
+            type: "string"
+        - name: "chosen"
+          in: "query"
+          description: "JSON: what the user chose on the card and the approval will carry (`dispatchSelection`, `teamChoice`, `editedTasks` of `PlanApproveRequest`). It is part of the digest. 400 `INVALID_PLAN_REQUEST` when it is not JSON."
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PlanCardShown"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/plan/{planId}/dispatch-preview":
     get:
       operationId: "getApiSessionsIdPlanPlanIdDispatchPreview"
@@ -3297,6 +3842,16 @@ paths:
             "application/json":
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SHOWN_CHANGED"
+                  - "SHOWN_MISSING"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/plan/cancel":
@@ -3390,11 +3945,24 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: "404 Error"
+          description: "404 Error; with the code, the revised plan is made and kept, and its card comes once the database can be written"
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/ApiErrorResponse"
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "STORED_LATER"
+        "409":
+          description: "Only while the organization is enforced: the supervisor may not lead a session, or nobody may be given a task"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SUPERVISOR_NOT_PERMITTED"
+                  - "ORG_NO_WORKERS"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/plugins":
@@ -3613,6 +4181,141 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "RECOVERY_CONFLICT"
+                  - "WRITEBACK_CONFLICT"
+                  - "WRITEBACK_FILE_BUSY"
+                  - "WRITEBACK_FAILED"
+                  - "SHOWN_CHANGED"
+                  - "SHOWN_MISSING"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/schedules":
+    get:
+      operationId: "getApiSessionsIdSchedules"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      description: "The session's scheduled tasks, oldest first."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScheduleListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: "postApiSessionsIdSchedules"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/schedule.ts"
+      x-events:
+        - "SCHEDULE_UPDATED"
+      description: "Creates a task that posts content to the session as the user's message (with source) whenever spec falls due. Checks in this order: the request (400 INVALID_SCHEDULE with path, the refused field, and specError for spec; costAck must be true); the session exists; the session asks for plan approval (409 SCHEDULE_SESSION_APPROVAL_OFF); content is no approval phrase, no plan revision, names no member with @ and no skill the project did not grant, and is not the command that compacts the memory (409 SCHEDULE_CONTENT_REFUSED with reasonCode); 5 tasks per session and 20 enabled in all (409 SCHEDULE_LIMIT). The same checks run again before every posting. Only the user creates tasks: no MCP tool does, and members never get the session token."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ScheduleCreateRequest"
+      responses:
+        "201":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ScheduleResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      path:
+                        type: "string"
+                      specError:
+                        enum:
+                          - "not_object"
+                          - "unknown_kind"
+                          - "unknown_field"
+                          - "missing_field"
+                          - "bad_time"
+                          - "bad_days"
+                          - "bad_every_hours"
+                          - "bad_minute"
+                    required:
+                      - "path"
+                x-codes:
+                  - "INVALID_SCHEDULE"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      reasonCode:
+                        enum:
+                          - "approval_off"
+                          - "approval_phrase"
+                          - "direct_mention"
+                          - "revision_prefix"
+                          - "skill_not_granted"
+                          - "compact_command"
+                          - "busy_planning"
+                          - "busy_executing"
+                          - "busy_pending_plan"
+                          - "busy_active_thread"
+                          - "missed"
+                          - "cost_unconfirmed"
+                          - "post_failed"
+                          - "stopped_before_start"
+                          - "turn_failed"
+                x-codes:
+                  - "SCHEDULE_CONTENT_REFUSED"
+                  - "SCHEDULE_LIMIT"
+                  - "SCHEDULE_SESSION_APPROVAL_OFF"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/stop-all":
@@ -3635,12 +4338,27 @@ paths:
                 properties:
                   ok:
                     const: true
+                  stopping:
+                    const: true
+                    description: "Only while the database cannot be written: everything is stopped, and the record of it in the conversation follows."
+                  message:
+                    type: "string"
+                    description: "With `stopping`: the sentence for the user."
                 required:
                   - "ok"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "ALREADY_MERGED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/timeline":
@@ -3958,6 +4676,15 @@ paths:
                     const: true
                   thread:
                     $ref: "#/components/schemas/ThreadNode"
+                  delivery:
+                    description: "Only for action input: the member's process has the line. Not that it was read, let alone followed."
+                    const: "handed-over"
+                  repeated:
+                    description: "Only with an inputId that was handed over before: nothing was typed this time."
+                    const: true
+                  memberRun:
+                    description: "Only for action input: the run that has the line. Another one in thread.memberRun, or none, means that the member as it runs now has not got it; a new inputId for that run is a new line."
+                    type: "string"
                 required:
                   - "ok"
                   - "thread"
@@ -3980,6 +4707,27 @@ paths:
             "application/json":
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "THREAD_ENDED"
+                  - "THREAD_NOT_RECEIVING"
+                  - "THREAD_INPUT_UNCONFIRMED"
+                  - "THREAD_NOT_RUNNING"
+                  - "THREAD_NOT_PAUSABLE"
+                  - "THREAD_NOT_RESUMED"
+                  - "THREAD_PARTLY_PAUSED"
+                  - "THREAD_INPUT_TOO_LATE"
+                  - "THREAD_INPUT_PENDING"
+                  - "THREAD_INPUT_WRITING"
+                  - "THREAD_RUN_CHANGED"
+                  - "ALREADY_MERGED"
+                  - "TASK_NOT_STOPPABLE"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/uploads/{sessionId}/{filename}":
@@ -4396,7 +5144,7 @@ paths:
       operationId: "getApiWorld"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision), quarantined (damaged rows the upgrade to database version 9 set aside, normally 0), the milestones reached and memberStats (deliveries and badges per member). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client."
+      description: "World snapshot: world profile, every current member plus uninstalled members with a profile or wallet, balances, inventory, the catalog version, ledgerHead (the highest ledger id included, 0 for an empty ledger; a LEDGER_APPENDED entry with an id up to it is already in the snapshot), the office layout (level, furniture placements, decor in use, revision), quarantined (damaged rows the upgrade to database version 9 set aside, normally 0), the milestones reached, memberStats (deliveries and badges per member) and milestonesSeen (those the user has seen, null while nobody has ever looked). Not part of bootstrap; when a client fetches it again (for example after a reconnect) is up to the client."
       responses:
         "200":
           description: "Success"
@@ -4696,7 +5444,7 @@ paths:
       operationId: "patchApiWorldMembersAgentId"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "Changes the fields present of a member's profile; displayName or characterKey null restores the default. aid is one of MEMBER_AIDS, a free look only, or null for none; the answer has the field only while the member has one. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet."
+      description: "Changes the fields present of a member's profile; displayName or characterKey null restores the default, pinnedBadge null takes the badge off. aid is one of MEMBER_AIDS, a free look only, or null for none; the answer has the field only while the member has one. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase and habit 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character; pinnedBadge null or a member milestone (MILESTONES with scope member) this member has reached, else 400 INVALID_MEMBER_PROFILE. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet."
       parameters:
         - name: "agentId"
           in: "path"
@@ -4885,6 +5633,40 @@ paths:
           $ref: "#/components/responses/InternalError"
       x-events:
         - "MEMBER_PROFILE_UPDATED"
+  "/api/world/milestones/seen":
+    put:
+      operationId: "putApiWorldMilestonesSeen"
+      x-kernel: "rust-only"
+      x-source: "docs/kernel-contract/world-operations.json"
+      description: "Adds milestones to the ones the user has seen, so that news is shown once however often the interface's own storage is emptied. A milestone that was not reached is left out, naming one twice changes nothing, and nothing is ever unseen; an empty list says that the user has looked and there was nothing. At most 5000 per request. Moves no money, works while the ledger is corrupt and sends no event: another open window learns of it with its next snapshot."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/MarkMilestonesSeenRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/MilestonesSeenResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_MILESTONES_SEEN"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/world/profile":
     patch:
       operationId: "patchApiWorldProfile"
@@ -4935,7 +5717,7 @@ paths:
       operationId: "postApiWorldPurchases"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "Buys a catalog item in one transaction: the ledger entry and the owned item are written together or not at all. Apparel and gear are paid by a member; furniture, decor, rooms, facilities and pets by the treasury (409 PAYER_MISMATCH). Checks in this order, each refusal changing nothing: the request shape (400 INVALID_PURCHASE); then the requestId, before any check of the item, the payer, ownership or the balance: a retry of a purchase that succeeded always gets the first answer (duplicate: true, nothing checked again), while a refused request leaves no trace under its requestId, so a retry of it is checked again like a new request; then the item (404 ITEM_NOT_FOUND; a free item 400 INVALID_PURCHASE), the paying member (404 MEMBER_NOT_FOUND) and 409 ITEM_RETIRED, ITEM_NOT_FOR_SALE, PAYER_MISMATCH, ITEM_LOCKED, ALREADY_OWNED, OWNED_LIMIT, INSUFFICIENT_FUNDS. 409 ITEM_NOT_FOR_SALE: a milestone reward (reward: true) is never sold; it is given when the milestone is reached. The same requestId with the same request answers the response stored for the first purchase, unchanged except duplicate: true, and charges nothing; its balances are the ones right after the first purchase, not the current ones, and a client must not use them when duplicate is true; with a different request it is 409 IDEMPOTENCY_KEY_REUSED. 409 INSUFFICIENT_FUNDS names balance and price in its message. A free item (a character) is not bought: 400 INVALID_PURCHASE. 503 WORLD_LEDGER_CORRUPT while money waits (as GET /api/world): until the start-up check of the ledger has run to the end and found it sound, or while it found it corrupt; the message says which. No money moves then. Answers 200, like the other routes."
+      description: "Buys a catalog item in one transaction: the ledger entry and the owned item are written together or not at all. Apparel and gear are paid by a member; furniture, decor, rooms, facilities and pets by the treasury (409 PAYER_MISMATCH). Checks in this order, each refusal changing nothing: the request shape (400 INVALID_PURCHASE); then the requestId, before any check of the item, the payer, ownership or the balance: a retry of a purchase that succeeded always gets the first answer (duplicate: true, nothing checked again), while a refused request leaves no trace under its requestId, so a retry of it is checked again like a new request; then the item (404 ITEM_NOT_FOUND; a free item 400 INVALID_PURCHASE), the paying member (404 MEMBER_NOT_FOUND) and 409 ITEM_RETIRED, ITEM_NOT_FOR_SALE, PAYER_MISMATCH, ITEM_OUT_OF_SEASON, ITEM_LOCKED, ALREADY_OWNED, OWNED_LIMIT, INSUFFICIENT_FUNDS. 409 ITEM_NOT_FOR_SALE: a milestone reward (reward: true) is never sold; it is given when the milestone is reached. 409 ITEM_OUT_OF_SEASON: a seasonal item (availability) is sold only from its first to its last day, both included, by the date on the kernel's own computer; the message names the two days. What was bought in season stays owned, wearable and placeable for good. The same requestId with the same request answers the response stored for the first purchase, unchanged except duplicate: true, and charges nothing; its balances are the ones right after the first purchase, not the current ones, and a client must not use them when duplicate is true; with a different request it is 409 IDEMPOTENCY_KEY_REUSED. 409 INSUFFICIENT_FUNDS names balance and price in its message. A free item (a character) is not bought: 400 INVALID_PURCHASE. 503 WORLD_LEDGER_CORRUPT while money waits (as GET /api/world): until the start-up check of the ledger has run to the end and found it sound, or while it found it corrupt; the message says which. No money moves then. Answers 200, like the other routes."
       requestBody:
         required: true
         content:
@@ -4985,6 +5767,7 @@ paths:
                   - "INSUFFICIENT_FUNDS"
                   - "ITEM_LOCKED"
                   - "ITEM_NOT_FOR_SALE"
+                  - "ITEM_OUT_OF_SEASON"
                   - "ITEM_RETIRED"
                   - "OWNED_LIMIT"
                   - "PAYER_MISMATCH"
@@ -5076,6 +5859,9 @@ components:
           type: "string"
         modelId:
           type: "string"
+        taskModel:
+          type: "string"
+          description: "The model a task is started with. Absent for a CLI: the tool uses its own default, which the kernel does not know; absent for an API member: `modelId`."
         quota:
           $ref: "#/components/schemas/AgentModelQuota"
         status:
@@ -5092,6 +5878,11 @@ components:
           type: "number"
         currentTaskTitle:
           type: "string"
+        currentTaskPaused:
+          type: "boolean"
+        currentTaskPartlyPaused:
+          description: "As partlyPaused of the thread of this task. Never together with currentTaskPaused."
+          $ref: "#/components/schemas/PartlyPaused"
         roleTag:
           type: "string"
         cliPackage:
@@ -5317,6 +6108,8 @@ components:
             $ref: "#/components/schemas/Attachment"
         skillUsed:
           type: "string"
+        source:
+          $ref: "#/components/schemas/MessageSource"
         planPayload:
           $ref: "#/components/schemas/PlanPayload"
         linkedThreadId:
@@ -5333,6 +6126,20 @@ components:
         - "content"
         - "attachments"
         - "timestamp"
+    MessageSource:
+      type: "object"
+      description: "Who said a USER_TEXT when it was not the user in person: a scheduled task. Stored with the message, so it stays when the task is deleted. Absent for what the user typed."
+      properties:
+        kind:
+          const: "schedule"
+        scheduleId:
+          type: "string"
+        name:
+          type: "string"
+      required:
+        - "kind"
+        - "scheduleId"
+        - "name"
     CliStoreItem:
       type: "object"
       properties:
@@ -5703,6 +6510,8 @@ components:
             - "WORK_INCOMPLETE"
             - "CHECK_PERMISSION"
             - "REVIEW_UNAVAILABLE"
+            - "REVIEW_NOT_PERMITTED"
+            - "REVIEW_RANK"
             - "MISSING_DEPENDENCY"
             - "INCOMPLETE_DIFF"
             - "INSUFFICIENT_EVIDENCE"
@@ -5712,6 +6521,7 @@ components:
             - "MERGED"
             - "NO_CODE"
             - "INTERRUPTED"
+            - "TASK_ENDED"
         execution:
           enum:
             - "unknown"
@@ -5754,6 +6564,10 @@ components:
           type: "boolean"
         attention:
           type: "boolean"
+        targetKind:
+          const: "localFolder"
+        writeBack:
+          $ref: "#/components/schemas/WriteBack"
         userChanged:
           type: "array"
           items:
@@ -6272,6 +7086,13 @@ components:
             - "abort"
         input:
           type: "string"
+        inputId:
+          description: "For action input: the sender's number for this line. The run that memberRun names is given a line of one number once, however often it is sent; another run is given nothing."
+          type: "string"
+          pattern: "^[A-Za-z0-9-]{1,64}$"
+        memberRun:
+          description: "For action input: ThreadNode.memberRun as the sender saw it, left out if there was none. If inputId or this is given and another run is at work, nothing is typed: 409 THREAD_RUN_CHANGED with the memberRun that is at work."
+          type: "string"
       required:
         - "action"
     LandedAssetRef:
@@ -6342,6 +7163,45 @@ components:
       required:
         - "entries"
         - "nextBefore"
+    LineupEntry:
+      type: "object"
+      description: "One place on the list of who may do a task, in order: the next one is used while this one is busy or cannot work."
+      properties:
+        agentId:
+          type: "string"
+        agentName:
+          type: "string"
+        targetKind:
+          enum:
+            - "cli"
+            - "api"
+        providerId:
+          type: "string"
+        modelId:
+          type: "string"
+          description: "The model the member is started with; nothing chooses another one later. Absent with `ownDefault`."
+        insteadOf:
+          type: "string"
+          description: "The model set for the member, where the thinking level put `modelId` in its place."
+        tier:
+          enum:
+            - "free"
+            - "cheap"
+            - "standard"
+            - "flagship"
+        ownDefault:
+          const: true
+          description: "The tool uses its own default model; the kernel does not know which one that is."
+        onlyAlone:
+          const: true
+          description: "The supervisor, who works itself only while no other member is there."
+        waits:
+          const: true
+          description: "The member the user named cannot work now; the task waits for it."
+      required:
+        - "agentId"
+        - "agentName"
+        - "targetKind"
     LocalFolderInspection:
       type: "object"
       properties:
@@ -6835,6 +7695,15 @@ components:
       required:
         - "targetKind"
         - "modelId"
+    MarkMilestonesSeenRequest:
+      type: "object"
+      properties:
+        milestones:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/WorldMilestoneRef"
+      required:
+        - "milestones"
     MemberProfile:
       type: "object"
       properties:
@@ -6929,6 +7798,15 @@ components:
         - "firstPaidAt"
         - "joinedAt"
         - "badges"
+    MilestonesSeenResponse:
+      type: "object"
+      properties:
+        milestonesSeen:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/WorldMilestoneRef"
+      required:
+        - "milestonesSeen"
     ModelRouteDecision:
       type: "object"
       properties:
@@ -7129,6 +8007,35 @@ components:
         - "color"
         - "material"
         - "animation"
+    OrgCheckRequest:
+      type: "object"
+      properties:
+        file:
+          type: "string"
+      required:
+        - "file"
+    OrgCheckResponse:
+      type: "object"
+      properties:
+        revision:
+          type: "number"
+        changes:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgImportChange"
+        pay:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPayChange"
+        diagnostics:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgDiagnostic"
+      required:
+        - "revision"
+        - "changes"
+        - "pay"
+        - "diagnostics"
     OrgDepartment:
       type: "object"
       properties:
@@ -7305,6 +8212,71 @@ components:
         - "timeLimitSecs"
         - "maxTasksPerRun"
         - "maxAttempts"
+    OrgImportChange:
+      type: "object"
+      properties:
+        subject:
+          enum:
+            - "rules"
+            - "position"
+            - "department"
+            - "member"
+        change:
+          enum:
+            - "added"
+            - "changed"
+            - "removed"
+        id:
+          type: "string"
+        name:
+          type: "string"
+        fields:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgImportField"
+      required:
+        - "subject"
+        - "change"
+        - "fields"
+    OrgImportField:
+      type: "object"
+      properties:
+        field:
+          type: "string"
+        before:
+          $ref: "#/components/schemas/OrgImportValue"
+        after:
+          $ref: "#/components/schemas/OrgImportValue"
+        wider:
+          type: "boolean"
+      required:
+        - "field"
+        - "before"
+        - "after"
+        - "wider"
+    OrgImportRequest:
+      type: "object"
+      properties:
+        revision:
+          type: "number"
+        file:
+          type: "string"
+        acceptPay:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPayRow"
+      required:
+        - "revision"
+        - "file"
+    OrgImportValue:
+      anyOf:
+        - type: "string"
+        - type: "number"
+        - type: "boolean"
+        - type: "array"
+          items:
+            type: "string"
+        - type: "null"
     OrgMember:
       type: "object"
       properties:
@@ -7351,6 +8323,10 @@ components:
                 - "pink"
                 - "gold"
             - type: "null"
+        badgeShape:
+          anyOf:
+            - type: "null"
+            - type: "number"
         departmentName:
           anyOf:
             - type: "null"
@@ -7371,6 +8347,7 @@ components:
         - "positionName"
         - "rank"
         - "badge"
+        - "badgeShape"
         - "departmentName"
         - "reportsTo"
     OrgMemberInput:
@@ -7412,6 +8389,105 @@ components:
           type: "number"
         maxTasksPerRun:
           type: "number"
+    OrgPayChange:
+      type: "object"
+      properties:
+        subject:
+          enum:
+            - "position"
+            - "member"
+        id:
+          type: "string"
+        change:
+          enum:
+            - "added"
+            - "changed"
+            - "removed"
+        name:
+          type: "string"
+        before:
+          type: "number"
+        after:
+          type: "number"
+        nowName:
+          type:
+            - "string"
+            - "null"
+        stay:
+          type: "array"
+          items:
+            type: "string"
+        leave:
+          type: "array"
+          items:
+            type: "string"
+        from:
+          anyOf:
+            - $ref: "#/components/schemas/OrgPayPlace"
+            - type: "null"
+        to:
+          anyOf:
+            - $ref: "#/components/schemas/OrgPayPlace"
+            - type: "null"
+        wider:
+          type: "boolean"
+      required:
+        - "subject"
+        - "id"
+        - "change"
+        - "before"
+        - "after"
+    OrgPayPlace:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+      required:
+        - "id"
+        - "name"
+    OrgPayConfirmation:
+      type: "object"
+      properties:
+        positionId:
+          type: "string"
+        from:
+          type: "number"
+        to:
+          type: "number"
+      required:
+        - "positionId"
+        - "from"
+        - "to"
+    OrgPayDifference:
+      type: "object"
+      properties:
+        positionId:
+          type: "string"
+        name:
+          type: "string"
+        stored:
+          type: "number"
+        requested:
+          type: "number"
+      required:
+        - "positionId"
+        - "name"
+        - "stored"
+        - "requested"
+    OrgPayRow:
+      type: "object"
+      properties:
+        subject:
+          enum:
+            - "position"
+            - "member"
+        id:
+          type: "string"
+      required:
+        - "subject"
+        - "id"
     OrgPosition:
       type: "object"
       properties:
@@ -7444,6 +8520,8 @@ components:
           type: "number"
         isPreset:
           type: "boolean"
+        badgeShape:
+          type: "number"
         createdAt:
           type: "number"
         updatedAt:
@@ -7458,6 +8536,7 @@ components:
         - "payMultiplierPct"
         - "sortOrder"
         - "isPreset"
+        - "badgeShape"
         - "createdAt"
         - "updatedAt"
     OrgPositionInput:
@@ -7614,6 +8693,70 @@ components:
         - "row"
         - "rotation"
         - "revision"
+    PlanCardShown:
+      type: "object"
+      properties:
+        digest:
+          type: "string"
+          description: "No meaning to a client."
+        kind:
+          enum:
+            - "git"
+            - "localFolder"
+            - "unsupported"
+        project:
+          anyOf:
+            - type: "object"
+              properties:
+                id:
+                  type: "string"
+                path:
+                  type: "string"
+              required:
+                - "id"
+                - "path"
+            - type: "null"
+        volume:
+          type: "object"
+          properties:
+            writeBack:
+              enum:
+                - "unknown"
+                - "yes"
+                - "no"
+            fileSystem:
+              anyOf:
+                - type: "string"
+                - type: "null"
+          required:
+            - "writeBack"
+            - "fileSystem"
+        cost:
+          type: "object"
+          properties:
+            workerConcurrency:
+              type: "number"
+          required:
+            - "workerConcurrency"
+        routes:
+          description: "By task ID: who does it and with which model, then who takes over. An approval allows this and nothing else. `null`: what was chosen on the card does not hold any more."
+          anyOf:
+            - type: "object"
+              additionalProperties:
+                type: "array"
+                items:
+                  $ref: "#/components/schemas/LineupEntry"
+            - type: "null"
+        limits:
+          type: "null"
+      required:
+        - "digest"
+        - "kind"
+        - "project"
+        - "volume"
+        - "cost"
+        - "routes"
+        - "limits"
     PlanApproveRequest:
       type: "object"
       properties:
@@ -7623,6 +8766,7 @@ components:
           $ref: "#/components/schemas/DispatchSelection"
         revisionCount:
           type: "number"
+          description: "Required when the project is a local folder: the version of the plan the user was shown. Without it nothing is approved."
         planId:
           type: "string"
         messageId:
@@ -7631,6 +8775,9 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/ProposedTask"
+        shown:
+          type: "string"
+          description: "`digest` of the card the user said yes to (`GET /api/sessions/{id}/plan/{planId}/card`), brought back untouched. Without it, or when it is not what holds now, nothing is approved."
       required:
         - "planId"
     PlanCancelRequest:
@@ -7750,6 +8897,16 @@ components:
           type: "array"
           items:
             type: "string"
+        targetKind:
+          enum:
+            - "localFolder"
+          description: "Only on a plan of a local folder project: what is approved is written into the user's own folder. Also set when the project could not be looked up."
+        targetName:
+          type: "string"
+          description: "The name of that folder."
+        targetPath:
+          type: "string"
+          description: "Its full path."
         planMarkdown:
           type: "string"
         proposedTasks:
@@ -8312,6 +9469,10 @@ components:
               - "SUBTREE_EMPTY"
               - "REPORTS_CYCLE"
               - "UNKNOWN_MEMBER"
+        payChanges:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgPayConfirmation"
       required:
         - "revision"
         - "enforced"
@@ -8448,11 +9609,19 @@ components:
               - "prepare"
               - "resume"
               - "publish"
+              - "overwrite"
               - "end"
               - "reassign"
               - "dismiss"
         suggestion:
           $ref: "#/components/schemas/RecoverySuggestion"
+        targetKind:
+          const: "localFolder"
+        writeBack:
+          $ref: "#/components/schemas/WriteBack"
+        shown:
+          type: "string"
+          description: "Only for a result that can be written into the user's folder or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
       required:
         - "sessionId"
         - "workspace"
@@ -8472,6 +9641,7 @@ components:
             - "prepare"
             - "resume"
             - "publish"
+            - "overwrite"
             - "end"
             - "reassign"
             - "dismiss"
@@ -8485,6 +9655,9 @@ components:
           type: "string"
         agentId:
           type: "string"
+        shown:
+          type: "string"
+          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown`, brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
       required:
         - "action"
         - "revision"
@@ -8520,9 +9693,18 @@ components:
                 type: "string"
               name:
                 type: "string"
+              routes:
+                type: "array"
+                items:
+                  $ref: "#/components/schemas/LineupEntry"
+              shown:
+                type: "string"
+                description: "The digest a `reassign` to this member brings back."
             required:
               - "id"
               - "name"
+              - "routes"
+              - "shown"
       required:
         - "kind"
         - "reason"
@@ -8572,6 +9754,16 @@ components:
           required:
             - "agentId"
             - "exitCode"
+        routes:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LineupEntry"
+          description: "When the run can go on: who does the task then, and with which model."
+        agreed:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LineupEntry"
+          description: "What the user agreed to last, when `routes` is something else."
       required:
         - "id"
         - "title"
@@ -8779,6 +9971,8 @@ components:
             - 2
             - 1
             - 3
+        payMultiplierPct:
+          type: "number"
       required:
         - "runId"
         - "taskId"
@@ -8787,6 +9981,278 @@ components:
         - "baseTier"
         - "reworkCount"
         - "finalTier"
+    ScheduleCreateRequest:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        content:
+          type: "string"
+        spec:
+          $ref: "#/components/schemas/ScheduleSpec"
+        enabled:
+          type: "boolean"
+        missedPolicy:
+          enum:
+            - "skip"
+            - "latest_within_grace"
+        graceMinutes:
+          type: "number"
+        costAck:
+          type: "boolean"
+      required:
+        - "name"
+        - "content"
+        - "spec"
+        - "costAck"
+    ScheduleListResponse:
+      type: "object"
+      properties:
+        schedules:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ScheduleView"
+      required:
+        - "schedules"
+    ScheduleResponse:
+      type: "object"
+      properties:
+        schedule:
+          $ref: "#/components/schemas/ScheduleView"
+      required:
+        - "schedule"
+    ScheduleRunResponse:
+      type: "object"
+      properties:
+        run:
+          $ref: "#/components/schemas/ScheduleRunView"
+      required:
+        - "run"
+    ScheduleRunsPage:
+      type: "object"
+      properties:
+        runs:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ScheduleRunView"
+        nextCursor:
+          anyOf:
+            - type: "string"
+            - type: "null"
+      required:
+        - "runs"
+        - "nextCursor"
+    ScheduleRunView:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        scheduleId:
+          type: "string"
+        runNumber:
+          type: "number"
+        trigger:
+          enum:
+            - "scheduled"
+            - "manual"
+        scheduledFor:
+          type: "number"
+        status:
+          enum:
+            - "posted"
+            - "skipped_missed"
+            - "skipped_busy"
+            - "skipped_gate"
+            - "failed"
+        reasonCode:
+          anyOf:
+            - enum:
+                - "approval_off"
+                - "approval_phrase"
+                - "direct_mention"
+                - "revision_prefix"
+                - "skill_not_granted"
+                - "compact_command"
+                - "busy_planning"
+                - "busy_executing"
+                - "busy_pending_plan"
+                - "busy_active_thread"
+                - "missed"
+                - "cost_unconfirmed"
+                - "post_failed"
+                - "stopped_before_start"
+                - "turn_failed"
+            - type: "null"
+        reason:
+          anyOf:
+            - type: "string"
+            - type: "null"
+        messageId:
+          anyOf:
+            - type: "string"
+            - type: "null"
+        occurrences:
+          type: "number"
+        lastOccurrenceAt:
+          anyOf:
+            - type: "number"
+            - type: "null"
+        startedAt:
+          anyOf:
+            - type: "number"
+            - type: "null"
+        createdAt:
+          type: "number"
+      required:
+        - "id"
+        - "scheduleId"
+        - "runNumber"
+        - "trigger"
+        - "scheduledFor"
+        - "status"
+        - "reasonCode"
+        - "reason"
+        - "messageId"
+        - "occurrences"
+        - "lastOccurrenceAt"
+        - "startedAt"
+        - "createdAt"
+    ScheduleSpec:
+      anyOf:
+        - type: "object"
+          properties:
+            kind:
+              const: "daily"
+            time:
+              type: "string"
+          required:
+            - "kind"
+            - "time"
+        - type: "object"
+          properties:
+            kind:
+              const: "weekdays"
+            time:
+              type: "string"
+          required:
+            - "kind"
+            - "time"
+        - type: "object"
+          properties:
+            kind:
+              const: "weekly"
+            days:
+              type: "array"
+              items:
+                enum:
+                  - 1
+                  - 2
+                  - 3
+                  - 4
+                  - 5
+                  - 6
+                  - 7
+            time:
+              type: "string"
+          required:
+            - "kind"
+            - "days"
+            - "time"
+        - type: "object"
+          properties:
+            kind:
+              const: "every_hours"
+            n:
+              enum:
+                - 1
+                - 2
+                - 3
+                - 4
+                - 6
+                - 8
+                - 12
+            minute:
+              type: "number"
+          required:
+            - "kind"
+            - "n"
+            - "minute"
+    ScheduleUpdateRequest:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        content:
+          type: "string"
+        spec:
+          $ref: "#/components/schemas/ScheduleSpec"
+        enabled:
+          type: "boolean"
+        missedPolicy:
+          enum:
+            - "skip"
+            - "latest_within_grace"
+        graceMinutes:
+          type: "number"
+        costAck:
+          type: "boolean"
+    ScheduleView:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        sessionId:
+          type: "string"
+        name:
+          type: "string"
+        content:
+          type: "string"
+        spec:
+          $ref: "#/components/schemas/ScheduleSpec"
+        enabled:
+          type: "boolean"
+        missedPolicy:
+          enum:
+            - "skip"
+            - "latest_within_grace"
+        graceMinutes:
+          type: "number"
+        nextRunAt:
+          anyOf:
+            - type: "number"
+            - type: "null"
+        spreadMs:
+          type: "number"
+        lastRunAt:
+          anyOf:
+            - type: "number"
+            - type: "null"
+        costAckAt:
+          anyOf:
+            - type: "number"
+            - type: "null"
+        createdBy:
+          const: "user"
+        createdAt:
+          type: "number"
+        updatedAt:
+          type: "number"
+      required:
+        - "id"
+        - "sessionId"
+        - "name"
+        - "content"
+        - "spec"
+        - "enabled"
+        - "missedPolicy"
+        - "graceMinutes"
+        - "nextRunAt"
+        - "spreadMs"
+        - "lastRunAt"
+        - "costAckAt"
+        - "createdBy"
+        - "createdAt"
+        - "updatedAt"
     SendMessageRequest:
       type: "object"
       properties:
@@ -8808,6 +10274,9 @@ components:
             - "medium"
             - "high"
             - "auto"
+        shown:
+          type: "string"
+          description: "`digest` of the one plan card that waits, for a message that approves it (\"确认方案\"). Without it such a message approves nothing."
       required:
         - "content"
     SessionDetail:
@@ -9211,6 +10680,19 @@ components:
       required:
         - "ok"
         - "message"
+    PartlyPaused:
+      type: "object"
+      properties:
+        pids:
+          description: "The processes that still stand; empty when that could not be seen."
+          type: "array"
+          items:
+            type: "number"
+        reason:
+          type: "string"
+      required:
+        - "pids"
+        - "reason"
     ThreadNode:
       type: "object"
       properties:
@@ -9304,6 +10786,16 @@ components:
         reworkReason:
           type: "string"
         worktreePath:
+          type: "string"
+        paused:
+          type: "boolean"
+        pausedAt:
+          type: "number"
+        partlyPaused:
+          description: "A pause or a resume that was done in part: some processes of the member still stand, the others run. Never together with paused, never stored."
+          $ref: "#/components/schemas/PartlyPaused"
+        memberRun:
+          description: "Names the run of the member that is at work: another one after a retry, a rework or a new start of the kernel, none while no process is there. Never stored."
           type: "string"
         exitConfirmation:
           $ref: "#/components/schemas/ExitConfirmation"
@@ -9443,6 +10935,17 @@ components:
         - "totalSavedDiagChars"
         - "byPhase"
         - "recent"
+    UndoWriteBackRequest:
+      type: "object"
+      additionalProperties: false
+      properties:
+        revision:
+          type: "number"
+        writeBackId:
+          type: "string"
+      required:
+        - "revision"
+        - "writeBackId"
     UnitRate:
       type: "object"
       properties:
@@ -9514,6 +11017,12 @@ components:
             - "white-cane"
             - "crutch"
             - "hearing-aid"
+        pinnedBadge:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        habit:
+          type: "string"
         revision:
           type: "number"
     UpdateModelRoutingPolicyRequest:
@@ -9991,6 +11500,8 @@ components:
             - "white-cane"
             - "crutch"
             - "hearing-aid"
+        habit:
+          type: "string"
         equipment:
           type: "object"
           properties:
@@ -10012,6 +11523,10 @@ components:
               $ref: "#/components/schemas/EquippedItem"
             deskset:
               $ref: "#/components/schemas/EquippedItem"
+        pinnedBadge:
+          anyOf:
+            - type: "null"
+            - type: "string"
         revision:
           type: "number"
         updatedAt:
@@ -10052,6 +11567,18 @@ components:
         - "achievedAt"
         - "backfilled"
         - "bonus"
+    WorldMilestoneRef:
+      type: "object"
+      properties:
+        id:
+          type: "string"
+        agentId:
+          anyOf:
+            - type: "null"
+            - type: "string"
+      required:
+        - "id"
+        - "agentId"
     WorldProfile:
       type: "object"
       properties:
@@ -10106,6 +11633,12 @@ components:
           type: "object"
           additionalProperties:
             $ref: "#/components/schemas/MemberStats"
+        milestonesSeen:
+          anyOf:
+            - type: "null"
+            - type: "array"
+              items:
+                $ref: "#/components/schemas/WorldMilestoneRef"
       required:
         - "world"
         - "members"
@@ -10117,3 +11650,118 @@ components:
         - "quarantined"
         - "milestones"
         - "memberStats"
+    WriteBack:
+      type: "object"
+      description: "What became of a result in the user's local folder. Only the user starts a write-back: by approving the plan, or by a click in the recovery list. Lists hold at most 500 entries."
+      properties:
+        id:
+          type: "string"
+        state:
+          enum:
+            - "writing"
+            - "written"
+            - "conflict"
+            - "refused"
+            - "busy"
+            - "unfinished"
+            - "restored"
+            - "failed"
+            - "stopped"
+        at:
+          type: "number"
+        message:
+          type: "string"
+        files:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+              kind:
+                enum:
+                  - "added"
+                  - "modified"
+                  - "deleted"
+            required:
+              - "path"
+              - "kind"
+        fileCount:
+          type: "number"
+        userChangedElsewhere:
+          anyOf:
+            - type: "null"
+            - type: "array"
+              items:
+                type: "string"
+        conflicts:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+              text:
+                type: "string"
+            required:
+              - "path"
+              - "text"
+        canOverwrite:
+          type: "boolean"
+        replaced:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        busy:
+          type: "array"
+          items:
+            type: "string"
+        kept:
+          type: "array"
+          description: "Files the user changed while it was written; they have the user's content."
+          items:
+            type: "string"
+        notRestored:
+          type: "array"
+          description: "With `unfinished`: files that may have a member's content, wholly or in part, and are not put back yet."
+          items:
+            type: "string"
+        rescued:
+          type: "array"
+          description: "Full paths of copies of what had to make room meanwhile."
+          items:
+            type: "string"
+        completedAfterRestart:
+          type: "boolean"
+        undoAvailable:
+          type: "boolean"
+        undo:
+          anyOf:
+            - type: "null"
+            - type: "object"
+              properties:
+                id:
+                  type: "string"
+                state:
+                  enum:
+                    - "writing"
+                    - "undone"
+                at:
+                  type: "number"
+                message:
+                  type: "string"
+                kept:
+                  type: "array"
+                  items:
+                    type: "string"
+                rescued:
+                  type: "array"
+                  items:
+                    type: "string"
+              required:
+                - "id"
+                - "state"
+      required:
+        - "state"
+        - "at"
+        - "message"

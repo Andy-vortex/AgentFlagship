@@ -17,6 +17,11 @@ test('resolveDevKernelBinary: uses target/release, respects AF_KERNEL_BIN, never
     release,
   );
 
+  const elsewhere = path.resolve('/builds');
+  const built = path.join(elsewhere, 'release', 'agentflagship-kernel');
+  assert.equal(resolveDevKernelBinary({ repoRoot, env: { CARGO_TARGET_DIR: elsewhere }, platform: 'linux', exists: has(release, built) }), built);
+  assert.throws(() => resolveDevKernelBinary({ repoRoot, env: { CARGO_TARGET_DIR: elsewhere }, platform: 'linux', exists: has(release) }), /not found/);
+
   const override = path.resolve('/custom/agentflagship-kernel');
   assert.equal(
     resolveDevKernelBinary({ repoRoot, env: { AF_KERNEL_BIN: override }, platform: 'linux', exists: has(release, override) }),

@@ -225,6 +225,12 @@ test('copy (U-P4c1 #19 & #22): tightened copy without awkward phrasing or single
 
   const delivery = stripComments(read('components/DeliveryBoard.tsx'));
   assert.doesNotMatch(delivery, /重新规划并验收。/);
+  // A review a position stopped says so in words, and where to change it.
+  for (const [reason, title] of [['REVIEW_NOT_PERMITTED', '主控的职位不允许复核'], ['REVIEW_RANK', '主控的职级不够复核']]) {
+    const copy = delivery.split('\n').find((line) => line.trim().startsWith(reason + ':'));
+    assert.ok(copy?.includes(`'${title}'`) && copy.includes('“设置 → 团队 → 组织架构”') && copy.includes('没有合入'), reason);
+  }
+  assert.match(delivery, /organize && <button.*openSettings\('org'\)/);
 });
 
 test('flowchart nodes (U-P5c #3): member display name from shared source, model demoted, and 2-char Chinese status from UI_TERMS', () => {
@@ -263,7 +269,7 @@ test('flowchart nodes (U-P5c #3): member display name from shared source, model 
   assert.match(taskNode, /useMemberDisplayName\(/, 'AgentTaskNode uses shared world member display name hook');
   assert.match(taskNode, /data-testid=\{`node-member-name-\$\{thread\.id\}`\}[\s\S]{0,160}\{memberDisplayName\}/, 'AgentTaskNode main title shows member display name');
   assert.match(taskNode, /data-testid=\{`node-status-\$\{thread\.id\}`\}[\s\S]{0,360}\{statusShortLabel\}/, 'AgentTaskNode shows 2-char Chinese status next to dot');
-  assert.match(taskNode, /flowThreadStatusLabel\(thread\.status\)/, 'AgentTaskNode derives status label from flowThreadStatusLabel');
+  assert.match(taskNode, /flowThreadStatusLabel\(shownStatus\(thread\)\)/, 'AgentTaskNode derives status label from flowThreadStatusLabel');
 });
 
 test('the kernel\'s hint about a missing CLI names the settings tab as the interface does', () => {

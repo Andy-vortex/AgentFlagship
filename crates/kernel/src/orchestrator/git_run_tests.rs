@@ -43,7 +43,7 @@ async fn a_task_is_staged_into_the_candidate_and_published() {
     let staged = run.stage(&child, &base, None, None).await.unwrap();
     assert!(!staged.files.is_empty());
     assert_eq!(staged.files, ["b.txt"]);
-    assert_eq!(run.verify_delivery(&base, &base, &staged.sha, None).await.unwrap(), ["b.txt"]);
+    assert_eq!(run.verify_delivery(&Answers::never_reused(), &base, &base, &staged.sha, None).await.unwrap(), ["b.txt"]);
     // A dirty target is refused.
     std::fs::write(ws.join("dirty.txt"), "x").unwrap();
     let (merged, note) = run.publish(&staged.sha).await;
@@ -569,7 +569,7 @@ async fn target_resolution_accepts_filesystem_aliases_of_registered_workspace() 
     let recovered = RunIntegration::reconnect(&aliased, &orig_run.execution_path, &orig_run.candidate_branch, &f.initial).await.unwrap();
     assert_eq!(recovered.workspace, f.workspace);
     recovered.assert_ready().await.unwrap();
-    assert!(inspect_attempt(&aliased, &f.workspace, "main", &f.initial).await.is_err());
+    assert!(inspect_attempt(&Answers::never_reused(), &aliased, &f.workspace, "main", &f.initial).await.is_err());
 
     remove_dir_link(&alias);
     recovered.close(false).await.unwrap();
@@ -678,29 +678,36 @@ async fn verify_delivery_distinguishes_parallel_merges_and_rejects_changed_or_re
     let merged = head(&orig_run.execution_path).await.unwrap();
 
     let run = RunIntegration::reconnect(&base, &orig_run.execution_path, &orig_run.candidate_branch, &merged).await.unwrap();
-    assert_eq!(run.verify_delivery(&f.initial, &f.initial, &first, Some(&["one".into()])).await.unwrap(), ["one"]);
-    assert_eq!(run.verify_delivery(&f.initial, &first, &merged, Some(&["two".into()])).await.unwrap(), ["two"]);
-    assert!(run.verify_delivery(&f.initial, &first, &first, Some(&[])).await.unwrap().is_empty());
-    assert!(run.verify_delivery(&first, &f.initial, &first, None).await.is_err());
-    assert!(run.verify_delivery(&f.initial, &merged, &first, None).await.is_err());
-    assert!(run.verify_delivery(&f.initial, &first, &merged, Some(&["one".into()])).await.is_err());
-    assert!(run.verify_delivery("HEAD", &first, &merged, None).await.is_err());
+    assert_eq!(
+        run.verify_delivery(&Answers::never_reused(), &f.initial, &f.initial, &first, Some(&["one".into()])).await.unwrap(),
+        ["one"]
+    );
+    assert_eq!(run.verify_delivery(&Answers::never_reused(), &f.initial, &first, &merged, Some(&["two".into()])).await.unwrap(), ["two"]);
+    assert!(run.verify_delivery(&Answers::never_reused(), &f.initial, &first, &first, Some(&[])).await.unwrap().is_empty());
+    assert!(run.verify_delivery(&Answers::never_reused(), &first, &f.initial, &first, None).await.is_err());
+    assert!(run.verify_delivery(&Answers::never_reused(), &f.initial, &merged, &first, None).await.is_err());
+    assert!(run.verify_delivery(&Answers::never_reused(), &f.initial, &first, &merged, Some(&["one".into()])).await.is_err());
+    assert!(run.verify_delivery(&Answers::never_reused(), "HEAD", &first, &merged, None).await.is_err());
 
     // Later integration overwrites `one`.
     let changed = commit_file(&orig_run.execution_path, "one", "overwritten").await;
     let edited = RunIntegration::reconnect(&base, &orig_run.execution_path, &orig_run.candidate_branch, &changed).await.unwrap();
     assert_eq!(
-        edited.verify_delivery(&f.initial, &f.initial, &first, None).await.unwrap_err(),
+        edited.verify_delivery(&Answers::never_reused(), &f.initial, &f.initial, &first, None).await.unwrap_err(),
         GitError::DeliveryChanged(vec!["one".into()])
     );
-    let scope_err = edited.verify_delivery(&f.initial, &f.initial, &first, Some(&["two".into()])).await.unwrap_err();
+    let scope_err =
+        edited.verify_delivery(&Answers::never_reused(), &f.initial, &f.initial, &first, Some(&["two".into()])).await.unwrap_err();
     assert!(matches!(scope_err, GitError::Failed(_)), "{scope_err:?}");
 
     // Restoring `one` to its original bytes still counts as modified after delivery.
     let restored = commit_file(&orig_run.execution_path, "one", "first").await;
     let recovered = RunIntegration::reconnect(&base, &orig_run.execution_path, &orig_run.candidate_branch, &restored).await.unwrap();
-    assert!(matches!(recovered.verify_delivery(&f.initial, &f.initial, &first, None).await.unwrap_err(), GitError::DeliveryChanged(_)));
-    assert_eq!(recovered.verify_delivery(&f.initial, &first, &merged, None).await.unwrap(), ["two"]);
+    assert!(matches!(
+        recovered.verify_delivery(&Answers::never_reused(), &f.initial, &f.initial, &first, None).await.unwrap_err(),
+        GitError::DeliveryChanged(_)
+    ));
+    assert_eq!(recovered.verify_delivery(&Answers::never_reused(), &f.initial, &first, &merged, None).await.unwrap(), ["two"]);
     recovered.close(false).await.unwrap();
 }
 
@@ -713,7 +720,7 @@ async fn merge_discarding_side_branch_cannot_prove_delivery_from_history() {
     let candidate_sha = head(&orig_run.execution_path).await.unwrap();
 
     let run = RunIntegration::reconnect(&base, &orig_run.execution_path, &orig_run.candidate_branch, &candidate_sha).await.unwrap();
-    assert!(run.verify_delivery(&f.initial, &f.initial, &discarded, Some(&["lost".into()])).await.is_err());
+    assert!(run.verify_delivery(&Answers::never_reused(), &f.initial, &f.initial, &discarded, Some(&["lost".into()])).await.is_err());
     run.close(false).await.unwrap();
 }
 
@@ -727,9 +734,9 @@ async fn verify_delivery_rejects_hidden_scope_violations_and_commits_outside_his
     let after = commit_file(&orig_run.execution_path, "allowed", "good").await;
 
     let run = RunIntegration::reconnect(&base, &orig_run.execution_path, &orig_run.candidate_branch, &after).await.unwrap();
-    assert!(run.verify_delivery(&f.initial, &f.initial, &after, Some(&["allowed".into()])).await.is_err());
-    assert!(run.verify_delivery(&f.initial, &f.initial, &other, None).await.is_err());
-    assert!(run.verify_delivery(&f.initial, &f.initial, &after, Some(&["../allowed".into()])).await.is_err());
+    assert!(run.verify_delivery(&Answers::never_reused(), &f.initial, &f.initial, &after, Some(&["allowed".into()])).await.is_err());
+    assert!(run.verify_delivery(&Answers::never_reused(), &f.initial, &f.initial, &other, None).await.is_err());
+    assert!(run.verify_delivery(&Answers::never_reused(), &f.initial, &f.initial, &after, Some(&["../allowed".into()])).await.is_err());
     run.close(false).await.unwrap();
 }
 
@@ -738,7 +745,7 @@ async fn inspect_attempt_lists_four_change_kinds_without_staging_them() {
     let f = GitFixture::new("st3-inspect-kinds").await;
     let (orig_run, _guard, base, child) = f.open_recovery("inspect-kinds").await;
 
-    let (initial_files, _) = inspect_attempt(&base, &child, "agentoffice/task", &f.initial).await.unwrap();
+    let (initial_files, _) = inspect_attempt(&Answers::never_reused(), &base, &child, "agentoffice/task", &f.initial).await.unwrap();
     assert!(initial_files.is_empty());
 
     commit_file(&child, "saved", "commit").await;
@@ -747,16 +754,16 @@ async fn inspect_attempt_lists_four_change_kinds_without_staging_them() {
     std::fs::write(child.join("untracked file"), "new").unwrap();
     let status_before = git(&child, &["status", "--porcelain"]).await.unwrap();
 
-    let (mut files, _) = inspect_attempt(&base, &child, "agentoffice/task", &f.initial).await.unwrap();
+    let (mut files, _) = inspect_attempt(&Answers::never_reused(), &base, &child, "agentoffice/task", &f.initial).await.unwrap();
     files.sort();
     assert_eq!(files, ["base.txt", "moved", "saved", "untracked file"]);
     assert_eq!(git(&child, &["status", "--porcelain"]).await.unwrap(), status_before);
 
     let other_history = commit_file(&orig_run.execution_path, "other", "different history").await;
-    assert!(inspect_attempt(&base, &child, "agentoffice/task", &other_history).await.is_err());
-    assert!(inspect_attempt(&base, &child, "agentoffice/task", "HEAD").await.is_err());
-    assert!(inspect_attempt(&base, &child, "wrong", &f.initial).await.is_err());
-    assert!(inspect_attempt(&base, &f.workspace, "main", &f.initial).await.is_err());
+    assert!(inspect_attempt(&Answers::never_reused(), &base, &child, "agentoffice/task", &other_history).await.is_err());
+    assert!(inspect_attempt(&Answers::never_reused(), &base, &child, "agentoffice/task", "HEAD").await.is_err());
+    assert!(inspect_attempt(&Answers::never_reused(), &base, &child, "wrong", &f.initial).await.is_err());
+    assert!(inspect_attempt(&Answers::never_reused(), &base, &f.workspace, "main", &f.initial).await.is_err());
     let moved_run = RunIntegration::reconnect(&base, &orig_run.execution_path, &orig_run.candidate_branch, &other_history).await.unwrap();
     moved_run.close(false).await.unwrap();
 }
@@ -770,15 +777,15 @@ async fn inspect_attempt_previews_limit_tracked_diffs_and_omit_untracked_content
     std::fs::write(child.join("base.txt"), "editing").unwrap();
     std::fs::write(child.join("local"), "private bytes").unwrap();
 
-    assert!(inspect_attempt(&base, &child, "wrong", &f.initial).await.is_err());
-    let (_, preview) = inspect_attempt(&base, &child, "agentoffice/task", &f.initial).await.unwrap();
+    assert!(inspect_attempt(&Answers::never_reused(), &base, &child, "wrong", &f.initial).await.is_err());
+    let (_, preview) = inspect_attempt(&Answers::never_reused(), &base, &child, "agentoffice/task", &f.initial).await.unwrap();
     assert!(preview.contains("+committed"), "{preview}");
     assert!(preview.contains("+editing"), "{preview}");
     assert!(preview.contains("local"), "{preview}");
     assert!(!preview.contains("private bytes"), "{preview}");
 
     std::fs::write(child.join("base.txt"), "长".repeat(4000)).unwrap();
-    let (_, big_preview) = inspect_attempt(&base, &child, "agentoffice/task", &f.initial).await.unwrap();
+    let (_, big_preview) = inspect_attempt(&Answers::never_reused(), &base, &child, "agentoffice/task", &f.initial).await.unwrap();
     assert!(big_preview.len() <= PREVIEW_BYTES, "len={}", big_preview.len());
     assert!(big_preview.contains("本地"), "{big_preview}");
     assert!(!big_preview.contains('长'), "{big_preview}");
@@ -955,5 +962,81 @@ async fn tracked_file_draft_blocks_landing_and_publish_and_preserves_bytes() {
     assert!(note.unwrap_or_default().contains("uncommitted"));
     assert_eq!(std::fs::read(&tracked).unwrap(), bytes);
 
+    run.close(false).await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// One check of a run: what it may reuse of Git's answers, and what it may not.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_work_tree_and_a_set_of_commits_take_one_command_each() {
+    use worktree::started::during;
+    let f = GitFixture::new("rc2a-one").await;
+    let second = commit_file(&f.workspace, "second.txt", "2").await;
+    let third = commit_file(&f.workspace, "third.txt", "3").await;
+
+    let (at, asked) = during(Answers::never_reused().standing(&f.workspace)).await;
+    let at = at.unwrap();
+    assert_eq!((at.branch.as_str(), &at.sha, asked.len()), ("refs/heads/main", &third, 1));
+    assert_eq!(at.repository, text(&realpath(&f.workspace.join(".git")).unwrap()));
+    let shas = [f.initial.as_str(), &third, &second, &third];
+    let (checked, asked) = during(Answers::never_reused().assert_commits(&f.workspace, &shas)).await;
+    assert_eq!((checked, asked.len()), (Ok(()), 1));
+
+    // Within one check only what is not known yet is asked for, and a refusal is asked again.
+    let answers = Answers::of_one_check();
+    answers.assert_commits(&f.workspace, &[&f.initial, &second]).await.unwrap();
+    let (checked, asked) = during(answers.assert_commits(&f.workspace, &shas)).await;
+    assert_eq!((checked, asked), (Ok(()), vec![(f.workspace.clone(), vec!["rev-parse".to_string(), format!("{third}^{{commit}}")])]));
+    for _ in 0..2 {
+        let (checked, asked) = during(answers.assert_commits(&f.workspace, &[&f.initial, &"1".repeat(40)])).await;
+        assert_eq!((checked.is_err(), asked.len()), (true, 1));
+        let (checked, asked) = during(answers.assert_ancestor(&f.workspace, &third, &f.initial)).await;
+        assert_eq!((checked.is_err(), asked.len()), (true, 1));
+    }
+}
+
+/// `git` puts it this way when the time limit ended the command: then the answer is not waited for again.
+#[test]
+fn only_a_refusal_with_a_reason_is_looked_into() {
+    assert!(unexplained(&GitError::Failed("git rev-parse failed".into())));
+    assert!(!unexplained(&GitError::Failed("fatal: not a git repository".into())));
+}
+
+#[tokio::test]
+async fn an_earlier_list_of_work_trees_confirms_but_does_not_refuse() {
+    let f = GitFixture::new("rc2a-list").await;
+    let (run, _guard, base, child) = f.open_recovery("list").await;
+    let answers = Answers::of_one_check();
+    answers.check_target(&base).await.unwrap();
+    // The member's work tree gets a commit while the run is being checked.
+    commit_file(&child, "done.txt", "done").await;
+    let (files, _) = inspect_attempt(&answers, &base, &child, "agentoffice/task", &f.initial).await.unwrap();
+    assert_eq!(files, ["done.txt"]);
+    // Unregistered it is refused, though its folder still says the same.
+    let wrong = inspect_attempt(&answers, &base, &child, "agentoffice/other", &f.initial).await.unwrap_err();
+    assert!(wrong.to_string().contains("does not match the recovery record"), "{wrong}");
+    git(&f.workspace, &["worktree", "remove", &text(&child)]).await.unwrap();
+    run.close(false).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_candidate_taken_over_in_a_check_keeps_none_of_its_answers() {
+    let f = GitFixture::new("rc2a-fresh").await;
+    let (run, _guard, sha) = f.candidate_with_change("fresh").await;
+    let base = run.base();
+    let answers = Answers::of_one_check();
+    let again = RunIntegration::reconnect_in(&answers, &base, &run.execution_path, &run.candidate_branch, &sha).await.unwrap();
+    again.assert_ready().await.unwrap();
+    std::fs::write(f.workspace.join("draft.txt"), "x").unwrap();
+    assert!(again.assert_ready().await.unwrap_err().to_string().contains("uncommitted"));
+    std::fs::remove_file(f.workspace.join("draft.txt")).unwrap();
+    std::fs::write(run.execution_path.join("draft.txt"), "x").unwrap();
+    assert!(again.assert_ready().await.unwrap_err().to_string().contains("changed since the last integration"));
+    // A delivery is not believed while the candidate it is in has changed.
+    let refused = again.verify_delivery(&Answers::of_one_check(), &f.initial, &f.initial, &sha, None).await.unwrap_err();
+    assert!(refused.to_string().contains("changed since the last integration"), "{refused}");
+    std::fs::remove_file(run.execution_path.join("draft.txt")).unwrap();
     run.close(false).await.unwrap();
 }

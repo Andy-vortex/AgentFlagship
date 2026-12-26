@@ -128,6 +128,7 @@ mod tests {
                     base_tier: 3,
                     rework_count: 0,
                     final_tier: 3,
+                    pay_multiplier_pct: 100,
                     treasury_pct: 10,
                 },
                 created_at: 1,
@@ -139,7 +140,7 @@ mod tests {
     fn own(conn: &mut Connection, agent: &str, item: &str, request_id: &str) -> String {
         let tx = conn.transaction().unwrap();
         let request = Request { item_id: item.into(), member: Some(agent.into()), request_id: request_id.into() };
-        let answer = purchase::purchase_in(&tx, catalog::builtin(), &request, true, 5).unwrap();
+        let answer = purchase::purchase_in(&tx, catalog::builtin(), &request, true, 5, (5, 20)).unwrap();
         tx.commit().unwrap();
         answer["owned"]["id"].as_str().unwrap().to_string()
     }
@@ -208,9 +209,13 @@ mod tests {
         for (i, (item, slot)) in items.into_iter().zip(["hand", "chair", "monitor", "deskset"]).enumerate() {
             let tx = conn.transaction().unwrap();
             let by_treasury = Request { item_id: item.into(), member: None, request_id: format!("req-gear-t{i}") };
-            assert_eq!(purchase::purchase_in(&tx, &catalog, &by_treasury, true, 5).unwrap_err().code, Some("PAYER_MISMATCH"), "{item}");
+            assert_eq!(
+                purchase::purchase_in(&tx, &catalog, &by_treasury, true, 5, (5, 20)).unwrap_err().code,
+                Some("PAYER_MISMATCH"),
+                "{item}"
+            );
             let request = Request { item_id: item.into(), member: Some("codex".into()), request_id: format!("req-gear-m{i}") };
-            let bought = purchase::purchase_in(&tx, &catalog, &request, true, 5).unwrap();
+            let bought = purchase::purchase_in(&tx, &catalog, &request, true, 5, (5, 20)).unwrap();
             tx.commit().unwrap();
             assert_eq!(bought["owned"]["owner"], "member:codex");
             let owned = bought["owned"]["id"].as_str().unwrap().to_string();
@@ -229,6 +234,50 @@ mod tests {
         assert_eq!(ledger::balances(&conn).unwrap()["members"]["codex"], 2 * 270 - 4 * 100);
         let (_, changed) = unequip(&mut conn, "codex", "chair", true).unwrap();
         assert!(changed, "gear comes off like clothes");
+    }
+
+    #[test]
+    fn everything_worn_is_still_worn_after_a_restart_and_what_was_worn_before_goes_back_on() {
+        let dir = util::test_dir("world-equip-restart");
+        let mut conn = crate::db::open_database(&dir).unwrap().conn;
+        (0..80).for_each(|i| earn(&conn, "codex", &format!("r{i}")));
+        let buy = |conn: &mut Connection, nth: usize| -> Vec<(&str, String, String)> {
+            validate::EQUIPMENT_SLOTS
+                .into_iter()
+                .map(|slot| {
+                    let mut fits =
+                        catalog::builtin().items.iter().map(|i| serde_json::to_value(i).unwrap()).filter(|i| {
+                            i["slot"] == slot && i["payer"] == "member" && i["availability"].is_null() && i["reward"].is_null()
+                        });
+                    let item = fits.nth(nth).unwrap()["id"].as_str().unwrap().to_string();
+                    let owned = own(conn, "codex", &item, &format!("req-restart-{slot}-{nth}"));
+                    (slot, item, owned)
+                })
+                .collect()
+        };
+        let (first, second) = (buy(&mut conn, 0), buy(&mut conn, 1));
+        let worn = |conn: &Connection| -> Vec<(String, String)> {
+            let member = profile::member_profiles(conn, &["codex".into()]).unwrap().remove(0);
+            let slots = member["equipment"].as_object().unwrap().iter();
+            let mut worn: Vec<_> = slots.map(|(slot, v)| (slot.clone(), v["ownedId"].as_str().unwrap().to_string())).collect();
+            worn.sort();
+            worn
+        };
+        let expected = |outfit: &[(&str, String, String)]| {
+            let mut all: Vec<_> = outfit.iter().map(|(slot, _, owned)| (slot.to_string(), owned.clone())).collect();
+            all.sort();
+            all
+        };
+        // On, changed, and back to what was worn before; the program is closed after each.
+        for outfit in [&first, &second, &first] {
+            for (slot, item, owned) in outfit {
+                let (member, _) = equip(&mut conn, "codex", slot, &body(owned), true).unwrap();
+                assert_eq!(member["equipment"][*slot]["itemId"], *item);
+            }
+            drop(conn);
+            conn = crate::db::open_database(&dir).unwrap().conn;
+            assert_eq!(worn(&conn), expected(outfit), "nine places, nothing lost");
+        }
     }
 
     #[test]
