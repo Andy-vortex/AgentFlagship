@@ -74,12 +74,12 @@ GitHub 给整个仓库 10 GB，超过就先删最久没用的。一个分支只�
 - **存不存只看编译，不看测试**：最后一个编译步骤成功就存，测试红了、超时了都不影响；有东西没编译成的不存，免得存下缺一半的。`rust-kernel` 为此先用 `cargo test --no-run` 把全部测试程序编完，后面的测试步骤只管跑。原因：2026-12-25 的运行 51786894460 没有缓存，`macos` 第 2 阶段因此超时，超时又让缓存存不上，下一轮还是没有。
 - `macos` 的四个阶段都在最后一个编译步骤之后立刻存。Linux / Windows 的 `rust-kernel` 仍放在任务最后（存之前要删掉自己的包，删了再跑测试就得重编），所以整个任务撞上 30 分钟被取消时仍然存不上。
 - 键里的 `v2` 是内容版本：改了存什么就加一，旧的不再被读到，由 GitHub 自己删掉。`macos` 任务仍用没有版本的旧键。
-- 规则由 `scripts/ci-cache.test.mjs` 核对；换集成分支时，和 `macos` 任务的 `if:` 一起改。
-- `macos` 任务只在集成分支、PR 和手动运行时跑，它自己存的缓存没有去掉本仓库的包。
+- 规则由 `scripts/ci-cache.test.mjs` 核对；换集成分支时一起改。
+- `macos` 任务只在手动运行时跑，在自己的 Mac 上不用这些缓存；在 GitHub 的机器上，它自己存的缓存没有去掉本仓库的包。
 
 ## macOS：四项检查合成一个任务
 
-macOS 只有一个任务 `macos (macos-15-intel)`，在一台机器上依次跑四个阶段。它们就是 Linux / Windows 上的四个同名任务，步骤一样：
+macOS 只有一个任务 `macos (机型)`，只由手动运行触发，在一台机器上依次跑四个阶段。它们就是 Linux / Windows 上的四个同名任务，步骤一样：
 
 | 阶段 | 内容 | 时限 |
 | --- | --- | --- |
@@ -99,26 +99,31 @@ macOS 只有一个任务 `macos (macos-15-intel)`，在一台机器上依次跑�
 
 | 触发 | macOS |
 | --- | --- |
-| 推送到 `main`、`integration/stage1-merged`、`integration/next`；PR | `macos-15-intel` |
-| 推送到其余分支 | 不跑，任务显示为“已跳过”（skipped）；Linux 和 Windows 各项照常 |
-| 手动运行 | 由输入 `macos` 决定，默认 `macos-15-intel` |
+| 推送（任何分支）、PR | 不跑，任务 `macos (none)` 显示为“已跳过”（skipped）；Linux 和 Windows 各项照常 |
+| 手动运行（任何分支） | 由输入 `macos` 决定，默认 `self-hosted`（自己的 Mac），可选 `macos-15-intel`、`macos-15` |
 
-其余分支不跑，是为了不和集成分支抢 Mac。没有改用 Apple 芯片：截至 2026-12-24，本仓库向 `macos-15` 要过 8 次机器，只拿到 1 次，后三个阶段从来没有在 Apple 芯片上跑过。所以这些分支的 CI 全绿**不包括 macOS**；改动和 macOS 有关时，在该分支上手动运行一次。
+**推送的 CI 全绿不包括 macOS。** 要 macOS 的结论，就在同一个提交上手动运行一次，并看到 `macos` 任务真的跑完并通过；“已跳过”不算。推送不要 Mac 的原因：
 
-**自己的 Mac（`self-hosted`）**：手动运行时把输入 `macos` 选成 `self-hosted`，任务会送到登记了标签 `self-hosted, macOS, ARM64, af-ci` 的机器。
+- GitHub 的 Intel 机器快慢差一倍。三轮的“release 编译 / 内核测试 / 黑盒测试”是 4:18 / 12:30 / 25:18（通过）、6:37 / 15:44 / 28:45、8:34 / 超过 16 分 / 超过 31 分（运行 51904818746，超时时测试仍在逐条通过）。时限不调高，所以慢机器上跑不完。
+- GitHub 的 Apple 芯片机器（`macos-15`）基本分不到。
+- 自己的 Mac 不常驻，推送若要求它，任务会一直排队。同一套步骤在它上面整项约 26 分钟（运行 51904898146）。
+
+手动运行前先确认自己的 Mac 上的运行器在线，否则任务会排队等它。
+
+**自己的 Mac（`self-hosted`）**：手动运行的默认机型。任务会送到登记了标签 `self-hosted, macOS, ARM64, af-ci` 的机器。
 
 - 只有手动运行（`workflow_dispatch`，要有仓库写权限）能到这台机器；其他任何事件在 `runs-on` 的表达式里都得不到它的标签。`scripts/ci-macos.test.mjs` 核对这一点，也核对别的任务和别的工作流都没有用到它。
 - **`ci.yml` 挡不住 fork 来的 PR**：PR 用的是它自己带来的工作流文件，可以把 `runs-on` 改成这台机器。能挡住的是仓库设置：登记机器之前，把 Settings → Actions → General 里 fork PR 的审批改成 “Require approval for all external contributors”，并且批准前先看 PR 有没有改 `.github/`。
 - **机器上只需要 Xcode 命令行工具和 rustup**（macOS 自带的命令除外）。Node 不用装：`[own Mac] Node` 在 `pnpm/action-setup` 之前按 `.node-version` 装到运行器的工具缓存里（安装 pnpm 的脚本要调用 `node`），整个任务只装这一次，四个阶段共用；版本不变就不再下载。GitHub 的机器自带 Node，仍走原来的 `[setup] Node`。工作流里不要用 `gh`、`python`、`brew`、`cmake` 这类机器上没有的命令。
-- 用单独的普通账户，不给 sudo。隔离测试 P3 因此不跑，D1 少跑需要 sudo 的那一段；日志和运行摘要页会写明。这一轮的绿不包含它们。
+- 用单独的普通账户，不给 sudo。隔离测试 P3 因此不跑，D1 少跑需要 sudo 的那一段；日志和运行摘要页会写明。这一轮的绿不包含它们；它们在 Linux 的 `rust-kernel-conformance` 里每次都跑，要在 macOS 上跑就手动选 `macos-15-intel`。
 - **和 GitHub 之间尽量少传**：不用 GitHub 的构建缓存（取、存都跳过，Node 那一步也不带缓存）。编译产物留在 `~/Library/Caches/agentflagship-ci/target-<系统>-<架构>-<工具链和 Cargo.lock 的哈希>`，四个阶段和以后各轮共用；哈希变了，旧的在任务开头删掉，超过 30 GB 也清掉重来。pnpm 的包放在旁边的 `pnpm-store`。
 - 四次 checkout 都由 `actions/checkout` 自己清工作区（`git clean -ffdx`、`git reset --hard`），`.git` 留着，所以只取新的提交。账户自己的 `~/.cargo`、`~/Library/Caches`、`~/.agenthub` 不动。
-- 因为产物共用，后面的阶段可以用前面编好的东西，这一点和 GitHub 的机器不同；验收以 GitHub 的机器为准。
+- 因为产物共用，后面的阶段可以用前面编好的东西，这一点和 GitHub 的机器不同。
 - 编译最多用 16 个并行任务（`CARGO_BUILD_JOBS`）。代理和镜像站在运行器的环境里设，工作流不设也不改。
 - 运行日志是公开的。主目录的路径在日志里换成 `***`，但运行器自己会打印电脑名，文件属主名也可能出现，所以账户名和电脑名不要用真名。
 
-- 分支清单写在 `macos` 任务的 `if:` 里，按完整分支名比较；换集成分支时要一起改，`scripts/ci-macos.test.mjs` 核对它。
-- GitHub 用的是被推送的那个提交里的 `ci.yml`：从旧提交开出的分支，合入这条规则之前仍会要 Intel Mac。
+- 只看触发方式的条件写在 `macos` 任务的 `if:` 里，`scripts/ci-macos.test.mjs` 核对它。
+- GitHub 用的是被推送的那个提交里的 `ci.yml`：从旧提交开出的分支，合入这条规则之前，推送仍可能要 Intel Mac。
 - `scripts/ci-macos.test.mjs` 还记着整个 `macos` 任务（除 `if:` 外）的 SHA-256。有意改这个任务时，把测试报出的新值写进去。
 
 **怎么看结果**
@@ -130,7 +135,7 @@ macOS 只有一个任务 `macos (macos-15-intel)`，在一台机器上依次跑�
 
 **改步骤时**：改了 `verify` 等四个任务里 macOS 也要跑的步骤，要在 `macos` 任务里一起改；`scripts/ci-macos.test.mjs` 会逐步核对，漏改就失败。这四个任务里带 `if: runner.os == 'macOS'` 的步骤不再执行，只用来做这个核对。
 
-**换机型**：默认是 Intel（`macos-15-intel`）。要在 Apple 芯片上跑：Actions → CI → Run workflow，选分支，`macos` 选 `macos-15`。其余任务也会一起跑；它和同一分支的推送互不取消。桌面产物的架构跟着机器走：Intel 机器打出 `release/mac`（x64），Apple 芯片机器打出 `release/mac-arm64`。
+**怎么手动运行**：Actions → CI → Run workflow，选分支，`macos` 选机型。其余任务也会一起跑；它和同一分支的推送互不取消。桌面产物的架构跟着机器走：Intel 机器打出 `release/mac`（x64），Apple 芯片机器打出 `release/mac-arm64`。
 
 **Mac 上最近的结果**（截至 2026-12-24，合并之前；有新结果后请更新）：
 
@@ -199,4 +204,4 @@ node scripts/audit-gate.mjs audit.json
 
 - `security.yml` 和 `codeql.yml` 只在推送到 main、PR、定时和手动时运行，普通分支推送不会触发。第一次运行时请看一下日志：审计门列出的条目是否和本机一致，gitleaks 有没有新的误报（处理方法见上面“密钥扫描误报”）。
 - 每周定时运行失败时，GitHub 只通知仓库所有者。
-- CI 里的 macOS 默认是 Intel 机器（`macos-15-intel`），手动运行 `CI` 时可以用 `macos` 输入换成 `macos-15`（Apple 芯片）；推送和 PR 都不用 Apple 芯片；除集成分支和 `main` 外，推送也不跑 macOS。
+- 推送和 PR 都不跑 macOS；手动运行 `CI` 才跑，默认在自己的 Mac 上，见上面“什么时候跑”。

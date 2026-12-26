@@ -9,17 +9,18 @@ on:
       macos:
         description: macOS test runner (macos-15 and self-hosted are Apple silicon; self-hosted is our own Mac)
         type: choice
-        default: macos-15-intel
+        default: self-hosted
         options:
+          - self-hosted
           - macos-15-intel
           - macos-15
-          - self-hosted
 
 permissions:
   contents: read
 
+# A run started by hand names its Mac, a push has none: so neither cancels the other.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.macos || 'macos-15-intel' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.macos || 'none' }}
   cancel-in-progress: true
 
 # macOS has one job, `macos`. In the other jobs a step with `if: runner.os == 'macOS'` therefore never
@@ -472,10 +473,12 @@ jobs:
   #     out of time must not cost the next run its cache: without one phase 2 does not fit its 30 minutes,
   #     so it would never get one (run 51786894460).
   macos:
-    name: macos (${{ inputs.macos || 'macos-15-intel' }})
-    # A push to a branch not listed here does not ask for a Mac: there are too few, and the integration
-    # branches must get theirs. To check such a branch on macOS, run this workflow on it by hand.
-    if: ${{ github.event_name != 'push' || contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref) }}
+    name: macos (${{ inputs.macos || 'none' }})
+    # Only by hand, on every branch: no push and no pull request asks for a Mac. GitHub's Intel machines differ
+    # by a factor of two, and the slow ones no longer finish in the time of this job (run 51904818746); its Apple
+    # silicon is rarely there; and our own Mac is not always on, so a push would wait for it. Green without this
+    # job says nothing about macOS: see docs/CI-GATES.md.
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     # Our own Mac runs only what someone with write access started by hand. The repository is public: a push
     # or a pull request must not reach that machine, so no other event gets its labels, whatever `inputs` holds.
     # (A pull request from a fork brings its own copy of this file. What stops that one is the approval of
@@ -1031,7 +1034,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: desktop-app-smoke-logs-${{ inputs.macos || 'macos-15-intel' }}
+          name: desktop-app-smoke-logs-${{ inputs.macos || 'none' }}
           path: ${{ runner.temp }}/desktop-app-smoke
           if-no-files-found: ignore
           retention-days: 14

@@ -13,12 +13,13 @@ const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta
 const [head, body] = workflow.split(/^jobs:\n/m);
 const jobs = new Map(body.split(/^(?= {2}[\w-]+:\n)/m).map(text => [/^ {2}([\w-]+):\n/.exec(text)?.[1], text]).filter(([name]) => name));
 // What names the machine: in the job's name, its concurrency group and its artifact.
-const MAC = "${{ inputs.macos || 'macos-15-intel' }}";
+const MAC = "${{ inputs.macos || 'none' }}";
 // Our own Mac, for a run that was started by hand and asked for it; else one of GitHub's, by its literal name.
 const OWN_MAC = ['self-hosted', 'macOS', 'ARM64', 'af-ci'];
 const RUNS_ON = "${{ github.event_name == 'workflow_dispatch' && inputs.macos == 'self-hosted' && fromJSON('[\"self-hosted\", \"macOS\", \"ARM64\", \"af-ci\"]')"
   + " || github.event_name == 'workflow_dispatch' && inputs.macos == 'macos-15' && 'macos-15' || 'macos-15-intel' }}";
-const CHOICES = ['macos-15-intel', 'macos-15', 'self-hosted'];
+// The first one is the default.
+const CHOICES = ['self-hosted', 'macos-15-intel', 'macos-15'];
 // The phase, and the prefix of its step ids.
 const PHASES = [['verify', 'verify'], ['rust-kernel', 'kernel'], ['rust-kernel-conformance', 'conformance'], ['desktop-package', 'package']];
 
@@ -56,7 +57,7 @@ test('macOS has one job, and no other job asks for a Mac', () => {
   for (const [name, text] of jobs) {
     if (name !== 'macos') assert.doesNotMatch(text.replace(/^ *#.*\n/gm, ''), /macos-15|inputs\.macos/, name);
   }
-  assert.match(head, /^ {8}default: macos-15-intel\n {8}options:\n {10}- macos-15-intel\n {10}- macos-15\n {10}- self-hosted\n\n/m);
+  assert.ok(head.includes(`\n        default: ${CHOICES[0]}\n        options:\n${CHOICES.map(c => `          - ${c}\n`).join('')}\n`));
   assert.ok(head.includes('group: ci-${{ github.workflow }}-${{ github.ref }}-' + MAC + '\n'));
   assert.doesNotMatch(jobs.get('macos'), /continue-on-error:/);
 });
@@ -72,18 +73,25 @@ function evaluate(expression, { event, ref, macos }) {
   return new Function('github', 'inputs', 'contains', 'fromJSON', `return (${code});`)({ event_name: event, ref }, { macos }, contains, JSON.parse);
 }
 
-test('the integration branches and pull requests get an Intel Mac, other branches ask for none', () => {
+test('only a run started by hand gets a Mac, by default our own', () => {
   const machine = on => evaluate(own('macos', 'if'), on) ? evaluate(own('macos', 'runs-on'), on) : 'none';
-  const push = branch => machine({ event: 'push', ref: 'refs/heads/' + branch });
-  for (const branch of ['main', 'integration/stage1-merged', 'integration/next']) assert.equal(push(branch), 'macos-15-intel', branch);
-  assert.equal(machine({ event: 'pull_request', ref: 'refs/pull/1/merge' }), 'macos-15-intel');
-  for (const branch of ['integration/ci6-block-branches-off-intel', 'integration/next-2', 'integration/stage1', 'next', 'probe/main']) assert.equal(push(branch), 'none', branch);
+  const branches = ['main', 'integration/stage1-merged', 'integration/next', 'integration/some-block', 'baseline/x'];
+  // Our own Mac is not always on, and GitHub's do not finish or are not there: a push must neither wait nor go red.
+  for (const branch of branches) assert.equal(machine({ event: 'push', ref: 'refs/heads/' + branch }), 'none', branch);
+  assert.equal(machine({ event: 'pull_request', ref: 'refs/pull/1/merge' }), 'none');
   // By hand, any branch gets the machine that was asked for.
-  for (const ref of ['refs/heads/integration/next', 'refs/heads/integration/some-block']) {
-    assert.equal(machine({ event: 'workflow_dispatch', ref, macos: 'macos-15-intel' }), 'macos-15-intel');
-    assert.equal(machine({ event: 'workflow_dispatch', ref, macos: 'macos-15' }), 'macos-15');
-    assert.deepEqual(machine({ event: 'workflow_dispatch', ref, macos: 'self-hosted' }), OWN_MAC);
+  const byDefault = /^ {8}default: (.+)$/m.exec(head)[1];
+  for (const ref of branches.map(b => 'refs/heads/' + b)) {
+    assert.deepEqual(machine({ event: 'workflow_dispatch', ref, macos: byDefault }), OWN_MAC);
+    assert.deepEqual(CHOICES.map(macos => machine({ event: 'workflow_dispatch', ref, macos })), [OWN_MAC, 'macos-15-intel', 'macos-15']);
   }
+  // Such a run and a push to the same branch do not cancel each other; two of the same kind do.
+  const group = macos => {
+    const names = /^ {2}group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}-(.+)$/m.exec(head)[1];
+    return evaluate(names, { event: '', ref: '', macos });
+  };
+  assert.equal(new Set([undefined, ...CHOICES].map(group)).size, CHOICES.length + 1);
+  assert.match(head, /^ {2}cancel-in-progress: true$/m);
 });
 
 // The repository is public and that Mac is somebody's own.
@@ -112,11 +120,11 @@ test('no other job and no other workflow can ask for our own Mac', () => {
   for (const name of readdirSync(dir)) {
     let text = readFileSync(new URL(name, dir), 'utf8').replaceAll('\r\n', '\n').replace(/^ *#.*\n/gm, '');
     if (name === 'ci.yml') {
-      for (const known of ['          - self-hosted\n', `    runs-on: ${RUNS_ON}\n`]) {
+      for (const known of ['        default: self-hosted\n', '          - self-hosted\n', `    runs-on: ${RUNS_ON}\n`]) {
         assert.equal(text.split(known).length, 2, known);
         text = text.replace(known, () => '');
       }
-      // The description of the input is the one other place.
+      // The input: its default, its choice and its description.
       text = text.replace(/^ {8}description: .+\n/m, '');
     }
     assert.doesNotMatch(text, /self-hosted|af-ci/i, name);
@@ -272,16 +280,16 @@ test('the checkout leaves nothing of the last phase in the workspace', t => {
   assert.equal(readFileSync(at('ws/tracked'), 'utf8'), 'ws/tracked');
 });
 
-test('only the job macos looks at the branch, and what it does is unchanged', () => {
+test('no other job looks at the branch or the event, and what the job macos does is unchanged', () => {
   for (const [name, text] of jobs) {
     // Except for saving the debug build cache, which scripts/ci-cache.test.mjs holds to its branches.
     const checks = text.replace(/^ *#.*\n/gm, '').replace(/^ {6}- name: (Leave our own crates out of|Save) the build cache\n {8}if: .+\n/gm, '');
     if (name !== 'macos') assert.doesNotMatch(checks, /github\.(ref|event_name|head_ref|base_ref)|^ {4}if:/m, name);
   }
-  // The whole job, byte for byte, without its condition and the comment above it. Its result on the
-  // integration branches is the acceptance record: change this value only with a deliberate change of the job.
+  // The whole job, byte for byte, without its condition and the comment above it. Its result is the
+  // acceptance record for macOS: change this value only with a deliberate change of the job.
   const text = jobs.get('macos').replace(/^(?: {4}#.*\n)+ {4}if: .+\n/m, '').replace(/\n+(?: {2}#.*\n)*\n*$/, '\n');
-  assert.equal(createHash('sha256').update(text).digest('hex'), '8f714cae9b080b14615d4c6feecf1c6401b7b0079ce26d324da22612e9377b06');
+  assert.equal(createHash('sha256').update(text).digest('hex'), '9cd4dabea0bc3942853635fe49d18df200042ea6bb56dcff9072f41736ea2ea6');
 });
 
 test('each phase runs every step that the job of its name has for macOS, in the same order', () => {

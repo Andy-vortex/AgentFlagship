@@ -29,8 +29,8 @@ function runs(step, { ref, shard, hit, compiled = 'success', cancelled = false }
 }
 
 test('only the integration branches write the debug build cache, once, from the job that has all of it', () => {
-  // Every other step that names this cache only reads it. The job `macos` runs on the integration branches
-  // (scripts/ci-macos.test.mjs), for pull requests and by hand.
+  // Every other step that names this cache only reads it. The job `macos` runs only by hand
+  // (scripts/ci-macos.test.mjs).
   for (const [name, text] of jobs) {
     if (name === 'macos') continue;
     const writers = steps(text).filter(s => debugCache(s) && !/uses: actions\/cache\/restore@/.test(s));
@@ -116,9 +116,9 @@ test('the debug cache is saved with every test binary built', () => {
   }
 });
 
-test('the branches that write it are the ones that get a Mac', () => {
+test('every step that writes it names the same branches', () => {
   const lists = [...workflow.matchAll(/fromJSON\('(\["refs[^']+)'\)/g)].map(([, list]) => JSON.parse(list));
-  assert.equal(lists.length, 3);
+  assert.equal(lists.length, 2);
   for (const list of lists) assert.deepEqual(list, WRITERS.map(b => 'refs/heads/' + b));
 });
 
