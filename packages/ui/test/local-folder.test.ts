@@ -6,7 +6,7 @@ import type { AgentInfo, LocalFolderInspection, LocalLeftOutList, LocalProject, 
 import { LOCAL_PROJECT_PROBLEM_CODES } from '@agent-office/shared/local-projects';
 import type { LocalFolderApi } from '../src/localFolder/api.ts';
 import {
-  ASK_TITLE, CONSENT_TITLE, MIN_GIT, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderStep, gitSteps, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
+  ASK_TITLE, CONSENT_TITLE, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
   problemText, progressShare, progressText, projectAt, projectLabel, remainingText, reportChange, ruleText, shownPath, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
 } from '../src/localFolder/model.ts';
 import { createPressGate } from '../src/components/world/pressGate.ts';
@@ -157,8 +157,6 @@ test('every limit the user is told is the one in the source of the kernel, which
   assert.deepEqual([SINGLE_FILE_CEILING], found('local/scan.rs', /SINGLE_FILE_CEILING: u64 = ([^;]+);/));
   const [times, extra] = found('local/volume.rs', /content\.saturating_mul\(([^)]+)\)\.saturating_add\(([^)]+)\)/);
   assert.deepEqual([neededBytes(0), neededBytes(MIB)], [extra, MIB * times + extra]);
-  const [major, minor] = found('local/routes.rs', /MIN_GIT: \(u32, u32\) = \((\d+), (\d+)\);/);
-  assert.equal(MIN_GIT, `${major}.${minor}`);
   // The same numbers in the words of the consent.
   const text = consentLines('D:\\x', 'C:\\data').join('\n');
   assert.ok(text.includes(`文件夹大小 ${times} 倍再加 ${sizeText(extra)}`));
@@ -298,13 +296,6 @@ test('progress: the time left only once there is enough to go by, and a phase th
   assert.equal(remainingText(at(500, 500), 20000), '不到 1 分钟就好');
   assert.equal(remainingText(at(900, 250), 60000), '大约还要 3 分钟', 'the slower of files and bytes counts');
   assert.deepEqual([running(), at(1, 1), running({ status: 'RECORDING' }), running({ status: 'DELETING' })].map(phaseText), ['正在读取文件夹', '正在复制文件', '正在整理', '正在删除']);
-});
-
-test('no Git: steps for the system at hand, each ending with what to do when it is still not found', () => {
-  assert.match(gitSteps('windows').join('\n'), /下载安装程序[\s\S]*Next[\s\S]*Install/);
-  assert.match(gitSteps('macos').join('\n'), /xcode-select --install/);
-  assert.match(gitSteps('linux').join('\n'), /apt install git/);
-  for (const p of ['windows', 'macos', 'linux'] as const) assert.match(gitSteps(p).at(-1)!, /再检查一次[\s\S]*完全退出再打开/);
 });
 
 test('every problem has words of its own, and no text shows an internal word', () => {

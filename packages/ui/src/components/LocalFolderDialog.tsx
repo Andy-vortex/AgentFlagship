@@ -4,33 +4,27 @@ import type { LocalProject, LocalProjectDetail, LocalProjectReport, UpdateLocalP
 import { explainAny } from '../api/errors.ts';
 import { useLocalFolders } from '../localFolder';
 import {
-  ASK_TITLE, CONSENT_TITLE, MIN_GIT, SINGLE_FILE_CEILING, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderName, folderStep, gitSteps, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections,
+  ASK_TITLE, CONSENT_TITLE, SINGLE_FILE_CEILING, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderName, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections,
   listNote, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, shownPath, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings,
-  type FolderStep, type GitPlatform,
+  type FolderStep,
 } from '../localFolder/model.ts';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { getDesktopPlatform, isMacPlatform, openExternalUrl } from '../utils/desktop';
+import { getDesktopPlatform } from '../utils/desktop';
 import { Dialog } from './Dialog';
 import { FormFailure } from './FormFailure';
+import { GitInstallGuide } from './GitInstallGuide';
+import { gitGuideSystem, gitInstallGuide } from './gitGuideText.ts';
 import { usePressGate } from './world/usePressGate.ts';
 
 const PRIMARY = 'h-8 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 const PLAIN = 'h-8 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
-const GIT_DOWNLOAD = 'https://git-scm.com/downloads';
 const WARNING = 'text-ao-body text-amber-700 dark:text-amber-300';
 const ROW = 'flex items-start gap-2 py-0.5 text-ao-body text-ao-secondary cursor-pointer';
 const BOX = 'mt-[3px] h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--ao-accent)]';
 
-function gitPlatform(): GitPlatform {
-  const desktop = getDesktopPlatform();
-  if (desktop !== 'web') return desktop;
-  return isMacPlatform() ? 'macos' : /Win/i.test(navigator.platform) ? 'windows' : 'linux';
-}
-
-const TITLES: Record<FolderStep, string> = {
+const TITLES: Record<Exclude<FolderStep, 'noGit'>, string> = {
   checking: '正在看这个文件夹…',
   unsupported: '这个文件夹不能当项目',
-  noGit: '还需要一个小工具：Git',
   consent: CONSENT_TITLE,
   running: '正在读取这个文件夹',
   ask: ASK_TITLE,
@@ -197,28 +191,21 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
   // The folder became a Git project meanwhile: checked again, it opens as one.
   const nowGit = project?.problem?.code === 'LOCAL_FOLDER_IS_GIT';
   const deleting = project?.status === 'DELETING';
+  const system = gitGuideSystem(getDesktopPlatform(), navigator.platform);
+  const gitVersion = flow.inspection?.gitVersion ?? null;
 
   return (
     <>
       <header className="px-4 py-3 border-b border-ao-hairline flex items-center gap-2">
         <Folder className="w-4 h-4 shrink-0 text-ao-muted" aria-hidden="true" />
-        <h2 id={titleId} ref={title} tabIndex={-1} className="min-w-0 truncate rounded-sm text-ao-title font-semibold text-ao-primary">{deleting ? '正在删除' : step === 'checking' && failure ? '没能读取这个文件夹' : TITLES[step]}</h2>
+        <h2 id={titleId} ref={title} tabIndex={-1} className="min-w-0 truncate rounded-sm text-ao-title font-semibold text-ao-primary">{deleting ? '正在删除' : step === 'checking' && failure ? '没能读取这个文件夹' : step === 'noGit' ? gitInstallGuide(system, gitVersion).title : TITLES[step]}</h2>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3" data-step={step} data-testid="local-folder-body">
         {step !== 'consent' && step !== 'ask' && <p className="text-ao-body text-ao-muted break-all">{project?.path ?? flow.path}</p>}
         {step === 'checking' && !failure && <Loader2 className="w-4 h-4 animate-spin text-ao-muted" aria-label="正在读取" />}
         {step === 'unsupported' && <p className="text-ao-body text-ao-secondary">{flow.inspection?.reason}</p>}
         {step === 'noGit' && (
-          <>
-          <p className="text-ao-body text-ao-secondary">
-            {flow.inspection?.gitVersion
-              ? `这台电脑上的 Git 是 ${flow.inspection.gitVersion}，版本太旧，需要 ${MIN_GIT} 或更新的版本。它是免费的，照下面的步骤装一次新的就行。`
-              : '成员的改动靠 Git 来记录和核对，这台电脑上还没有找到它。它是免费的，装一次就行，以后不用管它。'}
-          </p>
-          <ol data-testid="local-git-steps" className="list-decimal pl-5 space-y-1 text-ao-body text-ao-secondary">
-            {gitSteps(gitPlatform()).map(line => <li key={line}>{line}</li>)}
-          </ol>
-          </>
+          <GitInstallGuide system={system} foundVersion={gitVersion} checking={busy} onRecheck={() => void act().recheck()} />
         )}
         {step === 'consent' && flow.inspection && <Lines lines={consentLines(flow.path, flow.inspection.dataDir, flow.inspection.volume)} />}
         {step === 'running' && project && (
@@ -257,10 +244,6 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
           <button type="button" data-testid="local-folder-give-up" className={PLAIN} disabled={busy} onClick={() => void act().giveUp()}>先不导入</button>}
         {project?.hasCopy && step === 'ask' && <button type="button" className={PLAIN} disabled={busy} onClick={() => void act().keepOld()}>先不刷新</button>}
         {step === 'checking' && failure && <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>再试一次</button>}
-        {step === 'noGit' && <>
-          <button type="button" className={PLAIN} onClick={() => void openExternalUrl(GIT_DOWNLOAD)}>去下载 Git</button>
-          <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>再检查一次</button>
-        </>}
         {step === 'consent' && <button type="button" data-testid="local-folder-agree" className={PRIMARY} disabled={busy} onClick={() => void act().agree()}>开始导入</button>}
         {step === 'running' && !deleting && <button type="button" data-testid="local-folder-cancel" className={PLAIN} disabled={busy} onClick={() => void act().cancel()}>{project?.hasCopy ? '取消这次读取' : '取消导入'}</button>}
         {step === 'ask' && (skipChange

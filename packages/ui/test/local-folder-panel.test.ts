@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
-import type { LocalProject, LocalProjectReport } from '@agent-office/shared';
-import { openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import type { LocalFolderInspection, LocalProject, LocalProjectReport } from '@agent-office/shared';
+import { GIT_MIN_VERSION, gitInstallGuide } from '../src/components/gitGuideText.ts';
+import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 Object.defineProperty(globalThis, 'localStorage', {
@@ -23,6 +24,7 @@ Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() 
 Object.defineProperty(Element.prototype, 'parentElement', { configurable: true, get(this: Element) { return this.parentNode instanceof Element ? this.parentNode : null; } });
 const { createRoot } = await import('react-dom/client');
 const { LocalFolderDialog } = await vite.ssrLoadModule('/src/components/LocalFolderDialog.tsx');
+const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
 const { useLocalFolders } = await vite.ssrLoadModule('/src/localFolder/index.ts');
 
 const container = document.createElement('div');
@@ -71,4 +73,67 @@ test('the report names the folders that were left out, as text and with nothing 
   useLocalFolders.setState({ flow: { ...flow, report: report({}) } });
   await settle();
   assert.equal(document.querySelector('[data-testid="local-ignored-folders"]') === null, true, 'nothing was left out');
+});
+
+const inspection = (over: Partial<LocalFolderInspection>): LocalFolderInspection => ({
+  kind: 'localFolder', reason: null, gitAvailable: false, gitVersion: null, project: null, dataDir: 'C:\\data',
+  volume: { fileSystem: null, writeBack: 'unknown', freeBytes: null, neededBytes: null, enough: null }, ...over,
+});
+
+test('without Git, or with one too old, the panel is the install guide for this computer; 「重新检测」 asks the kernel, once a press', async t => {
+  const page = globalThis as unknown as { window: { agentOfficeDesktop?: unknown } };
+  t.after(() => { delete page.window.agentOfficeDesktop; });
+  const asked: string[] = [];
+  let answer = inspection({});
+  const { inspect, create } = apiClient.localProjects;
+  t.after(() => { Object.assign(apiClient.localProjects, { inspect, create }); });
+  Object.assign(apiClient.localProjects, {
+    inspect: async (path: string) => { asked.push(path); return answer; },
+    create: async () => { asked.push('agreed'); throw new Error('nobody agreed'); },
+  });
+  const user = new User();
+  const recheck = '[data-testid="git-recheck"]';
+  for (const system of ['windows', 'macos', 'linux'] as const) {
+    page.window.agentOfficeDesktop = { platform: system };
+    for (const gitVersion of [null, '2.17.1']) {
+      answer = inspection({ gitVersion });
+      asked.length = 0;
+      app.render(null);
+      await settle();
+      app.render(React.createElement(LocalFolderDialog));
+      await useLocalFolders.getState().pick('D:\\资料');
+      await settle();
+      const guide = gitInstallGuide(system, gitVersion);
+      assert.equal(find('header').textContent, guide.title);
+      assert.equal(find('[data-testid="git-install-guide"]').getAttribute('data-system'), system);
+      const body = find('[data-testid="local-folder-body"]').textContent;
+      assert.ok(body.includes(guide.intro) && body.includes(GIT_MIN_VERSION) && body.includes(gitVersion ?? '还没有找到它'), body);
+      // One way to ask again and one to close: no second set of buttons beside the guide's.
+      const buttons = find('[role="dialog"]').querySelectorAll('button').map((b: PageElement) => b.textContent);
+      assert.deepEqual(buttons.filter((b: string) => b !== '复制'), ['重新检测', '关闭']);
+
+      find(recheck).focus();
+      await user.down('Enter');
+      await user.keep('Enter', true);
+      await user.keep('Enter', false);
+      await user.up('Enter');
+      await settle();
+      assert.deepEqual(asked, ['D:\\资料', 'D:\\资料'], 'held down, it asks once');
+    }
+  }
+  // Installed by now: on to the consent, and the key that asked does not agree to it.
+  answer = inspection({ gitAvailable: true, gitVersion: '2.47.0' });
+  asked.length = 0;
+  find(recheck).focus();
+  await user.down('Enter');
+  await settle();
+  const agree = find('[data-testid="local-folder-agree"]');
+  assert.notEqual(document.activeElement.getAttribute('data-testid'), 'local-folder-agree');
+  agree.focus();
+  await user.keep('Enter', true);
+  await user.keep('Enter', false);
+  await user.up('Enter');
+  assert.deepEqual(asked, ['D:\\资料']);
+  useLocalFolders.getState().close();
+  await settle();
 });

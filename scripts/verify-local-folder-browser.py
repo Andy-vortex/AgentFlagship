@@ -527,6 +527,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     if name == 'consent-usb':
                         expect(body).to_contain_text('（exFAT 格式）不支持安全写回：可以导入，但成员的改动写不回去')
                         expect(body).not_to_contain_text('一般能写回')
+                    if state[0] == 'noGit':
+                        expect(page.get_by_test_id('git-install-guide')).to_be_visible()
+                        expect(page.get_by_test_id('git-recheck')).to_be_enabled()
                     if name == 'report-full':
                         named = page.get_by_test_id('local-ignored-folders')
                         named.locator('summary').click()

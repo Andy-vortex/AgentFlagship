@@ -10,7 +10,6 @@ const GIB = 1024 * MIB;
 // The kernel does not send these limits; local-folder.test.ts holds each one to the kernel's source.
 export const SINGLE_FILE_DEFAULT = 50 * MIB;
 export const SINGLE_FILE_CEILING = 200 * MIB;
-export const MIN_GIT = '2.31';
 /** Past either, nothing lets a folder in (`Thresholds::V1` in crates/kernel/src/local/scan.rs). */
 export const MOST_FILES = 20_000;
 export const MOST_BYTES = 2 * GIB;
@@ -245,21 +244,6 @@ export function leftAfter(report: LocalProjectReport, picked: readonly string[])
   const files = report.totalFiles - gone.reduce((n, d) => n + d.files, 0);
   const bytes = report.totalBytes - gone.reduce((n, d) => n + d.bytes, 0);
   return `去掉勾选的，还剩 ${countText(files)} 个文件、共 ${bytes > MOST_BYTES && bytes < MOST_BYTES * 1.05 ? `${sizeText(MOST_BYTES)} 多一点` : sizeText(bytes)}${files > MOST_FILES || bytes > MOST_BYTES ? '，仍然超过上限，还要再去掉一些' : ''}。`;
-}
-
-export type GitPlatform = 'windows' | 'macos' | 'linux';
-
-/** How to install Git, step by step, for someone who never heard of it. */
-export function gitSteps(platform: GitPlatform): string[] {
-  const last = '装好后回到这里，点「再检查一次」。如果还是说没有，把本软件完全退出再打开。';
-  switch (platform) {
-    case 'windows':
-      return ['点「去下载 Git」，在打开的网页里选 Windows，下载安装程序。', '双击下载好的安装程序，每一步都用默认选项，一直点 Next，最后点 Install。', last];
-    case 'macos':
-      return ['打开「终端」（在启动台里搜“终端”），输入 xcode-select --install，按回车。', '在弹出的窗口里点「安装」，等它装完。', last];
-    default:
-      return ['打开终端，用系统自带的方式安装，例如 Ubuntu / Debian 输入 sudo apt install git，Fedora 输入 sudo dnf install git。', last];
-  }
 }
 
 /** A rule that leaves out exactly this folder of the project (special characters escaped). */
