@@ -240,8 +240,11 @@ pub fn report(data_dir: &Path, id: &str) -> Option<Value> {
     known.or_else(|| files::read_report(data_dir, id))
 }
 
-pub fn announce(state: &Shared, row: &LocalProject) {
-    state.hub.broadcast(&json!({ "type": "LOCAL_PROJECT_UPDATED", "id": row.id, "project": view::project(row, &live(&row.id)) }));
+/// Tells every client, and returns what it told.
+pub fn announce(state: &Shared, row: &LocalProject) -> Value {
+    let project = view::project(row, &live(&row.id));
+    state.hub.broadcast(&json!({ "type": "LOCAL_PROJECT_UPDATED", "id": row.id, "project": project }));
+    project
 }
 
 fn cancelled() -> Problem {
@@ -265,13 +268,23 @@ pub fn lowered(limits: Thresholds, text: Option<&str>) -> Thresholds {
 }
 
 /// Starts the import (no copy yet) or refresh in the background and announces the project. `grant`
-/// is the user's answer when this is the import they said yes to.
-pub fn start(state: &Shared, project: LocalProject, turn: Turn, grant: Option<Grant>) {
-    announce(state, &project);
+/// is the user's answer when this is the import they said yes to. Returns the project as announced: how
+/// it was when the operation began, however far that is by now.
+pub fn start(state: &Shared, project: LocalProject, turn: Turn, grant: Option<Grant>) -> Value {
+    let begun = announce(state, &project);
+    #[cfg(test)]
+    let at_once = super::routes::tests::done_at_once(&project.root_path);
     let state = state.clone();
     let runtime = tokio::runtime::Handle::current();
     // Copying blocks, so the whole operation has a blocking thread of its own.
-    tokio::task::spawn_blocking(move || runtime.block_on(run(&state, project, turn, grant, &scan::Native)));
+    let work = tokio::task::spawn_blocking(move || runtime.block_on(run(&state, project, turn, grant, &scan::Native)));
+    #[cfg(test)]
+    if at_once {
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(work)).unwrap();
+        return begun;
+    }
+    drop(work);
+    begun
 }
 
 /// One operation from scan to stored result.
@@ -346,7 +359,7 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
     }
     drop(turn);
     match row {
-        Ok(Some(row)) => announce(state, &row),
+        Ok(Some(row)) => drop(announce(state, &row)),
         Ok(None) => {}
         Err(e) => {
             logging::error("LOCAL", "记录导入结果失败", json!({ "project": project.id, "error": e.message }));

@@ -8,7 +8,7 @@ use super::super::control::{Halted, intervene, stop_session};
 use super::super::finish::finish;
 use super::super::managed::{RunCtl, TaskState};
 use super::super::stopping::{Late, Phase};
-use super::super::{delivery, recovery, runs};
+use super::super::{delivery, dispatch, late, recovery, runs};
 use super::tests::setup_lifecycle_fixture;
 use super::*;
 
@@ -23,6 +23,12 @@ struct Bench {
     tid: String,
     sid: String,
     base: String,
+}
+
+fn lock(data: &std::path::Path) -> rusqlite::Connection {
+    let other = crate::db::open_database(data).unwrap().conn;
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    other
 }
 
 fn exited(code: i64) -> RunOutcome {
@@ -88,6 +94,17 @@ impl Bench {
         let sha = self.candidate().await.source_ref().await;
         assert_ne!(sha, self.base);
         sha
+    }
+
+    /// The kernel's own connection notices another writer at once.
+    async fn quick(&self) {
+        self.state.db.call(|conn| Ok(conn.busy_timeout(Duration::ZERO)?)).await.unwrap();
+    }
+
+    /// Another process has the write lock until its transaction ends.
+    async fn locked(&self) -> rusqlite::Connection {
+        self.quick().await;
+        lock(&self.state.data_dir)
     }
 
     fn merged(&self) -> bool {
@@ -237,6 +254,17 @@ async fn merging(b: &Bench, sha: &str) -> tokio::task::JoinHandle<(&'static str,
     work
 }
 
+/// As [`merging`], but returns while the merge is being recorded, which waits for the database.
+async fn recording(b: &Bench, sha: &str) -> tokio::task::JoinHandle<(&'static str, bool, String)> {
+    let (state, run, candidate, sha) = (b.state.clone(), b.run.clone(), b.candidate().await, sha.to_string());
+    let work = tokio::spawn(async move {
+        let mut run = run.lock_owned().await;
+        merge(&state, &mut run, &candidate, &sha).await
+    });
+    soon("the record of the merge", b_phase(b, Phase::Recording { wanted: false })).await;
+    work
+}
+
 async fn b_phase(b: &Bench, phase: Phase) {
     while b.ctl.stops.phase() != phase {
         tokio::task::yield_now().await;
@@ -292,6 +320,205 @@ async fn a_stop_during_a_merge_that_fails_holds() {
     assert_eq!((halted.stopped, halted.late), (true, vec![]));
     assert_eq!(b.stored().await["cancelled"], true);
     assert!(!b.merged());
+}
+
+/// The merge cannot be recorded, so there is none; a stop that came while it was tried holds.
+#[tokio::test]
+async fn a_stop_while_the_merge_cannot_be_recorded_holds() {
+    for stop in [false, true] {
+        let mut b = Bench::new(&format!("ab-unrecorded-{stop}")).await;
+        let sha = b.deliver().await;
+        let refuse = "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.app_settings \
+                      WHEN json_extract(NEW.value_json, '$.phase') = 'PUBLISHING' BEGIN SELECT RAISE(ABORT, 'refused'); END";
+        b.state.db.call(move |conn| Ok(conn.execute_batch(refuse)?)).await.unwrap();
+        // The database answers nothing until the stop is there.
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        let db = b.state.clone();
+        let held = tokio::spawn(async move {
+            let job = move |_: &mut rusqlite::Connection| {
+                let _ = wait.recv();
+                Ok(())
+            };
+            db.db.call(job).await
+        });
+        tokio::task::yield_now().await;
+        let work = recording(&b, &sha).await;
+        if stop {
+            assert_eq!(b.ctl.stops.stop(), Phase::Recording { wanted: true });
+        }
+        go_on.send(()).unwrap();
+        held.await.unwrap().unwrap();
+        let (phase, keep, told) = soon("the merge", work).await.unwrap();
+        let begins = if stop { "本轮已取消，未合入。" } else { "主控验收通过，尚未合入。" };
+        assert_eq!((phase, keep), (if stop { "INTERRUPTED" } else { "REVIEWED" }, true));
+        assert!(told.starts_with(begins) && told.contains("没法先记下这次合入"), "{told}");
+        assert_eq!((b.merged(), b.run.lock().await.cancelled), (false, stop));
+    }
+}
+
+/// Another process holds the write lock when the merge is to be recorded, and the user stops the run before
+/// it lets go: the record is made, the merge is not begun, and the stop is not said to be too late.
+#[tokio::test]
+async fn a_stop_while_the_merge_waits_to_be_recorded_keeps_it_from_beginning() {
+    let mut b = Bench::new("ab-recording").await;
+    let sha = b.deliver().await;
+    let writer = b.locked().await;
+    let work = recording(&b, &sha).await;
+    let (state, sid) = (b.state.clone(), b.sid.clone());
+    let click = tokio::spawn(async move { stop_session(&state, &sid).await });
+    soon("the stop reaching the record", b_phase(&b, Phase::Recording { wanted: true })).await;
+    assert!(!work.is_finished() && !click.is_finished());
+    writer.execute_batch("COMMIT").unwrap();
+    let (phase, keep, told) = soon("the end of the merge", work).await.unwrap();
+    assert_eq!((phase, keep, told.as_str()), ("INTERRUPTED", true, "本轮已取消，未合入。"));
+    let halted = soon("the answer", click).await.unwrap().unwrap();
+    assert_eq!((halted.stopped, halted.late), (true, vec![]));
+    let run = b.stored().await;
+    assert_eq!((&run["publishIntent"], &run["cancelled"]), (&json!(sha), &json!(true)), "{run}");
+    assert_eq!((b.merged(), b.candidate().await.source_ref().await), (false, sha), "merged, or the candidate is gone");
+}
+
+/// The member has ended while others hold the run and the database's write lock: its usage is kept already,
+/// so a kernel that ends now loses nothing.
+#[tokio::test]
+async fn the_usage_of_a_member_is_kept_before_its_run_is_waited_for() {
+    let mut b = Bench::new("ab-usage").await;
+    b.quick().await;
+    let (state, run, job, data) = (b.state.clone(), b.run.clone(), b.job.take().unwrap(), b.state.data_dir.clone());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let work = tokio::spawn(async move {
+        lifecycle_with(&state, run.clone(), job, |state, _rt, job, thread, _ctx, _x, _p| {
+            let (run, tx, data) = (run.clone(), tx.clone(), data.clone());
+            async move {
+                super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt", None).await;
+                let _ = tx.send((run.lock_owned().await, lock(&data))).await;
+                exited(1)
+            }
+        })
+        .await
+    });
+    let (held, writer) = soon("the member's exit", rx.recv()).await.unwrap();
+    let kept = || std::fs::read_dir(b.state.data_dir.join("late-verdicts")).map_or(0, |d| d.count());
+    let there = async {
+        while kept() == 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    soon("the usage in its file", there).await;
+    writer.execute_batch("COMMIT").unwrap();
+    drop(held);
+    soon("the worker's end", work).await.unwrap();
+    let sql = "SELECT count(*) FROM task_token_telemetry WHERE phase = 'worker'";
+    let rows = b.state.db.call(move |conn| Ok(conn.query_row(sql, [], |r| r.get::<_, i64>(0))?)).await.unwrap();
+    assert_eq!((rows, kept()), (1, 0));
+}
+
+/// The delivery waits for the database while its run goes on and is stored again and again: it is a
+/// delivery all the same, and is stored once.
+#[tokio::test]
+async fn a_delivery_that_waits_for_the_database_is_not_taken_for_a_failure() {
+    let mut b = Bench::new("ab-waits").await;
+    let job = b.job.take().unwrap();
+    b.quick().await;
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let (writer, data) = (slot.clone(), b.state.data_dir.clone());
+    let work = lifecycle_with(&b.state, b.run.clone(), job, |_s, _rt, _j, _t, ctx, _x, _p| {
+        *writer.lock().unwrap() = Some(lock(&data));
+        async move {
+            std::fs::write(ctx.execution_path.join("b.txt"), "hello\n").unwrap();
+            exited(0)
+        }
+    });
+    soon("the worker's end", work).await;
+    dispatch::worker_ended(&b.state, &b.run, "task1".into()).await;
+    assert_ne!(b.thread().await["status"], "DONE", "the lock was not held");
+    assert_eq!(b.run.lock().await.states["task1"], TaskState::Done, "a delivery was taken for a failure");
+    assert!(late::held_up(&b.state, &b.rid, "").await.is_some());
+    let receipt = late::waiting_receipt(&b.state, &b.rid, &b.tid).await.unwrap();
+    assert_eq!(receipt["status"], "PASSED");
+
+    slot.lock().unwrap().take().unwrap().execute_batch("COMMIT").unwrap();
+    // The run's own next steps are stored before the delivery.
+    for phase in ["RUNNING", "REVIEWING"] {
+        let run = b.run.lock().await;
+        super::super::managed::persist_logged(&b.state, &run, phase).await;
+    }
+    soon("the delivery in the database", async {
+        while late::file_named(&b.state.data_dir, &b.rid).exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let thread = b.thread().await;
+    assert_eq!((&thread["status"], &thread["receipt"]), (&json!("DONE"), &receipt), "{thread}");
+    let run = b.stored().await;
+    assert_eq!((&run["phase"], run["attempts"].as_array().map(Vec::len)), (&json!("REVIEWING"), Some(1)), "{run}");
+
+    soon("the run's end", finish(&b.state, b.run.clone())).await;
+    let run = b.stored().await;
+    assert!(!run["summary"].as_str().unwrap().contains("未交付"), "{run}");
+}
+
+/// The write lock is taken when the run ends, for a moment or for longer than anybody waits: the verdict is
+/// in a file before that, is told once, is stored once, and what stays of its file changes nothing.
+#[tokio::test]
+async fn the_verdict_of_a_run_that_ends_while_the_database_is_busy_is_kept() {
+    for gives_up in [false, true] {
+        let mut b = Bench::new("ab-verdict").await;
+        b.deliver().await;
+        b.run.lock().await.finalizing = false;
+        let mut events = b.state.hub.tap_for_test();
+        let mut told = move || {
+            let all = std::iter::from_fn(|| events.try_recv().ok()).filter(|e| e["type"] == "MESSAGE_ADDED");
+            all.map(|e| e["message"].clone()).filter(|m| m["type"] == "EXECUTION_FEEDBACK").collect::<Vec<_>>()
+        };
+        let file = late::file_named(&b.state.data_dir, &b.rid);
+        let writer = b.locked().await;
+        let meanwhile = async {
+            let verdict = loop {
+                if let Ok(bytes) = std::fs::read(&file)
+                    && bytes.windows(20).any(|w| w == b"\"EXECUTION_FEEDBACK\"")
+                {
+                    break bytes;
+                }
+                tokio::task::yield_now().await;
+            };
+            if !gives_up {
+                writer.execute_batch("COMMIT").unwrap();
+            }
+            verdict
+        };
+        let ending = async { tokio::join!(finish(&b.state, b.run.clone()), meanwhile) };
+        let ((), verdict) = soon("the end of the run", ending).await;
+        assert!(b.ctl.feedback.load(Ordering::SeqCst) && b.run.lock().await.feedback_emitted, "the run is not given back");
+        let first = told();
+        assert_eq!(first.len(), 1, "{gives_up}: told once: {first:?}");
+        assert_eq!(b.stored().await["feedbackId"] == first[0]["id"], !gives_up, "{gives_up}: the lock was not held");
+        if gives_up {
+            assert!(late::held_up(&b.state, &b.rid, "").await.is_some());
+            writer.execute_batch("COMMIT").unwrap();
+        }
+        soon("the verdict in the database", async {
+            while file.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let sid = b.sid.clone();
+        let said = async || {
+            let sid = sid.clone();
+            let all = b.state.db.call(move |conn| crate::repo::list_messages(conn, &sid)).await.unwrap();
+            all.into_iter().filter(|m| m["type"] == "EXECUTION_FEEDBACK").map(|m| m["id"].clone()).collect::<Vec<_>>()
+        };
+        let run = b.stored().await;
+        assert_eq!((said().await, &run["feedbackId"]), (vec![first[0]["id"].clone()], &first[0]["id"]), "{gives_up}: {run}");
+        assert_eq!((&run["phase"], &run["settled"]), (&json!("BLOCKED"), &json!(true)), "{gives_up}: {run}");
+        // The next start finds the file again.
+        std::fs::write(&file, verdict).unwrap();
+        late::at_start(&b.state.data_dir, &b.state.db).await.unwrap();
+        assert!(!file.exists());
+        assert_eq!((b.stored().await, said().await.len()), (run, 1), "{gives_up}: read again, it changed something");
+    }
 }
 
 // The merge goes through and Git answers nothing after it (its own hook takes HEAD away): nobody can say

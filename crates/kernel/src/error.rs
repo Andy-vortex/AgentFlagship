@@ -48,6 +48,11 @@ impl ApiError {
             detail: Some(detail.into()),
         }
     }
+    /// The same error in words for the user; what it said before goes into the log.
+    pub fn retold(self, message: impl Into<String>, code: &'static str) -> Self {
+        let detail = self.detail.or(Some(self.message));
+        ApiError { status: self.status, message: message.into(), code: Some(code), more: self.more, detail }
+    }
     pub fn unavailable() -> Self {
         Self::internal("database thread is not running")
     }

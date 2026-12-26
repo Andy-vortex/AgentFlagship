@@ -69,7 +69,7 @@ section 7.
 | R35 | `POST /api/sessions/{id}/plan/approve` | server.ts:778 | same | flow-run, flow-workers, flow-recovery |
 | R36 | `POST /api/sessions/{id}/plan/revise` | server.ts:793 | same (prompt blocks as in section 4) | flow-plan |
 | R37 | `POST /api/sessions/{id}/plan/cancel` | server.ts:808 | differs: with active threads the session status is left as is (TS recomputes completion) | flow-plan |
-| R38 | `POST /api/sessions/{id}/stop-all` | server.ts:823 | differs: 409 `ALREADY_MERGED` when a result had landed already (open question 33) | sessions, flow-workers, flow-abort |
+| R38 | `POST /api/sessions/{id}/stop-all` | server.ts:823 | differs: 409 `ALREADY_MERGED` when a result had landed already; `stopping: true` while the database is busy (open question 33) | sessions, flow-workers, flow-abort |
 | R39 | `POST /api/threads/{id}/intervene` | server.ts:829 | differs: `abort` ends that task only and answers 409 `ALREADY_MERGED` / `TASK_NOT_STOPPABLE` when it can no longer take effect (open question 33) | flow-workers, flow-abort |
 | R40 | `GET /api/sessions/{id}/enabled-skills` | server.ts:848 | same | sessions |
 | R41 | `GET /api/sessions/{id}/plugins` | server.ts:854 | same | flow-plan, workspace |

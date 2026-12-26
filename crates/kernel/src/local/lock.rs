@@ -3,9 +3,10 @@
 //! (`std::fs::File::try_lock`), so the system gives it back when its process ends, however it
 //! ends; a file left behind by a killed process locks nothing.
 //!
-//! Two kinds: `<project>.lock`, held by whoever changes a project's internal copy or starts a run on
+//! Three kinds: `<project>.lock`, held by whoever changes a project's internal copy or starts a run on
 //! it (`work::Turn`), and `<project>.run-<hash of the run id>.lock`, held by the process a run works
-//! in until the run has reported (`RunCtl`). Nothing here touches the user's folder.
+//! in until the run has reported (`RunCtl`); and `index-<hash of the folder>.lock`, held while the code
+//! index of any folder, local project or not, is built. Nothing here touches the user's folder.
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -74,6 +75,18 @@ pub fn project(data_dir: &Path, project: &str) -> io::Result<Option<FileLock>> {
     crate::fsutil::ensure_private_dir(&dir(data_dir))?;
     let file = try_file(&dir(data_dir).join(project_file(project)), true)?;
     Ok(file.map(|file| FileLock { file, once: None }))
+}
+
+/// The turn to build the code index of `folder`. Blocks while another process builds it.
+pub fn index(data_dir: &Path, folder: &str) -> io::Result<FileLock> {
+    crate::fsutil::ensure_private_dir(&dir(data_dir))?;
+    let hash = crate::util::hex(&Sha256::digest(folder.as_bytes()));
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    crate::fsutil::owner_only_create(&mut options);
+    let file = options.open(dir(data_dir).join(format!("index-{}.lock", &hash[..32])))?;
+    file.lock()?;
+    Ok(FileLock { file, once: None })
 }
 
 /// Removes the lock file of a project that is gone. Whoever still waits on it finds no project.
