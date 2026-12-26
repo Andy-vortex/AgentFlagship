@@ -1,11 +1,13 @@
-/** 一个任务可以由谁、用什么模型来做。清单按顺序：前一个不可用才轮到后一个 */
+/** 一个任务可以由谁、用什么模型来做。清单按顺序：前一个在忙或不可用才轮到后一个 */
 export interface LineupEntry {
   agentId: string;
   agentName: string;
   targetKind: 'cli' | 'api';
   providerId?: string;
-  /** 会告诉工具用的模型和它的档位；`ownDefault` 时没有 */
+  /** 会告诉工具（或向服务商请求）用的模型和它的档位，以后不会再换；`ownDefault` 时没有 */
   modelId?: string;
+  /** 这次的思考档用 `modelId` 换掉的那个模型：成员设置里选的是它 */
+  insteadOf?: string;
   tier?: import('./model-routing.js').ModelTier;
   /** 用工具自己的默认模型，内核不知道是哪个 */
   ownDefault?: true;

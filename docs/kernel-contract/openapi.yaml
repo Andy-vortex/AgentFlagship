@@ -7124,7 +7124,7 @@ components:
         - "nextBefore"
     LineupEntry:
       type: "object"
-      description: "One place on the list of who may do a task, in order: the next one is used when this one cannot work."
+      description: "One place on the list of who may do a task, in order: the next one is used while this one is busy or cannot work."
       properties:
         agentId:
           type: "string"
@@ -7138,7 +7138,10 @@ components:
           type: "string"
         modelId:
           type: "string"
-          description: "The model the member is started with. Absent with `ownDefault`."
+          description: "The model the member is started with; nothing chooses another one later. Absent with `ownDefault`."
+        insteadOf:
+          type: "string"
+          description: "The model set for the member, where the thinking level put `modelId` in its place."
         tier:
           enum:
             - "free"

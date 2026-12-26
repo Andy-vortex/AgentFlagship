@@ -197,7 +197,7 @@ async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
     state
         .db
         .call(move |conn| {
-            let crew = Crew::read(&st, conn, s(&run, "supervisorId"), Some(&run["policy"]))?;
+            let crew = Crew::read(&st, conn, s(&run, "supervisorId"), Some(&run["policy"]), lineup::asked_of(&run))?;
             let mut ids: Vec<String> = run["taskThreads"]
                 .as_object()
                 .map(|m| m.values().filter_map(|v| v.as_str().map(str::to_string)).collect())
@@ -542,9 +542,14 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     }
                 }
             } else {
-                actions.push("resume");
                 // Who would go on, and with what: agreed to with the click.
                 let lists = lineup::resumed(&facts.crew, run);
+                let open = |id: &str| rows.iter().any(|r| r["id"] == id && r["status"] != "reuse");
+                let nobody = lists.iter().find(|(id, next)| next.entries.is_empty() && open(id)).map(|(id, _)| id.clone());
+                // With nobody there is nothing to agree to: going on would only stop again.
+                if nobody.is_none() {
+                    actions.push("resume");
+                }
                 preview["shown"] = json!(super::shown::resume(run, &lists));
                 for (id, next) in lists {
                     if let Some(row) = rows.iter_mut().find(|r| r["id"] == id.as_str()) {
@@ -554,10 +559,10 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                         row["routes"] = json!(next.entries);
                     }
                 }
-                preview["reason"] = json!(if all_reuse {
-                    "只重新验收当前候选，不重做实现"
-                } else {
-                    "继续剩余任务，合入前另行确认"
+                preview["reason"] = json!(match nobody {
+                    Some(id) => format!("现在没有能做 {id} 的成员和模型，继续不了。请检查成员、额度和设置后重新核对。"),
+                    None if all_reuse => "只重新验收当前候选，不重做实现".into(),
+                    None => "继续剩余任务，合入前另行确认".into(),
                 });
             }
         }

@@ -11,7 +11,7 @@ use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::lineup::{Crew, Next};
+use super::lineup::{self, Crew, Next};
 use super::{approve, store};
 use crate::error::{ApiError, ApiResult};
 use crate::local::volume::{self, Volume};
@@ -130,7 +130,9 @@ fn plan(state: &AppState, conn: &Connection, session: &Value, card: &Value, yes:
     let cost: Vec<&Value> = COST.iter().map(|key| &policy[key]).collect();
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude");
     let routes = match &yes.tasks {
-        Some((tasks, locked)) => Crew::read(state, conn, supervisor, Some(&policy))?.routes(tasks, locked),
+        Some((tasks, locked)) => {
+            Crew::read(state, conn, supervisor, Some(&policy), lineup::asked_by(&card["planPayload"]))?.routes(tasks, locked)
+        }
         None => Value::Null,
     };
     let parts = [
@@ -160,6 +162,13 @@ pub struct Yes {
 pub fn check_plan(state: &AppState, conn: &Connection, session: &Value, card: &Value, yes: &Yes) -> ApiResult<Value> {
     let now = plan(state, conn, session, card, yes)?;
     check(yes.sent.as_deref(), &now.digest, PLAN)?;
+    // A yes to nobody would leave the task waiting for ever.
+    let tasks = yes.tasks.as_ref().map_or(&[][..], |(tasks, _)| tasks.as_slice());
+    if let Some(task) = lineup::nobody_for(tasks, &now.routes) {
+        let title = task["title"].as_str().unwrap_or_default();
+        let why = format!("没有派工：现在没有能做“{title}”的成员和模型。请换一个成员，或检查成员、额度和设置后再确认。");
+        return Err(ApiError::conflict(why, None));
+    }
     Ok(now.routes)
 }
 

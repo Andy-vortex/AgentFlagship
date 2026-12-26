@@ -596,8 +596,8 @@ test('the card says who does each task with which model and who takes over; anot
     const lists = () => document.body.querySelectorAll('[data-testid="lineup"]').map((n) => n.textContent);
     const news = () => document.querySelector('[data-testid="card-updated"]')?.textContent;
     assert.deepEqual(lists().map((t) => t.replace(/^执行：[^·]+· /, '')), [
-      'gpt-5-mini（便宜档）后备 1 个，前一个不可用时依次接手；都不可用时会停下来问你主控 · 它自己的默认模型（用哪个由这个工具决定），只在没有别的成员时',
-      'gpt-5-mini（便宜档）没有后备，不可用时会停下来问你。',
+      'gpt-5-mini（便宜档）后备 1 个，前一个在忙或不可用时依次接手；都不可用时会停下来问你主控 · 它自己的默认模型（用哪个由这个工具决定），只在没有别的成员时',
+      'gpt-5-mini（便宜档）没有后备：在忙就等它，不可用时会停下来问你。',
     ]);
     assert.equal(news(), undefined, 'a card that is read for the first time has no news');
     // What the user can set or see change, each once; an answer of a model, which only uses something up, is none.
@@ -623,6 +623,32 @@ test('the card says who does each task with which model and who takes over; anot
     assert.deepEqual(sent, ['two']);
   });
   useOfficeStore.setState({ agents: [], routingPolicy: policy });
+});
+
+test('where nobody can do a task the button is off with the reason, and comes back with somebody who can', async () => {
+  let answer = { ...git('none'), routes: { a: [] as LineupEntry[], b: [mini] } };
+  const sent: unknown[] = [];
+  apiClient.planCard = async () => answer;
+  apiClient.approvePlan = async (_s: string, body: { shown?: string }) => { sent.push(body.shown); };
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: '/card/nobody' }, agents: [] });
+  await mounted(React.createElement(PlanApprovalCard, { message: cardMessage, plan: cardPlan }), async () => {
+    const reason = () => document.querySelector('[data-testid="plan-nobody"]');
+    assert.equal(isOff('确认方案'), true);
+    assert.match(reason()?.textContent ?? '', /^还不能确认：现在没有成员和模型能做 任务a。/);
+    assert.equal(reason()!.querySelectorAll('svg').length, 1, 'marked by a shape');
+    assert.equal(cardButton('确认方案').getAttribute('aria-describedby'), reason()!.getAttribute('id'));
+    assert.equal(isOff('提出修改意见'), false);
+    await new User().mouse(cardButton('确认方案'));
+    assert.deepEqual(sent, []);
+    answer = { ...git('some'), routes: { a: [mini], b: [mini] } };
+    useOfficeStore.setState({ agents: [{ id: 'codex', name: 'codex', displayName: 'codex', kind: 'cli', installed: true, status: 'IDLE', executablePath: '/codex', taskModel: 'x' }] });
+    await settle();
+    assert.equal(reason() === null, true);
+    assert.equal(isOff('确认方案'), false);
+    await new User().mouse(cardButton('确认方案'));
+    assert.deepEqual(sent, ['some']);
+  });
+  useOfficeStore.setState({ agents: [] });
 });
 
 test('without an answer of the kernel the yes says that it saw nothing; it makes no digest up', async () => {

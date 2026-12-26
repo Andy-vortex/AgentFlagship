@@ -373,7 +373,7 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         payload.insert("runId".into(), json!(format!("run_{plan_id}")));
     }
     let plan = Value::Object(payload);
-    let st = state.clone();
+    let (st, level) = (state.clone(), p.assessment.level);
     let plan_for_dispatch = plan.clone();
     let kind = if awaiting { "PLAN_APPROVAL_CARD" } else { "SUPERVISOR_PLAN" };
     let (sid, sup, sup_name, origin, existing) =
@@ -432,7 +432,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
                         record[key] = value;
                     }
                     let tasks = plan["proposedTasks"].as_array().cloned().unwrap_or_default();
-                    record["routes"] = Crew::read(&st, &tx, &sup, Some(&record["policy"]))?.routes(&tasks, &Map::new());
+                    record["routes"] = Crew::read(&st, &tx, &sup, Some(&record["policy"]), Some(level))?.routes(&tasks, &Map::new());
+                    record["thinking"] = json!(level.as_str());
                     super::runs::save_run(&tx, run_id, &record)?;
                     None
                 }

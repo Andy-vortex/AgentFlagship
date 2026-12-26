@@ -150,10 +150,11 @@ async fn agents_updated(state: &Shared, session_id: &str) {
     let _ = state.announce_agents_of(session_id).await;
 }
 
-/// The model a worker's attempt runs: the route's override, else the agent's quota model, else
-/// its configured one (`cliEffectiveModel`).
-fn effective_model(job: &Job, model: Option<&str>) -> Option<String> {
-    model
+/// The model a worker's attempt is counted under: the one it was started with, else the agent's quota model,
+/// else its configured one (`cliEffectiveModel`).
+fn counted_model(job: &Job) -> Option<String> {
+    job.pinned
+        .model()
         .or_else(|| job.agent["quota"]["modelId"].as_str())
         .or_else(|| job.agent["modelId"].as_str())
         .filter(|m| !m.is_empty())
@@ -290,11 +291,10 @@ pub fn released(_state: &Shared, worker: &Worker) {
     attempts().remove(&worker.thread_id);
 }
 
-/// The prompt of one attempt was built (`recordPromptTokens`). `model` is the model the route
-/// asks for, if any.
-pub async fn worker_prompt(state: &Shared, job: &Job, thread: &Value, prompt: &str, model: Option<&str>) {
+/// The prompt of one attempt was built (`recordPromptTokens`).
+pub async fn worker_prompt(state: &Shared, job: &Job, thread: &Value, prompt: &str) {
     let agent = s(&job.agent, "id");
-    let effective = effective_model(job, model);
+    let effective = counted_model(job);
     let est = state.quotas.record_prompt(agent, prompt, effective.as_deref());
     {
         let mut all = attempts();
@@ -326,18 +326,9 @@ pub async fn worker_prompt(state: &Shared, job: &Job, thread: &Value, prompt: &s
 /// The dispatch transcript of one attempt (`recordWorkerDispatchTranscript`). `system_prompt` is
 /// set for API workers only. Also records the attempt's thinking level and routed model
 /// (`setAgentThinkingLevel` at dispatch) and the prompt's stable prefix for the telemetry row.
-pub async fn dispatched(
-    state: &Shared,
-    job: &Job,
-    thread: &Value,
-    prompt: &str,
-    model: Option<&str>,
-    system_prompt: Option<&str>,
-    input: &PromptInput,
-) {
+pub async fn dispatched(state: &Shared, job: &Job, thread: &Value, prompt: &str, system_prompt: Option<&str>, input: &PromptInput) {
     let agent_id = s(&job.agent, "id");
-    let route_model = job.route["modelId"].as_str().filter(|m| !m.is_empty());
-    state.quotas.set_thinking_level(agent_id, job.level.as_str(), route_model);
+    state.quotas.set_thinking_level(agent_id, job.level.as_str(), job.pinned.reckoned());
     let prefix = worker_static_prefix(prompt, input);
     let pack = &input.blocks.context;
     {
@@ -365,7 +356,7 @@ pub async fn dispatched(
         Some((run, _)) => run.lock().await.locks.contains_key(&task_id),
         None => false,
     };
-    let model = effective_model(job, model).unwrap_or_else(|| "default-model".into());
+    let model = counted_model(job).unwrap_or_else(|| "default-model".into());
     let mut item = Map::new();
     item.insert("sessionId".into(), json!(session_id));
     item.insert("threadId".into(), json!(job.thread_id));
@@ -375,7 +366,7 @@ pub async fn dispatched(
     item.insert("workerAgentId".into(), json!(agent_id));
     item.insert("workerAgentName".into(), job.agent["displayName"].clone());
     item.insert("modelId".into(), json!(model));
-    if let Some(stage) = job.route["stage"].as_str() {
+    if let Some(stage) = job.pinned.stage() {
         item.insert("routeStage".into(), json!(stage));
     }
     item.insert("taskTitle".into(), thread["title"].clone());
@@ -776,7 +767,7 @@ mod tests {
             thread_id: thread_id.into(),
             task: json!({"id": "t1", "title": "task"}),
             agent: json!({"id": agent_id, "displayName": agent_id, "kind": "cli", "modelId": "stub-model"}),
-            route: json!({"modelId": "stub-model"}),
+            pinned: super::super::lineup::Pinned::for_test(json!({"agentId": agent_id, "targetKind": "cli", "modelId": "stub-model"})),
             base: String::new(),
             level: Level::Medium,
         }
@@ -814,7 +805,7 @@ mod tests {
         let tid = "usage-api-failed-empty-source";
         let job = dummy_job(tid, "api_empty_src");
         let thread = json!({"id": tid, "sessionId": "s1"});
-        worker_prompt(&state, &job, &thread, "hello world prompt text", Some("stub-model")).await;
+        worker_prompt(&state, &job, &thread, "hello world prompt text").await;
         assert_eq!(thread_usage(tid).unwrap().source, "estimated");
         assert!(thread_usage(tid).unwrap().used > 0);
         api_failed(&state, &job, &thread).await;

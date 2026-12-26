@@ -204,7 +204,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             // Who may go on is made again here, and only that is kept.
             let routes = match act.as_str() {
                 "resume" | "reassign" => {
-                    let crew = Crew::read(&st, &tx, s(&before, "supervisorId"), Some(&before["policy"]))?;
+                    let crew = Crew::read(&st, &tx, s(&before, "supervisorId"), Some(&before["policy"]), lineup::asked_of(&before))?;
                     agreed_routes(&crew, &before, &req, &roster_tx)?
                 }
                 _ => None,

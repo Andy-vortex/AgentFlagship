@@ -10,7 +10,7 @@ use super::super::local_run_tests::{Fixture, proposal, task};
 use super::super::plan_revise::{CardRequest, revise};
 use super::super::plans::{UserRequest, propose};
 use super::super::stopping::{Asked, NOT_STARTED, on_behalf};
-use super::super::{batch_review, chat, direct, recovery, recovery_ops};
+use super::super::{approve, batch_review, chat, direct, recovery, recovery_ops, shown};
 use super::*;
 use crate::db;
 use crate::mcp::tools::dispatch_worker;
@@ -161,6 +161,35 @@ async fn a_scheduled_message_only_ever_plans() {
     }
     assert_eq!(f.plan("plan_a").await["status"], "PENDING");
     assert!(f.state.orchestrator.registry().all().is_empty());
+    f.end().await;
+}
+
+// AP1: a scheduled task says nothing of what was shown (`shown: None`). That never stands for a yes: its message
+// is refused with a digest as well as without one, and an approval without one is refused whoever sends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_turn_without_a_digest_is_no_way_past_the_check() {
+    let f = scheduled_turn("turn-shown").await;
+    f.card("plan_a", json!({})).await;
+    assert!(UserRequest::default().shown.is_none(), "what schedule/tick.rs posts with");
+    let card = shown::plan_card(&f.state, &f.session, "plan_a", None, &json!({})).await.unwrap();
+    let digest = card["digest"].as_str().unwrap().to_string();
+    for shown in [None, Some(digest.clone())] {
+        let request = UserRequest { content: "确认方案".into(), scheduled: true, shown: shown.clone(), ..UserRequest::default() };
+        let refused = chat::orchestrate(&f.state, &f.session, request, Vec::new(), "m_user").await.unwrap_err();
+        assert_eq!(refused, "定时任务不能替你确认方案，也不能点名成员直接派活", "{shown:?}");
+    }
+    let revision = f.plan("plan_a").await["revisionCount"].clone();
+    for none in [Value::Null, json!("")] {
+        let request = json!({"planId": "plan_a", "revisionCount": revision, "shown": none});
+        let refused = approve::approve(&f.state, &f.session, &request).await.unwrap_err();
+        assert_eq!(refused.code, Some(shown::MISSING), "{}", refused.message);
+    }
+    assert_eq!(f.plan("plan_a").await["status"], "PENDING");
+    assert!(f.run("run_plan_a").await.is_none() && f.state.orchestrator.registry().all().is_empty());
+    // The same card with what it showed: the user's click.
+    let request = json!({"planId": "plan_a", "revisionCount": revision, "shown": digest});
+    approve::approve(&f.state, &f.session, &request).await.unwrap();
+    assert_eq!(f.plan("plan_a").await["status"], "APPROVED");
     f.end().await;
 }
 

@@ -5,14 +5,19 @@
 //! A run keeps the lists its user agreed to (`routes` of its record). Whatever starts a task takes the first
 //! member of its list who can work now, and nobody who is not on it: when nobody on the list is left, the
 //! task waits for the user to agree to another one.
+//!
+//! Which model that is gets decided here too, once, with everything that has a say in it: routing by cost,
+//! the member's own setting, the thinking level, the defaults. Nothing decides about it after that: whatever
+//! starts a member takes a [`Pinned`], which only [`allowed`] makes.
 
 use std::collections::HashSet;
 
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 
+use super::complexity::{self, Level};
 use super::managed::{needs_workspace, role_matches};
-use super::routing;
+use super::{api_model, routing};
 use crate::error::ApiResult;
 use crate::repo;
 use crate::server::AppState;
@@ -21,11 +26,93 @@ fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
+const OWN_DEFAULT: &str = "它自己的默认模型";
+/// Stages of routing by cost that chose this very model: the thinking level leaves it alone.
+const LOCKED_STAGES: [&str; 3] = ["worker-free", "worker-cheap", "worker-fallback"];
+/// What a service is asked for that has no model set anywhere.
+const SERVICE_DEFAULT: &str = "gpt-4o";
+
 /// One place on a list: what is shown of it and kept (`shown`), and the route a worker is started with.
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub shown: Value,
     pub route: Value,
+}
+
+/// Who does a task and with which model: a place the user agreed to that holds now too.
+#[derive(Debug, Clone)]
+pub struct Pinned {
+    shown: Value,
+    route: Value,
+}
+
+impl Pinned {
+    pub fn agent(&self) -> &str {
+        s(&self.shown, "agentId")
+    }
+
+    pub fn kind(&self) -> &str {
+        s(&self.shown, "targetKind")
+    }
+
+    pub fn provider(&self) -> Option<&str> {
+        self.shown["providerId"].as_str()
+    }
+
+    /// The model the member is told, as the card named it. `None`: the card said that it uses its own default.
+    pub fn model(&self) -> Option<&str> {
+        self.shown["modelId"].as_str()
+    }
+
+    /// The model it is named with where the user reads it.
+    pub fn told(&self) -> &str {
+        self.model().unwrap_or(OWN_DEFAULT)
+    }
+
+    /// The model the thinking level put this one in the place of.
+    pub fn instead_of(&self) -> Option<&str> {
+        self.shown["insteadOf"].as_str()
+    }
+
+    /// For the records of what was used only: with its own default, the model the member said it has.
+    pub fn reckoned(&self) -> Option<&str> {
+        self.route["modelId"].as_str().filter(|m| !m.is_empty())
+    }
+
+    pub fn stage(&self) -> Option<&str> {
+        self.route["stage"].as_str()
+    }
+
+    #[cfg(test)]
+    pub fn for_test(shown: Value) -> Pinned {
+        Pinned { route: shown.clone(), shown }
+    }
+}
+
+/// Of what the user agreed to for a task, in their order, what holds `now`.
+pub fn allowed(agreed: &[Value], now: &[Entry]) -> Vec<Pinned> {
+    let holds = |a: &Value| now.iter().find(|n| same(a, &n.shown)).map(|n| Pinned { shown: a.clone(), route: n.route.clone() });
+    agreed.iter().filter_map(holds).collect()
+}
+
+/// The thinking level asked for all tasks of the plan on a card; `None`: each task has its own.
+pub fn asked_by(plan: &Value) -> Option<Level> {
+    let level = plan["thinkingLevel"].as_str().and_then(Level::parse);
+    level.filter(|_| plan["thinkingMode"].as_str().is_some_and(|m| m != "auto"))
+}
+
+/// The one a run was agreed to with (`thinking` of its record).
+pub fn asked_of(run: &Value) -> Option<Level> {
+    run["thinking"].as_str().and_then(Level::parse)
+}
+
+/// The thinking level `task` is done with.
+pub fn level(task: &Value, asked: Option<Level>) -> Level {
+    asked.unwrap_or_else(|| {
+        let text = format!("{}\n{}", s(task, "title"), s(task, "executionSpec"));
+        let files = task["targetFiles"].as_array().map_or(0, Vec::len);
+        complexity::assess(&complexity::Input { text: &text, target_files_count: files, mode: Some("auto"), ..Default::default() }).level
+    })
 }
 
 /// The members, the model services and the rules a list is made from.
@@ -34,6 +121,8 @@ pub struct Crew {
     pub agents: Vec<Value>,
     pub providers: Vec<Value>,
     pub policy: Value,
+    /// The thinking level asked for all tasks; `None`: each has its own.
+    pub asked: Option<Level>,
 }
 
 /// Whether two places name the same member with the same model. A tool that uses its own default model is
@@ -44,7 +133,7 @@ pub fn same(a: &Value, b: &Value) -> bool {
 
 /// A place as the texts of the kernel name it.
 pub fn label(entry: &Value) -> String {
-    let model = entry["modelId"].as_str().unwrap_or("它自己的默认模型");
+    let model = entry["modelId"].as_str().unwrap_or(OWN_DEFAULT);
     format!("{} · {model}", s(entry, "agentName"))
 }
 
@@ -84,8 +173,14 @@ fn preferred(task: &Value, free: &[&Value]) -> Option<String> {
 
 impl Crew {
     /// As they are now. `run_policy`: the rules a run was approved with; only "no paid services" can still
-    /// be added to them.
-    pub fn read(state: &AppState, conn: &Connection, supervisor: &str, run_policy: Option<&Value>) -> ApiResult<Crew> {
+    /// be added to them. `asked`: the thinking level asked for all its tasks.
+    pub fn read(
+        state: &AppState,
+        conn: &Connection,
+        supervisor: &str,
+        run_policy: Option<&Value>,
+        asked: Option<Level>,
+    ) -> ApiResult<Crew> {
         let now = super::store::read_policy(conn)?;
         let mut policy = run_policy.filter(|p| p.is_object()).cloned().unwrap_or_else(|| now.clone());
         policy["workerCliOnly"] = json!(policy["workerCliOnly"] != false || now["workerCliOnly"] != false);
@@ -99,7 +194,7 @@ impl Crew {
             }
         }
         let providers = repo::routing_providers(conn, &state.secrets)?;
-        Ok(Crew { supervisor: supervisor.into(), agents, providers, policy })
+        Ok(Crew { supervisor: supervisor.into(), agents, providers, policy, asked })
     }
 
     /// Whoever could do `task` at all, the supervisor included.
@@ -195,6 +290,15 @@ impl Crew {
                 continue;
             }
             spent.insert(key);
+            if agent["kind"] == "api" {
+                self.settle(&mut route, agent, task);
+                // The thinking level may come to a model that is on the list already.
+                let key = key_of(&route);
+                if out.iter().any(|e: &Entry| key_of(&e.route) == key) {
+                    continue;
+                }
+                spent.insert(key);
+            }
             // Not every tool can be told a model.
             let told = agent["kind"] != "cli" || super::receipt::takes_model(s(agent, "id"));
             let its_own = agent["kind"] == "cli" && route["modelId"] == agent["modelId"] && (agent["taskModel"].is_null() || !told);
@@ -212,9 +316,32 @@ impl Crew {
         out
     }
 
+    /// The model a service will be asked for: the one of the route, else of its settings, else the default; and
+    /// where routing by cost did not choose it, the stronger or lighter one the thinking level asks for.
+    fn settle(&self, route: &mut Value, agent: &Value, task: &Value) {
+        if route["providerId"].is_null() {
+            route["providerId"] = agent["providerId"].clone();
+        }
+        let provider = self.providers.iter().find(|p| p["id"] == route["providerId"]).unwrap_or(&Value::Null);
+        let given = |v: &Value| v.as_str().filter(|m| !m.is_empty() && *m != "default-model").map(str::to_string);
+        let base = given(&route["modelId"]).or_else(|| given(&provider["selectedModel"])).unwrap_or_else(|| SERVICE_DEFAULT.into());
+        let models: Vec<String> =
+            provider["models"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        let model = if LOCKED_STAGES.contains(&s(route, "stage")) {
+            base.clone()
+        } else {
+            api_model::adaptive_model(&models, &base, Some(level(task, self.asked).as_str()))
+        };
+        route["tier"] = json!(routing::classify(&model).0);
+        if model != base {
+            route["insteadOf"] = json!(base);
+        }
+        route["modelId"] = json!(model);
+    }
+
     fn told(&self, route: &Value, own: bool, alone: bool) -> Value {
         let mut e = Map::new();
-        for key in ["agentId", "agentName", "targetKind", "providerId"] {
+        for key in ["agentId", "agentName", "targetKind", "providerId", "insteadOf"] {
             if !route[key].is_null() {
                 e.insert(key.into(), route[key].clone());
             }
@@ -248,11 +375,13 @@ pub struct Next {
     pub changed: bool,
 }
 
-/// Of what was agreed to, what still holds; nothing of it does: what would be done instead. With nobody at
-/// all, what was agreed to stays: the task waits for it.
-pub fn next(agreed: Vec<Value>, now: Vec<Value>) -> Next {
+/// Of what was agreed to, what still holds `now`; when none of it could start the task: all that would be done
+/// instead. `ready`: who of `now` could start it at once. Somebody who is on the list but may not start it (the
+/// supervisor while other members are there) does not hold it: going on would only stop and ask again. With
+/// nobody at all, what was agreed to stays: the task waits for it.
+pub fn next(agreed: Vec<Value>, now: Vec<Value>, ready: &[Value]) -> Next {
     let still: Vec<Value> = agreed.iter().filter(|a| now.iter().any(|n| same(a, n))).cloned().collect();
-    if !still.is_empty() {
+    if !still.is_empty() && (ready.is_empty() || still.iter().any(|a| ready.iter().any(|r| same(a, r)))) {
         return Next { entries: still, changed: false };
     }
     if now.is_empty() { Next { entries: agreed, changed: false } } else { Next { entries: now, changed: true } }
@@ -262,10 +391,16 @@ pub fn next(agreed: Vec<Value>, now: Vec<Value>) -> Next {
 pub fn resumed(crew: &Crew, run: &Value) -> Vec<(String, Next)> {
     let locks = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
     let one = |t: &Value| {
-        let id = s(t, "id");
-        (id.to_string(), next(kept(run, id), shown(&crew.entries(t, lock_of(&locks, id)))))
+        let (id, lock) = (s(t, "id"), lock_of(&locks, s(t, "id")));
+        (id.to_string(), next(kept(run, id), shown(&crew.entries(t, lock)), &shown(&crew.usable(t, lock))))
     };
     run["tasks"].as_array().into_iter().flatten().map(one).collect()
+}
+
+/// The first of `tasks` that nobody can do and nobody is waited for: its list is empty, and a yes to it would
+/// be one to nothing.
+pub fn nobody_for<'a>(tasks: &'a [Value], routes: &Value) -> Option<&'a Value> {
+    tasks.iter().find(|t| routes[s(t, "id")].as_array().is_none_or(Vec::is_empty))
 }
 
 /// Who `task` of `run` can be given to by the user when nobody it was agreed for can do it any more.

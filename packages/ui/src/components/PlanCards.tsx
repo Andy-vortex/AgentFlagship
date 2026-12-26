@@ -112,10 +112,13 @@ export const PlanApprovalCard: React.FC<{
   const again = (told: { headline: string; why: string }) => setAskedAgain((last) => ({ ...told, n: (last?.n ?? 0) + 1 }));
   const version = useKernelVersion();
   const news = useCardNews(key, folder);
+  // Nobody can do one of the tasks: a yes would be one to nothing, and the kernel refuses it too (shown.rs).
+  const nobody = asksForYes ? plan.proposedTasks.filter((t) => news.routes?.[t.id]?.length === 0) : [];
   const samePress = useSamePress(JSON.stringify([key, folder.shown ?? folder.state, version]), () =>
     again({ headline: '内容变了，请重新确认', why: '你按下的时候卡片上还是原来的内容，这一下没有算数，什么都没有做。请看过现在的内容，再按一次。' }));
   const noticeId = useId();
   const gateId = useId();
+  const nobodyId = useId();
   const refusedId = useId();
   // Back to the words, unless the user went on to something outside the form: the button that was pressed has given its focus up.
   useEffect(() => {
@@ -158,7 +161,7 @@ export const PlanApprovalCard: React.FC<{
   }
 
   const handlePlanAction = async () => {
-    if(version!=='same' || overBudget || checkingTeam || editingTeam || askingFolder) return;
+    if(version!=='same' || overBudget || checkingTeam || editingTeam || askingFolder || nobody.length) return;
     setSubmitting(true);
     try {
       if (plan.proposedTasks.length === 0) {
@@ -391,11 +394,17 @@ export const PlanApprovalCard: React.FC<{
               {lapsed && <p role="alert" data-testid="plan-choice-lapsed" className="w-full text-ao-body text-ao-primary">你的选择已失效：建议的依据变了。现在确认会按默认调度派工；要指定成员，请重新选择。</p>}
               {editingTeam && <p role="status" className="w-full text-ao-body text-amber-700 dark:text-amber-300">请先校验并套用，或清除团队模板后按默认方案派发。</p>}
               {overBudget && <p role="status" className="w-full text-ao-body text-amber-700 dark:text-amber-300">试算上限不足。请修改方案，或调整、清空上限后再确认。</p>}
+              {nobody.length > 0 && (
+                <p id={nobodyId} role="status" data-testid="plan-nobody" className="flex w-full items-start gap-2 text-ao-body text-ao-primary">
+                  <CircleAlert className="mt-0.5 w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 [overflow-wrap:anywhere]">还不能确认：现在没有成员和模型能做 {nobody.map((t) => t.title).join('、')}。请换一个成员，或检查成员、额度和设置。</span>
+                </p>
+              )}
               <ApproveButton
                 label={count ? '确认方案，立即派发' : '重新想一次'}
                 ready={count > 0}
-                disabled={version !== 'same' || submitting || overBudget || checkingTeam || editingTeam || askingFolder}
-                describedBy={version !== 'same' ? gateId : asksForYes && folder.state !== 'other' ? noticeId : undefined}
+                disabled={version !== 'same' || submitting || overBudget || checkingTeam || editingTeam || askingFolder || nobody.length > 0}
+                describedBy={version !== 'same' ? gateId : nobody.length ? nobodyId : asksForYes && folder.state !== 'other' ? noticeId : undefined}
                 onApprove={() => void handlePlanAction()}
               />
               <button

@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use super::complexity::Level;
 use super::dispatch::{DispatchOptions, dispatch};
 use super::graph::{self, GraphOptions};
+use super::lineup;
 use super::managed::{approval_workspace, emit};
 use super::runs;
 use super::shown::{self, Yes};
@@ -147,19 +148,12 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
     let updated = record_approval(state, session_id, &card, next, start, yes).await?;
     let Some(updated) = updated else { return Ok(()) };
     emit(state, "MESSAGE_UPDATED", "message", updated);
-    let level = plan["thinkingLevel"].as_str().and_then(|l| match l {
-        "low" => Some(Level::Low),
-        "medium" => Some(Level::Medium),
-        "high" => Some(Level::High),
-        _ => None,
-    });
-    let level = level.filter(|_| plan["thinkingMode"].as_str().is_some_and(|m| m != "auto"));
     let opts = DispatchOptions {
         run_id,
         attachments,
         locked,
         allow_auto_publish: true,
-        level,
+        level: lineup::asked_by(&plan),
         recovery: None,
         disable_prerequisites: false,
         hold,
@@ -318,6 +312,7 @@ pub async fn record_approval(
             }
             // Whatever starts a task of this run later chooses from these.
             record["routes"] = routes;
+            record["thinking"] = json!(lineup::asked_by(&plan).map(Level::as_str));
             runs::save_run(&tx, run_id, &record)?;
             tx.commit()?;
             Ok(Some(message))

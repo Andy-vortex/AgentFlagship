@@ -228,7 +228,7 @@ test('继续和改派都写明用谁、什么模型、有没有后备；和上�
   assert.doesNotMatch(same, /和你上次同意的不一样|没有后备/);
   const other = render([{ ...task, routes: [backup], agreed: [codex] }]);
   assert.match(other, /和你上次同意的不一样：原来是 Codex · gpt-5-mini（便宜档）。现在换成：/);
-  assert.match(other, /执行：备用成员 · gpt-5-pro（旗舰档）.*没有后备，不可用时会停下来问你。/);
+  assert.match(other, /执行：备用成员 · gpt-5-pro（旗舰档）.*没有后备：在忙就等它，不可用时会停下来问你。/);
   const given = renderToStaticMarkup(createElement(RecoveryConfirmation, { preview: proposed, action: 'reassign', agentId: 'new' }));
   assert.match(given, /执行：备用成员 · gpt-5-pro（旗舰档）/);
   assert.match(renderToStaticMarkup(createElement(RecoveryCard, { preview: proposed })), /<option value="new">[^<]*gpt-5-pro（旗舰档）/);

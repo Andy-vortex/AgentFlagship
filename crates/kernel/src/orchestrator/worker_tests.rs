@@ -194,7 +194,7 @@ async fn setup_lifecycle_fixture_with_pty(
         thread_id: tid.clone(),
         task: json!({"id": "task1", "role": "implement", "title": "task-1", "writeScope": ["b.txt"]}),
         agent: json!({"id": "codex", "kind": "cli", "displayName": "Codex CLI", "modelId": "gpt-5"}),
-        route: json!({"modelId": "gpt-5", "targetKind": "cli"}),
+        pinned: super::super::lineup::Pinned::for_test(json!({"agentId": "codex", "modelId": "gpt-5", "targetKind": "cli"})),
         base,
         level: Level::Low,
     };
@@ -224,7 +224,7 @@ async fn abandoned_lifecycle_waking_after_db_close_does_not_touch_db_or_emit_upd
             let last_kill_clone = last_kill_clone.clone();
             async move {
                 // Record prompt usage so `usage::attempt_finished` would write telemetry if not guarded.
-                super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt", None).await;
+                super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt").await;
                 let target = Target {
                     path: ctx.execution_path.clone(),
                     workspace_path: ctx.workspace_path.clone(),
@@ -305,7 +305,7 @@ async fn normal_lifecycle_exit_writes_db_telemetry_and_thread_updates() {
     let mut hub_rx = state.hub.tap_for_test();
 
     lifecycle_with(&state, run_ref.clone(), job, |state, _rt, job, thread, ctx, _timeout_s, _prompt| async move {
-        super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt", None).await;
+        super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt").await;
         std::fs::write(ctx.execution_path.join("b.txt"), "hello\n").unwrap();
         RunOutcome {
             exit: Exit { code: Some(0), timed_out: false, started: true },

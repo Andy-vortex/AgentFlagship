@@ -94,13 +94,34 @@ test('the user\'s own choice on the card is no news, and neither is the first an
 
 test('two places are the same only with the same member, model, tier and conditions; each is said in words', () => {
   const e: LineupEntry = { agentId: 'codex', agentName: 'Codex', targetKind: 'cli', modelId: 'm', tier: 'cheap' };
-  const others: LineupEntry[] = [{ ...e, agentId: 'x' }, { ...e, targetKind: 'api' }, { ...e, providerId: 'p' }, { ...e, modelId: 'n' }, { ...e, tier: 'flagship' }, { ...e, onlyAlone: true }, { ...e, waits: true }, { ...e, modelId: undefined, tier: undefined, ownDefault: true }];
+  const others: LineupEntry[] = [{ ...e, agentId: 'x' }, { ...e, targetKind: 'api' }, { ...e, providerId: 'p' }, { ...e, modelId: 'n' }, { ...e, insteadOf: 'n' }, { ...e, tier: 'flagship' }, { ...e, onlyAlone: true }, { ...e, waits: true }, { ...e, modelId: undefined, tier: undefined, ownDefault: true }];
   for (const other of others) assert.equal(sameLineup([e], [other]), false, JSON.stringify(other));
   assert.equal(sameLineup([e], [{ ...e }]), true);
   assert.equal(sameLineup([e, others[0]], [others[0], e]), false, 'the order counts');
   assert.deepEqual(['free', 'cheap', 'standard', 'flagship'].map((tier) => entryText({ ...e, tier }, 'C')), ['C · m（免费档）', 'C · m（便宜档）', 'C · m（标准档）', 'C · m（旗舰档）']);
   assert.equal(entryText({ agentId: 'c', agentName: 'c', targetKind: 'cli', ownDefault: true, onlyAlone: true }, 'C'), 'C · 它自己的默认模型（用哪个由这个工具决定），只在没有别的成员时');
   assert.equal(entryText({ ...e, waits: true }, 'C'), 'C · m（便宜档）。现在不能用，任务会等它');
+  assert.equal(entryText({ ...e, modelId: 'o3', tier: 'flagship', insteadOf: 'm' }, 'C'), 'C · o3（旗舰档，按这次的思考档，不用 m）');
+});
+
+test('going on says what is another one than agreed to and names the new list; giving a task away names the list of the chosen member', async () => {
+  const { RecoveryConfirmation } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const at = (agentId: string, modelId: string, tier: LineupEntry['tier']): LineupEntry => ({ agentId, agentName: agentId, targetKind: 'cli', modelId, tier });
+  const [was, now, other] = [at('codex', 'm-mini', 'cheap'), at('codex', 'm-pro', 'flagship'), at('qwen', 'm-free', 'free')];
+  const task = { id: 'B', title: '前端', agentId: 'codex', status: 'retry', reason: '', attempts: 1, remaining: 2, files: [], diff: '' };
+  const text = (tasks: object[], action = 'resume') => {
+    const preview = { sessionId: 's', workspace: '/w', runId: 'r', goal: 'g', phase: 'INTERRUPTED', revision: 1, expectedSha: '', reason: '', actions: ['resume'], shown: 'x', tasks,
+      suggestion: { kind: 'offline', reason: '', taskId: 'B', affected: [], preserved: [], alternatives: [{ id: 'qwen', name: 'qwen', shown: 'y', routes: [other] }, { id: 'codex', name: 'codex', shown: 'z', routes: [now] }] } };
+    return renderToStaticMarkup(createElement(RecoveryConfirmation, { preview, action, agentId: 'qwen', onCancel() {}, disabled: false })).replace(/<[^>]*>/g, '');
+  };
+  assert.match(text([{ ...task, routes: [now, other], agreed: [was] }]), /和你上次同意的不一样：原来是 codex · m-mini（便宜档）。现在换成：执行：codex · m-pro（旗舰档）后备 1 个.*qwen · m-free（免费档）/);
+  assert.match(text([{ ...task, routes: [now], agreed: [] }]), /和你上次同意的不一样：原来没有记下用谁、用什么模型。现在换成：执行：codex · m-pro/);
+  assert.doesNotMatch(text([{ ...task, routes: [was] }]), /不一样/);
+  const given = text([task], 'reassign');
+  assert.match(given, /执行：qwen · m-free（免费档）/);
+  assert.doesNotMatch(given, /m-pro/, 'only the member that is chosen');
 });
 
 test('each click in the recovery list brings back the digest of what it is about', () => {

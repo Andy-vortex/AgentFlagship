@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 
 use super::complexity::Level;
+use super::lineup::Pinned;
 use super::text::js_tail;
 use super::{cleaner, delivery_check, readback, routing};
 use crate::util;
@@ -105,6 +106,12 @@ pub fn cli_args(agent: &str, prompt: &str, dir: &str, level: Level, model: Optio
         _ => args = vec![prompt.into()],
     }
     (args, env)
+}
+
+/// The arguments and environment a member is started with. A model the user agreed to by name is told to the
+/// tool itself, since left to its own settings it may use another one; one that keeps its own default is told none.
+pub fn worker_args(pinned: &Pinned, prompt: &str, dir: &str, level: Level) -> (Vec<String>, Vec<(String, Option<String>)>) {
+    cli_args(pinned.agent(), prompt, dir, level, pinned.model())
 }
 
 /// Whether `cli_args` can tell this tool which model to use.

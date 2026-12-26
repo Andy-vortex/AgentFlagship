@@ -16,8 +16,9 @@ use tokio::sync::watch;
 use super::Overlay;
 use super::complexity::Level;
 use super::exit_confirm::{self, AbandonTransition, AbandonedInfo};
+use super::lineup::Pinned;
 use super::managed::{RunRef, emit, get_thread, persist_logged, update_thread};
-use super::receipt::{Exit, ReceiptInput, ReceiptMeta, cli_args, prompt, prompt_too_long_message, receipt_with};
+use super::receipt::{Exit, ReceiptInput, ReceiptMeta, prompt, prompt_too_long_message, receipt_with, worker_args};
 use super::stopping::{self, Decision};
 use super::text::{js_head, js_len, js_tail};
 use crate::process::cmdline::TooLong;
@@ -162,7 +163,8 @@ pub struct Job {
     pub thread_id: String,
     pub task: Value,
     pub agent: Value,
-    pub route: Value,
+    /// Who does it and with which model; nothing that comes after it chooses another one.
+    pub pinned: Pinned,
     pub base: String,
     pub level: Level,
 }
@@ -219,16 +221,11 @@ async fn execute(
     let preface = policy["workerDispatchPreface"].as_str().unwrap_or_default();
     let text = prompt(thread, &job.task, job.level, preface, input.revision, &input.blocks);
     let prompt_chars = js_len(&text);
-    // What the user agreed to is told to the tool itself: left to its own settings it may use another one.
-    let model = job.route["modelId"]
-        .as_str()
-        .filter(|m| job.route["targetKind"] == "cli" && *m != "default-model" && job.route["ownDefault"] != true)
-        .map(str::to_string);
-    super::usage::dispatched(state, job, thread, &text, model.as_deref(), None, input).await;
-    super::usage::worker_prompt(state, job, thread, &text, model.as_deref()).await;
-    let (args, mut env) = cli_args(id, &text, &dir, job.level, model.as_deref());
+    super::usage::dispatched(state, job, thread, &text, None, input).await;
+    super::usage::worker_prompt(state, job, thread, &text).await;
+    let (args, mut env) = worker_args(&job.pinned, &text, &dir, job.level);
     let level = job.level;
-    let preview = super::receipt::cli_preview(id, level, model.as_deref());
+    let preview = super::receipt::cli_preview(id, level, job.pinned.model());
     let program = std::path::Path::new(exe).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     rt.append(
         state,
@@ -688,7 +685,7 @@ where
             .filter_map(Value::as_str)
             .map(|d| (d.to_string(), json!(run.commits.get(d))))
             .collect();
-        let model = job.route["modelId"].as_str().or(job.agent["modelId"].as_str()).unwrap_or("unknown").to_string();
+        let model = job.pinned.reckoned().unwrap_or("unknown").to_string();
         let record = json!({"id": attempt_id, "threadId": tid, "taskId": task_id, "agentId": s(&job.agent, "id"), "input": job.base,
             "dependencies": deps, "path": dir, "branch": ctx.branch_name, "startedAt": util::now_ms()});
         run.attempts_mut().push(record);
@@ -729,7 +726,7 @@ where
         thread_id: job.thread_id.clone(),
         task: job.task.clone(),
         agent: job.agent.clone(),
-        route: job.route.clone(),
+        pinned: job.pinned.clone(),
         base: job.base.clone(),
         level: job.level,
     };
@@ -839,7 +836,7 @@ where
     let status = rec["status"].as_str().unwrap_or_default().to_string();
     {
         let mut run = run_ref.lock().await;
-        let model = job.route["modelId"].as_str().unwrap_or("unknown").to_string();
+        let model = job.pinned.reckoned().unwrap_or("unknown").to_string();
         let mark = checkpoint && status == "FAILED" && !aborted && !run.cancelled;
         if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
             a["receipt"] = json!(status);

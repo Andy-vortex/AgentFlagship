@@ -10,10 +10,10 @@ use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, watch};
 
-use super::complexity::{self, Level};
+use super::complexity::Level;
 use super::git_run::RunIntegration;
 use super::graph::{self, GraphOptions};
-use super::lineup::{self, Crew, Entry};
+use super::lineup::{self, Crew};
 use super::managed::{
     Run, RunCtl, RunRef, TaskState, attempt_limit, emit, end_unstarted, get_thread, persist_logged, role_matches, update_thread,
 };
@@ -146,12 +146,15 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         let ways: Vec<(String, Way)> = opts.way.map(|way| ids.map(|id| (id, way)).collect()).unwrap_or_default();
         evidence.extend(state.db.call(move |conn| effective::start_facts(conn, &ways)).await.map_err(|e| e.message)?);
     }
+    // The thinking level has a say in the model: what was agreed to with one goes on with it.
+    let asked = opts.level.or_else(|| lineup::asked_of(&snapshot));
+    evidence.insert("thinking".into(), json!(asked.map(Level::as_str)));
     let (abort_tx, abort_rx) = watch::channel(false);
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude").to_string();
     // Who may do what: as it was agreed to, or as it is now for a run nobody was asked about.
     let routes = if snapshot.is_null() {
         let (st, sup, tasks, locks) = (state.clone(), supervisor.clone(), sorted.clone(), opts.locked.clone());
-        let read = move |conn: &mut Connection| Ok(Crew::read(&st, conn, &sup, None)?.routes(&tasks, &locks));
+        let read = move |conn: &mut Connection| Ok(Crew::read(&st, conn, &sup, None, asked)?.routes(&tasks, &locks));
         state.db.call(read).await.map_err(|e| e.message)?
     } else {
         snapshot["routes"].as_object().map_or_else(|| json!({}), |r| json!(r))
@@ -290,13 +293,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         if reuse && let Some(sha) = row.as_ref().and_then(|r| r.sha.clone()) {
             run.commits.insert(id.clone(), sha);
         }
-        let level = opts.level.unwrap_or_else(|| {
-            let text = format!("{}\n{}", task["title"].as_str().unwrap_or_default(), task["executionSpec"].as_str().unwrap_or_default());
-            let files = task["targetFiles"].as_array().map_or(0, Vec::len);
-            complexity::assess(&complexity::Input { text: &text, target_files_count: files, mode: Some("auto"), ..Default::default() })
-                .level
-        });
-        run.levels.insert(id.clone(), level);
+        run.levels.insert(id.clone(), lineup::level(task, asked));
         registry.bind_thread(&tid, &run.run_id);
         ctl.add_thread(&tid);
         emit(state, "THREAD_UPDATED", "thread", thread);
@@ -511,14 +508,15 @@ async fn pump(state: &Shared, run_ref: RunRef) {
     }
     let registry = state.orchestrator.registry();
     let (st, sup, approved) = (state.clone(), run.supervisor_id.clone(), run.policy.clone());
-    let read = move |conn: &mut Connection| Ok((super::store::read_policy(conn)?, Crew::read(&st, conn, &sup, Some(&approved))?));
+    let asked = run.evidence.get("thinking").and_then(Value::as_str).and_then(Level::parse);
+    let read = move |conn: &mut Connection| Ok((super::store::read_policy(conn)?, Crew::read(&st, conn, &sup, Some(&approved), asked)?));
     let (policy_now, crew) = match state.db.call(read).await {
         Ok(read) => read,
         Err(e) => {
             // Who may work is not known: nothing is started. The next change of a task looks again.
             logging::error("DISPATCH", "读不到成员和路由设置，没有派工", json!({"runId": run.run_id, "error": e.message}));
             next.clear();
-            (Value::Null, Crew { supervisor: String::new(), agents: vec![], providers: vec![], policy: Value::Null })
+            (Value::Null, Crew { supervisor: String::new(), agents: vec![], providers: vec![], policy: Value::Null, asked: None })
         }
     };
     let mut unstarted = false;
@@ -527,19 +525,31 @@ async fn pump(state: &Shared, run_ref: RunRef) {
         let locked = run.locks.get(&id).and_then(Value::as_str).map(str::to_string);
         let tid = run.thread_of(&id).unwrap_or_default().to_string();
         let wait_line = |reason: &str| format!("等待指定成员 {}（{reason}），请检查设置后恢复或取消", locked.clone().unwrap_or_default());
-        if locked.as_deref().is_some_and(|l| !role_matches(&task, l)) {
-            say(state, &tid, wait_line("未适配所需的写入或检查角色，请确认改派或取消")).await;
-            continue;
-        }
-        if locked.as_deref().is_some_and(|l| !crew.has(&task, l)) {
-            say(state, &tid, wait_line("未就绪或不具备所需执行能力")).await;
-            continue;
-        }
         let agreed: Vec<Value> = run.evidence.get("routes").and_then(|r| r[&id].as_array()).cloned().unwrap_or_default();
+        let unable = locked.as_deref().and_then(|l| {
+            if !role_matches(&task, l) {
+                Some("未适配所需的写入或检查角色，请确认改派或取消")
+            } else if !crew.has(&task, l) {
+                Some("未就绪或不具备所需执行能力")
+            } else {
+                None
+            }
+        });
+        if let Some(why) = unable {
+            // Whom the user agreed to wait for is on the list; with an empty one there is nobody to wait for.
+            if agreed.is_empty() {
+                let why = format!("没有可用成员：指定的 {}（{why}）", locked.as_deref().unwrap_or_default());
+                end_unstarted(state, &mut run, &id, &why).await;
+                unstarted = true;
+            } else {
+                say(state, &tid, wait_line(why)).await;
+            }
+            continue;
+        }
         let now = crew.usable(&task, locked.as_deref());
-        let allowed: Vec<&Entry> = agreed.iter().filter_map(|a| now.iter().find(|n| lineup::same(a, &n.shown))).collect();
+        let allowed = lineup::allowed(&agreed, &now);
         if allowed.is_empty() {
-            if now.is_empty() && locked.is_some() {
+            if now.is_empty() && locked.is_some() && !agreed.is_empty() {
                 say(state, &tid, wait_line("模型配置或额度不可用")).await;
                 continue;
             }
@@ -563,10 +573,9 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             continue;
         }
         // `isBusy(agent.id, agent.providerId)`: one member per provider at a time.
-        let free = allowed.iter().find(|e| !registry.busy_with(s(&e.shown, "agentId"), e.shown["providerId"].as_str()));
-        let Some(chosen) = free else { continue };
-        let route = chosen.route.clone();
-        let Some(agent) = crew.agents.iter().find(|a| a["id"] == route["agentId"] && a["kind"] == route["targetKind"]).cloned() else {
+        let free = allowed.into_iter().find(|p| !registry.busy_with(p.agent(), p.provider()));
+        let Some(pinned) = free else { continue };
+        let Some(agent) = crew.agents.iter().find(|a| a["id"] == pinned.agent() && a["kind"] == pinned.kind()).cloned() else {
             continue;
         };
         let agent_id = s(&agent, "id").to_string();
@@ -600,7 +609,7 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             unstarted = true;
             continue;
         }
-        let model = chosen.shown["modelId"].as_str().unwrap_or("它自己的默认模型").to_string();
+        let model = pinned.told().to_string();
         let spec = contract(&run, &task, &agent, &model, &base, &deps);
         let display = agent["displayName"].as_str().unwrap_or_default().to_string();
         update_thread(
@@ -623,7 +632,7 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             thread_id: tid.clone(),
             task: task.clone(),
             agent,
-            route: route.clone(),
+            pinned,
             base,
             level: run.levels.get(&id).copied().unwrap_or(Level::Medium),
         };
