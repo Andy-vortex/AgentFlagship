@@ -27,8 +27,8 @@ import {
   getUsageVisualTone,
   resolveAgentQuota,
 } from '../utils/modelQuota';
-import { flowSummary } from '../utils/flowEvents';
-import { shownStatus, stateNamed, type ShownStatus } from '../utils/shownStatus';
+import { flowEdge, flowSummary } from '../utils/flowEvents';
+import { stateNamed, type ShownStatus } from '../utils/shownStatus';
 import { computeFlow2DLayout } from '../utils/flowLayout';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { AgentTaskNode, type AgentTaskFlowNode } from './AgentTaskNode';
@@ -117,7 +117,7 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
 
 interface DispatchEdgeData {
   handoff?: boolean;
-  waitingReason?: string;
+  label?: string | null;
   threadId: string;
   status?: ShownStatus;
   attempt?: number;
@@ -183,7 +183,7 @@ const DispatchEdgeComponent: React.FC<EdgeProps<DispatchFlowEdge>> = ({
               ? 'rgba(15, 23, 42, 0.16)'
               : 'rgba(255, 255, 255, 0.14)';
 
-  const flowLabel = data?.handoff ? '已交接 ↓' : status === 'PENDING' ? data?.waitingReason || '等待派发' : stateNamed(status).edge;
+  const flowLabel = data?.handoff ? '已交接 ↓' : data?.label;
 
   return (
     <>
@@ -446,8 +446,7 @@ const Flow2DInner: React.FC = () => {
         type: 'dispatchEdge',
         data: {
           threadId: thread.id,
-          status: shownStatus(thread),
-          waitingReason: thread.latestLine,
+          ...flowEdge(thread),
           attempt: thread.attempt,
           reworkReason: thread.reworkReason,
           brandColor: cliTheme.brandColor,

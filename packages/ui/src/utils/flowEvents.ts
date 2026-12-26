@@ -1,5 +1,5 @@
 import type { ThreadNode, WsServerEvent } from '@agent-office/shared';
-import { isPaused, partlyAmong, shownStatus } from './shownStatus.ts';
+import { isPaused, partlyAmong, shownStatus, stateNamed, type ShownStatus } from './shownStatus.ts';
 
 export type FlowEvent = Extract<WsServerEvent, {type: 'THREAD_HANDOFF' | 'BATCH_REVIEW_UPDATED'}>;
 
@@ -9,6 +9,12 @@ export function recordFlowEvent(events: FlowEvent[], incoming: FlowEvent): FlowE
       e.type === incoming.type && e.fromThreadId === incoming.fromThreadId && e.toThreadId === incoming.toThreadId));
   if (previous && previous.timestamp > incoming.timestamp) return events;
   return [...events.filter(e => e !== previous), incoming].slice(-512);
+}
+
+/** The edge from the supervisor to a member: its state, and what is written on it. */
+export function flowEdge(t: ThreadNode): { status: ShownStatus; label: string | null } {
+  const status = shownStatus(t);
+  return { status, label: status === 'PENDING' ? t.latestLine || '等待派发' : stateNamed(status).edge };
 }
 
 export function flowSummary(threads: ThreadNode[], events: FlowEvent[]) {

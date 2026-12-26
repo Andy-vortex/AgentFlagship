@@ -10,7 +10,7 @@ import { rosterTaskLine } from '../src/components/rosterCard.ts';
 import { factsBetween } from '../src/office3d/logic/bubbles.ts';
 import { STATUS_ICON, describeChanges, describeRoom, deriveMembers, lineBesideStatus, memberStatus, memberZoneOf, screenToneFor, statusSnapshot } from '../src/office3d/logic/members.ts';
 import { deskSignals } from '../src/utils/deskSignals.ts';
-import { flowSummary } from '../src/utils/flowEvents.ts';
+import { flowEdge, flowSummary } from '../src/utils/flowEvents.ts';
 import { getThreadStatusMeta } from '../src/utils/format.ts';
 import { RESUME_AGAIN, clockSince, isAgentBusy, isAtWork, partlyAmong, runHalt, shownStatus, stateNamed, stateOf } from '../src/utils/shownStatus.ts';
 import { memberPresence, threadEvent, workLine } from '../src/utils/teamVoice.ts';
@@ -75,7 +75,9 @@ test('a member of whom a part stands is neither at work nor paused, everywhere, 
     }
   }
   assert.deepEqual([shownStatus(thread({ status: 'DONE', partlyPaused: PART })), shownStatus(thread({ status: 'PENDING', partlyPaused: PART }))], ['DONE', 'PENDING']);
-  assert.deepEqual([{ paused: true }, { partlyPaused: PART }, {}].map((more) => stateOf(thread(more)).edge), ['已暂停', '部分停着', '执行中'], 'the way to it in the chart');
+  assert.deepEqual([{ paused: true }, { partlyPaused: PART }, { partlyPaused: UNSEEN }, {}].map((more) => flowEdge(thread(more))),
+    [{ status: 'PAUSED', label: '已暂停' }, { status: 'PARTLY', label: '部分停着' }, { status: 'MAYBE_PARTLY', label: '可能部分停着' }, { status: 'RUNNING', label: '执行中' }], 'the way to it in the chart');
+  assert.deepEqual([flowEdge(thread({ status: 'PENDING', latestLine: '排队' })).label, flowEdge(thread({ status: 'PENDING', latestLine: '' })).label], ['排队', '等待派发']);
   // Three shapes for three things: two bars, a bar and a triangle, and none for one at work.
   assert.deepEqual([{ paused: true }, { partlyPaused: PART }, { partlyPaused: UNSEEN }, {}].map((more) => stateOf(thread(more)).shape), ['pause', 'partly', 'partly', null]);
   assert.deepEqual([STATUS_ICON.paused, STATUS_ICON.partly, STATUS_ICON.working], ['pause', 'partly', 'keyboard']);
