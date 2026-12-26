@@ -391,6 +391,16 @@ test('edit: closing the panel keeps what was written; only what changed is sent;
   none('schedule-form');
 });
 
+test('focus: from the list into the form and back to the button that opened it, never to nowhere', async () => {
+  await openPanel([one()]);
+  for (const opener of ['schedule-new', 'schedule-edit']) {
+    await press(opener);
+    assert.equal(document.activeElement === field('name'), true, opener);
+    await press('schedule-form-cancel');
+    assert.equal(focused(), opener);
+  }
+});
+
 test('history: older rows come page by page, each once', async () => {
   const runs = Array.from({ length: 30 }, (_, i) => row({ id: `r${i}`, runNumber: 30 - i, status: 'posted', reasonCode: null, reason: null, messageId: `m${i}` }));
   await openPanel([one()], { [ID]: runs });

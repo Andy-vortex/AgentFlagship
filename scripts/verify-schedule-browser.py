@@ -109,6 +109,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         at('schedule-day-3').check()
         panel.get_by_label('几点几分').fill('08:30')
         at('schedule-form-save').click()
+        expect(at('schedule-new')).to_be_focused()
         card = at('schedule-card')
         expect(card).to_contain_text('每周一、三 08:30')
         expect(at('schedule-next')).to_contain_text('到点后约')
@@ -133,6 +134,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.keyboard.press('Escape')
         expect(panel).to_have_count(0)
         plan = pending()[0]['planPayload']['planId']
+        threads = [t['id'] for t in detail()['threads']]
         kernel('POST', f'/api/sessions/{sid}/plan/cancel', {'planId': plan, 'messageId': waiting[0]})
         entry.click()
         at('schedule-run-now').click()
@@ -149,10 +151,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert said.get_by_text('你', exact=True).count() == 0
         mark = page.locator('[data-pending-plan] [data-testid=plan-scheduled]')
         expect(mark).to_have_text('定时发起 · 早会汇总', timeout=120000)  # hang guard: the plan of the scripted supervisor
-        yes = page.get_by_role('button', name='确认方案，立即派发')
+        yes = page.locator('[data-pending-plan]').get_by_role('button', name='确认方案，立即派发')
         expect(yes).to_be_enabled()
         now = pending()
-        assert len(now) == 1 and detail()['threads'] == [] and approvals == [], (approvals, now)
+        assert len(now) == 1 and [t['id'] for t in detail()['threads']] == threads and approvals == [], (approvals, now)
         page.screenshot(path=str(out / '3-plan.png'))
         shown = kernel('GET', f"/api/sessions/{sid}/plan/{now[0]['planPayload']['planId']}/card?messageId={now[0]['id']}")['digest']
         with page.expect_response('**/plan/approve'):

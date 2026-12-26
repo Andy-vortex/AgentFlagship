@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, CircleAlert, CirclePause, CirclePlay, Plus, RefreshCw, X } from 'lucide-react';
 import type { ScheduleRunView, ScheduleView } from '@agent-office/shared';
 import { SCHEDULE_LIMITS } from '@agent-office/shared/schedule';
@@ -7,6 +7,7 @@ import { useScheduleStore } from '../../schedule/store';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { useSharedSecondClock } from '../../utils/useSharedClock';
 import { FormFailure } from '../FormFailure';
+import { focusOrPlace } from '../disabledFocus.ts';
 import { KernelGate, useKernelVersion } from '../OtherKernel';
 import { oneClickPerBurst } from '../oneClick';
 import { useRefusal } from '../useRefusal';
@@ -35,6 +36,20 @@ export const SchedulePanel: React.FC<{ titleId: string; form: OpenForm | null; o
   const now = useSharedSecondClock(true);
   const [question, setQuestion] = useState<{ what: Question; id: string } | null>(null);
   const gateId = useId();
+  const place = useRef<HTMLDivElement>(null);
+  // The list and the form take each other's place, and what was pressed goes with it: the focus follows, into the form
+  // or back to the button that opened it. When the panel itself opens, the dialog does that.
+  const written = form && form.sessionId === session?.id ? form.task?.id ?? 'new' : null;
+  const before = useRef(written);
+  useEffect(() => {
+    const left = before.current;
+    if (left === written) return;
+    before.current = written;
+    const page = place.current;
+    focusOrPlace((written ? page?.querySelector<HTMLElement>('[data-autofocus]')
+      : left === 'new' ? page?.querySelector<HTMLElement>('[data-testid="schedule-new"]')
+        : page?.querySelector(`[data-schedule-id="${left}"]`)?.querySelector<HTMLElement>('[data-testid="schedule-edit"]')) ?? page);
+  }, [written]);
   if (!session) return null;
   const approval = session.requirePlanApproval;
   const mine = sessionId === session.id;
@@ -62,7 +77,7 @@ export const SchedulePanel: React.FC<{ titleId: string; form: OpenForm | null; o
         </button>
       </header>
 
-      <div data-focus-place tabIndex={-1} role="group" aria-labelledby={titleId} {...oneClickPerBurst} className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-4 outline-none">
+      <div ref={place} data-focus-place tabIndex={-1} role="group" aria-labelledby={titleId} {...oneClickPerBurst} className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-4 outline-none">
         <KernelGate id={gateId} version={version} />
         {!approval && (
           <p data-testid="schedule-approval-off" className="flex items-start gap-2 rounded-lg border border-amber-500/60 bg-amber-500/10 px-3 py-2 text-ao-body text-ao-primary">
