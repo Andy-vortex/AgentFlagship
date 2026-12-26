@@ -2435,11 +2435,12 @@ def scene_nap(s):
     in their seats with their eyes shut, the others are up to something with open eyes, and the Zz are over people with
     their eyes shut and over nobody else (six at most)."""
     def body(scene):
-        s.page.evaluate('() => { window.__AO_OFFICE3D_GESTURE_LOG__ = []; window.__AO_OFFICE3D_IDLE_CLOCK__ = 1800000000000; }')
+        s.page.evaluate('() => { window.__AO_OFFICE3D_GESTURE_LOG__ = []; window.__AO_OFFICE3D_IDLE_CLOCK__ = 1800003030000; }')
         open_view(s, '3d')
         wait_3d(s, 9000)
         s.page.get_by_role('button', name='把镜头转到休息').click()
         s.page.wait_for_timeout(1500)
+        # Only who sits in the lounge may doze (logic/idle.ts canIdle): at this moment of the schedule four or more of them do.
         # At one moment: who has a Zz, whose eyes are shut by what the scene did last with them, and who is there.
         seen = s.page.evaluate("""() => {
           const eyes = {};
