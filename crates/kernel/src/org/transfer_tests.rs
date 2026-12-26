@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::model::{Draft, EXPORT_BYTES, Problem};
 use super::routes::{ENFORCEABLE, bring_in, preview};
 use super::store::{self, Org};
-use super::transfer::{FORMAT, changes, export, read};
+use super::transfer::{FORMAT, changes, export, moves_up, read};
 use crate::orchestrator::exit_confirm::test_state;
 use crate::server::Shared;
 
@@ -113,11 +113,26 @@ impl Random {
                         "recoveryPickable": self.yes(), "writeScope": self.scopes(0), "timeLimitSecs": self.some(30, 7200),
                         "maxTasksPerRun": self.some(1, 12), "maxAttempts": self.some(1, 6)
                     },
+                    "lists": [self.below(4), self.below(4)],
                     "duties": {
                         "summary": self.text(39), "items": (0..self.below(6)).map(|_| self.text(59)).collect::<Vec<_>>(),
                         "focusRoles": self.roles(), "tags": (0..self.below(9)).map(|_| self.text(11)).collect::<Vec<_>>()
                     }
                 })
+            })
+            .collect();
+        // P14 and P15: absent, empty, or with entries.
+        let positions: Vec<Value> = positions
+            .into_iter()
+            .map(|mut position| {
+                let lists = position.as_object_mut().unwrap().remove("lists").unwrap();
+                for (i, (name, entry)) in [("skills", "skill:global:s"), ("mcpTools", "tool_")].into_iter().enumerate() {
+                    let count = lists[i].as_u64().unwrap();
+                    if count > 0 {
+                        position["grants"][name] = (1..count).map(|n| format!("{entry}{n}")).collect();
+                    }
+                }
+                position
             })
             .collect();
         let departments: Vec<Value> = (0..self.below(5))
@@ -432,12 +447,12 @@ fn the_check_tells_every_difference() {
     assert_eq!(gm, [("duties.items".into(), json!(["先看懂再动手"]), json!(["看总账", "带新人"]), false)]);
     // A new position lists everything it has; what deserves a look is marked.
     let (_, added) = fields(&found, "position", Some("pos_00000000000000aa"));
-    assert_eq!(added.len(), 5 + 13 + 4, "{added:?}");
+    assert_eq!(added.len(), 5 + 15 + 4, "{added:?}");
     assert!(added.iter().all(|(_, before, _, _)| before.is_null()));
     let marked: Vec<_> = added.iter().filter(|(.., wider)| *wider).map(|(name, ..)| name.as_str()).collect();
     assert_eq!(marked, ["grants.canSupervise", "grants.canReview", "grants.mcpDispatchable", "grants.writeScope"]);
     let (_, removed) = fields(&found, "position", Some("pos_0123456789abcdef"));
-    assert!(removed.len() == 5 + 13 + 4 && removed.iter().all(|(_, _, after, wider)| after.is_null() && !wider), "{removed:?}");
+    assert!(removed.len() == 5 + 15 + 4 && removed.iter().all(|(_, _, after, wider)| after.is_null() && !wider), "{removed:?}");
     let (_, codex) = fields(&found, "member", Some("codex"));
     assert_eq!(
         codex,
@@ -465,6 +480,9 @@ fn only_what_allows_more_is_marked() {
         ("/positions/1/grants/timeLimitSecs", json!(60), json!(61)),
         ("/positions/1/grants/maxTasksPerRun", json!(2), Value::Null),
         ("/positions/1/grants/maxAttempts", json!(2), json!(3)),
+        ("/positions/1/grants/skills", json!([]), json!(["skill:global:a"])),
+        ("/positions/1/grants/skills", json!(["skill:global:a"]), json!(["skill:global:b", "skill:global:a"])),
+        ("/positions/1/grants/mcpTools", json!(["find_symbol"]), json!(["find_symbol", "get_repo_map"])),
         ("/positions/1/payMultiplierPct", json!(100), json!(101)),
         ("/members/1/limits/timeLimitSecs", json!(60), json!(61)),
         ("/members/1/limits/writeScope", json!(["src/ui/"]), json!(["src/"])),
@@ -482,6 +500,39 @@ fn only_what_allows_more_is_marked() {
             assert_eq!((list.len(), &list[0]["wider"]), (1, &json!(wider)), "{pointer}: {}", list[0]);
         }
     }
+    // No list is no limit: a file without the key widens one that has it, and also whoever moves there.
+    let open = draft(&file());
+    for (key, list) in [("skills", json!([])), ("mcpTools", json!(["find_symbol"]))] {
+        let limited = org(&format!("/positions/1/grants/{key}"), &list);
+        for (from, to, wider) in [(&limited, &open, true), (&open, &limited, false)] {
+            let found = changes(from, to);
+            let (before, after) = if wider { (list.clone(), Value::Null) } else { (Value::Null, list.clone()) };
+            let expected = json!([{ "field": format!("grants.{key}"), "before": before, "after": after, "wider": wider }]);
+            assert_eq!((found.len(), &found[0]["fields"]), (1, &expected));
+        }
+        for held in [json!("pos.gm"), Value::Null] {
+            let mut moved = limited.clone();
+            moved.members[1].position_id = held.as_str().map(str::to_string);
+            moved.positions[0].grants = limited.positions[1].grants.clone();
+            if held.is_string() {
+                moved.positions[0].grants.skills = None;
+                moved.positions[0].grants.mcp_tools = None;
+            }
+            let mut from = limited.clone();
+            from.positions[0].grants = moved.positions[0].grants.clone();
+            assert!(moves_up(&from, &moved, "codex"), "{key} {held}");
+            assert!(!moves_up(&moved, &from, "codex"), "{key} {held}: the other way round");
+        }
+    }
+    // A new position tells that it does not limit them.
+    let mut fewer = open.clone();
+    let gone = fewer.positions.remove(1);
+    fewer.members.remove(1);
+    let (_, told) = fields(&changes(&fewer, &open), "position", Some(&gone.id));
+    assert!(
+        ["grants.skills", "grants.mcpTools"].iter().all(|name| told.iter().any(|(n, _, after, _)| n == name && after.is_null())),
+        "{told:?}"
+    );
     // A limit of one's own that goes away.
     let own = draft(&file());
     let mut none = file();

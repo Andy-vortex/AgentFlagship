@@ -77,6 +77,8 @@ export const ORG_LIMITS = {
   timeLimitSecs: { min: 30, max: 7200 },      // P11
   maxTasksPerRun: { min: 1, max: 12 },        // P12
   maxAttempts: { min: 1, max: 6 },            // P13; the kernel's own cap is 6
+  skills: { maxCount: 100, min: 1, max: 120 },  // P14, per key
+  mcpTools: { maxCount: 32, min: 1, max: 64 },  // P15, per name
   positions: { min: 1, max: 32 },             // ruling: presets may be deleted, but one position must remain
   departments: { max: 32 },
   members: { max: 500 },                      // rows of the assignment table; far more than anybody has, and keeps a write quick
@@ -96,7 +98,7 @@ export interface OrgDuties {
 }
 
 /**
- * What a position allows (P1–P13, all enforced by the kernel once the organization is enforced).
+ * What a position allows (P1–P15, all enforced by the kernel once the organization is enforced).
  * Effective permission = position ∩ the member's own limits ∩ today's rules; a position can only
  * restrict, never widen today's rules. The user's own gates (approving plans, granting commands
  * and plugins, consenting to read other tools' settings) are not permissions and no position has them.
@@ -132,9 +134,28 @@ export interface OrgGrants {
   maxTasksPerRun: number | null;
   /** P13: at most this many attempts per task, 1..6; null = the kernel's 6. Effective = the smaller one. */
   maxAttempts: number | null;
+  /**
+   * P14: which of the skills the project allows may be used, by plugin id (`skill:<source>:<id>`, orgSkillKey; the id
+   * comes from the file name, so it is the same in every project). Absent or null = no limit, [] = none at all. The
+   * project's own grant comes first: a skill listed here is still away while the project does not allow it.
+   */
+  skills?: string[] | null;
+  /**
+   * P15: which of the MCP tools the project allows may be called (ORG_MCP_TOOLS), by whoever is the session's
+   * supervisor. Absent, null and [] as in `skills`; the project's own grant comes first here too.
+   */
+  mcpTools?: string[] | null;
 }
+/** The `skills` entry of a skill, as the kernel's `skill_key` writes it. */
+export const orgSkillKey = (skill: { source?: 'global' | 'workspace'; id: string }): string => `skill:${skill.source ?? 'global'}:${skill.id}`;
+/** The MCP tools there are, in the kernel's order (`ACTIONS` in crates/kernel/src/orchestrator/plugins.rs). */
+export const ORG_MCP_TOOLS = [
+  'match_and_load_skill', 'propose_execution_plan', 'dispatch_worker', 'inspect_and_verify', 'search_conversation_history', 'read_history_message',
+  'get_repo_map', 'find_symbol', 'read_symbol_body', 'find_references', 'get_project_blueprint',
+] as const;
+export type OrgMcpTool = (typeof ORG_MCP_TOOLS)[number];
 export type OrgGrantKey = keyof OrgGrants;
-export type OrgGrantCode = 'P1' | 'P2' | 'P3' | 'P4' | 'P5' | 'P6' | 'P7' | 'P8' | 'P9' | 'P10' | 'P11' | 'P12' | 'P13';
+export type OrgGrantCode = 'P1' | 'P2' | 'P3' | 'P4' | 'P5' | 'P6' | 'P7' | 'P8' | 'P9' | 'P10' | 'P11' | 'P12' | 'P13' | 'P14' | 'P15';
 
 /** Every grant with its code, in P order (the UI lists them in this order). */
 export const ORG_GRANT_INFO: readonly { key: OrgGrantKey; code: OrgGrantCode }[] = [
@@ -151,9 +172,11 @@ export const ORG_GRANT_INFO: readonly { key: OrgGrantKey; code: OrgGrantCode }[]
   { key: 'timeLimitSecs', code: 'P11' },
   { key: 'maxTasksPerRun', code: 'P12' },
   { key: 'maxAttempts', code: 'P13' },
+  { key: 'skills', code: 'P14' },
+  { key: 'mcpTools', code: 'P15' },
 ];
 
-/** Grants that restrict nothing: what a member without a position, or any member while the organization is not enforced, gets. */
+/** Grants that restrict nothing (`skills` and `mcpTools` are absent then): what a member without a position, or any member while the organization is not enforced, gets. */
 export const ORG_UNRESTRICTED_GRANTS: OrgGrants = {
   canSupervise: true, canReview: true, canWrite: true, roles: ['design', 'implement', 'verify', 'docs'],
   autoDispatch: true, advisable: true, mentionable: true, mcpDispatchable: true, recoveryPickable: true,
@@ -254,6 +277,7 @@ export const ORG_DIAGNOSTIC_CODES = [
   'SUBTREE_EMPTY',
   'REPORTS_CYCLE',
   'UNKNOWN_MEMBER',
+  'UNKNOWN_MCP_TOOL',
 ] as const;
 export type OrgDiagnosticCode = (typeof ORG_DIAGNOSTIC_CODES)[number];
 export type OrgDiagnosticSeverity = 'error' | 'warn';
@@ -267,6 +291,7 @@ export const ORG_DIAGNOSTIC_SEVERITY: Readonly<Record<OrgDiagnosticCode, OrgDiag
   SUBTREE_EMPTY: 'warn',
   REPORTS_CYCLE: 'error',
   UNKNOWN_MEMBER: 'warn',
+  UNKNOWN_MCP_TOOL: 'warn',
 };
 
 export interface OrgDiagnostic {

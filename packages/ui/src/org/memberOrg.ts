@@ -3,7 +3,7 @@
 // really applies them) nothing here may keep the user from choosing somebody (org/refusal.ts).
 import type { OrgGrantKey, OrgGrants, OrgMember, OrgPosition, OrgSnapshot } from '@agent-office/shared';
 import { ORG_LIMITS, ORG_UNRESTRICTED_GRANTS, ORG_USER_NODE } from '@agent-office/shared/org';
-import { GRANT_TEXT, ROLE_TEXT } from '../components/org/orgText.ts';
+import { ALLOW_TEXT, GRANT_TEXT, ROLE_TEXT, mcpToolName } from '../components/org/orgText.ts';
 
 export interface MemberOrg {
   member: OrgMember;
@@ -44,12 +44,18 @@ const seconds = (n: number) => `${n} 秒`;
 /**
  * What a permission of a position comes to, in words; a field left empty shows what really holds then.
  * `workerTimeout`: the general limit of a task (设置 → 模型调度), 0 for none, undefined while it is not known.
+ * `skillName`: a skill by its key (components/org/skillNames.ts).
  */
-export function grantValue(key: OrgGrantKey, grants: OrgGrants, workerTimeout?: number): string {
+export function grantValue(key: OrgGrantKey, grants: OrgGrants, workerTimeout?: number, skillName: (key: string) => string = String): string {
   const value = grants[key];
   if (typeof value === 'boolean') return value ? '可以' : '不可以';
   if (key === 'roles') return grants.roles.length ? grants.roles.map((r) => ROLE_TEXT[r]).join('、') : '都不接';
   if (key === 'writeScope') return grants.writeScope.length ? grants.writeScope.join('、') : '不限';
+  if (key === 'skills' || key === 'mcpTools') {
+    const list = grants[key];
+    if (!list) return ALLOW_TEXT.any;
+    return list.length ? `只能用：${list.map(key === 'skills' ? skillName : mcpToolName).join('、')}` : ALLOW_TEXT.none;
+  }
   if (key === 'timeLimitSecs') {
     if (value === null) return `跟随通用设置${workerTimeout === undefined ? '' : `：${workerTimeout ? seconds(workerTimeout) : '没有设上限'}`}`;
     return workerTimeout && workerTimeout < Number(value) ? `${seconds(Number(value))}；通用设置更短，按 ${seconds(workerTimeout)}` : seconds(Number(value));

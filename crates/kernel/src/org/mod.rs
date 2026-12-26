@@ -28,7 +28,8 @@ pub mod diagnose;
 // Called from the orchestrator by R8b.
 #[allow(dead_code)]
 pub mod duty_block;
-// Called from the orchestrator: what starts a run (R3b), then R4 to R7 and R9; R9 removes the `allow`.
+// Called from the orchestrator; the `allow` is for what R5b and R7 still have to ask (`refused_assignments`,
+// `for_task`, `delivery_scope`, the time and attempt limits, `good_at`), and goes with the last of them.
 #[allow(dead_code)]
 pub mod effective;
 pub mod model;

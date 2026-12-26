@@ -306,6 +306,15 @@ fn each_finding_has_its_case() {
     let found = diagnose(&lone, &two, &[]);
     assert_eq!((codes(&found), &found[0]["agentIds"]), (vec!["SUBTREE_EMPTY".to_string()], &json!(["claude"])));
 
+    // A tool this version does not have: only told, by the position's name.
+    let mut tools = fine.clone();
+    tools.positions[0].grants.mcp_tools = Some(vec!["find_symbol".into(), "read_minds".into()]);
+    tools.positions[1].grants.mcp_tools = Some(vec!["find_symbol".into()]);
+    let found = diagnose(&tools, &two, &[]);
+    assert_eq!((codes(&found), &found[0]["severity"]), (vec!["UNKNOWN_MCP_TOOL".to_string()], &json!("warn")));
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(message.contains(&tools.positions[0].name) && !message.contains(&tools.positions[1].name), "{message}");
+
     // A row or a superior nobody knows any more; the user is no member.
     let gone = company(off, json!([member("claude", Some("pos.gm"), Some("~user")), member("old", None, Some("older"))]));
     let found = diagnose(&gone, &two, &[]);

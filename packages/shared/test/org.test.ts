@@ -31,14 +31,14 @@ test('S1: seatHint maps ranks 1-2 to exec, 3-4 to lead, and all other inputs to 
   assert.equal(seatHint(Number.NaN), 'staff');
 });
 
-test('S2: ORG_GRANT_INFO lists P1..P13 in the exact key order of ORG_UNRESTRICTED_GRANTS', () => {
+test('S2: ORG_GRANT_INFO lists P1..P15 in the exact key order of ORG_UNRESTRICTED_GRANTS, then the two lists absent there', () => {
   const keys = ORG_GRANT_INFO.map((item) => item.key);
   const codes = ORG_GRANT_INFO.map((item) => item.code);
-  assert.deepEqual(keys, Object.keys(ORG_UNRESTRICTED_GRANTS));
-  assert.deepEqual(codes, ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8', 'P9', 'P10', 'P11', 'P12', 'P13']);
-  assert.equal(ORG_GRANT_INFO.length, 13);
-  assert.equal(new Set(keys).size, 13);
-  assert.equal(new Set(codes).size, 13);
+  assert.deepEqual(keys, [...Object.keys(ORG_UNRESTRICTED_GRANTS), 'skills', 'mcpTools']);
+  assert.deepEqual(codes, ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8', 'P9', 'P10', 'P11', 'P12', 'P13', 'P14', 'P15']);
+  assert.equal(ORG_GRANT_INFO.length, 15);
+  assert.equal(new Set(keys).size, 15);
+  assert.equal(new Set(codes).size, 15);
 });
 
 test('S3: ORG_UNRESTRICTED_GRANTS enables every boolean, allows all roles, and sets no numeric/scope caps', () => {
@@ -78,7 +78,7 @@ test('S4: ORG_ROUTES defines the seven organization endpoints with unique method
 
 test('S5: ORG_DIAGNOSTIC_SEVERITY covers every ORG_DIAGNOSTIC_CODES entry with expected severity', () => {
   assert.deepEqual(Object.keys(ORG_DIAGNOSTIC_SEVERITY).sort(), [...ORG_DIAGNOSTIC_CODES].sort());
-  const warnCodes = new Set(['NO_EXECUTOR_FOR_ROLE', 'SUBTREE_EMPTY', 'UNKNOWN_MEMBER']);
+  const warnCodes = new Set(['NO_EXECUTOR_FOR_ROLE', 'SUBTREE_EMPTY', 'UNKNOWN_MEMBER', 'UNKNOWN_MCP_TOOL']);
   for (const code of ORG_DIAGNOSTIC_CODES) {
     assert.equal(ORG_DIAGNOSTIC_SEVERITY[code], warnCodes.has(code) ? 'warn' : 'error');
   }
@@ -106,6 +106,8 @@ test('S7: ORG_LIMITS matches the exact contract limits', () => {
     timeLimitSecs: { min: 30, max: 7200 },
     maxTasksPerRun: { min: 1, max: 12 },
     maxAttempts: { min: 1, max: 6 },
+    skills: { maxCount: 100, min: 1, max: 120 },
+    mcpTools: { maxCount: 32, min: 1, max: 64 },
     positions: { min: 1, max: 32 },
     departments: { max: 32 },
     members: { max: 500 },

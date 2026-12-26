@@ -113,7 +113,7 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
     let memories = state.db.call(move |conn| repo::list_memories(conn, Some(&ws))).await.map_err(msg)?;
     let agents = state.agents(Some(supervisor.clone())).await.map_err(msg)?;
     let text = format!("{goal}\n{raw_feedback}");
-    let skills = super::skill_use::project_skills(state, &workspace).await;
+    let skills = super::skill_use::member_skills(state, &workspace, &supervisor, None).await;
     let matched = super::skill_use::match_skill(&skills, &text, old_plan["skillName"].as_str());
     super::skill_use::record_use(state, session_id, &workspace, matched.as_slice()).await;
     let assessment = complexity::assess(&complexity::Input {
@@ -134,7 +134,8 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
     } else {
         Vec::new()
     };
-    let routes = routing_for(state, session_id, &supervisor, &agents, assessment.level, None).await?;
+    let chosen = super::skill_use::keys(matched.iter().chain(&prerequisites));
+    let routes = routing_for(state, session_id, &supervisor, &agents, assessment.level, None, &chosen).await?;
     let session_memory = super::memory::session_block(
         state,
         session_id,

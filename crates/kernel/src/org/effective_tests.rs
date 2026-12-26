@@ -682,6 +682,25 @@ fn skills_and_tools_have_their_place() {
     let mut saved = serde_json::to_value(Company::of(&draft).unwrap()).unwrap();
     assert!(saved["positions"][0].get("skills").is_none() && saved["positions"][0].get("mcpTools").is_none());
     let effective = |saved: &Value| of_run(&json!({ "org": saved })).unwrap().unwrap().effective("codex");
+    // R9: a position's lists get there, once, and hold for now as for the start.
+    let limited = org(json!([position(5, json!({ "skills": ["a"], "mcpTools": [] }))]), json!([seat("codex", Some("p5"), None)]));
+    let kept = serde_json::to_value(Company::of(&limited).unwrap()).unwrap();
+    assert_eq!((&kept["positions"][0]["skills"], &kept["positions"][0]["mcpTools"]), (&json!(["a"]), &json!([])));
+    assert_eq!(kept["positions"][0]["grants"], saved["positions"][0]["grants"], "the grants are as every kernel reads them");
+    for e in [effective(&kept), now(&limited).effective("codex")] {
+        assert_eq!((e.allows_skill("a"), e.allows_skill("b"), e.allows_tool("x")), (true, false, false));
+    }
+    assert!(now(&limited).effective("free").allows_skill("b"));
+    // Written into the grants of a record they hold too, and one that is no list is refused.
+    let mut inside = saved.clone();
+    inside["positions"][0]["grants"]["skills"] = json!(["b"]);
+    inside["positions"][0]["skills"] = json!(["a", "b"]);
+    assert!(effective(&inside).allows_skill("b") && !effective(&inside).allows_skill("a"));
+    for odd in [json!("all"), json!({}), json!([1]), json!(false)] {
+        let mut damaged = saved.clone();
+        damaged["positions"][0]["skills"] = odd.clone();
+        assert!(of_run(&json!({ "org": damaged })).is_err(), "{odd}");
+    }
     assert!(effective(&saved).allows_skill("a") && effective(&saved).allows_tool("read_symbol"));
     saved["positions"][0]["skills"] = json!(["a"]);
     saved["positions"][0]["mcpTools"] = json!([]);

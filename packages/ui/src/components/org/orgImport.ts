@@ -4,7 +4,7 @@ import type { OrgBadge, OrgExportDocument, OrgGrantKey, OrgImportChange, OrgImpo
 import { ORG_LIMITS, ORG_USER_NODE } from '@agent-office/shared/org';
 import { ORG_BADGE_NAME } from '../../org/badges.ts';
 import { PAY_TEXT, payDoes, payIntro } from './orgPay.ts';
-import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT } from './orgText.ts';
+import { ALLOW_TEXT, GRANT_TEXT, ORG_TEXT, ROLE_TEXT, mcpToolName } from './orgText.ts';
 
 export const EXPORT_FILE_NAME = 'agentflagship-org.json';
 
@@ -44,7 +44,7 @@ export function fieldLabel(field: string): string {
 
 const LIST_FIELDS = new Set(['duties.items', 'grants.writeScope', 'limits.writeScope']);
 
-/** One side of a field, as lines of plain text. */
+/** One side of a field, as lines of plain text. `nameOf` also names the skills of a list. */
 export function valueLines(field: string, value: OrgImportValue, nameOf: (agentId: string) => string): string[] {
   const key = field.split('.').at(-1)!;
   if (key === 'positionId') return [value === null ? '没有职位' : String(value)];
@@ -55,6 +55,7 @@ export function valueLines(field: string, value: OrgImportValue, nameOf: (agentI
   if (Array.isArray(value)) {
     if (key === 'writeScope' && !value.length) return ['不限'];
     if (key === 'roles' && !value.length) return ['一类都不接'];
+    if (key === 'skills' || key === 'mcpTools') return value.length ? value.map(key === 'skills' ? nameOf : mcpToolName) : [ALLOW_TEXT.none];
     if (!value.length) return ['没有'];
     if (key === 'roles' || key === 'focusRoles') return [value.map((r) => ROLE_TEXT[r as OrgTaskRole] ?? r).join('、')];
     return LIST_FIELDS.has(field) ? value : [value.join('、')];

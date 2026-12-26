@@ -61,8 +61,8 @@ struct Held {
     /// `duties.focusRoles`: a preference among those who may, never a permission.
     #[serde(default)]
     focus_roles: Vec<TaskRole>,
-    /// P14 and P15 (second batch): what of the project's granted skills and MCP tools it may use;
-    /// `None` = all of them. No position can carry them yet (R9 adds the fields to `Grants`).
+    /// P14 and P15: what of the project's granted skills and MCP tools it may use; `None` = all of them.
+    /// Kept here and not in `grants`; a record that has them there too is held to both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skills: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,8 +138,8 @@ impl Effective {
             time_limit_secs: within(g.time_limit_secs, model::TIME_LIMIT_SECS),
             max_tasks_per_run: within(g.max_tasks_per_run, model::MAX_TASKS_PER_RUN),
             max_attempts: within(g.max_attempts, model::MAX_ATTEMPTS),
-            skills: position.skills.clone(),
-            mcp_tools: position.mcp_tools.clone(),
+            skills: both(position.skills.clone(), g.skills.clone(), in_both),
+            mcp_tools: both(position.mcp_tools.clone(), g.mcp_tools.clone(), in_both),
         }
     }
 
@@ -159,8 +159,8 @@ impl Effective {
             time_limit_secs: both(self.time_limit_secs, other.time_limit_secs, i64::min),
             max_tasks_per_run: both(self.max_tasks_per_run, other.max_tasks_per_run, i64::min),
             max_attempts: both(self.max_attempts, other.max_attempts, i64::min),
-            skills: both(self.skills, other.skills, |a, b| a.into_iter().filter(|x| b.contains(x)).collect()),
-            mcp_tools: both(self.mcp_tools, other.mcp_tools, |a, b| a.into_iter().filter(|x| b.contains(x)).collect()),
+            skills: both(self.skills, other.skills, in_both),
+            mcp_tools: both(self.mcp_tools, other.mcp_tools, in_both),
         }
     }
 
@@ -181,6 +181,10 @@ fn both<T>(a: Option<T>, b: Option<T>, join: impl FnOnce(T, T) -> T) -> Option<T
         (Some(a), Some(b)) => Some(join(a, b)),
         (a, b) => a.or(b),
     }
+}
+
+fn in_both(a: Vec<String>, b: Vec<String>) -> Vec<String> {
+    a.into_iter().filter(|x| b.contains(x)).collect()
 }
 
 /// A stored number brought into its range: outside it (only after an edit by hand) 0 or less would
@@ -496,14 +500,18 @@ impl Company {
             .positions
             .iter()
             .filter(|p| members.iter().any(|m| m.position_id.as_ref() == Some(&p.id)))
-            .map(|p| Held {
-                id: p.id.clone(),
-                name: p.name.clone(),
-                rank: p.rank,
-                grants: p.grants.clone(),
-                focus_roles: p.duties.focus_roles.clone(),
-                skills: None,
-                mcp_tools: None,
+            .map(|p| {
+                let mut grants = p.grants.clone();
+                let (skills, mcp_tools) = (grants.skills.take(), grants.mcp_tools.take());
+                Held {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    rank: p.rank,
+                    grants,
+                    focus_roles: p.duties.focus_roles.clone(),
+                    skills,
+                    mcp_tools,
+                }
             })
             .collect();
         Some(Company { rules: draft.rules, positions, members })
@@ -720,6 +728,22 @@ impl Applied {
 
     pub fn effective(&self, agent_id: &str) -> Effective {
         self.each().fold(Effective::unrestricted(), |all, company| all.and(company.effective(agent_id)))
+    }
+
+    /// P14: why the member called `name` may not use the skill `label`, granted to the project as `key`.
+    pub fn skill_refusal(&self, agent_id: &str, name: &str, (key, label): (&str, &str)) -> Option<String> {
+        self.against_use(agent_id, name, &format!("技能“{}”", clean(label, 60)), |e| e.allows_skill(key))
+    }
+
+    /// P15: why the member called `name` may not use the MCP tool `tool`, granted to the project.
+    pub fn tool_refusal(&self, agent_id: &str, name: &str, tool: &str) -> Option<String> {
+        self.against_use(agent_id, name, &format!("工具 {}", clean(tool, model::MCP_TOOL.1)), |e| e.allows_tool(tool))
+    }
+
+    fn against_use(&self, agent_id: &str, name: &str, what: &str, allows: impl Fn(&Effective) -> bool) -> Option<String> {
+        let company = self.each().find(|company| !allows(&company.effective(agent_id)))?;
+        let position = company.position(agent_id).map(|p| clean(&p.name, model::POSITION_NAME.1)).unwrap_or_default();
+        Some(format!("“{}”的职位“{position}”不允许用{what}。可以在“设置 → 团队 → 组织架构”里改。", clean(name, 40)))
     }
 
     /// P1.

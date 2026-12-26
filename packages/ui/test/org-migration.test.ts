@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { ORG_BADGES, ORG_DIAGNOSTIC_SEVERITY, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_PRESET_POSITION_IDS, ORG_USER_NODE } from '@agent-office/shared/org';
+import { ORG_BADGES, ORG_DIAGNOSTIC_SEVERITY, ORG_LIMITS, ORG_MCP_TOOLS, ORG_NEW_POSITION_GRANTS, ORG_PRESET_POSITION_IDS, ORG_USER_NODE } from '@agent-office/shared/org';
 import { ORG_ENFORCEABLE } from '../src/org/api.ts';
 import { FIXTURE_ORG_PRESETS, createFixtureOrgSnapshot } from '../src/org/fixture.ts';
 
@@ -74,6 +74,10 @@ test('the kernel checks the shared limits', () => {
   assert.equal(max('DUTY_ITEMS_MAX'), L.dutyItems.maxCount);
   assert.equal(max('DUTY_TAGS_MAX'), L.dutyTags.maxCount);
   assert.equal(max('WRITE_SCOPES_MAX'), L.writeScope.maxCount);
+  assert.deepEqual(range('SKILL_KEY'), bounds(L.skills));
+  assert.deepEqual(range('MCP_TOOL'), bounds(L.mcpTools));
+  assert.equal(max('SKILLS_MAX'), L.skills.maxCount);
+  assert.equal(max('MCP_TOOLS_MAX'), L.mcpTools.maxCount);
   assert.equal(max('EXPORT_BYTES'), L.exportBytes);
   const strings = (name: string) => {
     const found = new RegExp(`^pub const ${name}: [^=]+ = \\[?([^\\]]*?)\\]?;$`, 'ms').exec(model);
@@ -87,6 +91,13 @@ test('the kernel checks the shared limits', () => {
 
 test('the kernel serves the templates of the fixture', () => {
   assert.deepEqual(JSON.parse(kernel('assets/org-presets.json')), FIXTURE_ORG_PRESETS);
+});
+
+test('the tools a position can name are the tools the kernel has', () => {
+  const list = /const ACTIONS: [^=]+ = \[([\s\S]*?)\n\];/.exec(kernel('src/orchestrator/plugins.rs'));
+  assert.ok(list);
+  assert.deepEqual([...list[1].matchAll(/\("([a-z_]+)", /g)].map((m) => m[1]), [...ORG_MCP_TOOLS]);
+  assert.match(kernel('src/orchestrator/plugins.rs'), /format!\("skill:\{\}:\{\}", skill\.source, skill\.id\)/, 'orgSkillKey');
 });
 
 test('the kernel knows the shared findings, in their order and with their severity', () => {

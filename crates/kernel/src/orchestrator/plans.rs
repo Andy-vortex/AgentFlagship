@@ -141,6 +141,7 @@ pub(super) async fn routing_for(
     agents: &[Value],
     level: Level,
     placeholder: Option<&str>,
+    skills: &[String],
 ) -> StepResult<Routing> {
     let org = plan_gate::may_go_on(state, session, &[supervisor], agents, placeholder).await?;
     let secrets = state.secrets.clone();
@@ -150,8 +151,11 @@ pub(super) async fn routing_for(
     // kernel; usage limits are checked by the routing candidates themselves.
     let exhausted = HashSet::new();
     let enabled = policy["enabled"] == true;
+    // Whoever plans reads the skills chosen for the plan (P14).
+    let leads = planners(Some(&org), agents, supervisor);
+    let may_plan = |id: &str| leads(id) && skills.iter().all(|key| org.effective(id).allows_skill(key));
     let supervisor_route = (enabled && policy["supervisorUseBestThinking"] == true && level != Level::Low)
-        .then(|| routing::best_supervisor(supervisor, agents, &providers, &policy, &exhausted, &planners(Some(&org), agents, supervisor)))
+        .then(|| routing::best_supervisor(supervisor, agents, &providers, &policy, &exhausted, &may_plan))
         .flatten();
     let worker_preview =
         enabled.then(|| plan_gate::worker_preview(&org, supervisor, agents, &providers, &policy)).flatten().filter(|v| !v.is_null());

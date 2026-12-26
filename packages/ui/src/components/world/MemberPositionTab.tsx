@@ -8,6 +8,7 @@ import { useOfficeStore } from '../../store/useOfficeStore';
 import { useOrgStore } from '../../org/store.ts';
 import { useMemberOrg } from '../../org/hooks';
 import { grantValue, ownLimits, superiorName } from '../../org/memberOrg.ts';
+import { useSkillName } from '../org/skillNames.ts';
 import { joinWithName } from '../uiNames.ts';
 import { PositionMark } from '../org/BadgeMark';
 import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT, orgText } from '../org/orgText.ts';
@@ -19,6 +20,7 @@ export const MemberPositionTab: React.FC<{ agentId: string; onOpenOrg: () => voi
   const words = orgText(enforced);
   const uid = React.useId();
   const nameOf = useMemberNames();
+  const skillName = useSkillName();
   const position = place?.position ?? null;
   const name = nameOf(agentId).name;
   const own = ownLimits(place);
@@ -75,7 +77,7 @@ export const MemberPositionTab: React.FC<{ agentId: string; onOpenOrg: () => voi
               {ORG_GRANT_INFO.map(({ key }) => (
                 <div key={key} className="py-1 flex items-baseline gap-2 text-ao-body">
                   <dt className="min-w-0 flex-1 text-ao-secondary">{GRANT_TEXT[key].label}</dt>
-                  <dd className="shrink-0 max-w-[45%] text-right text-ao-primary [overflow-wrap:anywhere]">{grantValue(key, position.grants as OrgGrants, timeout)}</dd>
+                  <dd className="shrink-0 max-w-[45%] text-right text-ao-primary [overflow-wrap:anywhere]">{grantValue(key, position.grants as OrgGrants, timeout, skillName)}</dd>
                   {!enforced && <span className="shrink-0 text-ao-caption text-ao-muted">{ORG_TEXT.inactiveTag}</span>}
                 </div>
               ))}

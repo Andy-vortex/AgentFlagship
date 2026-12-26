@@ -12,6 +12,7 @@ import { FormFailure } from '../FormFailure';
 import { EnforceDialog } from './EnforceDialog';
 import { OrgChart } from './OrgChart';
 import { OrgTransfer } from './OrgTransfer';
+import { useSkillName } from './skillNames.ts';
 import { PositionEditor } from './PositionEditor';
 import { PresetConfirm } from './PresetConfirm';
 import {
@@ -140,7 +141,9 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const problems = problemsOf(draft);
   const shown = refused?.draft === draft ? [...problems, refused.problem] : problems;
   const selected = draft.positions.find((p) => p.id === selectedId) ?? draft.positions[0];
-  const nameOf = (id: string) => memberName(id).name;
+  const skillName = useSkillName();
+  // The import preview names the skills of a position too.
+  const nameOf = (id: string) => (id.startsWith('skill:') ? skillName(id) : memberName(id).name);
   const select = (id: string) => useDraftStore.setState({ selectedId: id });
   const edit = (next: OrgDraft) => { setNotice(null); setAsking(false); setTemplate(null); setDraft(settled(next)); };
   const presetButton = useRef<HTMLButtonElement | null>(null);

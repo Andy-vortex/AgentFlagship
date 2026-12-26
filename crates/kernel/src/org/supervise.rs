@@ -19,7 +19,7 @@ pub const NO_WORKERS_CODE: &str = "ORG_NO_WORKERS";
 pub const NO_WORKERS: &str = "组织架构里没有可以接活的成员。可以在“设置 → 团队 → 组织架构”里改。";
 
 /// The id of the member the orchestrator would use for `id`.
-fn member<'a>(agents: &'a [Value], id: &'a str) -> &'a str {
+pub fn member<'a>(agents: &'a [Value], id: &'a str) -> &'a str {
     find_agent(agents, id).and_then(|a| a["id"].as_str()).unwrap_or(id)
 }
 

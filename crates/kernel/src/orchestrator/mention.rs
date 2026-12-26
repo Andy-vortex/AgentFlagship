@@ -99,9 +99,12 @@ async fn start(
     if let Some(s) = state.db.call(move |conn| store::set_status(conn, &sid, "EXECUTING", Some(10.0))).await.map_err(msg)? {
         emit(state, "SESSION_UPDATED", "session", s);
     }
-    let skills = skill_use::project_skills(state, &workspace).await;
+    let skills = skill_use::member_skills(state, &workspace, &target, None).await;
     let skill = match &directive.explicit_skill_name {
-        Some(name) => Some(skill_use::match_skill(&skills, &directive.clean_content, Some(name)).ok_or("技能不可用，已停止本次点名。")?),
+        Some(name) => match skill_use::match_skill(&skills, &directive.clean_content, Some(name)) {
+            Some(skill) => Some(skill),
+            None => return Err(skill_use::why_not(state, &workspace, &target, name).await),
+        },
         None => None,
     };
     skill_use::record_use(state, &session_id, &workspace, skill.as_slice()).await;

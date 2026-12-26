@@ -134,7 +134,8 @@ pub async fn build(state: &Shared, input: Inputs<'_>) -> Blocks {
     }
 
     if input.level != Level::Low && !input.prerequisites_disabled && !spec.contains("[前置工程纪律:") && !input.workspace.is_empty() {
-        let skills = skill_use::project_skills(state, input.skill_folder).await;
+        let run = state.orchestrator.registry().run_id_of_thread(thread_id).unwrap_or_default();
+        let skills = skill_use::member_skills(state, input.skill_folder, s(thread, "agentId"), Some(run)).await;
         let prerequisites = skill_use::prerequisites(&skills, Role::Worker);
         skill_use::record_use(state, session_id, input.skill_folder, &prerequisites).await;
         blocks.prerequisite_hint = skill_use::worker_prerequisite_hint(&prerequisites);

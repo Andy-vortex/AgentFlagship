@@ -128,11 +128,11 @@ async fn plan_directive(
     super::plan_gate::may_begin(state, &session_id, supervisor, &agents).await?;
     let workspace = str_of(session, "workspacePath");
     let files = intent::file_paths(&directive.clean_content);
-    let skills = skill_use::project_skills(state, &workspace).await;
+    let skills = skill_use::member_skills(state, &workspace, supervisor, None).await;
     let explicit = directive.explicit_skill_name.as_deref();
     let matched = skill_use::match_skill(&skills, &directive.clean_content, explicit);
-    if explicit.is_some() && matched.is_none() {
-        return Err("技能不可用，已停止本次点名。".into());
+    if let Some(name) = explicit.filter(|_| matched.is_none()) {
+        return Err(skill_use::why_not(state, &workspace, supervisor, name).await);
     }
     skill_use::record_use(state, &session_id, &workspace, matched.as_slice()).await;
     let assessment = assess(&directive, &attachments, files.len(), matched.as_ref().map(|k| k.name.as_str()).or(explicit));
@@ -184,7 +184,8 @@ async fn plan_directive(
             Vec::new()
         };
 
-    let routes = routing_for(state, &session_id, supervisor, &agents, assessment.level, placeholder.as_deref()).await?;
+    let chosen = skill_use::keys(matched.iter().chain(&prerequisites));
+    let routes = routing_for(state, &session_id, supervisor, &agents, assessment.level, placeholder.as_deref(), &chosen).await?;
     let sid = session_id.clone();
     let planning = state.db.call(move |conn| store::set_status(conn, &sid, "PLANNING", Some(10.0))).await.map_err(msg)?;
     if let Some(s) = planning {

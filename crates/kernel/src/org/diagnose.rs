@@ -4,11 +4,13 @@
 
 use serde_json::{Value, json};
 
+use crate::orchestrator::plugins::is_tool;
+
 use super::model::{Draft, Grants, Member, Position, TaskRole, USER_NODE};
 
 /// `ORG_DIAGNOSTIC_SEVERITY`, in the order the findings are listed. `REPORTS_CYCLE` is never found
 /// in a stored organization: a write with a circle is refused.
-pub const SEVERITY: [(&str, &str); 8] = [
+pub const SEVERITY: [(&str, &str); 9] = [
     ("NO_SUPERVISOR_ELIGIBLE", "error"),
     ("CURRENT_SUPERVISOR_NOT_ELIGIBLE", "error"),
     ("NO_REVIEWER_PATH", "error"),
@@ -17,6 +19,7 @@ pub const SEVERITY: [(&str, &str); 8] = [
     ("SUBTREE_EMPTY", "warn"),
     ("REPORTS_CYCLE", "error"),
     ("UNKNOWN_MEMBER", "warn"),
+    ("UNKNOWN_MCP_TOOL", "warn"),
 ];
 
 /// A member of the current list, as far as the findings need it.
@@ -137,6 +140,14 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
         let mut one = finding("UNKNOWN_MEMBER", "组织架构里有已经不在成员列表里的成员，安排先替他留着。".into());
         one["agentIds"] = json!(gone);
         found.push(one);
+    }
+
+    // A name this version does not have lets nobody do anything: whoever wrote it meant another tool.
+    let listed = org.positions.iter().map(|p| (p, p.grants.mcp_tools.as_deref().unwrap_or_default()));
+    let odd: Vec<&str> = listed.filter(|(_, tools)| tools.iter().any(|t| !is_tool(t))).map(|(p, _)| p.name.as_str()).collect();
+    if !odd.is_empty() {
+        let names = odd.iter().map(|name| format!("“{name}”")).collect::<Vec<_>>().join("、");
+        found.push(finding("UNKNOWN_MCP_TOOL", format!("职位{names}允许的 MCP 工具里，有这一版没有的名字，写了也用不上。")));
     }
     found
 }

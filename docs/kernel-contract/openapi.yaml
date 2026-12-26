@@ -8081,6 +8081,7 @@ components:
             - "SUBTREE_EMPTY"
             - "REPORTS_CYCLE"
             - "UNKNOWN_MEMBER"
+            - "UNKNOWN_MCP_TOOL"
         severity:
           enum:
             - "error"
@@ -8198,6 +8199,18 @@ components:
           anyOf:
             - type: "null"
             - type: "number"
+        skills:
+          anyOf:
+            - type: "null"
+            - type: "array"
+              items:
+                type: "string"
+        mcpTools:
+          anyOf:
+            - type: "null"
+            - type: "array"
+              items:
+                type: "string"
       required:
         - "canSupervise"
         - "canReview"
@@ -9469,6 +9482,7 @@ components:
               - "SUBTREE_EMPTY"
               - "REPORTS_CYCLE"
               - "UNKNOWN_MEMBER"
+              - "UNKNOWN_MCP_TOOL"
         payChanges:
           type: "array"
           items:

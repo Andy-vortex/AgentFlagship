@@ -1,7 +1,7 @@
 // Every sentence of the organization page, in one place, so the honesty tests can read them
 // (test/org-settings.test.ts): what is not in effect says so, no position approves for the user, and
 // nobody but the supervisor splits work.
-import type { OrgGrantKey, OrgTaskRole } from '@agent-office/shared';
+import type { OrgGrantKey, OrgMcpTool, OrgTaskRole } from '@agent-office/shared';
 
 /** An import always leaves the restrictions off, so what its preview says of them is about later. */
 const IMPORT_LATER = '下面写的权限、限制和放宽，都要等以后生效了才起作用。';
@@ -112,4 +112,32 @@ export const GRANT_TEXT: Record<OrgGrantKey, { label: string; note: string }> = 
   timeLimitSecs: { label: '每个任务最多做多久（秒）', note: '留空就跟随通用设置（设置 → 模型调度）；两个都有时取短的' },
   maxTasksPerRun: { label: '每一轮最多接几个任务', note: '留空就是不限；同一时间本来就只做一个' },
   maxAttempts: { label: '每个任务最多做几次', note: '留空就是 6 次，含返工' },
+  skills: { label: '能用哪些技能', note: '只在当前项目已启用的技能里再收窄；项目里没启用的，这里勾了也用不上' },
+  mcpTools: { label: '当主控时能用哪些 MCP 工具', note: '只在当前项目已启用的工具里再收窄；项目里没启用的，这里勾了也用不上' },
 };
+
+/** What a list that narrows says, in the editor, on the member's page and in an import's preview. */
+export const ALLOW_TEXT = {
+  any: '不限',
+  listed: '只能用勾选的',
+  none: '一个都不能用',
+  some: (n: number) => `只能用勾选的 ${n} 个`,
+} as const;
+
+/** The names people read for the MCP tools; the tool's own name stands beside them. */
+export const MCP_TOOL_TEXT: Record<OrgMcpTool, string> = {
+  match_and_load_skill: '查找并读取技能',
+  propose_execution_plan: '提出执行方案',
+  dispatch_worker: '派任务给成员',
+  inspect_and_verify: '查看任务的验收结果',
+  search_conversation_history: '搜索对话历史',
+  read_history_message: '读取历史消息原文',
+  get_repo_map: '读取项目目录和代码签名',
+  find_symbol: '查找代码符号',
+  read_symbol_body: '读取代码片段',
+  find_references: '查找代码引用',
+  get_project_blueprint: '读取项目架构概览',
+};
+
+export const mcpToolName = (tool: string): string => (Object.hasOwn(MCP_TOOL_TEXT, tool) ? `${MCP_TOOL_TEXT[tool as OrgMcpTool]}（${tool}）` : `${tool}（这一版没有这个工具）`);
+

@@ -541,7 +541,7 @@ async fn a_planning_under_way_ends_when_its_planner_may_not_lead_any_more() {
     o.organize(true, false, &[("api_boss", STAFF, None), ("claude", STAFF, None)]).await;
 
     let id = under_way(&o).await;
-    let got = plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id)).await;
+    let got = plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id), &[]).await;
     assert_eq!(got.err().as_deref(), Some(BOSS));
     assert_eq!(o.told().await, [BOSS], "in place of the placeholder");
     assert_eq!(o.session().await["planStatus"], "IDLE");
@@ -569,7 +569,7 @@ async fn a_planning_under_way_does_not_go_on_when_the_organization_cannot_be_rea
     let agents = o.state.agents(None).await.unwrap();
     o.organize(true, false, &EVERYBODY).await;
     let id = under_way(&o).await;
-    let route = async || plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id)).await.err();
+    let route = async || plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id), &[]).await.err();
     let generate = async || {
         let mut input = drafting(&agents, "api_boss", GOAL);
         input.api = plans::api_planner(&o.state, None, &agents, "api_boss").await.unwrap();
@@ -618,7 +618,7 @@ async fn the_route_and_the_preview_of_a_plan_keep_to_the_positions() {
         |id: &str, model: &str| json!({"id": id, "name": id, "kind": "cli", "displayName": id, "installed": true, "modelId": model});
     let agents = [agent("claude", "x-ultra"), agent("codex", "x-small"), agent("gemini", "x:free")];
     let routes = async || {
-        let r = plans::routing_for(&o.state, &o.session, "codex", &agents, Level::High, None).await.unwrap();
+        let r = plans::routing_for(&o.state, &o.session, "codex", &agents, Level::High, None, &[]).await.unwrap();
         let id = |route: &Option<Value>| route.as_ref().map(|r| r["agentId"].as_str().unwrap().to_string());
         (id(&r.supervisor_route), id(&r.worker_preview))
     };

@@ -346,7 +346,8 @@ pub async fn dispatched(state: &Shared, job: &Job, thread: &Value, prompt: &str,
     let agents = state.agents(Some(supervisor.clone())).await.unwrap_or_default();
     let supervisor_name = super::plans::display_name(&agents, &supervisor);
     let skills: Vec<String> = if job.level != Level::Low && !input.prerequisites_disabled {
-        let all = super::skill_use::project_skills(state, &input.workspace).await;
+        let run = state.orchestrator.registry().run_id_of_thread(&job.thread_id).unwrap_or_default();
+        let all = super::skill_use::member_skills(state, &input.workspace, agent_id, Some(run)).await;
         super::skill_use::prerequisites(&all, super::skill_use::Role::Worker).into_iter().map(|k| k.name).collect()
     } else {
         Vec::new()

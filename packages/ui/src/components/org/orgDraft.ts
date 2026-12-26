@@ -131,6 +131,9 @@ export function payChangesOf(draft: OrgDraft): OrgPayConfirmation[] {
   });
 }
 
+/** A list that narrows as it is sent: in one order, so ticking something off and on again is no change; left out when it is no limit. */
+const allowed = (list: string[] | null | undefined): string[] | undefined => (list ? [...list].sort() : undefined);
+
 /** The body of PUT /api/org. `enforced` is always said by the caller: an ordinary save never changes it. */
 export function requestOf(from: OrgDraft, enforced: boolean, acknowledge?: OrgDiagnosticCode[]): PutOrgRequest {
   const draft = settled(from);
@@ -141,7 +144,7 @@ export function requestOf(from: OrgDraft, enforced: boolean, acknowledge?: OrgDi
     rules: draft.rules,
     positions: draft.positions.map((p, i) => ({
       ...p, name: cleanName(p.name), sortOrder: i, duties: trimDuties(p.duties),
-      grants: { ...p.grants, writeScope: p.grants.writeScope.map((s) => s.trim()).filter(Boolean) },
+      grants: { ...p.grants, writeScope: p.grants.writeScope.map((s) => s.trim()).filter(Boolean), skills: allowed(p.grants.skills), mcpTools: allowed(p.grants.mcpTools) },
     })),
     departments: draft.departments.map((d) => ({ ...d, name: cleanName(d.name) })),
     members: draft.members.filter((m) => m.positionId || m.departmentId || m.reportsTo || m.personalDuty || Object.keys(m.limits).length > 0),
@@ -174,7 +177,7 @@ export function isDirty(draft: OrgDraft, org: OrgSnapshot): boolean {
   return sent(draft) !== sent(draftOf(org));
 }
 
-/** Whether any program-enforced limit differs (position grants P1–P13, rules, or who holds which position). */
+/** Whether any program-enforced limit differs (position grants P1–P15, rules, or who holds which position). */
 export function limitsChanged(draft: OrgDraft, org: OrgSnapshot): boolean {
   const limits = (d: OrgDraft) => {
     const r = requestOf(d, false);
@@ -364,6 +367,7 @@ export function problemsOf(draft: OrgDraft): DraftProblem[] {
       : scopes.map((s) => { const why = scopeProblem(s); return why && `「${s.trim()}」${why}`; }).find(Boolean) ?? null);
     add('timeLimitSecs', numberProblem(p.grants.timeLimitSecs, L.timeLimitSecs.min, L.timeLimitSecs.max));
     add('maxTasksPerRun', numberProblem(p.grants.maxTasksPerRun, L.maxTasksPerRun.min, L.maxTasksPerRun.max));
+    for (const key of ['skills', 'mcpTools'] as const) add(key, (p.grants[key]?.length ?? 0) > L[key].maxCount ? `最多勾 ${L[key].maxCount} 个` : null);
     add('maxAttempts', numberProblem(p.grants.maxAttempts, L.maxAttempts.min, L.maxAttempts.max));
   }
   return out;
@@ -374,7 +378,7 @@ export function problemsOf(draft: OrgDraft): DraftProblem[] {
  * no input for it. Its numbers count what was sent, which leaves blank duty lines out (requestOf).
  */
 export function placeOf(sent: OrgDraft, path: string): Omit<DraftProblem, 'text'> | null {
-  const [, index, field, item] = /^positions\[(\d+)\]\.(name|payMultiplierPct|duties\.summary|duties\.items|grants\.(?:writeScope|timeLimitSecs|maxTasksPerRun|maxAttempts))(?:\[(\d+)\])?$/.exec(path) ?? [];
+  const [, index, field, item] = /^positions\[(\d+)\]\.(name|payMultiplierPct|duties\.summary|duties\.items|grants\.(?:writeScope|timeLimitSecs|maxTasksPerRun|maxAttempts|skills|mcpTools))(?:\[(\d+)\])?$/.exec(path) ?? [];
   const position = sent.positions[Number(index)];
   if (!position) return null;
   if (field !== 'duties.items') return { positionId: position.id, field: field.replace(/^.*\./, '') };
@@ -394,10 +398,12 @@ export function canEnforce(diagnostics: readonly OrgDiagnostic[], ticked: Readon
   return findingsToAcknowledge(diagnostics).every((d) => ticked.has(d.code));
 }
 
-/** How many of the thirteen limits differ from "no limit", for the position list. */
+/** How many of the fifteen limits differ from "no limit", for the position list. */
 export function restrictionCount(grants: OrgGrants): number {
   return ORG_GRANT_INFO.filter(({ key }) => {
-    const v = grants[key];
+    const v = grants[key] ?? null;
+    // An empty list there is "none at all", the strictest of all.
+    if (key === 'skills' || key === 'mcpTools') return v !== null;
     if (typeof v === 'boolean') return !v;
     if (key === 'roles') return (v as OrgTaskRole[]).length < ORG_TASK_ROLES.length;
     return Array.isArray(v) ? v.length > 0 : v !== null;
