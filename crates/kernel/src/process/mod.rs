@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::json;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::ChildStdin;
 use tokio::sync::{oneshot, watch};
 
@@ -298,9 +298,25 @@ struct Control {
     tree: Arc<Tree>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
+    /// Set once the child has exited: nobody reads its input any more (see [`write_until_over`]).
+    input_over: watch::Sender<bool>,
     input_closed_logged: AtomicBool,
     paused: AtomicBool,
     done: watch::Receiver<Option<Arc<Finished>>>,
+}
+
+/// Writes all of `data`, or gives up when `over` says that the reader has exited. A process that
+/// outlived the child may still hold the reading end: the pipe is then full and never breaks.
+async fn write_until_over(pipe: &mut (impl AsyncWrite + Unpin), data: &[u8], over: &mut watch::Receiver<bool>) -> std::io::Result<()> {
+    let write = async {
+        pipe.write_all(data).await?;
+        pipe.flush().await
+    };
+    tokio::select! {
+        biased;
+        _ = over.wait_for(|over| *over) => Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "子进程已结束")),
+        written = write => written,
+    }
 }
 
 /// A started child. Cloning shares the same child.
@@ -324,11 +340,7 @@ impl Running {
     pub async fn write(&self, data: &[u8]) -> bool {
         let mut stdin = self.control.stdin.lock().await;
         let Some(pipe) = stdin.as_mut() else { return false };
-        let result = match pipe.write_all(data).await {
-            Ok(()) => pipe.flush().await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = result {
+        if let Err(error) = write_until_over(pipe, data, &mut self.control.input_over.subscribe()).await {
             *stdin = None;
             if !self.control.input_closed_logged.swap(true, Ordering::SeqCst) {
                 logging::warn(
@@ -1118,6 +1130,7 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
             tree: tree.clone(),
             stop: Mutex::new(Some(stop_sender)),
             stdin: tokio::sync::Mutex::new(stdin),
+            input_over: watch::channel(false).0,
             input_closed_logged: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             done,
@@ -1164,7 +1177,11 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
             let _ = tree.release();
         }
         guard.disarm();
-        control.stdin.lock().await.take();
+        // Never waits for a writer: one that is still at it may only go on once this run is reported.
+        control.input_over.send_replace(true);
+        if let Ok(mut input) = control.stdin.try_lock() {
+            input.take();
+        }
         let (stdout, cut_out) = collect(stdout).await;
         let (stderr, cut_err) = collect(stderr).await;
         let finished = Finished { code: exit.code, signal: exit.signal, timed_out, stopped, stdout, stderr, truncated: cut_out || cut_err };

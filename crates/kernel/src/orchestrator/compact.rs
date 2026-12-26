@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::direct::{CliUsage, Live, cli_args, run_cli};
+use super::direct::{CliUsage, Live, by_stdin, cli_args, run_cli};
 use super::memory::{self, CHECKPOINT_SYSTEM_PROMPT, Role};
 use super::planner::find_agent;
 use super::plans::{StepResult, agents_updated, display_name, emit, msg, str_of};
@@ -169,7 +169,8 @@ pub async fn fast_inference(
     let id = str_of(&supervisor, "id");
     let prompt = format!("{system}\n\n{user}");
     let mcp = memory::supervisor_mcp_config(state);
-    let args = cli_args(&id, &prompt, workspace, mcp.is_file().then_some(mcp.as_path()))?;
+    let mcp = mcp.is_file().then_some(mcp.as_path());
+    let args = cli_args(&id, &prompt, workspace, mcp)?;
     let policy = state.db.call(|conn| store::read_policy(conn)).await.ok()?;
     let limit = Duration::from_secs(super::budget::Limits::from_json(&policy["planningTimeoutSeconds"]).low);
     // `effectiveModel` of the planner CLI: the supervisor's quota model, else its configured one.
@@ -183,7 +184,15 @@ pub async fn fast_inference(
         executable,
         args,
         &mut live,
-        &CliUsage { cwd: workspace, limit, est_prompt, model, prompt_chars: js_len(&prompt), instead: "" },
+        &CliUsage {
+            cwd: workspace,
+            limit,
+            est_prompt,
+            model,
+            prompt_chars: js_len(&prompt),
+            by_stdin: by_stdin(&id, &prompt, workspace, mcp),
+            instead: "",
+        },
     )
     .await;
     agents_updated(state, supervisor_id).await;

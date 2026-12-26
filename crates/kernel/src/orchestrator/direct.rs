@@ -259,6 +259,7 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
             est_prompt,
             model,
             prompt_chars: super::text::js_len(&prompt),
+            by_stdin: by_stdin(&id, &prompt, ask.workspace, mcp),
             instead: if ask.status_inquiry { "已改为按任务记录回报进度" } else { "已改为先生成执行方案" },
         },
     )
@@ -315,6 +316,28 @@ pub(super) fn cli_args(id: &str, prompt: &str, cwd: &str, mcp: Option<&std::path
     Some(args)
 }
 
+/// A prompt handed over on standard input, and the arguments that say so.
+pub(super) struct ByStdin<'a> {
+    args: Vec<String>,
+    prompt: &'a str,
+}
+
+/// The CLIs that document it, with their other arguments as in [`cli_args`]: `claude -p` without a prompt
+/// (<https://code.claude.com/docs/en/headless>, up to 10 MB) and `codex exec -`
+/// (<https://learn.chatgpt.com/docs/non-interactive-mode>), both read 2026-12-26.
+pub(super) fn by_stdin<'a>(id: &str, prompt: &'a str, cwd: &str, mcp: Option<&std::path::Path>) -> Option<ByStdin<'a>> {
+    let args = match id {
+        "claude" => {
+            let mut args = cli_args(id, "", cwd, mcp)?;
+            args.remove(1);
+            args
+        }
+        "codex" => cli_args(id, "-", cwd, mcp)?,
+        _ => return None,
+    };
+    Some(ByStdin { args, prompt })
+}
+
 /// Runs the supervisor CLI and streams its output; `None` on failure, time out or no text. Each
 /// CLI's output is parsed live by the parser `tryRunCliPlanner` picks (`parse::Stream`): the
 /// structured CLIs' terminal text and answer deltas, Codex's raw output and the deltas of its
@@ -348,6 +371,12 @@ fn classify_spawn_error(err: process::SpawnError) -> Option<process::cmdline::To
     }
 }
 
+/// Whether the command line could not carry the prompt: too long, or a batch file, whose command line takes
+/// no line break. Nothing was started then.
+fn does_not_fit(err: &process::SpawnError) -> bool {
+    matches!(err, process::SpawnError::CommandLineTooLong(_) | process::SpawnError::Quote(_))
+}
+
 pub(super) async fn run_cli(
     state: &Shared,
     id: &str,
@@ -367,11 +396,24 @@ pub(super) async fn run_cli(
         "grok" => env.push(("GROK_DISABLE_AUTOUPDATER".into(), Some("1".into()))),
         _ => {}
     }
-    let (stdout_tx, mut stdout_rx) = mpsc::channel::<String>(64);
-    let (stderr_tx, mut stderr_rx) = mpsc::channel::<String>(16);
-    let spec = direct_cli_spec(executable, args, cwd, env, limit, Output::Channels { stdout: stdout_tx, stderr: stderr_tx });
-    let running = match process::spawn_async(spec).await {
-        Ok(running) => running,
+    let start = |args: Vec<String>, stdin: bool| {
+        let (stdout_tx, stdout_rx) = mpsc::channel::<String>(64);
+        let (stderr_tx, stderr_rx) = mpsc::channel::<String>(16);
+        let mut spec =
+            direct_cli_spec(executable, args, cwd, env.clone(), limit, Output::Channels { stdout: stdout_tx, stderr: stderr_tx });
+        spec.stdin = stdin;
+        async move { process::spawn_async(spec).await.map(|running| (running, stdout_rx, stderr_rx)) }
+    };
+    let mut started = start(args, false).await;
+    let mut input = None;
+    if let (Err(err), Some(long)) = (&started, &usage.by_stdin)
+        && does_not_fit(err)
+    {
+        input = Some(long.prompt);
+        started = start(long.args.clone(), true).await;
+    }
+    let (running, mut stdout_rx, mut stderr_rx) = match started {
+        Ok(started) => started,
         Err(err) => {
             if let Some(too_long) = classify_spawn_error(err) {
                 live.terminal(&too_long_line(usage));
@@ -387,8 +429,17 @@ pub(super) async fn run_cli(
     let mut parser = Stream::for_agent(id);
     let mut raw = String::new();
     let (mut out_open, mut err_open) = (true, true);
+    // Written while the output is read: a CLI may speak before it has read everything, or never read it.
+    let mut feed_input = Box::pin(async {
+        if let Some(prompt) = input {
+            running.write(prompt.as_bytes()).await;
+            running.close_input().await;
+        }
+    });
+    let mut feeding = input.is_some();
     while out_open || err_open {
         tokio::select! {
+            () = &mut feed_input, if feeding => feeding = false,
             chunk = stdout_rx.recv(), if out_open => match chunk {
                 Some(chunk) => {
                     if raw.len() + chunk.len() > MAX_PLANNER_STDOUT_BYTES {
@@ -421,6 +472,11 @@ pub(super) async fn run_cli(
                 None => err_open = false,
             },
         }
+    }
+    // Nobody listens to a CLI that has closed its output; what it did not read by now it does not get.
+    drop(feed_input);
+    if feeding {
+        running.close_input().await;
     }
     let finished = running.wait().await;
     if finished.timed_out {
@@ -478,6 +534,8 @@ pub(super) struct CliUsage<'a> {
     pub model: Option<String>,
     /// UTF-16 code-unit length of the prompt passed to the CLI (`js_len(&prompt)`).
     pub prompt_chars: usize,
+    /// How this CLI takes a prompt its command line has no room for.
+    pub by_stdin: Option<ByStdin<'a>>,
     /// What the caller does when there is no answer (`too_long_line`).
     pub instead: &'static str,
 }
@@ -527,8 +585,42 @@ mod tests {
     }
 
     #[test]
+    fn only_the_prompt_leaves_the_arguments_for_standard_input() {
+        let mcp = std::path::Path::new("/d/mcp.json");
+        let claude = by_stdin("claude", "很长", "/w", Some(mcp)).unwrap();
+        assert_eq!(claude.prompt, "很长");
+        assert_eq!(
+            claude.args,
+            [
+                "-p",
+                "--effort",
+                "low",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+                "--mcp-config",
+                "/d/mcp.json"
+            ]
+        );
+        let codex = by_stdin("codex", "很长", "/w", Some(mcp)).unwrap();
+        assert_eq!(codex.args, ["exec", "-c", "model_reasoning_effort=low", "--skip-git-repo-check", "--cd", "/w", "-"]);
+        for other in ["opencode", "antigravity", "grok", "cursor", "codebuddy", "gemini", "qwen", "kimi", "copilot", "aider"] {
+            assert!(by_stdin(other, "很长", "/w", None).is_none(), "{other}");
+        }
+    }
+
+    #[test]
     fn a_supervisor_that_cannot_take_the_prompt_is_not_called_a_member() {
-        let usage = |instead| CliUsage { cwd: "/w", limit: Duration::ZERO, est_prompt: 0, model: None, prompt_chars: 40_000, instead };
+        let usage = |instead| CliUsage {
+            cwd: "/w",
+            limit: Duration::ZERO,
+            est_prompt: 0,
+            model: None,
+            prompt_chars: 40_000,
+            by_stdin: None,
+            instead,
+        };
         let line = too_long_line(&usage("已改为先生成执行方案"));
         assert!(line.contains("这次对话的内容太长（约 40000 字），主控无法直接回答，已改为先生成执行方案。"), "{line}");
         for wrong in ["成员", "任务", "。，"] {
@@ -553,3 +645,7 @@ mod tests {
         probe.check(&own, true);
     }
 }
+
+#[cfg(test)]
+#[path = "direct_stdin_tests.rs"]
+mod stdin_tests;

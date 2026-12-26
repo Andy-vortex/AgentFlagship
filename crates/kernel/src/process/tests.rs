@@ -1134,3 +1134,34 @@ fn what_the_system_calls_too_long_is_marked_as_that() {
     let Err(err) = spawn_in(Spec::new("node", many), &registry()) else { panic!("expected CommandLineTooLong") };
     assert!(matches!(err, SpawnError::CommandLineTooLong(cmdline::TooLong { limit: 0, .. })), "{err:?}");
 }
+
+/// Polls once.
+async fn still_waits<F: Future + Unpin>(work: &mut F) -> bool {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(std::pin::Pin::new(&mut *work).poll(cx).is_pending())).await
+}
+
+/// The child has exited and something still holds the reading end of its input, full and unread: the write
+/// ends all the same. The duplex stands for that pipe.
+#[tokio::test]
+async fn a_write_nobody_reads_ends_with_the_child() {
+    let (mut pipe, _held) = tokio::io::duplex(16);
+    let (over, mut seen) = watch::channel(false);
+    let mut write = Box::pin(write_until_over(&mut pipe, &[b'x'; 64], &mut seen));
+    assert!(still_waits(&mut write).await, "the pipe is full");
+    over.send_replace(true);
+    let ended = tokio::time::timeout(HANG_GUARD, write).await.expect("the write went on after the child had exited");
+    assert_eq!(ended.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+}
+
+/// Whoever stops a child may be the one who was writing to it and is not at it now: the run is reported
+/// without waiting for that write.
+#[tokio::test]
+async fn a_run_is_reported_while_a_write_is_left_lying() {
+    let running = spawn_in(node("process.stdout.write('up');setInterval(()=>{},1000)", &[]).with_stdin(), &registry()).unwrap();
+    let much = vec![b'x'; 4 * 1024 * 1024];
+    let mut write = Box::pin(running.write(&much));
+    assert!(still_waits(&mut write).await, "more than any pipe holds");
+    let finished = tokio::time::timeout(HANG_GUARD, running.stop()).await.expect("the stop waited for the write");
+    assert!(finished.stopped, "{finished:?}");
+    assert!(!tokio::time::timeout(HANG_GUARD, write).await.expect("the write ends too"));
+}
