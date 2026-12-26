@@ -155,9 +155,16 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(yes).to_be_enabled()
         now = pending()
         assert len(now) == 1 and [t['id'] for t in detail()['threads']] == threads and approvals == [], (approvals, now)
-        said.evaluate("e => e.scrollIntoView({ block: 'start' })")
+        # As a user gets there; the conversation stops following its end then.
+        page.get_by_role('button', name='去看看').click()
+        still(page, '[data-testid=plan-scheduled]')
+        mark.scroll_into_view_if_needed()
         expect(mark).to_be_in_viewport()
-        page.screenshot(path=str(out / '3-marks.png'))
+        page.screenshot(path=str(out / '3-plan.png'))
+        said.scroll_into_view_if_needed()
+        expect(said).to_be_in_viewport()
+        still(page, '[data-testid=scheduled-message]')
+        page.screenshot(path=str(out / '3-message.png'))
         shown = kernel('GET', f"/api/sessions/{sid}/plan/{now[0]['planPayload']['planId']}/card?messageId={now[0]['id']}")['digest']
         with page.expect_response('**/plan/approve'):
             yes.click()
