@@ -484,7 +484,13 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
             ..Default::default()
         };
         let tasks = plan_for_dispatch["proposedTasks"].as_array().cloned().unwrap_or_default();
-        return super::dispatch::dispatch(state, &p.session_id, &tasks, &p.original_goal, opts).await;
+        let run_id = opts.run_id.clone();
+        return match super::dispatch::dispatch(state, &p.session_id, &tasks, &p.original_goal, opts).await {
+            Err(why) if why != super::stopping::NOT_STARTED => {
+                Err(super::dispatch::left_unstarted(state, &p.session_id, &run_id, &why).await)
+            }
+            done => done,
+        };
     }
     state
         .orchestrator

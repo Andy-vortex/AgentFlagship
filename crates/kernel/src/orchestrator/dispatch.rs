@@ -390,6 +390,49 @@ pub(super) async fn worker_ended(state: &Shared, run: &RunRef, task: String) {
     }
 }
 
+/// The last line of a task that was not started because it could not be read who may work. The run goes on with it by a click.
+pub(super) const UNREAD: &str = "没有开始：读不到成员和路由设置，没有派工";
+
+/// A run whose plan is stored as started could not be registered: its record must not stay one that seems to prepare for ever. It
+/// becomes one its user can go on with or end, and the session no longer counts as working. What is told.
+pub(super) async fn left_unstarted(state: &Shared, session_id: &str, run_id: &str, why: &str) -> String {
+    let told = format!("方案没有开始，也没有派工：{why}");
+    if state.orchestrator.registry().run(run_id).is_some() {
+        return told;
+    }
+    let (sid, rid, summary) = (session_id.to_string(), run_id.to_string(), told.clone());
+    let idle = state.orchestrator.registry().runs_of_session(session_id).iter().all(|(_, c)| c.feedback.load(Ordering::SeqCst));
+    let stored = state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let phase = runs::get_run(&tx, &rid)?.map(|run| run["phase"].as_str().unwrap_or_default().to_string());
+            if matches!(phase.as_deref(), Some("PREPARING" | "RUNNING")) {
+                runs::mark_unstarted(&tx, &rid, &summary)?;
+            }
+            if idle {
+                super::store::set_status(&tx, &sid, "IDLE", None)?;
+            }
+            let session = repo::get_session(&tx, &sid)?;
+            tx.commit()?;
+            Ok((phase.is_some(), session))
+        })
+        .await;
+    match stored {
+        Ok((kept, session)) => {
+            // The clients read the recovery list again.
+            if let Some(session) = session {
+                emit(state, "SESSION_UPDATED", "session", session);
+            }
+            if kept { format!("{told}。可以在恢复区点“继续剩余任务”接着做，或结束这一轮。") } else { told }
+        }
+        Err(e) => {
+            logging::error("RUN", "没有开始的运行未能记为中断", json!({"runId": run_id, "error": e.message}));
+            told
+        }
+    }
+}
+
 /// `scheduleManagedRuns`: one pump per run, in turn.
 pub fn schedule(state: &Shared) {
     if state.orchestrator.shutting_down() {
@@ -524,16 +567,30 @@ async fn pump(state: &Shared, run_ref: RunRef) {
     let (st, sup, approved) = (state.clone(), run.supervisor_id.clone(), run.policy.clone());
     let asked = run.evidence.get("thinking").and_then(Value::as_str).and_then(Level::parse);
     let read = move |conn: &mut Connection| Ok((super::store::read_policy(conn)?, Crew::read(&st, conn, &sup, Some(&approved), asked)?));
+    let mut unstarted = false;
     let (policy_now, crew) = match state.db.call(read).await {
         Ok(read) => read,
         Err(e) => {
-            // Who may work is not known: nothing is started. The next change of a task looks again.
+            // Who may work is not known: nothing is started.
             logging::error("DISPATCH", "读不到成员和路由设置，没有派工", json!({"runId": run.run_id, "error": e.message}));
-            next.clear();
+            let next = std::mem::take(&mut next);
+            if run.states.values().any(|s| *s == TaskState::Running) {
+                // The end of the task at work looks again.
+                for id in &next {
+                    let tid = run.thread_of(id).unwrap_or_default().to_string();
+                    say(state, &tid, "没有开始：读不到成员和路由设置。正在做的任务结束后会再看一次".into()).await;
+                }
+            } else {
+                // Nothing would ever look again: a yes must not be used up by a run that only waits. It ends,
+                // and its user can go on with it from the recovery list, with the lists they agreed to.
+                for id in &next {
+                    end_unstarted(state, &mut run, id, UNREAD).await;
+                    unstarted = true;
+                }
+            }
             (Value::Null, Crew { supervisor: String::new(), agents: vec![], providers: vec![], policy: Value::Null, asked: None })
         }
     };
-    let mut unstarted = false;
     for id in next {
         let Some(task) = run.tasks.iter().find(|t| t["id"] == id.as_str()).cloned() else { continue };
         let locked = run.locks.get(&id).and_then(Value::as_str).map(str::to_string);

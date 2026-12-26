@@ -205,13 +205,21 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         })
         .cloned()
         .collect();
-    let downstream = delivery::affected_tasks(&run.tasks, &exits);
+    // Not started, as it could not be read who may work: nothing of theirs is lost, and nothing of the yes is used up.
+    let unread: Vec<String> = failed
+        .iter()
+        .filter(|id| threads.iter().any(|t| Some(s(t, "id")) == run.thread_of(id) && t["latestLine"] == super::dispatch::UNREAD))
+        .filter(|id| !attempts.iter().any(|a| a["threadId"].as_str() == run.thread_of(id)))
+        .cloned()
+        .collect();
+    let open = [exits.clone(), unread.clone()].concat();
+    let downstream = delivery::affected_tasks(&run.tasks, &open);
     let ended = run.stops.ended_tasks();
     let relay = ended.is_empty()
-        && !exits.is_empty()
+        && !open.is_empty()
         && failed
             .iter()
-            .all(|t| exits.contains(t) || (downstream.contains(t) && !attempts.iter().any(|a| a["threadId"].as_str() == run.thread_of(t))));
+            .all(|t| open.contains(t) || (downstream.contains(t) && !attempts.iter().any(|a| a["threadId"].as_str() == run.thread_of(t))));
     persist_logged(state, &run, "REVIEWING").await;
     let outcome: Result<Outcome, String> = if run.cancelled || run.aborted() {
         Ok(Outcome::Done { phase: "INTERRUPTED", result: CANCELLED.into(), reviewed: false, keep: changed })
@@ -223,11 +231,18 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             let tries = attempts.iter().filter(|a| a["taskId"] == id.as_str()).count() as i64;
             exhausted |= tries >= super::managed::attempt_limit(saved).min(3);
         }
-        let result = format!(
+        let not_begun =
+            format!("读不到成员和路由设置，有 {} 项没有派工，未合入。可以在恢复区点“继续剩余任务”接着做，或结束这一轮。", unread.len());
+        let exited = format!(
             "{} 项 CLI 异常退出，已保留候选和未交付的工作树，未自动重试或合入。{}",
             exits.len(),
             if exhausted { "有任务已用尽尝试预算，请人工核对。" } else { "请在断点接力中核对后再续做。" }
         );
+        let result = match (exits.is_empty(), unread.is_empty()) {
+            (true, _) => not_begun,
+            (false, true) => exited,
+            (false, false) => format!("{exited}{not_begun}"),
+        };
         Ok(Outcome::Done { phase: "INTERRUPTED", result, reviewed: false, keep: changed })
     } else if candidate.is_none() || sha.is_empty() || !failed.is_empty() {
         run.evidence.insert("blockReason".into(), json!(if ended.is_empty() { "WORK_INCOMPLETE" } else { stopping::TASK_ENDED }));

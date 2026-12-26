@@ -985,3 +985,124 @@ async fn nothing_is_agreed_to_and_nothing_waits_where_nobody_can_do_the_task() {
     assert_eq!(w.judge(), 0);
     w.f.shutdown_current().await;
 }
+
+impl World {
+    async fn sql(&self, text: String) {
+        self.state.db.call(move |conn| Ok(conn.execute_batch(&text)?)).await.unwrap();
+    }
+
+    /// The settings that say who may work cannot be read from the moment on that a run is stored as `phase`.
+    async fn unreadable_from(&self, phase: &str) {
+        let broken = "UPDATE app_settings SET value_json = x'00' WHERE key = 'model_routing_policy';";
+        assert_eq!(super::routing::POLICY_KEY, "model_routing_policy");
+        let when = format!("NEW.key LIKE 'orchestration_run:%' AND json_extract(NEW.value_json, '$.phase') = '{phase}'");
+        self.sql(format!(
+            "CREATE TABLE was AS SELECT value_json FROM app_settings WHERE key = 'model_routing_policy';
+             CREATE TRIGGER broken_i AFTER INSERT ON app_settings WHEN {when} BEGIN {broken} END;
+             CREATE TRIGGER broken_u AFTER UPDATE ON app_settings WHEN {when} BEGIN {broken} END;"
+        ))
+        .await;
+    }
+
+    async fn readable(&self) {
+        self.sql(
+            "DROP TRIGGER broken_i; DROP TRIGGER broken_u;
+             UPDATE app_settings SET value_json = (SELECT value_json FROM was) WHERE key = 'model_routing_policy'; DROP TABLE was;"
+                .into(),
+        )
+        .await;
+    }
+
+    async fn thread(&self, round: usize, task: &str) -> Value {
+        let tid = self.run(round).await["taskThreads"][task].as_str().unwrap().to_string();
+        self.state.db.call(move |conn| runs::get_thread(conn, &tid)).await.unwrap().unwrap()
+    }
+
+    /// Going on with the run of round 1, as its card offers it.
+    async fn go_on(&mut self) {
+        let preview = self.preview(&self.run(1).await).await;
+        assert!(preview["actions"].as_array().unwrap().iter().any(|a| a == "resume"), "{preview}");
+        assert!(preview["tasks"].as_array().unwrap().iter().all(|t| t["agreed"].is_null()), "the same lists: {preview}");
+        let request = json!({"action": "resume", "revision": preview["revision"], "expectedSha": preview["expectedSha"], "idempotencyKey": "again", "shown": preview["shown"]});
+        recovery_ops::confirm(&self.state, &self.f.session_id, "run_p1", &request).await.unwrap();
+        self.started().await;
+    }
+}
+
+// A yes is not used up by a run that nobody starts and that nothing looks at again: when it cannot be read who may
+// work, the run ends and says so, and its user goes on with it by a click.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_is_not_lost_where_it_cannot_be_read_who_may_work() {
+    for phase in ["RUNNING", "PREPARING"] {
+        let mut w = one(&[("codex", Some("gpt-5-mini"))], json!({"enabled": true})).await;
+        w.card(1).await;
+        w.script(1, 0, "PASS");
+        let sid = w.f.session_id.clone();
+        let card = shown::plan_card(&w.state, &sid, "p1", Some("m1"), &json!({})).await.unwrap();
+        for (task, list) in card["routes"].as_object().unwrap() {
+            w.agreed.insert(task.clone(), list.as_array().unwrap().clone());
+        }
+        w.unreadable_from(phase).await;
+        let request = json!({"planId": "p1", "messageId": "m1", "revisionCount": 0, "shown": card["digest"]});
+        let answer = approve::approve(&w.state, &sid, &request).await;
+        if phase == "PREPARING" {
+            // Before the run is registered: the click itself is told.
+            let refused = answer.unwrap_err();
+            assert!(
+                refused.message.starts_with("方案没有开始，也没有派工：") && refused.message.contains("继续剩余任务"),
+                "{}",
+                refused.message
+            );
+        } else {
+            answer.unwrap();
+            let began = Instant::now();
+            while w.run(1).await["phase"] != "INTERRUPTED" {
+                assert!(began.elapsed() < LIMIT, "the run waits for nothing: {}", w.run(1).await);
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            assert_eq!(w.thread(1, "a1").await["latestLine"], "没有开始：读不到成员和路由设置，没有派工");
+        }
+        assert_eq!((w.run(1).await["phase"].clone(), w.judge()), (json!("INTERRUPTED"), 0), "{phase}");
+        let session = w.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
+        assert_eq!(session["planStatus"], "IDLE", "{phase}: nobody works");
+        w.readable().await;
+        w.go_on().await;
+        w.stop().await;
+        w.f.shutdown_current().await;
+    }
+}
+
+// While another task of the run is at work its end looks again, so the task waits and says for what.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_waits_for_the_end_of_another_one_where_it_cannot_be_read_who_may_work() {
+    let mut w = one(&[("codex", Some("gpt-5-mini"))], json!({"enabled": true})).await;
+    w.card(1).await;
+    w.sql(
+        "UPDATE messages SET plan_payload_json = json_set(plan_payload_json, '$.proposedTasks[1].dependsOn', json('[]')) WHERE id = 'm1';"
+            .into(),
+    )
+    .await;
+    w.script(1, 0, "PASS");
+    let busy: Vec<_> = MEMBERS.iter().map(|m| w.registry().try_acquire("/elsewhere", m, 9, None).unwrap()).collect();
+    assert!(w.approve(1, &mut Dice(1), 0).await);
+    w.settled().await;
+    let (run, _) = w.registry().run("run_p1").unwrap();
+    run.lock().await.states.insert("a1".into(), super::managed::TaskState::Running);
+    w.unreadable_from("RUNNING").await;
+    w.sql("UPDATE app_settings SET value_json = x'00' WHERE key = 'model_routing_policy';".into()).await;
+    super::dispatch::schedule(&w.state);
+    let began = Instant::now();
+    while w.thread(1, "b1").await["latestLine"] != "没有开始：读不到成员和路由设置。正在做的任务结束后会再看一次"
+    {
+        assert!(began.elapsed() < LIMIT, "{}", w.thread(1, "b1").await);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert_eq!((w.thread(1, "b1").await["status"].clone(), w.judge()), (json!("PENDING"), 0));
+    w.readable().await;
+    drop(busy);
+    run.lock().await.states.insert("a1".into(), super::managed::TaskState::Pending);
+    super::dispatch::schedule(&w.state);
+    w.started().await;
+    w.stop().await;
+    w.f.shutdown_current().await;
+}

@@ -159,7 +159,13 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
         hold,
         way: None, // in the record already, task by task
     };
-    Ok(dispatch(state, session_id, &final_tasks, &goal, opts).await?)
+    let run_id = opts.run_id.clone();
+    match dispatch(state, session_id, &final_tasks, &goal, opts).await {
+        Ok(()) => Ok(()),
+        // A stop has said what became of the run.
+        Err(why) if why == stopping::NOT_STARTED => Err(why.into()),
+        Err(why) => Err(super::dispatch::left_unstarted(state, session_id, &run_id, &why).await.into()),
+    }
 }
 
 /// What the user chose on a plan card, made into the tasks a run starts with.
