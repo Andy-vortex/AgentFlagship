@@ -21,9 +21,12 @@ use super::{Env, Spec};
 
 /// The variables that tie git to one repository.
 ///
-/// All but the last are what `git rev-parse --local-env-vars` prints (git 2.56.0): git's own list
-/// of what it must drop before it works on another repository. `GIT_CONFIG_KEY_<n>` and
+/// All but the last two are what `git rev-parse --local-env-vars` prints (git 2.56.0): git's own
+/// list of what it must drop before it works on another repository. A name that only an older git
+/// has stays here as well: this is all that any of them calls local. `GIT_CONFIG_KEY_<n>` and
 /// `GIT_CONFIG_VALUE_<n>` are read only when `GIT_CONFIG_COUNT` is set, so they need no entry.
+/// `GIT_INTERNAL_SUPER_PREFIX` is on the list of git 2.39.5, which macOS comes with, and no longer
+/// on that of 2.56.0: the old one refuses most commands while it is set.
 /// `GIT_REFERENCE_BACKEND` is missing from git's list, but it names the folder refs are read from
 /// and written to: with it, `update-ref -d` deletes the branch of another repository.
 pub const LOCAL_VARS: &[&str] = &[
@@ -42,6 +45,7 @@ pub const LOCAL_VARS: &[&str] = &[
     "GIT_PREFIX",
     "GIT_SHALLOW_FILE",
     "GIT_COMMON_DIR",
+    "GIT_INTERNAL_SUPER_PREFIX",
     "GIT_REFERENCE_BACKEND",
 ];
 
