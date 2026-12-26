@@ -437,7 +437,7 @@ pub fn overlay_thread(state: &Shared, thread: &mut Value) {
         thread["pausedAt"] = json!(since);
     }
     if let Some(partly) = state.pty.partly_paused(&id) {
-        thread["partlyPaused"] = json!({ "pids": partly.left, "reason": partly.why });
+        thread["partlyPaused"] = partly.told();
     }
     if let Some(run) = state.pty.run_at_work(&id) {
         thread["memberRun"] = json!(run);

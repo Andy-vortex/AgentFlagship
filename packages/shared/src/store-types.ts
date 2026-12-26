@@ -1,4 +1,5 @@
 import type { ThinkingLevel } from './complexity.js';
+import type { PartlyPaused } from './protocol.js';
 
 /**
  * 智能体类型：本地 CLI 工具或第三方 API 模型角色
@@ -92,6 +93,8 @@ export interface AgentInfo {
   currentTaskTitle?: string;
   /** 这个任务被用户暂停着（不在暂停时没有这一项） */
   currentTaskPaused?: boolean;
+  /** 这个任务只有一部分停着（和 currentTaskPaused 不会同时有；内容同线程的 partlyPaused） */
+  currentTaskPartlyPaused?: PartlyPaused;
   /** 角色标签（如架构师、测试工程师等） */
   roleTag?: string;
   /** 对应的 npm/pip 包名（仅 CLI 类型） */

@@ -5809,6 +5809,9 @@ components:
           type: "string"
         currentTaskPaused:
           type: "boolean"
+        currentTaskPartlyPaused:
+          description: "As partlyPaused of the thread of this task. Never together with currentTaskPaused."
+          $ref: "#/components/schemas/PartlyPaused"
         roleTag:
           type: "string"
         cliPackage:

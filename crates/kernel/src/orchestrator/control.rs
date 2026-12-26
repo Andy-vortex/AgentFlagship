@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
+use super::Standing;
 use super::managed::{RunCtl, TaskState, emit_thread, get_thread};
 use super::stopping::{self, Late, Phase};
 use super::worker::Runtime;
@@ -67,6 +68,7 @@ async fn halt_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, pause
         let waiting = matches!(thread["status"].as_str(), Some("PENDING" | "DISPATCHING"));
         return Err(not_at_work(if waiting { "成员还没有开始这个任务" } else { "成员已经结束，或正在结束" }));
     };
+    let was_partly = state.pty.partly_paused(&rt.thread_id).is_some();
     let (pty, id) = (state.pty.clone(), rt.thread_id.clone());
     let halted = tokio::task::spawn_blocking(move || if pause { pty.pause(&id) } else { pty.resume(&id) }).await;
     match halted.map_err(|e| ApiError::internal(format!("pausing a member: {e}")))? {
@@ -74,7 +76,7 @@ async fn halt_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, pause
             let line = if pause { PAUSED_LINE } else { "线程已恢复运行" };
             rt.append(state, &format!("\r\n[指挥官干预] {line}\r\n"));
             emit_thread(state, get_thread(state, &rt.thread_id).await);
-            state.orchestrator.set_paused(thread["agentId"].as_str().unwrap_or_default(), pause);
+            state.orchestrator.set_paused(thread["agentId"].as_str().unwrap_or_default(), pause.then_some(Standing::Whole));
             let _ = state.announce_agents_of(&rt.session_id).await;
             Ok(())
         }
@@ -90,11 +92,20 @@ async fn halt_member(state: &Shared, thread: &Value, rt: Option<&Runtime>, pause
             let what = if pause { "线程没有暂停成" } else { "线程只恢复了一部分" };
             rt.append(state, &format!("\r\n[指挥官干预] {what}，可能有进程还停着：{}\r\n", partly.why));
             emit_thread(state, get_thread(state, &rt.thread_id).await);
-            state.orchestrator.set_paused(thread["agentId"].as_str().unwrap_or_default(), false);
+            let standing = Standing::Part(partly.told());
+            state.orchestrator.set_paused(thread["agentId"].as_str().unwrap_or_default(), Some(standing));
             let _ = state.announce_agents_of(&rt.session_id).await;
             Err(ApiError::conflict(partly.why, Some("THREAD_PARTLY_PAUSED")))
         }
-        pty::Halted::Failed(why) if pause => Err(ApiError::conflict(why, Some("THREAD_NOT_PAUSABLE"))),
+        pty::Halted::Failed(why) if pause => {
+            if was_partly {
+                // Taken back whole: now all of it runs.
+                emit_thread(state, get_thread(state, &rt.thread_id).await);
+                state.orchestrator.set_paused(thread["agentId"].as_str().unwrap_or_default(), None);
+                let _ = state.announce_agents_of(&rt.session_id).await;
+            }
+            Err(ApiError::conflict(why, Some("THREAD_NOT_PAUSABLE")))
+        }
         pty::Halted::Failed(why) => Err(ApiError::conflict(why, Some("THREAD_NOT_RESUMED"))),
     }
 }
@@ -908,9 +919,18 @@ mod tests {
         working(&state, &tid);
         state.pty.create(node(&tid, STAYS)).unwrap();
         let part = |left: &[u32], why: &str| *next.lock().unwrap() = Some(Halt::Partly(Partly { left: left.to_vec(), why: why.into() }));
+        *state.cli_store.write().unwrap() = vec![json!({"id": "claude", "name": "Claude", "installed": true})];
+        state.orchestrator.set_overlay("claude", Some(crate::orchestrator::Overlay { status: "RUNNING", progress: 25, title: None }));
         let shown = || async {
             let mut thread = get_thread(&state, &tid).await.unwrap();
             super::super::exit_confirm::overlay_thread(&state, &mut thread);
+            // The list of members says the same, for whoever looks at another conversation.
+            let agents = state.agents(None).await.unwrap();
+            let listed = agents.iter().find(|a| a["id"] == "claude").expect("listed");
+            assert_eq!(
+                (listed.get("currentTaskPaused"), listed.get("currentTaskPartlyPaused")),
+                (thread.get("paused"), thread.get("partlyPaused"))
+            );
             (thread.get("paused").cloned(), thread.get("partlyPaused").cloned())
         };
         for asked in ["resume", "pause"] {
@@ -952,7 +972,9 @@ mod tests {
                 act(&state, &tid, "resume").await.unwrap();
             } else {
                 *next.lock().unwrap() = Some(Halt::Failed("停不住".into()));
+                told(&mut events);
                 act(&state, &tid, "pause").await.unwrap_err();
+                assert_eq!(told(&mut events).0, [false], "told, since something is different now");
                 assert_eq!(shown().await, (None, None));
             }
         }

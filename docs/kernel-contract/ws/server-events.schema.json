@@ -677,6 +677,9 @@
         "currentTaskPaused": {
           "type": "boolean"
         },
+        "currentTaskPartlyPaused": {
+          "$ref": "#/$defs/PartlyPaused"
+        },
         "roleTag": {
           "type": "string"
         },

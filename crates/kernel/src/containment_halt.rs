@@ -37,6 +37,13 @@ pub struct Partly {
     pub why: String,
 }
 
+impl Partly {
+    /// `partlyPaused` as the interface is told it.
+    pub fn told(&self) -> serde_json::Value {
+        serde_json::json!({ "pids": self.left, "reason": self.why })
+    }
+}
+
 /// After a pause that failed because of `why`, and was taken back with `went`.
 fn taken_back(why: String, went: LetGo) -> Halt {
     if went.all() {
