@@ -117,7 +117,7 @@ let current: OrgAdapter | null = null;
 export function getOrgAdapter(): OrgAdapter {
   if (!current) {
     const mode = orgFixtureMode();
-    current = mode ? createHttpOrgAdapter(createFakeOrg({ mode: mode === 'fresh' ? mode : 'demo', refusing: mode === 'refusing' }).fetch, mode !== 'titles')
+    current = mode ? createHttpOrgAdapter(createFakeOrg({ mode: mode === 'fresh' ? mode : 'demo', refusing: mode === 'refusing', enforceable: mode !== 'titles' }).fetch, mode !== 'titles')
       : ORG_SERVED ? createHttpOrgAdapter() : createUnservedOrgAdapter();
   }
   return current;

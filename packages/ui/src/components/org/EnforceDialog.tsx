@@ -3,101 +3,111 @@ import { AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 import type { OrgDiagnostic, OrgDiagnosticCode } from '@agent-office/shared';
 import { Dialog } from '../Dialog';
 import { canEnforce, findingsToAcknowledge } from './orgDraft.ts';
+import { ENFORCE_WORDS, withoutPosition, type EnforceMode } from './enforceText.ts';
 import { ORG_TEXT } from './orgText.ts';
 
 interface EnforceDialogProps {
   open: boolean;
-  /** true: turning the limits on; false: turning them off. */
-  turnOn: boolean;
+  /** Turning the limits on or off, or saving a change that brings new serious findings while they are on. */
+  mode: EnforceMode;
   diagnostics: readonly OrgDiagnostic[];
   busy: boolean;
   /** Why the last try did not go through. */
   problem: string | null;
+  /** Turning on: the names of the members without a position. */
+  unplaced?: readonly string[];
+  nameOf: (agentId: string) => string;
   onClose: () => void;
+  /** With the codes that were ticked, and no others. */
   onConfirm: (acknowledge: OrgDiagnosticCode[]) => void;
 }
 
-/** The confirmation before limits take effect: the findings, one tick per serious one, and what stays the user's. */
-export const EnforceDialog: React.FC<EnforceDialogProps> = ({ open, turnOn, diagnostics, busy, problem, onClose, onConfirm }) => {
+/** The confirmation before limits take effect, or a change to them does: the findings, one tick per serious one, and what stays the user's. */
+export const EnforceDialog: React.FC<EnforceDialogProps> = ({ open, ...body }) => {
   const titleId = useId();
+  // Every opening starts with nothing ticked, also one while the last is still fading out.
+  const [opening, setOpening] = useState({ open, count: 0 });
+  if (opening.open !== open) setOpening({ open, count: opening.count + (open ? 1 : 0) });
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      onClose={body.onClose}
       labelledBy={titleId}
       portal
       layerClassName="z-[60]"
       testId="org-enforce-dialog"
       className="w-full max-w-[460px] max-h-[80vh] overflow-y-auto bg-ao-surface rounded-2xl shadow-ao-modal p-5"
     >
-      <h2 id={titleId} className="text-ao-heading font-semibold text-ao-primary">{turnOn ? '让职位限制生效？' : '关掉职位限制？'}</h2>
-      <EnforceBody turnOn={turnOn} diagnostics={diagnostics} busy={busy} problem={problem} onClose={onClose} onConfirm={onConfirm} />
+      <h2 id={titleId} className="text-ao-heading font-semibold text-ao-primary">{ENFORCE_WORDS[body.mode].title}</h2>
+      <EnforceBody key={opening.count} {...body} />
     </Dialog>
   );
 };
 
-/** Mounted with the dialog, so every opening starts with nothing ticked. */
-const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ turnOn, diagnostics, busy, problem, onClose, onConfirm }) => {
-  const [ticked, setTicked] = useState<ReadonlySet<OrgDiagnosticCode>>(new Set());
+/** A tick is for the finding as it was read: the same code about other members, or in other words, has none. */
+const asRead = (d: OrgDiagnostic) => JSON.stringify([d.code, d.message, d.agentIds ?? []]);
+
+const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ mode, diagnostics, busy, problem, unplaced = [], nameOf, onClose, onConfirm }) => {
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  const words = ENFORCE_WORDS[mode];
   const errors = findingsToAcknowledge(diagnostics);
   const warnings = diagnostics.filter((d) => d.severity === 'warn');
-  const allowed = !turnOn || canEnforce(diagnostics, ticked);
-  const toggle = (code: OrgDiagnosticCode) => setTicked((old) => {
+  const accepted = errors.filter((d) => ticked.has(asRead(d))).map((d) => d.code);
+  const allowed = mode === 'off' || canEnforce(diagnostics, new Set(accepted));
+  const toggle = (finding: string) => setTicked((old) => {
     const next = new Set(old);
-    if (!next.delete(code)) next.add(code);
+    if (!next.delete(finding)) next.add(finding);
     return next;
   });
+  const about = (d: OrgDiagnostic) => (d.agentIds?.length ? `涉及：${d.agentIds.map(nameOf).join('、')}` : null);
 
   return (
     <>
-      <p className="mt-1 text-ao-body text-ao-secondary">
-        {turnOn
-          ? '之后派工和复核会按职位权限执行，做不到就拒绝。正在跑的任务从这时起也按限制走。随时可以关掉。'
-          : '派工和复核回到没有职位时的样子，小世界里的工资仍按职位的工资系数算。设好的权限会留着。'}
-      </p>
-      {turnOn && (
+      <p className="mt-1 text-ao-body text-ao-secondary">{words.body}</p>
+      {mode !== 'off' && (
         <div className="mt-3 space-y-2">
+          {mode === 'on' && <p data-testid="org-enforce-unplaced" className="text-ao-body text-ao-secondary break-words">{withoutPosition(unplaced)}</p>}
           {errors.length === 0 && warnings.length === 0 && (
             <p className="flex items-center gap-1.5 text-ao-body text-ao-secondary">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />体检没有发现问题。
             </p>
           )}
-          {errors.length > 0 && <p className="text-ao-body font-medium text-ao-primary">体检发现 {errors.length} 个会让活卡住的问题，确认知道了才能继续：</p>}
+          {errors.length > 0 && <p className="text-ao-body font-medium text-ao-primary">{words.findings(errors.length)}</p>}
           {errors.map((d) => (
             <label key={d.code} className="flex items-start gap-2 p-2.5 rounded-lg border border-amber-500/60 bg-amber-500/10 text-ao-body text-ao-primary cursor-pointer">
               <input
                 type="checkbox"
                 data-testid={`org-ack-${d.code}`}
-                checked={ticked.has(d.code)}
-                onChange={() => toggle(d.code)}
+                checked={ticked.has(asRead(d))}
+                onChange={() => toggle(asRead(d))}
                 className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0"
               />
-              <span>{d.message}<span className="block text-ao-caption text-ao-secondary">我知道，仍然要生效</span></span>
+              <span className="min-w-0 break-words">{d.message}{about(d) && <span className="block">{about(d)}</span>}<span className="block text-ao-caption text-ao-secondary">{words.yes}</span></span>
             </label>
           ))}
           {warnings.map((d, i) => (
             <p key={`${d.code}-${i}`} className="flex items-start gap-1.5 text-ao-body text-ao-secondary">
-              <Info className="mt-0.5 w-3.5 h-3.5 text-ao-muted shrink-0" aria-hidden="true" />{d.message}
+              <Info className="mt-0.5 w-3.5 h-3.5 text-ao-muted shrink-0" aria-hidden="true" /><span className="min-w-0 break-words">{d.message}{about(d) && <span className="block">{about(d)}</span>}</span>
             </p>
           ))}
-          <p className="text-ao-caption text-ao-muted">{ORG_TEXT.onlyYou}{ORG_TEXT.yourSwitches}</p>
+          {mode === 'on' && <p className="text-ao-caption text-ao-muted">{ORG_TEXT.onlyYou}{ORG_TEXT.yourSwitches}</p>}
         </div>
       )}
       {problem && (
-        <p role="alert" className="mt-3 flex items-start gap-1.5 text-ao-body text-red-600 dark:text-red-400">
+        <p role="alert" data-testid="org-enforce-problem" className="mt-3 flex items-start gap-1.5 text-ao-body text-red-600 dark:text-red-400">
           <AlertTriangle className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />{problem}
         </p>
       )}
       <div className="mt-4 flex justify-end gap-2">
-        <button type="button" data-autofocus="" onClick={onClose} className="h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">先不改</button>
+        <button type="button" data-autofocus="" data-testid="org-enforce-cancel" onClick={onClose} className="h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">{words.no}</button>
         <button
           type="button"
           data-testid="org-enforce-confirm"
           disabled={!allowed || busy}
-          onClick={() => onConfirm(errors.map((d) => d.code))}
+          onClick={() => onConfirm(accepted)}
           className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed"
         >
-          {busy ? '正在保存…' : turnOn ? '让限制生效' : '关掉限制'}
+          {busy ? '正在保存…' : words.confirm}
         </button>
       </div>
     </>

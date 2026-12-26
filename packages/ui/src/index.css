@@ -54,6 +54,16 @@
     box-shadow: none;
     opacity: 1;
   }
+  /* 停用的按钮边框是虚线，能按的是实线：不靠颜色和深浅也认得出。颜色取深一档，按钮变淡后虚线仍看得见 */
+  .ao-btn:disabled,
+  .ao-btn[aria-disabled='true'],
+  .ao-btn-quiet:disabled,
+  .ao-btn-primary:not(.ao-btn-send):disabled,
+  .ao-btn-send:disabled {
+    border-style: dashed;
+    border-color: var(--ao-text-secondary);
+    box-shadow: none;
+  }
 }
 
 @layer utilities {
@@ -733,7 +743,8 @@ select:focus-visible {
 /* 花名册未安装成员「@ 点名调用」等禁用态次级按钮：亮色保持原有 0.5 置灰观感，暗色提亮至 ≥ 3:1 且与可用态明显区分 */
 .ao-btn-disabled-muted {
   background-color: rgba(255, 255, 255, 0.5);
-  border-color: rgba(15, 23, 42, 0.06);
+  border-style: dashed;
+  border-color: var(--ao-text-muted);
   box-shadow: none;
   color: var(--ao-text-muted);
 }
@@ -742,7 +753,7 @@ select:focus-visible {
 }
 [data-theme='dark'] .ao-btn-disabled-muted {
   background-color: transparent;
-  border-color: var(--ao-border-hairline);
+  border-color: var(--ao-text-muted);
   box-shadow: none;
   color: var(--ao-text-muted);
 }
