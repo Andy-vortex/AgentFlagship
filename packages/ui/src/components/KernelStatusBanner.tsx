@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { KernelNotice } from '../utils/desktop';
+import { OtherKernel, useKernelVersion } from './OtherKernel';
 
 /** 桌面端后台服务（内核）重启状态提示：重启中 / 已重新连接 / 已放弃（可重试） */
 export function KernelStatusBanner() {
@@ -22,7 +23,15 @@ export function KernelStatusBanner() {
     };
   }, []);
 
-  if (!notice) return null;
+  const other = useKernelVersion() === 'other';
+  if (!notice && !other) return null;
+  if (!notice) {
+    return (
+      <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 w-[min(560px,calc(100vw-32px))] rounded-xl border border-ao-hairline bg-ao-surface shadow-ao-card px-3 py-2">
+        <OtherKernel />
+      </div>
+    );
+  }
   const failed = notice.state === 'gave-up';
   const retry = window.agentOfficeDesktop?.retryKernel;
 

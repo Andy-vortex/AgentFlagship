@@ -6,8 +6,10 @@ use serde_json::{Map, Value, json};
 use super::complexity::Level;
 use super::dispatch::{DispatchOptions, dispatch};
 use super::graph::{self, GraphOptions};
+use super::lineup;
 use super::managed::{approval_workspace, emit};
 use super::runs;
+use super::shown::{self, Yes};
 use super::stopping::{self, Asked};
 use crate::error::ApiError;
 use crate::local::work::{self, Hold};
@@ -15,12 +17,40 @@ use crate::org::effective::{Way, start_facts};
 use crate::repo;
 use crate::server::Shared;
 
-/// `approvePlan`: marks the card approved, records the run and dispatches it.
-pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<(), String> {
+/// Why an approval was not taken. With a `code` the user agreed to something else than what holds now
+/// (`shown.rs`), and has to be asked again.
+#[derive(Debug)]
+pub struct Refusal {
+    pub message: String,
+    pub code: Option<&'static str>,
+}
+
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Refusal { message, code: None }
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
+}
+
+impl From<ApiError> for Refusal {
+    fn from(error: ApiError) -> Self {
+        let code = error.code.filter(|_| shown::is_refusal(&error));
+        Refusal { message: error.message, code }
+    }
+}
+
+/// `approvePlan`: marks the card approved, records the run and dispatches it. `req["shown"]` is the digest
+/// the card came with; it is compared before anything is begun, and again in the transaction that approves.
+pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<(), Refusal> {
     stopping::on_behalf(Asked::now(state, session_id), carry_out(state, session_id, req)).await
 }
 
-async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), String> {
+async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), Refusal> {
     let plan_id = req["planId"].as_str().unwrap_or_default().to_string();
     let message_id = req["messageId"].as_str().map(str::to_string);
     let (sid, pid, mid) = (session_id.to_string(), plan_id.clone(), message_id.clone());
@@ -51,12 +81,20 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
     if plan["proposedTasks"].as_array().is_none_or(Vec::is_empty) {
         return Err("方案没有可执行任务，请在受阻卡片上点击“重新规划”。".into());
     }
+    let sent = req["shown"].as_str().map(str::to_string);
+    let disk = shown::disk(state, &workspace).await?;
+    let same_card = message_id.as_deref() == card["id"].as_str() && req["revisionCount"] == plan["revisionCount"];
+    let (st, session_now, card_now) = (state.clone(), session.clone(), card.clone());
+    let tasks = choice(state, session_id, &plan, req, same_card).await.ok().map(|c| (c.tasks, c.locked));
+    let yes = Yes { sent: sent.clone(), picked: shown::picked(req), disk, tasks };
+    state.db.call(move |conn| shown::check_plan(&st, conn, &session_now, &card_now, &yes)).await?;
     let (goal, attachments, _) = origin.map_err(|e| e.message)?;
     // A local folder project (never a Git one) is held from here until its run is dispatched.
     let hold = work::hold(state, &workspace).await?;
     if hold.is_some() && approved_meanwhile(state, &card).await? {
         return Ok(());
     }
+    let folder = workspace.clone();
     let workspace = hold.as_ref().map_or(workspace, Hold::git_folder);
     if let Some(previous) = plan["previousStageSha"].as_str() {
         let continues = if let Some(hold) = &hold {
@@ -70,9 +108,82 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
             return Err("工作区与上阶段交付提交不一致，请重新规划。".into());
         }
     }
+    let Choice { tasks: final_tasks, locked, ways, team, decisions } = choice(state, session_id, &plan, req, same_card).await?;
+    let run_id = format!("run_{plan_id}");
+    let mut next = plan.clone();
+    next["runId"] = json!(run_id);
+    next["originalGoal"] = json!(goal);
+    next["attachmentIds"] = json!(attachments.iter().map(|a| a["id"].clone()).collect::<Vec<_>>());
+    next["status"] = json!("APPROVED");
+    if let Some(team) = &team {
+        next["team"] = team.clone();
+    }
+    if let Some(d) = &decisions {
+        next["dispatchDecisions"] = json!(d);
+    }
+    next["proposedTasks"] = json!(final_tasks);
+    let approval = match &hold {
+        None => approval_workspace(&workspace).await,
+        Some(hold) => {
+            let mut facts = hold.sync(state).await?;
+            // This function runs for the user's own approval only; a plan that starts without one goes
+            // through `plans.rs` and never gets this mark. `batch_review` writes back only with it.
+            facts.insert("userApproved".into(), json!(true));
+            // The stage starts from what was delivered plus the user's own edits since; a recovery
+            // compares this with the run's baseline.
+            if next["previousStageSha"].is_string() {
+                next["previousStageSha"] = facts["originalSha"].clone();
+            }
+            facts
+        }
+    };
+    let tasks = Some((final_tasks.clone(), locked.clone()));
+    // The hold may have waited for long: what the user agreed to has to be so at this moment.
+    let yes = Yes { sent, picked: shown::picked(req), disk: shown::disk(state, &folder).await?, tasks };
+    // The card stays as it is, to be approved again.
+    if stopping::overtaken(state) {
+        return Err(stopping::NOT_STARTED.into());
+    }
+    let start = Start { locked: locked.clone(), approval, ways };
+    let updated = record_approval(state, session_id, &card, next, start, yes).await?;
+    let Some(updated) = updated else { return Ok(()) };
+    emit(state, "MESSAGE_UPDATED", "message", updated);
+    let opts = DispatchOptions {
+        run_id,
+        attachments,
+        locked,
+        allow_auto_publish: true,
+        level: lineup::asked_by(&plan),
+        recovery: None,
+        disable_prerequisites: false,
+        hold,
+        way: None, // in the record already, task by task
+    };
+    let run_id = opts.run_id.clone();
+    match dispatch(state, session_id, &final_tasks, &goal, opts).await {
+        Ok(()) => Ok(()),
+        // A stop has said what became of the run.
+        Err(why) if why == stopping::NOT_STARTED => Err(why.into()),
+        Err(why) => Err(super::dispatch::left_unstarted(state, session_id, &run_id, &why).await.into()),
+    }
+}
+
+/// What the user chose on a plan card, made into the tasks a run starts with.
+pub struct Choice {
+    pub tasks: Vec<Value>,
+    /// Who the user named for which task.
+    pub locked: Map<String, Value>,
+    ways: Vec<(String, Way)>,
+    team: Option<Value>,
+    decisions: Option<Vec<Value>>,
+}
+
+/// `req`: an approval, or the question of a card about itself, which names a choice alike. `same_card`: it
+/// says which card and which version it is for.
+pub async fn choice(state: &Shared, session_id: &str, plan: &Value, req: &Value, same_card: bool) -> Result<Choice, String> {
+    let plan_id = plan["planId"].as_str().unwrap_or_default();
     let strict = plan["graphVersion"] == 1;
     let original = graph::validate(plan["proposedTasks"].as_array().unwrap_or(&vec![]), GraphOptions { strict, full_plan: false })?;
-    let same_card = message_id.as_deref() == card["id"].as_str() && req["revisionCount"] == plan["revisionCount"];
     if req.get("dispatchSelection").is_some_and(|v| !v.is_null()) && (req.get("editedTasks").is_some_and(|v| !v.is_null()) || !same_card) {
         return Err("请对当前方案单独确认派工选择。".into());
     }
@@ -84,11 +195,11 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
         return Err("请对当前方案单独确认团队模板，不可混用改派或编辑任务。".into());
     }
     let team = match req.get("teamChoice").filter(|v| !v.is_null()) {
-        Some(choice) => Some(super::teams::confirm(&super::teams::context(state, session_id, &plan_id).await?, choice)?),
+        Some(choice) => Some(super::teams::confirm(&super::teams::context(state, session_id, plan_id).await?, choice)?),
         None => None,
     };
     let decisions = match req.get("dispatchSelection").filter(|v| !v.is_null()) {
-        Some(selection) => Some(super::teams::resolve(&super::teams::preview(state, session_id, &plan_id).await?, selection)?),
+        Some(selection) => Some(super::teams::resolve(&super::teams::preview(state, session_id, plan_id).await?, selection)?),
         None => None,
     };
     let mut selected: Vec<(String, String)> =
@@ -136,60 +247,7 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
         }
         ways.push((id.to_string(), way));
     }
-    let run_id = format!("run_{plan_id}");
-    let mut next = plan.clone();
-    next["runId"] = json!(run_id);
-    next["originalGoal"] = json!(goal);
-    next["attachmentIds"] = json!(attachments.iter().map(|a| a["id"].clone()).collect::<Vec<_>>());
-    next["status"] = json!("APPROVED");
-    if let Some(team) = &team {
-        next["team"] = team.clone();
-    }
-    if let Some(d) = &decisions {
-        next["dispatchDecisions"] = json!(d);
-    }
-    next["proposedTasks"] = json!(final_tasks);
-    let approval = match &hold {
-        None => approval_workspace(&workspace).await,
-        Some(hold) => {
-            let mut facts = hold.sync(state).await?;
-            // This function runs for the user's own approval only; a plan that starts without one goes
-            // through `plans.rs` and never gets this mark. `batch_review` writes back only with it.
-            facts.insert("userApproved".into(), json!(true));
-            // The stage starts from what was delivered plus the user's own edits since; a recovery
-            // compares this with the run's baseline.
-            if next["previousStageSha"].is_string() {
-                next["previousStageSha"] = facts["originalSha"].clone();
-            }
-            facts
-        }
-    };
-    // The card stays as it is, to be approved again.
-    if stopping::overtaken(state) {
-        return Err(stopping::NOT_STARTED.into());
-    }
-    let updated = record_approval(state, session_id, &card, next, &locked, approval, ways).await?;
-    let Some(updated) = updated else { return Ok(()) };
-    emit(state, "MESSAGE_UPDATED", "message", updated);
-    let level = plan["thinkingLevel"].as_str().and_then(|l| match l {
-        "low" => Some(Level::Low),
-        "medium" => Some(Level::Medium),
-        "high" => Some(Level::High),
-        _ => None,
-    });
-    let level = level.filter(|_| plan["thinkingMode"].as_str().is_some_and(|m| m != "auto"));
-    let opts = DispatchOptions {
-        run_id,
-        attachments,
-        locked,
-        allow_auto_publish: true,
-        level,
-        recovery: None,
-        disable_prerequisites: false,
-        hold,
-        way: None, // in the record already, task by task
-    };
-    dispatch(state, session_id, &final_tasks, &goal, opts).await
+    Ok(Choice { tasks: final_tasks, locked, ways, team, decisions })
 }
 
 /// Whether the card was approved while this approval waited for the project.
@@ -199,6 +257,17 @@ async fn approved_meanwhile(state: &Shared, card: &Value) -> Result<bool, String
     Ok(current.is_some_and(|c| c["planPayload"]["status"] == "APPROVED"))
 }
 
+/// What the run of an approved plan starts with, beside the plan.
+#[derive(Default)]
+pub struct Start {
+    /// Who the user named for which task.
+    pub locked: Map<String, Value>,
+    /// The commit and the folder it was approved on (`approval_workspace`, or the held local folder).
+    pub approval: Map<String, Value>,
+    /// How each task came to its member.
+    pub ways: Vec<(String, Way)>,
+}
+
 /// `persistPlanMessage` with an approval: card and run record in one transaction. `None` when
 /// the card was approved meanwhile.
 pub async fn record_approval(
@@ -206,11 +275,11 @@ pub async fn record_approval(
     session_id: &str,
     card: &Value,
     plan: Value,
-    locked: &Map<String, Value>,
-    approval: Map<String, Value>,
-    ways: Vec<(String, Way)>,
-) -> Result<Option<Value>, String> {
-    let (sid, card_id, locked) = (session_id.to_string(), card["id"].as_str().unwrap_or_default().to_string(), locked.clone());
+    start: Start,
+    yes: Yes,
+) -> Result<Option<Value>, Refusal> {
+    let (sid, card_id) = (session_id.to_string(), card["id"].as_str().unwrap_or_default().to_string());
+    let (st, Start { locked, approval, ways }) = (state.clone(), start);
     let supervisor = card["senderId"].as_str().unwrap_or_default().to_string();
     state
         .db
@@ -232,6 +301,7 @@ pub async fn record_approval(
             if current["planPayload"]["status"] != "PENDING" {
                 return Err(ApiError::conflict("此方案已取消或已被修订，不能执行。", None));
             }
+            let routes = shown::check_plan(&st, &tx, &session, &current, &yes)?;
             let message = super::store::update_message(
                 &tx,
                 &card_id,
@@ -246,12 +316,26 @@ pub async fn record_approval(
             for (key, value) in start_facts(&tx, &ways)? {
                 record[key] = value;
             }
+            // Whatever starts a task of this run later chooses from these.
+            record["routes"] = routes;
+            record["thinking"] = json!(lineup::asked_by(&plan).map(Level::as_str));
             runs::save_run(&tx, run_id, &record)?;
             tx.commit()?;
             Ok(Some(message))
         })
         .await
-        .map_err(|e| e.message)
+        .map_err(Refusal::from)
+}
+
+/// The user's yes to the card as it stands now, for the tests of everything that comes after it.
+#[cfg(test)]
+pub async fn as_shown(state: &Shared, session_id: &str, req: &Value) -> Result<(), String> {
+    let mut req = req.clone();
+    if let Ok(card) = shown::plan_card(state, session_id, req["planId"].as_str().unwrap_or_default(), req["messageId"].as_str(), &req).await
+    {
+        req["shown"] = card["digest"].clone();
+    }
+    approve(state, session_id, &req).await.map_err(|refused| refused.message)
 }
 
 /// The run record an approval writes with its card (`persistPlanMessage`).

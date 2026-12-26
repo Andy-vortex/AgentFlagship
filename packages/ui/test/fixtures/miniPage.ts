@@ -95,6 +95,7 @@ class PageNode extends PageTarget {
     child.parentNode = this;
     return child;
   }
+  remove() { (this.parentNode as PageNode | null)?.removeChild(this); }
   appendChild(child: PageNode) { return this.insertBefore(child, null); }
   removeChild(child: PageNode) {
     // As in a browser, the focus of what goes away falls to the body.
@@ -241,9 +242,21 @@ export class User {
     for (let n = 0; n < times; n++) await this.down(key, { repeat: says });
   }
 
-  async mouse(at: PageElement) {
-    at.focus();
-    this.press(at);
+  /** `nth`: which click of a burst at one place, as the browser counts them. */
+  async mouse(at: PageElement, nth = 1) {
+    await this.mouseDown(at, nth);
+    await this.mouseUp(at, nth);
+  }
+
+  /** The first half of a click, for what happens before the button comes up. */
+  async mouseDown(at: PageElement, nth = 1) {
+    at.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse' }));
+    if (at.dispatchEvent(new PageEvent('mousedown', { detail: nth, button: 0 }))) at.focus();
+    await this.wait();
+  }
+
+  async mouseUp(at: PageElement, nth = 1) {
+    this.press(at, nth);
     await this.wait();
   }
 
@@ -255,9 +268,9 @@ export class User {
     await this.wait();
   }
 
-  private press(at: PageElement) {
+  private press(at: PageElement, detail = 0) {
     if (at.hasAttribute('disabled')) return;
-    if (at.dispatchEvent(new PageEvent('click', { detail: 0, button: 0 })) && at.localName === 'button' && at.type === 'submit') this.send(at.closest('form'));
+    if (at.dispatchEvent(new PageEvent('click', { detail, button: 0 })) && at.localName === 'button' && at.type === 'submit') this.send(at.closest('form'));
   }
 
   /** A form whose own button is disabled is not sent. */

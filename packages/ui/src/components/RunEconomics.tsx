@@ -39,9 +39,11 @@ export function UsageCard({usage:u}:{usage:CallSummary}) {
   </details>;
 }
 
-export function RoutePreview({plan,budget,setBudget,locks}:{locks:Record<string,string>;plan:PlanPayload;budget:string;setBudget:(v:string)=>void}) {
+/** `concurrency`: as the kernel's answer for this card has it, which the approval is about; until then the policy this page knows. */
+export function RoutePreview({plan,budget,setBudget,locks,concurrency}:{concurrency?:number;locks:Record<string,string>;plan:PlanPayload;budget:string;setBudget:(v:string)=>void}) {
   const agents=useOfficeStore(s=>s.agents);
-  const limit=useOfficeStore(s=>s.routingPolicy.workerConcurrency ?? 3);
+  const known=useOfficeStore(s=>s.routingPolicy.workerConcurrency ?? 3);
+  const limit=concurrency ?? known;
   const advice=advisePlan(plan.proposedTasks,agents,limit,locks,budget===''?undefined:Number(budget));
   const label={ask:'需人工决定',pair:'可双成员并行',single:'建议单成员'};
   const names=advice.ids.map(id=>agents.find(a=>a.id===id)?.displayName ?? id);

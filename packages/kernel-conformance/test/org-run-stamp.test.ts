@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
-import { GOAL, WORKER, WORKING_REASONS, policyFor, requestPlan, startFlowKernel, task, until, waitForDelivery, type DeliveryReceipt, type FlowKernel } from '../src/flow.js';
+import { GOAL, WORKER, WORKING_REASONS, approveAsShown, policyFor, requestPlan, startFlowKernel, task, until, waitForDelivery, type DeliveryReceipt, type FlowKernel } from '../src/flow.js';
 import { kernelCommand, kernelFeatures, makeBin } from '../src/kernel.js';
 import { dbPath } from '../src/world-db.js';
 
@@ -103,9 +103,7 @@ describe('how a task came to its member', { skip }, () => {
     assert.deepEqual(editedTasks.map(x => x.agentId), [WORKER, 'gemini']);
     editedTasks[1].agentId = WORKER;
     editedTasks[1].agentName = WORKER;
-    const approved = await kernel.api('POST /api/sessions/{id}/plan/approve', {
-      params: { id: asked }, body: { planId: card.message.planPayload.planId, messageId: card.message.id, editedTasks },
-    });
+    const approved = await approveAsShown(kernel, asked, { planId: card.message.planPayload.planId, messageId: card.message.id, editedTasks });
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     expected.push([await onlyRun(kernel, asked), { t1: 'auto', t2: 'named' }]);
 

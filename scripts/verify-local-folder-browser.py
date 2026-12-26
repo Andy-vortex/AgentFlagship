@@ -198,8 +198,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             raise AssertionError(f'the kernel is still importing: {listed_now}')
 
         def reads_again(path):
-            """From its report, the folder is read again and the panel is back at the report. The proof is in the records:
-            how long the reading shows is up to the kernel, and with a few small files it can be over between two looks."""
+            """From its report, the folder is read again and the panel is back at the report. The proof is in the records of
+            the page and of the kernel; what the panel shows while it reads is looked at as well."""
             step('report')
             here = next(p['id'] for p in page.kernel_get(url + 'api/local-projects').json()['projects'] if p['path'] == str(path))
             own = '/api/local-projects/' + here
@@ -207,10 +207,14 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             before_it = scanned()
             told.clear()
             page.evaluate('window.__log.length = 0')
+            # Its end is held until the page has shown that it runs: five files are read faster than a page is looked at.
+            held['on'] = True
             page.get_by_test_id('local-folder-refresh').click()
             # The request leaves within the click itself: what is not in the record now was never sent.
             log = page.evaluate('window.__log')
             assert log.count(f'POST {own}/refresh') == 1, f'the click did not ask for one reading: {log}'
+            step('running')
+            release()
             # Told of the end, the page goes to its next step and asks for the new report in one go. The limit only guards against a hang.
             for _ in range(600):
                 news = [e['project'] for e in told if e['id'] == here]

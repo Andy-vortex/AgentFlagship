@@ -131,6 +131,8 @@ export interface FlowKernel extends Kernel {
 /** One line of the stub log. */
 export interface StubCall {
   name: string;
+  /** Of a `worker` line: the model the command line names, or null. */
+  model?: string | null;
   role?: string;
   /** Not unique within a log: Windows reuses the pid of an ended process. Match lines by `callId`. */
   pid?: number;
@@ -374,11 +376,31 @@ export async function waitForDelivery(kernel: Kernel, sessionId: string, runId: 
   }
 }
 
+/** What the card of `planId` shows now, as its approval brings it back; nothing when no card waits for the user. */
+export async function shownOn(kernel: Kernel, sessionId: string, planId: string, messageId?: string, chosen?: Record<string, unknown>): Promise<string | undefined> {
+  const card = await kernel.api<{ digest?: string }>('GET /api/sessions/{id}/plan/{planId}/card', { params: { id: sessionId, planId }, query: { ...(messageId ? { messageId } : {}), ...(chosen ? { chosen: JSON.stringify(chosen) } : {}) } });
+  return card.status === 200 ? card.body.digest : undefined;
+}
+
+/** The user's click on a card they have just looked at. */
+export async function approveAsShown(kernel: Kernel, sessionId: string, body: Record<string, unknown>) {
+  const shown = await shownOn(kernel, sessionId, String(body.planId), body.messageId as string | undefined, body);
+  return kernel.api<{ ok?: boolean; error: string; code?: string }>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { ...body, ...(shown ? { shown } : {}) } });
+}
+
+/** What an entry of the recovery list showed for `action`, as the UI brings it back; nothing where there is nothing to bring. */
+export function seenOn(preview: object, action: string, agentId?: unknown): { shown?: string } {
+  const { shown, suggestion } = preview as { shown?: string; suggestion?: { alternatives?: Array<{ id: string; shown?: string }> } };
+  const seen = action === 'reassign' ? suggestion?.alternatives?.find(a => a.id === agentId)?.shown
+    : action === 'resume' || action === 'publish' || action === 'overwrite' ? shown : undefined;
+  return seen ? { shown: seen } : {};
+}
+
 /** Sends the goal, approves the plan card the supervisor answers with and returns the run id. */
 export async function approveNextPlan(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string, content = GOAL): Promise<string> {
   const card = await requestPlan(kernel, events, sessionId, content);
   const planId = card.message.planPayload.planId;
-  const approved = await kernel.api('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id, revisionCount: card.message.planPayload.revisionCount } });
+  const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id, revisionCount: card.message.planPayload.revisionCount });
   if (approved.status !== 200) throw new Error('plan approval refused: ' + JSON.stringify(approved.body));
   return 'run_' + planId;
 }
@@ -398,7 +420,7 @@ export function deliveryOf(kernel: Kernel, sessionId: string, runId: string, mat
 export async function planAndApprove(kernel: Kernel, events: EventSocket<PlanCardEvent>, sessionId: string, content = GOAL): Promise<string> {
   const card = await requestPlan(kernel, events, sessionId, content);
   const planId = card.message.planPayload.planId;
-  const approved = await kernel.api<unknown>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id, revisionCount: card.message.planPayload.revisionCount } });
+  const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id, revisionCount: card.message.planPayload.revisionCount });
   if (approved.status !== 200) throw new Error('plan approval refused: ' + JSON.stringify(approved.body));
   return 'run_' + planId;
 }

@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 use registry::LocalProject;
+pub use routes::kind_name;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProjectKind {

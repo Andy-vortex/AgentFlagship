@@ -8,7 +8,8 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
-  grantTestCommand, policyFor, requestPlan, startFlowKernel, SUPERVISOR, task, until, waitForDelivery, withFlowDiagnostics, WORKER, WORKING_REASONS,
+  approveAsShown,
+  grantTestCommand, policyFor, requestPlan, seenOn, startFlowKernel, SUPERVISOR, task, until, waitForDelivery, withFlowDiagnostics, WORKER, WORKING_REASONS,
   type FlowKernel, type PlanTask, type WorkerRule,
 } from '../src/flow.js';
 import { STUB_CLI_NAMES, type EventSocket } from '../src/kernel.js';
@@ -78,11 +79,12 @@ describe('review, quality gate and self-repair', () => {
   const feedback = async (sid: string): Promise<any[]> => (await detail(sid)).messages.filter((m: any) => m.type === 'EXECUTION_FEEDBACK');
   const preview = async (sid: string, runId: string): Promise<any> =>
     ((await k.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sid } })).body as any[]).find(p => p.runId === runId);
-  const approve = async (sid: string, tasks: PlanTask[], workers: WorkerRule[], extra: Record<string, unknown> = {}): Promise<string> => {
+  const approve = async (sid: string, tasks: PlanTask[], workers: WorkerRule[], extra: Record<string, unknown> = {}, before?: (planId: string, messageId: string) => Promise<void>): Promise<string> => {
     k.setScript({ plan: { tasks }, workers });
     const card = await requestPlan(k, ev, sid);
     const planId = card.message.planPayload.planId;
-    const res = await k.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid }, body: { planId, messageId: card.message.id, ...extra } });
+    await before?.(planId, card.message.id);
+    const res = await approveAsShown(k, sid, { planId, messageId: card.message.id, ...extra });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     return 'run_' + planId;
   };
@@ -140,8 +142,7 @@ describe('review, quality gate and self-repair', () => {
     const solo = catalog.body.builtins.find((b: any) => b.template.mode === 'solo');
     const shown = await k.api<any>('POST /api/sessions/{id}/plan/{planId}/teams', { params: { id: sid, planId }, body: solo.template });
     assert.equal(shown.status, 200, JSON.stringify(shown.body));
-    const res = await k.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid },
-      body: { planId, messageId: card.message.id, revisionCount: 0, teamChoice: { stamp: shown.body.stamp, template: shown.body.template } } });
+    const res = await approveAsShown(k, sid, { planId, messageId: card.message.id, revisionCount: 0, teamChoice: { stamp: shown.body.stamp, template: shown.body.template } });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     const receipt = await endsWith(k, sid, 'run_' + planId, 'MERGED');
     const stored = (await detail(sid)).messages.find((m: any) => m.planPayload?.planId === planId).planPayload.team;
@@ -250,12 +251,18 @@ describe('review, quality gate and self-repair', () => {
     assert.equal(git('rev-parse', 'HEAD'), receipt.candidate);
   });
 
-  it('managed-run: a named member that cannot write files waits; the user hands the task to an offered member and it runs there', { timeout: 900_000 }, async () => {
+  it('managed-run: nobody is agreed to where the named member cannot write files; one that is not there waits, the user hands the task to an offered member and it runs there', { timeout: 900_000 }, async () => {
     const sid = await session();
     const from = k.calls().length;
     const named = task('named', 'named.txt');
-    const runId = await approve(sid, [named], [{ match: '[执行单] named ', write: { 'named.txt': 'named\n' } }], { editedTasks: [{ ...named, agentId: 'goose' }] });
-    const line = '等待指定成员 goose（未适配所需的写入或检查角色，请确认改派或取消），请检查设置后恢复或取消';
+    const runId = await approve(sid, [named], [{ match: '[执行单] named ', write: { 'named.txt': 'named\n' } }], { editedTasks: [{ ...named, agentId: 'opencode' }] }, async (planId, messageId) => {
+      const refused = await approveAsShown(k, sid, { planId, messageId, editedTasks: [{ ...named, agentId: 'goose' }] });
+      assert.deepEqual([refused.status, refused.body.code], [404, undefined], JSON.stringify(refused.body));
+      assert.match(refused.body.error, /没有派工：现在没有能做“写入 named\.txt”的成员和模型/);
+      assert.equal((await detail(sid)).messages.find((m: any) => m.id === messageId).planPayload.status, 'PENDING');
+      assert.equal((await detail(sid)).threads.length, 0);
+    });
+    const line = '等待指定成员 opencode（未就绪或不具备所需执行能力），请检查设置后恢复或取消';
     const waits = await withFlowDiagnostics(k, () => until(async () => { const x = await thread(sid, '写入 named.txt'); return x?.latestLine?.startsWith('等待指定成员') ? x : undefined; }, 'the wait line', WAIT_MS));
     assert.deepEqual([waits.status, waits.latestLine], ['PENDING', line]);
     const p = await until(async () => (await preview(sid, runId)) ?? undefined, 'the recovery entry', WAIT_MS);
@@ -263,7 +270,7 @@ describe('review, quality gate and self-repair', () => {
     assert.ok(p.actions.includes('reassign'));
     assert.deepEqual(p.suggestion.alternatives.map((a: any) => a.id), [WORKER]);
     const body = { action: 'reassign', revision: p.revision, expectedSha: p.expectedSha, idempotencyKey: 'named', taskId: 'named' };
-    const reassign = (agentId: string) => k.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: sid, runId }, body: { ...body, agentId } });
+    const reassign = (agentId: string) => k.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: sid, runId }, body: { ...body, agentId, ...seenOn(p, 'reassign', agentId) } });
     assert.equal((await reassign(SUPERVISOR)).status, 409, 'only an offered member can take it over');
     assert.equal(since(from, 'worker').length, 0);
     const changed = await reassign(WORKER);

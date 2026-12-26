@@ -28,6 +28,7 @@ const vite = await createServer({
 });
 const load = (path: string) => vite.ssrLoadModule(path);
 // Before there is a page: loading it puts the theme on one, which the small page has no place for.
+const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
 const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { window, document } = openMiniPage();
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
@@ -77,6 +78,7 @@ const policy = useOfficeStore.getState().routingPolicy;
 /** The kernel's answers, as far as the pages here read them. */
 function body(path: string): unknown {
   if (path.startsWith('/api/skills')) return path === '/api/skills' ? [skill] : skill;
+  if (path === '/api/health') return { ok: true, protocolVersion: PROTOCOL_VERSION };
   if (path.startsWith('/api/providers')) return { providers: [provider], customAgents: [] };
   if (path.startsWith('/api/routing-policy')) return { policy, pool: useOfficeStore.getState().routingPool, logs: [] };
   if (path.startsWith('/api/memories')) return { memory: { id: 'x' }, memories: [] };

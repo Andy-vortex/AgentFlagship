@@ -55,6 +55,11 @@ export const REPORT_HINT = '反复出现的话，展开详情复制原始信息�
 const REFRESH = '刷新列表后再试。';
 const OPEN_IN_EDITOR = '可以在编辑器里直接打开。';
 
+/** Not from the kernel: this UI refuses to send a change to a kernel of another version (api/session.ts). */
+export const OTHER_VERSION = 'KERNEL_OTHER_VERSION';
+/** Likewise when the kernel answers, but not with its version. */
+export const UNREAD_VERSION = 'KERNEL_VERSION_UNREAD';
+
 /** Kernel error code → copy. The one place to add a new code. */
 export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   SESSION_NOT_FOUND: { reason: '这段对话已经不存在（可能在别处删掉了）', hint: '换一段对话继续，或刷新页面更新对话列表。' },
@@ -89,6 +94,11 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   ALREADY_MERGED: { hint: '交付回执里有这一轮的结果。' },
   TASK_NOT_STOPPABLE: { hint: '在对话里可以看到它现在的状态。' },
   RECOVERY_CONFLICT: { hint: '现场已经变化，刷新后重新核对再决定。' },
+  [OTHER_VERSION]: { reason: '本地服务和界面不是同一版，什么都没有做', hint: '请重启应用。' },
+  [UNREAD_VERSION]: { reason: '没有读到本地服务的版本，什么都没有做', hint: '再试一次；一直这样的话，请重启应用。' },
+  // A yes to something the user was not shown, or not any more. Nothing was done.
+  SHOWN_CHANGED: { withServer: true, reason: '内容变了，请重新确认', hint: '看过现在的内容，再确认一次。' },
+  SHOWN_MISSING: { reason: '没有核对到你看到的内容，什么都没有做', hint: '看过卡片上现在的内容，再确认一次。' },
   INTERNAL_ERROR: { reason: '本地服务处理时出错了', withServer: true, hint: '再试一次。', report: true },
   // Folders that are not Git repositories, opened as projects through an internal copy.
   INVALID_LOCAL_PROJECT: { reason: '这个文件夹或设置用不了', withServer: true, hint: '按提示改一下再试。' },
@@ -348,6 +358,12 @@ export function explainAny(err: unknown): Explained {
     return { reason: '出现了意外错误', hint: UNKNOWN_HINT, raw: clip(raw, MAX_RAW), known: false, report: true, unsure: false };
   }
   return { reason: '出现了意外错误', hint: UNKNOWN_HINT, raw: clip(String(err), MAX_RAW), known: false, report: true, unsure: false };
+}
+
+/** The kernel did nothing, because the yes was not for what holds now: the user is asked again where they said it. */
+export function asksAgain(err: unknown): { headline: string; why: string } | undefined {
+  if (!(err instanceof KernelError) || (err.code !== 'SHOWN_CHANGED' && err.code !== 'SHOWN_MISSING')) return undefined;
+  return { headline: ERROR_COPY[err.code].reason!, why: err.serverMessage ?? '' };
 }
 
 export function describeFailure(action: ActionId, err: unknown): UiError {

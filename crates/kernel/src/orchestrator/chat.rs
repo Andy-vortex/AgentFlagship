@@ -55,7 +55,7 @@ pub(super) async fn orchestrate(
         return Err("定时任务不能替你确认方案，也不能点名成员直接派活".into());
     }
     if directive.confirm_plan {
-        return confirm_plan(state, &session).await;
+        return confirm_plan(state, &session, request.shown.as_deref()).await;
     }
     if compact {
         return super::compact::directive(state, &session, &agents).await;
@@ -88,8 +88,8 @@ const ON_THE_CARD: &str = "这个项目的成果会写回你的文件夹，打�
 
 /// The `confirmPlan` branch: the one pending card with tasks is approved. Not for a local folder: what
 /// the approval lets happen to the user's files is told on the card, and only its button says which
-/// version was read.
-async fn confirm_plan(state: &Shared, session: &Value) -> StepResult<()> {
+/// version was read. For any other project the words count when they come with what that card showed (`shown`).
+async fn confirm_plan(state: &Shared, session: &Value, shown: Option<&str>) -> StepResult<()> {
     let session_id = &str_of(session, "id");
     let sid = session_id.clone();
     let messages = state.db.call(move |conn| repo::list_messages(conn, &sid)).await.map_err(msg)?;
@@ -109,9 +109,9 @@ async fn confirm_plan(state: &Shared, session: &Value) -> StepResult<()> {
         emit(state, "MESSAGE_ADDED", "message", added.map_err(msg)?);
         return Ok(());
     }
-    let request =
-        json!({"planId": card["planPayload"]["planId"], "messageId": card["id"], "revisionCount": card["planPayload"]["revisionCount"]});
-    super::approve::approve(state, session_id, &request).await
+    let plan = &card["planPayload"];
+    let request = json!({"planId": plan["planId"], "messageId": card["id"], "revisionCount": plan["revisionCount"], "shown": shown});
+    super::approve::approve(state, session_id, &request).await.map_err(|refused| refused.message)
 }
 
 async fn plan_directive(

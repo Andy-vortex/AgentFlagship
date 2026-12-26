@@ -13,6 +13,7 @@ import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
 import { RunningWorkLine } from './RunningWorkLine';
 import { CONNECTION_TEXT } from './connectionText.ts';
+import { Tail, readFirst } from '../utils/followTail';
 import { useAttachmentUpload } from './useAttachmentUpload';
 import { useTeam } from './useTeam';
 import { useShownWorldName } from './world/useShownWorldName';
@@ -114,7 +115,7 @@ export const GroupChat: React.FC = () => {
   const dragDepth = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
-  const followTail = useRef(true);
+  const tail = useRef(new Tail());
 
   const visibleMessages = useMemo(() => messages.filter(isVisible), [messages]);
   const [historyEnd, setHistoryEnd] = useState<string>();
@@ -161,31 +162,33 @@ export const GroupChat: React.FC = () => {
   }
 
   useLayoutEffect(() => {
-    followTail.current = true;
+    tail.current.following = true;
   }, [sessionId]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    followTail.current = !browsing;
-    el.scrollTop = browsing ? 0 : el.scrollHeight;
+    tail.current.following = !browsing;
+    el.scrollTop = 0;
+    if (!browsing) tail.current.toEnd(el, readFirst(el));
   }, [historyEnd, pageKey, browsing, sessionId]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (!browsing && el && followTail.current) el.scrollTop = el.scrollHeight;
+    if (!browsing && el && tail.current.following) tail.current.toEnd(el, readFirst(el));
   }, [browsing, last?.id, lastLen, recoveryCount, threads.length]);
 
   // Content that grows after it is shown (the delivery board loading, a card opening, the window getting
   // shorter) keeps the newest message in view while the reader is at the bottom, so the last line is never
   // left half under the edge.
   const contentRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => (scrollRef.current ? tail.current.listen(scrollRef.current) : undefined), []);
   useEffect(() => {
     const el = scrollRef.current;
     const content = contentRef.current;
     if (!el || !content || typeof ResizeObserver === 'undefined') return;
     const keep = () => {
-      if (!browsing && followTail.current) el.scrollTop = el.scrollHeight;
+      if (!browsing && tail.current.following) tail.current.toEnd(el, readFirst(el));
     };
     const observer = new ResizeObserver(keep);
     observer.observe(content);
@@ -197,7 +200,7 @@ export const GroupChat: React.FC = () => {
     if (!planFocus) return;
     const target = document.getElementById('approval-' + planFocus);
     if (!target) return;
-    followTail.current = false;
+    tail.current.following = false;
     target.scrollIntoView({ block: 'center' });
     target.focus({ preventScroll: true });
     useOfficeStore.setState({ planFocus: null });
@@ -206,14 +209,14 @@ export const GroupChat: React.FC = () => {
   const onSent = () => {
     if (history && browsing) void turnPage('latest');
     setHistoryEnd(undefined);
-    followTail.current = true;
+    tail.current.following = true;
     endRef.current?.scrollIntoView({ block: 'end' });
   };
 
   const scrollTo = (selector: string) => {
     const el = scrollRef.current?.querySelector(selector);
     if (!el) return;
-    followTail.current = false;
+    tail.current.following = false;
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
   };
 
@@ -288,10 +291,7 @@ export const GroupChat: React.FC = () => {
       <div
         ref={scrollRef}
         className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6"
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          followTail.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-        }}
+        onScroll={(e) => tail.current.scrolled(e.currentTarget)}
       >
         <div ref={contentRef} className="w-full max-w-[760px] mx-auto min-h-full flex flex-col pb-3">
           {empty ? (

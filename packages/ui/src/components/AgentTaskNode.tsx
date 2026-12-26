@@ -74,7 +74,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const threadUsedTokens = thread.usedTokens;
   const usageTone = getUsageVisualTone(threadUsedTokens, isRunningActive);
   const usedTokensText = threadUsedTokens === undefined ? '暂无用量' : `${tokenSourceLabel(thread.tokenSource)} ${formatUsedTokensLabel(threadUsedTokens)}`;
-  const waitingForMember = thread.status === 'PENDING' && thread.latestLine.startsWith('等待指定成员');
+  const waitingForMember = thread.status === 'PENDING' && /^(等待指定成员|没有开始，等你确认)/.test(thread.latestLine);
   const progress =
     thread.status === 'DONE' ? 100 : Math.min(100, Math.max(0, Math.round(thread.progress)));
 

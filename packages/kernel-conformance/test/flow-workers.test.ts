@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, describe, it } from 'node:test';
-import { policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type Script } from '../src/flow.js';
+import { approveAsShown, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type Script } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
 
 // Worker threads that need the user: terminal input and abort on a running worker, a worker that
@@ -32,7 +32,7 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     kernel.setScript({ plan: { tasks: [task(id, `src/${id}.ts`)] }, workers: worker });
     const card = await requestPlan(kernel, events, sessionId);
     const planId = card.message.planPayload.planId;
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+    const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id });
     assert.equal(approved.status, 200);
     const running = await events.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sessionId && e.thread.status === 'RUNNING' &&
       e.thread.title === `写入 src/${id}.ts` && e.thread.agentId === WORKER, 60_000);

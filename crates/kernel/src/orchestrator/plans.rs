@@ -17,6 +17,7 @@ use super::claude_stream::partial_plan_markdown;
 use super::complexity::{Assessment, Level};
 use super::graph::{self, GraphOptions};
 use super::intent::{is_exact_plan_approval, is_revision_note};
+use super::lineup::Crew;
 use super::planner::{self, DraftError, PlanInput, Stream, find_agent, total_limit_draft};
 use super::store::{self, MessagePatch};
 use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, plan_gate, routing, scheduled_turn};
@@ -82,6 +83,8 @@ pub struct UserRequest {
     pub target_agent_id: Option<String>,
     pub thinking_mode: Option<String>,
     pub disable_prerequisites: bool,
+    /// What the card showed that "approve it" is about (`shown.rs`).
+    pub shown: Option<String>,
     /// A scheduled task says it for the user: it is planned like `/plan`, so the plan waits for the
     /// user whatever the session's setting becomes meanwhile (`scheduled_turn`).
     pub scheduled: bool,
@@ -384,6 +387,7 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         payload.insert("runId".into(), json!(format!("run_{plan_id}")));
     }
     let plan = Value::Object(payload);
+    let (st, level) = (state.clone(), p.assessment.level);
     let plan_for_dispatch = plan.clone();
     let kind = if awaiting { "PLAN_APPROVAL_CARD" } else { "SUPERVISOR_PLAN" };
     let (sid, sup, sup_name, origin, existing) =
@@ -447,6 +451,9 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
                 for (key, value) in start_facts(tx, &ways)? {
                     record[key] = value;
                 }
+                let tasks = plan["proposedTasks"].as_array().cloned().unwrap_or_default();
+                record["routes"] = Crew::read(&st, tx, &sup, Some(&record["policy"]), Some(level))?.routes(&tasks, &Map::new());
+                record["thinking"] = json!(level.as_str());
                 super::runs::save_run(tx, run_id, &record)?;
                 None
             }
@@ -477,7 +484,13 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
             ..Default::default()
         };
         let tasks = plan_for_dispatch["proposedTasks"].as_array().cloned().unwrap_or_default();
-        return super::dispatch::dispatch(state, &p.session_id, &tasks, &p.original_goal, opts).await;
+        let run_id = opts.run_id.clone();
+        return match super::dispatch::dispatch(state, &p.session_id, &tasks, &p.original_goal, opts).await {
+            Err(why) if why != super::stopping::NOT_STARTED => {
+                Err(super::dispatch::left_unstarted(state, &p.session_id, &run_id, &why).await)
+            }
+            done => done,
+        };
     }
     state
         .orchestrator
