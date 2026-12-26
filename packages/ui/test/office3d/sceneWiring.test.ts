@@ -461,24 +461,31 @@ test('somebody halted keeps their hands still: no typing, and no rolling up of s
   assert.ok(Math.max(...arms('b')) < 1.3 || log().at(-1)!.what === 'pump', 'what comes next is no work');
 });
 
-test('the arm comes down when the cup is taken away, also straight after a sip', async () => {
-  const s = await mountScene();
-  const show = (more: Partial<ScenePerson>, seconds: number) => {
-    const list = [person('a', { spot: board, ...more }), person('b', { spot: board })];
-    return s.show([...people(list), React.createElement(RoutineProps, { key: 'props', people: list })], seconds);
-  };
-  const arm = (id: string) => groupOf(s, id).getObjectByName('arm-right')!.quaternion;
-  // The two breathe in step: they came at the same moment.
-  const apart = () => THREE.MathUtils.radToDeg(arm('a').angleTo(arm('b')));
-  await show({}, 0.5);
-  assert.ok(apart() < 1, `alike to begin with: ${apart()}`);
-  await show({ prop: 'cup' }, 1);
-  assert.ok(apart() > 30, `holds the cup up: ${apart()}`);
-  await show({}, 1);
-  assert.ok(apart() < 1, `put away: ${apart()}`);
-  await show({ prop: 'cup' }, 1);
-  await show({ prop: 'cup', act: 'sip' }, 1);
-  await show({ prop: 'cup' }, 0.2);
-  await show({}, 1);
-  assert.ok(apart() < 1, `after a sip: ${apart()}`);
+test('the arm comes down when the cup is taken away, also in the middle of a sip, whether the clips run or rest', async () => {
+  for (const animate of [true, false]) {
+    const s = await mountScene();
+    const show = (more: Partial<ScenePerson>, seconds: number) => {
+      const list = [person('a', { spot: board, ...more }), person('b', { spot: board })];
+      return s.show([...people(list), React.createElement(RoutineProps, { key: 'props', people: list })], seconds);
+    };
+    const arm = (id: string) => groupOf(s, id).getObjectByName('arm-right')!.quaternion;
+    // The two breathe in step: they came at the same moment.
+    const apart = () => THREE.MathUtils.radToDeg(arm('a').angleTo(arm('b')));
+    await show({}, 0.5);
+    s.runtime.setAnimate(animate);
+    assert.ok(apart() < 1, `alike to begin with: ${apart()}`);
+    await show({ prop: 'cup' }, 1);
+    assert.ok(apart() > 30, `holds the cup up: ${apart()}`);
+    await show({}, 1);
+    assert.ok(apart() < 1, `put away, clips ${animate}: ${apart()}`);
+    for (const before of [{ prop: 'cup' }, { prop: 'cup', act: 'sip' }] as const) for (const seconds of [0.1, 0.3, 1]) {
+      await show({ prop: 'cup' }, 1);
+      await show({ prop: 'cup', act: 'sip' }, 1);
+      await show(before, seconds);
+      await show({}, 1.5);
+      assert.ok(apart() < 1, `clips ${animate}, ${seconds} s after ${JSON.stringify(before)}: ${apart()}`);
+    }
+    await unmount!();
+    unmount = null;
+  }
 });

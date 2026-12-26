@@ -266,6 +266,7 @@ test('office3d perf: the scene with every small thing fails with one drop of swe
   for (const name of meant) {
     const wrong = (small, said) => assert.deepEqual(judged(r => { caseOf(r, name).small = small; }), [`${name}: small things: ${said}, meant to be 6 and 2`]);
     wrong({ drops: 5, folders: 2, drawn: 7 }, '5 drops of sweat and 2 folders, 7 drawn at once');
+    wrong({ drops: 5, folders: 2, drawn: 8 }, '5 drops of sweat and 2 folders, 8 drawn at once');
     wrong({ drops: 6, folders: 1, drawn: 8 }, '6 drops of sweat and 1 folders, 8 drawn at once');
     wrong({ drops: 6, folders: 2, drawn: 6 }, '6 drops of sweat and 2 folders, 6 drawn at once');
     wrong(undefined, 'undefined drops of sweat and undefined folders, undefined drawn at once');
