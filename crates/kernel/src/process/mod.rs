@@ -222,7 +222,20 @@ impl std::fmt::Display for SpawnError {
             SpawnError::Resolve(e) => e.fmt(f),
             SpawnError::Quote(e) => e.fmt(f),
             SpawnError::CommandLineTooLong(t) => write!(f, "命令行太长（{} / 上限 {}）", t.units, t.limit),
-            SpawnError::Start(e) => write!(f, "无法启动进程: {e}"),
+            SpawnError::Start(e) => match self.no_open_files() {
+                Some(reason) => write!(f, "无法启动进程：{reason}"),
+                None => write!(f, "无法启动进程: {e}"),
+            },
+        }
+    }
+}
+
+impl SpawnError {
+    /// The words for the user when it did not start because no file could be opened any more.
+    pub fn no_open_files(&self) -> Option<String> {
+        match self {
+            SpawnError::Start(e) => crate::open_files::reason(&e.to_string()),
+            _ => None,
         }
     }
 }

@@ -188,7 +188,10 @@ pub fn describe(error: &CallError) -> String {
         CallError::Refused(_) => "服务商地址不符合出站规则（仅允许 https 或本机地址）。".into(),
         CallError::Status { status, reason: GiveUp::Auth, .. } => format!("服务商拒绝了密钥（HTTP {status}），请检查 API Key。"),
         CallError::Status { status, .. } => format!("服务商返回 HTTP {status}。"),
-        CallError::Transport { .. } => "无法连接服务商或请求超时。".into(),
+        CallError::Transport { error, .. } => match crate::open_files::reason_now(error) {
+            Some(reason) => format!("无法连接服务商：{reason}"),
+            None => "无法连接服务商或请求超时。".into(),
+        },
         CallError::Malformed => "服务商返回了无法识别的结果。".into(),
     }
 }

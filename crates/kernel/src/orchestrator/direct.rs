@@ -359,6 +359,10 @@ pub(super) async fn run_cli(
     let running = match process::spawn_async(spec).await {
         Ok(running) => running,
         Err(err) => {
+            if let Some(reason) = err.no_open_files() {
+                live.terminal(&format!("\x1b[31m[主控没有启动]\x1b[0m {reason}\r\n"));
+                crate::logging::warn("DIRECT", "打开的文件到了上限，主控没有启动", json!({ "error": err.to_string() }));
+            }
             if let Some(too_long) = classify_spawn_error(err) {
                 let msg = super::receipt::prompt_too_long_message(usage.prompt_chars);
                 live.terminal(&format!("\x1b[33m[任务说明太长]\x1b[0m {msg}，已改为先生成执行方案。\r\n"));
