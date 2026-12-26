@@ -107,10 +107,15 @@ pub struct Spec {
     pub time_limit: Option<Duration>,
     pub grace: Duration,
     pub output: Output,
-    /// Whether this child is an AI CLI whose whole subtree must be contained on Unix (Linux and
-    /// macOS) through the pipe-mode containment shim (design `stage1-process-containment.md` 2.2,
-    /// ruling M2, MSH). Defaults to `false` (git, checks, setup and probes stay on process-group
-    /// containment).
+    /// Whether this child starts through the pipe-mode containment shim on Unix (Linux and macOS;
+    /// design `stage1-process-containment.md` 2.2, ruling M2, MSH). The shim ends the whole subtree
+    /// when this kernel dies, also by `SIGKILL`; without it the child then runs on until it ends by
+    /// itself, and nobody enforces its time limit any more (PK2).
+    ///
+    /// So: `true` for everything that runs somebody else's program for as long as it likes (AI CLIs,
+    /// checks, setup commands, package installs). `false`, the default, only for git, whose single
+    /// commands end by themselves and leave half-written files and locks when they are cut off, and
+    /// for the read-only `--version` probes. `tests/killed_parent.rs` holds every caller to this.
     pub contain_subtree: bool,
 }
 
@@ -201,9 +206,9 @@ pub(crate) enum PipeShimFallback {
 impl PipeShimFallback {
     pub(crate) fn warn_message(self) -> &'static str {
         match self {
-            PipeShimFallback::NoControlServer => "收容垫片控制服务不可用，进程层 AI CLI 改为降级启动（进程组方式）",
-            PipeShimFallback::PrepareFailed => "准备收容垫片失败，进程层 AI CLI 改为降级启动（进程组方式）",
-            PipeShimFallback::AuthFailed => "收容垫片认证失败，进程层 AI CLI 改为降级启动（进程组方式）",
+            PipeShimFallback::NoControlServer => "收容垫片控制服务不可用，子进程改为降级启动（进程组方式），内核被强行结束时它可能继续运行",
+            PipeShimFallback::PrepareFailed => "准备收容垫片失败，子进程改为降级启动（进程组方式），内核被强行结束时它可能继续运行",
+            PipeShimFallback::AuthFailed => "收容垫片认证失败，子进程改为降级启动（进程组方式），内核被强行结束时它可能继续运行",
         }
     }
 }
@@ -788,7 +793,7 @@ fn wait_pipe_shim_auth(
     }
 }
 
-/// Starts a process-layer AI CLI on Unix (Linux and macOS) through the pipe-mode containment shim,
+/// Starts a process-layer child on Unix (Linux and macOS) through the pipe-mode containment shim,
 /// degrading to process-group containment with a warning if the control service is unavailable or
 /// the shim cannot authenticate (design 2.2, ruling M2, MSH).
 #[cfg(unix)]
