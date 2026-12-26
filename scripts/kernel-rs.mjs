@@ -8,7 +8,7 @@
 // they hold every file exactly once; a file missing from FILE_SECONDS still runs, with
 // DEFAULT_FILE_SECONDS as its weight. Within a part the rules above are unchanged.
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -24,35 +24,16 @@ export const PLATFORM_RULES = {
 };
 
 /**
- * What a machine without sudo does not check, by file: tests that skip themselves, and tests that run
- * without their part for sudo. Only AO_TEST_NO_SUDO=1 allows it; a machine that merely lacks
- * AO_TEST_SUDO=1 fails, so that nobody loses these tests unnoticed.
+ * Why this machine cannot run the tests that AO_TEST_SUDO=1 asks for, or undefined when it can. They would
+ * fail one by one without a word about sudo; and no machine may run fewer tests than another.
  */
-export const NEEDS_SUDO = {
-  'flow-containment-posix.test.ts': {
-    skipped: ['P3: sudo descendant cannot be killed, enters unconfirmed, then abandons and quarantines worktree'],
-  },
-  'flow-containment.test.ts': {
-    reduced: ['D1: shutting down during unconfirmed or occupied state exits cleanly without DB errors'],
-  },
-};
-
-/** How many tests of `file` may be skipped where it runs. */
-export function allowedSkips(file, { platform = process.platform, noSudo = false } = {}) {
-  return Number(PLATFORM_RULES[file]?.allowSkippedByPlatform?.[platform] ?? 0)
-    + (noSudo ? NEEDS_SUDO[file]?.skipped?.length ?? 0 : 0);
-}
-
-/** What to say about `files` on a machine without sudo. */
-export function noSudoNotice(files) {
-  const names = kind => files.flatMap(f => (NEEDS_SUDO[f]?.[kind] ?? []).map(name => `${f}: ${name}`));
-  const list = (title, found) => (found.length ? [title, ...found.map(name => '- ' + name)] : []);
-  const skipped = names('skipped');
-  const reduced = names('reduced');
-  return [
-    ...list(`This machine has no sudo. ${skipped.length} isolation test(s) did NOT run:`, skipped),
-    ...list(`This machine has no sudo. ${reduced.length} isolation test(s) ran without the part that needs it:`, reduced),
-  ].join('\n');
+export function sudoProblem({ env = process.env, platform = process.platform, spawn = spawnSync } = {}) {
+  if (platform === 'win32' || env.AO_TEST_SUDO !== '1') return undefined;
+  const result = spawn('sudo', ['-n', 'true'], { encoding: 'utf8', timeout: 10_000 });
+  if (result.status === 0) return undefined;
+  const said = String(result.error?.message ?? result.stderr ?? '').trim() || 'exit ' + result.status;
+  return 'AO_TEST_SUDO=1 asks for the isolation tests that need sudo without a password (P3 and D1), and '
+    + `\`sudo -n true\` does not work for this account: ${said}`;
 }
 
 /** Discovers every conformance test file in `<suiteDir>/test` in deterministic order. */
@@ -329,12 +310,6 @@ async function main() {
     }
   }
 
-  const noSudo = process.env.AO_TEST_NO_SUDO === '1';
-  if (noSudo && process.env.AO_TEST_SUDO === '1') {
-    console.error('AO_TEST_NO_SUDO=1 and AO_TEST_SUDO=1 do not go together');
-    process.exit(1);
-  }
-
   const allFiles = listSuiteFiles(suiteDir);
   if (allFiles.length === 0) {
     console.error('no conformance test files found in ' + path.join(suiteDir, 'test'));
@@ -351,6 +326,12 @@ async function main() {
     selected = parts[shard.index - 1].files;
     console.log(`shard ${shard.index}/${shard.count}: ${selected.length} of ${allFiles.length} files, about ${parts[shard.index - 1].seconds}s on windows-2025`);
     console.log('  ' + (selected.join(' ') || '(none)'));
+  }
+
+  const problem = sudoProblem();
+  if (problem) {
+    console.error(problem);
+    process.exit(1);
   }
 
   if (!skipBuild && !option('--bin')) {
@@ -384,20 +365,13 @@ async function main() {
     const fail = count(output, 'fail') ?? 0;
     const skipped = count(output, 'skipped') ?? 0;
     const platformMismatch = Array.isArray(rule.platforms) && !rule.platforms.includes(process.platform);
-    const allowedSkipped = allowedSkips(file, { noSudo });
+    const allowedSkipped = Number(rule.allowSkippedByPlatform?.[process.platform] ?? 0);
     const full = !result.timedOut && (platformMismatch
       ? result.status === 0 && fail === 0 && pass === 0 && skipped === tests
       : result.status === 0 && fail === 0 && skipped <= allowedSkipped && pass > 0 && pass + skipped === tests);
     return { full, timedOut: result.timedOut, timeoutSeconds, platformMismatch, tests, pass, fail, skipped, status: result.status, output };
   }
 
-  if (noSudo) {
-    const notice = noSudoNotice(selected.filter(f => !only || f === only));
-    if (notice) {
-      console.log(notice);
-      if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, '\n' + notice + '\n\n');
-    }
-  }
   let problems = 0;
   for (const file of selected) {
     if (only && file !== only) continue;

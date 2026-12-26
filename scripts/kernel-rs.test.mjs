@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,16 +11,14 @@ import {
   FILE_TIMEOUT_MULTIPLIER,
   MAX_FILE_TIMEOUT_SECONDS,
   MIN_FILE_TIMEOUT_SECONDS,
-  NEEDS_SUDO,
-  allowedSkips,
   fileTimeoutSeconds,
   listSuiteFiles,
-  noSudoNotice,
   parseShard,
   resolveFileTimeoutMs,
   runCommandWithTimeout,
   shardFiles,
   shardParts,
+  sudoProblem,
 } from './kernel-rs.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -219,47 +217,38 @@ test('runner reports TIMEOUT on a hanging test file, continues to the next passi
   assert.match(res.stdout, /^ok\s+02-pass\.test\.ts \(tests 1, pass 1, fail 0, skipped 0, exit 0\)/m);
 });
 
-test('without sudo exactly the tests that need it may be skipped, and the log and the summary name them', t => {
-  const posix = 'flow-containment-posix.test.ts';
-  // Nothing changes unless the machine says that it has no sudo.
-  assert.deepEqual([allowedSkips(posix, { platform: 'darwin' }), allowedSkips(posix, { platform: 'darwin', noSudo: true })], [0, 1]);
-  assert.deepEqual([false, true].map(noSudo => allowedSkips('flow-containment.test.ts', { platform: 'darwin', noSudo })), [1, 1]);
-  assert.equal(allowedSkips('health.test.ts', { platform: 'darwin', noSudo: true }), 0);
+test('a machine that cannot do sudo without a password fails with the reason, and runs nothing', t => {
+  const asked = [];
+  const problem = (platform, value, result) => sudoProblem({ platform, env: { AO_TEST_SUDO: value }, spawn: (...call) => { asked.push(call.slice(0, 2)); return result; } });
+  const refused = { status: 1, stderr: 'sudo: a password is required\n' };
+  assert.match(problem('darwin', '1', refused), /P3 and D1.*`sudo -n true`.*: sudo: a password is required$/);
+  assert.match(problem('linux', '1', { status: null, error: new Error('spawnSync sudo ENOENT') }), /ENOENT$/);
+  assert.equal(problem('darwin', '1', { status: 0 }), undefined);
+  assert.deepEqual(asked, Array(3).fill(['sudo', ['-n', 'true']]));
+  // Not asked for, or no such tests on this system.
+  assert.deepEqual([problem('darwin', '', refused), problem('win32', '1', refused), asked.length], [undefined, undefined, 3]);
 
-  // The list is every test that looks at AO_TEST_SUDO.
-  const suite = path.join(root, 'packages', 'kernel-conformance', 'test');
-  const found = listed.flatMap(file => {
-    const tests = readFileSync(path.join(suite, file), 'utf8').split(/^(?= {2}it\()/m).filter(s => s.includes('process.env.AO_TEST_SUDO'));
-    return tests.map(s => file + ': ' + /^ {2}it\(\s*'([^']+)'/.exec(s)?.[1]);
-  });
-  const known = Object.entries(NEEDS_SUDO).flatMap(([file, { skipped = [], reduced = [] }]) => [...skipped, ...reduced].map(name => file + ': ' + name));
-  assert.deepEqual(found.sort(), known.sort());
-  assert.match(noSudoNotice(listed), /^This machine has no sudo\. 1 isolation test\(s\) did NOT run:\n- flow-containment-posix\.test\.ts: P3: /);
-  assert.equal(noSudoNotice(['health.test.ts']), '');
-
-  // The command, on a file with the name of the real one that skips one test.
+  if (process.platform === 'win32') return;
   const dir = mkdtempSync(path.join(os.tmpdir(), 'af-kernel-rs-sudo-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(path.join(dir, 'test'));
-  const file = 'flow-containment.test.ts';
+  mkdirSync(path.join(dir, 'bin'));
   writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
-  writeFileSync(path.join(dir, 'test', file), "import test from 'node:test';\ntest('runs', () => {});\n");
-  const run = extra => {
-    const summary = path.join(dir, 'summary.md');
-    writeFileSync(summary, '');
-    const env = { ...process.env, GITHUB_STEP_SUMMARY: summary, AO_TEST_SUDO: '', AO_TEST_NO_SUDO: '', ...extra };
+  writeFileSync(path.join(dir, 'test', '01-pass.test.ts'), "import test from 'node:test';\ntest('runs', () => {});\n");
+  const run = code => {
+    writeFileSync(path.join(dir, 'bin', 'sudo'), `#!/bin/sh\necho no password for you >&2\nexit ${code}\n`);
+    chmodSync(path.join(dir, 'bin', 'sudo'), 0o755);
+    const env = { ...process.env, AO_TEST_SUDO: '1', PATH: path.join(dir, 'bin') + path.delimiter + process.env.PATH };
     delete env.NODE_TEST_CONTEXT;
-    const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'kernel-rs.mjs'), '--skip-build', '--bin', process.execPath, '--suite-dir', dir],
-      { encoding: 'utf8', env, timeout: 30_000, windowsHide: true });
-    return { status: r.status, output: r.stdout + r.stderr, summary: readFileSync(summary, 'utf8') };
+    return spawnSync(process.execPath, [path.join(root, 'scripts', 'kernel-rs.mjs'), '--skip-build', '--bin', process.execPath, '--suite-dir', dir],
+      { encoding: 'utf8', env, timeout: 30_000 });
   };
-  const told = run({ AO_TEST_NO_SUDO: '1' });
-  assert.equal(told.status, 0, told.output);
-  for (const text of [told.output, told.summary]) assert.match(text, /has no sudo\. 1 isolation test\(s\) ran without the part that needs it:\n- flow-containment\.test\.ts: D1: /);
-  const quiet = run({ AO_TEST_SUDO: '1' });
-  assert.deepEqual([quiet.status, quiet.summary], [0, ''], quiet.output);
-  assert.doesNotMatch(quiet.output, /sudo/);
-  assert.equal(run({ AO_TEST_SUDO: '1', AO_TEST_NO_SUDO: '1' }).status, 1);
+  const bad = run(1);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /no password for you/);
+  assert.doesNotMatch(bad.stdout, /01-pass/);
+  const good = run(0);
+  assert.equal(good.status, 0, good.stdout + good.stderr);
 });
 
 test('a per-file timeout applies to that file only; --timeout-ms to every file; otherwise the computed ceiling', () => {

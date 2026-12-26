@@ -824,8 +824,8 @@ jobs:
           OUTCOME: ${{ steps.kernel-contain.outcome }}
         run: *phase-result
 
-      # AO_TEST_SUDO is set as in the job rust-kernel-conformance, for this phase only, and not on our own Mac:
-      # its account has no sudo. AO_TEST_NO_SUDO then lets the suite skip what needs it, and makes it say so.
+      # AO_TEST_SUDO is set as in the job rust-kernel-conformance, for this phase only, and on every machine: one
+      # without passwordless sudo fails here (scripts/kernel-rs.mjs says why) and does not run fewer tests.
       - name: '[3/4 rust-kernel-conformance] Start from an empty workspace'
         id: conformance-start
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -892,29 +892,28 @@ jobs:
         if: ${{ !cancelled() && steps.conformance-suite-time.outcome == 'success' }}
         timeout-minutes: ${{ fromJSON(steps.conformance-suite-time.outputs.minutes || '1') }}
         env:
-          AO_TEST_SUDO: ${{ runner.environment == 'github-hosted' && '1' || '' }}
-          AO_TEST_NO_SUDO: ${{ runner.environment != 'github-hosted' && '1' || '' }}
+          AO_TEST_SUDO: '1'
         run: pnpm test:kernel-rs --shard 1/1
       - name: '[3/4 rust-kernel-conformance] Desktop launcher smoke test with the real Rust kernel'
         id: conformance-launcher
         if: ${{ !cancelled() && steps.conformance-suite.outcome == 'success' }}
         timeout-minutes: 2
         env:
-          AO_TEST_SUDO: ${{ runner.environment == 'github-hosted' && '1' || '' }}
+          AO_TEST_SUDO: '1'
         run: node --experimental-strip-types --test packages/desktop/test/kernel-launch.rust-smoke.mjs
       - name: '[3/4 rust-kernel-conformance] Upgrade rehearsal with the real Rust kernel'
         id: conformance-rehearsal
         if: ${{ !cancelled() && steps.conformance-launcher.outcome == 'success' }}
         timeout-minutes: 2
         env:
-          AO_TEST_SUDO: ${{ runner.environment == 'github-hosted' && '1' || '' }}
+          AO_TEST_SUDO: '1'
         run: node --experimental-strip-types --test packages/desktop/test/package-mac.test.mjs
       - name: '[3/4 rust-kernel-conformance] Isolated macOS disk image with the real Rust kernel'
         id: conformance-image
         if: ${{ !cancelled() && steps.conformance-rehearsal.outcome == 'success' }}
         timeout-minutes: 3
         env:
-          AO_TEST_SUDO: ${{ runner.environment == 'github-hosted' && '1' || '' }}
+          AO_TEST_SUDO: '1'
         run: pnpm --filter @agent-office/desktop test:mac-image
       - name: '[3/4 rust-kernel-conformance] Result'
         if: ${{ !cancelled() }}

@@ -147,7 +147,7 @@ test('no other job and no other workflow can ask for our own Mac', () => {
   assert.ok(checked >= 13, `only ${checked} jobs were looked at`);
 });
 
-test('our own Mac has no sudo and other work, and the log does not name it', () => {
+test('our own Mac has other work, and the log does not name it', () => {
   assert.deepEqual(ownMac.map(s => [s.id, s.if]), ['own-before', 'own-build', 'own-node'].map(id => [id, "${{ runner.environment != 'github-hosted' }}"]));
   const [before] = ownMac;
   assert.deepEqual([all[1], all[2].id], [before, 'checkout']);
@@ -155,9 +155,16 @@ test('our own Mac has no sudo and other work, and the log does not name it', () 
   assert.match(before.run, /^\|\n(#.*\n)*echo "::add-mask::\$HOME"\n/);
   assert.equal(workflow.match(/CARGO_BUILD_JOBS=/g).length, 1);
   for (const s of all) assert.doesNotMatch(s.run ?? '', /\bsudo\b|\bwhoami\b|\bhostname\b|\bprintenv\b|\bscutil\b|^ *(env|set|id)$/m, s.name);
-  const suite = all.find(s => s.id === 'conformance-suite');
-  assert.match(suite.env, /^AO_TEST_SUDO: \$\{\{ runner\.environment == 'github-hosted' && '1' \|\| '' \}\}$/m);
-  assert.match(suite.env, /^AO_TEST_NO_SUDO: \$\{\{ runner\.environment != 'github-hosted' && '1' \|\| '' \}\}$/m);
+});
+
+test('every Mac runs the same tests', () => {
+  // Which machine it is decides about the caches, Node and what is kept, and never about a test or its environment.
+  const mentions = s => /runner\.environment|RUNNER_ENVIRONMENT|inputs\.macos/.test(Object.values(s).join('\n'));
+  const names = all.filter(s => mentions(s) && !ownMac.includes(s) && !/^actions\/cache\//.test(s.uses ?? '')).map(s => s.name);
+  assert.deepEqual(names, ['[setup] Node', ...[2, 3, 4].map(n => phase(n)[0].name), '[4/4 desktop-package] Upload sanitized desktop smoke logs on failure']);
+  const env = all.filter(s => s.env?.includes('AO_TEST')).map(s => [s.id, s.env.trim()]);
+  assert.deepEqual(env, ['suite', 'launcher', 'rehearsal', 'image'].map(id => ['conformance-' + id, "AO_TEST_SUDO: '1'"]));
+  assert.doesNotMatch(jobs.get('macos').split(/^ {4}steps:\n/m)[0], /AO_/);
 });
 
 test('our own Mac exchanges little with GitHub', () => {
@@ -289,7 +296,7 @@ test('no other job looks at the branch or the event, and what the job macos does
   // The whole job, byte for byte, without its condition and the comment above it. Its result is the
   // acceptance record for macOS: change this value only with a deliberate change of the job.
   const text = jobs.get('macos').replace(/^(?: {4}#.*\n)+ {4}if: .+\n/m, '').replace(/\n+(?: {2}#.*\n)*\n*$/, '\n');
-  assert.equal(createHash('sha256').update(text).digest('hex'), '9cd4dabea0bc3942853635fe49d18df200042ea6bb56dcff9072f41736ea2ea6');
+  assert.equal(createHash('sha256').update(text).digest('hex'), '09ce291a6f7316d3232ba7a128f53813a81a67cd87b3fb72f2687f1f5790ad90');
 });
 
 test('each phase runs every step that the job of its name has for macOS, in the same order', () => {
@@ -322,7 +329,7 @@ test('each phase runs every step that the job of its name has for macOS, in the 
   // Every step belongs to a phase or to that setup, or is for our own Mac.
   assert.equal(all.length, ownMac.length + setup.length + [1, 2, 3, 4].reduce((n, i) => n + phase(i).length, 0));
   // An environment of its own exists only in the conformance job.
-  for (const s of all) assert.equal(/AO_TEST_SUDO: \$\{\{ runner\.environment == 'github-hosted' && '1' \|\| '' \}\}/.test(s.env ?? ''), s.name.startsWith('[3/4') && /\bnode\b|test/.test(s.run) && !!s.id && !/-(start|time|install)$/.test(s.id), s.name);
+  for (const s of all) assert.equal(/AO_TEST_SUDO: '1'/.test(s.env ?? ''), s.name.startsWith('[3/4') && /\bnode\b|test/.test(s.run) && !!s.id && !/-(start|time|install)$/.test(s.id), s.name);
 });
 
 test('a phase needs only its own steps, and always gives its result', () => {
