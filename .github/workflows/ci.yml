@@ -137,6 +137,8 @@ jobs:
             shard: local-states
           - os: windows-2025
             shard: local-runs
+          - os: windows-2025
+            shard: core-runs
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -486,9 +488,9 @@ jobs:
     # (A pull request from a fork brings its own copy of this file. What stops that one is the approval of
     # workflow runs in the settings of the repository; see docs/CI-GATES.md.)
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos == 'self-hosted' && fromJSON('["self-hosted", "macOS", "ARM64", "af-ci"]') || github.event_name == 'workflow_dispatch' && inputs.macos == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
-    # 40 + 5 * 30 + 45 + 30: the limits of the four jobs. rust-kernel counts once for each shard of the kernel
+    # 40 + 6 * 30 + 45 + 30: the limits of the four jobs. rust-kernel counts once for each shard of the kernel
     # tests, as on Windows, where each shard is a job with 30 minutes.
-    timeout-minutes: 265
+    timeout-minutes: 295
     env:
       GIT_AUTHOR_NAME: AgentFlagship CI
       GIT_AUTHOR_EMAIL: ci@example.invalid
@@ -899,6 +901,18 @@ jobs:
         timeout-minutes: ${{ fromJSON(steps.kernel-test-local-runs-time.outputs.minutes || '1') }}
         run: node scripts/kernel-unit.mjs --shard local-runs
       - name: '[2/4 rust-kernel] Time left'
+        id: kernel-test-core-runs-time
+        if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          RESERVE: 6
+        run: *shard-minutes
+      - name: '[2/4 rust-kernel] Kernel tests (core-runs)'
+        id: kernel-test-core-runs
+        if: ${{ !cancelled() && steps.kernel-test-core-runs-time.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(steps.kernel-test-core-runs-time.outputs.minutes || '1') }}
+        run: node scripts/kernel-unit.mjs --shard core-runs
+      - name: '[2/4 rust-kernel] Time left'
         id: kernel-test-core-time
         if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
         timeout-minutes: 1
@@ -932,7 +946,7 @@ jobs:
         timeout-minutes: 1
         env:
           PHASE: 2/4 rust-kernel
-          OUTCOME: ${{ steps.kernel-test-local.outcome == 'success' && steps.kernel-test-local-crash.outcome == 'success' && steps.kernel-test-local-states.outcome == 'success' && steps.kernel-test-local-runs.outcome == 'success' && steps.kernel-test-core.outcome == 'success' && steps.kernel-contain.outcome || 'failure' }}
+          OUTCOME: ${{ steps.kernel-test-local.outcome == 'success' && steps.kernel-test-local-crash.outcome == 'success' && steps.kernel-test-local-states.outcome == 'success' && steps.kernel-test-local-runs.outcome == 'success' && steps.kernel-test-core-runs.outcome == 'success' && steps.kernel-test-core.outcome == 'success' && steps.kernel-contain.outcome || 'failure' }}
         run: *phase-result
 
       # AO_TEST_SUDO is set as in the job rust-kernel-conformance, for this phase only, and on every machine: one

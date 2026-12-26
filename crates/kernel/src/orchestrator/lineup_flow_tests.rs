@@ -66,6 +66,12 @@ struct World {
     talk: bool,
     /// Nothing changes and nobody else is at work, so it has to be the first place of the list.
     first: bool,
+    /// Until all of these came up nothing changes by itself: a round made for them comes to them for certain.
+    until: &'static [&'static str],
+    /// Whether the user names a member on the card, where that is not left to the dice.
+    names: Option<bool>,
+    /// The model the user sets between the next card, or the next offer, and the click.
+    between: Option<(&'static str, &'static str)>,
 }
 
 impl World {
@@ -103,6 +109,9 @@ impl World {
             offered: OFFERED.to_vec(),
             talk: false,
             first: false,
+            until: &[],
+            names: None,
+            between: None,
         };
         world.show_up();
         for member in SERVICES {
@@ -169,6 +178,9 @@ impl World {
 
     /// Something the user or the world changes: a model, a member who comes or goes, usage.
     async fn change(&mut self, dice: &mut Dice) {
+        if self.until.iter().any(|what| !self.seen.contains_key(what)) {
+            return;
+        }
         let member = dice.one(&MEMBERS);
         match dice.below(6) {
             5 => {
@@ -350,7 +362,8 @@ impl World {
     /// `false`: the card says that nobody can do one of the tasks, and there is nothing to say yes to.
     async fn approve(&mut self, round: usize, dice: &mut Dice, mut between: usize) -> bool {
         let mut request = json!({"planId": format!("p{round}"), "messageId": format!("m{round}"), "revisionCount": 0});
-        if dice.below(3) == 0 {
+        let named = dice.below(3) == 0;
+        if self.names.unwrap_or(named) {
             let mut edited = self.tasks(round).await;
             let whom: &[&str] = if self.talk { &["opencode", "api_one", "api_two"] } else { &["opencode", "codebuddy", "gemini"] };
             edited[0]["agentId"] = json!(dice.one(whom));
@@ -365,6 +378,9 @@ impl World {
                 self.change(dice).await;
             }
             between = 0;
+            if let Some((member, model)) = self.between.take() {
+                self.model(member, Some(model)).await;
+            }
             request["shown"] = card["digest"].clone();
             let now = shown::plan_card(&self.state, &sid, &plan, Some(&mid), &request).await.unwrap();
             for (task, list) in card["routes"].as_object().unwrap() {
@@ -456,6 +472,9 @@ impl World {
         } else {
             return None;
         }
+        if let Some((member, model)) = self.between.take() {
+            self.model(member, Some(model)).await;
+        }
         if dice.below(3) == 0 {
             self.change(dice).await;
         }
@@ -470,6 +489,82 @@ impl World {
                 Some(false)
             }
         }
+    }
+
+    /// A member named in a message, until it is done; what comes in between is left to the dice.
+    async fn named_in_message(&mut self, round: usize, member: &str, level: Level, dice: &mut Dice) {
+        self.mention(member, level).await;
+        for _ in 0..if self.first { 0 } else { dice.below(2) } {
+            self.change(dice).await;
+        }
+        let began = Instant::now();
+        while self.registry().all().iter().any(|(_, c)| !c.feedback.load(Ordering::SeqCst)) {
+            assert!(began.elapsed() < LIMIT, "round {round}: the named member does not end");
+            self.judge();
+            let sid = self.f.session_id.clone();
+            let threads = self.state.db.call(move |conn| repo::list_threads(conn, &sid)).await.unwrap();
+            if threads.iter().any(|t| t["status"] == "PENDING" && t["latestLine"].as_str().unwrap().starts_with("等待指定成员")) {
+                self.over().await;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        self.judge();
+        self.note("mention");
+    }
+
+    /// Round `round`, made so that it comes to each of `kinds` for certain, however fast the machine is: the test
+    /// holds the members until everything is in place, and only then lets go. After that the dice go on with it.
+    async fn round_for(&mut self, kinds: &'static [&'static str], round: usize, dice: &mut Dice) {
+        self.over().await;
+        let began = Instant::now();
+        while MEMBERS.iter().chain(&SERVICES).any(|m| self.registry().busy(m)) {
+            assert!(began.elapsed() < LIMIT, "somebody is still at work after a stop");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        self.judge();
+        self.seen.clear();
+        (self.until, self.names, self.talk) =
+            (kinds, Some(kinds.contains(&"named")), kinds.contains(&"mention") || kinds.contains(&"service"));
+        // Codex alone can do the tasks, or everybody is there.
+        let alone = kinds.contains(&"waits") || kinds.contains(&"resume");
+        self.away = if alone { MEMBERS.into_iter().filter(|m| *m != "codex").collect() } else { vec![] };
+        self.show_up();
+        self.model("codex", Some("gpt-5-mini")).await;
+        for member in SERVICES {
+            self.service_model(member, "gpt-4o-mini").await;
+        }
+        let by_cost = !kinds.contains(&"thinking level");
+        self.policy(
+            json!({"workerCliOnly": !self.talk, "enabled": by_cost, "preferFreeForWorkers": false, "fallbackToCheapForWorkers": true,
+            "manualFallback": null, "maxTokensPerModel": 0}),
+        )
+        .await;
+        if self.talk {
+            self.first = kinds.contains(&"kept at a high level");
+            self.named_in_message(round, "api_one", Level::High, dice).await;
+            self.first = false;
+            return;
+        }
+        self.card(round).await;
+        self.script(round, 0, "PASS");
+        if kinds.contains(&"refused") {
+            // The model of somebody on the list, between the card and the click.
+            self.between = Some(("codex", "gpt-5-pro"));
+        }
+        let busy = self.registry().try_acquire("/elsewhere", "codex", 9, None).unwrap();
+        assert!(self.approve(round, dice, 0).await);
+        self.settled().await;
+        if kinds.contains(&"waits") {
+            // The model they agreed to is gone, and there is another one; a third one by the time of the click.
+            self.model("codex", Some("gpt-5-pro")).await;
+            self.between = Some(("codex", "o3"));
+        }
+        if kinds.contains(&"restart") {
+            self.restart().await;
+        }
+        drop(busy);
+        super::dispatch::schedule(&self.state);
+        self.follow(round, dice, kinds.contains(&"restart")).await;
     }
 
     async fn stop(&self) {
@@ -588,24 +683,8 @@ async fn whatever_changes_only_whom_the_user_agreed_to_is_started() {
             // A member named in a message, before the card.
             let member = if set { "api_one" } else { dice.one(&["api_one", "api_two", "codex"]) };
             w.first = kept;
-            w.mention(member, level.unwrap_or(Level::High)).await;
-            for _ in 0..if kept { 0 } else { dice.below(2) } {
-                w.change(&mut dice).await;
-            }
-            let began = Instant::now();
-            while w.registry().all().iter().any(|(_, c)| !c.feedback.load(Ordering::SeqCst)) {
-                assert!(began.elapsed() < LIMIT, "round {round}: the named member does not end");
-                w.judge();
-                let sid = w.f.session_id.clone();
-                let threads = w.state.db.call(move |conn| repo::list_threads(conn, &sid)).await.unwrap();
-                if threads.iter().any(|t| t["status"] == "PENDING" && t["latestLine"].as_str().unwrap().starts_with("等待指定成员")) {
-                    w.over().await;
-                }
-                tokio::time::sleep(Duration::from_millis(30)).await;
-            }
-            w.judge();
+            w.named_in_message(round, member, level.unwrap_or(Level::High), &mut dice).await;
             w.first = false;
-            w.note("mention");
         }
         w.card_at(round, level).await;
         // A crash, a rework and a restart come up in turn; everything else is left to the dice.
@@ -616,12 +695,29 @@ async fn whatever_changes_only_whom_the_user_agreed_to_is_started() {
         }
         w.follow(round, &mut dice, round % 5 == 2).await;
     }
-    println!("{} starts judged, {:?}", w.judged + w.asked, w.seen);
+    println!("the dice alone: {} starts judged, {:?}", w.judged + w.asked, w.seen);
     if asked.is_none() {
+        assert!(w.judged >= 8, "{} starts", w.judged);
+        // What the dice come to depends on how fast the machine is. So it does not count below: each kind has a round
+        // made for it, in which the same is judged, and counts only where it came up in that one.
+        let made: [&[&str]; 5] = [
+            &["named", "refused"],
+            &["waits", "reassign"],
+            &["resume", "restart"],
+            &["mention", "thinking level"],
+            &["kept at a high level", "service"],
+        ];
+        let mut came = HashMap::new();
+        for (n, kinds) in made.into_iter().enumerate() {
+            w.round_for(kinds, 101 + n, &mut dice).await;
+            println!("made for {kinds:?}: {} starts judged, {:?}", w.judged + w.asked, w.seen);
+            came.extend(w.seen.drain().filter(|(kind, _)| kinds.contains(kind)));
+        }
+        w.seen = came;
+        println!("{} starts judged, {:?}", w.judged + w.asked, w.seen);
         for what in kinds {
             assert!(w.seen.contains_key(what), "no round came to “{what}”: {:?}", w.seen);
         }
-        assert!(w.judged >= 8, "{} starts", w.judged);
     }
     w.f.shutdown_current().await;
 }
