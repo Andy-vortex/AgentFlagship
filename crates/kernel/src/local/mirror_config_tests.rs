@@ -108,7 +108,8 @@ async fn an_import_starts_seven_git_processes() {
     assert_eq!(STARTED.take(), ["init", "config", "add", "commit", "status", "ls-files", "rev-parse"]);
 }
 
-// Written at once, the config reads the same, entry by entry, as when git wrote each setting.
+// Written at once, the config reads the same, entry by entry, as when git wrote each setting. What we write reads as
+// it was given in any case; git 2.39.5 itself loses a return at the end, and is then nothing to compare with.
 #[tokio::test]
 async fn settings_written_at_once_read_as_if_git_had_written_each() {
     let (user, data) = (util::test_dir("lm1-same-user"), util::test_dir("lm1-same-data"));
@@ -129,15 +130,23 @@ async fn settings_written_at_once_read_as_if_git_had_written_each() {
         "/[core]/a = b/$HOME/%(prefix)/~",
     ];
     let old = one_by_one(&area).await;
+    let mut compared = 0;
     for (i, hooks) in places.into_iter().enumerate() {
         let before = as_git_writes(&old, hooks).await;
         let repo = fresh(&area, &format!("new{i}")).await;
         record_settings(&area, &repo, &settings(hooks)).await.unwrap_or_else(|e| panic!("{hooks:?}: {e}"));
         let after = listed(&repo);
+        let given = format!("core.hookspath\n{hooks}").into_bytes();
+        assert!(after.contains(&given), "{hooks:?}: {}", readable(&after));
+        if !before.contains(&given) {
+            println!("not compared, this git does not keep it itself: {hooks:?}");
+            continue;
+        }
+        compared += 1;
         assert_eq!(readable(&after), readable(&before), "{hooks:?}");
         assert_eq!(after, before, "{hooks:?}");
-        assert!(after.contains(&format!("core.hookspath\n{hooks}").into_bytes()), "{hooks:?}");
     }
+    assert!(compared > 0, "this git kept none of them");
 }
 
 // The same for whole imports into data folders with such names.
