@@ -448,17 +448,16 @@ test('somebody halted keeps their hands still: no typing, and no rolling up of s
   log();
   await s.show(people([person('a', { halted: true, spot: board }), person('b', { spot: board })]));
   const arms = (id: string) => ['arm-left', 'arm-right'].map(n => groupOf(s, id).getObjectByName(n)!.scale.x);
-  assert.equal(playGesture('a', { gesture: 'sleeves', at: 'user' }), false);
+  playGesture('a', { gesture: 'sleeves', at: 'user' });
   assert.equal(playGesture('b', { gesture: 'sleeves', at: 'user' }), true);
   let [mine, other] = [1, 1];
   await s.run(1.5, () => { mine = Math.max(mine, ...arms('a')); other = Math.max(other, ...arms('b')); });
   assert.ok(mine < 1.001 && other > 1.1, `${mine} ${other}`);
   assert.deepEqual(log().filter(l => l.what === 'sleeves').map(l => l.id), ['b']);
   // Halted in the middle of it.
-  playGesture('b', { gesture: 'pump' });
   await s.show(people([person('a', { halted: true, spot: board }), person('b', { halted: true, spot: board })]));
-  await s.run(0.3);
-  assert.ok(Math.max(...arms('b')) < 1.3 || log().at(-1)!.what === 'pump', 'what comes next is no work');
+  await s.run(0.4);
+  assert.ok(Math.max(...arms('b')) < 1.001, `lets go: ${arms('b')}`);
 });
 
 test('the arm comes down when the cup is taken away, also in the middle of a sip, whether the clips run or rest', async () => {

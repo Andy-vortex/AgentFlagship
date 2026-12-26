@@ -333,8 +333,21 @@ test('a task that does not go on (paused, or gone wrong): nobody rolls their sle
   const usual = { carrying: false, headphones: false };
   const s = stage('gemini', board);
   s.body.want({ ...usual, stopped: true }, false);
-  assert.equal(s.body.take({ gesture: 'sleeves', at: 'user' }), false, 'not while it is halted');
-  assert.equal(s.body.take({ gesture: 'wave', at: 'user' }), true, 'a wave is no work');
+  s.body.take({ gesture: 'sleeves', at: 'user' });
+  for (let i = 0; i < 90; i++) assert.equal(s.frame(1 / 60), false, 'not while it is halted');
+  s.body.want(usual, false);
+  assert.equal(s.frame(1 / 60), false, 'nor later: that was then');
+  s.body.want({ ...usual, stopped: true }, false);
+  s.body.take({ gesture: 'wave', at: 'user' });
+  assert.equal(s.frame(1 / 60), true, 'a wave is no work');
+  // Once more after it went wrong: the gesture may be told a frame before the news that the task goes on.
+  const again = stage('gemini', board);
+  again.body.want({ ...usual, stopped: true }, false);
+  for (let i = 0; i < 300; i++) again.frame(1 / 60);
+  again.body.take({ gesture: 'sleeves', at: 'user' });
+  assert.equal(again.frame(0.5), false);
+  again.body.want(usual, false);
+  assert.equal(again.frame(1 / 60), true, 'rolls them up now');
   const t = stage('gemini', board);
   t.body.want(usual, false);
   assert.equal(t.body.take({ gesture: 'sleeves', at: 'user' }), true);

@@ -86,14 +86,14 @@ export class PersonBody {
   /** What lasts. `handFull`: something is held in the right hand, so a folder goes into the left one. */
   want(next: Wanted, handFull: boolean): void {
     if (next.carrying && !this.wanted.carrying) this.folderHand = handFull ? 'left' : 'right';
+    if (next.stopped && !this.wanted.stopped) this.queue.drop('sleeves');
     this.wanted = next;
-    if (next.stopped) this.queue.drop('sleeves');
     this.runtime.setMoving(this.key, true);
   }
 
   /** A gesture to play; false with reduced motion or when too much is waiting. */
   take(cue: Cue): boolean {
-    if (this.runtime.reducedMotion || (this.wanted.stopped && cue.gesture === 'sleeves') || !this.queue.add(cue)) return false;
+    if (this.runtime.reducedMotion || !this.queue.add(cue)) return false;
     this.runtime.setMoving(this.key, true, gentle(cue.gesture));
     return true;
   }
@@ -135,7 +135,7 @@ export class PersonBody {
     if (walking && !still) this.greet(s, dt);
 
     const last = this.queue.current;
-    const now = still ? null : this.queue.step(dt, walking, f.emoting);
+    const now = still ? null : this.queue.step(dt, walking, f.emoting, this.wanted.stopped ? 'sleeves' : undefined);
     if (now && now !== last) {
       noteGesture(this.id, now.cue.gesture);
       this.stood = target.pose === 'stand' && !walking;

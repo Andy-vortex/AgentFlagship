@@ -350,6 +350,8 @@ export function onGesture(memberId: string, listener: CueListener): () => void {
 export const QUEUE_MAX = 3;
 /** A gesture that could not start for this long is about something long gone. */
 export const STALE_SECONDS = 15;
+/** What cannot be done now is forgotten this soon: long enough for the news that it can be to come through. */
+export const NOT_NOW_SECONDS = 1;
 /** Somebody who has to go, or whose gesture is not true any more, lets the arms sink in this time: never from one picture to the next. */
 export const LEAVE_SECONDS = 0.25;
 
@@ -385,8 +387,11 @@ export class GestureQueue {
     return this.current !== null || this.waiting.length > 0;
   }
 
-  /** `walking`: only gestures of the head start. `blocked`: a clip gesture is playing, nothing starts. */
-  step(dt: number, walking: boolean, blocked: boolean): Playing | null {
+  /**
+   * `walking`: only gestures of the head start. `blocked`: a clip gesture is playing, nothing starts. `never`: does not
+   * start now, and is forgotten if that lasts (NOT_NOW_SECONDS).
+   */
+  step(dt: number, walking: boolean, blocked: boolean, never?: Gesture): Playing | null {
     if (this.current) {
       this.current.seconds += dt;
       if (walking && !headOnly(this.current.cue.gesture)) this.leaving = true;
@@ -396,10 +401,10 @@ export class GestureQueue {
     for (let i = this.waiting.length - 1; i >= 0; i--) {
       const w = this.waiting[i];
       w.waited += dt;
-      if (w.waited > STALE_SECONDS + (w.delay ?? 0)) this.waiting.splice(i, 1);
+      if (w.waited > (w.gesture === never ? NOT_NOW_SECONDS : STALE_SECONDS) + (w.delay ?? 0)) this.waiting.splice(i, 1);
     }
     if (!this.current && !blocked) {
-      const next = this.waiting.findIndex(w => w.waited >= (w.delay ?? 0) && (!walking || headOnly(w.gesture)));
+      const next = this.waiting.findIndex(w => w.gesture !== never && w.waited >= (w.delay ?? 0) && (!walking || headOnly(w.gesture)));
       if (next >= 0) {
         this.current = { cue: this.waiting.splice(next, 1)[0], seconds: 0, weight: 1 };
         this.leaving = false;
