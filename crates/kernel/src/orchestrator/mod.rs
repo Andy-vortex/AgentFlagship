@@ -55,6 +55,7 @@ pub mod scheduled_turn;
 pub mod shown;
 pub mod skill_use;
 pub mod stages;
+pub(crate) mod still_allowed;
 pub mod stopping;
 pub mod store;
 pub mod take_back;
@@ -68,6 +69,8 @@ pub mod wrap_up;
 
 #[cfg(test)]
 mod abort_tests;
+#[cfg(test)]
+mod ask_again_tests;
 #[cfg(test)]
 mod git_held_tests;
 #[cfg(test)]

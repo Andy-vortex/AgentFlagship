@@ -134,6 +134,16 @@ pub fn read_policy(conn: &Connection) -> ApiResult<Value> {
     })
 }
 
+/// [`read_policy`], but a stored policy that is damaged is an error: with nothing granted in its place, a
+/// grant would pass for one the user took back.
+pub fn read_policy_whole(conn: &Connection) -> ApiResult<Value> {
+    let raw: Option<String> = conn.query_row("SELECT value_json FROM app_settings WHERE key = ?", [POLICY_KEY], |r| r.get(0)).optional()?;
+    if raw.is_some_and(|raw| !serde_json::from_str::<Value>(&raw).is_ok_and(|v| v.is_object())) {
+        return Err(ApiError::conflict("保存的调度策略和授权读不出来", None));
+    }
+    read_policy(conn)
+}
+
 /// `saveModelRoutingPolicy`.
 pub fn save_policy(conn: &Connection, patch: &Value) -> ApiResult<Value> {
     let current = read_policy(conn)?;

@@ -5,6 +5,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use tokio::sync::MutexGuard;
+
 use super::{
     Answers, Base, GitError, NoAnswer, Place, R, RunIntegration, State, act_within, anew, assert_ancestor, assert_commits, fail, realpath,
     target_head,
@@ -199,7 +201,21 @@ impl Merge {
     }
 }
 
+/// The turn to change a candidate: `stage`, `close` and a merge of it wait while it is held.
+pub struct Steps<'a> {
+    state: MutexGuard<'a, State>,
+    /// Somebody else had it first.
+    pub waited: bool,
+}
+
 impl RunIntegration {
+    pub async fn steps(&self) -> Steps<'_> {
+        match self.state.try_lock() {
+            Ok(state) => Steps { state, waited: false },
+            Err(_) => Steps { state: self.state.lock().await, waited: true },
+        }
+    }
+
     /// The files the merge will add to the project's folder.
     async fn may_merge(&self, state: &State, expected: &str) -> R<Vec<PathBuf>> {
         self.assert_candidate(state).await?;
@@ -234,14 +250,19 @@ impl RunIntegration {
 
     /// Fast-forwards the original branch to the verified candidate and looks at what came of it.
     pub async fn merge(&self, expected: &str) -> Merge {
-        let state = self.state.lock().await;
+        self.merge_in(&self.steps().await, expected).await
+    }
+
+    /// [`RunIntegration::merge`] for whoever has something to ask between the wait for the turn and the merge.
+    pub async fn merge_in(&self, steps: &Steps<'_>, expected: &str) -> Merge {
+        let state = &steps.state;
         let why = |e: &GitError| format!("{e} ({})", self.candidate_branch);
         if expected != state.integrated {
             return Merge::Refused { why: why(&GitError::Failed("要合入的提交不是验收过的那一个".into())), looked: false };
         }
         let ws = &self.workspace;
         let held = async |tip: &str| Held::look(&anew(), ws, &self.original_head, expected, tip).await;
-        let added = match self.may_merge(&state, expected).await {
+        let added = match self.may_merge(state, expected).await {
             Ok(added) => added,
             Err(e) => {
                 return match self.stands(expected).await {

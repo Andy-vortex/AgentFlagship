@@ -9,16 +9,19 @@ use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use super::super::ask_again_tests::{HANG_GUARD, in_line};
 use super::super::git_run::RunIntegration;
 use super::super::local_run_tests::files;
 use super::super::managed::{Run, TaskState};
+use super::super::still_allowed::Leave;
+use super::super::stopping::Phase;
 use super::super::{exit_confirm, finish, runs, store};
-use super::{Outcome, org_refusal, review_candidate};
+use super::{Outcome, merge, org_refusal, review_candidate};
 use crate::consent::{self, Command, CommandSet};
 use crate::local::mirror::{self, Area};
 use crate::local::registry::{self, Consent, Status};
 use crate::local::scan::{Native, ScanOptions};
-use crate::local::work::LOCAL_FOLDER;
+use crate::local::work::{self, LOCAL_FOLDER};
 use crate::org::effective::{Company, stamp};
 use crate::org::{model::Draft, store as org_store};
 use crate::repo;
@@ -365,9 +368,25 @@ impl Gate {
 
     /// Ends the run as the last member's exit does and gives how things then are.
     async fn finish(self) -> Ended {
+        self.finish_while(async {}).await
+    }
+
+    /// The same, while somebody else has the user's folder; `meanwhile` is done, and the folder let go, once
+    /// the write-back stands in line for it. By then the review and every question after it are over.
+    async fn finish_in_line(self, meanwhile: impl Future<Output = ()>) -> Ended {
+        let held = work::hold(&self.state, &self.run.workspace_key).await.unwrap().unwrap();
+        self.finish_while(async move {
+            in_line(&held).await;
+            meanwhile.await;
+            drop(held);
+        })
+        .await
+    }
+
+    async fn finish_while(self, meanwhile: impl Future<Output = ()>) -> Ended {
         let Gate { dir, state, repo, user, session, thread, base, sha, run, asked, mut events, server, _abort, .. } = self;
         let integration = run.integration.clone().unwrap();
-        finish::finish(&state, Arc::new(tokio::sync::Mutex::new(run))).await;
+        tokio::join!(finish::finish(&state, Arc::new(tokio::sync::Mutex::new(run))), meanwhile);
         let sid = session.clone();
         let (record, messages) =
             state.db.call(move |conn| Ok((runs::get_run(conn, RUN)?.unwrap(), repo::list_messages(conn, &sid)?))).await.unwrap();
@@ -710,8 +729,8 @@ async fn a_right_taken_from_claude_during_its_review_stops_the_merge() {
     assert!(ended.record.get("publishIntent").is_none(), "a merge was begun");
 }
 
-// A local folder has no merge to stop: positions are asked before its write-back is begun. A right taken
-// away later than that question, while the write-back waits for the project, is not looked at here.
+// A local folder has no merge to stop: positions are asked before its write-back is begun, and again when it
+// has the folder (`what_is_taken_back_while_a_write_back_waits_for_the_folder_counts`).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_right_taken_away_during_the_review_keeps_a_local_folder_as_it_was() {
     let g = Gate::local(BOSS).await;
@@ -740,6 +759,195 @@ async fn the_second_question_is_put_to_the_record_of_that_moment() {
     g.change(stored(led_by(json!({})))).await;
     g.during(put("org", company(&led_by(json!({"canReview": false})))));
     g.finish().await.assert_blocked("REVIEW_NOT_PERMITTED", "这一轮按开始时的规定算", 1);
+}
+
+// ---- while the write-back or the merge waits ----
+
+/// Does `change` in the very statement that records a merge or a write-back as begun: after every question of
+/// the review, and before the wait for the database is over.
+fn as_it_is_recorded(change: &str) -> Change {
+    let triggers: String = ["INSERT", "UPDATE"]
+        .map(|on| {
+            format!(
+                "CREATE TRIGGER as_recorded_{on} AFTER {on} ON app_settings WHEN NEW.key = 'orchestration_run:{RUN}'
+                 AND json_extract(NEW.value_json, '$.phase') = 'PUBLISHING' BEGIN {change}; END;"
+            )
+        })
+        .concat();
+    Box::new(move |conn| conn.execute_batch(&triggers).unwrap())
+}
+
+fn damaged_policy(conn: &mut Connection) {
+    conn.execute("UPDATE app_settings SET value_json = '{' WHERE key = ?1", [super::super::routing::POLICY_KEY]).unwrap();
+}
+
+const NO_CHECKS: &str = "当前工作区对检查“test”的自动验证批准已经撤掉了。请先在「调度策略」的“自动验证批准”里重新勾上，再重新发起。";
+const NO_COMMANDS: &str = "检查要运行的工作区命令已经不再允许了。请先在「调度策略」的“工作区命令”里重新允许，再重新发起。";
+const NOT_READ: &str = "授权的记录现在读不出来，没法核对。请稍后重新发起。";
+const AS_IT_WAS: &str = "主控验收通过，候选已保留。没有写回，你的文件夹保持原样。";
+const NOT_MERGED: &str = "主控验收通过，但合入之前又核对了一次，没有合入，候选已保留。";
+
+fn assert_not_begun(ended: &Ended) {
+    assert_eq!(ended.record["review"]["passed"], true, "the review itself passed");
+    assert_eq!(ended.record["publishIntent"], "", "a merge or a write-back is still intended");
+    assert!(ended.record.get("writeBack").is_none(), "{}", ended.record);
+    assert!(ended.record.get("cancelled").is_none(), "{}", ended.record);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_taken_back_while_a_write_back_waits_for_the_folder_counts() {
+    let damaged: Change = Box::new(|conn| {
+        conn.execute("UPDATE org_positions SET grants_json = '{}'", []).unwrap();
+    });
+    let changes: [(Change, &str, &str); 7] = [
+        (Box::new(revoke_checks), "CHECK_PERMISSION", NO_CHECKS),
+        (Box::new(revoke_commands), "CHECK_PERMISSION", NO_COMMANDS),
+        (stored(led_by(json!({"canSupervise": false}))), "REVIEW_NOT_PERMITTED", P1),
+        (stored(led_by(json!({"canReview": false}))), "REVIEW_NOT_PERMITTED", P2),
+        (stored(ranks(3, 5, 2)), "REVIEW_RANK", G2),
+        // Nobody took anything back here, and nobody is told so.
+        (Box::new(damaged_policy), "INSUFFICIENT_EVIDENCE", NOT_READ),
+        (damaged, "INSUFFICIENT_EVIDENCE", "组织架构的规定读不出来，没有继续。请稍后重新发起。"),
+    ];
+    for (change, reason, why) in changes {
+        let g = Gate::local(BOSS).await;
+        g.change(stored(led_by(json!({})))).await;
+        let (before, state) = (files(g.user.as_ref().unwrap()), g.state.clone());
+        let ended = g.finish_in_line(async move { change_in(&state, change).await }).await;
+        assert_eq!(ended.folder, before, "the user's folder was changed: {}", ended.told());
+        ended.assert_blocked(reason, &format!("{AS_IT_WAS}{why}"), 1);
+        assert_not_begun(&ended);
+    }
+}
+
+async fn change_in(state: &Shared, change: Change) {
+    let done = state.db.call(move |conn| {
+        change(conn);
+        Ok(())
+    });
+    done.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_back_that_waited_goes_on_when_nothing_was_taken_back() {
+    // Positions that would refuse everybody, and the switch off.
+    let nobody = position(9, "旁听", json!({"canSupervise": false, "canReview": false}));
+    let off = org(false, true, &[nobody], &[(BOSS, 0), ("claude", 0), ("codex", 0), ("gemini", 0)]);
+    for change in [stored(off), stored(led_by(json!({}))), Box::new(|_: &mut Connection| ()) as Change] {
+        let g = Gate::local(BOSS).await;
+        let state = g.state.clone();
+        let ended = g.finish_in_line(async move { change_in(&state, change).await }).await;
+        assert_eq!(
+            (&ended.record["phase"], &ended.record["writeBack"]["state"]),
+            (&json!("PUBLISHED"), &json!("written")),
+            "{}",
+            ended.told()
+        );
+        assert!(ended.folder.iter().any(|(path, bytes, _)| path.ends_with("new.txt") && bytes == b"delivered\n"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_leave_for_claude_to_review_counts_until_the_folder_is_had() {
+    let mut g = Gate::local("claude").await;
+    g.claude_reviews().await;
+    let (before, state, key) = (files(g.user.as_ref().unwrap()), g.state.clone(), g.run.workspace_key.clone());
+    let change: Change = Box::new(move |conn| {
+        store::save_policy(conn, &json!({"cliReviewByWorkspace": {key: false}})).unwrap();
+    });
+    let ended = g.finish_in_line(async move { change_in(&state, change).await }).await;
+    assert_eq!(ended.folder, before, "the user's folder was changed: {}", ended.told());
+    let why = "当前工作区已经不允许 Claude CLI 主控复核了。请先在「调度策略」里重新允许，再重新发起。";
+    ended.assert_blocked("CHECK_PERMISSION", &format!("{AS_IT_WAS}{why}"), 1);
+    assert_not_begun(&ended);
+}
+
+// Both came while it waited: the user stopped the run, and that is what it is told as.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_is_stopped_as_well_is_told_as_stopped() {
+    // The click on "stop", the same with the run already aborted, and an abort alone (the kernel shuts down).
+    for (by_click, by_abort) in [(true, false), (true, true), (false, true)] {
+        let mut g = Gate::local(BOSS).await;
+        let (abort, watched) = tokio::sync::watch::channel(false);
+        g.run.abort = watched;
+        let (before, state, stops) = (files(g.user.as_ref().unwrap()), g.state.clone(), g.run.stops.clone());
+        let ended = g
+            .finish_in_line(async move {
+                change_in(&state, Box::new(revoke_checks)).await;
+                if by_click {
+                    assert_eq!(stops.stop(), Phase::Stopped);
+                }
+                if by_abort {
+                    abort.send(true).unwrap();
+                }
+            })
+            .await;
+        assert_eq!(ended.folder, before, "written after it was stopped");
+        assert_eq!(ended.record["phase"], "INTERRUPTED", "{}", ended.told());
+        assert!(!by_click || ended.record["cancelled"] == true, "{}", ended.record);
+        assert!(ended.told().contains("本轮已取消") && !ended.told().contains("撤掉"), "{}", ended.told());
+        assert_ne!(ended.record["blockReason"], "CHECK_PERMISSION", "{}", ended.record);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_taken_back_while_a_merge_is_recorded_counts() {
+    let policy = super::super::routing::POLICY_KEY;
+    let no_checks = format!(
+        "UPDATE app_settings SET value_json = json_set(value_json, '$.approvedVerificationChecksByWorkspace', json('{{}}')) WHERE key = '{policy}'"
+    );
+    let no_review = "UPDATE org_positions SET grants_json = json_set(grants_json, '$.canReview', json('false'))";
+    for (change, reason, why) in [(no_checks.as_str(), "CHECK_PERMISSION", NO_CHECKS), (no_review, "REVIEW_NOT_PERMITTED", P2)] {
+        let g = Gate::new(BOSS).await;
+        g.change(stored(led_by(json!({})))).await;
+        g.change(as_it_is_recorded(change)).await;
+        let ended = g.finish().await;
+        ended.assert_blocked(reason, &format!("{NOT_MERGED}{why}"), 1);
+        assert_not_begun(&ended);
+    }
+}
+
+// The merge has begun and stands in line for the candidate.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_taken_back_while_a_merge_waits_for_the_candidate_counts() {
+    let cases: [(Change, Option<(&str, &str)>); 3] = [
+        (Box::new(revoke_checks), Some(("CHECK_PERMISSION", NO_CHECKS))),
+        (stored(led_by(json!({"canReview": false}))), Some(("REVIEW_NOT_PERMITTED", P2))),
+        (Box::new(|_| ()), None),
+    ];
+    for (change, refused) in cases {
+        let mut g = Gate::new(BOSS).await;
+        g.change(stored(led_by(json!({})))).await;
+        let leave = Leave {
+            workspace_key: g.run.workspace_key.clone(),
+            checks: vec!["test".into()],
+            reviewer: "接口主控".into(),
+            ..Leave::default()
+        };
+        let (integration, stops, state, sha) = (g.run.integration.clone().unwrap(), g.run.stops.clone(), g.state.clone(), g.sha.clone());
+        let steps = integration.steps().await;
+        let meanwhile = async {
+            let begun = async {
+                while stops.phase() != (Phase::Landing { wanted: false }) {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(HANG_GUARD, begun).await.expect("the merge never began");
+            change_in(&state, change).await;
+            drop(steps);
+        };
+        let ((phase, keep, told), ()) = tokio::join!(merge(&state, &mut g.run, &integration, &sha, &leave), meanwhile);
+        let merged = git(&g.repo, &["rev-parse", "main"]).await == sha;
+        if let Some((reason, why)) = refused {
+            assert_eq!((phase, keep, merged), ("BLOCKED", true, false), "{told}");
+            assert_eq!(told, format!("{NOT_MERGED}{why}"));
+            assert_eq!((&g.run.evidence["blockReason"], &g.run.evidence["publishIntent"]), (&json!(reason), &json!("")));
+        } else {
+            assert_eq!((phase, keep, merged), ("PUBLISHED", false, true), "{told}");
+        }
+        integration.close(false).await.unwrap();
+        g.server.abort();
+    }
 }
 
 // ---- what cannot be read ----

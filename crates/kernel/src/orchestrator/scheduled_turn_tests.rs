@@ -242,7 +242,7 @@ async fn a_scheduled_run_the_user_did_not_approve_is_not_written_back() {
     let (candidate, sha) = worked(&run.integration.clone().unwrap()).await;
     run.candidate_sha = sha.clone();
     let before = contents(&f.user);
-    let (phase, told) = batch_review::write_back(&f.state, &mut run, &candidate).await;
+    let (phase, told) = batch_review::write_back(&f.state, &mut run, &candidate, &Default::default()).await;
     assert_eq!(contents(&f.user), before, "written without the user");
     assert_eq!(phase, "REVIEWED", "{told}");
     assert!(told.contains("写回要你点头"), "{told}");

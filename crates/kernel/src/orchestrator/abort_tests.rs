@@ -185,7 +185,7 @@ async fn a_stop_before_the_write_back_leaves_the_folder_alone() {
     assert_eq!(run.evidence["userApproved"], true);
     // Only the gate knows: the last look is the one with the project's lock in hand.
     assert_eq!(ctl.stops.stop(), Phase::Stopped);
-    let (phase, told) = super::batch_review::write_back(&f.state, &mut run, &candidate).await;
+    let (phase, told) = super::batch_review::write_back(&f.state, &mut run, &candidate, &Default::default()).await;
     assert_eq!((phase, contents(&f.user) == before), ("INTERRUPTED", true), "{told}");
     assert!(told.contains("本轮已取消") && run.cancelled, "{told}");
     drop(run);
@@ -286,7 +286,7 @@ async fn a_stop_during_a_write_back_whose_copy_stays_behind_came_too_late() {
         })),
         ..Default::default()
     });
-    let (phase, told) = super::batch_review::write_back(&f.state, &mut run, &candidate).await;
+    let (phase, told) = super::batch_review::write_back(&f.state, &mut run, &candidate, &Default::default()).await;
     let click = clicked.lock().unwrap().take().expect("no file was put in place");
     let halted = click.await.unwrap().unwrap();
     assert!(told.contains("没有跟上") && told.contains("来不及中止") && !told.contains("已取消"), "{told}");

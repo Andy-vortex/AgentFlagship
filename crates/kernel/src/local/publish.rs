@@ -29,6 +29,7 @@ use super::writeback::{WritebackError, Writer, half_written};
 use super::{drift, files, jobs};
 use crate::orchestrator::git_run::{GitError, RunIntegration, is_full_sha};
 use crate::orchestrator::runs;
+use crate::orchestrator::still_allowed::NotAllowed;
 use crate::server::Shared;
 use crate::{db::Db, logging, util};
 
@@ -49,11 +50,14 @@ pub const COPY_BEHIND: &str = "copyBehind";
 pub const UNTOLD: &str = "untold";
 
 /// How a write-back ended, with what is stored on the run (`writeBack`).
+#[derive(Debug)]
 pub enum Landing {
     /// In the user's folder and in the copy.
     Done(Value),
     /// The user has to decide or try again; the record says what is where.
     Waiting(Value),
+    /// Not allowed any more when the project's lock was there: this try touched nothing.
+    NotAllowed(NotAllowed),
 }
 
 /// The folders of one project a write-back works in, all inside `<data>/local/<id>`.
@@ -589,7 +593,7 @@ fn elsewhere_text(elsewhere: Option<&[String]>) -> String {
 /// The user's folder is not where it was imported from.
 pub(super) const AWAY: &str = "你的文件夹不在原来的位置了：可能被移动、改名，磁盘没有接上，或者原来的位置换成了指向别处的链接";
 const AS_BEFORE: &str = "没有写回，你的文件夹保持原样。";
-pub(super) const AGAIN: &str = "请在恢复区点“写回文件夹”再试。";
+pub const AGAIN: &str = "请在恢复区点“写回文件夹”再试。";
 
 /// Whether the user has no right to read this file, as opposed to another program that has it open.
 fn no_right(root: &Path, rel: &str) -> bool {
@@ -910,11 +914,36 @@ pub fn not_begun(run: &Value, why: impl std::fmt::Display) -> Value {
         record["message"] = json!(format!("{}但程序里保存的那一份没有跟上：{why}", text(earlier, "done")));
         return record;
     }
-    if !["writing", "unfinished"].contains(&text(earlier, "state")) || text(earlier, "id").is_empty() {
+    if !is_half(run) {
         return still(&Theirs::of(earlier), EARLIER, failed(why));
     }
     let now = waiting("unfinished", format!("上次写回停在了半路，现在还没法接着收拾：{why}{AGAIN}"));
     still(&Theirs::of(earlier), EARLIER, onto(earlier.clone(), now))
+}
+
+/// The record of a click that was refused when the project's lock was there. What an earlier try left half
+/// written stays as it is, and the ways out are told: this one moves no file of the user's.
+pub fn not_allowed(run: &Value, why: impl std::fmt::Display) -> Value {
+    let mut record = not_begun(run, why);
+    if record["state"] == "unfinished" {
+        record["message"] = json!(format!(
+            "{}重启本软件时，程序也会把没做完的接着理好。不想要这次的成果，就结束这一轮，程序会先把已经写进去的恢复原样。",
+            text(&record, "message")
+        ));
+    }
+    record
+}
+
+/// Whether an earlier try of `run` stopped in the middle, as far as its record says.
+pub fn is_half(run: &Value) -> bool {
+    let earlier = &run["writeBack"];
+    ["writing", "unfinished"].contains(&text(earlier, "state")) && !text(earlier, "id").is_empty()
+}
+
+/// Whether the result of `run` is in the user's folder already, and only the copy has to follow.
+fn in_the_folder(place: &Place, run: &Value) -> bool {
+    let earlier = &run["writeBack"];
+    earlier["undo"].is_null() && (earlier["state"] == "written" || place.carried_out(text(earlier, "id")).is_some())
 }
 
 /// Adds what the user did meanwhile to what is said of a write-back that is in the folder, and what
@@ -1018,14 +1047,30 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
 
 /// Writes the result of `run` into the user's folder and moves the copy to it. `run` is the stored run
 /// (or a snapshot of it) with its candidate; with `overwrite` the member's version replaces the ones the
-/// user was shown as conflicts, as long as they are still what was shown. `stopped` is asked once the
-/// project's lock is there, and only that once: its answer may be the leave to go on.
-pub async fn land(state: &Shared, integration: &RunIntegration, run: &Value, overwrite: bool, stopped: impl FnOnce() -> bool) -> Landing {
+/// user was shown as conflicts, as long as they are still what was shown.
+///
+/// Both questions are asked once the project's lock is there, for which this may have waited for any time, and
+/// only that once. `allowed`, a future that asks when it is awaited: whether the user and the organization still
+/// let the result into the folder (`orchestrator::still_allowed`). Not asked of a result that is there already:
+/// no file is written any more, and "not written" would be untrue. Then `stopped`: its answer may be the leave
+/// to go on, after which a stop waits for the outcome, so nothing slow may come behind it.
+pub async fn land(
+    state: &Shared,
+    integration: &RunIntegration,
+    run: &Value,
+    overwrite: bool,
+    allowed: impl Future<Output = Option<NotAllowed>>,
+    stopped: impl FnOnce() -> bool,
+) -> Landing {
     let hold = match work::hold(state, text(run, "workspaceKey")).await {
         Ok(Some(hold)) if hold.is_of(run) => hold,
         Ok(_) => return Landing::Waiting(not_begun(run, format!("{AWAY}；或者它已经不是本地文件夹项目了。"))),
         Err(why) => return Landing::Waiting(not_begun(run, why)),
     };
+    let there = Place::new(&state.data_dir, hold.project()).is_ok_and(|place| in_the_folder(&place, run));
+    if !there && let Some(refused) = allowed.await {
+        return Landing::NotAllowed(refused);
+    }
     let earlier = Theirs::of(&run["writeBack"]);
     if stopped() {
         return Landing::Waiting(still(&earlier, EARLIER, waiting("stopped", format!("本轮已取消，{AS_BEFORE}"))));
@@ -1076,7 +1121,7 @@ async fn landed(state: &Shared, hold: &Hold, integration: &RunIntegration, run: 
         ));
     }
     // What the record says was written is never written a second time, whatever the user did since.
-    let record = if earlier["undo"].is_null() && (earlier["state"] == "written" || place.carried_out(id).is_some()) {
+    let record = if in_the_folder(&place, run) {
         // Filed by the start already: that it was cut off is still said.
         let mut record = earlier.clone();
         if record["state"] != "written" {
