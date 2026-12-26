@@ -470,6 +470,8 @@ pub(crate) async fn run_http_shutdown_with<StopChildren, StopChildrenFut, CloseH
 {
     state.orchestrator.shut_down();
     state.code_index.cancel();
+    // A scheduled message being handed over right now gets there completely; no other one begins.
+    crate::schedule::tick::finish(state, crate::schedule::tick::FINISH_WAIT).await;
     let lifecycles = observe_lifecycle(state, &budget, "shut_down", orchestrator::control::shut_down_with_budget(state, budget)).await;
 
     state.hub.close_all();

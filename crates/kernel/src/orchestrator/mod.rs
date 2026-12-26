@@ -26,6 +26,7 @@ pub mod graph;
 pub mod insights;
 pub mod intent;
 pub mod js_syntax;
+pub mod late;
 pub mod live;
 pub mod managed;
 pub mod memory;
@@ -48,6 +49,7 @@ pub mod review;
 pub mod route_sim;
 pub mod routing;
 pub mod runs;
+pub mod scheduled_turn;
 pub mod skill_use;
 pub mod stages;
 pub mod stopping;
@@ -58,6 +60,7 @@ pub mod usage;
 pub mod worker;
 pub mod worker_prompt;
 pub mod worker_tap;
+pub mod wrap_up;
 
 #[cfg(test)]
 mod abort_tests;
@@ -65,6 +68,8 @@ mod abort_tests;
 mod local_away_tests;
 #[cfg(test)]
 mod local_consent_tests;
+#[cfg(test)]
+mod local_early_undo_tests;
 #[cfg(test)]
 mod local_gone_tests;
 #[cfg(test)]

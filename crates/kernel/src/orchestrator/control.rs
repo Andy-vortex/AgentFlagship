@@ -157,21 +157,6 @@ async fn not_running(state: &Shared, ctl: Option<&RunCtl>, thread: Value) -> Api
     Err(ApiError::conflict(why, Some("TASK_NOT_STOPPABLE")))
 }
 
-/// Records `cancelled` on the stored run (the snapshot merge never takes it back).
-async fn mark_cancelled(state: &Shared, run_id: &str) -> ApiResult<()> {
-    let rid = run_id.to_string();
-    state
-        .db
-        .call(move |conn| {
-            if let Some(mut snap) = super::runs::get_run(conn, &rid)? {
-                snap["cancelled"] = json!(true);
-                super::runs::save_run(conn, &rid, &snap)?;
-            }
-            Ok(())
-        })
-        .await
-}
-
 /// What `stop_session` came to.
 #[derive(Debug, Default)]
 pub struct Halted {
@@ -179,14 +164,31 @@ pub struct Halted {
     pub stopped: bool,
     /// What it came too late for.
     pub late: Vec<Late>,
+    /// Whether the database has it already. It holds all the same, and will be stored.
+    pub stored: bool,
 }
 
-/// `stopAll` for one session: cancels its unfinished runs and stops their workers. When it returns, none
-/// of the runs it stopped merges or writes anything any more; the ones it came too late for are named.
+impl Halted {
+    /// What the user is told when something was too late to be stopped.
+    pub fn told(&self) -> Option<String> {
+        let others = if self.stopped { "其他还在进行的事已经停下。" } else { "" };
+        self.late.first().map(|late| format!("{}{others}", late.told()))
+    }
+}
+
+/// What the conversation says of a stop that found nothing it was too late for.
+const STOPPED: &str = "已紧急终止当前会话全部活跃执行线程。";
+
+/// `stopAll` for one session: cancels its planning and its unfinished runs and stops their workers. When it
+/// returns, none of the runs it stopped merges or writes anything any more; the ones it came too late for
+/// are named. It counts from the click and never fails for a database that is busy: what is to be stored of
+/// it is put down first (`late::stop`).
 pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted> {
     let registry = state.orchestrator.registry();
+    let clicked = util::now_ms();
     // First, so that what was asked for before and is no run yet does not become one.
     registry.stops.stop(session_id);
+    let planning = state.orchestrator.cancel_planner(session_id);
     let runs = registry.runs_of_session(session_id);
     let last = runs.last().cloned();
     let mut landing = Vec::new();
@@ -195,7 +197,8 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
     let mut unsure = false;
     for (_, ctl) in runs.into_iter().filter(|(_, c)| !c.feedback.load(Ordering::SeqCst)) {
         match ctl.stops.stop() {
-            Phase::Stopped => stopped.push(ctl.clone()),
+            // A merge that is only being recorded does not begin any more.
+            Phase::Stopped | Phase::Recording { .. } => stopped.push(ctl.run_id.clone()),
             Phase::Landing { .. } => landing.push(ctl.clone()),
             Phase::Landed => landed.push(ctl.clone()),
             Phase::Unsure => unsure = true,
@@ -204,7 +207,11 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
         }
         let _ = ctl.abort.send(true);
     }
-    let mut halted = Halted { stopped: !stopped.is_empty(), late: vec![] };
+    if !stopped.is_empty() {
+        super::late::stop_reached(state, session_id, &stopped);
+    }
+    let waited = !landing.is_empty();
+    let mut halted = Halted { stopped: planning || !stopped.is_empty(), late: vec![], stored: false };
     for rt in registry.runtimes().into_iter().filter(|r| r.session_id == session_id) {
         halted.stopped = true;
         rt.cancel();
@@ -212,16 +219,12 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
         tokio::spawn(async move { st.pty.stop(&id).await });
     }
     super::dispatch::schedule(state);
-    let mut unsaved = None;
-    for ctl in &stopped {
-        unsaved = mark_cancelled(state, &ctl.run_id).await.err().or(unsaved);
-    }
     for ctl in landing {
         if ctl.stops.landed().await {
             landed.push(ctl);
         } else if ctl.stops.stopped() {
             halted.stopped = true;
-            unsaved = mark_cancelled(state, &ctl.run_id).await.err().or(unsaved);
+            stopped.push(ctl.run_id.clone());
         } else if ctl.stops.phase() == Phase::Unsure {
             unsure = true;
         }
@@ -229,12 +232,13 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
     if unsure {
         halted.late.push(Late::Unsure);
     }
-    if let Some(error) = unsaved {
-        return Err(error);
-    }
     let sid = session_id.to_string();
-    let (session, stored) =
-        state.db.call(move |conn| Ok((crate::repo::get_session(conn, &sid)?, crate::repo::list_managed_runs(conn, Some(&sid))?))).await?;
+    let read = state.db.call(move |conn| Ok((crate::repo::get_session(conn, &sid)?, crate::repo::list_managed_runs(conn, Some(&sid))?)));
+    // Without an answer the stop holds as well; only what it was too late for cannot be named.
+    let (session, stored) = read.await.unwrap_or_else(|error| {
+        crate::logging::error("RUN", "停止时没能核对这个会话的运行", json!({ "error": error.message }));
+        (None, vec![])
+    });
     // Nothing was at work: the click was meant for the run that has just been merged. (While its finish
     // still holds the lock, the session does not say "completed" yet.)
     if !halted.stopped
@@ -255,6 +259,17 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
             halted.late.push(Late::OnItsWay);
         }
     }
+    let told = halted.told();
+    // A run that was merged after all sets the state of its session itself.
+    let idle = told.is_none() || planning;
+    let said = super::store::text_message(session_id, ("system", "系统"), "SYSTEM_EVENT", &told.unwrap_or_else(|| STOPPED.into()));
+    let mut message = crate::repo::message_value(said);
+    message["id"] = json!(format!("{}{}", super::late::CLICK, util::uuid_prefix(10)));
+    if !waited {
+        // Else it comes after the result it waited for.
+        message["timestamp"] = json!(clicked);
+    }
+    halted.stored = super::late::stop(state, session_id, vec![super::late::Click { message, idle }], stopped).await;
     Ok(halted)
 }
 
