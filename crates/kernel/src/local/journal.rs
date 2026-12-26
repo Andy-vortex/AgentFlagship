@@ -30,6 +30,89 @@ pub(crate) enum OpStatus {
     Kept,
 }
 
+/// The file is nowhere: a power cut on a FAT volume can lose the one a rename was moving (`PuttingBack`
+/// is only for that), or its folder was taken away in the middle of it and never came back.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Mark {
+    /// The user's file is being put back: if it is nowhere now, it is not deleted but lost.
+    PuttingBack,
+    /// It was lost, and the target is (being) made anew from `pre`.
+    FromBackup,
+    /// It was lost, and there is no intact `pre` either.
+    Lost,
+}
+
+/// What is under the name of a file, by its content alone.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Now {
+    /// As before the write-back; for a new file: nothing.
+    Old,
+    /// What the write-back writes.
+    New,
+    /// Something else, a folder or a link too: the user's.
+    Other,
+    /// Nothing, though there was a file before the write-back.
+    Absent,
+    /// There, but it cannot be read now.
+    Unreadable,
+    /// Not looked at: its folder is not there, or a link leads to it.
+    Unseen,
+}
+
+/// What a look at a file found, after everything was done that could be. All that the user is told of the
+/// file comes from here.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct End {
+    pub now: Now,
+    /// The write-back never got as far as this file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untouched: bool,
+    /// The content from before the write-back is (also) beside the file, under this path in the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<String>,
+    /// The same, in the folder of the journal: the backup, compared just now, or a copy set aside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<String>,
+    /// It was set aside, and is not there: whoever took the folder away took it along, under this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_along: Option<String>,
+    /// Temporary files of ours that went the same way, by their paths in the folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strays: Vec<String>,
+}
+
+/// What was beside a file under our names and is not to be seen there any more: another folder may be in the
+/// place of the one that has it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Away {
+    /// The name the user's file had been given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<String>,
+    /// The names of what was ours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub temps: Vec<String>,
+    /// These were there for certain, and nothing here removed them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sure: bool,
+    /// A recovery found the folder missing: whatever is in its place now is another one, or was away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+    /// Those of our names that were given again since, where the folder is now: they do not tell that it is the
+    /// one from before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anew: Vec<String>,
+}
+
+impl Away {
+    pub fn is_nothing(&self) -> bool {
+        *self == Away::default()
+    }
+}
+
 /// The last state reached in the per-op state machine of 乙.2 第 3 步 (M0–M7, D0–D3, A0–A4, C0–C1),
 /// serialized as the id itself: "M0", "M1", ...
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +183,20 @@ pub(crate) struct JournalOp {
     pub phase: Phase,
     pub dir: Direction,
     pub rescued: Vec<String>,
+    /// The volume has no hard links: files get their names with a rename that replaces nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_rename: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Mark>,
+    /// What stays beside the target under one of our names, see [`super::writeback::Recovered::left`]. With a
+    /// `/` at the end: a folder or a link, which is not ours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+    #[serde(default, skip_serializing_if = "Away::is_nothing")]
+    pub away: Away,
+    /// The last look, by which the journal was closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<End>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -179,12 +276,27 @@ pub(crate) fn blob_id_file(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Set by tests with so many journals that waiting for the disk is most of what they do.
+    pub(crate) static NO_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `sync_all`.
+pub(crate) fn sync_file(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    if NO_SYNC.get() {
+        return Ok(());
+    }
+    file.sync_all()
+}
+
 /// Sync a directory on POSIX; no-op on Windows where opening a directory requires a
 /// Windows-specific flag and NTFS metadata journaling already makes renames durable.
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        File::open(dir)?.sync_all()?;
+        sync_file(&File::open(dir)?)?;
     }
     #[cfg(not(unix))]
     {
@@ -206,7 +318,7 @@ pub(crate) fn write(dir: &Path, journal: &Journal) -> io::Result<()> {
     {
         let mut file = opts.open(&tmp)?;
         file.write_all(&data)?;
-        file.sync_all()?;
+        sync_file(&file)?;
     }
     fs::rename(&tmp, &target)?;
     sync_dir(dir)?;
@@ -295,7 +407,7 @@ pub(crate) fn copy_hashed(src: &mut File, len: u64, dst: &Path) -> io::Result<St
         if total != len {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "source shrank while copying"));
         }
-        out.sync_all()?;
+        sync_file(&out)?;
         Ok(util::hex(&hasher.finalize()))
     })();
     if result.is_err() {

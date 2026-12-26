@@ -74,6 +74,13 @@ test('errors: a Git that did not answer is not told as a missing one', () => {
   assert.match(missing.headline + missing.hint, /没有可用的 Git.*安装/);
 });
 
+test('errors: a revised plan that is kept and comes later is not asked for again', () => {
+  const error = '方案已经做好，也保住了。数据库现在写不进去，多半是正被别的程序占着；等它空出来，方案卡片会自己出现，不用重新规划。';
+  const kept = describeFailure('revisePlan', kernelHttpError(404, { error, code: 'STORED_LATER' }, ''));
+  assert.ok(kept.known && kept.headline.endsWith(error), kept.headline);
+  assert.doesNotMatch(kept.hint, /再试|刷新/);
+});
+
 test('errors: a stop that came too late is told in the words of the answer', () => {
   const late = describeFailure('stopAll', kernelHttpError(409, { error: '已经合入，来不及中止。其他还在进行的事已经停下。', code: 'ALREADY_MERGED' }, ''));
   assert.equal(late.headline, '停止全部任务失败：已经合入，来不及中止。其他还在进行的事已经停下。');

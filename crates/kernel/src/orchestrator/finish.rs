@@ -350,46 +350,24 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     }
     // From the next lines on the user may click on the undo: it waits until the run is given back.
     let turn = if local { Some(state.orchestrator.registry().wrap_ups.turn(&run.run_id).await) } else { None };
-    let (sid, first, rid) = (run.session_id.clone(), run.thread_ids.first().cloned(), run.run_id.clone());
-    let mut snapshot = run.snapshot(phase, Some(&result));
-    let content = result.clone();
-    // Commit EXECUTION_FEEDBACK and the terminal run phase in one transaction before closing the
-    // candidate work tree, so no observer can see a terminal phase before its feedback message
-    // exists, and a crash during work-tree cleanup still preserves the merged/terminal outcome.
-    // Non-success terminal phases carry `settled: true` in this same transaction so no observer
-    // can see the terminal phase or `MESSAGE_ADDED` while `settled` is false or before the final
-    // revision is persisted.
-    let saved = state
-        .db
-        .call(move |conn| {
-            let tx = conn.transaction()?;
-            if repo::get_session(&tx, &sid)?.is_none() {
-                return Ok(None);
-            }
-            let message = add_linked(&tx, &sid, (&sender, &supervisor_name), "EXECUTION_FEEDBACK", &content, first.as_deref())?;
-            snapshot["feedbackId"] = message["id"].clone();
-            let run_saved = super::runs::save_run(&tx, &rid, &snapshot)?;
-            tx.commit()?;
-            Ok(Some((message, super::runs::truthy(&run_saved["planId"]))))
-        })
-        .await;
-    let (mut message, planned) = match saved {
-        Ok(Some((message, planned))) => {
-            run.feedback_emitted = true;
-            #[cfg(test)]
-            state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Stored).await;
-            release(state, &run.run_id);
-            run.evidence.insert("feedbackId".into(), message["id"].clone());
-            (message, planned)
-        }
+    // The EXECUTION_FEEDBACK and the terminal run phase go into one transaction before the candidate work
+    // tree is closed, so no observer can see a terminal phase before its feedback message exists, and a
+    // crash during work-tree cleanup still preserves the merged/terminal outcome. Non-success terminal
+    // phases carry `settled: true` in this same transaction so no observer can see the terminal phase or
+    // `MESSAGE_ADDED` while `settled` is false or before the final revision is persisted.
+    // The verdict was paid for: it is in a file before the database is asked, and waits there for one
+    // that is busy.
+    let Some((mut message, planned)) = super::late::keep(state, run, phase, &result, (&sender, &supervisor_name)).await else {
         // Nothing works for this run any more, whatever could be stored: it must not count as working
         // until the next start.
-        Ok(None) => return release(state, &run.run_id),
-        Err(e) => {
-            logging::error("REVIEW", "状态写入失败", json!({"error": e.message}));
-            return release(state, &run.run_id);
-        }
+        run.feedback_emitted = true;
+        return release(state, &run.run_id);
     };
+    run.feedback_emitted = true;
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Stored).await;
+    release(state, &run.run_id);
+    run.evidence.insert("feedbackId".into(), message["id"].clone());
     // Others change the stored run from now on (an undo, a click in the recovery list): what follows
     // changes its own fields of what is stored then, and never puts back what is in memory here.
     drop(turn);

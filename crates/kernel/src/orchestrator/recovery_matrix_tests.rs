@@ -1085,6 +1085,38 @@ async fn invalid_evidence_revoked() {
     run_invalid_evidence("revoked").await;
 }
 
+/// A merge is first recorded: when that fails nothing is merged, and the user is told why and where
+/// the result is.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_merged_when_the_merge_cannot_be_recorded_first() {
+    let mut f = Fixture::setup(Point::ApprovedNotDispatched, true).await;
+    let history = f.reflog();
+    let state = f.restart().await;
+    let refuse = |conn: &mut rusqlite::Connection| {
+        Ok(["INSERT", "UPDATE"].iter().try_for_each(|event| {
+            conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER refuse_{event} BEFORE {event} ON main.app_settings \
+                 WHEN NEW.key LIKE 'orchestration_run:%' AND json_extract(NEW.value_json, '$.phase') = 'PUBLISHING' \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            ))
+        })?)
+    };
+    state.db.call(refuse).await.unwrap();
+    let mut events = state.hub.tap_for_test();
+    let opts = crate::orchestrator::dispatch::DispatchOptions { run_id: RUN_ID.into(), allow_auto_publish: true, ..Default::default() };
+    crate::orchestrator::dispatch::dispatch(&state, &f.session_id, &f.tasks, "交付接口", opts).await.unwrap();
+    let ended = async { while events.recv().await.unwrap()["message"]["type"] != "EXECUTION_FEEDBACK" {} };
+    tokio::time::timeout(RECOVERY_TIMEOUT, ended).await.expect("the run ends");
+    assert_eq!(f.reflog(), history, "merged without a record of it");
+    assert_eq!(f.snapshot().await["phase"], "REVIEWED");
+    let said = f.messages().await.into_iter().find(|m| m["type"] == "EXECUTION_FEEDBACK").unwrap();
+    let branch = f.snapshot().await["candidateBranch"].as_str().unwrap().to_string();
+    let told = said["content"].as_str().unwrap();
+    assert!(told.contains("没法先记下这次合入") && told.contains(&branch), "{told}");
+    assert_ne!(git(&f.workspace, &["rev-parse", &branch]), f.baseline, "the result is kept");
+    f.shutdown_current().await;
+}
+
 // -----------------------------------------------------------------------------------------------
 // Manual fast-forward after resume: must explicitly call checkDelivery, never auto-card on reboot.
 // -----------------------------------------------------------------------------------------------

@@ -39,6 +39,7 @@ import type {
   TestProviderResult,
 } from '@agent-office/shared';
 import { apiClient } from '../api/client';
+import { describeFailure, type UiError } from '../api/errors.ts';
 import {
   type SettingsTab,
   type ThemeMode,
@@ -48,6 +49,8 @@ import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
 import { CliInstallButton } from './CliInstallButton';
 import { CliCommandLine } from './CliCommandLine';
 import { keyLabel } from '../utils/shortcutLabel.ts';
+import { FormFailure } from './FormFailure';
+import { useRefusal } from './useRefusal';
 import { DispatchLogsTab } from './DispatchLogsTab';
 import { LocalRelaysTab } from './LocalRelaysTab';
 import { RoutingPolicyTab } from './RoutingPolicyTab';
@@ -165,6 +168,7 @@ const ProvidersTab: React.FC = () => {
   const [testing, setTesting] = useState(false);
   const [savingProv, setSavingProv] = useState(false);
   const [provNotice, setProvNotice] = useState<string | null>(null);
+  const [provFailure, setProvFailure] = useState<UiError | null>(null);
 
   const [agentFormOpen, setAgentFormOpen] = useState(false);
   const [agentName, setAgentName] = useState('');
@@ -175,6 +179,7 @@ const ProvidersTab: React.FC = () => {
   const [agentPrompt, setAgentPrompt] = useState('');
   const [savingAgent, setSavingAgent] = useState(false);
   const [agentNotice, setAgentNotice] = useState<string | null>(null);
+  const [agentFailure, setAgentFailure] = useState<UiError | null>(null);
 
   useEffect(() => {
     if (!agentProviderId && providers.length > 0) {
@@ -199,6 +204,7 @@ const ProvidersTab: React.FC = () => {
   const openNewProviderForm = () => {
     resetProviderForm();
     setProvNotice(null);
+    setProvFailure(null);
     setProviderFormOpen(true);
   };
 
@@ -214,6 +220,7 @@ const ProvidersTab: React.FC = () => {
     setProvSelectedModel(preset.selectedModel);
     setTestResult(null);
     setProvNotice(null);
+    setProvFailure(null);
     setProviderFormOpen(true);
   };
 
@@ -231,6 +238,7 @@ const ProvidersTab: React.FC = () => {
     setProvSelectedModel(found.selectedModel || found.models?.[0] || '');
     setTestResult(null);
     setProvNotice(null);
+    setProvFailure(null);
     setProviderFormOpen(true);
   };
 
@@ -267,6 +275,9 @@ const ProvidersTab: React.FC = () => {
     e.preventDefault();
     if (!provName.trim() || !provBaseUrl.trim()) return;
     setSavingProv(true);
+    setProvFailure(null);
+    /** 服务商存好之后的 id：接着建成员没成时，再点保存是改它，不会存出第二个。 */
+    let storedId: string | undefined;
     try {
       const targetName = provName.trim();
       const targetBaseUrl = provBaseUrl.trim();
@@ -292,6 +303,7 @@ const ProvidersTab: React.FC = () => {
           .reverse()
           .find((p) => p.name === targetName || p.baseUrl === targetBaseUrl);
         if (createdProv) {
+          storedId = createdProv.id;
           const slug =
             presetSnapshot?.agentName ||
             targetName
@@ -322,10 +334,22 @@ const ProvidersTab: React.FC = () => {
       );
       resetProviderForm();
       setProviderFormOpen(false);
+    } catch (err) {
+      if (storedId) {
+        setEditingProviderId(storedId);
+        const failure = describeFailure('createMember', err);
+        setProvFailure({ ...failure, headline: `服务商已经保存，但${failure.headline}`, hint: '可以在下面「新建成员」里再建一次。' });
+      } else {
+        setProvFailure(describeFailure('saveProvider', err));
+      }
     } finally {
       setSavingProv(false);
     }
   };
+
+  const { attempt, refusal } = useRefusal();
+  const editingNow = useRef(editingProviderId);
+  useEffect(() => { editingNow.current = editingProviderId; });
 
   const selectedProviderForAgent = useMemo(
     () => providers.find((p) => p.id === agentProviderId),
@@ -338,6 +362,7 @@ const ProvidersTab: React.FC = () => {
       return;
     }
     setSavingAgent(true);
+    setAgentFailure(null);
     try {
       const display = agentDisplayName.trim();
       await upsertCustomAgent({
@@ -354,6 +379,8 @@ const ProvidersTab: React.FC = () => {
       setAgentRoleTag('');
       setAgentPrompt('');
       setAgentFormOpen(false);
+    } catch (err) {
+      setAgentFailure(describeFailure('createMember', err));
     } finally {
       setSavingAgent(false);
     }
@@ -432,8 +459,8 @@ const ProvidersTab: React.FC = () => {
               const cliTheme = getCliTheme(hint, 'api');
               const isEditing = providerFormOpen && editingProviderId === p.id;
               return (
+                <React.Fragment key={p.id}>
                 <div
-                  key={p.id}
                   onClick={() => selectProviderForEdit(p.id)}
                   className={`p-3 rounded-xl border cursor-pointer flex items-center justify-between gap-2 transition-all ${
                     isEditing
@@ -484,11 +511,13 @@ const ProvidersTab: React.FC = () => {
                       aria-label={`删除服务商 ${p.name}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void deleteProvider(p.id);
-                        if (editingProviderId === p.id) {
-                          resetProviderForm();
-                          setProviderFormOpen(false);
-                        }
+                        void attempt(`provider:${p.id}`, 'deleteProvider', () => deleteProvider(p.id)).then((done) => {
+                          // As it is by now: the form may be about another one.
+                          if (done && editingNow.current === p.id) {
+                            resetProviderForm();
+                            setProviderFormOpen(false);
+                          }
+                        });
                       }}
                       className="w-6 h-6 rounded-md flex items-center justify-center text-ao-muted hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
                     >
@@ -496,6 +525,8 @@ const ProvidersTab: React.FC = () => {
                     </button>
                   </div>
                 </div>
+                {refusal(`provider:${p.id}`, '这个服务商还在。', 'col-span-full')}
+                </React.Fragment>
               );
             })}
           </div>
@@ -646,6 +677,8 @@ const ProvidersTab: React.FC = () => {
                 </div>
               </div>
 
+              {provFailure && <FormFailure testId="provider-save-error" detail={provFailure} headline={provFailure.headline} hint={`${provFailure.hint} 刚才填的内容还在。`} />}
+
               {!editingProviderId && (
                 <label className="flex items-center gap-2 text-ao-body text-ao-secondary cursor-pointer select-none pt-0.5">
                   <input
@@ -707,6 +740,7 @@ const ProvidersTab: React.FC = () => {
               disabled={providers.length === 0}
               onClick={() => {
                 setAgentNotice(null);
+                setAgentFailure(null);
                 setAgentFormOpen(true);
               }}
               title={providers.length === 0 ? '请先添加上方 API 服务商' : '新建虚拟成员'}
@@ -741,8 +775,8 @@ const ProvidersTab: React.FC = () => {
               const hint = `${ca.modelId} ${ca.name} ${prov?.name ?? ''}`;
               const cliTheme = getCliTheme(hint, 'api');
               return (
+                <React.Fragment key={ca.id}>
                 <div
-                  key={ca.id}
                   className="p-3 rounded-xl bg-ao-canvas border border-ao-hairline flex items-center justify-between gap-2"
                 >
                   <div className="flex items-center gap-2 min-w-0">
@@ -774,12 +808,14 @@ const ProvidersTab: React.FC = () => {
                   <button
                     type="button"
                     aria-label={`删除成员 ${ca.displayName}`}
-                    onClick={() => void deleteCustomAgent(ca.id)}
+                    onClick={() => void attempt(`member:${ca.id}`, 'deleteMember', () => deleteCustomAgent(ca.id))}
                     className="w-6 h-6 rounded-md flex items-center justify-center text-ao-muted hover:text-red-500 hover:bg-red-500/10 cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
                 </div>
+                {refusal(`member:${ca.id}`, '这位成员还在。', 'col-span-full')}
+                </React.Fragment>
               );
             })}
           </div>
@@ -910,6 +946,7 @@ const ProvidersTab: React.FC = () => {
                 />
               </div>
 
+              {agentFailure && <FormFailure testId="agent-save-error" detail={agentFailure} headline={agentFailure.headline} hint={`${agentFailure.hint} 刚才填的内容还在。`} />}
               <div className="flex justify-end">
                 <button
                   type="submit"
@@ -960,10 +997,15 @@ const SkillLibrary: React.FC = () => {
   const [isPrerequisite, setIsPrerequisite] = useState(false);
   const [prerequisiteScope, setPrerequisiteScope] = useState<PrerequisiteScope>('both');
   const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<UiError | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const { attempt, refusal } = useRefusal();
+  const selectedNow = useRef(selectedId);
+  useEffect(() => { selectedNow.current = selectedId; });
 
   const loadSkillIntoEditor = (sk: SkillItem | null) => {
+    setFailure(null);
     if (!sk) {
       setSelectedId(null);
       setName('');
@@ -1005,7 +1047,7 @@ const SkillLibrary: React.FC = () => {
   }, [skills, skillQuery]);
 
   const handleToggleEnabled = async (sk: SkillItem) => {
-    await upsertSkill({
+    const done = await attempt(`toggle:${sk.id}`, 'toggleSkill', () => upsertSkill({
       id: sk.id,
       filename: sk.filename,
       name: sk.name,
@@ -1015,8 +1057,8 @@ const SkillLibrary: React.FC = () => {
       enabled: !sk.enabled,
       isPrerequisite: Boolean(sk.isPrerequisite),
       prerequisiteScope: sk.prerequisiteScope ?? 'both',
-    });
-    if (selectedId === sk.id) {
+    }));
+    if (done && selectedId === sk.id) {
       setEnabled(!sk.enabled);
     }
   };
@@ -1025,6 +1067,7 @@ const SkillLibrary: React.FC = () => {
     e.preventDefault();
     if (!name.trim() || !content.trim()) return;
     setSaving(true);
+    setFailure(null);
     try {
       const triggers = triggersText
         .split(/[,，]/)
@@ -1042,27 +1085,26 @@ const SkillLibrary: React.FC = () => {
         prerequisiteScope: isPrerequisite ? prerequisiteScope : undefined,
       });
       loadSkillIntoEditor(saved);
+    } catch (err) {
+      setFailure(describeFailure('saveSkill', err));
     } finally {
       setSaving(false);
     }
   };
 
   const handleImportFile = async (file: File) => {
-    const text = await file.text();
-    const imported = await importSkill({
-      filename: file.name,
-      content: text,
-      enabled: true,
+    await attempt('import', 'importSkill', async () => {
+      const content = await file.text();
+      loadSkillIntoEditor(await importSkill({ filename: file.name, content, enabled: true }));
     });
-    loadSkillIntoEditor(imported);
   };
 
   const inputClass =
     'w-full h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary transition-colors';
 
   return (
-    <div className="h-full flex flex-col sm:flex-row gap-3 min-h-[430px]">
-      <div className="w-full sm:w-[228px] shrink-0 flex flex-col border border-ao-hairline rounded-xl bg-ao-canvas overflow-hidden">
+    <div className="h-full flex flex-col md:flex-row gap-3 min-h-[430px]">
+      <div className="w-full md:w-[228px] shrink-0 flex flex-col border border-ao-hairline rounded-xl bg-ao-canvas overflow-hidden">
         <div className="p-2 border-b border-ao-hairline space-y-1">
           <div className="flex items-center gap-1">
             <button
@@ -1095,6 +1137,7 @@ const SkillLibrary: React.FC = () => {
               <span>导入</span>
             </button>
           </div>
+          {refusal('import', '没有导入任何技能，你的文件没有动过。')}
 
           <div className="relative">
             <Search className="w-2.5 h-2.5 text-ao-muted absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1117,8 +1160,8 @@ const SkillLibrary: React.FC = () => {
             filteredSkills.map((sk) => {
               const active = sk.id === selectedId;
               return (
+                <React.Fragment key={sk.id}>
                 <div
-                  key={sk.id}
                   onClick={() => loadSkillIntoEditor(sk)}
                   className={`px-2 py-2 rounded-lg border cursor-pointer flex items-center justify-between gap-2 transition-colors ${
                     active
@@ -1164,6 +1207,8 @@ const SkillLibrary: React.FC = () => {
                     />
                   </button>
                 </div>
+                {refusal(`toggle:${sk.id}`, `这个技能还是${sk.enabled ? '启用' : '禁用'}的。`)}
+                </React.Fragment>
               );
             })
           )}
@@ -1256,14 +1301,15 @@ const SkillLibrary: React.FC = () => {
           />
         </div>
 
+        {failure && <FormFailure testId="skill-save-error" detail={failure} headline={failure.headline} hint={`${failure.hint} 刚才写的内容还在。`} />}
+        {selectedId && refusal(`delete:${selectedId}`, '这个技能还在。')}
         <div className="flex items-center justify-between pt-1">
           <div>
             {selectedId && (
               <button
                 type="button"
                 onClick={async () => {
-                  await deleteSkill(selectedId);
-                  loadSkillIntoEditor(null);
+                  if (await attempt(`delete:${selectedId}`, 'deleteSkill', () => deleteSkill(selectedId)) && selectedNow.current === selectedId) loadSkillIntoEditor(null);
                 }}
                 className="h-6 px-2 rounded-md border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 text-red-700 dark:text-red-300 text-ao-body flex items-center gap-1 cursor-pointer"
               >

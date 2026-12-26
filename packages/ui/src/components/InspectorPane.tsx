@@ -1,5 +1,7 @@
 import { previewAsset } from './LocalPreview';
 import { replanFromRun } from './DeliveryBoard';
+import { ThreadInjection } from './ThreadInjection';
+import { PartlyPausedNote, PausedNote, useMemberControls } from './MemberControls';
 import React, { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -21,13 +23,11 @@ import {
   Image as ImageIcon,
   MessageSquarePlus,
   PanelRightClose,
-  Pause,
   Play,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
-  Square,
   Terminal as TerminalIcon,
 } from 'lucide-react';
 import {
@@ -50,6 +50,7 @@ import {
   describeReceiptQuarantine,
 } from '../utils/exitConfirmation';
 import { useSharedSecondClock } from '../utils/useSharedClock';
+import { ENDED_WORD, endedByUser, stateOf } from '../utils/shownStatus';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import {
   type WorktreeFileNode,
@@ -66,7 +67,6 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { MOTION_BASE } from '../utils/motion';
-import { endedByUser } from '../utils/deskSignals';
 
 const DARK_XTERM_THEME: ITheme = {
   background: '#06070A',
@@ -530,14 +530,18 @@ const CodeWorktreeView: React.FC<{
                     ? 'text-emerald-600 dark:text-emerald-400 font-medium'
                     : receipt.status === 'NEEDS_REWORK'
                       ? 'text-amber-600 dark:text-amber-400 font-medium'
-                      : 'text-red-600 dark:text-red-400 font-medium'
+                      : thread && endedByUser(thread)
+                        ? 'text-ao-primary font-medium'
+                        : 'text-red-600 dark:text-red-400 font-medium'
                 }
               >
                 {receipt.status === 'PASSED'
                   ? '● 验收通过'
                   : receipt.status === 'NEEDS_REWORK'
                     ? '● 需返工'
-                    : '● 执行未通过'}
+                    : thread && endedByUser(thread)
+                      ? `● ${ENDED_WORD}`
+                      : '● 执行未通过'}
               </span>
               <span className="text-ao-muted">|</span>
               <span>耗时 {formatDuration(receipt.durationMs)}</span>
@@ -1133,8 +1137,6 @@ export const InspectorPane: React.FC = () => {
   const twoTabs = tabList({ keys: TWO_TABS, active: twoTabActive, onSelect: setInspectorTab, idPrefix: 'inspector', label: '过程栏视图' });
   const threeTabs = tabList({ keys: THREE_TABS, active: activeTab, onSelect: setInspectorTab, idPrefix: 'inspector', label: '过程栏视图' });
   const [interveneOpen, setInterveneOpen] = useState(false);
-  const [interveneText, setInterveneText] = useState('');
-  const [quickInjectText, setQuickInjectText] = useState('');
 
   const hasSupervisorStream = Boolean(supervisorBuffer || supervisorStreaming);
   const supervisorAgent = useMemo(() => {
@@ -1159,6 +1161,7 @@ export const InspectorPane: React.FC = () => {
     activeThread?.exitConfirmation?.state === 'unconfirmed',
   );
   const [copiedExitPath, setCopiedExitPath] = useState(false);
+  const controls = useMemberControls(activeThread);
 
   const isSupervisorStreamSelected =
     (selectedThreadId === SUPERVISOR_STREAM_THREAD_ID && (hasSupervisorStream || threads.length === 0)) ||
@@ -1166,8 +1169,6 @@ export const InspectorPane: React.FC = () => {
 
   useEffect(() => {
     setInterveneOpen(false);
-    setInterveneText('');
-    setQuickInjectText('');
   }, [activeThread?.id, isSupervisorStreamSelected]);
 
   if (isSupervisorStreamSelected) {
@@ -1298,7 +1299,8 @@ export const InspectorPane: React.FC = () => {
     );
   }
 
-  const meta = getThreadStatusMeta(activeThread.status);
+  const state = stateOf(activeThread);
+  const meta = getThreadStatusMeta(state.kind);
   const exitView = describeExitConfirmation(activeThread.exitConfirmation, exitNowMs);
   const activeAgentObj = agents.find((a) => a.id === activeThread.agentId);
   const activeQuota = resolveAgentQuota({
@@ -1322,17 +1324,6 @@ export const InspectorPane: React.FC = () => {
     activeAgentObj?.kind,
   );
   const receipt = activeThread.receipt;
-
-  const handleInterveneSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!interveneText.trim()) return;
-    await interveneThread(activeThread.id, {
-      action: 'input',
-      input: interveneText.trim(),
-    });
-    setInterveneText('');
-    setInterveneOpen(false);
-  };
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
@@ -1444,14 +1435,7 @@ export const InspectorPane: React.FC = () => {
 
           <div className="flex items-center gap-1 shrink-0">
             {isRunning ? (
-              <button
-                type="button"
-                onClick={() => void interveneThread(activeThread.id, { action: 'pause' })}
-                className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
-              >
-                <Pause className="w-2.5 h-2.5" />
-                <span>暂停</span>
-              </button>
+              controls.halt
             ) : (
               <button
                 type="button"
@@ -1478,6 +1462,7 @@ export const InspectorPane: React.FC = () => {
 
             <button
               type="button"
+              aria-expanded={interveneOpen}
               onClick={() => setInterveneOpen((v) => !v)}
               className={`h-6 px-2 rounded-md border text-ao-caption flex items-center gap-1 transition-colors cursor-pointer ${
                 interveneOpen
@@ -1489,19 +1474,12 @@ export const InspectorPane: React.FC = () => {
               <span>纠偏</span>
             </button>
 
-            {isRunning && (
-              <button
-                type="button"
-                aria-label="中止当前线程"
-                onClick={() => void interveneThread(activeThread.id, { action: 'abort' })}
-                title="中止当前线程"
-                className="h-6 px-1 rounded-md bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-600 dark:text-red-400 flex items-center cursor-pointer"
-              >
-                <Square className="w-2 h-2 fill-current" />
-              </button>
-            )}
+            {isRunning && controls.abort}
           </div>
         </div>
+        {state.shape === 'pause' && <PausedNote since={activeThread.pausedAt} />}
+        {state.shape === 'partly' && <PartlyPausedNote partly={activeThread.partlyPaused!} />}
+        {controls.notice}
 
         {/* 退出确认 / 工作区已隔离提示 */}
         {exitView && (
@@ -1578,30 +1556,25 @@ export const InspectorPane: React.FC = () => {
         {/* 行内纠偏插话输入框 */}
         <AnimatePresence>
           {interveneOpen && (
-            <motion.form
+            <motion.div
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
               transition={MOTION_BASE}
-              onSubmit={handleInterveneSubmit}
-              className="mt-2 pt-2 border-t border-ao-hairline flex items-center gap-1 overflow-hidden"
+              className="mt-2 pt-2 border-t border-ao-hairline overflow-hidden"
             >
-              <input
-                type="text"
-                value={interveneText}
-                onChange={(e) => setInterveneText(e.target.value)}
+              <ThreadInjection
+                key={activeThread.id}
+                threadId={activeThread.id}
+                place="intervene"
                 placeholder="输入纠偏说明，直接发给这位成员…"
-                className="flex-1 h-6 px-2 rounded-md bg-ao-canvas border border-ao-strong focus:border-amber-500/60 outline-none text-ao-body text-ao-primary"
-                autoFocus
+                className="flex flex-col gap-2 px-1 pb-1"
+                inputClassName="h-6 border-ao-strong focus:border-amber-500/60 text-ao-body"
+                buttonClassName="h-6 px-2 bg-amber-500/20 border-amber-500/40 text-amber-800 dark:text-amber-300"
+                focusOnOpen
+                onSent={() => setInterveneOpen(false)}
               />
-              <button
-                type="submit"
-                disabled={!interveneText.trim()}
-                className="h-6 px-2 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-ao-caption font-medium disabled:opacity-40 cursor-pointer"
-              >
-                注入
-              </button>
-            </motion.form>
+            </motion.div>
           )}
         </AnimatePresence>
       </div>
@@ -1632,26 +1605,24 @@ export const InspectorPane: React.FC = () => {
             <div className="flex-1 min-h-0 flex flex-col">
               <div
                 data-testid="terminal-live-status"
-                className="shrink-0 px-4 py-1 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 text-ao-caption text-ao-muted font-mono-tabular"
+                className="shrink-0 px-4 py-1 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 text-ao-caption text-ao-secondary font-mono-tabular"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <span
                     className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      isRunning
+                      state.shape || state.kind === 'ENDED' || state.kind === 'PENDING'
+                        ? 'bg-ao-secondary'
+                        : state.atWork
                         ? 'bg-emerald-500 animate-pulse'
-                        : activeThread.status === 'FAILED'
+                        : state.kind === 'FAILED'
                           ? 'bg-red-500'
                           : 'bg-emerald-500'
                     }`}
                   />
-                  <span className={isRunning ? 'text-emerald-500 font-medium shrink-0' : 'shrink-0'}>
-                    {isRunning
-                      ? '实时输出传输中'
-                      : activeThread.status === 'FAILED'
-                        ? '执行异常结束'
-                        : '执行完成'}
+                  <span className={state.atWork ? 'text-emerald-500 font-medium shrink-0' : 'shrink-0'}>
+                    {state.output}
                   </span>
-                  <span className="text-ao-muted shrink-0">· {lineCount} 行</span>
+                  <span className="shrink-0">· {lineCount} 行</span>
                   <span className="truncate hidden sm:inline">
                     {activeThread.worktreePath || 'worktree: default'}
                   </span>
@@ -1666,7 +1637,8 @@ export const InspectorPane: React.FC = () => {
                   </button>
                 )}
               </div>
-              <div className="flex-1 min-h-0">
+              {/* The terminal takes its new height some frames later: until then it must not lie over what appeared below it. */}
+              <div className="flex-1 min-h-0 overflow-hidden">
                 <LiveTerminalView
                   threadId={activeThread.id}
                   agentName={activeThread.agentName}
@@ -1675,46 +1647,27 @@ export const InspectorPane: React.FC = () => {
               </div>
 
             {/* 常驻精密 PTY 快捷纠偏注入栏 */}
-            <form
-              data-testid="terminal-quick-inject-form"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!quickInjectText.trim()) return;
-                await interveneThread(activeThread.id, {
-                  action: 'input',
-                  input: quickInjectText.trim(),
-                });
-                setQuickInjectText('');
-              }}
-              className="shrink-0 px-3 py-2 bg-ao-surface border-t border-ao-hairline flex items-center gap-2"
-            >
-              <input
-                type="text"
-                data-testid="terminal-quick-inject-input"
-                value={quickInjectText}
-                onChange={(e) => setQuickInjectText(e.target.value)}
-                placeholder={`输入纠偏指令，直接注入 ${activeThread.agentName} PTY 上下文...`}
-                className="flex-1 h-7 px-2 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-accent outline-none text-ao-caption text-ao-primary placeholder:text-ao-muted"
-              />
-              <button
-                type="submit"
-                data-testid="terminal-quick-inject-submit"
-                disabled={!quickInjectText.trim()}
-                className="h-7 px-3 rounded-md bg-ao-elevated hover:bg-ao-active border border-ao-accent text-ao-accent text-ao-caption font-medium transition-colors disabled:opacity-40 cursor-pointer shrink-0"
-              >
-                注入
-              </button>
-            </form>
+            <ThreadInjection
+              key={activeThread.id}
+              threadId={activeThread.id}
+              place="quick"
+              placeholder={`输入纠偏指令，直接注入 ${activeThread.agentName} PTY 上下文...`}
+              className="shrink-0 px-3 py-2 bg-ao-surface border-t border-ao-hairline flex flex-col gap-2"
+              inputClassName="h-7 border-ao-hairline focus:border-ao-accent text-ao-caption placeholder:text-ao-muted"
+              buttonClassName="h-7 px-3 bg-ao-elevated hover:bg-ao-active border-ao-accent text-ao-primary transition-colors"
+            />
           </div>
           );
         })()}
 
         {activeTab === 'spec' && (
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {activeThread.reworkReason && (
+            {state.kind === 'ENDED' ? (
+              <p data-testid="spec-ended" className="px-3 py-2 rounded-md bg-ao-surface border border-ao-hairline text-ao-body text-ao-primary">你中止了这个任务。</p>
+            ) : activeThread.reworkReason && (
               <div className="px-3 py-2 rounded-md bg-red-500/10 border border-red-500/25 text-ao-body text-red-700 dark:text-red-300 flex items-start gap-2">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{endedByUser(activeThread) ? '你中止了这个任务。' : `返工原因：${activeThread.reworkReason}`}</span>
+                <span>返工原因：{activeThread.reworkReason}</span>
               </div>
             )}
 

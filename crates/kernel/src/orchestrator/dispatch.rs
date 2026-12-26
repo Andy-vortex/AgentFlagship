@@ -14,7 +14,7 @@ use super::complexity::{self, Level};
 use super::git_run::{GitError, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::managed::{
-    Run, RunCtl, RunRef, TaskState, attempt_limit, emit, end_unstarted, get_thread, needs_workspace, persist, persist_logged, role_matches,
+    Run, RunCtl, RunRef, TaskState, attempt_limit, emit, end_unstarted, get_thread, needs_workspace, persist_logged, role_matches,
     update_thread,
 };
 use super::planner::find_agent;
@@ -340,7 +340,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             if of_card {
                 // From here on the approval is used up. Not stored, this would be a run that never began.
                 run.evidence.insert(take_back::CARD_BEFORE.into(), Value::Null);
-                if let Err(e) = persist(state, &run, "RUNNING", None).await {
+                if let Err(e) = super::late::persist(state, &run, "RUNNING").await {
                     let why = format!("未启动：没能记下这一轮已经开始（{}）", e.message);
                     for task in &sorted {
                         end_unstarted(state, &mut run, task["id"].as_str().unwrap_or_default(), &why).await;
@@ -432,6 +432,20 @@ pub(super) async fn not_started(state: &Shared, session_id: &str, run_id: &str, 
         Err(e) => logging::error("RUN", "没有开始的运行未能记为已取消", json!({"runId": run_id, "error": e.message})),
     }
     stopping::NOT_STARTED.into()
+}
+
+/// Takes a worker's end into its run. The run itself knows whether the task was delivered; the thread in the
+/// database may not say so yet (`late`), and must not make a failure of paid work.
+pub(super) async fn worker_ended(state: &Shared, run: &RunRef, task: String) {
+    let mut run = run.lock().await;
+    if state.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(state) {
+        return;
+    }
+    let done = run.commits.contains_key(&task);
+    run.states.insert(task, if done { TaskState::Done } else { TaskState::Failed });
+    if !run.feedback_emitted && !run.finalizing {
+        persist_logged(state, &run, "RUNNING").await;
+    }
 }
 
 /// `scheduleManagedRuns`: one pump per run, in turn.
@@ -666,7 +680,11 @@ async fn pump(state: &Shared, run_ref: RunRef) {
                 Some(t) => get_thread(state, t).await,
                 None => None,
             };
-            let receipt = prior.map(|p| p["receipt"].clone()).unwrap_or(Value::Null);
+            let waiting = match run.thread_of(dep) {
+                Some(t) => super::late::waiting_receipt(state, &run.run_id, t).await,
+                None => None,
+            };
+            let receipt = waiting.or(prior.map(|p| p["receipt"].clone())).unwrap_or(Value::Null);
             let summary: String = [receipt["summary"].as_str(), receipt["outputExcerpt"].as_str()]
                 .into_iter()
                 .flatten()
@@ -724,20 +742,7 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             if state2.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(&state2) {
                 return;
             }
-            let done = get_thread(&state2, &tid).await.is_some_and(|t| t["status"] == "DONE");
-            if state2.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(&state2) {
-                return;
-            }
-            {
-                let mut run = run2.lock().await;
-                if state2.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(&state2) {
-                    return;
-                }
-                run.states.insert(id, if done { TaskState::Done } else { TaskState::Failed });
-                if !run.feedback_emitted && !run.finalizing {
-                    persist_logged(&state2, &run, "RUNNING").await;
-                }
-            }
+            worker_ended(&state2, &run2, id).await;
             if !state2.orchestrator.shutting_down() && !super::exit_confirm::is_shutdown_abandoned(&state2) {
                 schedule(&state2);
             }

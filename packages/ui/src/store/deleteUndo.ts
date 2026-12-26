@@ -146,7 +146,7 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
     if (get().activeSession?.id !== id) return;
     const next = get().sessions.find((s) => s.id !== id);
     if (next) await get().switchSession(next.id);
-    else await get().createSession();
+    else await get().createSession({});
   };
 
   /** No answer: ask the kernel whether the conversation still exists. true = gone, false = still there, null = unknown. */
@@ -183,7 +183,7 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
       if (!held) schedule(id, UNDO_DELETE_MS);
       if (wasActive) {
         if (remaining.length > 0) await get().switchSession(remaining[0].id);
-        else await get().createSession();
+        else await get().createSession({});
         const fallbackId = get().activeSession?.id;
         if (fallbackId && fallbackId !== id) patch(id, { fallbackId });
       }

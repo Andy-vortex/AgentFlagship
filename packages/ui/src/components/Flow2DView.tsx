@@ -17,7 +17,7 @@ import {
   type NodeProps,
 } from '@xyflow/react';
 import { Crown, Maximize2, RotateCcw } from 'lucide-react';
-import type { AgentInfo, ThreadNode } from '@agent-office/shared';
+import type { AgentInfo } from '@agent-office/shared';
 import { type ResolvedTheme, useOfficeStore } from '../store/useOfficeStore';
 import { getPlanStatusMeta } from '../utils/format';
 import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
@@ -27,7 +27,8 @@ import {
   getUsageVisualTone,
   resolveAgentQuota,
 } from '../utils/modelQuota';
-import { flowSummary } from '../utils/flowEvents';
+import { flowEdge, flowSummary } from '../utils/flowEvents';
+import { stateNamed, type ShownStatus } from '../utils/shownStatus';
 import { computeFlow2DLayout } from '../utils/flowLayout';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { AgentTaskNode, type AgentTaskFlowNode } from './AgentTaskNode';
@@ -116,9 +117,9 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
 
 interface DispatchEdgeData {
   handoff?: boolean;
-  waitingReason?: string;
+  label?: string | null;
   threadId: string;
-  status?: ThreadNode['status'];
+  status?: ShownStatus;
   attempt?: number;
   reworkReason?: string;
   brandColor: string;
@@ -182,16 +183,7 @@ const DispatchEdgeComponent: React.FC<EdgeProps<DispatchFlowEdge>> = ({
               ? 'rgba(15, 23, 42, 0.16)'
               : 'rgba(255, 255, 255, 0.14)';
 
-  const flowLabel = data?.handoff ? '已交接 ↓' :
-    status === 'DISPATCHING'
-      ? '派发中'
-      : status === 'RUNNING'
-        ? '执行中'
-        : status === 'REVIEWING'
-          ? '任务核验中'
-          : status === 'PENDING'
-            ? data?.waitingReason || '等待派发'
-            : null;
+  const flowLabel = data?.handoff ? '已交接 ↓' : data?.label;
 
   return (
     <>
@@ -454,8 +446,7 @@ const Flow2DInner: React.FC = () => {
         type: 'dispatchEdge',
         data: {
           threadId: thread.id,
-          status: thread.status,
-          waitingReason: thread.latestLine,
+          ...flowEdge(thread),
           attempt: thread.attempt,
           reworkReason: thread.reworkReason,
           brandColor: cliTheme.brandColor,
@@ -591,7 +582,7 @@ const Flow2DInner: React.FC = () => {
 
       {visibleThreads.length > 0 && (
         <div data-testid="flow-run-summary" role="status" className="absolute bottom-2 left-3 right-3 z-10 flex gap-3 items-center overflow-x-auto whitespace-nowrap text-ao-caption text-ao-secondary ao-glass rounded-md px-2 py-1 w-fit max-w-[94%]">
-          <span>任务 {summary.total} · 运行实例 {summary.running} · 执行成员 {summary.members} · 等待 {summary.waiting}{summary.handoffs.length > 0 && ` · 交接链路 ${summary.handoffs.length}`}</span>
+          <span>任务 {summary.total} · 运行实例 {summary.running} · 执行成员 {summary.members}{summary.paused > 0 && ` · ${stateNamed('PAUSED').list} ${summary.paused}`}{summary.partly && ` · ${summary.partly.list} ${summary.partly.count}`} · 等待 {summary.waiting}{summary.handoffs.length > 0 && ` · 交接链路 ${summary.handoffs.length}`}</span>
           {deliveries.filter(d => visibleThreads.some(t => t.runId === d.runId)).map(d =>
             <span key={d.runId}>回传 {d.completed}/{d.total} · {d.integration === 'pending' ? '验收通过，待合入' :
               d.integration === 'merged' ? '已合入' : d.integration === 'unknown' ? '没能核对有没有合入' : d.review === 'rework' ? '需返工' :

@@ -1,12 +1,14 @@
 //! A stop at every point between a member's exit and the merge (AB1). The work is held at the point by
 //! the lock it needs there, never by time.
 
+use std::path::Path;
+
 use super::super::batch_review::merge;
 use super::super::control::{Halted, intervene, stop_session};
 use super::super::finish::finish;
 use super::super::managed::{RunCtl, TaskState};
 use super::super::stopping::{Late, Phase};
-use super::super::{delivery, recovery, runs};
+use super::super::{delivery, dispatch, late, recovery, runs};
 use super::tests::setup_lifecycle_fixture;
 use super::*;
 
@@ -21,6 +23,12 @@ struct Bench {
     tid: String,
     sid: String,
     base: String,
+}
+
+fn lock(data: &std::path::Path) -> rusqlite::Connection {
+    let other = crate::db::open_database(data).unwrap().conn;
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    other
 }
 
 fn exited(code: i64) -> RunOutcome {
@@ -86,6 +94,17 @@ impl Bench {
         let sha = self.candidate().await.source_ref().await;
         assert_ne!(sha, self.base);
         sha
+    }
+
+    /// The kernel's own connection notices another writer at once.
+    async fn quick(&self) {
+        self.state.db.call(|conn| Ok(conn.busy_timeout(Duration::ZERO)?)).await.unwrap();
+    }
+
+    /// Another process has the write lock until its transaction ends.
+    async fn locked(&self) -> rusqlite::Connection {
+        self.quick().await;
+        lock(&self.state.data_dir)
     }
 
     fn merged(&self) -> bool {
@@ -235,6 +254,17 @@ async fn merging(b: &Bench, sha: &str) -> tokio::task::JoinHandle<(&'static str,
     work
 }
 
+/// As [`merging`], but returns while the merge is being recorded, which waits for the database.
+async fn recording(b: &Bench, sha: &str) -> tokio::task::JoinHandle<(&'static str, bool, String)> {
+    let (state, run, candidate, sha) = (b.state.clone(), b.run.clone(), b.candidate().await, sha.to_string());
+    let work = tokio::spawn(async move {
+        let mut run = run.lock_owned().await;
+        merge(&state, &mut run, &candidate, &sha).await
+    });
+    soon("the record of the merge", b_phase(b, Phase::Recording { wanted: false })).await;
+    work
+}
+
 async fn b_phase(b: &Bench, phase: Phase) {
     while b.ctl.stops.phase() != phase {
         tokio::task::yield_now().await;
@@ -290,6 +320,205 @@ async fn a_stop_during_a_merge_that_fails_holds() {
     assert_eq!((halted.stopped, halted.late), (true, vec![]));
     assert_eq!(b.stored().await["cancelled"], true);
     assert!(!b.merged());
+}
+
+/// The merge cannot be recorded, so there is none; a stop that came while it was tried holds.
+#[tokio::test]
+async fn a_stop_while_the_merge_cannot_be_recorded_holds() {
+    for stop in [false, true] {
+        let mut b = Bench::new(&format!("ab-unrecorded-{stop}")).await;
+        let sha = b.deliver().await;
+        let refuse = "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.app_settings \
+                      WHEN json_extract(NEW.value_json, '$.phase') = 'PUBLISHING' BEGIN SELECT RAISE(ABORT, 'refused'); END";
+        b.state.db.call(move |conn| Ok(conn.execute_batch(refuse)?)).await.unwrap();
+        // The database answers nothing until the stop is there.
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        let db = b.state.clone();
+        let held = tokio::spawn(async move {
+            let job = move |_: &mut rusqlite::Connection| {
+                let _ = wait.recv();
+                Ok(())
+            };
+            db.db.call(job).await
+        });
+        tokio::task::yield_now().await;
+        let work = recording(&b, &sha).await;
+        if stop {
+            assert_eq!(b.ctl.stops.stop(), Phase::Recording { wanted: true });
+        }
+        go_on.send(()).unwrap();
+        held.await.unwrap().unwrap();
+        let (phase, keep, told) = soon("the merge", work).await.unwrap();
+        let begins = if stop { "本轮已取消，未合入。" } else { "主控验收通过，尚未合入。" };
+        assert_eq!((phase, keep), (if stop { "INTERRUPTED" } else { "REVIEWED" }, true));
+        assert!(told.starts_with(begins) && told.contains("没法先记下这次合入"), "{told}");
+        assert_eq!((b.merged(), b.run.lock().await.cancelled), (false, stop));
+    }
+}
+
+/// Another process holds the write lock when the merge is to be recorded, and the user stops the run before
+/// it lets go: the record is made, the merge is not begun, and the stop is not said to be too late.
+#[tokio::test]
+async fn a_stop_while_the_merge_waits_to_be_recorded_keeps_it_from_beginning() {
+    let mut b = Bench::new("ab-recording").await;
+    let sha = b.deliver().await;
+    let writer = b.locked().await;
+    let work = recording(&b, &sha).await;
+    let (state, sid) = (b.state.clone(), b.sid.clone());
+    let click = tokio::spawn(async move { stop_session(&state, &sid).await });
+    soon("the stop reaching the record", b_phase(&b, Phase::Recording { wanted: true })).await;
+    assert!(!work.is_finished() && !click.is_finished());
+    writer.execute_batch("COMMIT").unwrap();
+    let (phase, keep, told) = soon("the end of the merge", work).await.unwrap();
+    assert_eq!((phase, keep, told.as_str()), ("INTERRUPTED", true, "本轮已取消，未合入。"));
+    let halted = soon("the answer", click).await.unwrap().unwrap();
+    assert_eq!((halted.stopped, halted.late), (true, vec![]));
+    let run = b.stored().await;
+    assert_eq!((&run["publishIntent"], &run["cancelled"]), (&json!(sha), &json!(true)), "{run}");
+    assert_eq!((b.merged(), b.candidate().await.source_ref().await), (false, sha), "merged, or the candidate is gone");
+}
+
+/// The member has ended while others hold the run and the database's write lock: its usage is kept already,
+/// so a kernel that ends now loses nothing.
+#[tokio::test]
+async fn the_usage_of_a_member_is_kept_before_its_run_is_waited_for() {
+    let mut b = Bench::new("ab-usage").await;
+    b.quick().await;
+    let (state, run, job, data) = (b.state.clone(), b.run.clone(), b.job.take().unwrap(), b.state.data_dir.clone());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let work = tokio::spawn(async move {
+        lifecycle_with(&state, run.clone(), job, |state, _rt, job, thread, _ctx, _x, _p| {
+            let (run, tx, data) = (run.clone(), tx.clone(), data.clone());
+            async move {
+                super::super::usage::worker_prompt(&state, &job, &thread, "hello prompt", None).await;
+                let _ = tx.send((run.lock_owned().await, lock(&data))).await;
+                exited(1)
+            }
+        })
+        .await
+    });
+    let (held, writer) = soon("the member's exit", rx.recv()).await.unwrap();
+    let kept = || std::fs::read_dir(b.state.data_dir.join("late-verdicts")).map_or(0, |d| d.count());
+    let there = async {
+        while kept() == 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    soon("the usage in its file", there).await;
+    writer.execute_batch("COMMIT").unwrap();
+    drop(held);
+    soon("the worker's end", work).await.unwrap();
+    let sql = "SELECT count(*) FROM task_token_telemetry WHERE phase = 'worker'";
+    let rows = b.state.db.call(move |conn| Ok(conn.query_row(sql, [], |r| r.get::<_, i64>(0))?)).await.unwrap();
+    assert_eq!((rows, kept()), (1, 0));
+}
+
+/// The delivery waits for the database while its run goes on and is stored again and again: it is a
+/// delivery all the same, and is stored once.
+#[tokio::test]
+async fn a_delivery_that_waits_for_the_database_is_not_taken_for_a_failure() {
+    let mut b = Bench::new("ab-waits").await;
+    let job = b.job.take().unwrap();
+    b.quick().await;
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let (writer, data) = (slot.clone(), b.state.data_dir.clone());
+    let work = lifecycle_with(&b.state, b.run.clone(), job, |_s, _rt, _j, _t, ctx, _x, _p| {
+        *writer.lock().unwrap() = Some(lock(&data));
+        async move {
+            std::fs::write(ctx.execution_path.join("b.txt"), "hello\n").unwrap();
+            exited(0)
+        }
+    });
+    soon("the worker's end", work).await;
+    dispatch::worker_ended(&b.state, &b.run, "task1".into()).await;
+    assert_ne!(b.thread().await["status"], "DONE", "the lock was not held");
+    assert_eq!(b.run.lock().await.states["task1"], TaskState::Done, "a delivery was taken for a failure");
+    assert!(late::held_up(&b.state, &b.rid, "").await.is_some());
+    let receipt = late::waiting_receipt(&b.state, &b.rid, &b.tid).await.unwrap();
+    assert_eq!(receipt["status"], "PASSED");
+
+    slot.lock().unwrap().take().unwrap().execute_batch("COMMIT").unwrap();
+    // The run's own next steps are stored before the delivery.
+    for phase in ["RUNNING", "REVIEWING"] {
+        let run = b.run.lock().await;
+        super::super::managed::persist_logged(&b.state, &run, phase).await;
+    }
+    soon("the delivery in the database", async {
+        while late::file_named(&b.state.data_dir, &b.rid).exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let thread = b.thread().await;
+    assert_eq!((&thread["status"], &thread["receipt"]), (&json!("DONE"), &receipt), "{thread}");
+    let run = b.stored().await;
+    assert_eq!((&run["phase"], run["attempts"].as_array().map(Vec::len)), (&json!("REVIEWING"), Some(1)), "{run}");
+
+    soon("the run's end", finish(&b.state, b.run.clone())).await;
+    let run = b.stored().await;
+    assert!(!run["summary"].as_str().unwrap().contains("未交付"), "{run}");
+}
+
+/// The write lock is taken when the run ends, for a moment or for longer than anybody waits: the verdict is
+/// in a file before that, is told once, is stored once, and what stays of its file changes nothing.
+#[tokio::test]
+async fn the_verdict_of_a_run_that_ends_while_the_database_is_busy_is_kept() {
+    for gives_up in [false, true] {
+        let mut b = Bench::new("ab-verdict").await;
+        b.deliver().await;
+        b.run.lock().await.finalizing = false;
+        let mut events = b.state.hub.tap_for_test();
+        let mut told = move || {
+            let all = std::iter::from_fn(|| events.try_recv().ok()).filter(|e| e["type"] == "MESSAGE_ADDED");
+            all.map(|e| e["message"].clone()).filter(|m| m["type"] == "EXECUTION_FEEDBACK").collect::<Vec<_>>()
+        };
+        let file = late::file_named(&b.state.data_dir, &b.rid);
+        let writer = b.locked().await;
+        let meanwhile = async {
+            let verdict = loop {
+                if let Ok(bytes) = std::fs::read(&file)
+                    && bytes.windows(20).any(|w| w == b"\"EXECUTION_FEEDBACK\"")
+                {
+                    break bytes;
+                }
+                tokio::task::yield_now().await;
+            };
+            if !gives_up {
+                writer.execute_batch("COMMIT").unwrap();
+            }
+            verdict
+        };
+        let ending = async { tokio::join!(finish(&b.state, b.run.clone()), meanwhile) };
+        let ((), verdict) = soon("the end of the run", ending).await;
+        assert!(b.ctl.feedback.load(Ordering::SeqCst) && b.run.lock().await.feedback_emitted, "the run is not given back");
+        let first = told();
+        assert_eq!(first.len(), 1, "{gives_up}: told once: {first:?}");
+        assert_eq!(b.stored().await["feedbackId"] == first[0]["id"], !gives_up, "{gives_up}: the lock was not held");
+        if gives_up {
+            assert!(late::held_up(&b.state, &b.rid, "").await.is_some());
+            writer.execute_batch("COMMIT").unwrap();
+        }
+        soon("the verdict in the database", async {
+            while file.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let sid = b.sid.clone();
+        let said = async || {
+            let sid = sid.clone();
+            let all = b.state.db.call(move |conn| crate::repo::list_messages(conn, &sid)).await.unwrap();
+            all.into_iter().filter(|m| m["type"] == "EXECUTION_FEEDBACK").map(|m| m["id"].clone()).collect::<Vec<_>>()
+        };
+        let run = b.stored().await;
+        assert_eq!((said().await, &run["feedbackId"]), (vec![first[0]["id"].clone()], &first[0]["id"]), "{gives_up}: {run}");
+        assert_eq!((&run["phase"], &run["settled"]), (&json!("BLOCKED"), &json!(true)), "{gives_up}: {run}");
+        // The next start finds the file again.
+        std::fs::write(&file, verdict).unwrap();
+        late::at_start(&b.state.data_dir, &b.state.db).await.unwrap();
+        assert!(!file.exists());
+        assert_eq!((b.stored().await, said().await.len()), (run, 1), "{gives_up}: read again, it changed something");
+    }
 }
 
 // The merge goes through and Git answers nothing after it (its own hook takes HEAD away): nobody can say
@@ -778,6 +1007,93 @@ async fn a_member_stopped_with_the_whole_session_is_marked_as_ended_by_the_user(
     lifecycle_with(&b.state, b.run.clone(), job, |_s, _rt, _j, _t, _c, _x, _p| async move { panic!("a stopped task was started") }).await;
     let thread = b.thread().await;
     assert_eq!((&thread["status"], &thread["reworkReason"]), (&json!("FAILED"), &json!("用户手动终止")), "{thread}");
+}
+
+/// Counts into the file of its name as long as it runs.
+const COUNTS: &str = "setInterval(()=>require('fs').appendFileSync(process.argv[1],'.'),20)";
+
+fn counted(file: &Path) -> u64 {
+    std::fs::metadata(file).map_or(0, |m| m.len())
+}
+
+// A pause lasts until the request for this very member to go on: whatever else the kernel does meanwhile, by itself or for
+// somebody, it neither runs nor is called running. (That nobody else has a way to: control.rs,
+// `only_the_intervene_request_pauses_or_resumes_a_member`.)
+#[tokio::test]
+async fn nothing_but_the_request_for_it_resumes_a_member() {
+    let b = Bench::new("ab-paused").await;
+    let state = &b.state;
+    let registry = state.orchestrator.registry();
+    let files = util::test_dir("ab-paused-counts");
+    let start = |tid: &str, sid: &str| {
+        let file = files.join(tid);
+        let args = vec!["-e".into(), COUNTS.into(), file.to_string_lossy().into_owned()];
+        state.pty.create(crate::pty::PtySpec::new(tid, sid, "node", args, std::env::temp_dir())).unwrap();
+        file
+    };
+    registry.add_runtime(Arc::new(Runtime::new(&b.tid, &b.sid, "task1")));
+    let paused = start(&b.tid, &b.sid);
+    // Another member, of another conversation, that goes on.
+    let (other, _) = super::super::member_fixture_tests::stored_thread(state, "ab-other", "RUNNING").await;
+    let other_session = get_thread(state, &other).await.unwrap()["sessionId"].as_str().unwrap().to_string();
+    registry.add_runtime(Arc::new(Runtime::new(&other, &other_session, "task1")));
+    let runs = start(&other, &other_session);
+    let further = async |file: &Path, n: u64| {
+        let from = counted(file);
+        soon("it goes on", async {
+            while counted(file) < from + n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    };
+    further(&paused, 1).await;
+    further(&runs, 1).await;
+    assert_eq!(intervene(state, &b.tid, "pause", None).await.unwrap()["paused"], true);
+    further(&runs, 3).await;
+    let at = counted(&paused);
+    let stands = |what: &str| {
+        assert!(state.pty.is_paused(&b.tid), "resumed by: {what}");
+        assert_eq!(counted(&paused), at, "it ran after: {what}");
+    };
+
+    // The scheduler has more to do in the very same run, and in none.
+    b.run.lock().await.tasks.push(json!({"id": "task2", "role": "implement", "title": "task-2", "dependsOn": ["task1"]}));
+    b.run.lock().await.states.insert("task2".into(), TaskState::Pending);
+    super::super::dispatch::schedule(state);
+    further(&runs, 5).await;
+    drop(b.run.lock().await);
+    stands("schedule");
+    for action in ["pause", "resume", "input"] {
+        intervene(state, &other, action, Some("继续")).await.unwrap();
+        stands(action);
+    }
+    assert_eq!(intervene(state, &b.tid, "input", Some("恢复后再看")).await.unwrap()["paused"], true);
+    stands("a line for it");
+    assert_eq!(intervene(state, &b.tid, "pause", None).await.unwrap()["paused"], true);
+    stands("a second pause");
+    // What is looked at from time to time, and what a start of the kernel puts in order.
+    crate::schedule::tick::Runner::default().look(state, crate::schedule::tick::Moment::current(0)).await;
+    stands("the scheduled tasks");
+    assert_eq!(super::super::worker::next_progress(state, &b.thread().await), None);
+    stands("the progress shown");
+    for listed in state.agents(None).await.unwrap() {
+        assert!(listed["id"].is_string());
+    }
+    stands("the list of members");
+    soon("the other member's end", intervene(state, &other, "abort", None)).await.unwrap();
+    stands("the end of another member");
+    soon("the other session's end", stop_session(state, &other_session)).await.unwrap();
+    stands("another conversation stopped");
+    state.db.call(runs::recover).await.unwrap();
+    stands("the recovery");
+    let ended = Bench::new("ab-paused-ended").await;
+    soon("the end of another run", finish(&ended.state, ended.run.clone())).await;
+    stands("the end of another run");
+
+    assert_eq!(intervene(state, &b.tid, "resume", None).await.unwrap().get("paused"), None);
+    further(&paused, 3).await;
+    state.pty.abandon_all(Duration::from_secs(10)).await;
 }
 
 // One member's CLI crashed (that alone can be taken up again), and the user ended the task that waited for it.

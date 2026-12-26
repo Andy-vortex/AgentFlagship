@@ -78,6 +78,25 @@ async fn act_within(cwd: &Path, args: &[&str], limit: Duration) -> R<()> {
 
 /// `realpath`, without the `\\?\` prefix Windows adds to canonical paths.
 pub fn realpath(path: &Path) -> R<PathBuf> {
+    #[cfg(test)]
+    if let Some(known) = REMEMBERED.with_borrow(|known| known.as_ref().and_then(|known| known.get(path).cloned())) {
+        return Ok(known);
+    }
+    let real = real_path_now(path)?;
+    #[cfg(test)]
+    REMEMBERED.with_borrow_mut(|known| known.as_mut().map(|known| known.insert(path.to_path_buf(), real.clone())));
+    Ok(real)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What `realpath` has said on this thread, if a test wants it to say the same again. Windows asks one
+    /// service for all threads each time, and a test with very many folders does nothing but wait for it.
+    /// Only for as long as no folder is moved or replaced.
+    pub(crate) static REMEMBERED: std::cell::RefCell<Option<std::collections::HashMap<PathBuf, PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn real_path_now(path: &Path) -> R<PathBuf> {
     let real = std::fs::canonicalize(path).map_err(|e| GitError::Failed(format!("{}: {e}", path.display())))?;
     let text = real.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {

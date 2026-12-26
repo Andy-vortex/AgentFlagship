@@ -20,9 +20,11 @@ import {
 } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { getThreadStatusMeta } from '../utils/format';
+import { shownStatus } from '../utils/shownStatus';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import { useWorldStore } from '../world/store.ts';
 import { Dialog, dialogReturnTarget } from './Dialog';
+import { composing } from './heldKeys.ts';
 import { useMemberOrgs } from '../org/hooks';
 import { positionTitle } from '../org/memberOrg.ts';
 import { supervisorRefusal } from '../org/refusal.ts';
@@ -155,7 +157,7 @@ export const CommandPaletteModal: React.FC = () => {
 
     // 2. 直达线程终端与 Diff 回执
     for (const t of threads) {
-      const meta = getThreadStatusMeta(t.status);
+      const meta = getThreadStatusMeta(shownStatus(t));
       const who = paletteMemberName(worldMembers, t.agentId, t.agentName);
       if (t.receipt) {
         list.push({
@@ -416,7 +418,7 @@ export const CommandPaletteModal: React.FC = () => {
   }, [open, highlightIndex, listId]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (filtered.length === 0 || e.nativeEvent.isComposing) return;
+    if (filtered.length === 0 || composing(e.nativeEvent)) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setHighlightIndex((i) => (i + 1) % filtered.length);

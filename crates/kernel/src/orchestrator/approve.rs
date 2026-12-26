@@ -175,6 +175,11 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
         ways.push((id.to_string(), way));
     }
     let run_id = format!("run_{plan_id}");
+    if plan[take_back::NOT_BEGUN].is_object() && !super::late::is_free(state, &run_id, session_id).await {
+        return Err(
+            "上一次批准留下的记录还没有存好，多半是数据库正被别的程序占着，所以这次没有开始。方案还在，请稍后在方案卡片上再点批准。".into(),
+        );
+    }
     let mut next = plan.clone();
     if let Some(next) = next.as_object_mut() {
         next.shift_remove(take_back::NOT_BEGUN);

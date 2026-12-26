@@ -739,10 +739,9 @@ impl Drop for WorkerTestSurvivor {
 }
 
 fn write_rework_cli_fixture(dir: &std::path::Path, calls_file: &std::path::Path) -> std::path::PathBuf {
-    let script = dir.join("rework-cli.js");
-    std::fs::write(
-        &script,
-        format!(
+    write_cli_fixture(
+        dir,
+        &format!(
             "const fs = require('fs');\n\
                  const callsFile = {};\n\
                  fs.appendFileSync(callsFile, process.cwd() + '\\n');\n\
@@ -757,7 +756,12 @@ fn write_rework_cli_fixture(dir: &std::path::Path, calls_file: &std::path::Path)
             serde_json::to_string(&calls_file.to_string_lossy()).unwrap()
         ),
     )
-    .unwrap();
+}
+
+/// A CLI that is this script.
+fn write_cli_fixture(dir: &std::path::Path, text: &str) -> std::path::PathBuf {
+    let script = dir.join("rework-cli.js");
+    std::fs::write(&script, text).unwrap();
 
     #[cfg(windows)]
     {
@@ -804,7 +808,7 @@ async fn unconfirmed_exit_on_a_real_terminal_holds_the_slot_then_reworks_in_the_
                     real.clone()
                 }
             })),
-            skip_kill: None,
+            ..Default::default()
         };
         crate::pty::PtyManager::with_test_tuning(events, timing, hooks)
     })
@@ -890,7 +894,7 @@ async fn abandoned_exit_on_a_real_terminal_fails_the_thread_and_quarantines_with
         };
         let hooks = crate::pty::TestHooks {
             check: Some(Arc::new(move |_| crate::containment::Check { confirmed: false, pids: vec![spid] })),
-            skip_kill: None,
+            ..Default::default()
         };
         crate::pty::PtyManager::with_test_tuning(events, timing, hooks)
     })
@@ -1002,5 +1006,42 @@ async fn a_worker_does_not_get_the_git_variables_of_a_hook() {
     job.agent["executablePath"] = json!(probe.cli());
     tokio::time::timeout(Duration::from_secs(120), lifecycle(&state, run_ref, job)).await.expect("the worker run ends");
     probe.check(&ws, true);
+    exit_confirm::clear_for_test(&state);
+}
+
+/// Whoever wants to say something to a member has to know its run: that is told as soon as there is one, before anything
+/// else about the member changes, and every attempt is another one.
+#[tokio::test]
+async fn the_run_of_a_member_is_told_as_soon_as_it_is_at_work() {
+    let (_ws, data_dir, state, run_ref, mut job, _run_id, tid) = setup_lifecycle_fixture("worker-run-told").await;
+    let cli = write_cli_fixture(&data_dir, "process.stdin.on('data', () => process.exit(0)); setInterval(() => {}, 1000);");
+    job.agent["installed"] = json!(true);
+    job.agent["executablePath"] = json!(cli.to_string_lossy());
+    let mut events = state.hub.tap_for_test();
+    let member = tokio::spawn({
+        let state = state.clone();
+        async move { lifecycle(&state, run_ref, job).await }
+    });
+    let mut runs: Vec<String> = Vec::new();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while runs.len() < 2 {
+            let event = events.recv().await.expect("the hub is there");
+            let Some(run) = event["thread"]["memberRun"].as_str().filter(|_| event["type"] == "THREAD_UPDATED") else { continue };
+            if runs.iter().any(|known| known == run) {
+                continue;
+            }
+            assert_eq!(event["thread"]["progress"], json!(20), "nothing has changed since it was started");
+            runs.push(run.to_string());
+            let line = super::super::say::Line { text: "go", id: Some("a-1"), run: Some(run), received: tokio::time::Instant::now() };
+            // It leaves when it reads that: whether it was still there afterwards does not matter here.
+            if let Err(error) = super::super::say::say(&state, &tid, line).await {
+                assert_eq!(error.code, Some("THREAD_INPUT_UNCONFIRMED"));
+            }
+        }
+    })
+    .await
+    .expect("two attempts are told");
+    state.pty.abandon_all(Duration::from_secs(10)).await;
+    member.abort();
     exit_confirm::clear_for_test(&state);
 }

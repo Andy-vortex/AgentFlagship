@@ -344,6 +344,12 @@ export interface ExitConfirmation {
   quarantinedPath?: string;
 }
 
+/** 成员只有一部分停着：哪些进程（没能看清时为空）、为什么 */
+export interface PartlyPaused {
+  pids: number[];
+  reason: string;
+}
+
 /**
  * 2D 拓扑流与 3D 办公室共享的子任务线程节点
  */
@@ -409,6 +415,14 @@ export interface ThreadNode {
   reworkReason?: string;
   /** 分配给该线程的独立 Git Worktree 路径 */
   worktreePath?: string;
+  /** 成员的全部进程现在停着（只在暂停期间有，不入库） */
+  paused?: boolean;
+  /** 从什么时候起停着（毫秒，和 paused 同时有） */
+  pausedAt?: number;
+  /** 恢复（或暂停后撤回）只成了一部分：有的进程还停着，其余的已经放开。和 paused 不会同时有，不入库 */
+  partlyPaused?: PartlyPaused;
+  /** 现在这次运行的代号：重试、退回重派、内核重启后都会变；没有进程在跑时没有，不入库 */
+  memberRun?: string;
   /** 执行器退出未确认期间的确认状态（确认完成后去掉） */
   exitConfirmation?: ExitConfirmation;
   /** 创建时间戳（毫秒） */
@@ -503,6 +517,20 @@ export type WsServerEvent =
       timestamp: number;
     }
   | { type: 'THREAD_UPDATED'; thread: ThreadNode }
+  /**
+   * What became of a line for a member (`inputId` of POST /api/threads/{id}/intervene) whose sender had been told that nobody
+   * knows yet, or had gone. `code` and `error` are what the answer would have said; both missing for `handed-over`. Sent once
+   * to every socket; not replayed. Rust kernel only.
+   */
+  | {
+      type: 'THREAD_INPUT_SETTLED';
+      sessionId: string;
+      threadId: string;
+      inputId: string;
+      outcome: 'handed-over' | 'not-typed' | 'unconfirmed';
+      code?: string;
+      error?: string;
+    }
   | {
       type: 'PTY_DATA';
       threadId: string;
@@ -649,6 +677,23 @@ export interface InterveneThreadRequest {
   action: 'pause' | 'resume' | 'input' | 'abort' | 'retry';
   /** 当 action 为 input 时，注入终端或对话的纠偏文本 */
   input?: string;
+  /** 只用于 input：这一句的编号（1 到 64 个字母、数字或连字符）。没等到回音时用同一个编号再发，成员只会收到一次 */
+  inputId?: string;
+  /** 只用于 input：发送时看到的 `ThreadNode.memberRun`（当时没有就不填）。带编号时，现在的运行不是它就不打字，答 THREAD_RUN_CHANGED */
+  memberRun?: string;
+}
+
+/** 干预成功后的回答，字段随动作而定 */
+export interface InterveneThreadResponse {
+  ok: true;
+  /** 只用于 input：已经交到成员的进程手里 */
+  delivery?: 'handed-over';
+  /** 这个编号之前已经交到过，这次没有再打字 */
+  repeated?: true;
+  /** 只用于 input：拿到它的那次运行；和 `thread.memberRun` 不同时，现在这次运行没有收到 */
+  memberRun?: string;
+  /** 动作之后的线程 */
+  thread?: ThreadNode;
 }
 
 /**

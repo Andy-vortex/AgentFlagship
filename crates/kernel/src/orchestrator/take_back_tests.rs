@@ -11,7 +11,7 @@ use super::git_run::RunIntegration;
 use super::git_silence_tests::{commit, on_git};
 use super::local_run_tests::{Fixture, git, task};
 use super::take_back::{self, CARD_BEFORE, NOT_BEGUN};
-use super::{recovery, runs};
+use super::{late, recovery, runs};
 use crate::process::Spec;
 use crate::process::pretend::{End, Pretend, in_dir, pretend};
 use crate::repo;
@@ -391,5 +391,33 @@ async fn a_local_folder_is_free_after_a_run_that_never_began() {
     f.approve("plan_a").await.unwrap();
     let run = f.run(RUN).await.unwrap();
     assert_eq!((&run["phase"], &run["tasks"][0]["agentId"]), (&json!("RUNNING"), &task()["agentId"]));
+    f.end().await;
+}
+
+// The file of a stop may stay after it is stored. The stop was for the run that never began, not for the next one,
+// which has the same id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_of_the_run_that_never_began_does_not_reach_the_next_one() {
+    let (f, dir, before) = ready("take-back-stop").await;
+    let failing = pretend(End::TimedOut, in_dir(&dir, &["worktree", "add"]));
+    f.approve("plan_a").await.unwrap_err();
+    drop(failing);
+    // Put down, and not stored: nobody knows yet whom it will reach.
+    late::stop_reached(&f.state, &f.session, &[RUN.into()]);
+    let told = f.approve("plan_a").await.unwrap_err();
+    assert!(told.contains("还没有存好") && told.contains("再点批准"), "{told}");
+    assert!(!used_up(&f, &dir, &before, "stop").await);
+    // Stored, and the file stays.
+    let stored = f.state.db.call(|conn| {
+        let mut run = runs::get_run(conn, RUN)?.unwrap();
+        run["cancelled"] = json!(true);
+        runs::save_run(conn, RUN, &run)
+    });
+    stored.await.unwrap();
+    f.approve("plan_a").await.unwrap();
+    assert!(used_up(&f, &dir, &before, "stop").await);
+    // The next kernel looks for what the last one put down.
+    late::at_start(&f.data, &f.state.db).await.unwrap();
+    assert_ne!(f.run(RUN).await.unwrap()["cancelled"], true);
     f.end().await;
 }

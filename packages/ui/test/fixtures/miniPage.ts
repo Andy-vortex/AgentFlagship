@@ -11,6 +11,7 @@ export class PageEvent {
   defaultPrevented = false;
   isTrusted = true;
   isComposing = false;
+  keyCode = 0;
   key = '';
   timeStamp = 0;
   bubbles = true;
@@ -136,6 +137,11 @@ export class PageElement extends PageNode {
   get tabIndex() { return Number(this.getAttribute('tabindex') ?? (['button', 'textarea', 'input'].includes(this.localName) ? 0 : -1)); }
   /** Of a select, enough for React to mark the chosen one. */
   get options() { return this.querySelectorAll('option').map((o) => ({ value: o.getAttribute('value') ?? o.textContent, selected: false, defaultSelected: false, disabled: false })); }
+  replaceChildren() { this.textContent = ''; }
+  select() {}
+  setSelectionRange() {}
+  /** Nothing scrolls here; what asked to be seen is remembered (`scrolledTo`). */
+  scrollIntoView() { scrolledTo.push(this); }
   getClientRects() { return [{}]; }
   getBoundingClientRect() { return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
   matches(selectors: string) { return selectors.split(',').some((s) => fits(this, s)); }
@@ -159,11 +165,15 @@ class PageDocument extends PageNode {
   get defaultView() { return page.window; }
   get ownerDocument() { return null as never; }
   get activeElement() { return page.active ?? this.body; }
+  getElementById(id: string) { return this.querySelector(`[id="${id}"]`); }
   createElement(tag: string) { return new PageElement(tag); }
   createElementNS(_ns: string, tag: string) { return new PageElement(tag); }
   createTextNode(text: string) { const node = new PageNode(3, '#text'); node.nodeValue = text; return node; }
   querySelector(selectors: string) { return this.documentElement.querySelector(selectors); }
 }
+
+/** What was scrolled into view, oldest first. */
+export const scrolledTo: PageElement[] = [];
 
 const page = { window: new PageTarget() as PageTarget & Record<string, unknown>, document: null as unknown as PageDocument, active: null as PageElement | null };
 
@@ -192,23 +202,33 @@ export async function settle() {
 /** The user: keys go to what has the focus, and do what a browser does with them unless they are stopped. */
 export class User {
   private pressing: PageElement | null = null;
+  private readonly wait: () => Promise<void>;
+  /** `wait`: what the page is given to do after each thing the user does; by default time for the next frames too. */
+  constructor(wait: () => Promise<void> = settle) { this.wait = wait; }
 
-  async down(key: string, more: { repeat?: boolean; metaKey?: boolean; isTrusted?: boolean; isComposing?: boolean } = {}) {
+  async down(key: string, more: Parameters<User['strike']>[1] = {}) {
+    this.strike(key, more);
+    await this.wait();
+  }
+
+  /** One keydown, without waiting for what the page makes of it. */
+  strike(key: string, more: { repeat?: boolean; code?: string; shiftKey?: boolean; metaKey?: boolean; isTrusted?: boolean; isComposing?: boolean; keyCode?: number; ctrlKey?: boolean } = {}) {
     const at = page.document.activeElement;
     if (at.dispatchEvent(new PageEvent('keydown', { key, ...more })) && more.isTrusted !== false) {
-      if (at.localName === 'textarea') at.value += key === 'Enter' ? '\n' : key === ' ' ? ' ' : '';
-      else if (at.localName === 'input' && key === 'Enter') this.send(at.closest('form'));
+      if (at.localName === 'textarea') { at.value += key === 'Enter' ? '\n' : key === ' ' ? ' ' : ''; at.dispatchEvent(new PageEvent('input')); }
+      // A select too, as in the browsers that do (Chromium 160 on Windows does not).
+      else if (['input', 'select'].includes(at.localName) && key === 'Enter') { if (!more.isComposing && more.keyCode !== 229) this.send(at.closest('form')); }
+      else if (at.localName === 'input' && key.length === 1 && ['text', 'number'].includes(at.type)) { at.value += key; at.dispatchEvent(new PageEvent('input')); }
       else if (at.localName === 'button' && key === 'Enter') this.press(at);
       else if (at.localName === 'button' && key === ' ') this.pressing = at;
     }
-    await settle();
   }
 
-  async up(key: string, more: { metaKey?: boolean } = {}) {
+  async up(key: string, more: { code?: string; metaKey?: boolean; isComposing?: boolean; keyCode?: number } = {}) {
     const at = page.document.activeElement;
     if (at.dispatchEvent(new PageEvent('keyup', { key, ...more })) && key === ' ' && this.pressing === at) this.press(at);
     if (key === ' ') this.pressing = null;
-    await settle();
+    await this.wait();
   }
 
   async tap(key: string) {
@@ -224,7 +244,7 @@ export class User {
   async mouse(at: PageElement) {
     at.focus();
     this.press(at);
-    await settle();
+    await this.wait();
   }
 
   /** Writes in a field, as React hears it. */
@@ -232,7 +252,7 @@ export class User {
     at.focus();
     at.value = text;
     at.dispatchEvent(new PageEvent('input'));
-    await settle();
+    await this.wait();
   }
 
   private press(at: PageElement) {

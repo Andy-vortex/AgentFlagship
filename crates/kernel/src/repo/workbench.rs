@@ -1,11 +1,11 @@
-//! app_settings, workbench layout, composer drafts, attachments, context packs and plan status
+//! app_settings, workbench layout, composer drafts, attachments and context packs
 //! (queries-settings.ts, workbench.ts).
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value, json};
 
-use super::{get_session, list_sessions, number, opt_text, parse_json, put_opt, require_session, text};
+use super::{list_sessions, number, opt_text, parse_json, put_opt, require_session, text};
 use crate::error::{ApiError, ApiResult};
 use crate::util;
 
@@ -251,10 +251,4 @@ pub fn list_context_packs(conn: &Connection, session_id: &str, limit: i64) -> Ap
         }))
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
-}
-
-/// Sets `plan_status` and `updated_at`; the session as it is afterwards.
-pub fn set_plan_status(conn: &Connection, id: &str, status: &str) -> ApiResult<Option<Value>> {
-    conn.execute("UPDATE sessions SET plan_status = ?, updated_at = ? WHERE id = ?", params![status, util::now_ms(), id])?;
-    get_session(conn, id)
 }

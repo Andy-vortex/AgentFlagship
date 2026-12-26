@@ -2,8 +2,10 @@
 import os, shutil, socket, subprocess, sys, tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from browser_session import STOP_ON_STDIN, connect, slowed, stop_fixture
+from held_form_checks import check_held_forms, check_held_shortcuts, check_injection_across_runs, check_live_injection, check_system_text
 from held_key_checks import check_held_keys
+from world_name_checks import check_names_hold
 from playwright.sync_api import expect, sync_playwright
 
 def fixture_env(tmp):
@@ -185,7 +187,7 @@ root=Path(__file__).resolve().parents[1]
 out=Path(sys.argv[1]).resolve()
 out.mkdir(parents=True,exist_ok=True)
 with sync_playwright() as api:
-    browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking','--enable-unsafe-swiftshader'])
+    browser=slowed(api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking','--enable-unsafe-swiftshader']))
     # case, the inbox label (deskSignals), and the member whose name tag carries it with the line the new office
     # says over that person (office3d/README.md): 「方案等你确认」 for the supervisor's plan, 「……，等你看看」 for a failed
     # thread, 「……，等你处理」 for a receipt, 「做完了」 (beside the state word 歇着) once the batch is merged and nothing waits.
@@ -292,5 +294,11 @@ with sync_playwright() as api:
                 page.close()
                 stop_fixture(proc,tmp)
     check_held_keys(browser,fixture,out)
+    check_held_forms(browser,fixture,out)
+    check_live_injection(browser,fixture,out)
+    check_injection_across_runs(browser,fixture,out)
+    check_held_shortcuts(browser,fixture,out)
+    check_system_text(browser,fixture,out)
     check_idle_motion(browser,root,out)
+    check_names_hold(browser,fixture,out)
     browser.close()

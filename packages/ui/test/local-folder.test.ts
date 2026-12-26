@@ -108,16 +108,23 @@ const volume = (over: Partial<LocalProjectVolume> = {}): LocalProjectVolume => (
 
 test('a disk that cannot be written back to, or is too full, is said plainly; an unknown one is not guessed about', () => {
   const plain = consentLines('E:\\x', 'C:\\data', volume()).join('\n');
-  assert.match(plain, /exFAT 或 FAT32 格式的 U 盘、移动硬盘（多数 U 盘买来就是这种格式），以及部分网络共享，目前只能导入，改动写不回去；遇到时会明说，并建议你换成电脑自带磁盘/);
-  assert.match(plain, /能写回的移动磁盘，写回时请不要拔盘/);
-  // Until the write-back can do without hard links (writeback/mod.rs HARD_LINKS_UNSUPPORTED_MSG).
-  assert.doesNotMatch(plain, /大多能写回/);
-  assert.match(plain, /途中突然拔掉或断电，个别文件可能停在写了一半的样子；接回磁盘后，再点一次写回或重启本软件，就会接着收拾，收拾不了的会告诉你是哪几个/);
+  // Said word for word; what each sentence rests on is in the kernel, which is held to it below.
+  assert.ok(plain.includes('\n每次写回前，会先试一下这个磁盘能不能安全写回；不能就一个文件都不写，并告诉你原因。exFAT 或 FAT32 格式的 U 盘、移动硬盘一般能写回，'
+    + '接在苹果电脑上时可能不行，部分网络共享也可能不行。遇到不行的，建议把文件夹复制到电脑自带的硬盘上再用。\n'), plain);
+  assert.ok(plain.includes('\n文件夹在移动磁盘上时，写回过程中请不要拔盘。途中突然拔掉或断电，可能有的文件已经换成成员的版本、有的还没换，个别文件暂时不见。'
+    + '把磁盘接回原来的位置（盘符和文件夹的位置都不变），再点一次写回或重启本软件，就会接着写完，或者恢复原样；断电时不见了的文件，会尽量用写回之前的备份补回来，'
+    + '那一刻你刚存的改动可能不在里面。收拾不了的会告诉你是哪几个。\n'), plain);
+  assert.doesNotMatch(plain, /目前只能导入|写不回去/, 'a disk without hard links can be written back to');
+  // The two reasons the kernel refuses a disk for: both say that nothing was written, and name the same kinds of disk.
+  const refusals = [...kernel('local/writeback/mod.rs').matchAll(/const (?:HARD_LINKS_UNSUPPORTED|FOLDER_NOT_SYNCED)_MSG: &str = "([^"]+)"/g)].map(m => m[1]);
+  assert.equal(refusals.length, 2);
+  for (const why of refusals) assert.match(why, /所以没有写回，你的文件一个都没动。请把文件夹复制到电脑自带的硬盘上再试。$/);
+  assert.match(refusals[0], /个别网络盘、苹果电脑上的 exFAT 或 FAT32 U 盘会这样/);
   assert.match(plain, /正常写完就没有了；如果中途断电或拔掉磁盘，它可能会留下，下次打开本软件时会接着处理/);
   assert.doesNotMatch(plain, /还剩/);
   const usb = consentLines('E:\\x', 'C:\\data', volume({ writeBack: 'no', fileSystem: 'exFAT', freeBytes: 5 * 1024 * MIB })).join('\n');
-  assert.match(usb, /是 exFAT 格式，不支持安全写回：可以导入，但成员的改动写不回去。建议换成电脑自带磁盘上的文件夹/);
-  assert.doesNotMatch(usb, /大多能写回/, 'not on a disk known to refuse');
+  assert.match(usb, /所在的磁盘（exFAT 格式）不支持安全写回：可以导入，但成员的改动写不回去。建议换成电脑自带磁盘上的文件夹/);
+  assert.doesNotMatch(usb, /一般能写回|接着写完/, 'not on a disk known to refuse');
   assert.match(usb, /现在还剩 5 GB/);
   assert.deepEqual([volumeWarnings(null), volumeWarnings(volume()), volumeWarnings(volume({ writeBack: 'yes', enough: true }))], [[], [], []]);
   assert.deepEqual(volumeWarnings(volume({ writeBack: 'no', enough: false, freeBytes: 1024 * MIB, neededBytes: 5 * 1024 * MIB })), [

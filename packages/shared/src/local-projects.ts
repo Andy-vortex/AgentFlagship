@@ -108,7 +108,7 @@ export interface LocalProject {
   createdAt: number;
 }
 
-/** `unknown` until the kernel can tell; `no` for exFAT and FAT32: import works, writing back does not. */
+/** `unknown` until the kernel can tell; `yes` also for exFAT and FAT32; `no`: import works, writing back does not. */
 export type LocalWriteBack = 'unknown' | 'yes' | 'no';
 
 export interface LocalProjectVolume {

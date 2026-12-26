@@ -263,8 +263,8 @@ async fn register(state: Shared, path: PathBuf, hash: String, rules: Rules) -> A
         })
         .await?;
     let (turn, _) = jobs::turn(&row.id, "SCANNING")?.claim(&state, &row, None).await?;
-    jobs::start(&state, row.clone(), turn, None);
-    Ok(json_response(StatusCode::ACCEPTED, body_of(&row)))
+    let begun = jobs::start(&state, row, turn, None);
+    Ok(json_response(StatusCode::ACCEPTED, json!({ "project": begun })))
 }
 
 /// `GET /api/local-projects/{id}` → `LocalProjectDetail`.
@@ -316,8 +316,8 @@ async fn refresh(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> A
     load(&state, &id).await?;
     need_git(&state).await?;
     let (row, turn) = take(&state, &id, "SCANNING").await?;
-    jobs::start(&state, row.clone(), turn, None);
-    Ok(json_response(StatusCode::ACCEPTED, body_of(&row)))
+    let begun = jobs::start(&state, row, turn, None);
+    Ok(json_response(StatusCode::ACCEPTED, json!({ "project": begun })))
 }
 
 /// `POST /api/local-projects/{id}/cancel` → `{ project }`. Nothing to cancel is not an error.
@@ -359,8 +359,8 @@ async fn answer(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
         "用户确认导入较大的文件夹",
         json!({ "project": id, "files": approval.files(), "bytes": approval.bytes(), "textHash": approval.consent_text_hash() }),
     );
-    jobs::start(&state, row.clone(), turn, Some(Grant::new(ask, approval)));
-    Ok(json_response(StatusCode::ACCEPTED, body_of(&row)))
+    let begun = jobs::start(&state, row, turn, Some(Grant::new(ask, approval)));
+    Ok(json_response(StatusCode::ACCEPTED, json!({ "project": begun })))
 }
 
 /// `DELETE /api/local-projects/{id}` → `{ ok }`: deletes the internal copy, then the record. The

@@ -69,7 +69,7 @@ section 7.
 | R35 | `POST /api/sessions/{id}/plan/approve` | server.ts:778 | same | flow-run, flow-workers, flow-recovery |
 | R36 | `POST /api/sessions/{id}/plan/revise` | server.ts:793 | same (prompt blocks as in section 4) | flow-plan |
 | R37 | `POST /api/sessions/{id}/plan/cancel` | server.ts:808 | differs: with active threads the session status is left as is (TS recomputes completion) | flow-plan |
-| R38 | `POST /api/sessions/{id}/stop-all` | server.ts:823 | differs: 409 `ALREADY_MERGED` when a result had landed already (open question 33) | sessions, flow-workers, flow-abort |
+| R38 | `POST /api/sessions/{id}/stop-all` | server.ts:823 | differs: 409 `ALREADY_MERGED` when a result had landed already; `stopping: true` while the database is busy (open question 33) | sessions, flow-workers, flow-abort |
 | R39 | `POST /api/threads/{id}/intervene` | server.ts:829 | differs: `abort` ends that task only and answers 409 `ALREADY_MERGED` / `TASK_NOT_STOPPABLE` when it can no longer take effect (open question 33) | flow-workers, flow-abort |
 | R40 | `GET /api/sessions/{id}/enabled-skills` | server.ts:848 | same | sessions |
 | R41 | `GET /api/sessions/{id}/plugins` | server.ts:854 | same | flow-plan, workspace |
@@ -166,7 +166,7 @@ section 7.
 | P18 | start: supervisor MCP config `mcp/supervisor-mcp.json` | mcp-server.ts:635 | differs: `command` is the Rust kernel binary; written at every start | none |
 | P19 | fatal exit on an uncaught fault | fatal-exit.ts | same (panic policy) | `tests/fatal_exit.rs` |
 | P20 | shutdown: wait for in-flight delivery read-back | ops-lifecycle.ts | differs: waits on tracked worker lifecycles (including read-back) for at most `SHUTDOWN_LIFECYCLE_WAIT` = 2 s per step, further bounded by `ShutdownBudget` (`crates/kernel/src/shutdown.rs:39`, `orchestrator/control.rs` `shut_down_with_budget`, followed by `settle_with_budget` up to `SETTLE_WAIT` = 2 s); TS waits up to 10 s for in-flight finishers (`ops-lifecycle.ts` `settleWithin(inFlight, 10_000)`) after a 2 s worker-exit wait | `control.rs` tests |
-| P21 | shutdown: abandon terminal exit confirmations | pty-manager.ts | differs: `PtyManager::abandon_all` (`crates/kernel/src/pty.rs:762`) abandons exit confirmation for every terminal (one last forced kill each) and returns the count still not released; TS's process pool abandons only processes still in confirmation and returns the abandoned count | `pty_tests.rs` |
+| P21 | shutdown: abandon terminal exit confirmations | pty-manager.ts | differs: `PtyManager::abandon_all` (`crates/kernel/src/pty.rs:811`) abandons exit confirmation for every terminal (one last forced kill each) and returns the count still not released; TS's process pool abandons only processes still in confirmation and returns the abandoned count | `pty_tests.rs` |
 
 ## 4. Chat directives and orchestration
 

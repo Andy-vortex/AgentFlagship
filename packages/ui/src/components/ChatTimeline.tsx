@@ -1,8 +1,9 @@
 import React from 'react';
 import { FileText, Image as ImageIcon } from 'lucide-react';
-import type { ChatMessage, ThreadNode, ThreadStatus } from '@agent-office/shared';
+import type { ChatMessage, ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { formatBytes, formatDuration } from '../utils/format';
+import { shownStatus, type ShownStatus } from '../utils/shownStatus';
 import type { ThreadRunBatch } from '../utils/threadBatches';
 import { fullTime, humanTime, systemEventText, threadEvent } from '../utils/teamVoice';
 import { renderFormattedText } from './ChatStreaming';
@@ -14,13 +15,17 @@ import { RecoveryPanel } from './RecoveryPanel';
 
 export type TimelineItem = { kind: 'message'; msg: ChatMessage } | { kind: 'dispatch'; batch: ThreadRunBatch };
 
-const STATE_TONE: Record<ThreadStatus, string> = {
+const STATE_TONE: Record<ShownStatus, string> = {
+  PAUSED: 'text-ao-primary',
+  PARTLY: 'text-ao-primary',
+  MAYBE_PARTLY: 'text-ao-primary',
   PENDING: 'text-ao-muted',
   DISPATCHING: 'text-ao-accent',
   RUNNING: 'text-ao-accent',
   REWORKING: 'text-ao-accent',
   REVIEWING: 'text-amber-700 dark:text-amber-300',
   DONE: 'text-emerald-700 dark:text-emerald-400',
+  ENDED: 'text-ao-secondary',
   FAILED: 'text-red-600 dark:text-red-400',
 };
 
@@ -29,7 +34,7 @@ const UserMessage: React.FC<{ msg: ChatMessage }> = ({ msg }) => {
   const setPreviewAttachment = useOfficeStore((s) => s.setPreviewAttachment);
   return (
     <div className="flex flex-col items-end gap-1 pl-12">
-      <div className="h-6 flex items-center gap-2 text-ao-caption text-ao-muted">
+      <div className="h-6 flex items-center gap-2 text-ao-caption text-ao-secondary">
         {msg.skillUsed && <span>用了技能 {msg.skillUsed}</span>}
         <span className="text-ao-secondary font-medium">你</span>
         <time title={fullTime(msg.timestamp)}>{humanTime(msg.timestamp)}</time>
@@ -64,7 +69,7 @@ export const DispatchEvent: React.FC<{ batch: ThreadRunBatch; leaderName?: strin
   const people = new Set(batch.threads.map((t) => t.agentId)).size;
   return (
     <div className="pl-10" style={{ ['--ao-dot-ring' as string]: 'var(--ao-bg-canvas)' }}>
-      <p className="h-6 flex items-center gap-2 text-ao-caption text-ao-muted">
+      <p className="h-6 flex items-center gap-2 text-ao-caption text-ao-secondary">
         <span>
           {leaderName ? `${leaderName} 把活分给了 ${people} 位成员` : `活分给了 ${people} 位成员`}
         </span>
@@ -83,7 +88,7 @@ export const DispatchEvent: React.FC<{ batch: ThreadRunBatch; leaderName?: strin
               >
                 <MemberAvatar agent={agents.find((a) => a.id === t.agentId)} fallbackName={t.agentName} size="sm" />
                 <span className="flex-1 min-w-0 truncate text-ao-secondary">{ev.text}</span>
-                <span className={`text-ao-caption shrink-0 ${STATE_TONE[t.status]}`}>{ev.state}</span>
+                <span className={`text-ao-caption shrink-0 ${STATE_TONE[shownStatus(t)]}`}>{ev.state}</span>
               </button>
             </li>
           );
@@ -97,19 +102,20 @@ export const DispatchEvent: React.FC<{ batch: ThreadRunBatch; leaderName?: strin
 export const RunSummary: React.FC<{ batch: ThreadRunBatch; leaderId?: string; leaderName: string }> = ({ batch, leaderId, leaderName }) => {
   const selectThread = useOfficeStore((s) => s.selectThread);
   const done = batch.threads.filter((t) => t.status === 'DONE').length;
-  const failed = batch.threads.some((t) => t.status === 'FAILED');
+  const failed = batch.threads.some((t) => shownStatus(t) === 'FAILED');
+  const ended = batch.threads.filter((t) => shownStatus(t) === 'ENDED').length;
   return (
     <MemberMessage senderId={leaderId} name={leaderName} timestamp={batch.threads.reduce((m, t) => Math.max(m, t.updatedAt), batch.startedAt)} testId="synthetic-run-feedback-card">
       <div className="mt-1 rounded-2xl rounded-tl-md bg-ao-surface border border-ao-hairline px-4 py-3 space-y-2">
         <p className="text-ao-title text-ao-primary">
-          {failed ? `这一轮 ${batch.threads.length} 件事，做完 ${done} 件，有没做成的。` : `这一轮 ${batch.threads.length} 件事都做完了。`}
+          {failed || ended > 0 ? `这一轮 ${batch.threads.length} 件事，做完 ${done} 件${ended > 0 ? `，你中止了 ${ended} 件` : ''}${failed ? '，有没做成的' : ''}。` : `这一轮 ${batch.threads.length} 件事都做完了。`}
         </p>
         <ul className="divide-y divide-ao-hairline">
           {batch.threads.map((t) => (
             <li key={t.id} className="py-2 flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="flex-1 min-w-0 text-ao-body text-ao-secondary">
                 <span className="text-ao-primary">{t.agentName}</span>「{t.title}」
-                <span className={`ml-2 text-ao-caption ${STATE_TONE[t.status]}`}>{threadEvent(t).state}</span>
+                <span className={`ml-2 text-ao-caption ${STATE_TONE[shownStatus(t)]}`}>{threadEvent(t).state}</span>
                 {t.receipt?.durationMs ? <span className="ml-2 text-ao-caption text-ao-muted">用了 {formatDuration(t.receipt.durationMs)}</span> : null}
                 {t.receipt?.summary && <span className="block text-ao-caption text-ao-muted">{t.receipt.summary}</span>}
               </span>
@@ -147,7 +153,7 @@ export const TimelineMessage: React.FC<{ msg: ChatMessage }> = ({ msg }) => {
   }
   if (msg.type === 'EXECUTION_FEEDBACK') return <ExecutionFeedbackCard message={msg} />;
   return (
-    <p className="py-1 flex items-center justify-center gap-2 text-ao-caption text-ao-muted text-center">
+    <p data-testid="system-message" className="py-1 flex items-center justify-center gap-2 text-ao-caption text-ao-secondary text-center">
       <span className="break-words">{systemEventText(msg.content)}</span>
       <time className="shrink-0" title={fullTime(msg.timestamp)}>
         {humanTime(msg.timestamp)}

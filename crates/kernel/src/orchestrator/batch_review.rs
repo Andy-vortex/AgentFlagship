@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::delivery::{self, Reason, Verdict};
 use super::git_run::{Merge, RunIntegration};
-use super::managed::{Run, get_thread, persist, persist_logged};
+use super::managed::{Run, get_thread, persist_logged};
 use super::preflight::Unprepared;
 use super::review::{self, ReviewInput};
 use super::stopping::{self, Late};
@@ -86,10 +86,27 @@ fn stop_missed(state: &Shared, run: &Run) -> bool {
 /// The end of a passed run on a Git project that may merge by itself: phase, whether the candidate is
 /// kept, and what the user is told.
 pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegration, sha: &str) -> (&'static str, bool, String) {
-    // The last look: from here a stop waits for the outcome instead of being promised.
-    let Some(landing) = run.stops.begin_landing() else { return ("INTERRUPTED", true, "本轮已取消，未合入。".into()) };
+    // From here a stop waits for the outcome instead of being promised.
+    let Some(landing) = run.stops.begin_recording() else { return ("INTERRUPTED", true, "本轮已取消，未合入。".into()) };
     run.evidence.insert("publishIntent".into(), json!(sha));
-    persist_logged(state, run, "PUBLISHING").await;
+    // Invariant: no merge without a stored record of it. Whatever does the merge, `persist` comes
+    // first, and when it fails nothing is merged: after a crash an unrecorded merge would look like an
+    // interrupted review (`nothing_is_merged_when_the_merge_cannot_be_recorded_first`).
+    if super::late::persist(state, run, "PUBLISHING").await.is_err() {
+        let note = "数据库写不进去，没法先记下这次合入，所以没有合入；结果都留在候选分支里。";
+        if landing.done(false) {
+            run.cancelled = true;
+            return ("INTERRUPTED", true, format!("本轮已取消，未合入。{note}"));
+        }
+        return ("REVIEWED", true, format!("主控验收通过，尚未合入。{note}"));
+    }
+    // The last look. The record may have waited seconds for the database, and a stop that came meanwhile
+    // came before the merge.
+    if !landing.begin() {
+        landing.done(false);
+        run.cancelled = true;
+        return ("INTERRUPTED", true, "本轮已取消，未合入。".into());
+    }
     let merge = integration.merge(sha).await;
     match merge.leaves() {
         Some(true) => drop(run.evidence.insert(MERGE_LEFT.into(), json!(true))),
@@ -596,7 +613,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
                "passed": verdict.verdict == "PASS", "reasons": verdict.reasons.iter().take(12).map(|r| js_head(&r.message, 300).to_string()).collect::<Vec<_>>()}),
     );
     if verdict.verdict == "PASS" {
-        let saved = persist(state, run, "REVIEWING", None).await.map_err(|e| e.message)?;
+        let saved = super::late::keep_run(state, run, "REVIEWING", None).await.map_err(|e| e.message)?;
         if !delivery::has_review(&saved) {
             verdict.verdict = "BLOCKED";
             return Err("逐项验收证据未闭合".into());

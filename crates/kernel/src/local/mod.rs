@@ -12,6 +12,7 @@ pub mod lock;
 pub mod mirror;
 mod mirror_config;
 pub mod publish;
+mod receipt;
 pub mod registry;
 pub mod routes;
 mod rules;
@@ -23,6 +24,8 @@ pub mod volume;
 pub mod work;
 pub(crate) mod writeback;
 
+#[cfg(test)]
+mod small_model_tests;
 #[cfg(test)]
 mod tests;
 

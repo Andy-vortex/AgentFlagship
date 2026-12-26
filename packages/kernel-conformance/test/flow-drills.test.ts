@@ -134,6 +134,11 @@ describe('locked member offline', () => {
     assert.equal(thA.status, 'PENDING');
     assert.equal(thA.agentId, OFFLINE);
     assert.equal(thB.status, 'PENDING');
+    // Nobody is at work on it yet: a line reaches nobody, and there is nothing to pause.
+    for (const [body, code] of [[{ action: 'input', input: '先看测试' }, 'THREAD_NOT_RECEIVING'], [{ action: 'pause' }, 'THREAD_NOT_RUNNING']] as const) {
+      const early = await k.api<any>('POST /api/threads/{id}/intervene', { params: { id: thA.id }, body });
+      assert.deepEqual([early.status, early.body.code], [409, code], JSON.stringify(early.body));
+    }
 
     const aborted = await k.api<any>('POST /api/threads/{id}/intervene', {
       params: { id: thB.id },

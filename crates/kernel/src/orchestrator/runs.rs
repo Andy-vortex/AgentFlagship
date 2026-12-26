@@ -3,7 +3,7 @@
 //! queries-runs.ts and repository.ts). Every function takes the connection of one `Db::call`, so a
 //! caller can put several of them in one transaction.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 
 use super::batch_review::MERGE_LEFT;
@@ -122,7 +122,19 @@ pub fn get_run(conn: &Connection, run_id: &str) -> ApiResult<Option<Value>> {
 /// `saveManagedRun`: merges `state` over the stored snapshot (absent keys keep their value), bumps
 /// the revision, keeps the approval facts of the first snapshot, and writes a delivery event when
 /// the phase, candidate, review, cancellation or settlement changed. Returns the saved snapshot.
+///
+/// All of it or nothing: in the caller's transaction, else in one of its own.
 pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Value> {
+    if !conn.is_autocommit() {
+        return save_run_in(conn, run_id, state);
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let saved = save_run_in(&tx, run_id, state)?;
+    tx.commit()?;
+    Ok(saved)
+}
+
+fn save_run_in(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Value> {
     let previous = get_run(conn, run_id)?;
     let session = state["sessionId"].as_str().unwrap_or_default();
     if previous.as_ref().is_some_and(|p| p["sessionId"] != session) {
@@ -130,7 +142,7 @@ pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Val
     }
     let mut snapshot: Map<String, Value> = previous.as_ref().and_then(|p| p.as_object().cloned()).unwrap_or_default();
     if let Some(patch) = state.as_object() {
-        for (k, v) in patch {
+        for (k, v) in patch.iter().filter(|(k, _)| *k != super::late::STAMP) {
             snapshot.insert(k.clone(), v.clone());
         }
     }
@@ -138,6 +150,7 @@ pub fn save_run(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Val
     if snapshot.get(MERGE_LEFT).is_some_and(Value::is_null) {
         snapshot.shift_remove(MERGE_LEFT);
     }
+    super::late::note_stored(conn, run_id, state)?;
     let prev = previous.as_ref();
     let mut set = |key: &str, value: Option<Value>| match value {
         Some(v) if !v.is_null() || key == "cancelled" => {
@@ -259,19 +272,32 @@ pub fn mark_unstarted(conn: &Connection, run_id: &str, why: &str) -> ApiResult<(
     Ok(())
 }
 
+#[cfg(test)]
+pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
+    recover_where(conn, |_| true)
+}
+
 /// `recoverManagedRuns`, run once at start-up before any socket connects: runs that were preparing,
 /// running, reviewing or publishing when the kernel stopped are marked interrupted, their open
 /// threads failed, and the session told so. One transaction.
 ///
 /// Most starts find none. Those only read, so another process that writes for long cannot stop them.
-pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
-    if interrupted(&*conn.transaction_with_behavior(TransactionBehavior::Deferred)?)?.is_empty() {
+///
+/// Only runs whose id is `wanted`: the end of another one may still be on its way (`late::at_start`).
+pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> ApiResult<usize> {
+    if interrupted(&*conn.transaction_with_behavior(TransactionBehavior::Deferred)?, &wanted)?.is_empty() {
         return Ok(0);
     }
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| {
+        if crate::db::busy::is_busy(&error) {
+            ApiError::from(error).retold("数据库正被别的程序占着，稍后再打开。你的数据没有损坏。", "DATABASE_BUSY")
+        } else {
+            error.into()
+        }
+    })?;
     let mut count = 0;
     // Read again: they may have been dealt with while this waited for the write lock.
-    for run in interrupted(&tx)? {
+    for run in interrupted(&tx, &wanted)? {
         let phase = run["phase"].as_str().unwrap_or_default();
         let Some(run_id) = run["runId"].as_str().map(str::to_string) else { continue };
         let session_id = run["sessionId"].as_str().unwrap_or_default().to_string();
@@ -334,13 +360,16 @@ pub fn recover(conn: &mut Connection) -> ApiResult<usize> {
 }
 
 /// The runs `recover` has to mark: at work when the kernel stopped, in a session that still exists.
-fn interrupted(conn: &Connection) -> ApiResult<Vec<Value>> {
+fn interrupted(conn: &Connection, wanted: impl Fn(&str) -> bool) -> ApiResult<Vec<Value>> {
     let mut found = Vec::new();
     for run in repo::list_managed_runs(conn, None)? {
         // One that keeps its card has not begun, whatever else could still be stored of it.
         let at_work = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&run["phase"].as_str().unwrap_or_default())
             || run[CARD_BEFORE].is_object();
-        if at_work && repo::get_session(conn, run["sessionId"].as_str().unwrap_or_default())?.is_some() {
+        if at_work
+            && wanted(run["runId"].as_str().unwrap_or_default())
+            && repo::get_session(conn, run["sessionId"].as_str().unwrap_or_default())?.is_some()
+        {
             found.push(run);
         }
     }

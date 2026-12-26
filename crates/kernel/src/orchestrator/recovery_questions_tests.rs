@@ -388,3 +388,35 @@ async fn a_run_on_a_local_folder_is_reported_as_before() {
     assert_eq!(run["runId"], RUN);
     f.finished().await;
 }
+
+/// A project the user merges into has no "end" on the card of a run that was turned down: what is said names
+/// the button that is there, by the name it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_that_cannot_be_ended_does_not_say_so() {
+    let r = Relay::new().await;
+    let mut run = r.run.clone();
+    for (key, value) in [("phase", json!("BLOCKED")), ("settled", json!(true))] {
+        run[key] = value;
+    }
+    run["review"] = json!({"sha": run["candidateSha"], "checks": ["test"], "passed": false, "reasons": ["没有通过"]});
+    let run_id = run["runId"].as_str().unwrap();
+    let file = super::late::file_named(&r.state.data_dir, run_id);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{\"kind\":\"run\",").unwrap();
+    let card = inspect(&r.state, &run, &[], false).await.map_err(|e| e.message).unwrap().preview;
+    assert_eq!(card["actions"], json!(["dismiss"]), "{card}");
+    assert!(
+        reason(&card).contains("补记读不了") && reason(&card).ends_with("可以点“不采纳建议”来收起这张卡片，这一轮保持原样。"),
+        "{card}"
+    );
+    // Nothing is offered, and nothing said of a button, once that is done.
+    run["dismissed"] = json!(true);
+    let card = inspect(&r.state, &run, &[], false).await.map_err(|e| e.message).unwrap().preview;
+    assert_eq!(card["actions"], json!([]), "{card}");
+    assert!(reason(&card).ends_with("免得重做一遍。"), "{card}");
+    let panel = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/ui/src/components/RecoveryPanel.tsx");
+    let panel = std::fs::read_to_string(panel).unwrap();
+    assert!(panel.contains("end: '保留现场并结束'") && panel.contains("dismiss: '不采纳建议'"), "the buttons have other names now");
+    std::fs::remove_file(&file).unwrap();
+    r.end().await;
+}

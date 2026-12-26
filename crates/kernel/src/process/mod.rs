@@ -419,17 +419,11 @@ impl Drop for KillOnDrop {
 }
 
 /// Polite step, grace, forced step; returns the child's exit once it is gone. Windows has no
-/// polite step, so the forced step comes at once. Tree operations run on tokio's blocking pool so
+/// polite step, so the forced step comes at once, as it does for a paused tree: that one does not run again. Tree operations run on tokio's blocking pool so
 /// Linux shim control requests never block an async worker thread.
 async fn terminate(tree: &Arc<Tree>, exited: &mut oneshot::Receiver<Exit>, grace: Duration, paused: bool) -> Exit {
-    if paused {
-        let resume_tree = tree.clone();
-        if tokio::task::spawn_blocking(move || resume_tree.pause(false)).await.is_err() {
-            tree.pause(false);
-        }
-    }
     let polite_tree = tree.clone();
-    let polite = tokio::task::spawn_blocking(move || polite_tree.polite()).await.unwrap_or_else(|_| tree.polite());
+    let polite = !paused && tokio::task::spawn_blocking(move || polite_tree.polite()).await.unwrap_or_else(|_| tree.polite());
     if polite && let Ok(exit) = tokio::time::timeout(grace, &mut *exited).await {
         return exit.unwrap_or_default();
     }

@@ -81,6 +81,14 @@ test('every number keeps its shape, its name and its ground', () => {
 });
 
 test('the colours of a mark are its own, the same in the dark: no class or style repaints them', () => {
+  for (const n of NUMBERS) {
+    // The <svg> around them neither: a filter, a fade or a move of the whole mark would sit there.
+    const [, outside] = /^<svg ([^>]*)>/.exec(mark(n))!;
+    const said = Object.fromEntries([...outside.matchAll(/([\w-]+)="([^"]*)"/g)].map(([, name, value]) => [name, value.trim()]));
+    const { 'data-shape': shape, 'data-inverse': inverse, ...rest } = said;
+    assert.deepEqual([shape, inverse === 'true'], [badgeLook(n).shape, badgeLook(n).inverse]);
+    assert.deepEqual(rest, { 'aria-hidden': 'true', width: '14', height: '14', viewBox: '-0.7 -0.7 1.4 1.4', class: 'shrink-0', style: 'flex:none' }, `number ${n}`);
+  }
   for (const n of NUMBERS) for (const [, attributes] of mark(n).matchAll(/<rect ([^>]*)>/g)) {
     const names = [...attributes.matchAll(/([\w-]+)="/g)].map(([, name]) => name);
     assert.deepEqual(names.filter((name) => !['x', 'y', 'width', 'height', 'rx', 'fill', 'transform'].includes(name)), [], `number ${n}: ${attributes}`);

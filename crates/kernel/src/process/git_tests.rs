@@ -69,8 +69,10 @@ async fn the_list_covers_what_this_git_calls_local() {
     assert!(printed.ok, "{printed:?}");
     let missing: Vec<&str> = printed.stdout.lines().filter(|name| !LOCAL_VARS.contains(name)).collect();
     assert!(printed.stdout.lines().count() > 10 && missing.is_empty(), "add to LOCAL_VARS: {missing:?}");
-    // Not in git's list (see LOCAL_VARS); an older git does not know it, so name it here.
-    assert!(LOCAL_VARS.contains(&"GIT_REFERENCE_BACKEND"));
+    // Not in the list of every git (see LOCAL_VARS), so name them here.
+    for name in ["GIT_REFERENCE_BACKEND", "GIT_INTERNAL_SUPER_PREFIX"] {
+        assert!(LOCAL_VARS.contains(&name), "{name}");
+    }
 }
 
 async fn git(dir: &Path, args: &[&str]) -> String {

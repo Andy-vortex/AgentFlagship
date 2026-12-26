@@ -24,6 +24,13 @@ pub fn limits_for(root: &Path) -> Option<Thresholds> {
     LIMITS.lock().unwrap().get(root).copied()
 }
 
+/// Folders whose operation is over before `jobs::start` returns, as if the machine were that fast.
+static AT_ONCE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+pub fn done_at_once(root: &Path) -> bool {
+    AT_ONCE.lock().unwrap().iter().any(|r| r == root)
+}
+
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn put(root: &Path, rel: &str, bytes: &[u8]) -> PathBuf {
@@ -314,6 +321,30 @@ async fn a_folder_is_imported_with_progress_and_the_users_folder_is_untouched() 
     jobs::forget(&id);
     let (_, again) = w.send("GET", &url(project, ""), Value::Null).await;
     assert_eq!((&again["report"], again["project"]["status"].as_str()), (&detail["report"], Some("READY")));
+}
+
+/// However fast the work behind it is, the answer says how the operation began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_answer_to_a_start_is_how_it_began_even_when_it_is_over_by_then() {
+    let mut w = world("at-once").await;
+    let user = util::test_dir("local-routes-at-once");
+    put(&user, "a.txt", b"a");
+    put(&user, "b.txt", b"b");
+    limit(&user, 1, 5);
+    AT_ONCE.lock().unwrap().push(user.to_path_buf());
+
+    let (status, body) = w.create(&user, json!({})).await;
+    let begun = |body: &Value| (body["project"]["status"].clone(), body["project"]["progress"]["files"].clone());
+    assert_eq!((status, begun(&body)), (202, (json!("SCANNING"), json!(0))));
+    let id = body["project"]["id"].as_str().unwrap().to_string();
+    let asking = w.settled(&id).await;
+    let yes = json!({ "askId": asking["ask"]["id"], "accepted": true, "textHash": HASH });
+    let (status, body) = w.send("POST", &url(&asking, "/answer"), yes).await;
+    assert_eq!((status, begun(&body)), (202, (json!("SCANNING"), json!(0))));
+    assert_eq!(w.settled(&id).await["status"], "READY");
+    let (status, body) = w.send("POST", &url(&asking, "/refresh"), Value::Null).await;
+    assert_eq!((status, begun(&body)), (202, (json!("SCANNING"), json!(0))));
+    assert_eq!(w.settled(&id).await["status"], "READY");
 }
 
 // R3

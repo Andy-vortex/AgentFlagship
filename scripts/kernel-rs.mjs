@@ -20,6 +20,7 @@ export const PLATFORM_RULES = {
   'flow-containment-windows.test.ts': { platforms: ['win32'] },
   'flow-long-prompt.test.ts': { platforms: ['win32'] },
   'flow-containment.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
+  'flow-pause.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
 };
 
 /** Discovers every conformance test file in `<suiteDir>/test` in deterministic order. */

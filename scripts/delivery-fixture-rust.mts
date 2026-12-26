@@ -1290,7 +1290,16 @@ async function seedScenario(
     // whose scripted CLI exits 1, putting the gemini thread in FAILED without creating a plan card.
     initGitRepo(workspace, gitEnv);
     writeScript(homeDir, {
-      workers: [{ match: '复核预约接口', lines: ['未成功退出'], exit: 1, lineDelayMs: 1 }],
+      workers: [
+        // Asked for by check_injection_across_runs (held_form_checks.py): the first run leaves an empty file, so that the
+        // member runs once more; both say back what they are told.
+        { match: '强制回读：', lines: ['第二次运行'], hang: true },
+        { match: '整理预约说明', write: { 'docs/empty.txt': '' }, lines: ['等着'], hang: true, leaveAt: '收工' },
+        // Asked for by check_live_injection (held_form_checks.py): waits and says back what it is told. First, since its
+        // prompt also names the task before it.
+        { match: '改写预约接口', lines: ['等着'], hang: true },
+        { match: '复核预约接口', lines: ['未成功退出'], exit: 1, lineDelayMs: 1 },
+      ],
     });
     const sent = await kernel.api('POST', `/api/sessions/${sessionId}/messages`, {
       content: '@gemini 复核预约接口',

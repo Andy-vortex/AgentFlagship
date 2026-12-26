@@ -1,0 +1,508 @@
+// Block PZ1: a button says what happened. A member is called paused when the kernel says so, never because the button was
+// pressed; what the kernel did not do is said beside the button. 「复制本机路径」 says 「已复制」 only once it is in the
+// clipboard. A routing rehearsal the kernel did not answer is not passed off as its answer. Real components on the small
+// page of fixtures/miniPage.ts; the kernel is a stand-in for fetch.
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { after, afterEach, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import React from 'react';
+import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
+});
+const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
+const vite = await createServer({
+  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
+  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
+  ssr: { noExternal: [/^@xterm\//] },
+  plugins: [{
+    name: 'no-terminal', enforce: 'pre',
+    resolveId: (id: string) => (id.startsWith('@xterm/') ? '\0no-terminal' : undefined),
+    load: (id: string) => (id === '\0no-terminal' ? 'const none = () => new Proxy(() => none(), { get: (_, key) => (key === Symbol.toPrimitive ? () => 0 : none()) }); export class Terminal { constructor() { return none(); } } export class FitAddon { constructor() { return none(); } }' : undefined),
+  }],
+});
+const load = (path: string) => vite.ssrLoadModule(path);
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
+const { window, document } = openMiniPage();
+Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
+Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } });
+class Observer { observe() {} unobserve() {} disconnect() {} }
+Object.assign(globalThis, { ResizeObserver: Observer, MutationObserver: Observer, IntersectionObserver: Observer });
+let clipboard: { writeText: (text: string) => Promise<void> } | undefined;
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'node', platform: 'node', language: 'zh-CN', get clipboard() { return clipboard; } } });
+/** What the page selected for the user, by its test id. */
+let selected: string[] = [];
+Object.assign(window, { getSelection: () => ({ selectAllChildren: (el: PageElement) => { selected.push(el.getAttribute('data-testid') ?? ''); } }) });
+const { createRoot } = await import('react-dom/client');
+await load('/src/components/heldKeys.ts');
+const { setKernelSession } = await load('/src/api/session.ts');
+setKernelSession('A'.repeat(43));
+const { InspectorPane } = await load('/src/components/InspectorPane.tsx');
+const { AttachmentPreviewModal } = await load('/src/components/AttachmentPreviewModal.tsx');
+const { RoutingPolicyTab } = await load('/src/components/RoutingPolicyTab.tsx');
+const { DeliveryCard } = await load('/src/components/DeliveryBoard.tsx');
+const { getThreadStatusMeta } = await load('/src/utils/format.ts');
+
+type Reply = { status: number; body: unknown } | 'broken';
+let reply: Reply = { status: 200, body: {} };
+let held: (() => void)[] | null = null;
+let sent: string[] = [];
+let simulated: unknown;
+let scanFails = false;
+/** Instead of the usual answer about usage and the pool. */
+let listed: { status: number; body: unknown } | null = null;
+Object.assign(globalThis, {
+  fetch: async (path: string, init: RequestInit = {}) => {
+    const answer = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+    if (path.startsWith('/api/routing-policy/simulate') && reply === 'broken') throw new TypeError('Failed to fetch');
+    if (path.startsWith('/api/routing-policy/simulate')) return answer(simulated);
+    if (listed && (path === '/api/routing-policy' || path.includes('quota'))) return answer(listed.body, listed.status);
+    if (scanFails && (path === '/api/agents' || path.includes('/scan'))) return answer({ error: 'boom' }, 500);
+    if (path === '/api/agents' || path.includes('/scan')) return answer({ agents: [], cliStore: [] });
+    if (path.startsWith('/api/routing-policy')) return answer({ policy: useOfficeStore.getState().routingPolicy, pool: useOfficeStore.getState().routingPool, logs: [] });
+    if (path.includes('skills')) return answer({ skills: [] });
+    if (path.startsWith('/api/workspace-commands')) return answer({ requests: [] });
+    if (!path.includes('/intervene')) return answer({});
+    sent.push(String(init.body));
+    if (held) await new Promise<void>((go) => held!.push(go));
+    if (reply === 'broken') throw new TypeError('Failed to fetch');
+    return answer(reply.body, reply.status);
+  },
+});
+
+const container = document.createElement('div');
+document.body.appendChild(container);
+const app = createRoot(container as unknown as Element);
+const turn = async () => { for (let n = 0; n < 8; n++) await new Promise((done) => setImmediate(done)); };
+const user = new User(turn);
+const h = React.createElement;
+const find = (id: string) => document.querySelector(`[data-testid="${id}"]`);
+const tid = (id: string): PageElement => { const el = find(id); assert.equal(!!el, true, id); return el!; };
+const none = (id: string) => assert.equal(find(id) === null, true, id);
+const button = (words: string) => { const el = document.body.querySelectorAll('button').find((b) => b.textContent.trim() === words); assert.equal(!!el, true, words); return el!; };
+
+const thread = {
+  id: 't1', sessionId: 's', taskId: 't1', title: '任务', agentId: 'codex', agentName: 'codex', status: 'RUNNING', progress: 20, targetFiles: [], attachments: [],
+  logSnapshot: '', latestLine: '', executionSpec: '', attempt: 1, maxAttempts: 3, createdAt: 1, updatedAt: 1, worktreePath: '/w',
+};
+const session = { id: 's', title: '对话', workspacePath: '/w', supervisorAgentId: 'claude', requirePlanApproval: true, createdAt: 1, updatedAt: 1, status: 'IDLE' };
+/** What the kernel sends when a member was paused or resumed. */
+const told = async (more: object = {}) => { useOfficeStore.getState().handleWsEvent({ type: 'THREAD_UPDATED', thread: { ...thread, ...more } }); await settle(); };
+let opened = 0;
+async function inspector(more: object = {}) {
+  useOfficeStore.setState({ activeSession: session, agents: [], threads: [{ ...thread, ...more }], selectedThreadId: 't1', inspectorTab: 'terminal', inspectorOpen: true });
+  app.render(h(InspectorPane, { key: opened++ }));
+  await settle();
+  sent = [];
+}
+after(async () => { app.unmount(); await settle(); await vite.close(); });
+afterEach(async () => {
+  held?.forEach((go) => go());
+  held = null; listed = null; reply = { status: 200, body: {} }; clipboard = undefined; selected = [];
+  await settle();
+  app.render(null);
+  await settle();
+  useOfficeStore.setState({ errorBanner: null, errorDetail: null, previewAttachment: null, threads: [] });
+});
+
+test('paused is what the kernel says, not what was pressed; the button resumes then, and the focus stays on it', async () => {
+  await inspector();
+  held = [];
+  await user.mouse(tid('member-halt'));
+  assert.deepEqual(sent, ['{"action":"pause"}']);
+  none('member-paused');
+  assert.equal(tid('member-halt').textContent, '暂停', 'pressed, not answered');
+  await user.mouse(tid('member-halt'));
+  assert.equal(sent.length, 1, 'asked once while no answer is there');
+  held.splice(0).forEach((go) => go());
+  held = null;
+  await turn();
+  none('member-paused');
+  await told({ paused: true, pausedAt: Date.now() - 187_000 });
+  assert.match(tid('member-paused').textContent, /^已暂停 03:0[78]。它和它启动的程序都停着。.*恢复后才会读到；停着的时间不算进运行时限。$/);
+  // Only what is so: a file may still change by what was under way.
+  assert.match(tid('member-paused').textContent, /不会再开始新的操作；暂停前已经交给系统的文件改动，可能还会落完/);
+  assert.doesNotMatch(document.body.textContent, /文件不会再变|不会再改/);
+  // Read out once, not every second.
+  assert.equal(tid('member-paused').querySelector('[role="status"]')!.textContent, '已暂停');
+  assert.equal(tid('member-paused-for').getAttribute('aria-live'), 'off');
+  assert.match(tid('terminal-live-status').textContent, /已暂停，没有新输出/);
+  assert.equal(tid('member-halt').textContent, '恢复');
+  tid('member-halt').focus();
+  await user.tap('Enter');
+  assert.deepEqual(sent.slice(1), ['{"action":"resume"}']);
+  await told();
+  none('member-paused');
+  assert.equal(tid('member-halt').textContent, '暂停');
+  assert.equal(document.activeElement === tid('member-halt'), true, 'the focus is where it was');
+  assert.match(tid('terminal-live-status').textContent, /实时输出传输中/);
+  assert.match(getThreadStatusMeta('PAUSED').color, /^var\(--ao-text-/, 'readable on both themes');
+  assert.deepEqual([getThreadStatusMeta('PAUSED').label, getThreadStatusMeta('RUNNING').label], ['已暂停', '执行中']);
+});
+
+test('a member of whom a part stands is called neither paused nor running, and the rest can be let go', async () => {
+  await inspector({ paused: true });
+  held = [];
+  await user.mouse(tid('member-halt'));
+  // What the kernel tells everybody comes before its answer.
+  await told({ partlyPaused: { pids: [12, 34], reason: '有进程没有收到继续的信号' } });
+  reply = { status: 409, body: { error: '有进程没有收到继续的信号', code: 'THREAD_PARTLY_PAUSED' } };
+  held.splice(0).forEach((go) => go());
+  held = null;
+  await settle();
+  none('member-paused');
+  none('refusal');
+  assert.match(tid('member-partly-paused').textContent, /^有一部分还停着。没恢复的进程有 2 个（进程号 12、34），其余的已经放开（有进程没有收到继续的信号）。点「再恢复一次」/);
+  assert.doesNotMatch(tid('member-partly-paused').textContent, /都停着|已暂停|已恢复/);
+  assert.equal(tid('member-halt').textContent, '再恢复一次');
+  await user.mouse(tid('member-halt'));
+  assert.deepEqual(sent, ['{"action":"resume"}', '{"action":"resume"}']);
+  assert.match(tid('refusal').textContent, /只有一部分在跑.*再恢复一次/, 'still so: said beside the button');
+  // Not seen who: no number is made up.
+  await told({ partlyPaused: { pids: [], reason: '收容垫片没有回应' } });
+  assert.match(tid('member-partly-paused').textContent, /^可能有一部分还停着。没能看清是哪些进程（收容垫片没有回应）。/);
+  await told();
+  none('member-partly-paused');
+  none('refusal');
+  assert.equal(tid('member-halt').textContent, '暂停');
+  await told({ status: 'FAILED', partlyPaused: { pids: [1], reason: 'x' } });
+  none('member-partly-paused');
+});
+
+test('the receipt of the run does not call a paused member at work', async () => {
+  const item = { sessionId: 's', runId: 'r', revision: 1, reason: 'ACTIVE', execution: 'working', review: 'waiting', integration: 'none', completed: 0, total: 1, authorized: [], verified: [], canCheck: false, attention: false };
+  const words = () => tid('delivery-card').textContent;
+  useOfficeStore.setState({ activeSession: session, threads: [thread] });
+  app.render(h(DeliveryCard, { item }));
+  await settle();
+  assert.match(words(), /成员正在工作.*执行进行中/);
+  await told({ paused: true });
+  assert.match(words(), /成员已暂停.*执行已暂停.*恢复后接着做/);
+  assert.doesNotMatch(words(), /正在工作|进行中/);
+  await told();
+  assert.match(words(), /成员正在工作.*执行进行中/);
+});
+
+const abort = () => document.querySelector('[aria-label="中止当前线程"]')!;
+
+test('中止 is sent whatever else is under way, and that it did not go out is said, paused or not', async () => {
+  await inspector();
+  held = [];
+  await user.mouse(tid('member-halt'));
+  await user.mouse(abort());
+  assert.deepEqual(sent, ['{"action":"pause"}', '{"action":"abort"}'], 'the answer about the pause is not waited for');
+  tid('member-stopping');
+  await user.mouse(abort());
+  assert.equal(sent.length, 3, 'nor the one about the 中止 before');
+  // The pause is done after all; both 中止 are refused.
+  await told({ paused: true });
+  reply = { status: 409, body: { error: '停不住', code: 'TASK_NOT_STOPPABLE' } };
+  held.splice(0).forEach((go) => go());
+  held = null;
+  await settle();
+  none('member-stopping');
+  assert.match(tid('refusal').textContent, /^中止成员失败：/);
+  tid('member-paused');
+  await told();
+  assert.match(tid('refusal').textContent, /^中止成员失败：/, 'still so while it goes on');
+  await told({ status: 'FAILED', reworkReason: '用户手动终止' });
+  none('refusal');
+});
+
+test('what was said about one state of a member goes with that state', async () => {
+  reply = { status: 409, body: { error: '停不住', code: 'THREAD_NOT_PAUSABLE' } };
+  await inspector();
+  await user.mouse(tid('member-halt'));
+  assert.match(tid('refusal').textContent, /还在继续/);
+  await told({ paused: true });
+  tid('member-paused');
+  none('refusal');
+  await told();
+  none('refusal');
+  // The refusal that comes when the member is paused already (from another window).
+  held = [];
+  await user.mouse(tid('member-halt'));
+  await told({ paused: true });
+  held.splice(0).forEach((go) => go());
+  held = null;
+  await settle();
+  none('refusal');
+  await told();
+  none('refusal');
+});
+
+test('every list that names the state of a thread says 已暂停 for a paused one', async () => {
+  const { OfficeDirectoryView } = await load('/src/components/OfficeDirectoryView.tsx');
+  const { CommandPaletteModal } = await load('/src/components/CommandPaletteModal.tsx');
+  const { AgentTaskNode } = await load('/src/components/AgentTaskNode.tsx');
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const agent = { id: 'codex', name: 'codex', displayName: 'Codex CLI', kind: 'cli', installed: true, status: 'RUNNING', currentTaskTitle: '任务' };
+  for (const [paused, word, other] of [[true, '已暂停', /执行中 \(1\)|正在执行|在做/], [false, '执行中', /已暂停/]] as const) {
+    const own = { ...thread, paused };
+    useOfficeStore.setState({ activeSession: session, agents: [agent], threads: [own], skills: [], wsStatus: 'connected', commandPaletteOpen: true });
+    app.render(h(OfficeDirectoryView, { key: opened++ }));
+    await settle();
+    assert.match(tid('directory-thread-row-t1').textContent, new RegExp(word));
+    assert.match(tid('directory-agent-card-codex').textContent, paused ? /已暂停/ : /在做/);
+    assert.doesNotMatch(document.body.textContent, other);
+    app.render(h(CommandPaletteModal, { key: opened++ }));
+    await settle();
+    assert.match(document.body.textContent, new RegExp(`的终端：任务.*${word}`));
+    app.render(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, agentKind: 'cli', selected: false } }) }));
+    await settle();
+    assert.equal(tid('node-status-t1').textContent, paused ? '已暂停' : '在做');
+    assert.match(tid('agent-task-node-t1').getAttribute('title') ?? '', paused ? /已暂停/ : /在做/);
+    assert.equal(tid('agent-task-node-t1').querySelectorAll('svg').some((svg) => /animate-spin/.test(svg.getAttribute('class') ?? '')), !paused);
+  }
+  useOfficeStore.setState({ commandPaletteOpen: false, agents: [] });
+});
+
+// The user is colour-blind: that a member is paused is a sign of its own shape, at the member itself.
+test('the avatar in the left rail bears two bars for a paused member, and only for one', async () => {
+  const { LeftRail } = await load('/src/components/LeftRail.tsx');
+  const agent = { id: 'codex', name: 'codex', displayName: 'Codex CLI', kind: 'cli', installed: true, status: 'RUNNING', currentTaskTitle: '任务' };
+  for (const leftRailExpanded of [true, false]) for (const [more, marked] of [[{ paused: true }, true], [{}, false], [{ status: 'DONE' }, false], [{ status: 'FAILED' }, false]] as const) {
+    useOfficeStore.setState({ leftRailExpanded, activeSession: session, sessions: [session], agents: [agent], threads: [{ ...thread, ...more }], wsStatus: 'connected' });
+    app.render(h(LeftRail, { key: opened++ }));
+    await settle();
+    const marks = document.body.querySelectorAll('[data-mark="paused"]');
+    assert.equal(marks.length > 0, marked, JSON.stringify(more));
+    for (const mark of marks) assert.match(mark.querySelector('svg')?.getAttribute('class') ?? '', /lucide-pause/);
+    if (marked) assert.match(leftRailExpanded ? document.body.textContent : tid('rail-cli-slot-codex').getAttribute('title') ?? '', /我被你暂停了/, 'in words too');
+  }
+  useOfficeStore.setState({ agents: [], sessions: [] });
+});
+
+// A part of it stands: nobody has to open its details to see that, nor to read what to do. One look at every place, on the real components.
+for (const [name, partlyPaused, word, stuck] of [
+  ['seen which', { pids: [12, 34], reason: '没放开' }, '部分停着', '有一部分还停着'], ['not seen which', { pids: [], reason: '没有回应' }, '可能部分停着', '可能有一部分还停着'],
+] as const) test(`every place says and draws that a part of a member stands (${name})`, async () => {
+  const { OfficeDirectoryView } = await load('/src/components/OfficeDirectoryView.tsx');
+  const { CommandPaletteModal } = await load('/src/components/CommandPaletteModal.tsx');
+  const { AgentTaskNode } = await load('/src/components/AgentTaskNode.tsx');
+  const { LeftRail } = await load('/src/components/LeftRail.tsx');
+  const { RunningWorkLine } = await load('/src/components/RunningWorkLine.tsx');
+  const { DispatchEvent, RunSummary } = await load('/src/components/ChatTimeline.tsx');
+  const { FallbackList, KeyboardList, StatusBadge } = await load('/src/office3d/ui/Lists.tsx');
+  const { deriveMembers } = await load('/src/office3d/logic/members.ts');
+  const { deskSignals } = await load('/src/utils/deskSignals.ts');
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const agent = { id: 'codex', name: 'codex', displayName: 'Codex CLI', kind: 'cli', installed: true, status: 'RUNNING', currentTaskTitle: '任务' };
+  const own = { ...thread, runId: 'r', partlyPaused };
+  const wrong = /在做|正在执行|执行中(?! \(0\))|正在工作|进行中|传输中|人在忙|已暂停/;
+  const signs = (el: PageElement) => el.querySelectorAll('svg').map((svg) => svg.getAttribute('class') ?? '').filter((c) => /lucide-(step-forward|pause|keyboard|loader)/.test(c));
+  const show = async (what: React.ReactElement) => {
+    useOfficeStore.setState({ activeSession: { ...session, planStatus: 'EXECUTING' }, sessions: [session], agents: [agent], threads: [own], skills: [], wsStatus: 'connected', leftRailExpanded: true });
+    app.render(what);
+    await settle();
+  };
+  const look = (el: PageElement, words: RegExp | string, where: string, sign = true) => {
+    const text = el.textContent;
+    assert.ok(typeof words === 'string' ? text.includes(words) : words.test(text), `${where}: ${text}`);
+    assert.doesNotMatch(text, wrong, where);
+    if (sign) assert.ok(signs(el).length > 0 && signs(el).every((c) => /step-forward/.test(c)), `${where}: ${signs(el)}`);
+  };
+  await inspector({ partlyPaused });
+  look(document.body, word, 'the details', false);
+  look(tid('member-partly-paused'), stuck, 'their note');
+  look(tid('terminal-live-status'), `${stuck}，输出可能不全`, 'the title of the terminal', false);
+  assert.ok(!tid('terminal-live-status').querySelectorAll('span').some((el) => /animate-pulse|emerald/.test(el.getAttribute('class') ?? '')));
+  await show(h(OfficeDirectoryView, { key: opened++ }));
+  look(tid('directory-thread-row-t1'), word, 'the list of tasks', false);
+  look(tid('directory-agent-card-codex'), `${word}：任务（点「再恢复一次」）`, 'the card of the roster');
+  look(tid('directory-agent-status-codex'), word, 'the state on it');
+  await user.mouse(tid('directory-roster-filter-busy'));
+  assert.equal(find('directory-agent-card-codex') === null, true, 'not among those at work');
+  useOfficeStore.setState({ commandPaletteOpen: true });
+  await show(h(CommandPaletteModal, { key: opened++ }));
+  assert.match(document.body.textContent, new RegExp(`的终端：任务[^，]*${word}`), 'the command palette');
+  await show(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, agentKind: 'cli', selected: false } }) }));
+  useOfficeStore.setState({ commandPaletteOpen: false });
+  look(tid('node-status-t1'), word, 'the chart');
+  look(tid('agent-task-node-t1'), word, 'its node');
+  assert.ok(tid('agent-task-node-t1').getAttribute('title')?.includes(`${word}，点「再恢复一次」`));
+  await show(h(LeftRail, { key: opened++ }));
+  look(tid('rail-cli-slot-codex'), `「任务」${stuck}，点「再恢复一次」`, 'the left rail');
+  assert.doesNotMatch(document.body.textContent, /人在忙/);
+  // In another conversation: by the list of members alone.
+  useOfficeStore.setState({ threads: [], agents: [{ ...agent, currentTaskPartlyPaused: partlyPaused }] });
+  await settle();
+  look(tid('rail-cli-slot-codex'), `${stuck}，到那里点「再恢复一次」`, 'the left rail, from elsewhere');
+  await show(h(RunningWorkLine, { key: opened++, onShowPendingPlan() {}, onShowDelivery() {} }));
+  look(tid('chat-live-task-bar'), `「任务」${stuck}：点「看过程」，再点「再恢复一次」`, 'the bar at the bottom');
+  useOfficeStore.setState({ agents: [] });
+  await settle();
+  look(tid('chat-live-task-bar'), stuck, 'the bar, of a member who is not in the list');
+  const item = { sessionId: 's', runId: 'r', revision: 1, reason: 'ACTIVE', execution: 'working', review: 'waiting', integration: 'none', completed: 0, total: 1, authorized: [], verified: [], canCheck: false, attention: false };
+  await show(h(DeliveryCard, { key: opened++, item }));
+  look(tid('delivery-card'), new RegExp(`有成员${stuck}.*执行${word}.*点「再恢复一次」`), 'the receipt of the run', false);
+  const batch = { runId: 'r', startedAt: 1, threads: [own] };
+  for (const [where, what] of [['the conversation', h(DispatchEvent, { key: opened++, batch })], ['the end of the run', h(RunSummary, { key: opened++, batch, leaderName: '主控' })]] as const) {
+    await show(what);
+    look(document.body, word, where, false);
+  }
+  const { Flow2DView } = await load('/src/components/Flow2DView.tsx');
+  await show(h(Flow2DView, { key: opened++ }));
+  look(tid('flow-run-summary'), `运行实例 0 · 执行成员 0 · ${word} 1`, 'under the chart', false);
+  const { DockedWorkspacePanel } = await load('/src/components/FloatingWorkspaceWindow.tsx');
+  useOfficeStore.setState({ stageFloatOpen: true, stageDisplayMode: 'docked', viewMode: 'list' });
+  await show(h(DockedWorkspacePanel, { key: opened++ }));
+  look(document.body, `1 件${word}`, 'the window of the workspace', false);
+  const { ConversationHeader } = await load('/src/components/ConversationHeader.tsx');
+  await show(h(ConversationHeader, { key: opened++ }));
+  assert.ok(!document.body.querySelectorAll('span').some((el) => /ao-breathe/.test(el.getAttribute('class') ?? '')), 'no light as if it went on');
+  await told({ runId: 'r' });
+  assert.ok(document.body.querySelectorAll('span').some((el) => /ao-breathe/.test(el.getAttribute('class') ?? '')), 'which there is once it does');
+  // The office: the badge of the plate, and the two lists, one of which is there for the keyboard and the screen reader.
+  const members = deriveMembers({ agents: [agent], threads: [own], planStatus: 'EXECUTING', signals: deskSignals('s', [], [own], [], true), connected: true });
+  const profiles = new Map([['codex', { id: 'codex', displayName: 'Codex CLI', toolName: 'Codex CLI', avatar: { brand: 'codex', tileBg: '#123456', tileBorder: '#123456' } }]]);
+  await show(h(StatusBadge, { member: members[0] }));
+  look(document.body, word, 'the plate');
+  await show(h(FallbackList, { members, profiles, positions: new Map(), onOpen() {}, note: '' }));
+  look(document.body, /点「再恢复一次」/, 'the list without the picture');
+  await show(h(KeyboardList, { members, profiles, positions: new Map(), onOpen() {}, onFocusMember() {} }));
+  const spoken = document.body.querySelectorAll('button').map((b) => `${b.getAttribute('aria-label') ?? ''}${b.textContent}`).join();
+  assert.ok(spoken.includes(`${word}：点「再恢复一次」`), spoken);
+  useOfficeStore.setState({ agents: [], sessions: [] });
+});
+
+// Ended with 中止 or with 全部停止: the panel, the lists and the rail call it the same, and nobody calls it failed.
+test('a task that the user ended is nowhere called failed', async () => {
+  const { OfficeDirectoryView } = await load('/src/components/OfficeDirectoryView.tsx');
+  const { AgentTaskNode } = await load('/src/components/AgentTaskNode.tsx');
+  const { LeftRail } = await load('/src/components/LeftRail.tsx');
+  const { DispatchEvent, RunSummary } = await load('/src/components/ChatTimeline.tsx');
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const agent = { id: 'codex', name: 'codex', displayName: 'Codex CLI', kind: 'cli', installed: true, status: 'IDLE' };
+  const receipt = { status: 'FAILED', summary: '任务已被用户手动终止', durationMs: 1000, filesChanged: 0, additions: 0, deletions: 0, files: [], checks: [] };
+  const wrong = /失败|异常|没做成|出错|未通过/;
+  const page = async (what: React.ReactElement) => { app.render(what); await settle(); return document.body.textContent; };
+  for (const [more, ended] of [[{ reworkReason: '用户手动终止', receipt }, true], [{ receipt }, true], [{ reworkReason: '命令行退出码 1', receipt: { ...receipt, summary: '退出码 1' } }, false]] as const) {
+    const own = { ...thread, status: 'FAILED', ...more };
+    const batch = { runId: 'r', startedAt: 1, threads: [own] };
+    const check = (words: string, right: RegExp, where: string) => {
+      assert.equal(right.test(words), ended, `${where}: ${words}`);
+      assert.equal(wrong.test(words), !ended, `${where}: ${words}`);
+    };
+    await inspector({ status: 'FAILED', ...more });
+    check(document.body.textContent, /已中止/, 'the panel');
+    useOfficeStore.setState({ inspectorTab: 'receipt' });
+    await settle();
+    check(document.body.textContent, /● 已中止/, 'its changes');
+    useOfficeStore.setState({ inspectorTab: 'spec' });
+    await settle();
+    assert.equal(!!find('spec-ended'), ended);
+    useOfficeStore.setState({ activeSession: session, sessions: [session], agents: [agent], threads: [own], wsStatus: 'connected', leftRailExpanded: true });
+    check(await page(h(LeftRail, { key: opened++ })), /你中止了「任务」/, 'the left rail');
+    await page(h(OfficeDirectoryView, { key: opened++ }));
+    check(tid('directory-thread-row-t1').textContent, /已中止/, 'the list of tasks');
+    await user.mouse(tid('directory-ledger-status-failed'));
+    assert.equal(!!find('directory-thread-row-t1'), !ended, 'among the failed ones');
+    check(await page(h(DispatchEvent, { batch })), /已中止/, 'the conversation');
+    check(await page(h(RunSummary, { batch, leaderName: '主控' })), /做完 0 件，你中止了 1 件。/, 'the end of the run');
+    await page(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, agentKind: 'cli', selected: false } }) }));
+    check(tid('node-status-t1').textContent, /中止/, 'the chart');
+  }
+  useOfficeStore.setState({ agents: [], sessions: [] });
+});
+
+test('what was not done is said below the buttons, and nothing is called paused or running for it', async () => {
+  for (const [paused, press, code, words] of [
+    [false, 'member-halt', 'THREAD_NOT_PAUSABLE', /^暂停成员失败：这个成员暂停不了：停不住它没有停下，还在继续。/],
+    [true, 'member-halt', 'THREAD_NOT_RESUMED', /^恢复成员失败：这个成员没有恢复：停不住它没有继续。/],
+    [false, 'member-halt', 'THREAD_NOT_RUNNING', /^暂停成员失败：停不住看一眼/],
+    [false, 'abort', 'TASK_NOT_STOPPABLE', /^中止成员失败：停不住在对话里可以看到/],
+  ] as const) {
+    await inspector(paused ? { paused } : {});
+    reply = { status: 409, body: { error: '停不住', code } };
+    await user.mouse(press === 'abort' ? document.querySelector('[aria-label="中止当前线程"]')! : tid(press));
+    assert.match(tid('refusal').textContent, words);
+    assert.equal(!!find('member-paused'), paused, code);
+    assert.equal(tid('member-halt').textContent, paused ? '恢复' : '暂停');
+    assert.equal(useOfficeStore.getState().errorBanner, null, 'said once');
+  }
+  // No answer: neither done nor not done.
+  await inspector();
+  reply = 'broken';
+  await user.mouse(tid('member-halt'));
+  assert.match(tid('refusal').textContent, /^暂停成员没有等到结果：.*可能已经做完了/);
+  none('member-paused');
+  // It works at the next press: the notice goes.
+  reply = { status: 200, body: {} };
+  await user.mouse(tid('member-halt'));
+  none('refusal');
+});
+
+test('「复制本机路径」: copied is said when it is; otherwise the whole path is shown and selected', async () => {
+  const path = 'C:\\资料\\很长的\\文件.md';
+  useOfficeStore.setState({ previewAttachment: { id: 'a', kind: 'document', originalName: '文件.md', size: 3, previewText: '正文', localPath: path } });
+  app.render(h(AttachmentPreviewModal, { key: opened++ }));
+  await settle();
+  for (const broken of [undefined, { writeText: async () => { throw new DOMException('denied', 'NotAllowedError'); } }]) {
+    clipboard = broken;
+    selected = [];
+    await user.mouse(button('复制本机路径'));
+    assert.equal(document.body.textContent.includes('已复制'), false);
+    assert.match(tid('attachment-copy-failed').textContent, /^没有复制成功.*已经选中/);
+    assert.equal(tid('attachment-path').textContent, path);
+    assert.doesNotMatch(tid('attachment-path').getAttribute('class') ?? '', /truncate/);
+    assert.deepEqual(selected, ['attachment-path']);
+  }
+  const written: string[] = [];
+  clipboard = { writeText: async (text) => { written.push(text); } };
+  await user.mouse(button('复制本机路径'));
+  assert.deepEqual(written, [path]);
+  none('attachment-copy-failed');
+  button('已复制路径');
+  // Another attachment: nobody copied that one.
+  useOfficeStore.setState({ previewAttachment: { id: 'b', kind: 'document', originalName: '别的.md', size: 3, previewText: '正文', localPath: 'C:\\别的.md' } });
+  await settle();
+  button('复制本机路径');
+  assert.equal(document.body.textContent.includes('已复制'), false);
+});
+
+test('a refresh that did not happen is said: the numbers on the screen are the old ones', async () => {
+  const quotas = () => useOfficeStore.getState().refreshAgentQuotas();
+  listed = { status: 500, body: { error: 'boom' } };
+  await quotas();
+  assert.match(useOfficeStore.getState().errorBanner ?? '', /^刷新用量失败：/);
+  useOfficeStore.setState({ errorBanner: null, errorDetail: null });
+  // The scan that would stand in for it fails too.
+  scanFails = true;
+  await quotas();
+  scanFails = false;
+  assert.match(useOfficeStore.getState().errorBanner ?? '', /^刷新用量失败：/);
+  useOfficeStore.setState({ errorBanner: null, errorDetail: null });
+  // A kernel of before this route: the scan stands in for it, as ever.
+  listed = { status: 404, body: { error: 'Not found' } };
+  await quotas();
+  assert.equal(useOfficeStore.getState().errorBanner, null);
+  listed = { status: 500, body: { error: 'boom' } };
+  app.render(h(RoutingPolicyTab, { key: opened++ }));
+  await settle();
+  await user.mouse(button('刷新'));
+  assert.match(tid('routing-pool-stale').textContent, /^刷新模型池失败：.*按上次知道的情况算的/);
+  listed = null;
+  await user.mouse(button('刷新'));
+  none('routing-pool-stale');
+});
+
+test('a routing rehearsal without the kernel says that it is an estimate', async () => {
+  reply = 'broken';
+  const { report, policy, pool, estimated } = await useOfficeStore.getState().simulateRoutingPolicy();
+  assert.equal(estimated, true);
+  app.render(h(RoutingPolicyTab, { key: opened++ }));
+  await settle();
+  await user.mouse(button('演练测试'));
+  assert.match(tid('routing-simulation-estimated').textContent, /^没有问到本地服务，下面是这个页面自己估算的/);
+  tid('routing-simulation-results');
+  // The kernel's own answer is not called an estimate.
+  reply = { status: 200, body: {} };
+  simulated = { report, policy, pool };
+  await user.mouse(button('演练测试'));
+  none('routing-simulation-estimated');
+  tid('routing-simulation-results');
+});
