@@ -217,7 +217,23 @@ fn set(row: &mut Value, status: &str, reason: &str) {
 /// `RunRecovery.inspect`.
 pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool) -> ApiResult<Inspection> {
     // Of this one check of this one run, and gone with it: the next one asks Git again.
-    inspect_with(state, run, agents, active, &Answers::of_one_check()).await
+    let mut found = inspect_with(state, run, agents, active, &Answers::of_one_check()).await?;
+    if active {
+        return Ok(found);
+    }
+    let mut actions = arr(&found.preview["actions"]).to_vec();
+    actions.retain(|a| a == "end" || a == "dismiss");
+    // The buttons by the names they have on the card.
+    let way_out = match actions.iter().any(|a| a == "end") {
+        true => "可以点“保留现场并结束”来收掉这一轮。",
+        false if !actions.is_empty() => "可以点“不采纳建议”来收起这张卡片，这一轮保持原样。",
+        false => "",
+    };
+    if let Some(why) = super::late::held_up(state, s(run, "runId"), way_out).await {
+        found.preview["actions"] = json!(actions);
+        found.preview["reason"] = json!(why);
+    }
+    Ok(found)
 }
 
 /// Nothing below may change a repository: what Git answered once is taken to hold until the end.

@@ -71,6 +71,8 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   NO_FILE_UPLOADED: { reason: '没有收到文件', hint: '重新选择文件后重传。' },
   INVALID_MESSAGE: { reason: '消息内容是空的', hint: '写点内容再发送。' },
   API_KEY_REQUIRED: { hint: '在设置里填写这个服务商的 API Key 后再试。' },
+  // Done and kept, not shown yet: asking again would have the same work done twice.
+  STORED_LATER: { hint: '先不用再点。关掉占着数据库的程序会快一些。' },
   DELIVERY_CONFLICT: { hint: '交付的现场已经变化，刷新后重新核对。' },
   // A stop that came too late or has nothing to stop. The kernel's sentence says what happened.
   ALREADY_MERGED: { hint: '交付回执里有这一轮的结果。' },

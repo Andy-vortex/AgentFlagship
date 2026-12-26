@@ -120,10 +120,11 @@ pub async fn get_or_build(state: &Shared, root: &str, force: bool) -> ApiResult<
         "blueprintMarkdown": bp["blueprintMarkdown"], "updatedAt": bp["updatedAt"]}))
 }
 
-fn build(conn: &rusqlite::Connection, ws: &str, force: bool) -> ApiResult<Value> {
+fn build(conn: &mut rusqlite::Connection, ws: &str, force: bool) -> ApiResult<Value> {
     let root = Path::new(ws);
-    let stats = store::stats(conn, ws)?;
-    let conventions: Vec<Value> = crate::repo::list_memories(conn, Some(ws))?
+    let view = store::View::open(conn, ws)?;
+    let stats = store::stats(&view)?;
+    let conventions: Vec<Value> = crate::repo::list_memories(view.conn(), Some(ws))?
         .into_iter()
         .filter(|m| m["pinned"].as_bool() == Some(true) || m["category"] == "architecture" || m["category"] == "pitfall")
         .take(6)
@@ -138,7 +139,7 @@ fn build(conn: &rusqlite::Connection, ws: &str, force: bool) -> ApiResult<Value>
     });
     let fingerprint = crate::util::hex(&Sha256::digest(fp_source.to_string().as_bytes()))[..24].to_string();
     if !force
-        && let Some(cached) = store::get_blueprint(conn, ws)?
+        && let Some(cached) = store::get_blueprint(view.conn(), ws)?
         && cached["sourceFingerprint"] == fingerprint.as_str()
         && cached["blueprintMarkdown"].as_str().is_some_and(|m| !m.is_empty())
     {
@@ -199,8 +200,8 @@ fn build(conn: &rusqlite::Connection, ws: &str, force: bool) -> ApiResult<Value>
         }
     }
 
-    let files = store::list_files(conn, ws)?;
-    let degrees = store::in_degrees(conn, ws)?;
+    let files = store::list_files(&view)?;
+    let degrees = store::in_degrees(&view)?;
     let mut modules: Vec<(String, Vec<(String, i64)>)> = Vec::new();
     for f in &files {
         let parts: Vec<&str> = f.rel_path.split('/').collect();
@@ -277,6 +278,8 @@ fn build(conn: &rusqlite::Connection, ws: &str, force: bool) -> ApiResult<Value>
         "sourceFingerprint": fingerprint,
         "updatedAt": crate::util::now_ms(),
     });
+    // The look ends first: SQLite refuses to turn it into a write once another process has written.
+    drop(view);
     store::save_blueprint(conn, &record)?;
     Ok(record)
 }
