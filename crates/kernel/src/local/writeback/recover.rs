@@ -7,9 +7,10 @@ use crate::orchestrator::git_run;
 
 #[cfg(test)]
 use super::CrashPoint;
-use super::guard::{content, exists, is_apart};
+use super::guard::{Dropped, exists, is_apart};
 use super::helpers::{
-    check_parents_live, discard_dir, io_err, is_leftover_journal_dir, join_rel, probe_rel, rel_beside, validate_journal_names,
+    check_parents_live, discard_dir, io_err, is_busy_error, is_leftover_journal_dir, join_rel, probe_rel, rel_beside,
+    validate_journal_names,
 };
 use super::look::{Run, begun, cut_off};
 use super::{JournalCtx, MODE_FILE, Recovered, StepResult, TargetClass, WritebackError, Writer, half_written};
@@ -198,10 +199,14 @@ impl Writer {
         for (k, &class) in classes.iter().enumerate() {
             let rel = ctx.journal.ops[k].path.clone();
             if class == TargetClass::New {
-                ctx.journal.ops[k].status = OpStatus::Done;
                 // Kept until it was sure that nothing is taken back.
                 let old = Writer::beside(ctx, k, |op| &op.old);
-                self.drop_name(ctx, k, &old).map_err(|e| io_err("remove old of a written file", e))?;
+                match self.drop_name(ctx, k, &old) {
+                    Ok(_) => ctx.journal.ops[k].status = OpStatus::Done,
+                    // A program goes on writing in it, so it gets its name again, and all is taken back.
+                    Err(e) if is_busy_error(&e) => return Ok(false),
+                    Err(e) => return Err(io_err("remove old of a written file", e)),
+                }
                 continue;
             }
             self.ensure_planned_parents(ctx, &rel)?;
@@ -474,10 +479,16 @@ impl Writer {
         let aside = if ctx.journal.ops[k].dir == Direction::Forward { rtmp } else { tmp };
         self.remove_registered_file(ctx, k, &aside)?;
         self.move_aside(ctx, k, target, &aside).map_err(|e| io_err("N3a move T aside", e))?;
-        let hash = content(&aside).map_err(|e| io_err("N3a verify m5", e))?;
         let op = &ctx.journal.ops[k];
-        if hash.is_some() && (hash == op.new_hash || op.dir == Direction::Restore && hash == op.old_hash) {
-            self.remove_registered_file(ctx, k, &aside)?;
+        let restored = if op.dir == Direction::Restore { op.old_hash.clone() } else { None };
+        let (dropped, still_open) = match self.drop_if(ctx, k, &aside, &[&op.new_hash.clone(), &restored], false) {
+            Ok(dropped) => (dropped, None),
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => (Dropped::Changed, None),
+            // It is ours, but not to be removed now. The user's file goes first; then this is told.
+            Err(e) if is_busy_error(&e) => (Dropped::Stays, Some(e)),
+            Err(e) => return Err(io_err("N3a remove m5", e)),
+        };
+        if matches!(dropped, Dropped::Gone | Dropped::Stays) {
             match self.place_no_clobber(ctx, k, old, target) {
                 Ok(()) => self.remove_placed(ctx, k, old).map_err(|e| io_err("N3a remove old link", e))?,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -486,7 +497,7 @@ impl Writer {
                 // Seen before the journal is closed.
                 Err(_) => {}
             }
-            return Ok(());
+            return still_open.map_or(Ok(()), |e| Err(io_err("N3a remove m5", e)));
         }
         // T changed before N3a moved it aside: put it back, rescue O.
         match self.place_no_clobber(ctx, k, &aside, target) {
