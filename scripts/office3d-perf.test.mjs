@@ -162,7 +162,10 @@ function goodReport(pieces = 65) {
   for (const level of [0, 3, 5, 6]) {
     const tiles = zones[level].map(z => 'zone-' + z);
     for (const what of ['as built', 'full dress', 'everybody different', 'decor', 'everybody different and decor', 'full dress and decor']) cases.push({ name: `L${level} ${what}`, values: values(20000) });
-    if (level === 0 || level === 6) cases.push({ name: `L${level} full dress and decor, coming closer`, values: values(30000), places: [...near, ...tiles] });
+    if (level === 0 || level === 6) {
+      cases.push({ name: `L${level} full dress and decor, coming closer`, values: values(30000), places: [...near, ...tiles] });
+      cases.push({ name: `L${level} everybody in a wheelchair`, values: values(20000) }, { name: `L${level} everybody in a wheelchair, coming closer`, values: values(30000), places: [...near, ...tiles] });
+    }
     for (const more of ['', ', all with badges']) {
       const name = `L${level} ${pieces} pieces, full dress and decor${more}`;
       const badges = more ? { placed: 20, worn: 20, trianglesEach: 8 } : null;
@@ -211,7 +214,7 @@ test('office3d perf: any one scene left out fails and is named, whatever kind it
     assert.deepEqual(judgeReport(report, caps), gone);
     left += 1;
   }
-  assert.equal(left, 2 + 4 + 52 + 6 + 2 + 13 + (6 + 10) + 2 * (8 + 9 + 11 + 12) + 12);
+  assert.equal(left, 2 + 4 + 56 + 6 + 2 + 13 + 2 * (6 + 10) + 2 * (8 + 9 + 11 + 12) + 12);
   // The three that are no part of a list.
   assert.deepEqual(['20 people', 'baseline before unmounting', 'baseline with 20 members'].filter(name => !SCENES.includes(name)), []);
 });
