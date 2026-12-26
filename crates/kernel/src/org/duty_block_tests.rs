@@ -285,3 +285,32 @@ async fn a_note_lists_the_focus_in_words() {
         .await
         .unwrap();
 }
+
+// R8b: nor by a detour. Outside this folder only the two prompts name the module, only the planning asks
+// for the planner's notes, and only what makes and measures the work prompt touches its block.
+#[test]
+fn duties_take_no_other_way_into_a_prompt() {
+    fn walk(dir: &Path, found: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+                let name = path.strip_prefix(src).unwrap().to_string_lossy().replace('\\', "/");
+                found.push((name, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    files.retain(|(name, _)| !name.ends_with("tests.rs") && !name.starts_with("org/"));
+    files.sort_unstable();
+    let naming = |pattern: &str| -> Vec<&str> {
+        let pattern = regex::Regex::new(pattern).unwrap();
+        files.iter().filter(|(_, text)| pattern.is_match(text)).map(|(name, _)| name.as_str()).collect()
+    };
+    assert_eq!(naming(r"\bduty_block\b"), ["orchestrator/planner.rs", "orchestrator/worker_prompt.rs"]);
+    assert_eq!(naming(r"\bmember_notes\b"), ["orchestrator/planner.rs", "orchestrator/plans.rs"]);
+    assert_eq!(naming(r"\.duty\b"), ["orchestrator/receipt.rs", "orchestrator/usage.rs", "orchestrator/worker_prompt.rs"]);
+}
