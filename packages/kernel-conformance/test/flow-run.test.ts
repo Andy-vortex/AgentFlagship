@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
+  approveAsShown,
   kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, waitForDelivery, WORKER, WORKING_REASONS,
   type FlowKernel, type Script,
 } from '../src/flow.js';
@@ -75,7 +76,7 @@ describe('supervised run: plan → dispatch → workers → consent gate → rev
     const card = planCard;
     const planId = card.message.planPayload.planId;
     firstRun = 'run_' + planId;
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+    const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id });
     assert.equal(approved.status, 200);
     const running = await events.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sessionId && e.thread.status === 'RUNNING' && e.thread.agentId === WORKER, 60_000);
     await events.waitFor('PTY_DATA', e => e.threadId === running.thread.id && e.data.includes('正在写入'), 60_000);
@@ -115,7 +116,7 @@ describe('supervised run: plan → dispatch → workers → consent gate → rev
     const card = await requestPlan(kernel, events, sessionId);
     const planId = card.message.planPayload.planId;
     secondRun = 'run_' + planId;
-    const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+    const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id });
     assert.equal(approved.status, 200);
     await events.waitFor('BATCH_REVIEW_UPDATED', e => e.runId === secondRun && e.status === 'REVIEWING', 120_000);
     const passed = await events.waitFor('BATCH_REVIEW_UPDATED', e => e.runId === secondRun && e.status !== 'REVIEWING', 60_000);
@@ -179,10 +180,7 @@ describe('supervised run: plan → dispatch → workers → consent gate → rev
       const card = await requestPlan(kernel, events, sessionId);
       const planId = card.message.planPayload.planId;
       const runId = 'run_' + planId;
-      const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', {
-        params: { id: sessionId },
-        body: { planId, messageId: card.message.id },
-      });
+      const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id });
       assert.equal(approved.status, 200);
       await events.waitFor(
         'THREAD_UPDATED',
@@ -228,10 +226,7 @@ describe('supervised run: plan → dispatch → workers → consent gate → rev
       const card = await requestPlan(kernel, events, sessionId);
       const planId = card.message.planPayload.planId;
       const runId = 'run_' + planId;
-      const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', {
-        params: { id: sessionId },
-        body: { planId, messageId: card.message.id },
-      });
+      const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id });
       assert.equal(approved.status, 200, JSON.stringify(approved.body));
       await events.waitFor(
         'THREAD_UPDATED',

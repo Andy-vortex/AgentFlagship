@@ -367,6 +367,7 @@ struct SendMessageRequest {
     target_agent_id: Option<String>,
     thinking_mode: Option<String>,
     disable_prerequisites: Option<bool>,
+    shown: Option<String>,
 }
 
 /// `handleUserMessage`: stores the user's message, announces it and plans it in the background
@@ -409,6 +410,7 @@ async fn take_message(state: Shared, id: String, request: SendMessageRequest, co
         target_agent_id: request.target_agent_id.clone(),
         thinking_mode: request.thinking_mode.clone(),
         disable_prerequisites: request.disable_prerequisites.unwrap_or(false),
+        shown: request.shown.clone(),
         scheduled: false,
     };
     let skill_used = parsed.explicit_skill_name.clone();

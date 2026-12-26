@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { GOAL, policyFor, until, WORKER, type FlowKernel } from '../src/flow.js';
+import { approveAsShown, GOAL, policyFor, until, WORKER, type FlowKernel } from '../src/flow.js';
 import { startMcp, type McpClient } from '../src/mcp.js';
 
 // What the test files on the turns of scheduled tasks share.
@@ -48,7 +48,7 @@ export const workers = (kernel: FlowKernel) => kernel.calls().filter(c => c.even
 
 export async function approve(kernel: FlowKernel, sessionId: string, card: any): Promise<void> {
   const { planId } = card.planPayload;
-  const approved = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.id } });
+  const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.id });
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
 }
 

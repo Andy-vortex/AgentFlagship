@@ -27,6 +27,7 @@ pub mod insights;
 pub mod intent;
 pub mod js_syntax;
 pub mod late;
+pub mod lineup;
 pub mod live;
 pub mod managed;
 pub mod memory;
@@ -51,6 +52,7 @@ pub mod routing;
 pub mod runs;
 pub mod say;
 pub mod scheduled_turn;
+pub mod shown;
 pub mod skill_use;
 pub mod stages;
 pub mod stopping;
@@ -65,6 +67,8 @@ pub mod wrap_up;
 
 #[cfg(test)]
 mod abort_tests;
+#[cfg(test)]
+mod lineup_flow_tests;
 #[cfg(test)]
 mod local_away_tests;
 #[cfg(test)]
@@ -103,6 +107,8 @@ mod plan_gate_tests;
 mod recovery_matrix_tests;
 #[cfg(test)]
 mod recovery_questions_tests;
+#[cfg(test)]
+mod shown_tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

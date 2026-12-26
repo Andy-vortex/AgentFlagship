@@ -692,7 +692,7 @@ pub fn build_agents(
         let (ready, selected) = providers_ready(custom["providerId"].as_str().unwrap_or_default());
         let quota = quotas.quota(id);
         let resolved = custom["modelId"].as_str().filter(|m| !m.is_empty()).map(str::to_string).or(selected);
-        let model = quota.as_ref().and_then(|q| q["modelId"].as_str().map(str::to_string)).or(resolved);
+        let model = quota.as_ref().and_then(|q| q["modelId"].as_str().map(str::to_string)).or_else(|| resolved.clone());
         let mut agent = Map::new();
         agent.insert("id".into(), json!(id));
         agent.insert("name".into(), custom["name"].clone());
@@ -702,6 +702,9 @@ pub fn build_agents(
         agent.insert("providerId".into(), custom["providerId"].clone());
         if let Some(model) = model {
             agent.insert("modelId".into(), json!(model));
+        }
+        if let Some(model) = resolved {
+            agent.insert("taskModel".into(), json!(model));
         }
         if let Some(quota) = quota {
             agent.insert("quota".into(), quota);

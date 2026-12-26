@@ -2,7 +2,7 @@
 openapi: "3.1.0"
 info:
   title: "AgentFlagship kernel HTTP interface"
-  version: "1"
+  version: "2"
   description: "Normative HTTP interface specification, frozen from baseline commit 5cd67ea and maintained by hand since the TypeScript kernel was removed. Routes are implemented by the Rust kernel and verified by CONTRACT_OPERATIONS in crates/kernel/src/server.rs and packages/kernel-conformance. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md."
 servers:
   - url: "http://127.0.0.1:{port}"
@@ -3632,6 +3632,62 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/plan/{planId}/card":
+    get:
+      operationId: "getApiSessionsIdPlanPlanIdCard"
+      x-kernel: "rust-only"
+      description: "What the card of a plan that waits for the user has to tell beside the plan, and the digest of it all, which its approval brings back. 409 when the plan does not wait any more."
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "planId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "messageId"
+          in: "query"
+          schema:
+            type: "string"
+        - name: "chosen"
+          in: "query"
+          description: "JSON: what the user chose on the card and the approval will carry (`dispatchSelection`, `teamChoice`, `editedTasks` of `PlanApproveRequest`). It is part of the digest. 400 `INVALID_PLAN_REQUEST` when it is not JSON."
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PlanCardShown"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/plan/{planId}/dispatch-preview":
     get:
       operationId: "getApiSessionsIdPlanPlanIdDispatchPreview"
@@ -3786,6 +3842,16 @@ paths:
             "application/json":
               schema:
                 $ref: "#/components/schemas/ApiErrorResponse"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SHOWN_CHANGED"
+                  - "SHOWN_MISSING"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/plan/cancel":
@@ -4118,6 +4184,8 @@ paths:
                   - "WRITEBACK_CONFLICT"
                   - "WRITEBACK_FILE_BUSY"
                   - "WRITEBACK_FAILED"
+                  - "SHOWN_CHANGED"
+                  - "SHOWN_MISSING"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/schedules":
@@ -5791,6 +5859,9 @@ components:
           type: "string"
         modelId:
           type: "string"
+        taskModel:
+          type: "string"
+          description: "The model a task is started with. Absent for a CLI: the tool uses its own default, which the kernel does not know; absent for an API member: `modelId`."
         quota:
           $ref: "#/components/schemas/AgentModelQuota"
         status:
@@ -7092,6 +7163,45 @@ components:
       required:
         - "entries"
         - "nextBefore"
+    LineupEntry:
+      type: "object"
+      description: "One place on the list of who may do a task, in order: the next one is used while this one is busy or cannot work."
+      properties:
+        agentId:
+          type: "string"
+        agentName:
+          type: "string"
+        targetKind:
+          enum:
+            - "cli"
+            - "api"
+        providerId:
+          type: "string"
+        modelId:
+          type: "string"
+          description: "The model the member is started with; nothing chooses another one later. Absent with `ownDefault`."
+        insteadOf:
+          type: "string"
+          description: "The model set for the member, where the thinking level put `modelId` in its place."
+        tier:
+          enum:
+            - "free"
+            - "cheap"
+            - "standard"
+            - "flagship"
+        ownDefault:
+          const: true
+          description: "The tool uses its own default model; the kernel does not know which one that is."
+        onlyAlone:
+          const: true
+          description: "The supervisor, who works itself only while no other member is there."
+        waits:
+          const: true
+          description: "The member the user named cannot work now; the task waits for it."
+      required:
+        - "agentId"
+        - "agentName"
+        - "targetKind"
     LocalFolderInspection:
       type: "object"
       properties:
@@ -8583,6 +8693,70 @@ components:
         - "row"
         - "rotation"
         - "revision"
+    PlanCardShown:
+      type: "object"
+      properties:
+        digest:
+          type: "string"
+          description: "No meaning to a client."
+        kind:
+          enum:
+            - "git"
+            - "localFolder"
+            - "unsupported"
+        project:
+          anyOf:
+            - type: "object"
+              properties:
+                id:
+                  type: "string"
+                path:
+                  type: "string"
+              required:
+                - "id"
+                - "path"
+            - type: "null"
+        volume:
+          type: "object"
+          properties:
+            writeBack:
+              enum:
+                - "unknown"
+                - "yes"
+                - "no"
+            fileSystem:
+              anyOf:
+                - type: "string"
+                - type: "null"
+          required:
+            - "writeBack"
+            - "fileSystem"
+        cost:
+          type: "object"
+          properties:
+            workerConcurrency:
+              type: "number"
+          required:
+            - "workerConcurrency"
+        routes:
+          description: "By task ID: who does it and with which model, then who takes over. An approval allows this and nothing else. `null`: what was chosen on the card does not hold any more."
+          anyOf:
+            - type: "object"
+              additionalProperties:
+                type: "array"
+                items:
+                  $ref: "#/components/schemas/LineupEntry"
+            - type: "null"
+        limits:
+          type: "null"
+      required:
+        - "digest"
+        - "kind"
+        - "project"
+        - "volume"
+        - "cost"
+        - "routes"
+        - "limits"
     PlanApproveRequest:
       type: "object"
       properties:
@@ -8601,6 +8775,9 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/ProposedTask"
+        shown:
+          type: "string"
+          description: "`digest` of the card the user said yes to (`GET /api/sessions/{id}/plan/{planId}/card`), brought back untouched. Without it, or when it is not what holds now, nothing is approved."
       required:
         - "planId"
     PlanCancelRequest:
@@ -9442,6 +9619,9 @@ components:
           const: "localFolder"
         writeBack:
           $ref: "#/components/schemas/WriteBack"
+        shown:
+          type: "string"
+          description: "Only for a result that can be written into the user's folder or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
       required:
         - "sessionId"
         - "workspace"
@@ -9475,6 +9655,9 @@ components:
           type: "string"
         agentId:
           type: "string"
+        shown:
+          type: "string"
+          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown`, brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
       required:
         - "action"
         - "revision"
@@ -9510,9 +9693,18 @@ components:
                 type: "string"
               name:
                 type: "string"
+              routes:
+                type: "array"
+                items:
+                  $ref: "#/components/schemas/LineupEntry"
+              shown:
+                type: "string"
+                description: "The digest a `reassign` to this member brings back."
             required:
               - "id"
               - "name"
+              - "routes"
+              - "shown"
       required:
         - "kind"
         - "reason"
@@ -9562,6 +9754,16 @@ components:
           required:
             - "agentId"
             - "exitCode"
+        routes:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LineupEntry"
+          description: "When the run can go on: who does the task then, and with which model."
+        agreed:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LineupEntry"
+          description: "What the user agreed to last, when `routes` is something else."
       required:
         - "id"
         - "title"
@@ -10072,6 +10274,9 @@ components:
             - "medium"
             - "high"
             - "auto"
+        shown:
+          type: "string"
+          description: "`digest` of the one plan card that waits, for a message that approves it (\"确认方案\"). Without it such a message approves nothing."
       required:
         - "content"
     SessionDetail:

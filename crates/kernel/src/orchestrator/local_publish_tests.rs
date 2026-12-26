@@ -88,8 +88,12 @@ impl Fixture {
 
     pub(crate) async fn click_on(&self, run: &str, action: &str) -> Result<Value, ApiError> {
         let shown = self.preview_of(run).await;
-        let request = json!({"action": action, "revision": shown["revision"], "expectedSha": shown["expectedSha"],
+        let mut request = json!({"action": action, "revision": shown["revision"], "expectedSha": shown["expectedSha"],
             "idempotencyKey": format!("k{}", shown["revision"])});
+        // As the UI does.
+        if matches!(action, "publish" | "overwrite" | "resume") {
+            request["shown"] = shown["shown"].clone();
+        }
         recovery_ops::confirm(&self.state, &self.session, run, &request).await
     }
 

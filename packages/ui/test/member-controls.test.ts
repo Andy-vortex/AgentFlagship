@@ -25,6 +25,7 @@ const vite = await createServer({
   }],
 });
 const load = (path: string) => vite.ssrLoadModule(path);
+const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
 const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { window, document } = openMiniPage();
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
@@ -65,6 +66,7 @@ Object.assign(globalThis, {
     if (path.startsWith('/api/routing-policy')) return answer({ policy: useOfficeStore.getState().routingPolicy, pool: useOfficeStore.getState().routingPool, logs: [] });
     if (path.includes('skills')) return answer({ skills: [] });
     if (path.startsWith('/api/workspace-commands')) return answer({ requests: [] });
+    if (path === '/api/health') return answer({ ok: true, protocolVersion: PROTOCOL_VERSION });
     if (!path.includes('/intervene')) return answer({});
     sent.push(String(init.body));
     if (held) await new Promise<void>((go) => held!.push(go));

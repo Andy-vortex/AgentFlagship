@@ -72,7 +72,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `fsutil.rs` | owner-only folders and files, private atomic writes |
 | `util.rs` | ids, time, small text helpers |
 | `plan_routes.rs` | routing policy, plugin catalog, plan revise/cancel routes |
-| `run_routes.rs` | plan approve, teams, dispatch preview, thread intervention, recoveries, delivery check, project insights, pending deliveries |
+| `run_routes.rs` | plan approve, plan card, teams, dispatch preview, thread intervention, recoveries, delivery check, project insights, pending deliveries |
 | `orchestrator/` | planning, approval, worker runs, review and recovery (table below); `route_sim.rs` is the routing cascade rehearsal of the settings |
 
 ### Orchestrator
@@ -105,6 +105,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `stages.rs` | `ops-receipts.ts` `offerNextPlanStage` | the next stage of a staged plan, offered once after a merged stage |
 | `plan_revise.rs` | `ops-approval.ts` | revising and cancelling a pending plan |
 | `approve.rs` | `ops-approval.ts` `approvePlan`, `persistPlanMessage` | the card turns `APPROVED` and the run record is written in one transaction, then the run is dispatched |
+| `shown.rs` | (Rust only) | the digest of what a plan card, or a result waiting to be written back, showed the user; an approval or write-back that does not bring back the current one is refused in its own transaction |
 | `teams.rs` | `team.ts`, `dispatch-advice.ts` | team templates (catalog, preview, confirm) and the dispatch preview of a pending plan |
 | `managed.rs` | `run-batch.ts`, `execution-slots.ts` | the in-memory run (`Run`, `RunCtl`), the registry of runs, threads, runtimes and slots, snapshots |
 | `runs.rs` | `queries-runs.ts` | threads and managed run rows, the snapshot merge, start-up recovery marking, recovery claims |

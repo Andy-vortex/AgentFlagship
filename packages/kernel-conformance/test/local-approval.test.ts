@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { GOAL, requestPlan, startFlowKernel, task } from '../src/flow.js';
+import { approveAsShown, shownOn, GOAL, requestPlan, startFlowKernel, task } from '../src/flow.js';
 import { importFolder, snapshot, type World } from './local.js';
 
 // Approving a plan whose results go into the user's own folder.
@@ -41,7 +41,7 @@ describe('local folder projects: approval', () => {
     assert.deepEqual([(await plan()).status, (await plan()).runId], ['PENDING', undefined]);
 
     const approve = (body: Record<string, unknown>) =>
-      kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: card.message.id, ...body } });
+      approveAsShown(kernel, sessionId, { planId, messageId: card.message.id, ...body });
     for (const body of [{}, { revisionCount: 7 }]) {
       const refused = await approve(body);
       assert.ok(refused.status >= 400, JSON.stringify(refused.body));
@@ -63,7 +63,7 @@ describe('local folder projects: approval', () => {
     const card = await requestPlan(kernel, events, sessionId, GOAL);
     const { planId } = card.message.planPayload;
     assert.equal(card.message.planPayload.targetKind, undefined);
-    await kernel.api('POST /api/sessions/{id}/messages', { params: { id: sessionId }, body: { content: '确认方案' } });
+    await kernel.api('POST /api/sessions/{id}/messages', { params: { id: sessionId }, body: { content: '确认方案', shown: await shownOn(kernel, sessionId, planId) } });
     const approved = await events.waitFor('MESSAGE_UPDATED', e => e.message.planPayload?.planId === planId && e.message.planPayload.status === 'APPROVED', 60_000);
     assert.equal(approved.message.planPayload.runId, 'run_' + planId);
   });

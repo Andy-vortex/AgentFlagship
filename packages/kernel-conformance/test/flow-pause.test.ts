@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
-  approveNextPlan, assertDescendantDead, GOAL, grantTestCommand, identityOf, kernelLogTail, onlyMembers, policyFor, requestPlan, spawnedCalls, startFlowKernel, task, until,
+  approveAsShown, approveNextPlan, assertDescendantDead, GOAL, grantTestCommand, identityOf, kernelLogTail, onlyMembers, policyFor, requestPlan, spawnedCalls, startFlowKernel, task, until,
   waitForDelivery, waitForProcessGone, withFlowDiagnostics, WORKER, type FlowKernel,
 } from '../src/flow.js';
 import type { EventSocket } from '../src/kernel.js';
@@ -48,7 +48,7 @@ async function working(t: { after(fn: () => unknown): void }, id: string) {
   });
   const card = await requestPlan(k, ev, sid);
   const planId = card.message.planPayload.planId;
-  const approved = await k.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sid }, body: { planId, messageId: card.message.id } });
+  const approved = await approveAsShown(k, sid, { planId, messageId: card.message.id });
   assert.equal(approved.status, 200);
   await until(() => spawnedCalls(k).length >= 2 && k.calls().some(c => c.event === 'hang'), 'the worker and what it started', 60_000);
   const running = await ev.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sid && e.thread.status === 'RUNNING', 60_000);
