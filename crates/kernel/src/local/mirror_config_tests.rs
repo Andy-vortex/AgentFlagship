@@ -137,7 +137,7 @@ async fn settings_written_at_once_read_as_if_git_had_written_each() {
         record_settings(&area, &repo, &settings(hooks)).await.unwrap_or_else(|e| panic!("{hooks:?}: {e}"));
         let after = listed(&repo);
         let given = format!("core.hookspath\n{hooks}").into_bytes();
-        assert!(after.contains(&given), "{hooks:?}: {}", readable(&after));
+        assert!(after.contains(&given), "{hooks:?}: {:?}", readable(&after));
         if !before.contains(&given) {
             println!("not compared, this git does not keep it itself: {hooks:?}");
             continue;
