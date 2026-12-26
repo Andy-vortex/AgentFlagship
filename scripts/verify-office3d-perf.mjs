@@ -33,6 +33,9 @@
 // Last on each furnished page one person is clicked (the ring on the floor, the card) and the counts are read again.
 // The numbers go to office3d-perf.json under "worst".
 //
+// Then, in the two largest offices with furniture and badges, every small thing that can hang on people at once: a drop
+// of sweat on six and a folder with two (`small` in the report: there in every frame, and all of them drawn in one).
+//
 // Then the office at its fullest (住满了): the largest one with 80 pieces standing, everybody in full dress with the
 // heaviest desk equipment and a badge, the heaviest pets that can be out at once, every facility and snow outside, seen from
 // everywhere like the other worst cases. Its own cap on triangles (`crowded` in the budget file); every other cap is
@@ -58,6 +61,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { APPEARANCE_REGISTRY } from '../packages/ui/src/office3d/logic/appearance.ts';
 import { FACILITY_IDS } from '../packages/ui/src/office3d/logic/facilities.ts';
+import { MAX_SWEATING } from '../packages/ui/src/office3d/logic/gestureCues.ts';
+import { MAX_HANDOFFS } from '../packages/ui/src/office3d/logic/handoff.ts';
 import { DECOR_REGISTRY } from '../packages/ui/src/office3d/logic/decor.ts';
 import { BENCH_CHANGE_EVENT, demoTeam } from '../packages/ui/src/office3d/logic/demoTeam.ts';
 import { GEAR_REGISTRY } from '../packages/ui/src/office3d/logic/gear.ts';
@@ -73,7 +78,7 @@ import { BADGE_SHAPES, badgeLook } from '../packages/ui/src/org/badgeShapes.ts';
 import { createFixtureOrgSnapshot } from '../packages/ui/src/org/fixture.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
-import { RESOURCE_KEYS, STEADY_RULE, SWITCH_ROUNDS, cheapPicture, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
+import { RESOURCE_KEYS, STEADY_RULE, SWITCH_ROUNDS, cheapPicture, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchQuiet, SMALL_THINGS } from './office3d-perf-lib.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const requireFromUi = createRequire(path.join(root, 'packages', 'ui', 'package.json'));
@@ -485,6 +490,10 @@ async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pe
     },
   };
 }
+/** As many as can sweat do, and as many as can bring a folder set out (page switches of logic/gestureCues.ts and logic/handoff.ts); other people each time. */
+const EVERY_SMALL_THING = `window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};
+  window.__AO_OFFICE3D_CUES__=${JSON.stringify(TEAM_IDS.slice(0, MAX_SWEATING).map(id => ({ id, cue: 'sweat', afterMs: 0 })))};
+  window.__AO_OFFICE3D_EPISODES__=${JSON.stringify(Array.from({ length: MAX_HANDOFFS }, (_, i) => ({ kind: 'handoff', id: TEAM_IDS[MAX_SWEATING + i], to: TEAM_IDS[i], afterMs: 0 })))};`;
 /** Everybody has the position whose badge takes the most pieces (scene/chestBadge.ts); `badgeTriangles`: what one of them takes from afar, the card and the shape's bars. */
 function everybodyPlaced() {
   const org = createFixtureOrgSnapshot();
@@ -609,7 +618,7 @@ try {
    * drawn in full while the room still fills the picture. The wheel goes to the canvas itself: a name tag under the
    * pointer would keep it.
    */
-  const comeCloser = async (p, name, { party = false, placed = null } = {}) => {
+  const comeCloser = async (p, name, { party = false, placed = null, small = false } = {}) => {
     if (!(await p.evaluate('__AO_PERF_PIXELS__(false)'))) throw new Error(`${name}: no WebGL 2 canvas`);
     const { seen, places } = await scene(name, () => p.evaluate(`(async () => {
       const view = document.querySelector('[data-testid=office3d]'), canvas = view.querySelector('canvas'), r = canvas.getBoundingClientRect(), seen = [], places = [];
@@ -647,11 +656,13 @@ try {
     await p.evaluate('__AO_PERF_PIXELS__(true)');
     const most = {};
     const at = {};
+    const things = seen.map(f => f.frame.small);
     for (const f of seen) {
       if (f.frame.people !== TEAM) throw new Error(`${name}: ${f.frame.people} people`);
       for (const [k, v] of Object.entries(measuredValues(f.frame, f.gpu))) if (!(v <= most[k])) [most[k], at[k]] = [v, `${f.where} ${f.tick}`];
     }
-    note(name, most, { frames: seen.length, at, places, badges: await badgesOn(p, placed) });
+    note(name, most, { frames: seen.length, at, places, badges: await badgesOn(p, placed),
+      ...(small ? { small: { drops: Math.min(...things.map(t => t.drops)), folders: Math.min(...things.map(t => t.folders)), drawn: Math.max(...things.map(t => t.drawn)) } } : {}) });
   };
   const heavy = allIn(worst.heaviest.far);
   for (const level of [0, 3, 5, 6]) {
@@ -677,16 +688,22 @@ try {
   }
 
   // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) ──
-  const furnishedCase = async (level, { placed = null, more = '', shot = 'furnished' } = {}) => {
+  const furnishedCase = async (level, { placed = null, more = '', shot = 'furnished', small = false } = {}) => {
     const furnished = await furnishedWorld(level, allIn(worst.heaviest.near));
-    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};`, { world: furnished, org: placed?.org });
+    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};${small ? EVERY_SMALL_THING : ''}`, { world: furnished, org: placed?.org });
     await clickTab(p, '3d');
     const name = `L${level} ${furnished.pieces} pieces, full dress and decor${more}`;
+    if (small) await waitFor('everybody who sweats or carries', () => p.evaluate(`(s => !!s && s.drops === ${MAX_SWEATING} && s.folders === ${MAX_HANDOFFS})(window.__AO_OFFICE3D_STATS__?.frame?.small)`), 30000);
     const at = await steady(p, TEAM, name);
-    note(name, measuredValues(at.frame, at.gpu), { badges: await badgesOn(p, placed) });
+    note(name, measuredValues(at.frame, at.gpu), { badges: await badgesOn(p, placed), ...(small ? { small: at.frame.small } : {}) });
     await picture(p, `office3d-worst-L${level}-${shot}.png`);
-    await comeCloser(p, `${name}, coming closer`, { party: true, placed });
+    await comeCloser(p, `${name}, coming closer`, { party: true, placed, small });
     await picture(p, `office3d-worst-L${level}-${shot}-close.png`);
+    if (small) {
+      donePage(`L${level} ${shot}`, p);
+      await cdp.send('Target.closeTarget', { targetId: p.targetId });
+      return;
+    }
     // One person clicked: their ring is drawn on top of all that, and must not need a program of its own.
     await p.evaluate(`(() => {
       document.querySelector('[data-testid=office3d-reset-view]').click();
@@ -702,6 +719,9 @@ try {
   for (const level of [0, 3, 5, 6]) await furnishedCase(level);
   // ── And with a badge on every chest, each of the most pieces ──
   for (const level of [0, 3, 5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: ', all with badges', shot: 'badges' });
+  // ── And in the two largest with every small thing that can hang on people at once: a drop of sweat on as many as can
+  // have one, and every folder that can be on its way. The office's clock stands still, so they are there in every frame ──
+  for (const level of [5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: `, all with badges${SMALL_THINGS}`, shot: 'small things', small: true });
 
   // ── The office at its fullest: level 6, every facility and three of them in use, 80 pieces of furniture,
   // everybody's own desk, as many pets as can be out and a badge on every chest ──
