@@ -227,7 +227,7 @@ impl Started {
             .as_object()
             .unwrap()
             .iter()
-            .filter(|(k, _)| *k != "taskWays" && *k != "routes")
+            .filter(|(k, _)| !["taskWays", "routes", "thinking"].contains(&k.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let mut text = Value::Object(kept).to_string();
@@ -348,6 +348,12 @@ async fn starts(how: Start, ways: Value) {
     let routes = run["routes"].as_object().unwrap();
     assert_eq!(routes.len(), tasks.len(), "{how:?}: {run}");
     assert!(tasks.iter().all(|t| routes[t.as_str()][0]["agentId"].is_string()), "{how:?}: {run}");
+    // The thinking level asked for: of the message, of the plan that starts by itself; none where each task has its own.
+    let thinking = match how {
+        Start::Mention | Start::Unasked => json!("low"),
+        _ => Value::Null,
+    };
+    assert_eq!(run.get("thinking"), Some(&thinking), "{how:?}: {run}");
     assert_eq!(s.text(&id).await, baseline[format!("{how:?}")].as_str().unwrap(), "{how:?}");
     s.f.end().await;
 

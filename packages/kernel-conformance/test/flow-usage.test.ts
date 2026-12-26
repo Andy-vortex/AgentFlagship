@@ -251,66 +251,60 @@ describe('usage: unit prices of API planning calls (AF_UNIT_PRICES)', () => {
 });
 
 describe('usage: a member whose usage is exhausted is not started', () => {
-  it('the route lands on a member past maxTokensPerModel: its task ends unstarted', { timeout: 120_000 }, async t => {
-    const kernel = await startFlowKernel(t, {
-      prepare({ home }) {
-        mkdirSync(path.join(home, '.agenthub'), { recursive: true });
-        writeFileSync(path.join(home, '.agenthub', 'quota-usage.json'), JSON.stringify({
-          codex: { modelId: 'o4-mini', usedTokens: 5000, promptTokens: 4000, completionTokens: 1000, source: 'pty-parsed', updatedAt: 1 },
-        }));
-      },
-    });
+  const used = (home: string) => {
+    mkdirSync(path.join(home, '.agenthub'), { recursive: true });
+    writeFileSync(path.join(home, '.agenthub', 'quota-usage.json'), JSON.stringify({
+      codex: { modelId: 'o4-mini', usedTokens: 5000, promptTokens: 4000, completionTokens: 1000, source: 'pty-parsed', updatedAt: 1 },
+    }));
+  };
+
+  it('the only member is past maxTokensPerModel: the plan cannot be approved, and says for which task nobody is there', { timeout: 120_000 }, async t => {
+    const kernel = await startFlowKernel(t, { prepare: ({ home }) => used(home) });
     const events = await kernel.ws<any>();
     const sessionId = (await kernel.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
     // Routing off: the route keeps the member the plan names, so only its usage can stop it.
     assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: { ...policyFor(kernel.workspace), maxTokensPerModel: 1000 } })).status, 200);
     kernel.setScript({ plan: { tasks: [task('spent', 'src/spent.ts')] }, workers: [{ write: { 'src/spent.ts': 'x\n' } }] });
     const card = await requestPlan(kernel, events, sessionId);
-    const approved = await approveAsShown(kernel, sessionId, { planId: card.message.planPayload.planId, messageId: card.message.id });
-    assert.equal(approved.status, 200, JSON.stringify(approved.body));
-    const ended = await events.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sessionId && e.thread.status === 'FAILED', 60_000);
-    assert.equal(ended.thread.latestLine, '当前路由暂无可用模型，请检查成员配置或模型额度');
+    const press = () => approveAsShown(kernel, sessionId, { planId: card.message.planPayload.planId, messageId: card.message.id });
+    const refused = await press();
+    assert.deepEqual([refused.status, refused.body.code], [404, undefined], JSON.stringify(refused.body));
+    assert.match(refused.body.error, /没有派工：现在没有能做“写入 src\/spent\.ts”的成员和模型/);
+    const detail = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session;
+    assert.equal(detail.threads.length, 0);
+    assert.equal(detail.messages.find((m: any) => m.id === card.message.id).planPayload.status, 'PENDING');
     assert.equal(kernel.calls().filter(c => c.event === 'worker').length, 0, 'no worker was started');
+    // With the limit gone the same card can be approved.
+    assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: { ...policyFor(kernel.workspace), maxTokensPerModel: 0 } })).status, 200);
+    assert.equal((await press()).status, 200);
+    await until(async () => kernel.calls().some(c => c.event === 'worker') || undefined, 'the worker', 60_000);
   });
 
-  it('the route lands on an exhausted member: its dependent task ends unstarted and the run finishes', { timeout: 120_000 }, async t => {
-    const kernel = await startFlowKernel(t, {
-      prepare({ home }) {
-        mkdirSync(path.join(home, '.agenthub'), { recursive: true });
-        writeFileSync(path.join(home, '.agenthub', 'quota-usage.json'), JSON.stringify({
-          codex: { modelId: 'o4-mini', usedTokens: 5000, promptTokens: 4000, completionTokens: 1000, source: 'pty-parsed', updatedAt: 1 },
-        }));
-      },
-    });
+  it('the member reaches the limit during the run: the next task ends unstarted, so does the one that needs it, and the run finishes', { timeout: 120_000 }, async t => {
+    const kernel = await startFlowKernel(t, { prepare: ({ home }) => used(home) });
     const events = await kernel.ws<any>();
     const sessionId = (await kernel.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
-    assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: { ...policyFor(kernel.workspace), maxTokensPerModel: 1000 } })).status, 200);
+    // One token is left: the first task can start, and uses more than that.
+    assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: { ...policyFor(kernel.workspace), maxTokensPerModel: 5001 } })).status, 200);
     kernel.setScript({
       plan: {
         tasks: [
-          task('spent_a', 'src/spent-a.ts'),
+          task('first', 'src/first.ts'),
+          task('spent_a', 'src/spent-a.ts', { dependsOn: ['first'] }),
           task('spent_b', 'src/spent-b.ts', { dependsOn: ['spent_a'] }),
         ],
       },
-      workers: [{ write: { 'src/spent-a.ts': 'a\n', 'src/spent-b.ts': 'b\n' } }],
+      workers: [{ match: '[执行单] first ', write: { 'src/first.ts': 'export const first = 1;\n' } }],
     });
     const card = await requestPlan(kernel, events, sessionId);
     const approved = await approveAsShown(kernel, sessionId, { planId: card.message.planPayload.planId, messageId: card.message.id });
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
-    const failedA = await events.waitFor(
-      'THREAD_UPDATED',
-      e => e.thread.sessionId === sessionId && e.thread.title === '写入 src/spent-a.ts' && e.thread.status === 'FAILED',
-      60_000,
-    );
-    const failedB = await events.waitFor(
-      'THREAD_UPDATED',
-      e => e.thread.sessionId === sessionId && e.thread.title === '写入 src/spent-b.ts' && e.thread.status === 'FAILED',
-      60_000,
-    );
-    assert.equal(failedA.thread.latestLine, '当前路由暂无可用模型，请检查成员配置或模型额度');
-    assert.equal(failedB.thread.latestLine, '前置任务未交付，本任务未派发');
+    const failed = (title: string) => events.waitFor(
+      'THREAD_UPDATED', e => e.thread.sessionId === sessionId && e.thread.title === title && e.thread.status === 'FAILED', 60_000);
+    assert.equal((await failed('写入 src/spent-a.ts')).thread.latestLine, '当前路由暂无可用模型，请检查成员配置或模型额度');
+    assert.equal((await failed('写入 src/spent-b.ts')).thread.latestLine, '前置任务未交付，本任务未派发');
     await events.waitFor('MESSAGE_ADDED', e => e.message.type === 'EXECUTION_FEEDBACK' && e.message.sessionId === sessionId, 60_000);
-    assert.equal(kernel.calls().filter(c => c.event === 'worker').length, 0, 'no worker was started');
+    assert.equal(kernel.calls().filter(c => c.event === 'worker').length, 1, 'only the first task was started');
   });
 });
 
