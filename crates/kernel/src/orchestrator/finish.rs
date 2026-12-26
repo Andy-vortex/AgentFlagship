@@ -5,6 +5,7 @@
 //! The finish holds the run's lock from start to end, so no worker result lands in between; a
 //! stop reaches it through the run's abort channel.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rusqlite::Connection;
@@ -12,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::batch_review::{Outcome, review_candidate};
 use super::delivery::{self, Reason};
-use super::managed::{Run, RunRef, emit, get_thread, persist_logged, update_thread};
+use super::managed::{Run, RunCtl, RunRef, emit, get_thread, persist_logged, update_thread};
 use super::stopping;
 use super::text::js_head;
 use crate::error::ApiResult;
@@ -46,50 +47,64 @@ pub async fn recompute_completion(state: &Shared, session_id: &str) {
     recompute(state, session_id, None).await
 }
 
+/// The newest run of the session that is at work. Asked in the job of the database that stores what follows from it:
+/// there it takes turns with the ends of runs, and is not out of date when one has ended meanwhile. A run whose end
+/// is stored is over, though it is given back a moment later.
+pub(super) fn working(state: &Shared, conn: &Connection, session_id: &str) -> ApiResult<Option<Arc<RunCtl>>> {
+    for (_, ctl) in state.orchestrator.registry().runs_of_session(session_id).into_iter().rev() {
+        let ended = ctl.feedback.load(Ordering::SeqCst)
+            || ctl.is_finalizing() && super::runs::get_run(conn, &ctl.run_id)?.is_some_and(|run| !super::late::at_work(&run));
+        if !ended {
+            return Ok(Some(ctl));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) async fn recompute(state: &Shared, session_id: &str, completed: Option<(&str, bool)>) {
-    let runs = state.orchestrator.registry().runs_of_session(session_id);
-    let active = runs.iter().rev().find(|(_, c)| !c.feedback.load(Ordering::SeqCst)).map(|(_, c)| c.clone());
-    let last = runs.last().map(|(_, c)| c.run_id.clone());
-    let current = match (&active, completed) {
-        (Some(a), _) => a.clone(),
-        (None, Some((id, _))) if last.as_deref() == Some(id) => match runs.last() {
-            Some((_, c)) => c.clone(),
-            None => return,
-        },
-        _ => return,
-    };
-    let success = completed.is_some_and(|(_, s)| s);
-    let threads = current.thread_ids();
-    let (sid, is_active) = (session_id.to_string(), active.is_some());
+    let (sid, completed, st) = (session_id.to_string(), completed.map(|(id, success)| (id.to_string(), success)), state.clone());
     let updated = state
         .db
         .call(move |conn| {
+            let runs = st.orchestrator.registry().runs_of_session(&sid);
             let Some(session) = repo::get_session(conn, &sid)? else { return Ok(None) };
-            if !is_active && session["planStatus"] == "AWAITING_PLAN_APPROVAL" {
-                return Ok(None);
+            if let Some(active) = working(&st, conn, &sid)? {
+                let progress = progress_of(conn, &active.thread_ids())?;
+                return super::store::set_status(conn, &sid, "EXECUTING", Some(progress));
             }
-            let mut sum = 0.0;
-            let mut n = 0.0;
-            for id in &threads {
-                if let Some(t) = super::runs::get_thread(conn, id)? {
-                    sum += t["progress"].as_f64().unwrap_or(0.0);
-                    n += 1.0;
-                }
+            let Some((id, success)) = completed else { return Ok(None) };
+            let Some(at) = runs.iter().position(|(_, c)| c.run_id == id) else { return Ok(None) };
+            // With a newer run, which has told its own end, this one says only that nobody works any more.
+            let newest = at + 1 == runs.len();
+            // The session is at rest since the end was stored, and may have been asked for something new since.
+            let went_on = ["PLANNING", "AWAITING_PLAN_APPROVAL"].contains(&session["planStatus"].as_str().unwrap_or_default());
+            if went_on || !newest && session["planStatus"] != "EXECUTING" {
+                return Ok((!newest).then_some(session));
             }
-            let avg = (sum / f64::max(n, 1.0)).round();
-            let (progress, status) = if is_active {
-                (avg.min(99.0), "EXECUTING")
-            } else if success {
-                (100.0, "COMPLETED")
-            } else {
-                (avg.min(99.0), "IDLE")
-            };
+            let (progress, status) = at_rest(conn, &runs[at].1.thread_ids(), success)?;
             super::store::set_status(conn, &sid, status, Some(progress))
         })
         .await;
     if let Ok(Some(session)) = updated {
         emit(state, "SESSION_UPDATED", "session", session);
     }
+}
+
+/// The progress of a run that is not completed.
+fn progress_of(conn: &Connection, threads: &[String]) -> ApiResult<f64> {
+    let (mut sum, mut n) = (0.0, 0.0);
+    for id in threads {
+        if let Some(t) = super::runs::get_thread(conn, id)? {
+            sum += t["progress"].as_f64().unwrap_or(0.0);
+            n += 1.0;
+        }
+    }
+    Ok((sum / f64::max(n, 1.0)).round().min(99.0))
+}
+
+/// The progress and status of a session whose last run at work, with these threads, has ended.
+pub(super) fn at_rest(conn: &Connection, threads: &[String], success: bool) -> ApiResult<(f64, &'static str)> {
+    Ok(if success { (100.0, "COMPLETED") } else { (progress_of(conn, threads)?, "IDLE") })
 }
 
 /// `requeueReviewedTasks`.
