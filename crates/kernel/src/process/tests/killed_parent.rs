@@ -184,6 +184,12 @@ fn at_work(how: &str) -> ! {
                 let notes = crate::worktree::run_setup_commands(&folder, &[command]).await;
                 panic!("the command ended before the kernel was killed: {notes:?}");
             }
+            "terminal" => {
+                let manager = crate::pty::PtyManager::new(Arc::new(|_| {}));
+                let spec = crate::pty::PtySpec::new("t", "s", "node", vec!["tree.js".into()], &folder);
+                manager.create(spec).unwrap();
+                std::future::pending::<()>().await;
+            }
             // Like git: `hold_after_creation` keeps the kernel here, the child runs.
             "without_shim" => {
                 let _ = spawn(Spec::new("node", ["tree.js"]).cwd(&folder));
@@ -274,6 +280,13 @@ fn a_killed_kernel_takes_along(how: &str) {
 #[test]
 fn a_killed_kernel_takes_its_setup_command_along() {
     a_killed_kernel_takes_along("setup");
+}
+
+/// Linux: the shim on the terminal. macOS: the guard beside it.
+#[cfg(unix)]
+#[test]
+fn a_killed_kernel_takes_its_terminals_along() {
+    a_killed_kernel_takes_along("terminal");
 }
 
 /// What the shim is for: a child started without it goes on once the kernel is dead. Git is started
