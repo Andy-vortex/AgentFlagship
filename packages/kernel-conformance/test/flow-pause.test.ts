@@ -57,8 +57,9 @@ async function working(t: { after(fn: () => unknown): void }, id: string) {
   const sizes = () => probes.map(p => size(p.probeFile));
   return {
     k, ev, sid, tid, probes, sizes,
-    /** The CLI and what the kernel started it with (on Windows the `cmd` of its shim). */
-    pids: [k.calls().filter(c => c.event === 'hang').at(-1)!.pid, k.calls().filter(c => c.event === 'worker').at(-1)!.ppid] as number[],
+    /** The CLI, and what the kernel started for it alone (on Windows the `cmd` of its shim). Where the kernel starts the
+     *  CLI itself, the parent is the kernel, which does not end with its worker. */
+    pids: [k.calls().filter(c => c.event === 'hang').at(-1)!.pid, ...[k.calls().filter(c => c.event === 'worker').at(-1)!.ppid].filter(pid => pid !== k.pid)] as number[],
     act: (action: string, input?: string) =>
       k.api<any>('POST /api/threads/{id}/intervene', { params: { id: tid }, body: { action, ...(input === undefined ? {} : { input }) } }),
     async standsStill() {

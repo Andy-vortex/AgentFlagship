@@ -1001,6 +1001,47 @@ test('listSystemProcesses: 路径里的中文、空格和其他字母原样读�
   }
 });
 
+/** A copy of node under another name and in another place, running. Resolves once it says so itself: a program that the
+ *  system started but could not load (`spawn` comes all the same) is refused with the reason. */
+async function startStandIn(file, script = 'setInterval(() => {}, 1000)') {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.copyFileSync(process.execPath, file, fs.constants.COPYFILE_FICLONE);
+  // The node of Homebrew is a small program that looks for libnode beside itself: tell the copy where that is.
+  const lib = path.join(path.dirname(fs.realpathSync(process.execPath)), '..', 'lib');
+  const libraries = { darwin: ['DYLD_FALLBACK_LIBRARY_PATH', '/usr/local/lib', '/usr/lib'], linux: ['LD_LIBRARY_PATH'] }[process.platform];
+  const env = { ...process.env };
+  if (libraries) env[libraries[0]] = [lib, process.env[libraries[0]], ...libraries.slice(1)].filter(Boolean).join(':');
+  const child = spawn(file, ['-e', `process.stdout.write('up'); ${script}`], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env });
+  let said = '';
+  child.stderr.on('data', (data) => { said += data; });
+  const up = new Promise((resolve) => { child.stdout.once('data', () => resolve(null)); });
+  const ended = new Promise((resolve) => {
+    child.once('error', (error) => resolve(error.message)).once('close', (code, signal) => resolve(`退出码 ${code}，信号 ${signal}：${said.trim()}`));
+  });
+  const why = await Promise.race([up, ended]);
+  if (why !== null) throw new Error(`替身没起来：${file}：${why}`);
+  return { child, ended };
+}
+
+/** Said before the list of processes is read: a stand-in that is gone is not one in the wrong place. */
+async function stillThere({ child, ended }) {
+  if (child.exitCode !== null || child.signalCode !== null) throw new Error(`替身没起来：${child.spawnfile}：${await ended}`);
+}
+
+test('替身程序起不来，或起来后就没了，要照实说是它没起来', async () => {
+  const root = makeTempDir('af-app-standin-');
+  const file = path.join(root, process.platform === 'win32' ? 'stand-in.exe' : 'stand-in');
+  try {
+    const gone = await startStandIn(file, "console.error('no libnode'); process.exitCode = 3;");
+    await gone.ended;
+    await assert.rejects(stillThere(gone), /替身没起来：.*stand-in.*退出码 3，信号 null：no libnode/);
+    // It never gets as far as to say that it is up.
+    await assert.rejects(startStandIn(path.join(root, 'b', path.basename(file)), '}'), /替身没起来：.*退出码 1，信号 null：[^]*SyntaxError/);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
 test('locateKernel: 在 CI 的每个平台上真起一个包内的和一个包外的同名程序，从真的进程列表里认对', async () => {
   // Letters of no single code page, and a blank: the path has to come back whole from the real list too.
   const root = makeTempDir('af-app-place-测试 目录-');
@@ -1009,29 +1050,22 @@ test('locateKernel: 在 CI 的每个平台上真起一个包内的和一个包�
   // The check is given a link to the package; a junction needs no right that a Windows user lacks.
   const link = path.join(root, 'link');
   const files = [path.join(packageDir, 'resources', 'kernel', name), path.join(root, 'app2', name)];
-  const children = [];
-  const ended = [];
+  const standIns = [];
   try {
-    for (const file of files) {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.copyFileSync(process.execPath, file, fs.constants.COPYFILE_FICLONE);
-      children.push(spawn(file, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true }));
-      const child = children.at(-1);
-      ended.push(new Promise((resolve) => { child.once('exit', resolve).once('error', resolve); }));
-      await new Promise((resolve, reject) => { child.once('spawn', resolve).once('error', reject); });
-    }
+    for (const file of files) standIns.push(await startStandIn(file));
     fs.symlinkSync(packageDir, link, 'junction');
+    for (const standIn of standIns) await stillThere(standIn);
     // The limit only ends a hang, as above.
     const list = listSystemProcesses(process.platform, { timeoutMs: 120_000 });
     const kernels = findDescendantProcesses(process.pid, list).filter((proc) => isKernelProcessEntry(proc));
     // On Windows the temporary folder is often a short name (RUNNER~1 in CI); the last one is spelled in full.
     for (const dir of [packageDir, link, fs.realpathSync.native(packageDir)]) {
       const places = new Map(kernels.map((proc) => [proc.pid, locateKernel(proc, { packageDir: dir, platform: process.platform }).place]));
-      assert.deepEqual(children.map((child) => places.get(child.pid)), ['inside', 'outside'], JSON.stringify([dir, kernels]));
+      assert.deepEqual(standIns.map(({ child }) => places.get(child.pid)), ['inside', 'outside'], JSON.stringify([dir, kernels]));
     }
   } finally {
-    for (const child of children) child.kill('SIGKILL');
-    await Promise.all(ended);
+    for (const { child } of standIns) child.kill('SIGKILL');
+    await Promise.all(standIns.map(({ ended }) => ended));
     cleanupDir(root);
   }
 });
