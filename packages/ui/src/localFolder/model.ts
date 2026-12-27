@@ -109,6 +109,10 @@ export function consentLines(path: string, dataDir: string, volume?: LocalProjec
   ];
 }
 
+/** Beside 「开始导入」 while the consent does not fit: that it goes on, and why the button is off until its last line was in sight. */
+export const CONSENT_BELOW = '下面还有内容，请往下看。';
+export const CONSENT_UNREAD = '看到最后一项，才能点「开始导入」。';
+
 export const ASK_TITLE = '这个文件夹比较大，仍然导入？';
 
 /** The question about a large folder; again exactly what is shown. */
