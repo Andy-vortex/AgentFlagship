@@ -19,10 +19,32 @@ export function setRimLight(dark: boolean): void {
 export const rimLight = (): THREE.Color => uRim.value.clone();
 
 const AFTER = '#include <emissivemap_fragment>';
+/** 0 where a face looks at the camera, 1 at the very edge. */
+const EDGE = '( 1.0 - clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 ) )';
+/** What it is on most things. */
+const THIN = `pow( ${EDGE}, 2.0 )`;
 
-/** Adds the light to a standard material's shader while it is compiled; `on` false: its place only. `where`: how much of it, in GLSL. */
-export function addRimLight(shader: { uniforms: Record<string, THREE.IUniform>; fragmentShader: string }, on = true, where = '1.0'): void {
+/**
+ * Black cloth and shoes get more of it: they are most of the outline of a person, and a dark floor is as dark as they are.
+ * All of it up to a linear luminance `below` of the cloth, no more than anything else from `above` on; there light cloth
+ * has a light outline of its own, which more light only takes away from. `strength` times the light, falling off with `falloff`:
+ * so everybody in black has an outline of 3 at the least on wood, carpet and sand, night and day. Where pale tiles shine at night it
+ * is less (from 2), and the light it would take there would make black clothes grey.
+ */
+export const DARK_CLOTH = Object.freeze({ strength: 2.4, falloff: 1, below: 0.04, above: 0.4 });
+
+/** For `shape` of addRimLight: the edge of what has the colour `diffuseColor`, as DARK_CLOTH says unless `thin` is true. */
+export function darkClothEdge(thin: string): string {
+  const { strength, falloff, below, above } = DARK_CLOTH;
+  const dark = `1.0 - smoothstep( ${below.toFixed(4)}, ${above.toFixed(4)}, dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) )`;
+  return `( ${thin} ? ${THIN} : mix( ${THIN}, ${strength.toFixed(4)} * pow( ${EDGE}, ${falloff.toFixed(4)} ), ${dark} ) )`;
+}
+
+/**
+ * Adds the light to a standard material's shader while it is compiled; `on` false: its place only. In GLSL, `where`: how much of
+ * it, and `shape`: how it falls off from the edge.
+ */
+export function addRimLight(shader: { uniforms: Record<string, THREE.IUniform>; fragmentShader: string }, on = true, where = '1.0', shape = THIN): void {
   shader.uniforms.uRim = on ? uRim : NONE;
-  shader.fragmentShader = 'uniform vec3 uRim;\n' + shader.fragmentShader.replace(AFTER,
-    `${AFTER}\n\ttotalEmissiveRadiance += uRim * ${where} * pow( 1.0 - clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 ), 2.0 );`);
+  shader.fragmentShader = 'uniform vec3 uRim;\n' + shader.fragmentShader.replace(AFTER, `${AFTER}\n\ttotalEmissiveRadiance += uRim * ${where} * ${shape};`);
 }

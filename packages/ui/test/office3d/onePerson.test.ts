@@ -219,7 +219,7 @@ test('the shader is told what each corner is: head, clothes, thing; and a thing 
       seen.set(want, (seen.get(want) ?? 0) + 1);
     }
   }
-  assert.deepEqual([...seen.keys()].sort(), [REGION.head, REGION.other, REGION.top, REGION.bottom, REGION.worn, REGION.held].sort());
+  assert.deepEqual([...seen.keys()].sort(), [REGION.head, REGION.other, REGION.shoe, REGION.top, REGION.bottom, REGION.worn, REGION.held].sort());
   held.undo();
   undress();
   p.one.update(p.group);
@@ -378,8 +378,8 @@ test('the edge of light is on what is worn and on clothes, not on a head and not
   const dressed = compiled();
   assert.deepEqual([plain.uniforms.uDressed.value, dressed.uniforms.uDressed.value], [0, 1]);
   assert.equal(plain.fragmentShader, dressed.fragmentShader);
-  assert.ok(dressed.fragmentShader.includes('uRim * float( isWorn || ( uDressed > 0.5 && vOutfit > -0.5 ) ) * pow('));
-  assert.ok(REGION.head < -0.5 && REGION.other > -0.5);
+  assert.ok(dressed.fragmentShader.includes('uRim * float( isWorn || ( uDressed > 0.5 && vOutfit > -0.5 ) ) * ( isWorn || vOutfit < 0.1250 ? pow('));
+  assert.ok(REGION.head < -0.5 && REGION.other > -0.5 && REGION.other < 0.125 && REGION.shoe > 0.125 && REGION.shoe < 0.5);
   undress();
   p.one.dispose();
 });
