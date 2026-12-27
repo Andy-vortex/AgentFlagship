@@ -9,6 +9,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::adjustment::alternatives;
+use super::carry_on;
 use super::delivery::has_review;
 use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
 use super::git_run::{self, Base};
@@ -485,6 +486,9 @@ fn claim_change(
                     return Err("接手成员或模型配置已变化，请重新核对".into());
                 }
             }
+            if carry_on::open(run) {
+                carry_on::claim(&mut next);
+            }
             next["phase"] = json!("PREPARING");
             next["resumed"] = json!(true);
             next["settled"] = json!(false);
@@ -541,12 +545,16 @@ async fn resume(
     let (tasks, attachments) = state.db.call(move |conn| Ok(assert_approved(conn, &r))).await.map_err(|e| e.message)??;
     let rows: Vec<ResumeRow> = arr(&preview["tasks"])
         .iter()
-        .map(|row| ResumeRow {
-            id: s(row, "id").into(),
-            reuse: row["status"] == "reuse",
-            attempts: row["attempts"].as_i64().unwrap_or(0),
-            checkpoint: row["checkpoint"].is_object(),
-            sha: row["sha"].as_str().map(str::to_string),
+        .map(|row| {
+            let again = arr(&preview["continues"]["tasks"]).contains(&row["id"]);
+            ResumeRow {
+                id: s(row, "id").into(),
+                reuse: row["status"] == "reuse" && !again,
+                attempts: row["attempts"].as_i64().unwrap_or(0),
+                checkpoint: row["checkpoint"].is_object(),
+                sha: row["sha"].as_str().filter(|_| !again).map(str::to_string),
+                why: if again { carry_on::why(run, s(row, "id")) } else { None },
+            }
         })
         .collect();
     let locked = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();

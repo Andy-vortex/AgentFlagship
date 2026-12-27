@@ -69,6 +69,26 @@ async fn a_merge_cut_off_by_a_restart_asks_again_with_the_same_words() {
     f.shutdown_current().await;
 }
 
+/// The same for a write-back into the user's own folder that had not begun.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_back_cut_off_by_a_restart_asks_again_with_the_same_words() {
+    let mut f = Fixture::setup(Point::Reviewing, true).await;
+    let mut run = f.snapshot().await;
+    let sha = run["candidateSha"].clone();
+    run["phase"] = json!("PUBLISHING");
+    run["targetKind"] = json!(crate::local::work::LOCAL_FOLDER);
+    run["publishIntent"] = sha.clone();
+    run["review"] = json!({"sha": sha, "checks": ["test"], "passed": true, "reasons": ["已验收"]});
+    run["attempts"][0]["unfinished"] = json!(WHY);
+    f.save_snapshot(&run).await;
+    let state = f.restart().await;
+    assert_eq!((f.head(), &f.snapshot().await["phase"]), (f.baseline.clone(), &json!("REVIEWED")), "a start writes nothing");
+    let preview = f.preview(&state).await;
+    assert!(preview["actions"].as_array().unwrap().contains(&json!("publish")), "{preview}");
+    assert!(preview["reason"].as_str().unwrap().contains(WHY) && preview["unfinished"].as_str().unwrap().contains(WHY), "{preview}");
+    f.shutdown_current().await;
+}
+
 /// A click on "write back" from a card that did not say it is none.
 #[tokio::test]
 async fn the_yes_to_a_write_back_covers_that_it_may_be_half_of_it() {

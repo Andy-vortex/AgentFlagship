@@ -375,6 +375,8 @@ pub struct ReceiptMeta {
     pub prompt_chars: usize,
     /// Present when the Windows command-line pre-flight refused to spawn the worker CLI.
     pub too_long: Option<crate::process::cmdline::TooLong>,
+    /// Present when the user's "go on" asks for work that was delivered before (`carry_on::kept`): leaving it as it is counts.
+    pub kept: Option<super::carry_on::Kept>,
 }
 
 /// `collectExecutionReceipt` with structured timeout, quarantine and containment-setup metadata.
@@ -485,6 +487,15 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     }
     // Security audit #17: read timeout seconds from structured worker config, never regex over worker log.
     let label = format!("{}s", if meta.timeout_s > 0 { meta.timeout_s } else { 600 });
+    if let Some(kept) = meta.kept.filter(|_| files.is_empty() && !timed_out && quota_stop(input.agent, input.log).is_none()) {
+        // Sent back for a change of any kind, it would be paid for again until it makes one that nobody needs.
+        let mut r = base("PASSED", "成员正常结束，没有再改动文件，沿用之前的交付。".into());
+        if kept.cut {
+            r["unfinished"] = json!(super::carry_on::UNCHANGED);
+        }
+        r["testOutput"] = json!(tail);
+        return r;
+    }
     let mut check = delivery_check::check_task(&input, &files, &excerpt).await;
     if !timed_out
         && let Some(ctx) = input.ctx
@@ -519,7 +530,7 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     let unfinished = quota_stop(input.agent, input.log).map(|stop| stop.unfinished());
     let mut r = match unfinished {
         Some(why) => {
-            let mut r = base("PASSED", format!("{summary}。{why}如果复核要求返工，软件可能会再启动这个成员。"));
+            let mut r = base("PASSED", format!("{summary}。{why}软件不会自己重做这个任务。"));
             r["unfinished"] = json!(why);
             r
         }

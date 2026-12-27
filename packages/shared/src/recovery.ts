@@ -27,7 +27,7 @@ export interface RecoveryRequest {
   taskId?: string;
   agentId?: string;
   /**
-   * 写回文件夹（`publish` / `overwrite`）和继续（`resume`）时必须带 `RecoveryPreview.shown`，
+   * 写回文件夹（`publish` / `overwrite`）和继续（`resume`）时必须带 `RecoveryPreview.shown`（续做带 `continues.shown`），
    * 改派（`reassign`）时必须带所选成员那一项的 `shown`，原样带回。
    */
   shown?: string;
@@ -79,4 +79,9 @@ export interface RecoveryPreview {
   shown?: string;
   /** 有成员因为账号的用量或付款问题停下时才有：交付可能没做完，点合入或写回之前要让用户看到的整句说明。 */
   unfinished?: string;
+  /**
+   * 能“续做”时才有：`resume` 会从现在这份交付往下，把 `tasks` 里的任务重做，其余保留。
+   * 点它要带回的是这里的 `shown`，不是外层的。
+   */
+  continues?: { tasks: string[]; shown: string };
 }

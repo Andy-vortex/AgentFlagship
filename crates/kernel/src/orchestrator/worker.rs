@@ -802,7 +802,10 @@ where
     let checkpoint = crashed && plan_id.is_some_and(|p| p.as_str().is_some_and(|p| !p.is_empty()));
     let log = rt.log();
     let current = get_thread(state, tid).await.unwrap_or_else(|| thread.clone());
-    let prior = super::readback::prior_files(&*run_ref.lock().await, &task_id);
+    let (prior, kept) = {
+        let run = run_ref.lock().await;
+        (super::readback::prior_files(&run, &task_id), super::carry_on::kept(&run, &task_id))
+    };
     let assistant = super::live::assistant_text(tid);
     let input = ReceiptInput {
         thread: &current,
@@ -826,6 +829,7 @@ where
         setup_failed: run_outcome.setup_failed,
         prompt_chars: run_outcome.prompt_chars,
         too_long: run_outcome.too_long,
+        kept,
     };
     let mut rec = receipt_with(input, &worktrees, meta).await;
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {

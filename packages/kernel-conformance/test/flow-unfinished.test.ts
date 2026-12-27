@@ -19,9 +19,9 @@ const START = event({ type: 'system', subtype: 'init', model: 'stub-model', sess
 const CUT = [START, event({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: SAID })];
 const FINE = [START, event({ type: 'result', subtype: 'success', is_error: false, result: '写完了' })];
 /** All of what the user has to be told. */
-const told = (text: unknown) => ['交付可能不完整', 'Claude 的用量到了上限', SAID, '先看过改动再决定', '重新派工'].every(part => String(text).includes(part));
+const told = (text: unknown) => ['交付可能不完整', 'Claude 的用量到了上限', SAID, '先看过改动再决定', '接着做'].every(part => String(text).includes(part));
 
-interface Preview { runId: string; revision: number; expectedSha: string; reason: string; unfinished?: string; actions: string[]; writeBack?: { state: string } }
+interface Preview { runId: string; revision: number; expectedSha: string; reason: string; unfinished?: string; actions: string[]; writeBack?: { state: string }; continues?: { tasks: string[]; shown: string } }
 
 describe('a delivery cut off by the usage limit of its account', () => {
   for (const kind of ['git', 'local'] as const) describe(kind === 'git' ? 'in a git project' : 'in a local folder', () => {
@@ -92,21 +92,24 @@ describe('a delivery cut off by the usage limit of its account', () => {
       .body.session.messages as any[]).filter(m => m.type === 'EXECUTION_FEEDBACK').map(m => m.content);
     const click = (session: string, seen: Preview, action: string) => kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: session, runId: seen.runId },
       body: { action, revision: seen.revision, expectedSha: seen.expectedSha, idempotencyKey: action + seen.runId + seen.revision, ...seenOn(seen, action) } });
+    /** How often a member was started for `file`. */
+    const starts = (file: string) => kernel.calls().filter(c => c.event === 'worker' && c.match === '任务标题: 写入 ' + file).length;
     const landed = (file: string) => existsSync(path.join(folder, file)) ? readFileSync(path.join(folder, file), 'utf8').replace('\r\n', '\n') : null;
 
     /** The run waits, nothing is in the user's place, and all that the user reads there says why. */
-    async function waits(session: string, run: string, file: string): Promise<Preview> {
+    async function waits(session: string, run: string, file: string, member = '已回传，可能没做完'): Promise<Preview> {
       const delivery = await ended(session, run);
       assert.equal(landed(file), null, 'it was let in without the user: ' + JSON.stringify(delivery));
       assert.equal(delivery.reason, 'AWAITING_MERGE', JSON.stringify(delivery));
       assert.deepEqual(delivery.unfinished, [path.parse(file).name]);
       assert.ok(!JSON.stringify(delivery).includes(SAID), 'the receipt may be kept offline and quotes no output');
       const last = (await messages(session)).at(-1);
-      assert.ok(told(last) && last?.includes('已回传，可能没做完'), last);
+      assert.ok(told(last) && last?.includes(member), last);
       const seen = await entry(session, run);
       assert.ok(seen, 'it is not in the recovery list');
       assert.ok(seen.actions.includes('publish'), JSON.stringify(seen));
       assert.ok(told(seen.reason) && told(seen.unfinished), JSON.stringify(seen));
+      assert.ok(seen.actions.includes('resume') && seen.continues?.tasks.includes(path.parse(file).name), 'it can be gone on with: ' + JSON.stringify(seen));
       return seen;
     }
     async function letIn(session: string, seen: Preview, file: string, action = 'publish') {
@@ -148,17 +151,54 @@ describe('a delivery cut off by the usage limit of its account', () => {
       assert.deepEqual(reviews.map(r => r.untrustedWorkerSummaries), [[]]);
     });
 
-    it('one that the review sent back and that then came to its end goes in by itself, and that it was started again is said', { timeout: 300_000 }, async () => {
+    it('one that the review sent back is not started again until the user says so, and then goes on from what is there', { timeout: 300_000 }, async () => {
       const session = await open();
       works({ 'again.txt': { attempts: [half('again.txt'), { write: { 'again.txt': 'all of it\n' }, lines: FINE, exit: 0 }] } });
       verdicts = ['NEEDS_REWORK'];
       const run = await approveNextPlan(kernel, events, session);
       const delivery = await ended(session, run);
-      assert.deepEqual([delivery.reason, delivery.unfinished, landed('again.txt')], ['MERGED', undefined, 'all of it\n'], JSON.stringify(delivery));
+      assert.deepEqual([delivery.reason, delivery.unfinished, landed('again.txt')], ['REWORK', ['again'], null], JSON.stringify(delivery));
+      const sent = (await messages(session)).at(-1) ?? '';
+      assert.ok(told(sent) && /软件没有自动重做/.test(sent) && /“续做”/.test(sent), sent);
+      // Its run is over: nothing of it is left that could start a member. One start, one review, all of it before the click.
+      assert.deepEqual([starts('again.txt'), reviews.length], [1, 1]);
+      const seen = await entry(session, run);
+      assert.ok(seen, 'it is not in the recovery list');
+      assert.ok(seen.actions.includes('resume') && !seen.actions.includes('publish') && told(seen.unfinished) && told(seen.reason), JSON.stringify(seen));
+      assert.deepEqual([seen.continues?.tasks, starts('again.txt')], [['again'], 1], 'looking at it starts nobody');
+
+      const answer = await click(session, seen, 'resume');
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      const whole = await waitForDelivery(kernel, session, run, ['AWAITING_MERGE']);
+      assert.deepEqual([whole.unfinished, landed('again.txt'), starts('again.txt')], [undefined, null, 2], 'the merge is a click of its own');
       const last = (await messages(session)).at(-1) ?? '';
-      assert.match(last, /复核要求返工后又启动过它/);
-      assert.doesNotMatch(last, /可能没做完|没有自动重试/);
+      assert.match(last, /你点了“续做”后又启动过它/);
+      assert.doesNotMatch(last, /可能没做完/);
       assert.deepEqual(reviews.map(r => r.untrustedWorkerSummaries.length), [1, 0]);
+      const ready = await entry(session, run);
+      assert.ok(ready, 'it is not in the recovery list any more');
+      assert.ok(ready.actions.includes('publish') && !ready.continues, JSON.stringify(ready));
+      assert.equal((await click(session, ready, 'publish')).status, 200);
+      await waitForDelivery(kernel, session, run, ['MERGED']);
+      assert.equal(landed('again.txt'), 'all of it\n');
+    });
+
+    it('a click while the account is still at its limit starts one member once and loses nothing', { timeout: 300_000 }, async () => {
+      const session = await open();
+      works({ 'still.txt': { attempts: [half('still.txt'), { lines: CUT, exit: 1 }, { lines: CUT, exit: 0 }] } });
+      const run = await approveNextPlan(kernel, events, session);
+      let seen = await waits(session, run, 'still.txt');
+      for (const count of [2, 3]) {
+        const said = (await messages(session)).length;
+        const answer = await click(session, seen, 'resume');
+        assert.equal(answer.status, 200, JSON.stringify(answer.body));
+        await until(async () => (await messages(session)).length > said, 'the end of it', 120_000);
+        // The line of the member tells of this last go; what stands is the delivery before it.
+        seen = await waits(session, run, 'still.txt', '软件不会为此自动重试');
+        assert.match((await messages(session)).at(-1) ?? '', /续做没有做成.*那份交付原样还在/);
+        assert.equal(starts('still.txt'), count);
+      }
+      await letIn(session, seen, 'still.txt');
     });
 
     it('a run that was continued tells it at the click', { timeout: 300_000 }, async () => {

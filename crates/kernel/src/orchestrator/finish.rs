@@ -11,6 +11,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::batch_review::{Outcome, review_candidate};
+use super::carry_on;
 use super::delivery::{self, Reason};
 use super::managed::{Run, RunRef, emit, get_thread, persist_logged, update_thread};
 use super::stopping;
@@ -92,10 +93,39 @@ pub(crate) async fn recompute(state: &Shared, session_id: &str, completed: Optio
     }
 }
 
+/// What the review says of task `id`, for the member that does it again.
+fn feedback_for(id: &str, reasons: &[Reason], criteria: &[(String, String, String)], sha: &str) -> String {
+    let feedback: Vec<String> = reasons
+        .iter()
+        .filter(|r| r.tasks.iter().any(|t| t == id))
+        .map(|r| {
+            let mut parts = vec![js_head(&r.message, 500).to_string(), format!("候选 SHA {sha}")];
+            for (cid, description, owner) in criteria {
+                if owner == id && r.criteria.contains(cid) {
+                    parts.push(format!("仅修正 {cid}：{}", js_head(description, 300)));
+                }
+            }
+            parts.push(format!("证据 {}", r.evidence.join("、")));
+            parts.push(format!("验收项 {}", r.criteria.join("、")));
+            parts.join(" · ")
+        })
+        .collect();
+    feedback.join("；")
+}
+
 /// `requeueReviewedTasks`.
 pub(super) async fn requeue(state: &Shared, run: &mut Run, reasons: &[Reason], sha: &str) -> bool {
     let targeted: Vec<String> = reasons.iter().flat_map(|r| r.tasks.clone()).collect();
     if targeted.is_empty() || reasons.iter().any(|r| r.tasks.is_empty() || r.criteria.is_empty()) {
+        return false;
+    }
+    let criteria = delivery::criteria_for(&run.tasks);
+    // The account of a member ran out: starting again would be paid for by the user and most likely stop at the
+    // same place. What the review asks for is kept for the user's own "go on".
+    if delivery::unfinished(&run.tasks, &run.attempts()).is_some() {
+        let sent: serde_json::Map<String, Value> =
+            targeted.iter().map(|id| (id.clone(), json!(feedback_for(id, reasons, &criteria, sha)))).collect();
+        run.evidence.insert(carry_on::SENT_BACK.into(), json!({"sha": sha, "tasks": sent}));
         return false;
     }
     let affected = delivery::affected_tasks(&run.tasks, &targeted);
@@ -107,24 +137,8 @@ pub(super) async fn requeue(state: &Shared, run: &mut Run, reasons: &[Reason], s
             _ => return false,
         }
     }
-    let criteria = delivery::criteria_for(&run.tasks);
     for (id, thread) in threads {
-        let feedback: Vec<String> = reasons
-            .iter()
-            .filter(|r| r.tasks.contains(&id))
-            .map(|r| {
-                let mut parts = vec![js_head(&r.message, 500).to_string(), format!("候选 SHA {sha}")];
-                for (cid, description, owner) in &criteria {
-                    if *owner == id && r.criteria.contains(cid) {
-                        parts.push(format!("仅修正 {cid}：{}", js_head(description, 300)));
-                    }
-                }
-                parts.push(format!("证据 {}", r.evidence.join("、")));
-                parts.push(format!("验收项 {}", r.criteria.join("、")));
-                parts.join(" · ")
-            })
-            .collect();
-        let feedback = feedback.join("；");
+        let feedback = feedback_for(&id, reasons, &criteria, sha);
         update_thread(
             state,
             s(&thread, "id"),
@@ -220,9 +234,21 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         && failed
             .iter()
             .all(|t| open.contains(t) || (downstream.contains(t) && !attempts.iter().any(|a| a["threadId"].as_str() == run.thread_of(t))));
+    // A "go on" that brought nothing: what it began with counts again. One that brought a part of it can go on.
+    let continued = !failed.is_empty() && ended.is_empty() && !run.cancelled && !run.aborted();
+    let back = if continued { carry_on::put_back(&mut run, &sha) } else { None };
+    let partly = continued && back.is_none() && !relay && run.evidence.get(carry_on::CONTINUED).is_some_and(Value::is_object);
     persist_logged(state, &run, "REVIEWING").await;
     let outcome: Result<Outcome, String> = if run.cancelled || run.aborted() {
         Ok(Outcome::Done { phase: "INTERRUPTED", result: CANCELLED.into(), reviewed: false, keep: changed })
+    } else if let Some(phase) = back {
+        let result = "续做没有做成：成员没有交回新的结果。续做之前的那份交付原样还在，没有合入。".to_string();
+        Ok(Outcome::Done { phase, result, reviewed: false, keep: true })
+    } else if candidate.is_some() && !sha.is_empty() && partly {
+        run.evidence.insert("blockReason".into(), json!("WORK_INCOMPLETE"));
+        let result =
+            "续做只做成了一部分，没有合入。已经交回的都保留着，软件不会自己重做；可以在恢复区核对后继续，或结束这一轮。".to_string();
+        Ok(Outcome::Done { phase: "INTERRUPTED", result, reviewed: false, keep: true })
     } else if candidate.is_some() && !sha.is_empty() && relay {
         run.evidence.insert("blockReason".into(), json!("WORK_INCOMPLETE"));
         let mut exhausted = false;
@@ -309,7 +335,7 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             (phase, result, reviewed, keep) = ("INTERRUPTED", CANCELLED.into(), false, changed);
         }
     }
-    report(state, &mut run, &threads, &sha, relay, Ended { phase, result, reviewed, keep }).await;
+    report(state, &mut run, &threads, &sha, relay || partly, Ended { phase, result, reviewed, keep }).await;
 }
 
 /// What the review of a run came to. `keep`: its candidate branch stays.
@@ -335,14 +361,29 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     }
     let attempts = run.attempts();
     let unfinished = delivery::unfinished(&run.tasks, &attempts);
+    // Whether its user can go on with it in the recovery list; its candidate stays for that.
+    let resumed = run.evidence.get("resumed") == Some(&json!(true));
+    let waits = unfinished.is_some()
+        && (resumed || run.allow_auto_publish)
+        && !run.cancelled
+        && matches!(phase, "REVIEWED" | "NEEDS_REWORK" | "BLOCKED")
+        && run.stops.ended_tasks().is_empty();
     if let Some(told) = &unfinished {
         result.push_str(&format!("\n\n{told}"));
+        let again = carry_on::tasks(&json!({"tasks": run.tasks, "attempts": attempts}));
+        let limit = threads.iter().map(|t| super::managed::attempt_limit(t["maxAttempts"].as_i64())).min().unwrap_or(0);
+        if waits && carry_on::tries_left(&attempts, &again, limit) {
+            result.push_str("\n软件没有自动重做。想接着做完的话，可以在恢复区点“续做”：从现在这份改动往下做，会用到成员的额度或费用。");
+        }
     }
     let mut receipt_lines = Vec::new();
     for t in threads {
-        let again = attempts.iter().any(|a| a["threadId"] == t["id"] && a["invalidated"] == true && a["unfinished"].is_string());
+        let task = run.threads.iter().find(|(_, th)| t["id"] == th.as_str()).map(|(id, _)| id.clone());
+        let again = task.is_some_and(|id| {
+            attempts.iter().any(|a| a["taskId"] == id.as_str() && a["invalidated"] == true && a["unfinished"].is_string())
+        });
         let again =
-            if again { "（之前因为账号的用量或付款问题停下过，复核要求返工后又启动过它）" } else { "" };
+            if again { "（之前因为账号的用量或付款问题停下过，你点了“续做”后又启动过它）" } else { "" };
         receipt_lines.push(format!("- {} · {}：{}{again}", s(t, "title"), s(t, "agentName"), get_line(state, t).await));
     }
     if !receipt_lines.is_empty() {
@@ -392,12 +433,11 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     drop(turn);
     #[cfg(test)]
     state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::PutAway).await;
-    let resumed = run.evidence.get("resumed") == Some(&json!(true));
     if let Some(c) = &candidate
         && !(relay && phase == "INTERRUPTED" && !run.cancelled)
         && !retain_for_checks(phase, &run.evidence, planned)
         // The user's click goes on with it.
-        && !((resumed || run.allow_auto_publish && (local || unfinished.is_some())) && phase == "REVIEWED")
+        && !(waits || (resumed || run.allow_auto_publish && local) && phase == "REVIEWED")
         && let Err(e) = c.close(keep).await
     {
         logging::warn("REVIEW", "候选工作树未清理", json!({"error": e.to_string()}));

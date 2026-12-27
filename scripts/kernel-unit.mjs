@@ -22,7 +22,7 @@ const CRASH_MATRICES = [
 // in no shard, and the check fails, until somebody who knows how long its tests take on Windows puts it in one. Each
 // is known by the start of its name. The slowest, whole runs, are the first list.
 const ORCHESTRATOR_RUNS = [
-  'batch_review::', 'git_', 'late::', 'lineup_flow_tests::', 'recovery_', 'take_back', 'worker',
+  'batch_review::', 'carry_on::', 'git_', 'late::', 'lineup_flow_tests::', 'recovery_', 'take_back', 'worker',
 ].map(m => 'orchestrator::' + m);
 // The others, which take little time; core has every other step of its job to do as well.
 const ORCHESTRATOR_CORE = [

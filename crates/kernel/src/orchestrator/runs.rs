@@ -258,8 +258,10 @@ pub fn truthy(v: &Value) -> bool {
 /// A run whose dispatch failed before anything of it was started.
 pub fn mark_unstarted(conn: &Connection, run_id: &str, why: &str) -> ApiResult<()> {
     if let Some(mut run) = get_run(conn, run_id)? {
-        run["interruptedPhase"] = run["phase"].clone();
-        run["phase"] = json!("INTERRUPTED");
+        if !super::carry_on::put_back_stored(&mut run) {
+            run["interruptedPhase"] = run["phase"].clone();
+            run["phase"] = json!("INTERRUPTED");
+        }
         run["summary"] = json!(why);
         save_run(conn, run_id, &run)?;
     }
@@ -333,6 +335,12 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
             next["settled"] = json!(true);
         }
         next["interruptedPhase"] = json!(phase);
+        // Nothing new had come of the user's "go on": the delivery it began with is there as before.
+        let mut before = run.clone();
+        if super::carry_on::put_back_stored(&mut before) {
+            next = before;
+            note = "续做因重启而中断，没有自动重跑。续做之前的那份交付还在，可以在恢复区再点“续做”，或者按它原来的状态决定。".into();
+        }
         next["summary"] = json!(note);
         save_run(&tx, &run_id, &next)?;
         if session["planStatus"] == "EXECUTING" {

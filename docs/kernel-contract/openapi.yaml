@@ -9633,6 +9633,19 @@ components:
         unfinished:
           type: "string"
           description: "Only when a member stopped at its account's usage limit: what the user has to read before `publish` or `overwrite`, as the result may be half of it. Also part of `reason`."
+        continues:
+          type: "object"
+          description: "Only while `resume` would go on from a delivery that a usage limit cut short: the tasks it does again from the candidate as it is (the others are kept), and the digest that `resume` then brings back in place of the outer `shown`. If it fails, the run is what it was before; a member that ends well and changes nothing leaves the delivery as it was, and `unfinished` then says that."
+          properties:
+            tasks:
+              type: "array"
+              items:
+                type: "string"
+            shown:
+              type: "string"
+          required:
+            - "tasks"
+            - "shown"
       required:
         - "sessionId"
         - "workspace"
@@ -9668,7 +9681,7 @@ components:
           type: "string"
         shown:
           type: "string"
-          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown`, brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
+          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown` (`continues.shown` for a `resume` where there is one), brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
       required:
         - "action"
         - "revision"

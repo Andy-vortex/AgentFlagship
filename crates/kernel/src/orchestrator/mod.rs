@@ -8,6 +8,7 @@ pub mod api_worker;
 pub mod approve;
 pub mod batch_review;
 pub mod budget;
+pub mod carry_on;
 pub mod chat;
 mod claude_quota;
 pub mod claude_stream;

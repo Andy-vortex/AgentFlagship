@@ -39,6 +39,32 @@ test('the confirmation of a merge or of writing back says it, and the others do 
   assert.doesNotMatch(shown('end', WHY), /可能不完整/);
 });
 
+test('going on with it is a choice of its own, says what it costs, and is no default', async () => {
+  const { RecoveryConfirmation, RecoveryCard } = await load('/src/components/RecoveryPanel.tsx');
+  const task = (id: string) => ({ id, title: '写入 ' + id, status: 'reuse', reason: '', agentId: 'claude', attempts: 1, remaining: 5, sha: 'b'.repeat(40), files: [] });
+  const preview = (more: object) => ({ sessionId: 's', workspace: '/w', runId: 'r', goal: 'g', phase: 'REVIEWED', revision: 1, expectedSha: 'a', reason: WHY, unfinished: WHY,
+    actions: ['publish', 'resume', 'end'], tasks: [task('a'), task('b')], shown: 'outer', continues: { tasks: ['a'], shown: 'inner' }, ...more });
+  const card = renderToStaticMarkup(createElement(RecoveryCard, { preview: preview({}) }));
+  const buttons = [...card.matchAll(/<button([^>]*)>([^<]*)<\/button>/g)].map(m => [m[2], /ao-btn-primary/.test(m[1])]);
+  assert.deepEqual(buttons, [['合入候选提交', true], ['续做', false], ['保留现场并结束', false]]);
+  assert.ok(card.includes(WHY));
+  const said = (more: object, action = 'resume') => renderToStaticMarkup(createElement(RecoveryConfirmation, { action, onCancel() {}, disabled: false, preview: preview(more) }));
+  for (const [kind, use] of [[undefined, /合入还要你另外确认/], ['localFolder', /写回你的文件夹还要你另外确认/]] as const) {
+    const html = said({ targetKind: kind }), words = html.replace(/<[^>]*>/g, '');
+    assert.match(words, use);
+    for (const part of [WHY, '已有的改动不会丢', '会用到成员的额度或费用', '账号还没恢复的话，很可能又会马上停下', '续做 · a', '可复用 · b', '确认续做'])
+      assert.ok(words.includes(part), part);
+    assert.doesNotMatch(words, /仅重新验收|继续剩余任务/);
+    // Nothing takes the focus or the Enter key by itself.
+    assert.doesNotMatch(html, /autofocus|type="submit"|<form/i);
+    assert.equal([...html.matchAll(/<button /g)].length, [...html.matchAll(/<button type="button"/g)].length);
+  }
+  assert.match(said({ actions: ['resume', 'dismiss'] }, 'dismiss'), /收起这张卡片，不续做也不合入/);
+  const { shownFor } = await load('/src/store/recoverySlice.ts');
+  assert.deepEqual([shownFor(preview({}), 'resume'), shownFor(preview({}), 'publish'), shownFor(preview({ continues: undefined }), 'resume')],
+    [{ shown: 'inner' }, { shown: 'outer' }, { shown: 'outer' }]);
+});
+
 test('the receipt of the run names the tasks', async () => {
   const { DeliveryCard } = await load('/src/components/DeliveryBoard.tsx');
   const item = { sessionId: 's', runId: 'r', revision: 1, reason: 'AWAITING_MERGE', execution: 'done', review: 'passed', integration: 'candidate', completed: 1, total: 1, authorized: [], verified: [], canCheck: false, attention: true };

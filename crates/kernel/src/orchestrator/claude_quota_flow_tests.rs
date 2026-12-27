@@ -99,8 +99,8 @@ async fn a_member_at_the_limit_is_not_sent_back_and_its_receipt_says_why() {
     let said = told(&rec);
     let whole = rec["unfinished"].as_str().unwrap();
     assert!(whole.contains("交付可能不完整") && whole.contains(LIMIT) && whole.contains(SAID) && said.contains(whole), "{rec}");
-    // The review may start this member again, so nothing says that it is not tried again.
-    assert!(said.contains("如果复核要求返工，软件可能会再启动这个成员") && !said.contains("自动重试"), "{said}");
+    // Not even a review that sends it back starts it again (`finish::requeue`).
+    assert!(said.contains("软件不会自己重做这个任务") && !said.contains("可能会再启动"), "{said}");
     // Nothing usable: it ends here, on the first of three attempts, and the folder stays.
     assert!(worktree::git(&folder, &["rm", "-q", "-f", "half.ts"]).await.ok);
     let rec = receipt(&dir, Some(&ctx), "claude", 0, &stopped).await;

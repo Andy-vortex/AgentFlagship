@@ -60,7 +60,7 @@ impl QuotaStop {
     /// Of a delivery that may be half of it, for whoever decides whether it is used. Ends a sentence.
     pub fn unfinished(&self) -> String {
         let after = self.after();
-        format!("成员没有正常做完就停了，交付可能不完整：{}可以先看过改动再决定要不要用，或{after}重新派工。", self.facts())
+        format!("成员没有正常做完就停了，交付可能不完整：{}可以先看过改动再决定要不要用，或{after}接着做。", self.facts())
     }
 
     fn after(&self) -> &'static str {

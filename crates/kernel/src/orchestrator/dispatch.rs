@@ -10,6 +10,7 @@ use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, watch};
 
+use super::carry_on;
 use super::complexity::Level;
 use super::git_run::RunIntegration;
 use super::graph::{self, GraphOptions};
@@ -32,6 +33,8 @@ pub struct ResumeRow {
     pub attempts: i64,
     pub checkpoint: bool,
     pub sha: Option<String>,
+    /// Why its member is asked again.
+    pub why: Option<String>,
 }
 
 #[derive(Default)]
@@ -131,6 +134,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         }
         evidence.insert("publishIntent".into(), json!(""));
         evidence.insert("feedbackId".into(), json!(""));
+        evidence.insert(carry_on::CONTINUED.into(), snapshot[carry_on::CONTINUED].clone());
     } else {
         evidence.insert("attempts".into(), json!([]));
     }
@@ -219,7 +223,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             "agentName": agent_name, "title": task["title"], "status": "PENDING", "progress": 0, "latestLine": pending_line,
             "executionSpec": task["executionSpec"], "targetFiles": task["targetFiles"].as_array().cloned().unwrap_or_default(),
             "attachments": opts.attachments, "logSnapshot": "",
-            "attempt": row.as_ref().map_or(0, |r| r.attempts) + 1,
+            "attempt": row.as_ref().map_or(0, |r| r.attempts) + 1, "reworkReason": row.as_ref().and_then(|r| r.why.clone()),
         });
         let reuse = row.as_ref().is_some_and(|r| r.reuse);
         let fresh = row.as_ref().is_some_and(|r| r.attempts == 0);

@@ -24,7 +24,7 @@ const workflow = readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'),
 const NAMES = [...SHARDS.flatMap(s => s.owns.map(p => p + (p.endsWith('_') ? 'x_tests::' : 'tests::') + 'works')), 'full_cycle'];
 const CRASH = ['accept_matrix', 'r3_io_matrix', 'undo_and_matrix'].map(m => `local::writeback::tests::${m}::`);
 // Written out here too: a module that is taken off the list goes back to core, whose job has no time for it.
-const RUNS = ['batch_review::', 'git_', 'late::', 'lineup_flow_tests::', 'recovery_', 'take_back', 'worker'].map(m => 'orchestrator::' + m);
+const RUNS = ['batch_review::', 'carry_on::', 'git_', 'late::', 'lineup_flow_tests::', 'recovery_', 'take_back', 'worker'].map(m => 'orchestrator::' + m);
 /** A copy of SHARDS in which the shard `name` is changed. */
 const changed = (name, change) => SHARDS.map(s => (s.name === name ? { ...s, ...change(s) } : s));
 

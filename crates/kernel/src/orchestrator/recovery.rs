@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 
 use super::adjustment::{Adjust, affected, can_resume_with, suggest};
+use super::carry_on;
 use super::delivery::{has_review, held, may_check_target, returned, unfinished_of};
 use super::git_run::{self, Answers, Base, RunIntegration};
 use super::graph::{self, GraphOptions};
@@ -67,11 +68,15 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
         "INTERRUPTED" => live.is_none() || (settled && feedback && !live_cancelled),
         "REVIEWED" => (run["resumed"] == true || run["targetKind"] == LOCAL_FOLDER || held(run)) && (live.is_none() || settled),
         "PUBLISHED" | "NO_CHANGES" => live.is_none() && !settled && run["schemaVersion"] == 1,
-        "BLOCKED" | "NEEDS_REWORK" => {
-            run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true && !has_ended_task(run)
-        }
+        "BLOCKED" | "NEEDS_REWORK" => sent_back(run),
         _ => false,
     }
+}
+
+/// Whether a run that ended without a merge still has something for its user to decide.
+fn sent_back(run: &Value) -> bool {
+    let reviewed = run["review"].is_object() && run["review"]["passed"] != true;
+    carry_on::open(run) || run["dismissed"] != true && reviewed && !has_ended_task(run)
 }
 
 /// Whether a stored run on a local folder still waits for its user: its result can be merged, or the
@@ -82,9 +87,7 @@ pub fn undecided(run: &Value) -> bool {
     }
     match s(run, "phase") {
         "INTERRUPTED" | "REVIEWED" => true,
-        "BLOCKED" | "NEEDS_REWORK" => {
-            run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true && !has_ended_task(run)
-        }
+        "BLOCKED" | "NEEDS_REWORK" => sent_back(run),
         _ => false,
     }
 }
@@ -223,9 +226,13 @@ fn set(row: &mut Value, status: &str, reason: &str) {
 /// `RunRecovery.inspect`.
 pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool) -> ApiResult<Inspection> {
     // Of this one check of this one run, and gone with it: the next one asks Git again.
-    let mut found = inspect_with(state, run, agents, active, &Answers::of_one_check()).await?;
+    let answers = Answers::of_one_check();
+    let mut found = inspect_with(state, run, agents, active, &answers).await?;
     if active {
         return Ok(found);
+    }
+    if carry_on::open(run) {
+        offer_to_go_on(state, run, agents, &answers, &mut found).await?;
     }
     let mut actions = arr(&found.preview["actions"]).to_vec();
     actions.retain(|a| a == "end" || a == "dismiss");
@@ -245,6 +252,57 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
         found.preview["unfinished"] = json!(told);
     }
     Ok(found)
+}
+
+/// Adds "续做" to what the user can do with a run that waits with work cut short, or says why it cannot go on.
+async fn offer_to_go_on(state: &Shared, run: &Value, agents: &[Value], answers: &Answers, found: &mut Inspection) -> ApiResult<()> {
+    if arr(&found.preview["actions"]).iter().any(|a| a == "prepare") {
+        return Ok(()); // the check of it comes first
+    }
+    let other = inspect_with(state, &carry_on::as_interrupted(run), agents, false, answers).await?;
+    let redo = carry_on::tasks(run);
+    let mut rows = arr(&other.preview["tasks"]);
+    let again = |row: &Value| row["status"] != "reuse" || redo.iter().any(|id| row["id"] == id.as_str());
+    let to_do: Vec<&Value> = rows.iter().filter(|r| again(r)).collect();
+    let waiting = found.preview["phase"] != "REVIEWED" && found.preview["phase"] != "INTERRUPTED";
+    let can = arr(&other.preview["actions"]).iter().any(|a| a == "resume");
+    let spent = to_do.iter().find(|r| r["remaining"].as_i64().unwrap_or(0) == 0);
+    let nobody = to_do.iter().find(|r| arr(&r["routes"]).is_empty());
+    let refused = match (can, spent, nobody) {
+        (false, ..) => Some(format!("现在不能续做：{}", s(&other.preview, "reason"))),
+        (true, Some(row), _) => Some(format!("不能再续做：“{}”已用尽 {} 次尝试。", s(row, "title"), row["attempts"])),
+        (true, None, Some(row)) => {
+            Some(format!("现在不能续做：没有能做“{}”的成员和模型，请检查成员、额度和设置后重新核对。", s(row, "title")))
+        }
+        (true, None, None) => None,
+    };
+    if let Some(why) = refused {
+        found.preview["reason"] = json!(format!("{}\n{why}", s(&found.preview, "reason")));
+        return Ok(());
+    }
+    let ids: Vec<Value> = to_do.iter().map(|r| r["id"].clone()).collect();
+    for row in rows.iter_mut().filter(|r| r["status"] == "reuse" && ids.contains(&r["id"])) {
+        row["reason"] = json!("交付文件已核对。点“续做”会从这份交付往下重做这个任务");
+    }
+    let mut actions = arr(&found.preview["actions"]);
+    let at = actions.iter().position(|a| a == "end" || a == "dismiss").unwrap_or(actions.len());
+    actions.insert(at, json!("resume"));
+    if waiting {
+        found.preview["reason"] = json!(match s(run, "phase") {
+            "NEEDS_REWORK" => "复核要求返工，没有合入。因为有成员的交付可能没做完，软件没有自动重做，等你决定。",
+            _ => "这一轮没有通过验收，没有合入。因为有成员的交付可能没做完，软件没有自动重做，等你决定。",
+        });
+        // Its advice is not to start again for now: this is the user's to say.
+        found.preview.as_object_mut().map(|m| m.remove("suggestion"));
+        if !actions.iter().any(|a| a == "dismiss") {
+            actions.push(json!("dismiss"));
+        }
+        found.integration = other.integration;
+    }
+    found.preview["tasks"] = json!(rows);
+    found.preview["actions"] = json!(actions);
+    found.preview["continues"] = json!({"tasks": ids, "shown": other.preview["shown"]});
+    Ok(())
 }
 
 /// Nothing below may change a repository: what Git answered once is taken to hold until the end.
@@ -442,10 +500,21 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 {
                     let scope: Option<Vec<String>> =
                         task["writeScope"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
-                    let files = integ
+                    let mut files = integ
                         .verify_delivery(answers, s(&attempt, "input"), s(&attempt, "before"), s(&attempt, "after"), scope.as_deref())
                         .await
                         .map_err(|e| e.to_string())?;
+                    // Left as it was by the member that went on with it: what it stands for is the delivery before.
+                    let earlier = |a: &Value| a["receipt"] == "PASSED" && present(a, "after") && a["before"] != a["after"];
+                    if files.is_empty()
+                        && attempt["before"] == attempt["after"]
+                        && let Some(a) = attempts_of(run, &id).into_iter().rfind(earlier)
+                    {
+                        files = integ
+                            .verify_delivery(answers, s(&a, "input"), s(&a, "before"), s(&a, "after"), scope.as_deref())
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
                     let stale = arr(&task["dependsOn"]).iter().any(|dep| {
                         let dep = dep.as_str().unwrap_or_default();
                         last_attempt(run, dep).is_none_or(|src| {
@@ -684,7 +753,8 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
         let active = run["phase"] == "RUNNING";
         let inspection = inspect(state, run, &agents, active).await?;
         let preview = inspection.preview;
-        let has_prepare = preview["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == "prepare"));
+        let has_prepare =
+            preview["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == "prepare")) || preview["continues"].is_object();
         // A run on a local folder keeps the copy from being updated until the user decided: always shown.
         let kept = run["targetKind"] == LOCAL_FOLDER && undecided(run);
         if !kept
