@@ -126,13 +126,13 @@ async fn what_was_written_over_with_its_old_time_is_not_what_was_told() {
     fs::write(&file, "work\n").unwrap();
     let told = place.trees.left_by("s1").await;
     let at = fs::metadata(&file).unwrap().modified().unwrap();
-    // As an editor does that writes a new file and puts it in the place of the old one.
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let other = dir.join("new.tmp");
-    fs::write(&other, "WORK\n").unwrap();
-    fs::File::options().write(true).open(&other).unwrap().set_modified(at).unwrap();
-    fs::rename(&file, place.ws.join("old")).unwrap();
-    fs::rename(&other, &file).unwrap();
+    fs::write(&file, "WORK\n").unwrap();
+    let times = fs::FileTimes::new().set_modified(at);
+    // POSIX has the time of the last change. Windows only tells one that was made anew, and for 15 s not even that.
+    #[cfg(windows)]
+    let times = std::os::windows::fs::FileTimesExt::set_created(times, at + Duration::from_secs(1));
+    fs::File::options().write(true).open(&file).unwrap().set_times(times).unwrap();
     assert_ne!(seen(&told), seen(&place.trees.left_by("s1").await));
     let kept = place.trees.give_up("s1", &told).await;
     assert!(kept.len() == 1 && kept[0].why.contains("里面的内容又变了"), "{kept:?}");
@@ -233,7 +233,7 @@ async fn a_quarantined_folder_and_what_the_kernel_did_not_put_there_are_told_apa
 
     let left = place.trees.left_by("s1").await;
     assert!(!of(&left, "t1").asks() && of(&left, "t1").stays[0].contains("会留着不删"), "{left:?}");
-    assert_eq!(of(&left, "note.txt").goes, ["不是程序放在这里的文件"]);
+    assert_eq!(of(&left, "note.txt").goes, [STRANGE]);
     assert_eq!(place.trees.give_up("s1", &[]).await.len(), 2);
     assert!(note.exists());
     fs::write(&note, "mine, and more\n").unwrap();
