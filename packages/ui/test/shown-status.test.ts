@@ -175,25 +175,61 @@ test('how long: minutes and seconds, hours when there are any, never less than n
   assert.deepEqual([0, 187_400, 3_599_999, 3_727_000, -5].map((ms) => clockSince(1000, 1000 + ms)), ['00:00', '03:07', '59:59', '1:02:07', '00:00']);
 });
 
-/** Where the kernel's own status is looked at, how often, and why a paused thread is right there. */
+/** Where a state is named that the kernel sends (of a thread, a plan or a member), how often, and why that is not a second answer to what somebody is at. */
 const RAW: Record<string, [number, string]> = {
-  'utils/shownStatus.ts': [5, 'the one place that makes the shown state'],
-  'utils/format.ts': [5, 'colours by shown state; the rest are the states of agents and plans'],
-  'components/uiNames.ts': [3, 'the words of the flowchart, by name'],
-  'components/ChatTimeline.tsx': [3, 'colours by shown state'],
-  'utils/teamVoice.ts': [6, 'sentences by shown state'],
-  'utils/memberState.ts': [8, 'by shown state; LIVE: neither over nor given up; the states of agents'],
-  'office3d/logic/members.ts': [6, 'the finer word of a member that memberState calls at work'],
-  'components/Flow2DView.tsx': [3, 'the status of an edge is the shown one'],
-  'components/AgentTaskNode.tsx': [2, 'the colour of a rework'],
-  'components/InspectorPane.tsx': [3, 'whether there is something to pause, resume or end'],
-  'components/GroupChat.tsx': [3, 'whether the run is over'],
-  'components/RunningWorkLine.tsx': [3, 'whether there is something to stop'],
-  'components/TeamUsage.tsx': [3, 'which thread stands for the usage of a member'],
+  'utils/shownStatus.ts': [17, 'the one place that makes the shown state'],
+  'utils/memberState.ts': [22, 'the one place that makes the state of a member'],
+  'utils/teamVoice.ts': [16, 'sentences by shown state; how many are queued besides; what the kernel did with a task'],
+  'utils/format.ts': [13, 'colours by shown state; the name of a plan in the history'],
+  'utils/flowEvents.ts': [2, 'the reason beside a queued task; how many are queued'],
+  'utils/deskSignals.ts': [3, 'which tasks and plans have something to press; memberState asks here for it'],
+  'utils/historyWindow.ts': [2, 'a plan that nobody has answered stays in view'],
+  'utils/localFolderProject.ts': [2, 'the states of a folder, not of a task'],
+  'utils/threadBatches.ts': [5, 'whether a run is over'],
+  'utils/timeline.ts': [1, 'a plan that nobody has answered is not folded'],
+  'components/uiNames.ts': [8, 'the words of the flowchart, by name; whether the plan is done'],
+  'components/AgentTaskNode.tsx': [7, 'the frame and the bar of the task; its sign and its word are asked for'],
+  'components/ChatTimeline.tsx': [12, 'colours by shown state; how a run ended'],
+  'components/Flow2DView.tsx': [12, 'the edges, by shown state; whether the plan is done'],
+  'components/GroupChat.tsx': [6, 'whether the run is over; a plan that nobody has answered'],
+  'components/InspectorPane.tsx': [7, 'whether there is something to pause, resume or end'],
+  'components/LeftRail.tsx': [2, 'the conversations in the list, not the members'],
+  'components/OfficeDirectoryView.tsx': [2, 'the filters of the list of tasks'],
+  'components/PlanCards.tsx': [1, 'whether the plan can still be answered'],
   'components/RecoveryPanel.tsx': [1, 'the phase of a recovery'],
-  'components/schedule/useConversation.ts': [3, 'whether the kernel would skip a scheduled run: its own list, and a paused member keeps the run away too'],
-  'store/useOfficeStore.ts': [11, 'what was just started; which thread is selected first'],
-  'utils/threadBatches.ts': [3, 'whether a run is over'],
+  'components/RunningWorkLine.tsx': [6, 'whether there is something to stop; whether the run is closed'],
+  'components/TeamUsage.tsx': [4, 'which thread stands for the usage of a member'],
+  'components/schedule/useConversation.ts': [8, 'whether the kernel would skip a scheduled run: its own list, and a paused member keeps the run away too'],
+  'office3d/logic/members.ts': [8, 'the finer word of a member that memberState calls at work; whose tasks are done'],
+  'store/useOfficeStore.ts': [17, 'what was just started; which thread is selected first; plans; installing a tool'],
+};
+/** Who asks for the state of a task alone, without asking what its member is at, and why that is enough. */
+const ASKS: Record<string, [number, string]> = {
+  'utils/shownStatus.ts': [9, 'the one place that makes the shown state'],
+  'utils/memberState.ts': [5, 'the one place that makes the state of a member'],
+  'utils/teamVoice.ts': [3, 'the sentence of a task; whether anything is open'],
+  'utils/deskSignals.ts': [5, 'what the button of a task says'],
+  'utils/flowEvents.ts': [1, 'the edge to a task'],
+  'office3d/logic/members.ts': [2, 'the finer word; how many colleagues a member waits for'],
+  'components/AgentTaskNode.tsx': [1, 'the word and the frame of a task'],
+  'components/ChatTimeline.tsx': [4, 'the line of a task in the conversation'],
+  'components/CommandPaletteModal.tsx': [2, 'a list of tasks'],
+  'components/ConversationHeader.tsx': [2, 'whether there may be new output behind the button'],
+  'components/FloatingWorkspaceWindow.tsx': [1, 'the count of memberState'],
+  'components/Flow2DView.tsx': [1, 'the name of the plan, beside the state of the leader'],
+  'components/HistoryDrawer.tsx': [2, 'the plans of old conversations'],
+  'components/InspectorPane.tsx': [3, 'the details of one task'],
+  'components/MemberControls.tsx': [2, 'what can be pressed for one task'],
+  'components/OfficeDirectoryView.tsx': [7, 'the list of tasks and its filters; the line of a card is about the task of its chip'],
+  'components/rosterCard.ts': [1, 'the line about a task'],
+};
+/** The words of the signs. Whoever wants one takes the name that comes with the state. */
+const SAYS: Record<string, [number, string]> = {
+  'utils/memberState.ts': [4, 'the one table'],
+  'utils/shownStatus.ts': [6, 'the words of a task'],
+  'utils/teamVoice.ts': [2, 'the line over the composer'],
+  'components/uiNames.ts': [3, 'the two counts, of numbers that they are given'],
+  'components/RecoveryPanel.tsx': [1, 'the phase of a recovery'],
 };
 const PAUSE_READS: Record<string, number> = {
   'components/FloatingWorkspaceWindow.tsx': 2, 'components/Flow2DView.tsx': 2, 'components/InspectorPane.tsx': 1, 'utils/shownStatus.ts': 5,
@@ -209,10 +245,18 @@ const STATUS_READS: Record<string, number> = {
 const OWN_WORDS: Record<string, number> = { 'api/errors.ts': 1, 'components/BenchmarkTab.tsx': 1, 'utils/shownStatus.ts': 13 };
 const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [join(dir, e.name)] : []));
 
-test('every place that looks at the status of the kernel is known: a new one takes the shown state, or says here why not', () => {
-  const found = Object.fromEntries(files(src).map((path) => [path.slice(src.length).replaceAll('\\', '/'),
-    [...readFileSync(path, 'utf8').matchAll(/['"`](RUNNING|DISPATCHING|REWORKING)['"`]|\b(RUNNING|DISPATCHING|REWORKING):/g)].length]).filter(([, n]) => n));
-  assert.deepEqual(found, Object.fromEntries(Object.entries(RAW).map(([path, [n]]) => [path, n])));
+test('every place that looks at a state itself is known: a new one asks memberState.ts, or says here why not', () => {
+  const code = (path: string) => readFileSync(path, 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
+  const states = 'PENDING|DISPATCHING|RUNNING|REVIEWING|REWORKING|DONE|FAILED|ASKING|ENDED|PLANNING|AWAITING_PLAN_APPROVAL|EXECUTING|COMPLETED';
+  for (const [table, what, where] of [
+    [RAW, new RegExp(`['"\`](${states})['"\`]|\\b(${states})\\??:`, 'g'), 'names a state'],
+    [ASKS, /(?<!function )(?<!const )\b(isAtWork|isLiveThread|countAtWork|shownStatus|stateOfAgent|stateOf|getThreadStatusMeta|getPlanStatusMeta)\b(?=[(),])(?![^\n]*from ')|\.atWork\b/g, 'asks for the state of a task'],
+    [SAYS, /['"`>](在做|等你|等同事|出错了|在忙|执行中)['"`<]|人在忙|件在做/g, 'writes the word of a sign'],
+  ] as const) {
+    const found = Object.fromEntries(files(src).map((path) => [path.slice(src.length).replaceAll('\\', '/'), [...code(path).matchAll(what)].length]).filter(([, n]) => n));
+    assert.deepEqual(found, Object.fromEntries(Object.entries(table).map(([path, [n]]) => [path, n])), where);
+    for (const [path, [, why]] of Object.entries(table)) assert.ok(why, path);
+  }
   // A pause, whole or in part, is read in one place only; what is left are counts of them, and the note that names the processes.
   const reads = (what: RegExp) => Object.fromEntries(files(src).map((path) => [path.slice(src.length).replaceAll('\\', '/'),
     [...readFileSync(path, 'utf8').matchAll(what)].length]).filter(([, n]) => n));
@@ -221,7 +265,6 @@ test('every place that looks at the status of the kernel is known: a new one tak
   // Nobody makes up words or a sign for it: both come with the state.
   const words = ['PAUSED', 'PARTLY', 'MAYBE_PARTLY'] as const;
   const own = new RegExp([...new Set(words.flatMap((kind) => [stateNamed(kind).list, stateNamed(kind).stuck])), '再恢复一次', '实时输出传输中', '正在执行：'].join('|'), 'g');
-  const code = (path: string) => readFileSync(path, 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
   assert.deepEqual(Object.fromEntries(files(src).map((path) => [path.slice(src.length).replaceAll('\\', '/'), [...code(path).matchAll(own)].length]).filter(([, n]) => n)), OWN_WORDS);
   assert.deepEqual(files(src).filter((path) => /\b(StepForward|Pause)\b[^;]*from 'lucide-react'/.test(readFileSync(path, 'utf8'))).map((path) => path.slice(src.length).replaceAll('\\', '/')).sort(),
     ['components/HaltMark.tsx', 'components/MemberControls.tsx'], 'the sign, and the button 暂停');
